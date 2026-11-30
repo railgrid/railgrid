@@ -9,6 +9,12 @@ import { useTerminalSessionsStore } from '@/stores/terminalSessions'
 import { useTenantStore } from '@/stores/tenant'
 import { useSidebarExpansion } from '@/composables/useSidebarExpansion'
 import { useNavigationDock } from '@/composables/useNavigationDock'
+import {
+  filteredNavChildren,
+  matchesNavFilter,
+  normalizeNavFilterQuery,
+  shouldHandleQuickSearchShortcut,
+} from '@/composables/navFilter'
 import { useDelayedLoading } from '@/portalkit/useDelayedLoading'
 import CliQuickstartModal from '@/components/CliQuickstartModal.vue'
 import HelpSupportModal from '@/components/HelpSupportModal.vue'
@@ -384,9 +390,11 @@ watchEffect((onCleanup) => {
     setTimeout(() => { collapseHoverIfIdle() }, 0)
   }
   document.addEventListener('pointerdown', scheduleCheck, true)
+  document.addEventListener('click', scheduleCheck, true)
   document.addEventListener('keyup', scheduleCheck, true)
   onCleanup(() => {
     document.removeEventListener('pointerdown', scheduleCheck, true)
+    document.removeEventListener('click', scheduleCheck, true)
     document.removeEventListener('keyup', scheduleCheck, true)
   })
 })
@@ -401,15 +409,15 @@ async function openSidebarQuickSearch() {
 }
 
 function onGlobalQuickSearchKeydown(event: KeyboardEvent) {
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-    if (gettingStartedFocused.value || !isVerticalDock.value) return
-    const target = event.target as HTMLElement | null
-    if (target && target !== navFilterInputRef.value && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
-      return
-    }
-    event.preventDefault()
-    void openSidebarQuickSearch()
+  if (!shouldHandleQuickSearchShortcut(event, {
+    gettingStartedFocused: gettingStartedFocused.value,
+    isVerticalDock: isVerticalDock.value,
+    filterInputEl: navFilterInputRef.value,
+  })) {
+    return
   }
+  event.preventDefault()
+  void openSidebarQuickSearch()
 }
 
 onMounted(() => {
@@ -454,7 +462,11 @@ watch(() => route.fullPath, () => {
   else if (!sidebarExpanded.value) {
     sidebarHovered.value = false
     sidebarFocused.value = false
+    navFilterQuery.value = ''
   }
+})
+watch(effectiveSidebarExpanded, (expanded) => {
+  if (!expanded) navFilterQuery.value = ''
 })
 
 const dockHintId = 'railgrid-dock-hint'
@@ -480,7 +492,9 @@ function browserStorage(): Storage | null {
 
 function loadExpandedGroups(): Record<string, boolean> {
   try {
-    const parsed: unknown = JSON.parse(browserStorage()?.getItem(NAV_GROUPS_KEY) || '{}')
+    const storage = browserStorage()
+    storage?.removeItem('railgrid-nav-collapsed-groups')
+    const parsed: unknown = JSON.parse(storage?.getItem(NAV_GROUPS_KEY) || '{}')
     if (parsed && typeof parsed === 'object') return parsed as Record<string, boolean>
   } catch { /* ignore */ }
   return {}
@@ -492,8 +506,9 @@ function toggleNavGroup(key: string) {
     browserStorage()?.setItem(NAV_GROUPS_KEY, JSON.stringify(expandedGroups.value))
   } catch { /* ignore unavailable or quota-limited storage */ }
 }
-function isNavGroupOpen(key: string, _items?: ProviderRouteItem[]): boolean {
-  if (navFilterQuery.value.trim()) return true
+function isNavGroupOpen(key: string, items?: ProviderRouteItem[]): boolean {
+  if (activeNavFilterQuery.value) return true
+  if (items && hasActiveNavRoute(route.path, items)) return true
   return Boolean(expandedGroups.value[key])
 }
 function isProviderRowHighlighted(item: ProviderRouteItem): boolean {
@@ -508,54 +523,43 @@ function navGroupPanelId(key: string): string {
   return `railgrid-nav-group-${key.replace(/[^a-zA-Z0-9_-]+/g, '-')}`
 }
 
-interface FilterableNavItem extends ProviderRouteItem {
-  label: string
-  children?: Array<{ to: string; label: string }>
-}
-
-function matchesNavFilter(item: FilterableNavItem): boolean {
-  const q = navFilterQuery.value.trim().toLowerCase()
-  if (!q) return true
-  if (item.label.toLowerCase().includes(q)) return true
-  return Boolean(item.children?.some((child) => child.label.toLowerCase().includes(q)))
-}
+const activeNavFilterQuery = computed(() =>
+  normalizeNavFilterQuery(navFilterQuery.value, effectiveSidebarExpanded.value),
+)
 
 const filteredVerticalGroups = computed(() => {
-  const q = navFilterQuery.value.trim().toLowerCase()
+  const q = activeNavFilterQuery.value
   const groups = providersStore.categorizedNavItems.groups
   if (!q) return groups
   return groups
     .map((group) => ({
       ...group,
-      items: group.items.filter((item) => matchesNavFilter(item)),
+      items: group.items.filter((item) => matchesNavFilter(item, q)),
     }))
     .filter((group) => group.items.length > 0)
 })
 
 const filteredVerticalUncategorized = computed(() => {
-  const q = navFilterQuery.value.trim().toLowerCase()
+  const q = activeNavFilterQuery.value
   const items = providersStore.categorizedNavItems.uncategorized
   if (!q) return items
-  return items.filter((item) => matchesNavFilter(item))
+  return items.filter((item) => matchesNavFilter(item, q))
 })
 
 const filteredStaticNavItems = computed(() => {
-  const q = navFilterQuery.value.trim().toLowerCase()
+  const q = activeNavFilterQuery.value
   if (!q) return staticNavItems.value
   return staticNavItems.value.filter((item) => item.label.toLowerCase().includes(q))
 })
 
 const showProvidersHeaderInFilter = computed(() => {
-  const q = navFilterQuery.value.trim().toLowerCase()
+  const q = activeNavFilterQuery.value
   if (!q) return true
   return providersHeaderItem.value.label.toLowerCase().includes(q)
 })
 
-function filteredChildren(item: FilterableNavItem) {
-  const children = item.children ?? []
-  const q = navFilterQuery.value.trim().toLowerCase()
-  if (!q || item.label.toLowerCase().includes(q)) return children
-  return children.filter((child) => child.label.toLowerCase().includes(q))
+function filteredChildren(item: ProviderRouteItem): Array<{ to: string; label?: string }> {
+  return filteredNavChildren(item as { label?: string; children?: Array<{ to: string; label?: string }> }, activeNavFilterQuery.value)
 }
 
 const hasAnyNavFilterMatches = computed(() =>
@@ -708,6 +712,7 @@ const contextStatus = computed<ContextStatus>(() => {
         <div
           class="min-w-0 flex-1 pl-1 transition-opacity duration-150"
           :class="effectiveSidebarExpanded ? 'opacity-100' : 'pointer-events-none opacity-0'"
+          :inert="!effectiveSidebarExpanded"
         >
           <WorkspaceSwitcher variant="header" />
         </div>
@@ -835,7 +840,7 @@ const contextStatus = computed<ContextStatus>(() => {
             <span class="sr-only">Category: {{ group.name }}</span>
           </template>
         </div>
-        <div :id="navGroupPanelId('cat:' + group.name)">
+        <div>
           <template v-for="item in group.items" :key="item.to">
             <div
               class="group/nav flex h-8 items-center rounded-md text-xs font-medium transition-colors duration-200"
@@ -910,7 +915,7 @@ const contextStatus = computed<ContextStatus>(() => {
             <span class="sr-only">Category: Other</span>
           </template>
         </div>
-        <div :id="navGroupPanelId('uncat')">
+        <div>
           <template v-for="item in filteredVerticalUncategorized" :key="'u-' + item.to">
             <div
               class="flex h-8 items-center rounded-md text-xs font-medium transition-colors duration-200"
@@ -1053,6 +1058,7 @@ const contextStatus = computed<ContextStatus>(() => {
           <div
             class="flex items-center pr-1 transition-opacity duration-150"
             :class="effectiveSidebarExpanded ? 'opacity-100' : 'pointer-events-none opacity-0'"
+            :inert="!effectiveSidebarExpanded"
           >
             <button
               type="button"

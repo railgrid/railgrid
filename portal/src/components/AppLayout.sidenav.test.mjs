@@ -27,6 +27,11 @@ const providerNavOverflow = fs.readFileSync(path.join(components, 'ProviderNavOv
 const accountMenu = fs.readFileSync(path.join(components, 'AccountAccessMenu.vue'), 'utf8')
 const sidebarExpansion = fs.readFileSync(path.join(components, '..', 'composables', 'useSidebarExpansion.ts'), 'utf8')
 const navigationDock = fs.readFileSync(path.join(components, '..', 'composables', 'useNavigationDock.ts'), 'utf8')
+const navFilterSource = fs.readFileSync(path.join(components, '..', 'composables', 'navFilter.ts'), 'utf8')
+const navFilterJs = ts.transpileModule(navFilterSource, {
+  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
+}).outputText
+const navFilter = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(navFilterJs)}`)
 const shellNavigationSource = fs.readFileSync(path.join(components, '..', 'lib', 'shellNavigation.ts'), 'utf8')
 const mainCss = fs.readFileSync(path.join(components, '..', 'assets', 'main.css'), 'utf8')
 const shellNavigation = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(ts.transpileModule(shellNavigationSource, {
@@ -395,4 +400,61 @@ test('hover overlay only locks focus on keyboard focus-visible or quick-search i
 test('quick-search hint adapts shortcut label for non-Apple platforms', () => {
   assert.match(appLayout, /<template v-if="isMacPlatform"><Command class="h-2\.5 w-2\.5" :stroke-width="2" \/>K<\/template>/)
   assert.match(appLayout, /<template v-else>Ctrl\+K<\/template>/)
+})
+
+test('navFilter helpers filter parent vs child matches, ignore collapsed queries, and gate Cmd/Ctrl+K', () => {
+  const edges = {
+    to: '/providers/edges',
+    label: 'Edges',
+    children: [
+      { to: '/providers/edges/clusters', label: 'Clusters' },
+      { to: '/providers/edges/services', label: 'Services' },
+    ],
+  }
+  assert.equal(navFilter.normalizeNavFilterQuery('  Edg ', false), '')
+  assert.equal(navFilter.normalizeNavFilterQuery('  Edg ', true), 'edg')
+
+  // Parent match keeps all children visible; child-only match keeps only matching children.
+  assert.equal(navFilter.matchesNavFilter(edges, 'edge'), true)
+  assert.deepEqual(navFilter.filteredNavChildren(edges, 'edge').map((c) => c.label), ['Clusters', 'Services'])
+  assert.equal(navFilter.matchesNavFilter(edges, 'serv'), true)
+  assert.deepEqual(navFilter.filteredNavChildren(edges, 'serv').map((c) => c.label), ['Services'])
+  assert.equal(navFilter.matchesNavFilter(edges, 'unknown'), false)
+
+  // Cmd/Ctrl+K only activates on vertical docks outside other editable inputs and onboarding focus.
+  const filterInput = {}
+  const otherInput = { tagName: 'INPUT', isContentEditable: false }
+  const editable = { tagName: 'DIV', isContentEditable: true }
+  assert.equal(navFilter.shouldHandleQuickSearchShortcut(
+    { metaKey: true, ctrlKey: false, key: 'k', target: null },
+    { gettingStartedFocused: false, isVerticalDock: true, filterInputEl: filterInput },
+  ), true)
+  assert.equal(navFilter.shouldHandleQuickSearchShortcut(
+    { metaKey: false, ctrlKey: true, key: 'K', target: filterInput },
+    { gettingStartedFocused: false, isVerticalDock: true, filterInputEl: filterInput },
+  ), true)
+  assert.equal(navFilter.shouldHandleQuickSearchShortcut(
+    { metaKey: true, ctrlKey: false, key: 'k', target: otherInput },
+    { gettingStartedFocused: false, isVerticalDock: true, filterInputEl: filterInput },
+  ), false)
+  assert.equal(navFilter.shouldHandleQuickSearchShortcut(
+    { metaKey: true, ctrlKey: false, key: 'k', target: editable },
+    { gettingStartedFocused: false, isVerticalDock: true, filterInputEl: filterInput },
+  ), false)
+  assert.equal(navFilter.shouldHandleQuickSearchShortcut(
+    { metaKey: true, ctrlKey: false, key: 'k', target: null },
+    { gettingStartedFocused: false, isVerticalDock: false, filterInputEl: filterInput },
+  ), false)
+  assert.equal(navFilter.shouldHandleQuickSearchShortcut(
+    { metaKey: true, ctrlKey: false, key: 'k', target: null },
+    { gettingStartedFocused: true, isVerticalDock: true, filterInputEl: filterInput },
+  ), false)
+})
+
+test('sidebar collapse clears quick search, marks hidden controls inert, cleans up retired key, and re-checks on click', () => {
+  assert.match(appLayout, /watch\(effectiveSidebarExpanded, \(expanded\) => \{\s*if \(!expanded\) navFilterQuery\.value = ''\s*\}\)/)
+  assert.match(appLayout, /:inert="!effectiveSidebarExpanded"/)
+  assert.match(appLayout, /storage\?\.removeItem\('railgrid-nav-collapsed-groups'\)/)
+  assert.match(appLayout, /if \(items && hasActiveNavRoute\(route\.path, items\)\) return true/)
+  assert.match(appLayout, /document\.addEventListener\('click', scheduleCheck, true\)/)
 })
