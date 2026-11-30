@@ -445,10 +445,12 @@ runs as — exactly as stated at the end of "Start the runner" above.
 
 ### Clarifications
 
-Headless Claude Code has no structured "ask the user" channel, and with
-`--permission-prompts none` nothing can prompt. The adapter therefore uses a
-convention: it prepends a short preamble telling the model that if it cannot
-proceed without a human decision, its final message must end with one block:
+Headless Claude Code asks for input using a clarification block. On every turn,
+the adapter tells the model to use the block for questions that need a reply.
+It should ask when the answer materially affects the work and cannot be inferred
+or looked up, or when the user asks it to gather their input. If a reasonable,
+reversible assumption resolves the ambiguity, the model should proceed. To ask,
+the model ends its final message with one block.
 
 ```text
 <<<RAILGRID_CLARIFICATION>>>
@@ -685,6 +687,12 @@ attempt epoch, the same session ID and task worktree, and an explicit
 resolution. It cannot amend the approved input or instructions. A missing or
 unrecoverable checkpoint is a blocker; the runner never silently starts a new
 session as a substitute.
+
+On each turn, including after a resume, the Codex adapter tells the model to
+call `request_user_input` for questions that need a reply. It should ask when
+the answer materially affects the work and cannot be inferred or looked up, or
+when the user asks it to gather their input. If a reasonable, reversible
+assumption resolves the ambiguity, the model should proceed.
 
 A genuine harness `request-user-input` interaction may additionally populate
 `receipt.clarification` with a bounded `{id,text}` value and emit a matching
