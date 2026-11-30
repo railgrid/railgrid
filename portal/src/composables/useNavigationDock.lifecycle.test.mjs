@@ -149,3 +149,22 @@ test('chat width reserves terminal space and bounds floating navigation inside t
   app.unmount()
   assert.deepEqual(snapshot(), { left: '0px', right: '0px', bottom: '0px' })
 })
+
+test('unpinned vertical rail caps published navigationWidth at 56px during hover-expand', async () => {
+  const expanded = ref(false)
+  let dock
+  const app = createApp({ setup() {
+    dock = useNavigationDock(expanded, ref(0))
+    return () => h('div')
+  } })
+  app.mount({})
+  await nextTick()
+  dock.dockState.value = { mode: 'left', x: -1, y: -1 }
+  dock.dockedRef.value = { getBoundingClientRect: () => ({ height: 800, width: 240 }) }
+  await nextTick()
+  assert.equal(insets.useLayoutInsets().navigationWidth, 56)
+  expanded.value = true
+  await nextTick()
+  assert.equal(insets.useLayoutInsets().navigationWidth, 240)
+  app.unmount()
+})

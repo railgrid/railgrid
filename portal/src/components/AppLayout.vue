@@ -345,9 +345,21 @@ function onSidebarMouseLeave() {
   }, 150)
 }
 
-function onSidebarFocusIn() {
+function onSidebarFocusIn(event: FocusEvent) {
   if (narrow.value || sidebarExpanded.value) return
-  sidebarFocused.value = true
+  const target = event.target as HTMLElement | null
+  if (!target) return
+  let keyboardOrInput = target === navFilterInputRef.value
+  if (!keyboardOrInput) {
+    try {
+      keyboardOrInput = target.matches(':focus-visible')
+    } catch {
+      keyboardOrInput = false
+    }
+  }
+  if (keyboardOrInput) {
+    sidebarFocused.value = true
+  }
 }
 
 function onSidebarFocusOut(event: FocusEvent) {
@@ -439,7 +451,10 @@ async function toggleSidebarAndFocus() {
 }
 watch(() => route.fullPath, () => {
   if (narrow.value) closeNarrowSidebar()
-  else if (!sidebarExpanded.value) sidebarHovered.value = false
+  else if (!sidebarExpanded.value) {
+    sidebarHovered.value = false
+    sidebarFocused.value = false
+  }
 })
 
 const dockHintId = 'railgrid-dock-hint'
@@ -753,7 +768,8 @@ const contextStatus = computed<ContextStatus>(() => {
               <X class="h-3 w-3" :stroke-width="2" />
             </button>
             <kbd v-else class="inline-flex shrink-0 items-center gap-0.5 font-mono text-[10px] text-text-secondary/80" aria-hidden="true">
-              <Command class="h-2.5 w-2.5" :stroke-width="2" />K
+              <template v-if="isMacPlatform"><Command class="h-2.5 w-2.5" :stroke-width="2" />K</template>
+              <template v-else>Ctrl+K</template>
             </kbd>
           </template>
         </div>

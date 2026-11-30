@@ -29,7 +29,7 @@ const js = ts.transpileModule(source, {
 }).outputText.replace("from 'vue'", `from '${vueEntry}'`)
 const mod = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(js)}`)
 
-const RAIL = { left: '13rem', right: '0px', bottom: '0px' }
+const RAIL = { left: '15rem', right: '0px', bottom: '0px' }
 const ZERO = { left: '0px', right: '0px', bottom: '0px' }
 
 function snapshot() {

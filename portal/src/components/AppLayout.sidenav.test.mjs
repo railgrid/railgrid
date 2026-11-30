@@ -385,3 +385,14 @@ test('the floating assistant launcher leaves space for page controls and termina
   assert.deepEqual(evaluate(true, true, '256px'), { marginRight: '0px', paddingBottom: '256px' })
   assert.equal(evaluate(false, true, undefined, 440, true), undefined)
 })
+
+test('hover overlay only locks focus on keyboard focus-visible or quick-search input and clears on navigation', () => {
+  assert.match(appLayout, /function onSidebarFocusIn\(event: FocusEvent\)/)
+  assert.match(appLayout, /target\.matches\(':focus-visible'\)/)
+  assert.match(appLayout, /sidebarFocused\.value = false/)
+})
+
+test('quick-search hint adapts shortcut label for non-Apple platforms', () => {
+  assert.match(appLayout, /<template v-if="isMacPlatform"><Command class="h-2\.5 w-2\.5" :stroke-width="2" \/>K<\/template>/)
+  assert.match(appLayout, /<template v-else>Ctrl\+K<\/template>/)
+})

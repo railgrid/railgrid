@@ -437,7 +437,9 @@ export function useNavigationDock(sidebarExpanded: Ref<boolean>, reservedRight: 
       bottom: layoutInsetsStyle.value['--app-inset-bottom'],
       navigationTop: isHorizontalDock.value && dockState.value.mode === 'top' ? `${dockHeight.value}px` : '0px',
       navigationRight: layoutInsetsStyle.value['--app-inset-right'],
-      navigationWidth: isVerticalDock.value ? dockWidth.value : 0,
+      navigationWidth: isVerticalDock.value
+        ? (sidebarExpanded.value ? dockWidth.value : Math.min(dockWidth.value, 56))
+        : 0,
     })
   })
 
