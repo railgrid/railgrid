@@ -490,7 +490,7 @@ onMounted(() => { void ensureContextLoaded() })
         role="dialog"
         aria-label="Switch workspace"
         tabindex="-1"
-        class="k-menu fixed z-[80] flex max-h-[calc(100vh-16px)] max-w-[calc(100vw-16px)] min-h-0 flex-col overflow-hidden"
+        class="k-menu fixed z-[1000] flex max-h-[calc(100vh-16px)] max-w-[calc(100vw-16px)] min-h-0 flex-col overflow-hidden"
         :style="panelStyle"
         @keydown="onPanelKeydown"
       >

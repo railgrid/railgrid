@@ -1454,7 +1454,7 @@ const contextStatus = computed<ContextStatus>(() => {
 }
 
 .railgrid-shell-aside {
-  z-index: 60;
+  z-index: calc(var(--k-layer-menu, 1000) - 2);
   background-color: var(--color-surface-raised);
 }
 

@@ -488,7 +488,7 @@ onBeforeUnmount(() => {
       role="dialog"
       aria-label="Account and access"
       tabindex="-1"
-      class="k-menu fixed z-[80] max-h-[calc(100vh-24px)] w-[340px] max-w-[calc(100vw-24px)] overflow-y-auto"
+      class="k-menu fixed z-[1000] max-h-[calc(100vh-24px)] w-[340px] max-w-[calc(100vw-24px)] overflow-y-auto"
       :style="popoverStyle"
       @keydown="onPanelKeydown"
     >

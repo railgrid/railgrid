@@ -98,12 +98,12 @@ test('the sidebar inset survives a router-view swap between AppLayout pages', as
   const app = createApp({ setup: () => () => h(page.value) })
   app.mount({})
   await nextTick()
-  assert.equal(snapshot().left, '13rem', 'the first page publishes the expanded rail')
+  assert.equal(snapshot().left, '15rem', 'the first page publishes the expanded rail')
 
   page.value = PageB
   await nextTick()
   await nextTick() // post-flush: the outgoing page's onUnmounted has now run
-  assert.equal(snapshot().left, '13rem', 'the outgoing page must not wipe the incoming page\'s inset')
+  assert.equal(snapshot().left, '15rem', 'the outgoing page must not wipe the incoming page\'s inset')
 
   page.value = Standalone
   await nextTick()
@@ -129,8 +129,8 @@ test('chat width reserves terminal space and bounds floating navigation inside t
   assert.equal(dock.floatStyle.value.left, 'calc((100% - 440px) / 2)')
   dock.dockState.value = { mode: 'right', x: -1, y: -1 }
   await nextTick()
-  assert.equal(snapshot().right, 'calc(13rem + 440px)')
-  assert.equal(insets.useLayoutInsets().navigationRight, '13rem', 'chat sits inside the right nav')
+  assert.equal(snapshot().right, 'calc(15rem + 440px)')
+  assert.equal(insets.useLayoutInsets().navigationRight, '15rem', 'chat sits inside the right nav')
   dock.dockState.value = { mode: 'top', x: -1, y: -1 }
   dock.dockedRef.value = { getBoundingClientRect: () => ({ height: 53, width: 208 }) }
   await nextTick()
@@ -144,7 +144,7 @@ test('chat width reserves terminal space and bounds floating navigation inside t
   await nextTick()
   panelWidth.value = 0
   await nextTick()
-  assert.equal(snapshot().right, '13rem')
+  assert.equal(snapshot().right, '15rem')
   assert.equal(insets.useLayoutInsets().navigationWidth, 208)
   app.unmount()
   assert.deepEqual(snapshot(), { left: '0px', right: '0px', bottom: '0px' })
