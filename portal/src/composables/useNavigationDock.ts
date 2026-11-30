@@ -140,8 +140,13 @@ export function useNavigationDock(sidebarExpanded: Ref<boolean>, reservedRight: 
     if (!element) return
 
     const rect = element.getBoundingClientRect()
-    dragOffset.x = event.clientX - rect.left
-    dragOffset.y = event.clientY - rect.top
+    const isTallVerticalDock = rect.height > dragSize.h * 2
+    dragOffset.x = isTallVerticalDock
+      ? Math.min(Math.max(0, event.clientX - rect.left), Math.max(0, dragSize.w - 24))
+      : event.clientX - rect.left
+    dragOffset.y = isTallVerticalDock
+      ? Math.min(dragSize.h / 2, Math.max(0, event.clientY))
+      : event.clientY - rect.top
 
     activePointerId = event.pointerId
     isDragging.value = true
@@ -155,8 +160,8 @@ export function useNavigationDock(sidebarExpanded: Ref<boolean>, reservedRight: 
     })
 
     dragPos.value = {
-      x: Math.max(0, event.clientX - dragOffset.x),
-      y: Math.max(0, event.clientY - dragOffset.y),
+      x: Math.max(0, Math.min(viewportWidth() - dragSize.w, event.clientX - dragOffset.x)),
+      y: Math.max(0, Math.min(window.innerHeight - dragSize.h, event.clientY - dragOffset.y)),
     }
 
     event.preventDefault()
