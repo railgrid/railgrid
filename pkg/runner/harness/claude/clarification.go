@@ -67,8 +67,7 @@ const (
 // compacted the original — and is deliberately short: it competes for context
 // with the actual task.
 const promptPreamble = "Runner protocol: when asking the user a question that needs a reply, use the clarification block instead of asking in ordinary prose. " +
-	"Ask when the answer materially affects the work and you cannot infer or look it up, or when the user asks you to gather their input. " +
-	"If a reasonable, reversible assumption resolves the ambiguity, make it and continue. " +
+	harness.ClarificationGuidance + " " +
 	"To ask, end your turn with exactly one block, as the very last thing in your message:\n" +
 	clarificationOpen + "\n<your question>\n" + clarificationClose + "\n" +
 	"You may explain the situation before the block, but write nothing after it, use the block only once, " +

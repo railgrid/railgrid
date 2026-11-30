@@ -31,8 +31,7 @@ import (
 )
 
 const clarificationPreamble = "Runner protocol: when asking the user a question that needs a reply, call request_user_input instead of asking in a chat message. " +
-	"Ask when the answer materially affects the work and you cannot infer or look it up, or when the user asks you to gather their input. " +
-	"If a reasonable, reversible assumption resolves the ambiguity, make it and continue.\n\nTask:\n"
+	harness.ClarificationGuidance + "\n\nTask:\n"
 
 const (
 	maxClarificationPayload   = 64 << 10

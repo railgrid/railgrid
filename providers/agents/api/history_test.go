@@ -207,18 +207,22 @@ func TestToolResultPersistenceFailureStopsRunBeforeNextToolAndModel(t *testing.T
 
 func TestModelTurnReceivesAskGuidanceWhenToolIsAvailable(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		trigger   string
-		families  []string
-		wantCount int
+		name             string
+		trigger          string
+		families         []string
+		workspaceDefault bool
+		wantCount        int
 	}{
-		{name: "attended chat", trigger: agentsv1alpha1.RunTriggerChat, wantCount: 1},
-		{name: "attended chat without core tools", trigger: agentsv1alpha1.RunTriggerChat, families: []string{"web"}},
-		{name: "scheduled run", trigger: agentsv1alpha1.RunTriggerSchedule},
+		{name: "attended chat", trigger: agentsv1alpha1.RunTriggerChat, workspaceDefault: true, wantCount: 1},
+		{name: "attended chat without core tools", trigger: agentsv1alpha1.RunTriggerChat, families: []string{"web"}, workspaceDefault: true},
+		{name: "scheduled workspace assistant", trigger: agentsv1alpha1.RunTriggerSchedule, workspaceDefault: true},
+		{name: "scheduled agent with inbox ask", trigger: agentsv1alpha1.RunTriggerSchedule, wantCount: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newCompactFixture(t, 0, 0, "gpt-4o")
-			f.agent.Annotations = map[string]string{agentsv1alpha1.WorkspaceDefaultAnnotation: "true"}
+			if tc.workspaceDefault {
+				f.agent.Annotations = map[string]string{agentsv1alpha1.WorkspaceDefaultAnnotation: "true"}
+			}
 			f.agent.Spec.Tools.Interactive.Families = tc.families
 			run := f.run()
 			run.CR = fakeCR{}

@@ -18,6 +18,10 @@ package harness
 
 import "strings"
 
+// ClarificationGuidance tells agents when to ask the user for input.
+const ClarificationGuidance = "Ask when the answer materially affects the work and you cannot infer or look it up, or when the user asks you to gather their input. " +
+	"If a reasonable, reversible assumption resolves the ambiguity, make it and continue."
+
 // The clarification block: how a harness says it has stopped to ask a human
 // something. An adapter teaches its model the convention and parses the block
 // back out; a CONSUMER needs the same two strings to take them out of the text

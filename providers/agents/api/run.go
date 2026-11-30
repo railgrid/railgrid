@@ -2096,9 +2096,7 @@ func memoryNoteLimit(agent *agentsv1alpha1.Agent) int {
 	return 20
 }
 
-const askGuidance = "When asking the user a question that needs a reply, call the ask tool instead of asking in a chat message. " +
-	"Ask when the answer materially affects the work and you cannot infer or look it up, or when the user asks you to gather their input. " +
-	"If a reasonable, reversible assumption resolves the ambiguity, make it and continue."
+const askGuidance = "Use the ask tool for questions that need a reply from the user. " + runnerharness.ClarificationGuidance
 
 // hasToolNamed reports whether the assembled toolset contains a tool.
 func hasToolNamed(ts []backend.Tool, name string) bool {
