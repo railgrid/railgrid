@@ -230,6 +230,19 @@ func TestRunEnablesDefaultModeRequestUserInputForStartAndResume(t *testing.T) {
 			if !found {
 				t.Fatalf("app-server args = %v, missing default-mode request-user-input enablement", args)
 			}
+			requests := readJSONLines(t, filepath.Join(filepath.Dir(binary), "requests"))
+			for _, request := range requests {
+				if request["method"] == "turn/start" {
+					params := request["params"].(map[string]any)
+					input := params["input"].([]any)[0].(map[string]any)
+					prompt := input["text"].(string)
+					if !strings.Contains(prompt, "call request_user_input") || !strings.HasSuffix(prompt, "continue the approved work") {
+						t.Fatalf("turn prompt lacks question guidance or the original task: %q", prompt)
+					}
+					return
+				}
+			}
+			t.Fatal("missing turn/start request")
 		})
 	}
 }

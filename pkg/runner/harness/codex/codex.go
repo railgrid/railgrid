@@ -530,7 +530,7 @@ func (a *Adapter) turnStartParams(launch harness.Launch, sessionID string) map[s
 		"cwd":            launch.Workdir,
 		"input": []map[string]string{{
 			"type": "text",
-			"text": launch.Instructions,
+			"text": clarificationPreamble + launch.Instructions,
 		}},
 		"sandboxPolicy": map[string]any{
 			"networkAccess": a.cfg.networkAccess,

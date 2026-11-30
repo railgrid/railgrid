@@ -1018,6 +1018,9 @@ func (s *Server) runTurn(ctx context.Context, run taskRun, cont *continuation) (
 		if aerr != nil {
 			return s.failBeforeStart(ctx, scope, run, sessionID, time.Time{}, fmt.Errorf("assemble agent history: %w", aerr))
 		}
+		if hasToolNamed(toolset, "ask") {
+			msgs = slices.Insert(msgs, 0, backend.Message{Role: backend.RoleSystem, Content: askGuidance})
+		}
 		if !agent.Spec.HarnessBacked() {
 			for _, guidance := range []string{skillGuidance, agentSkillCatalogPrompt(skillSnapshot)} {
 				if strings.TrimSpace(guidance) != "" {
@@ -2093,9 +2096,10 @@ func memoryNoteLimit(agent *agentsv1alpha1.Agent) int {
 	return 20
 }
 
-// assembleTurnCtx builds the message list (system prompt + recent history +
-// task) using a context rather than an *http.Request, so background callers
-// (scheduler) can reuse it.
+const askGuidance = "When asking the user a question that needs a reply, call the ask tool instead of asking in a chat message. " +
+	"Ask when the answer materially affects the work and you cannot infer or look it up, or when the user asks you to gather their input. " +
+	"If a reasonable, reversible assumption resolves the ambiguity, make it and continue."
+
 // hasToolNamed reports whether the assembled toolset contains a tool.
 func hasToolNamed(ts []backend.Tool, name string) bool {
 	for _, t := range ts {
@@ -2140,6 +2144,7 @@ func refreshAgentSkillCatalog(checkpoint *engine.Checkpoint, prompt string) {
 	}
 }
 
+// assembleTurnCtx builds the system messages, recent history and task.
 func (s *Server) assembleTurnCtx(ctx context.Context, run taskRun, sessionID, mcpInstructions string, fanOut bool) ([]backend.Message, error) {
 	scope, agent, task, trigger := run.Scope, run.Agent, run.Task, run.Trigger
 	var msgs []backend.Message

@@ -10,6 +10,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -17,8 +18,38 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	agentsv1alpha1 "github.com/railgrid/provider-agents/apis/v1alpha1"
+	"github.com/railgrid/provider-agents/backend"
 	"github.com/railgrid/provider-agents/tools"
 )
+
+func TestWorkspaceDefaultAgentCanAskInChat(t *testing.T) {
+	s := &Server{}
+	agent := &agentsv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{
+		Name: "workspace-assistant", Annotations: map[string]string{agentsv1alpha1.WorkspaceDefaultAnnotation: "true"},
+	}}
+	for _, trigger := range []string{agentsv1alpha1.RunTriggerChat, agentsv1alpha1.RunTriggerSchedule} {
+		t.Run(trigger, func(t *testing.T) {
+			ctx := t.Context()
+			toolset, _, closeTools := s.buildToolset(ctx, tools.Deps{Agent: agent, CR: fakeCR{}}, taskRun{Agent: agent, Trigger: trigger})
+			defer closeTools()
+			index := slices.IndexFunc(toolset, func(tool backend.Tool) bool { return tool.Name == "ask" })
+			if trigger != agentsv1alpha1.RunTriggerChat {
+				if index >= 0 {
+					t.Fatal("ask is available outside chat")
+				}
+				return
+			}
+			if index < 0 {
+				t.Fatal("ask is missing from the workspace assistant's chat tools")
+			}
+			_, err := toolset[index].ExecRich(ctx, `{"question":"Which workspace?"}`)
+			gate, ok := errors.AsType[*backend.GateError](err)
+			if !ok || gate.Question != "Which workspace?" {
+				t.Fatalf("ask returned %v, want a clarification gate", err)
+			}
+		})
+	}
+}
 
 // fakeCR implements tools.CRAccess for the toolset-expansion test; only
 // GetToolset is exercised.
