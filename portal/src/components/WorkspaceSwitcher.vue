@@ -22,6 +22,7 @@ import {
   AlertCircle,
   Check,
   ChevronDown,
+  ChevronsUpDown,
   FolderTree,
   Loader2,
   RefreshCw,
@@ -33,7 +34,7 @@ import { isWorkspaceAvailable, isWorkspaceUsable, useTenantStore, type Workspace
 import CreateWorkspaceDialog from './CreateWorkspaceDialog.vue'
 
 const props = withDefaults(defineProps<{
-  variant?: 'sidebar' | 'horizontal' | 'compact'
+  variant?: 'sidebar' | 'header' | 'horizontal' | 'compact'
 }>(), {
   variant: 'sidebar',
 })
@@ -402,7 +403,7 @@ onMounted(() => { void ensureContextLoaded() })
 <template>
   <div
     :class="[
-      variant === 'sidebar' ? 'w-full px-1' : 'shrink-0',
+      variant === 'sidebar' ? 'w-full px-1' : variant === 'header' ? 'w-full min-w-0' : 'shrink-0',
       variant === 'compact' ? 'flex justify-center' : '',
     ]"
   >
@@ -414,7 +415,7 @@ onMounted(() => { void ensureContextLoaded() })
       type="button"
       class="workspace-switcher-trigger group relative flex min-w-0 items-center rounded-md border-0 bg-transparent text-left text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       :class="[
-        variant === 'sidebar' ? 'w-full justify-start gap-2 px-2 py-1.5' : '',
+        variant === 'sidebar' || variant === 'header' ? 'w-full justify-start gap-2 px-2 py-1' : '',
         variant === 'horizontal' ? 'max-w-44 justify-start gap-1.5 px-1.5 py-1' : '',
         variant === 'compact' ? 'workspace-switcher-trigger--compact h-8 w-8 p-0' : '',
         open ? 'bg-accent-subtle text-accent' : '',
@@ -426,7 +427,7 @@ onMounted(() => { void ensureContextLoaded() })
       :title="variant === 'compact' ? workspaceTriggerLabel : undefined"
       @click="toggle"
     >
-      <span class="relative flex h-5 w-5 shrink-0 items-center justify-center text-current">
+      <span v-if="variant !== 'header'" class="relative flex h-5 w-5 shrink-0 items-center justify-center text-current">
         <FolderTree class="h-3 w-3" :stroke-width="1.75" aria-hidden="true" />
         <span
           v-if="workspaceReady"
@@ -448,14 +449,32 @@ onMounted(() => { void ensureContextLoaded() })
           {{ orgContextLabel }}
         </span>
       </span>
-      <span v-else-if="variant === 'sidebar'" class="min-w-0 flex-1">
-        <span class="block truncate font-mono text-[11px] text-text-primary" :title="workspaceLabel">{{ workspaceLabel }}</span>
-        <span class="mt-0.5 block truncate text-[10px] text-text-secondary">
+      <span v-else-if="variant === 'sidebar' || variant === 'header'" class="min-w-0 flex-1">
+        <span class="flex items-center gap-1.5">
+          <span
+            v-if="variant === 'header' && workspaceReady"
+            class="h-1.5 w-1.5 shrink-0 rounded-full bg-success"
+            aria-hidden="true"
+          />
+          <span
+            v-else-if="variant === 'header' && workspaceTriggerWarning"
+            class="h-1.5 w-1.5 shrink-0 rounded-full bg-warning"
+            aria-hidden="true"
+          />
+          <span class="block truncate font-mono text-[11px] font-semibold text-text-primary" :title="workspaceLabel">{{ workspaceLabel }}</span>
+        </span>
+        <span class="block truncate font-mono text-[10px] text-text-secondary">
           {{ orgContextLabel }}
         </span>
       </span>
+      <ChevronsUpDown
+        v-if="variant === 'header'"
+        class="h-3.5 w-3.5 shrink-0 text-text-secondary"
+        :stroke-width="1.75"
+        aria-hidden="true"
+      />
       <ChevronDown
-        v-if="variant !== 'compact'"
+        v-else-if="variant !== 'compact'"
         class="h-3 w-3 shrink-0 text-text-secondary transition-transform"
         :class="open ? 'rotate-180' : ''"
         :stroke-width="1.75"

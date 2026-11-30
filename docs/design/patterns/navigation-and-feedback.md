@@ -12,13 +12,16 @@ text-derived.
 Shell/sidebar idle items are muted text on nothing. An active shell item is
 accent text on `accent-subtle` with a `0 0 14px` nav glow. Provider route tabs
 are the separate [PortalKit tabs](../components/tabs.md) pattern and never glow
-or shadow. Section headers are 9px mono uppercase with a trailing hairline.
+or shadow. Expanded sidebar section headers are 10px mono uppercase labels.
 
-The sidebar is a 56px icon rail by default. Labels are a click away through a
-persisted browser toggle; collapsed rows are centered icon-only controls with a
-native `title`; category groups collapse to hairline rules. Sub-navigation,
-tenant chip, and theme switch appear only when expanded; expanded width is
-208px.
+The sidebar is a 56px icon rail by default. Hovering the unpinned desktop rail
+temporarily expands it as a 240px overlay without shifting the content canvas
+(locking open while quick search or a footer/workspace popover is active), and
+the persisted browser toggle pins it open or collapses it. Collapsed rows are
+centered icon-only controls with a native `title`; category groups collapse to
+hairline rules. Quick search (`⌘K`), sub-navigation, workspace switcher details,
+and full account trigger labels appear when expanded; the `Account & access`
+flyout remains reachable from both collapsed and expanded states.
 
 Chat bubbles may use the sanctioned 12–14px soft radius: counterpart bubbles
 use `surface-overlay`, user bubbles `accent-subtle`, and neither glows. Empty
