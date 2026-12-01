@@ -912,7 +912,7 @@ spec:
       url: "http://localhost:8083"
       indexPath: "/"
       children:
-        - displayName: Connections
+        - displayName: Git connections
           builtinRoute: connections
         - displayName: Repositories
           builtinRoute: repositories

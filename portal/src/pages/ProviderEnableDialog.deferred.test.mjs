@@ -701,7 +701,7 @@ test('ProvidersPage restores Self-Hosting navigation and normalizes legacy manag
 
   caller.orgProviderStore.supported = true
   caller.orgProviderStore.loaded = true
-  caller.orgProviderStore.items = [{ name: 'kuery', displayName: 'Kuery' }]
+  caller.orgProviderStore.items = [{ name: 'kuery', displayName: 'Fleet search' }]
   caller.orgProviderStore.byName = { kuery: caller.orgProviderStore.items[0] }
   caller.inventoryScope.value = caller.currentTenantScope.value
   let instructionReads = 0
@@ -862,12 +862,12 @@ test('ProvidersPage waits for a fresh organization inventory before choosing ins
   caller.orgProviderStore.items = []
   caller.orgProviderStore.byName = {}
   caller.providerStore.loaded = true
-  caller.providerStore.selfHostable = [{ name: 'kuery', displayName: 'Kuery' }]
+  caller.providerStore.selfHostable = [{ name: 'kuery', displayName: 'Fleet search' }]
 
   const pending = deferred()
   caller.orgProviderStore.load = async () => {
     await pending.promise
-    caller.orgProviderStore.items = [{ name: 'kuery', displayName: 'Kuery', registered: true, ready: false }]
+    caller.orgProviderStore.items = [{ name: 'kuery', displayName: 'Fleet search', registered: true, ready: false }]
     caller.orgProviderStore.byName = { kuery: caller.orgProviderStore.items[0] }
     caller.orgProviderStore.loaded = true
     return true
@@ -897,14 +897,14 @@ test('ProvidersPage waits for a fresh organization inventory before choosing ins
 test('ProvidersPage keeps routed install mounted during same-scope readiness polling', () => {
   const caller = callers[0]
   caller.resetRoute()
-  const provider = { name: 'kuery', displayName: 'Kuery', registered: true, ready: false }
+  const provider = { name: 'kuery', displayName: 'Fleet search', registered: true, ready: false }
   caller.orgProviderStore.supported = true
   caller.orgProviderStore.loaded = true
   caller.orgProviderStore.loading = false
   caller.orgProviderStore.items = [provider]
   caller.orgProviderStore.byName = { kuery: provider }
   caller.providerStore.loaded = true
-  caller.providerStore.selfHostable = [{ name: 'kuery', displayName: 'Kuery' }]
+  caller.providerStore.selfHostable = [{ name: 'kuery', displayName: 'Fleet search' }]
   caller.inventoryScope.value = caller.currentTenantScope.value
   caller.route.query = { tab: 'self-hosting', install: 'kuery' }
 
@@ -945,10 +945,10 @@ test('ProvidersPage clears malformed, unknown, and old-scope route state safely'
 
   caller.resetRoute()
   caller.orgProviderStore.loaded = true
-  caller.orgProviderStore.items = [{ name: 'kuery', displayName: 'Kuery', registered: true, ready: false }]
+  caller.orgProviderStore.items = [{ name: 'kuery', displayName: 'Fleet search', registered: true, ready: false }]
   caller.orgProviderStore.byName = { kuery: caller.orgProviderStore.items[0] }
   caller.providerStore.loaded = true
-  caller.providerStore.selfHostable = [{ name: 'kuery', displayName: 'Kuery' }]
+  caller.providerStore.selfHostable = [{ name: 'kuery', displayName: 'Fleet search' }]
   caller.inventoryScope.value = caller.currentTenantScope.value
   caller.route.query = { tab: 'self-hosting', install: 'kuery', manual: '1' }
   assert.equal(caller.installProvider.value.resume, true)
@@ -987,8 +987,8 @@ test('ProvidersPage classifies a fresh manual deep link as review without page-s
   caller.orgProviderStore.items = []
   caller.orgProviderStore.byName = {}
   caller.providerStore.loaded = true
-  caller.providerStore.selfHostable = [{ name: 'kuery', displayName: 'Kuery' }]
-  caller.providerStore.byName = name => name === 'kuery' ? { name, displayName: 'Kuery' } : null
+  caller.providerStore.selfHostable = [{ name: 'kuery', displayName: 'Fleet search' }]
+  caller.providerStore.byName = name => name === 'kuery' ? { name, displayName: 'Fleet search' } : null
   caller.inventoryScope.value = caller.currentTenantScope.value
   caller.route.query = { tab: 'self-hosting', install: 'kuery', manual: '1' }
   let registrations = 0
@@ -1001,7 +1001,7 @@ test('ProvidersPage classifies a fresh manual deep link as review without page-s
   assert.deepEqual(caller.route.query, { tab: 'self-hosting', install: 'kuery' })
   assert.deepEqual(caller.installProvider.value, {
     name: 'kuery',
-    displayName: 'Kuery',
+    displayName: 'Fleet search',
     resume: false,
     manual: false,
     requiredValues: undefined,

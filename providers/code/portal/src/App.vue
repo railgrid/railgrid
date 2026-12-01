@@ -135,7 +135,7 @@ watch(
 const hasTenant = computed(() => !!props.ctx?.tenant)
 
 const tabs = [
-  { id: 'connections', label: 'Connections', icon: Plug },
+  { id: 'connections', label: 'Git connections', icon: Plug },
   { id: 'repositories', label: 'Repositories', icon: GitBranch },
   { id: 'packages', label: 'Packages', icon: Package },
 ] as const

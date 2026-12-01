@@ -465,7 +465,7 @@ onBeforeUnmount(() => {
   <component
     :is="agent ? AIWorkbenchPane : ResourcePage"
     :class="agent ? 'agents-runs-pane' : 'agents-panel agents-activity-panel'"
-    :title="agent ? 'Runs' : 'Activity'"
+    title="Runs"
     :variant="agent ? undefined : 'collection'"
     :subtitle="agent ? undefined : 'Run history, requests for review, and usage.'"
     :description="agent ? 'Run history and actions waiting for your review.' : undefined"

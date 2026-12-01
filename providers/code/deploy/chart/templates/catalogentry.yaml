@@ -921,7 +921,7 @@ data:
           url: "http://{{ include "code.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}"
           indexPath: "/"
           children:
-            - displayName: Connections
+            - displayName: Git connections
               builtinRoute: connections
             - displayName: Repositories
               builtinRoute: repositories

@@ -25,7 +25,7 @@ data:
     metadata:
       name: kuery
     spec:
-      displayName: "Kuery"
+      displayName: "Fleet search"
       description: "Fleet-wide object search, relationships, and impact analysis across connected edge clusters."
       vendor: "railgrid"
       version: {{ .Chart.AppVersion | quote }}

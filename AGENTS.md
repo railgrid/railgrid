@@ -688,7 +688,13 @@ cannot capture a platform provider's proxy or heartbeat route by name. See
 
 1. Scaffold from `providers/quickstart/` (closest minimal example).
 2. Define APIs under `apis/v1alpha1/`; regenerate deepcopy.
-3. Write `manifest.yaml` (CatalogEntry): displayName, `spec.serving.ui`/
+3. Write `manifest.yaml` (CatalogEntry): displayName (follow product naming
+   rules: name what people work with rather than internal/code names, keep
+   display names and sub-page labels unique across the sidebar and distinct
+   from platform words like Home/Inbox/Activity/Add-ons/Settings/AI models,
+   prefer one or two words with plural noun sub-pages, and never rename
+   `metadata.name`, `builtinRoute`, routes, API groups, or kinds when
+   relabeling), `spec.serving.ui`/
    `.backend` URLs with `healthPath: /readyz`, `spec.export.name`,
    `spec.requires`, **and every verb the backend serves** under
    `spec.export.resources[].verbs` (or that resource's `actions`). No

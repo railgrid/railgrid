@@ -130,7 +130,7 @@ const tabs = computed<PortalTabItem[]>(() => {
   storeRevision.value
   return [
     { id: 'agents', label: 'Agents', icon: Bot, count: store.value.agents.data.length || undefined },
-    { id: 'activity', label: 'Activity', icon: Gauge, count: store.value.pendingInbox().length || undefined },
+    { id: 'activity', label: 'Runs', icon: Gauge, count: store.value.pendingInbox().length || undefined },
     { id: 'setup', label: 'Setup', icon: Settings },
   ]
 })

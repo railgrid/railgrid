@@ -507,3 +507,17 @@ test('provider status refresh is a same-scope catalog read with a distinct recov
   retryCatalog()
   assert.deepEqual(calls, ['org-a', 'bindings'])
 })
+
+test('ProviderFrame header hides Ready badge and moves name/version into Details disclosure', () => {
+  const headerStart = source.indexOf('<header v-if="catalogSettled && entry && !isFullBleedProvider"')
+  const headerEnd = source.indexOf('</header>', headerStart)
+  assert.ok(headerStart >= 0 && headerEnd > headerStart)
+  const header = source.slice(headerStart, headerEnd)
+
+  assert.match(header, /<h1[^>]*>[\s\S]*\{\{\s*entry\.displayName\s*\}\}[\s\S]*<\/h1>/)
+  assert.match(header, /<StatusBadge\s+v-if="showProviderReadinessBadge"/)
+  assert.match(source, /const showProviderReadinessBadge = computed\(\(\) => bindingUnavailable\.value \|\| !entry\.value\?\.ready\)/)
+  assert.match(header, /<details[\s\S]*<summary[^>]*>[\s\S]*Details[\s\S]*<\/summary>[\s\S]*\{\{\s*entry\.name\s*\}\}[\s\S]*\{\{\s*entry\.version\s*\}\}[\s\S]*<\/details>/)
+  assert.doesNotMatch(header.replace(/<details[\s\S]*<\/details>/, ''), /entry\.name/)
+  assert.doesNotMatch(header.replace(/<details[\s\S]*<\/details>/, ''), /entry\.version/)
+})

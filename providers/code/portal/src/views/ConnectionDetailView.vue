@@ -268,7 +268,7 @@ onUnmounted(() => {
 <template>
   <div ref="detailRoot" class="connection-detail">
     <ResourceBackLink class="connection-detail__back" :href="portalHref('/ui/providers/code/connections')" @back="emit('back')">
-      Connections
+      Git connections
     </ResourceBackLink>
 
     <div class="connection-detail__resource">

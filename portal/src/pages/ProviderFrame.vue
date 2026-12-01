@@ -119,6 +119,7 @@ const providerReadinessTone = computed(() => {
   if (entry.value?.readinessReason === 'BackendUnhealthy') return 'warning'
   return 'muted'
 })
+const showProviderReadinessBadge = computed(() => bindingUnavailable.value || !entry.value?.ready)
 const catalogSettled = computed(() =>
   providers.loaded && !providers.loading && !providers.error && providers.catalogOrgUUID === tenant.orgUUID,
 )
@@ -680,16 +681,21 @@ onBeforeUnmount(() => {
           <Puzzle v-else class="h-4 w-4 text-text-muted" :stroke-width="1.75" />
         </div>
         <div class="min-w-0 flex-1">
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2">
             <h1 ref="providerHeading" tabindex="-1" class="truncate text-base font-semibold text-text-primary">
               {{ entry.displayName }}
             </h1>
-            <StatusBadge :status="providerReadinessLabel" :tone="providerReadinessTone" />
+            <StatusBadge v-if="showProviderReadinessBadge" :status="providerReadinessLabel" :tone="providerReadinessTone" />
           </div>
-          <p class="mt-0.5 truncate font-mono text-[10px] text-text-muted">
-            {{ entry.name }}<span v-if="entry.version"> · {{ entry.version }}</span>
-          </p>
         </div>
+        <details class="text-xs text-text-muted">
+          <summary class="cursor-pointer select-none rounded px-2 py-1 text-[11px] font-medium text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary">
+            Details
+          </summary>
+          <div class="mt-1 rounded-md border border-border-subtle bg-surface-raised px-2.5 py-1.5 font-mono text-[11px] text-text-secondary">
+            <span>{{ entry.name }}</span><span v-if="entry.version"> · {{ entry.version }}</span>
+          </div>
+        </details>
       </header>
 
       <InlineNotification v-if="catalogError" tone="error" title="Failed to load provider catalog"

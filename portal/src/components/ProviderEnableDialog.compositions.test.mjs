@@ -118,7 +118,7 @@ test('the consent text says what the provider will do, and read-only says read',
 })
 
 test('a provider that declares no composition offers none', async () => {
-  const d = await loadDialog({ provider: { name: 'kuery', displayName: 'Kuery', requires: [] }, orgRole: 'admin', workspaceRole: 'admin' })
+  const d = await loadDialog({ provider: { name: 'kuery', displayName: 'Fleet search', requires: [] }, orgRole: 'admin', workspaceRole: 'admin' })
   assert.deepEqual(d.compositions.value, [])
   d.onConfirm()
   assert.deepEqual(d.emitted.at(-1)[3], [])

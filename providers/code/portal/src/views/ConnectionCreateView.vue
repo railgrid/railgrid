@@ -341,7 +341,7 @@ watch(contextGeneration, () => {
 <template>
   <section class="page k-create-page">
     <button class="k-btn k-btn--ghost k-back-action" type="button" :disabled="submitting" @click="cancel">
-      <ArrowLeft :size="14" aria-hidden="true" /> Connections
+      <ArrowLeft :size="14" aria-hidden="true" /> Git connections
     </button>
     <header class="k-create-header">
       <h2 ref="heading" class="k-create-title" tabindex="-1">{{ pageTitle }}</h2>

@@ -113,7 +113,7 @@ describe('public Agents shell routing', () => {
     element.store!.dispatchEvent(new Event('change'))
     await settleVue()
     const nav = element.querySelector('[aria-label="Agents provider sections"]')!
-    expect([...nav.querySelectorAll('.k-tab__label')].map(text)).toEqual(['Agents', 'Activity', 'Setup'])
+    expect([...nav.querySelectorAll('.k-tab__label')].map(text)).toEqual(['Agents', 'Runs', 'Setup'])
     expect(text(nav.querySelector('[data-k-tab-id="activity"] .k-tab__count'))).toBe('1')
     nav.querySelector<HTMLButtonElement>('[data-k-tab-id="setup"]')!.click()
     await settleVue()

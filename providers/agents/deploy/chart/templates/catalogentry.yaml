@@ -437,7 +437,7 @@ spec:
       # micro-frontend maps it onto its own route in portal/src/router.ts
       # (routeForSubPath).
       children:
-        - displayName: Activity
+        - displayName: Runs
           builtinRoute: activity
     backend:
       # The hub backend proxy forwards /services/providers/agents/* here for the
