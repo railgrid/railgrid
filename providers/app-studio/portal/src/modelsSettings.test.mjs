@@ -593,8 +593,8 @@ test('uses an explicit empty state before opening the model form', async () => {
   const settings = { provider: 'openai-compatible', baseURL: '', model: '', configured: false, models: [] }
   const html = await render({ settings, connectionsLoaded: true })
 
-  assert.match(html, /Connect a provider to add models/)
-  assert.match(html, />Connect provider/)
+  assert.match(html, /Add an AI account to add models/)
+  assert.match(html, />Add AI account/)
   assert.doesNotMatch(html, /aria-label="Model binding form"/)
 })
 
@@ -627,7 +627,7 @@ test('usage route renders its own section even without configured models', async
     assert.match(html, /data-k-tab-id="usage"[^>]*aria-current="page"/)
     assert.match(html, /aria-label="Usage and cost"/)
     assert.match(html, /Usage reporting isn’t available yet/)
-    assert.doesNotMatch(html, /No models configured|aria-label="Edit Main model"|>Add model<|>Connect provider</)
+    assert.doesNotMatch(html, /No models configured|aria-label="Edit Main model"|>Add model<|>Add AI account</)
   }
 
 })
@@ -646,7 +646,7 @@ test('route-owned model creation keeps the collection out of the form surface', 
   })
 
   assert.match(html, /aria-label="Model binding form"/)
-  assert.match(html, /Saved provider connection/)
+  assert.match(html, /Saved AI account/)
   assert.doesNotMatch(html, /aria-label="Edit GPT High"/)
   assert.doesNotMatch(html, />Add model<\/button>/)
 })
@@ -661,7 +661,7 @@ test('route-owned model creation keeps the form actionable when settings load fa
   assert.match(html, /Could not load model settings\./)
   assert.match(html, />Retry</)
   assert.match(html, /aria-label="Model binding form"/)
-  assert.match(html, /Saved provider connection/)
+  assert.match(html, /Saved AI account/)
   assert.doesNotMatch(html, />New model</)
   assert.doesNotMatch(html, /No models configured/)
 })
@@ -680,9 +680,9 @@ test('legacy model editing uses the shared binding flow and requires connection 
     },
   })
   assert.match(html, /aria-label="Model binding form"/)
-  assert.match(html, /This model uses a legacy direct credential\. Select a saved provider connection to migrate it/)
-  assert.match(html, /Saved provider connection/)
-  assert.match(html, /No provider connections are saved yet\.[\s\S]*Connect a provider/)
+  assert.match(html, /This model uses a legacy direct credential\. Select a saved AI account to migrate it/)
+  assert.match(html, /Saved AI account/)
+  assert.match(html, /No AI accounts are saved yet\.[\s\S]*Add an AI account/)
   assert.match(html, />Verify &amp; migrate<\/button>/)
   assert.match(html, /claude-haiku-4-5/)
   assert.doesNotMatch(html, /ModelConnectionForm|legacy-model-connection|model-credential|API endpoint/)
@@ -808,9 +808,9 @@ test('provider detours preserve the original Models or project route and the mod
 
   assert.match(app, /if \(!modelsReturnRoute\.value && isProviderConnectionsRoute\.value\) modelsReturnRoute\.value = MODEL_PROVIDER_CONNECTIONS_ROUTE/)
   assert.match(settings, /Need another provider\? <button[^>]*@click="startProviderDetour"/)
-  assert.match(settings, /No provider connections are saved yet\.[\s\S]*@click="startProviderDetour"/)
-  assert.match(settings, /This model uses a legacy direct credential\. Select a saved provider connection to migrate it/)
-  assert.match(settings, /No provider connections are saved yet\.[\s\S]*@click="startProviderDetour"/)
+  assert.match(settings, /No AI accounts are saved yet\.[\s\S]*@click="startProviderDetour"/)
+  assert.match(settings, /This model uses a legacy direct credential\. Select a saved AI account to migrate it/)
+  assert.match(settings, /No AI accounts are saved yet\.[\s\S]*@click="startProviderDetour"/)
   assert.match(settings, /@click="addModelFor\(connectionFromTableRow\(row\)\)"/)
   assert.doesNotMatch(settings, /Dismiss provider connected message/)
   assert.match(app, /@continue-model-with-provider="continueModelWithProvider"/)
@@ -823,9 +823,9 @@ test('keeps the provider detour link visible beneath an existing model binding s
     connectionRef: savedConnection.name,
     connections: [savedConnection],
   })
-  assert.match(html, /Saved provider connection/)
+  assert.match(html, /Saved AI account/)
   assert.match(html, /Need another provider\?/)
-  assert.match(html, />Connect provider<\/button>/)
+  assert.match(html, />Add AI account<\/button>/)
 })
 
 test('combines models and provider connections and keeps a focused provider-first form', async () => {
@@ -841,9 +841,9 @@ test('combines models and provider connections and keeps a focused provider-firs
 
   assert.match(html, /data-k-tab-id="models"[^>]*aria-current="page"/)
   assert.doesNotMatch(html, /data-k-tab-id="connections"/)
-  assert.match(html, /aria-label="Models"[\s\S]*OpenAI main[\s\S]*aria-label="Provider connections"/)
+  assert.match(html, /aria-label="Models"[\s\S]*OpenAI main[\s\S]*aria-label="AI accounts"/)
   assert.match(html, /aria-label="Create"/)
-  assert.match(html, /aria-label="Delete provider connection OpenAI main"[^>]*disabled/)
+  assert.match(html, /aria-label="Delete AI account OpenAI main"[^>]*disabled/)
   const source = await readFile(new URL('./ModelsSettings.vue', import.meta.url), 'utf8')
   const start = source.indexOf('<template v-else-if="connectionEditorOpen">')
   const end = source.indexOf('<template v-else-if="!editorOpen && !creationRoute">', start)

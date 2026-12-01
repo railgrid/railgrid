@@ -400,7 +400,7 @@ describe('Add model from a saved provider connection', () => {
     const selector = view.element.querySelector<HTMLSelectElement>('#saved-provider-connection')!
     expect([...selector.options].map(option => option.value)).toEqual(['', 'account'])
     const link = view.element.querySelector<HTMLAnchorElement>('a[href="#/create/model"]')!
-    expect(link.textContent).toBe('Connect provider')
+    expect(link.textContent).toBe('Add AI account')
     selector.value = 'account'; selector.dispatchEvent(new Event('change')); await settleVue()
     expect(view.element.querySelector('#model-credential')).toBeNull()
     await choose(view.element, 'second-model')
@@ -413,7 +413,7 @@ describe('Add model from a saved provider connection', () => {
   it('offers Connect provider when no saved connection exists', async () => {
     const openProvider = vi.fn()
     const view = await mountEditor({}, { selectConnection: true, onConnectProvider: openProvider })
-    expect(view.element.textContent).toContain('No saved provider connections yet')
+    expect(view.element.textContent).toContain('No saved AI accounts yet')
     expect(view.element.querySelector('#model-credential')).toBeNull()
     view.element.querySelector<HTMLAnchorElement>('a[href="#/create/model"]')!.click(); await settleVue()
     expect(openProvider).toHaveBeenCalledOnce()

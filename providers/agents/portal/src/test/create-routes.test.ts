@@ -786,7 +786,7 @@ describe('route-owned creation surfaces', () => {
     const el = await mount<Models>('agents-models', { store, api, routeOwned: true, createRoute: true })
     expect(el.querySelector('.k-create-page')).not.toBeNull()
     expect(el.querySelectorAll('.k-back-action')).toHaveLength(1)
-    expect(el.querySelector('.k-create-header .k-create-title')?.textContent).toContain('Connect provider')
+    expect(el.querySelector('.k-create-header .k-create-title')?.textContent).toContain('Add AI account')
     expect(el.querySelector('.k-create-surface')).not.toBeNull()
     expect(el.querySelector('.k-model-grid')).toBeNull()
     const input = el.querySelector<HTMLInputElement>('[name="apiKey"]')!

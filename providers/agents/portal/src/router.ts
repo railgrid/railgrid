@@ -31,7 +31,7 @@ export type MenuKey = 'agents' | 'skills' | 'activity' | 'connections' | 'webhoo
 export type ModelsTab = 'models' | 'provider-connections' | 'workspace-assistant' | 'usage'
 export const MODELS_TABS: { id: ModelsTab; label: string }[] = [
   { id: 'models', label: 'Models' },
-  { id: 'provider-connections', label: 'Provider connections' },
+  { id: 'provider-connections', label: 'AI accounts' },
   { id: 'workspace-assistant', label: 'Workspace assistant' },
   { id: 'usage', label: 'Usage & cost' },
 ]

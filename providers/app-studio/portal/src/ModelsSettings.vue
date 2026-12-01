@@ -773,7 +773,7 @@ watch(
         <button v-if="!onboarding" type="button" class="k-btn k-btn--ghost k-back-action" :disabled="connectionBusy" @click="closeConnectionEditor"><ArrowLeft class="h-3.5 w-3.5" :stroke-width="1.75" /> Back to Models</button>
         <header v-if="!onboarding" class="k-create-header">
           <h1 ref="connectionHeadingRef" class="k-create-title" tabindex="-1">{{ connectionOriginal ? 'Edit provider connection' : 'Connect provider' }}</h1>
-          <p class="k-create-description">Save a provider credential once so multiple model configurations can reuse it.</p>
+          <p class="k-create-description">Save an AI account once so multiple model configurations can reuse it.</p>
         </header>
         <form class="k-create-surface k-create-surface--wide k-model-form agents-provider-connect" aria-label="Provider connection form" novalidate :aria-busy="connectionBusy" @submit.prevent="connectionStage === 'details' ? continueConnection() : saveProviderConnection()">
           <div class="k-create-body">
@@ -812,7 +812,7 @@ watch(
               <div class="mt-3">
                 <label for="provider-connection-name" class="k-model-form-field">Connection name (optional)
                 <input id="provider-connection-name" class="k-input" :value="connectionDisplayName" maxlength="100" placeholder="For example, OpenAI production" :disabled="connectionBusy" @input="connectionDisplayName = ($event.target as HTMLInputElement).value; connectionVerifiedFingerprint = ''">
-                <span class="k-model-form-hint">This label identifies the saved provider credential, not a model.</span>
+                <span class="k-model-form-hint">This label identifies the saved AI account, not a model.</span>
                 </label>
                 <p v-if="connectionPreset !== 'custom' && connectionCredentialMode !== 'service-account-json'" class="k-model-form-hint break-all">API endpoint <span class="font-mono">{{ connectionEndpoint }}</span></p>
               </div>
@@ -843,16 +843,16 @@ watch(
       <header class="k-resource-page__header">
         <div class="k-resource-page__heading">
           <h3 ref="availableModelsHeading" class="k-resource-page__title" tabindex="-1">Available models</h3>
-          <p class="k-resource-page__subtitle">Use models in projects. Each model shows its provider connection or direct credential.</p>
+          <p class="k-resource-page__subtitle">Use models in projects. Each model shows its AI account or direct credential.</p>
         </div>
         <div v-if="!showFirstRun" class="k-resource-page__actions">
           <ActionMenu label="Create" show-label :primary-menu="onboarding || !showFirstModel" :items="createActions" :disabled="saving || connectionsLoading" @select="selectCreateAction" />
         </div>
       </header>
 
-      <FirstRunGuide v-if="showFirstRun" title="Connect a provider to add models" description="Connect a provider once, then reuse it across models in App Studio." primary-label="Connect provider" :steps="onboarding ? [
-        { label: 'Connect a provider', description: 'Save a workspace credential.' },
-        { label: 'Add a model', description: 'Choose a model on the saved connection.' },
+      <FirstRunGuide v-if="showFirstRun" title="Add an AI account to add models" description="Add an AI account once, then reuse it across models in App Studio." primary-label="Add AI account" :steps="onboarding ? [
+        { label: 'Add an AI account', description: 'Save a workspace AI account.' },
+        { label: 'Add a model', description: 'Choose a model on the saved AI account.' },
         { label: 'Use it in projects', description: 'Select a model when creating or chatting.' },
       ] : []" @primary="openConnectionEditor()"><template #icon><Cpu :stroke-width="1.75" /></template></FirstRunGuide>
       <FirstRunGuide v-else-if="showFirstModel" title="Add a model" description="Choose a model from a connected provider to create projects and chat in App Studio." :steps="[]">
@@ -919,8 +919,8 @@ watch(
       <section class="k-resource-page k-resource-page--collection app-studio-provider-connections k-table-stack-actions" aria-labelledby="app-studio-provider-connections-title">
         <header class="k-resource-page__header">
           <div class="k-resource-page__heading">
-            <h3 id="app-studio-provider-connections-title" ref="providerConnectionsHeading" class="k-resource-page__title" tabindex="-1">Provider connections</h3>
-            <p class="k-resource-page__subtitle">Save provider credentials once and reuse them across models.</p>
+            <h3 id="app-studio-provider-connections-title" ref="providerConnectionsHeading" class="k-resource-page__title" tabindex="-1">AI accounts</h3>
+            <p class="k-resource-page__subtitle">Save AI accounts once and reuse them across models.</p>
           </div>
         </header>
         <InlineNotification v-if="pendingConnection" tone="warning" message="Provider changes are saved and waiting for revision space. Existing model bindings keep their previous configuration." action-label="Dismiss" @action="pendingConnection = null" />
@@ -934,7 +934,7 @@ watch(
           searchable
           search-placeholder="Search provider connections…"
           :search-keys="['name', 'endpoint', 'status']"
-          aria-label="Provider connections"
+          aria-label="AI accounts"
           :loaded="connectionsLoaded || connectionRows.length > 0"
           :loading="connectionsLoading"
           empty-text="No provider connections match your search."
@@ -947,10 +947,10 @@ watch(
           <template #status="{ row }"><StatusBadge :status="connectionTableText(row, 'status')" :tone="connectionTableTone(row)" /><p v-if="connectionTableText(row, 'statusMessage')" class="mt-1 max-w-[48ch] whitespace-normal text-[11px] leading-4 text-text-muted">{{ connectionTableText(row, 'statusMessage') }}</p></template>
           <template #actions="{ row }">
             <ResourceTableActionButton :icon="Plus" :label="`Add model using ${row.name}`" :disabled="saving || connectionBusy || modelLimitReached || connectionFromTableRow(row).deleting" @click="addModelFor(connectionFromTableRow(row))" />
-            <ResourceTableEditButton :label="`Edit provider connection ${row.name}`" :disabled="saving || connectionBusy || connectionFromTableRow(row).deleting" @click="openConnectionEditor(connectionFromTableRow(row))" />
+            <ResourceTableEditButton :label="`Edit AI account ${row.name}`" :disabled="saving || connectionBusy || connectionFromTableRow(row).deleting" @click="openConnectionEditor(connectionFromTableRow(row))" />
             <ResourceTableDeleteButton
-              :label="`Delete provider connection ${row.name}`"
-              :busy-label="`Deleting provider connection ${row.name}…`"
+              :label="`Delete AI account ${row.name}`"
+              :busy-label="`Deleting AI account ${row.name}…`"
               :busy="(deletingRow?.kind === 'connection' && deletingRow.id === connectionFromTableRow(row).name) || connectionFromTableRow(row).deleting"
               :disabled="saving || connectionBusy || connectionBindingCount(row) > 0"
               @click="emit('deleteConnection', connectionFromTableRow(row))"
@@ -958,8 +958,8 @@ watch(
           </template>
         </ResourceTable>
         <template v-else-if="connectionsLoaded && !connectionsError && !showFirstRun">
-          <p v-if="onboarding" class="text-[13px] text-text-muted">No provider connections</p>
-          <FirstRunGuide v-else title="No provider connections" description="Save a workspace credential to add models from a provider." primary-label="Connect provider" :steps="[]" @primary="openConnectionEditor()">
+          <p v-if="onboarding" class="text-[13px] text-text-muted">No AI accounts</p>
+          <FirstRunGuide v-else title="No AI accounts" description="Save an AI account to add models from a provider." primary-label="Add AI account" :steps="[]" @primary="openConnectionEditor()">
             <template #icon><Cpu :stroke-width="1.75" aria-hidden="true" /></template>
           </FirstRunGuide>
         </template>
@@ -980,17 +980,17 @@ watch(
               <button type="button" class="k-btn k-btn--ghost" :disabled="saving || testing" @click="startProviderDetour">Change</button>
             </div>
             <section :class="onboarding && selectedConnection && modelConnectionOptions.length === 1 ? 'sr-only' : 'agents-provider-connect__section'" :aria-hidden="onboarding && !!selectedConnection && modelConnectionOptions.length === 1 || undefined" :inert="onboarding && !!selectedConnection && modelConnectionOptions.length === 1 || undefined" aria-labelledby="binding-provider-heading">
-              <h2 id="binding-provider-heading" class="k-model-form-heading">Provider connection</h2>
-              <InlineNotification v-if="legacyEditing" tone="warning" message="This model uses a legacy direct credential. Select a saved provider connection to migrate it; its stable model ID, workspace default, and prior run history will be preserved." />
-              <label for="model-provider" class="k-model-form-field">Saved provider connection
-                <select id="model-provider" class="k-input" :value="connectionRef" :disabled="saving || testing || modelConnectionOptions.length === 0" @change="emit('selectConnection', ($event.target as HTMLSelectElement).value)"><option value="" disabled>Select a provider connection</option><option v-for="connection in modelConnectionOptions" :key="connection.name" :value="connection.name">{{ connection.displayName || connection.name }} · {{ providerOptions.find(option => option.value === providerPresetFor(connection.provider, connection.baseURL))?.label || 'OpenAI-compatible' }}</option></select>
+              <h2 id="binding-provider-heading" class="k-model-form-heading">AI account</h2>
+              <InlineNotification v-if="legacyEditing" tone="warning" message="This model uses a legacy direct credential. Select a saved AI account to migrate it; its stable model ID, workspace default, and prior run history will be preserved." />
+              <label for="model-provider" class="k-model-form-field">Saved AI account
+                <select id="model-provider" class="k-input" :value="connectionRef" :disabled="saving || testing || modelConnectionOptions.length === 0" @change="emit('selectConnection', ($event.target as HTMLSelectElement).value)"><option value="" disabled>Select an AI account</option><option v-for="connection in modelConnectionOptions" :key="connection.name" :value="connection.name">{{ connection.displayName || connection.name }} · {{ providerOptions.find(option => option.value === providerPresetFor(connection.provider, connection.baseURL))?.label || 'OpenAI-compatible' }}</option></select>
                 <span v-if="connectionRef && selectedConnection" class="k-model-form-hint">{{ selectedConnection.baseURL }}</span>
                 <span v-if="connectionRef && selectedConnection && !selectedConnectionSnapshotReady && !connectionStatusTimedOut" class="k-model-form-hint" role="status" aria-live="polite">{{ connectionStatusChecking ? 'Confirming the saved provider key version. Keep this page open while the workspace finishes updating.' : 'The saved provider key version still needs confirmation.' }}</span>
                 <span v-if="connectionRef && selectedConnection && !selectedConnectionSnapshotReady && connectionStatusTimedOut" class="k-model-form-hint" role="status" aria-live="polite">The saved provider key version is still updating. <button type="button" class="font-medium text-accent underline underline-offset-2" :disabled="connectionsLoading" @click="emit('retryConnectionStatus', connectionRef)">Retry status check</button>.</span>
               </label>
-              <p v-if="!modelConnectionOptions.length" class="k-model-form-hint">No provider connections are saved yet. <button type="button" class="font-medium text-accent underline underline-offset-2" @click="startProviderDetour">Connect a provider</button> before adding a model.</p>
-              <p v-else-if="connectionRef && !selectedConnection" class="k-model-form-hint" role="status">This model's provider connection is not currently visible. Check workspace access or refresh connections.</p>
-              <p v-if="modelConnectionOptions.length && (!onboarding || !selectedConnection)" class="k-model-form-hint">Need another provider? <button type="button" class="font-medium text-accent underline underline-offset-2" :disabled="saving || testing" @click="startProviderDetour">Connect provider</button></p>
+              <p v-if="!modelConnectionOptions.length" class="k-model-form-hint">No AI accounts are saved yet. <button type="button" class="font-medium text-accent underline underline-offset-2" @click="startProviderDetour">Add an AI account</button> before adding a model.</p>
+              <p v-else-if="connectionRef && !selectedConnection" class="k-model-form-hint" role="status">This model's AI account is not currently visible. Check workspace access or refresh AI accounts.</p>
+              <p v-if="modelConnectionOptions.length && (!onboarding || !selectedConnection)" class="k-model-form-hint">Need another provider? <button type="button" class="font-medium text-accent underline underline-offset-2" :disabled="saving || testing" @click="startProviderDetour">Add AI account</button></p>
             </section>
             <p v-if="onboarding && selectedConnection && !selectedConnectionSnapshotReady" class="k-model-form-hint" role="status">
               Confirming the saved provider key version.

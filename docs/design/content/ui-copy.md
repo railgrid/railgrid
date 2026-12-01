@@ -44,8 +44,11 @@ in the [component entries](../components/); page composition stays in the
   keep it masked, copy it only through an explicit action, and clear
   it on dismissal, navigation, context change, or unmount. It never enters a
   table, toast, error, log, or persisted browser state. Internal workloads may
-  be described by name precisely because their setup does not need a URL or
-  token.
+  internal workloads may be described by name precisely because their setup does not need a URL or token.
+- **Avoid operator jargon in member copy.** Do not refer to `"this hub"` or
+  hub-internal setup details in workspace or organization views shown to ordinary
+  members. Reserve hub setup and infrastructure status copy for confirmed
+  instance admins (`adminStore.isAdmin === true`).
 
 ## Informative examples
 

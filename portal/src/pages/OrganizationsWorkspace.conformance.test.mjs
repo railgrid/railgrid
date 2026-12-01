@@ -355,7 +355,7 @@ test('organization inventory uses the canonical queryable resource table', () =>
 
 test('organization inventory filters the complete set without changing context and keeps guarded restore', () => {
   assert.match(tenantSettingsPage, /const workspaceRows = computed\(\(\) => workspaces\.value\.map\(/)
-  assert.match(tenantSettingsPage, /name: workspace\.displayName \|\| workspace\.uuid/)
+  assert.match(tenantSettingsPage, /name: workspace\.displayName \|\| 'Untitled workspace'/)
   assert.match(tenantSettingsPage, /status: workspaceStatus\(workspace\)/)
   assert.match(tenantSettingsPage, /allLabel: 'All workspaces'/)
   for (const status of ['Ready', 'Provisioning', 'Deleting']) {
@@ -1046,7 +1046,7 @@ test('account developer access gates unverified Workspace context without anothe
   assert.doesNotMatch(accountMenu, /Using Workspace|developerScopeId|retryWorkspaceContext/)
   // Static-token users have no email; the menu must still show the member
   // ID others add them with, and let them copy it.
-  assert.match(accountMenu, /auth\.memberId \|\| 'Authenticated user'/)
+  assert.match(accountMenu, /if \(auth\.memberId\) return 'Signed in with a token'/)
   assert.match(accountMenu, /v-if="auth\.memberId"[\s\S]*@click="copyMemberId"/)
   assert.match(accountMenu, /void auth\.fetchSelf\(\)/)
   assert.match(railgridUi, /\.k-menu-item:focus-visible\s*\{[^}]*outline: 2px solid var\(--color-accent/s)

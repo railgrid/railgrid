@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { ArrowUpRight, RefreshCw } from 'lucide-vue-next'
 import { authSessionRevision } from '@/auth/token'
 import { useAuthStore } from '@/stores/auth'
+import { useAdminStore } from '@/stores/admin'
 import { useTenantStore, type OrgBilling } from '@/stores/tenant'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
 import MeteringUsageList from '@/components/MeteringUsageList.vue'
@@ -10,6 +11,7 @@ import ResourceTimestamp from '@/portalkit/ResourceTimestamp.vue'
 
 const tenant = useTenantStore()
 const auth = useAuthStore()
+const admin = useAdminStore()
 const { scopePath } = useScopedNavigation()
 const billing = ref<OrgBilling | null>(null)
 const loading = ref(false)
@@ -82,7 +84,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="dashboard-usage rounded-xl border border-border-subtle bg-surface-raised p-5" aria-label="Plan usage" :aria-busy="loading">
+  <section v-if="!(billing && !billing.installed && admin.isAdmin !== true)" class="dashboard-usage rounded-xl border border-border-subtle bg-surface-raised p-5" aria-label="Plan usage" :aria-busy="loading">
     <header class="dashboard-usage__header">
       <div class="min-w-0">
         <h2 ref="heading" tabindex="-1" class="text-sm font-semibold text-text-primary">{{ billing?.installed && planName ? `${planName} plan usage` : 'Plan usage' }}</h2>
@@ -103,7 +105,10 @@ onBeforeUnmount(() => {
       <button ref="retryButton" type="button" class="k-btn k-btn--ghost text-xs" :aria-disabled="loading" @click="load">{{ loading ? 'Retrying…' : 'Retry' }}</button>
     </div>
     <template v-if="billing">
-      <p v-if="!billing.installed" class="mt-4 text-sm text-text-secondary">Usage tracking is not configured for this hub.</p>
+      <p v-if="!billing.installed" class="mt-4 text-sm text-text-secondary">
+        Usage tracking isn't set up on this hub.
+        <router-link to="/bonkers/metering" class="ml-1.5 font-medium text-accent hover:underline">Set up metering</router-link>
+      </p>
       <template v-else>
         <MeteringUsageList class="mt-4" :limits="billing.limits" :usage="billing.usage" :window="billing.window ?? null" variant="compact" :meter-to="billingPath" />
         <footer class="dashboard-usage__footer mt-3 text-xs text-text-secondary">

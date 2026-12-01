@@ -509,7 +509,6 @@ const workspaceColumns = [
   { key: 'name', label: 'Name', primary: true },
   { key: 'status', label: 'Status' },
   { key: 'deletion', label: 'Deletion' },
-  { key: 'uuid', label: 'UUID' },
   { key: 'actions', label: '', ariaLabel: 'Actions' },
 ]
 const workspaceFilters: TableFilterDefinition[] = [{
@@ -540,7 +539,7 @@ const workspaceListLoaded = computed(() => !!tenant.orgUUID && scopedOrgUUID.val
 const workspaceListInitialLoading = computed(() => workspaceListLoading.value && !workspaceListLoaded.value)
 const workspaceRows = computed(() => workspaces.value.map((workspace) => ({
   ...workspace,
-  name: workspace.displayName || workspace.uuid,
+  name: workspace.displayName || 'Untitled workspace',
   status: workspaceStatus(workspace),
   deletion: workspaceDeletionCountdown(workspace),
 })))
@@ -1103,7 +1102,6 @@ const serviceAccountColumns = [
   { key: 'role', label: 'Role' },
   { key: 'createdAt', label: 'Created' },
   { key: 'lastTokenIssuedAt', label: 'Last token' },
-  { key: 'uuid', label: 'UUID' },
   { key: 'actions', label: '', ariaLabel: 'Actions' },
 ]
 
@@ -1628,6 +1626,7 @@ function serviceAccountActions(uuid: string): ActionMenuItem[] {
   return [
     { id: 'issue', label: 'Issue token', busy: saOperation(uuid) === 'issue' },
     { id: 'revoke', label: 'Revoke tokens', tone: 'warning', busy: saOperation(uuid) === 'revoke' },
+    { id: 'copyId', label: 'Copy ID' },
     { id: 'delete', label: 'Delete service account', tone: 'danger', busy: saOperation(uuid) === 'delete' },
   ]
 }
@@ -1643,6 +1642,15 @@ function serviceAccountProgress(row: Record<string, unknown>): string {
 async function onServiceAccountAction(action: string, row: Record<string, unknown>) {
   const uuid = String(row.uuid)
   const name = String(row.displayName)
+  if (action === 'copyId') {
+    try {
+      await navigator.clipboard.writeText(uuid)
+      toast('ok', 'Service account ID copied.')
+    } catch {
+      toast('error', 'Could not copy service account ID.')
+    }
+    return
+  }
   const target = selectedTarget()
   // Let the menu restore its trigger before a confirmation captures focus.
   await nextTick()
@@ -2587,8 +2595,8 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
           <!-- ========== Workspace detail ========== -->
           <template v-else-if="selWs">
             <WorkspaceControlHeader
-              :workspace-name="selWs.displayName || selWs.uuid"
-              :organization-name="activeOrg?.displayName || activeOrg?.uuid || 'Unknown Organization'"
+              :workspace-name="selWs.displayName || 'Untitled workspace'"
+              :organization-name="activeOrg?.displayName || 'Untitled organization'"
               :status="workspaceStatus(selWs)"
               :status-tone="workspaceStatus(selWs) === 'Ready' ? 'success' : workspaceStatus(selWs) === 'Deleting' ? 'danger' : 'warning'"
             >
@@ -2611,7 +2619,7 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
                 <div class="sm:col-span-2">
                   <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">Display name</div>
                   <div v-if="!editingWsName" class="mt-1 flex flex-wrap items-center gap-2">
-                    <span class="text-sm text-text-primary">{{ selWs.displayName || selWs.uuid }}</span>
+                    <span class="text-sm text-text-primary">{{ selWs.displayName || 'Untitled workspace' }}</span>
                     <button
                       v-if="canEditWs"
                       ref="wsRenameButton"
@@ -2644,20 +2652,27 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
                     </div>
                   </div>
                 </div>
-                <div>
-                  <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">UUID</div>
-                  <div class="break-all font-mono text-[12px] text-text-secondary">{{ selWs.uuid }}</div>
-                </div>
-                <div>
-                  <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">Cluster</div>
-                  <div class="font-mono text-[12px] text-text-secondary">
-                    {{ selWs.clusterName || 'provisioning…' }}
-                  </div>
-                </div>
-                <div v-if="selWs.deletionRequestedAt">
+                <div v-if="selWs.deletionRequestedAt" class="sm:col-span-2">
                   <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">Deletion requested</div>
                   <div class="text-[12px] text-warning"><ResourceTimestamp :value="selWs.deletionRequestedAt" label="Workspace deletion requested" /></div>
                 </div>
+                <details class="sm:col-span-2">
+                  <summary class="cursor-pointer select-none text-[11px] font-medium text-text-muted hover:text-text-secondary">
+                    Developer details
+                  </summary>
+                  <div class="mt-3 grid gap-4 sm:grid-cols-2">
+                    <div>
+                      <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">UUID</div>
+                      <div class="break-all font-mono text-[12px] text-text-secondary">{{ selWs.uuid }}</div>
+                    </div>
+                    <div>
+                      <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">Cluster</div>
+                      <div class="font-mono text-[12px] text-text-secondary">
+                        {{ selWs.clusterName || 'provisioning…' }}
+                      </div>
+                    </div>
+                  </div>
+                </details>
                 </div>
               </template>
 
@@ -2980,6 +2995,21 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
                 </div>
             </section>
 
+            <!-- AI models -->
+            <section class="rounded-lg border border-border-subtle bg-surface-raised/60 p-4 sm:p-5" aria-labelledby="workspace-ai-models-title">
+              <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div class="min-w-0 flex-1">
+                  <h2 id="workspace-ai-models-title" class="text-lg font-semibold text-text-primary">AI models</h2>
+                  <p class="mt-1 text-[12px] text-text-muted">
+                    AI accounts (API keys) and model configurations for {{ selWs.displayName || 'Untitled workspace' }} are managed in Agents and App Studio.
+                  </p>
+                </div>
+                <router-link :to="scopePath('/providers/agents')" class="k-btn k-btn--ghost self-start shrink-0">
+                  Manage in Agents
+                </router-link>
+              </div>
+            </section>
+
           </template>
 
         </div>
@@ -3004,7 +3034,7 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
                 <p class="text-[10px] font-semibold uppercase tracking-[0.15em] text-text-muted">Organization</p>
                 <div class="mt-1 flex flex-wrap items-center gap-3">
                   <h2 id="organization-settings-title" class="min-w-0 break-words text-lg font-semibold text-text-primary">
-                    {{ organizationSettingsOrg.displayName }}
+                    {{ organizationSettingsOrg.displayName || 'Untitled organization' }}
                   </h2>
                   <router-link
                     :to="{ path: '/organizations', query: { from: scopePath('/settings/organizations') } }"
@@ -3026,10 +3056,6 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
 
             <div class="grid gap-3 sm:grid-cols-2">
               <div>
-                <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">UUID</div>
-                <div class="font-mono text-[12px] text-text-secondary">{{ organizationSettingsOrg.uuid }}</div>
-              </div>
-              <div>
                 <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">Type</div>
                 <div class="text-[12px] text-text-secondary">
                   {{ organizationSettingsOrg.personal ? 'Personal organization' : 'Shared organization' }}
@@ -3049,6 +3075,15 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
                 <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">Deletion requested</div>
                 <div class="text-[12px] text-warning"><ResourceTimestamp :value="organizationSettingsOrg.deletionRequestedAt" label="Organization deletion requested" /></div>
               </div>
+              <details class="sm:col-span-2">
+                <summary class="cursor-pointer select-none text-[11px] font-medium text-text-muted hover:text-text-secondary">
+                  Developer details
+                </summary>
+                <div class="mt-3">
+                  <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">UUID</div>
+                  <div class="font-mono text-[12px] text-text-secondary">{{ organizationSettingsOrg.uuid }}</div>
+                </div>
+              </details>
             </div>
 
             <div class="mt-4 border-t border-border-default/30 pt-3">
