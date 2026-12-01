@@ -140,8 +140,13 @@ export function useNavigationDock(sidebarExpanded: Ref<boolean>, reservedRight: 
     if (!element) return
 
     const rect = element.getBoundingClientRect()
-    dragOffset.x = event.clientX - rect.left
-    dragOffset.y = event.clientY - rect.top
+    const isTallVerticalDock = rect.height > dragSize.h * 2
+    dragOffset.x = isTallVerticalDock
+      ? Math.min(Math.max(0, event.clientX - rect.left), Math.max(0, dragSize.w - 24))
+      : event.clientX - rect.left
+    dragOffset.y = isTallVerticalDock
+      ? Math.min(dragSize.h / 2, Math.max(0, event.clientY))
+      : event.clientY - rect.top
 
     activePointerId = event.pointerId
     isDragging.value = true
@@ -155,8 +160,8 @@ export function useNavigationDock(sidebarExpanded: Ref<boolean>, reservedRight: 
     })
 
     dragPos.value = {
-      x: Math.max(0, event.clientX - dragOffset.x),
-      y: Math.max(0, event.clientY - dragOffset.y),
+      x: Math.max(0, Math.min(viewportWidth() - dragSize.w, event.clientX - dragOffset.x)),
+      y: Math.max(0, Math.min(window.innerHeight - dragSize.h, event.clientY - dragOffset.y)),
     }
 
     event.preventDefault()
@@ -411,7 +416,7 @@ export function useNavigationDock(sidebarExpanded: Ref<boolean>, reservedRight: 
   })
 
   const layoutInsetsStyle = computed<Record<string, string>>(() => {
-    const railWidth = sidebarExpanded.value ? '13rem' : '3.5rem'
+    const railWidth = sidebarExpanded.value ? '15rem' : '3.5rem'
     const left = isVerticalDock.value && dockState.value.mode === 'left' ? railWidth : '0px'
     const right = isVerticalDock.value && dockState.value.mode === 'right' ? railWidth : '0px'
     const bottom = isHorizontalDock.value && dockState.value.mode === 'bottom' ? `${dockHeight.value}px` : '0px'
@@ -432,7 +437,9 @@ export function useNavigationDock(sidebarExpanded: Ref<boolean>, reservedRight: 
       bottom: layoutInsetsStyle.value['--app-inset-bottom'],
       navigationTop: isHorizontalDock.value && dockState.value.mode === 'top' ? `${dockHeight.value}px` : '0px',
       navigationRight: layoutInsetsStyle.value['--app-inset-right'],
-      navigationWidth: isVerticalDock.value ? dockWidth.value : 0,
+      navigationWidth: isVerticalDock.value
+        ? (sidebarExpanded.value ? dockWidth.value : Math.min(dockWidth.value, 56))
+        : 0,
     })
   })
 

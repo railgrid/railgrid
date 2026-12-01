@@ -27,6 +27,11 @@ const providerNavOverflow = fs.readFileSync(path.join(components, 'ProviderNavOv
 const accountMenu = fs.readFileSync(path.join(components, 'AccountAccessMenu.vue'), 'utf8')
 const sidebarExpansion = fs.readFileSync(path.join(components, '..', 'composables', 'useSidebarExpansion.ts'), 'utf8')
 const navigationDock = fs.readFileSync(path.join(components, '..', 'composables', 'useNavigationDock.ts'), 'utf8')
+const navFilterSource = fs.readFileSync(path.join(components, '..', 'composables', 'navFilter.ts'), 'utf8')
+const navFilterJs = ts.transpileModule(navFilterSource, {
+  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
+}).outputText
+const navFilter = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(navFilterJs)}`)
 const shellNavigationSource = fs.readFileSync(path.join(components, '..', 'lib', 'shellNavigation.ts'), 'utf8')
 const mainCss = fs.readFileSync(path.join(components, '..', 'assets', 'main.css'), 'utf8')
 const shellNavigation = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(ts.transpileModule(shellNavigationSource, {
@@ -134,8 +139,6 @@ test('vertical navigation exposes landmarks and complete route/group state', () 
   assert.match(appLayout, /<nav aria-label="Primary navigation"/)
   assert.match(appLayout, /:aria-current="isActive\(item\.to, item\.exact\) \? 'page' : undefined"/)
   assert.match(appLayout, /:aria-current="isActive\(child\.to\) \? 'page' : undefined"/)
-  assert.match(appLayout, /:aria-expanded="isNavGroupOpen\('cat:' \+ group\.name, group\.items\)"/)
-  assert.match(appLayout, /:aria-controls="navGroupPanelId\('cat:' \+ group\.name\)"/)
   assert.match(appLayout, /:aria-expanded="isNavGroupOpen\('item:' \+ item\.to, item\.children\)"/)
   assert.match(appLayout, /:aria-controls="navGroupPanelId\('item:' \+ item\.to\)"/)
 })
@@ -143,32 +146,57 @@ test('vertical navigation exposes landmarks and complete route/group state', () 
 test('Railgrid brand links route home in every dock layout', () => {
   const brandLinks = [...appLayout.matchAll(/<router-link\b[\s\S]*?<\/router-link>/g)]
     .map(([body]) => body)
-    .filter((body) => body.includes('aria-label="Go to dashboard"'))
+    .filter((body) => body.includes('aria-label="Go to home"'))
 
-  assert.equal(brandLinks.length, 4)
+  assert.equal(brandLinks.length, 3)
   for (const link of brandLinks) {
     assert.match(link, /:to="scopePath\('\/'\)"/)
     assert.match(link, /class="shell-brand-link /)
     assert.match(link, /focus-visible:ring-2 focus-visible:ring-accent/)
     assert.match(link, /<Hexagon\b/)
   }
-  assert.equal(brandLinks.filter((link) => link.includes('shell-brand-name')).length, 3)
+  assert.equal(brandLinks.filter((link) => link.includes('shell-brand-name')).length, 2)
   assert.match(appLayout, /@media \(pointer: coarse\) \{[\s\S]*?\.shell-brand-link,[\s\S]*?min-height: 44px;[\s\S]*?min-width: 44px;/)
 })
 
 test('vertical Providers catalog item uses the same readable primary treatment as Dashboard', () => {
   const providersStart = appLayout.indexOf('<!-- Providers catalog is the primary destination immediately below')
-  const categoriesStart = appLayout.indexOf('<!-- Provider categories render as non-clickable section dividers:', providersStart)
+  const categoriesStart = appLayout.indexOf('<!-- Provider categories:', providersStart)
   assert.ok(providersStart >= 0 && categoriesStart > providersStart)
   const providersLink = appLayout.slice(providersStart, categoriesStart)
 
   assert.match(providersLink, /:to="providersHeaderItem\.to"/)
-  assert.match(providersLink, /class="shell-nav-link flex items-center gap-2\.5 rounded-md px-3 py-2 text-\[11px\] font-medium transition-colors duration-200"/)
+  assert.match(providersLink, /class="shell-nav-link flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"/)
   assert.doesNotMatch(providersLink, /\buppercase\b/)
   assert.doesNotMatch(providersLink, /\btracking-wider\b/)
   assert.match(providersLink, /:aria-current="isActive\(providersHeaderItem\.to, true\) \? 'page' : undefined"/)
-  assert.match(providersLink, /:title="sidebarExpanded \? undefined : providersHeaderItem\.label"/)
-  assert.match(providersLink, /:aria-label="sidebarExpanded \? undefined : providersHeaderItem\.label"/)
+  assert.match(providersLink, /:title="effectiveSidebarExpanded \? undefined : providersHeaderItem\.label"/)
+  assert.match(providersLink, /:aria-label="effectiveSidebarExpanded \? undefined : providersHeaderItem\.label"/)
+})
+
+test('vertical sidebar supports hover-to-expand overlay, quick search, and account flyout preservation', () => {
+  assert.match(appLayout, /const isPinnedDesktopSidebar = computed\(/)
+  assert.match(appLayout, /const effectiveSidebarExpanded = computed\(/)
+  assert.match(appLayout, /const isHoverOverlay = computed\(/)
+  assert.match(appLayout, /v-if="!gettingStartedFocused && isVerticalDock && !isPinnedDesktopSidebar" aria-hidden="true" class="w-14 flex-shrink-0"/)
+  assert.match(appLayout, /!isPinnedDesktopSidebar\s*\?\s*\(dockState\.mode === 'left' \? 'absolute inset-y-0 left-0' : 'absolute inset-y-0 right-0'\)/)
+  assert.match(appLayout, /@mouseenter="onSidebarMouseEnter"/)
+  assert.match(appLayout, /@mouseleave="onSidebarMouseLeave"/)
+  assert.match(appLayout, /@focusin="onSidebarFocusIn"/)
+  assert.match(appLayout, /@focusout="onSidebarFocusOut"/)
+  assert.match(appLayout, /function hasOpenSidebarPopover\(\): boolean/)
+  assert.match(appLayout, /function collapseHoverIfIdle\(\)/)
+  assert.match(appLayout, /aria-label="Quick search navigation"/)
+  assert.match(appLayout, /placeholder="Quick search\.\.\."/)
+  assert.match(appLayout, /function filteredChildren\(/)
+  assert.match(appLayout, /No matching pages/)
+  assert.match(appLayout, /const NAV_GROUPS_KEY = 'railgrid-nav-expanded-groups'/)
+  assert.match(appLayout, /return Boolean\(expandedGroups\.value\[key\]\)/)
+  assert.match(appLayout, /\.shell-sidebar-overlay--left\s*\{[\s\S]*?color-mix\(in srgb, var\(--color-surface\)/)
+  assert.match(appLayout, /\.shell-nav-group-toggle\[type="button"\]\s*\{[\s\S]*?width:\s*20px;[\s\S]*?height:\s*20px;[\s\S]*?padding:\s*0;/)
+  assert.match(appLayout, /\.shell-nav-group-toggle\[type="button"\] > svg\s*\{[\s\S]*?width:\s*14px;[\s\S]*?flex:\s*none;/)
+  assert.match(appLayout, /<WorkspaceSwitcher variant="header" \/>/)
+  assert.match(appLayout, /<AccountAccessMenu[\s\S]*?:expanded="effectiveSidebarExpanded"/)
 })
 
 test('dock movement supports pointer input and keyboard placement', () => {
@@ -259,31 +287,10 @@ test('shell recovery and context status are present without claiming uncondition
   assert.match(appLayout, /label: 'Provisioning', live: false, visible: true/)
   assert.doesNotMatch(appLayout, /label: 'Pending'/)
 
-  const brandRowStart = appLayout.indexOf('<div class="shell-vertical-brand-row')
-  const opsRowStart = appLayout.indexOf('<div v-if="contextStatus.visible" class="shell-vertical-ops-row', brandRowStart)
-  assert.ok(brandRowStart >= 0 && opsRowStart > brandRowStart)
-  const brandRow = appLayout.slice(brandRowStart, opsRowStart)
-  assert.ok(brandRow.indexOf('shell-drag-handle') < brandRow.indexOf('<Hexagon'))
-  assert.ok(brandRow.indexOf('<Hexagon') < brandRow.indexOf('shell-brand-name'))
-  assert.ok(brandRow.indexOf('shell-brand-name') < brandRow.indexOf('<PanelLeftClose'))
-
-  const opsRowEnd = appLayout.indexOf('</template>', opsRowStart)
-  const opsRow = appLayout.slice(opsRowStart, opsRowEnd)
-  assert.match(opsRow, /shell-context-status shell-context-status--vertical/)
-  assert.doesNotMatch(opsRow, /shell-drag-handle/)
-
-  const collapsedHeaderStart = appLayout.indexOf('<div v-else class="shell-vertical-collapsed-header')
-  const collapsedHeaderEnd = appLayout.indexOf('\n\n      <div class="mx-2 my-2 h-px', collapsedHeaderStart)
-  assert.ok(collapsedHeaderStart >= 0 && collapsedHeaderEnd > collapsedHeaderStart)
-  const collapsedHeader = appLayout.slice(collapsedHeaderStart, collapsedHeaderEnd)
-  assert.ok(collapsedHeader.indexOf('shell-drag-handle') < collapsedHeader.indexOf('<Hexagon'))
-  assert.ok(collapsedHeader.indexOf('<Hexagon') < collapsedHeader.indexOf('<PanelLeftOpen'))
-  assert.match(collapsedHeader, /v-if="contextStatus\.visible"[\s\S]*shell-context-status flex h-4 w-4/)
-  assert.ok(collapsedHeader.indexOf('<PanelLeftOpen') < collapsedHeader.indexOf('shell-context-status'))
-
+  assert.match(appLayout, /shell-context-status shell-context-status--vertical/)
   assert.match(appLayout, /<div\s+v-if="contextStatus\.visible"\s+class="shell-context-status flex items-center/)
   assert.match(appLayout, /<div\s+v-if="contextStatus\.visible"\s+class="shell-context-status flex shrink-0 items-center/)
-  assert.equal((appLayout.match(/v-if="contextStatus\.visible"/g) ?? []).length, 4)
+  assert.equal((appLayout.match(/v-if="contextStatus\.visible/g) ?? []).length, 4)
   assert.doesNotMatch(appLayout, /class="mb-1 flex items-center gap-2 px-2" :class="sidebarExpanded \? '' : 'flex-col gap-1\.5 px-0'"/)
   assert.doesNotMatch(appLayout, /shell-context-status shell-context-status--vertical[^"]*(?:rounded|border|bg-)/)
   assert.ok((appLayout.match(/text-\[10px\] font-semibold uppercase tracking-widest/g) ?? []).length >= 3)
@@ -356,7 +363,7 @@ test('organization chooser marks the complete organizations route family active'
 })
 
 test('sidebar toggles own compact geometry over late provider button styles', () => {
-  assert.equal((appLayout.match(/class="shell-sidebar-toggle k-btn /g) || []).length, 2)
+  assert.equal((appLayout.match(/class="shell-sidebar-toggle k-btn /g) || []).length, 1)
   const geometry = appLayout.match(/\.shell-sidebar-toggle\[type="button"\]\s*\{([^}]+)\}/)[1]
   assert.match(geometry, /width:\s*24px/)
   assert.match(geometry, /height:\s*24px/)
@@ -382,4 +389,72 @@ test('the floating assistant launcher leaves space for page controls and termina
   assert.deepEqual(evaluate(false, false, '256px', 440), { marginRight: '440px', paddingBottom: '256px' })
   assert.deepEqual(evaluate(true, true, '256px'), { marginRight: '0px', paddingBottom: '256px' })
   assert.equal(evaluate(false, true, undefined, 440, true), undefined)
+})
+
+test('hover overlay only locks focus on keyboard focus-visible or quick-search input and clears on navigation', () => {
+  assert.match(appLayout, /function onSidebarFocusIn\(event: FocusEvent\)/)
+  assert.match(appLayout, /target\.matches\(':focus-visible'\)/)
+  assert.match(appLayout, /sidebarFocused\.value = false/)
+})
+
+test('quick-search hint adapts shortcut label for non-Apple platforms', () => {
+  assert.match(appLayout, /<template v-if="isMacPlatform"><Command class="h-2\.5 w-2\.5" :stroke-width="2" \/>K<\/template>/)
+  assert.match(appLayout, /<template v-else>Ctrl\+K<\/template>/)
+})
+
+test('navFilter helpers filter parent vs child matches, ignore collapsed queries, and gate Cmd/Ctrl+K', () => {
+  const edges = {
+    to: '/providers/edges',
+    label: 'Edges',
+    children: [
+      { to: '/providers/edges/clusters', label: 'Clusters' },
+      { to: '/providers/edges/services', label: 'Services' },
+    ],
+  }
+  assert.equal(navFilter.normalizeNavFilterQuery('  Edg ', false), '')
+  assert.equal(navFilter.normalizeNavFilterQuery('  Edg ', true), 'edg')
+
+  // Parent match keeps all children visible; child-only match keeps only matching children.
+  assert.equal(navFilter.matchesNavFilter(edges, 'edge'), true)
+  assert.deepEqual(navFilter.filteredNavChildren(edges, 'edge').map((c) => c.label), ['Clusters', 'Services'])
+  assert.equal(navFilter.matchesNavFilter(edges, 'serv'), true)
+  assert.deepEqual(navFilter.filteredNavChildren(edges, 'serv').map((c) => c.label), ['Services'])
+  assert.equal(navFilter.matchesNavFilter(edges, 'unknown'), false)
+
+  // Cmd/Ctrl+K only activates on vertical docks outside other editable inputs and onboarding focus.
+  const filterInput = {}
+  const otherInput = { tagName: 'INPUT', isContentEditable: false }
+  const editable = { tagName: 'DIV', isContentEditable: true }
+  assert.equal(navFilter.shouldHandleQuickSearchShortcut(
+    { metaKey: true, ctrlKey: false, key: 'k', target: null },
+    { gettingStartedFocused: false, isVerticalDock: true, filterInputEl: filterInput },
+  ), true)
+  assert.equal(navFilter.shouldHandleQuickSearchShortcut(
+    { metaKey: false, ctrlKey: true, key: 'K', target: filterInput },
+    { gettingStartedFocused: false, isVerticalDock: true, filterInputEl: filterInput },
+  ), true)
+  assert.equal(navFilter.shouldHandleQuickSearchShortcut(
+    { metaKey: true, ctrlKey: false, key: 'k', target: otherInput },
+    { gettingStartedFocused: false, isVerticalDock: true, filterInputEl: filterInput },
+  ), false)
+  assert.equal(navFilter.shouldHandleQuickSearchShortcut(
+    { metaKey: true, ctrlKey: false, key: 'k', target: editable },
+    { gettingStartedFocused: false, isVerticalDock: true, filterInputEl: filterInput },
+  ), false)
+  assert.equal(navFilter.shouldHandleQuickSearchShortcut(
+    { metaKey: true, ctrlKey: false, key: 'k', target: null },
+    { gettingStartedFocused: false, isVerticalDock: false, filterInputEl: filterInput },
+  ), false)
+  assert.equal(navFilter.shouldHandleQuickSearchShortcut(
+    { metaKey: true, ctrlKey: false, key: 'k', target: null },
+    { gettingStartedFocused: true, isVerticalDock: true, filterInputEl: filterInput },
+  ), false)
+})
+
+test('sidebar collapse clears quick search, marks hidden controls inert, cleans up retired key, and re-checks on click', () => {
+  assert.match(appLayout, /watch\(effectiveSidebarExpanded, \(expanded\) => \{\s*if \(!expanded\) navFilterQuery\.value = ''\s*\}\)/)
+  assert.match(appLayout, /:inert="!effectiveSidebarExpanded"/)
+  assert.match(appLayout, /storage\?\.removeItem\('railgrid-nav-collapsed-groups'\)/)
+  assert.match(appLayout, /if \(items && hasActiveNavRoute\(route\.path, items\)\) return true/)
+  assert.match(appLayout, /document\.addEventListener\('click', scheduleCheck, true\)/)
 })
