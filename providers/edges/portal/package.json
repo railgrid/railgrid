@@ -5,10 +5,10 @@
   "description": "edges provider's portal-side micro-frontend. Built with Vite into a single main.js custom-element bundle the railgrid hub serves under /ui/providers/edges/.",
   "type": "module",
   "scripts": {
-    "prebuild": "vitest run && vue-tsc --noEmit",
+    "prebuild": "npm test && vue-tsc --noEmit",
     "build": "vite build",
     "dev": "vite",
-    "test": "vitest run",
+    "test": "vitest run --pool=threads",
     "typecheck": "vue-tsc --noEmit"
   },
   "dependencies": {
