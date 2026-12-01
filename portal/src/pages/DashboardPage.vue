@@ -17,6 +17,7 @@ import ActionMenu, { type ActionMenuItem } from '@/portalkit/ActionMenu.vue'
 import { useDelayedLoading } from '@/portalkit/useDelayedLoading'
 import { useProvidersStore, type ProviderDTO } from '@/stores/providers'
 import { useTenantStore } from '@/stores/tenant'
+import { useThreadsStore } from '@/stores/threads'
 import { ADD_PROVIDER_TILE_ID, useDashboardLayoutStore } from '@/stores/dashboardLayout'
 import { ArrowDown, Bot, Boxes, Check, ChevronRight, GitBranch, Hexagon, LayoutGrid, Network, PanelsTopLeft, Plus, Puzzle, Rocket, RotateCcw, Search } from 'lucide-vue-next'
 import { gettingStartedReadState } from '@/lib/gettingStarted'
@@ -24,6 +25,7 @@ import { gettingStartedReadState } from '@/lib/gettingStarted'
 const { scopePath } = useScopedNavigation()
 const route = useRoute()
 const router = useRouter()
+const threads = useThreadsStore()
 
 // The dashboard iterates the catalog and mounts one <DashboardTile> per
 // ready provider. Each provider may register a
@@ -637,6 +639,12 @@ function onGridSelectStart(event: Event) {
                           <AIPrimaryAction class="dashboard-composer-send" type="submit" :disabled="!canSendQuestion" :loading="showPreparingChat" />
                         </form>
                         <p class="sr-only" role="status">{{ showPreparingChat ? 'Preparing chat…' : '' }}</p>
+                        <p v-if="threads.badgeCount > 0" class="mt-2 text-xs text-text-secondary">
+                          <router-link :to="scopePath('/threads')" class="inline-flex items-center gap-1.5 text-text-secondary transition-colors hover:text-accent">
+                            <span class="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true" />
+                            <span>{{ threads.needsYou.length }} need you · {{ threads.unread.length }} unread · Threads →</span>
+                          </router-link>
+                        </p>
                         <nav v-if="workspaceShortcuts.length" id="dashboard-workspace-shortcuts" ref="shortcutNav"
                           aria-label="Workspace shortcuts" class="dashboard-shortcuts rounded-md border border-border-default bg-surface-raised p-1"
                           :class="{ 'dashboard-shortcuts--open': shortcutsOpen }" :inert="!shortcutsOpen">

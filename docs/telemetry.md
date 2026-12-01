@@ -301,6 +301,7 @@ and the `data-track` attributes in its views are the full list):
 | `agents` | Connect a model (`model_connect_*`, `model_connected`), create an agent (`agent_create_*`, `agent_created`), chat and runs (`chat_message_sent`, `run_started`, `run_finished`, `run_failed`), approvals, schedules, triggers, connections, webhooks, skills | `backend`: `model` \| `harness`; `status`; `decision`; `type` (connection type); `reason` |
 | `app-studio` | Connect a model, create a project (`project_create_step`, `project_created`, `project_create_failed`), prompts (`session_prompt_sent`, `session_run_finished`), preview (`preview_ready`, `preview_failed`), deploy (`publish_deploy_*`), sharing | `source`: `prompt` \| `import`; `step`; `stage`; `kind`; `reason` |
 | `portal` (assistant) | Ask from a provider view (`assistant_ask`) | `provider`; `surface`: `row` \| `header` |
+| `portal` (threads) | Threads (`threads_opened`, `threads_quick_action`, `thread_opened`, `assistant_handoff_shown`, `assistant_handoff_opened`) | `provider`; `action`; `section` |
 
 `reason` is always derived from the HTTP status (`forbidden`, `conflict`,
 `validation`, `limit`, `error`, ...), never from the message. Message text,

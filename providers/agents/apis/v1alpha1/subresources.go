@@ -247,6 +247,25 @@ type InboxRequest struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
+// ThreadsRequest is the payload of the "threads" custom subresource on agents.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=threads,scope=Cluster
+type ThreadsRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// Input is the request body's "input" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response's "result" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
 // InboxResolveRequest is the payload of the "inbox-resolve" custom subresource on agents.
 //
 // +kubebuilder:object:root=true

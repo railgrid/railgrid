@@ -26,6 +26,11 @@ export const routes = [
     name: 'dashboard',
     component: () => import('@/pages/DashboardPage.vue'),
   },
+  {
+    path: WORKSPACE_ROUTE + '/threads',
+    name: 'threads',
+    component: () => import('@/pages/ThreadsPage.vue'),
+  },
   // /edges, /servers, /edges/:name, /workloads, /workloads/:ns/:name,
   // /edges/:name/terminal removed: the kubernetes-edges and server-edges
   // providers now ship their own custom-element micro-frontends under

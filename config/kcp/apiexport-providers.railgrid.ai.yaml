@@ -6,7 +6,7 @@ spec:
   resources:
   - group: providers.railgrid.ai
     name: catalogentries
-    schema: v261201-bf3658e45.catalogentries.providers.railgrid.ai
+    schema: v261201-a8a6ba078.catalogentries.providers.railgrid.ai
     storage:
       crd: {}
 status: {}

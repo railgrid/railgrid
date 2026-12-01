@@ -471,6 +471,15 @@ var agentsSchema = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS agents_harness_mcp_sessions_expiry_idx
 		ON agents_harness_mcp_sessions (expires_at)`,
+	`CREATE TABLE IF NOT EXISTS agents_session_reads (
+		org_uuid TEXT NOT NULL,
+		workspace_uuid TEXT NOT NULL,
+		agent_name TEXT NOT NULL,
+		session_id TEXT NOT NULL,
+		actor_id TEXT NOT NULL,
+		last_read_at TIMESTAMPTZ NOT NULL,
+		PRIMARY KEY (org_uuid, workspace_uuid, agent_name, session_id, actor_id)
+	)`,
 }
 
 func (p *PostgresStore) EnsureSchema(ctx context.Context) error {
@@ -718,6 +727,12 @@ func (p *PostgresStore) DeleteSession(ctx context.Context, scope Scope, sessionI
 	}
 	if _, err := mutation.executor.ExecContext(ctx, `
 		DELETE FROM agents_session_titles
+		WHERE org_uuid=$1 AND workspace_uuid=$2 AND agent_name=$3 AND session_id=$4`,
+		scope.OrgUUID, scope.WorkspaceUUID, scope.AgentName, sessionID); err != nil {
+		return err
+	}
+	if _, err := mutation.executor.ExecContext(ctx, `
+		DELETE FROM agents_session_reads
 		WHERE org_uuid=$1 AND workspace_uuid=$2 AND agent_name=$3 AND session_id=$4`,
 		scope.OrgUUID, scope.WorkspaceUUID, scope.AgentName, sessionID); err != nil {
 		return err

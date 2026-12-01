@@ -102,6 +102,7 @@ function scenario({ unscoped = false, error = false, dismissed = false, catalog 
     '@/composables/useScopedNavigation': { useScopedNavigation: () => ({ scopePath: p => `/${tenant.orgUUID}/${tenant.workspaceUUID}${p}` }) },
     '@/stores/providers': { useProvidersStore: () => providers },
     '@/stores/tenant': { useTenantStore: () => tenant },
+    '@/stores/threads': { useThreadsStore: () => Vue.reactive({ badgeCount: 0, needsYou: [], unread: [] }) },
     '@/stores/dashboardLayout': { ...layoutModule, useDashboardLayoutStore: () => layoutStore },
     '@/portalkit/ActionMenu.vue': { default: { props: ['items', 'label', 'disabled'], emits: ['select'],
       setup: (props, { emit }) => () => h('div', { 'aria-label': props.label }, props.items.map(item =>

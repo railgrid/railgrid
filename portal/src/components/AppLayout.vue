@@ -22,9 +22,10 @@ import AccountAccessMenu from '@/components/AccountAccessMenu.vue'
 import ProviderNavOverflow from '@/components/ProviderNavOverflow.vue'
 import WorkspaceSwitcher from '@/components/WorkspaceSwitcher.vue'
 import FirstWorkspaceWizard from '@/components/FirstWorkspaceWizard.vue'
-import { Hexagon, Home, GripHorizontal, GripVertical, Puzzle, Settings, PanelLeftClose, PanelLeftOpen, ChevronRight, CircleHelp, Loader2, RefreshCw, CircleAlert, Search, X, Command } from 'lucide-vue-next'
+import { Hexagon, Home, MessageSquare, GripHorizontal, GripVertical, Puzzle, Settings, PanelLeftClose, PanelLeftOpen, ChevronRight, CircleHelp, Loader2, RefreshCw, CircleAlert, Search, X, Command } from 'lucide-vue-next'
 import { useProvidersStore } from '@/stores/providers'
 import { useAdminStore } from '@/stores/admin'
+import { useThreadsStore } from '@/stores/threads'
 import {
   flattenProviderItems,
   hasActiveNavRoute,
@@ -195,8 +196,16 @@ const slotClass = computed(() => [
 // Static destinations: Home sits ungrouped above Work and Workspace;
 // Add-ons and Settings sit at the end of the Workspace section. The
 // same items are shared by vertical, horizontal, and floating chrome.
+const threadsStore = useThreadsStore()
 const staticNavItems = computed<NavItem[]>(() => [
   { label: 'Home', to: scopePath('/'), icon: Home, exact: true },
+  {
+    label: 'Threads',
+    to: scopePath('/threads'),
+    icon: MessageSquare,
+    exact: true,
+    ...(threadsStore.badgeText ? { badge: threadsStore.badgeText, ariaLabel: `Threads, ${threadsStore.badgeCount} waiting` } : {}),
+  },
 ])
 
 const addonsNavItem = computed<NavItem>(() => ({ label: 'Add-ons', to: scopePath('/providers'), icon: Puzzle, exact: true }))
@@ -792,14 +801,16 @@ const contextStatus = computed<ContextStatus>(() => {
         :to="item.to"
         class="shell-nav-link flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"
         :class="isActive(item.to, item.exact) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
-        :title="effectiveSidebarExpanded ? undefined : item.label"
-        :aria-label="effectiveSidebarExpanded ? undefined : item.label"
+        :title="effectiveSidebarExpanded ? undefined : (item.ariaLabel ?? item.label)"
+        :aria-label="item.ariaLabel ?? (effectiveSidebarExpanded ? undefined : item.label)"
         :aria-current="isActive(item.to, item.exact) ? 'page' : undefined"
       >
-        <span class="flex h-8 w-10 shrink-0 items-center justify-center">
+        <span class="relative flex h-8 w-10 shrink-0 items-center justify-center">
           <component :is="item.icon" class="h-4 w-4 flex-shrink-0" :stroke-width="1.75" />
+          <span v-if="item.badge && !effectiveSidebarExpanded" class="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-accent" aria-hidden="true" />
         </span>
         <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ item.label }}</span>
+        <span v-if="item.badge && effectiveSidebarExpanded" class="ml-auto mr-2 k-badge k-badge--muted k-badge--label">{{ item.badge }}</span>
       </router-link>
 
       <!-- Work section: fixed 28px section cue in both states so icons

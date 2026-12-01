@@ -152,10 +152,11 @@ type providerExportResourceDTO struct {
 
 // providerVerbDTO is one declared verb as the catalog API publishes it.
 type providerVerbDTO struct {
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-	Stream      bool   `json:"stream,omitempty"`
-	ReadOnly    bool   `json:"readOnly,omitempty"`
+	Name        string                                 `json:"name"`
+	Description string                                 `json:"description,omitempty"`
+	Stream      bool                                   `json:"stream,omitempty"`
+	ReadOnly    bool                                   `json:"readOnly,omitempty"`
+	Threads     *providersv1alpha1.ProviderVerbThreads `json:"threads,omitempty"`
 }
 
 // providerActionDTO is the stable portal-facing projection of a provider
@@ -537,6 +538,7 @@ func exportDTO(p Provider) *providerExportDTO {
 				Description: verb.Description,
 				Stream:      verb.Stream,
 				ReadOnly:    verb.ReadOnly,
+				Threads:     verb.Threads.DeepCopy(),
 			})
 		}
 		for _, action := range resource.Actions {

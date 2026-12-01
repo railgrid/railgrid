@@ -112,6 +112,43 @@ const inlineAppTools = computed(() => {
   })
 })
 
+interface HandoffCard {
+  toolCallID: string
+  agent: string
+  displayName?: string
+  description?: string
+  message: string
+}
+
+const handoffCards = computed<HandoffCard[]>(() => {
+  if (props.message.role !== 'assistant') return []
+  const tools = [...props.message.tools, ...(props.message.progress?.trace.flatMap(block => block.kind === 'tool' ? [block.tool] : []) || [])]
+  const seen = new Set<string>()
+  const cards: HandoffCard[] = []
+  for (const tool of tools) {
+    if (tool.name !== 'handoff' || tool.pending || tool.error || typeof tool.result !== 'string') continue
+    const callID = tool.toolCallID || `${tool.name}:${cards.length}`
+    if (seen.has(callID)) continue
+    seen.add(callID)
+    try {
+      const parsed = JSON.parse(tool.result) as { type?: unknown; agent?: unknown; displayName?: unknown; description?: unknown; message?: unknown }
+      if (parsed?.type !== 'railgrid_handoff' || typeof parsed.agent !== 'string' || !parsed.agent.trim() || typeof parsed.message !== 'string' || !parsed.message.trim()) continue
+      cards.push({
+        toolCallID: callID,
+        agent: parsed.agent.trim(),
+        ...(typeof parsed.displayName === 'string' && parsed.displayName.trim() ? { displayName: parsed.displayName.trim() } : {}),
+        ...(typeof parsed.description === 'string' && parsed.description.trim() ? { description: parsed.description.trim() } : {}),
+        message: parsed.message.trim().slice(0, 500),
+      })
+    } catch { /* ignore non-JSON or malformed tool result */ }
+  }
+  return cards
+})
+
+function handoffHref(card: HandoffCard): string {
+  return `#/agents/${encodeURIComponent(card.agent)}/chat?draft=${encodeURIComponent(card.message)}`
+}
+
 const root = ref<HTMLElement | null>(null)
 const expanded = ref(new Set<string>())
 const progressChoice = ref<boolean>()
@@ -536,6 +573,20 @@ onBeforeUnmount(() => { mounted = false })
     />
 
     <AgentVisualization v-for="item in visualizations" :key="item.id" :chart="item.chart" />
+
+    <div
+      v-for="card in handoffCards"
+      :key="card.toolCallID"
+      class="mt-2 rounded-lg border border-border-subtle bg-surface-overlay p-3 text-xs"
+      data-handoff-card
+    >
+      <p class="font-medium text-text-primary">
+        {{ card.displayName || card.agent }} handles this<template v-if="card.description">: {{ card.description }}</template>.
+      </p>
+      <div class="mt-2">
+        <a class="k-btn k-btn--primary k-btn--sm" :href="handoffHref(card)">Open its thread</a>
+      </div>
+    </div>
 
     <template v-if="message.approval" #interrupt>
       <AgentQuestionCard

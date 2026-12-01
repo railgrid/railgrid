@@ -83,7 +83,7 @@ interface ConversationRailHandle {
   expanded?: boolean
 }
 
-const props = defineProps<{ store: AppStore; api: ApiClient; name: string; overlay?: boolean; overlayHidden?: boolean; compact?: boolean; composerOnly?: boolean; focusNewComposer?: boolean; pageContext?: string }>()
+const props = defineProps<{ store: AppStore; api: ApiClient; name: string; overlay?: boolean; overlayHidden?: boolean; compact?: boolean; composerOnly?: boolean; focusNewComposer?: boolean; pageContext?: string; initialSessionId?: string; initialDraft?: string }>()
 const emit = defineEmits<{ navigate: [route: Route]; 'inspection-open': [open: boolean] }>()
 // The standalone chat keeps its Conversation heading. AgentDetail supplies a
 // leading navigation control, compact identity heading, and actions when the
@@ -1921,7 +1921,11 @@ async function openAgent(preserveSessionsError = false): Promise<void> {
   if (!name) return
   const transferredDraft = chatHost?.value ? takeChatDraft(handoffKey) : undefined
   const setupDraft = props.store.takeChatSetupDraft(name)
-  let wanted = setupDraft?.session || ''
+  let wanted = setupDraft?.session || props.initialSessionId || ''
+  if (props.initialDraft && !props.initialSessionId && !draft.value.trim()) {
+    draft.value = props.initialDraft
+    contentParts.value = [{ type: 'text', text: props.initialDraft }]
+  }
   try {
     const key = sessionKey(name, api)
     if (key) wanted ||= localStorage.getItem(key) || ''
@@ -3322,6 +3326,21 @@ watch(log, element => {
   scrollToBottom()
 }, { flush: 'post' })
 watch(messages, scrollToBottom)
+
+let lastMarkedReadKey = ''
+watch(
+  [sessionID, () => messages.value.length, () => props.overlayHidden],
+  ([id, count, hidden]) => {
+    if (hidden || !id || count === 0) return
+    const lastAssistant = [...messages.value].reverse().find(m => m.role === 'assistant' && !m.streaming)
+    if (!lastAssistant) return
+    const key = `${props.name}:${id}:${lastAssistant.id}`
+    if (key === lastMarkedReadKey) return
+    lastMarkedReadKey = key
+    void props.api.markSessionRead?.(props.name, id).catch(() => {})
+  },
+  { flush: 'post' },
+)
 
 let focusedNewComposer = false
 watch(() => [props.focusNewComposer, sessionInputReady.value, hasModel.value, composer.value] as const,

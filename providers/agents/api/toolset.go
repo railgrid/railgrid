@@ -193,6 +193,9 @@ func (s *Server) buildToolset(ctx context.Context, deps tools.Deps, run taskRun)
 		out = append(out, tools.Visualization()...)
 	}
 	out = append(out, tools.Spawn(deps)...)
+	if deps.AskInChat && deps.CR != nil {
+		out = append(out, handoffTool(deps))
+	}
 	if interactive && run.Worker == nil && run.ArtifactOwner != "" && len(run.ArtifactRefs) > 0 {
 		out = append(out, s.openAgentArtifactTool(run))
 	}

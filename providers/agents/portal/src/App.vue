@@ -16,6 +16,7 @@ import {
   hashFor,
   parseHash,
   questionRunForSubPath,
+  threadRouteForSubPath,
   routeForSubPath,
   resourceSlicesForRoute,
   syncHash,
@@ -589,6 +590,11 @@ watch(
       if (hashFor(route.value) !== hashFor(questionRun)) go(questionRun, 'replace')
       return
     }
+    const threadRoute = threadRouteForSubPath(subPath, typeof window !== 'undefined' ? window.location.search : '')
+    if (threadRoute) {
+      if (hashFor(route.value) !== hashFor(threadRoute)) go(threadRoute, 'replace')
+      return
+    }
     const menu = routeForSubPath(subPath)
     if (menu && activeMenu(route.value) !== menu) go({ kind: 'menu', menu }, 'replace')
   },
@@ -730,6 +736,9 @@ defineExpose({ api, store, route, authorityEpoch, createSession, applyContext })
         :tab="workspaceRoute.tab"
         :automation-create-open="!!automationCreateRoute"
         :run-id="workspaceRoute.runID"
+        :session-id="workspaceRoute.sessionID"
+        :from="workspaceRoute.from"
+        :draft="workspaceRoute.draft"
         :authority-epoch="authorityEpoch"
         @navigate="go"
       />

@@ -98,6 +98,13 @@ spec:
           - name: inbox
             description: "List the agent's pending approvals and questions."
             readOnly: true
+          - name: threads
+            description: "List decisions and conversation threads for this agent."
+            readOnly: true
+            threads:
+              source: true
+              resolveVerb: inbox-resolve
+              readVerb: session
           - name: inbox-resolve
             description: "Approve, deny or answer one of the agent's inbox items. A run-bound answer can stream the continuation."
             stream: true

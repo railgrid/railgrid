@@ -1802,7 +1802,7 @@ test('collapsed provider links expose their label on the interactive link', () =
 })
 
 test('Add-ons and Settings sit in Workspace after Work in every shell layout', () => {
-  assert.match(appLayout, /const staticNavItems = computed<NavItem\[\]>\(\(\) => \[\s*\{ label: 'Home', to: scopePath\('\/'\), icon: Home, exact: true \},\s*\]\)/)
+  assert.match(appLayout, /const staticNavItems = computed<NavItem\[\]>\(\(\) => \[\s*\{ label: 'Home', to: scopePath\('\/'\), icon: Home, exact: true \},\s*\{\s*label: 'Threads'/)
   assert.match(appLayout, /const addonsNavItem = computed<NavItem>\(\(\) => \(\{ label: 'Add-ons', to: scopePath\('\/providers'\), icon: Puzzle, exact: true \}\)\)/)
   assert.match(appLayout, /const settingsNavItem = computed<NavItem>\(\(\) => \(\{[\s\S]*?label: 'Settings'[\s\S]*?\/settings\/workspaces[\s\S]*?\}\)\)/)
   assert.match(appLayout, /items: \[\.\.\.staticNavItems\.value, addonsNavItem\.value, settingsNavItem\.value\]/)

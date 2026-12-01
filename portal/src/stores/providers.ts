@@ -129,6 +129,11 @@ export interface ProviderVerbDTO {
   description?: string
   stream?: boolean
   readOnly?: boolean
+  threads?: {
+    source?: boolean
+    resolveVerb?: string
+    readVerb?: string
+  }
 }
 
 // ProviderActionDTO mirrors pkg/hub/providers/api.go:providerActionDTO. It

@@ -255,6 +255,28 @@ type ProviderVerb struct {
 	// consent dialogs.
 	// +optional
 	Consent *ProviderVerbConsent `json:"consent,omitempty"`
+
+	// Threads marks a read-only verb as a host Threads source and names its
+	// companion verbs on the same resource.
+	// +optional
+	Threads *ProviderVerbThreads `json:"threads,omitempty"`
+}
+
+// ProviderVerbThreads declares a verb as a host Threads source.
+type ProviderVerbThreads struct {
+	// Source marks this read-only verb as the provider's thread source.
+	// +optional
+	Source bool `json:"source,omitempty"`
+
+	// ResolveVerb names the verb on the same resource that resolves quick actions.
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	ResolveVerb string `json:"resolveVerb,omitempty"`
+
+	// ReadVerb names the verb on the same resource that marks a thread read.
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	ReadVerb string `json:"readVerb,omitempty"`
 }
 
 // ProviderVerbConsent supplies plain-language summary metadata for a verb.

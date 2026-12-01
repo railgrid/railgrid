@@ -948,6 +948,9 @@ type Store interface {
 	ListSessions(ctx context.Context, scope Scope, limit int) ([]Session, error)
 	GetSessionModelSettings(context.Context, Scope, string) (SessionModelSettings, error)
 	PutSessionModelSettings(context.Context, Scope, string, SessionModelSettings) error
+	// Per-user session read state (never shared across callers).
+	SetSessionReadAt(ctx context.Context, scope Scope, sessionID, actorID string, at time.Time) error
+	ListSessionReadAt(ctx context.Context, scope Scope, actorID string) (map[string]time.Time, error)
 	// DeleteSession wipes one session's transcript (the "/new" channel command),
 	// including its summary and native harness session. It retains a harness
 	// epoch tombstone so reusing the user-facing ID cannot replay an attempt the

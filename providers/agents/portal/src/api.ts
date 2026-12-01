@@ -551,6 +551,8 @@ export class ApiClient {
         ? { reasoningEffortByModel: preferences.reasoningEffortByModel }
         : {}),
     })
+  markSessionRead = (agent: string, session: string, lastReadAt = 'now'): Promise<{ lastReadAt: string }> =>
+    this.sendVerb('PATCH', this.verbTail(this.verb(AGENTS, agent, 'session'), session), { lastReadAt })
   renameSession = (agent: string, session: string, title: string): Promise<{ title: string }> =>
     this.sendVerb('PATCH', this.verbTail(this.verb(AGENTS, agent, 'session'), session), { title })
   deleteSession = (agent: string, session: string): Promise<void> =>

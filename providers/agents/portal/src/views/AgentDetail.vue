@@ -53,6 +53,9 @@ const props = defineProps<{
   tab: AgentTab
   automationCreateOpen?: boolean
   runId?: string
+  sessionId?: string
+  from?: 'threads'
+  draft?: string
   authorityEpoch: number
   compact?: boolean
   composerOnly?: boolean
@@ -64,6 +67,16 @@ const props = defineProps<{
 const emit = defineEmits<{ navigate: [route: Route] }>()
 const revision = useStoreRevision(() => props.store)
 const { captureAuthority, authorityIsCurrent } = useAuthorityGuard(() => props.store, () => props.api)
+const threadsHref = computed(() => {
+  const navBase = props.api.context()?.navigationBasePath
+  if (typeof navBase === 'string' && /\/providers\/agents\/?$/.test(navBase)) {
+    return navBase.replace(/\/providers\/agents\/?$/, '/threads')
+  }
+  return '/threads'
+})
+function goBackToThreads(): void {
+  if (typeof window !== 'undefined') window.location.assign(threadsHref.value)
+}
 const deleteBusy = ref(false)
 const deleteButton = ref<HTMLButtonElement | null>(null)
 const deleteFailure = ref('')
@@ -362,10 +375,18 @@ async function remove(): Promise<void> {
             @close="closeWorkbench"
           >
             <template #conversation>
-              <AgentChat class="agents-conversation-page" :store="store" :api="api" :name="name" :compact="compact" :overlay="overlay" :overlay-hidden="overlayHidden" :composer-only="composerOnly" :focus-new-composer="focusNewComposer" :page-context="pageContext" @navigate="handleChildNavigate" @inspection-open="handleInspectionOpen">
+              <AgentChat class="agents-conversation-page" :store="store" :api="api" :name="name" :compact="compact" :overlay="overlay" :overlay-hidden="overlayHidden" :composer-only="composerOnly" :focus-new-composer="focusNewComposer" :page-context="pageContext" :initial-session-id="sessionId" :initial-draft="draft" @navigate="handleChildNavigate" @inspection-open="handleInspectionOpen">
                 <template #leading>
                   <ResourceBackLink
-                    v-if="!overlay"
+                    v-if="!overlay && from === 'threads'"
+                    class="k-ai-conversation-back"
+                    :href="threadsHref"
+                    aria-label="Back to Threads"
+                    title="Back to Threads"
+                    @back="goBackToThreads"
+                  >Threads</ResourceBackLink>
+                  <ResourceBackLink
+                    v-else-if="!overlay"
                     class="k-ai-conversation-back"
                     icon-only
                     :href="hashFor({ kind: 'menu', menu: 'agents' })"
