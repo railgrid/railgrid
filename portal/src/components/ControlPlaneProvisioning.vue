@@ -55,7 +55,7 @@ const overBudget = computed(() => props.attempts >= 15)
 </script>
 
 <template>
-  <div class="contour-grid fixed inset-0 z-[200] flex items-center justify-center bg-surface" aria-busy="true">
+  <div class="contour-grid fixed inset-0 z-(--k-layer-fullscreen) flex items-center justify-center bg-surface" aria-busy="true">
     <!-- Ambient glow, matching the login / auth-callback takeovers -->
     <div class="pointer-events-none fixed inset-0 overflow-hidden">
       <div class="absolute -top-40 left-1/2 h-96 w-[500px] -translate-x-1/2 rounded-full bg-accent/5 blur-[160px]" />

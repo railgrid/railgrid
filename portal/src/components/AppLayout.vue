@@ -310,6 +310,12 @@ function clearSidebarHoverTimers() {
   }
 }
 
+function resetSidebarHover() {
+  clearSidebarHoverTimers()
+  sidebarHovered.value = false
+  sidebarFocused.value = false
+}
+
 function hasOpenSidebarPopover(): boolean {
   const aside = dockedRef.value
   if (!aside) return false
@@ -460,8 +466,7 @@ async function toggleSidebarAndFocus() {
 watch(() => route.fullPath, () => {
   if (narrow.value) closeNarrowSidebar()
   else if (!sidebarExpanded.value) {
-    sidebarHovered.value = false
-    sidebarFocused.value = false
+    resetSidebarHover()
     navFilterQuery.value = ''
   }
 })
@@ -682,7 +687,7 @@ const contextStatus = computed<ContextStatus>(() => {
       @mouseleave="onSidebarMouseLeave"
       @focusin="onSidebarFocusIn"
       @focusout="onSidebarFocusOut"
-      @keydown.esc="narrow && sidebarExpanded ? toggleSidebarAndFocus() : (isHoverOverlay && (sidebarHovered = false, sidebarFocused = false))"
+      @keydown.esc="narrow && sidebarExpanded ? toggleSidebarAndFocus() : (isHoverOverlay && resetSidebarHover())"
     >
       <!-- Header: fixed 40px brand slot + always-mounted WorkspaceSwitcher so
            icons stay anchored and modals (CreateWorkspaceDialog) never unmount
