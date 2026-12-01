@@ -893,6 +893,14 @@ spec:
                           IndexPath is the default landing path within the provider UI.
                           Only meaningful when URL is set. Defaults to "/".
                         type: string
+                      navSection:
+                        description: |-
+                          NavSection places this provider in the portal's Work or Workspace
+                          navigation section. Defaults to "work" when absent.
+                        enum:
+                        - work
+                        - workspace
+                        type: string
                       url:
                         description: |-
                           URL is the in-cluster address the hub reverse-proxies for

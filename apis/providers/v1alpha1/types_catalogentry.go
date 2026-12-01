@@ -701,6 +701,12 @@ type ProviderUI struct {
 	// +kubebuilder:validation:MaxLength=128
 	BuiltinRoute string `json:"builtinRoute,omitempty"`
 
+	// NavSection places this provider in the portal's Work or Workspace
+	// navigation section. Defaults to "work" when absent.
+	// +optional
+	// +kubebuilder:validation:Enum=work;workspace
+	NavSection string `json:"navSection,omitempty"`
+
 	// Children declares additional navigation items the portal renders
 	// nested under the provider's main entry. Used by providers that
 	// span multiple pages — e.g. kubernetes-edges exposes its main

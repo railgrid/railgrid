@@ -18,7 +18,7 @@ The sidebar is a 56px icon rail by default. Hovering the unpinned desktop rail
 temporarily expands it as a 240px overlay without shifting the content canvas
 (locking open while quick search or a footer/workspace popover is active), and
 the persisted browser toggle pins it open or collapses it. Collapsed rows are
-centered icon-only controls with a native `title`; category groups collapse to
+centered icon-only controls with a native `title`; Work and Workspace sections collapse to
 hairline rules. Quick search (`⌘K`), sub-navigation, workspace switcher details,
 and full account trigger labels appear when expanded; the `Account & access`
 flyout remains reachable from both collapsed and expanded states.

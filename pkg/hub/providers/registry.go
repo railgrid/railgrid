@@ -108,6 +108,7 @@ type Provider struct {
 	// boundary.
 	AssistantSkills []ProviderAssistantSkill
 	BuiltinRoute    string     // when set, portal renders this Vue route instead of loading /main.js
+	NavSection      string     // portal nav placement: "work" (default) or "workspace"
 	Children        []NavChild // sub-nav entries surfaced indented under this provider
 	Version         string     // CatalogEntry.spec.version (chart-declared)
 	APIExportPath   string     // kcp workspace path hosting the APIExport (e.g. root:railgrid:providers:cost)

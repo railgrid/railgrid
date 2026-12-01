@@ -1015,7 +1015,7 @@ function dependencyNotice(p: ProviderDTO): string {
       <header class="mb-6">
         <h1 ref="providersHeading" tabindex="-1" class="text-xl font-semibold text-text-primary flex items-center gap-2">
           <Puzzle class="h-5 w-5 text-accent" :stroke-width="1.75" />
-          Providers
+          Add-ons
         </h1>
         <p class="mt-1 text-sm text-text-muted">
           Enable capabilities in a workspace or run a provider for your organization.

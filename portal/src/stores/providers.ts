@@ -200,6 +200,9 @@ export interface ProviderUIDTO {
   // loading /main.js. First-party providers (mcp, kubernetes-edges,
   // server-edges) surface their existing SPA pages this way.
   builtinRoute?: string
+  // Places this provider in the portal's Work or Workspace navigation
+  // section. Absent or unknown values default to "work".
+  navSection?: string
   // Sub-nav entries the side nav renders indented under this provider.
   // Used by providers that span multiple SPA pages (e.g. Kubernetes →
   // Workloads).
@@ -446,6 +449,12 @@ export const useProvidersStore = defineStore('providers', () => {
   // completion is still in flight.
   let providerActionEpoch = 0
 
+  type ProviderNavSection = 'work' | 'workspace'
+
+  function normalizeNavSection(value?: string): ProviderNavSection {
+    return value === 'workspace' ? 'workspace' : 'work'
+  }
+
   // ProviderNavItem captures one provider entry plus its declared sub-nav.
   // children[] carries the routes the side-nav renders indented under the
   // parent. Used by both the flat AppLayout (bar/floating modes — children
@@ -457,6 +466,7 @@ export const useProvidersStore = defineStore('providers', () => {
     iconURL: string | null
     version: string
     category: string
+    navSection: ProviderNavSection
     children: { label: string; to: string }[]
   }
 
@@ -490,6 +500,7 @@ export const useProvidersStore = defineStore('providers', () => {
         iconURL: p?.iconURL ?? null,
         version: p?.version ?? '',
         category: p?.category ?? '',
+        navSection: normalizeNavSection(p?.serving?.ui?.navSection),
         children: (p?.serving?.ui?.children ?? []).map(c => ({
           label: c.displayName,
           to: builtinRoute ? scopedPath(`/${c.builtinRoute}`, useTenantStore()) : `${parentTo}/${c.builtinRoute}`,
@@ -498,51 +509,22 @@ export const useProvidersStore = defineStore('providers', () => {
     })
   })
 
-  // categorizedNavItems groups enabledNavItems by category for the
-  // sidebar's tree layout. Output is sorted by:
-  //  1. categories with a registry entry first, by their declared order
-  //  2. then ad-hoc category names (alphabetical) — third-party
-  //     providers can put themselves in arbitrary categories and we still
-  //     show them; they just don't get a registered icon
-  //  3. uncategorized items last, under no header (rendered flat)
-  // Within each group, items are sorted alphabetically by label.
-  const categorizedNavItems = computed(() => {
-    const groups = new Map<string, ProviderNavItem[]>()
-    const uncategorized: ProviderNavItem[] = []
-    for (const it of enabledNavItems.value) {
-      if (!it.category) {
-        uncategorized.push(it)
-        continue
-      }
-      const arr = groups.get(it.category) ?? []
-      arr.push(it)
-      groups.set(it.category, arr)
-    }
+  // workNavItems and workspaceNavItems split enabledNavItems into the shell's
+  // two navigation sections, each sorted alphabetically by label. Absent or
+  // unknown navSection values fall back to Work.
+  const workNavItems = computed<ProviderNavItem[]>(() =>
+    enabledNavItems.value
+      .filter((item) => item.navSection === 'work')
+      .slice()
+      .sort((a, b) => a.label.localeCompare(b.label)),
+  )
 
-    const known = new Map<string, CategoryDTO>()
-    for (const c of categories.value) known.set(c.name, c)
-
-    const orderedNames = [...groups.keys()].sort((a, b) => {
-      const ka = known.get(a)
-      const kb = known.get(b)
-      if (ka && !kb) return -1
-      if (!ka && kb) return 1
-      if (ka && kb) return (ka.order ?? 0) - (kb.order ?? 0) || a.localeCompare(b)
-      return a.localeCompare(b)
-    })
-
-    const out: Array<{
-      name: string
-      icon: string | null // lucide component name, or null for ad-hoc categories
-      items: ProviderNavItem[]
-    }> = []
-    for (const name of orderedNames) {
-      const arr = groups.get(name)!.slice().sort((a, b) => a.label.localeCompare(b.label))
-      out.push({ name, icon: known.get(name)?.icon ?? null, items: arr })
-    }
-    uncategorized.sort((a, b) => a.label.localeCompare(b.label))
-    return { groups: out, uncategorized }
-  })
+  const workspaceNavItems = computed<ProviderNavItem[]>(() =>
+    enabledNavItems.value
+      .filter((item) => item.navSection === 'workspace')
+      .slice()
+      .sort((a, b) => a.label.localeCompare(b.label)),
+  )
 
   function isEnabled(name: string): boolean {
     return !!bindingNamesByProvider.value[name]
@@ -1138,7 +1120,8 @@ export const useProvidersStore = defineStore('providers', () => {
     bindingsRequestWorkspaceUUID,
     bindingsStale,
     enabledNavItems,
-    categorizedNavItems,
+    workNavItems,
+    workspaceNavItems,
     enableable,
     selfManaged,
     selfHostable,

@@ -197,6 +197,9 @@ type providerUIDTO struct {
 	// BuiltinRoute, when set, tells the portal to render the named Vue route
 	// inside its own SPA instead of loading /main.js as a custom element.
 	BuiltinRoute string `json:"builtinRoute,omitempty"`
+	// NavSection places this provider in the portal's Work or Workspace
+	// navigation section ("work" when absent).
+	NavSection string `json:"navSection,omitempty"`
 	// Children are sub-nav entries the portal renders indented under this
 	// provider in the side nav.
 	Children []navChildDTO `json:"children,omitempty"`
@@ -556,6 +559,7 @@ func servingDTO(p Provider) *providerServingDTO {
 	if p.UIURL != nil || p.BuiltinRoute != "" {
 		ui := &providerUIDTO{
 			BuiltinRoute:    p.BuiltinRoute,
+			NavSection:      p.NavSection,
 			MainJSIntegrity: p.MainJSIntegrity,
 		}
 		for _, c := range p.Children {

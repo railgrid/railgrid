@@ -549,6 +549,7 @@ func (r *CatalogReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 	// there's no proxy target and no /main.js bundle to load — UIURL stays nil.
 	if ui != nil {
 		prov.BuiltinRoute = ui.BuiltinRoute
+		prov.NavSection = ui.NavSection
 		for _, c := range ui.Children {
 			prov.Children = append(prov.Children, NavChild{
 				DisplayName:  c.DisplayName,

@@ -429,6 +429,7 @@ spec:
     ui:
       url: {{ default (printf "http://%s.%s.svc.cluster.local:%v" (include "agents.fullname" .) .Release.Namespace .Values.service.port) .Values.catalogEntry.uiURL | quote }}
       indexPath: "/"
+      navSection: workspace
       # The parent "Agents" link opens the agent list. Activity is its only
       # sidebar child. Setup is available from the provider's tab bar.
       # The portal composes each child URL as /providers/agents/{builtinRoute}
