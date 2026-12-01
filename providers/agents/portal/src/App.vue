@@ -13,6 +13,7 @@ import {
   DEFAULT_ROUTE,
   MENUS,
   activeMenu,
+  detailRouteForSubPath,
   hashFor,
   parseHash,
   questionRunForSubPath,
@@ -587,6 +588,11 @@ watch(
     const questionRun = questionRunForSubPath(subPath)
     if (questionRun) {
       if (hashFor(route.value) !== hashFor(questionRun)) go(questionRun, 'replace')
+      return
+    }
+    const detail = detailRouteForSubPath(subPath)
+    if (detail) {
+      if (hashFor(route.value) !== hashFor(detail)) route.value = detail
       return
     }
     const menu = routeForSubPath(subPath)

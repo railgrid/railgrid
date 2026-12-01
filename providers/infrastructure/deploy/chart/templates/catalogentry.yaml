@@ -223,6 +223,13 @@ data:
               builtinRoute: templates
             - displayName: Instances
               builtinRoute: instances
+          resourceRoutes:
+            - apiVersion: infrastructure.railgrid.ai/v1alpha1
+              kind: Instance
+              resource: instances
+            - apiVersion: infrastructure.railgrid.ai/v1alpha1
+              kind: Template
+              resource: templates
         backend:
           url: "http://{{ include "infrastructure.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}"
           healthPath: "/readyz"

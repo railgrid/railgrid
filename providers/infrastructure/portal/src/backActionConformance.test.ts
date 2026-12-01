@@ -17,13 +17,16 @@ const resourceBackLink = import.meta.glob('./portalkit/ResourceBackLink.vue', {
 describe('Infrastructure back-navigation conformance', () => {
   it('keeps page-level back actions on the shared recipe', () => {
     expect(Object.keys(sources)).toHaveLength(3)
-    expect(sources['./views/ProvisionPage.vue']).toContain('k-btn k-btn--ghost k-back-action')
+    const provision = sources['./views/ProvisionPage.vue']
+    expect(provision.match(/<ResourceBackLink\b/g)).toHaveLength(1)
+    expect(provision).toContain("agentThreadReturn ? 'Back to agent thread' : 'Back to templates'")
+    expect(provision).toContain(":href=\"agentThreadReturn?.href ?? portalHref('/ui/providers/infrastructure/templates')\"")
     expect(sources['./views/MissingCredentialsPage.vue']).toContain('k-btn k-btn--ghost k-back-action')
 
     const instanceDetail = sources['./views/InstanceDetailPage.vue']
     expect(instanceDetail).toContain("import ResourceBackLink from '../portalkit/ResourceBackLink.vue'")
     expect(instanceDetail).toContain('<ResourceBackLink')
-    expect(instanceDetail).toContain(":href=\"portalHref('/ui/providers/infrastructure/instances')\"")
+    expect(instanceDetail).toContain(":href=\"agentThreadReturn?.href ?? portalHref('/ui/providers/infrastructure/instances')\"")
     expect(instanceDetail).toContain(':disabled="deleting || deletionInProgress"')
     expect(instanceDetail).toContain('@back="goBack"')
     expect(resourceBackLink).toContain(":class=\"['k-btn k-btn--ghost k-back-action', { 'k-back-action--icon-only': iconOnly }]\"")

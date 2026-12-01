@@ -1383,7 +1383,7 @@ test('model creation replaces its route entry and nested navigation accepts repl
   assert.match(app, /if \(!tab \|\| tab\.kind !== 'provider'\) return\s+\/\/ A cancelable nested-provider event[\s\S]*e\.preventDefault\(\)/)
   assert.match(app, /Nested provider tabs have one persisted descriptor rather than their own/)
   assert.match(pageElement, /const navigate = \(path: string, options: NavigationOptions = \{\}\)/)
-  assert.match(pageElement, /detail: \{ path, \.\.\.\(options\.replace === true \? \{ replace: true \} : \{\}\) \}/)
+  assert.match(pageElement, /detail: \{\s*path,\s*\.\.\.\(options\.replace === true \? \{ replace: true \} : \{\}\)/)
 })
 
 test('composer exposes the configured model and reasoning picker and sends stable selections', async () => {

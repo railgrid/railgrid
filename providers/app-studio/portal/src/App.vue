@@ -195,6 +195,13 @@ import {
   type AssistantStagedAttachment,
 } from './assistantAttachments'
 import { assistantResourceSelectionKey } from './assistantResources'
+import AIResourceReferences from './agentkit/AIResourceReferences.vue'
+import { useNavigableResources } from './agentkit/useNavigableResources'
+import {
+  annotateResourceReferences,
+  type NavigableResourceEntry,
+  type TurnResourceHint,
+} from './agentkit/resourceReferences'
 import {
   publishingAccessSelection,
   shouldPollPublishing,
@@ -397,7 +404,7 @@ import type {
 
 const props = defineProps<{
   ctx: RailgridContext | null
-  navigate: (path: string, options?: { replace?: boolean }) => void
+  navigate: (path: string, options?: { replace?: boolean; target?: 'self' | 'provider' | 'portal'; provider?: string }) => void
   requestFullBleed?: (fullBleed: boolean) => void
 }>()
 
@@ -669,12 +676,23 @@ let projectThumbnailRefreshDelayMs = PROJECT_THUMBNAIL_REFRESH_INITIAL_DELAY_MS
 let projectThumbnailRefreshStartedAt = 0
 let projectThumbnailLoadSerial = 0
 const providers = ref<ProviderItem[]>([])
+const {
+  resources: navigableResources,
+  refresh: refreshNavigableResources,
+  reset: resetNavigableResources,
+} = useNavigableResources(
+  () => providerCatalogMatchesCurrentContext() ? props.ctx : null,
+  () => providers.value,
+)
+watch(() => appContextFingerprint(props.ctx), resetNavigableResources, { flush: 'sync' })
+watch(providers, () => { void refreshNavigableResources() })
 const selected = ref<Project | null>(null)
 const messages = ref<ProjectMessageView[]>([])
 const { userLabel } = useUserLabels(() => props.ctx)
 let suppressNextConversationAutoScroll = false
 const assistantThreads = ref<ProjectAssistantThread[]>([])
 const activeAssistantThreadID = ref('')
+watch(activeAssistantThreadID, () => { void refreshNavigableResources() })
 const activeAssistantThread = computed(() => assistantThreads.value.find((thread) => thread.id === activeAssistantThreadID.value))
 const activeAssistantThreadTitle = computed(() => activeAssistantThread.value?.title?.trim() || 'New thread')
 const editingAssistantThreadTitle = ref(false)
@@ -10935,6 +10953,107 @@ function renderAssistantResponse(message: ProjectMessageView): string {
   return assistantMarkdown.render(normalizeAssistantMarkdown(assistantResponseContent(message)))
 }
 
+function turnResourceHintsForProject(): TurnResourceHint[] {
+  const hints: TurnResourceHint[] = []
+  const project = selected.value
+  if (!project) return hints
+  hints.push({
+    provider: 'app-studio',
+    apiVersion: 'ai.railgrid.ai/v1alpha1',
+    kind: 'Project',
+    resource: 'projects',
+    name: project.name,
+  })
+  const repoRef = project.repository?.ref?.trim()
+  if (repoRef) {
+    hints.push({
+      provider: 'code',
+      apiVersion: 'code.railgrid.ai/v1alpha1',
+      kind: 'Repository',
+      resource: 'repositories',
+      name: repoRef,
+    })
+  }
+  for (const env of project.environments ?? []) {
+    for (const binding of env.bindings ?? []) {
+      const ref = binding.resourceRef
+      if (!ref?.name) continue
+      hints.push({
+        provider: binding.provider || undefined,
+        apiVersion: ref.apiVersion,
+        kind: ref.kind,
+        resource: ref.resource,
+        name: ref.name,
+      })
+    }
+  }
+  return hints
+}
+
+function annotatedAssistantResponse(message: ProjectMessageView) {
+  const html = renderAssistantResponse(message)
+  return annotateResourceReferences(html, {
+    resources: navigableResources.value,
+    turnResources: turnResourceHintsForProject(),
+  })
+}
+
+function isUnmodifiedPrimaryClick(event: MouseEvent): boolean {
+  return !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0
+}
+
+function navigateToPlatformResource(reference: Pick<NavigableResourceEntry, 'target' | 'provider' | 'path' | 'kind' | 'name' | 'label' | 'providerDisplayName'>, event: MouseEvent): void {
+  if (!isUnmodifiedPrimaryClick(event)) return
+  event.preventDefault()
+  if (reference.provider === 'app-studio') {
+    props.navigate(reference.path)
+    return
+  }
+  if (reference.target === 'provider' && reference.provider && selected.value) {
+    const matchedTool =
+      providerTools.value.find((tool) => tool.providerName === reference.provider && reference.path.startsWith(tool.path)) ??
+      providerTools.value.find((tool) => tool.providerName === reference.provider)
+    if (matchedTool) {
+      workbench.value = openWorkbenchProviderTool(workbench.value, {
+        ...matchedTool,
+        title: reference.name,
+        subtitle: `${reference.label} · ${reference.providerDisplayName}`,
+        path: reference.path,
+      })
+      revealWorkbenchPane()
+      return
+    }
+  }
+  props.navigate(reference.path, { target: reference.target, provider: reference.provider })
+}
+
+function onAssistantProseClick(event: MouseEvent): void {
+  if (!(event.target instanceof Element)) return
+  const link = event.target.closest<HTMLAnchorElement>('[data-railgrid-resource-provider]')
+  if (!link || !isUnmodifiedPrimaryClick(event)) return
+  const provider = link.dataset.railgridResourceProvider || ''
+  const target = link.dataset.railgridResourceTarget === 'portal' ? 'portal' : 'provider'
+  const path = link.dataset.railgridResourcePath || ''
+  const kind = link.dataset.railgridResourceKind || ''
+  const name = link.dataset.railgridResourceName || ''
+  if (!path) return
+  const matched = navigableResources.value.find(
+    (entry) => entry.provider === provider && entry.kind === kind && entry.name === name,
+  )
+  navigateToPlatformResource(
+    matched ?? {
+      target,
+      provider,
+      path,
+      kind,
+      name,
+      label: kind,
+      providerDisplayName: provider,
+    },
+    event,
+  )
+}
+
 function assistantSurfaceChildCards(surface: ProjectAssistantSurface, id: string): ProjectAssistantSurfaceCard[] {
   const component = surface.components[id]
   if (!component) return []
@@ -11940,7 +12059,8 @@ function isMissingCodeConnectionError(value: string | null): boolean {
                     :role="messageStreaming && activeAssistantRun?.activeMessageID === message.id ? 'status' : undefined"
                     :aria-live="messageStreaming && activeAssistantRun?.activeMessageID === message.id ? 'polite' : undefined"
                     aria-atomic="false"
-                    v-html="renderAssistantResponse(message)"
+                    v-html="annotatedAssistantResponse(message).html"
+                    @click="onAssistantProseClick"
                   />
                   <div
                     v-if="assistantRunErrorForMessage(message.id)"
@@ -12022,8 +12142,13 @@ function isMissingCodeConnectionError(value: string | null): boolean {
                   :value="message.createdAt"
                 />
               </template>
-              <template v-else-if="message.role === 'assistant' && assistantProgressClosed(message)" #after>
-                <AITimestamp :value="assistantMessageTimestamp(message)" />
+              <template v-else-if="message.role === 'assistant'" #after>
+                <AITimestamp v-if="assistantProgressClosed(message)" :value="assistantMessageTimestamp(message)" />
+                <AIResourceReferences
+                  v-if="hasAssistantResponseContent(message) && annotatedAssistantResponse(message).references.length"
+                  :references="annotatedAssistantResponse(message).references"
+                  @navigate="navigateToPlatformResource"
+                />
               </template>
             </AIConversationTurn>
             <AIConversationStatus :label="conversationWorkingLabel" />

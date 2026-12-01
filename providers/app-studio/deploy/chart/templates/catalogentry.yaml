@@ -392,6 +392,11 @@ spec:
     ui:
       url: {{ default (printf "http://%s.%s.svc.cluster.local:%v" (include "appstudio.fullname" .) .Release.Namespace .Values.service.port) .Values.catalogEntry.uiURL | quote }}
       indexPath: "/"
+      resourceRoutes:
+        - apiVersion: ai.railgrid.ai/v1alpha1
+          kind: Project
+          resource: projects
+          pathTemplate: "{name}"
     backend:
       # The hub backend proxy reaches this address for /healthz (liveness) and
       # /readyz (controller-aware readiness). The verbs above are NOT reached

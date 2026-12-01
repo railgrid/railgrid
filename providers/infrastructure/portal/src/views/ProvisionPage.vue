@@ -2,11 +2,12 @@
 import LoadingSkeleton from '../portalkit/LoadingSkeleton.vue'
 import InlineNotification from '../portalkit/InlineNotification.vue'
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
-import { ArrowLeft } from 'lucide-vue-next'
+import ResourceBackLink from '../portalkit/ResourceBackLink.vue'
+import { portalHref } from '../portalkit/navigation'
 import DynamicForm from '../components/DynamicForm.vue'
 import { api, isContextChangedError } from '../api'
 import { createWritableValues } from '../createValues'
-import type { Template, ErrorResponse } from '../types'
+import type { Template, ErrorResponse, RailgridContext } from '../types'
 import { toast } from '../portalkit/toast'
 import { REASON_CLOUD_CREDENTIALS_MISSING, REASON_API_BINDING_MISSING, REASON_TENANT_MISSING } from '../types'
 
@@ -19,7 +20,7 @@ interface DynamicFormHandle {
   validate: () => Promise<DynamicFormValidation>
 }
 
-const props = defineProps<{ templateName: string }>()
+const props = defineProps<{ templateName: string; agentThreadReturn?: RailgridContext['agentThreadReturn'] }>()
 const emit = defineEmits<{
   (e: 'navigate', view: string, payload?: unknown): void
   (e: 'provisioned', instanceName: string): void
@@ -178,7 +179,13 @@ async function submit() {
 
 <template>
   <section class="page k-create-page">
-    <button type="button" class="k-btn k-btn--ghost k-back-action" :disabled="submitting" @click="emit('navigate', 'catalog')"><ArrowLeft :size="14" aria-hidden="true" /> Back to templates</button>
+    <ResourceBackLink
+      :href="agentThreadReturn?.href ?? portalHref('/ui/providers/infrastructure/templates')"
+      :disabled="submitting"
+      @back="agentThreadReturn ? agentThreadReturn.navigate() : emit('navigate', 'catalog')"
+    >
+      {{ agentThreadReturn ? 'Back to agent thread' : 'Back to templates' }}
+    </ResourceBackLink>
     <LoadingSkeleton v-if="initialReadPending" label="Loading template…" />
     <div v-else-if="!template && readError" ref="retryNotice">
       <InlineNotification tone="error" action-label="Retry" action-busy-label="Retrying template…" :action-busy="loading" @action="retry">

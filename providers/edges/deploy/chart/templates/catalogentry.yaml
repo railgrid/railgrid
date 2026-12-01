@@ -174,6 +174,22 @@ data:
               builtinRoute: workloads
             - displayName: Services
               builtinRoute: services
+          resourceRoutes:
+            - apiVersion: edges.railgrid.ai/v1alpha1
+              kind: KubernetesCluster
+              resource: kubernetesclusters
+              pathTemplate: "edges/kubernetes/{name}"
+            - apiVersion: edges.railgrid.ai/v1alpha1
+              kind: LinuxServer
+              resource: linuxservers
+              pathTemplate: "edges/server/{name}"
+            - apiVersion: edges.railgrid.ai/v1alpha1
+              kind: MacOSServer
+              resource: macosservers
+              pathTemplate: "edges/macos/{name}"
+            - apiVersion: edges.railgrid.ai/v1alpha1
+              kind: Service
+              resource: services
         backend:
           url: "http://{{ include "edges.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}"
           healthPath: "/readyz"

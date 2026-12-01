@@ -3,7 +3,7 @@ import App from './App.vue'
 import { ensureAppStudioStyles } from './styles'
 import type { RailgridContext } from './types'
 
-type NavigationOptions = { replace?: boolean }
+type NavigationOptions = { replace?: boolean; target?: 'self' | 'provider' | 'portal'; provider?: string }
 
 export function mount(element: HTMLElement, context: RailgridContext | null) {
   ensureAppStudioStyles()
@@ -29,7 +29,12 @@ export function mount(element: HTMLElement, context: RailgridContext | null) {
   const navigate = (path: string, options: NavigationOptions = {}) => {
     element.dispatchEvent(
       new CustomEvent('railgrid-navigate', {
-        detail: { path, ...(options.replace === true ? { replace: true } : {}) },
+        detail: {
+          path,
+          ...(options.replace === true ? { replace: true } : {}),
+          ...(options.target ? { target: options.target } : {}),
+          ...(options.provider ? { provider: options.provider } : {}),
+        },
         bubbles: true,
       }),
     )

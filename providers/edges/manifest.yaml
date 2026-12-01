@@ -193,6 +193,22 @@ spec:
           builtinRoute: workloads
         - displayName: Services
           builtinRoute: services
+      resourceRoutes:
+        - apiVersion: edges.railgrid.ai/v1alpha1
+          kind: KubernetesCluster
+          resource: kubernetesclusters
+          pathTemplate: "edges/kubernetes/{name}"
+        - apiVersion: edges.railgrid.ai/v1alpha1
+          kind: LinuxServer
+          resource: linuxservers
+          pathTemplate: "edges/server/{name}"
+        - apiVersion: edges.railgrid.ai/v1alpha1
+          kind: MacOSServer
+          resource: macosservers
+          pathTemplate: "edges/macos/{name}"
+        - apiVersion: edges.railgrid.ai/v1alpha1
+          kind: Service
+          resource: services
     backend:
       # Agent ingress (/agent/*) and the provider MCP endpoint (/mcp) route
       # through the hub backend proxy at /services/providers/edges/* to this

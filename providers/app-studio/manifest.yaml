@@ -421,6 +421,11 @@ spec:
       # avoid colliding with quickstart (8081) and kuery (8084).
       url: "http://localhost:8085"
       indexPath: "/"
+      resourceRoutes:
+        - apiVersion: ai.railgrid.ai/v1alpha1
+          kind: Project
+          resource: projects
+          pathTemplate: "{name}"
     backend:
       # The hub backend proxy reaches this address for /healthz (liveness) and
       # /readyz (controller-aware readiness). The verbs above are NOT reached

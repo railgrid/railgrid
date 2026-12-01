@@ -893,6 +893,52 @@ spec:
                           IndexPath is the default landing path within the provider UI.
                           Only meaningful when URL is set. Defaults to "/".
                         type: string
+                      resourceRoutes:
+                        description: |-
+                          ResourceRoutes declares which Kubernetes resource kinds served or
+                          managed by this provider have detail views in its portal UI, and how
+                          their coordinates map to a provider-relative subPath.
+                        items:
+                          description: |-
+                            ProviderUIResourceRoute maps a Kubernetes resource kind to a provider-relative
+                            portal UI subPath for cross-provider navigation and reference linking.
+                          properties:
+                            apiVersion:
+                              description: APIVersion is the resource's group/version
+                                (e.g. "infrastructure.railgrid.ai/v1alpha1").
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                            kind:
+                              description: Kind is the Kubernetes kind (e.g. "Instance").
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                            label:
+                              description: Label is an optional human-friendly singular
+                                label (defaults to Kind).
+                              maxLength: 64
+                              type: string
+                            pathTemplate:
+                              description: |-
+                                PathTemplate is an optional provider-relative subPath template using
+                                "{name}" (e.g. "edges/kubernetes/{name}", "{name}"). Defaults to
+                                "<resource>/{name}" when omitted.
+                              maxLength: 256
+                              type: string
+                            resource:
+                              description: Resource is the plural resource name (e.g.
+                                "instances").
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                          required:
+                          - apiVersion
+                          - kind
+                          - resource
+                          type: object
+                        maxItems: 32
+                        type: array
                       url:
                         description: |-
                           URL is the in-cluster address the hub reverse-proxies for

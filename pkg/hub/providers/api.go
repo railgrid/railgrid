@@ -200,6 +200,9 @@ type providerUIDTO struct {
 	// Children are sub-nav entries the portal renders indented under this
 	// provider in the side nav.
 	Children []navChildDTO `json:"children,omitempty"`
+	// ResourceRoutes maps Kubernetes resource kinds owned/managed by this
+	// provider to provider-relative UI subPath templates.
+	ResourceRoutes []uiResourceRouteDTO `json:"resourceRoutes,omitempty"`
 	// MainJSIntegrity is the SRI pin ("sha384-<base64>") for
 	// /ui/providers/{name}/main.js. The portal sets it as the script's
 	// integrity attribute so the browser refuses a bundle that differs from the
@@ -286,6 +289,14 @@ type categoryDTO struct {
 type navChildDTO struct {
 	DisplayName  string `json:"displayName"`
 	BuiltinRoute string `json:"builtinRoute"`
+}
+
+type uiResourceRouteDTO struct {
+	APIVersion   string `json:"apiVersion"`
+	Kind         string `json:"kind"`
+	Resource     string `json:"resource"`
+	PathTemplate string `json:"pathTemplate"`
+	Label        string `json:"label,omitempty"`
 }
 
 // NewListHandler returns an http.Handler serving GET /api/providers.
@@ -560,6 +571,9 @@ func servingDTO(p Provider) *providerServingDTO {
 		}
 		for _, c := range p.Children {
 			ui.Children = append(ui.Children, navChildDTO(c))
+		}
+		for _, rr := range p.ResourceRoutes {
+			ui.ResourceRoutes = append(ui.ResourceRoutes, uiResourceRouteDTO(rr))
 		}
 		out.UI = ui
 	}

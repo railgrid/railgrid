@@ -4,6 +4,12 @@
 
 import DOMPurify from 'dompurify'
 import { Marked } from 'marked'
+import {
+  annotateResourceReferences,
+  stripForgedResourceReferenceAttributes,
+  type AnnotateResourceReferencesOptions,
+  type AnnotatedResourceReferencesResult,
+} from '../agentkit/resourceReferences'
 import type { AITurnProgressStatus } from '../agentkit/conversation'
 import type { ChatMessage, ChatProgress, ChatTraceBlock, ToolCall, TranscriptMessage } from '../types'
 import { parseAgentArtifactSources, parseSavedCaptureCitation } from '../agentArtifacts'
@@ -14,6 +20,7 @@ DOMPurify.addHook('afterSanitizeAttributes', node => {
   node.removeAttribute('data-agent-tool-citation')
   node.removeAttribute('data-agent-saved-capture-citation')
   node.classList.remove('agents-tool-citation', 'agents-tool-citation-unavailable')
+  stripForgedResourceReferenceAttributes(node)
   if (node instanceof HTMLAnchorElement && node.hasAttribute('href')) {
     node.setAttribute('target', '_blank')
     node.setAttribute('rel', 'noopener noreferrer')
@@ -99,6 +106,15 @@ export function sanitizedMarkdownWithToolCitations(source: string, citations: re
     node.replaceWith(fragment)
   }
   return template.innerHTML
+}
+
+export function sanitizedMarkdownWithCitationsAndResources(
+  source: string,
+  citations: readonly InlineToolCitation[],
+  resourceOptions: AnnotateResourceReferencesOptions,
+): AnnotatedResourceReferencesResult {
+  const withCitations = sanitizedMarkdownWithToolCitations(source, citations)
+  return annotateResourceReferences(withCitations, resourceOptions)
 }
 
 // Copy controls are intentionally attached after sanitization rather than

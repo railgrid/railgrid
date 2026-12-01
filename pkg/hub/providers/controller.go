@@ -555,6 +555,22 @@ func (r *CatalogReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 				BuiltinRoute: c.BuiltinRoute,
 			})
 		}
+		for _, rr := range ui.ResourceRoutes {
+			tpl := strings.TrimSpace(rr.PathTemplate)
+			if tpl == "" && rr.Resource != "" {
+				tpl = rr.Resource + "/{name}"
+			}
+			if !validUIResourcePathTemplate(tpl) {
+				continue
+			}
+			prov.ResourceRoutes = append(prov.ResourceRoutes, UIResourceRoute{
+				APIVersion:   strings.TrimSpace(rr.APIVersion),
+				Kind:         strings.TrimSpace(rr.Kind),
+				Resource:     strings.TrimSpace(rr.Resource),
+				PathTemplate: tpl,
+				Label:        strings.TrimSpace(rr.Label),
+			})
+		}
 	}
 	parsedActions, actionSchemaErr := ParseProviderActions(entry.Spec.Export)
 	if actionSchemaErr != nil {
@@ -1087,4 +1103,14 @@ func containsString(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// validUIResourcePathTemplate ensures a declared resource route template is a
+// safe provider-relative subPath (no scheme, traversal, query, or fragment).
+func validUIResourcePathTemplate(tpl string) bool {
+	if tpl == "" || strings.HasPrefix(tpl, "/") || strings.Contains(tpl, "://") ||
+		strings.Contains(tpl, "..") || strings.ContainsAny(tpl, "?#\\") {
+		return false
+	}
+	return true
 }

@@ -41,6 +41,8 @@ import { useThreadActivity } from '../vue/thread-activity'
 import { waitForAgentConfigSaves } from '../vue/config-save-queue'
 import { chatModelRequestKey, serializeChatModelRequest } from '../vue/chatModelRequestQueue'
 import { useAgentsRuntime, useAgentDOMID, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
+import { useNavigableResources } from '../agentkit/useNavigableResources'
+import { withAgentThreadOrigin } from '../portalkit/navigation'
 import ChatMessageView from './ChatMessage.vue'
 import AgentQuestionCard from '../components/AgentQuestionCard.vue'
 import AgentApprovalCard from '../components/AgentApprovalCard.vue'
@@ -97,11 +99,31 @@ const { userLabel } = useUserLabels(() => {
   runtime?.authorityEpoch.value
   return props.api.context()
 })
+const {
+  resources: navigableResources,
+  refresh: refreshNavigableResources,
+  reset: resetNavigableResources,
+} = useNavigableResources(() => props.api.context())
+
+function navigateToPlatformResource(detail: { target: 'provider' | 'portal'; provider?: string; path: string }): void {
+  const host = runtime?.host.value
+  if (!host) return
+  host.dispatchEvent(new CustomEvent('railgrid-navigate', {
+    detail,
+    bubbles: true,
+    composed: true,
+    cancelable: true,
+  }))
+}
+
 const inlineAppGeneration = ref(0)
 watch([() => props.store, () => props.api, () => props.name, () => runtime?.authorityEpoch.value], () => {
   clearArtifactState()
+  resetNavigableResources()
+  void refreshNavigableResources()
   if (mounted) bindServer(props.store)
 }, { flush: 'sync' })
+onMounted(() => { void refreshNavigableResources() })
 const artifactPanelOpen = ref(false)
 watch(artifactPanelOpen, open => {
   emit('inspection-open', open)
@@ -188,8 +210,27 @@ function observeSessionRetryFocus(event: FocusEvent): void {
   if (target !== sessionRetryFocusTarget) sessionRetryFocusChange += 1
 }
 const sessionID = ref('')
+const requestedThreadID = computed(() => {
+  const route = runtime?.route.value
+  return !props.overlay && route?.kind === 'agent' && route.name === props.name && route.tab === 'chat'
+    ? route.threadID : undefined
+})
+const linkedResources = computed(() => navigableResources.value.map(resource => ({
+  ...resource,
+  path: withAgentThreadOrigin(resource.path, props.name, sessionID.value),
+  href: withAgentThreadOrigin(resource.href, props.name, sessionID.value),
+})))
+
+function clearThreadDeepLink(): void {
+  if (requestedThreadID.value) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat' })
+}
+
+watch(requestedThreadID, id => {
+  if (id && mounted && id !== sessionID.value) void openAgent()
+}, { flush: 'post' })
 const selectingSessionID = ref('')
 watch(sessionID, () => {
+  void refreshNavigableResources()
   renameError.value = ''
 })
 const streaming = ref(false)
@@ -1905,9 +1946,10 @@ async function openAgent(preserveSessionsError = false): Promise<void> {
   loadError.value = null
 
   if (!name) return
-  const transferredDraft = chatHost?.value ? takeChatDraft(handoffKey) : undefined
-  const setupDraft = props.store.takeChatSetupDraft(name)
-  let wanted = setupDraft?.session || ''
+  const requestedThread = requestedThreadID.value
+  const transferredDraft = !requestedThread && chatHost?.value ? takeChatDraft(handoffKey) : undefined
+  const setupDraft = requestedThread ? undefined : props.store.takeChatSetupDraft(name)
+  let wanted = requestedThread || setupDraft?.session || ''
   try {
     const key = sessionKey(name, api)
     if (key) wanted ||= localStorage.getItem(key) || ''
@@ -1965,10 +2007,15 @@ async function openAgent(preserveSessionsError = false): Promise<void> {
       }
     }
   }
+  if (requestedThread && wanted !== requestedThread) {
+    initializedFor = name
+    loadError.value = 'This thread is no longer available.'
+    return
+  }
   sessionID.value = wanted
   // An initial full-page preview of a workspace thread is not a selection
   // the dashboard should send into. Explicit picks and sends remember it.
-  if (props.overlay || !sessions.value.length || setupDraft?.session || !signedIn) {
+  if (requestedThread === wanted || props.overlay || !sessions.value.length || setupDraft?.session || !signedIn) {
     remember(wanted, name, api)
   }
   if (transferredDraft !== undefined) draft.value = transferredDraft
@@ -3041,6 +3088,7 @@ function newChat(): void {
 }
 
 function selectConversation(id: string): void {
+  if (id !== requestedThreadID.value) clearThreadDeepLink()
   closeMobileRail()
   focusComposer()
   if (id === sessionID.value) remember(id)
@@ -3048,6 +3096,7 @@ function selectConversation(id: string): void {
 }
 
 function createConversation(): void {
+  clearThreadDeepLink()
   closeMobileRail()
   focusComposer()
   newChat()
@@ -3534,6 +3583,7 @@ defineExpose({
                 :load-attachment="loadChatAttachment"
                 :inspected-artifact-receipt="inspectedArtifactReceipt"
                 :inspection-open="artifactPanelOpen && !!selectedSavedCapture"
+                :navigable-resources="linkedResources"
                 :announce="message.role === 'assistant' && message.streaming"
                 :show-run-link="runLinkMessageIDs.has(message.id)"
                 :approval-docked="!!dockedApproval && message.approval?.inboxID === dockedApproval.inboxID"
@@ -3545,6 +3595,7 @@ defineExpose({
                 @inline-layout="scrollToBottom"
                 @save-artifact="saveArtifact"
                 @open-saved-capture="openSavedCaptureCitation"
+                @navigate-resource="navigateToPlatformResource"
               />
 
             </template>

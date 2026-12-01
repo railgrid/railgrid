@@ -6,7 +6,9 @@ import {
   ChevronDown,
   FileSearch,
 } from 'lucide-vue-next'
-import { attachCodeCopy, sanitizedMarkdown, sanitizedMarkdownWithToolCitations, type InlineToolCitation } from '../vue/chat'
+import { attachCodeCopy, sanitizedMarkdown, sanitizedMarkdownWithCitationsAndResources, type InlineToolCitation } from '../vue/chat'
+import AIResourceReferences from '../agentkit/AIResourceReferences.vue'
+import type { NavigableResourceEntry, TurnResourceHint } from '../agentkit/resourceReferences'
 import type { AIActivityRow } from '../agentkit/activity'
 import { fmtDuration, fmtTokens, fmtUSD, type AgentArtifact, type ChatMessage, type ChatTraceBlock, type ToolCall } from '../types'
 import { parseSavedCaptureCitation } from '../agentArtifacts'
@@ -47,6 +49,7 @@ const props = withDefaults(defineProps<{
   inspectedArtifactReceipt?: { runID: string; sessionID: string; toolCallID: string } | null
   /** Suspend every inline app while a saved citation is being resolved. */
   inspectionOpen?: boolean
+  navigableResources?: readonly NavigableResourceEntry[]
 }>(), { announce: false, approvalBusy: undefined, showRunLink: true })
 const emit = defineEmits<{
   approval: [detail: { inboxID: string; decision: 'approve' | 'deny' | 'answer'; response?: QuestionReply }]
@@ -55,6 +58,7 @@ const emit = defineEmits<{
   'inline-layout': []
   'save-artifact': [detail: { runID: string; sessionID: string; toolCallID: string; title: string }]
   'open-saved-capture': [detail: { runID: string; sessionID: string; toolCallID: string; savedCapture: NonNullable<ToolCall['savedCapture']> }]
+  'navigate-resource': [detail: { target: 'provider' | 'portal'; provider?: string; path: string }]
 }>()
 
 const messageAuthor = computed(() => props.authorLabel || formatAIMessageAuthor(props.message.actorID))
@@ -116,13 +120,65 @@ const root = ref<HTMLElement | null>(null)
 const expanded = ref(new Set<string>())
 const progressChoice = ref<boolean>()
 const progressExpanded = computed(() => progressChoice.value ?? (progressIsActive(progressStatus.value) || stoppedTurn.value))
-const assistantHTML = computed(() => {
-  if (props.message.role !== 'assistant') return ''
-  return sanitizedMarkdownWithToolCitations(props.message.content, citationTools.value)
+const turnResourceHints = computed<TurnResourceHint[]>(() => {
+  const hints: TurnResourceHint[] = []
+  for (const res of props.message.contextResources ?? []) {
+    hints.push({
+      provider: res.provider,
+      apiVersion: res.resourceRef.apiVersion,
+      kind: res.resourceRef.kind,
+      resource: res.resourceRef.resource,
+      name: res.resourceRef.name,
+    })
+  }
+  const tools = [...props.message.tools, ...(props.message.progress?.trace.flatMap(block => block.kind === 'tool' ? [block.tool] : []) || [])]
+  for (const tool of tools) {
+    for (const src of tool.sources ?? []) {
+      const apiVersion = src.object.group ? `${src.object.group}/${src.object.version}` : src.object.version
+      const match = (props.navigableResources ?? []).find(
+        entry => entry.apiVersion === apiVersion && entry.resource === src.object.resource && entry.name === src.object.name,
+      )
+      if (match) {
+        hints.push({ provider: match.provider, apiVersion: match.apiVersion, kind: match.kind, resource: match.resource, name: match.name })
+      }
+    }
+  }
+  return hints
 })
 
+const annotatedAssistant = computed(() => {
+  if (props.message.role !== 'assistant') return { html: '', references: [] as NavigableResourceEntry[] }
+  return sanitizedMarkdownWithCitationsAndResources(props.message.content, citationTools.value, {
+    resources: props.navigableResources ?? [],
+    turnResources: turnResourceHints.value,
+  })
+})
+const assistantHTML = computed(() => annotatedAssistant.value.html)
+
+function isUnmodifiedPrimaryClick(event: MouseEvent): boolean {
+  return !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0
+}
+
+function handleResourceNavigate(reference: NavigableResourceEntry, event: MouseEvent): void {
+  if (!isUnmodifiedPrimaryClick(event)) return
+  event.preventDefault()
+  emit('navigate-resource', { target: reference.target, provider: reference.provider, path: reference.path })
+}
+
 function openToolCitation(event: MouseEvent): void {
-  if (!(event.target instanceof Element) || !props.message.runID || !props.sessionID) return
+  if (!(event.target instanceof Element)) return
+  const resourceLink = event.target.closest<HTMLAnchorElement>('[data-railgrid-resource-provider]')
+  if (resourceLink && isUnmodifiedPrimaryClick(event)) {
+    const target = resourceLink.dataset.railgridResourceTarget === 'portal' ? 'portal' : 'provider'
+    const provider = resourceLink.dataset.railgridResourceProvider
+    const path = resourceLink.dataset.railgridResourcePath
+    if (path) {
+      event.preventDefault()
+      emit('navigate-resource', { target, provider, path })
+      return
+    }
+  }
+  if (!props.message.runID || !props.sessionID) return
   const savedButton = event.target.closest<HTMLButtonElement>('[data-agent-saved-capture-citation]')
   const savedCallID = savedButton?.dataset.agentSavedCaptureCitation
   if (savedButton && savedCallID && !savedButton.disabled) {
@@ -561,7 +617,7 @@ onBeforeUnmount(() => { mounted = false })
       />
     </template>
 
-    <template v-if="message.role === 'user' || (message.runID && showRunLink) || message.usage || isValidTimestamp(messageCreatedAt)" #after>
+    <template v-if="message.role === 'user' || (message.runID && showRunLink) || message.usage || isValidTimestamp(messageCreatedAt) || annotatedAssistant.references.length" #after>
       <div v-if="message.runID && showRunLink && !(progressVisible && progressIsActive(progressStatus))" class="k-ai-message-metadata agents-message-footer">
         <button :id="`agents-view-run-${message.id}`" class="k-ai-message-metadata__button k-ai-message-hover-action agents-message-run-link" type="button" @click="emit('view-run', message.runID!)">View run</button>
       </div>
@@ -570,6 +626,11 @@ onBeforeUnmount(() => { mounted = false })
       </div>
       <span v-if="message.role === 'user'" class="k-ai-message-metadata k-ai-message-author">{{ messageAuthor }}</span>
       <AITimestamp v-if="isValidTimestamp(messageCreatedAt)" :value="messageCreatedAt" />
+      <AIResourceReferences
+        v-if="annotatedAssistant.references.length"
+        :references="annotatedAssistant.references"
+        @navigate="handleResourceNavigate"
+      />
     </template>
     </AIConversationTurn>
   </div>

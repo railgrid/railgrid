@@ -742,10 +742,13 @@ export interface ProviderExport {
   resources?: ProviderExportResource[]
 }
 
+import type { UIResourceRoute } from './portalkit/navigation'
+
 // ProviderUI is present exactly when the provider ships a portal UI.
 export interface ProviderUI {
   builtinRoute?: string
   children?: ProviderChild[]
+  resourceRoutes?: UIResourceRoute[]
   mainJSIntegrity?: string
 }
 

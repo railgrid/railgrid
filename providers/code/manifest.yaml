@@ -918,6 +918,13 @@ spec:
           builtinRoute: repositories
         - displayName: Packages
           builtinRoute: packages
+      resourceRoutes:
+        - apiVersion: code.railgrid.ai/v1alpha1
+          kind: Repository
+          resource: repositories
+        - apiVersion: code.railgrid.ai/v1alpha1
+          kind: Connection
+          resource: connections
     backend:
       url: "http://localhost:8083"
       healthPath: "/readyz"

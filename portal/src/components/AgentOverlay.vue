@@ -288,6 +288,26 @@ async function mountAgent(): Promise<void> {
       overlay.closeForNavigation()
       void router.push(scopePath('/providers/agents') + path)
     })
+    candidate.addEventListener('railgrid-navigate', event => {
+      if (!current()) return
+      const detail = (event as CustomEvent<{ path?: string; replace?: boolean; target?: 'self' | 'provider' | 'portal'; provider?: string }>).detail
+      if (!detail || typeof detail.path !== 'string') return
+      const navTarget = detail.target
+      if (navTarget !== 'provider' && navTarget !== 'portal') return
+      const cleanPath = detail.path.replace(/^\/+/, '')
+      let target: string
+      if (navTarget === 'portal') {
+        target = scopePath('/' + cleanPath)
+      } else {
+        const providerName = typeof detail.provider === 'string' ? detail.provider.trim() : ''
+        if (!providerName || !providers.workspaceProvider(providerName)) return
+        target = scopePath(`/providers/${encodeURIComponent(providerName)}/${cleanPath}`)
+      }
+      event.preventDefault()
+      if (mobileLayout.value) void collapse()
+      if (detail.replace === true) void router.replace(target)
+      else void router.push(target)
+    })
     mountedAuthority.value = key
     mount.value.appendChild(candidate)
   } catch (cause) {

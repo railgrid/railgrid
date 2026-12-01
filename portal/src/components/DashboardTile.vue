@@ -234,11 +234,22 @@ function pushContext() {
 }
 
 function onNavigate(e: Event) {
-  const ce = e as CustomEvent<{ path: string; replace?: boolean }>
+  const ce = e as CustomEvent<{ path: string; replace?: boolean; target?: 'self' | 'provider' | 'portal'; provider?: string }>
   const p = ce.detail?.path
   if (typeof p !== 'string') return
+  const cleanPath = p.replace(/^\/+/, '')
+  const navTarget = ce.detail?.target ?? 'self'
+  let target: string
+  if (navTarget === 'portal') {
+    target = scopePath('/' + cleanPath)
+  } else if (navTarget === 'provider') {
+    const providerName = typeof ce.detail?.provider === 'string' ? ce.detail.provider.trim() : ''
+    if (!providerName || !providers.workspaceProvider(providerName)) return
+    target = scopePath(`/providers/${encodeURIComponent(providerName)}/${cleanPath}`)
+  } else {
+    target = scopePath(`/providers/${props.provider.name}/${cleanPath}`)
+  }
   e.preventDefault()
-  const target = scopePath(`/providers/${props.provider.name}/${p.replace(/^\//, '')}`)
   if (ce.detail.replace === true) void router.replace(target)
   else void router.push(target)
 }

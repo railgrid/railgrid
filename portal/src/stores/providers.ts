@@ -204,6 +204,14 @@ export interface ProviderUIDTO {
   // Used by providers that span multiple SPA pages (e.g. Kubernetes →
   // Workloads).
   children?: NavChildDTO[]
+  // Resource-kind detail route templates surfaced in the catalog API.
+  resourceRoutes?: {
+    apiVersion: string
+    kind: string
+    resource: string
+    pathTemplate?: string
+    label?: string
+  }[]
   // Subresource Integrity pin ("sha384-...") the hub computed for
   // /ui/providers/{name}/main.js at registration. The loader sets it as the
   // script's integrity attribute; absent (no pin, or a failed hash fetch)

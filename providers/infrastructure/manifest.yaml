@@ -210,6 +210,13 @@ spec:
           builtinRoute: templates
         - displayName: Instances
           builtinRoute: instances
+      resourceRoutes:
+        - apiVersion: infrastructure.railgrid.ai/v1alpha1
+          kind: Instance
+          resource: instances
+        - apiVersion: infrastructure.railgrid.ai/v1alpha1
+          kind: Template
+          resource: templates
     backend:
       url: "http://localhost:8082"
       healthPath: "/readyz"

@@ -438,6 +438,23 @@ spec:
       children:
         - displayName: Activity
           builtinRoute: activity
+      resourceRoutes:
+        - apiVersion: agents.railgrid.ai/v1alpha1
+          kind: Agent
+          resource: agents
+          pathTemplate: "agents/{name}/chat"
+        - apiVersion: agents.railgrid.ai/v1alpha1
+          kind: Connection
+          resource: connections
+          pathTemplate: "connections/{name}/edit"
+        - apiVersion: agents.railgrid.ai/v1alpha1
+          kind: Toolset
+          resource: toolsets
+          pathTemplate: "toolsets/{name}/edit"
+        - apiVersion: agents.railgrid.ai/v1alpha1
+          kind: Webhook
+          resource: webhooks
+          pathTemplate: "webhooks/{name}/edit"
     backend:
       # The hub backend proxy forwards /services/providers/agents/* here for the
       # route classes that are not kcp API traffic: /mcp, /oauth/, /webhooks/ and

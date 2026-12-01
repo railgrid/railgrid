@@ -2153,6 +2153,12 @@ func (s *Server) assembleTurnCtx(ctx context.Context, run taskRun, sessionID, mc
 	if sp := agent.Spec.SystemPrompt; sp != "" {
 		msgs = append(msgs, backend.Message{Role: backend.RoleSystem, Content: sp})
 	}
+	if run.Worker == nil && isInteractive(trigger) {
+		msgs = append(msgs, backend.Message{
+			Role:    backend.RoleSystem,
+			Content: "When mentioning an existing Railgrid platform resource (such as an Instance, KubernetesCluster, LinuxServer, MacOSServer, Service, Repository, Project, Agent, or MCPServer) by name, format it as Kind/name (for example Instance/prod-db) or backticked `name` when observed in context or tool output, so the portal can link directly to it. Never invent resource names.",
+		})
+	}
 	if fanOut && run.Worker == nil {
 		msgs = append(msgs, backend.Message{Role: backend.RoleSystem, Content: fanOutGuidance})
 	}

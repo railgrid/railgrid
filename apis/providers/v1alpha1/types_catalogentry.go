@@ -715,6 +715,44 @@ type ProviderUI struct {
 	//     railgridContext.subPath to render the right internal page.
 	// +optional
 	Children []ProviderNavChild `json:"children,omitempty"`
+
+	// ResourceRoutes declares which Kubernetes resource kinds served or
+	// managed by this provider have detail views in its portal UI, and how
+	// their coordinates map to a provider-relative subPath.
+	// +optional
+	// +kubebuilder:validation:MaxItems=32
+	ResourceRoutes []ProviderUIResourceRoute `json:"resourceRoutes,omitempty"`
+}
+
+// ProviderUIResourceRoute maps a Kubernetes resource kind to a provider-relative
+// portal UI subPath for cross-provider navigation and reference linking.
+type ProviderUIResourceRoute struct {
+	// APIVersion is the resource's group/version (e.g. "infrastructure.railgrid.ai/v1alpha1").
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	APIVersion string `json:"apiVersion"`
+
+	// Kind is the Kubernetes kind (e.g. "Instance").
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Kind string `json:"kind"`
+
+	// Resource is the plural resource name (e.g. "instances").
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Resource string `json:"resource"`
+
+	// PathTemplate is an optional provider-relative subPath template using
+	// "{name}" (e.g. "edges/kubernetes/{name}", "{name}"). Defaults to
+	// "<resource>/{name}" when omitted.
+	// +optional
+	// +kubebuilder:validation:MaxLength=256
+	PathTemplate string `json:"pathTemplate,omitempty"`
+
+	// Label is an optional human-friendly singular label (defaults to Kind).
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	Label string `json:"label,omitempty"`
 }
 
 // ProviderNavChild is a single sub-navigation entry for a provider with
