@@ -124,6 +124,7 @@ async function measure(page, label) {
 
 async function checkSidebar(page) {
   const rail = page.locator('aside.railgrid-shell-aside')
+  const nav = rail.getByRole('navigation', { name: 'Primary navigation' })
   const search = rail.getByRole('textbox', { name: 'Quick search navigation' })
   const account = rail.getByRole('button', { name: /Account & access/ })
   const waitForCollapsed = () => rail.getByRole('button', { name: 'Quick search navigation' }).waitFor()
@@ -132,9 +133,11 @@ async function checkSidebar(page) {
   await rail.locator('.shell-sidebar-toggle').click()
   await moveOutside()
   await waitForCollapsed()
+  assert.equal(await nav.evaluate(el => getComputedStyle(el).scrollbarWidth), 'none')
 
   await page.keyboard.press('ControlOrMeta+k')
   await search.waitFor()
+  assert.notEqual(await nav.evaluate(el => getComputedStyle(el).scrollbarWidth), 'none')
   assert.equal(await search.evaluate(input => input === document.activeElement), true)
   await rail.hover({ position: { x: 20, y: 35 } })
   await moveOutside()
