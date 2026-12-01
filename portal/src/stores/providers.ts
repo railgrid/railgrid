@@ -226,6 +226,17 @@ export interface ProviderServingDTO {
   selfHosting?: ProviderSelfHostingDTO
 }
 
+export interface ProviderCommandDTO {
+  name: string
+  title: string
+  description?: string
+  keywords?: string[]
+  subPath?: string
+  hash?: string
+  adminOnly?: boolean
+  forEach?: string
+}
+
 // ProviderUIDTO is present exactly when the provider has a micro-frontend the
 // portal can render.
 export interface ProviderUIDTO {
@@ -240,6 +251,9 @@ export interface ProviderUIDTO {
   // Used by providers that span multiple SPA pages (e.g. Kubernetes →
   // Workloads).
   children?: NavChildDTO[]
+  // Action-oriented commands contributed to the host command bar and composer
+  // `/` palettes.
+  commands?: ProviderCommandDTO[]
   // Subresource Integrity pin ("sha384-...") the hub computed for
   // /ui/providers/{name}/main.js at registration. The loader sets it as the
   // script's integrity attribute; absent (no pin, or a failed hash fetch)

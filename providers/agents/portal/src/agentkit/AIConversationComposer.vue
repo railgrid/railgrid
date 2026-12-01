@@ -97,6 +97,7 @@ const emit = defineEmits<{
   state: [value: AgentKitComposerState]
   submit: [value: AgentKitComposerState, intent: 'queue' | 'steer']
   selectMode: [mode: string]
+  runCommand: [id: string]
 }>()
 
 const attachmentActionClass = 'k-agentkit-touch-target inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent'
@@ -1056,6 +1057,16 @@ function selectMode(mode: string) {
   closePalette()
 }
 
+function runCommand(id: string) {
+  const token = slashTokenRef.value
+  if (token) {
+    replaceOffsets(token.start, token.end)
+    emitState()
+  }
+  emit('runCommand', id)
+  closePalette()
+}
+
 function chooseSkill(skill: AgentKitSkill) {
   if (localSkills.value.some((candidate) => candidate.id === skill.id) || localSkills.value.length >= MAX_CHIPS) return
   localSkills.value = [...localSkills.value, skill]
@@ -1304,6 +1315,7 @@ defineExpose({
       @select-skill="chooseSkill"
       @select-resource="chooseResource"
       @select-mode="selectMode"
+      @run-command="runCommand"
     />
     <!-- Retain draft receipts until acceptance: clearing them while sending
          would trigger cleanup of files the pending turn still needs. -->

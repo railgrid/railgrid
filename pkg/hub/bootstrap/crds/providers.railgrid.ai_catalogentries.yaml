@@ -945,6 +945,69 @@ spec:
                           - displayName
                           type: object
                         type: array
+                      commands:
+                        description: |-
+                          Commands declares action-oriented palette and composer commands
+                          contributed by this provider (e.g. "New agent", "Connect edge").
+                        items:
+                          description: |-
+                            ProviderCommand declares an action command contributed by a provider to the
+                            host command bar and composer `/` palettes.
+                          properties:
+                            adminOnly:
+                              description: AdminOnly restricts this command to workspace
+                                admins.
+                              type: boolean
+                            description:
+                              description: Description is an optional secondary explanation
+                                shown below Title.
+                              maxLength: 120
+                              type: string
+                            forEach:
+                              description: |-
+                                ForEach expands this command once per object of the named resource in
+                                spec.export.resources[].
+                              maxLength: 64
+                              type: string
+                            hash:
+                              description: |-
+                                Hash is the optional internal hash route (starting with "/", no query
+                                string) navigated to inside the provider UI. When ForEach is set, Hash
+                                may contain "{name}".
+                              maxLength: 256
+                              type: string
+                            keywords:
+                              description: Keywords are optional search terms matching
+                                this command.
+                              items:
+                                type: string
+                              maxItems: 8
+                              type: array
+                            name:
+                              description: Name is the stable identifier for this
+                                command within the provider.
+                              maxLength: 64
+                              minLength: 1
+                              type: string
+                            subPath:
+                              description: |-
+                                SubPath is the optional provider sub-path navigated to when running
+                                this command. When ForEach is set, SubPath may contain "{name}".
+                              maxLength: 128
+                              type: string
+                            title:
+                              description: |-
+                                Title is the short label displayed in command palettes. When ForEach is
+                                set, Title may contain a single "{name}" placeholder.
+                              maxLength: 40
+                              minLength: 1
+                              type: string
+                          required:
+                          - name
+                          - title
+                          type: object
+                        maxItems: 8
+                        type: array
                       indexPath:
                         default: /
                         description: |-

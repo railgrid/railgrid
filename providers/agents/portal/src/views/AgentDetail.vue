@@ -62,6 +62,7 @@ const props = defineProps<{
   overlay?: boolean
   overlayHidden?: boolean
   pageContext?: string
+  hostCommands?: import('../types').HostCommandSummary[]
   focusNewComposer?: boolean
 }>()
 const emit = defineEmits<{ navigate: [route: Route] }>()
@@ -375,7 +376,7 @@ async function remove(): Promise<void> {
             @close="closeWorkbench"
           >
             <template #conversation>
-              <AgentChat class="agents-conversation-page" :store="store" :api="api" :name="name" :compact="compact" :overlay="overlay" :overlay-hidden="overlayHidden" :composer-only="composerOnly" :focus-new-composer="focusNewComposer" :page-context="pageContext" :initial-session-id="sessionId" :initial-draft="draft" @navigate="handleChildNavigate" @inspection-open="handleInspectionOpen">
+              <AgentChat class="agents-conversation-page" :store="store" :api="api" :name="name" :compact="compact" :overlay="overlay" :overlay-hidden="overlayHidden" :composer-only="composerOnly" :focus-new-composer="focusNewComposer" :page-context="pageContext" :host-commands="hostCommands" :initial-session-id="sessionId" :initial-draft="draft" @navigate="handleChildNavigate" @inspection-open="handleInspectionOpen">
                 <template #leading>
                   <ResourceBackLink
                     v-if="!overlay && from === 'threads'"

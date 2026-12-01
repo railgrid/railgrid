@@ -783,6 +783,60 @@ type ProviderUI struct {
 	//     railgridContext.subPath to render the right internal page.
 	// +optional
 	Children []ProviderNavChild `json:"children,omitempty"`
+
+	// Commands declares action-oriented palette and composer commands
+	// contributed by this provider (e.g. "New agent", "Connect edge").
+	// +optional
+	// +kubebuilder:validation:MaxItems=8
+	Commands []ProviderCommand `json:"commands,omitempty"`
+}
+
+// ProviderCommand declares an action command contributed by a provider to the
+// host command bar and composer `/` palettes.
+type ProviderCommand struct {
+	// Name is the stable identifier for this command within the provider.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	Name string `json:"name"`
+
+	// Title is the short label displayed in command palettes. When ForEach is
+	// set, Title may contain a single "{name}" placeholder.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=40
+	Title string `json:"title"`
+
+	// Description is an optional secondary explanation shown below Title.
+	// +optional
+	// +kubebuilder:validation:MaxLength=120
+	Description string `json:"description,omitempty"`
+
+	// Keywords are optional search terms matching this command.
+	// +optional
+	// +kubebuilder:validation:MaxItems=8
+	Keywords []string `json:"keywords,omitempty"`
+
+	// SubPath is the optional provider sub-path navigated to when running
+	// this command. When ForEach is set, SubPath may contain "{name}".
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	SubPath string `json:"subPath,omitempty"`
+
+	// Hash is the optional internal hash route (starting with "/", no query
+	// string) navigated to inside the provider UI. When ForEach is set, Hash
+	// may contain "{name}".
+	// +optional
+	// +kubebuilder:validation:MaxLength=256
+	Hash string `json:"hash,omitempty"`
+
+	// AdminOnly restricts this command to workspace admins.
+	// +optional
+	AdminOnly bool `json:"adminOnly,omitempty"`
+
+	// ForEach expands this command once per object of the named resource in
+	// spec.export.resources[].
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	ForEach string `json:"forEach,omitempty"`
 }
 
 // ProviderNavChild is a single sub-navigation entry for a provider with

@@ -939,6 +939,22 @@ data:
               builtinRoute: repositories
             - displayName: Packages
               builtinRoute: packages
+          commands:
+            - name: new-repository
+              title: New repository
+              description: Create a Git repository
+              keywords: [git, repo]
+              subPath: create/repository
+            - name: import-repository
+              title: Import repository
+              description: Import an existing Git repository
+              keywords: [clone, git]
+              subPath: import/repository
+            - name: connect-github
+              title: Connect GitHub
+              description: Link a GitHub account
+              keywords: [oauth, git]
+              subPath: create/connection/github
         backend:
           url: "http://{{ include "code.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}"
           healthPath: "/readyz"

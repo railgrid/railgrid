@@ -176,3 +176,6 @@ dependencies and Playwright/Chromium before running; `PLAYWRIGHT_MODULE` and
 `CHROMIUM_EXECUTABLE` can point to an existing installation. The resize fixture
 checks its source-extraction markers explicitly and fails if the component's
 structure changes. These fixtures do not establish live host/provider behavior.
+
+See also [Command bar & composer slash commands](../patterns/command-bar.md) for
+how `railgrid-overlay-command` surfaces host actions in the overlay composer.

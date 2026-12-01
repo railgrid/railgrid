@@ -18,6 +18,14 @@ export interface AgentOverlayControl {
   select: (name: string | null) => void
 }
 
+export interface HostCommandSummary {
+  id: string
+  title: string
+  description?: string
+  source: string
+  keywords?: string[]
+}
+
 export interface ProviderContext {
   publishPageResource?: PublishPageResource
   // Bounded provider-defined JSON for the shared Agents overlay. It is context
@@ -25,6 +33,7 @@ export interface ProviderContext {
   publishAgentContext?: PublishAgentContext
   askAgent?: AskAgent
   askAgentAvailable?: boolean
+  commands?: HostCommandSummary[]
   agentOverlay?: AgentOverlayControl
   // track records a product-telemetry outcome that is not a click (portalkit
   // providerTrack(ctx)). It does nothing unless the operator enabled
@@ -80,6 +89,7 @@ export interface ProviderContextFields {
   publishAgentContext?: PublishAgentContext
   askAgent?: AskAgent
   askAgentAvailable?: boolean
+  commands?: HostCommandSummary[]
   agentOverlay?: AgentOverlayControl
   track?: (name: string, props?: Record<string, string>) => void
   subPath?: string

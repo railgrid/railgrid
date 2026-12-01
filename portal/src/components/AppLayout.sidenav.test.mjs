@@ -237,7 +237,7 @@ test('vertical sidebar supports hover-to-expand overlay, quick search, and accou
   assert.match(appLayout, /function hasOpenSidebarPopover\(\): boolean/)
   assert.match(appLayout, /function collapseHoverIfIdle\(\)/)
   assert.match(appLayout, /aria-label="Quick search navigation"/)
-  assert.match(appLayout, /placeholder="Quick search\.\.\."/)
+  assert.match(appLayout, /placeholder="Filter navigation\.\.\."/)
   assert.match(appLayout, /function filteredChildren\(/)
   assert.match(appLayout, /No matching pages/)
   assert.match(appLayout, /const NAV_GROUPS_KEY = 'railgrid-nav-expanded-groups'/)
@@ -472,7 +472,7 @@ test('navFilter helpers filter parent vs child matches, ignore collapsed queries
   assert.deepEqual(navFilter.filteredNavChildren(edges, 'serv').map((c) => c.label), ['Services'])
   assert.equal(navFilter.matchesNavFilter(edges, 'unknown'), false)
 
-  // Cmd/Ctrl+K only activates on vertical docks outside other editable inputs and onboarding focus.
+  // Cmd/Ctrl+K activates across all dock layouts outside other editable inputs and onboarding focus.
   const filterInput = {}
   const otherInput = { tagName: 'INPUT', isContentEditable: false }
   const editable = { tagName: 'DIV', isContentEditable: true }
@@ -495,7 +495,7 @@ test('navFilter helpers filter parent vs child matches, ignore collapsed queries
   assert.equal(navFilter.shouldHandleQuickSearchShortcut(
     { metaKey: true, ctrlKey: false, key: 'k', target: null },
     { gettingStartedFocused: false, isVerticalDock: false, filterInputEl: filterInput },
-  ), false)
+  ), true)
   assert.equal(navFilter.shouldHandleQuickSearchShortcut(
     { metaKey: true, ctrlKey: false, key: 'k', target: null },
     { gettingStartedFocused: true, isVerticalDock: true, filterInputEl: filterInput },

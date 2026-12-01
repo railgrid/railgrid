@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { ApiError, type ApiClient } from './api'
 import { agentResourceProviders, discoverAgentResources } from './agentResources'
 import AIConversationComposer, { type AgentKitAttachmentTransport } from './agentkit/AIConversationComposer.vue'
-import type { AgentKitComposerPart, AgentKitComposerState, AgentKitContextResource, AgentKitSkill, AgentKitResourceProvider } from './agentkit/composer'
+import type { AgentKitComposerPart, AgentKitComposerState, AgentKitContextResource, AgentKitSkill, AgentKitResourceProvider, AgentKitSlashCommand } from './agentkit/composer'
 
 const props = withDefaults(defineProps<{
   api: ApiClient
@@ -17,6 +17,7 @@ const props = withDefaults(defineProps<{
   selectedSkills?: AgentKitSkill[]
   selectedResources?: AgentKitContextResource[]
   providers?: Array<{ name: string; displayName: string; ready: boolean; export?: { resources?: Array<{ name: string; apiVersion: string; kind: string; actions?: Array<{ deprecation?: { deprecated?: boolean } }> }> } }>
+  commands?: AgentKitSlashCommand[]
   disabled?: boolean
   submitting?: boolean
   attachmentsPending?: boolean
@@ -40,6 +41,7 @@ const emit = defineEmits<{
   'update:attachmentsPending': [value: boolean]
   state: [value: AgentKitComposerState]
   submit: [value: AgentKitComposerState]
+  runCommand: [id: string]
 }>()
 
 const inner = ref<InstanceType<typeof AIConversationComposer> | null>(null)
@@ -101,6 +103,7 @@ defineExpose({ focus, commitAttachments })
     :selected-resources="selectedResources"
     :resource-providers="resourceProviders"
     :discover-resources="discoverResources"
+    :commands="commands"
     :disabled="disabled"
     :submitting="submitting"
     :active-run="false"
@@ -113,6 +116,7 @@ defineExpose({ focus, commitAttachments })
     @update:attachments-pending="emit('update:attachmentsPending', $event)"
     @state="forwardState"
     @submit="forwardSubmit"
+    @run-command="emit('runCommand', $event)"
   >
     <template #controls><slot name="controls" /></template>
     <template #actions><slot name="actions" /></template>

@@ -733,6 +733,7 @@ defineExpose({ api, store, route, authorityEpoch, createSession, applyContext })
         :focus-new-composer="newAgentComposerRoute === hashFor(route)"
         :overlay="!!overlay"
         :page-context="overlay?.pageContext"
+        :host-commands="overlay ? (overlay.commands ?? ctx?.commands) : undefined"
         :tab="workspaceRoute.tab"
         :automation-create-open="!!automationCreateRoute"
         :run-id="workspaceRoute.runID"

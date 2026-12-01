@@ -207,6 +207,9 @@ type providerUIDTO struct {
 	// Children are sub-nav entries the portal renders indented under this
 	// provider in the side nav.
 	Children []navChildDTO `json:"children,omitempty"`
+	// Commands are action-oriented commands contributed to the command bar and
+	// composer `/` palettes.
+	Commands []providerCommandDTO `json:"commands,omitempty"`
 	// MainJSIntegrity is the SRI pin ("sha384-<base64>") for
 	// /ui/providers/{name}/main.js. The portal sets it as the script's
 	// integrity attribute so the browser refuses a bundle that differs from the
@@ -216,6 +219,17 @@ type providerUIDTO struct {
 	// provider: its bundle URL and pin are issued per load by
 	// POST /api/providers/{name}/ui-grant (ui_grant.go).
 	MainJSIntegrity string `json:"mainJSIntegrity,omitempty"`
+}
+
+type providerCommandDTO struct {
+	Name        string   `json:"name"`
+	Title       string   `json:"title"`
+	Description string   `json:"description,omitempty"`
+	Keywords    []string `json:"keywords,omitempty"`
+	SubPath     string   `json:"subPath,omitempty"`
+	Hash        string   `json:"hash,omitempty"`
+	AdminOnly   bool     `json:"adminOnly,omitempty"`
+	ForEach     string   `json:"forEach,omitempty"`
 }
 
 // providerBackendDTO is present exactly when the hub reverse-proxies
@@ -578,6 +592,18 @@ func servingDTO(p Provider) *providerServingDTO {
 		}
 		for _, c := range p.Children {
 			ui.Children = append(ui.Children, navChildDTO(c))
+		}
+		for _, c := range p.Commands {
+			ui.Commands = append(ui.Commands, providerCommandDTO{
+				Name:        c.Name,
+				Title:       c.Title,
+				Description: c.Description,
+				Keywords:    append([]string(nil), c.Keywords...),
+				SubPath:     c.SubPath,
+				Hash:        c.Hash,
+				AdminOnly:   c.AdminOnly,
+				ForEach:     c.ForEach,
+			})
 		}
 		out.UI = ui
 	}

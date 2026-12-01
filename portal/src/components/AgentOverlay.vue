@@ -9,6 +9,7 @@ import { dashboardAgentReloadDraftKey, useAgentOverlayStore } from '@/stores/age
 import { useAuthStore } from '@/stores/auth'
 import { useTenantStore } from '@/stores/tenant'
 import { useProvidersStore } from '@/stores/providers'
+import { useCommandBarStore } from '@/stores/commandBar'
 import { useRouteContextStore } from '@/stores/routeContext'
 import { useThemeStore } from '@/stores/theme'
 import { useTerminalSessionsStore } from '@/stores/terminalSessions'
@@ -17,7 +18,7 @@ import { gettingStartedFocused } from '@/composables/gettingStartedFocus'
 import { toastBottomOffsetPx } from '@/composables/useToastBottomOffset'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
 import { authFetch, notifySessionExpired } from '@/auth/session'
-import { createProviderContext, type ProviderContext } from '@/providers/providerContext'
+import { createProviderContext, type HostCommandSummary, type ProviderContext } from '@/providers/providerContext'
 import { pageContextForOverlay, pageResourceForScope, providerAgentContextForScope } from '@/providers/agentOverlayContext'
 import { loadProviderScript } from '@/providers/providerScriptLoader'
 import { resolveProviderBundle } from '@/providers/providerBundle'
@@ -26,9 +27,10 @@ import type { AskAgentRequest, ProviderAgentContext, ProviderAgentResource } fro
 
 interface OverlayElement extends HTMLElement {
   railgridContext: ProviderContext | null
-  overlayState?: { agent: string; composerOnly?: boolean; hidden?: boolean; pageContext?: string }
+  overlayState?: { agent: string; composerOnly?: boolean; hidden?: boolean; pageContext?: string; commands?: HostCommandSummary[] }
 }
 const overlay = useAgentOverlayStore()
+const commandBar = useCommandBarStore()
 const pageResource = usePageResourceStore()
 const contextScope = computed(() => JSON.stringify([overlay.preferenceKey, auth.clusterName, route.fullPath]))
 const resourceHint = computed(() => pageResourceForScope(pageResource.snapshot, contextScope.value))
@@ -252,6 +254,7 @@ function pushOverlayState(): void {
   element.overlayState = {
     agent: overlay.selectedAgent,
     hidden: !panelVisible.value,
+    commands: commandBar.hostCommandSummaries,
     ...(pageContext !== undefined ? { pageContext } : {}),
   }
 }
@@ -264,6 +267,7 @@ function pushContext(): void {
     user: auth.user, tenant: auth.clusterName, orgUUID: tenant.orgUUID, workspaceUUID: tenant.workspaceUUID,
     theme: theme.resolved, basePath: '/ui/providers/agents',
     navigationBasePath: '/ui' + scopePath('/providers/agents'),
+    commands: commandBar.hostCommandSummaries,
   }, {
     providerName: 'agents',
     isCurrent: () => owner === generation && key === authorityKey.value && allowed.value,
@@ -312,6 +316,13 @@ async function mountAgent(): Promise<void> {
       overlay.closeForNavigation()
       void router.push(scopePath('/providers/agents') + path)
     })
+    candidate.addEventListener('railgrid-overlay-command', event => {
+      if (!current()) return
+      const detail = (event as CustomEvent<{ id?: string }>).detail
+      if (typeof detail?.id === 'string' && detail.id) {
+        commandBar.runById(detail.id, 'overlay_slash')
+      }
+    })
     mountedAuthority.value = key
     mount.value.appendChild(candidate)
   } catch (cause) {
@@ -328,7 +339,7 @@ watch([mountable, authorityKey, () => overlay.selectedAgent, mount], () => { voi
 watch(bundleRevision, () => { if (!element && !loading.value) void mountAgent() }, { flush: 'post' })
 // Navigation and context sharing must not replace the provider's fetch wrapper
 // or reset its API/store watchers while a conversation is streaming.
-watch([panelVisible, () => overlay.followContext, pageContext], pushOverlayState, { flush: 'sync' })
+watch([panelVisible, () => overlay.followContext, pageContext, () => commandBar.hostCommandSummaries], pushOverlayState, { flush: 'sync' })
 watch(panelVisible, show => {
   if (!show) contextPreviewOpen.value = false
 }, { immediate: true })

@@ -253,6 +253,12 @@ data:
               builtinRoute: templates
             - displayName: Instances
               builtinRoute: instances
+          commands:
+            - name: provision-from-template
+              title: Provision from template
+              description: Create an infrastructure instance from a template
+              keywords: [deploy, instance, kro]
+              subPath: templates
         backend:
           url: "http://{{ include "infrastructure.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}"
           healthPath: "/readyz"

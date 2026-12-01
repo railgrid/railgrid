@@ -15,15 +15,25 @@ import type { AgentKitComposerPart, AgentKitContextResource, AgentKitSkill } fro
 
 // ---- host contract ---------------------------------------------------------
 
+export interface HostCommandSummary {
+  id: string
+  title: string
+  description?: string
+  source: string
+  keywords?: string[]
+}
+
 export interface AgentOverlayState {
   agent: string
   composerOnly?: boolean
   hidden?: boolean
   // A host-curated navigation snapshot, attached only at send time.
   pageContext?: string
+  commands?: HostCommandSummary[]
 }
 
 export interface RailgridContext {
+  commands?: HostCommandSummary[]
   agentOverlay?: {
     selectedAgent: string | null
     settingsOpen: boolean

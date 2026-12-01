@@ -556,6 +556,7 @@ func (r *CatalogReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 				BuiltinRoute: c.BuiltinRoute,
 			})
 		}
+		prov.Commands = cloneProviderCommands(ui.Commands)
 	}
 	parsedActions, actionSchemaErr := ParseProviderActions(entry.Spec.Export)
 	if actionSchemaErr != nil {
@@ -1028,7 +1029,14 @@ func removeCondition(conds *[]metav1.Condition, conditionType string) {
 // only ever granted alongside a resourceNames-scoped rule on that same
 // resource, which authorizes nothing if the resource is not real.
 func validateExportDeclaration(entry *providersv1alpha1.CatalogEntry) error {
-	return providersv1alpha1.ValidateProviderExport(entry.Spec.Export)
+	if err := providersv1alpha1.ValidateProviderExport(entry.Spec.Export); err != nil {
+		return err
+	}
+	var ui *providersv1alpha1.ProviderUI
+	if entry.Spec.Serving != nil {
+		ui = entry.Spec.Serving.UI
+	}
+	return providersv1alpha1.ValidateProviderUICommands(ui, entry.Spec.Export)
 }
 
 // validateRequiresDeclaration checks a CatalogEntry's requirements: shape

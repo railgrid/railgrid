@@ -18,6 +18,7 @@ import {
 import { useDelayedLoading } from '@/portalkit/useDelayedLoading'
 import CliQuickstartModal from '@/components/CliQuickstartModal.vue'
 import HelpSupportModal from '@/components/HelpSupportModal.vue'
+import CommandBar from '@/components/CommandBar.vue'
 import AccountAccessMenu from '@/components/AccountAccessMenu.vue'
 import ProviderNavOverflow from '@/components/ProviderNavOverflow.vue'
 import WorkspaceSwitcher from '@/components/WorkspaceSwitcher.vue'
@@ -26,6 +27,7 @@ import { Hexagon, Home, MessageSquare, GripHorizontal, GripVertical, Puzzle, Set
 import { useProvidersStore } from '@/stores/providers'
 import { useAdminStore } from '@/stores/admin'
 import { useThreadsStore } from '@/stores/threads'
+import { useCommandBarStore } from '@/stores/commandBar'
 import {
   flattenProviderItems,
   hasActiveNavRoute,
@@ -43,6 +45,7 @@ const terminalStore = useTerminalSessionsStore()
 const providersStore = useProvidersStore()
 const tenantStore = useTenantStore()
 const adminStore = useAdminStore()
+const commandBar = useCommandBarStore()
 
 // Probe platform-admin access once so the account menu can show the /bonkers entry
 // only to allowlisted identities. Non-admins get a single quiet 403 and the
@@ -420,7 +423,11 @@ function onGlobalQuickSearchKeydown(event: KeyboardEvent) {
     return
   }
   event.preventDefault()
-  void openSidebarQuickSearch()
+  if (commandBar.open) {
+    commandBar.closeBar()
+  } else {
+    commandBar.openBar('shortcut')
+  }
 }
 
 onMounted(() => {
@@ -750,7 +757,7 @@ const contextStatus = computed<ContextStatus>(() => {
             v-if="!effectiveSidebarExpanded"
             type="button"
             aria-label="Quick search navigation"
-            :title="`Quick search (${quickSearchShortcutLabel})`"
+            title="Filter navigation"
             class="shell-nav-link flex h-8 w-10 shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-surface-overlay/50 hover:text-text-primary"
             @click="openSidebarQuickSearch"
           >
@@ -765,7 +772,7 @@ const contextStatus = computed<ContextStatus>(() => {
               v-model="navFilterQuery"
               type="text"
               aria-label="Quick search navigation"
-              placeholder="Quick search..."
+              placeholder="Filter navigation..."
               class="min-w-0 flex-1 bg-transparent text-xs text-text-primary placeholder:text-text-secondary/80 focus:outline-none"
               @focus="navFilterFocused = true"
               @blur="onNavFilterFocusOut"
@@ -774,16 +781,12 @@ const contextStatus = computed<ContextStatus>(() => {
             <button
               v-if="navFilterQuery"
               type="button"
-              aria-label="Clear quick search"
+              aria-label="Clear navigation filter"
               class="shell-quick-search-clear k-btn k-btn--text flex h-5 w-5 shrink-0 items-center justify-center rounded-sm p-0 text-text-secondary hover:text-text-primary"
               @click="navFilterQuery = ''; navFilterInputRef?.focus()"
             >
               <X class="h-3 w-3" :stroke-width="2" />
             </button>
-            <kbd v-else class="inline-flex shrink-0 items-center gap-0.5 font-mono text-[10px] text-text-secondary/80" aria-hidden="true">
-              <template v-if="isMacPlatform"><Command class="h-2.5 w-2.5" :stroke-width="2" />K</template>
-              <template v-else>Ctrl+K</template>
-            </kbd>
           </template>
         </div>
       </div>
@@ -1033,6 +1036,23 @@ const contextStatus = computed<ContextStatus>(() => {
       <!-- end scrollable nav region -->
 
       <div class="mt-1 shrink-0 border-t border-border-default/60 pt-2 space-y-1">
+        <button
+          type="button"
+          aria-label="Search and run"
+          class="shell-command-bar-trigger flex h-8 w-full items-center rounded-md text-xs font-medium text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+          :title="effectiveSidebarExpanded ? undefined : `Search and run (${quickSearchShortcutLabel})`"
+          @click="commandBar.openBar('footer')"
+        >
+          <span class="flex h-8 w-10 shrink-0 items-center justify-center">
+            <Command class="h-4 w-4 shrink-0" :stroke-width="1.75" aria-hidden="true" />
+          </span>
+          <span class="min-w-0 flex-1 truncate text-left transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">Search and run</span>
+          <kbd v-if="effectiveSidebarExpanded" class="mr-2 inline-flex shrink-0 items-center gap-0.5 font-mono text-[10px] text-text-secondary/80" aria-hidden="true">
+            <template v-if="isMacPlatform"><Command class="h-2.5 w-2.5" :stroke-width="2" />K</template>
+            <template v-else>Ctrl+K</template>
+          </kbd>
+        </button>
+
         <button
           type="button"
           aria-label="Open help and community"
@@ -1459,6 +1479,16 @@ const contextStatus = computed<ContextStatus>(() => {
     <!-- CLI quickstart modal -->
     <CliQuickstartModal v-if="!gettingStartedFocused && showCliModal" @close="showCliModal = false" />
     <HelpSupportModal v-if="!gettingStartedFocused && showHelpModal" @close="showHelpModal = false" />
+    <CommandBar
+      v-if="!gettingStartedFocused"
+      :open="commandBar.open"
+      :commands="commandBar.commands"
+      :recent-ids="commandBar.recentIds"
+      :assistant-available="commandBar.assistantAvailable"
+      @close="commandBar.closeBar()"
+      @run="cmd => commandBar.runCommand(cmd, 'command_bar')"
+      @ask-assistant="commandBar.askAssistant"
+    />
 
   </div>
 </template>

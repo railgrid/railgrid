@@ -187,6 +187,22 @@ data:
               builtinRoute: workloads
             - displayName: Services
               builtinRoute: services
+          commands:
+            - name: connect-edge
+              title: Connect edge
+              description: Register a Kubernetes cluster or Linux server
+              keywords: [cluster, server, node]
+              subPath: connect/edge
+            - name: add-service
+              title: Add service
+              description: Expose a local service over MCP
+              keywords: [mcp, endpoint]
+              subPath: create/service
+            - name: deploy-workload
+              title: Deploy workload
+              description: Run a container workload on an edge
+              keywords: [container, pod]
+              subPath: deploy/workload/manual
         backend:
           url: "http://{{ include "edges.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}"
           healthPath: "/readyz"

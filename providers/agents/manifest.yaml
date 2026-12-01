@@ -474,6 +474,28 @@ spec:
       children:
         - displayName: Runs
           builtinRoute: activity
+      commands:
+        - name: new-agent
+          title: New agent
+          description: Create an AI agent
+          keywords: [create, assistant]
+          hash: /create/agent
+        - name: new-webhook
+          title: New webhook
+          description: Trigger an agent from HTTP
+          keywords: [trigger, http]
+          hash: /create/webhook
+        - name: new-skill
+          title: New skill
+          description: Author a reusable skill
+          keywords: [author, prompt]
+          hash: /create/skill
+        - name: chat-with-agent
+          title: "Chat with {name}"
+          description: Open a conversation
+          keywords: [chat, ask, agent]
+          hash: "/agents/{name}/chat"
+          forEach: agents
     backend:
       # The hub backend proxy forwards /services/providers/agents/* here for the
       # route classes that are not kcp API traffic: /mcp (with the caller's

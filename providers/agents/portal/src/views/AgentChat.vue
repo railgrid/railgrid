@@ -29,7 +29,7 @@ import { inboxResolutionFailureMessage } from '../failure-presentation'
 import type { AppStore, ServerEvent } from '../store'
 import { credentialUnavailable, agentHarnessBacked, agentModelCredential, pendingIsQuestion, sessionLabel, type AgentArtifact, type AgentInputCapabilities, type SavedCaptureCitation, type TranscriptMessage, type ChatMessage, type ChatProgress, type ChatTraceBlock, type RunSummary, type RunDetail, type SessionMeta, type ToolCall, type AgentSkillCatalog, type ModelInfo } from '../types'
 import type { AIConversationItem, AIPrimaryActionState } from '../agentkit/ai'
-import type { AgentKitComposerPart, AgentKitContextResource, AgentKitSkill } from '../agentkit/composer'
+import type { AgentKitComposerPart, AgentKitContextResource, AgentKitSkill, AgentKitSlashCommand } from '../agentkit/composer'
 import type { AgentProviderResourceCoordinate } from '../api'
 import { formatAIMessageAuthor, optimisticAIMessageActor, type AITurnProgressStatus } from '../agentkit/conversation'
 import { rebuildTranscript, transcriptWithProgress } from '../vue/chat'
@@ -83,7 +83,7 @@ interface ConversationRailHandle {
   expanded?: boolean
 }
 
-const props = defineProps<{ store: AppStore; api: ApiClient; name: string; overlay?: boolean; overlayHidden?: boolean; compact?: boolean; composerOnly?: boolean; focusNewComposer?: boolean; pageContext?: string; initialSessionId?: string; initialDraft?: string }>()
+const props = defineProps<{ store: AppStore; api: ApiClient; name: string; overlay?: boolean; overlayHidden?: boolean; compact?: boolean; composerOnly?: boolean; focusNewComposer?: boolean; pageContext?: string; hostCommands?: import('../types').HostCommandSummary[]; initialSessionId?: string; initialDraft?: string }>()
 const emit = defineEmits<{ navigate: [route: Route]; 'inspection-open': [open: boolean] }>()
 // The standalone chat keeps its Conversation heading. AgentDetail supplies a
 // leading navigation control, compact identity heading, and actions when the
@@ -219,6 +219,25 @@ const selectedSkills = ref<AgentKitSkill[]>([])
 const selectedResources = ref<AgentKitContextResource[]>([])
 const attachmentsPending = ref(false)
 const composerSubmitting = ref(false)
+const defaultComposerCommands: AgentKitSlashCommand[] = [
+  { id: 'skill', label: 'Skill', description: 'Attach an enabled skill to this turn' },
+  { id: 'resource', label: 'Resource', description: 'Reference a provider resource' },
+]
+const composerCommands = computed<AgentKitSlashCommand[]>(() => {
+  if (!props.overlay || !props.hostCommands?.length) return defaultComposerCommands
+  const actions: AgentKitSlashCommand[] = props.hostCommands.map((cmd) => ({
+    id: cmd.id,
+    label: cmd.title,
+    description: cmd.description || '',
+    group: 'action',
+    source: cmd.source,
+    keywords: cmd.keywords,
+  }))
+  return [...actions, ...defaultComposerCommands]
+})
+function runHostCommand(id: string) {
+  chatHost?.value?.dispatchEvent(new CustomEvent('railgrid-overlay-command', { detail: { id }, bubbles: true }))
+}
 const composerDraftLoading = ref(false)
 const skillCatalog = ref<AgentSkillCatalog>({ skills: [], warnings: [] })
 const modelCatalog = ref<ModelInfo[]>([])
@@ -3688,6 +3707,7 @@ defineExpose({
                 :selected-skills="selectedSkills"
                 :selected-resources="selectedResources"
                 :providers="providerResourceCatalog"
+                :commands="composerCommands"
                 :attachments-pending="attachmentsPending"
                 :submitting="composerSubmitting"
                 :placeholder="compact ? `Ask ${name}…` : `Message ${name}…`"
@@ -3698,6 +3718,7 @@ defineExpose({
                 @update:selected-resources="selectedResources = $event"
                 @update:attachments-pending="attachmentsPending = $event"
                 @submit="send"
+                @run-command="runHostCommand"
               >
                 <template #actions>
                   <AIModelReasoningPicker
