@@ -38,10 +38,14 @@ async function loadCaller(fileName) {
 
   const flowSource = (await readFile(path.join(portalRoot, 'src/composables/useProviderEnableFlow.ts'), 'utf8'))
     .replace(/^import[\s\S]*?from ['"][^'"]+['"]\n/gm, '')
+  const setupRunSource = (await readFile(path.join(portalRoot, 'src/composables/useProviderSetupRun.ts'), 'utf8'))
+    .replace(/^import[\s\S]*?from ['"][^'"]+['"]\n/gm, '')
+  const addOnCatalogSource = (await readFile(path.join(portalRoot, 'src/lib/addOnCatalog.ts'), 'utf8'))
+    .replace(/^import[\s\S]*?from ['"][^'"]+['"]\n/gm, '')
   const isWizard = fileName.includes('WelcomeWizard')
-  let helpers = ''
+  let helpers = `\n${(await readFile(path.join(portalRoot, 'src/lib/onboardingPlan.ts'), 'utf8')).replace(/^import[\s\S]*?from ['"][^'"]+['"]\n/gm, '')}`
   if (isWizard) {
-    for (const name of ['onboardingCopy', 'onboardingPlan', 'onboardingState']) {
+    for (const name of ['onboardingCopy', 'onboardingState']) {
       const helper = await readFile(path.join(portalRoot, `src/lib/${name}.ts`), 'utf8')
       helpers += `\n${helper.replace(/^import[\s\S]*?from ['"][^'"]+['"]\n/gm, '')}`
     }
@@ -213,8 +217,11 @@ const useOrgProvidersStore = () => orgProviderStore
 const useTenantStore = () => tenantStore
 const authStore = { user: { userId: 'alice', email: '' }, self: null }
 const useAuthStore = () => authStore
+const useAdminStore = () => ({ isAdmin: false, checkAccess: async () => false })
 const welcomeIdentity = (auth) => auth.user?.userId || auth.user?.email || auth.self?.rbacIdentity || ''
 ${helpers}
+${setupRunSource}
+${addOnCatalogSource}
 ${flowSource}
 ${sourceWithoutImports}
 ${isWizard ? '' : 'function setInventoryPollingMounted(value) { inventoryPollingMounted = value }'}

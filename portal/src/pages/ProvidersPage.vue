@@ -11,13 +11,18 @@ import { toast } from '@/portalkit/toast'
 import Tabs, { type PortalTabItem } from '@/portalkit/Tabs.vue'
 import StatusBadge from '@/portalkit/StatusBadge.vue'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
+import ActionMenu, { type ActionMenuItem } from '@/portalkit/ActionMenu.vue'
+import AddOnDialog from '@/components/AddOnDialog.vue'
 import { useProviderEnableFlow } from '@/composables/useProviderEnableFlow'
+import { useProviderSetupRun } from '@/composables/useProviderSetupRun'
 import { useProvidersStore, type ProviderDTO } from '@/stores/providers'
 import { useOrgProvidersStore, type OrgProviderRegistration } from '@/stores/orgProviders'
 import { useTenantStore } from '@/stores/tenant'
+import { useAdminStore } from '@/stores/admin'
+import { addOnCardPresentation, addOnPlanFor, canAddInWorkspace, isDemoHidden, isInWorkspace } from '@/lib/addOnCatalog'
 import { categoryIcons, fallbackCategoryIcon } from '@/lib/categoryIcons'
 import { providerBindingAction } from '@/lib/providerBindingAction'
-import { Puzzle, ExternalLink, AlertCircle, AlertTriangle, Plus, X, Loader2, Search, Server, Trash2, RefreshCw } from 'lucide-vue-next'
+import { Puzzle, ExternalLink, AlertCircle, AlertTriangle, Loader2, Search, Server, Trash2, RefreshCw, X } from 'lucide-vue-next'
 
 const { scopePath } = useScopedNavigation()
 const route = useRoute()
@@ -26,6 +31,7 @@ const router = useRouter()
 const providers = useProvidersStore()
 const orgProviders = useOrgProvidersStore()
 const tenant = useTenantStore()
+const adminStore = useAdminStore()
 const disableOperations = new Map<string, symbol>()
 const disableErrors = ref(new Map<string, { label: string; message: string }>())
 const currentTenantScope = computed(() => `${tenant.orgUUID ?? ''}/${tenant.workspaceUUID ?? ''}/${tenant.workspaceMode}`)
@@ -63,10 +69,10 @@ const inventoryScope = ref<string | null>(null)
 const inventoryCurrent = computed(() => inventoryScope.value === currentTenantScope.value && orgProviders.loaded)
 const orgProvidersAvailable = computed(() => !inventoryCurrent.value || orgProviders.supported)
 const sectionTabs = computed<PortalTabItem[]>(() => [
-  { id: 'catalog', label: 'Catalog' },
+  { id: 'catalog', label: 'Add-ons' },
   {
     id: 'self-hosting',
-    label: 'Self-Hosting',
+    label: 'Self-hosting',
     count: inventoryCurrent.value && orgProviders.items.length > 0 ? orgProviders.items.length : undefined,
   },
 ])
@@ -693,39 +699,20 @@ const OTHER = 'Other'
 // a category, providers sort alphabetically by display name.
 const allCards = computed<ProviderCard[]>(() => {
   const known = new Map(providers.categories.map((c) => [c.name, c]))
-  const byCat = new Map<string, ProviderDTO[]>()
-  const other: ProviderDTO[] = []
-  for (const p of providers.items) {
-    if (!p.category) {
-      other.push(p)
-      continue
-    }
-    const arr = byCat.get(p.category) ?? []
-    arr.push(p)
-    byCat.set(p.category, arr)
-  }
-  const names = [...byCat.keys()].sort((a, b) => {
-    const ka = known.get(a)
-    const kb = known.get(b)
-    if (ka && !kb) return -1
-    if (!ka && kb) return 1
-    if (ka && kb) return (ka.order ?? 0) - (kb.order ?? 0) || a.localeCompare(b)
-    return a.localeCompare(b)
-  })
-  const cards: ProviderCard[] = []
-  for (const n of names) {
-    const items = byCat.get(n)!.slice().sort((a, b) => a.displayName.localeCompare(b.displayName))
-    for (const p of items) cards.push({ ...p, categoryName: n, categoryIcon: known.get(n)?.icon ?? null })
-  }
-  for (const p of other.sort((a, b) => a.displayName.localeCompare(b.displayName))) {
-    cards.push({ ...p, categoryName: OTHER, categoryIcon: null })
-  }
-  return cards
+  const visible = providers.items.filter(
+    (p) => !isDemoHidden(p, adminStore.isAdmin === true, providers.isEnabled(p.name)),
+  )
+  return visible
+    .map((p) => ({
+      ...p,
+      categoryName: p.category || OTHER,
+      categoryIcon: p.category ? (known.get(p.category)?.icon ?? null) : null,
+    }))
+    .sort((a, b) => a.displayName.localeCompare(b.displayName))
 })
 
 // categoryChips is the ordered, de-duplicated list of categories present in
-// the catalog — drives the filter row. Order follows allCards' first
-// appearance so it lines up with the (now hidden) section ordering.
+// the catalog — drives the filter row.
 const categoryChips = computed(() => {
   const seen = new Map<string, string | null>()
   for (const c of allCards.value) {
@@ -740,6 +727,129 @@ const catalogSearch = ref<HTMLInputElement | null>(null)
 const selectedCategory = ref<string | null>(null)
 const customProviderSetupOpen = ref(false)
 const customProviderSetupHeading = ref<HTMLHeadingElement | null>(null)
+const openDetails = ref<Record<string, boolean>>({})
+
+function toggleDetails(name: string) {
+  openDetails.value = { ...openDetails.value, [name]: !openDetails.value[name] }
+}
+
+function needsReview(p: ProviderDTO): boolean {
+  if (!providers.isEnabled(p.name)) return false
+  const cs = providers.claimState(p.name)
+  return (
+    providers.pendingHubAccess(p.name).length > 0
+    || providers.pendingCompositions(p.name).length > 0
+    || (cs?.pending?.length ?? 0) > 0
+    || (cs?.rejected?.length ?? 0) > 0
+  )
+}
+
+const canAdd = computed(() => canAddInWorkspace(tenant.activeOrg?.role, tenant.activeWorkspace?.role))
+
+function cardState(p: ProviderDTO) {
+  const enabled = providers.isEnabled(p.name)
+  const cs = providers.claimState(p.name)
+  const deletionBlocked = providers.isDisabling(p.name) && Boolean(providers.deletionBlocked(p.name))
+  return addOnCardPresentation(p, {
+    isEnabled: enabled,
+    isDisabling: providers.isDisabling(p.name),
+    deletionBlocked,
+    bindingUnavailable: bindingUnavailable(p),
+    needsReview: needsReview(p) || Boolean(cs?.mismatch),
+    canOpen: canOpenProvider(p),
+    canAdd: canAdd.value,
+    byName: providers.workspaceProvider,
+    isProviderEnabled: providers.isEnabled,
+  })
+}
+
+function cardMenuItems(p: ProviderDTO): ActionMenuItem[] {
+  const items: ActionMenuItem[] = [
+    { id: 'details', label: openDetails.value[p.name] ? 'Hide details' : 'Details' },
+  ]
+  if (providers.isEnabled(p.name) && needsReview(p)) {
+    items.push({ id: 'review', label: 'Review access' })
+  }
+  if (bindingAction(p) === 'disable' && !providers.isDisabling(p.name)) {
+    items.push({
+      id: 'remove',
+      label: migrationConfirming.value[p.name] ? 'Confirming…' : 'Remove',
+      tone: 'danger',
+      separatorBefore: true,
+      disabled: !!busy.value[p.name] || !!migrationConfirming.value[p.name] || !canDisableFromThisProjection(p),
+      busy: !!busy.value[p.name] || !!migrationConfirming.value[p.name],
+    })
+  }
+  return items
+}
+
+function onCardMenuSelect(p: ProviderDTO, actionId: string) {
+  if (actionId === 'details') {
+    toggleDetails(p.name)
+  } else if (actionId === 'review') {
+    openEnableDialog(p)
+  } else if (actionId === 'remove') {
+    void onDisable(p)
+  }
+}
+
+function transportLabels(p: ProviderDTO): string[] {
+  const out: string[] = []
+  if (p.serving?.ui) out.push('UI')
+  if (p.serving?.backend) out.push('Backend')
+  if (p.export?.name) out.push('API')
+  return out
+}
+
+const addTarget = ref<ProviderDTO | null>(null)
+const addPlan = computed(() =>
+  addTarget.value
+    ? addOnPlanFor(addTarget.value.name, providers.workspaceProvider, providers.isEnabled)
+    : { plan: [], dependencies: [], blockedReason: null },
+)
+
+function addOnUsable(name: string): boolean {
+  const provider = providers.workspaceProvider(name)
+  if (!provider?.ready) return false
+  if (!provider.export?.name) return true
+  const binding = providers.bindingsByProvider[name]
+  return providers.isEnabled(name) && binding?.ready !== false && !binding?.terminating
+}
+
+const setupRunController = useProviderSetupRun({
+  isDataCurrent: () => providers.loaded && bindingProjectionIsCurrent(),
+  isEnabled: (name) => providers.isEnabled(name),
+  isUsable: (name) => addOnUsable(name),
+  workspaceProvider: (name) => providers.workspaceProvider(name),
+  hasMissingDependencies: (provider) => providers.hasMissingDependencies(provider),
+  enable: (provider, claims, hubAccess, compositions, review) =>
+    providers.enable(provider, claims, hubAccess, compositions, review),
+  onFailure: () => providers.load(),
+})
+
+function openAddDialog(p: ProviderDTO) {
+  setupRunController.reset()
+  addTarget.value = p
+}
+
+function closeAddDialog() {
+  if (setupRunController.pending.value) return
+  setupRunController.reset()
+  addTarget.value = null
+}
+
+async function confirmAdd() {
+  if (!addTarget.value || !canAdd.value || addPlan.value.blockedReason) return
+  const remaining = addPlan.value.plan.filter((p) => !providers.isEnabled(p.name))
+  const result = await setupRunController.run(remaining, {
+    actionVerb: 'Adding',
+    preserveSucceeded: true,
+  })
+  if (result.ok) {
+    setupRunController.reset()
+    addTarget.value = null
+  }
+}
 
 async function clearCatalogFilters() {
   search.value = ''
@@ -772,40 +882,27 @@ const filteredCards = computed<ProviderCard[]>(() => {
 })
 const catalogEmptyMessage = computed(() => {
   if (!providers.loaded || filteredCards.value.length) return ''
-  return providers.items.length ? 'No providers match your filters.' : 'No providers installed yet.'
+  return allCards.value.length ? 'No add-ons match your filters.' : 'No add-ons available yet.'
 })
 
-// The catalog renders as one flat grid, but self-managed providers — the ones
-// this organization registered and runs itself — get their own labelled block
-// at the top. They are a different kind of thing from the platform catalog: the
-// org's own team operates them, so "who fixes this when it breaks" has a
-// different answer, which matters more to a reader than any category grouping.
-//
-// Rather than a second <ul> (which would mean duplicating the whole card
-// template), the sections are expressed as rows in the existing grid, with
-// headers spanning the full width.
-// orderedCards is filteredCards with the self-managed ones hoisted to the
-// front, each group keeping the category ordering allCards established.
-const orderedCards = computed<ProviderCard[]>(() => [
-  ...filteredCards.value.filter((c) => providers.isSelfManaged(c)),
-  ...filteredCards.value.filter((c) => !providers.isSelfManaged(c)),
-])
+// orderedCards splits visible cards into "In this workspace" (enabled and
+// built-in) and "Available" (everything else), each alphabetical by displayName.
+const orderedCards = computed<ProviderCard[]>(() => {
+  const workspaceCards = filteredCards.value
+    .filter((c) => isInWorkspace(c, providers.isEnabled(c.name)))
+    .sort((a, b) => a.displayName.localeCompare(b.displayName))
+  const availableCards = filteredCards.value
+    .filter((c) => !isInWorkspace(c, providers.isEnabled(c.name)))
+    .sort((a, b) => a.displayName.localeCompare(b.displayName))
+  return [...workspaceCards, ...availableCards]
+})
 
-// sectionHeaderFor returns the header to render immediately above a card, or
-// null. Emitting the header from inside the card loop (rather than building a
-// separate row list) keeps the card's own template untouched and its `p` in
-// scope. Headers appear only when there is actually something to separate — an
-// org with no self-managed providers sees the page exactly as before.
-function sectionHeaderFor(card: ProviderCard, index: number): { title: string; subtitle: string } | null {
-  const own = providers.isSelfManaged(card)
+function sectionHeaderFor(card: ProviderCard, index: number): { title: string } | null {
+  const own = isInWorkspace(card, providers.isEnabled(card.name))
   const previous = index > 0 ? orderedCards.value[index - 1] : null
-  const boundary = previous === null || providers.isSelfManaged(previous) !== own
+  const boundary = previous === null || isInWorkspace(previous, providers.isEnabled(previous.name)) !== own
   if (!boundary) return null
-  // Nothing self-managed in view → no headers at all, not a lone one.
-  if (!orderedCards.value.some((c) => providers.isSelfManaged(c))) return null
-  return own
-    ? { title: 'Self-hosted', subtitle: 'Providers your organization registered and runs itself.' }
-    : { title: 'Platform catalog', subtitle: 'Providers operated by railgrid.' }
+  return own ? { title: 'In this workspace' } : { title: 'Available' }
 }
 
 function categoryIcon(name: string | null): unknown {
@@ -988,12 +1085,6 @@ async function dismissDisableError(name: string) {
   await nextTick()
   if (document.activeElement === document.body) providersHeading.value?.focus()
 }
-
-function dependencyNotice(p: ProviderDTO): string {
-  const missing = providers.missingDependencies(p)
-  if (missing.length === 0) return ''
-  return `Requires ${providers.dependencyLabels(missing).join(', ')}.`
-}
 </script>
 
 <template>
@@ -1018,7 +1109,7 @@ function dependencyNotice(p: ProviderDTO): string {
           Add-ons
         </h1>
         <p class="mt-1 text-sm text-text-muted">
-          Enable capabilities in a workspace or run a provider for your organization.
+          What “{{ tenant.activeWorkspace?.displayName || 'this workspace' }}” can do. Adding one puts it in the sidebar and gives agents its tools.
         </p>
       </header>
 
@@ -1312,14 +1403,14 @@ function dependencyNotice(p: ProviderDTO): string {
         <div class="mb-4 flex flex-wrap items-center gap-3">
           <div class="relative w-full sm:w-80 sm:max-w-full">
             <Search class="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" :stroke-width="1.75" />
-            <label for="provider-catalog-search" class="sr-only">Search providers</label>
+            <label for="provider-catalog-search" class="sr-only">Search add-ons</label>
             <input
               id="provider-catalog-search"
               ref="catalogSearch"
               v-model="search"
               type="search"
-              aria-label="Search providers"
-              placeholder="Search providers…"
+              aria-label="Search add-ons"
+              placeholder="Search add-ons"
               class="catalog-search-input k-input w-full bg-surface-raised/60 py-1.5 pr-3 text-sm"
             />
           </div>
@@ -1403,7 +1494,7 @@ function dependencyNotice(p: ProviderDTO): string {
         >
           <p role="status">{{ catalogEmptyMessage }}</p>
           <button
-            v-if="catalogEmptyMessage && providers.items.length"
+            v-if="catalogEmptyMessage && allCards.length"
             type="button"
             class="k-btn k-btn--ghost mt-2"
             @click="clearCatalogFilters"
@@ -1433,235 +1524,240 @@ function dependencyNotice(p: ProviderDTO): string {
             <h2 class="text-xs font-semibold uppercase tracking-wider text-text-secondary">
               {{ sectionHeaderFor(p, i)!.title }}
             </h2>
-            <p class="mt-0.5 text-[11px] text-text-muted">{{ sectionHeaderFor(p, i)!.subtitle }}</p>
           </li>
           <li
-            class="min-w-0 rounded-xl border border-border-subtle bg-surface-raised/60 p-4 [overflow-wrap:anywhere] transition-colors hover:border-accent/30"
+            class="k-card flex min-w-0 flex-col p-4 [overflow-wrap:anywhere] transition-colors hover:border-accent/30"
           >
           <div class="flex items-start gap-3">
-            <div class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface-overlay">
+            <div class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-md border border-border-subtle bg-surface-overlay">
               <img v-if="p.iconURL" :src="p.iconURL" alt="" class="h-6 w-6" @error="(e) => ((e.target as HTMLImageElement).style.display = 'none')" />
               <Puzzle v-else class="h-5 w-5 text-text-muted" :stroke-width="1.75" />
             </div>
             <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
                 <h2 class="truncate text-sm font-semibold text-text-primary">{{ p.displayName }}</h2>
-                <StatusBadge :status="providerStatusLabel(p)" :tone="providerStatusTone(p)" />
+                <StatusBadge v-if="cardState(p).badge" :status="cardState(p).badge!" tone="muted" />
               </div>
-              <p class="mt-0.5 truncate font-mono text-[10px] text-text-muted">{{ p.name }}<span v-if="p.version"> · {{ p.version }}</span></p>
             </div>
           </div>
 
-          <!-- CatalogEntry.spec.description. Clamped so a long blurb can't make
-               one card in the grid taller than its row neighbours. -->
           <p v-if="p.description" class="mt-3 line-clamp-3 text-[11px] leading-relaxed text-text-muted">
             {{ p.description }}
           </p>
 
-          <!-- A disable that kcp cannot finish. The binding is gone from the
-               user's point of view the moment they click Disable, but kcp
-               first cascade-deletes every CR of the bound APIs — and a CR
-               finalizer whose controller is gone holds that open forever.
-               kcp's condition message names the exact finalizer/resources, so
-               show it verbatim; it is the only actionable clue anywhere. -->
-          <div
-            v-if="providers.isDisabling(p.name) && providers.deletionBlocked(p.name)"
-            class="mt-3 rounded-md border border-warning/30 bg-warning-subtle p-2.5"
+          <p
+            v-if="cardState(p).stateLine"
+            class="mt-2.5 text-[11px] font-medium"
+            :class="cardState(p).stateTone === 'warning' ? 'text-warning' : 'text-text-secondary'"
           >
-            <div class="flex items-center gap-1.5 text-[10px] font-semibold text-warning">
-              <AlertTriangle class="h-3 w-3 flex-shrink-0" :stroke-width="2" />
-              Disable is stuck
-            </div>
-            <p class="mt-1 text-[10px] leading-relaxed text-warning">
-              {{ providers.deletionBlocked(p.name) }}
-            </p>
-            <p class="mt-1.5 text-[10px] leading-relaxed text-text-muted">
-              Some of this provider's resources are still waiting to be cleaned
-              up. If this doesn't resolve on its own, delete the resources listed
-              above (or remove their finalizers) to let the disable finish.
-            </p>
-          </div>
-
-          <p v-if="bindingUnavailable(p)" class="mt-3 text-xs text-warning" role="alert">
-            {{ currentWorkspaceBinding(p)?.unavailable || 'This workspace’s provider binding is unavailable. Disable it before enabling another copy.' }}
+            {{ cardState(p).stateLine }}
           </p>
 
-          <!-- An enabled provider that declares hub capabilities nobody here
-               accepted (new in its catalog entry, or declined) works without
-               them until someone reviews the request. -->
-          <div
-            v-if="providers.isEnabled(p.name) && providers.pendingHubAccess(p.name).length"
-            class="mt-3 rounded-md border border-border-subtle bg-surface-overlay/40 p-2.5"
-          >
-            <p class="text-[10px] leading-relaxed text-text-muted">
-              Asks for access it doesn't have here yet:
-              {{ providers.pendingHubAccess(p.name).map((h) => `${h.capability} (${h.scope})`).join(', ') }}.
-            </p>
-            <button
-              type="button"
-              class="k-btn k-btn--ghost mt-1 px-1.5 py-0.5 text-[10px] text-accent"
-              @click="openEnableDialog(p)"
-            >
-              Review access
-            </button>
-          </div>
-
-          <!-- Permission claims the hub will not settle on its own. The hub
-               accepts a provider's own requirements as its catalog entry
-               changes; what remains is a composition awaiting consent, a claim
-               the tenant rejected, or a scope kcp will not change in place. -->
-          <div
-            v-if="providers.isEnabled(p.name) && providers.claimState(p.name)"
-            class="mt-3 rounded-md border border-border-subtle bg-surface-overlay/40 p-2.5"
-          >
-            <p
-              v-if="providers.claimState(p.name)?.pending?.length || providers.claimState(p.name)?.rejected?.length"
-              class="text-[10px] leading-relaxed text-text-muted"
-            >
-              Permissions not in force here:
-              {{
-                [...(providers.claimState(p.name)?.pending ?? []), ...(providers.claimState(p.name)?.rejected ?? [])]
-                  .map((c) => (c.group ? `${c.group}/${c.resource}` : c.resource))
-                  .join(', ')
-              }}.
-            </p>
-            <p v-if="providers.claimState(p.name)?.mismatch" class="text-[10px] leading-relaxed text-text-muted">
-              The provider narrowed what it asks for since it was enabled here. Disable and re-enable to apply the
-              new scope.
-            </p>
-            <button
-              v-if="providers.claimState(p.name)?.pending?.length || providers.claimState(p.name)?.rejected?.length"
-              type="button"
-              class="k-btn k-btn--ghost mt-1 px-1.5 py-0.5 text-[10px] text-accent"
-              @click="openEnableDialog(p)"
-            >
-              Review access
-            </button>
-          </div>
-
-          <!-- A pending composition is the visible cause of "enabled, but it
-               never builds anything": the provider's reconciler is refused the
-               identity rules for these kinds until an admin accepts them. -->
-          <div
-            v-if="providers.isEnabled(p.name) && providers.pendingCompositions(p.name).length"
-            class="mt-3 rounded-md border border-border-subtle bg-surface-overlay/40 p-2.5"
-          >
-            <p class="text-[10px] leading-relaxed text-text-muted">
-              Waiting to manage resources here:
-              {{ providers.pendingCompositions(p.name).map((c) => `${c.group}/${c.resource}`).join(', ') }}.
-              Until a workspace or organization admin accepts, it cannot create them.
-            </p>
-            <button
-              type="button"
-              class="k-btn k-btn--ghost mt-1 px-1.5 py-0.5 text-[10px] text-accent"
-              @click="openEnableDialog(p)"
-            >
-              Review access
-            </button>
-          </div>
-
-          <div class="mt-3 flex flex-wrap items-center gap-2 text-[10px] text-text-muted">
-            <button
-              type="button"
-              class="k-btn k-btn--ghost inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] transition-colors hover:text-accent"
-              @click="selectedCategory = selectedCategory === p.categoryName ? null : p.categoryName"
-            >
-              <component :is="categoryIcon(p.categoryIcon)" class="h-3 w-3" :stroke-width="2" />
-              {{ p.categoryName }}
-            </button>
-            <!-- Repeated on the card, not just the section header: a search or
-                 category filter can leave a self-managed card sitting far from
-                 its heading. -->
-            <span
-              v-if="providers.isSelfManaged(p)"
-              class="k-badge k-badge--muted k-badge--label"
-              title="Registered and operated by your organization"
-            >
-              Self-hosted
-            </span>
-            <span
-              v-if="providers.isSelfManaged(p) && p.shadowsPlatform"
-              class="k-badge k-badge--muted k-badge--label"
-              title="Your organization’s entry shadows the platform entry, but existing workspace bindings may still use either copy."
-            >
-              Overrides platform provider
-            </span>
-            <span v-if="p.serving?.ui" class="k-badge k-badge--muted k-badge--label">UI</span>
-            <!-- serving.backend is published as an empty object: its presence is
-                 the whole answer, so test for the section, not its contents. -->
-            <span v-if="p.serving?.backend" class="k-badge k-badge--muted k-badge--label">Backend</span>
-            <span v-if="p.export?.name" class="k-badge k-badge--muted k-badge--label">API</span>
-          </div>
-
-          <div
-            v-if="!providers.isEnabled(p.name) && dependencyNotice(p)"
-            class="mt-3 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2 text-[11px] text-warning"
-          >
-            {{ dependencyNotice(p) }}
-          </div>
-
-          <div class="mt-4 flex items-center gap-2">
-            <!-- Open: only when ready and has UI. Enableable providers
-                 (those declaring an APIExport) must also be enabled for
-                 this user. Builtin providers go to their in-tree Vue
-                 route; third-party load via /providers/{name} →
-                 ProviderFrame. -->
+          <div class="mt-auto flex items-center gap-2 pt-4">
             <router-link
-              v-if="canOpenProvider(p)"
+              v-if="cardState(p).primaryAction === 'open' && !cardState(p).primaryDisabled"
               :to="scopePath(p.serving?.ui?.builtinRoute ? `/${p.serving.ui.builtinRoute}` : `/providers/${p.name}`)"
               class="k-btn k-btn--ghost inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-accent transition-colors hover:bg-accent-subtle"
             >
               Open
               <ExternalLink class="h-3 w-3" :stroke-width="2" />
             </router-link>
+            <button
+              v-else-if="cardState(p).primaryAction === 'open'"
+              type="button"
+              class="k-btn k-btn--ghost px-2.5 py-1 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-60"
+              disabled
+            >
+              Open
+            </button>
+            <button
+              v-else-if="cardState(p).primaryAction === 'review'"
+              type="button"
+              class="k-btn k-btn--primary px-2.5 py-1 text-[11px]"
+              @click="openEnableDialog(p)"
+            >
+              Review
+            </button>
+            <button
+              v-else-if="cardState(p).primaryAction === 'add'"
+              type="button"
+              class="k-btn k-btn--primary px-2.5 py-1 text-[11px] disabled:cursor-not-allowed disabled:opacity-60"
+              :disabled="cardState(p).primaryDisabled || !!busy[p.name]"
+              @click="openAddDialog(p)"
+            >
+              Add
+            </button>
+            <button
+              v-else-if="cardState(p).primaryAction === 'request'"
+              type="button"
+              class="k-btn k-btn--ghost px-2.5 py-1 text-[11px] disabled:cursor-not-allowed disabled:opacity-60"
+              :disabled="cardState(p).primaryDisabled"
+              @click="openAddDialog(p)"
+            >
+              Request
+            </button>
 
-            <!-- Readiness gates new bindings, but never removal of an existing
-                 binding: an outage is exactly when Disable may be needed. -->
-            <template v-if="p.export?.name">
-              <!-- Mid-deletion: neither Enable (name still taken) nor Disable
-                   (already deleting) is actionable, so say what's happening. -->
-              <span
-                v-if="providers.isDisabling(p.name)"
-                class="inline-flex items-center gap-1 rounded-lg border border-warning/30 bg-warning-subtle px-2.5 py-1 text-[11px] font-medium text-warning"
-              >
-                <Loader2 class="h-3 w-3 animate-spin" :stroke-width="2" />
-                Disabling&hellip;
-              </span>
+            <div class="ml-auto">
+              <ActionMenu
+                :label="`${p.displayName} details and actions`"
+                :items="cardMenuItems(p)"
+                @select="(id) => onCardMenuSelect(p, id)"
+              />
+            </div>
+          </div>
+
+          <div
+            v-if="openDetails[p.name]"
+            class="k-resource-technical mt-3 space-y-2 border-t border-border-subtle pt-3 text-[11px]"
+          >
+            <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[10px]">
+              <dt class="text-text-muted">ID</dt>
+              <dd class="font-mono text-text-secondary">{{ p.name }}</dd>
+              <template v-if="p.version">
+                <dt class="text-text-muted">Version</dt>
+                <dd class="font-mono text-text-secondary">{{ p.version }}</dd>
+              </template>
+              <dt class="text-text-muted">Category</dt>
+              <dd class="text-text-secondary">{{ p.categoryName }}</dd>
+              <dt class="text-text-muted">Hosting</dt>
+              <dd class="text-text-secondary">
+                {{ providers.isSelfManaged(p) ? 'Organization (Self-hosted)' : 'Platform' }}
+                <span
+                  v-if="providers.isSelfManaged(p) && p.shadowsPlatform"
+                  title="Your organization’s entry shadows the platform entry, but existing workspace bindings may still use either copy."
+                > · Overrides platform provider</span>
+              </dd>
+              <template v-if="transportLabels(p).length">
+                <dt class="text-text-muted">Transport</dt>
+                <dd class="text-text-secondary">{{ transportLabels(p).join(', ') }}</dd>
+              </template>
+              <dt class="text-text-muted">Status</dt>
+              <dd :class="providerStatusTone(p) === 'warning' ? 'text-warning' : 'text-text-secondary'">
+                {{ providerStatusLabel(p) }}<span v-if="p.readinessMessage"> — {{ p.readinessMessage }}</span>
+              </dd>
+            </dl>
+
+            <div
+              v-if="providers.isDisabling(p.name) && providers.deletionBlocked(p.name)"
+              class="rounded-md border border-warning/30 bg-warning-subtle p-2.5"
+            >
+              <div class="flex items-center gap-1.5 text-[10px] font-semibold text-warning">
+                <AlertTriangle class="h-3 w-3 flex-shrink-0" :stroke-width="2" />
+                Disable is stuck
+              </div>
+              <p class="mt-1 text-[10px] leading-relaxed text-warning">
+                {{ providers.deletionBlocked(p.name) }}
+              </p>
+              <p class="mt-1.5 text-[10px] leading-relaxed text-text-muted">
+                Some of this provider's resources are still waiting to be cleaned
+                up. If this doesn't resolve on its own, delete the resources listed
+                above (or remove their finalizers) to let the disable finish.
+              </p>
+            </div>
+
+            <p v-if="bindingUnavailable(p)" class="text-xs text-warning" role="alert">
+              {{ currentWorkspaceBinding(p)?.unavailable || 'This workspace’s provider binding is unavailable. Remove it before adding another copy.' }}
+            </p>
+
+            <div
+              v-if="providers.isEnabled(p.name) && providers.pendingHubAccess(p.name).length"
+              class="rounded-md border border-border-subtle bg-surface-overlay/40 p-2.5"
+            >
+              <p class="text-[10px] leading-relaxed text-text-muted">
+                Asks for access it doesn't have here yet:
+                {{ providers.pendingHubAccess(p.name).map((h) => `${h.capability} (${h.scope})`).join(', ') }}.
+              </p>
               <button
-                v-else-if="bindingAction(p) === 'enable'"
                 type="button"
-                class="k-btn k-btn--ghost inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-success transition-colors hover:border-success/40 hover:bg-success-subtle disabled:cursor-not-allowed disabled:opacity-60"
-                :disabled="!!busy[p.name] || providers.hasMissingDependencies(p)"
-                :title="dependencyNotice(p)"
+                class="k-btn k-btn--ghost mt-1 px-1.5 py-0.5 text-[10px] text-accent"
                 @click="openEnableDialog(p)"
               >
-                <Loader2 v-if="busy[p.name]" class="h-3 w-3 animate-spin" :stroke-width="2" />
-                <Plus v-else class="h-3 w-3" :stroke-width="2" />
-                Enable
+                Review access
               </button>
+            </div>
+
+            <div
+              v-if="providers.isEnabled(p.name) && providers.claimState(p.name)"
+              class="rounded-md border border-border-subtle bg-surface-overlay/40 p-2.5"
+            >
+              <p
+                v-if="providers.claimState(p.name)?.pending?.length || providers.claimState(p.name)?.rejected?.length"
+                class="text-[10px] leading-relaxed text-text-muted"
+              >
+                Permissions not in force here:
+                {{
+                  [...(providers.claimState(p.name)?.pending ?? []), ...(providers.claimState(p.name)?.rejected ?? [])]
+                    .map((c) => (c.group ? `${c.group}/${c.resource}` : c.resource))
+                    .join(', ')
+                }}.
+              </p>
+              <p v-if="providers.claimState(p.name)?.mismatch" class="text-[10px] leading-relaxed text-text-muted">
+                The provider narrowed what it asks for since it was enabled here. Remove and re-add to apply the new scope.
+              </p>
               <button
-                v-else-if="bindingAction(p) === 'disable'"
+                v-if="providers.claimState(p.name)?.pending?.length || providers.claimState(p.name)?.rejected?.length"
                 type="button"
-                class="k-btn k-btn--ghost inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-text-muted transition-colors hover:border-danger/30 hover:text-danger disabled:cursor-not-allowed disabled:opacity-60"
+                class="k-btn k-btn--ghost mt-1 px-1.5 py-0.5 text-[10px] text-accent"
+                @click="openEnableDialog(p)"
+              >
+                Review access
+              </button>
+            </div>
+
+            <div
+              v-if="providers.isEnabled(p.name) && providers.pendingCompositions(p.name).length"
+              class="rounded-md border border-border-subtle bg-surface-overlay/40 p-2.5"
+            >
+              <p class="text-[10px] leading-relaxed text-text-muted">
+                Waiting to manage resources here:
+                {{ providers.pendingCompositions(p.name).map((c) => `${c.group}/${c.resource}`).join(', ') }}.
+                Until a workspace or organization admin accepts, it cannot create them.
+              </p>
+              <button
+                type="button"
+                class="k-btn k-btn--ghost mt-1 px-1.5 py-0.5 text-[10px] text-accent"
+                @click="openEnableDialog(p)"
+              >
+                Review access
+              </button>
+            </div>
+
+            <div v-if="bindingAction(p) === 'disable' && !providers.isDisabling(p.name)" class="pt-1">
+              <button
+                type="button"
+                class="k-btn k-btn--danger px-2.5 py-1 text-[11px] disabled:cursor-not-allowed disabled:opacity-60"
                 :disabled="!!busy[p.name] || !!migrationConfirming[p.name] || !canDisableFromThisProjection(p)"
                 :title="canDisableFromThisProjection(p) ? undefined : 'Waiting for current workspace binding details.'"
                 @click="onDisable(p)"
               >
                 <Loader2 v-if="busy[p.name] || migrationConfirming[p.name]" class="h-3 w-3 animate-spin" :stroke-width="2" />
                 <X v-else class="h-3 w-3" :stroke-width="2" />
-                {{ migrationConfirming[p.name] ? 'Confirming…' : 'Disable' }}
+                {{ migrationConfirming[p.name] ? 'Confirming…' : 'Remove' }}
               </button>
-            </template>
-
-            <span v-if="!p.ready" class="text-[11px] text-text-muted/70">
-              {{ p.readinessMessage || 'Provider is unavailable.' }}
-            </span>
+            </div>
           </div>
           </li>
           </template>
         </ul>
       </div>
     </div>
+
+    <AddOnDialog
+      :target="addTarget"
+      :plan="addPlan.plan"
+      :workspace-name="tenant.activeWorkspace?.displayName || 'this workspace'"
+      :can-add="canAdd"
+      :blocked-reason="addPlan.blockedReason"
+      :pending="setupRunController.pending.value"
+      :progress="setupRunController.progress.value"
+      :error="setupRunController.error.value || null"
+      :succeeded-names="setupRunController.succeededNames.value"
+      :failed-name="setupRunController.failedName.value"
+      :org-role="tenant.activeOrg?.role"
+      :workspace-role="tenant.activeWorkspace?.role"
+      @cancel="closeAddDialog"
+      @confirm="confirmAdd"
+    />
 
     <ProviderEnableDialog
       :provider="dialogProvider"

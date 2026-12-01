@@ -52,8 +52,9 @@ test('unready Edges returns to a filtered catalog instead of navigating to a dea
 })
 
 test('ready rows have no Advanced or Installation details action', () => {
-  assert.doesNotMatch(source, /<ActionMenu|selfHostedAdvancedItems|onSelfHostedAdvancedAction/)
-  assert.doesNotMatch(source, />\s*Installation details\s*<\/button>/)
+  const selfHosting = source.slice(source.indexOf('<!-- ===== Self-Hosting tab ===== -->'), source.indexOf('<!-- ===== Catalog tab ===== -->'))
+  assert.doesNotMatch(selfHosting, /<ActionMenu|selfHostedAdvancedItems|onSelfHostedAdvancedAction/)
+  assert.doesNotMatch(selfHosting, />\s*Installation details\s*<\/button>/)
 })
 
 test('Ready returns to the Self-Hosting list and legacy manage links normalize without fetching credentials', () => {
@@ -81,7 +82,7 @@ test('the org-shadow card reports the actual current workspace binding copy', ()
   assert.match(source, /copy === 'organization'\) return 'Enabled · org copy'/)
   assert.match(source, /binding \? providers\.workspaceProvider\(p\.name\)\?\.ready : p\.ready/)
   assert.match(source, /Your organization’s entry shadows the platform entry, but existing workspace bindings may still use either copy\./)
-  assert.match(source, /v-if="canOpenProvider\(p\)"/, 'Open uses the actual bound copy, including retained platform bindings')
+  assert.match(source, /canOpen: canOpenProvider\(p\)/, 'Open uses the actual bound copy, including retained platform bindings')
 })
 
 test('disabling an org-shadowed platform binding requires explicit confirmation and fresh binding identity', () => {

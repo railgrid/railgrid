@@ -4,24 +4,27 @@
 
 # Provider access in a workspace
 
-The Catalog lets a user enable a Provider in the current workspace. Required
-Provider dependencies must be enabled first. Installation of an organization's
-self-hosted copy is a separate journey; readiness does not enable it in every
-workspace. See [resource creation](../patterns/resource-creation.md) for that
-installation flow and onboarding.
+The **Add-ons** page lets a workspace administrator add an add-on to the current
+workspace, resolving and enabling any missing required dependencies in order
+through a single **Add** dialog. Non-administrators see **Request**, which opens
+the same dialog with a copyable request message instead of a confirm action.
+Cards are grouped into **In this workspace** (enabled and built-in add-ons) and
+**Available**, hiding `Demo` entries from non-administrators unless already
+enabled. Technical metadata (id, version, category, hosting copy, transport,
+readiness details) and **Remove** live behind each card's **Details** control.
+Installation of an organization's self-hosted copy is a separate journey on the
+**Self-hosting** tab; readiness does not enable it in every workspace. See
+[resource creation](../patterns/resource-creation.md) for that installation flow
+and onboarding.
 
-The enable dialog names the Provider and separates workspace tools and resources,
-access to other Providers, and Railgrid capabilities. It shows resource
-coordinates, verbs or label restrictions where supplied, and warns that
-declining may limit features. Platform resource requests begin selected.
-Composition and hub requests begin selected only when the caller can accept them;
-otherwise their controls explain which administrator can change the request.
-A Provider with no additional requests gets an explicit no-access-request state.
-Enabling submits the selected choices; a failure remains visible in the open
-dialog. Busy controls prevent duplicate submission. The dialog initially focuses
-its close button, contains Tab navigation, and restores focus on close when the
-origin remains connected. A workspace change invalidates the decision and fences
-late results from the new context.
+The Add dialog shows the add-on's description, any dependencies it also adds,
+and collapsible read-only access review sections per add-on in the plan.
+Confirming enables each missing add-on in order with progress feedback; on
+partial failure, already-added items remain enabled and **Try again** retries
+the rest. Per-claim review remains available after adding via **Details →
+Review access** (or **Review** when access needs attention), using the enable
+dialog that separates workspace tools and resources, access to other providers,
+and Railgrid capabilities.
 
 Enabled cards can offer **Review access** when requested capabilities or claims
 are pending or rejected. A pending composition explains that the Provider cannot
