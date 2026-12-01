@@ -246,11 +246,13 @@ func (s *Server) buildToolset(ctx context.Context, deps tools.Deps, run taskRun)
 		}
 	}
 
-	// The provisioned workspace assistant receives a small, read-only inventory.
-	// Hub aggregate tools below still run with the attending caller's authority.
+	// The provisioned workspace assistant receives a small, read-only inventory
+	// and can ask for clarification during an attended chat.
 	if deps.Agent.Annotations[agentsv1alpha1.WorkspaceDefaultAnnotation] == "true" {
 		out = slices.DeleteFunc(out, func(tool backend.Tool) bool {
 			switch tool.Name {
+			case "ask":
+				return !deps.AskInChat
 			case "edges__edges__get_edge_status", "edges__edges__list_edges", "edges__infrastructure__list_instances":
 				return false
 			default:

@@ -30,6 +30,9 @@ import (
 	"github.com/railgrid/railgrid/pkg/runner/harness"
 )
 
+const clarificationPreamble = "Runner protocol: when asking the user a question that needs a reply, call request_user_input instead of asking in a chat message. " +
+	harness.ClarificationGuidance + "\n\nTask:\n"
+
 const (
 	maxClarificationPayload   = 64 << 10
 	maxClarificationText      = 8 << 10

@@ -33,8 +33,8 @@ import (
 //
 // So the convention is a marker, and it is a CONVENTION rather than a protocol:
 // the adapter prepends promptPreamble to every turn's instructions, telling the
-// model that if — and only if — it cannot proceed without a product decision,
-// its final message must END with one delimited block:
+// model to use one delimited block at the END of its final message when the
+// user needs to clarify a requirement or make a decision:
 //
 //	<<<RAILGRID_CLARIFICATION>>>
 //	the question
@@ -66,8 +66,9 @@ const (
 // instructions on every turn — including resumes, where the model may have
 // compacted the original — and is deliberately short: it competes for context
 // with the actual task.
-const promptPreamble = "Runner protocol: if you cannot proceed without a decision only a human can make, " +
-	"end your turn with exactly one block, as the very last thing in your message:\n" +
+const promptPreamble = "Runner protocol: when asking the user a question that needs a reply, use the clarification block instead of asking in ordinary prose. " +
+	harness.ClarificationGuidance + " " +
+	"To ask, end your turn with exactly one block, as the very last thing in your message:\n" +
 	clarificationOpen + "\n<your question>\n" + clarificationClose + "\n" +
 	"You may explain the situation before the block, but write nothing after it, use the block only once, " +
 	"and put the whole question inside it — only that text reaches the human.\n" +

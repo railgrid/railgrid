@@ -205,6 +205,54 @@ func TestToolResultPersistenceFailureStopsRunBeforeNextToolAndModel(t *testing.T
 	}
 }
 
+func TestModelTurnReceivesAskGuidanceWhenToolIsAvailable(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		trigger          string
+		families         []string
+		workspaceDefault bool
+		wantCount        int
+	}{
+		{name: "attended chat", trigger: agentsv1alpha1.RunTriggerChat, workspaceDefault: true, wantCount: 1},
+		{name: "attended chat without core tools", trigger: agentsv1alpha1.RunTriggerChat, families: []string{"web"}, workspaceDefault: true},
+		{name: "scheduled workspace assistant", trigger: agentsv1alpha1.RunTriggerSchedule, workspaceDefault: true},
+		{name: "scheduled agent with inbox ask", trigger: agentsv1alpha1.RunTriggerSchedule, wantCount: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCompactFixture(t, 0, 0, "gpt-4o")
+			if tc.workspaceDefault {
+				f.agent.Annotations = map[string]string{agentsv1alpha1.WorkspaceDefaultAnnotation: "true"}
+			}
+			f.agent.Spec.Tools.Interactive.Families = tc.families
+			run := f.run()
+			run.CR = fakeCR{}
+			run.Trigger = tc.trigger
+			result, err := f.s.executeTask(t.Context(), run)
+			if err != nil || result.Phase != store.RunPhaseSucceeded {
+				t.Fatalf("executeTask phase = %q, err = %v; want Succeeded", result.Phase, err)
+			}
+
+			requests := f.llm.requestSnapshot()
+			if len(requests) != 1 {
+				t.Fatalf("model received %d requests, want 1", len(requests))
+			}
+			count := 0
+			for _, raw := range requests[0]["messages"].([]any) {
+				msg := raw.(map[string]any)
+				if msg["content"] == askGuidance {
+					if msg["role"] != "system" {
+						t.Fatalf("ask guidance has role %q, want system", msg["role"])
+					}
+					count++
+				}
+			}
+			if count != tc.wantCount {
+				t.Fatalf("model received %d ask guidance messages, want %d", count, tc.wantCount)
+			}
+		})
+	}
+}
+
 func TestFinalTranscriptPersistenceFailureFailsRun(t *testing.T) {
 	f := newCompactFixture(t, 0, 0, "gpt-4o")
 	baseStore := f.s.store
