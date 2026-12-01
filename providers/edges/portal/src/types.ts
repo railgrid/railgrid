@@ -1,4 +1,6 @@
 import type { ProviderFetch } from './portalkit/tenant'
+import type { PublishPageResource } from './portalkit/page-context'
+import type { AskAgent, PublishAgentContext } from './portalkit/agent-context'
 
 // RailgridContext is the shell→element contract: the portal sets element
 // .railgridContext after auth and on every workspace/token change. subPath is the
@@ -8,6 +10,10 @@ export interface RailgridContext {
   // tenant headers and refuses paths outside this provider's allow list.
   // Send every hub request through portalkit providerFetch(ctx).
   fetch?: ProviderFetch | null
+  publishPageResource?: PublishPageResource | null
+  publishAgentContext?: PublishAgentContext | null
+  askAgent?: AskAgent | null
+  askAgentAvailable?: boolean
   // track records a product-telemetry outcome that is not a click. Absent on
   // older hosts; report through ./telemetry, never by calling it directly.
   track?: ((name: string, props?: Record<string, string>) => void) | null

@@ -31,7 +31,7 @@ VUE_PORTALS=(
   "providers/infrastructure/portal"
   "providers/kuery/portal"
 )
-VUE_FILES=(ActionMenu.vue confirm.ts ConditionsPanel.vue ConfirmDialog.vue CopyValue.vue CreateGuidance.vue FirstRunGuide.vue FormSelect.vue InlineNotification.vue LayoutSelector.vue LoadingSkeleton.vue layoutPreference.ts ResourceBackLink.vue ResourceBoard.vue ResourcePage.vue ResourceSectionCard.vue ResourceStatCards.vue ResourceTable.vue ResourceTableFilter.vue table.ts ResourceTableActionTooltip.vue ResourceTableActionButton.vue ResourceTableDeleteButton.vue ResourceDeleteFailure.vue ResourceTableEditButton.vue ResourceTableExpandButton.vue ResourceTimestamp.vue timestamp.ts timestampClock.ts StatusBadge.vue Tabs.vue useUserLabels.ts useAnchoredPopover.ts useDelayedLoading.ts useClipboardFeedback.ts)
+VUE_FILES=(ActionMenu.vue AskButton.vue confirm.ts ConditionsPanel.vue ConfirmDialog.vue CopyValue.vue CreateGuidance.vue FirstRunGuide.vue FormSelect.vue InlineNotification.vue LayoutSelector.vue LoadingSkeleton.vue layoutPreference.ts ResourceBackLink.vue ResourceBoard.vue ResourcePage.vue ResourceSectionCard.vue ResourceStatCards.vue ResourceTable.vue ResourceTableFilter.vue table.ts ResourceTableActionTooltip.vue ResourceTableActionButton.vue ResourceTableDeleteButton.vue ResourceDeleteFailure.vue ResourceTableEditButton.vue ResourceTableExpandButton.vue ResourceTimestamp.vue timestamp.ts timestampClock.ts StatusBadge.vue Tabs.vue useUserLabels.ts useAnchoredPopover.ts useDelayedLoading.ts useClipboardFeedback.ts)
 VUE_TOAST_FILES=(ToastHost.vue toast.ts)
 VUE_TOAST_PORTALS=(
   "portal"

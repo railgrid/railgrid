@@ -313,7 +313,7 @@ watch(
 // query-only navigation even when subPath and hash are unchanged; token
 // refreshes retain the route epoch.
 watch(
-  () => [theme.resolved, JSON.stringify(auth.user), auth.token, auth.clusterName, tenant.orgUUID, tenant.workspaceUUID, ...(entry.value?.name === 'agents' ? [agentOverlay.selectedAgent, agentOverlay.settingsOpen, agentOverlay.followContext, agentOverlay.preferencesLoading, agentOverlay.preferencesSaving] : []), props.subPath, router.currentRoute.value.fullPath] as const,
+  () => [theme.resolved, JSON.stringify(auth.user), auth.token, auth.clusterName, tenant.orgUUID, tenant.workspaceUUID, agentOverlay.askAgentAvailable, ...(entry.value?.name === 'agents' ? [agentOverlay.selectedAgent, agentOverlay.settingsOpen, agentOverlay.followContext, agentOverlay.preferencesLoading, agentOverlay.preferencesSaving] : []), props.subPath, router.currentRoute.value.fullPath] as const,
   () => {
     if (elementRef.value) routeFocus.before(elementRef.value, props.subPath || '')
     pushContext()
@@ -525,6 +525,8 @@ function pushContext() {
         context => pageResource.publishAgentContext(resourceSource, resourceScope, context)),
       publishPageResource: createPageResourcePublisher(providerName, isCurrentPageContext,
         resource => pageResource.publish(resourceSource, resourceScope, resource)),
+      askAgentAvailable: agentOverlay.askAgentAvailable,
+      askAgent: (request) => isCurrentPageContext() ? agentOverlay.ask(request, { provider: providerName }) : false,
       ...(providerName === 'agents' ? { agentOverlay: {
         selectedAgent: agentOverlay.selectedAgent,
         settingsOpen: agentOverlay.settingsOpen,

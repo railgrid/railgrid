@@ -47,12 +47,20 @@ function scenario({ available = true, shadowReady = false, bindingReady = true, 
     setSidePanel(width, fullscreen) { this.sidePanelWidth = width; this.sidePanelFullscreen = fullscreen },
     setFollowContext(value) { this.followContext = value },
     setConversationOpen(value) { this.conversationOpen = value },
-    setChatLauncherVisible(value) { this.chatLauncherVisible = value } })
+    setChatLauncherVisible(value) { this.chatLauncherVisible = value },
+    askAgentAvailable: false,
+    askHandler: null,
+    setAskHandler(fn) { this.askHandler = fn } })
+  const pageResource = Vue.reactive({
+    askResourceSnapshot: null,
+    setAskResource(scope, resource) { this.askResourceSnapshot = resource ? { scope, resource } : null },
+  })
   const modules = {
     vue: Vue,
     'vue-router': { useRoute: () => route, useRouter: () => ({ push: noOp }) },
     '@/lib/overlayResize': { resizeSidePanel: value => value },
-    '@/stores/pageResource': { usePageResourceStore: () => ({}) },
+    '@/stores/pageResource': { usePageResourceStore: () => pageResource },
+    '@/telemetry/track': { trackEvent: noOp },
     '@/stores/agentOverlay': { useAgentOverlayStore: () => overlay },
     '@/stores/auth': { useAuthStore: () => Vue.reactive({ token: 'caller-token', user: { userId: 'alice' }, clusterName: 'consumer-cluster', getValidToken: async () => 'caller-token' }) },
     '@/stores/tenant': { useTenantStore: () => Vue.reactive({ orgUUID: 'org', workspaceUUID: 'ws', activeWorkspaceUsable: true }) },
@@ -450,5 +458,39 @@ test('dashboard sends only after the current Agents chat has finished preparing'
     report(false)
     await flush()
     assert.equal(s.overlay.dashboardSubmit, null)
+  } finally { s.cleanup() }
+})
+
+test('askHandler drafts a new conversation, attaches resource only when followContext is on, and disables on unacknowledged draft', async () => {
+  const s = scenario()
+  try {
+    await flush()
+    assert.equal(s.overlay.askAgentAvailable, true)
+    const agent = s.host.children[0]
+    const service = { apiVersion: 'edges.railgrid.ai/v1alpha1', kind: 'Service', name: 'jellyfin', resource: 'services' }
+
+    // Unacknowledged event disables askAgentAvailable for this mount.
+    assert.equal(s.overlay.askHandler({ question: 'Why is jellyfin not ready?', resource: service, surface: 'row' }, { provider: 'edges' }), false)
+    await flush()
+    assert.equal(s.overlay.askAgentAvailable, false)
+
+    // Re-mount fresh element with listener that acknowledges.
+    s.overlay.selectedAgent = 'replacement'
+    await flush()
+    const freshAgent = s.host.children[0]
+    let drafted
+    freshAgent.addEventListener('railgrid-overlay-draft', event => {
+      drafted = event.detail
+      event.preventDefault()
+    })
+    assert.equal(s.overlay.askAgentAvailable, true)
+    s.overlay.followContext = false
+    assert.equal(s.overlay.askHandler({ question: 'Why is jellyfin not ready?', resource: service, surface: 'row' }, { provider: 'edges' }), true)
+    assert.deepEqual(drafted, { prompt: 'Why is jellyfin not ready?', newChat: true })
+    assert.equal(s.overlay.open, true)
+    // followContext is false so askResource is not attached.
+    s.overlay.followContext = true
+    assert.equal(s.overlay.askHandler({ question: 'Why is homelab disconnected?', resource: service, surface: 'header' }, { provider: 'edges' }), true)
+    assert.ok(s.host.children[0].overlayState)
   } finally { s.cleanup() }
 })

@@ -493,6 +493,20 @@ function createOverlayChat(): void {
   overlayChatsVisible.value = false
   newChat()
 }
+function draftFromHost(event: Event): void {
+  if (!props.overlay || selectingSessionID.value) return
+  const detail = (event as CustomEvent<{ prompt?: unknown; newChat?: unknown }>).detail
+  const prompt = typeof detail?.prompt === 'string' ? detail.prompt.trim() : ''
+  if (!prompt || prompt.length > 500) return
+  event.preventDefault()
+  if (detail?.newChat !== false) {
+    createOverlayChat()
+  }
+  overlayChatsVisible.value = false
+  draft.value = prompt
+  contentParts.value = [{ type: 'text', text: prompt }]
+  void nextTick(() => composer.value?.focus())
+}
 watch(() => props.composerOnly, compact => { if (compact) overlayChatsVisible.value = false })
 // A disconnected request can lose its first status read as well. Retain its
 // coordinate for automatic retry without claiming the run has been admitted.
@@ -3322,6 +3336,7 @@ watch(() => [props.focusNewComposer, sessionInputReady.value, hasModel.value, co
 onMounted(() => {
   mounted = true
   chatHost?.value?.addEventListener('railgrid-overlay-dashboard-send', sendFromDashboard)
+  chatHost?.value?.addEventListener('railgrid-overlay-draft', draftFromHost)
   chatHost?.value?.addEventListener('railgrid-chat-handoff', offerDraft)
   chatHost?.value?.addEventListener('railgrid-chat-setup', stashSetupDraft)
   chatHost?.value?.addEventListener('railgrid-overlay-focus-composer', focusComposer)
@@ -3338,6 +3353,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   clearArtifactState()
   chatHost?.value?.removeEventListener('railgrid-overlay-dashboard-send', sendFromDashboard)
+  chatHost?.value?.removeEventListener('railgrid-overlay-draft', draftFromHost)
   chatHost?.value?.removeEventListener('railgrid-chat-handoff', offerDraft)
   chatHost?.value?.removeEventListener('railgrid-chat-setup', stashSetupDraft)
   chatHost?.value?.removeEventListener('railgrid-overlay-focus-composer', focusComposer)

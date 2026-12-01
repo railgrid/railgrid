@@ -1,5 +1,5 @@
 import type { PublishPageResource } from '@/portalkit/page-context'
-import type { PublishAgentContext } from '@/portalkit/agent-context'
+import type { AskAgent, PublishAgentContext } from '@/portalkit/agent-context'
 import { createProviderFetch, type ProviderFetch, type ProviderFetchScope } from './providerFetch'
 
 // The railgridContext shape the host pushes onto a provider's custom element.
@@ -23,6 +23,8 @@ export interface ProviderContext {
   // Bounded provider-defined JSON for the shared Agents overlay. It is context
   // only; it does not grant authority or trigger a request.
   publishAgentContext?: PublishAgentContext
+  askAgent?: AskAgent
+  askAgentAvailable?: boolean
   agentOverlay?: AgentOverlayControl
   // track records a product-telemetry outcome that is not a click (portalkit
   // providerTrack(ctx)). It does nothing unless the operator enabled
@@ -76,6 +78,8 @@ export function guardProviderContextCallback<Arguments extends unknown[]>(
 export interface ProviderContextFields {
   publishPageResource?: PublishPageResource
   publishAgentContext?: PublishAgentContext
+  askAgent?: AskAgent
+  askAgentAvailable?: boolean
   agentOverlay?: AgentOverlayControl
   track?: (name: string, props?: Record<string, string>) => void
   subPath?: string
@@ -122,6 +126,9 @@ export function createProviderContext(fields: ProviderContextFields, options: Pr
   })
   const ctx = {
     ...fields,
+    ...(fields.askAgent ? {
+      askAgent: (request => (options.isCurrent?.() === false ? false : fields.askAgent!(request))) as AskAgent,
+    } : {}),
     fetch: createProviderFetch({
       providerName,
       scope,

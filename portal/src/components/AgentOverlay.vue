@@ -21,6 +21,8 @@ import { createProviderContext, type ProviderContext } from '@/providers/provide
 import { pageContextForOverlay, pageResourceForScope, providerAgentContextForScope } from '@/providers/agentOverlayContext'
 import { loadProviderScript } from '@/providers/providerScriptLoader'
 import { resolveProviderBundle } from '@/providers/providerBundle'
+import { trackEvent } from '@/telemetry/track'
+import type { AskAgentRequest, ProviderAgentContext, ProviderAgentResource } from '@/portalkit/agent-context'
 
 interface OverlayElement extends HTMLElement {
   railgridContext: ProviderContext | null
@@ -31,6 +33,26 @@ const pageResource = usePageResourceStore()
 const contextScope = computed(() => JSON.stringify([overlay.preferenceKey, auth.clusterName, route.fullPath]))
 const resourceHint = computed(() => pageResourceForScope(pageResource.snapshot, contextScope.value))
 const providerContextHint = computed(() => providerAgentContextForScope(pageResource.agentContextSnapshot, contextScope.value))
+const askResourceHint = computed(() => pageResource.askResourceSnapshot?.scope === contextScope.value
+  ? pageResource.askResourceSnapshot.resource : undefined)
+function sameAgentResource(a: ProviderAgentResource, b: ProviderAgentResource): boolean {
+  return a.apiVersion === b.apiVersion && a.kind === b.kind && a.name === b.name && (a.namespace ?? '') === (b.namespace ?? '')
+}
+const effectiveProviderContext = computed<ProviderAgentContext | undefined>(() => {
+  const base = providerContextHint.value
+  const askRes = askResourceHint.value
+  if (!askRes) return base
+  if (!base) {
+    return {
+      version: 1,
+      title: String(contextLabel.value || 'Workspace page'),
+      resources: [askRes],
+    }
+  }
+  const existing = base.resources ?? []
+  const deduped = [askRes, ...existing.filter(item => !sameAgentResource(item, askRes))].slice(0, 32)
+  return { ...base, resources: deduped }
+})
 const auth = useAuthStore()
 const tenant = useTenantStore()
 const providers = useProvidersStore()
@@ -55,6 +77,7 @@ const mobileLayout = computed(() => viewportWidth.value < 768)
 const chatsVisible = ref(false)
 const conversationTitle = ref('')
 const preparingDashboardChat = ref(true)
+const draftUnsupported = ref(false)
 function showChats(): void { element?.dispatchEvent(new Event('railgrid-overlay-show-chats')) }
 function newChat(): void { element?.dispatchEvent(new Event('railgrid-overlay-new-chat')) }
 const recoveryPending = ref(false)
@@ -185,7 +208,7 @@ function boundedLabel(value: string, limit: number): string {
 }
 const pageContext = computed(() => JSON.stringify({
   resource: resourceHint.value,
-  ...(providerContextHint.value ? { providerContext: providerContextHint.value } : {}),
+  ...(effectiveProviderContext.value ? { providerContext: effectiveProviderContext.value } : {}),
   workspace: boundedLabel(tenant.activeWorkspace?.displayName || tenant.workspaceUUID || '', 128),
   provider: typeof route.params.name === 'string' ? boundedLabel(route.params.name, 63) : null,
   path: route.path.slice(0, 1024),
@@ -212,6 +235,7 @@ function clear(): void {
   chatsVisible.value = false
   conversationTitle.value = ''
   preparingDashboardChat.value = true
+  draftUnsupported.value = false
   overlay.setConversationOpen(false)
   generation++
   // Revoke in the same stack, before Vue unmounts or a pending confirmation resolves.
@@ -367,11 +391,36 @@ function openFromDashboard(prompt: string, origin: HTMLElement | null): boolean 
   return true
 }
 
+function askFromProvider(request: AskAgentRequest, meta: { provider: string }): boolean {
+  if (!visible.value || !element || error.value || loading.value || draftUnsupported.value) return false
+  if (request.resource && overlay.followContext) {
+    pageResource.setAskResource(contextScope.value, request.resource)
+    pushOverlayState()
+  }
+  const notAcknowledged = element.dispatchEvent(new CustomEvent('railgrid-overlay-draft', {
+    cancelable: true,
+    detail: { prompt: request.question, newChat: true },
+  }))
+  if (notAcknowledged) {
+    draftUnsupported.value = true
+    pageResource.setAskResource(contextScope.value, null)
+    return false
+  }
+  engage()
+  overlay.setMinimized(false)
+  void nextTick(() => panel.value?.focus())
+  trackEvent('assistant_ask', { provider: meta.provider, surface: request.surface ?? 'row' })
+  return true
+}
+
+overlay.setAskHandler(askFromProvider)
+
 watchEffect(() => {
   overlay.dashboardExpanded = dashboard.value && panelVisible.value
   overlay.dashboardPreparing = dashboard.value && visible.value && !error.value && (loading.value || preparingDashboardChat.value)
   overlay.dashboardSubmit = dashboard.value && visible.value && !overlay.dashboardPreparing && !error.value
     ? openFromDashboard : null
+  overlay.askAgentAvailable = visible.value && !error.value && !loading.value && !draftUnsupported.value
 })
 
 
@@ -478,6 +527,8 @@ onBeforeUnmount(() => {
   stopResize?.()
   window.removeEventListener('resize', updateViewport)
   overlay.setChatLauncherVisible(false)
+  overlay.setAskHandler(null)
+  overlay.askAgentAvailable = false
   overlay.dashboardSubmit = null
   overlay.dashboardExpanded = false
   overlay.dashboardPreparing = false
@@ -500,9 +551,9 @@ onBeforeUnmount(() => {
         <p class="mb-2 text-xs text-text-secondary">
           {{ overlay.followContext ? 'Page context is on. This serialized envelope is attached to each message you send.' : 'Page context is paused. This envelope is not attached to messages while paused.' }}
         </p>
-        <div v-if="providerContextHint" class="mb-3 rounded border border-border-subtle bg-surface-overlay p-2 text-xs">
-          <p class="font-medium text-text-primary">{{ providerContextHint.title }}</p>
-          <p v-if="providerContextHint.summary" class="mt-1 whitespace-pre-wrap break-words text-text-secondary">{{ providerContextHint.summary }}</p>
+        <div v-if="effectiveProviderContext" class="mb-3 rounded border border-border-subtle bg-surface-overlay p-2 text-xs">
+          <p class="font-medium text-text-primary">{{ effectiveProviderContext.title }}</p>
+          <p v-if="effectiveProviderContext.summary" class="mt-1 whitespace-pre-wrap break-words text-text-secondary">{{ effectiveProviderContext.summary }}</p>
         </div>
         <p v-else class="mb-3 text-xs text-text-muted">No provider-supplied context is available on this page.</p>
         <p class="mb-1 text-[10px] font-semibold uppercase tracking-wide text-text-muted">Exact serialized envelope</p>

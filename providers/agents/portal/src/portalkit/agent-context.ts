@@ -118,6 +118,55 @@ function freezeJSON(value: ProviderAgentJSONValue): ProviderAgentJSONValue {
  * Normalize untrusted provider input into an immutable, bounded wire payload.
  * Invalid values return null so hosts can revoke a previously published value.
  */
+export interface AskAgentRequest {
+  question: string
+  resource?: ProviderAgentResource
+  surface?: 'row' | 'header'
+}
+
+export type AskAgent = (request: AskAgentRequest) => boolean
+
+const MAX_ASK_QUESTION_CHARS = 500
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/u
+
+export function normalizeProviderAgentResource(value: unknown): ProviderAgentResource | null {
+  try {
+    const res = validResource(value)
+    return res ? Object.freeze(res) : null
+  } catch {
+    return null
+  }
+}
+
+export function validateAskAgentRequest(value: unknown): AskAgentRequest | null {
+  try {
+    const properties = ownDataProperties(value, 3)
+    if (!properties) return null
+    const allowed = new Set(['question', 'resource', 'surface'])
+    if ([...properties.keys()].some(key => !allowed.has(key))) return null
+
+    const rawQuestion = properties.get('question')
+    if (typeof rawQuestion !== 'string') return null
+    const question = rawQuestion.trim()
+    if (!question || question.length > MAX_ASK_QUESTION_CHARS || CONTROL_CHARS.test(question)) return null
+
+    const result: AskAgentRequest = { question }
+    if (properties.has('resource') && properties.get('resource') !== undefined) {
+      const resource = validResource(properties.get('resource'))
+      if (!resource) return null
+      result.resource = Object.freeze(resource)
+    }
+    if (properties.has('surface') && properties.get('surface') !== undefined) {
+      const surface = properties.get('surface')
+      if (surface !== 'row' && surface !== 'header') return null
+      result.surface = surface
+    }
+    return Object.freeze(result)
+  } catch {
+    return null
+  }
+}
+
 export function normalizeProviderAgentContext(value: unknown): ProviderAgentContext | null {
   try {
     const properties = ownDataProperties(value, 5)

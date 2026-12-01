@@ -31,9 +31,16 @@ import {
   type ResourceRefreshMode,
 } from './refresh'
 import { track, trackFailure } from './telemetry'
-import { edgeSupportsHarness, edgeTypeLabel as edgeTypeName, type EdgeDetail, type EdgeService, type EdgeType, type ErrorResponse } from './types'
+import AskButton from './portalkit/AskButton.vue'
+import {
+  buildEdgeDetailAgentContext,
+  buildEdgeDetailPageResource,
+  edgeAgentResource,
+  serviceAgentResource,
+} from './agentContext'
+import { edgeSupportsHarness, edgeTypeLabel as edgeTypeName, type EdgeDetail, type EdgeService, type EdgeType, type ErrorResponse, type RailgridContext } from './types'
 
-const props = defineProps<{ name: string; type: EdgeType; cluster: string | null; token: string | null }>()
+const props = defineProps<{ name: string; type: EdgeType; cluster: string | null; token: string | null; ctx?: RailgridContext | null }>()
 const emit = defineEmits<{ back: []; deleted: []; addService: [] }>()
 let stopped = false
 let scopeGeneration = 0
@@ -542,7 +549,35 @@ onUnmounted(() => {
   stopped = true
   detailRefresh.stop()
   poller.stop()
+  props.ctx?.publishPageResource?.(null)
+  props.ctx?.publishAgentContext?.(null)
 })
+
+const headerAskQuestion = computed(() => {
+  if (!edge.value) return null
+  if (!edge.value.connected) return `Why is ${props.name} disconnected?`
+  if (upgradeAvailable.value) return `What changes if I upgrade the agent on ${props.name}?`
+  return null
+})
+
+watch(
+  [() => props.ctx, edge, error, services, servicesLoaded, svcError],
+  ([ctx, currentEdge, readError, currentServices, loaded, servicesError]) => {
+    if (!currentEdge || readError) {
+      ctx?.publishPageResource?.(null)
+      ctx?.publishAgentContext?.(null)
+      return
+    }
+    ctx?.publishPageResource?.(buildEdgeDetailPageResource(currentEdge))
+    ctx?.publishAgentContext?.(
+      buildEdgeDetailAgentContext(currentEdge, currentServices, {
+        servicesLoaded: loaded,
+        servicesUnavailable: Boolean(servicesError),
+      }),
+    )
+  },
+  { immediate: true, flush: 'post' },
+)
 
 </script>
 
@@ -583,6 +618,13 @@ onUnmounted(() => {
 
         <template #actions>
           <div class="edge-detail__actions" role="group" aria-label="Edge actions">
+            <AskButton
+              v-if="headerAskQuestion && edge"
+              :question="headerAskQuestion"
+              :resource="edgeAgentResource(edge.name, edge.type, edge.uid)"
+              :ctx="ctx"
+              surface="header"
+            />
             <button
               v-if="type === 'server' && edge?.connected"
               class="k-btn k-btn--primary"
@@ -908,6 +950,13 @@ kubectl --kubeconfig {{ name }}.kubeconfig get nodes</pre>
                       </span>
                       <div class="row">
                         <StatusBadge :status="es.phase || 'Detected'" :tone="serviceTone(es)" />
+                        <AskButton
+                          v-if="es.phase !== 'Ready'"
+                          :question="`Why is the ${es.name} service on ${name} not ready?`"
+                          :resource="serviceAgentResource(es)"
+                          :ctx="ctx"
+                          surface="row"
+                        />
                         <ResourceTableDeleteButton
                           v-if="type !== 'server' || !es.discovered"
                           :label="`Delete service ${es.name}`"

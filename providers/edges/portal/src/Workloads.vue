@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import ResourceDeleteFailure from './portalkit/ResourceDeleteFailure.vue'
 import { createResourcePageReader } from './portalkit/refresh'
-import { computed, ref, nextTick, onMounted, onUnmounted, onActivated, useId } from 'vue'
+import { computed, ref, nextTick, onMounted, onUnmounted, onActivated, onDeactivated, useId, watch } from 'vue'
 import { ArrowRight, RefreshCw, Plus, Boxes, Server } from 'lucide-vue-next'
+import AskButton from './portalkit/AskButton.vue'
+import { buildWorkloadsListAgentContext, workloadAgentResource } from './agentContext'
 import { listWorkloads, listWorkloadsPage, deleteWorkload, listEdges, isContextChangedError } from './api'
-import type { Workload, Edge, ErrorResponse } from './types'
+import type { Workload, Edge, ErrorResponse, RailgridContext } from './types'
 import { confirmDialog } from './portalkit/confirm'
 import { toast } from './portalkit/toast'
 import { track, trackFailure } from './telemetry'
@@ -26,7 +28,7 @@ import {
   type ResourceRefreshMode,
 } from './refresh'
 
-const props = defineProps<{ result?: string | null }>()
+const props = defineProps<{ result?: string | null; ctx?: RailgridContext | null }>()
 const emit = defineEmits<{
   create: []
   dismissResult: []
@@ -423,14 +425,32 @@ onMounted(() => { void refresh('foreground') })
 // Workload create/deploy is route-owned while this collection remains cached.
 // Refresh on return to reconcile the newly submitted workload immediately and
 // retain the table's current query/filter/page state during that read.
+const workloadContextActive = ref(true)
 onActivated(() => {
+  workloadContextActive.value = true
   if (!stopped) void refresh('foreground', true)
+})
+onDeactivated(() => {
+  workloadContextActive.value = false
 })
 onUnmounted(() => {
   stopped = true
+  workloadContextActive.value = false
   workloadRefresh.stop()
   poller.stop()
+  props.ctx?.publishAgentContext?.(null)
 })
+watch(
+  [workloadContextActive, () => props.ctx, loaded, error, () => workloads.value.length],
+  ([active, ctx, isLoaded, readError, count]) => {
+    if (!active || !isLoaded || readError) {
+      ctx?.publishAgentContext?.(null)
+      return
+    }
+    ctx?.publishAgentContext?.(buildWorkloadsListAgentContext(count))
+  },
+  { immediate: true, flush: 'post' },
+)
 
 function selectorText(s?: Record<string, string>): string {
   if (!s || !Object.keys(s).length) return 'all edges'
@@ -539,7 +559,7 @@ function workloadRowAriaLabel(row: Record<string, unknown>): string {
       <template #placement="{ value }"><span class="muted">{{ value }}</span></template>
       <template #status="{ value }"><StatusBadge :status="String(value)" :tone="workloadTone(value)" /></template>
       <template #ready="{ value }"><span class="mono">{{ value }}</span></template>
-      <template #actions="{ row }"><div class="row-actions"><ResourceTableDeleteButton :label="`Delete workload ${String(row.name)}`" :busy="deletingWorkload === row.name || row.phase === 'Deleting'" :busy-label="`Deleting workload ${String(row.name)}…`" :disabled="row.phase === 'Deleting' || (!!deletingWorkload && deletingWorkload !== row.name)" @click="onDelete(row as unknown as Workload)" /></div></template>
+      <template #actions="{ row }"><div class="row-actions"><AskButton v-if="row.phase !== 'Ready'" :question="`Why is the ${String(row.name)} workload not ready?`" :resource="workloadAgentResource(String(row.name))" :ctx="ctx" surface="row" /><ResourceTableDeleteButton :label="`Delete workload ${String(row.name)}`" :busy="deletingWorkload === row.name || row.phase === 'Deleting'" :busy-label="`Deleting workload ${String(row.name)}…`" :disabled="row.phase === 'Deleting' || (!!deletingWorkload && deletingWorkload !== row.name)" @click="onDelete(row as unknown as Workload)" /></div></template>
       <template #after-row="{ row, columnCount }">
         <tr v-if="expanded === row.name" :id="`${workloadDetailsPrefix}-${String(row.name)}`" class="k-table__detail-row">
           <td :colspan="columnCount" class="k-table__detail-cell">

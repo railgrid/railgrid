@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import ResourceDeleteFailure from './portalkit/ResourceDeleteFailure.vue'
-import { computed, nextTick, onActivated, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onUnmounted, ref, watch } from 'vue'
 import { ArrowRight, Boxes, Laptop, Plus, RefreshCw, Server } from 'lucide-vue-next'
+import AskButton from './portalkit/AskButton.vue'
 import FirstRunGuide from './portalkit/FirstRunGuide.vue'
 import InlineNotification from './portalkit/InlineNotification.vue'
 import ResourceTable from './portalkit/ResourceTable.vue'
@@ -11,7 +12,8 @@ import StatusBadge from './portalkit/StatusBadge.vue'
 import { portalHref } from './portalkit/navigation'
 import { edgeConnectPath, edgeDetailPath } from './routes'
 import type { ResourceRefreshMode } from './refresh'
-import { edgeTypeLabel, type Edge } from './types'
+import { buildEdgesListAgentContext, edgeAgentResource } from './agentContext'
+import { edgeTypeLabel, type Edge, type EdgeType, type RailgridContext } from './types'
 
 const props = defineProps<{
   edges: Edge[]
@@ -22,6 +24,7 @@ const props = defineProps<{
   deleteFailures?: Record<string, { name: string; message: string }>
   deletingEdge?: string | null
   foregroundLoading: boolean
+  ctx?: RailgridContext | null
 }>()
 
 const emit = defineEmits<{
@@ -79,6 +82,25 @@ function edgeRowAriaLabel(row: Record<string, unknown>): string {
   const type = String(row.typeLabel)
   return `Open ${type} edge ${String(row.name)}`
 }
+
+const collectionActive = ref(true)
+onActivated(() => { collectionActive.value = true })
+onDeactivated(() => { collectionActive.value = false })
+onUnmounted(() => {
+  collectionActive.value = false
+  props.ctx?.publishAgentContext?.(null)
+})
+watch(
+  [collectionActive, () => props.ctx, () => props.loaded, () => props.error, () => props.edges.length],
+  ([active, ctx, loaded, err, count]) => {
+    if (!active || !loaded || err) {
+      ctx?.publishAgentContext?.(null)
+      return
+    }
+    ctx?.publishAgentContext?.(buildEdgesListAgentContext(count))
+  },
+  { immediate: true, flush: 'post' },
+)
 
 function edgeHref(row: Record<string, unknown>): string {
   const type = row.type === 'server' ? 'server' : row.type === 'macos' ? 'macos' : 'kubernetes'
@@ -185,7 +207,7 @@ async function dismissDeleteFailure(key: string) {
       <template #status="{ value }"><StatusBadge :status="String(value)" /></template>
       <template #agentVersion="{ value }"><span class="mono muted">{{ value }}</span></template>
       <template #lastHeartbeat="{ value }"><ResourceTimestamp :value="value ? String(value) : null" label="Last heartbeat" /></template>
-      <template #actions="{ row }"><div class="row-actions"><ResourceTableDeleteButton :label="`Delete edge ${String(row.name)}`" :disabled="!!props.deletingEdge || row.phase === 'Deleting'" :busy="props.deletingEdge === row.rowKey || row.phase === 'Deleting'" @click="emit('delete', row as unknown as Edge)" /></div></template>
+      <template #actions="{ row }"><div class="row-actions"><AskButton v-if="!row.connected" :question="`Why is ${String(row.name)} disconnected?`" :resource="edgeAgentResource(String(row.name), row.type as EdgeType)" :ctx="ctx" surface="row" /><ResourceTableDeleteButton :label="`Delete edge ${String(row.name)}`" :disabled="!!props.deletingEdge || row.phase === 'Deleting'" :busy="props.deletingEdge === row.rowKey || row.phase === 'Deleting'" @click="emit('delete', row as unknown as Edge)" /></div></template>
     </ResourceTable>
   </div>
 </template>
