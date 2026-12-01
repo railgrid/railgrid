@@ -51,6 +51,10 @@ data:
               - name: k8s
                 description: "Proxy the Kubernetes API of the edge through its tunnel."
                 stream: true
+                consent:
+                  summary: "Use the Kubernetes API of connected clusters"
+                  label: "Kubernetes API"
+                  sensitive: true
               - name: ssh
                 description: "Open an SSH session to the edge through its tunnel."
                 stream: true
@@ -67,6 +71,10 @@ data:
               - name: k8s
                 description: "Proxy the Kubernetes API of the edge through its tunnel."
                 stream: true
+                consent:
+                  summary: "Use the Kubernetes API of connected clusters"
+                  label: "Kubernetes API"
+                  sensitive: true
               - name: ssh
                 description: "Open an SSH session to the edge through its tunnel."
                 stream: true
@@ -92,6 +100,10 @@ data:
               - name: proxy
                 description: "Proxy HTTP to a Service published from an edge."
                 stream: true
+                consent:
+                  summary: "Reach services published from connected edges"
+                  label: "HTTP proxy"
+                  sensitive: true
               - name: mcp
                 description: "Reach a published Service's MCP endpoint."
                 stream: true

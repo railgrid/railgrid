@@ -120,30 +120,59 @@ spec:
         verbs:
           - name: env
             description: "Set or read the instance's runtime environment."
+            consent:
+              summary: "Read and set environment variables on instances"
+              label: "environment"
           - name: exec
             description: "Open an interactive shell or run a command in the instance."
             stream: true
+            consent:
+              summary: "Open a terminal inside instances"
+              label: "terminal"
+              sensitive: true
           - name: image-pull-credential
             description: "Store the registry pull credential the instance's private images need."
+            consent:
+              summary: "Store registry pull credentials for instances"
+              label: "registry pull credentials"
+              sensitive: true
           - name: log
             description: "Stream the instance's logs."
             stream: true
             readOnly: true
+            consent:
+              summary: "Stream logs from instances"
+              label: "logs"
           - name: process
             description: "List the processes running in the instance."
             readOnly: true
+            consent:
+              summary: "List processes running in instances"
+              label: "processes"
           - name: proxy
             description: "Proxy HTTP to the instance's own service."
             stream: true
+            consent:
+              summary: "Reach instances over HTTP"
+              label: "HTTP"
           - name: restart
             description: "Restart the instance's workload."
+            consent:
+              summary: "Restart instances"
+              label: "restart"
           - name: runtime-status
             description: "Read the instance's live runtime status."
             readOnly: true
           - name: sync
             description: "Trigger a reconcile of the instance's desired state."
+            consent:
+              summary: "Sync instances"
+              label: "sync"
           - name: workspace
             description: "Read and write files in the instance's workspace."
+            consent:
+              summary: "Read and write workspace files on instances"
+              label: "workspace files"
   # What this provider needs that it does not own. One entry per API group, each
   # becoming one permission claim on the generated APIExport. Everything here is
   # tenant-scoped by definition and reaches a workspace only once a tenant

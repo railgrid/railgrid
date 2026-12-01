@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { X, Loader2 } from 'lucide-vue-next'
+import { X, Loader2, ChevronRight } from 'lucide-vue-next'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
+import ConsentSummary from '@/components/ConsentSummary.vue'
 import ProviderAccessReview from '@/components/ProviderAccessReview.vue'
 import type { ProviderDTO, AcceptedClaim, HubAccessRequest, AcceptedHubAccess, AcceptedComposition } from '@/stores/providers'
 import {
@@ -196,18 +197,34 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           :message="error"
         />
 
-        <ProviderAccessReview
-          :provider="provider"
-          :org-role="orgRole"
-          :workspace-role="workspaceRole"
-          :busy="busy"
-          :accepted="accepted"
-          :accepted-hub="acceptedHub"
-          :accepted-composition="acceptedComposition"
-          @toggle-claim="toggle"
-          @toggle-hub="toggleHub"
-          @toggle-composition="toggleComposition"
+        <ConsentSummary
+          v-if="provider.consent"
+          class="mb-3"
+          :provider-name="provider.displayName"
+          :consent="provider.consent"
+          :show-footnote="true"
         />
+
+        <details :open="!provider.consent || undefined" class="group rounded-md border border-border-subtle bg-surface-raised/60">
+          <summary class="flex cursor-pointer list-none items-center gap-1.5 px-3 py-2 text-[11px] font-medium text-text-secondary hover:bg-surface-overlay/40 hover:text-text-primary">
+            <ChevronRight class="h-3.5 w-3.5 text-text-muted transition-transform group-open:rotate-90" :stroke-width="2" />
+            Technical details
+          </summary>
+          <div class="border-t border-border-subtle px-3 py-2.5">
+            <ProviderAccessReview
+              :provider="provider"
+              :org-role="orgRole"
+              :workspace-role="workspaceRole"
+              :busy="busy"
+              :accepted="accepted"
+              :accepted-hub="acceptedHub"
+              :accepted-composition="acceptedComposition"
+              @toggle-claim="toggle"
+              @toggle-hub="toggleHub"
+              @toggle-composition="toggleComposition"
+            />
+          </div>
+        </details>
       </div>
 
       <div class="flex items-center justify-end gap-2 border-t border-border-subtle px-4 py-3">

@@ -697,7 +697,10 @@ cannot capture a platform provider's proxy or heartbeat route by name. See
    relabeling), `spec.serving.ui`/
    `.backend` URLs with `healthPath: /readyz`, `spec.export.name`,
    `spec.requires`, **and every verb the backend serves** under
-   `spec.export.resources[].verbs` (or that resource's `actions`). No
+   `spec.export.resources[].verbs` (or that resource's `actions`), giving
+   every verb or action another provider may claim a `consent.summary`,
+   `consent.label`, and `consent.sensitive` flag for generated consent
+   summaries. No
    `serviceaccounts`/`clusterroles`/`clusterrolebindings` requirements — identities
    come from the hub (§5.4). Then `make codegen-<name>-provider`: the APIExport
    and the chart's `files/` are **generated outputs** (§5.1), and

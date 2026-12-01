@@ -63,6 +63,34 @@ export interface ProviderDTO {
   serving?: ProviderServingDTO
   // What the provider asks of the hub itself. Absent when it asks nothing.
   hub?: ProviderHubDTO
+  // Hub-generated plain-language summary of what enabling this provider
+  // allows it to do.
+  consent?: ProviderConsentDTO
+}
+
+export interface ConsentSourceDTO {
+  group: string
+  resource: string
+  verbs?: string[]
+}
+
+export interface ConsentItemDTO {
+  text: string
+  sensitive: boolean
+  note?: string
+  sources: ConsentSourceDTO[]
+}
+
+export interface ConsentGroupDTO {
+  where: string
+  items: ConsentItemDTO[]
+}
+
+export interface ProviderConsentDTO {
+  groups?: ConsentGroupDTO[]
+  footnote?: string
+  footnoteSources?: ConsentSourceDTO[]
+  technicalCount: number
 }
 
 // ProviderExportDTO mirrors CatalogEntry.spec.export: the APIExport a

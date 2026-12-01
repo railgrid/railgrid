@@ -18,6 +18,7 @@ limitations under the License.
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Check, ChevronRight, Copy, Loader2, X } from 'lucide-vue-next'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
+import ConsentSummary from '@/components/ConsentSummary.vue'
 import ProviderAccessReview from '@/components/ProviderAccessReview.vue'
 import type { ProviderDTO } from '@/stores/providers'
 
@@ -66,6 +67,19 @@ const failedLabel = computed(() =>
 )
 
 const hasPartialFailure = computed(() => Boolean(props.error && (props.succeededNames?.length ?? 0) > 0))
+
+const sharedFootnote = computed(() =>
+  props.plan.find((p) => p.consent?.footnote)?.consent?.footnote ?? '',
+)
+
+const totalPermissions = computed(() =>
+  props.plan.reduce((sum, p) => {
+    if (p.consent) return sum + p.consent.technicalCount
+    const reqCount = (p.requires ?? []).reduce((s, r) => s + (r.resources?.length ?? 0), 0)
+    const hubCount = p.hub?.access?.length ?? 0
+    return sum + reqCount + hubCount
+  }, 0),
+)
 
 const requestMessage = computed(() => {
   if (!props.target) return ''
@@ -203,26 +217,42 @@ onBeforeUnmount(() => {
           </p>
         </div>
 
-        <div class="space-y-2">
-          <details
-            v-for="p in plan"
-            :key="p.name"
-            class="group rounded-md border border-border-subtle bg-surface-raised/60"
-          >
-            <summary class="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-text-primary hover:bg-surface-overlay/40">
-              <span class="flex items-center gap-1.5">
-                <ChevronRight class="h-3.5 w-3.5 text-text-muted transition-transform group-open:rotate-90" :stroke-width="2" />
-                {{ p.displayName }} — access it needs
-              </span>
-              <span
-                v-if="succeededNames?.includes(p.name)"
-                class="inline-flex items-center gap-1 text-[10px] font-medium text-success"
-              >
-                <Check class="h-3 w-3" :stroke-width="2" />
-                Added
-              </span>
-            </summary>
-            <div class="border-t border-border-subtle px-3 py-2.5">
+        <div v-if="target.consent" class="space-y-3">
+          <ConsentSummary
+            :provider-name="target.displayName"
+            :consent="target.consent"
+          />
+
+          <ConsentSummary
+            v-for="dep in dependencies"
+            :key="dep.name"
+            :provider-name="dep.displayName"
+            :consent="dep.consent"
+            :condensed="true"
+          />
+
+          <p v-if="sharedFootnote" class="text-[11px] text-text-muted">
+            {{ sharedFootnote }}
+          </p>
+        </div>
+
+        <details class="group rounded-md border border-border-subtle bg-surface-raised/60">
+          <summary class="flex cursor-pointer list-none items-center gap-1.5 px-3 py-2 text-[11px] font-medium text-text-secondary hover:bg-surface-overlay/40 hover:text-text-primary">
+            <ChevronRight class="h-3.5 w-3.5 text-text-muted transition-transform group-open:rotate-90" :stroke-width="2" />
+            Technical details · {{ totalPermissions }} {{ totalPermissions === 1 ? 'permission' : 'permissions' }} from {{ plan.length }} {{ plan.length === 1 ? 'add-on' : 'add-ons' }}
+          </summary>
+          <div class="space-y-3 border-t border-border-subtle px-3 py-2.5">
+            <div v-for="p in plan" :key="p.name" class="space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <p class="text-[11px] font-semibold text-text-primary">{{ p.displayName }}</p>
+                <span
+                  v-if="succeededNames?.includes(p.name)"
+                  class="inline-flex items-center gap-1 text-[10px] font-medium text-success"
+                >
+                  <Check class="h-3 w-3" :stroke-width="2" />
+                  Added
+                </span>
+              </div>
               <ProviderAccessReview
                 :provider="p"
                 :org-role="orgRole"
@@ -230,8 +260,8 @@ onBeforeUnmount(() => {
                 :readonly="true"
               />
             </div>
-          </details>
-        </div>
+          </div>
+        </details>
 
         <div v-if="!canAdd" class="rounded-md border border-border-subtle bg-surface-overlay/40 p-3">
           <p class="mb-1.5 text-[11px] font-medium text-text-primary">

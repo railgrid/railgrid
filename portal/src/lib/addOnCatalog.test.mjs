@@ -172,3 +172,19 @@ test('useProviderSetupRun enables in order, preserves partial successes on failu
   assert.deepEqual(runner.succeededNames.value, ['code', 'infrastructure', 'app-studio'])
   assert.deepEqual(calls, ['code', 'infrastructure', 'infrastructure', 'app-studio'])
 })
+
+test('ConsentSummary, AddOnDialog, and ProviderEnableDialog render generated consent with Technical details', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const consentSummary = await readFile(new URL('../components/ConsentSummary.vue', import.meta.url), 'utf8')
+  const addOnDialog = await readFile(new URL('../components/AddOnDialog.vue', import.meta.url), 'utf8')
+  const enableDialog = await readFile(new URL('../components/ProviderEnableDialog.vue', import.meta.url), 'utf8')
+
+  assert.match(consentSummary, /<AlertTriangle[\s\S]*?text-warning/)
+  assert.match(consentSummary, /item\.note/)
+  assert.match(consentSummary, /:open="hasSensitive \|\| undefined"/)
+  assert.match(consentSummary, /and \{\{ hiddenCount\(group\) \}\} more/)
+  assert.match(addOnDialog, /<ConsentSummary[\s\S]*?:consent="target\.consent"/)
+  assert.match(addOnDialog, /Technical details · \{\{ totalPermissions \}\}/)
+  assert.match(enableDialog, /<ConsentSummary[\s\S]*?:consent="provider\.consent"[\s\S]*?:show-footnote="true"/)
+  assert.match(enableDialog, /Technical details[\s\S]*?<ProviderAccessReview/)
+})

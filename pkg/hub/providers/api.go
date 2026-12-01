@@ -102,6 +102,9 @@ type providerDTO struct {
 	// Hub is what the provider asks of the hub itself. Absent when it asks
 	// nothing.
 	Hub *providerHubDTO `json:"hub,omitempty"`
+	// Consent is the hub-generated plain-language summary of what enabling
+	// this provider allows it to do.
+	Consent *ProviderConsentDTO `json:"consent,omitempty"`
 }
 
 // providerExportDTO is the provider's callable surface as the catalog API
@@ -371,11 +374,20 @@ func listHandlerFunc(reg *Registry, owner *ListHandler) http.Handler {
 		owner.mu.RUnlock()
 		entries := reg.ListForOrg(tc.OrgUUID)
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+		byName := make(map[string]Provider, len(entries))
+		for _, p := range entries {
+			byName[p.Name] = p
+		}
+		resolveProvider := func(name string) (Provider, bool) {
+			p, ok := byName[name]
+			return p, ok
+		}
 
 		items := make([]providerDTO, 0, len(entries))
 		issuedAssetGrant := false
 		for _, p := range entries {
 			item, issued := PresentProviderForTenant(r.Context(), p, tc, uiGrants)
+			item.Consent = GenerateConsent(p, resolveProvider)
 			issuedAssetGrant = issuedAssetGrant || issued
 			items = append(items, item)
 		}

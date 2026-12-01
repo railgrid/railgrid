@@ -250,6 +250,30 @@ type ProviderVerb struct {
 	// fronts. A streaming shell is never read-only, whatever it is used for.
 	// +optional
 	ReadOnly bool `json:"readOnly,omitempty"`
+
+	// Consent supplies plain-language summary metadata for generated workspace
+	// consent dialogs.
+	// +optional
+	Consent *ProviderVerbConsent `json:"consent,omitempty"`
+}
+
+// ProviderVerbConsent supplies plain-language summary metadata for a verb.
+type ProviderVerbConsent struct {
+	// Summary is a short plain-language account of what a caller can do with
+	// this verb (up to 80 characters).
+	// +optional
+	// +kubebuilder:validation:MaxLength=80
+	Summary string `json:"summary,omitempty"`
+
+	// Label is one or two words used when non-sensitive verbs on the same kind
+	// are collapsed into one bullet.
+	// +optional
+	// +kubebuilder:validation:MaxLength=32
+	Label string `json:"label,omitempty"`
+
+	// Sensitive flags capabilities that should be called out separately.
+	// +optional
+	Sensitive bool `json:"sensitive,omitempty"`
 }
 
 // ProviderRequirement is everything one provider needs from one API group it
@@ -652,6 +676,22 @@ type ProviderActionConsent struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=128
 	Scope string `json:"scope,omitempty"`
+
+	// Summary is a short plain-language account of what a caller can do with
+	// this action (up to 80 characters).
+	// +optional
+	// +kubebuilder:validation:MaxLength=80
+	Summary string `json:"summary,omitempty"`
+
+	// Label is one or two words used when non-sensitive actions on the same
+	// kind are collapsed into one bullet.
+	// +optional
+	// +kubebuilder:validation:MaxLength=32
+	Label string `json:"label,omitempty"`
+
+	// Sensitive flags capabilities that should be called out separately.
+	// +optional
+	Sensitive bool `json:"sensitive,omitempty"`
 }
 
 // ProviderActionDeprecation carries lifecycle metadata for a deprecated

@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261201-08b2c1e65.catalogentries.providers.railgrid.ai
+  name: v261201-bf3658e45.catalogentries.providers.railgrid.ai
 spec:
   group: providers.railgrid.ai
   names:
@@ -141,6 +141,12 @@ spec:
                               description: Consent describes whether a caller must
                                 explicitly approve invocation.
                               properties:
+                                label:
+                                  description: |-
+                                    Label is one or two words used when non-sensitive actions on the same
+                                    kind are collapsed into one bullet.
+                                  maxLength: 32
+                                  type: string
                                 prompt:
                                   description: Prompt is shown when Required is true.
                                   maxLength: 512
@@ -151,6 +157,16 @@ spec:
                                   description: Scope identifies the consent boundary,
                                     such as tenant or resource.
                                   maxLength: 128
+                                  type: string
+                                sensitive:
+                                  description: Sensitive flags capabilities that should
+                                    be called out separately.
+                                  type: boolean
+                                summary:
+                                  description: |-
+                                    Summary is a short plain-language account of what a caller can do with
+                                    this action (up to 80 characters).
+                                  maxLength: 80
                                   type: string
                               required:
                               - required
@@ -336,6 +352,28 @@ spec:
                             entries, and the hub's identity policy will only mint a cross-provider
                             capability for a coordinate somebody declared.
                           properties:
+                            consent:
+                              description: |-
+                                Consent supplies plain-language summary metadata for generated workspace
+                                consent dialogs.
+                              properties:
+                                label:
+                                  description: |-
+                                    Label is one or two words used when non-sensitive verbs on the same kind
+                                    are collapsed into one bullet.
+                                  maxLength: 32
+                                  type: string
+                                sensitive:
+                                  description: Sensitive flags capabilities that should
+                                    be called out separately.
+                                  type: boolean
+                                summary:
+                                  description: |-
+                                    Summary is a short plain-language account of what a caller can do with
+                                    this verb (up to 80 characters).
+                                  maxLength: 80
+                                  type: string
+                              type: object
                             description:
                               description: |-
                                 Description explains what the verb does, for the Enable dialog and for
