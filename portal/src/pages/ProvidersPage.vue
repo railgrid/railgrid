@@ -1587,15 +1587,6 @@ async function dismissDisableError(name: string) {
             >
               Add
             </button>
-            <button
-              v-else-if="cardState(p).primaryAction === 'request'"
-              type="button"
-              class="k-btn k-btn--ghost px-2.5 py-1 text-[11px] disabled:cursor-not-allowed disabled:opacity-60"
-              :disabled="cardState(p).primaryDisabled"
-              @click="openAddDialog(p)"
-            >
-              Request
-            </button>
 
             <div class="ml-auto">
               <ActionMenu

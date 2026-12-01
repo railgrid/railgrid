@@ -17,7 +17,7 @@ limitations under the License.
 import { planFor } from '@/lib/onboardingPlan'
 import type { ProviderDTO } from '@/stores/providers'
 
-export type AddOnPrimaryAction = 'open' | 'review' | 'add' | 'request' | 'none'
+export type AddOnPrimaryAction = 'open' | 'review' | 'add' | 'none'
 
 export interface AddOnCardPresentation {
   group: 'workspace' | 'available'
@@ -131,7 +131,7 @@ export function addOnCardPresentation(
       badge: builtin ? 'Included' : null,
       stateLine: 'Unavailable right now',
       stateTone: 'warning',
-      primaryAction: inWorkspace ? 'open' : (ctx.canAdd ? 'add' : 'request'),
+      primaryAction: inWorkspace ? 'open' : (ctx.canAdd ? 'add' : 'none'),
       primaryDisabled: true,
       alsoAdds: [],
       blockedReason: `${provider.displayName} is unavailable right now.`,
@@ -169,13 +169,25 @@ export function addOnCardPresentation(
     ctx.isProviderEnabled,
   )
   const depLabels = dependencies.map((d) => d.displayName)
+  if (!ctx.canAdd) {
+    return {
+      group,
+      badge: null,
+      stateLine: 'Only workspace admins can add this',
+      stateTone: 'muted',
+      primaryAction: 'none',
+      primaryDisabled: true,
+      alsoAdds: depLabels,
+      blockedReason,
+    }
+  }
   if (blockedReason) {
     return {
       group,
       badge: null,
       stateLine: 'Unavailable right now',
       stateTone: 'warning',
-      primaryAction: ctx.canAdd ? 'add' : 'request',
+      primaryAction: 'add',
       primaryDisabled: true,
       alsoAdds: depLabels,
       blockedReason,
@@ -187,7 +199,7 @@ export function addOnCardPresentation(
     badge: null,
     stateLine: depLabels.length ? formatAlsoAdds(depLabels) : null,
     stateTone: 'muted',
-    primaryAction: ctx.canAdd ? 'add' : 'request',
+    primaryAction: 'add',
     primaryDisabled: !provider.export?.name,
     alsoAdds: depLabels,
     blockedReason: null,

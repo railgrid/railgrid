@@ -229,6 +229,7 @@ spec:
     ui:
       url: "http://localhost:8082"
       indexPath: "/"
+      navSection: workspace
       # Sub-nav entries shown indented under "Infrastructure" in
       # the portal side menu. The portal composes each child URL as
       # /providers/infrastructure/{builtinRoute}; the micro-frontend

@@ -922,6 +922,7 @@ spec:
     ui:
       url: "http://localhost:8083"
       indexPath: "/"
+      navSection: workspace
       children:
         - displayName: Git connections
           builtinRoute: connections

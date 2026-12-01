@@ -242,6 +242,7 @@ data:
         ui:
           url: "http://{{ include "infrastructure.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}"
           indexPath: "/"
+          navSection: workspace
           # Sub-nav entries shown indented under "Infrastructure" in
           # the portal side menu. The portal composes each child URL as
           # /providers/infrastructure/{builtinRoute}; the micro-frontend

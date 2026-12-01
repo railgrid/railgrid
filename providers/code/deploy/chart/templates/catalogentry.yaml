@@ -931,6 +931,7 @@ data:
         ui:
           url: "http://{{ include "code.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}"
           indexPath: "/"
+          navSection: workspace
           children:
             - displayName: Git connections
               builtinRoute: connections

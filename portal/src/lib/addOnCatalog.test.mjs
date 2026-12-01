@@ -100,10 +100,10 @@ test('addOnCardPresentation maps every workspace and available state in user wor
   assert.equal(appState.primaryAction, 'add')
   assert.equal(appState.primaryDisabled, false)
 
-  // Non-admin sees Request instead of Add
+  // Non-admin sees no Add or Request button; state line explains admin requirement
   const memberState = addOnCardPresentation(appStudio, { ...baseCtx, canAdd: false })
-  assert.equal(memberState.primaryAction, 'request')
-  assert.equal(memberState.primaryDisabled, false)
+  assert.equal(memberState.primaryAction, 'none')
+  assert.equal(memberState.stateLine, 'Only workspace admins can add this')
 
   // Dependency unavailable -> Add disabled, "Unavailable right now"
   const blockedCatalog = new Map(catalog)

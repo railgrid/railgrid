@@ -178,6 +178,7 @@ data:
         ui:
           url: "http://{{ include "edges.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}"
           indexPath: "/"
+          navSection: workspace
           # Sub-nav items under the Edges parent in the sidebar. Must match
           # manifest.yaml. Workloads → /providers/edges/workloads;
           # Services → /providers/edges/services.

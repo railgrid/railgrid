@@ -196,6 +196,7 @@ spec:
       # in-cluster Service DNS name.
       url: "http://localhost:8088"
       indexPath: "/"
+      navSection: workspace
       # Sidebar sub-nav under the edges provider. The parent item routes to the
       # edges fleet (/providers/edges); "Workloads" routes to /providers/edges/
       # workloads, which the micro-frontend reads off subPath to render its

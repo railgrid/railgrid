@@ -6,8 +6,9 @@
 
 The **Add-ons** page lets a workspace administrator add an add-on to the current
 workspace, resolving and enabling any missing required dependencies in order
-through a single **Add** dialog. Non-administrators see **Request**, which opens
-the same dialog with a copyable request message instead of a confirm action.
+through a single **Add** dialog. Non-administrators see no Add button: the
+card states that only workspace admins can add it, and **Details** remains
+available read-only.
 Cards are grouped into **In this workspace** (enabled and built-in add-ons) and
 **Available**, hiding `Demo` entries from non-administrators unless already
 enabled. Technical metadata (id, version, category, hosting copy, transport,
