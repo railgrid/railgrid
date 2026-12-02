@@ -91,6 +91,7 @@ data:
         ui:
           url: "http://{{ include "kuery.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}"
           indexPath: "/"
+          navSection: workspace
         backend:
           url: "http://{{ include "kuery.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}"
           # /readyz, not /healthz: readiness reports whether this provider can

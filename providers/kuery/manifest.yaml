@@ -134,6 +134,7 @@ spec:
       # railgrid-provider-kuery custom element never registers.
       url: "http://localhost:8084"
       indexPath: "/"
+      navSection: workspace
     backend:
       url: "http://localhost:8084"
       # /readyz, not /healthz: readiness reports whether this provider can
