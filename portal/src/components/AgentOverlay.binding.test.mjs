@@ -5,7 +5,7 @@ import { parse, compileScript } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as Vue from 'vue'
 
-const source = readFileSync(new URL('./AgentOverlay.vue', import.meta.url), 'utf8').replace('</script>', '\ndefineExpose({ entry, allowed, authorityKey, mount, error, visible, panelVisible, launcherVisible, returnToAssistant, engage, collapse, assistantAction, contextPreviewOpen, reloadAgentBundle })\n</script>')
+const source = readFileSync(new URL('./AgentOverlay.vue', import.meta.url), 'utf8').replace('</script>', '\ndefineExpose({ entry, allowed, authorityKey, mount, error, visible, panelVisible, launcherVisible, returnToAssistant, engage, collapse, reloadAgentBundle })\n</script>')
 const { descriptor } = parse(source)
 descriptor.template = null
 const compiled = compileScript(descriptor, { id: 'overlay-binding' })
@@ -327,27 +327,6 @@ test('opening directly on the selected agent defers its overlay mount until the 
   } finally { s.cleanup() }
 })
 
-test('closing the drawer dismisses its page-context preview', async () => {
-  const s = scenario()
-  try {
-    await flush()
-    s.exposed.returnToAssistant()
-    await flush()
-    s.exposed.assistantAction('context-preview')
-    assert.equal(s.exposed.contextPreviewOpen.value, true)
-
-    await s.exposed.collapse()
-    await flush()
-    assert.equal(s.exposed.panelVisible.value, false)
-    assert.equal(s.exposed.contextPreviewOpen.value, false)
-
-    s.exposed.returnToAssistant()
-    await flush()
-    assert.equal(s.exposed.panelVisible.value, true)
-    assert.equal(s.exposed.contextPreviewOpen.value, false)
-  } finally { s.cleanup() }
-})
-
 test('missing, unhealthy or terminating actual bindings cannot fall back to the catalog assistant', async () => {
   for (const options of [{ available: false }, { bindingReady: false }]) {
     const s = scenario({ ...options, shadowReady: true })
@@ -469,7 +448,7 @@ test('dashboard sends only after the current Agents chat has finished preparing'
   } finally { s.cleanup() }
 })
 
-test('askHandler drafts a new conversation, attaches resource only when followContext is on, and disables on unacknowledged draft', async () => {
+test('askHandler drafts a new conversation, attaches resource, and disables on unacknowledged draft', async () => {
   const s = scenario()
   try {
     await flush()
@@ -492,13 +471,9 @@ test('askHandler drafts a new conversation, attaches resource only when followCo
       event.preventDefault()
     })
     assert.equal(s.overlay.askAgentAvailable, true)
-    s.overlay.followContext = false
     assert.equal(s.overlay.askHandler({ question: 'Why is jellyfin not ready?', resource: service, surface: 'row' }, { provider: 'edges' }), true)
     assert.deepEqual(drafted, { prompt: 'Why is jellyfin not ready?', newChat: true })
     assert.equal(s.overlay.open, true)
-    // followContext is false so askResource is not attached.
-    s.overlay.followContext = true
-    assert.equal(s.overlay.askHandler({ question: 'Why is homelab disconnected?', resource: service, surface: 'header' }, { provider: 'edges' }), true)
     assert.ok(s.host.children[0].overlayState)
   } finally { s.cleanup() }
 })

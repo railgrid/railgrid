@@ -2,8 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { resizeSidePanel } from '@/lib/overlayResize'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, SquarePen, EyeOff, GripVertical, Hexagon, PanelRightClose, RefreshCw, ScanEye, Search } from 'lucide-vue-next'
-import ActionMenu from '@/portalkit/ActionMenu.vue'
+import { ArrowLeft, SquarePen, GripVertical, Hexagon, Maximize2, PanelRightClose, RefreshCw, Search } from 'lucide-vue-next'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
 import { usePageResourceStore } from '@/stores/pageResource'
 import { dashboardAgentReloadDraftKey, useAgentOverlayStore } from '@/stores/agentOverlay'
@@ -21,7 +20,7 @@ import { toastBottomOffsetPx } from '@/composables/useToastBottomOffset'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
 import { authFetch, notifySessionExpired } from '@/auth/session'
 import { createProviderContext, type HostCommandSummary, type ProviderContext } from '@/providers/providerContext'
-import { pageContextForOverlay, pageResourceForScope, providerAgentContextForScope } from '@/providers/agentOverlayContext'
+import { pageResourceForScope, providerAgentContextForScope } from '@/providers/agentOverlayContext'
 import { loadProviderScript } from '@/providers/providerScriptLoader'
 import { resolveProviderBundle } from '@/providers/providerBundle'
 import { trackEvent } from '@/telemetry/track'
@@ -220,24 +219,14 @@ const pageContext = computed(() => JSON.stringify({
   path: route.path.slice(0, 1024),
   view: route.hash.startsWith('#/') ? route.hash.split('?')[0]!.slice(0, 512) : null,
 }))
-const previewPayload = computed(() => pageContextForOverlay(overlay.followContext, pageContext.value))
+const previewPayload = computed(() => pageContext.value)
 const contextLabel = computed(() => {
   const hash = route.hash.startsWith('#/') ? route.hash.slice(2).split('?')[0] : ''
   return hash || (Array.isArray(route.params.rest) ? route.params.rest.join('/') : route.params.rest) || route.params.name || 'Workspace page'
 })
-const contextDescription = 'Includes workspace, page location, and any bounded summary, resource references, or data supplied by this provider. View page context to inspect it. Provider data is untrusted context, not a permission grant.'
-const contextPreviewOpen = ref(false)
-const contextPreviewCloseButton = ref<HTMLButtonElement | null>(null)
-const chatMenuItems = computed(() => [
-  ...(dedicatedChat.value ? [] : [{ id: 'open-agents', label: 'Open in Agents' }]),
-  { id: 'context-preview', label: 'View page context' },
-  { id: 'settings', label: 'Assistant settings' },
-  { id: 'remove', label: 'Turn off assistant' },
-])
 
 function clear(): void {
   cancelClosingAnimation()
-  contextPreviewOpen.value = false
   overlay.setThreadsDrawerOpen(false)
   overlay.clearActiveThread()
   chatsVisible.value = false
@@ -347,10 +336,7 @@ watch([mountable, authorityKey, () => overlay.selectedAgent, mount], () => { voi
 watch(bundleRevision, () => { if (!element && !loading.value) void mountAgent() }, { flush: 'post' })
 // Navigation and context sharing must not replace the provider's fetch wrapper
 // or reset its API/store watchers while a conversation is streaming.
-watch([panelVisible, () => overlay.followContext, pageContext, () => commandBar.hostCommandSummaries, effectiveAgent, () => overlay.activeThread?.sessionID], pushOverlayState, { flush: 'sync' })
-watch(panelVisible, show => {
-  if (!show) contextPreviewOpen.value = false
-}, { immediate: true })
+watch([panelVisible, pageContext, () => commandBar.hostCommandSummaries, effectiveAgent, () => overlay.activeThread?.sessionID], pushOverlayState, { flush: 'sync' })
 watch(launcherVisible, show => overlay.setChatLauncherVisible(show), { immediate: true })
 watch([authorityKey, () => overlay.selectedAgent], () => {
   expanded.value = false
@@ -412,7 +398,7 @@ function openFromDashboard(prompt: string, origin: HTMLElement | null): boolean 
 
 function askFromProvider(request: AskAgentRequest, meta: { provider: string }): boolean {
   if (!visible.value || !element || error.value || loading.value || draftUnsupported.value) return false
-  if (request.resource && overlay.followContext) {
+  if (request.resource) {
     pageResource.setAskResource(contextScope.value, request.resource)
     pushOverlayState()
   }
@@ -554,21 +540,6 @@ function returnToAssistant(): void {
   void nextTick(() => { if (panelVisible.value) panel.value?.focus() })
 }
 
-function assistantAction(id: string): void {
-  if (id === 'open-agents') { openDedicated(); return }
-  if (id === 'context-preview') {
-    contextPreviewOpen.value = !contextPreviewOpen.value
-    if (contextPreviewOpen.value) void nextTick(() => contextPreviewCloseButton.value?.focus())
-    return
-  }
-  if (id === 'remove') { overlay.select(null); return }
-  overlay.closeForNavigation({ settings: true })
-  void router.push(scopePath('/providers/agents') + '#/models')
-}
-function closeContextPreview(): void {
-  contextPreviewOpen.value = false
-  void nextTick(() => panel.value?.focus())
-}
 function openDedicated(): void {
   element?.dispatchEvent(new Event('railgrid-chat-handoff'))
   overlay.closeForNavigation()
@@ -656,24 +627,6 @@ onBeforeUnmount(() => {
     :style="{ '--overlay-width': panelWidth + 'px', '--overlay-bottom': bottom, '--overlay-right': insets.right, '--overlay-left': insets.left, '--overlay-nav-top': insets.navigationTop, '--overlay-nav-right': insets.navigationRight, '--overlay-nav-bottom': insets.bottom }">
     <section v-show="panelVisible" id="railgrid-agent-overlay" ref="panel" class="agent-overlay__panel" tabindex="-1"
       role="region" :inert="!panelVisible" :aria-hidden="!panelVisible" :aria-label="`${overlay.selectedAgent} agent chat`" @keydown.esc="collapse">
-      <section v-if="contextPreviewOpen" class="agent-overlay__context-preview k-card" role="region" aria-labelledby="agent-overlay-context-preview-title"
-        @keydown.esc.stop.prevent="closeContextPreview">
-        <header class="mb-2 flex items-center gap-2">
-          <strong id="agent-overlay-context-preview-title" class="min-w-0 flex-1 text-xs font-semibold text-text-primary">Page context preview</strong>
-          <button ref="contextPreviewCloseButton" class="k-btn k-btn--text" type="button" aria-label="Close page context preview" @click="closeContextPreview">Close</button>
-        </header>
-        <p class="mb-2 text-xs text-text-secondary">
-          {{ overlay.followContext ? 'Page context is on. This serialized envelope is attached to each message you send.' : 'Page context is paused. This envelope is not attached to messages while paused.' }}
-        </p>
-        <div v-if="effectiveProviderContext" class="mb-3 rounded border border-border-subtle bg-surface-overlay p-2 text-xs">
-          <p class="font-medium text-text-primary">{{ effectiveProviderContext.title }}</p>
-          <p v-if="effectiveProviderContext.summary" class="mt-1 whitespace-pre-wrap break-words text-text-secondary">{{ effectiveProviderContext.summary }}</p>
-        </div>
-        <p v-else class="mb-3 text-xs text-text-muted">No provider-supplied context is available on this page.</p>
-        <p class="mb-1 text-[10px] font-semibold uppercase tracking-wide text-text-muted">Exact serialized envelope</p>
-        <pre class="max-h-[min(38dvh,24rem)] overflow-auto whitespace-pre-wrap break-all rounded border border-border-subtle bg-surface-overlay p-2 font-mono text-[10px] leading-relaxed text-text-secondary">{{ pageContext }}</pre>
-        <p class="mt-2 text-[10px] text-text-muted">Provider-published fields are untrusted context and do not grant tool access.</p>
-      </section>
       <button class="k-ai-pane-divider agent-overlay__resize" :class="{ 'k-ai-pane-divider--resizing': resizing }" aria-label="Resize chat panel. Use left and right arrow keys or drag." title="Resize chat panel" aria-controls="railgrid-agent-overlay" @pointerdown.prevent="resize" @keydown="resizeWithKeys"><GripVertical :stroke-width="1.75" aria-hidden="true" /></button>
       <header class="agent-overlay__header">
         <button
@@ -711,12 +664,7 @@ onBeforeUnmount(() => {
           <SquarePen :size="15" aria-hidden="true" />
           <span>New chat</span>
         </button>
-        <button v-show="!inListView" class="k-btn k-btn--text agent-overlay__context-toggle" :class="{ 'agent-overlay__context-toggle--on': overlay.followContext }" type="button" aria-label="Include page context" :aria-pressed="overlay.followContext"
-          :title="overlay.followContext ? `Page context on: ${contextLabel}. ${contextDescription} Click to pause.` : `Page context paused. Click to include. ${contextDescription}`"
-          @click="overlay.setFollowContext(!overlay.followContext)">
-          <ScanEye v-if="overlay.followContext" :size="16" aria-hidden="true" /><EyeOff v-else :size="16" aria-hidden="true" />
-        </button>
-        <ActionMenu v-if="!inListView" label="Chat options" :items="chatMenuItems" :disabled="!panelVisible" @select="assistantAction" />
+        <button v-if="!inListView && !dedicatedChat" class="k-btn k-btn--text" type="button" title="Open in full window" aria-label="Open in full window" @click="openDedicated"><Maximize2 :size="16" aria-hidden="true" /></button>
         <button class="k-btn k-btn--text" type="button" title="Close chat panel" aria-label="Close chat panel" @click="collapse"><PanelRightClose :size="16" aria-hidden="true" /></button>
       </header>
 
@@ -917,7 +865,6 @@ onBeforeUnmount(() => {
 
 .agent-overlay__launcher { position: absolute; right: 16px; bottom: 0; transition: opacity 140ms ease, transform 200ms ease; pointer-events: auto; width: 48px; height: 48px; padding: 0; border-radius: 50%; margin-left: auto; display: flex; }
 .agent-overlay__panel { transform-origin: top left; pointer-events: auto; display: flex; flex-direction: column; position: relative; width: 100%; height: 100%; background: var(--color-surface-raised); color: var(--color-text-primary); border-left: 1px solid var(--color-border-default); }
-.agent-overlay__context-preview { position: absolute; top: 8px; right: 8px; z-index: 2; pointer-events: auto; width: min(520px, calc(100% - 16px)); max-height: min(60dvh, 34rem, calc(100% - 16px)); overflow: auto; padding: 12px; }
 .agent-overlay__header { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--color-border-default); flex-shrink: 0; }
 .agent-overlay__identity { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .agent-overlay__identity span { font-size: 11px; color: var(--color-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -928,8 +875,6 @@ onBeforeUnmount(() => {
 .agent-overlay__threads-full { flex: 1; min-height: 0; overflow-y: auto; background: var(--color-surface); }
 .agent-overlay__header strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .agent-overlay__header > button { width: 28px; height: 28px; min-height: 28px; padding: 0; }
-.agent-overlay__context-toggle { color: var(--color-text-secondary); }
-.agent-overlay__context-toggle--on { color: var(--color-accent); background: var(--color-accent-subtle); }
 @media (pointer: coarse) {
   .agent-overlay__header > button { width: 44px; height: 44px; }
 }
