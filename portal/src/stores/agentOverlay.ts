@@ -275,7 +275,8 @@ export const useAgentOverlayStore = defineStore('agent-overlay', () => {
     threadsDrawerOpen.value = true
   }
   function openThread(agent: string, sessionID: string): void {
-    activeThread.value = { agent, sessionID }
+    const cleanSessionID = sessionID.replace(/^session:/, '')
+    activeThread.value = { agent, sessionID: cleanSessionID }
     threadsDrawerOpen.value = false
     open.value = true
     minimized.value = false
