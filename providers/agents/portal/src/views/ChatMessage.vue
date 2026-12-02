@@ -69,7 +69,6 @@ const questionReplies = computed(() => {
     answer: content === skippedQuestionResponse ? null : content,
   }]
 })
-const skippedReplies = computed(() => questionReplies.value.filter(reply => reply.answer === null).length)
 const userMessage = computed(() => splitPageContext(props.message.role === 'user' ? props.message.content : ''))
 const messageAttachments = computed(() => (props.message.contentParts || []).flatMap((part) => part.type === 'attachment' ? [part.attachment] : []))
 const messageResources = computed(() => props.message.contextResources || [])
@@ -505,15 +504,14 @@ onBeforeUnmount(() => { mounted = false })
       @click="openToolCitation"
     ></div>
     <div v-else-if="message.role === 'user' && message.questionPrompt !== undefined" class="agents-user-content">
-      <component :is="questionReplies.length > 1 ? 'details' : 'div'" class="agents-question-history">
-        <summary v-if="questionReplies.length > 1">Asked {{ questionReplies.length }} questions · {{ questionReplies.length - skippedReplies }} answered<span v-if="skippedReplies">, {{ skippedReplies }} skipped</span></summary>
+      <div class="agents-question-history">
         <dl class="agents-question-replies">
           <div v-for="reply in questionReplies" :key="reply.id">
             <dt class="agents-answer-context">{{ reply.prompt }}</dt>
             <dd class="agents-body">{{ reply.answer ?? 'Skipped this question' }}</dd>
           </div>
         </dl>
-      </component>
+      </div>
     </div>
     <div v-else-if="message.role === 'user' && userHasBubbleContent" class="agents-user-content">
       <div v-if="userMessage.text" class="agents-body">{{ userMessage.text }}</div>
