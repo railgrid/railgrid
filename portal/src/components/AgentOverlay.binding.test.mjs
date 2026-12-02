@@ -186,8 +186,16 @@ test('eligible pages start with the launcher and leave chat hidden', async () =>
     const assistant = s.host.children[0]
     for (const [params, hash] of [
       [{ name: 'agents' }, '#/agents/other/chat'],
-      [{ name: 'agents' }, '#/agent/other'],
+      [{ name: 'agent' }, '#/agent/other'],
       [{ name: 'agents' }, '#/agents/other/old-tab'],
+    ]) {
+      Object.assign(s.route, { params: { name: 'agents' }, hash, fullPath: s.route.path + hash })
+      await flush()
+      assert.equal(s.exposed.visible.value, false)
+      assert.equal(s.exposed.panelVisible.value, false)
+      assert.equal(s.overlay.chatLauncherVisible, false)
+    }
+    for (const [params, hash] of [
       [{ name: 'agents' }, '#/agents/other/%63onfig'],
       [{ name: 'agents' }, '#/agents/other/config'],
       [{ name: 'agents' }, '#/agents/other/settings'],
@@ -272,7 +280,7 @@ test('mobile chat hides the assistant and releases the fullscreen layout', async
   } finally { s.cleanup() }
 })
 
-test('the launcher opens the side panel in chat and the panel stays open across chat routes', async () => {
+test('the side panel hides on Agents full chat routes and restores when leaving chat', async () => {
   const s = scenario()
   try {
     await flush()
@@ -285,45 +293,29 @@ test('the launcher opens the side panel in chat and the panel stays open across 
 
     Object.assign(s.route, { params: { name: 'agents' }, hash: '#/agents/scout/chat', fullPath: '/workspace#/agents/%73cout/chat' })
     await flush()
-    assert.equal(s.exposed.panelVisible.value, true)
-    assert.equal(s.host.children[0], assistant)
+    assert.equal(s.exposed.visible.value, false)
+    assert.equal(s.exposed.panelVisible.value, false)
+    assert.equal(s.exposed.launcherVisible.value, false)
+    assert.equal(s.overlay.sidePanelWidth, 0)
 
-    await s.exposed.collapse()
+    Object.assign(s.route, { params: { name: 'agents' }, hash: '#/agents/scout/config', fullPath: '/workspace#/agents/scout/config' })
     await flush()
     assert.equal(s.exposed.visible.value, true)
-    assert.equal(s.exposed.panelVisible.value, false)
-    assert.equal(s.overlay.sidePanelWidth, 0)
-    assert.equal(s.host.children[0], assistant, 'collapse keeps the conversation mounted')
-    assert.equal(assistant.overlayState.hidden, true)
-    s.exposed.returnToAssistant()
-    await flush()
+    assert.equal(s.exposed.panelVisible.value, true)
     assert.equal(s.host.children[0], assistant)
-    assert.equal(assistant.overlayState.hidden, false)
   } finally { s.cleanup() }
 })
 
-test('opening directly on the selected agent defers its overlay mount until the launcher is used', async () => {
+test('opening directly on the selected agent chat hides the overlay and defers mounting', async () => {
   const hash = '#/agents/scout/chat'
   const s = scenario({ initialRoute: { params: { name: 'agents' }, hash, fullPath: '/workspace' + hash } })
   try {
     await flush()
-    assert.equal(s.exposed.visible.value, true)
+    assert.equal(s.exposed.visible.value, false)
+    assert.equal(s.exposed.launcherVisible.value, false)
     assert.equal(s.exposed.panelVisible.value, false)
     assert.equal(s.host.children.length, 0)
     assert.equal(s.calls.bundles.length, 0)
-
-    s.exposed.returnToAssistant()
-    await flush()
-    assert.equal(s.exposed.panelVisible.value, true)
-    assert.equal(s.host.children.length, 1)
-    const assistant = s.host.children[0]
-
-    await s.exposed.collapse()
-    await flush()
-    assert.equal(s.exposed.panelVisible.value, false)
-    assert.equal(s.host.children[0], assistant)
-    assert.equal(assistant.overlayState.hidden, true)
-    assert.equal(s.calls.bundles.length, 1)
   } finally { s.cleanup() }
 })
 

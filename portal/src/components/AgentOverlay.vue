@@ -164,7 +164,9 @@ const agentChat = computed(() => {
     const hashStart = route.fullPath.indexOf('#')
     if (hashStart === -1) return null
     const hash = route.fullPath.slice(hashStart + 1)
-    const parts = hash.split('?')[0].split('/').filter(Boolean)
+    const parts = hash.split('?')[0].split('/').filter(Boolean).map(part => {
+      try { return decodeURIComponent(part) } catch { return part }
+    })
     const [section, agent, tab, item, action] = parts
     if ((section !== 'agents' && section !== 'agent') || !agent) return null
     // Match Agents' hash router, which falls back to chat for unknown tabs.
@@ -172,7 +174,7 @@ const agentChat = computed(() => {
     const automationEditor = (tab === 'schedules' || tab === 'triggers') &&
       ((parts.length === 4 && item === 'create') || (parts.length === 5 && action === 'edit'))
     if (automationEditor) return null
-    try { return decodeURIComponent(agent) } catch { return agent }
+    return agent
   }
   return null
 })
@@ -186,7 +188,7 @@ const chatPage = computed(() => {
   return false
 })
 const enabled = computed(() => allowed.value && !overlay.preferencesLoading && !!overlay.selectedAgent)
-const visible = computed(() => enabled.value && !gettingStartedFocused.value && (!chatPage.value || !mobileLayout.value))
+const visible = computed(() => enabled.value && !gettingStartedFocused.value && !agentChat.value && (!chatPage.value || !mobileLayout.value))
 const panelVisible = computed(() => visible.value && overlay.open && expanded.value)
 const launcherVisible = computed(() => visible.value && (!dashboard.value || !!error.value) && !panelVisible.value)
 const dedicatedChat = computed(() => !!agentChat.value && agentChat.value === overlay.selectedAgent)
