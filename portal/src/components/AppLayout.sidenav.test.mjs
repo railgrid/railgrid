@@ -205,7 +205,7 @@ test('navigation uses Work and Workspace sections without category cues', () => 
 
   // Default and unknown-value fallback to work, alphabetical sort within sections.
   assert.match(providersStore, /function normalizeNavSection\(value\?: string\): ProviderNavSection \{\s*return value === 'workspace' \? 'workspace' : 'work'\s*\}/)
-  assert.match(providersStore, /const workNavItems = computed<ProviderNavItem\[\]>\(\(\) =>[\s\S]*\.filter\(\(item\) => item\.navSection === 'work'\)[\s\S]*\.sort\(\(a, b\) => a\.label\.localeCompare\(b\.label\)\)/)
+  assert.match(providersStore, /const workNavItems = computed<ProviderNavItem\[\]>\(\(\) =>[\s\S]*\.filter\(\(item\) => item\.navSection === 'work'\)[\s\S]*a\.name === 'agents'[\s\S]*a\.label\.localeCompare\(b\.label\)/)
   assert.match(providersStore, /const workspaceNavItems = computed<ProviderNavItem\[\]>\(\(\) =>[\s\S]*\.filter\(\(item\) => item\.navSection === 'workspace'\)[\s\S]*\.sort\(\(a, b\) => a\.label\.localeCompare\(b\.label\)\)/)
 
   // Workspace section includes Add-ons.

@@ -557,13 +557,17 @@ export const useProvidersStore = defineStore('providers', () => {
   })
 
   // workNavItems and workspaceNavItems split enabledNavItems into the shell's
-  // two navigation sections, each sorted alphabetically by label. Absent or
-  // unknown navSection values fall back to Work.
+  // two navigation sections, each sorted alphabetically by label (with Agents
+  // pinned first in Work). Absent or unknown navSection values fall back to Work.
   const workNavItems = computed<ProviderNavItem[]>(() =>
     enabledNavItems.value
       .filter((item) => item.navSection === 'work')
       .slice()
-      .sort((a, b) => a.label.localeCompare(b.label)),
+      .sort((a, b) => {
+        if (a.name === 'agents' && b.name !== 'agents') return -1
+        if (b.name === 'agents' && a.name !== 'agents') return 1
+        return a.label.localeCompare(b.label)
+      }),
   )
 
   const workspaceNavItems = computed<ProviderNavItem[]>(() =>
