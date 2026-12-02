@@ -670,15 +670,14 @@ onBeforeUnmount(() => {
       <header class="agent-overlay__header">
         <button
           v-if="!inListView"
-          class="k-btn k-btn--text agent-overlay__back-btn"
+          class="k-btn k-btn--text relative"
           type="button"
-          aria-label="Chats"
-          title="Back to chats"
+          :aria-label="threads.badgeText ? `Chats (${threads.badgeCount} unread)` : 'Chats'"
+          :title="threads.badgeText ? `Chats (${threads.badgeCount} unread)` : 'Chats'"
           @click="enterListView"
         >
-          <ArrowLeft :size="15" aria-hidden="true" />
-          <span>Chats</span>
-          <span v-if="threads.badgeText" class="agent-overlay__badge">{{ threads.badgeText }}</span>
+          <ArrowLeft :size="16" aria-hidden="true" />
+          <span v-if="threads.badgeText" class="agent-overlay__back-dot" aria-hidden="true" />
         </button>
         <div class="agent-overlay__identity">
           <strong>{{ inListView ? 'Chats' : effectiveAgentLabel }}</strong>
@@ -915,8 +914,8 @@ onBeforeUnmount(() => {
 .agent-overlay__identity { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .agent-overlay__identity span { font-size: 11px; color: var(--color-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-overlay__header > .agent-overlay__new-chat { width: auto; height: 32px; min-height: 32px; padding: 0 10px; gap: 6px; white-space: nowrap; color: var(--color-accent); font-size: 12px; font-weight: 500; }
-.agent-overlay__header > .agent-overlay__back-btn { width: auto; height: 28px; min-height: 28px; padding: 0 8px; gap: 5px; white-space: nowrap; font-size: 12px; font-weight: 500; border: 1px solid var(--color-border-subtle); border-radius: 6px; }
-.agent-overlay__badge { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 9999px; background: var(--color-accent); color: var(--color-on-accent, var(--color-surface)); font-size: 10px; font-weight: 600; line-height: 1; }
+.agent-overlay__header > .agent-overlay__back-btn { width: auto; height: 28px; min-height: 28px; padding: 0 8px; gap: 5px; white-space: nowrap; font-size: 12px; font-weight: 500; border-radius: 6px; }
+.agent-overlay__back-dot { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 9999px; background: var(--color-accent); box-shadow: 0 0 0 1.5px var(--color-surface-raised); }
 .agent-overlay__launcher-badge { position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9999px; background: var(--color-danger); color: var(--color-on-accent, var(--color-surface)); font-size: 10px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; }
 .agent-overlay__threads-full { flex: 1; min-height: 0; overflow-y: auto; background: var(--color-surface); }
 .agent-overlay__header strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
