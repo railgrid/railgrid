@@ -690,14 +690,6 @@ onBeforeUnmount(() => {
             <StatusBadge v-if="showProviderReadinessBadge" :status="providerReadinessLabel" :tone="providerReadinessTone" />
           </div>
         </div>
-        <details class="text-xs text-text-muted">
-          <summary class="cursor-pointer select-none rounded px-2 py-1 text-[11px] font-medium text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary">
-            Details
-          </summary>
-          <div class="mt-1 rounded-md border border-border-subtle bg-surface-raised px-2.5 py-1.5 font-mono text-[11px] text-text-secondary">
-            <span>{{ entry.name }}</span><span v-if="entry.version"> · {{ entry.version }}</span>
-          </div>
-        </details>
       </header>
 
       <InlineNotification v-if="catalogError" tone="error" title="Failed to load provider catalog"
