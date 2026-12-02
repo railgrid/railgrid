@@ -159,7 +159,7 @@ test('Railgrid brand links route home in every dock layout', () => {
   assert.match(appLayout, /@media \(pointer: coarse\) \{[\s\S]*?\.shell-brand-link,[\s\S]*?min-height: 44px;[\s\S]*?min-width: 44px;/)
 })
 
-test('vertical Add-ons and Settings items use the same readable primary treatment as Home', () => {
+test('vertical Add-ons item uses the same readable primary treatment as Home and Settings stays in AccountAccessMenu', () => {
   const workspaceStart = appLayout.indexOf('<!-- Workspace section:')
   const noMatchesStart = appLayout.indexOf('No matching pages', workspaceStart)
   assert.ok(workspaceStart >= 0 && noMatchesStart > workspaceStart)
@@ -170,10 +170,7 @@ test('vertical Add-ons and Settings items use the same readable primary treatmen
   assert.match(workspaceSection, /:title="effectiveSidebarExpanded \? undefined : addonsNavItem\.label"/)
   assert.match(workspaceSection, /:aria-label="effectiveSidebarExpanded \? undefined : addonsNavItem\.label"/)
 
-  assert.match(workspaceSection, /:to="settingsNavItem\.to"/)
-  assert.match(workspaceSection, /:aria-current="isActive\(settingsNavItem\.to, settingsNavItem\.exact\) \? 'page' : undefined"/)
-  assert.match(workspaceSection, /:title="effectiveSidebarExpanded \? undefined : settingsNavItem\.label"/)
-  assert.match(workspaceSection, /:aria-label="effectiveSidebarExpanded \? undefined : settingsNavItem\.label"/)
+  assert.doesNotMatch(workspaceSection, /settingsNavItem/)
 
   assert.doesNotMatch(workspaceSection, /shell-nav-link[^\n]*\buppercase\b/)
   assert.doesNotMatch(workspaceSection, /shell-nav-link[^\n]*\btracking-wider\b/)
@@ -183,15 +180,14 @@ test('navigation uses Work and Workspace sections without category cues', () => 
   const providersStore = fs.readFileSync(new URL('../stores/providers.ts', import.meta.url), 'utf8')
   const providersPage = fs.readFileSync(new URL('../pages/ProvidersPage.vue', import.meta.url), 'utf8')
 
-  // Section order: Home ungrouped, then Work, then Workspace (providers, Add-ons, Settings).
+  // Section order: Home ungrouped, then Work, then Workspace (providers, Add-ons).
   const homeIdx = appLayout.indexOf('v-for="item in filteredStaticNavItems"')
   const workCueIdx = appLayout.indexOf('aria-label="Section: Work"')
   const workListIdx = appLayout.indexOf('v-for="item in filteredWorkNavItems"')
   const wsCueIdx = appLayout.indexOf('aria-label="Section: Workspace"')
   const wsListIdx = appLayout.indexOf('v-for="item in filteredWorkspaceProviderNavItems"')
   const addonsIdx = appLayout.indexOf(':to="addonsNavItem.to"', wsListIdx)
-  const settingsIdx = appLayout.indexOf(':to="settingsNavItem.to"', addonsIdx)
-  assert.ok(homeIdx >= 0 && workCueIdx > homeIdx && workListIdx > workCueIdx && wsCueIdx > workListIdx && wsListIdx > wsCueIdx && addonsIdx > wsListIdx && settingsIdx > addonsIdx)
+  assert.ok(homeIdx >= 0 && workCueIdx > homeIdx && workListIdx > workCueIdx && wsCueIdx > workListIdx && wsListIdx > wsCueIdx && addonsIdx > wsListIdx)
 
   // Section cues preserve role="group" and sr-only collapsed labels.
   assert.match(appLayout, /role="group"\s+aria-label="Section: Work"/)
@@ -212,12 +208,11 @@ test('navigation uses Work and Workspace sections without category cues', () => 
   assert.match(providersStore, /const workNavItems = computed<ProviderNavItem\[\]>\(\(\) =>[\s\S]*\.filter\(\(item\) => item\.navSection === 'work'\)[\s\S]*\.sort\(\(a, b\) => a\.label\.localeCompare\(b\.label\)\)/)
   assert.match(providersStore, /const workspaceNavItems = computed<ProviderNavItem\[\]>\(\(\) =>[\s\S]*\.filter\(\(item\) => item\.navSection === 'workspace'\)[\s\S]*\.sort\(\(a, b\) => a\.label\.localeCompare\(b\.label\)\)/)
 
-  // Quick search hides empty sections and includes Add-ons and Settings.
+  // Workspace section includes Add-ons.
   assert.match(appLayout, /<template v-if="filteredWorkNavItems\.length">/)
   assert.match(appLayout, /<template v-if="showWorkspaceSection">/)
   assert.match(appLayout, /const showAddonsInFilter = computed\(/)
-  assert.match(appLayout, /const showSettingsInFilter = computed\(/)
-  assert.match(appLayout, /const showWorkspaceSection = computed\(\(\) =>\s*filteredWorkspaceProviderNavItems\.value\.length > 0\s*\|\| showAddonsInFilter\.value\s*\|\| showSettingsInFilter\.value/)
+  assert.match(appLayout, /const showWorkspaceSection = computed\(\(\) =>\s*filteredWorkspaceProviderNavItems\.value\.length > 0\s*\|\| showAddonsInFilter\.value/)
 
   // Horizontal and floating docks group providers under Work and Workspace.
   assert.match(appLayout, /key: 'work',\s*label: 'Work'/)
@@ -236,8 +231,8 @@ test('vertical sidebar supports hover-to-expand overlay, quick search, and accou
   assert.match(appLayout, /@focusout="onSidebarFocusOut"/)
   assert.match(appLayout, /function hasOpenSidebarPopover\(\): boolean/)
   assert.match(appLayout, /function collapseHoverIfIdle\(\)/)
-  assert.match(appLayout, /aria-label="Quick search navigation"/)
-  assert.match(appLayout, /placeholder="Filter navigation\.\.\."/)
+  assert.match(appLayout, /aria-label="Search or run"/)
+  assert.match(appLayout, /Search or run…/)
   assert.match(appLayout, /function filteredChildren\(/)
   assert.match(appLayout, /No matching pages/)
   assert.match(appLayout, /const NAV_GROUPS_KEY = 'railgrid-nav-expanded-groups'/)

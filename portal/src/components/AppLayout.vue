@@ -23,7 +23,7 @@ import AccountAccessMenu from '@/components/AccountAccessMenu.vue'
 import ProviderNavOverflow from '@/components/ProviderNavOverflow.vue'
 import WorkspaceSwitcher from '@/components/WorkspaceSwitcher.vue'
 import FirstWorkspaceWizard from '@/components/FirstWorkspaceWizard.vue'
-import { Hexagon, Home, MessageSquare, GripHorizontal, GripVertical, Puzzle, Settings, PanelLeftClose, PanelLeftOpen, ChevronRight, CircleHelp, Loader2, RefreshCw, CircleAlert, Search, X, Command } from 'lucide-vue-next'
+import { Hexagon, Home, MessageSquare, GripHorizontal, GripVertical, Puzzle, PanelLeftClose, PanelLeftOpen, ChevronRight, CircleHelp, Loader2, RefreshCw, CircleAlert, Search, Command } from 'lucide-vue-next'
 import { useProvidersStore } from '@/stores/providers'
 import { useAdminStore } from '@/stores/admin'
 import { useThreadsStore } from '@/stores/threads'
@@ -212,18 +212,12 @@ const staticNavItems = computed<NavItem[]>(() => [
 ])
 
 const addonsNavItem = computed<NavItem>(() => ({ label: 'Add-ons', to: scopePath('/providers'), icon: Puzzle, exact: true }))
-const settingsNavItem = computed<NavItem>(() => ({
-  label: 'Settings',
-  to: scopePath(tenantStore.workspaceUUID ? '/settings/workspaces' : '/settings/organizations'),
-  icon: Settings,
-  exact: false,
-}))
 
 // horizontalNavSections groups providers into Work and Workspace for the
 // horizontal and floating docks and their ProviderNavOverflow menu.
 const horizontalNavSections = computed<HorizontalSection[]>(() => {
   const sections: HorizontalSection[] = []
-  sections.push({ key: 'static', label: null, icon: null, items: [...staticNavItems.value, addonsNavItem.value, settingsNavItem.value] })
+  sections.push({ key: 'static', label: null, icon: null, items: [...staticNavItems.value, addonsNavItem.value] })
   if (providersStore.workNavItems.length) {
     sections.push({
       key: 'work',
@@ -385,11 +379,6 @@ function onSidebarFocusOut(event: FocusEvent) {
   }, 80)
 }
 
-function onNavFilterFocusOut() {
-  navFilterFocused.value = false
-  collapseHoverIfIdle()
-}
-
 watchEffect((onCleanup) => {
   if (typeof document === 'undefined' || !isHoverOverlay.value) return
   const scheduleCheck = () => {
@@ -404,15 +393,6 @@ watchEffect((onCleanup) => {
     document.removeEventListener('keyup', scheduleCheck, true)
   })
 })
-
-async function openSidebarQuickSearch() {
-  if (!effectiveSidebarExpanded.value) {
-    if (narrow.value) toggleSidebar()
-    else sidebarHovered.value = true
-  }
-  await nextTick()
-  navFilterInputRef.value?.focus()
-}
 
 function onGlobalQuickSearchKeydown(event: KeyboardEvent) {
   if (!shouldHandleQuickSearchShortcut(event, {
@@ -562,16 +542,9 @@ const showAddonsInFilter = computed(() => {
   return addonsNavItem.value.label.toLowerCase().includes(q)
 })
 
-const showSettingsInFilter = computed(() => {
-  const q = activeNavFilterQuery.value
-  if (!q) return true
-  return settingsNavItem.value.label.toLowerCase().includes(q)
-})
-
 const showWorkspaceSection = computed(() =>
   filteredWorkspaceProviderNavItems.value.length > 0
-  || showAddonsInFilter.value
-  || showSettingsInFilter.value,
+  || showAddonsInFilter.value,
 )
 
 function filteredChildren(item: ProviderRouteItem): Array<{ to: string; label?: string }> {
@@ -746,49 +719,33 @@ const contextStatus = computed<ContextStatus>(() => {
         </span>
       </div>
 
-      <!-- Quick search (Ctrl+K / Cmd+K): fixed 36px height + anchored icon
-           column prevents vertical/horizontal jump on expand/collapse. -->
+      <!-- Command bar trigger (Ctrl+K / Cmd+K): single search & action launcher
+           matching the Railgrid mock. -->
       <div class="py-1.5">
-        <div
-          class="flex h-8 items-center overflow-hidden rounded-md transition-colors duration-150"
-          :class="effectiveSidebarExpanded ? 'border border-border-default bg-surface-overlay/70 pr-2 focus-within:border-accent focus-within:ring-1 focus-within:ring-accent/30' : 'border border-transparent'"
+        <button
+          type="button"
+          aria-label="Search or run"
+          :title="effectiveSidebarExpanded ? undefined : `Search or run (${quickSearchShortcutLabel})`"
+          class="shell-command-bar-trigger flex h-8 w-full items-center overflow-hidden rounded-md border text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+          :class="effectiveSidebarExpanded ? 'border-border-subtle bg-surface pr-2 text-text-secondary hover:border-accent/40 hover:text-text-primary' : 'border-transparent text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
+          @click="commandBar.openBar('sidebar')"
         >
-          <button
-            v-if="!effectiveSidebarExpanded"
-            type="button"
-            aria-label="Quick search navigation"
-            title="Filter navigation"
-            class="shell-nav-link flex h-8 w-10 shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-surface-overlay/50 hover:text-text-primary"
-            @click="openSidebarQuickSearch"
-          >
+          <span class="flex h-8 w-10 shrink-0 items-center justify-center">
             <Search class="h-4 w-4 shrink-0" :stroke-width="1.75" aria-hidden="true" />
-          </button>
-          <template v-else>
-            <span class="flex h-8 w-10 shrink-0 items-center justify-center text-text-secondary" aria-hidden="true">
-              <Search class="h-4 w-4 shrink-0" :stroke-width="1.75" />
-            </span>
-            <input
-              ref="navFilterInputRef"
-              v-model="navFilterQuery"
-              type="text"
-              aria-label="Quick search navigation"
-              placeholder="Filter navigation..."
-              class="min-w-0 flex-1 bg-transparent text-xs text-text-primary placeholder:text-text-secondary/80 focus:outline-none"
-              @focus="navFilterFocused = true"
-              @blur="onNavFilterFocusOut"
-              @keydown.esc.stop="navFilterQuery = ''; navFilterInputRef?.blur()"
-            />
-            <button
-              v-if="navFilterQuery"
-              type="button"
-              aria-label="Clear navigation filter"
-              class="shell-quick-search-clear k-btn k-btn--text flex h-5 w-5 shrink-0 items-center justify-center rounded-sm p-0 text-text-secondary hover:text-text-primary"
-              @click="navFilterQuery = ''; navFilterInputRef?.focus()"
-            >
-              <X class="h-3 w-3" :stroke-width="2" />
-            </button>
-          </template>
-        </div>
+          </span>
+          <span
+            class="min-w-0 flex-1 truncate text-left transition-opacity duration-150"
+            :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'"
+          >Search or run…</span>
+          <kbd
+            v-if="effectiveSidebarExpanded"
+            class="inline-flex shrink-0 items-center gap-0.5 rounded border border-border-default bg-surface-raised px-1 py-0.5 font-mono text-[10px] text-text-secondary/90"
+            aria-hidden="true"
+          >
+            <template v-if="isMacPlatform"><Command class="h-2.5 w-2.5" :stroke-width="2" />K</template>
+            <template v-else>Ctrl+K</template>
+          </kbd>
+        </button>
       </div>
 
       <!-- Scrollable nav region. With many providers this is the only
@@ -978,20 +935,6 @@ const contextStatus = computed<ContextStatus>(() => {
             </span>
             <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ addonsNavItem.label }}</span>
           </router-link>
-          <router-link
-            v-if="showSettingsInFilter"
-            :to="settingsNavItem.to"
-            class="shell-nav-link flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"
-            :class="isActive(settingsNavItem.to, settingsNavItem.exact) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
-            :title="effectiveSidebarExpanded ? undefined : settingsNavItem.label"
-            :aria-label="effectiveSidebarExpanded ? undefined : settingsNavItem.label"
-            :aria-current="isActive(settingsNavItem.to, settingsNavItem.exact) ? 'page' : undefined"
-          >
-            <span class="flex h-8 w-10 shrink-0 items-center justify-center">
-              <Settings class="h-4 w-4 flex-shrink-0" :stroke-width="1.75" />
-            </span>
-            <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ settingsNavItem.label }}</span>
-          </router-link>
         </div>
       </template>
 
@@ -1036,23 +979,6 @@ const contextStatus = computed<ContextStatus>(() => {
       <!-- end scrollable nav region -->
 
       <div class="mt-1 shrink-0 border-t border-border-default/60 pt-2 space-y-1">
-        <button
-          type="button"
-          aria-label="Search and run"
-          class="shell-command-bar-trigger flex h-8 w-full items-center rounded-md text-xs font-medium text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
-          :title="effectiveSidebarExpanded ? undefined : `Search and run (${quickSearchShortcutLabel})`"
-          @click="commandBar.openBar('footer')"
-        >
-          <span class="flex h-8 w-10 shrink-0 items-center justify-center">
-            <Command class="h-4 w-4 shrink-0" :stroke-width="1.75" aria-hidden="true" />
-          </span>
-          <span class="min-w-0 flex-1 truncate text-left transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">Search and run</span>
-          <kbd v-if="effectiveSidebarExpanded" class="mr-2 inline-flex shrink-0 items-center gap-0.5 font-mono text-[10px] text-text-secondary/80" aria-hidden="true">
-            <template v-if="isMacPlatform"><Command class="h-2.5 w-2.5" :stroke-width="2" />K</template>
-            <template v-else>Ctrl+K</template>
-          </kbd>
-        </button>
-
         <button
           type="button"
           aria-label="Open help and community"
@@ -1202,17 +1128,6 @@ const contextStatus = computed<ContextStatus>(() => {
         >
           <Puzzle class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" aria-hidden="true" />
           <span>{{ addonsNavItem.label }}</span>
-        </router-link>
-        <router-link
-          :to="settingsNavItem.to"
-          class="shell-nav-link flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors duration-200"
-          :class="isActive(settingsNavItem.to, settingsNavItem.exact) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/40 hover:text-text-primary'"
-          :title="settingsNavItem.label"
-          :aria-label="settingsNavItem.label"
-          :aria-current="isActive(settingsNavItem.to, settingsNavItem.exact) ? 'page' : undefined"
-        >
-          <Settings class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" aria-hidden="true" />
-          <span>{{ settingsNavItem.label }}</span>
         </router-link>
         <div v-if="horizontalProviderSections.length" class="mx-0.5 h-5 w-px shrink-0 bg-border-default/40" aria-hidden="true" />
         <ProviderNavOverflow :sections="horizontalProviderSections" />
@@ -1410,17 +1325,6 @@ const contextStatus = computed<ContextStatus>(() => {
           >
             <Puzzle class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" aria-hidden="true" />
             <span>{{ addonsNavItem.label }}</span>
-          </router-link>
-          <router-link
-            :to="settingsNavItem.to"
-            class="shell-nav-link island-nav flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors duration-200"
-            :class="isActive(settingsNavItem.to, settingsNavItem.exact) ? 'active bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/40 hover:text-text-primary'"
-            :title="settingsNavItem.label"
-            :aria-label="settingsNavItem.label"
-            :aria-current="isActive(settingsNavItem.to, settingsNavItem.exact) ? 'page' : undefined"
-          >
-            <Settings class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" aria-hidden="true" />
-            <span>{{ settingsNavItem.label }}</span>
           </router-link>
           <div v-if="horizontalProviderSections.length" class="mx-0.5 h-5 w-px shrink-0 bg-border-default/40" aria-hidden="true" />
           <ProviderNavOverflow :sections="horizontalProviderSections" />

@@ -130,7 +130,7 @@ export const useCommandBarStore = defineStore('commandBar', () => {
   const hostCommandSummaries = computed(() => toHostCommandSummaries(commands.value))
   const assistantAvailable = computed(() => Boolean(assistant.askAgentAvailable && assistant.selectedAgent))
 
-  function openBar(source: 'shortcut' | 'footer' | 'other' = 'other'): void {
+  function openBar(source: 'shortcut' | 'sidebar' | 'footer' | 'other' = 'other'): void {
     syncRecent()
     open.value = true
     trackEvent('command_bar_opened', { source })

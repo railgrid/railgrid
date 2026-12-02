@@ -161,11 +161,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 </script>
 
 <template>
-  <div
-    v-if="provider"
-    class="k-modal-overlay"
-    @click.self="!busy && $emit('cancel')"
-  >
+  <Teleport to="body">
+    <div
+      v-if="provider"
+      class="k-modal-overlay"
+      @click.self="!busy && $emit('cancel')"
+    >
     <div
       ref="dialogRef"
       class="k-modal w-full max-w-lg p-0"
@@ -249,5 +250,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         </button>
       </div>
     </div>
-  </div>
+    </div>
+  </Teleport>
 </template>

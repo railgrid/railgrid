@@ -1798,26 +1798,22 @@ test('collapsed provider links expose their label on the interactive link', () =
   assert.equal(providerLinks.length, 2)
   for (const link of providerLinks) assert.match(link, /:aria-label="effectiveSidebarExpanded \? undefined : item\.label"/)
   assert.match(vertical, /:aria-label="effectiveSidebarExpanded \? undefined : addonsNavItem\.label"/)
-  assert.match(vertical, /:aria-label="effectiveSidebarExpanded \? undefined : settingsNavItem\.label"/)
 })
 
-test('Add-ons and Settings sit in Workspace after Work in every shell layout', () => {
+test('Add-ons sits in Workspace after Work in every shell layout and Settings lives in AccountAccessMenu', () => {
   assert.match(appLayout, /const staticNavItems = computed<NavItem\[\]>\(\(\) => \[\s*\{ label: 'Home', to: scopePath\('\/'\), icon: Home, exact: true \},\s*\{\s*label: 'Threads'/)
   assert.match(appLayout, /const addonsNavItem = computed<NavItem>\(\(\) => \(\{ label: 'Add-ons', to: scopePath\('\/providers'\), icon: Puzzle, exact: true \}\)\)/)
-  assert.match(appLayout, /const settingsNavItem = computed<NavItem>\(\(\) => \(\{[\s\S]*?label: 'Settings'[\s\S]*?\/settings\/workspaces[\s\S]*?\}\)\)/)
-  assert.match(appLayout, /items: \[\.\.\.staticNavItems\.value, addonsNavItem\.value, settingsNavItem\.value\]/)
+  assert.match(appLayout, /items: \[\.\.\.staticNavItems\.value, addonsNavItem\.value\]/)
 
   const verticalStatic = appLayout.indexOf('v-for="item in filteredStaticNavItems"')
   const verticalWork = appLayout.indexOf('v-for="item in filteredWorkNavItems"', verticalStatic)
   const verticalWorkspace = appLayout.indexOf('v-for="item in filteredWorkspaceProviderNavItems"', verticalWork)
   const verticalAddons = appLayout.indexOf(':to="addonsNavItem.to"', verticalWorkspace)
-  const verticalSettings = appLayout.indexOf(':to="settingsNavItem.to"', verticalAddons)
   assert.ok(
     verticalStatic >= 0
     && verticalWork > verticalStatic
     && verticalWorkspace > verticalWork
-    && verticalAddons > verticalWorkspace
-    && verticalSettings > verticalAddons,
+    && verticalAddons > verticalWorkspace,
   )
 })
 

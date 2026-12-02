@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { Hexagon, MessageSquare, RefreshCw } from 'lucide-vue-next'
+import AppLayout from '@/components/AppLayout.vue'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@/portalkit/LoadingSkeleton.vue'
 import ResourceTimestamp from '@/portalkit/ResourceTimestamp.vue'
@@ -38,25 +39,29 @@ function isActionBusy(entry: HostThreadEntry): boolean {
 </script>
 
 <template>
-  <div class="space-y-6">
-    <header class="flex flex-wrap items-start justify-between gap-4">
-      <div>
-        <h1 class="text-xl font-semibold text-text-primary">Threads</h1>
-        <p class="mt-1 text-sm text-text-secondary">
-          What your agents need from you, and what they've said since you last looked. Threads open in the agent's own chat.
-        </p>
-      </div>
-      <button
-        type="button"
-        class="k-btn k-btn--ghost"
-        :disabled="threads.loading"
-        :aria-busy="threads.loading || undefined"
-        @click="threads.refresh()"
-      >
-        <RefreshCw class="h-3.5 w-3.5" :class="{ 'k-spin': threads.loading }" aria-hidden="true" />
-        {{ threads.loading ? 'Refreshing…' : 'Refresh' }}
-      </button>
-    </header>
+  <AppLayout>
+    <div class="space-y-6">
+      <header class="mb-6 flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 class="flex items-center gap-2 text-xl font-semibold text-text-primary">
+            <MessageSquare class="h-5 w-5 text-accent" :stroke-width="1.75" aria-hidden="true" />
+            Threads
+          </h1>
+          <p class="mt-1 text-sm text-text-muted">
+            What your agents need from you, and what they've said since you last looked. Threads open in the agent's own chat.
+          </p>
+        </div>
+        <button
+          type="button"
+          class="k-btn k-btn--ghost"
+          :disabled="threads.loading"
+          :aria-busy="threads.loading || undefined"
+          @click="threads.refresh()"
+        >
+          <RefreshCw class="h-3.5 w-3.5" :class="{ 'k-spin': threads.loading }" aria-hidden="true" />
+          {{ threads.loading ? 'Refreshing…' : 'Refresh' }}
+        </button>
+      </header>
 
     <div v-for="err in threads.providerErrors" :key="err.providerName">
       <InlineNotification
@@ -195,5 +200,6 @@ function isActionBusy(entry: HostThreadEntry): boolean {
         </ul>
       </details>
     </template>
-  </div>
+    </div>
+  </AppLayout>
 </template>

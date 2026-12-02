@@ -153,11 +153,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div
-    v-if="target"
-    class="k-modal-overlay"
-    @click.self="!pending && emit('cancel')"
-  >
+  <Teleport to="body">
+    <div
+      v-if="target"
+      class="k-modal-overlay"
+      @click.self="!pending && emit('cancel')"
+    >
     <div
       ref="dialogRef"
       class="k-modal w-full max-w-lg p-0"
@@ -309,5 +310,6 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </div>
-  </div>
+    </div>
+  </Teleport>
 </template>
