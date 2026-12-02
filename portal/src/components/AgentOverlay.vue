@@ -310,9 +310,6 @@ async function mountAgent(): Promise<void> {
       const detail = (event as CustomEvent<{ chats: boolean; title: string; preparingDashboardChat?: boolean }>).detail
       preparingDashboardChat.value = detail.preparingDashboardChat === true
       chatsVisible.value = detail.chats === true
-      if (!chatsVisible.value && listScope.value === 'this') {
-        overlay.setThreadsDrawerOpen(false)
-      }
       conversationTitle.value = typeof detail.title === 'string' ? detail.title : ''
       overlay.setConversationOpen(conversationTitle.value !== '')
     })
@@ -479,6 +476,16 @@ const visibleUnread = computed(() => listNeedsOnly.value ? [] : filterThreads(th
 const visibleRecent = computed(() => listNeedsOnly.value ? [] : filterThreads(threads.recent))
 const hasActiveConversation = computed(() => Boolean(overlay.activeThread?.sessionID || conversationTitle.value))
 
+function cleanThreadId(id: string): string {
+  return id.replace(/^session:/, '')
+}
+
+function isCurrentThread(entry: HostThreadEntry): boolean {
+  const activeId = overlay.activeThread?.sessionID
+  if (!activeId) return false
+  return cleanThreadId(entry.id) === activeId && entry.agent.name === effectiveAgent.value
+}
+
 function formatThreadTime(iso: string): string {
   const ts = Date.parse(iso)
   if (!Number.isFinite(ts)) return ''
@@ -527,6 +534,7 @@ function isThreadActionBusy(entry: HostThreadEntry): boolean {
 watch([() => overlay.open, () => overlay.threadsDrawerOpen], ([open, drawerOpen]) => {
   if (!open) {
     expanded.value = false
+    listQuery.value = ''
     overlay.setThreadsDrawerOpen(false)
     cancelClosingAnimation()
     return
@@ -842,7 +850,7 @@ onBeforeUnmount(() => {
               role="button"
               tabindex="0"
               class="cursor-pointer rounded-lg border p-3 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              :class="entry.id === overlay.activeThread?.sessionID ? 'border-accent bg-accent-subtle/20' : 'border-border-subtle bg-surface'"
+              :class="isCurrentThread(entry) ? 'border-accent bg-accent-subtle/20' : 'border-border-subtle bg-surface'"
               @click="openCrossAgentThread(entry, 'unread')"
               @keydown.enter.prevent="openCrossAgentThread(entry, 'unread')"
               @keydown.space.prevent="openCrossAgentThread(entry, 'unread')"
@@ -851,7 +859,7 @@ onBeforeUnmount(() => {
                 <div class="flex min-w-0 items-center gap-1.5">
                   <span class="h-2 w-2 shrink-0 rounded-full bg-accent" aria-hidden="true" />
                   <span class="truncate font-medium text-text-secondary">
-                    {{ listScope === 'all' ? (entry.agent.displayName || entry.agent.name) : (entry.id === overlay.activeThread?.sessionID ? 'Active chat' : 'Unread') }}
+                    {{ listScope === 'all' ? (entry.agent.displayName || entry.agent.name) : (isCurrentThread(entry) ? 'Active chat' : 'Unread') }}
                   </span>
                 </div>
                 <span class="shrink-0 tabular-nums">{{ formatThreadTime(entry.lastActivityAt) }}</span>
@@ -872,14 +880,14 @@ onBeforeUnmount(() => {
                 role="button"
                 tabindex="0"
                 class="cursor-pointer rounded-lg border p-3 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                :class="entry.id === overlay.activeThread?.sessionID ? 'border-accent bg-accent-subtle/20' : 'border-border-subtle bg-surface'"
+                :class="isCurrentThread(entry) ? 'border-accent bg-accent-subtle/20' : 'border-border-subtle bg-surface'"
                 @click="openCrossAgentThread(entry, 'recent')"
                 @keydown.enter.prevent="openCrossAgentThread(entry, 'recent')"
                 @keydown.space.prevent="openCrossAgentThread(entry, 'recent')"
               >
                 <div class="flex items-center justify-between gap-2 text-[11px] text-text-muted">
                   <span class="truncate font-medium text-text-secondary">
-                    {{ listScope === 'all' ? (entry.agent.displayName || entry.agent.name) : (entry.id === overlay.activeThread?.sessionID ? 'Active chat' : 'Conversation') }}
+                    {{ listScope === 'all' ? (entry.agent.displayName || entry.agent.name) : (isCurrentThread(entry) ? 'Active chat' : 'Conversation') }}
                   </span>
                   <span class="shrink-0 tabular-nums">{{ formatThreadTime(entry.lastActivityAt) }}</span>
                 </div>
