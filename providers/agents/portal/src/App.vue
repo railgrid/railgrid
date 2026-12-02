@@ -49,7 +49,7 @@ const props = defineProps<{ ctx: RailgridContext | null; host: HTMLElement; over
 
 const api = shallowRef(markRaw(new ApiClient()))
 const store = shallowRef(markRaw(new AppStore(api.value)))
-const route = ref<Route>(props.overlay ? { kind: 'agent', name: props.overlay.agent, tab: 'chat' } : parseHash())
+const route = ref<Route>(props.overlay ? { kind: 'agent', name: props.overlay.agent, tab: 'chat', ...(props.overlay.sessionID ? { sessionID: props.overlay.sessionID } : {}) } : parseHash())
 const authorityEpoch = ref(0)
 const createSession = ref(0)
 const newAgentComposerRoute = ref<string | null>(null)
@@ -77,8 +77,11 @@ const contextUsable = computed(() => {
   storeRevision.value
   return Boolean(authority?.usable)
 })
-watch(() => props.overlay?.agent, name => {
-  if (name && (route.value.kind !== 'agent' || route.value.name !== name)) route.value = { kind: 'agent', name, tab: 'chat' }
+watch(() => [props.overlay?.agent, props.overlay?.sessionID] as const, ([name, sessionID]) => {
+  if (!name) return
+  if (route.value.kind !== 'agent' || route.value.name !== name || route.value.sessionID !== sessionID) {
+    route.value = { kind: 'agent', name, tab: 'chat', ...(sessionID ? { sessionID } : {}) }
+  }
 })
 function isAutomationCreateRoute(target: Route): target is Extract<Route, { kind: 'automation'; action: 'create' }> {
   return target.kind === 'automation' && target.action === 'create'

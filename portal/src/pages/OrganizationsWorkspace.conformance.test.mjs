@@ -1801,7 +1801,7 @@ test('collapsed provider links expose their label on the interactive link', () =
 })
 
 test('Add-ons sits in Workspace after Work in every shell layout and Settings lives in AccountAccessMenu', () => {
-  assert.match(appLayout, /const staticNavItems = computed<NavItem\[\]>\(\(\) => \[\s*\{ label: 'Home', to: scopePath\('\/'\), icon: Home, exact: true \},\s*\{\s*label: 'Threads'/)
+  assert.match(appLayout, /const staticNavItems = computed<NavItem\[\]>\(\(\) => \[\s*\{ label: 'Home', to: scopePath\('\/'\), icon: Home, exact: true \},\s*\]\)/)
   assert.match(appLayout, /const addonsNavItem = computed<NavItem>\(\(\) => \(\{ label: 'Add-ons', to: scopePath\('\/providers'\), icon: Puzzle, exact: true \}\)\)/)
   assert.match(appLayout, /items: \[\.\.\.staticNavItems\.value, addonsNavItem\.value\]/)
 

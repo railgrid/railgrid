@@ -64,7 +64,6 @@ export const useCommandBarStore = defineStore('commandBar', () => {
     const prefix = scopePrefix.value
     const items: CommandNavTarget[] = [
       { label: 'Home', to: `${prefix || '/'}`, source: 'Railgrid', keywords: ['dashboard', 'overview'] },
-      { label: 'Threads', to: `${prefix}/threads`, source: 'Railgrid', keywords: ['inbox', 'sessions', 'unread'] },
       { label: 'Add-ons', to: `${prefix}/providers`, source: 'Railgrid', keywords: ['providers', 'catalog'] },
       { label: 'Settings', to: `${prefix}/settings/workspaces`, source: 'Railgrid', keywords: ['preferences', 'workspaces', 'models'] },
     ]

@@ -2,14 +2,17 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { resizeSidePanel } from '@/lib/overlayResize'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, SquarePen, EyeOff, GripVertical, Hexagon, PanelRightClose, RefreshCw, ScanEye } from 'lucide-vue-next'
+import { ArrowLeft, SquarePen, EyeOff, GripVertical, Hexagon, PanelRightClose, RefreshCw, ScanEye, Users } from 'lucide-vue-next'
 import ActionMenu from '@/portalkit/ActionMenu.vue'
+import InlineNotification from '@/portalkit/InlineNotification.vue'
+import ResourceTimestamp from '@/portalkit/ResourceTimestamp.vue'
 import { usePageResourceStore } from '@/stores/pageResource'
 import { dashboardAgentReloadDraftKey, useAgentOverlayStore } from '@/stores/agentOverlay'
 import { useAuthStore } from '@/stores/auth'
 import { useTenantStore } from '@/stores/tenant'
 import { useProvidersStore } from '@/stores/providers'
 import { useCommandBarStore } from '@/stores/commandBar'
+import { useThreadsStore, type HostThreadEntry } from '@/stores/threads'
 import { useRouteContextStore } from '@/stores/routeContext'
 import { useThemeStore } from '@/stores/theme'
 import { useTerminalSessionsStore } from '@/stores/terminalSessions'
@@ -24,12 +27,14 @@ import { loadProviderScript } from '@/providers/providerScriptLoader'
 import { resolveProviderBundle } from '@/providers/providerBundle'
 import { trackEvent } from '@/telemetry/track'
 import type { AskAgentRequest, ProviderAgentContext, ProviderAgentResource } from '@/portalkit/agent-context'
+import type { ThreadQuickAction } from '@/portalkit/threads'
 
 interface OverlayElement extends HTMLElement {
   railgridContext: ProviderContext | null
-  overlayState?: { agent: string; composerOnly?: boolean; hidden?: boolean; pageContext?: string; commands?: HostCommandSummary[] }
+  overlayState?: { agent: string; sessionID?: string; composerOnly?: boolean; hidden?: boolean; pageContext?: string; commands?: HostCommandSummary[] }
 }
 const overlay = useAgentOverlayStore()
+const threads = useThreadsStore()
 const commandBar = useCommandBarStore()
 const pageResource = usePageResourceStore()
 const contextScope = computed(() => JSON.stringify([overlay.preferenceKey, auth.clusterName, route.fullPath]))
@@ -234,6 +239,8 @@ const chatMenuItems = computed(() => [
 function clear(): void {
   cancelClosingAnimation()
   contextPreviewOpen.value = false
+  overlay.setThreadsDrawerOpen(false)
+  overlay.clearActiveThread()
   chatsVisible.value = false
   conversationTitle.value = ''
   preparingDashboardChat.value = true
@@ -248,11 +255,13 @@ function clear(): void {
   loading.value = false
   error.value = ''
 }
+const effectiveAgent = computed(() => overlay.activeThread?.agent || overlay.selectedAgent)
 function pushOverlayState(): void {
-  if (!element || !allowed.value || !overlay.selectedAgent) return
+  if (!element || !allowed.value || !effectiveAgent.value) return
   const pageContext = previewPayload.value
   element.overlayState = {
-    agent: overlay.selectedAgent,
+    agent: effectiveAgent.value,
+    ...(overlay.activeThread?.sessionID ? { sessionID: overlay.activeThread.sessionID } : {}),
     hidden: !panelVisible.value,
     commands: commandBar.hostCommandSummaries,
     ...(pageContext !== undefined ? { pageContext } : {}),
@@ -339,7 +348,7 @@ watch([mountable, authorityKey, () => overlay.selectedAgent, mount], () => { voi
 watch(bundleRevision, () => { if (!element && !loading.value) void mountAgent() }, { flush: 'post' })
 // Navigation and context sharing must not replace the provider's fetch wrapper
 // or reset its API/store watchers while a conversation is streaming.
-watch([panelVisible, () => overlay.followContext, pageContext, () => commandBar.hostCommandSummaries], pushOverlayState, { flush: 'sync' })
+watch([panelVisible, () => overlay.followContext, pageContext, () => commandBar.hostCommandSummaries, effectiveAgent, () => overlay.activeThread?.sessionID], pushOverlayState, { flush: 'sync' })
 watch(panelVisible, show => {
   if (!show) contextPreviewOpen.value = false
 }, { immediate: true })
@@ -435,9 +444,29 @@ watchEffect(() => {
 })
 
 
+function toggleThreadsDrawer(): void {
+  overlay.setThreadsDrawerOpen(!overlay.threadsDrawerOpen)
+}
+
+function openCrossAgentThread(entry: HostThreadEntry, section: 'needs_you' | 'unread' | 'recent'): void {
+  trackEvent('thread_opened', { section })
+  engage()
+  overlay.openThread(entry.agent.name, entry.id)
+}
+
+async function runThreadQuickAction(entry: HostThreadEntry, action: ThreadQuickAction): Promise<void> {
+  trackEvent('threads_quick_action', { provider: entry.providerName, action: action.id })
+  await threads.resolveQuickAction(entry, action)
+}
+
+function isThreadActionBusy(entry: HostThreadEntry): boolean {
+  return threads.busyActionIds.has(`${entry.providerName}:${entry.objectName}:${entry.id}`)
+}
+
 watch(() => overlay.open, open => {
   if (!open) {
     expanded.value = false
+    overlay.setThreadsDrawerOpen(false)
     cancelClosingAnimation()
   }
 })
@@ -574,8 +603,20 @@ onBeforeUnmount(() => {
       <button class="k-ai-pane-divider agent-overlay__resize" :class="{ 'k-ai-pane-divider--resizing': resizing }" aria-label="Resize chat panel. Use left and right arrow keys or drag." title="Resize chat panel" aria-controls="railgrid-agent-overlay" @pointerdown.prevent="resize" @keydown="resizeWithKeys"><GripVertical :stroke-width="1.75" aria-hidden="true" /></button>
       <header class="agent-overlay__header">
         <button v-if="!chatsVisible" class="k-btn k-btn--text" type="button" aria-label="Back to chats" title="Back to chats" @click="showChats"><ArrowLeft :size="18" aria-hidden="true" /></button>
-        <div class="agent-overlay__identity"><strong>{{ chatsVisible ? 'Chats' : overlay.selectedAgent }}</strong><span v-if="!chatsVisible && conversationTitle">{{ conversationTitle }}</span></div>
-        <button v-if="chatsVisible" class="k-btn k-btn--text agent-overlay__new-chat" type="button" @click="newChat"><SquarePen :size="16" aria-hidden="true" />New chat</button>
+        <div class="agent-overlay__identity"><strong>{{ chatsVisible ? 'Chats' : effectiveAgent }}</strong><span v-if="!chatsVisible && conversationTitle">{{ conversationTitle }}</span></div>
+        <button
+          class="k-btn k-btn--text agent-overlay__all-agents"
+          :class="{ 'agent-overlay__all-agents--open': overlay.threadsDrawerOpen }"
+          type="button"
+          aria-label="All agents"
+          :aria-expanded="overlay.threadsDrawerOpen"
+          @click="toggleThreadsDrawer"
+        >
+          <Users :size="14" aria-hidden="true" />
+          <span>All agents</span>
+          <span v-if="threads.badgeText" class="agent-overlay__badge">{{ threads.badgeText }}</span>
+        </button>
+        <button v-if="chatsVisible" class="k-btn k-btn--text agent-overlay__new-chat" type="button" @click="overlay.clearActiveThread(); newChat()"><SquarePen :size="16" aria-hidden="true" />New chat</button>
         <button v-show="!chatsVisible" class="k-btn k-btn--text agent-overlay__context-toggle" :class="{ 'agent-overlay__context-toggle--on': overlay.followContext }" type="button" aria-label="Include page context" :aria-pressed="overlay.followContext"
           :title="overlay.followContext ? `Page context on: ${contextLabel}. ${contextDescription} Click to pause.` : `Page context paused. Click to include. ${contextDescription}`"
           @click="overlay.setFollowContext(!overlay.followContext)">
@@ -584,13 +625,135 @@ onBeforeUnmount(() => {
         <ActionMenu v-if="!chatsVisible" label="Chat options" :items="chatMenuItems" :disabled="!panelVisible" @select="assistantAction" />
         <button class="k-btn k-btn--text" type="button" title="Close chat panel" aria-label="Close chat panel" @click="collapse"><PanelRightClose :size="16" aria-hidden="true" /></button>
       </header>
+
+      <section
+        v-if="overlay.threadsDrawerOpen"
+        class="agent-overlay__threads"
+        aria-label="All agent threads"
+      >
+        <div class="flex items-center justify-between gap-2 border-b border-border-subtle px-3 py-2">
+          <span class="text-xs font-semibold text-text-primary">Across all agents</span>
+          <button
+            type="button"
+            class="k-btn k-btn--text text-xs"
+            :disabled="threads.loading"
+            @click="threads.refresh()"
+          >
+            <RefreshCw class="h-3 w-3" :class="{ 'k-spin': threads.loading }" aria-hidden="true" />
+            {{ threads.loading ? 'Refreshing…' : 'Refresh' }}
+          </button>
+        </div>
+
+        <div class="max-h-[52vh] space-y-3 overflow-y-auto p-3 text-xs">
+          <InlineNotification
+            v-for="err in threads.providerErrors"
+            :key="err.providerName"
+            tone="warning"
+            :message="err.message"
+            action-label="Try again"
+            :action-busy="threads.loading"
+            @action="threads.refresh()"
+          />
+
+          <p
+            v-if="!threads.needsYou.length && !threads.unread.length && !threads.recent.length && !threads.providerErrors.length"
+            class="rounded-md border border-border-subtle bg-surface px-3 py-2 text-text-muted"
+          >
+            All caught up across agents.
+          </p>
+
+          <div v-if="threads.needsYou.length" class="space-y-2">
+            <p class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+              Needs you ({{ threads.needsYou.length }})
+            </p>
+            <div
+              v-for="entry in threads.needsYou"
+              :key="`ny:${entry.providerName}:${entry.objectName}:${entry.id}`"
+              class="rounded-md border border-border-subtle bg-surface p-2.5 space-y-1.5"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-semibold text-text-primary truncate">{{ entry.agent.displayName || entry.agent.name }}</span>
+                <ResourceTimestamp :value="entry.lastActivityAt" label="Last activity" class="shrink-0 text-[10px] text-text-muted" />
+              </div>
+              <p class="font-medium text-text-primary">{{ entry.decision?.summary || entry.title }}</p>
+              <InlineNotification v-if="entry.actionError" tone="error" :message="entry.actionError" />
+              <div class="flex flex-wrap items-center gap-1.5 pt-1">
+                <button
+                  v-for="action in entry.decision?.quick ?? []"
+                  :key="action.id"
+                  type="button"
+                  class="k-btn px-2 py-0.5 text-[11px]"
+                  :class="action.tone === 'primary' ? 'k-btn--primary' : action.tone === 'danger' ? 'k-btn--danger' : 'k-btn--ghost'"
+                  :disabled="isThreadActionBusy(entry)"
+                  @click="runThreadQuickAction(entry, action)"
+                >
+                  {{ action.label }}
+                </button>
+                <button
+                  type="button"
+                  class="k-btn k-btn--ghost px-2 py-0.5 text-[11px]"
+                  @click="openCrossAgentThread(entry, 'needs_you')"
+                >
+                  Open
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="threads.unread.length" class="space-y-1.5">
+            <p class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+              Unread ({{ threads.unread.length }})
+            </p>
+            <button
+              v-for="entry in threads.unread"
+              :key="`un:${entry.providerName}:${entry.objectName}:${entry.id}`"
+              type="button"
+              class="flex w-full items-start justify-between gap-2 rounded-md border border-border-subtle bg-surface p-2.5 text-left transition-colors hover:bg-surface-hover"
+              @click="openCrossAgentThread(entry, 'unread')"
+            >
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-1.5">
+                  <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+                  <span class="truncate font-semibold text-text-primary">{{ entry.agent.displayName || entry.agent.name }}</span>
+                  <span class="truncate text-text-secondary">· {{ entry.title }}</span>
+                </div>
+                <p v-if="entry.preview" class="mt-0.5 truncate text-text-muted">{{ entry.preview }}</p>
+              </div>
+              <ResourceTimestamp :value="entry.lastActivityAt" label="Last activity" class="shrink-0 text-[10px] text-text-muted" />
+            </button>
+          </div>
+
+          <details v-if="threads.recent.length" class="rounded-md border border-border-subtle bg-surface p-2">
+            <summary class="cursor-pointer select-none text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+              Recent ({{ threads.recent.length }})
+            </summary>
+            <div class="mt-2 space-y-1">
+              <button
+                v-for="entry in threads.recent"
+                :key="`rc:${entry.providerName}:${entry.objectName}:${entry.id}`"
+                type="button"
+                class="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left transition-colors hover:bg-surface-hover"
+                @click="openCrossAgentThread(entry, 'recent')"
+              >
+                <div class="min-w-0 flex-1">
+                  <span class="block truncate font-medium text-text-primary">{{ entry.agent.displayName || entry.agent.name }} · {{ entry.title }}</span>
+                </div>
+                <ResourceTimestamp :value="entry.lastActivityAt" label="Last activity" class="shrink-0 text-[10px] text-text-muted" />
+              </button>
+            </div>
+          </details>
+        </div>
+      </section>
       <div v-if="loading" class="agent-overlay__state" role="status">Loading agent chat…</div>
       <div v-if="error" class="agent-overlay__state" role="alert"><p>{{ error }}</p><button class="k-btn k-btn--ghost" type="button" @click="reloadAgentBundle"><RefreshCw :size="14" aria-hidden="true" /> Reload page</button></div>
       <div ref="mount" class="agent-overlay__mount" v-show="!error && !loading" />
     </section>
     <button v-show="launcherVisible" ref="launcher" type="button" class="k-btn k-btn--primary agent-overlay__launcher"
-      :aria-label="launcherLabel" :title="launcherLabel" :aria-expanded="panelVisible" aria-controls="railgrid-agent-overlay"
-      @click="returnToAssistant"><Hexagon :size="22" :stroke-width="2" aria-hidden="true" /></button>
+      :aria-label="threads.badgeText ? `${launcherLabel} (${threads.badgeCount} waiting)` : launcherLabel" :title="launcherLabel" :aria-expanded="panelVisible" aria-controls="railgrid-agent-overlay"
+      @click="returnToAssistant">
+      <Hexagon :size="22" :stroke-width="2" aria-hidden="true" />
+      <span v-if="threads.badgeText" class="agent-overlay__launcher-badge">{{ threads.badgeText }}</span>
+    </button>
   </div>
 </template>
 
@@ -605,6 +768,11 @@ onBeforeUnmount(() => {
 .agent-overlay__identity { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .agent-overlay__identity span { font-size: 11px; color: var(--color-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-overlay__header > .agent-overlay__new-chat { width: auto; height: 32px; min-height: 32px; padding: 0 10px; gap: 6px; white-space: nowrap; color: var(--color-accent); font-size: 12px; font-weight: 500; }
+.agent-overlay__header > .agent-overlay__all-agents { width: auto; height: 28px; min-height: 28px; padding: 0 8px; gap: 5px; white-space: nowrap; font-size: 11px; font-weight: 500; color: var(--color-text-secondary); border: 1px solid var(--color-border-subtle); border-radius: 6px; }
+.agent-overlay__header > .agent-overlay__all-agents--open { color: var(--color-accent); border-color: var(--color-accent); background: var(--color-accent-subtle); }
+.agent-overlay__badge { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 9999px; background: var(--color-accent); color: var(--color-on-accent, var(--color-surface)); font-size: 10px; font-weight: 600; line-height: 1; }
+.agent-overlay__launcher-badge { position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9999px; background: var(--color-danger); color: var(--color-on-accent, var(--color-surface)); font-size: 10px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; }
+.agent-overlay__threads { border-bottom: 1px solid var(--color-border-default); background: var(--color-surface-overlay); flex-shrink: 0; }
 .agent-overlay__header strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
 .agent-overlay__header > button { width: 28px; height: 28px; min-height: 28px; padding: 0; }
 .agent-overlay__context-toggle { color: var(--color-text-secondary); }

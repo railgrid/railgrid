@@ -218,6 +218,10 @@ const contentParts = ref<AgentKitComposerPart[]>([])
 const selectedSkills = ref<AgentKitSkill[]>([])
 const selectedResources = ref<AgentKitContextResource[]>([])
 const attachmentsPending = ref(false)
+watch(() => props.initialSessionId, (id) => {
+  if (props.overlay && id && id !== sessionID.value) void switchSession(id)
+})
+
 const composerSubmitting = ref(false)
 const defaultComposerCommands: AgentKitSlashCommand[] = [
   { id: 'skill', label: 'Skill', description: 'Attach an enabled skill to this turn' },

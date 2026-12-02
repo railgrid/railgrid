@@ -45,6 +45,8 @@ export const useAgentOverlayStore = defineStore('agent-overlay', () => {
   const sidePanelFullscreen = ref(false)
   const sidePanelClosing = ref(false)
   const settingsOpen = ref(false)
+  const threadsDrawerOpen = ref(false)
+  const activeThread = ref<{ agent: string; sessionID: string } | null>(null)
   const followContext = ref(true)
   // Runtime only: the mounted assistant reports an active conversation. A
   // full page load would drop it, so automatic reloads defer to the user.
@@ -266,6 +268,19 @@ export const useAgentOverlayStore = defineStore('agent-overlay', () => {
   }
   function setSidePanelClosing(value: boolean): void { sidePanelClosing.value = value }
   function setSettingsOpen(value: boolean): void { settingsOpen.value = value }
+  function setThreadsDrawerOpen(value: boolean): void { threadsDrawerOpen.value = value }
+  function openThreadsDrawer(): void {
+    open.value = true
+    minimized.value = false
+    threadsDrawerOpen.value = true
+  }
+  function openThread(agent: string, sessionID: string): void {
+    activeThread.value = { agent, sessionID }
+    threadsDrawerOpen.value = false
+    open.value = true
+    minimized.value = false
+  }
+  function clearActiveThread(): void { activeThread.value = null }
   function setChatLauncherVisible(value: boolean): void { chatLauncherVisible.value = value }
   function setFollowContext(value: boolean): void {
     save({ method: 'PATCH', settings: { followContext: value } })
@@ -279,5 +294,5 @@ export const useAgentOverlayStore = defineStore('agent-overlay', () => {
     if (!valid || !askHandler.value) return false
     return askHandler.value(valid, meta)
   }
-  return { defaultAgentLoading, preferencesLoading, preferencesSaving, personalAgent, configure, setDefaultAgent, dashboardSubmit, dashboardExpanded, dashboardPreparing, askAgentAvailable, setAskHandler, ask, sidePanelClosing, setSidePanelClosing, sidePanelWidth, sidePanelFullscreen, setSidePanel, selectedAgent, open, minimized, chatLauncherVisible, setChatLauncherVisible, setMinimized, closeForNavigation, setSettingsOpen, settingsOpen, followContext, preferenceKey, select, setFollowContext, conversationOpen, setConversationOpen }
+  return { defaultAgentLoading, preferencesLoading, preferencesSaving, personalAgent, configure, setDefaultAgent, dashboardSubmit, dashboardExpanded, dashboardPreparing, askAgentAvailable, setAskHandler, ask, sidePanelClosing, setSidePanelClosing, sidePanelWidth, sidePanelFullscreen, setSidePanel, selectedAgent, open, minimized, chatLauncherVisible, setChatLauncherVisible, setMinimized, closeForNavigation, setSettingsOpen, settingsOpen, threadsDrawerOpen, setThreadsDrawerOpen, activeThread, openThreadsDrawer, openThread, clearActiveThread, followContext, preferenceKey, select, setFollowContext, conversationOpen, setConversationOpen }
 })

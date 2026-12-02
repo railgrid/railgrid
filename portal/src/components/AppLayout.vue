@@ -23,10 +23,9 @@ import AccountAccessMenu from '@/components/AccountAccessMenu.vue'
 import ProviderNavOverflow from '@/components/ProviderNavOverflow.vue'
 import WorkspaceSwitcher from '@/components/WorkspaceSwitcher.vue'
 import FirstWorkspaceWizard from '@/components/FirstWorkspaceWizard.vue'
-import { Hexagon, Home, MessageSquare, GripHorizontal, GripVertical, Puzzle, PanelLeftClose, PanelLeftOpen, ChevronRight, CircleHelp, Loader2, RefreshCw, CircleAlert, Search, Command } from 'lucide-vue-next'
+import { Hexagon, Home, GripHorizontal, GripVertical, Puzzle, PanelLeftClose, PanelLeftOpen, ChevronRight, CircleHelp, Loader2, RefreshCw, CircleAlert, Search, Command } from 'lucide-vue-next'
 import { useProvidersStore } from '@/stores/providers'
 import { useAdminStore } from '@/stores/admin'
-import { useThreadsStore } from '@/stores/threads'
 import { useCommandBarStore } from '@/stores/commandBar'
 import {
   flattenProviderItems,
@@ -199,16 +198,8 @@ const slotClass = computed(() => [
 // Static destinations: Home sits ungrouped above Work and Workspace;
 // Add-ons and Settings sit at the end of the Workspace section. The
 // same items are shared by vertical, horizontal, and floating chrome.
-const threadsStore = useThreadsStore()
 const staticNavItems = computed<NavItem[]>(() => [
   { label: 'Home', to: scopePath('/'), icon: Home, exact: true },
-  {
-    label: 'Threads',
-    to: scopePath('/threads'),
-    icon: MessageSquare,
-    exact: true,
-    ...(threadsStore.badgeText ? { badge: threadsStore.badgeText, ariaLabel: `Threads, ${threadsStore.badgeCount} waiting` } : {}),
-  },
 ])
 
 const addonsNavItem = computed<NavItem>(() => ({ label: 'Add-ons', to: scopePath('/providers'), icon: Puzzle, exact: true }))

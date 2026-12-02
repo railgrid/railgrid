@@ -25,6 +25,7 @@ export interface HostCommandSummary {
 
 export interface AgentOverlayState {
   agent: string
+  sessionID?: string
   composerOnly?: boolean
   hidden?: boolean
   // A host-curated navigation snapshot, attached only at send time.

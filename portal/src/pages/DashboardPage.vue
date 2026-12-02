@@ -633,10 +633,10 @@ function onGridSelectStart(event: Event) {
                         </form>
                         <p class="sr-only" role="status">{{ showPreparingChat ? 'Preparing chat…' : '' }}</p>
                         <p v-if="threads.badgeCount > 0" class="mt-2 text-xs text-text-secondary">
-                          <router-link :to="scopePath('/threads')" class="inline-flex items-center gap-1.5 text-text-secondary transition-colors hover:text-accent">
+                          <button type="button" class="inline-flex items-center gap-1.5 text-text-secondary transition-colors hover:text-accent" @click="assistant.openThreadsDrawer()">
                             <span class="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true" />
-                            <span>{{ threads.needsYou.length }} need you · {{ threads.unread.length }} unread · Threads →</span>
-                          </router-link>
+                            <span>{{ threads.needsYou.length }} need you · {{ threads.unread.length }} unread · Open in assistant →</span>
+                          </button>
                         </p>
                         <div v-if="slashOpen" id="dashboard-slash-actions" role="listbox" aria-label="Actions"
                           class="dashboard-shortcuts dashboard-shortcuts--open rounded-md border border-border-default bg-surface-raised p-1">
