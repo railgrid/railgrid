@@ -219,7 +219,9 @@ const selectedSkills = ref<AgentKitSkill[]>([])
 const selectedResources = ref<AgentKitContextResource[]>([])
 const attachmentsPending = ref(false)
 watch(() => props.initialSessionId, (id) => {
-  if (props.overlay && id && id !== sessionID.value) void switchSession(id)
+  if (!props.overlay || !id) return
+  overlayChatsVisible.value = false
+  if (id !== sessionID.value) void switchSession(id)
 })
 
 const composerSubmitting = ref(false)
@@ -488,6 +490,9 @@ function showOverlayChats(): void {
   overlayChatsVisible.value = true
   if (!sessionsLoading.value) refreshSessions()
   void nextTick(() => overlayChatSearchInput.value?.focus())
+}
+function hideOverlayChats(): void {
+  overlayChatsVisible.value = false
 }
 function saveOverlayConversation(): void {
   overlayDrafts.value.set(sessionID.value, draft.value)
@@ -3384,6 +3389,7 @@ onMounted(() => {
   chatHost?.value?.addEventListener('railgrid-overlay-focus-composer', focusComposer)
   chatHost?.value?.addEventListener('railgrid-overlay-resume', resumeOverlayModels)
   chatHost?.value?.addEventListener('railgrid-overlay-show-chats', showOverlayChats)
+  chatHost?.value?.addEventListener('railgrid-overlay-hide-chats', hideOverlayChats)
   chatHost?.value?.addEventListener('railgrid-overlay-new-chat', createOverlayChat)
   publishOverlayView()
   bindServer(props.store)
@@ -3401,6 +3407,7 @@ onBeforeUnmount(() => {
   chatHost?.value?.removeEventListener('railgrid-overlay-focus-composer', focusComposer)
   chatHost?.value?.removeEventListener('railgrid-overlay-resume', resumeOverlayModels)
   chatHost?.value?.removeEventListener('railgrid-overlay-show-chats', showOverlayChats)
+  chatHost?.value?.removeEventListener('railgrid-overlay-hide-chats', hideOverlayChats)
   chatHost?.value?.removeEventListener('railgrid-overlay-new-chat', createOverlayChat)
   logResizeObserver?.disconnect()
   document.removeEventListener('focusin', observeSessionRetryFocus)

@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { resizeSidePanel } from '@/lib/overlayResize'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, ArrowRight, SquarePen, EyeOff, GripVertical, Hexagon, PanelRightClose, RefreshCw, ScanEye } from 'lucide-vue-next'
+import { ArrowLeft, SquarePen, EyeOff, GripVertical, Hexagon, PanelRightClose, RefreshCw, ScanEye, Search } from 'lucide-vue-next'
 import ActionMenu from '@/portalkit/ActionMenu.vue'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
 import { usePageResourceStore } from '@/stores/pageResource'
@@ -84,7 +84,7 @@ const chatsVisible = ref(false)
 const conversationTitle = ref('')
 const preparingDashboardChat = ref(true)
 const draftUnsupported = ref(false)
-function showChats(): void { element?.dispatchEvent(new Event('railgrid-overlay-show-chats')) }
+function hideChats(): void { element?.dispatchEvent(new Event('railgrid-overlay-hide-chats')) }
 function newChat(): void { element?.dispatchEvent(new Event('railgrid-overlay-new-chat')) }
 const recoveryPending = ref(false)
 const launcherLabel = computed(() => recoveryPending.value ? 'Return to assistant' : `Open ${overlay.selectedAgent} chat`)
@@ -448,8 +448,36 @@ watchEffect(() => {
 
 const listScope = ref<'this' | 'all'>('all')
 const listNeedsOnly = ref(false)
-const showAllAgentsList = computed(() => overlay.threadsDrawerOpen && listScope.value === 'all')
-const inListView = computed(() => overlay.threadsDrawerOpen || chatsVisible.value)
+const listQuery = ref('')
+const showUnifiedList = computed(() => overlay.threadsDrawerOpen)
+const inListView = computed(() => overlay.threadsDrawerOpen)
+
+const effectiveAgentLabel = computed(() => {
+  const slug = effectiveAgent.value
+  if (!slug) return ''
+  for (const entry of [...threads.needsYou, ...threads.unread, ...threads.recent]) {
+    if (entry.agent.name === slug && entry.agent.displayName) return entry.agent.displayName
+  }
+  return slug === 'assistant' ? 'Workspace assistant' : slug
+})
+
+function filterThreads(entries: HostThreadEntry[]): HostThreadEntry[] {
+  const q = listQuery.value.trim().toLowerCase()
+  const targetAgent = effectiveAgent.value
+  return entries.filter(entry => {
+    if (listScope.value === 'this' && targetAgent && entry.agent.name !== targetAgent) return false
+    if (q) {
+      const hay = `${entry.title} ${entry.preview ?? ''} ${entry.agent.displayName || entry.agent.name} ${entry.decision?.summary ?? ''}`.toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
+}
+
+const visibleNeedsYou = computed(() => filterThreads(threads.needsYou))
+const visibleUnread = computed(() => listNeedsOnly.value ? [] : filterThreads(threads.unread))
+const visibleRecent = computed(() => listNeedsOnly.value ? [] : filterThreads(threads.recent))
+const hasActiveConversation = computed(() => Boolean(overlay.activeThread?.sessionID || conversationTitle.value))
 
 function formatThreadTime(iso: string): string {
   const ts = Date.parse(iso)
@@ -468,26 +496,22 @@ function plainSnippet(text: string): string {
 
 function enterListView(): void {
   overlay.setThreadsDrawerOpen(true)
-  if (listScope.value === 'this') showChats()
 }
 
 function setListScope(next: 'this' | 'all'): void {
   listScope.value = next
   overlay.setThreadsDrawerOpen(true)
-  if (next === 'this') showChats()
 }
 
 function returnFromListToChat(): void {
   overlay.setThreadsDrawerOpen(false)
-  if (chatsVisible.value && effectiveAgent.value) {
-    // Re-open the current session/chat in the Agents element if native Chats list was open.
-    overlay.openThread(effectiveAgent.value, overlay.activeThread?.sessionID || '')
-  }
+  hideChats()
 }
 
 function openCrossAgentThread(entry: HostThreadEntry, section: 'needs_you' | 'unread' | 'recent'): void {
   trackEvent('thread_opened', { section })
   engage()
+  hideChats()
   overlay.openThread(entry.agent.name, entry.id)
 }
 
@@ -509,7 +533,6 @@ watch([() => overlay.open, () => overlay.threadsDrawerOpen], ([open, drawerOpen]
   }
   if (drawerOpen) {
     engage()
-    if (listScope.value === 'this') showChats()
     void nextTick(() => panel.value?.focus())
   }
 })
@@ -650,29 +673,37 @@ onBeforeUnmount(() => {
           class="k-btn k-btn--text agent-overlay__back-btn"
           type="button"
           aria-label="Chats"
-          title="Chats"
+          title="Back to chats"
           @click="enterListView"
         >
-          <ArrowLeft :size="16" aria-hidden="true" />
+          <ArrowLeft :size="15" aria-hidden="true" />
+          <span>Chats</span>
           <span v-if="threads.badgeText" class="agent-overlay__badge">{{ threads.badgeText }}</span>
         </button>
+        <div class="agent-overlay__identity">
+          <strong>{{ inListView ? 'Chats' : effectiveAgentLabel }}</strong>
+          <span v-if="!inListView && conversationTitle">{{ conversationTitle }}</span>
+          <span v-else-if="inListView">{{ hasActiveConversation ? `Active: ${effectiveAgentLabel}` : (threads.badgeCount ? `${threads.badgeCount} waiting across agents` : 'Across all agents') }}</span>
+        </div>
         <button
-          v-else
+          v-if="inListView && hasActiveConversation"
           class="k-btn k-btn--text agent-overlay__back-btn"
           type="button"
-          aria-label="Back to chat"
-          title="Back to chat"
+          title="Return to active conversation"
           @click="returnFromListToChat"
         >
-          <ArrowRight :size="16" aria-hidden="true" />
-          <span>Chat</span>
+          Resume
         </button>
-        <div class="agent-overlay__identity">
-          <strong>{{ inListView ? (listScope === 'this' ? effectiveAgent : 'All agents') : effectiveAgent }}</strong>
-          <span v-if="!inListView && conversationTitle">{{ conversationTitle }}</span>
-          <span v-else-if="inListView">{{ listScope === 'this' ? 'Threads for this agent' : (threads.badgeCount ? `${threads.badgeCount} waiting across agents` : 'Across all agents') }}</span>
-        </div>
-        <button v-if="inListView" class="k-btn k-btn--text agent-overlay__new-chat" type="button" @click="overlay.setThreadsDrawerOpen(false); overlay.clearActiveThread(); newChat()"><SquarePen :size="16" aria-hidden="true" />New chat</button>
+        <button
+          v-if="inListView"
+          class="k-btn k-btn--text agent-overlay__new-chat"
+          type="button"
+          :title="`New chat in ${effectiveAgentLabel}`"
+          @click="overlay.setThreadsDrawerOpen(false); overlay.clearActiveThread(); hideChats(); newChat()"
+        >
+          <SquarePen :size="15" aria-hidden="true" />
+          <span>New chat</span>
+        </button>
         <button v-show="!inListView" class="k-btn k-btn--text agent-overlay__context-toggle" :class="{ 'agent-overlay__context-toggle--on': overlay.followContext }" type="button" aria-label="Include page context" :aria-pressed="overlay.followContext"
           :title="overlay.followContext ? `Page context on: ${contextLabel}. ${contextDescription} Click to pause.` : `Page context paused. Click to include. ${contextDescription}`"
           @click="overlay.setFollowContext(!overlay.followContext)">
@@ -682,43 +713,34 @@ onBeforeUnmount(() => {
         <button class="k-btn k-btn--text" type="button" title="Close chat panel" aria-label="Close chat panel" @click="collapse"><PanelRightClose :size="16" aria-hidden="true" /></button>
       </header>
 
-      <!-- Scope toolbar shown in full-height list view -->
-      <div v-if="inListView" class="flex shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-surface px-3 py-2 text-xs">
-        <div class="inline-flex rounded-md border border-border-subtle bg-surface-raised p-0.5 text-[11px]" role="tablist" aria-label="Thread scope">
+      <!-- Unified scope + search toolbar in list view -->
+      <div v-if="inListView" class="flex shrink-0 flex-col gap-2 border-b border-border-subtle bg-surface-raised px-3 py-2.5 text-xs">
+        <div class="flex items-center justify-between gap-2">
+          <div class="inline-flex min-w-0 flex-1 rounded-md border border-border-subtle bg-surface p-0.5 text-[11px]" role="tablist" aria-label="Thread scope">
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="listScope === 'this'"
+              class="min-w-0 flex-1 truncate whitespace-nowrap rounded px-2.5 py-1 text-center font-medium transition-colors"
+              :class="listScope === 'this' ? 'bg-accent text-on-accent' : 'text-text-secondary hover:text-text-primary'"
+              @click="setListScope('this')"
+            >
+              {{ effectiveAgentLabel }}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="listScope === 'all'"
+              class="min-w-0 flex-1 whitespace-nowrap rounded px-2.5 py-1 text-center font-medium transition-colors"
+              :class="listScope === 'all' ? 'bg-accent text-on-accent' : 'text-text-secondary hover:text-text-primary'"
+              @click="setListScope('all')"
+            >
+              All agents
+            </button>
+          </div>
           <button
             type="button"
-            role="tab"
-            :aria-selected="listScope === 'this'"
-            class="rounded px-2.5 py-1 font-medium transition-colors"
-            :class="listScope === 'this' ? 'bg-accent text-on-accent' : 'text-text-secondary hover:text-text-primary'"
-            @click="setListScope('this')"
-          >
-            {{ effectiveAgent }}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="listScope === 'all'"
-            class="rounded px-2.5 py-1 font-medium transition-colors"
-            :class="listScope === 'all' ? 'bg-accent text-on-accent' : 'text-text-secondary hover:text-text-primary'"
-            @click="setListScope('all')"
-          >
-            All agents<template v-if="threads.badgeText"> ({{ threads.badgeText }})</template>
-          </button>
-        </div>
-
-        <div v-if="listScope === 'all'" class="flex items-center gap-1.5">
-          <button
-            type="button"
-            class="rounded border px-2 py-1 text-[11px] transition-colors"
-            :class="listNeedsOnly ? 'border-accent bg-accent-subtle text-accent font-medium' : 'border-border-subtle text-text-secondary hover:text-text-primary'"
-            @click="listNeedsOnly = !listNeedsOnly"
-          >
-            Needs you
-          </button>
-          <button
-            type="button"
-            class="k-btn k-btn--text p-1 text-text-secondary hover:text-text-primary"
+            class="k-btn k-btn--text shrink-0 p-1 text-text-secondary hover:text-text-primary"
             title="Refresh threads"
             aria-label="Refresh threads"
             :disabled="threads.loading"
@@ -727,15 +749,35 @@ onBeforeUnmount(() => {
             <RefreshCw class="h-3.5 w-3.5" :class="{ 'k-spin': threads.loading }" aria-hidden="true" />
           </button>
         </div>
+        <div class="flex items-center gap-2">
+          <div class="relative min-w-0 flex-1">
+            <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-muted" aria-hidden="true" />
+            <input
+              v-model="listQuery"
+              type="search"
+              placeholder="Search chats…"
+              aria-label="Search chats"
+              class="h-7 w-full rounded-md border border-border-subtle bg-surface pl-8 pr-2.5 text-xs text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none"
+            />
+          </div>
+          <button
+            type="button"
+            class="h-7 shrink-0 whitespace-nowrap rounded-md border px-2.5 text-[11px] transition-colors"
+            :class="listNeedsOnly ? 'border-accent bg-accent-subtle text-accent font-medium' : 'border-border-subtle bg-surface text-text-secondary hover:text-text-primary'"
+            @click="listNeedsOnly = !listNeedsOnly"
+          >
+            Needs you<template v-if="threads.needsYou.length"> ({{ threads.needsYou.length }})</template>
+          </button>
+        </div>
       </div>
 
-      <!-- Full-height cross-agent list view -->
+      <!-- Unified full-height thread list -->
       <section
-        v-if="showAllAgentsList"
+        v-if="showUnifiedList"
         class="agent-overlay__threads-full"
-        aria-label="All agent threads"
+        aria-label="Conversations"
       >
-        <div class="space-y-2.5 p-3 text-xs">
+        <div class="space-y-3 p-3 text-xs">
           <InlineNotification
             v-for="err in threads.providerErrors"
             :key="err.providerName"
@@ -747,26 +789,26 @@ onBeforeUnmount(() => {
           />
 
           <p
-            v-if="!threads.needsYou.length && (listNeedsOnly || (!threads.unread.length && !threads.recent.length)) && !threads.providerErrors.length"
-            class="rounded-md border border-border-subtle bg-surface px-3 py-3 text-center text-text-muted"
+            v-if="!visibleNeedsYou.length && !visibleUnread.length && !visibleRecent.length && !threads.providerErrors.length"
+            class="rounded-md border border-border-subtle bg-surface px-3 py-4 text-center text-text-muted"
           >
-            {{ listNeedsOnly ? 'Nothing is waiting on you.' : 'All caught up across agents.' }}
+            {{ listQuery.trim() ? 'No matching conversations.' : (listNeedsOnly ? 'Nothing is waiting on you.' : 'All caught up.') }}
           </p>
 
-          <div v-if="threads.needsYou.length" class="space-y-2">
+          <div v-if="visibleNeedsYou.length" class="space-y-2">
             <p class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">
-              Needs you ({{ threads.needsYou.length }})
+              Needs you ({{ visibleNeedsYou.length }})
             </p>
             <div
-              v-for="entry in threads.needsYou"
+              v-for="entry in visibleNeedsYou"
               :key="`ny:${entry.providerName}:${entry.objectName}:${entry.id}`"
-              class="rounded-md border border-border-subtle bg-surface p-3 space-y-2"
+              class="space-y-2 rounded-lg border border-border-subtle bg-surface p-3"
             >
-              <div class="flex items-center justify-between gap-2">
-                <span class="font-semibold text-text-primary truncate">{{ entry.agent.displayName || entry.agent.name }}</span>
-                <span class="shrink-0 text-[11px] text-text-muted">{{ formatThreadTime(entry.lastActivityAt) }}</span>
+              <div class="flex items-center justify-between gap-2 text-[11px] text-text-muted">
+                <span class="min-w-0 truncate font-medium text-text-secondary">{{ entry.agent.displayName || entry.agent.name }}</span>
+                <span class="shrink-0 tabular-nums">{{ formatThreadTime(entry.lastActivityAt) }}</span>
               </div>
-              <p class="font-medium text-text-primary">{{ entry.decision?.summary || entry.title }}</p>
+              <p class="line-clamp-2 text-[13px] font-semibold leading-snug text-text-primary">{{ entry.decision?.summary || entry.title }}</p>
               <InlineNotification v-if="entry.actionError" tone="error" :message="entry.actionError" />
               <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
                 <button
@@ -791,51 +833,59 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div v-if="!listNeedsOnly && threads.unread.length" class="space-y-1.5">
+          <div v-if="visibleUnread.length" class="space-y-2">
             <p class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">
-              Unread ({{ threads.unread.length }})
+              Unread ({{ visibleUnread.length }})
             </p>
             <div
-              v-for="entry in threads.unread"
+              v-for="entry in visibleUnread"
               :key="`un:${entry.providerName}:${entry.objectName}:${entry.id}`"
               role="button"
               tabindex="0"
-              class="cursor-pointer rounded-md border border-border-subtle bg-surface p-3 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              class="cursor-pointer rounded-lg border p-3 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              :class="entry.id === overlay.activeThread?.sessionID ? 'border-accent bg-accent-subtle/20' : 'border-border-subtle bg-surface'"
               @click="openCrossAgentThread(entry, 'unread')"
               @keydown.enter.prevent="openCrossAgentThread(entry, 'unread')"
               @keydown.space.prevent="openCrossAgentThread(entry, 'unread')"
             >
-              <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center justify-between gap-2 text-[11px] text-text-muted">
                 <div class="flex min-w-0 items-center gap-1.5">
                   <span class="h-2 w-2 shrink-0 rounded-full bg-accent" aria-hidden="true" />
-                  <span class="truncate font-semibold text-text-primary">{{ entry.agent.displayName || entry.agent.name }}</span>
+                  <span class="truncate font-medium text-text-secondary">
+                    {{ listScope === 'all' ? (entry.agent.displayName || entry.agent.name) : (entry.id === overlay.activeThread?.sessionID ? 'Active chat' : 'Unread') }}
+                  </span>
                 </div>
-                <span class="shrink-0 text-[11px] text-text-muted">{{ formatThreadTime(entry.lastActivityAt) }}</span>
+                <span class="shrink-0 tabular-nums">{{ formatThreadTime(entry.lastActivityAt) }}</span>
               </div>
-              <p class="mt-1 truncate font-medium text-text-primary">{{ entry.title }}</p>
+              <p class="mt-1 line-clamp-2 text-[13px] font-semibold leading-snug text-text-primary">{{ entry.title }}</p>
               <p v-if="entry.preview" class="mt-0.5 truncate text-text-muted">{{ plainSnippet(entry.preview) }}</p>
             </div>
           </div>
 
-          <details v-if="!listNeedsOnly && threads.recent.length" class="rounded-md border border-border-subtle bg-surface p-2.5">
+          <details v-if="visibleRecent.length" open class="space-y-2">
             <summary class="cursor-pointer select-none text-[10px] font-semibold uppercase tracking-wider text-text-muted">
-              Recent ({{ threads.recent.length }})
+              Recent ({{ visibleRecent.length }})
             </summary>
-            <div class="mt-2 space-y-1">
+            <div class="mt-2 space-y-2">
               <div
-                v-for="entry in threads.recent"
+                v-for="entry in visibleRecent"
                 :key="`rc:${entry.providerName}:${entry.objectName}:${entry.id}`"
                 role="button"
                 tabindex="0"
-                class="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                class="cursor-pointer rounded-lg border p-3 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                :class="entry.id === overlay.activeThread?.sessionID ? 'border-accent bg-accent-subtle/20' : 'border-border-subtle bg-surface'"
                 @click="openCrossAgentThread(entry, 'recent')"
                 @keydown.enter.prevent="openCrossAgentThread(entry, 'recent')"
                 @keydown.space.prevent="openCrossAgentThread(entry, 'recent')"
               >
-                <div class="min-w-0 flex-1">
-                  <span class="block truncate font-medium text-text-primary">{{ entry.agent.displayName || entry.agent.name }} · {{ entry.title }}</span>
+                <div class="flex items-center justify-between gap-2 text-[11px] text-text-muted">
+                  <span class="truncate font-medium text-text-secondary">
+                    {{ listScope === 'all' ? (entry.agent.displayName || entry.agent.name) : (entry.id === overlay.activeThread?.sessionID ? 'Active chat' : 'Conversation') }}
+                  </span>
+                  <span class="shrink-0 tabular-nums">{{ formatThreadTime(entry.lastActivityAt) }}</span>
                 </div>
-                <span class="shrink-0 text-[11px] text-text-muted">{{ formatThreadTime(entry.lastActivityAt) }}</span>
+                <p class="mt-1 line-clamp-2 text-[13px] font-semibold leading-snug text-text-primary">{{ entry.title }}</p>
+                <p v-if="entry.preview" class="mt-0.5 truncate text-text-muted">{{ plainSnippet(entry.preview) }}</p>
               </div>
             </div>
           </details>
@@ -843,7 +893,7 @@ onBeforeUnmount(() => {
       </section>
       <div v-if="loading" class="agent-overlay__state" role="status">Loading agent chat…</div>
       <div v-if="error" class="agent-overlay__state" role="alert"><p>{{ error }}</p><button class="k-btn k-btn--ghost" type="button" @click="reloadAgentBundle"><RefreshCw :size="14" aria-hidden="true" /> Reload page</button></div>
-      <div ref="mount" class="agent-overlay__mount" v-show="!error && !loading && !showAllAgentsList" />
+      <div ref="mount" class="agent-overlay__mount" v-show="!error && !loading && !showUnifiedList" />
     </section>
     <button v-show="launcherVisible" ref="launcher" type="button" class="k-btn k-btn--primary agent-overlay__launcher"
       :aria-label="threads.badgeText ? `${launcherLabel} (${threads.badgeCount} waiting)` : launcherLabel" :title="launcherLabel" :aria-expanded="panelVisible" aria-controls="railgrid-agent-overlay"
@@ -869,7 +919,7 @@ onBeforeUnmount(() => {
 .agent-overlay__badge { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 9999px; background: var(--color-accent); color: var(--color-on-accent, var(--color-surface)); font-size: 10px; font-weight: 600; line-height: 1; }
 .agent-overlay__launcher-badge { position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9999px; background: var(--color-danger); color: var(--color-on-accent, var(--color-surface)); font-size: 10px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; }
 .agent-overlay__threads-full { flex: 1; min-height: 0; overflow-y: auto; background: var(--color-surface); }
-.agent-overlay__header strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+.agent-overlay__header strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .agent-overlay__header > button { width: 28px; height: 28px; min-height: 28px; padding: 0; }
 .agent-overlay__context-toggle { color: var(--color-text-secondary); }
 .agent-overlay__context-toggle--on { color: var(--color-accent); background: var(--color-accent-subtle); }
