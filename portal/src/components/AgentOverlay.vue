@@ -496,11 +496,6 @@ function setListScope(next: 'this' | 'all'): void {
   overlay.setThreadsDrawerOpen(true)
 }
 
-function returnFromListToChat(): void {
-  overlay.setThreadsDrawerOpen(false)
-  hideChats()
-}
-
 function openCrossAgentThread(entry: HostThreadEntry, section: 'needs_you' | 'unread' | 'recent'): void {
   trackEvent('thread_opened', { section })
   engage()
@@ -645,15 +640,6 @@ onBeforeUnmount(() => {
           <span v-if="!inListView && conversationTitle">{{ conversationTitle }}</span>
           <span v-else-if="inListView">{{ hasActiveConversation ? `Active: ${effectiveAgentLabel}` : (threads.badgeCount ? `${threads.badgeCount} waiting across agents` : 'Across all agents') }}</span>
         </div>
-        <button
-          v-if="inListView && hasActiveConversation"
-          class="k-btn k-btn--text agent-overlay__back-btn"
-          type="button"
-          title="Return to active conversation"
-          @click="returnFromListToChat"
-        >
-          Resume
-        </button>
         <button
           v-if="inListView"
           class="k-btn k-btn--text agent-overlay__new-chat"
