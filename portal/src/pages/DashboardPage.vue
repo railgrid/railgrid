@@ -632,10 +632,12 @@ function onGridSelectStart(event: Event) {
                           <AIPrimaryAction class="dashboard-composer-send" type="submit" :disabled="!canSendQuestion" :loading="showPreparingChat" />
                         </form>
                         <p class="sr-only" role="status">{{ showPreparingChat ? 'Preparing chat…' : '' }}</p>
-                        <p v-if="threads.badgeCount > 0" class="mt-2 text-xs text-text-secondary">
+                        <p class="mt-2 text-xs text-text-secondary">
                           <button type="button" class="inline-flex items-center gap-1.5 text-text-secondary transition-colors hover:text-accent" @click="assistant.openThreadsDrawer()">
-                            <span class="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true" />
-                            <span>{{ threads.needsYou.length }} need you · {{ threads.unread.length }} unread · Open in assistant →</span>
+                            <span v-if="threads.badgeCount > 0" class="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true" />
+                            <span v-if="threads.badgeCount > 0">{{ threads.needsYou.length }} need you · {{ threads.unread.length }} unread · Open in assistant →</span>
+                            <span v-else-if="(threads.recent?.length ?? 0) > 0">{{ threads.recent.length }} recent · Open in assistant →</span>
+                            <span v-else>Open in assistant →</span>
                           </button>
                         </p>
                         <div v-if="slashOpen" id="dashboard-slash-actions" role="listbox" aria-label="Actions"
