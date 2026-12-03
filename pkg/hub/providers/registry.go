@@ -107,11 +107,13 @@ type Provider struct {
 	// runtime handle; the authenticated catalog API is the sole distribution
 	// boundary.
 	AssistantSkills []ProviderAssistantSkill
-	BuiltinRoute    string     // when set, portal renders this Vue route instead of loading /main.js
-	Children        []NavChild // sub-nav entries surfaced indented under this provider
-	Version         string     // CatalogEntry.spec.version (chart-declared)
-	APIExportPath   string     // kcp workspace path hosting the APIExport (e.g. root:railgrid:providers:cost)
-	APIExportName   string     // APIExport name (e.g. cost.providers.railgrid.ai)
+	BuiltinRoute    string            // when set, portal renders this Vue route instead of loading /main.js
+	Children        []NavChild        // sub-nav entries surfaced indented under this provider
+	ResourceRoutes  []UIResourceRoute // resource-kind detail route templates surfaced in catalog API
+	catalogEntryUID string            // fences retained routes against entry recreation
+	Version         string            // CatalogEntry.spec.version (chart-declared)
+	APIExportPath   string            // kcp workspace path hosting the APIExport (e.g. root:railgrid:providers:cost)
+	APIExportName   string            // APIExport name (e.g. cost.providers.railgrid.ai)
 	// APIGroups are the API groups this provider SERVES, read by the catalog
 	// reconciler from spec.resources[].group on the provider's own APIExport
 	// (apis.kcp.io/v1alpha2, named APIExportName, in APIExportPath) — deduped
@@ -279,6 +281,17 @@ func (p Provider) Coordinates() []providersv1alpha1.ProviderCoordinate {
 type NavChild struct {
 	DisplayName  string
 	BuiltinRoute string
+}
+
+// UIResourceRoute maps an exported Kubernetes resource to a provider-relative
+// UI subPath template declared in the CatalogEntry.
+type UIResourceRoute struct {
+	APIVersion   string
+	Kind         string
+	Resource     string
+	PathTemplate string
+	Label        string
+	schemaName   string // confirms the same export schema on a transient read failure
 }
 
 // ProviderAction is the hub's normalized view of one CatalogEntry action.
@@ -751,6 +764,7 @@ func cloneProvider(p Provider) Provider {
 	p.Export = p.Export.DeepCopy()
 	p.APIGroups = append([]string(nil), p.APIGroups...)
 	p.Children = append([]NavChild(nil), p.Children...)
+	p.ResourceRoutes = append([]UIResourceRoute(nil), p.ResourceRoutes...)
 	p.HubAccess = append([]providersv1alpha1.ProviderHubAccess(nil), p.HubAccess...)
 	p.Actions = append([]ProviderAction(nil), p.Actions...)
 	for i := range p.Actions {

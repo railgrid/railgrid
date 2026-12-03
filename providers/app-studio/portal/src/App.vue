@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import LoadingSkeleton from './portalkit/LoadingSkeleton.vue'
-import { portalHref } from './portalkit/navigation'
+import { portalHref, type RailgridNavigateDetail } from './portalkit/navigation'
 import MarkdownIt from 'markdown-it'
 import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Component } from 'vue'
 import {
@@ -2253,15 +2253,21 @@ function handleAssistantConnectionState(state: ConversationConnectionState) {
   }
 }
 
-const routeSegment = computed(() => {
-  const raw = (props.ctx?.subPath ?? '').split('/').filter(Boolean)[0] ?? ''
+function decodeProjectRouteSegment(segment: string): string {
   try {
-    return decodeURIComponent(raw)
+    return decodeURIComponent(segment)
   } catch {
-    return raw
+    return segment
   }
-})
+}
 const routePath = computed(() => (props.ctx?.subPath ?? '').split('/').filter(Boolean).join('/'))
+const routeSegment = computed(() => decodeProjectRouteSegment(routePath.value.split('/')[0]))
+// The declared resource route (spec.serving.ui.resourceRoutes) for a Project:
+// a reserved prefix so a project name never collides with an App Studio page.
+const resourceProjectName = computed(() => {
+  const match = /^~projects\/([^/]+)$/.exec(routePath.value)
+  return match ? decodeProjectRouteSegment(match[1]) : ''
+})
 const isProjectIndexRoute = computed(() => routeSegment.value === '')
 const isCreateRoute = computed(() => routeSegment.value === CREATE_PROJECT_ROUTE)
 const isProviderConnectionsRoute = computed(() => routePath.value === MODEL_PROVIDER_CONNECTIONS_ROUTE)
@@ -2275,7 +2281,10 @@ const projectIndexRoutePending = computed(() =>
   projects.value.length === 0 &&
   (loading.value || !projectsLoaded.value),
 )
-const selectedNameFromPath = computed(() => (isCreateRoute.value || isModelsRoute.value || isCreateModelRoute.value ? '' : routeSegment.value))
+const selectedNameFromPath = computed(() => {
+  if (routeSegment.value === '~projects') return resourceProjectName.value
+  return isCreateRoute.value || isModelsRoute.value || isCreateModelRoute.value ? '' : routeSegment.value
+})
 const isAppStudioLandingRoute = computed(() => isProjectIndexRoute.value || isCreateRoute.value || isModelsRoute.value || isCreateModelRoute.value)
 
 watch(isCreateRoute, (active) => {
@@ -10607,11 +10616,14 @@ function pushToolContext() {
 }
 
 function onNestedProviderNavigate(e: Event) {
-  e.stopPropagation()
-  const detail = (e as CustomEvent<{ path?: unknown; replace?: unknown }>).detail
-  const path = (typeof detail?.path === 'string' ? detail.path : '').replace(/^\/+/, '')
+  const detail = (e as CustomEvent<RailgridNavigateDetail>).detail
+  // Cross-provider and portal resource events belong to the host router.
+  if (detail?.target !== undefined && detail.target !== 'self') return
+  if (typeof detail?.path !== 'string') return
   const tab = activeWorkbenchTab.value
   if (!tab || tab.kind !== 'provider') return
+  const path = detail.path.replace(/^\/+/, '')
+  e.stopPropagation()
   // A cancelable nested-provider event uses preventDefault as a synchronous
   // acknowledgement that App Studio owns this navigation. Without it, a
   // provider with standalone hash fallback also mutates the outer URL.

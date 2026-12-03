@@ -19,6 +19,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/railgrid/provider-infrastructure/kro"
+	"github.com/railgrid/provider-sdk/mcpsources"
 )
 
 // tenantClient resolves a tenant-scoped kcp dynamic client that acts AS THE
@@ -141,6 +142,7 @@ func registerTools(srv *mcp.Server, deps Deps, ident identity) {
 			return nil, listTemplatesOutput{}, fmt.Errorf("list templates: %w", err)
 		}
 		out := listTemplatesOutput{Templates: make([]templateSummary, 0, len(ts))}
+		sources := make([]mcpsources.Reference, 0, len(ts))
 		for _, t := range ts {
 			if in.Category != "" && t.Category != in.Category {
 				continue
@@ -153,8 +155,9 @@ func registerTools(srv *mcp.Server, deps Deps, ident identity) {
 				Category: t.Category, Cloud: t.Cloud, Version: t.Version, Kind: t.InstanceKind,
 				Exposure: t.Exposure,
 			})
+			sources = append(sources, templateSource(t))
 		}
-		return nil, out, nil
+		return &mcp.CallToolResult{Meta: mcpsources.Attach(nil, sources...)}, out, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
@@ -174,7 +177,7 @@ func registerTools(srv *mcp.Server, deps Deps, ident identity) {
 			}
 			return nil, kro.Template{}, fmt.Errorf("get template: %w", err)
 		}
-		return nil, *t, nil
+		return &mcp.CallToolResult{Meta: mcpsources.Attach(nil, templateSource(*t))}, *t, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
@@ -228,12 +231,14 @@ func registerTools(srv *mcp.Server, deps Deps, ident identity) {
 			return nil, listInstancesOutput{}, fmt.Errorf("list instances: %w", err)
 		}
 		out := listInstancesOutput{Instances: make([]instanceSummary, 0, len(ins))}
+		sources := make([]mcpsources.Reference, 0, len(ins))
 		for _, i := range ins {
 			out.Instances = append(out.Instances, instanceSummary{
 				Name: i.Name, Template: i.Template, Phase: i.Phase, Message: i.Message,
 			})
+			sources = append(sources, instanceSource(i))
 		}
-		return nil, out, nil
+		return &mcp.CallToolResult{Meta: mcpsources.Attach(nil, sources...)}, out, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
@@ -253,7 +258,7 @@ func registerTools(srv *mcp.Server, deps Deps, ident identity) {
 			}
 			return nil, kro.Instance{}, fmt.Errorf("get instance: %w", err)
 		}
-		return nil, *inst, nil
+		return &mcp.CallToolResult{Meta: mcpsources.Attach(nil, instanceSource(*inst))}, *inst, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{

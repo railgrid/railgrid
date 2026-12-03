@@ -193,6 +193,14 @@ spec:
           builtinRoute: workloads
         - displayName: Services
           builtinRoute: services
+      resourceRoutes:
+        - resource: kubernetesclusters
+          pathTemplate: "edges/kubernetes/{name}"
+        - resource: linuxservers
+          pathTemplate: "edges/server/{name}"
+        - resource: macosservers
+          pathTemplate: "edges/macos/{name}"
+        - resource: services
     backend:
       # Agent ingress (/agent/*) and the provider MCP endpoint (/mcp) route
       # through the hub backend proxy at /services/providers/edges/* to this

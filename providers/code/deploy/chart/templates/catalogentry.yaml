@@ -927,6 +927,9 @@ data:
               builtinRoute: repositories
             - displayName: Packages
               builtinRoute: packages
+          resourceRoutes:
+            - resource: repositories
+            - resource: connections
         backend:
           url: "http://{{ include "code.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}"
           healthPath: "/readyz"

@@ -16,6 +16,10 @@ import AccountAccessMenu from '@/components/AccountAccessMenu.vue'
 import ProviderNavOverflow from '@/components/ProviderNavOverflow.vue'
 import WorkspaceSwitcher from '@/components/WorkspaceSwitcher.vue'
 import FirstWorkspaceWizard from '@/components/FirstWorkspaceWizard.vue'
+import ResourceBackLink from '@/portalkit/ResourceBackLink.vue'
+import { useAgentThreadReturn } from '@/composables/useAgentThreadReturn'
+import { useExpectedObjectCheck } from '@/composables/useExpectedObjectCheck'
+import InlineNotification from '@/portalkit/InlineNotification.vue'
 import { Hexagon, LayoutDashboard, GripHorizontal, GripVertical, Puzzle, Dot, PanelLeftClose, PanelLeftOpen, ChevronDown, CircleHelp, Loader2, RefreshCw, CircleAlert } from 'lucide-vue-next'
 import { useProvidersStore } from '@/stores/providers'
 import { useAdminStore } from '@/stores/admin'
@@ -42,10 +46,17 @@ const adminStore = useAdminStore()
 // only to allowlisted identities. Non-admins get a single quiet 403 and the
 // menu item stays hidden.
 onMounted(() => { void adminStore.checkAccess() })
-const layoutProps = defineProps<{ fullBleed?: boolean }>()
+const layoutProps = defineProps<{ fullBleed?: boolean; providerOwnsThreadReturn?: boolean }>()
 
 const router = useRouter()
 const route = useRoute()
+
+const threadReturnPath = useAgentThreadReturn()
+const agentThreadReturn = computed(() => layoutProps.providerOwnsThreadReturn ? null : threadReturnPath.value)
+// Host-owned: a provider can claim the back link but never this notice.
+const expectedObjectNotice = useExpectedObjectCheck()
+// Rows the shell renders above the page (back link, cited-object notice).
+const shellPreamble = computed(() => !!agentThreadReturn.value || !!expectedObjectNotice.value)
 
 // Empty-org guard: when the active org has zero workspaces (after fetch
 // completes), every workspace-scoped page would try to query a cluster
@@ -160,6 +171,7 @@ const mainClass = computed(() => [
     'railgrid-shell-main--chat-launcher': assistantOverlay.chatLauncherVisible,
   },
   layoutProps.fullBleed ? 'overflow-hidden p-0' : 'overflow-y-auto px-4 py-5 sm:px-8',
+  layoutProps.fullBleed && shellPreamble.value ? 'flex flex-col' : '',
 ])
 
 const assistantOverlay = useAgentOverlayStore()
@@ -184,7 +196,7 @@ const slotClass = computed(() => [
   // that reintroduces per-page width drift. Wide-screen density comes from
   // responsive grid columns inside each page, not from capping the column.
   // Full-bleed provider workbenches opt out and manage their own width.
-  layoutProps.fullBleed ? 'h-full min-h-0' : 'w-full',
+  layoutProps.fullBleed ? (shellPreamble.value ? 'min-h-0 flex-1' : 'h-full min-h-0') : 'w-full',
 ])
 
 // Static destinations precede categorized provider entries. Everything
@@ -978,6 +990,25 @@ const contextStatus = computed<ContextStatus>(() => {
       :class="mainClass"
       :style="mainStyle"
     >
+      <nav
+        v-if="agentThreadReturn && !tenantStore.workspaceTransitioning && !showWorkspaceWizard && !showWorkspacePending"
+        aria-label="Conversation breadcrumb"
+        :class="layoutProps.fullBleed ? 'shrink-0 px-4 pt-2' : 'mb-3'"
+      >
+        <ResourceBackLink :href="router.resolve(agentThreadReturn).href" @back="router.push(agentThreadReturn)">
+          Back to agent thread
+        </ResourceBackLink>
+      </nav>
+      <div
+        v-if="expectedObjectNotice && !tenantStore.workspaceTransitioning && !showWorkspaceWizard && !showWorkspacePending"
+        :class="layoutProps.fullBleed ? 'shrink-0 px-4 pt-2' : 'mb-3'"
+      >
+        <InlineNotification
+          :tone="expectedObjectNotice.tone"
+          :title="expectedObjectNotice.title"
+          :message="expectedObjectNotice.message"
+        />
+      </div>
       <!--
         Keying the slot on auth.clusterName forces the active page to
         unmount + remount when the user switches workspace or org. The

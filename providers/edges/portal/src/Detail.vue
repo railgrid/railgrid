@@ -31,9 +31,9 @@ import {
   type ResourceRefreshMode,
 } from './refresh'
 import { track, trackFailure } from './telemetry'
-import { edgeSupportsHarness, edgeTypeLabel as edgeTypeName, type EdgeDetail, type EdgeService, type EdgeType, type ErrorResponse } from './types'
+import { edgeSupportsHarness, edgeTypeLabel as edgeTypeName, type AgentThreadReturn, type EdgeDetail, type EdgeService, type EdgeType, type ErrorResponse } from './types'
 
-const props = defineProps<{ name: string; type: EdgeType; cluster: string | null; token: string | null }>()
+const props = defineProps<{ name: string; type: EdgeType; cluster: string | null; token: string | null; agentThreadReturn?: AgentThreadReturn }>()
 const emit = defineEmits<{ back: []; deleted: []; addService: [] }>()
 let stopped = false
 let scopeGeneration = 0
@@ -548,8 +548,12 @@ onUnmounted(() => {
 
 <template>
   <div class="edge-detail">
-    <ResourceBackLink class="edge-detail__back" :href="portalHref('/ui/providers/edges')" @back="emit('back')">
-      Edges
+    <ResourceBackLink
+      class="edge-detail__back"
+      :href="agentThreadReturn?.href ?? portalHref('/ui/providers/edges')"
+      @back="agentThreadReturn ? agentThreadReturn.navigate() : emit('back')"
+    >
+      {{ agentThreadReturn ? 'Back to agent thread' : 'Edges' }}
     </ResourceBackLink>
 
     <div class="edge-detail__resource">

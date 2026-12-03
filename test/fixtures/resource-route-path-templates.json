@@ -1,0 +1,45 @@
+{
+  "valid": [
+    "{name}",
+    "edges/kubernetes/{name}",
+    "agents/{name}/chat",
+    "resources/item-{name}",
+    "resources/{name}.{name}1"
+  ],
+  "invalid": [
+    "instances",
+    "/instances/{name}",
+    "%2e%2e/{name}",
+    "./{name}",
+    "instances//{name}",
+    "{unknown}/{name}",
+    "instances\n/{name}",
+    "instances/{name}?tab=details",
+    "instances/{name}#details"
+  ],
+  "providers": {
+    "agents": {
+      "agents": "agents/sample/chat",
+      "connections": "connections/sample/edit",
+      "toolsets": "toolsets/sample/edit",
+      "webhooks": "webhooks/sample/edit"
+    },
+    "app-studio": {
+      "projects": "~projects/sample"
+    },
+    "code": {
+      "connections": "connections/sample",
+      "repositories": "repositories/sample"
+    },
+    "edges": {
+      "kubernetesclusters": "edges/kubernetes/sample",
+      "linuxservers": "edges/server/sample",
+      "macosservers": "edges/macos/sample",
+      "services": "services/sample"
+    },
+    "infrastructure": {
+      "instances": "instances/sample",
+      "templates": "templates/sample"
+    }
+  }
+}

@@ -8,7 +8,7 @@ import {
   fetchServiceCatalog, isContextChangedError,
 } from './api'
 import type { CatalogEntry } from './api'
-import type { EdgeService, Edge, ErrorResponse } from './types'
+import type { AgentThreadReturn, EdgeService, Edge, ErrorResponse } from './types'
 import { confirmDialog } from './portalkit/confirm'
 import { portalHref } from './portalkit/navigation'
 import { edgeConnectPath, serviceCreatePath, serviceDetailPath } from './routes'
@@ -34,7 +34,7 @@ import {
   type ServiceDeletions,
 } from './refresh'
 
-const props = defineProps<{ selectedName?: string | null; deletions?: ServiceDeletions }>()
+const props = defineProps<{ selectedName?: string | null; deletions?: ServiceDeletions; agentThreadReturn?: AgentThreadReturn }>()
 const deletions = props.deletions ?? createServiceDeletions()
 const emit = defineEmits<{
   navigate: [name: string | null, options?: { replace?: boolean }]
@@ -555,6 +555,7 @@ function serviceRowAriaLabel(row: Record<string, unknown>): string {
     v-if="props.selectedName !== undefined && props.selectedName !== null"
     :service="editing"
     :service-name="props.selectedName"
+    :agent-thread-return="props.agentThreadReturn"
     :catalog="catalog"
     :edges="edges"
     @back="closeEdit"

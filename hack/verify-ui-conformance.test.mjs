@@ -351,7 +351,9 @@ test('keeps page-level back navigation intrinsic-width on the shared recipe', ()
   const provision = fs.readFileSync(new URL('../providers/infrastructure/portal/src/views/ProvisionPage.vue', import.meta.url), 'utf8')
 
   assert.match(css, /\.k-back-action\s*\{[^}]*align-self:\s*flex-start;[^}]*inline-size:\s*fit-content;/s)
-  assert.match(provision, /class="k-btn k-btn--ghost k-back-action"/)
+  const backlink = fs.readFileSync(new URL('../provider-sdk/portalkit-vue/ResourceBackLink.vue', import.meta.url), 'utf8')
+  assert.match(backlink, /k-btn k-btn--ghost k-back-action/)
+  assert.equal((provision.match(/<ResourceBackLink\b/g) || []).length, 1)
 })
 
 test('keeps resource-table controls and wide-table scrolling in the canonical recipe', () => {

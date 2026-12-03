@@ -57,7 +57,7 @@ const { clampDockPosition } = clampDockPositionModule
 
 test('ordinary pages use the shared fluid desktop column without becoming full bleed', () => {
   assert.match(appLayout, /'relative z-10 min-h-0 min-w-0 flex-1'/)
-  assert.match(appLayout, /layoutProps\.fullBleed \? 'h-full min-h-0' : 'w-full'/)
+  assert.match(appLayout, /layoutProps\.fullBleed \? \(shellPreamble\.value \? 'min-h-0 flex-1' : 'h-full min-h-0'\) : 'w-full'/)
   assert.doesNotMatch(appLayout, /max-w-(?:5xl|7xl)/)
 })
 

@@ -41,6 +41,7 @@ import (
 	"k8s.io/client-go/util/retry"
 	"k8s.io/klog/v2"
 
+	providersv1alpha1 "github.com/railgrid/railgrid/apis/providers/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/apiurl"
 	"github.com/railgrid/railgrid/pkg/kcppaths"
 )
@@ -896,14 +897,18 @@ func (p *Provisioner) EnsureProviderWorkspace(ctx context.Context, name string) 
 	return cluster, nil
 }
 
-// ResolveAPIExportGroups returns the API groups an APIExport serves, read from
+// resolveAPIExport returns the API groups an APIExport serves, read from
 // spec.resources[].group on the live object in the provider's workspace,
-// deduped and sorted.
+// deduped and sorted, together with the declared UI resource routes resolved
+// against the same export snapshot.
 //
 // This is the ONE authoritative answer to "which API groups does this provider
 // serve". The CatalogEntry names the export but not its groups, and the two
 // differ for most providers (`edges.providers.railgrid.ai` exports
 // `edges.railgrid.ai`), so nothing downstream may infer one from the other.
+// Routes follow the same rule: a route names only a plural resource, and its
+// group, version and kind come from this export, so a route cannot name a
+// kind the export does not serve.
 //
 // It reads the LIVE object rather than the generated apiexport.yaml on purpose:
 // spec.resources has several writers. The provider's `init` applies what
@@ -913,22 +918,23 @@ func (p *Provisioner) EnsureProviderWorkspace(ctx context.Context, name string) 
 // (see provider-sdk/install.ApplyAPIExport's merge). Only the object in the
 // workspace has all of them.
 //
-// An export that exists but serves nothing yields an empty list and no error:
-// that is a real state (init has applied the export but not yet its schemas),
-// and it is fail-closed downstream.
-func (p *Provisioner) ResolveAPIExportGroups(ctx context.Context, workspacePath, exportName string) ([]string, error) {
+// An export that exists but serves nothing yields an empty group list and no
+// error: that is a real state (init has applied the export but not yet its
+// schemas), and it is fail-closed downstream.
+func (p *Provisioner) resolveAPIExport(ctx context.Context, workspacePath, exportName string, routes []providersv1alpha1.ProviderUIResourceRoute, previous []UIResourceRoute) (providerExportProjection, error) {
 	if workspacePath == "" || exportName == "" {
-		return nil, fmt.Errorf("ResolveAPIExportGroups: workspacePath and exportName are required")
+		return providerExportProjection{}, fmt.Errorf("workspacePath and exportName are required")
 	}
 	cl, err := p.clientFor(workspacePath)
 	if err != nil {
-		return nil, err
+		return providerExportProjection{}, err
 	}
 	export, err := cl.Resource(apiExportGVR).Get(ctx, exportName, metav1.GetOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("getting APIExport %s in %s: %w", exportName, workspacePath, err)
+		return providerExportProjection{}, fmt.Errorf("getting APIExport %s in %s: %w", exportName, workspacePath, err)
 	}
-	return APIExportGroups(export), nil
+	resolved, issues, retry := resolveUIResourceRoutes(ctx, cl, export, routes, previous)
+	return providerExportProjection{groups: APIExportGroups(export), routes: resolved, routeIssues: issues, retryRoutes: retry}, nil
 }
 
 // APIExportGroups projects spec.resources[].group off an APIExport into a

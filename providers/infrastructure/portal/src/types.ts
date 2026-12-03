@@ -128,6 +128,7 @@ export interface InstanceChild {
 }
 
 export interface RailgridContext {
+  agentThreadReturn?: { href: string; navigate: () => void; claim: () => void }
   publishPageResource?: PublishPageResource
   // fetch is the host-owned transport: it injects Authorization and the
   // tenant headers and refuses paths outside this provider's allow list.

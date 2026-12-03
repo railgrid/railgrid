@@ -58,7 +58,8 @@ describe('resource detail cards', () => {
 
   it('preserves the backlink, title, and fixed Edge action order', () => {
     expect(detail).toMatch(/<div class="edge-detail">/)
-    expect(detail).toMatch(/<ResourceBackLink class="edge-detail__back" :href="portalHref\('\/ui\/providers\/edges'\)" @back="emit\('back'\)">[\s\S]*Edges[\s\S]*<\/ResourceBackLink>/)
+    // A citation's return link takes the back-link slot, so the shell shows no second one.
+    expect(detail).toMatch(/<ResourceBackLink\s+class="edge-detail__back"\s+:href="agentThreadReturn\?\.href \?\? portalHref\('\/ui\/providers\/edges'\)"\s+@back="agentThreadReturn \? agentThreadReturn\.navigate\(\) : emit\('back'\)"\s*>[\s\S]*'Back to agent thread' : 'Edges'[\s\S]*<\/ResourceBackLink>/)
     expect(detail).toMatch(/import ResourceBackLink from '\.\/portalkit\/ResourceBackLink\.vue'/)
     expect(detail).toMatch(/class="edge-detail__provider-mark"/)
     expect(style).toMatch(/\.edge-detail__provider-mark\s*\{[\s\S]*inset-inline-start:\s*0;/)
@@ -168,5 +169,14 @@ describe('resource detail cards', () => {
     expect(app).toMatch(/foregroundLoading = computed\(\(\) => loading\.value && refreshMode\.value === 'foreground'\)/)
     expect(app).toMatch(/authorityChanged = !previous \|\| tenant !== previous\[1\] \|\| userSub !== previous\[2\]/)
     expect(app).toMatch(/Token rotation within the same user\/workspace[\s\S]*refresh\('background'\)/)
+  })
+})
+
+describe('agent thread return', () => {
+  it('claims the shell return link on every page a citation can open', () => {
+    const app = readFileSync(new URL('./App.vue', import.meta.url), 'utf8')
+    expect(app).toMatch(/route\.value\.edge \|\| \(route\.value\.page === 'services' && route\.value\.service\)/)
+    expect(app).toMatch(/watch\(agentThreadReturn, link => link\?\.claim\(\), \{ flush: 'post', immediate: true \}\)/)
+    expect(app.match(/:agent-thread-return="agentThreadReturn"/g)).toHaveLength(2)
   })
 })

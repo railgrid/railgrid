@@ -23,6 +23,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	codev1alpha1 "github.com/railgrid/provider-code/apis/v1alpha1"
+	"github.com/railgrid/provider-sdk/mcpsources"
 )
 
 var (
@@ -103,7 +104,7 @@ func registerTools(srv *mcp.Server, deps Deps, ident identity) {
 				Validated: conditionTrue(u, codev1alpha1.ConditionValidated),
 			})
 		}
-		return nil, out, nil
+		return &mcp.CallToolResult{Meta: listSources(connectionsGVR, items)}, out, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
@@ -135,7 +136,7 @@ func registerTools(srv *mcp.Server, deps Deps, ident identity) {
 				Ready:      conditionTrue(u, codev1alpha1.ConditionReady),
 			})
 		}
-		return nil, out, nil
+		return &mcp.CallToolResult{Meta: listSources(repositoriesGVR, items)}, out, nil
 	})
 
 	registerWriteTools(srv, deps, ident)
@@ -149,6 +150,19 @@ func list(ctx context.Context, dyn dynamic.Interface, gvr schema.GroupVersionRes
 		return nil, err
 	}
 	return l.Items, nil
+}
+
+// listSources is the result _meta naming each object a list tool read as the
+// caller, so an assistant can cite that exact object (provider-sdk/mcpsources).
+func listSources(gvr schema.GroupVersionResource, items []unstructured.Unstructured) map[string]any {
+	refs := make([]mcpsources.Reference, 0, len(items))
+	for _, u := range items {
+		refs = append(refs, mcpsources.Get(mcpsources.Object{
+			Group: gvr.Group, Version: gvr.Version, Resource: gvr.Resource,
+			Name: u.GetName(), UID: string(u.GetUID()),
+		}))
+	}
+	return mcpsources.Attach(nil, refs...)
 }
 
 // conditionTrue reports whether the object's status.conditions has condType=True.

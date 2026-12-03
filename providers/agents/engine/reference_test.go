@@ -338,3 +338,33 @@ func hasToolResult(messages []*schema.Message, content string) bool {
 	}
 	return false
 }
+
+func TestSourcedToolResultListsCitableObjectsForTheModel(t *testing.T) {
+	source := store.SourceReference{
+		Object: store.SourceObject{Group: "infrastructure.railgrid.ai", Version: "v1alpha1", Resource: "instances", Name: "checkout", UID: "1a2b3c4d-5e6f-4000-8000-000000000000"},
+		Access: []store.SourceAccess{{Group: "infrastructure.railgrid.ai", Version: "v1alpha1", Resource: "instances", Name: "checkout", Verb: "get"}},
+	}
+	toolModel := &scriptedBackendModel{responses: referenceResponses()}
+	_, err := New().StreamTurnWithTools(context.Background(), toolModel,
+		[]Message{{Role: RoleUser, Content: "why is checkout failing"}}, []Tool{{
+			Name: referenceToolName,
+			ExecRich: func(context.Context, string) (Observation, error) {
+				return Observation{Text: "phase: Failed", Sources: []store.SourceReference{source}}, nil
+			},
+		}}, TurnConfig{MaxIters: 4}, Callbacks{})
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	if len(toolModel.inputs) < 2 {
+		t.Fatalf("model saw %d requests, want the follow-up with the tool result", len(toolModel.inputs))
+	}
+	var result string
+	for _, message := range toolModel.inputs[1] {
+		if message != nil && message.Role == schema.Tool {
+			result = message.Content
+		}
+	}
+	if !strings.Contains(result, "- instances.infrastructure.railgrid.ai checkout: #resource=o_1a2b3c4d5e6f") {
+		t.Fatalf("tool result sent to the model lacks the citation reference:\n%s", result)
+	}
+}

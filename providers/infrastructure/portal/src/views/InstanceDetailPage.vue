@@ -27,9 +27,9 @@ import {
   type ResourceTombstones,
 } from '../refresh'
 import { resolve } from '../view'
-import { REASON_INSTANCE_NOT_FOUND, type Instance, type TemplateView } from '../types'
+import { REASON_INSTANCE_NOT_FOUND, type Instance, type RailgridContext, type TemplateView } from '../types'
 
-const props = defineProps<{ instanceName: string; tombstones: ResourceTombstones; publishPageResource?: PublishPageResource }>()
+const props = defineProps<{ agentThreadReturn?: RailgridContext['agentThreadReturn']; instanceName: string; tombstones: ResourceTombstones; publishPageResource?: PublishPageResource }>()
 const emit = defineEmits<{ (e: 'navigate', view: string): void }>()
 
 const inst = ref<Instance | null>(null)
@@ -288,7 +288,8 @@ function selectAction(action: string) {
 
 function goBack() {
   if (deleting.value || deletionInProgress.value) return
-  emit('navigate', 'instances')
+  if (props.agentThreadReturn) props.agentThreadReturn.navigate()
+  else emit('navigate', 'instances')
 }
 
 onMounted(() => {
@@ -307,11 +308,11 @@ onUnmounted(() => {
   <section ref="detailRoot" class="instance-detail">
     <ResourceBackLink
       class="instance-detail__back"
-      :href="portalHref('/ui/providers/infrastructure/instances')"
+      :href="agentThreadReturn?.href ?? portalHref('/ui/providers/infrastructure/instances')"
       :disabled="deleting || deletionInProgress"
       @back="goBack"
     >
-      Instances
+      {{ agentThreadReturn ? 'Back to agent thread' : 'Instances' }}
     </ResourceBackLink>
 
     <ResourcePage
