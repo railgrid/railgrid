@@ -355,7 +355,7 @@ test('organization inventory uses the canonical queryable resource table', () =>
 
 test('organization inventory filters the complete set without changing context and keeps guarded restore', () => {
   assert.match(tenantSettingsPage, /const workspaceRows = computed\(\(\) => workspaces\.value\.map\(/)
-  assert.match(tenantSettingsPage, /name: workspace\.displayName \|\| workspace\.uuid/)
+  assert.match(tenantSettingsPage, /name: workspace\.displayName \|\| 'Untitled workspace'/)
   assert.match(tenantSettingsPage, /status: workspaceStatus\(workspace\)/)
   assert.match(tenantSettingsPage, /allLabel: 'All workspaces'/)
   for (const status of ['Ready', 'Provisioning', 'Deleting']) {
@@ -1046,7 +1046,7 @@ test('account developer access gates unverified Workspace context without anothe
   assert.doesNotMatch(accountMenu, /Using Workspace|developerScopeId|retryWorkspaceContext/)
   // Static-token users have no email; the menu must still show the member
   // ID others add them with, and let them copy it.
-  assert.match(accountMenu, /auth\.memberId \|\| 'Authenticated user'/)
+  assert.match(accountMenu, /if \(auth\.memberId\) return 'Signed in with a token'/)
   assert.match(accountMenu, /v-if="auth\.memberId"[\s\S]*@click="copyMemberId"/)
   assert.match(accountMenu, /void auth\.fetchSelf\(\)/)
   assert.match(railgridUi, /\.k-menu-item:focus-visible\s*\{[^}]*outline: 2px solid var\(--color-accent/s)
@@ -1797,18 +1797,24 @@ test('collapsed provider links expose their label on the interactive link', () =
     .filter(body => !body.includes('v-for="item in filteredStaticNavItems"'))
   assert.equal(providerLinks.length, 2)
   for (const link of providerLinks) assert.match(link, /:aria-label="effectiveSidebarExpanded \? undefined : item\.label"/)
-  assert.match(vertical, /:aria-label="effectiveSidebarExpanded \? undefined : providersHeaderItem\.label"/)
+  assert.match(vertical, /:aria-label="effectiveSidebarExpanded \? undefined : addonsNavItem\.label"/)
 })
 
-test('Providers follows Dashboard in every shell layout', () => {
+test('Add-ons sits in Workspace after Work in every shell layout and Settings lives in AccountAccessMenu', () => {
   assert.match(appLayout, /const staticNavItems = computed<NavItem\[\]>\(\(\) => \[\s*\{ label: 'Home', to: scopePath\('\/'\), icon: Home, exact: true \},\s*\]\)/)
-  assert.match(appLayout, /const providersHeaderItem = computed<NavItem>\(\(\) => \(\{ label: 'Providers', to: scopePath\('\/providers'\), icon: Puzzle, exact: true \}\)\)/)
-  assert.match(appLayout, /items: \[\.\.\.staticNavItems\.value, providersHeaderItem\.value\]/)
+  assert.match(appLayout, /const addonsNavItem = computed<NavItem>\(\(\) => \(\{ label: 'Add-ons', to: scopePath\('\/providers'\), icon: Puzzle, exact: true \}\)\)/)
+  assert.match(appLayout, /items: \[\.\.\.staticNavItems\.value, addonsNavItem\.value\]/)
 
   const verticalStatic = appLayout.indexOf('v-for="item in filteredStaticNavItems"')
-  const verticalProviders = appLayout.indexOf(':to="providersHeaderItem.to"', verticalStatic)
-  const verticalCategories = appLayout.indexOf('v-for="group in filteredVerticalGroups"', verticalProviders)
-  assert.ok(verticalStatic >= 0 && verticalProviders > verticalStatic && verticalCategories > verticalProviders)
+  const verticalWork = appLayout.indexOf('v-for="item in filteredWorkNavItems"', verticalStatic)
+  const verticalWorkspace = appLayout.indexOf('v-for="item in filteredWorkspaceProviderNavItems"', verticalWork)
+  const verticalAddons = appLayout.indexOf(':to="addonsNavItem.to"', verticalWorkspace)
+  assert.ok(
+    verticalStatic >= 0
+    && verticalWork > verticalStatic
+    && verticalWorkspace > verticalWork
+    && verticalAddons > verticalWorkspace,
+  )
 })
 
 test('deleted account/context components have no source references or stale profile event', () => {

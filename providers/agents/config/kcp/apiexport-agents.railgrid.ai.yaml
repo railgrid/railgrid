@@ -262,6 +262,15 @@ spec:
           kind: DataPlaneEndpointSlice
           name: agents.railgrid.ai
   - group: agents.railgrid.ai
+    name: agents/threads
+    schema: v261201-a8a6ba078.threads.agents.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: dataplane.railgrid.ai
+          kind: DataPlaneEndpointSlice
+          name: agents.railgrid.ai
+  - group: agents.railgrid.ai
     name: agents/usage
     schema: v260924-87f1980f.usage.agents.railgrid.ai
     storage:

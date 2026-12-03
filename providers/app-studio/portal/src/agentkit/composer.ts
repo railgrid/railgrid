@@ -214,12 +214,25 @@ export interface AgentKitSlashCommand {
   id: string
   label: string
   description: string
+  group?: 'action'
+  source?: string
+  keywords?: string[]
 }
 
 export function filterAgentKitSlashCommands(query: string, commands: readonly AgentKitSlashCommand[]): AgentKitSlashCommand[] {
   const normalized = query.trim().toLowerCase()
-  if (!normalized) return [...commands]
-  return commands.filter((command) => command.id.toLowerCase().includes(normalized) || command.description.toLowerCase().includes(normalized))
+  const filtered = !normalized
+    ? [...commands]
+    : commands.filter((command) => (
+        command.id.toLowerCase().includes(normalized)
+        || command.label.toLowerCase().includes(normalized)
+        || command.description.toLowerCase().includes(normalized)
+        || (command.source?.toLowerCase().includes(normalized) ?? false)
+        || (command.keywords?.some((kw) => kw.toLowerCase().includes(normalized)) ?? false)
+      ))
+  const actions = filtered.filter((command) => command.group === 'action')
+  const modes = filtered.filter((command) => command.group !== 'action')
+  return [...actions, ...modes]
 }
 
 export const MAX_AGENTKIT_COMPOSER_PARTS = 64

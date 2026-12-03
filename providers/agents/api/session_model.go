@@ -16,6 +16,7 @@ import (
 	"maps"
 	"net/http"
 	"strings"
+	"time"
 
 	agentsv1alpha1 "github.com/railgrid/provider-agents/apis/v1alpha1"
 	agentsclient "github.com/railgrid/provider-agents/client"
@@ -97,6 +98,37 @@ func (s *Server) sessionModelSettings(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, struct {
 				Title string `json:"title"`
 			}{Title: title})
+			return
+		}
+		if rawReadAt, hasReadAt := fields["lastReadAt"]; hasReadAt {
+			if len(fields) != 1 {
+				writeStatus(w, 400, "BadRequest", "lastReadAt must be patched by itself")
+				return
+			}
+			var raw string
+			if err := json.Unmarshal(rawReadAt, &raw); err != nil {
+				writeStatus(w, 400, "BadRequest", "lastReadAt must be a string")
+				return
+			}
+			raw = strings.TrimSpace(raw)
+			var at time.Time
+			if raw == "now" || raw == "" {
+				at = time.Now().UTC()
+			} else {
+				parsed, err := time.Parse(time.RFC3339Nano, raw)
+				if err != nil {
+					writeStatus(w, 400, "BadRequest", "lastReadAt must be an RFC3339 timestamp or 'now'")
+					return
+				}
+				at = parsed.UTC()
+			}
+			if err := s.store.SetSessionReadAt(r.Context(), id.scope(name), session, id.user, at); err != nil {
+				writeStatus(w, http.StatusInternalServerError, "InternalError", "Could not save session read state")
+				return
+			}
+			writeJSON(w, http.StatusOK, struct {
+				LastReadAt string `json:"lastReadAt"`
+			}{LastReadAt: at.Format(time.RFC3339Nano)})
 			return
 		}
 		if err := json.Unmarshal(body, &patch); err != nil {

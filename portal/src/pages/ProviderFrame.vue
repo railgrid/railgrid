@@ -129,6 +129,7 @@ const providerReadinessTone = computed(() => {
   if (entry.value?.readinessReason === 'BackendUnhealthy') return 'warning'
   return 'muted'
 })
+const showProviderReadinessBadge = computed(() => bindingUnavailable.value || !entry.value?.ready)
 const catalogSettled = computed(() =>
   providers.loaded && !providers.loading && !providers.error && providers.catalogOrgUUID === tenant.orgUUID,
 )
@@ -322,7 +323,7 @@ watch(
 // query-only navigation even when subPath and hash are unchanged; token
 // refreshes retain the route epoch.
 watch(
-  () => [theme.resolved, JSON.stringify(auth.user), auth.token, auth.clusterName, tenant.orgUUID, tenant.workspaceUUID, ...(entry.value?.name === 'agents' ? [agentOverlay.selectedAgent, agentOverlay.settingsOpen, agentOverlay.followContext, agentOverlay.preferencesLoading, agentOverlay.preferencesSaving] : []), props.subPath, router.currentRoute.value.fullPath] as const,
+  () => [theme.resolved, JSON.stringify(auth.user), auth.token, auth.clusterName, tenant.orgUUID, tenant.workspaceUUID, agentOverlay.askAgentAvailable, ...(entry.value?.name === 'agents' ? [agentOverlay.selectedAgent, agentOverlay.settingsOpen, agentOverlay.followContext, agentOverlay.preferencesLoading, agentOverlay.preferencesSaving] : []), props.subPath, router.currentRoute.value.fullPath] as const,
   () => {
     if (elementRef.value) routeFocus.before(elementRef.value, props.subPath || '')
     pushContext()
@@ -544,6 +545,8 @@ function pushContext() {
         context => pageResource.publishAgentContext(resourceSource, resourceScope, context)),
       publishPageResource: createPageResourcePublisher(providerName, isCurrentPageContext,
         resource => pageResource.publish(resourceSource, resourceScope, resource)),
+      askAgentAvailable: agentOverlay.askAgentAvailable,
+      askAgent: (request) => isCurrentPageContext() ? agentOverlay.ask(request, { provider: providerName }) : false,
       ...(providerName === 'agents' ? { agentOverlay: {
         selectedAgent: agentOverlay.selectedAgent,
         settingsOpen: agentOverlay.settingsOpen,
@@ -702,15 +705,12 @@ onBeforeUnmount(() => {
           <Puzzle v-else class="h-4 w-4 text-text-muted" :stroke-width="1.75" />
         </div>
         <div class="min-w-0 flex-1">
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2">
             <h1 ref="providerHeading" tabindex="-1" class="truncate text-base font-semibold text-text-primary">
               {{ entry.displayName }}
             </h1>
-            <StatusBadge :status="providerReadinessLabel" :tone="providerReadinessTone" />
+            <StatusBadge v-if="showProviderReadinessBadge" :status="providerReadinessLabel" :tone="providerReadinessTone" />
           </div>
-          <p class="mt-0.5 truncate font-mono text-[10px] text-text-muted">
-            {{ entry.name }}<span v-if="entry.version"> · {{ entry.version }}</span>
-          </p>
         </div>
       </header>
 

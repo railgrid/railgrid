@@ -5,7 +5,7 @@ import { parse, compileScript } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as Vue from 'vue'
 
-const source = readFileSync(new URL('./AgentOverlay.vue', import.meta.url), 'utf8').replace('</script>', '\ndefineExpose({ entry, allowed, authorityKey, mount, error, visible, panelVisible, launcherVisible, returnToAssistant, engage, collapse, assistantAction, contextPreviewOpen, reloadAgentBundle })\n</script>')
+const source = readFileSync(new URL('./AgentOverlay.vue', import.meta.url), 'utf8').replace('</script>', '\ndefineExpose({ entry, allowed, authorityKey, mount, error, visible, panelVisible, launcherVisible, returnToAssistant, engage, collapse, reloadAgentBundle })\n</script>')
 const { descriptor } = parse(source)
 descriptor.template = null
 const compiled = compileScript(descriptor, { id: 'overlay-binding' })
@@ -47,16 +47,32 @@ function scenario({ available = true, shadowReady = false, bindingReady = true, 
     setSidePanel(width, fullscreen) { this.sidePanelWidth = width; this.sidePanelFullscreen = fullscreen },
     setFollowContext(value) { this.followContext = value },
     setConversationOpen(value) { this.conversationOpen = value },
-    setChatLauncherVisible(value) { this.chatLauncherVisible = value } })
+    setChatLauncherVisible(value) { this.chatLauncherVisible = value },
+    threadsDrawerOpen: false,
+    activeThread: null,
+    setThreadsDrawerOpen(value) { this.threadsDrawerOpen = value },
+    openThreadsDrawer() { this.open = true; this.threadsDrawerOpen = true },
+    openThread(agent, sessionID) { this.activeThread = { agent, sessionID }; this.threadsDrawerOpen = false; this.open = true },
+    clearActiveThread() { this.activeThread = null },
+    askAgentAvailable: false,
+    askHandler: null,
+    setAskHandler(fn) { this.askHandler = fn } })
+  const pageResource = Vue.reactive({
+    askResourceSnapshot: null,
+    setAskResource(scope, resource) { this.askResourceSnapshot = resource ? { scope, resource } : null },
+  })
   const modules = {
     vue: Vue,
     'vue-router': { useRoute: () => route, useRouter: () => ({ push: noOp }) },
     '@/lib/overlayResize': { resizeSidePanel: value => value },
-    '@/stores/pageResource': { usePageResourceStore: () => ({}) },
+    '@/stores/pageResource': { usePageResourceStore: () => pageResource },
+    '@/telemetry/track': { trackEvent: noOp },
     '@/stores/agentOverlay': { useAgentOverlayStore: () => overlay },
     '@/stores/auth': { useAuthStore: () => Vue.reactive({ token: 'caller-token', user: { userId: 'alice' }, clusterName: 'consumer-cluster', getValidToken: async () => 'caller-token' }) },
     '@/stores/tenant': { useTenantStore: () => Vue.reactive({ orgUUID: 'org', workspaceUUID: 'ws', activeWorkspaceUsable: true }) },
     '@/stores/providers': { useProvidersStore: () => providers },
+    '@/stores/commandBar': { useCommandBarStore: () => Vue.reactive({ hostCommandSummaries: [], runById: () => false }) },
+    '@/stores/threads': { useThreadsStore: () => Vue.reactive({ badgeCount: 0, badgeText: '', needsYou: [], unread: [], recent: [], providerErrors: [], loading: false, refresh: () => {}, resolveQuickAction: () => {}, busyActionIds: new Set() }) },
     '@/stores/routeContext': { useRouteContextStore: () => ({ state: 'ready', blocksRoute: () => false }) },
     '@/stores/theme': { useThemeStore: () => ({ resolved: 'light' }) },
     '@/stores/terminalSessions': { useTerminalSessionsStore: () => ({ sessions: [] }) },
@@ -170,8 +186,16 @@ test('eligible pages start with the launcher and leave chat hidden', async () =>
     const assistant = s.host.children[0]
     for (const [params, hash] of [
       [{ name: 'agents' }, '#/agents/other/chat'],
-      [{ name: 'agents' }, '#/agent/other'],
+      [{ name: 'agent' }, '#/agent/other'],
       [{ name: 'agents' }, '#/agents/other/old-tab'],
+    ]) {
+      Object.assign(s.route, { params: { name: 'agents' }, hash, fullPath: s.route.path + hash })
+      await flush()
+      assert.equal(s.exposed.visible.value, false)
+      assert.equal(s.exposed.panelVisible.value, false)
+      assert.equal(s.overlay.chatLauncherVisible, false)
+    }
+    for (const [params, hash] of [
       [{ name: 'agents' }, '#/agents/other/%63onfig'],
       [{ name: 'agents' }, '#/agents/other/config'],
       [{ name: 'agents' }, '#/agents/other/settings'],
@@ -256,7 +280,7 @@ test('mobile chat hides the assistant and releases the fullscreen layout', async
   } finally { s.cleanup() }
 })
 
-test('the launcher opens the side panel in chat and the panel stays open across chat routes', async () => {
+test('the side panel hides on Agents full chat routes and restores when leaving chat', async () => {
   const s = scenario()
   try {
     await flush()
@@ -269,66 +293,29 @@ test('the launcher opens the side panel in chat and the panel stays open across 
 
     Object.assign(s.route, { params: { name: 'agents' }, hash: '#/agents/scout/chat', fullPath: '/workspace#/agents/%73cout/chat' })
     await flush()
-    assert.equal(s.exposed.panelVisible.value, true)
-    assert.equal(s.host.children[0], assistant)
+    assert.equal(s.exposed.visible.value, false)
+    assert.equal(s.exposed.panelVisible.value, false)
+    assert.equal(s.exposed.launcherVisible.value, false)
+    assert.equal(s.overlay.sidePanelWidth, 0)
 
-    await s.exposed.collapse()
+    Object.assign(s.route, { params: { name: 'agents' }, hash: '#/agents/scout/config', fullPath: '/workspace#/agents/scout/config' })
     await flush()
     assert.equal(s.exposed.visible.value, true)
-    assert.equal(s.exposed.panelVisible.value, false)
-    assert.equal(s.overlay.sidePanelWidth, 0)
-    assert.equal(s.host.children[0], assistant, 'collapse keeps the conversation mounted')
-    assert.equal(assistant.overlayState.hidden, true)
-    s.exposed.returnToAssistant()
-    await flush()
+    assert.equal(s.exposed.panelVisible.value, true)
     assert.equal(s.host.children[0], assistant)
-    assert.equal(assistant.overlayState.hidden, false)
   } finally { s.cleanup() }
 })
 
-test('opening directly on the selected agent defers its overlay mount until the launcher is used', async () => {
+test('opening directly on the selected agent chat hides the overlay and defers mounting', async () => {
   const hash = '#/agents/scout/chat'
   const s = scenario({ initialRoute: { params: { name: 'agents' }, hash, fullPath: '/workspace' + hash } })
   try {
     await flush()
-    assert.equal(s.exposed.visible.value, true)
+    assert.equal(s.exposed.visible.value, false)
+    assert.equal(s.exposed.launcherVisible.value, false)
     assert.equal(s.exposed.panelVisible.value, false)
     assert.equal(s.host.children.length, 0)
     assert.equal(s.calls.bundles.length, 0)
-
-    s.exposed.returnToAssistant()
-    await flush()
-    assert.equal(s.exposed.panelVisible.value, true)
-    assert.equal(s.host.children.length, 1)
-    const assistant = s.host.children[0]
-
-    await s.exposed.collapse()
-    await flush()
-    assert.equal(s.exposed.panelVisible.value, false)
-    assert.equal(s.host.children[0], assistant)
-    assert.equal(assistant.overlayState.hidden, true)
-    assert.equal(s.calls.bundles.length, 1)
-  } finally { s.cleanup() }
-})
-
-test('closing the drawer dismisses its page-context preview', async () => {
-  const s = scenario()
-  try {
-    await flush()
-    s.exposed.returnToAssistant()
-    await flush()
-    s.exposed.assistantAction('context-preview')
-    assert.equal(s.exposed.contextPreviewOpen.value, true)
-
-    await s.exposed.collapse()
-    await flush()
-    assert.equal(s.exposed.panelVisible.value, false)
-    assert.equal(s.exposed.contextPreviewOpen.value, false)
-
-    s.exposed.returnToAssistant()
-    await flush()
-    assert.equal(s.exposed.panelVisible.value, true)
-    assert.equal(s.exposed.contextPreviewOpen.value, false)
   } finally { s.cleanup() }
 })
 
@@ -450,5 +437,38 @@ test('dashboard sends only after the current Agents chat has finished preparing'
     report(false)
     await flush()
     assert.equal(s.overlay.dashboardSubmit, null)
+  } finally { s.cleanup() }
+})
+
+test('askHandler drafts a new conversation, attaches resource only when followContext is on, and disables on unacknowledged draft', async () => {
+  const s = scenario()
+  try {
+    await flush()
+    assert.equal(s.overlay.askAgentAvailable, true)
+    const agent = s.host.children[0]
+    const service = { apiVersion: 'edges.railgrid.ai/v1alpha1', kind: 'Service', name: 'jellyfin', resource: 'services' }
+
+    // Unacknowledged event disables askAgentAvailable for this mount.
+    assert.equal(s.overlay.askHandler({ question: 'Why is jellyfin not ready?', resource: service, surface: 'row' }, { provider: 'edges' }), false)
+    await flush()
+    assert.equal(s.overlay.askAgentAvailable, false)
+
+    // Re-mount fresh element with listener that acknowledges.
+    s.overlay.selectedAgent = 'replacement'
+    await flush()
+    const freshAgent = s.host.children[0]
+    let drafted
+    freshAgent.addEventListener('railgrid-overlay-draft', event => {
+      drafted = event.detail
+      event.preventDefault()
+    })
+    assert.equal(s.overlay.askAgentAvailable, true)
+    s.overlay.followContext = false
+    assert.equal(s.overlay.askHandler({ question: 'Why is jellyfin not ready?', resource: service, surface: 'row' }, { provider: 'edges' }), true)
+    assert.deepEqual(drafted, { prompt: 'Why is jellyfin not ready?', newChat: true })
+    assert.equal(s.overlay.open, true)
+    s.overlay.followContext = true
+    assert.equal(s.overlay.askHandler({ question: 'Why is homelab disconnected?', resource: service, surface: 'header' }, { provider: 'edges' }), true)
+    assert.ok(s.host.children[0].overlayState)
   } finally { s.cleanup() }
 })

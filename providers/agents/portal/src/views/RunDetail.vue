@@ -111,7 +111,7 @@ const backRoute = computed<Route>(() => isEmbedded.value
   ? { kind: 'agent', name: props.embeddedAgent, tab: 'runs' }
   : { kind: 'menu', menu: 'activity' })
 const backHref = computed(() => hashFor(backRoute.value))
-const backLabel = computed(() => isEmbedded.value ? 'Runs' : 'Activity')
+const backLabel = computed(() => 'Runs')
 const globalRunHref = computed(() => hashFor({ kind: 'run', id: run.value?.id || props.runId }))
 const runFailurePhase = computed<RunFailurePhase | undefined>(() => {
   if (run.value?.phase === 'Failed') return 'failed'

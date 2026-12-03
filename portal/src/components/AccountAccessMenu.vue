@@ -120,12 +120,19 @@ let deferredTabClose: ReturnType<typeof setTimeout> | undefined
 const panelId = useId()
 
 const hasEmail = computed(() => !!(auth.user?.email?.trim() || auth.self?.email?.trim()))
-// The identifier an admin types to add this user. Static-token users have no
-// email, so without this they would have no way to tell anyone how to add them.
-const email = computed(() => auth.memberId || 'Authenticated user')
+// Show a human-readable name or email first; static-token users without either
+// see "Signed in with a token" while Copy still copies auth.memberId.
+const email = computed(() => {
+  const displayName = auth.self?.displayName?.trim()
+  if (displayName) return displayName
+  const userEmail = auth.user?.email?.trim() || auth.self?.email?.trim()
+  if (userEmail) return userEmail
+  if (auth.memberId) return 'Signed in with a token'
+  return 'Authenticated user'
+})
 const identityLabel = computed(() => {
   if (hasEmail.value) return 'Email'
-  if (auth.memberId) return 'Member ID'
+  if (auth.memberId) return 'Token'
   return 'Account'
 })
 const memberCopyScope = computed(() => [isOpen.value, auth.memberId] as const)
@@ -163,7 +170,7 @@ const contextRouteActive = computed(() => mcpActive.value || settingsActive.valu
 const orgLabel = computed(() => {
   const displayName = tenant.activeOrg?.displayName?.trim()
   if (displayName) return displayName
-  if (tenant.orgUUID) return `Organization ${tenant.orgUUID.slice(0, 8)}`
+  if (tenant.orgUUID) return 'Untitled organization'
   return 'Choose organization'
 })
 const orgDetail = computed(() => {
@@ -210,7 +217,7 @@ const developerWorkspaceState = computed<DeveloperWorkspaceState>(() => {
 })
 const developerWorkspaceName = computed(() => {
   const workspace = tenant.activeWorkspace
-  return workspace?.displayName?.trim() || workspace?.uuid || 'Workspace'
+  return workspace?.displayName?.trim() || 'Untitled workspace'
 })
 const developerAccessDisabledReason = computed<string | undefined>(() => {
   switch (developerWorkspaceState.value) {

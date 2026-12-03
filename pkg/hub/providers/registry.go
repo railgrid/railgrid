@@ -107,13 +107,15 @@ type Provider struct {
 	// runtime handle; the authenticated catalog API is the sole distribution
 	// boundary.
 	AssistantSkills []ProviderAssistantSkill
-	BuiltinRoute    string            // when set, portal renders this Vue route instead of loading /main.js
-	Children        []NavChild        // sub-nav entries surfaced indented under this provider
-	ResourceRoutes  []UIResourceRoute // resource-kind detail route templates surfaced in catalog API
-	catalogEntryUID string            // fences retained routes against entry recreation
-	Version         string            // CatalogEntry.spec.version (chart-declared)
-	APIExportPath   string            // kcp workspace path hosting the APIExport (e.g. root:railgrid:providers:cost)
-	APIExportName   string            // APIExport name (e.g. cost.providers.railgrid.ai)
+	BuiltinRoute    string                              // when set, portal renders this Vue route instead of loading /main.js
+	NavSection      string                              // portal nav placement: "work" (default) or "workspace"
+	Children        []NavChild                          // sub-nav entries surfaced indented under this provider
+	Commands        []providersv1alpha1.ProviderCommand // palette/composer commands declared on spec.serving.ui.commands
+	ResourceRoutes  []UIResourceRoute                   // resource-kind detail route templates surfaced in catalog API
+	catalogEntryUID string                              // fences retained routes against entry recreation
+	Version         string                              // CatalogEntry.spec.version (chart-declared)
+	APIExportPath   string                              // kcp workspace path hosting the APIExport (e.g. root:railgrid:providers:cost)
+	APIExportName   string                              // APIExport name (e.g. cost.providers.railgrid.ai)
 	// APIGroups are the API groups this provider SERVES, read by the catalog
 	// reconciler from spec.resources[].group on the provider's own APIExport
 	// (apis.kcp.io/v1alpha2, named APIExportName, in APIExportPath) — deduped
@@ -759,11 +761,24 @@ func cloneProviderAssistantSkills(in []ProviderAssistantSkill) []ProviderAssista
 	return out
 }
 
+func cloneProviderCommands(in []providersv1alpha1.ProviderCommand) []providersv1alpha1.ProviderCommand {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]providersv1alpha1.ProviderCommand, len(in))
+	for i, c := range in {
+		out[i] = c
+		out[i].Keywords = append([]string(nil), c.Keywords...)
+	}
+	return out
+}
+
 func cloneProvider(p Provider) Provider {
 	p.Requires = cloneProviderRequirements(p.Requires)
 	p.Export = p.Export.DeepCopy()
 	p.APIGroups = append([]string(nil), p.APIGroups...)
 	p.Children = append([]NavChild(nil), p.Children...)
+	p.Commands = cloneProviderCommands(p.Commands)
 	p.ResourceRoutes = append([]UIResourceRoute(nil), p.ResourceRoutes...)
 	p.HubAccess = append([]providersv1alpha1.ProviderHubAccess(nil), p.HubAccess...)
 	p.Actions = append([]ProviderAction(nil), p.Actions...)

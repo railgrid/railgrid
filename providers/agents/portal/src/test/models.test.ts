@@ -136,7 +136,7 @@ describe('combined Models page', () => {
     buttons[0].click()
     expect(load).toHaveBeenCalledOnce()
     expect(load).toHaveBeenCalledWith('credentials')
-    expect(!!element.querySelector('table[aria-label="Provider connections and harness identities"]')).toBe(hasSnapshot)
+    expect(!!element.querySelector('table[aria-label="AI accounts and harness identities"]')).toBe(hasSnapshot)
   })
 })
 
@@ -361,7 +361,7 @@ describe('models view on an empty workspace', () => {
     expect(el.querySelector('form.agents-model-create'), 'create form should render after the click').toBeTruthy()
     expect(el.querySelector('#model-provider')).toBeNull()
     expect(el.querySelector('#model-credential')).toBeNull()
-    expect(el.querySelector('a[href="#/create/model"]')?.textContent).toBe('Connect provider')
+    expect(el.querySelector('a[href="#/create/model"]')?.textContent).toBe('Add AI account')
   })
 
   it.each(harnessActionCredentialStates)('routes the Provider connections harness action with $label credentials', async ({ credentials }) => {
@@ -380,7 +380,7 @@ describe('models view on an empty workspace', () => {
     const api = stubApi({ catalog: () => Promise.resolve([]), usage: () => Promise.resolve(usageWithNulls) })
     const view = await mountVue(Models, { store: loadedStore(api, credentials), api, routeOwned: false, modelsTab: 'provider-connections' })
     if (credentials.some(item => item.provider === 'claude-code')) {
-      expect(view.element.querySelector('table[aria-label="Provider connections and harness identities"]')?.textContent).toContain('my-claude')
+      expect(view.element.querySelector('table[aria-label="AI accounts and harness identities"]')?.textContent).toContain('my-claude')
     }
 
     const action = providerConnectionsHeaderAction(view.element, 'Add harness identity')
@@ -405,7 +405,7 @@ describe('models view on an empty workspace', () => {
 
     view.element.querySelector<HTMLButtonElement>('.k-back-action')!.click()
     await settleVue()
-    expect(view.element.querySelector('table[aria-label="Provider connections and harness identities"]')).toBeTruthy()
+    expect(view.element.querySelector('table[aria-label="AI accounts and harness identities"]')).toBeTruthy()
     view.element.querySelector<HTMLButtonElement>('[aria-label="Add model to production"]')!.click()
     await settleVue()
 
@@ -446,7 +446,7 @@ describe('models view on an empty workspace', () => {
 
     el.querySelector<HTMLAnchorElement>('a[href="#/models/provider-connections"]')!.click()
     await settleVue()
-    const table = el.querySelector('table[aria-label="Provider connections and harness identities"]')!
+    const table = el.querySelector('table[aria-label="AI accounts and harness identities"]')!
     expect(table.textContent).toContain('Production')
     expect(table.textContent).toContain('Claude Code identity')
     expect(table.textContent).toContain('Codex identity')
@@ -852,7 +852,7 @@ describe('model management navigation', () => {
       '#/models', '#/models/provider-connections', '#/models/workspace-assistant', '#/models/usage',
     ])
     expect(view.element.querySelector('.k-model-collection')).toBeTruthy()
-    expect(view.element.querySelector('table[aria-label="Provider connections and harness identities"]')).toBeNull()
+    expect(view.element.querySelector('table[aria-label="AI accounts and harness identities"]')).toBeNull()
     expect(view.element.querySelector('#workspace-assistant-settings')).toBeNull()
     expect(view.element.querySelector('.k-model-usage')).toBeNull()
     expect(usage).not.toHaveBeenCalled()
@@ -864,12 +864,12 @@ describe('model management navigation', () => {
     }
     await open('#/models/provider-connections')
     expect(view.navigations.at(-1)).toEqual({ kind: 'menu', menu: 'models', modelsTab: 'provider-connections' })
-    expect(view.element.querySelector('table[aria-label="Provider connections and harness identities"]')?.textContent).toContain('Production')
+    expect(view.element.querySelector('table[aria-label="AI accounts and harness identities"]')?.textContent).toContain('Production')
     expect(view.element.querySelector('.k-model-collection')).toBeNull()
     expect(view.element.querySelector('.k-model-usage')).toBeNull()
     await open('#/models/workspace-assistant')
     expect(view.element.querySelector('#workspace-assistant-settings')).toBeTruthy()
-    expect(view.element.querySelector('table[aria-label="Provider connections and harness identities"]')).toBeNull()
+    expect(view.element.querySelector('table[aria-label="AI accounts and harness identities"]')).toBeNull()
     expect(view.element.querySelector('.k-model-usage')).toBeNull()
     await open('#/models/usage')
     expect(usage).toHaveBeenCalledTimes(1)
@@ -884,9 +884,9 @@ describe('model management navigation', () => {
     const store = makeStore(api)
     store.credentials.loaded = store.credentials.hasSnapshot = true
     const view = await mountVue(Models, { store, api, modelsTab: 'provider-connections' })
-    expect(view.element.textContent).toContain('Add provider access or a harness identity')
+    expect(view.element.textContent).toContain('Add an AI account or harness identity')
     expect(providerConnectionsHeaderAction(view.element, 'Add harness identity')).toBeTruthy()
-    expect([...view.element.querySelectorAll('button')].some(button => button.textContent?.includes('Connect provider'))).toBe(true)
+    expect([...view.element.querySelectorAll('button')].some(button => button.textContent?.includes('Add AI account'))).toBe(true)
     expect(view.element.querySelector('.k-model-usage')).toBeNull()
   })
 })
@@ -902,7 +902,7 @@ describe('provider connection table', () => {
     ]
     store.credentials.loaded = store.credentials.hasSnapshot = true
     const view = await mountVue(Models, { store, api, modelsTab: 'provider-connections' })
-    const rows = [...view.element.querySelectorAll('table[aria-label="Provider connections and harness identities"] tbody tr')]
+    const rows = [...view.element.querySelectorAll('table[aria-label="AI accounts and harness identities"] tbody tr')]
     const connectionA = rows.find(row => row.textContent?.includes('Connection A'))!
     const connectionB = rows.find(row => row.textContent?.includes('Connection B'))!
 
@@ -919,7 +919,7 @@ describe('provider connection table', () => {
     ]
     store.credentials.loaded = store.credentials.hasSnapshot = true
     const view = await mountVue(Models, { store, api, modelsTab: 'provider-connections' })
-    const connectionA = [...view.element.querySelectorAll('table[aria-label="Provider connections and harness identities"] tbody tr')]
+    const connectionA = [...view.element.querySelectorAll('table[aria-label="AI accounts and harness identities"] tbody tr')]
       .find(row => row.textContent?.includes('Connection A'))!
 
     expect(connectionA.querySelectorAll('td')[3]?.textContent?.trim()).toBe('0 models')
@@ -937,7 +937,7 @@ describe('provider connection table', () => {
     ]
     store.credentials.loaded = store.credentials.hasSnapshot = true
     const view = await mountVue(Models, { store, api, modelsTab: 'provider-connections' })
-    const table = view.element.querySelector('table[aria-label="Provider connections and harness identities"]')!
+    const table = view.element.querySelector('table[aria-label="AI accounts and harness identities"]')!
     const names = () => [...table.querySelectorAll('tbody tr')]
       .map(row => row.querySelector('.k-table__primary-value')?.textContent?.trim())
 
@@ -960,7 +960,7 @@ describe('provider connection table', () => {
     ]
     store.credentials.loaded = store.credentials.hasSnapshot = true
     const view = await mountVue(Models, { store, api, modelsTab: 'provider-connections' })
-    const table = view.element.querySelector('table[aria-label="Provider connections and harness identities"]')!
+    const table = view.element.querySelector('table[aria-label="AI accounts and harness identities"]')!
     expect(table).toBeTruthy()
     const headings = [...table.querySelectorAll('thead th')].map(cell => cell.textContent?.trim())
     expect(headings).toContain('Name')
@@ -980,10 +980,10 @@ describe('provider connection table', () => {
     expect(view.element.querySelector('#model-credential')).toBeNull()
     ;[...view.element.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === 'Cancel')!.click()
     await settleVue()
-    view.element.querySelector<HTMLButtonElement>('[aria-label="Edit provider connection Production"]')!.click()
+    view.element.querySelector<HTMLButtonElement>('[aria-label="Edit AI account Production"]')!.click()
     await settleVue()
-    expect(view.element.querySelector('.k-create-title')?.textContent).toBe('Edit provider connection')
-    expect(view.element.querySelector('.k-create-description')?.textContent).toBe('Update the connection name or provider settings.')
+    expect(view.element.querySelector('.k-create-title')?.textContent).toBe('Edit AI account')
+    expect(view.element.querySelector('.k-create-description')?.textContent).toBe('Update the AI account name or provider settings.')
   })
 
   it('keeps same-name API and harness entries distinct and uses each family’s edit/delete operation', async () => {
@@ -998,13 +998,13 @@ describe('provider connection table', () => {
       deleteCredential,
     })
     const view = await mountVue(Models, { store: loadedStore(api, [connection, harness]), api, modelsTab: 'provider-connections' })
-    const table = view.element.querySelector('table[aria-label="Provider connections and harness identities"]')!
+    const table = view.element.querySelector('table[aria-label="AI accounts and harness identities"]')!
 
     expect(table.querySelectorAll('tbody tr')).toHaveLength(2)
     expect([...table.querySelectorAll('tbody tr')].map(row => row.textContent).join(' ')).toContain('API connection')
     expect([...table.querySelectorAll('tbody tr')].map(row => row.textContent).join(' ')).toContain('Codex identity')
     expect(table.querySelector('[aria-label="Add model to shared"]')).toBeTruthy()
-    expect(table.querySelector('[aria-label="Edit provider connection shared"]')).toBeTruthy()
+    expect(table.querySelector('[aria-label="Edit AI account shared"]')).toBeTruthy()
     expect(table.querySelector('[aria-label="Delete provider connection shared"]')).toBeTruthy()
     expect(table.querySelector('[aria-label="Add model to shared harness identity"]')).toBeNull()
     expect(table.querySelector('[aria-label="Edit shared harness identity"]')).toBeTruthy()
@@ -1018,9 +1018,9 @@ describe('provider connection table', () => {
     view.element.querySelector<HTMLButtonElement>('.k-back-action')!.click()
     await settleVue()
 
-    view.element.querySelector<HTMLButtonElement>('[aria-label="Edit provider connection shared"]')!.click()
+    view.element.querySelector<HTMLButtonElement>('[aria-label="Edit AI account shared"]')!.click()
     await settleVue()
-    expect(view.element.querySelector('.k-create-title')?.textContent).toBe('Edit provider connection')
+    expect(view.element.querySelector('.k-create-title')?.textContent).toBe('Edit AI account')
     expect(view.element.querySelector('form[aria-label="Model configuration form"]')).toBeTruthy()
     view.element.querySelector<HTMLButtonElement>('.k-back-action')!.click()
     await settleVue()

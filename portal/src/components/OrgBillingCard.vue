@@ -17,7 +17,10 @@ import BillingPlanComparison from '@/components/BillingPlanComparison.vue'
 import { useTenantStore, type OrgBilling, type OrgBillingLimit, type OrgBillingPlan } from '@/stores/tenant'
 import { authSessionRevision } from '@/auth/token'
 import { useAuthStore } from '@/stores/auth'
+import { useAdminStore } from '@/stores/admin'
 import { allowancesPending, proposedLimits, clearBillingState, pendingCheckout, priceAvailable, savePendingCheckout, subscriptionActivated, workspaceBillingDraft, type WorkspaceBillingDraft } from '@/lib/billing-flow'
+
+const admin = useAdminStore()
 
 const props = defineProps<{
   orgName?: string
@@ -393,7 +396,7 @@ function retryHostedAction(): void {
           <span v-if="billing?.enabled && !billing.livemode" class="k-badge k-badge--muted k-badge--label">Test mode</span>
         </div>
         <p class="billing-description">
-          <template v-if="billing && !billing.installed">Metering is not installed on this hub; no limits apply.</template>
+          <template v-if="billing && !billing.installed">{{ admin.isAdmin === true ? 'Metering is not installed on this hub; no limits apply.' : 'No usage limits apply to this organization.' }}</template>
           <template v-else-if="managedByOperator">Your plan is assigned by a platform administrator.</template>
           <template v-else-if="billing?.subscription?.status && periodEnd">Current period ends <time :datetime="billing.subscription.currentPeriodEnd">{{ periodEnd }}</time><template v-if="billing.subscription.cancelAtPeriodEnd">; the organization then returns to {{ billing.defaultPlan }}</template>.</template>
           <template v-else-if="billing?.subscription?.status && billing.subscription.cancelAtPeriodEnd">The current period end is unavailable; the organization returns to {{ billing.defaultPlan }} when it ends.</template>

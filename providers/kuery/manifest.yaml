@@ -21,7 +21,7 @@ kind: CatalogEntry
 metadata:
   name: kuery
 spec:
-  displayName: "Kuery"
+  displayName: "Fleet search"
   description: "Fleet-wide object search, relationships, and impact analysis across connected edge clusters."
   vendor: "railgrid"
   version: "0.1.0"
@@ -134,6 +134,7 @@ spec:
       # railgrid-provider-kuery custom element never registers.
       url: "http://localhost:8084"
       indexPath: "/"
+      navSection: workspace
     backend:
       url: "http://localhost:8084"
       # /readyz, not /healthz: readiness reports whether this provider can

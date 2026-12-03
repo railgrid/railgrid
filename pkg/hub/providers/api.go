@@ -102,6 +102,9 @@ type providerDTO struct {
 	// Hub is what the provider asks of the hub itself. Absent when it asks
 	// nothing.
 	Hub *providerHubDTO `json:"hub,omitempty"`
+	// Consent is the hub-generated plain-language summary of what enabling
+	// this provider allows it to do.
+	Consent *ProviderConsentDTO `json:"consent,omitempty"`
 }
 
 // providerExportDTO is the provider's callable surface as the catalog API
@@ -149,10 +152,11 @@ type providerExportResourceDTO struct {
 
 // providerVerbDTO is one declared verb as the catalog API publishes it.
 type providerVerbDTO struct {
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-	Stream      bool   `json:"stream,omitempty"`
-	ReadOnly    bool   `json:"readOnly,omitempty"`
+	Name        string                                 `json:"name"`
+	Description string                                 `json:"description,omitempty"`
+	Stream      bool                                   `json:"stream,omitempty"`
+	ReadOnly    bool                                   `json:"readOnly,omitempty"`
+	Threads     *providersv1alpha1.ProviderVerbThreads `json:"threads,omitempty"`
 }
 
 // providerActionDTO is the stable portal-facing projection of a provider
@@ -197,9 +201,15 @@ type providerUIDTO struct {
 	// BuiltinRoute, when set, tells the portal to render the named Vue route
 	// inside its own SPA instead of loading /main.js as a custom element.
 	BuiltinRoute string `json:"builtinRoute,omitempty"`
+	// NavSection places this provider in the portal's Work or Workspace
+	// navigation section ("work" when absent).
+	NavSection string `json:"navSection,omitempty"`
 	// Children are sub-nav entries the portal renders indented under this
 	// provider in the side nav.
 	Children []navChildDTO `json:"children,omitempty"`
+	// Commands are action-oriented commands contributed to the command bar and
+	// composer `/` palettes.
+	Commands []providerCommandDTO `json:"commands,omitempty"`
 	// ResourceRoutes maps Kubernetes resource kinds owned/managed by this
 	// provider to provider-relative UI subPath templates.
 	ResourceRoutes []uiResourceRouteDTO `json:"resourceRoutes,omitempty"`
@@ -212,6 +222,17 @@ type providerUIDTO struct {
 	// provider: its bundle URL and pin are issued per load by
 	// POST /api/providers/{name}/ui-grant (ui_grant.go).
 	MainJSIntegrity string `json:"mainJSIntegrity,omitempty"`
+}
+
+type providerCommandDTO struct {
+	Name        string   `json:"name"`
+	Title       string   `json:"title"`
+	Description string   `json:"description,omitempty"`
+	Keywords    []string `json:"keywords,omitempty"`
+	SubPath     string   `json:"subPath,omitempty"`
+	Hash        string   `json:"hash,omitempty"`
+	AdminOnly   bool     `json:"adminOnly,omitempty"`
+	ForEach     string   `json:"forEach,omitempty"`
 }
 
 // providerBackendDTO is present exactly when the hub reverse-proxies
@@ -379,11 +400,20 @@ func listHandlerFunc(reg *Registry, owner *ListHandler) http.Handler {
 		owner.mu.RUnlock()
 		entries := reg.ListForOrg(tc.OrgUUID)
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+		byName := make(map[string]Provider, len(entries))
+		for _, p := range entries {
+			byName[p.Name] = p
+		}
+		resolveProvider := func(name string) (Provider, bool) {
+			p, ok := byName[name]
+			return p, ok
+		}
 
 		items := make([]providerDTO, 0, len(entries))
 		issuedAssetGrant := false
 		for _, p := range entries {
 			item, issued := PresentProviderForTenant(r.Context(), p, tc, uiGrants)
+			item.Consent = GenerateConsent(p, resolveProvider)
 			issuedAssetGrant = issuedAssetGrant || issued
 			items = append(items, item)
 		}
@@ -533,6 +563,7 @@ func exportDTO(p Provider) *providerExportDTO {
 				Description: verb.Description,
 				Stream:      verb.Stream,
 				ReadOnly:    verb.ReadOnly,
+				Threads:     verb.Threads.DeepCopy(),
 			})
 		}
 		for _, action := range resource.Actions {
@@ -567,10 +598,23 @@ func servingDTO(p Provider) *providerServingDTO {
 	if p.UIURL != nil || p.BuiltinRoute != "" {
 		ui := &providerUIDTO{
 			BuiltinRoute:    p.BuiltinRoute,
+			NavSection:      p.NavSection,
 			MainJSIntegrity: p.MainJSIntegrity,
 		}
 		for _, c := range p.Children {
 			ui.Children = append(ui.Children, navChildDTO(c))
+		}
+		for _, c := range p.Commands {
+			ui.Commands = append(ui.Commands, providerCommandDTO{
+				Name:        c.Name,
+				Title:       c.Title,
+				Description: c.Description,
+				Keywords:    append([]string(nil), c.Keywords...),
+				SubPath:     c.SubPath,
+				Hash:        c.Hash,
+				AdminOnly:   c.AdminOnly,
+				ForEach:     c.ForEach,
+			})
 		}
 		for _, rr := range p.ResourceRoutes {
 			ui.ResourceRoutes = append(ui.ResourceRoutes, uiResourceRouteDTO{

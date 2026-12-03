@@ -3,7 +3,8 @@ import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { ArrowLeft, ArrowRight, ChevronRight, Check, Copy, RefreshCw, Loader2, Puzzle, Server, Boxes, Building2, Rocket } from 'lucide-vue-next'
 import { useRouter } from 'vue-router'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
-import { useProvidersStore, type AcceptedClaim, type AcceptedComposition, type ProviderDTO, type ProviderSetupReview } from '@/stores/providers'
+import { useProvidersStore, type ProviderDTO } from '@/stores/providers'
+import { useProviderSetupRun } from '@/composables/useProviderSetupRun'
 import { useTenantStore } from '@/stores/tenant'
 import { useAuthStore } from '@/stores/auth'
 import { welcomeIdentity } from '@/lib/firstWelcome'
@@ -111,16 +112,11 @@ function back() { step.value = Math.max(0, step.value - 1) }
 const workspaceScope = computed(() => `${tenant.orgUUID ?? ''}/${tenant.workspaceUUID ?? ''}/${tenant.workspaceMode}`)
 // This is a local presentation preference, never an authorization decision.
 const welcomeUser = computed(() => welcomeIdentity(auth))
-const setupPending = ref(false)
-const setupProgress = ref('')
-const setupError = ref('')
 let setupRun: symbol | undefined
 
 function resetSetup() {
   setupRun = undefined
-  setupPending.value = false
-  setupProgress.value = ''
-  setupError.value = ''
+  setupRunController.reset()
 }
 watch([workspaceScope, welcomeUser, memberJourney, goal], resetSetup, { flush: 'sync' })
 onBeforeUnmount(resetSetup)
@@ -154,78 +150,38 @@ const setupBlocked = computed(() => {
   return ''
 })
 
-function setupReviewFor(provider: ProviderDTO): ProviderSetupReview {
-  return {
-    exportPath: provider.export?.path ?? '',
-    exportName: provider.export?.name ?? '',
-    requires: provider.requires,
-    hubAccess: provider.hub?.access,
-  }
-}
+const setupRunController = useProviderSetupRun({
+  isDataCurrent: () => setupDataCurrent.value,
+  isEnabled: (name) => providers.isEnabled(name),
+  isUsable: (name) => usableForSetup(name),
+  workspaceProvider: (name) => providers.workspaceProvider(name),
+  hasMissingDependencies: (provider) => providers.hasMissingDependencies(provider),
+  enable: (provider, claims, hubAccess, compositions, review) =>
+    providers.enable(provider, claims, hubAccess, compositions, review),
+  onFailure: () => providers.load(),
+})
+const setupPending = setupRunController.pending
+const setupProgress = setupRunController.progress
+const setupError = setupRunController.error
 
 async function runGuidedSetup() {
   if (memberJourney.value || exploring.value || setupPending.value || setupBlocked.value || !missingSetupProviders.value.length) return
-  const reviewed = missingSetupProviders.value.map(provider => ({ name: provider.name, review: setupReviewFor(provider) }))
   const destination = scopePath(`/providers/${goal.value}`)
   const operation = Symbol()
   setupRun = operation
-  setupPending.value = true
-  setupError.value = ''
-  // Telemetry: which check stopped the setup. A fixed label, never the
-  // message, which names Providers an organization may have registered.
-  let stage = 'stale'
   const setupGoal = goal.value
   trackEvent('guide_setup_started', { goal: setupGoal })
-  try {
-    for (const { name, review } of reviewed) {
-      if (setupRun !== operation) return
-      stage = 'stale'
-      if (!setupDataCurrent.value) throw new Error('Refresh Provider status and try again.')
-      if (providers.isEnabled(name)) continue
-      const provider = providers.workspaceProvider(name)
-      stage = 'access_changed'
-      if (!provider || JSON.stringify(setupReviewFor(provider)) !== JSON.stringify(review)) {
-        throw new Error('Requested access changed. Review the updated permissions and try again.')
-      }
-      stage = 'unavailable'
-      if (!provider.ready || providers.hasMissingDependencies(provider)) {
-        throw new Error(`${provider.displayName} or a required Provider is still unavailable. Refresh Provider status and try again.`)
-      }
-      setupProgress.value = `Enabling ${provider.displayName}…`
-      const claims: AcceptedClaim[] = []
-      const compositions: AcceptedComposition[] = []
-      for (const requirement of review.requires ?? []) {
-        for (const resource of requirement.resources) {
-          const claim = { group: requirement.group ?? '', resource: resource.name }
-          if (requirement.provider) compositions.push({ ...claim, provider: requirement.provider })
-          else claims.push(claim)
-        }
-      }
-      const hubAccess = (review.hubAccess ?? []).filter(access => access.scope === 'workspace')
-      stage = 'enable'
-      await providers.enable(provider, claims, hubAccess, compositions, review)
-      if (setupRun !== operation) return
-      stage = 'not_ready'
-      if (!setupDataCurrent.value || !usableForSetup(name)) {
-        throw new Error(`${provider.displayName} is still becoming available. Refresh Provider status to continue.`)
-      }
-    }
-    if (!setupReady.value) trackEvent('guide_setup_failed', { goal: setupGoal, stage: 'not_ready' })
-    if (setupReady.value) {
-      trackEvent('guide_setup_completed', { goal: setupGoal })
-      await router.push(destination)
-      if (setupRun === operation && router.currentRoute.value.path === destination) emit('dismiss')
-    }
-  } catch (error) {
-    if (setupRun !== operation) return
-    trackEvent('guide_setup_failed', { goal: setupGoal, stage })
-    setupError.value = error instanceof Error ? error.message : String(error)
-    await providers.load()
-  } finally {
-    if (setupRun === operation) {
-      setupPending.value = false
-      setupProgress.value = ''
-    }
+  const result = await setupRunController.run(missingSetupProviders.value, { actionVerb: 'Enabling' })
+  if (setupRun !== operation || result.cancelled) return
+  if (!result.ok) {
+    trackEvent('guide_setup_failed', { goal: setupGoal, stage: result.stage })
+    return
+  }
+  if (!setupReady.value) trackEvent('guide_setup_failed', { goal: setupGoal, stage: 'not_ready' })
+  if (setupReady.value) {
+    trackEvent('guide_setup_completed', { goal: setupGoal })
+    await router.push(destination)
+    if (setupRun === operation && router.currentRoute.value.path === destination) emit('dismiss')
   }
 }
 

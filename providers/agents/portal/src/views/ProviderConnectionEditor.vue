@@ -365,16 +365,16 @@ defineExpose({ cancel, locked })
 </script>
 
 <template>
-  <form class="k-create-surface k-create-surface--wide k-model-form agents-provider-connect agents-model-create" :aria-label="standaloneConnection ? 'Provider connection form' : 'Model configuration form'" novalidate :aria-busy="locked" @submit.prevent="modelStage || standaloneConnection ? connect() : discover()">
+  <form class="k-create-surface k-create-surface--wide k-model-form agents-provider-connect agents-model-create" :aria-label="standaloneConnection ? 'AI account form' : 'Model configuration form'" novalidate :aria-busy="locked" @submit.prevent="modelStage || standaloneConnection ? connect() : discover()">
     <div class="k-create-body">
       <section class="agents-provider-connect__section" aria-labelledby="provider-connect-heading">
-        <h2 id="provider-connect-heading" class="k-model-form-heading">Provider connection</h2>
+        <h2 id="provider-connect-heading" class="k-model-form-heading">AI account</h2>
         <template v-if="selectConnection && !credential">
-          <label v-if="connections.length" for="saved-provider-connection" class="k-model-form-field">Saved provider connection
-            <select id="saved-provider-connection" v-model="selectedConnection" class="k-input" :disabled="locked"><option value="" disabled>Select a provider connection</option><option v-for="item in connections" :key="item.name" :value="item.name">{{ item.displayName || item.name }} · {{ presetFor(item).label }}</option></select>
+          <label v-if="connections.length" for="saved-provider-connection" class="k-model-form-field">Saved AI account
+            <select id="saved-provider-connection" v-model="selectedConnection" class="k-input" :disabled="locked"><option value="" disabled>Select an AI account</option><option v-for="item in connections" :key="item.name" :value="item.name">{{ item.displayName || item.name }} · {{ presetFor(item).label }}</option></select>
           </label>
-          <p v-else class="k-model-form-hint">No saved provider connections yet. Connect a provider to add your first model.</p>
-          <p class="k-model-form-hint">Need another provider? <a class="agents-provider-connect__link" href="#/create/model" :aria-disabled="locked || undefined" @click="requestProvider">Connect provider</a></p>
+          <p v-else class="k-model-form-hint">No saved AI accounts yet. Add an AI account to add your first model.</p>
+          <p class="k-model-form-hint">Need another provider? <a class="agents-provider-connect__link" href="#/create/model" :aria-disabled="locked || undefined" @click="requestProvider">Add AI account</a></p>
         </template>
         <template v-if="editingDetails">
           <label class="k-model-form-field"><span id="agents-model-provider-label">Provider</span>
@@ -399,9 +399,9 @@ defineExpose({ cancel, locked })
           <span id="provider-workspace-help" class="k-model-form-hint">Leave blank for a workspace-scoped key. Otherwise, enter the workspace ID from Claude Console. Re-enter the key when changing its workspace.</span>
         </label>
       </section>
-      <label v-if="standaloneConnection || editingProviderConnection" for="provider-connection-name" class="k-model-form-field">Connection name (optional)
-        <input id="provider-connection-name" v-model="connectionLabel" class="k-input" :placeholder="suggestedName" :disabled="locked" maxlength="100" aria-label="Connection name (optional)" aria-describedby="provider-connection-name-help">
-        <span id="provider-connection-name-help" class="k-model-form-hint">This label identifies the saved provider credential.</span>
+      <label v-if="standaloneConnection || editingProviderConnection" for="provider-connection-name" class="k-model-form-field">AI account name (optional)
+        <input id="provider-connection-name" v-model="connectionLabel" class="k-input" :placeholder="suggestedName" :disabled="locked" maxlength="100" aria-label="AI account name (optional)" aria-describedby="provider-connection-name-help">
+        <span id="provider-connection-name-help" class="k-model-form-hint">This label identifies the saved AI account.</span>
       </label>
       <InlineNotification v-if="fieldError" id="provider-connection-error" tone="error" :message="fieldError" />
       <section v-if="modelStage" class="k-model-form-section" aria-labelledby="provider-model-heading">

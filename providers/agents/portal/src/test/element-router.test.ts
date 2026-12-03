@@ -148,7 +148,7 @@ describe('public Agents shell routing', () => {
     element.store!.dispatchEvent(new Event('change'))
     await settleVue()
     const nav = element.querySelector('[aria-label="Agents provider sections"]')!
-    expect([...nav.querySelectorAll('.k-tab__label')].map(text)).toEqual(['Agents', 'Activity', 'Setup'])
+    expect([...nav.querySelectorAll('.k-tab__label')].map(text)).toEqual(['Agents', 'Runs', 'Setup'])
     expect(text(nav.querySelector('[data-k-tab-id="activity"] .k-tab__count'))).toBe('1')
     nav.querySelector<HTMLButtonElement>('[data-k-tab-id="setup"]')!.click()
     await settleVue()
@@ -463,10 +463,10 @@ describe('public Agents shell routing', () => {
 
     expect(element.querySelector('[data-k-tab-id="setup"]')?.getAttribute('aria-current')).toBe('page')
     const modelTable = element.querySelector('table[aria-label="Models"]')!
-    const providerTable = element.querySelector('table[aria-label="Provider connections and harness identities"]')!
+    const providerTable = element.querySelector('table[aria-label="AI accounts and harness identities"]')!
     expect(modelTable.compareDocumentPosition(providerTable) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     await vi.waitFor(() => expect(text(modelTable)).toContain('OpenAI production'))
-    expect(text(modelTable)).toContain('Provider connection')
+    expect(text(modelTable)).toContain('AI account')
     await vi.waitFor(() => expect(text(providerTable)).toContain('Credential checked'))
     await chooseModelCreateAction(element, 'Add harness identity')
     await vi.waitFor(() => expect(location.hash).toBe('#/create/model/harness'))
@@ -503,7 +503,7 @@ describe('public Agents shell routing', () => {
       provider: 'codex',
       harnessSecret: { key: 'auth.json', value: '{"tokens":{"access_token":"a"}}' },
     }))
-    expect(element.querySelector('table[aria-label="Provider connections and harness identities"]')?.textContent).toContain(createdHarness.name)
+    expect(element.querySelector('table[aria-label="AI accounts and harness identities"]')?.textContent).toContain(createdHarness.name)
     expect(element.querySelector('[aria-label="Edit openai-production harness identity"]')).toBeTruthy()
     expect(element.querySelector('[aria-label="Add model to openai-production"]')).toBeNull()
 
@@ -1434,7 +1434,7 @@ describe('Models sub-tab shell routing', () => {
   it('restores model provider deep links and follows browser navigation to usage', async () => {
     const element = await mountShell('#/models/provider-connections')
     expect(element.route).toEqual({ kind: 'menu', menu: 'models', modelsTab: 'provider-connections' })
-    expect(element.querySelector('#provider-connections-title')?.textContent).toBe('Provider connections & harness identities')
+    expect(element.querySelector('#provider-connections-title')?.textContent).toBe('AI accounts & harness identities')
     history.pushState(null, '', '#/models/usage')
     window.dispatchEvent(new PopStateEvent('popstate'))
     await settleVue(6)
@@ -1445,13 +1445,13 @@ describe('Models sub-tab shell routing', () => {
 
   it('returns to Provider connections after canceling provider setup', async () => {
     const element = await mountShell('#/models/provider-connections')
-    await chooseModelCreateAction(element, 'Connect provider')
+    await chooseModelCreateAction(element, 'Add AI account')
     await settleVue(6)
     expect(location.hash).toBe('#/create/model')
     buttonWithText(element, 'Cancel').click()
     await settleVue(6)
     expect(location.hash).toBe('#/models/provider-connections')
-    expect(element.querySelector('#provider-connections-title')?.textContent).toBe('Provider connections & harness identities')
+    expect(element.querySelector('#provider-connections-title')?.textContent).toBe('AI accounts & harness identities')
   })
 
   it.each([
@@ -1538,7 +1538,7 @@ describe('Models sub-tab shell routing', () => {
     expect(store.credentials.data).toContainEqual(addedModel)
     stalledCredentialList.resolve([...saved])
 
-    await chooseModelCreateAction(element, 'Connect provider')
+    await chooseModelCreateAction(element, 'Add AI account')
     await settleVue(6)
     const stagingKey = element.querySelector<HTMLInputElement>('#model-credential')!
     stagingKey.value = 'second-key'

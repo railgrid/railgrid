@@ -32,7 +32,7 @@ export type MenuKey = 'agents' | 'skills' | 'activity' | 'connections' | 'webhoo
 export type ModelsTab = 'models' | 'provider-connections' | 'workspace-assistant' | 'usage'
 export const MODELS_TABS: { id: ModelsTab; label: string }[] = [
   { id: 'models', label: 'Models' },
-  { id: 'provider-connections', label: 'Provider connections' },
+  { id: 'provider-connections', label: 'AI accounts' },
   { id: 'workspace-assistant', label: 'Workspace assistant' },
   { id: 'usage', label: 'Usage & cost' },
 ]
@@ -47,7 +47,7 @@ const AGENT_TABS: AgentTab[] = ['chat', 'config', 'tools', 'automation', 'runs',
 
 export type Route =
   | { kind: 'menu'; menu: MenuKey; modelsTab?: ModelsTab; activityTab?: ActivityTab; assistantSettings?: true; returnAgent?: string }
-  | { kind: 'agent'; name: string; tab: AgentTab; runID?: string; threadID?: string; messageID?: string }
+  | { kind: 'agent'; name: string; tab: AgentTab; runID?: string; sessionID?: string; from?: 'threads'; draft?: string; threadID?: string; messageID?: string }
   | { kind: 'run'; id: string }
   | { kind: 'edit'; resource: EditResource; name: string }
   | { kind: 'create'; resource: CreateResource; type?: string; returnAgent?: string }
@@ -172,11 +172,23 @@ export function parseHash(hash = location.hash): Route {
     }
     const tab = normalizeTab(third)
     const params = new URLSearchParams(query)
-    const threadID = tab === 'chat' ? params.get('thread') : null
-    if (!isAgentThreadID(threadID)) return { kind: 'agent', name: decodePart(second), tab }
-    // A message in that thread to return to, e.g. after opening a citation.
-    const messageID = params.get('message')
-    return { kind: 'agent', name: decodePart(second), tab, threadID, ...(isAgentThreadID(messageID) ? { messageID } : {}) }
+    const from = params.get('from') === 'threads' ? 'threads' : undefined
+    const draft = params.get('draft') || undefined
+    const sessionID = (third === 'chat' && fourth && parts.length === 4) ? decodePart(fourth) : undefined
+    const rawThread = tab === 'chat' ? params.get('thread') : null
+    const threadID = isAgentThreadID(rawThread) ? rawThread : undefined
+    const rawMessage = threadID ? params.get('message') : null
+    const messageID = isAgentThreadID(rawMessage) ? rawMessage : undefined
+    return {
+      kind: 'agent',
+      name: decodePart(second),
+      tab,
+      ...(sessionID ? { sessionID } : {}),
+      ...(from ? { from } : {}),
+      ...(draft ? { draft } : {}),
+      ...(threadID ? { threadID } : {}),
+      ...(messageID ? { messageID } : {}),
+    }
   }
   if (head === 'connections' && second && third === 'edit' && parts.length === 3) {
     return { kind: 'edit', resource: 'connection', name: decodePart(second) }
@@ -209,10 +221,23 @@ export function parseHash(hash = location.hash): Route {
 
 export function hashFor(route: Route): string {
   switch (route.kind) {
-    case 'agent':
-      return route.tab === 'runs' && route.runID
-        ? `#/agents/${encodeURIComponent(route.name)}/runs/${encodeURIComponent(route.runID)}`
-        : `#/agents/${encodeURIComponent(route.name)}/${route.tab}${route.tab === 'chat' && route.threadID ? chatThreadQuery(route.threadID, route.messageID) : ''}`
+    case 'agent': {
+      if (route.tab === 'runs' && route.runID) {
+        return `#/agents/${encodeURIComponent(route.name)}/runs/${encodeURIComponent(route.runID)}`
+      }
+      const base = (route.tab === 'chat' && route.sessionID)
+        ? `#/agents/${encodeURIComponent(route.name)}/chat/${encodeURIComponent(route.sessionID)}`
+        : `#/agents/${encodeURIComponent(route.name)}/${route.tab}`
+      const params = new URLSearchParams()
+      if (route.from === 'threads') params.set('from', 'threads')
+      if (route.draft) params.set('draft', route.draft)
+      if (route.tab === 'chat' && route.threadID) {
+        params.set('thread', route.threadID)
+        if (route.messageID) params.set('message', route.messageID)
+      }
+      const q = params.toString()
+      return q ? `${base}?${q}` : base
+    }
     case 'run':
       return `#/activity/${encodeURIComponent(route.id)}`
     case 'edit':
@@ -279,11 +304,6 @@ export function routeForSubPath(subPath: string | undefined | null): MenuKey | n
   return MENUS.includes(segment as MenuKey) ? (segment as MenuKey) : null
 }
 
-function chatThreadQuery(threadID: string, messageID?: string): string {
-  const message = messageID ? `&message=${encodeURIComponent(messageID)}` : ''
-  return `?thread=${encodeURIComponent(threadID)}${message}`
-}
-
 /**
  * Resolve a host-supplied provider-relative subPath (e.g. "agents/foo/chat",
  * "connections/bar/edit", "activity/run-1") into a full Agents Route. Returns
@@ -307,6 +327,25 @@ export function questionRunForSubPath(subPath: string | undefined | null): Route
   if (!match) return null
   const id = decodePart(match[1])
   return /^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/.test(id) ? { kind: 'run', id } : null
+}
+
+/** Stable host path for Threads links into a specific agent conversation. */
+export function threadRouteForSubPath(subPath: string | undefined | null, search = ''): Route | null {
+  const match = /^\/?agents\/([^/]+)\/chat(?:\/([^/]+))?\/?$/.exec(subPath || '')
+  if (!match) return null
+  const name = decodePart(match[1])
+  const sessionID = match[2] ? decodePart(match[2]) : undefined
+  const params = new URLSearchParams(search)
+  const from = params.get('from') === 'threads' ? 'threads' : undefined
+  const draft = params.get('draft') || undefined
+  return {
+    kind: 'agent',
+    name,
+    tab: 'chat',
+    ...(sessionID ? { sessionID } : {}),
+    ...(from ? { from } : {}),
+    ...(draft ? { draft } : {}),
+  }
 }
 
 // activeMenu is which nav tab lights up for a route (detail pages keep their

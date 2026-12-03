@@ -25,7 +25,7 @@ data:
     metadata:
       name: kuery
     spec:
-      displayName: "Kuery"
+      displayName: "Fleet search"
       description: "Fleet-wide object search, relationships, and impact analysis across connected edge clusters."
       vendor: "railgrid"
       version: {{ .Chart.AppVersion | quote }}
@@ -91,6 +91,7 @@ data:
         ui:
           url: "http://{{ include "kuery.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}"
           indexPath: "/"
+          navSection: workspace
         backend:
           url: "http://{{ include "kuery.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}"
           # /readyz, not /healthz: readiness reports whether this provider can

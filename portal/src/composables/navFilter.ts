@@ -47,10 +47,10 @@ export function filteredNavChildren<T extends FilterableNavChild>(
 
 export function shouldHandleQuickSearchShortcut(
   event: { metaKey: boolean; ctrlKey: boolean; key: string; target: EventTarget | null },
-  options: { gettingStartedFocused: boolean; isVerticalDock: boolean; filterInputEl: EventTarget | null },
+  options: { gettingStartedFocused: boolean; isVerticalDock?: boolean; filterInputEl?: EventTarget | null },
 ): boolean {
   if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return false
-  if (options.gettingStartedFocused || !options.isVerticalDock) return false
+  if (options.gettingStartedFocused) return false
   const target = event.target as { tagName?: string; isContentEditable?: boolean } | null
   if (
     target

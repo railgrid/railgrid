@@ -13,12 +13,13 @@ const code = ts.transpileModule(compiled.content, { compilerOptions: {
 } }).outputText
 const { reactive, h, createRenderer, nextTick } = Vue
 
-function fixture() {
+function fixture({ isAdmin = false } = {}) {
   const calls = []
   const tenant = reactive({ orgUUID: 'org-a', fetchOrgBilling(org, signal) {
     return new Promise((resolve, reject) => calls.push({ org, signal, resolve, reject }))
   } })
   const auth = reactive({ user: { userId: 'alice' } })
+  const admin = reactive({ isAdmin })
   let session = 0
   const shell = { setup: (_, { slots }) => () => h('span', slots.default?.()) }
   const usage = { props: ['limits', 'usage', 'variant'], setup: props => () => h('div', { id: 'metrics', ...props }, JSON.stringify(props.usage)) }
@@ -27,6 +28,7 @@ function fixture() {
     'lucide-vue-next': { ArrowUpRight: shell, RefreshCw: shell },
     '@/auth/token': { authSessionRevision: () => session },
     '@/stores/auth': { useAuthStore: () => auth },
+    '@/stores/admin': { useAdminStore: () => admin },
     '@/stores/tenant': { useTenantStore: () => tenant },
     '@/composables/useScopedNavigation': { useScopedNavigation: () => ({ scopePath: path => `/${tenant.orgUUID}/workspace${path}` }) },
     '@/components/MeteringUsageList.vue': { default: usage },
@@ -134,9 +136,20 @@ test('initial errors and missing metering do not fabricate Free usage or an upgr
     button(s, 'Retry').props.onClick()
     s.calls[1].resolve({ ...billing(), installed: false })
     await flush()
-    assert.match(text(s.root), /Usage tracking is not configured/)
+    // Non-admins do not see a "not configured for this hub" tile at all.
+    assert.equal(text(s.root), '')
     assert.doesNotMatch(text(s.root), /Free plan usage|Upgrade plan/)
     assert.ok(!nodes(s.root).some(node => node.props?.id === 'metrics'))
+  } finally { s.unmount() }
+})
+
+test('hub admins see setup guidance when metering is not installed', async () => {
+  const s = fixture({ isAdmin: true })
+  try {
+    s.calls[0].resolve({ ...billing(), installed: false })
+    await flush()
+    assert.match(text(s.root), /Usage tracking isn't set up on this hub/)
+    assert.match(text(s.root), /Set up metering/)
   } finally { s.unmount() }
 })
 

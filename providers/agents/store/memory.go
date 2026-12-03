@@ -25,6 +25,7 @@ import (
 // is the fallback when no database URL is configured; production uses Postgres.
 type MemoryStore struct {
 	sessionModels      map[string]memorySessionModel
+	sessionReads       map[string]time.Time
 	mu                 sync.Mutex
 	messages           map[string][]Message       // key: scope|session
 	sessionTitles      map[string]sessionTitle    // key: scope|session
@@ -60,6 +61,7 @@ type memorySessionModel struct {
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
 		sessionModels:      map[string]memorySessionModel{},
+		sessionReads:       map[string]time.Time{},
 		messages:           map[string][]Message{},
 		sessionTitles:      map[string]sessionTitle{},
 		runs:               map[string]Run{},
@@ -906,6 +908,12 @@ func (m *MemoryStore) DeleteSession(_ context.Context, scope Scope, sessionID st
 	// The summary stands for messages that no longer exist; keeping it would
 	// replay a wiped conversation back into the model after "/new".
 	delete(m.sessionModels, sessionKey(scope, sessionID))
+	readPrefix := sessionKey(scope, sessionID) + "|"
+	for k := range m.sessionReads {
+		if strings.HasPrefix(k, readPrefix) {
+			delete(m.sessionReads, k)
+		}
+	}
 	for key, attachment := range m.agentAttachments {
 		if attachment.AgentName == scope.AgentName && attachment.SessionID == sessionID && hasPrefix(key, tenantKey(scope)+"|") {
 			delete(m.agentAttachments, key)

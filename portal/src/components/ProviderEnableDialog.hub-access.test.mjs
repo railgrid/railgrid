@@ -25,8 +25,12 @@ const portalRoot = path.resolve(new URL('../..', import.meta.url).pathname)
 // emitted events are recorded.
 async function loadDialog(props) {
   const source = await readFile(path.join(portalRoot, 'src/components/ProviderEnableDialog.vue'), 'utf8')
+  const reviewSource = await readFile(path.join(portalRoot, 'src/lib/providerAccessReview.ts'), 'utf8')
   const script = source.match(/<script setup[^>]*>([\s\S]*?)<\/script>/)?.[1]
   assert.ok(script, 'ProviderEnableDialog.vue should contain a setup script')
+  const reviewBody = reviewSource
+    .replace(/^import[\s\S]*?from ['"][^'"]+['"]\n/gm, '')
+    .replace(/\bexport\s+(?=(?:interface|type|const|function)\b)/g, '')
   const body = script.replace(/^import[\s\S]*?from ['"][^'"]+['"]\n/gm, '')
   const harness = `
 const ref = (value) => ({ value })
@@ -41,6 +45,7 @@ const emitted = []
 const __props = ${JSON.stringify(props)}
 const defineProps = () => __props
 const defineEmits = () => (...args) => emitted.push(args)
+${reviewBody}
 ${body}
 export { acceptedHub, canAcceptHub, hubLabel, onConfirm, toggleHub, emitted }
 `

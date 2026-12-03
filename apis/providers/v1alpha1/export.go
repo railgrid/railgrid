@@ -105,12 +105,36 @@ func ValidateProviderExportResource(resource ProviderExportResource) error {
 		seen[name] = struct{}{}
 		return nil
 	}
+	verbsByName := make(map[string]struct{}, len(resource.Verbs))
+	threadSources := 0
 	for i, verb := range resource.Verbs {
 		if err := ValidateProviderVerb(verb); err != nil {
 			return fmt.Errorf("verbs[%d] (%s): %w", i, verb.Name, err)
 		}
 		if err := claim(verb.Name, "verb"); err != nil {
 			return err
+		}
+		verbsByName[verb.Name] = struct{}{}
+		if verb.Threads != nil && verb.Threads.Source {
+			threadSources++
+			if threadSources > 1 {
+				return fmt.Errorf("verbs[%d] (%s): at most one threads.source verb may be declared per resource", i, verb.Name)
+			}
+		}
+	}
+	for i, verb := range resource.Verbs {
+		if verb.Threads == nil {
+			continue
+		}
+		if verb.Threads.ResolveVerb != "" {
+			if _, ok := verbsByName[verb.Threads.ResolveVerb]; !ok {
+				return fmt.Errorf("verbs[%d] (%s): threads.resolveVerb %q is not declared on resource %q", i, verb.Name, verb.Threads.ResolveVerb, resource.Name)
+			}
+		}
+		if verb.Threads.ReadVerb != "" {
+			if _, ok := verbsByName[verb.Threads.ReadVerb]; !ok {
+				return fmt.Errorf("verbs[%d] (%s): threads.readVerb %q is not declared on resource %q", i, verb.Name, verb.Threads.ReadVerb, resource.Name)
+			}
 		}
 	}
 	for i, action := range resource.Actions {
@@ -135,6 +159,14 @@ func ValidateProviderVerb(verb ProviderVerb) error {
 	}
 	if strings.ContainsAny(verb.Description, "\r\n\x00") {
 		return fmt.Errorf("description contains prohibited characters")
+	}
+	if verb.Threads != nil {
+		if verb.Threads.Source && !verb.ReadOnly {
+			return fmt.Errorf("threads.source is allowed only on a readOnly verb")
+		}
+		if !verb.Threads.Source && (verb.Threads.ResolveVerb != "" || verb.Threads.ReadVerb != "") {
+			return fmt.Errorf("threads.resolveVerb and threads.readVerb require threads.source")
+		}
 	}
 	return nil
 }

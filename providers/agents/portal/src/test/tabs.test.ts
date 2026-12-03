@@ -19,7 +19,7 @@ describe('PortalKit tabs contract', () => {
   it('renders accessible Vue tabs and reports selection to its owner', async () => {
     const selections: string[] = []
     const mounted = await mountVue(Tabs, {
-      tabs: [{ id: 'agents', label: 'Agents', icon: Bot, count: 2 }, { id: 'activity', label: 'Activity' }],
+      tabs: [{ id: 'agents', label: 'Agents', icon: Bot, count: 2 }, { id: 'activity', label: 'Runs' }],
       active: 'agents',
       ariaLabel: 'Provider sections',
       onSelect: (id: string) => selections.push(id),

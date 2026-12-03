@@ -33,8 +33,10 @@ import {
   type ResourceRefreshMode,
   type ServiceDeletions,
 } from './refresh'
+import { buildServicesListAgentContext } from './agentContext'
+import type { RailgridContext } from './types'
 
-const props = defineProps<{ selectedName?: string | null; deletions?: ServiceDeletions; agentThreadReturn?: AgentThreadReturn }>()
+const props = defineProps<{ selectedName?: string | null; deletions?: ServiceDeletions; ctx?: RailgridContext | null; agentThreadReturn?: AgentThreadReturn }>()
 const deletions = props.deletions ?? createServiceDeletions()
 const emit = defineEmits<{
   navigate: [name: string | null, options?: { replace?: boolean }]
@@ -541,9 +543,26 @@ onDeactivated(() => {
 })
 onUnmounted(() => {
   stopped = true
+  viewActive = false
   serviceRefresh.stop()
   poller.stop()
+  props.ctx?.publishAgentContext?.(null)
 })
+
+const servicesContextActive = ref(true)
+onActivated(() => { servicesContextActive.value = true })
+onDeactivated(() => { servicesContextActive.value = false })
+watch(
+  [servicesContextActive, () => props.ctx, () => props.selectedName, loaded, error, () => services.value.length],
+  ([active, ctx, selectedName, isLoaded, readError, count]) => {
+    if (!active || (selectedName !== undefined && selectedName !== null) || !isLoaded || readError) {
+      ctx?.publishAgentContext?.(null)
+      return
+    }
+    ctx?.publishAgentContext?.(buildServicesListAgentContext(count))
+  },
+  { immediate: true, flush: 'post' },
+)
 
 function serviceRowAriaLabel(row: Record<string, unknown>): string {
   return `Open service ${String(row.name)}`

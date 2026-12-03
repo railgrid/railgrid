@@ -221,7 +221,7 @@ onUnmounted(() => {
   <section class="page">
     <header class="page-head">
       <div>
-        <h2 ref="pageTitle" class="page-title" tabindex="-1">Connections</h2>
+        <h2 ref="pageTitle" class="page-title" tabindex="-1">Git connections</h2>
         <p class="page-meta">A connection binds your workspace to a git account. Repositories are created under it.</p>
       </div>
       <div v-if="!showFirstRun" class="code-form-actions">

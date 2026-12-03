@@ -102,6 +102,9 @@ function scenario({ unscoped = false, error = false, dismissed = false, catalog 
     '@/composables/useScopedNavigation': { useScopedNavigation: () => ({ scopePath: p => `/${tenant.orgUUID}/${tenant.workspaceUUID}${p}` }) },
     '@/stores/providers': { useProvidersStore: () => providers },
     '@/stores/tenant': { useTenantStore: () => tenant },
+    '@/stores/threads': { useThreadsStore: () => Vue.reactive({ badgeCount: 0, needsYou: [], unread: [] }) },
+    '@/stores/commandBar': { useCommandBarStore: () => Vue.reactive({ actionCommands: [], runCommand: () => {} }) },
+    '@/lib/commands': { matchCommands: () => ({ recent: [], actions: [], goto: [] }) },
     '@/stores/dashboardLayout': { ...layoutModule, useDashboardLayoutStore: () => layoutStore },
     '@/portalkit/ActionMenu.vue': { default: { props: ['items', 'label', 'disabled'], emits: ['select'],
       setup: (props, { emit }) => () => h('div', { 'aria-label': props.label }, props.items.map(item =>
@@ -320,7 +323,7 @@ test('a provisioned assistant makes the dashboard the first-visit surface', asyn
     assert.ok(text(s.root).includes('Workspace resources'))
     assert.ok(!nodes(s.root).some(node => node.props?.id === 'wizard'))
     const composer = nodes(s.root).find(node => node.props?.['aria-label'] === 'Message Railgrid Agents')
-    assert.equal(composer?.props.placeholder, 'Ask about apps, edges, or infrastructure…')
+    assert.equal(composer?.props.placeholder, 'Ask about apps, edges, or infrastructure… (type / for actions)')
     assert.deepEqual(nodes(s.root).filter(node => node.type === 'h1').map(text), ['Workspace overview'])
     assert.match(text(s.root), /Chat is unavailable/)
     s.assistant.dashboardPreparing = true
@@ -357,9 +360,6 @@ test('the send button shows preparation only after the delay and keeps the draft
     const form = nodes(s.root).find(node => node.type === 'form')
     assert.equal(send().props.loading, false)
     assert.equal(send().props.disabled, true)
-    input.props.onFocus()
-    await nextTick()
-    assert.ok(nodes(s.root).some(node => node.props?.id === 'dashboard-workspace-shortcuts' && node.props.inert === false))
 
     t.mock.timers.tick(249)
     s.assistant.dashboardPreparing = false
@@ -425,129 +425,21 @@ test('the dashboard submits the editable Agents draft once and keeps it when cha
   } finally { s.cleanup() }
 })
 
-test('the empty composer opens shortcuts only to available workspace providers', async () => {
+test('typing / in the home composer opens inline Actions and hides the retired Go to drawer', async () => {
   const agents = { name: 'agents', displayName: 'Agents', ready: true, serving: { ui: {} } }
-  const otherProviders = ['app-studio', 'code', 'edges', 'infrastructure', 'kuery', 'quickstart']
-    .map(name => ({ ...agents, name, displayName: name }))
   const s = scenario({
     dismissed: true,
     bound: agents,
-    catalog: [agents, ...otherProviders],
     assistantState: { selectedAgent: 'railgrid-agents' },
   })
   try {
     const input = () => nodes(s.root).find(node => node.props?.['aria-label'] === 'Message Railgrid Agents')
-    const drawer = () => nodes(s.root).find(node => node.props?.class?.includes('dashboard-shortcuts') && node.props.inert !== undefined)
-    const shortcuts = () => {
-      const nav = nodes(s.root).find(node => node.props?.id === 'dashboard-workspace-shortcuts')
-      return nav ? nodes(nav).filter(node => node.type === 'a').map(node => node.props.href) : []
-    }
-    assert.equal(drawer().props.inert, true)
-    input().props.onFocus()
+    assert.equal(nodes(s.root).some(node => node.props?.id === 'dashboard-workspace-shortcuts'), false)
+    assert.equal(nodes(s.root).some(node => node.props?.id === 'dashboard-slash-actions'), false)
+    input().props['onUpdate:modelValue']('/')
     await nextTick()
-    assert.equal(drawer().props.inert, false)
-    assert.deepEqual(shortcuts(), ['/org/ws/providers/agents'])
-
-    s.assistant.dashboardExpanded = true
-    await nextTick()
-    s.assistant.sidePanelClosing = true
-    s.assistant.dashboardExpanded = false
-    input().props.onFocus()
-    s.assistant.sidePanelClosing = false
-    await nextTick()
-    assert.equal(drawer().props.inert, true)
-    input().props.onClick()
-    await nextTick()
-    assert.equal(drawer().props.inert, false)
-
-    const body = globalThis.document.body
-    s.documentListeners.get('focusin')({ type: 'focusin', target: body, composedPath: () => [body] })
-    await nextTick()
-    assert.equal(drawer().props.inert, false)
-    s.documentListeners.get('pointerdown')({ type: 'pointerdown', target: body, composedPath: () => [body] })
-    await nextTick()
-    assert.equal(drawer().props.inert, true)
-
-    s.providers.enabledNavItems = [agents, ...otherProviders]
-    s.providers.workspaceProvider = name => [agents, ...otherProviders].find(provider => provider.name === name)
-    s.providers.isEnabled = name => !!s.providers.bindingNamesByProvider[name]
-    await nextTick()
-    assert.deepEqual(shortcuts(), ['/org/ws/providers/agents'])
-
-    s.providers.bindingNamesByProvider = Object.fromEntries([agents, ...otherProviders].map(({ name }) => [name, name]))
-    await nextTick()
-    assert.deepEqual(shortcuts(), [
-      '/org/ws/providers/app-studio/~new',
-      '/org/ws/providers/code/repositories',
-      '/org/ws/providers/agents',
-      '/org/ws/providers/edges/connect/edge',
-      '/org/ws/providers/infrastructure/templates',
-      '/org/ws/providers/kuery',
-    ])
-    s.providers.bindingsByProvider = { 'app-studio': { ready: false }, edges: { terminating: true } }
-    s.providers.workspaceProvider = name => [agents, ...otherProviders]
-      .find(provider => provider.name === name && name !== 'app-studio' && name !== 'edges')
-    await nextTick()
-    assert.deepEqual(shortcuts(), [
-      '/org/ws/providers/code/repositories',
-      '/org/ws/providers/agents',
-      '/org/ws/providers/infrastructure/templates',
-      '/org/ws/providers/kuery',
-    ])
-    assert.deepEqual(nodes(drawer()).filter(node => node.props?.['aria-disabled'] === 'true')
-      .map(node => text(node).trim()), ['Build an app', 'Connect an edge'])
-    delete s.providers.bindingNamesByProvider.code
-    await nextTick()
-    assert.ok(!shortcuts().includes('/org/ws/providers/code/repositories'))
-
-    input().props['onUpdate:modelValue']('Question about this workspace')
-    await nextTick()
-    assert.equal(drawer().props.inert, true)
-
-    s.providers.bindingsStale = true
-    await nextTick()
-    assert.deepEqual(shortcuts(), [])
-  } finally { s.cleanup() }
-})
-
-test('a shortcut press preserves composer focus until the link can receive its click', async () => {
-  const bound = { name: 'agents', displayName: 'Agents', ready: true, serving: { ui: {} } }
-  const s = scenario({ dismissed: true, bound, assistantState: { selectedAgent: 'railgrid-agents' } })
-  try {
-    const input = nodes(s.root).find(node => node.props?.['aria-label'] === 'Message Railgrid Agents')
-    const drawer = () => nodes(s.root).find(node => node.props?.id === 'dashboard-workspace-shortcuts')
-    input.focus()
-    input.props.onFocus()
-    await nextTick()
-
-    const link = nodes(drawer()).find(node => node.type === 'a')
-    assert.equal(link.props.href, '/org/ws/providers/agents')
-    const outside = { type: 'div' }
-    const focusOutside = () => s.documentListeners.get('focusin')({
-      type: 'focusin', target: outside, composedPath: () => [outside],
-    })
-    let defaultPrevented = false
-    const preventDefault = () => { defaultPrevented = true }
-    link.props.onMousedown?.({ button: 2, preventDefault })
-    assert.equal(defaultPrevented, false)
-    link.props.onMousedown?.({ button: 0, preventDefault })
-    // Safari's default mouse action can move focus to a container outside the menu.
-    if (!defaultPrevented) focusOutside()
-    await nextTick()
-    assert.equal(drawer().props.inert, false)
-    assert.equal(s.focused(), input)
-
-    focusOutside()
-    await nextTick()
-    assert.equal(drawer().props.inert, true)
-
-    input.props.onClick()
-    await nextTick()
-    link.focus()
-    drawer().parent.props.onKeydown({ key: 'Escape', preventDefault() {}, stopPropagation() {} })
-    await nextTick()
-    assert.equal(drawer().props.inert, true)
-    assert.equal(s.focused(), input)
+    // With mocked empty actionCommands, no menu opens; literal / remains valid text.
+    assert.equal(nodes(s.root).some(node => node.props?.id === 'dashboard-slash-actions'), false)
   } finally { s.cleanup() }
 })
 

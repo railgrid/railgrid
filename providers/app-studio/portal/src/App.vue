@@ -2323,7 +2323,7 @@ watch(isProviderConnectionsRoute, (active, previous) => {
   llmProviderDetourActive.value = false
   llmProviderDetourReturnRoute.value = ''
 })
-const llmCreateReturnLabel = computed(() => modelsReturnRoute.value === CREATE_PROJECT_ROUTE ? 'Workspace setup' : modelsReturnRoute.value === MODEL_PROVIDER_CONNECTIONS_ROUTE ? 'Provider connections' : 'Models')
+const llmCreateReturnLabel = computed(() => modelsReturnRoute.value === CREATE_PROJECT_ROUTE ? 'Workspace setup' : modelsReturnRoute.value === MODEL_PROVIDER_CONNECTIONS_ROUTE ? 'AI accounts' : 'Models')
 const projectRouteLoading = computed(() => Boolean(
   projectOpenLoading.value ||
   (
@@ -2550,11 +2550,11 @@ const threadNavigationDisabled = computed(() => conversationInteractionBusy.valu
 const threadActionsDisabled = computed(() => threadNavigationDisabled.value || messageStreaming.value)
 const settingsProject = computed(() => (isAppStudioLandingRoute.value ? null : selected.value))
 const settingsTitle = computed(() => (
-  isCreateModelRoute.value ? 'New model' : isModelUsageRoute.value ? 'Usage & cost' : isProviderConnectionsRoute.value ? 'Provider connections' : settingsProject.value ? 'Project settings' : 'Models'
+  isCreateModelRoute.value ? 'New model' : isModelUsageRoute.value ? 'Usage & cost' : isProviderConnectionsRoute.value ? 'AI accounts' : settingsProject.value ? 'Project settings' : 'Models'
 ))
 const settingsDescription = computed(() => {
-  if (isCreateModelRoute.value) return 'Configure the model credentials App Studio uses when creating and chatting in projects.'
-  if (isProviderConnectionsRoute.value) return 'Save provider credentials once and reuse them across model configurations.'
+  if (isCreateModelRoute.value) return 'Configure the models App Studio uses when creating and chatting in projects.'
+  if (isProviderConnectionsRoute.value) return 'Save AI accounts once and reuse them across model configurations.'
   if (settingsProject.value) return 'Update this project and manage its development preview access.'
   return 'Configure the model credentials App Studio uses when creating and chatting in projects.'
 })

@@ -59,6 +59,10 @@ spec:
           - name: k8s
             description: "Proxy the Kubernetes API of the edge through its tunnel."
             stream: true
+            consent:
+              summary: "Use the Kubernetes API of connected clusters"
+              label: "Kubernetes API"
+              sensitive: true
           - name: ssh
             description: "Open an SSH session to the edge through its tunnel."
             stream: true
@@ -75,6 +79,10 @@ spec:
           - name: k8s
             description: "Proxy the Kubernetes API of the edge through its tunnel."
             stream: true
+            consent:
+              summary: "Use the Kubernetes API of connected clusters"
+              label: "Kubernetes API"
+              sensitive: true
           - name: ssh
             description: "Open an SSH session to the edge through its tunnel."
             stream: true
@@ -101,6 +109,10 @@ spec:
           - name: proxy
             description: "Proxy HTTP to a Service published from an edge."
             stream: true
+            consent:
+              summary: "Reach services published from connected edges"
+              label: "HTTP proxy"
+              sensitive: true
           - name: mcp
             description: "Reach a published Service's MCP endpoint."
             stream: true
@@ -184,6 +196,7 @@ spec:
       # in-cluster Service DNS name.
       url: "http://localhost:8088"
       indexPath: "/"
+      navSection: workspace
       # Sidebar sub-nav under the edges provider. The parent item routes to the
       # edges fleet (/providers/edges); "Workloads" routes to /providers/edges/
       # workloads, which the micro-frontend reads off subPath to render its
@@ -193,6 +206,22 @@ spec:
           builtinRoute: workloads
         - displayName: Services
           builtinRoute: services
+      commands:
+        - name: connect-edge
+          title: Connect edge
+          description: Register a Kubernetes cluster or Linux server
+          keywords: [cluster, server, node]
+          subPath: connect/edge
+        - name: add-service
+          title: Add service
+          description: Expose a local service over MCP
+          keywords: [mcp, endpoint]
+          subPath: create/service
+        - name: deploy-workload
+          title: Deploy workload
+          description: Run a container workload on an edge
+          keywords: [container, pod]
+          subPath: deploy/workload/manual
       resourceRoutes:
         - resource: kubernetesclusters
           pathTemplate: "edges/kubernetes/{name}"

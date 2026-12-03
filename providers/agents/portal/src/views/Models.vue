@@ -257,8 +257,8 @@ const showFirstRun = computed(() => credentials.value.hasSnapshot && !modelRows.
 const showFirstModel = computed(() => credentials.value.hasSnapshot && !modelRows.value.length
   && providerConnections.value.length > 0)
 const createActions: readonly ActionMenuItem[] = [
-  { id: 'model', label: 'Add model', description: 'Use a saved provider connection' },
-  { id: 'provider', label: 'Connect provider', description: 'Save API access for models' },
+  { id: 'model', label: 'Add model', description: 'Use a saved AI account' },
+  { id: 'provider', label: 'Add AI account', description: 'Save API access for models' },
   { id: 'harness', label: 'Add harness identity', description: 'Set up a coding harness on an edge machine', separatorBefore: true },
 ]
 const editorIsHarness = computed(() => editingCredential.value
@@ -266,12 +266,12 @@ const editorIsHarness = computed(() => editingCredential.value
   : editorFamily.value === 'harness')
 const editorTitle = computed(() => editorIsHarness.value
   ? editingCredential.value ? 'Edit harness identity' : 'Add harness identity'
-  : editingCredential.value?.isConnection ? 'Edit provider connection' : editingCredential.value ? 'Edit model' : initialConnection.value || selectingConnection.value ? 'Add model' : 'Connect provider')
+  : editingCredential.value?.isConnection ? 'Edit AI account' : editingCredential.value ? 'Edit model' : initialConnection.value || selectingConnection.value ? 'Add model' : 'Add AI account')
 const editorDescription = computed(() => editorIsHarness.value
   ? 'The login a coding harness on an edge runs as.'
-  : editingCredential.value?.isConnection ? 'Update the connection name or provider settings.'
+  : editingCredential.value?.isConnection ? 'Update the AI account name or provider settings.'
     : editingCredential.value ? 'Update the display name or choose a different model.'
-      : selectingConnection.value || initialConnection.value ? 'Choose a saved provider connection and the model to add.' : 'Connect a provider once, then add models using its saved key.')
+      : selectingConnection.value || initialConnection.value ? 'Choose a saved AI account and the model to add.' : 'Add an AI account once, then add models using its saved key.')
 function invalidateProbe(name: string, connection = false): void {
   const key = credentialStateKey(name, connection)
   probeGenerations.set(key, (probeGenerations.get(key) || 0) + 1)
@@ -515,7 +515,7 @@ async function renameModel(displayName: string): Promise<void> {
     }
     if (!authorityIsCurrent(authority) || fence.createSession !== props.createSession) return
     cancelEditorAfterSave()
-    toast('ok', credential.isConnection ? 'Provider connection name updated.' : 'Model display name updated.')
+    toast('ok', credential.isConnection ? 'AI account name updated.' : 'Model display name updated.')
   } catch (error) {
     if (authorityIsCurrent(authority) && fence.createSession === props.createSession) {
       saveError.value = (error as Error).message
@@ -659,31 +659,31 @@ defineExpose({ loadCatalog, loadUsage: () => usagePanel.value?.loadUsage() })
       </FirstRunGuide>
       <template v-else-if="modelView && credentials.hasSnapshot && !showFirstRun && !modelRows.length">
         <div v-if="setupNavigation" class="k-card agents-models-empty"><h3>No models configured</h3><p>Connect a provider to add a model your agents can use.</p></div>
-        <FirstRunGuide v-else title="No models configured" description="Connect a provider to add a model your agents can use." primary-label="Connect provider" :steps="[]" @primary="openProvider">
+        <FirstRunGuide v-else title="No models configured" description="Add an AI account to add a model your agents can use." primary-label="Add AI account" :steps="[]" @primary="openProvider">
           <template #icon><Cpu :stroke-width="1.75" aria-hidden="true" /></template>
         </FirstRunGuide>
       </template>
       <section v-if="connectionView" class="k-resource-page k-resource-page--collection" :class="{ 'agents-model-providers': setupNavigation }" aria-labelledby="provider-connections-title">
         <header class="k-resource-page__header">
           <div class="k-resource-page__heading">
-            <h3 id="provider-connections-title" ref="providerConnectionsHeading" tabindex="-1" class="k-resource-page__title">{{ setupNavigation ? 'Provider connections & harness identities' : 'Provider connections' }}</h3>
-            <p class="k-resource-page__subtitle">A provider connection can be used by multiple models. Harness identities are separate logins for coding agents.</p>
+            <h3 id="provider-connections-title" ref="providerConnectionsHeading" tabindex="-1" class="k-resource-page__title">{{ setupNavigation ? 'AI accounts & harness identities' : 'AI accounts' }}</h3>
+            <p class="k-resource-page__subtitle">An AI account can be used by multiple models. Harness identities are separate logins for coding agents.</p>
           </div>
           <div v-if="!setupNavigation" class="k-resource-page__header-side">
             <div class="k-resource-page__actions">
               <button type="button" class="k-btn k-btn--ghost secondary" @click="beginHarness"><Plus :stroke-width="1.75" aria-hidden="true" /> Add harness identity</button>
-              <button type="button" class="k-btn k-btn--primary" @click="openProvider"><Plus :stroke-width="1.75" aria-hidden="true" /> Connect provider</button>
+              <button type="button" class="k-btn k-btn--primary" @click="openProvider"><Plus :stroke-width="1.75" aria-hidden="true" /> Add AI account</button>
             </div>
           </div>
         </header>
         <div v-if="!setupNavigation && showProviderFirstRun && credentials.error" ref="credentialsWarning"><InlineNotification tone="warning" :message="`Showing the last successful results. ${credentials.error}`" action-label="Retry" action-busy-label="Retrying…" :action-busy="credentials.loading" @action="store.load('credentials')" /></div>
-        <FirstRunGuide v-if="!setupNavigation && showProviderFirstRun" title="Add provider access or a harness identity" description="Connect an API provider to add chat models, or add a Claude Code or Codex login for an agent running on an edge machine." primary-label="Connect provider" :actions-visible="false" :steps="[]" />
+        <FirstRunGuide v-if="!setupNavigation && showProviderFirstRun" title="Add an AI account or harness identity" description="Add an AI account to configure chat models, or add a Claude Code or Codex login for an agent running on an edge machine." primary-label="Add AI account" :actions-visible="false" :steps="[]" />
         <ResourceTable
           v-else-if="!setupNavigation || !credentials.error || credentials.hasSnapshot"
           :columns="[{ key: 'name', label: 'Name', primary: true, sortable: true }, { key: 'type', label: 'Type', sortable: true }, ...(setupNavigation ? [] : [{ key: 'endpoint', label: 'Endpoint / machine', sortable: true }]), { key: 'modelCount', label: 'Models', sortable: true, sortValue: connectionModelCountSortValue }, { key: 'status', label: 'Readiness', sortable: true }, { key: 'actions', label: '', ariaLabel: 'Actions', align: 'end' }]"
           :rows="connectionRows"
           row-key="id"
-          aria-label="Provider connections and harness identities"
+          aria-label="AI accounts and harness identities"
           :loaded="credentials.hasSnapshot"
           :loading="credentials.loading"
           :error="setupNavigation ? null : credentials.error"
@@ -702,7 +702,7 @@ defineExpose({ loadCatalog, loadUsage: () => usagePanel.value?.loadUsage() })
           <template #modelCount="{ row }">{{ typeof row.modelCount === 'number' ? `${row.modelCount} model${row.modelCount === 1 ? '' : 's'}` : '—' }}</template>
           <template #actions="{ row }">
             <ResourceTableActionButton v-if="providerConnectionCredential(connectionCredential(row))" :icon="Plus" :label="`Add model to ${row.name}`" :disabled="credentialIsBusy(connectionCredential(row).name, true)" @click="addModel(connectionCredential(row).name)" />
-            <ResourceTableEditButton :label="providerConnectionCredential(connectionCredential(row)) ? `Edit provider connection ${row.name}` : `Edit ${row.name} harness identity`" :disabled="credentialIsBusy(connectionCredential(row).name, providerConnectionCredential(connectionCredential(row)))" @click="toggleEdit(connectionCredential(row))" />
+            <ResourceTableEditButton :label="providerConnectionCredential(connectionCredential(row)) ? `Edit AI account ${row.name}` : `Edit ${row.name} harness identity`" :disabled="credentialIsBusy(connectionCredential(row).name, providerConnectionCredential(connectionCredential(row)))" @click="toggleEdit(connectionCredential(row))" />
             <ResourceTableDeleteButton :label="providerConnectionCredential(connectionCredential(row)) ? `Delete provider connection ${row.name}` : `Delete ${row.name} harness identity`" :busy-label="providerConnectionCredential(connectionCredential(row)) ? `Deleting provider connection ${row.name}…` : `Deleting ${row.name} harness identity…`" :busy="credentialAction(connectionCredential(row).name, providerConnectionCredential(connectionCredential(row))) === 'deleting' || store.isDeleting('credentials', connectionCredential(row))" :disabled="credentialIsBusy(connectionCredential(row).name, providerConnectionCredential(connectionCredential(row)))" @click="remove(connectionCredential(row).name, providerConnectionCredential(connectionCredential(row)))" />
           </template>
           <template #status="{ row }">

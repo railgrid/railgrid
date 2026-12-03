@@ -29,6 +29,8 @@ export interface NavItem {
   parentTo?: string
   /** Short label for an item when its flattened label includes its parent. */
   familyLabel?: string
+  badge?: string
+  ariaLabel?: string
   children?: Array<{ label: string; to: string }>
 }
 

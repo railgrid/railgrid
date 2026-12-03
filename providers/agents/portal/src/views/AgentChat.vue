@@ -29,7 +29,7 @@ import { inboxResolutionFailureMessage } from '../failure-presentation'
 import type { AppStore, ServerEvent } from '../store'
 import { credentialUnavailable, agentHarnessBacked, agentModelCredential, pendingIsQuestion, sessionLabel, type AgentArtifact, type AgentInputCapabilities, type SavedCaptureCitation, type TranscriptMessage, type ChatMessage, type ChatProgress, type ChatTraceBlock, type RunSummary, type RunDetail, type SessionMeta, type ToolCall, type AgentSkillCatalog, type ModelInfo } from '../types'
 import type { AIConversationItem, AIPrimaryActionState } from '../agentkit/ai'
-import type { AgentKitComposerPart, AgentKitContextResource, AgentKitSkill } from '../agentkit/composer'
+import type { AgentKitComposerPart, AgentKitContextResource, AgentKitSkill, AgentKitSlashCommand } from '../agentkit/composer'
 import type { AgentProviderResourceCoordinate } from '../api'
 import { formatAIMessageAuthor, optimisticAIMessageActor, type AITurnProgressStatus } from '../agentkit/conversation'
 import { rebuildTranscript, transcriptWithProgress } from '../vue/chat'
@@ -86,7 +86,7 @@ interface ConversationRailHandle {
   expanded?: boolean
 }
 
-const props = defineProps<{ store: AppStore; api: ApiClient; name: string; overlay?: boolean; overlayHidden?: boolean; conversationHidden?: boolean; compact?: boolean; composerOnly?: boolean; focusNewComposer?: boolean; pageContext?: string }>()
+const props = defineProps<{ store: AppStore; api: ApiClient; name: string; overlay?: boolean; overlayHidden?: boolean; conversationHidden?: boolean; compact?: boolean; composerOnly?: boolean; focusNewComposer?: boolean; pageContext?: string; hostCommands?: import('../types').HostCommandSummary[]; initialSessionId?: string; initialDraft?: string }>()
 const emit = defineEmits<{ navigate: [route: Route, mode?: HashHistoryMode]; 'inspection-open': [open: boolean] }>()
 // The standalone chat keeps its Conversation heading. AgentDetail supplies a
 // leading navigation control, compact identity heading, and actions when the
@@ -280,7 +280,32 @@ const contentParts = ref<AgentKitComposerPart[]>([])
 const selectedSkills = ref<AgentKitSkill[]>([])
 const selectedResources = ref<AgentKitContextResource[]>([])
 const attachmentsPending = ref(false)
+watch(() => props.initialSessionId, (id) => {
+  if (!props.overlay || !id) return
+  overlayChatsVisible.value = false
+  if (id !== sessionID.value) void switchSession(id)
+})
+
 const composerSubmitting = ref(false)
+const defaultComposerCommands: AgentKitSlashCommand[] = [
+  { id: 'skill', label: 'Skill', description: 'Attach an enabled skill to this turn' },
+  { id: 'resource', label: 'Resource', description: 'Reference a provider resource' },
+]
+const composerCommands = computed<AgentKitSlashCommand[]>(() => {
+  if (!props.overlay || !props.hostCommands?.length) return defaultComposerCommands
+  const actions: AgentKitSlashCommand[] = props.hostCommands.map((cmd) => ({
+    id: cmd.id,
+    label: cmd.title,
+    description: cmd.description || '',
+    group: 'action',
+    source: cmd.source,
+    keywords: cmd.keywords,
+  }))
+  return [...actions, ...defaultComposerCommands]
+})
+function runHostCommand(id: string) {
+  chatHost?.value?.dispatchEvent(new CustomEvent('railgrid-overlay-command', { detail: { id }, bubbles: true }))
+}
 const composerDraftLoading = ref(false)
 const skillCatalog = ref<AgentSkillCatalog>({ skills: [], warnings: [] })
 const modelCatalog = ref<ModelInfo[]>([])
@@ -527,6 +552,9 @@ function showOverlayChats(): void {
   if (!sessionsLoading.value) refreshSessions()
   void nextTick(() => overlayChatSearchInput.value?.focus())
 }
+function hideOverlayChats(): void {
+  overlayChatsVisible.value = false
+}
 function saveOverlayConversation(): void {
   overlayDrafts.value.set(sessionID.value, draft.value)
   if (!overlayChatsVisible.value) overlayScrollPositions.set(sessionID.value, log.value?.scrollTop ?? 0)
@@ -553,6 +581,20 @@ function createOverlayChat(): void {
   saveOverlayConversation()
   overlayChatsVisible.value = false
   newChat()
+}
+function draftFromHost(event: Event): void {
+  if (!props.overlay || selectingSessionID.value) return
+  const detail = (event as CustomEvent<{ prompt?: unknown; newChat?: unknown }>).detail
+  const prompt = typeof detail?.prompt === 'string' ? detail.prompt.trim() : ''
+  if (!prompt || prompt.length > 500) return
+  event.preventDefault()
+  if (detail?.newChat !== false) {
+    createOverlayChat()
+  }
+  overlayChatsVisible.value = false
+  draft.value = prompt
+  contentParts.value = [{ type: 'text', text: prompt }]
+  void nextTick(() => composer.value?.focus())
 }
 watch(() => props.composerOnly, compact => { if (compact) overlayChatsVisible.value = false })
 // A disconnected request can lose its first status read as well. Retain its
@@ -1967,9 +2009,13 @@ async function openAgent(preserveSessionsError = false): Promise<void> {
 
   if (!name) return
   const requestedThread = requestedThreadID.value
-  const transferredDraft = !requestedThread && chatHost?.value ? takeChatDraft(handoffKey) : undefined
-  const setupDraft = requestedThread ? undefined : props.store.takeChatSetupDraft(name)
-  let wanted = requestedThread || setupDraft?.session || ''
+  const transferredDraft = !requestedThread && !props.initialSessionId && chatHost?.value ? takeChatDraft(handoffKey) : undefined
+  const setupDraft = (requestedThread || props.initialSessionId) ? undefined : props.store.takeChatSetupDraft(name)
+  let wanted = requestedThread || props.initialSessionId || setupDraft?.session || ''
+  if (props.initialDraft && !props.initialSessionId && !requestedThread && !draft.value.trim()) {
+    draft.value = props.initialDraft
+    contentParts.value = [{ type: 'text', text: props.initialDraft }]
+  }
   try {
     const key = sessionKey(name, api)
     if (key) wanted ||= localStorage.getItem(key) || ''
@@ -3394,6 +3440,21 @@ watch(log, element => {
 }, { flush: 'post' })
 watch(messages, scrollToBottom)
 
+let lastMarkedReadKey = ''
+watch(
+  [sessionID, () => messages.value.length, () => props.overlayHidden],
+  ([id, count, hidden]) => {
+    if (hidden || !id || count === 0) return
+    const lastAssistant = [...messages.value].reverse().find(m => m.role === 'assistant' && !m.streaming)
+    if (!lastAssistant) return
+    const key = `${props.name}:${id}:${lastAssistant.id}`
+    if (key === lastMarkedReadKey) return
+    lastMarkedReadKey = key
+    void props.api.markSessionRead?.(props.name, id).catch(() => {})
+  },
+  { flush: 'post' },
+)
+
 let focusedNewComposer = false
 watch(() => [props.focusNewComposer, sessionInputReady.value, hasModel.value, composer.value] as const,
   ([requested, ready, modelReady, editor]) => {
@@ -3407,11 +3468,13 @@ watch(() => [props.focusNewComposer, sessionInputReady.value, hasModel.value, co
 onMounted(() => {
   mounted = true
   chatHost?.value?.addEventListener('railgrid-overlay-dashboard-send', sendFromDashboard)
+  chatHost?.value?.addEventListener('railgrid-overlay-draft', draftFromHost)
   chatHost?.value?.addEventListener('railgrid-chat-handoff', offerDraft)
   chatHost?.value?.addEventListener('railgrid-chat-setup', stashSetupDraft)
   chatHost?.value?.addEventListener('railgrid-overlay-focus-composer', focusComposer)
   chatHost?.value?.addEventListener('railgrid-overlay-resume', resumeOverlayModels)
   chatHost?.value?.addEventListener('railgrid-overlay-show-chats', showOverlayChats)
+  chatHost?.value?.addEventListener('railgrid-overlay-hide-chats', hideOverlayChats)
   chatHost?.value?.addEventListener('railgrid-overlay-new-chat', createOverlayChat)
   publishOverlayView()
   bindServer(props.store)
@@ -3423,11 +3486,13 @@ onMounted(() => {
 onBeforeUnmount(() => {
   clearArtifactState()
   chatHost?.value?.removeEventListener('railgrid-overlay-dashboard-send', sendFromDashboard)
+  chatHost?.value?.removeEventListener('railgrid-overlay-draft', draftFromHost)
   chatHost?.value?.removeEventListener('railgrid-chat-handoff', offerDraft)
   chatHost?.value?.removeEventListener('railgrid-chat-setup', stashSetupDraft)
   chatHost?.value?.removeEventListener('railgrid-overlay-focus-composer', focusComposer)
   chatHost?.value?.removeEventListener('railgrid-overlay-resume', resumeOverlayModels)
   chatHost?.value?.removeEventListener('railgrid-overlay-show-chats', showOverlayChats)
+  chatHost?.value?.removeEventListener('railgrid-overlay-hide-chats', hideOverlayChats)
   chatHost?.value?.removeEventListener('railgrid-overlay-new-chat', createOverlayChat)
   logResizeObserver?.disconnect()
   document.removeEventListener('focusin', observeSessionRetryFocus)
@@ -3740,6 +3805,7 @@ defineExpose({
                 :selected-skills="selectedSkills"
                 :selected-resources="selectedResources"
                 :providers="providerResourceCatalog"
+                :commands="composerCommands"
                 :attachments-pending="attachmentsPending"
                 :submitting="composerSubmitting"
                 :placeholder="compact ? `Ask ${name}…` : `Message ${name}…`"
@@ -3750,6 +3816,7 @@ defineExpose({
                 @update:selected-resources="selectedResources = $event"
                 @update:attachments-pending="attachmentsPending = $event"
                 @submit="send"
+                @run-command="runHostCommand"
               >
                 <template #actions>
                   <AIModelReasoningPicker

@@ -250,6 +250,52 @@ type ProviderVerb struct {
 	// fronts. A streaming shell is never read-only, whatever it is used for.
 	// +optional
 	ReadOnly bool `json:"readOnly,omitempty"`
+
+	// Consent supplies plain-language summary metadata for generated workspace
+	// consent dialogs.
+	// +optional
+	Consent *ProviderVerbConsent `json:"consent,omitempty"`
+
+	// Threads marks a read-only verb as a host Threads source and names its
+	// companion verbs on the same resource.
+	// +optional
+	Threads *ProviderVerbThreads `json:"threads,omitempty"`
+}
+
+// ProviderVerbThreads declares a verb as a host Threads source.
+type ProviderVerbThreads struct {
+	// Source marks this read-only verb as the provider's thread source.
+	// +optional
+	Source bool `json:"source,omitempty"`
+
+	// ResolveVerb names the verb on the same resource that resolves quick actions.
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	ResolveVerb string `json:"resolveVerb,omitempty"`
+
+	// ReadVerb names the verb on the same resource that marks a thread read.
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	ReadVerb string `json:"readVerb,omitempty"`
+}
+
+// ProviderVerbConsent supplies plain-language summary metadata for a verb.
+type ProviderVerbConsent struct {
+	// Summary is a short plain-language account of what a caller can do with
+	// this verb (up to 80 characters).
+	// +optional
+	// +kubebuilder:validation:MaxLength=80
+	Summary string `json:"summary,omitempty"`
+
+	// Label is one or two words used when non-sensitive verbs on the same kind
+	// are collapsed into one bullet.
+	// +optional
+	// +kubebuilder:validation:MaxLength=32
+	Label string `json:"label,omitempty"`
+
+	// Sensitive flags capabilities that should be called out separately.
+	// +optional
+	Sensitive bool `json:"sensitive,omitempty"`
 }
 
 // ProviderRequirement is everything one provider needs from one API group it
@@ -652,6 +698,22 @@ type ProviderActionConsent struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=128
 	Scope string `json:"scope,omitempty"`
+
+	// Summary is a short plain-language account of what a caller can do with
+	// this action (up to 80 characters).
+	// +optional
+	// +kubebuilder:validation:MaxLength=80
+	Summary string `json:"summary,omitempty"`
+
+	// Label is one or two words used when non-sensitive actions on the same
+	// kind are collapsed into one bullet.
+	// +optional
+	// +kubebuilder:validation:MaxLength=32
+	Label string `json:"label,omitempty"`
+
+	// Sensitive flags capabilities that should be called out separately.
+	// +optional
+	Sensitive bool `json:"sensitive,omitempty"`
 }
 
 // ProviderActionDeprecation carries lifecycle metadata for a deprecated
@@ -701,6 +763,12 @@ type ProviderUI struct {
 	// +kubebuilder:validation:MaxLength=128
 	BuiltinRoute string `json:"builtinRoute,omitempty"`
 
+	// NavSection places this provider in the portal's Work or Workspace
+	// navigation section. Defaults to "work" when absent.
+	// +optional
+	// +kubebuilder:validation:Enum=work;workspace
+	NavSection string `json:"navSection,omitempty"`
+
 	// Children declares additional navigation items the portal renders
 	// nested under the provider's main entry. Used by providers that
 	// span multiple pages — e.g. kubernetes-edges exposes its main
@@ -716,12 +784,66 @@ type ProviderUI struct {
 	// +optional
 	Children []ProviderNavChild `json:"children,omitempty"`
 
+	// Commands declares action-oriented palette and composer commands
+	// contributed by this provider (e.g. "New agent", "Connect edge").
+	// +optional
+	// +kubebuilder:validation:MaxItems=8
+	Commands []ProviderCommand `json:"commands,omitempty"`
+
 	// ResourceRoutes declares portal destinations for cluster-scoped resources
 	// served by this provider's APIExport. The hub resolves group, version
 	// and kind from the exported APIResourceSchema.
 	// +optional
 	// +kubebuilder:validation:MaxItems=32
 	ResourceRoutes []ProviderUIResourceRoute `json:"resourceRoutes,omitempty"`
+}
+
+// ProviderCommand declares an action command contributed by a provider to the
+// host command bar and composer `/` palettes.
+type ProviderCommand struct {
+	// Name is the stable identifier for this command within the provider.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	Name string `json:"name"`
+
+	// Title is the short label displayed in command palettes. When ForEach is
+	// set, Title may contain a single "{name}" placeholder.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=40
+	Title string `json:"title"`
+
+	// Description is an optional secondary explanation shown below Title.
+	// +optional
+	// +kubebuilder:validation:MaxLength=120
+	Description string `json:"description,omitempty"`
+
+	// Keywords are optional search terms matching this command.
+	// +optional
+	// +kubebuilder:validation:MaxItems=8
+	Keywords []string `json:"keywords,omitempty"`
+
+	// SubPath is the optional provider sub-path navigated to when running
+	// this command. When ForEach is set, SubPath may contain "{name}".
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	SubPath string `json:"subPath,omitempty"`
+
+	// Hash is the optional internal hash route (starting with "/", no query
+	// string) navigated to inside the provider UI. When ForEach is set, Hash
+	// may contain "{name}".
+	// +optional
+	// +kubebuilder:validation:MaxLength=256
+	Hash string `json:"hash,omitempty"`
+
+	// AdminOnly restricts this command to workspace admins.
+	// +optional
+	AdminOnly bool `json:"adminOnly,omitempty"`
+
+	// ForEach expands this command once per object of the named resource in
+	// spec.export.resources[].
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	ForEach string `json:"forEach,omitempty"`
 }
 
 // ProviderUIResourceRoute maps a Kubernetes resource kind to a provider-relative

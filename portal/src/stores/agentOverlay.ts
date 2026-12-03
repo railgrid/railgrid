@@ -2,6 +2,7 @@ import { computed, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { authFetch } from '@/auth/session'
 import { authSessionRevision } from '@/auth/token'
+import { validateAskAgentRequest, type AskAgentRequest } from '@/portalkit/agent-context'
 import { toast } from '@/portalkit/toast'
 import { useAuthStore } from './auth'
 import { useTenantStore } from './tenant'
@@ -31,6 +32,8 @@ export const useAgentOverlayStore = defineStore('agent-overlay', () => {
   const defaultAgent = ref<string | null>(null)
   const selectedAgent = computed(() => personalAgent.value === undefined ? defaultAgent.value : personalAgent.value)
   const dashboardSubmit = shallowRef<((prompt: string, origin: HTMLElement | null) => boolean) | null>(null)
+  const askAgentAvailable = ref(false)
+  const askHandler = shallowRef<((request: AskAgentRequest, meta: { provider: string }) => boolean) | null>(null)
   const dashboardExpanded = ref(false)
   const dashboardPreparing = ref(false)
   const defaultAgentLoading = ref(false)
@@ -42,6 +45,8 @@ export const useAgentOverlayStore = defineStore('agent-overlay', () => {
   const sidePanelFullscreen = ref(false)
   const sidePanelClosing = ref(false)
   const settingsOpen = ref(false)
+  const threadsDrawerOpen = ref(false)
+  const activeThread = ref<{ agent: string; sessionID: string } | null>(null)
   const followContext = ref(true)
   // Runtime only: the mounted assistant reports an active conversation. A
   // full page load would drop it, so automatic reloads defer to the user.
@@ -263,10 +268,32 @@ export const useAgentOverlayStore = defineStore('agent-overlay', () => {
   }
   function setSidePanelClosing(value: boolean): void { sidePanelClosing.value = value }
   function setSettingsOpen(value: boolean): void { settingsOpen.value = value }
+  function setThreadsDrawerOpen(value: boolean): void { threadsDrawerOpen.value = value }
+  function openThreadsDrawer(): void {
+    open.value = true
+    minimized.value = false
+    threadsDrawerOpen.value = true
+  }
+  function openThread(agent: string, sessionID: string): void {
+    const cleanSessionID = sessionID.replace(/^session:/, '')
+    activeThread.value = { agent, sessionID: cleanSessionID }
+    threadsDrawerOpen.value = false
+    open.value = true
+    minimized.value = false
+  }
+  function clearActiveThread(): void { activeThread.value = null }
   function setChatLauncherVisible(value: boolean): void { chatLauncherVisible.value = value }
   function setFollowContext(value: boolean): void {
     save({ method: 'PATCH', settings: { followContext: value } })
   }
   function setConversationOpen(value: boolean): void { conversationOpen.value = value }
-  return { defaultAgentLoading, preferencesLoading, preferencesSaving, personalAgent, configure, setDefaultAgent, dashboardSubmit, dashboardExpanded, dashboardPreparing, sidePanelClosing, setSidePanelClosing, sidePanelWidth, sidePanelFullscreen, setSidePanel, selectedAgent, open, minimized, chatLauncherVisible, setChatLauncherVisible, setMinimized, closeForNavigation, setSettingsOpen, settingsOpen, followContext, preferenceKey, select, setFollowContext, conversationOpen, setConversationOpen }
+  function setAskHandler(handler: ((request: AskAgentRequest, meta: { provider: string }) => boolean) | null): void {
+    askHandler.value = handler
+  }
+  function ask(request: AskAgentRequest, meta: { provider: string }): boolean {
+    const valid = validateAskAgentRequest(request)
+    if (!valid || !askHandler.value) return false
+    return askHandler.value(valid, meta)
+  }
+  return { defaultAgentLoading, preferencesLoading, preferencesSaving, personalAgent, configure, setDefaultAgent, dashboardSubmit, dashboardExpanded, dashboardPreparing, askAgentAvailable, setAskHandler, ask, sidePanelClosing, setSidePanelClosing, sidePanelWidth, sidePanelFullscreen, setSidePanel, selectedAgent, open, minimized, chatLauncherVisible, setChatLauncherVisible, setMinimized, closeForNavigation, setSettingsOpen, settingsOpen, threadsDrawerOpen, setThreadsDrawerOpen, activeThread, openThreadsDrawer, openThread, clearActiveThread, followContext, preferenceKey, select, setFollowContext, conversationOpen, setConversationOpen }
 })

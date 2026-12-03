@@ -17,6 +17,7 @@ import {
   hashFor,
   parseHash,
   questionRunForSubPath,
+  threadRouteForSubPath,
   routeForSubPath,
   resourceSlicesForRoute,
   syncHash,
@@ -49,7 +50,7 @@ const props = defineProps<{ ctx: RailgridContext | null; host: HTMLElement; over
 
 const api = shallowRef(markRaw(new ApiClient()))
 const store = shallowRef(markRaw(new AppStore(api.value)))
-const route = ref<Route>(props.overlay ? { kind: 'agent', name: props.overlay.agent, tab: 'chat' } : parseHash())
+const route = ref<Route>(props.overlay ? { kind: 'agent', name: props.overlay.agent, tab: 'chat', ...(props.overlay.sessionID ? { sessionID: props.overlay.sessionID } : {}) } : parseHash())
 const authorityEpoch = ref(0)
 const createSession = ref(0)
 const newAgentComposerRoute = ref<string | null>(null)
@@ -77,8 +78,11 @@ const contextUsable = computed(() => {
   storeRevision.value
   return Boolean(authority?.usable)
 })
-watch(() => props.overlay?.agent, name => {
-  if (name && (route.value.kind !== 'agent' || route.value.name !== name)) route.value = { kind: 'agent', name, tab: 'chat' }
+watch(() => [props.overlay?.agent, props.overlay?.sessionID] as const, ([name, sessionID]) => {
+  if (!name) return
+  if (route.value.kind !== 'agent' || route.value.name !== name || route.value.sessionID !== sessionID) {
+    route.value = { kind: 'agent', name, tab: 'chat', ...(sessionID ? { sessionID } : {}) }
+  }
 })
 function isAutomationCreateRoute(target: Route): target is Extract<Route, { kind: 'automation'; action: 'create' }> {
   return target.kind === 'automation' && target.action === 'create'
@@ -131,7 +135,7 @@ const tabs = computed<PortalTabItem[]>(() => {
   storeRevision.value
   return [
     { id: 'agents', label: 'Agents', icon: Bot, count: store.value.agents.data.length || undefined },
-    { id: 'activity', label: 'Activity', icon: Gauge, count: store.value.pendingInbox().length || undefined },
+    { id: 'activity', label: 'Runs', icon: Gauge, count: store.value.pendingInbox().length || undefined },
     { id: 'setup', label: 'Setup', icon: Settings },
   ]
 })
@@ -597,6 +601,11 @@ watch(
       if (hashFor(route.value) !== hashFor(questionRun)) go(questionRun, 'replace')
       return
     }
+    const threadRoute = threadRouteForSubPath(subPath, typeof window !== 'undefined' ? window.location.search : '')
+    if (threadRoute) {
+      if (hashFor(route.value) !== hashFor(threadRoute)) go(threadRoute, 'replace')
+      return
+    }
     const detail = detailRouteForSubPath(subPath)
     if (detail) {
       if (hashFor(route.value) !== hashFor(detail)) route.value = detail
@@ -740,9 +749,13 @@ defineExpose({ api, store, route, authorityEpoch, createSession, applyContext })
         :focus-new-composer="newAgentComposerRoute === hashFor(route)"
         :overlay="!!overlay"
         :page-context="overlay?.pageContext"
+        :host-commands="overlay ? (overlay.commands ?? ctx?.commands) : undefined"
         :tab="workspaceRoute.tab"
         :automation-create-open="!!automationCreateRoute"
         :run-id="workspaceRoute.runID"
+        :session-id="workspaceRoute.sessionID"
+        :from="workspaceRoute.from"
+        :draft="workspaceRoute.draft"
         :authority-epoch="authorityEpoch"
         @navigate="go"
       />

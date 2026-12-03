@@ -98,6 +98,13 @@ spec:
           - name: inbox
             description: "List the agent's pending approvals and questions."
             readOnly: true
+          - name: threads
+            description: "List decisions and conversation threads for this agent."
+            readOnly: true
+            threads:
+              source: true
+              resolveVerb: inbox-resolve
+              readVerb: session
           - name: inbox-resolve
             description: "Approve, deny or answer one of the agent's inbox items. A run-bound answer can stream the continuation."
             stream: true
@@ -457,6 +464,7 @@ spec:
       # colliding with quickstart (8081), kuery (8084), and app-studio (8085).
       url: "http://localhost:8087"
       indexPath: "/"
+      navSection: work
       # The parent "Agents" link opens the agent list. Activity is its only
       # sidebar child. Setup is available from the provider's tab bar.
       # The portal composes each child URL as /providers/agents/{builtinRoute}
@@ -464,8 +472,30 @@ spec:
       # micro-frontend maps it onto its own route in portal/src/router.ts
       # (routeForSubPath).
       children:
-        - displayName: Activity
+        - displayName: Runs
           builtinRoute: activity
+      commands:
+        - name: new-agent
+          title: New agent
+          description: Create an AI agent
+          keywords: [create, assistant]
+          hash: /create/agent
+        - name: new-webhook
+          title: New webhook
+          description: Trigger an agent from HTTP
+          keywords: [trigger, http]
+          hash: /create/webhook
+        - name: new-skill
+          title: New skill
+          description: Author a reusable skill
+          keywords: [author, prompt]
+          hash: /create/skill
+        - name: chat-with-agent
+          title: "Chat with {name}"
+          description: Open a conversation
+          keywords: [chat, ask, agent]
+          hash: "/agents/{name}/chat"
+          forEach: agents
       resourceRoutes:
         - resource: agents
           pathTemplate: "agents/{name}/chat"

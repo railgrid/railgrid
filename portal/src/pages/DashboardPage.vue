@@ -17,13 +17,18 @@ import ActionMenu, { type ActionMenuItem } from '@/portalkit/ActionMenu.vue'
 import { useDelayedLoading } from '@/portalkit/useDelayedLoading'
 import { useProvidersStore, type ProviderDTO } from '@/stores/providers'
 import { useTenantStore } from '@/stores/tenant'
+import { useThreadsStore } from '@/stores/threads'
+import { useCommandBarStore } from '@/stores/commandBar'
+import { matchCommands, type Command } from '@/lib/commands'
 import { ADD_PROVIDER_TILE_ID, useDashboardLayoutStore } from '@/stores/dashboardLayout'
-import { ArrowDown, Bot, Boxes, Check, ChevronRight, GitBranch, Hexagon, LayoutGrid, Network, PanelsTopLeft, Plus, Puzzle, Rocket, RotateCcw, Search } from 'lucide-vue-next'
+import { ArrowDown, Check, Hexagon, LayoutGrid, Plus, Puzzle, Rocket, RotateCcw } from 'lucide-vue-next'
 import { gettingStartedReadState } from '@/lib/gettingStarted'
 
 const { scopePath } = useScopedNavigation()
 const route = useRoute()
 const router = useRouter()
+const threads = useThreadsStore()
+const commandBar = useCommandBarStore()
 
 // The dashboard iterates the catalog and mounts one <DashboardTile> per
 // ready provider. Each provider may register a
@@ -69,7 +74,6 @@ const assistantDraft = ref('')
 const assistantBusy = ref(false)
 const shortcutsRequested = ref(false)
 const shortcutRoot = ref<HTMLElement | null>(null)
-const shortcutNav = ref<HTMLElement | null>(null)
 const showPreparingChat = useDelayedLoading(computed(() => assistant.dashboardPreparing), 250)
 const canSendQuestion = computed(() => !!assistantDraft.value.trim() && !!assistant.dashboardSubmit && !assistant.dashboardPreparing)
 
@@ -85,9 +89,22 @@ function sendQuestion() {
   }
 }
 
+function runSlashAction(cmd: Command) {
+  assistantDraft.value = ''
+  slashDismissed.value = false
+  commandBar.runCommand(cmd, 'home_slash')
+}
+
 function submitWithEnter(event: KeyboardEvent) {
   if (event.isComposing) return
   event.preventDefault()
+  if (slashOpen.value) {
+    const cmd = slashActions.value[slashActiveIndex.value]
+    if (cmd) {
+      runSlashAction(cmd)
+      return
+    }
+  }
   sendQuestion()
 }
 
@@ -299,24 +316,24 @@ watch([composerPinned, showComposerLanding], async ([pinned, featured], [wasPinn
 })
 onUnmounted(stopComposerMove)
 
-const workspaceShortcutOptions = [
-  { provider: 'app-studio', label: 'Build an app', path: '/providers/app-studio/~new', icon: PanelsTopLeft },
-  { provider: 'code', label: 'Browse code repositories', path: '/providers/code/repositories', icon: GitBranch },
-  { provider: 'agents', label: 'Manage agents', path: '/providers/agents', icon: Bot },
-  { provider: 'edges', label: 'Connect an edge', path: '/providers/edges/connect/edge', icon: Network },
-  { provider: 'infrastructure', label: 'Browse application templates', path: '/providers/infrastructure/templates', icon: Boxes },
-  { provider: 'kuery', label: 'Explore Kubernetes resources', path: '/providers/kuery', icon: Search },
-]
-const workspaceShortcuts = computed(() => workspaceDataReady.value
-  ? workspaceShortcutOptions.flatMap(shortcut => {
-    const { provider } = shortcut
-    if (!providers.isEnabled(provider)) return []
-    const entry = providers.workspaceProvider(provider)
-    const binding = providers.bindingsByProvider[provider]
-    if (!entry?.serving?.ui && binding?.ready !== false && !binding?.terminating) return []
-    return [{ ...shortcut, disabled: !entry?.ready || binding?.ready === false || !!binding?.terminating }]
-  }).sort((a, b) => Number(a.disabled) - Number(b.disabled))
-  : [])
+const slashDismissed = ref(false)
+const slashActiveIndex = ref(0)
+const slashQuery = computed(() => (assistantDraft.value.startsWith('/') ? assistantDraft.value.slice(1) : null))
+const slashActions = computed(() => (slashQuery.value === null ? [] : matchCommands(slashQuery.value, commandBar.actionCommands).actions))
+const slashOpen = computed(() => slashQuery.value !== null && !slashDismissed.value && !assistant.dashboardExpanded && slashActions.value.length > 0)
+const shortcutsOpen = slashOpen
+watch(slashQuery, (q) => {
+  if (q === null) slashDismissed.value = false
+  else slashDismissed.value = false
+  slashActiveIndex.value = 0
+})
+watch(slashActions, (actions) => {
+  if (slashActiveIndex.value >= actions.length) slashActiveIndex.value = 0
+})
+watch(() => assistant.dashboardExpanded, expanded => {
+  if (expanded) slashDismissed.value = true
+}, { flush: 'sync' })
+
 const resourcesHeading = ref<HTMLHeadingElement | null>(null)
 const resourcesSection = ref<HTMLElement | null>(null)
 
@@ -324,45 +341,21 @@ function showWorkspaceResources() {
   resourcesHeading.value?.focus({ preventScroll: true })
   resourcesSection.value?.scrollIntoView({ block: 'start' })
 }
-const shortcutsOpen = computed(() =>
-  shortcutsRequested.value && !assistantDraft.value.trim() && !assistant.dashboardExpanded && workspaceShortcuts.value.length > 0,
-)
-watch(() => assistant.dashboardExpanded, expanded => {
-  if (expanded) shortcutsRequested.value = false
-}, { flush: 'sync' })
-
-watch(shortcutsRequested, (requested, _, onCleanup) => {
-  if (!requested) return
-  // Shortcut links suppress mousedown's focus change so Safari cannot move
-  // focus outside the drawer and dismiss it before the link receives its click.
-  function dismissFromOutside(event: Event) {
-    if (event.type === 'focusin' && (event.target === document.body || event.target === document.documentElement)) return
-    if (!shortcutRoot.value || !event.composedPath().includes(shortcutRoot.value)) {
-      shortcutsRequested.value = false
-    }
-  }
-  document.addEventListener('pointerdown', dismissFromOutside, true)
-  document.addEventListener('focusin', dismissFromOutside)
-  onCleanup(() => {
-    document.removeEventListener('pointerdown', dismissFromOutside, true)
-    document.removeEventListener('focusin', dismissFromOutside)
-  })
-})
 
 function dismissShortcuts(event: KeyboardEvent) {
-  if (event.isComposing || !shortcutsOpen.value) return
+  if (event.isComposing || !slashOpen.value) return
   event.preventDefault()
   event.stopPropagation()
+  slashDismissed.value = true
   assistantInput.value?.focus()
-  shortcutsRequested.value = false
 }
 
-async function focusFirstShortcut(event: KeyboardEvent) {
-  if (event.isComposing || assistantDraft.value.trim() || !workspaceShortcuts.value.some(shortcut => !shortcut.disabled)) return
+function onComposerArrowKey(event: KeyboardEvent, delta: number) {
+  if (event.isComposing || !slashOpen.value) return
+  const count = slashActions.value.length
+  if (!count) return
   event.preventDefault()
-  shortcutsRequested.value = true
-  await nextTick()
-  if (shortcutsOpen.value) shortcutNav.value?.querySelector('a')?.focus()
+  slashActiveIndex.value = (slashActiveIndex.value + delta + count) % count
 }
 
 // Once per signed-in account in this browser, independent of Workspace.
@@ -630,27 +623,40 @@ function onGridSelectStart(event: Event) {
                           </span>
                           <textarea id="dashboard-agent-composer" ref="assistantInput" v-model="assistantDraft"
                             class="dashboard-composer-input min-w-0 resize-none bg-transparent text-text-primary outline-none placeholder:text-text-muted [field-sizing:content]"
-                            aria-label="Message Railgrid Agents" placeholder="Ask about apps, edges, or infrastructure…" maxlength="4000"
-                            :aria-controls="workspaceShortcuts.length ? 'dashboard-workspace-shortcuts' : undefined"
-                            :rows="composerCompact ? 1 : 2" @focus="shortcutsRequested = !assistant.sidePanelClosing" @click="shortcutsRequested = true"
-                            @keydown.down.exact="focusFirstShortcut" @keydown.enter.exact="submitWithEnter" />
+                            aria-label="Message Railgrid Agents" placeholder="Ask about apps, edges, or infrastructure… (type / for actions)" maxlength="4000"
+                            :aria-controls="slashOpen ? 'dashboard-slash-actions' : undefined"
+                            :rows="composerCompact ? 1 : 2"
+                            @keydown.down.exact="onComposerArrowKey($event, 1)"
+                            @keydown.up.exact="onComposerArrowKey($event, -1)"
+                            @keydown.enter.exact="submitWithEnter" />
                           <AIPrimaryAction class="dashboard-composer-send" type="submit" :disabled="!canSendQuestion" :loading="showPreparingChat" />
                         </form>
                         <p class="sr-only" role="status">{{ showPreparingChat ? 'Preparing chat…' : '' }}</p>
-                        <nav v-if="workspaceShortcuts.length" id="dashboard-workspace-shortcuts" ref="shortcutNav"
-                          aria-label="Workspace shortcuts" class="dashboard-shortcuts rounded-md border border-border-default bg-surface-raised p-1"
-                          :class="{ 'dashboard-shortcuts--open': shortcutsOpen }" :inert="!shortcutsOpen">
-                          <p class="px-2 py-1 text-xs font-medium text-text-secondary">Go to</p>
-                          <component v-for="shortcut in workspaceShortcuts" :key="shortcut.provider"
-                            :is="shortcut.disabled ? 'span' : 'router-link'"
-                            :to="shortcut.disabled ? undefined : scopePath(shortcut.path)"
-                            :role="shortcut.disabled ? 'link' : undefined" :aria-disabled="shortcut.disabled ? 'true' : undefined"
-                            class="k-menu-item min-h-11 md:min-h-9" @mousedown.left.prevent>
-                            <component :is="shortcut.icon" class="size-4 shrink-0 text-accent" :stroke-width="1.75" aria-hidden="true" />
-                            <span class="grow">{{ shortcut.label }}</span>
-                            <ChevronRight class="size-4 shrink-0" :stroke-width="1.75" aria-hidden="true" />
-                          </component>
-                        </nav>
+                        <p class="mt-2 text-xs text-text-secondary">
+                          <button type="button" class="inline-flex items-center gap-1.5 text-text-secondary transition-colors hover:text-accent" @click="assistant.openThreadsDrawer()">
+                            <span v-if="threads.badgeCount > 0" class="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true" />
+                            <span v-if="threads.badgeCount > 0">{{ threads.needsYou.length }} need you · {{ threads.unread.length }} unread · Open in assistant →</span>
+                            <span v-else-if="(threads.recent?.length ?? 0) > 0">{{ threads.recent.length }} recent · Open in assistant →</span>
+                            <span v-else>Open in assistant →</span>
+                          </button>
+                        </p>
+                        <div v-if="slashOpen" id="dashboard-slash-actions" role="listbox" aria-label="Actions"
+                          class="dashboard-shortcuts dashboard-shortcuts--open rounded-md border border-border-default bg-surface-raised p-1">
+                          <p class="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-text-muted">Actions</p>
+                          <button v-for="(cmd, index) in slashActions" :key="cmd.id" type="button" role="option"
+                            :aria-selected="slashActiveIndex === index"
+                            class="k-menu-item flex w-full items-center gap-2 text-left min-h-11 md:min-h-9"
+                            :class="slashActiveIndex === index ? 'bg-surface-hover text-text-primary' : ''"
+                            @mouseenter="slashActiveIndex = index"
+                            @mousedown.left.prevent
+                            @click="runSlashAction(cmd)">
+                            <span class="min-w-0 grow">
+                              <span class="block truncate font-medium">{{ cmd.title }}</span>
+                              <span v-if="cmd.description" class="block truncate text-xs text-text-muted">{{ cmd.description }}</span>
+                            </span>
+                            <span class="shrink-0 font-mono text-[10px] text-text-muted">{{ cmd.source }}</span>
+                          </button>
+                        </div>
                       </div>
                       <div v-if="assistantBusy" class="flex flex-wrap items-center gap-2">
                         <p role="status" class="text-sm text-text-secondary">Your question is still in the dashboard draft. Check the chat, then try again.</p>

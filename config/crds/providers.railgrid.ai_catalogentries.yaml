@@ -145,6 +145,12 @@ spec:
                                 description: Consent describes whether a caller must
                                   explicitly approve invocation.
                                 properties:
+                                  label:
+                                    description: |-
+                                      Label is one or two words used when non-sensitive actions on the same
+                                      kind are collapsed into one bullet.
+                                    maxLength: 32
+                                    type: string
                                   prompt:
                                     description: Prompt is shown when Required is
                                       true.
@@ -156,6 +162,16 @@ spec:
                                     description: Scope identifies the consent boundary,
                                       such as tenant or resource.
                                     maxLength: 128
+                                    type: string
+                                  sensitive:
+                                    description: Sensitive flags capabilities that
+                                      should be called out separately.
+                                    type: boolean
+                                  summary:
+                                    description: |-
+                                      Summary is a short plain-language account of what a caller can do with
+                                      this action (up to 80 characters).
+                                    maxLength: 80
                                     type: string
                                 required:
                                 - required
@@ -341,6 +357,28 @@ spec:
                               entries, and the hub's identity policy will only mint a cross-provider
                               capability for a coordinate somebody declared.
                             properties:
+                              consent:
+                                description: |-
+                                  Consent supplies plain-language summary metadata for generated workspace
+                                  consent dialogs.
+                                properties:
+                                  label:
+                                    description: |-
+                                      Label is one or two words used when non-sensitive verbs on the same kind
+                                      are collapsed into one bullet.
+                                    maxLength: 32
+                                    type: string
+                                  sensitive:
+                                    description: Sensitive flags capabilities that
+                                      should be called out separately.
+                                    type: boolean
+                                  summary:
+                                    description: |-
+                                      Summary is a short plain-language account of what a caller can do with
+                                      this verb (up to 80 characters).
+                                    maxLength: 80
+                                    type: string
+                                type: object
                               description:
                                 description: |-
                                   Description explains what the verb does, for the Enable dialog and for
@@ -366,6 +404,26 @@ spec:
                                   Stream is true when the verb upgrades or streams (exec, ssh, k8s, mcp,
                                   logs -f) rather than returning one bounded response.
                                 type: boolean
+                              threads:
+                                description: |-
+                                  Threads marks a read-only verb as a host Threads source and names its
+                                  companion verbs on the same resource.
+                                properties:
+                                  readVerb:
+                                    description: ReadVerb names the verb on the same
+                                      resource that marks a thread read.
+                                    maxLength: 63
+                                    type: string
+                                  resolveVerb:
+                                    description: ResolveVerb names the verb on the
+                                      same resource that resolves quick actions.
+                                    maxLength: 63
+                                    type: string
+                                  source:
+                                    description: Source marks this read-only verb
+                                      as the provider's thread source.
+                                    type: boolean
+                                type: object
                             required:
                             - name
                             type: object
@@ -887,11 +945,82 @@ spec:
                           - displayName
                           type: object
                         type: array
+                      commands:
+                        description: |-
+                          Commands declares action-oriented palette and composer commands
+                          contributed by this provider (e.g. "New agent", "Connect edge").
+                        items:
+                          description: |-
+                            ProviderCommand declares an action command contributed by a provider to the
+                            host command bar and composer `/` palettes.
+                          properties:
+                            adminOnly:
+                              description: AdminOnly restricts this command to workspace
+                                admins.
+                              type: boolean
+                            description:
+                              description: Description is an optional secondary explanation
+                                shown below Title.
+                              maxLength: 120
+                              type: string
+                            forEach:
+                              description: |-
+                                ForEach expands this command once per object of the named resource in
+                                spec.export.resources[].
+                              maxLength: 64
+                              type: string
+                            hash:
+                              description: |-
+                                Hash is the optional internal hash route (starting with "/", no query
+                                string) navigated to inside the provider UI. When ForEach is set, Hash
+                                may contain "{name}".
+                              maxLength: 256
+                              type: string
+                            keywords:
+                              description: Keywords are optional search terms matching
+                                this command.
+                              items:
+                                type: string
+                              maxItems: 8
+                              type: array
+                            name:
+                              description: Name is the stable identifier for this
+                                command within the provider.
+                              maxLength: 64
+                              minLength: 1
+                              type: string
+                            subPath:
+                              description: |-
+                                SubPath is the optional provider sub-path navigated to when running
+                                this command. When ForEach is set, SubPath may contain "{name}".
+                              maxLength: 128
+                              type: string
+                            title:
+                              description: |-
+                                Title is the short label displayed in command palettes. When ForEach is
+                                set, Title may contain a single "{name}" placeholder.
+                              maxLength: 40
+                              minLength: 1
+                              type: string
+                          required:
+                          - name
+                          - title
+                          type: object
+                        maxItems: 8
+                        type: array
                       indexPath:
                         default: /
                         description: |-
                           IndexPath is the default landing path within the provider UI.
                           Only meaningful when URL is set. Defaults to "/".
+                        type: string
+                      navSection:
+                        description: |-
+                          NavSection places this provider in the portal's Work or Workspace
+                          navigation section. Defaults to "work" when absent.
+                        enum:
+                        - work
+                        - workspace
                         type: string
                       resourceRoutes:
                         description: |-

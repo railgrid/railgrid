@@ -688,10 +688,23 @@ cannot capture a platform provider's proxy or heartbeat route by name. See
 
 1. Scaffold from `providers/quickstart/` (closest minimal example).
 2. Define APIs under `apis/v1alpha1/`; regenerate deepcopy.
-3. Write `manifest.yaml` (CatalogEntry): displayName, `spec.serving.ui`/
+3. Write `manifest.yaml` (CatalogEntry): displayName (follow product naming
+   rules: name what people work with rather than internal/code names, keep
+   display names and sub-page labels unique across the sidebar and distinct
+   from platform words like Home/Inbox/Activity/Add-ons/Settings/AI models,
+   prefer one or two words with plural noun sub-pages, and never rename
+   `metadata.name`, `builtinRoute`, routes, API groups, or kinds when
+   relabeling), `spec.serving.ui`/ (with `navSection: work | workspace` —
+   `work` for day-to-day areas where people make and read things, `workspace`
+   for underlying capabilities set up once and visited when something needs
+   attention or changes, such as agents, repositories, edges, and
+   infrastructure)
    `.backend` URLs with `healthPath: /readyz`, `spec.export.name`,
    `spec.requires`, **and every verb the backend serves** under
-   `spec.export.resources[].verbs` (or that resource's `actions`). No
+   `spec.export.resources[].verbs` (or that resource's `actions`), giving
+   every verb or action another provider may claim a `consent.summary`,
+   `consent.label`, and `consent.sensitive` flag for generated consent
+   summaries. No
    `serviceaccounts`/`clusterroles`/`clusterrolebindings` requirements — identities
    come from the hub (§5.4). Then `make codegen-<name>-provider`: the APIExport
    and the chart's `files/` are **generated outputs** (§5.1), and

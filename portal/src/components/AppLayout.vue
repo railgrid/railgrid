@@ -18,6 +18,7 @@ import {
 import { useDelayedLoading } from '@/portalkit/useDelayedLoading'
 import CliQuickstartModal from '@/components/CliQuickstartModal.vue'
 import HelpSupportModal from '@/components/HelpSupportModal.vue'
+import CommandBar from '@/components/CommandBar.vue'
 import AccountAccessMenu from '@/components/AccountAccessMenu.vue'
 import ProviderNavOverflow from '@/components/ProviderNavOverflow.vue'
 import WorkspaceSwitcher from '@/components/WorkspaceSwitcher.vue'
@@ -26,10 +27,10 @@ import ResourceBackLink from '@/portalkit/ResourceBackLink.vue'
 import { useAgentThreadReturn } from '@/composables/useAgentThreadReturn'
 import { useExpectedObjectCheck } from '@/composables/useExpectedObjectCheck'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
-import { Hexagon, Home, GripHorizontal, GripVertical, Puzzle, PanelLeftClose, PanelLeftOpen, ChevronRight, CircleHelp, Loader2, RefreshCw, CircleAlert, Search, X, Command } from 'lucide-vue-next'
+import { Hexagon, Home, GripHorizontal, GripVertical, Puzzle, PanelLeftClose, PanelLeftOpen, ChevronRight, CircleHelp, Loader2, RefreshCw, CircleAlert, Search, Command } from 'lucide-vue-next'
 import { useProvidersStore } from '@/stores/providers'
 import { useAdminStore } from '@/stores/admin'
-import { categoryIcons, fallbackCategoryIcon } from '@/lib/categoryIcons'
+import { useCommandBarStore } from '@/stores/commandBar'
 import {
   flattenProviderItems,
   hasActiveNavRoute,
@@ -47,6 +48,7 @@ const terminalStore = useTerminalSessionsStore()
 const providersStore = useProvidersStore()
 const tenantStore = useTenantStore()
 const adminStore = useAdminStore()
+const commandBar = useCommandBarStore()
 
 // Probe platform-admin access once so the account menu can show the /bonkers entry
 // only to allowlisted identities. Non-admins get a single quiet 403 and the
@@ -205,51 +207,34 @@ const slotClass = computed(() => [
   layoutProps.fullBleed ? (shellPreamble.value ? 'min-h-0 flex-1' : 'h-full min-h-0') : 'w-full',
 ])
 
-// Static destinations precede categorized provider entries. Everything
-// provider-shaped (Edges, MCP, Workloads, etc.) flows through providersStore —
-// those items get categorized + sub-nav treatment below. Dashboard is the
-// only true platform-wide page; the Providers catalog is its adjacent entry.
-// Settings lives in the account-and-access menu rather than competing
-// with providers as a primary destination. The same menu is shared by
-// vertical, horizontal, and floating chrome.
+// Static destinations: Home sits ungrouped above Work and Workspace;
+// Add-ons and Settings sit at the end of the Workspace section. The
+// same items are shared by vertical, horizontal, and floating chrome.
 const staticNavItems = computed<NavItem[]>(() => [
   { label: 'Home', to: scopePath('/'), icon: Home, exact: true },
 ])
 
-// Catalog link sits immediately below Dashboard and routes to the full
-// provider catalog page when clicked.
-const providersHeaderItem = computed<NavItem>(() => ({ label: 'Providers', to: scopePath('/providers'), icon: Puzzle, exact: true }))
+const addonsNavItem = computed<NavItem>(() => ({ label: 'Add-ons', to: scopePath('/providers'), icon: Puzzle, exact: true }))
 
-// Resolve a category's Lucide component from the icon-name registry.
-// Categories the hub doesn't know (third-party ad-hoc) get a fallback.
-function categoryIcon(name: string | null): unknown {
-  if (!name) return fallbackCategoryIcon
-  return categoryIcons[name] ?? fallbackCategoryIcon
-}
-
-// horizontalNavSections shape: the horizontal + floating docks need to
-// distinguish what would otherwise be a stream of identical Puzzle
-// icons. Group items by category and render a tiny category chip
-// before each group so the bar reads as "Dashboard | Providers | Kubernetes:
-// x y | MCP: z | Other: w" instead of a flat icon parade.
+// horizontalNavSections groups providers into Work and Workspace for the
+// horizontal and floating docks and their ProviderNavOverflow menu.
 const horizontalNavSections = computed<HorizontalSection[]>(() => {
   const sections: HorizontalSection[] = []
-  sections.push({ key: 'static', label: null, icon: null, items: [...staticNavItems.value, providersHeaderItem.value] })
-  const cat = providersStore.categorizedNavItems
-  for (const g of cat.groups) {
+  sections.push({ key: 'static', label: null, icon: null, items: [...staticNavItems.value, addonsNavItem.value] })
+  if (providersStore.workNavItems.length) {
     sections.push({
-      key: 'g-' + g.name,
-      label: g.name,
-      icon: categoryIcon(g.icon),
-      items: flattenProviderItems(g.items),
+      key: 'work',
+      label: 'Work',
+      icon: null,
+      items: flattenProviderItems(providersStore.workNavItems),
     })
   }
-  if (cat.uncategorized.length) {
+  if (providersStore.workspaceNavItems.length) {
     sections.push({
-      key: 'uncat',
-      label: 'Other',
-      icon: fallbackCategoryIcon,
-      items: flattenProviderItems(cat.uncategorized),
+      key: 'workspace',
+      label: 'Workspace',
+      icon: null,
+      items: flattenProviderItems(providersStore.workspaceNavItems),
     })
   }
   return sections
@@ -397,11 +382,6 @@ function onSidebarFocusOut(event: FocusEvent) {
   }, 80)
 }
 
-function onNavFilterFocusOut() {
-  navFilterFocused.value = false
-  collapseHoverIfIdle()
-}
-
 watchEffect((onCleanup) => {
   if (typeof document === 'undefined' || !isHoverOverlay.value) return
   const scheduleCheck = () => {
@@ -417,15 +397,6 @@ watchEffect((onCleanup) => {
   })
 })
 
-async function openSidebarQuickSearch() {
-  if (!effectiveSidebarExpanded.value) {
-    if (narrow.value) toggleSidebar()
-    else sidebarHovered.value = true
-  }
-  await nextTick()
-  navFilterInputRef.value?.focus()
-}
-
 function onGlobalQuickSearchKeydown(event: KeyboardEvent) {
   if (!shouldHandleQuickSearchShortcut(event, {
     gettingStartedFocused: gettingStartedFocused.value,
@@ -435,7 +406,11 @@ function onGlobalQuickSearchKeydown(event: KeyboardEvent) {
     return
   }
   event.preventDefault()
-  void openSidebarQuickSearch()
+  if (commandBar.open) {
+    commandBar.closeBar()
+  } else {
+    commandBar.openBar('shortcut')
+  }
 }
 
 onMounted(() => {
@@ -544,21 +519,16 @@ const activeNavFilterQuery = computed(() =>
   normalizeNavFilterQuery(navFilterQuery.value, effectiveSidebarExpanded.value),
 )
 
-const filteredVerticalGroups = computed(() => {
+const filteredWorkNavItems = computed(() => {
   const q = activeNavFilterQuery.value
-  const groups = providersStore.categorizedNavItems.groups
-  if (!q) return groups
-  return groups
-    .map((group) => ({
-      ...group,
-      items: group.items.filter((item) => matchesNavFilter(item, q)),
-    }))
-    .filter((group) => group.items.length > 0)
+  const items = providersStore.workNavItems
+  if (!q) return items
+  return items.filter((item) => matchesNavFilter(item, q))
 })
 
-const filteredVerticalUncategorized = computed(() => {
+const filteredWorkspaceProviderNavItems = computed(() => {
   const q = activeNavFilterQuery.value
-  const items = providersStore.categorizedNavItems.uncategorized
+  const items = providersStore.workspaceNavItems
   if (!q) return items
   return items.filter((item) => matchesNavFilter(item, q))
 })
@@ -569,11 +539,16 @@ const filteredStaticNavItems = computed(() => {
   return staticNavItems.value.filter((item) => item.label.toLowerCase().includes(q))
 })
 
-const showProvidersHeaderInFilter = computed(() => {
+const showAddonsInFilter = computed(() => {
   const q = activeNavFilterQuery.value
   if (!q) return true
-  return providersHeaderItem.value.label.toLowerCase().includes(q)
+  return addonsNavItem.value.label.toLowerCase().includes(q)
 })
+
+const showWorkspaceSection = computed(() =>
+  filteredWorkspaceProviderNavItems.value.length > 0
+  || showAddonsInFilter.value,
+)
 
 function filteredChildren(item: ProviderRouteItem): Array<{ to: string; label?: string }> {
   return filteredNavChildren(item as { label?: string; children?: Array<{ to: string; label?: string }> }, activeNavFilterQuery.value)
@@ -581,9 +556,8 @@ function filteredChildren(item: ProviderRouteItem): Array<{ to: string; label?: 
 
 const hasAnyNavFilterMatches = computed(() =>
   filteredStaticNavItems.value.length > 0
-  || showProvidersHeaderInFilter.value
-  || filteredVerticalGroups.value.length > 0
-  || filteredVerticalUncategorized.value.length > 0,
+  || filteredWorkNavItems.value.length > 0
+  || showWorkspaceSection.value,
 )
 
 const providerBindingState = computed(() => providersStore.bindingsLoadState)
@@ -748,53 +722,33 @@ const contextStatus = computed<ContextStatus>(() => {
         </span>
       </div>
 
-      <!-- Quick search (Ctrl+K / Cmd+K): fixed 36px height + anchored icon
-           column prevents vertical/horizontal jump on expand/collapse. -->
+      <!-- Command bar trigger (Ctrl+K / Cmd+K): single search & action launcher
+           matching the Railgrid mock. -->
       <div class="py-1.5">
-        <div
-          class="flex h-8 items-center overflow-hidden rounded-md transition-colors duration-150"
-          :class="effectiveSidebarExpanded ? 'border border-border-default bg-surface-overlay/70 pr-2 focus-within:border-accent focus-within:ring-1 focus-within:ring-accent/30' : 'border border-transparent'"
+        <button
+          type="button"
+          aria-label="Search or run"
+          :title="effectiveSidebarExpanded ? undefined : `Search or run (${quickSearchShortcutLabel})`"
+          class="shell-command-bar-trigger flex h-8 w-full items-center overflow-hidden rounded-md border text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+          :class="effectiveSidebarExpanded ? 'border-border-subtle bg-surface pr-2 text-text-secondary hover:border-accent/40 hover:text-text-primary' : 'border-transparent text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
+          @click="commandBar.openBar('sidebar')"
         >
-          <button
-            v-if="!effectiveSidebarExpanded"
-            type="button"
-            aria-label="Quick search navigation"
-            :title="`Quick search (${quickSearchShortcutLabel})`"
-            class="shell-nav-link flex h-8 w-10 shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-surface-overlay/50 hover:text-text-primary"
-            @click="openSidebarQuickSearch"
-          >
+          <span class="flex h-8 w-10 shrink-0 items-center justify-center">
             <Search class="h-4 w-4 shrink-0" :stroke-width="1.75" aria-hidden="true" />
-          </button>
-          <template v-else>
-            <span class="flex h-8 w-10 shrink-0 items-center justify-center text-text-secondary" aria-hidden="true">
-              <Search class="h-4 w-4 shrink-0" :stroke-width="1.75" />
-            </span>
-            <input
-              ref="navFilterInputRef"
-              v-model="navFilterQuery"
-              type="text"
-              aria-label="Quick search navigation"
-              placeholder="Quick search..."
-              class="min-w-0 flex-1 bg-transparent text-xs text-text-primary placeholder:text-text-secondary/80 focus:outline-none"
-              @focus="navFilterFocused = true"
-              @blur="onNavFilterFocusOut"
-              @keydown.esc.stop="navFilterQuery = ''; navFilterInputRef?.blur()"
-            />
-            <button
-              v-if="navFilterQuery"
-              type="button"
-              aria-label="Clear quick search"
-              class="shell-quick-search-clear k-btn k-btn--text flex h-5 w-5 shrink-0 items-center justify-center rounded-sm p-0 text-text-secondary hover:text-text-primary"
-              @click="navFilterQuery = ''; navFilterInputRef?.focus()"
-            >
-              <X class="h-3 w-3" :stroke-width="2" />
-            </button>
-            <kbd v-else class="inline-flex shrink-0 items-center gap-0.5 font-mono text-[10px] text-text-secondary/80" aria-hidden="true">
-              <template v-if="isMacPlatform"><Command class="h-2.5 w-2.5" :stroke-width="2" />K</template>
-              <template v-else>Ctrl+K</template>
-            </kbd>
-          </template>
-        </div>
+          </span>
+          <span
+            class="min-w-0 flex-1 truncate text-left transition-opacity duration-150"
+            :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'"
+          >Search or run…</span>
+          <kbd
+            v-if="effectiveSidebarExpanded"
+            class="inline-flex shrink-0 items-center gap-0.5 rounded border border-border-default bg-surface-raised px-1 py-0.5 font-mono text-[10px] text-text-secondary/90"
+            aria-hidden="true"
+          >
+            <template v-if="isMacPlatform"><Command class="h-2.5 w-2.5" :stroke-width="2" />K</template>
+            <template v-else>Ctrl+K</template>
+          </kbd>
+        </button>
       </div>
 
       <!-- Scrollable nav region. With many providers this is the only
@@ -806,62 +760,47 @@ const contextStatus = computed<ContextStatus>(() => {
         class="-mr-1 flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden pr-1"
         :class="{ '[scrollbar-width:none]': !effectiveSidebarExpanded }"
       >
-      <!-- Static nav items (Dashboard, Providers) -->
+      <!-- Static nav items (Home) -->
       <router-link
         v-for="item in filteredStaticNavItems"
         :key="item.to"
         :to="item.to"
         class="shell-nav-link flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"
         :class="isActive(item.to, item.exact) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
-        :title="effectiveSidebarExpanded ? undefined : item.label"
-        :aria-label="effectiveSidebarExpanded ? undefined : item.label"
+        :title="effectiveSidebarExpanded ? undefined : (item.ariaLabel ?? item.label)"
+        :aria-label="item.ariaLabel ?? (effectiveSidebarExpanded ? undefined : item.label)"
         :aria-current="isActive(item.to, item.exact) ? 'page' : undefined"
       >
-        <span class="flex h-8 w-10 shrink-0 items-center justify-center">
+        <span class="relative flex h-8 w-10 shrink-0 items-center justify-center">
           <component :is="item.icon" class="h-4 w-4 flex-shrink-0" :stroke-width="1.75" />
+          <span v-if="item.badge && !effectiveSidebarExpanded" class="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-accent" aria-hidden="true" />
         </span>
         <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ item.label }}</span>
+        <span v-if="item.badge && effectiveSidebarExpanded" class="ml-auto mr-2 k-badge k-badge--muted k-badge--label">{{ item.badge }}</span>
       </router-link>
 
-      <!-- Providers catalog is the primary destination immediately below
-           Dashboard; provider categories and their entries follow it. -->
-      <router-link
-        v-if="showProvidersHeaderInFilter"
-        :to="providersHeaderItem.to"
-        class="shell-nav-link flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"
-        :class="isActive(providersHeaderItem.to, true) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
-        :title="effectiveSidebarExpanded ? undefined : providersHeaderItem.label"
-        :aria-label="effectiveSidebarExpanded ? undefined : providersHeaderItem.label"
-        :aria-current="isActive(providersHeaderItem.to, true) ? 'page' : undefined"
-      >
-        <span class="flex h-8 w-10 shrink-0 items-center justify-center">
-          <Puzzle class="h-4 w-4 flex-shrink-0" :stroke-width="1.75" />
-        </span>
-        <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ providersHeaderItem.label }}</span>
-      </router-link>
-
-      <!-- Provider categories: fixed 28px section height in both states so
-           icons never jump vertically during collapse/expand. -->
-      <template v-for="group in filteredVerticalGroups" :key="'cat-' + group.name">
+      <!-- Work section: fixed 28px section cue in both states so icons
+           never jump vertically during collapse/expand. -->
+      <template v-if="filteredWorkNavItems.length">
         <div
           class="shell-nav-category-cue flex h-7 shrink-0 items-center"
           role="group"
-          :aria-label="`Category: ${group.name}`"
-          :title="effectiveSidebarExpanded ? undefined : `Category: ${group.name}`"
+          aria-label="Section: Work"
+          :title="effectiveSidebarExpanded ? undefined : 'Section: Work'"
         >
           <span
             v-if="effectiveSidebarExpanded"
             class="truncate px-2.5 font-mono text-[10px] uppercase tracking-[0.12em] text-text-secondary/80"
           >
-            {{ group.name }}
+            Work
           </span>
           <template v-else>
             <div class="mx-2 h-px w-full bg-border-default/50" />
-            <span class="sr-only">Category: {{ group.name }}</span>
+            <span class="sr-only">Section: Work</span>
           </template>
         </div>
         <div>
-          <template v-for="item in group.items" :key="item.to">
+          <template v-for="item in filteredWorkNavItems" :key="'work-' + item.to">
             <div
               class="group/nav flex h-8 items-center rounded-md text-xs font-medium transition-colors duration-200"
               :class="[isProviderRowHighlighted(item) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary', effectiveSidebarExpanded ? 'pr-1.5' : '']"
@@ -903,7 +842,7 @@ const contextStatus = computed<ContextStatus>(() => {
             >
               <router-link
                 v-for="child in filteredChildren(item)"
-                :key="'c-' + child.to"
+                :key="'wc-' + child.to"
                 :to="child.to"
                 class="shell-nav-link flex items-center rounded-md px-2 py-1 text-xs font-medium transition-colors duration-200"
                 :class="isActive(child.to) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
@@ -916,29 +855,29 @@ const contextStatus = computed<ContextStatus>(() => {
         </div>
       </template>
 
-      <!-- Uncategorized providers -->
-      <template v-if="filteredVerticalUncategorized.length">
+      <!-- Workspace section: placed providers, then Add-ons, then Settings. -->
+      <template v-if="showWorkspaceSection">
         <div
           class="shell-nav-category-cue flex h-7 shrink-0 items-center"
           role="group"
-          aria-label="Category: Other"
-          :title="effectiveSidebarExpanded ? undefined : 'Category: Other'"
+          aria-label="Section: Workspace"
+          :title="effectiveSidebarExpanded ? undefined : 'Section: Workspace'"
         >
           <span
             v-if="effectiveSidebarExpanded"
             class="truncate px-2.5 font-mono text-[10px] uppercase tracking-[0.12em] text-text-secondary/80"
           >
-            Other
+            Workspace
           </span>
           <template v-else>
             <div class="mx-2 h-px w-full bg-border-default/50" />
-            <span class="sr-only">Category: Other</span>
+            <span class="sr-only">Section: Workspace</span>
           </template>
         </div>
         <div>
-          <template v-for="item in filteredVerticalUncategorized" :key="'u-' + item.to">
+          <template v-for="item in filteredWorkspaceProviderNavItems" :key="'ws-' + item.to">
             <div
-              class="flex h-8 items-center rounded-md text-xs font-medium transition-colors duration-200"
+              class="group/nav flex h-8 items-center rounded-md text-xs font-medium transition-colors duration-200"
               :class="[isProviderRowHighlighted(item) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary', effectiveSidebarExpanded ? 'pr-1.5' : '']"
               :title="effectiveSidebarExpanded ? undefined : item.label"
             >
@@ -978,7 +917,7 @@ const contextStatus = computed<ContextStatus>(() => {
             >
               <router-link
                 v-for="child in filteredChildren(item)"
-                :key="'uc-' + child.to"
+                :key="'wsc-' + child.to"
                 :to="child.to"
                 class="shell-nav-link flex items-center rounded-md px-2 py-1 text-xs font-medium transition-colors duration-200"
                 :class="isActive(child.to) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
@@ -988,6 +927,20 @@ const contextStatus = computed<ContextStatus>(() => {
               </router-link>
             </div>
           </template>
+          <router-link
+            v-if="showAddonsInFilter"
+            :to="addonsNavItem.to"
+            class="shell-nav-link flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"
+            :class="isActive(addonsNavItem.to, true) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
+            :title="effectiveSidebarExpanded ? undefined : addonsNavItem.label"
+            :aria-label="effectiveSidebarExpanded ? undefined : addonsNavItem.label"
+            :aria-current="isActive(addonsNavItem.to, true) ? 'page' : undefined"
+          >
+            <span class="flex h-8 w-10 shrink-0 items-center justify-center">
+              <Puzzle class="h-4 w-4 flex-shrink-0" :stroke-width="1.75" />
+            </span>
+            <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ addonsNavItem.label }}</span>
+          </router-link>
         </div>
       </template>
 
@@ -1172,15 +1125,15 @@ const contextStatus = computed<ContextStatus>(() => {
           <span>{{ item.label }}</span>
         </router-link>
         <router-link
-          :to="providersHeaderItem.to"
+          :to="addonsNavItem.to"
           class="shell-nav-link flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors duration-200"
-          :class="isActive(providersHeaderItem.to, true) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/40 hover:text-text-primary'"
-          :title="providersHeaderItem.label"
-          :aria-label="providersHeaderItem.label"
-          :aria-current="isActive(providersHeaderItem.to, true) ? 'page' : undefined"
+          :class="isActive(addonsNavItem.to, true) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/40 hover:text-text-primary'"
+          :title="addonsNavItem.label"
+          :aria-label="addonsNavItem.label"
+          :aria-current="isActive(addonsNavItem.to, true) ? 'page' : undefined"
         >
           <Puzzle class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" aria-hidden="true" />
-          <span>{{ providersHeaderItem.label }}</span>
+          <span>{{ addonsNavItem.label }}</span>
         </router-link>
         <div v-if="horizontalProviderSections.length" class="mx-0.5 h-5 w-px shrink-0 bg-border-default/40" aria-hidden="true" />
         <ProviderNavOverflow :sections="horizontalProviderSections" />
@@ -1388,15 +1341,15 @@ const contextStatus = computed<ContextStatus>(() => {
             <span>{{ item.label }}</span>
           </router-link>
           <router-link
-            :to="providersHeaderItem.to"
+            :to="addonsNavItem.to"
             class="shell-nav-link island-nav flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors duration-200"
-            :class="isActive(providersHeaderItem.to, true) ? 'active bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/40 hover:text-text-primary'"
-            :title="providersHeaderItem.label"
-            :aria-label="providersHeaderItem.label"
-            :aria-current="isActive(providersHeaderItem.to, true) ? 'page' : undefined"
+            :class="isActive(addonsNavItem.to, true) ? 'active bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/40 hover:text-text-primary'"
+            :title="addonsNavItem.label"
+            :aria-label="addonsNavItem.label"
+            :aria-current="isActive(addonsNavItem.to, true) ? 'page' : undefined"
           >
             <Puzzle class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" aria-hidden="true" />
-            <span>{{ providersHeaderItem.label }}</span>
+            <span>{{ addonsNavItem.label }}</span>
           </router-link>
           <div v-if="horizontalProviderSections.length" class="mx-0.5 h-5 w-px shrink-0 bg-border-default/40" aria-hidden="true" />
           <ProviderNavOverflow :sections="horizontalProviderSections" />
@@ -1455,6 +1408,16 @@ const contextStatus = computed<ContextStatus>(() => {
     <!-- CLI quickstart modal -->
     <CliQuickstartModal v-if="!gettingStartedFocused && showCliModal" @close="showCliModal = false" />
     <HelpSupportModal v-if="!gettingStartedFocused && showHelpModal" @close="showHelpModal = false" />
+    <CommandBar
+      v-if="!gettingStartedFocused"
+      :open="commandBar.open"
+      :commands="commandBar.commands"
+      :recent-ids="commandBar.recentIds"
+      :assistant-available="commandBar.assistantAvailable"
+      @close="commandBar.closeBar()"
+      @run="cmd => commandBar.runCommand(cmd, 'command_bar')"
+      @ask-assistant="commandBar.askAssistant"
+    />
 
   </div>
 </template>

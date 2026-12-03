@@ -120,6 +120,7 @@ func (s *Server) routes() map[string]resourceRoutes {
 			"messages":      {methods: get, handler: s.listMessages, readOnly: true},
 			"usage":         {methods: get, handler: s.usageRollup, readOnly: true},
 			"inbox":         {methods: get, handler: s.listInboxItems, readOnly: true},
+			"threads":       {methods: get, handler: s.listAgentThreads, readOnly: true},
 			"inbox-resolve": {methods: post, tail: tailRequired, handler: s.resolveInboxItem, stream: true},
 			"inbox-answer":  {methods: post, tail: tailRequired, handler: s.answerInboxItem, stream: true},
 			"events":        {methods: get, handler: s.streamEvents, stream: true, readOnly: true},

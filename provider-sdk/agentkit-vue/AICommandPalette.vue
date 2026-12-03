@@ -34,6 +34,7 @@ const emit = defineEmits<{
   selectSkill: [skill: AgentKitSkill]
   selectResource: [resource: AgentKitContextResource]
   selectMode: [mode: string]
+  runCommand: [id: string]
 }>()
 
 const view = ref<PaletteView>('commands')
@@ -77,6 +78,8 @@ const providers = computed(() => {
 })
 const selectedProvider = computed(() => props.resourceProviders.find((provider) => provider.name === selectedProviderName.value))
 const commands = computed(() => filterAgentKitSlashCommands(props.commandQuery, props.commands))
+const actionCommands = computed(() => commands.value.filter((command) => command.group === 'action'))
+const modeCommands = computed(() => commands.value.filter((command) => command.group !== 'action'))
 const skills = computed(() => filterAssistantSkills(props.skills.filter((skill) => skill.enabled !== false), query.value))
 const resources = computed(() => {
   const normalized = query.value.trim().toLowerCase()
@@ -232,6 +235,7 @@ function commitSelection(commit: () => void) {
 function chooseCommand(command: AgentKitSlashCommand) {
   if (command.id === 'skill') return enterView('skills')
   if (command.id === 'resource') return enterView('providers')
+  if (command.group === 'action') return commitSelection(() => emit('runCommand', command.id))
   commitSelection(() => emit('selectMode', command.id))
 }
 
@@ -414,15 +418,31 @@ onBeforeUnmount(() => {
       >
         <template v-if="view === 'commands'">
           <p v-if="!commands.length" :class="emptyClass" aria-hidden="true">No commands match.</p>
-          <button v-for="(command, index) in commands" :id="optionID(index)" :key="command.id" type="button" role="option" tabindex="-1" :aria-selected="activeIndex === index" :class="[optionClass, activeIndex === index ? 'bg-surface-hover text-text-primary' : 'text-text-secondary hover:bg-surface-hover']" @mousedown.prevent @mouseenter="hoverOption(index)" @click="chooseCommand(command)">
-            <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-border-subtle bg-surface">
-              <Plug v-if="command.id === 'skill'" class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
-              <Boxes v-else-if="command.id === 'resource'" class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
-              <ClipboardList v-else class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
-            </span>
-            <span class="min-w-0 flex-1"><span class="block text-[13px] font-medium">/{{ command.id }}</span><span class="block truncate text-[11px] text-text-muted">{{ command.description }}</span></span>
-            <ChevronRight v-if="command.id === 'skill' || command.id === 'resource'" class="h-3.5 w-3.5 text-text-muted" :stroke-width="1.75" />
-          </button>
+          <template v-if="actionCommands.length">
+            <div class="px-2 pb-1 pt-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-text-muted">Actions</div>
+            <button v-for="(command, index) in actionCommands" :id="optionID(index)" :key="command.id" type="button" role="option" tabindex="-1" :aria-selected="activeIndex === index" :class="[optionClass, activeIndex === index ? 'bg-surface-hover text-text-primary' : 'text-text-secondary hover:bg-surface-hover']" @mousedown.prevent @mouseenter="hoverOption(index)" @click="chooseCommand(command)">
+              <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-border-subtle bg-surface">
+                <Hash class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
+              </span>
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-[13px] font-medium">{{ command.label }}</span>
+                <span v-if="command.description" class="block truncate text-[11px] text-text-muted">{{ command.description }}</span>
+              </span>
+              <span v-if="command.source" class="shrink-0 font-mono text-[10px] text-text-muted">{{ command.source }}</span>
+            </button>
+          </template>
+          <template v-if="modeCommands.length">
+            <div v-if="actionCommands.length" class="px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.06em] text-text-muted">Modes</div>
+            <button v-for="(command, modeIndex) in modeCommands" :id="optionID(actionCommands.length + modeIndex)" :key="command.id" type="button" role="option" tabindex="-1" :aria-selected="activeIndex === actionCommands.length + modeIndex" :class="[optionClass, activeIndex === actionCommands.length + modeIndex ? 'bg-surface-hover text-text-primary' : 'text-text-secondary hover:bg-surface-hover']" @mousedown.prevent @mouseenter="hoverOption(actionCommands.length + modeIndex)" @click="chooseCommand(command)">
+              <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-border-subtle bg-surface">
+                <Plug v-if="command.id === 'skill'" class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
+                <Boxes v-else-if="command.id === 'resource'" class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
+                <ClipboardList v-else class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
+              </span>
+              <span class="min-w-0 flex-1"><span class="block text-[13px] font-medium">/{{ command.id }}</span><span class="block truncate text-[11px] text-text-muted">{{ command.description }}</span></span>
+              <ChevronRight v-if="command.id === 'skill' || command.id === 'resource'" class="h-3.5 w-3.5 text-text-muted" :stroke-width="1.75" />
+            </button>
+          </template>
         </template>
 
         <template v-else-if="view === 'skills'">

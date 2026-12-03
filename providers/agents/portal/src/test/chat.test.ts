@@ -1452,12 +1452,9 @@ describe('chat streaming', () => {
     }])
     const view = await mountVue(ChatMessageView, { message })
     mounted.push(view)
-    const details = view.element.querySelector<HTMLDetailsElement>('details.agents-question-history')!
-    expect(details.open).toBe(false)
-    expect(details.querySelector('summary')?.textContent).toBe('Asked 3 questions · 2 answered, 1 skipped')
-    details.querySelector('summary')!.click()
-    expect(details.open).toBe(true)
-    expect(Array.from(details.querySelectorAll('dt, dd'), node => node.textContent)).toEqual([
+    const history = view.element.querySelector('.agents-question-history')!
+    expect(view.element.querySelector('details.agents-question-history')).toBeNull()
+    expect(Array.from(history.querySelectorAll('dt, dd'), node => node.textContent)).toEqual([
       'Where?', 'README', 'Who?', 'Skipped this question', 'When?', 'Tomorrow',
     ])
   })

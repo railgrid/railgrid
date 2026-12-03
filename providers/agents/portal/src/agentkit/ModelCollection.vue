@@ -20,7 +20,7 @@ const filtered = computed(() => {
 const tableRows = computed(() => props.rows.map(row => ({ ...row, status: row.configured ? row.status : 'Needs credential' })))
 const tableFilters = [{ key: 'model', label: 'Model' }, { key: 'status', label: 'Status' }]
 const connectionColumn = computed(() => props.showProviderConnection
-  ? { key: 'providerConnection', label: 'Provider connection' }
+  ? { key: 'providerConnection', label: 'AI account' }
   : { key: 'endpoint', label: 'Endpoint / runtime' })
 const columns = computed(() => [
   { key: 'name', label: 'Name', primary: true },

@@ -22,12 +22,13 @@ test.after(() => vite.close())
 
 test('provider cards distinguish unavailable providers from pending work', () => {
   assert.match(source, /binding \? providers\.workspaceProvider\(p\.name\)\?\.ready : p\.ready/)
-  assert.match(source, /p\.readinessMessage \|\| 'Provider is unavailable\.'/)
-  assert.match(source, /<template v-if="p\.export\?\.name">/)
-  assert.match(source, /v-else-if="bindingAction\(p\) === 'enable'"/)
-  assert.match(source, /v-else-if="bindingAction\(p\) === 'disable'"[\s\S]*@click="onDisable\(p\)"/)
+  assert.match(source, /p\.readinessMessage/)
+  assert.match(source, /cardState\(p\)\.primaryAction === 'open'/)
+  assert.match(source, /cardState\(p\)\.primaryAction === 'add'/)
+  assert.match(source, /cardState\(p\)\.primaryAction === 'review'/)
+  assert.match(source, /@click="onDisable\(p\)"/)
   assert.doesNotMatch(source, /Provider is starting/)
-  assert.match(source, /v-if="canOpenProvider\(p\)"/)
+  assert.match(source, /canOpen: canOpenProvider\(p\)/)
 })
 
 test('first-consumer providers remain available in onboarding while dependencies stay gated', () => {

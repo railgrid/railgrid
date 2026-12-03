@@ -62,10 +62,16 @@ spec:
             description: "Stage a source tree and return the bundleRef/bundleDigest pair the catalogued commit names instead of inline files. Uncatalogued large upload; input is not schema-declared, see docs/provider-actions.md §Uncatalogued large-upload verbs."
             stream: false
             readOnly: false
+            consent:
+              summary: "Stage commit bundles for repositories"
+              label: "stage commits"
           - name: checkout
             description: "Read a Repository's tree at a ref and return the files inline: the commit flow in reverse, created as the provider behind the gate so a consumer needs no write on repositorycheckouts. Uncatalogued large transfer; a tree can exceed the 64 MiB an action may declare as output, see docs/provider-actions.md §Uncatalogued large-transfer verbs."
             stream: false
             readOnly: true
+            consent:
+              summary: "Check out files from repositories"
+              label: "check out"
         # Fourteen catalogued actions on a Repository; the fifteenth
         # (mint-registry-token) hangs off connections below. Keep this list and
         # the served set in actions/server.go together.
@@ -674,6 +680,8 @@ spec:
               maxResultItems: 50
             consent:
               required: false
+              summary: "Commit changes to repositories"
+              label: "commit"
           - name: mint-clone-token
             version: v1
             displayName: Mint a repository clone token
@@ -800,6 +808,9 @@ spec:
               maxResultItems: 50
             consent:
               required: false
+              summary: "Mint registry tokens from git connections"
+              label: "registry tokens"
+              sensitive: true
       - name: pullrequests
         apiVersion: code.railgrid.ai/v1alpha1
         kind: PullRequest
@@ -911,13 +922,30 @@ spec:
     ui:
       url: "http://localhost:8083"
       indexPath: "/"
+      navSection: workspace
       children:
-        - displayName: Connections
+        - displayName: Git connections
           builtinRoute: connections
         - displayName: Repositories
           builtinRoute: repositories
         - displayName: Packages
           builtinRoute: packages
+      commands:
+        - name: new-repository
+          title: New repository
+          description: Create a Git repository
+          keywords: [git, repo]
+          subPath: create/repository
+        - name: import-repository
+          title: Import repository
+          description: Import an existing Git repository
+          keywords: [clone, git]
+          subPath: import/repository
+        - name: connect-github
+          title: Connect GitHub
+          description: Link a GitHub account
+          keywords: [oauth, git]
+          subPath: create/connection/github
       resourceRoutes:
         - resource: repositories
         - resource: connections
