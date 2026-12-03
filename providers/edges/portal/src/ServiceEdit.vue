@@ -6,7 +6,7 @@ import { Globe2, KeyRound, Plug, RefreshCw, Save, Server } from 'lucide-vue-next
 import { confirmDialog } from './portalkit/confirm'
 import { connectEdgeService, deleteEdgeService, getService, updateEdgeService } from './api'
 import type { CatalogCredentialField, CatalogEntry, EdgeServiceEdit } from './api'
-import type { Edge, EdgeService, ErrorResponse } from './types'
+import type { AgentThreadReturn, Edge, EdgeService, ErrorResponse } from './types'
 import ActionMenu, { type ActionMenuItem } from './portalkit/ActionMenu.vue'
 import ConditionsPanel from './portalkit/ConditionsPanel.vue'
 import ResourcePage from './portalkit/ResourcePage.vue'
@@ -29,6 +29,7 @@ const props = withDefaults(defineProps<{
   serviceName?: string | null
   catalog: CatalogEntry[]
   edges: Edge[]
+  agentThreadReturn?: AgentThreadReturn
 }>(), { service: null, serviceName: null })
 const emit = defineEmits<{ back: []; saved: []; deleted: [target: { name: string; uid: string }] }>()
 
@@ -530,8 +531,12 @@ onUnmounted(() => {
 
 <template>
   <div class="service-detail">
-    <ResourceBackLink class="service-detail__back" :href="portalHref('/ui/providers/edges/services')" @back="emit('back')">
-      Services
+    <ResourceBackLink
+      class="service-detail__back"
+      :href="agentThreadReturn?.href ?? portalHref('/ui/providers/edges/services')"
+      @back="agentThreadReturn ? agentThreadReturn.navigate() : emit('back')"
+    >
+      {{ agentThreadReturn ? 'Back to agent thread' : 'Services' }}
     </ResourceBackLink>
     <div class="service-detail__resource">
       <ResourcePage

@@ -18,11 +18,13 @@ package providers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +71,27 @@ func newProviderTestScheme(t *testing.T) *runtime.Scheme {
 		t.Fatalf("adding providers scheme: %v", err)
 	}
 	return s
+}
+
+func TestValidUIResourcePathTemplate(t *testing.T) {
+	data, err := os.ReadFile("../../../test/fixtures/resource-route-path-templates.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixtures struct{ Valid, Invalid []string }
+	if err := json.Unmarshal(data, &fixtures); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range fixtures.Valid {
+		if !validUIResourcePathTemplate(path) {
+			t.Errorf("valid resource path rejected: %q", path)
+		}
+	}
+	for _, path := range fixtures.Invalid {
+		if validUIResourcePathTemplate(path) {
+			t.Errorf("invalid resource path accepted: %q", path)
+		}
+	}
 }
 
 func TestCatalogReconcilerRejectsInvalidActionDeclarations(t *testing.T) {
@@ -824,12 +847,12 @@ func TestCatalogReconcilerReadsAPIGroupsFromTheAPIExport(t *testing.T) {
 	var askedPath, askedExport string
 	r := &CatalogReconciler{
 		mgr: testfakes.NewManager(c), reg: reg, noKCP: true,
-		resolveAPIGroups: func(_ context.Context, workspacePath, exportName string) ([]string, error) {
+		resolveAPIExport: func(_ context.Context, workspacePath, exportName string, _ []providersv1alpha1.ProviderUIResourceRoute, _ []UIResourceRoute) (providerExportProjection, error) {
 			askedPath, askedExport = workspacePath, exportName
-			return APIExportGroups(fakeAPIExport(exportName,
+			return providerExportProjection{groups: APIExportGroups(fakeAPIExport(exportName,
 				[2]string{"edges.railgrid.ai", "kubernetesclusters"},
 				[2]string{"edges.railgrid.ai", "linuxservers"},
-			)), nil
+			))}, nil
 		},
 	}
 	if _, err := r.Reconcile(context.Background(), testfakes.NewRequest("cluster", "", "edges")); err != nil {
@@ -883,8 +906,8 @@ func TestCatalogReconcilerReportsUnknownAPIGroups(t *testing.T) {
 
 	r := &CatalogReconciler{
 		mgr: testfakes.NewManager(c), reg: reg, noKCP: true,
-		resolveAPIGroups: func(context.Context, string, string) ([]string, error) {
-			return nil, fmt.Errorf("APIExport not found")
+		resolveAPIExport: func(context.Context, string, string, []providersv1alpha1.ProviderUIResourceRoute, []UIResourceRoute) (providerExportProjection, error) {
+			return providerExportProjection{}, fmt.Errorf("APIExport not found")
 		},
 	}
 	res, err := r.Reconcile(context.Background(), testfakes.NewRequest("cluster", "", "edges"))
@@ -937,8 +960,8 @@ func TestCatalogReconcilerKeepsLastKnownAPIGroupsOnAReadFailure(t *testing.T) {
 
 	r := &CatalogReconciler{
 		mgr: testfakes.NewManager(c), reg: reg, noKCP: true,
-		resolveAPIGroups: func(context.Context, string, string) ([]string, error) {
-			return nil, fmt.Errorf("connection refused")
+		resolveAPIExport: func(context.Context, string, string, []providersv1alpha1.ProviderUIResourceRoute, []UIResourceRoute) (providerExportProjection, error) {
+			return providerExportProjection{}, fmt.Errorf("connection refused")
 		},
 	}
 	if _, err := r.Reconcile(context.Background(), testfakes.NewRequest("cluster", "", "edges")); err != nil {

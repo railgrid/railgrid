@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { providerNavigatePath } from '@/providers/resourceNavigation'
+import type { RailgridNavigateDetail } from '@/portalkit/navigation'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { resizeSidePanel } from '@/lib/overlayResize'
 import { useRoute, useRouter } from 'vue-router'
@@ -318,6 +320,17 @@ async function mountAgent(): Promise<void> {
       if (typeof detail?.id === 'string' && detail.id) {
         commandBar.runById(detail.id, 'overlay_slash')
       }
+    })
+    candidate.addEventListener('railgrid-navigate', event => {
+      if (!current()) return
+      const detail = (event as CustomEvent<RailgridNavigateDetail>).detail
+      const path = providerNavigatePath(detail, providers)
+      if (!detail || path === null) return
+      const target = scopePath(path)
+      event.preventDefault()
+      if (mobileLayout.value) void collapse()
+      if (detail.replace === true) void router.replace(target)
+      else void router.push(target)
     })
     mountedAuthority.value = key
     mount.value.appendChild(candidate)

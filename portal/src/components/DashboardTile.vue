@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { providerNavigatePath } from '@/providers/resourceNavigation'
+import type { RailgridNavigateDetail } from '@/portalkit/navigation'
 import { useRouteContextStore } from '@/stores/routeContext'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
 import { computed, onBeforeUnmount, onMounted, ref, watch, nextTick } from 'vue'
@@ -234,12 +236,12 @@ function pushContext() {
 }
 
 function onNavigate(e: Event) {
-  const ce = e as CustomEvent<{ path: string; replace?: boolean }>
-  const p = ce.detail?.path
-  if (typeof p !== 'string') return
+  const detail = (e as CustomEvent<RailgridNavigateDetail>).detail
+  const path = providerNavigatePath(detail, providers, props.provider.name)
+  if (!detail || path === null) return
+  const target = scopePath(path)
   e.preventDefault()
-  const target = scopePath(`/providers/${props.provider.name}/${p.replace(/^\//, '')}`)
-  if (ce.detail.replace === true) void router.replace(target)
+  if (detail.replace === true) void router.replace(target)
   else void router.push(target)
 }
 

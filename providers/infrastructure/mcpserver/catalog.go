@@ -31,6 +31,7 @@ import (
 
 	infrav1alpha1 "github.com/railgrid/provider-infrastructure/apis/v1alpha1"
 	"github.com/railgrid/provider-infrastructure/kro"
+	"github.com/railgrid/provider-sdk/mcpsources"
 )
 
 // templateGroup is the fixed group every Template + per-template instance
@@ -110,6 +111,7 @@ func templateFromUnstructured(u *unstructured.Unstructured) kro.Template {
 	}
 	return kro.Template{
 		Name:            name,
+		UID:             string(u.GetUID()),
 		DisplayName:     displayName,
 		Description:     description,
 		Category:        category,
@@ -283,6 +285,7 @@ func instanceFromUnstructured(u *unstructured.Unstructured) *kro.Instance {
 	}
 	out := &kro.Instance{
 		Name:      u.GetName(),
+		UID:       string(u.GetUID()),
 		Namespace: u.GetNamespace(),
 		Template:  templateName,
 		Phase:     phase,
@@ -318,4 +321,22 @@ func instanceFromUnstructured(u *unstructured.Unstructured) *kro.Instance {
 		}
 	}
 	return out
+}
+
+// templateSource is the provenance an MCP result attaches for a Template it
+// read, so an assistant can cite that exact template.
+func templateSource(t kro.Template) mcpsources.Reference {
+	return mcpsources.Get(mcpsources.Object{
+		Group: templatesGVR.Group, Version: templatesGVR.Version, Resource: templatesGVR.Resource,
+		Name: t.Name, UID: t.UID,
+	})
+}
+
+// instanceSource is the provenance an MCP result attaches for an Instance it
+// read, so an assistant can cite that exact object (see provider-sdk/mcpsources).
+func instanceSource(inst kro.Instance) mcpsources.Reference {
+	return mcpsources.Get(mcpsources.Object{
+		Group: instancesGVR.Group, Version: instancesGVR.Version, Resource: instancesGVR.Resource,
+		Name: inst.Name, UID: inst.UID,
+	})
 }

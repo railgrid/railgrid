@@ -946,6 +946,9 @@ spec:
           description: Link a GitHub account
           keywords: [oauth, git]
           subPath: create/connection/github
+      resourceRoutes:
+        - resource: repositories
+        - resource: connections
     backend:
       url: "http://localhost:8083"
       healthPath: "/readyz"

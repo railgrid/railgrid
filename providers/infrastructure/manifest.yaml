@@ -246,6 +246,10 @@ spec:
           description: Create an infrastructure instance from a template
           keywords: [deploy, instance, kro]
           subPath: templates
+      resourceRoutes:
+        - resource: instances
+        - resource: templates
+          label: Provision from template
     backend:
       url: "http://localhost:8082"
       healthPath: "/readyz"

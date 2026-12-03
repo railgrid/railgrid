@@ -26,7 +26,14 @@ export interface HostCommandSummary {
   keywords?: string[]
 }
 
+interface AgentThreadReturn {
+  href: string
+  navigate: () => void
+  claim: () => void
+}
+
 export interface ProviderContext {
+  agentThreadReturn?: AgentThreadReturn
   publishPageResource?: PublishPageResource
   // Bounded provider-defined JSON for the shared Agents overlay. It is context
   // only; it does not grant authority or trigger a request.
@@ -85,6 +92,7 @@ export function guardProviderContextCallback<Arguments extends unknown[]>(
 }
 
 export interface ProviderContextFields {
+  agentThreadReturn?: AgentThreadReturn
   publishPageResource?: PublishPageResource
   publishAgentContext?: PublishAgentContext
   askAgent?: AskAgent

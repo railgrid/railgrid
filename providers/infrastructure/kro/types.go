@@ -33,6 +33,9 @@ type Template struct {
 	// Name is the RGD's metadata.name; it doubles as the template
 	// identifier callers reference when provisioning an instance.
 	Name string `json:"name"`
+	// UID is the object's identity, kept off the wire: MCP tools attach it
+	// as source provenance (_meta.railgrid.sources), not as output.
+	UID string `json:"-"`
 	// DisplayName, Description, Category, Cloud are pulled from the
 	// RGD's labels/annotations (see railgrid.ai/* convention in
 	// docs/credentials.md). Empty strings are valid — the UI falls
@@ -209,7 +212,10 @@ type TemplateDevelopmentComponent struct {
 // .metadata + .spec + a small set of well-known status fields kro
 // writes onto every instance (Conditions, Children).
 type Instance struct {
-	Name       string              `json:"name"`
+	Name string `json:"name"`
+	// UID is the object's identity, kept off the wire: MCP tools attach it
+	// as source provenance (_meta.railgrid.sources), not as output.
+	UID        string              `json:"-"`
 	Namespace  string              `json:"namespace"`
 	Template   string              `json:"template"`
 	Phase      string              `json:"phase"`

@@ -107,10 +107,8 @@ type CatalogReconciler struct {
 	// without a live kcp.
 	sweepCredentials func(ctx context.Context, cluster string) (int, time.Time, error)
 
-	// resolveAPIGroups reads spec.resources[].group off a provider's APIExport.
-	// Nil means "use the Provisioner"; it is a field so tests can supply a fake
-	// export without a live kcp.
-	resolveAPIGroups func(ctx context.Context, workspacePath, exportName string) ([]string, error)
+	// resolveAPIExport overrides the live kcp reader in tests.
+	resolveAPIExport func(context.Context, string, string, []providersv1alpha1.ProviderUIResourceRoute, []UIResourceRoute) (providerExportProjection, error)
 }
 
 // ConditionAPIGroupsUnknown is set on a CatalogEntry whose provider declares an
@@ -124,16 +122,14 @@ type CatalogReconciler struct {
 // why there is one.
 const ConditionAPIGroupsUnknown = "APIGroupsUnknown"
 
-// apiGroupResolver returns the APIExport group reader for this reconcile, or
-// nil when there is nothing to read with (registry-only mode).
-func (r *CatalogReconciler) apiGroupResolver() func(context.Context, string, string) ([]string, error) {
-	if r.resolveAPIGroups != nil {
-		return r.resolveAPIGroups
+func (r *CatalogReconciler) apiExportResolver() func(context.Context, string, string, []providersv1alpha1.ProviderUIResourceRoute, []UIResourceRoute) (providerExportProjection, error) {
+	if r.resolveAPIExport != nil {
+		return r.resolveAPIExport
 	}
 	if r.prov == nil {
 		return nil
 	}
-	return r.prov.ResolveAPIExportGroups
+	return r.prov.resolveAPIExport
 }
 
 // credentialSweeper returns the sweep to run for this reconcile, or nil when
@@ -418,6 +414,7 @@ func (r *CatalogReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 		// written back. Providers register their CatalogEntry in their own
 		// workspace, so there is no single path the recorder could assume.
 		CatalogEntryCluster: string(req.ClusterName),
+		catalogEntryUID:     string(entry.UID),
 	}
 	prov.Requires = cloneProviderRequirements(entry.Spec.Requires)
 	if entry.Spec.Hub != nil {
@@ -520,16 +517,36 @@ func (r *CatalogReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 	// `init` writes the export and then its heartbeat, and a heartbeating
 	// provider re-reconciles every SweepInterval; an entry whose groups are
 	// still unknown requeues on the same cadence below until they resolve.
+	var declaredRoutes []providersv1alpha1.ProviderUIResourceRoute
+	if ui != nil {
+		declaredRoutes = ui.ResourceRoutes
+	}
+	var routeIssues []string
+	var retryRoutes bool
 	var apiGroupErr error
 	if prov.APIExportName != "" {
-		if resolve := r.apiGroupResolver(); resolve == nil {
+		var previousRoutes []UIResourceRoute
+		if len(declaredRoutes) != 0 {
+			if prior, ok := r.reg.lookup(orgUUID, entry.Name); ok &&
+				prior.APIExportPath == prov.APIExportPath && prior.APIExportName == prov.APIExportName &&
+				prior.CatalogEntryCluster == prov.CatalogEntryCluster && prior.catalogEntryUID == prov.catalogEntryUID {
+				previousRoutes = prior.ResourceRoutes
+			}
+		}
+		if resolve := r.apiExportResolver(); resolve == nil {
 			apiGroupErr = fmt.Errorf("the hub has no kcp client to read APIExport %q with", prov.APIExportName)
-		} else if groups, err := resolve(ctx, prov.APIExportPath, prov.APIExportName); err != nil {
+		} else if export, err := resolve(ctx, prov.APIExportPath, prov.APIExportName, declaredRoutes, previousRoutes); err != nil {
 			apiGroupErr = err
 		} else {
-			prov.APIGroups = groups
+			prov.APIGroups = export.groups
+			prov.ResourceRoutes = export.routes
+			routeIssues = export.routeIssues
+			retryRoutes = export.retryRoutes
 		}
 		if apiGroupErr != nil {
+			if transientRouteRead(apiGroupErr) {
+				prov.ResourceRoutes = retainUIResourceRoutes(previousRoutes, declaredRoutes)
+			}
 			// A read failure must not RETRACT groups the hub already resolved:
 			// an APIExport's group set does not change because kcp was briefly
 			// unreachable, and dropping it would revoke every consumer's
@@ -802,6 +819,31 @@ func (r *CatalogReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 		}
 		setCondition(&entry.Status.Conditions, groupsCondition)
 	}
+	const routesCondition = "ResourceRoutesResolved"
+	if len(declaredRoutes) == 0 {
+		removeCondition(&entry.Status.Conditions, routesCondition)
+	} else {
+		condition := metav1.Condition{
+			Type: routesCondition, Status: metav1.ConditionTrue, Reason: "RoutesResolved",
+			Message:            "The provider's APIExport serves all declared UI resource routes.",
+			LastTransitionTime: now, ObservedGeneration: entry.Generation,
+		}
+		switch {
+		case prov.APIExportName == "":
+			condition.Status, condition.Reason = metav1.ConditionFalse, "MissingAPIExport"
+			condition.Message = "UI resource routes require a provider APIExport."
+		case apiGroupErr != nil:
+			condition.Status, condition.Reason = metav1.ConditionFalse, "APIExportUnreadable"
+			condition.Message = apiGroupsUnknownDetail(apiGroupErr)
+		case len(routeIssues) > 0:
+			condition.Status, condition.Reason = metav1.ConditionFalse, "RoutesOmitted"
+			if len(prov.ResourceRoutes) == len(declaredRoutes) {
+				condition.Reason = "RoutesUnverified"
+			}
+			condition.Message = strings.Join(routeIssues, "; ")
+		}
+		setCondition(&entry.Status.Conditions, condition)
+	}
 	entry.Status.UI = nil
 	if prov.MainJSIntegrity != "" {
 		entry.Status.UI = &providersv1alpha1.ProviderUIStatus{
@@ -872,7 +914,9 @@ func (r *CatalogReconciler) Reconcile(ctx context.Context, req mcreconcile.Reque
 	// the gap closes by itself once the provider's `init` has applied its
 	// APIExport, and nothing else would bring this entry back.
 	apiGroupsUnknown := prov.APIExportName != "" && len(prov.APIGroups) == 0
-	if prov.BackendHealthRequired || prov.HeartbeatRequired || edgeRouteErr != nil || credentialExpiryPending || apiGroupsUnknown {
+	// Providers can publish their schemas after registering their CatalogEntry.
+	unresolvedRoutes := len(declaredRoutes) > 0 && (retryRoutes || (apiGroupErr != nil && (transientRouteRead(apiGroupErr) || apierrors.IsNotFound(apiGroupErr))))
+	if prov.BackendHealthRequired || prov.HeartbeatRequired || edgeRouteErr != nil || credentialExpiryPending || apiGroupsUnknown || unresolvedRoutes {
 		return ctrl.Result{RequeueAfter: SweepInterval}, nil
 	}
 	if prov.MainJSIntegrity != "" || (prov.UIURL != nil && prov.OrgUUID == "") {

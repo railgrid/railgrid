@@ -6,7 +6,10 @@ import {
   ChevronDown,
   FileSearch,
 } from 'lucide-vue-next'
-import { attachCodeCopy, sanitizedMarkdown, sanitizedMarkdownWithToolCitations, type InlineToolCitation } from '../vue/chat'
+import { attachCodeCopy, isStoredMessageID, renderAssistantMarkdown, sanitizedMarkdown, type InlineToolCitation } from '../vue/chat'
+import AIResourceReferences from '../agentkit/AIResourceReferences.vue'
+import type { CitedObject, CitedResource } from '../agentkit/resourceCitations'
+import { withAgentThreadOrigin, type NavigableProviderEntry, type NavigationScope } from '../portalkit/navigation'
 import type { AIActivityRow } from '../agentkit/activity'
 import { fmtDuration, fmtTokens, fmtUSD, type AgentArtifact, type ChatMessage, type ChatTraceBlock, type ToolCall } from '../types'
 import { parseSavedCaptureCitation } from '../agentArtifacts'
@@ -47,6 +50,14 @@ const props = withDefaults(defineProps<{
   inspectedArtifactReceipt?: { runID: string; sessionID: string; toolCallID: string } | null
   /** Suspend every inline app while a saved citation is being resolved. */
   inspectionOpen?: boolean
+  /** Evidence and routes for resource citations; absent disables them. */
+  resourceCitations?: {
+    index: ReadonlyMap<string, CitedObject | null>
+    providers: readonly NavigableProviderEntry[]
+    scope?: Partial<NavigationScope> | null
+    /** The conversation a cited link returns to. */
+    origin?: { agent: string; threadID: string }
+  }
 }>(), { announce: false, approvalBusy: undefined, showRunLink: true })
 const emit = defineEmits<{
   approval: [detail: { inboxID: string; decision: 'approve' | 'deny' | 'answer'; response?: QuestionReply }]
@@ -55,6 +66,7 @@ const emit = defineEmits<{
   'inline-layout': []
   'save-artifact': [detail: { runID: string; sessionID: string; toolCallID: string; title: string }]
   'open-saved-capture': [detail: { runID: string; sessionID: string; toolCallID: string; savedCapture: NonNullable<ToolCall['savedCapture']> }]
+  'open-resource': [cited: CitedResource, event: MouseEvent]
 }>()
 
 const messageAuthor = computed(() => props.authorLabel || formatAIMessageAuthor(props.message.actorID))
@@ -152,13 +164,42 @@ const root = ref<HTMLElement | null>(null)
 const expanded = ref(new Set<string>())
 const progressChoice = ref<boolean>()
 const progressExpanded = computed(() => progressChoice.value ?? (progressIsActive(progressStatus.value) || stoppedTurn.value))
-const assistantHTML = computed(() => {
-  if (props.message.role !== 'assistant') return ''
-  return sanitizedMarkdownWithToolCitations(props.message.content, citationTools.value)
+const renderedAssistant = computed(() => {
+  if (props.message.role !== 'assistant') return { html: '', references: [] as CitedResource[] }
+  const citations = props.resourceCitations
+  const origin = citations?.origin
+  return renderAssistantMarkdown(props.message.content, citationTools.value, citations && {
+    index: citations.index,
+    providers: citations.providers,
+    scope: citations.scope,
+    // A live reply's id is client-local until the transcript reloads, so its
+    // links return to the thread rather than to a message that won't exist.
+    decorate: origin
+      ? path => withAgentThreadOrigin(path, origin.agent, origin.threadID, isStoredMessageID(props.message.id) ? props.message.id : undefined)
+      : undefined,
+  })
 })
+const assistantHTML = computed(() => renderedAssistant.value.html)
+const citedResources = computed(() => renderedAssistant.value.references)
+
+function isPlainPrimaryClick(event: MouseEvent): boolean {
+  return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
+}
+
+function openCitedResource(cited: CitedResource, event: MouseEvent): void {
+  // Modified clicks keep the browser's link behavior (new tab, copy link).
+  if (isPlainPrimaryClick(event)) emit('open-resource', cited, event)
+}
 
 function openToolCitation(event: MouseEvent): void {
-  if (!(event.target instanceof Element) || !props.message.runID || !props.sessionID) return
+  if (!(event.target instanceof Element)) return
+  const citationLink = event.target.closest<HTMLAnchorElement>('a[data-railgrid-citation]')
+  if (citationLink) {
+    const cited = citedResources.value.find(item => item.ref === citationLink.dataset.railgridCitation)
+    if (cited) openCitedResource(cited, event)
+    return
+  }
+  if (!props.message.runID || !props.sessionID) return
   const savedButton = event.target.closest<HTMLButtonElement>('[data-agent-saved-capture-citation]')
   const savedCallID = savedButton?.dataset.agentSavedCaptureCitation
   if (savedButton && savedCallID && !savedButton.disabled) {
@@ -409,6 +450,7 @@ onBeforeUnmount(() => { mounted = false })
   <div
     ref="root"
     class="agents-msg"
+    :data-message-id="message.id"
     :class="message.role"
     :aria-live="announce && !stoppedTurn ? 'polite' : undefined"
     :aria-atomic="announce ? 'false' : undefined"
@@ -610,7 +652,7 @@ onBeforeUnmount(() => { mounted = false })
       />
     </template>
 
-    <template v-if="message.role === 'user' || (message.runID && showRunLink) || message.usage || isValidTimestamp(messageCreatedAt)" #after>
+    <template v-if="message.role === 'user' || (message.runID && showRunLink) || message.usage || isValidTimestamp(messageCreatedAt) || citedResources.length" #after>
       <div v-if="message.runID && showRunLink && !(progressVisible && progressIsActive(progressStatus))" class="k-ai-message-metadata agents-message-footer">
         <button :id="`agents-view-run-${message.id}`" class="k-ai-message-metadata__button k-ai-message-hover-action agents-message-run-link" type="button" @click="emit('view-run', message.runID!)">View run</button>
       </div>
@@ -619,6 +661,7 @@ onBeforeUnmount(() => { mounted = false })
       </div>
       <span v-if="message.role === 'user'" class="k-ai-message-metadata k-ai-message-author">{{ messageAuthor }}</span>
       <AITimestamp v-if="isValidTimestamp(messageCreatedAt)" :value="messageCreatedAt" />
+      <AIResourceReferences v-if="citedResources.length" :references="citedResources" @navigate="openCitedResource" />
     </template>
     </AIConversationTurn>
   </div>

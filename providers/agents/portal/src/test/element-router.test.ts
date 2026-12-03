@@ -107,6 +107,41 @@ async function chooseModel(root: ParentNode, model: string): Promise<void> {
 }
 
 describe('public Agents shell routing', () => {
+  it('honors a native fragment on initial load of a hosted detail path', async () => {
+    const element = await mountShell('#/agents', ctx({ subPath: 'agents/scout/chat' }))
+    expect(element.route).toEqual({ kind: 'menu', menu: 'agents' })
+    expect(location.hash).toBe('#/agents')
+  })
+
+  it('opens the thread named in the chat URL ahead of a remembered thread', async () => {
+    const element = await mountShell()
+    const api = element.api!
+    const scope = api.contextAuthority()
+    const key = `railgrid:agents:selected-session:${JSON.stringify([scope.userKey, scope.tenantKey, 'scout'])}`
+    localStorage.setItem(key, 'remembered')
+    try {
+      configureChatApi(api, ['remembered', 'origin'].map(id => ({
+        id, title: id, messageCount: 1,
+        createdAt: '2026-10-01T10:00:00Z', lastActivity: '2026-10-01T10:00:00Z',
+      })))
+      seedChatStore(element.store!, [])
+      history.replaceState(null, '', '#/agents/scout/chat?thread=origin')
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
+      await vi.waitFor(() => {
+        expect(element.querySelector('[data-thread-id="origin"]')?.getAttribute('aria-current')).toBe('page')
+      })
+      expect(api.listMessagePage).toHaveBeenCalledWith('scout', 'origin')
+      expect(location.hash).toBe('#/agents/scout/chat?thread=origin')
+      element.querySelector<HTMLButtonElement>('[data-thread-id="remembered"]')!.click()
+      await vi.waitFor(() => {
+        expect(location.hash).toBe('#/agents/scout/chat')
+        expect(element.querySelector('[data-thread-id="remembered"]')?.getAttribute('aria-current')).toBe('page')
+      })
+    } finally {
+      localStorage.removeItem(key)
+    }
+  })
+
   it('groups setup routes under one tab while retaining the Activity badge and direct links', async () => {
     const element = await mountShell()
     element.store!.inbox.data = [{ id: 'request', agentName: 'scout', kind: 'approval', state: 'pending', prompt: 'Review tool access', createdAt: '2026-01-01T00:00:00Z' }]
@@ -1524,4 +1559,46 @@ describe('Models sub-tab shell routing', () => {
     expect(element.querySelector('#workspace-assistant-settings')).toBeTruthy()
     expect(element.querySelector('.k-model-usage')).toBeNull()
   })
+})
+
+it('keeps a host detail path when the same host context is republished', async () => {
+  const element = await mountShell()
+  configureChatApi(element.api!, [])
+  seedChatStore(element.store!, [])
+  history.replaceState(null, '', location.pathname + '?fromAgentThread=scout%2Forigin')
+  element.railgridContext = ctx({ subPath: 'agents/scout/chat', theme: 'light' })
+  const detail = { kind: 'agent', name: 'scout', tab: 'chat' }
+  await vi.waitFor(() => expect(element.route).toEqual(detail))
+  element.railgridContext = ctx({ subPath: 'agents/scout/chat', theme: 'dark' })
+  await settleVue(12)
+  expect(element.route).toEqual(detail)
+  window.dispatchEvent(new PopStateEvent('popstate'))
+  await settleVue()
+  expect(location.hash).toBe('')
+  expect(element.route).toEqual(detail)
+})
+
+it('removes a deleted thread from the current deep link', async () => {
+  const element = await mountShell()
+  const api = element.api!
+  configureChatApi(api, ['origin', 'fallback'].map(id => ({
+    id, title: id, messageCount: 1,
+    createdAt: '2026-10-01T10:00:00Z', lastActivity: '2026-10-01T10:00:00Z',
+  })))
+  api.deleteSession = vi.fn().mockResolvedValue(undefined) as ApiClient['deleteSession']
+  seedChatStore(element.store!, [])
+  history.replaceState(null, '', '#/agents/scout/chat?thread=origin')
+  window.dispatchEvent(new HashChangeEvent('hashchange'))
+  const row = () => element.querySelector('[data-thread-id="origin"]')
+  await vi.waitFor(() => expect(row()?.getAttribute('aria-current')).toBe('page'))
+  const historyLength = history.length
+  row()!.closest('li')!.querySelector<HTMLButtonElement>('button[aria-label="Delete chat"]')!.click()
+  await vi.waitFor(() => expect(text(document.querySelector('[role="dialog"], dialog'))).toContain('Delete this chat?'))
+  buttonWithText(document.querySelector('[role="dialog"], dialog')!, 'Delete').click()
+  await vi.waitFor(() => {
+    expect(api.deleteSession).toHaveBeenCalledWith('scout', 'origin')
+    expect(element.querySelector('[data-thread-id="fallback"]')?.getAttribute('aria-current')).toBe('page')
+  })
+  expect(location.hash).toBe('#/agents/scout/chat')
+  expect(history.length).toBe(historyLength)
 })

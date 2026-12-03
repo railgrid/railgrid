@@ -789,6 +789,13 @@ type ProviderUI struct {
 	// +optional
 	// +kubebuilder:validation:MaxItems=8
 	Commands []ProviderCommand `json:"commands,omitempty"`
+
+	// ResourceRoutes declares portal destinations for cluster-scoped resources
+	// served by this provider's APIExport. The hub resolves group, version
+	// and kind from the exported APIResourceSchema.
+	// +optional
+	// +kubebuilder:validation:MaxItems=32
+	ResourceRoutes []ProviderUIResourceRoute `json:"resourceRoutes,omitempty"`
 }
 
 // ProviderCommand declares an action command contributed by a provider to the
@@ -837,6 +844,31 @@ type ProviderCommand struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=64
 	ForEach string `json:"forEach,omitempty"`
+}
+
+// ProviderUIResourceRoute maps a Kubernetes resource kind to a provider-relative
+// portal UI subPath for cross-provider navigation and reference linking.
+//
+// Only the plural resource is declared: the hub resolves group, preferred
+// version and kind from the provider's APIExport and APIResourceSchemas, so a
+// route cannot name a kind the export does not serve.
+type ProviderUIResourceRoute struct {
+	// Resource is the plural resource name (e.g. "instances").
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Resource string `json:"resource"`
+
+	// PathTemplate is an optional provider-relative subPath template using
+	// "{name}" (e.g. "edges/kubernetes/{name}", "{name}"). Defaults to
+	// "<resource>/{name}" when omitted.
+	// +optional
+	// +kubebuilder:validation:MaxLength=256
+	PathTemplate string `json:"pathTemplate,omitempty"`
+
+	// Label is an optional human-friendly singular label (defaults to Kind).
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	Label string `json:"label,omitempty"`
 }
 
 // ProviderNavChild is a single sub-navigation entry for a provider with

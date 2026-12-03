@@ -116,3 +116,11 @@ func TestMessageLimit(t *testing.T) {
 		t.Fatal("smtp should not be chunked")
 	}
 }
+
+func TestSplitDropsResourceCitationLinks(t *testing.T) {
+	got := Split("slack", "[checkout](#resource=o_1a2b3c4d5e6f) is failing; see [docs](https://example.com) and [x](#resource=o_bad)")
+	want := "checkout is failing; see [docs](https://example.com) and [x](#resource=o_bad)"
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("Split = %q, want %q", got, want)
+	}
+}

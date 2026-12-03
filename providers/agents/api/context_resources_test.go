@@ -34,7 +34,7 @@ func TestResourceReferencesRecheckCallerAndRetainOnlyCoordinates(t *testing.T) {
 		_, _ = w.Write([]byte(`{"items":[{"name":"example","ready":true,"export":{"resources":[{"name":"widgets","apiVersion":"example.railgrid.ai/v1alpha1","kind":"Widget"}]}}]}`))
 	}))
 	defer catalog.Close()
-	object := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "example.railgrid.ai/v1alpha1", "kind": "Widget", "metadata": map[string]any{"name": "demo", "uid": "uid-1", "resourceVersion": "1"}, "spec": map[string]any{"privateValue": "must-never-enter-prompt"}}}
+	object := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "example.railgrid.ai/v1alpha1", "kind": "Widget", "metadata": map[string]any{"name": "demo", "uid": "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", "resourceVersion": "1"}, "spec": map[string]any{"privateValue": "must-never-enter-prompt"}}}
 	dyn := fake.NewSimpleDynamicClient(runtime.NewScheme(), object)
 	c := agentsclient.NewFromScope(tenant.NewScopeFromDynamic("cluster-a", dyn))
 	s := &Server{cfg: Config{HubURL: catalog.URL}}
@@ -44,8 +44,13 @@ func TestResourceReferencesRecheckCallerAndRetainOnlyCoordinates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(receipts) != 1 || receipts[0].UID != "uid-1" || strings.Contains(prompt, "must-never-enter-prompt") {
+	if len(receipts) != 1 || receipts[0].UID != "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0" || strings.Contains(prompt, "must-never-enter-prompt") {
 		t.Fatalf("resource context = %#v %q", receipts, prompt)
+	}
+	// The attached object is citable by the reference the portal derives
+	// from the UID recorded on the user message.
+	if !strings.Contains(prompt, "- widgets.example.railgrid.ai demo: #resource=o_0f1e2d3c4b5a") {
+		t.Fatalf("prompt lacks the attachment's citation reference: %q", prompt)
 	}
 	changed := receipts[0]
 	changed.UID = "replaced"

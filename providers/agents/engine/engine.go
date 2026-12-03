@@ -632,6 +632,13 @@ func (e *Engine) loop(
 			modelResult := result
 			if len(sources) > 0 {
 				modelResult += "\n\nSource references are attached to this successful tool receipt. If you use this evidence, cite it as [[tool:" + compactToolCitationReference(pc.ID) + "]]. Do not invent a URL or source reference."
+				objects := make([]resulttypes.SourceObject, len(sources))
+				for i, source := range sources {
+					objects[i] = source.Object
+				}
+				if guidance := resulttypes.CitationGuidance("Railgrid objects this call read:", objects); guidance != "" {
+					modelResult += "\n\n" + guidance
+				}
 			}
 			cb.tool(ToolEvent{
 				ID: pc.ID, Name: pc.Name, Args: pc.Args, Result: eventResult, Err: failed, Duration: time.Since(started),

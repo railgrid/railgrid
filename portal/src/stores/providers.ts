@@ -254,6 +254,14 @@ export interface ProviderUIDTO {
   // Action-oriented commands contributed to the host command bar and composer
   // `/` palettes.
   commands?: ProviderCommandDTO[]
+  // Resource-kind detail route templates surfaced in the catalog API.
+  resourceRoutes?: {
+    apiVersion: string
+    kind: string
+    resource: string
+    pathTemplate?: string
+    label?: string
+  }[]
   // Subresource Integrity pin ("sha384-...") the hub computed for
   // /ui/providers/{name}/main.js at registration. The loader sets it as the
   // script's integrity attribute; absent (no pin, or a failed hash fetch)

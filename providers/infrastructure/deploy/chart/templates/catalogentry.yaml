@@ -259,6 +259,10 @@ data:
               description: Create an infrastructure instance from a template
               keywords: [deploy, instance, kro]
               subPath: templates
+          resourceRoutes:
+            - resource: instances
+            - resource: templates
+              label: Provision from template
         backend:
           url: "http://{{ include "infrastructure.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}"
           healthPath: "/readyz"

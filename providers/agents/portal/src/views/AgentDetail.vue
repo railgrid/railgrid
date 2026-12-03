@@ -11,7 +11,7 @@ import AIConversationIdentity from '../agentkit/AIConversationIdentity.vue'
 import AIWorkspace from '../agentkit/AIWorkspace.vue'
 import ResourceBackLink from '../portalkit/ResourceBackLink.vue'
 import ResourcePage from '../portalkit/ResourcePage.vue'
-import { hashFor, type AgentTab, type Route } from '../router'
+import { hashFor, type AgentTab, type HashHistoryMode, type Route } from '../router'
 import {
   activateAgentWorkbenchTab,
   closeAgentWorkbenchTab,
@@ -65,7 +65,7 @@ const props = defineProps<{
   hostCommands?: import('../types').HostCommandSummary[]
   focusNewComposer?: boolean
 }>()
-const emit = defineEmits<{ navigate: [route: Route] }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: HashHistoryMode] }>()
 const revision = useStoreRevision(() => props.store)
 const { captureAuthority, authorityIsCurrent } = useAuthorityGuard(() => props.store, () => props.api)
 const threadsHref = computed(() => {
@@ -162,7 +162,7 @@ watch(workbenchStorageKey, () => {
   if (workspaceOpen.value) ensureWorkbenchSurfaceMounted(workbench.value.activeTabID)
 })
 
-function navigate(route: Route): void { emit('navigate', route) }
+function navigate(route: Route, mode?: HashHistoryMode): void { emit('navigate', route, mode) }
 
 function ensureWorkbenchSurfaceMounted(tab: AgentWorkbenchTabKind): void {
   if (tab === 'config' || tab === 'tools' || tab === 'automation') configMounted.value = true
@@ -288,18 +288,18 @@ function reorderWorkbenchTabs(
   workbench.value = reorderAgentWorkbenchTab(workbench.value, draggedTab, targetTab, placement)
 }
 
-function handleChildNavigate(route: Route): void {
+function handleChildNavigate(route: Route, mode?: HashHistoryMode): void {
   workbenchIntentVersion += 1
   if (route.kind === 'run') {
-    navigate({ kind: 'agent', name: props.name, tab: 'runs', runID: route.id })
+    navigate({ kind: 'agent', name: props.name, tab: 'runs', runID: route.id }, mode)
     return
   }
   if (route.kind === 'agent' && route.name === props.name) {
     if (route.tab !== 'chat') workbench.value = openAgentWorkbenchTab(workbench.value, route.tab)
-    navigate({ kind: 'agent', name: props.name, tab: route.tab, ...(route.tab === 'runs' && route.runID ? { runID: route.runID } : {}) })
+    navigate({ kind: 'agent', name: props.name, tab: route.tab, ...(route.tab === 'runs' && route.runID ? { runID: route.runID } : {}) }, mode)
     return
   }
-  navigate(route)
+  navigate(route, mode)
 }
 
 async function remove(): Promise<void> {
@@ -376,7 +376,24 @@ async function remove(): Promise<void> {
             @close="closeWorkbench"
           >
             <template #conversation>
-              <AgentChat class="agents-conversation-page" :store="store" :api="api" :name="name" :compact="compact" :overlay="overlay" :overlay-hidden="overlayHidden" :composer-only="composerOnly" :focus-new-composer="focusNewComposer" :page-context="pageContext" :host-commands="hostCommands" :initial-session-id="sessionId" :initial-draft="draft" @navigate="handleChildNavigate" @inspection-open="handleInspectionOpen">
+              <AgentChat
+                class="agents-conversation-page"
+                :store="store"
+                :api="api"
+                :name="name"
+                :compact="compact"
+                :overlay="overlay"
+                :overlay-hidden="overlayHidden"
+                :conversation-hidden="workspaceOpen && workspaceCompact && !compact"
+                :composer-only="composerOnly"
+                :focus-new-composer="focusNewComposer"
+                :page-context="pageContext"
+                :host-commands="hostCommands"
+                :initial-session-id="sessionId"
+                :initial-draft="draft"
+                @navigate="handleChildNavigate"
+                @inspection-open="handleInspectionOpen"
+              >
                 <template #leading>
                   <ResourceBackLink
                     v-if="!overlay && from === 'threads'"

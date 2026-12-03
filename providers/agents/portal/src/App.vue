@@ -13,6 +13,7 @@ import {
   DEFAULT_ROUTE,
   MENUS,
   activeMenu,
+  detailRouteForSubPath,
   hashFor,
   parseHash,
   questionRunForSubPath,
@@ -252,12 +253,16 @@ function go(next: Route, mode?: 'push' | 'replace'): void {
 }
 
 function restoreRoute(): void {
-  restoreRouteFromHash(true)
+  restoreRouteFromURL(true)
 }
 
-function restoreRouteFromHash(normalize: boolean): void {
+function restoreRouteFromURL(normalize: boolean): void {
   const previous = route.value
-  const next = parseHash()
+  const subPath = props.ctx?.subPath
+  const hash = location.hash
+  const detail = !hash && (questionRunForSubPath(subPath) ?? detailRouteForSubPath(subPath))
+  const next = detail || parseHash(hash)
+  if (detail && hashFor(previous) === hashFor(detail)) return
   if (!isModelCreateRoute(next)) continueAddModelAfterProviderConnect.value = false
   if (isModelCreateRoute(next) && !isModelCreateRoute(previous)) {
     modelCreateOwner = modelCreateOwnerForEntry(previous, next)
@@ -269,7 +274,9 @@ function restoreRouteFromHash(normalize: boolean): void {
   advanceCreateSession(route.value, next)
   if (newAgentComposerRoute.value !== hashFor(next)) newAgentComposerRoute.value = null
   route.value = next
-  if (normalize) syncHash(next)
+  // A hashless hosted URL belongs to the host, including while its new
+  // context is still arriving after a browser history transition.
+  if (normalize && (hash || subPath === undefined)) syncHash(next)
   if (focusCollectionAfterEdit) scheduleCollectionFocus()
   else focusAfterNavigation(previous, next)
 }
@@ -413,7 +420,7 @@ watch(() => props.ctx, applyContext, { immediate: true, flush: 'sync' })
 // hashchange. The host republishes context after hash-only route changes too.
 // Follow that committed URL without rewriting the host's history entry.
 watch(() => props.ctx, () => {
-  if (contextUsable.value && !props.overlay) restoreRouteFromHash(false)
+  if (contextUsable.value && !props.overlay) restoreRouteFromURL(false)
 })
 
 // Hosts that open Models with the assistant-settings flag still reach the
@@ -587,7 +594,8 @@ function selectMenu(id: string): void {
 watch(
   () => props.ctx?.subPath,
   (subPath) => {
-    if (props.overlay) return
+    // Native links can open a fragment on the same hosted detail path.
+    if (props.overlay || location.hash) return
     const questionRun = questionRunForSubPath(subPath)
     if (questionRun) {
       if (hashFor(route.value) !== hashFor(questionRun)) go(questionRun, 'replace')
@@ -596,6 +604,11 @@ watch(
     const threadRoute = threadRouteForSubPath(subPath, typeof window !== 'undefined' ? window.location.search : '')
     if (threadRoute) {
       if (hashFor(route.value) !== hashFor(threadRoute)) go(threadRoute, 'replace')
+      return
+    }
+    const detail = detailRouteForSubPath(subPath)
+    if (detail) {
+      if (hashFor(route.value) !== hashFor(detail)) route.value = detail
       return
     }
     const menu = routeForSubPath(subPath)
@@ -608,7 +621,7 @@ onMounted(() => {
   requestWorkspaceLayout(workspaceActive.value)
   bindStore(store.value)
   if (props.overlay) return
-  syncHash(route.value)
+  if (location.hash || props.ctx?.subPath === undefined) syncHash(route.value)
   window.addEventListener('hashchange', restoreRoute)
   window.addEventListener('popstate', restoreRoute)
   scheduleRouteFocus(route.value)

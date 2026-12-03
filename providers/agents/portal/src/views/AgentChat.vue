@@ -23,7 +23,7 @@ import AIPrimaryAction from '../agentkit/AIPrimaryAction.vue'
 import AITranscript from '../agentkit/AITranscript.vue'
 import AIConversationStatus from '../agentkit/AIConversationStatus.vue'
 import { toast } from '../portalkit/toast'
-import { hashFor, type Route } from '../router'
+import { hashFor, type HashHistoryMode, type Route } from '../router'
 import type { FailureRecoveryTarget } from '../failure-presentation'
 import { inboxResolutionFailureMessage } from '../failure-presentation'
 import type { AppStore, ServerEvent } from '../store'
@@ -41,6 +41,9 @@ import { useThreadActivity } from '../vue/thread-activity'
 import { waitForAgentConfigSaves } from '../vue/config-save-queue'
 import { chatModelRequestKey, serializeChatModelRequest } from '../vue/chatModelRequestQueue'
 import { useAgentsRuntime, useAgentDOMID, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
+import { useResourceRouteCatalog } from '../agentkit/useResourceRouteCatalog'
+import { indexCitedObjects, type CitedResource } from '../agentkit/resourceCitations'
+import { transcriptCitationEvidence } from '../vue/chat'
 import ChatMessageView from './ChatMessage.vue'
 import AgentQuestionCard from '../components/AgentQuestionCard.vue'
 import AgentApprovalCard from '../components/AgentApprovalCard.vue'
@@ -83,8 +86,8 @@ interface ConversationRailHandle {
   expanded?: boolean
 }
 
-const props = defineProps<{ store: AppStore; api: ApiClient; name: string; overlay?: boolean; overlayHidden?: boolean; compact?: boolean; composerOnly?: boolean; focusNewComposer?: boolean; pageContext?: string; hostCommands?: import('../types').HostCommandSummary[]; initialSessionId?: string; initialDraft?: string }>()
-const emit = defineEmits<{ navigate: [route: Route]; 'inspection-open': [open: boolean] }>()
+const props = defineProps<{ store: AppStore; api: ApiClient; name: string; overlay?: boolean; overlayHidden?: boolean; conversationHidden?: boolean; compact?: boolean; composerOnly?: boolean; focusNewComposer?: boolean; pageContext?: string; hostCommands?: import('../types').HostCommandSummary[]; initialSessionId?: string; initialDraft?: string }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: HashHistoryMode]; 'inspection-open': [open: boolean] }>()
 // The standalone chat keeps its Conversation heading. AgentDetail supplies a
 // leading navigation control, compact identity heading, and actions when the
 // chat is embedded in its resource workspace; the header still owns the rail
@@ -92,11 +95,42 @@ const emit = defineEmits<{ navigate: [route: Route]; 'inspection-open': [open: b
 const revision = useStoreRevision(() => props.store)
 const { captureAuthority, authorityIsCurrent } = useAuthorityGuard(() => props.store, () => props.api)
 const runtime = useAgentsRuntime()
+const overlayChatsVisible = ref(false)
+// The route catalog is read only while a transcript is on screen.
+const citationsVisible = computed(() =>
+  !props.overlayHidden && !props.conversationHidden && !props.composerOnly && !overlayChatsVisible.value,
+)
 const { userLabel } = useUserLabels(() => {
   revision.value
   runtime?.authorityEpoch.value
   return props.api.context()
 })
+const { providers: resourceRoutes } = useResourceRouteCatalog(() => citationsVisible.value ? props.api.context() : null)
+
+function dispatchHostNavigation(cited: CitedResource): boolean {
+  const host = runtime?.host.value
+  if (!host) return false
+  return !host.dispatchEvent(new CustomEvent('railgrid-navigate', {
+    detail: { target: cited.target, provider: cited.provider, path: cited.path },
+    bubbles: true,
+    composed: true,
+    cancelable: true,
+  }))
+}
+
+/**
+ * Open a cited object through the host router. The link carries the cited
+ * UID, and the host checks it when the destination opens (a replaced, deleted
+ * or inaccessible object is reported there), so a click, a new tab and a
+ * copied link all get the same check.
+ */
+function openCitedResource(cited: CitedResource, event: MouseEvent): void {
+  // Without a host router the native link is the navigation.
+  if (!runtime?.host.value) return
+  event.preventDefault()
+  if (!dispatchHostNavigation(cited)) location.assign(cited.href)
+}
+
 const inlineAppGeneration = ref(0)
 watch([() => props.store, () => props.api, () => props.name, () => runtime?.authorityEpoch.value], () => {
   clearArtifactState()
@@ -188,6 +222,34 @@ function observeSessionRetryFocus(event: FocusEvent): void {
   if (target !== sessionRetryFocusTarget) sessionRetryFocusChange += 1
 }
 const sessionID = ref('')
+const requestedThreadID = computed(() => {
+  const route = runtime?.route.value
+  return !props.overlay && route?.kind === 'agent' && route.name === props.name && route.tab === 'chat'
+    ? route.threadID : undefined
+})
+const requestedMessageID = computed(() => {
+  const route = runtime?.route.value
+  return requestedThreadID.value && route?.kind === 'agent' ? route.messageID : undefined
+})
+// Evidence the loaded transcript records; links resolve only against it.
+const citationIndex = computed(() => indexCitedObjects(transcriptCitationEvidence(messages.value)))
+const resourceCitations = computed(() => {
+  const ctx = props.api.context()
+  return {
+    index: citationIndex.value,
+    providers: resourceRoutes.value,
+    scope: { orgUUID: ctx?.orgUUID ?? null, workspaceUUID: ctx?.workspaceUUID ?? null },
+    origin: sessionID.value ? { agent: props.name, threadID: sessionID.value } : undefined,
+  }
+})
+
+function clearThreadDeepLink(mode?: HashHistoryMode): void {
+  if (requestedThreadID.value) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat' }, mode)
+}
+
+watch(requestedThreadID, id => {
+  if (id && mounted && id !== sessionID.value) void openAgent()
+}, { flush: 'post' })
 const selectingSessionID = ref('')
 watch(sessionID, () => {
   renameError.value = ''
@@ -453,7 +515,6 @@ function handoffKey(): string {
 }
 function offerDraft(): void { offerChatDraft(handoffKey(), draft.value) }
 // The host owns the overlay header; the provider owns chat data and transitions.
-const overlayChatsVisible = ref(false)
 const overlayChatSearch = ref('')
 const overlayChatSearchInput = ref<HTMLInputElement | null>(null)
 const overlayDrafts = ref(new Map<string, string>())
@@ -1947,10 +2008,11 @@ async function openAgent(preserveSessionsError = false): Promise<void> {
   loadError.value = null
 
   if (!name) return
-  const transferredDraft = chatHost?.value ? takeChatDraft(handoffKey) : undefined
-  const setupDraft = props.store.takeChatSetupDraft(name)
-  let wanted = setupDraft?.session || props.initialSessionId || ''
-  if (props.initialDraft && !props.initialSessionId && !draft.value.trim()) {
+  const requestedThread = requestedThreadID.value
+  const transferredDraft = !requestedThread && !props.initialSessionId && chatHost?.value ? takeChatDraft(handoffKey) : undefined
+  const setupDraft = (requestedThread || props.initialSessionId) ? undefined : props.store.takeChatSetupDraft(name)
+  let wanted = requestedThread || props.initialSessionId || setupDraft?.session || ''
+  if (props.initialDraft && !props.initialSessionId && !requestedThread && !draft.value.trim()) {
     draft.value = props.initialDraft
     contentParts.value = [{ type: 'text', text: props.initialDraft }]
   }
@@ -1968,7 +2030,7 @@ async function openAgent(preserveSessionsError = false): Promise<void> {
   if (!wanted) {
     wanted = fallback()
   } else if (!localSessions.has(wanted) && !sessions.value.some(session => session.id === wanted)) {
-    if (signedIn || props.overlay || sessions.value.length > 0) {
+    if (requestedThread || signedIn || props.overlay || sessions.value.length > 0) {
       const authority = captureAuthority()
       const contextCurrent = () => serial === openSerial && ownership === chatOwnershipSerial && contextIsCurrent(name, api) && authorityIsCurrent(authority)
       let preferenceProbeComplete = false
@@ -1989,7 +2051,7 @@ async function openAgent(preserveSessionsError = false): Promise<void> {
           if (!current()) continue
           if (preferences && hasStoredSessionModel(preferences)) {
             bootstrappedSessionModel = { name, api, session: wanted, inheritedCredential, preferences }
-          } else if (signedIn || props.overlay) {
+          } else if (requestedThread || signedIn || props.overlay) {
             // A remembered conversation can be older than the session list's
             // limit. Check that exact transcript before discarding it.
             const page = await api.listMessagePage(name, wanted, '', 1)
@@ -2011,10 +2073,15 @@ async function openAgent(preserveSessionsError = false): Promise<void> {
       }
     }
   }
+  if (requestedThread && wanted !== requestedThread) {
+    initializedFor = name
+    loadError.value = 'This thread is no longer available.'
+    return
+  }
   sessionID.value = wanted
   // An initial full-page preview of a workspace thread is not a selection
   // the dashboard should send into. Explicit picks and sends remember it.
-  if (props.overlay || !sessions.value.length || setupDraft?.session || !signedIn) {
+  if (requestedThread === wanted || props.overlay || !sessions.value.length || setupDraft?.session || !signedIn) {
     remember(wanted, name, api)
   }
   if (transferredDraft !== undefined) draft.value = transferredDraft
@@ -3087,6 +3154,7 @@ function newChat(): void {
 }
 
 function selectConversation(id: string): void {
+  if (id !== requestedThreadID.value) clearThreadDeepLink()
   closeMobileRail()
   focusComposer()
   if (id === sessionID.value) remember(id)
@@ -3094,6 +3162,7 @@ function selectConversation(id: string): void {
 }
 
 function createConversation(): void {
+  clearThreadDeepLink()
   closeMobileRail()
   focusComposer()
   newChat()
@@ -3151,6 +3220,7 @@ async function deleteSession(id = sessionID.value): Promise<void> {
     resetOrphanRead()
     sessionID.value = sessions.value[0]?.id || newSessionID()
     remember(sessionID.value)
+    if (requestedThreadID.value === id) clearThreadDeepLink('replace')
     await loadMessages(sessionID.value)
   } catch (error) {
     if (authorityIsCurrent(authority) && props.name === name) toast('error', `Delete failed: ${(error as Error).message}`)
@@ -3285,6 +3355,21 @@ function onScroll(event: Event): void {
   }
   atBottom.value = element.scrollHeight - element.scrollTop - element.clientHeight < 48
 }
+
+// Returning from a cited object reopens the thread at the message that cited
+// it. Reveal it once, after the transcript that holds it has rendered.
+let revealedMessage = ''
+watch([requestedMessageID, () => messages.value.length], ([id]) => {
+  if (!id || id === revealedMessage) return
+  void nextTick(() => {
+    // The turn component namespaces its DOM id; match the raw message id.
+    const element = log.value?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`)
+    if (!element) return
+    revealedMessage = id
+    atBottom.value = false
+    element.scrollIntoView({ block: 'center' })
+  })
+}, { flush: 'post' })
 
 function scrollToBottom(): void {
   if (!atBottom.value) return
@@ -3570,8 +3655,8 @@ defineExpose({
           :message="messagesHasSnapshot ? `Showing the last loaded transcript. ${loadError}` : loadError"
           action-label="Retry"
           action-busy-label="Retrying…"
-          :action-busy="messagesLoading"
-          @action="loadMessages(sessionID)"
+          :action-busy="messagesLoading || sessionsLoading"
+          @action="sessionID ? loadMessages(sessionID) : openAgent()"
         />
 
         <div
@@ -3599,6 +3684,7 @@ defineExpose({
                 :load-attachment="loadChatAttachment"
                 :inspected-artifact-receipt="inspectedArtifactReceipt"
                 :inspection-open="artifactPanelOpen && !!selectedSavedCapture"
+                :resource-citations="resourceCitations"
                 :announce="message.role === 'assistant' && message.streaming"
                 :show-run-link="runLinkMessageIDs.has(message.id)"
                 :approval-docked="!!dockedApproval && message.approval?.inboxID === dockedApproval.inboxID"
@@ -3610,6 +3696,7 @@ defineExpose({
                 @inline-layout="scrollToBottom"
                 @save-artifact="saveArtifact"
                 @open-saved-capture="openSavedCaptureCitation"
+                @open-resource="openCitedResource"
               />
 
             </template>

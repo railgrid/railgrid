@@ -210,6 +210,9 @@ type providerUIDTO struct {
 	// Commands are action-oriented commands contributed to the command bar and
 	// composer `/` palettes.
 	Commands []providerCommandDTO `json:"commands,omitempty"`
+	// ResourceRoutes maps Kubernetes resource kinds owned/managed by this
+	// provider to provider-relative UI subPath templates.
+	ResourceRoutes []uiResourceRouteDTO `json:"resourceRoutes,omitempty"`
 	// MainJSIntegrity is the SRI pin ("sha384-<base64>") for
 	// /ui/providers/{name}/main.js. The portal sets it as the script's
 	// integrity attribute so the browser refuses a bundle that differs from the
@@ -307,6 +310,14 @@ type categoryDTO struct {
 type navChildDTO struct {
 	DisplayName  string `json:"displayName"`
 	BuiltinRoute string `json:"builtinRoute"`
+}
+
+type uiResourceRouteDTO struct {
+	APIVersion   string `json:"apiVersion"`
+	Kind         string `json:"kind"`
+	Resource     string `json:"resource"`
+	PathTemplate string `json:"pathTemplate"`
+	Label        string `json:"label,omitempty"`
 }
 
 // NewListHandler returns an http.Handler serving GET /api/providers.
@@ -603,6 +614,12 @@ func servingDTO(p Provider) *providerServingDTO {
 				Hash:        c.Hash,
 				AdminOnly:   c.AdminOnly,
 				ForEach:     c.ForEach,
+			})
+		}
+		for _, rr := range p.ResourceRoutes {
+			ui.ResourceRoutes = append(ui.ResourceRoutes, uiResourceRouteDTO{
+				APIVersion: rr.APIVersion, Kind: rr.Kind, Resource: rr.Resource,
+				PathTemplate: rr.PathTemplate, Label: rr.Label,
 			})
 		}
 		out.UI = ui

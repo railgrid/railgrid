@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/smtp"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -87,7 +88,17 @@ func Send(ctx context.Context, m Message) error {
 // does. It is for a caller that delivers on its own transport — the Discord
 // gateway session replying to a command — but must honour the same limit.
 func Split(typ, text string) []string {
-	return chunkMessage(text, messageLimit(strings.TrimSpace(typ)))
+	return chunkMessage(plainResourceCitations(text), messageLimit(strings.TrimSpace(typ)))
+}
+
+// resourceCitation matches a portal resource citation,
+// [name](#resource=o_<12 hex>) (see resulttypes.CitationLinkPrefix).
+var resourceCitation = regexp.MustCompile(`\[([^\]\n]{1,256})\]\(#resource=o_[0-9a-f]{12}\)`)
+
+// plainResourceCitations keeps a cited name and drops its link: the
+// reference only resolves inside the portal, so elsewhere it is noise.
+func plainResourceCitations(text string) string {
+	return resourceCitation.ReplaceAllString(text, "$1")
 }
 
 func sendOne(ctx context.Context, typ string, m Message) error {

@@ -710,6 +710,12 @@ cannot capture a platform provider's proxy or heartbeat route by name. See
    and the chart's `files/` are **generated outputs** (§5.1), and
    `init_cmd.go` reads them from `RAILGRID_KCP_DIR` rather than carrying a
    claim list in Go.
+   For each kind with a detail page, add `spec.serving.ui.resourceRoutes`
+   (`resource` plus an optional `pathTemplate`). The hub resolves group,
+   version and kind from the export. That route is where a resource citation
+   in an assistant reply opens. An MCP tool that reads tenant objects should
+   name them with `provider-sdk/mcpsources`, so an assistant can cite them
+   (see `docs/agents-provider-architecture.md` §"Resource citations").
 4. Build the portal (`providers/{name}/portal/`, embedded via `assets.go`). It
    reads and writes its CRs with the `portalkit` kube client; it does not get
    its own REST surface (§5.3).

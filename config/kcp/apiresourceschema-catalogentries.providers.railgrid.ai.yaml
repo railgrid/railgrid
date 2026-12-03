@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261201-1f4b4ae4b.catalogentries.providers.railgrid.ai
+  name: v261203-784f113ec.catalogentries.providers.railgrid.ai
 spec:
   group: providers.railgrid.ai
   names:
@@ -1016,6 +1016,43 @@ spec:
                       - work
                       - workspace
                       type: string
+                    resourceRoutes:
+                      description: |-
+                        ResourceRoutes declares portal destinations for cluster-scoped resources
+                        served by this provider's APIExport. The hub resolves group, version
+                        and kind from the exported APIResourceSchema.
+                      items:
+                        description: |-
+                          ProviderUIResourceRoute maps a Kubernetes resource kind to a provider-relative
+                          portal UI subPath for cross-provider navigation and reference linking.
+
+                          Only the plural resource is declared: the hub resolves group, preferred
+                          version and kind from the provider's APIExport and APIResourceSchemas, so a
+                          route cannot name a kind the export does not serve.
+                        properties:
+                          label:
+                            description: Label is an optional human-friendly singular
+                              label (defaults to Kind).
+                            maxLength: 64
+                            type: string
+                          pathTemplate:
+                            description: |-
+                              PathTemplate is an optional provider-relative subPath template using
+                              "{name}" (e.g. "edges/kubernetes/{name}", "{name}"). Defaults to
+                              "<resource>/{name}" when omitted.
+                            maxLength: 256
+                            type: string
+                          resource:
+                            description: Resource is the plural resource name (e.g.
+                              "instances").
+                            maxLength: 63
+                            minLength: 1
+                            type: string
+                        required:
+                        - resource
+                        type: object
+                      maxItems: 32
+                      type: array
                     url:
                       description: |-
                         URL is the in-cluster address the hub reverse-proxies for

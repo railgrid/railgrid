@@ -7,7 +7,7 @@
  */
 :root {
   --railgrid-agent-ui-canonical: 1;
-  --railgrid-agent-ui-version: 65;
+  --railgrid-agent-ui-version: 66;
   --k-ai-composer-action-reserve: 60px; /* 44px touch action + 8px inset + 8px gap. */
   --k-ai-conversation-content-width: 820px;
   --k-ai-pane-enter-duration: 280ms;
@@ -1972,4 +1972,111 @@ button.k-workbench-tab {
 .k-ai-message-copy:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 @media (hover: none), (any-pointer: coarse) {
   .k-ai-message-copy { min-width: 44px; min-height: 44px; }
+}
+
+/* ── Resource citations (inline links and popover) ─────────────── */
+.k-ai-prose .k-ai-resource-link {
+  color: var(--color-accent, #8b6bff);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--color-accent, #8b6bff) 45%, transparent);
+  text-underline-offset: 2px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.92em;
+}
+.k-ai-prose .k-ai-resource-link:hover {
+  text-decoration-color: var(--color-accent, #8b6bff);
+}
+.k-ai-prose .k-ai-resource-link:focus-visible {
+  outline: 2px solid var(--color-accent, #8b6bff);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.k-ai-resource-references__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.k-ai-resource-references__trigger:hover,
+.k-ai-resource-references__trigger[aria-expanded="true"] {
+  background: var(--color-surface-hover);
+  color: var(--color-text-primary);
+}
+.k-ai-message .k-ai-resource-references__trigger[aria-expanded="true"] { opacity: 1; }
+.k-ai-resource-references__trigger:focus-visible,
+.k-ai-resource-chip:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.k-ai-resource-references__panel {
+  position: fixed;
+  z-index: var(--k-layer-menu, 1000);
+  box-sizing: border-box;
+  inset: auto;
+  width: 340px;
+  margin: 0;
+  padding: 10px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 8px;
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+}
+.k-ai-resource-references__panel h2 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.k-ai-resource-references__panel ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 2px;
+  list-style: none;
+}
+.k-ai-resource-chip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 6px;
+  color: var(--color-text-primary);
+  font-size: 12px;
+  line-height: 1.3;
+  text-decoration: none;
+}
+.k-ai-resource-chip:hover {
+  border-color: var(--color-accent);
+  background: var(--color-accent-subtle);
+}
+.k-ai-resource-chip__name {
+  font-family: var(--font-mono, monospace);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.k-ai-resource-chip__context {
+  grid-column: 1;
+  grid-row: 2;
+  color: var(--color-text-secondary);
+}
+.k-ai-resource-chip__arrow {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  color: var(--color-text-secondary);
+}
+@media (hover: none), (any-pointer: coarse) {
+  .k-ai-resource-references__trigger,
+  .k-ai-resource-chip { min-height: 44px; min-width: 44px; }
 }

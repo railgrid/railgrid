@@ -203,6 +203,14 @@ data:
               description: Run a container workload on an edge
               keywords: [container, pod]
               subPath: deploy/workload/manual
+          resourceRoutes:
+            - resource: kubernetesclusters
+              pathTemplate: "edges/kubernetes/{name}"
+            - resource: linuxservers
+              pathTemplate: "edges/server/{name}"
+            - resource: macosservers
+              pathTemplate: "edges/macos/{name}"
+            - resource: services
         backend:
           url: "http://{{ include "edges.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}"
           healthPath: "/readyz"

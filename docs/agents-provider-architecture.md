@@ -746,6 +746,46 @@ coordinate-only chat for Agents with no enabled skills, and expose an explicit
 unsupported state for file/skill inputs. This does not install skills into a
 user's global harness configuration or alter its permission policy.
 
+### Resource citations
+
+An assistant reply links a platform object only when the conversation holds
+evidence that the object was read. There is no workspace inventory and no
+matching of names in prose: a name the agent never read stays plain text.
+
+- **Evidence.** A provider MCP tool names the exact objects it read in
+  `_meta.railgrid.sources` (build it with `provider-sdk/mcpsources`; the hub
+  aggregate forwards it). Agents records the sources on the tool receipt. A
+  resource the user attaches is re-read as the caller and recorded with its UID
+  on the user message. Infrastructure (`get_instance`, `list_instances`), Edges
+  (`list_edges`, `get_edge_status`) and Code (`list_repositories`,
+  `list_connections`) emit sources today.
+- **Reference.** Each object's reference is `o_` plus the first 12 hex digits
+  of its UID (`resulttypes.ObjectCitationRef`, mirrored in
+  `agentkit/resourceCitations.ts`). The engine lists the references with the
+  tool result, and the attachment prompt lists the references for attached
+  resources. The model writes a name it wants linked as
+  `[checkout](#resource=o_1a2b3c4d5e6f)`.
+- **Rendering.** The portal resolves a reference against the evidence in the
+  loaded transcript and the provider's `spec.serving.ui.resourceRoutes`. An
+  unknown, ambiguous (prefix collision), namespaced or unroutable reference
+  renders as the plain name. Link text that does not contain the object's name
+  is replaced with the name. Rendering reads no resources; the only request is
+  one provider-catalog read per workspace while a transcript is visible.
+- **Opening.** The link carries the cited UID as `expectedUID`. The host shell,
+  not the chat, checks it when the destination opens
+  (`portal/src/composables/useExpectedObjectCheck.ts`): it locates the object
+  from the page's own route and the provider's declared resource route, reads
+  it once as the viewer, and shows a notice above the page when the object was
+  replaced (same name, different UID), deleted, or is not readable. Because the
+  check runs on the destination, a click, a new tab, a copied link and a
+  bookmark are all covered, and a provider cannot claim or suppress the notice.
+  Cross-provider navigation accepts `expectedUID` only when it is well formed.
+  The destination also carries `fromAgentThread=<agent>/<thread>/<message>`,
+  so the host's back link returns to the citing message. A reply still
+  streaming has no stored message id yet; its links return to the thread.
+- **Channels.** Slack, Telegram, Discord and email cannot resolve a reference, so
+  `channels.Split` sends the cited name as plain text.
+
 ### Why the service-to-service route is gone
 
 `POST /s2s/clusters/{c}/agents/{n}/runs` existed because the rest of the

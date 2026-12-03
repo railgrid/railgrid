@@ -955,6 +955,9 @@ data:
               description: Link a GitHub account
               keywords: [oauth, git]
               subPath: create/connection/github
+          resourceRoutes:
+            - resource: repositories
+            - resource: connections
         backend:
           url: "http://{{ include "code.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}"
           healthPath: "/readyz"

@@ -6,6 +6,10 @@ import type { AskAgent, PublishAgentContext } from './portalkit/agent-context'
 // .railgridContext after auth and on every workspace/token change. subPath is the
 // trailing segment of /providers/edges/<subPath> the shell's router pushes.
 export interface RailgridContext {
+  // agentThreadReturn is set when a resource citation in an agent thread opened
+  // this page. A detail page shows it in its own back-link slot and claims it,
+  // so the shell drops its fallback link instead of stacking a second one.
+  agentThreadReturn?: AgentThreadReturn
   // fetch is the host-owned transport: it injects Authorization and the
   // tenant headers and refuses paths outside this provider's allow list.
   // Send every hub request through portalkit providerFetch(ctx).
@@ -26,6 +30,8 @@ export interface RailgridContext {
   basePath?: string
   subPath?: string
 }
+
+export interface AgentThreadReturn { href: string; navigate: () => void; claim: () => void }
 
 // EdgeType discriminates which kind an edge came from. The value is intentionally
 // provider-neutral in the UI while each API call maps it to the concrete CR kind.

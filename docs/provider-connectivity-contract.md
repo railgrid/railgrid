@@ -1179,7 +1179,7 @@ is not.
 | Scoped identity service | `pkg/hub/identity/` |
 | Scoped identity policy | `pkg/hub/identity/policy.go` |
 | Group ownership (registry → policy) | `pkg/hub/identity/policy.go` `RegistryCatalog.GroupOwner` |
-| APIExport → served groups | `pkg/hub/providers/provision.go` `ResolveAPIExportGroups` |
+| APIExport → served groups | `pkg/hub/providers/provision.go` `resolveAPIExport` |
 | The single identity minter | `pkg/hub/serviceaccounts/scoped_identity.go` |
 | Scoped identity record | `apis/tenancy/v1alpha1/types_scoped_identity.go` |
 | Scoped identity routes | `pkg/hub/restapi/identities.go` |

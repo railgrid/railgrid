@@ -37,6 +37,7 @@ import (
 
 	"github.com/railgrid/provider-edges/internal/haclient"
 	"github.com/railgrid/provider-edges/internal/svccatalog"
+	"github.com/railgrid/provider-sdk/mcpsources"
 )
 
 // rootMCPImpl is advertised on `initialize` for the provider aggregate endpoint.
@@ -182,6 +183,7 @@ func (p *Server) registerListEdges(srv *mcp.Server, cluster, token string) {
 		}
 
 		out := listEdgesOutput{Edges: []connectedEdge{}}
+		var sources []mcpsources.Reference
 		for _, resource := range slices.Sorted(maps.Keys(p.kinds)) {
 			kind := p.kinds[resource]
 			list, err := client.Resource(kind.GVR).List(ctx, metav1.ListOptions{})
@@ -196,13 +198,14 @@ func (p *Server) registerListEdges(srv *mcp.Server, cluster, token string) {
 				}
 				if connected {
 					out.Edges = append(out.Edges, connectedEdge{Name: edge.GetName(), Kind: kind.Kind})
+					sources = append(sources, edgeSource(kind.GVR, &edge))
 				}
 			}
 		}
 		if len(out.Warnings) > 0 && len(out.Warnings) == len(p.kinds) {
 			return nil, listEdgesOutput{}, fmt.Errorf("could not list any Edge kind: %s", strings.Join(out.Warnings, "\n"))
 		}
-		return nil, out, nil
+		return &mcp.CallToolResult{Meta: mcpsources.Attach(nil, sources...)}, out, nil
 	})
 }
 
@@ -238,6 +241,7 @@ func (p *Server) registerEdgeStatus(srv *mcp.Server, cluster, token string) {
 			return nil, edgeStatusOutput{}, fmt.Errorf("edge status: %w", err)
 		}
 		output := edgeStatusOutput{}
+		var sources []mcpsources.Reference
 		for _, resource := range slices.Sorted(maps.Keys(p.kinds)) {
 			kind := p.kinds[resource]
 			edge, err := client.Resource(kind.GVR).Get(ctx, input.Name, metav1.GetOptions{})
@@ -257,6 +261,7 @@ func (p *Server) registerEdgeStatus(srv *mcp.Server, cluster, token string) {
 				return nil, edgeStatusOutput{}, fmt.Errorf("edge heartbeat: %w", err)
 			}
 			output.Observations = append(output.Observations, edgeStatusObservation{Kind: kind.Kind, Connected: connected, LastHeartbeat: heartbeat})
+			sources = append(sources, edgeSource(kind.GVR, edge))
 		}
 		if len(output.Observations) == 0 {
 			if output.Incomplete {
@@ -264,7 +269,16 @@ func (p *Server) registerEdgeStatus(srv *mcp.Server, cluster, token string) {
 			}
 			return nil, edgeStatusOutput{}, fmt.Errorf("edge %q was not found", input.Name)
 		}
-		return nil, output, nil
+		return &mcp.CallToolResult{Meta: mcpsources.Attach(nil, sources...)}, output, nil
+	})
+}
+
+// edgeSource is the provenance a tool result attaches for an edge it read as
+// the caller, so an assistant can cite that exact object.
+func edgeSource(gvr schema.GroupVersionResource, edge *unstructured.Unstructured) mcpsources.Reference {
+	return mcpsources.Get(mcpsources.Object{
+		Group: gvr.Group, Version: gvr.Version, Resource: gvr.Resource,
+		Name: edge.GetName(), UID: string(edge.GetUID()),
 	})
 }
 
