@@ -160,7 +160,6 @@ function expandPathTemplate(template: string, name: string): string | null {
   return template.replace(/\{name\}/g, encodeURIComponent(name))
 }
 
-/** Check a path emitted by the resource linker against an advertised route. */
 /**
  * The object name a route's path template addresses at path, or null when the
  * path is not that route's destination. The inverse of the template expansion

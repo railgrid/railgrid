@@ -6,6 +6,10 @@ WORKDIR /portal
 COPY providers/agents/portal/package.json providers/agents/portal/package-lock.json* ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 COPY providers/agents/portal/ ./
+# `npm run build` runs the tests first. The resource-citation test reads the
+# reference vectors it shares with the Go backend from the repo's
+# test/fixtures, which resolves to /test/fixtures from /portal.
+COPY test/fixtures/ /test/fixtures/
 RUN npm run build
 
 # 2. Build the Go binary. assets.go //go:embeds portal/dist.

@@ -245,6 +245,8 @@ describe('Activity.vue', () => {
     expect([...view.element.querySelectorAll('.k-table__filter-label')].map(label => text(label))).toEqual(['Class', 'Phase', 'Range'])
   })
 
+  // Renders 63 runs through search, filter and page changes: 2-3s alone, and
+  // over the 5s default on a loaded CI node running the whole suite.
   it('paginates, searches, and filters beyond the first 50 loaded runs', async () => {
     const items = Array.from({ length: 63 }, (_, index) => run({
       id: `run-${String(index).padStart(2, '0')}`,
@@ -284,7 +286,7 @@ describe('Activity.vue', () => {
     expect(shell.querySelectorAll('.k-table__row')).toHaveLength(1)
     expect(text(shell.querySelector('.k-table__row'))).toContain('search target beyond page fifty')
     expect(listRuns).toHaveBeenCalledTimes(1)
-  })
+  }, 20_000)
 
   it('renders Running as an in-progress warning tone in the feed', async () => {
     const api = stubApi({ listRuns: vi.fn().mockResolvedValue({ items: [run({ phase: 'Running' })], nextCursor: '' }) })
