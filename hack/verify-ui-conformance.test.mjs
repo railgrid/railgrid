@@ -337,13 +337,12 @@ test('keeps ResourceBackLink browser affordances and disabled state canonical', 
   assert.match(css, /@media\s*\(pointer:\s*coarse\),\s*\(any-pointer:\s*coarse\)[\s\S]*\.k-back-action\s*\{[^}]*min-height:\s*44px;[^}]*min-width:\s*44px;/)
 })
 
-test('keeps sidebar divider and child toggles on the borderless text-button recipe', () => {
+test('keeps sidebar child toggles on the borderless text-button recipe', () => {
   const css = fs.readFileSync(new URL('../provider-sdk/portalkit/railgrid-ui.css', import.meta.url), 'utf8')
   const layout = fs.readFileSync(new URL('../portal/src/components/AppLayout.vue', import.meta.url), 'utf8')
 
   assert.match(css, /\.k-btn--text\s*\{[^}]*background:\s*transparent;[^}]*border-color:\s*transparent;/s)
-  assert.equal((layout.match(/k-btn k-btn--text mt-3 mb-1/g) ?? []).length, 2)
-  assert.equal((layout.match(/k-btn k-btn--text -mr-1 flex h-4 w-4/g) ?? []).length, 2)
+  assert.equal((layout.match(/shell-nav-group-toggle k-btn k-btn--text flex h-5 w-5/g) ?? []).length, 2)
 })
 
 test('keeps page-level back navigation intrinsic-width on the shared recipe', () => {

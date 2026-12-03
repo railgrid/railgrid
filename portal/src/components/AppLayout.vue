@@ -9,6 +9,12 @@ import { useTerminalSessionsStore } from '@/stores/terminalSessions'
 import { useTenantStore } from '@/stores/tenant'
 import { useSidebarExpansion } from '@/composables/useSidebarExpansion'
 import { useNavigationDock } from '@/composables/useNavigationDock'
+import {
+  filteredNavChildren,
+  matchesNavFilter,
+  normalizeNavFilterQuery,
+  shouldHandleQuickSearchShortcut,
+} from '@/composables/navFilter'
 import { useDelayedLoading } from '@/portalkit/useDelayedLoading'
 import CliQuickstartModal from '@/components/CliQuickstartModal.vue'
 import HelpSupportModal from '@/components/HelpSupportModal.vue'
@@ -20,7 +26,7 @@ import ResourceBackLink from '@/portalkit/ResourceBackLink.vue'
 import { useAgentThreadReturn } from '@/composables/useAgentThreadReturn'
 import { useExpectedObjectCheck } from '@/composables/useExpectedObjectCheck'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
-import { Hexagon, LayoutDashboard, GripHorizontal, GripVertical, Puzzle, Dot, PanelLeftClose, PanelLeftOpen, ChevronDown, CircleHelp, Loader2, RefreshCw, CircleAlert } from 'lucide-vue-next'
+import { Hexagon, Home, GripHorizontal, GripVertical, Puzzle, PanelLeftClose, PanelLeftOpen, ChevronRight, CircleHelp, Loader2, RefreshCw, CircleAlert, Search, X, Command } from 'lucide-vue-next'
 import { useProvidersStore } from '@/stores/providers'
 import { useAdminStore } from '@/stores/admin'
 import { categoryIcons, fallbackCategoryIcon } from '@/lib/categoryIcons'
@@ -207,7 +213,7 @@ const slotClass = computed(() => [
 // with providers as a primary destination. The same menu is shared by
 // vertical, horizontal, and floating chrome.
 const staticNavItems = computed<NavItem[]>(() => [
-  { label: 'Dashboard', to: scopePath('/'), icon: LayoutDashboard, exact: true },
+  { label: 'Home', to: scopePath('/'), icon: Home, exact: true },
 ])
 
 // Catalog link sits immediately below Dashboard and routes to the full
@@ -278,12 +284,168 @@ function retryWorkspaceHydration() {
 const showCliModal = ref(false)
 const showHelpModal = ref(false)
 
-// --- Collapsible sidebar rail ---
+// --- Collapsible + hover-to-expand sidebar rail ---
 // The vertical dock defaults to a 56px icon rail so the canvas isn't taxed by
-// a permanent 208px label column; labels expand on click and the choice
-// persists per browser. Collapsed rows are icon-only with a native title
-// tooltip (design.patterns.navigation-and-feedback: sidebar rail).
+// a permanent label column. Hovering the unpinned rail temporarily expands it
+// as an overlay (240px) without shifting the page; clicking the pin toggle
+// locks it open and persists per browser.
 const { sidebarExpanded, narrow, toggleSidebar, closeNarrowSidebar } = useSidebarExpansion()
+
+const sidebarHovered = ref(false)
+const sidebarFocused = ref(false)
+const navFilterQuery = ref('')
+const navFilterInputRef = ref<HTMLInputElement | null>(null)
+const navFilterFocused = ref(false)
+let hoverEnterTimer: ReturnType<typeof setTimeout> | undefined
+let hoverLeaveTimer: ReturnType<typeof setTimeout> | undefined
+
+const isPinnedDesktopSidebar = computed(() =>
+  !narrow.value && sidebarExpanded.value,
+)
+const effectiveSidebarExpanded = computed(() =>
+  sidebarExpanded.value || (!narrow.value && (sidebarHovered.value || sidebarFocused.value)),
+)
+const isHoverOverlay = computed(() =>
+  !narrow.value && !sidebarExpanded.value && (sidebarHovered.value || sidebarFocused.value),
+)
+const isMacPlatform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
+const quickSearchShortcutLabel = isMacPlatform ? 'Cmd+K' : 'Ctrl+K'
+
+function clearSidebarHoverTimers() {
+  if (hoverEnterTimer !== undefined) {
+    clearTimeout(hoverEnterTimer)
+    hoverEnterTimer = undefined
+  }
+  if (hoverLeaveTimer !== undefined) {
+    clearTimeout(hoverLeaveTimer)
+    hoverLeaveTimer = undefined
+  }
+}
+
+function resetSidebarHover() {
+  clearSidebarHoverTimers()
+  sidebarHovered.value = false
+  sidebarFocused.value = false
+}
+
+function hasOpenSidebarPopover(): boolean {
+  const aside = dockedRef.value
+  if (!aside) return false
+  if (aside.querySelector('[aria-expanded="true"][aria-haspopup]')) return true
+  if (typeof document !== 'undefined' && document.querySelector('[role="dialog"][aria-modal="true"]')) return true
+  return false
+}
+
+function collapseHoverIfIdle() {
+  if (narrow.value || sidebarExpanded.value) return
+  if (navFilterFocused.value || sidebarFocused.value || hasOpenSidebarPopover()) return
+  if (dockedRef.value?.matches(':hover')) return
+  sidebarHovered.value = false
+}
+
+function onSidebarMouseEnter() {
+  if (narrow.value || sidebarExpanded.value) return
+  if (hoverLeaveTimer !== undefined) {
+    clearTimeout(hoverLeaveTimer)
+    hoverLeaveTimer = undefined
+  }
+  if (sidebarHovered.value || hoverEnterTimer !== undefined) return
+  hoverEnterTimer = setTimeout(() => {
+    hoverEnterTimer = undefined
+    sidebarHovered.value = true
+  }, 90)
+}
+
+function onSidebarMouseLeave() {
+  if (narrow.value || sidebarExpanded.value) return
+  if (hoverEnterTimer !== undefined) {
+    clearTimeout(hoverEnterTimer)
+    hoverEnterTimer = undefined
+  }
+  if (navFilterFocused.value || sidebarFocused.value || hasOpenSidebarPopover()) return
+  hoverLeaveTimer = setTimeout(() => {
+    hoverLeaveTimer = undefined
+    collapseHoverIfIdle()
+  }, 150)
+}
+
+function onSidebarFocusIn(event: FocusEvent) {
+  if (narrow.value || sidebarExpanded.value) return
+  const target = event.target as HTMLElement | null
+  if (!target) return
+  let keyboardOrInput = target === navFilterInputRef.value
+  if (!keyboardOrInput) {
+    try {
+      keyboardOrInput = target.matches(':focus-visible')
+    } catch {
+      keyboardOrInput = false
+    }
+  }
+  if (keyboardOrInput) {
+    sidebarFocused.value = true
+  }
+}
+
+function onSidebarFocusOut(event: FocusEvent) {
+  const next = event.relatedTarget as Node | null
+  if (next && dockedRef.value?.contains(next)) return
+  sidebarFocused.value = false
+  if (hoverLeaveTimer !== undefined) clearTimeout(hoverLeaveTimer)
+  hoverLeaveTimer = setTimeout(() => {
+    hoverLeaveTimer = undefined
+    collapseHoverIfIdle()
+  }, 80)
+}
+
+function onNavFilterFocusOut() {
+  navFilterFocused.value = false
+  collapseHoverIfIdle()
+}
+
+watchEffect((onCleanup) => {
+  if (typeof document === 'undefined' || !isHoverOverlay.value) return
+  const scheduleCheck = () => {
+    setTimeout(() => { collapseHoverIfIdle() }, 0)
+  }
+  document.addEventListener('pointerdown', scheduleCheck, true)
+  document.addEventListener('click', scheduleCheck, true)
+  document.addEventListener('keyup', scheduleCheck, true)
+  onCleanup(() => {
+    document.removeEventListener('pointerdown', scheduleCheck, true)
+    document.removeEventListener('click', scheduleCheck, true)
+    document.removeEventListener('keyup', scheduleCheck, true)
+  })
+})
+
+async function openSidebarQuickSearch() {
+  if (!effectiveSidebarExpanded.value) {
+    if (narrow.value) toggleSidebar()
+    else sidebarHovered.value = true
+  }
+  await nextTick()
+  navFilterInputRef.value?.focus()
+}
+
+function onGlobalQuickSearchKeydown(event: KeyboardEvent) {
+  if (!shouldHandleQuickSearchShortcut(event, {
+    gettingStartedFocused: gettingStartedFocused.value,
+    isVerticalDock: isVerticalDock.value,
+    filterInputEl: navFilterInputRef.value,
+  })) {
+    return
+  }
+  event.preventDefault()
+  void openSidebarQuickSearch()
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onGlobalQuickSearchKeydown)
+})
+
+onUnmounted(() => {
+  clearSidebarHoverTimers()
+  window.removeEventListener('keydown', onGlobalQuickSearchKeydown)
+})
 
 const {
   dockState,
@@ -305,11 +467,24 @@ const {
 } = useNavigationDock(computed(() => !narrow.value && sidebarExpanded.value), computed(() => gettingStartedFocused.value ? 0 : assistantOverlay.sidePanelWidth))
 
 async function toggleSidebarAndFocus() {
+  clearSidebarHoverTimers()
+  if (sidebarExpanded.value) {
+    sidebarHovered.value = false
+  }
   toggleSidebar()
   await nextTick()
   if (document.activeElement === document.body) dockedRef.value?.querySelector<HTMLButtonElement>('.shell-sidebar-toggle')?.focus()
 }
-watch(() => route.fullPath, () => { if (narrow.value) closeNarrowSidebar() })
+watch(() => route.fullPath, () => {
+  if (narrow.value) closeNarrowSidebar()
+  else if (!sidebarExpanded.value) {
+    resetSidebarHover()
+    navFilterQuery.value = ''
+  }
+})
+watch(effectiveSidebarExpanded, (expanded) => {
+  if (!expanded) navFilterQuery.value = ''
+})
 
 const dockHintId = 'railgrid-dock-hint'
 const dockHintText = 'Drag to an edge · Shift+Arrow to dock · Enter to float'
@@ -317,12 +492,11 @@ const dockActionLabel = computed(() =>
   dockState.value.mode === 'float' ? 'Reset floating position' : 'Float navigation',
 )
 
-// --- Collapsible nav groups (expanded sidebar only) ---
-// Category groups and provider sub-nav toggle on click and persist per
-// browser. A group holding the active route is always forced open so
-// navigation state is never hidden from the user; the stored preference
-// takes effect again once they navigate elsewhere.
-const NAV_GROUPS_KEY = 'railgrid-nav-collapsed-groups'
+// --- Expandable provider sub-navigation (expanded sidebar only) ---
+// Provider resource sub-pages start collapsed by default and open only when
+// the user explicitly expands them (persisted per browser) or filters via
+// Quick search.
+const NAV_GROUPS_KEY = 'railgrid-nav-expanded-groups'
 
 function browserStorage(): Storage | null {
   try {
@@ -333,27 +507,84 @@ function browserStorage(): Storage | null {
   }
 }
 
-function loadCollapsedGroups(): Record<string, boolean> {
+function loadExpandedGroups(): Record<string, boolean> {
   try {
-    const parsed: unknown = JSON.parse(browserStorage()?.getItem(NAV_GROUPS_KEY) || '{}')
+    const storage = browserStorage()
+    storage?.removeItem('railgrid-nav-collapsed-groups')
+    const parsed: unknown = JSON.parse(storage?.getItem(NAV_GROUPS_KEY) || '{}')
     if (parsed && typeof parsed === 'object') return parsed as Record<string, boolean>
   } catch { /* ignore */ }
   return {}
 }
-const collapsedGroups = ref<Record<string, boolean>>(loadCollapsedGroups())
+const expandedGroups = ref<Record<string, boolean>>(loadExpandedGroups())
 function toggleNavGroup(key: string) {
-  collapsedGroups.value = { ...collapsedGroups.value, [key]: !collapsedGroups.value[key] }
+  expandedGroups.value = { ...expandedGroups.value, [key]: !expandedGroups.value[key] }
   try {
-    browserStorage()?.setItem(NAV_GROUPS_KEY, JSON.stringify(collapsedGroups.value))
+    browserStorage()?.setItem(NAV_GROUPS_KEY, JSON.stringify(expandedGroups.value))
   } catch { /* ignore unavailable or quota-limited storage */ }
 }
-function isNavGroupOpen(key: string, items: ProviderRouteItem[]): boolean {
-  if (hasActiveNavRoute(route.path, items)) return true
-  return !collapsedGroups.value[key]
+function isNavGroupOpen(key: string, items?: ProviderRouteItem[]): boolean {
+  if (activeNavFilterQuery.value) return true
+  if (items && hasActiveNavRoute(route.path, items)) return true
+  return Boolean(expandedGroups.value[key])
+}
+function isProviderRowHighlighted(item: ProviderRouteItem): boolean {
+  if (isProviderItemActive(item)) return true
+  if (!item.children?.length) return false
+  if (!effectiveSidebarExpanded.value || !isNavGroupOpen('item:' + item.to, item.children)) {
+    return hasActiveNavRoute(route.path, item.children)
+  }
+  return false
 }
 function navGroupPanelId(key: string): string {
   return `railgrid-nav-group-${key.replace(/[^a-zA-Z0-9_-]+/g, '-')}`
 }
+
+const activeNavFilterQuery = computed(() =>
+  normalizeNavFilterQuery(navFilterQuery.value, effectiveSidebarExpanded.value),
+)
+
+const filteredVerticalGroups = computed(() => {
+  const q = activeNavFilterQuery.value
+  const groups = providersStore.categorizedNavItems.groups
+  if (!q) return groups
+  return groups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => matchesNavFilter(item, q)),
+    }))
+    .filter((group) => group.items.length > 0)
+})
+
+const filteredVerticalUncategorized = computed(() => {
+  const q = activeNavFilterQuery.value
+  const items = providersStore.categorizedNavItems.uncategorized
+  if (!q) return items
+  return items.filter((item) => matchesNavFilter(item, q))
+})
+
+const filteredStaticNavItems = computed(() => {
+  const q = activeNavFilterQuery.value
+  if (!q) return staticNavItems.value
+  return staticNavItems.value.filter((item) => item.label.toLowerCase().includes(q))
+})
+
+const showProvidersHeaderInFilter = computed(() => {
+  const q = activeNavFilterQuery.value
+  if (!q) return true
+  return providersHeaderItem.value.label.toLowerCase().includes(q)
+})
+
+function filteredChildren(item: ProviderRouteItem): Array<{ to: string; label?: string }> {
+  return filteredNavChildren(item as { label?: string; children?: Array<{ to: string; label?: string }> }, activeNavFilterQuery.value)
+}
+
+const hasAnyNavFilterMatches = computed(() =>
+  filteredStaticNavItems.value.length > 0
+  || showProvidersHeaderInFilter.value
+  || filteredVerticalGroups.value.length > 0
+  || filteredVerticalUncategorized.value.length > 0,
+)
 
 const providerBindingState = computed(() => providersStore.bindingsLoadState)
 const providerBindingsStale = computed(() => providersStore.bindingsStale)
@@ -432,10 +663,10 @@ const contextStatus = computed<ContextStatus>(() => {
     <span :id="dockHintId" class="sr-only">{{ dockHintText }}</span>
     <!-- Edge snap hint overlays -->
     <Transition name="fade">
-      <div v-if="!gettingStartedFocused && nearEdge === 'left'" :class="sidebarExpanded ? 'w-52' : 'w-14'" class="absolute inset-y-0 left-0 z-[60] rounded-r-xl bg-accent/10 border-r border-accent/40" />
+      <div v-if="!gettingStartedFocused && nearEdge === 'left'" :class="sidebarExpanded ? 'w-60' : 'w-14'" class="absolute inset-y-0 left-0 z-[60] rounded-r-xl bg-accent/10 border-r border-accent/40" />
     </Transition>
     <Transition name="fade">
-      <div v-if="!gettingStartedFocused && nearEdge === 'right'" :class="sidebarExpanded ? 'w-52' : 'w-14'" class="absolute inset-y-0 right-0 z-[60] rounded-l-xl bg-accent/10 border-l border-accent/40" />
+      <div v-if="!gettingStartedFocused && nearEdge === 'right'" :class="sidebarExpanded ? 'w-60' : 'w-14'" class="absolute inset-y-0 right-0 z-[60] rounded-l-xl bg-accent/10 border-l border-accent/40" />
     </Transition>
     <Transition name="fade">
       <div v-if="!gettingStartedFocused && nearEdge === 'top'" class="absolute inset-x-0 top-0 z-[60] h-11 rounded-b-xl bg-accent/10 border-b border-accent/40" />
@@ -444,345 +675,329 @@ const contextStatus = computed<ContextStatus>(() => {
       <div v-if="!gettingStartedFocused && nearEdge === 'bottom'" class="absolute inset-x-0 bottom-0 z-[60] h-11 rounded-t-xl bg-accent/10 border-t border-accent/40" />
     </Transition>
 
-    <!-- VERTICAL SIDEBAR (left or right) -->
-    <div v-if="!gettingStartedFocused && isVerticalDock && narrow && sidebarExpanded" aria-hidden="true" class="w-14 flex-shrink-0" :class="dockState.mode === 'left' ? 'order-first' : 'order-last'" />
+    <!-- VERTICAL SIDEBAR (left or right)
+         When unpinned (or on narrow viewports), keep a static 56px rail spacer
+         in flex flow and keep <aside> permanently out-of-flow (!absolute) so
+         both hover-enter AND the 200ms mouseleave width collapse never alter
+         <main> width or trigger DashboardPage ResizeObserver reflows. -->
+    <div v-if="!gettingStartedFocused && isVerticalDock && !isPinnedDesktopSidebar" aria-hidden="true" class="w-14 flex-shrink-0" :class="dockState.mode === 'left' ? 'order-first' : 'order-last'" />
     <aside
       v-if="!gettingStartedFocused && isVerticalDock"
       ref="dockedRef"
-      class="relative z-50 flex h-full flex-shrink-0 flex-col overflow-hidden border-border-default bg-surface-raised py-3 px-2 transition-[width] duration-200"
-      :class="[dockState.mode === 'left' ? 'order-first border-r' : 'order-last border-l', sidebarExpanded ? 'w-52' : 'w-14', narrow && sidebarExpanded ? (dockState.mode === 'left' ? '!absolute inset-y-0 left-0' : '!absolute inset-y-0 right-0') : '']"
-      @keydown.esc="narrow && sidebarExpanded && toggleSidebarAndFocus()"
+      class="railgrid-shell-aside z-50 flex h-full flex-shrink-0 flex-col overflow-hidden border-border-default bg-surface-raised py-3 px-2 transition-[width,box-shadow] duration-200 ease-out"
+      :class="[
+        dockState.mode === 'left' ? 'order-first border-r' : 'order-last border-l',
+        effectiveSidebarExpanded ? 'w-60' : 'w-14',
+        !isPinnedDesktopSidebar
+          ? (dockState.mode === 'left' ? 'absolute inset-y-0 left-0' : 'absolute inset-y-0 right-0')
+          : 'relative',
+        (narrow && sidebarExpanded) || isHoverOverlay
+          ? (dockState.mode === 'left' ? 'shell-sidebar-overlay--left' : 'shell-sidebar-overlay--right')
+          : '',
+      ]"
+      @mouseenter="onSidebarMouseEnter"
+      @mouseleave="onSidebarMouseLeave"
+      @focusin="onSidebarFocusIn"
+      @focusout="onSidebarFocusOut"
+      @keydown.esc="narrow && sidebarExpanded ? toggleSidebarAndFocus() : (isHoverOverlay && resetSidebarHover())"
     >
-      <!-- Expanded rail header: brand identity owns the first row, while
-           the dock grip remains its leading control. Exceptional context
-           states get a quiet, separate line below; healthy workspace
-           readiness is already communicated by WorkspaceSwitcher. -->
-      <template v-if="sidebarExpanded">
-        <div class="shell-vertical-brand-row mb-1 flex min-w-0 items-center gap-2 px-2">
-          <button
-            type="button"
-            class="shell-drag-handle flex h-6 w-6 shrink-0 touch-none cursor-grab items-center justify-center rounded-lg border-0 bg-transparent p-0 text-text-secondary transition-colors hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            aria-label="Move navigation dock"
-            :aria-describedby="dockHintId"
-            :aria-keyshortcuts="'ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight Shift+ArrowUp Shift+ArrowDown Enter Space Home End PageUp PageDown'"
-            :title="dockHintText"
-            @pointerdown="onDragStart"
-            @keydown="onDragHandleKeydown"
-          >
-            <GripVertical class="h-3 w-3" :stroke-width="2" />
-          </button>
+      <!-- Header: fixed 40px brand slot + always-mounted WorkspaceSwitcher so
+           icons stay anchored and modals (CreateWorkspaceDialog) never unmount
+           during hover collapse. -->
+      <div class="flex h-12 shrink-0 items-center border-b border-border-default/60">
+        <div class="flex w-10 shrink-0 items-center justify-center">
           <router-link
             :to="scopePath('/')"
-            class="shell-brand-link group flex min-w-0 items-center gap-2 rounded-md transition-colors hover:bg-surface-overlay/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            aria-label="Go to dashboard"
-            title="Dashboard"
+            class="shell-brand-link relative flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border-default bg-surface-overlay transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            aria-label="Go to home"
+            title="Home"
           >
-            <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-border-default bg-surface-overlay">
-              <Hexagon class="h-3.5 w-3.5 text-accent" :stroke-width="2" aria-hidden="true" />
-            </div>
-            <span class="shell-brand-name type-display min-w-0 truncate text-[11px] font-bold tracking-[0.08em] text-text-primary transition-colors group-hover:text-accent">RAILGRID</span>
+            <Hexagon class="h-4 w-4 text-accent" :stroke-width="2" aria-hidden="true" />
+            <span
+              v-if="contextStatus.visible && !effectiveSidebarExpanded"
+              class="shell-context-status absolute -right-0.5 -top-0.5 flex h-2.5 w-2.5 items-center justify-center rounded-full bg-surface-raised"
+              :class="contextStatus.textClass"
+              role="status"
+              aria-live="polite"
+              :title="contextStatus.label"
+            >
+              <span class="h-1.5 w-1.5 rounded-full" :class="contextStatus.dotClass" aria-hidden="true" />
+              <span class="sr-only">{{ contextStatus.label }}</span>
+            </span>
           </router-link>
-          <button
-            type="button"
-            class="shell-sidebar-toggle k-btn k-btn--ghost ml-auto flex h-6 w-6 shrink-0 items-center justify-center rounded-md border-0 bg-transparent p-0 text-text-secondary transition-colors hover:bg-surface-overlay/50 hover:text-text-primary"
-            aria-label="Collapse sidebar"
-            title="Collapse sidebar"
-            @click="toggleSidebarAndFocus"
-          >
-            <PanelLeftClose class="h-3.5 w-3.5" :stroke-width="1.75" />
-          </button>
         </div>
-        <div v-if="contextStatus.visible" class="shell-vertical-ops-row mb-1 flex min-w-0 items-center px-2">
-          <span
-            class="shell-context-status shell-context-status--vertical flex min-w-0 flex-1 items-center gap-1 px-0 py-0"
-            :class="contextStatus.textClass"
-            role="status"
-            aria-live="polite"
-            :title="contextStatus.label"
-          >
-            <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="contextStatus.dotClass" aria-hidden="true" />
-            <span class="min-w-0 truncate text-[10px] font-semibold uppercase tracking-widest">{{ contextStatus.label }}</span>
-          </span>
+        <div
+          class="min-w-0 flex-1 pl-1 transition-opacity duration-150"
+          :class="effectiveSidebarExpanded ? 'opacity-100' : 'pointer-events-none opacity-0'"
+          :inert="!effectiveSidebarExpanded"
+        >
+          <WorkspaceSwitcher variant="header" />
         </div>
-      </template>
+      </div>
 
-      <!-- Collapsed rail: retain all four compact controls, with the context
-           status announced to assistive technology only for exceptional
-           states; healthy readiness stays with WorkspaceSwitcher. -->
-      <div v-else class="shell-vertical-collapsed-header mb-1 flex flex-col items-center gap-1.5 px-0">
-        <button
-          type="button"
-          class="shell-drag-handle flex h-6 w-6 touch-none cursor-grab items-center justify-center rounded-lg border-0 bg-transparent p-0 text-text-secondary transition-colors hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          aria-label="Move navigation dock"
-          :aria-describedby="dockHintId"
-          :aria-keyshortcuts="'ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight Shift+ArrowUp Shift+ArrowDown Enter Space Home End PageUp PageDown'"
-          :title="dockHintText"
-          @pointerdown="onDragStart"
-          @keydown="onDragHandleKeydown"
-        >
-          <GripVertical class="h-3 w-3" :stroke-width="2" />
-        </button>
-        <router-link
-          :to="scopePath('/')"
-          class="shell-brand-link flex h-7 w-7 items-center justify-center rounded-lg border border-border-default bg-surface-overlay transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          aria-label="Go to dashboard"
-          title="Dashboard"
-        >
-          <Hexagon class="h-3.5 w-3.5 text-accent" :stroke-width="2" aria-hidden="true" />
-        </router-link>
-        <button
-          type="button"
-          class="shell-sidebar-toggle k-btn k-btn--ghost flex h-6 w-6 shrink-0 items-center justify-center rounded-md border-0 bg-transparent p-0 text-text-secondary transition-colors hover:bg-surface-overlay/50 hover:text-text-primary"
-          aria-label="Expand sidebar"
-          title="Expand sidebar"
-          @click="toggleSidebarAndFocus"
-        >
-          <PanelLeftOpen class="h-3.5 w-3.5" :stroke-width="1.75" />
-        </button>
+      <div v-if="contextStatus.visible && effectiveSidebarExpanded" class="shell-vertical-ops-row mt-1.5 flex min-w-0 items-center px-2">
         <span
-          v-if="contextStatus.visible"
-          class="shell-context-status flex h-4 w-4 items-center justify-center rounded-sm p-0"
+          class="shell-context-status shell-context-status--vertical flex min-w-0 flex-1 items-center gap-1 px-0 py-0"
           :class="contextStatus.textClass"
           role="status"
           aria-live="polite"
           :title="contextStatus.label"
         >
           <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="contextStatus.dotClass" aria-hidden="true" />
-          <span class="sr-only">{{ contextStatus.label }}</span>
+          <span class="min-w-0 truncate text-[10px] font-semibold uppercase tracking-widest">{{ contextStatus.label }}</span>
         </span>
       </div>
 
-      <div class="mx-2 my-2 h-px bg-border-default/50" />
-
-      <!-- Workspace is the frequent operating context, so it stays prominent
-           above navigation. Organization switching lives separately with the
-           account controls at the bottom of the shell. -->
-      <WorkspaceSwitcher :variant="sidebarExpanded ? 'sidebar' : 'compact'" />
-
-      <div class="mx-2 my-2 h-px bg-border-default/50" />
+      <!-- Quick search (Ctrl+K / Cmd+K): fixed 36px height + anchored icon
+           column prevents vertical/horizontal jump on expand/collapse. -->
+      <div class="py-1.5">
+        <div
+          class="flex h-8 items-center overflow-hidden rounded-md transition-colors duration-150"
+          :class="effectiveSidebarExpanded ? 'border border-border-default bg-surface-overlay/70 pr-2 focus-within:border-accent focus-within:ring-1 focus-within:ring-accent/30' : 'border border-transparent'"
+        >
+          <button
+            v-if="!effectiveSidebarExpanded"
+            type="button"
+            aria-label="Quick search navigation"
+            :title="`Quick search (${quickSearchShortcutLabel})`"
+            class="shell-nav-link flex h-8 w-10 shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-surface-overlay/50 hover:text-text-primary"
+            @click="openSidebarQuickSearch"
+          >
+            <Search class="h-4 w-4 shrink-0" :stroke-width="1.75" aria-hidden="true" />
+          </button>
+          <template v-else>
+            <span class="flex h-8 w-10 shrink-0 items-center justify-center text-text-secondary" aria-hidden="true">
+              <Search class="h-4 w-4 shrink-0" :stroke-width="1.75" />
+            </span>
+            <input
+              ref="navFilterInputRef"
+              v-model="navFilterQuery"
+              type="text"
+              aria-label="Quick search navigation"
+              placeholder="Quick search..."
+              class="min-w-0 flex-1 bg-transparent text-xs text-text-primary placeholder:text-text-secondary/80 focus:outline-none"
+              @focus="navFilterFocused = true"
+              @blur="onNavFilterFocusOut"
+              @keydown.esc.stop="navFilterQuery = ''; navFilterInputRef?.blur()"
+            />
+            <button
+              v-if="navFilterQuery"
+              type="button"
+              aria-label="Clear quick search"
+              class="shell-quick-search-clear k-btn k-btn--text flex h-5 w-5 shrink-0 items-center justify-center rounded-sm p-0 text-text-secondary hover:text-text-primary"
+              @click="navFilterQuery = ''; navFilterInputRef?.focus()"
+            >
+              <X class="h-3 w-3" :stroke-width="2" />
+            </button>
+            <kbd v-else class="inline-flex shrink-0 items-center gap-0.5 font-mono text-[10px] text-text-secondary/80" aria-hidden="true">
+              <template v-if="isMacPlatform"><Command class="h-2.5 w-2.5" :stroke-width="2" />K</template>
+              <template v-else>Ctrl+K</template>
+            </kbd>
+          </template>
+        </div>
+      </div>
 
       <!-- Scrollable nav region. With many providers this is the only
            part of the dock that grows, so it scrolls internally instead
            of squishing the rows and pushing the footer controls off
            screen. min-h-0 lets it shrink below its content height inside
            the flex column; the header above and footer below stay pinned. -->
-      <nav aria-label="Primary navigation" class="-mr-1 flex min-h-0 flex-1 flex-col overflow-y-auto pr-1">
+      <nav aria-label="Primary navigation"
+        class="-mr-1 flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden pr-1"
+        :class="{ '[scrollbar-width:none]': !effectiveSidebarExpanded }"
+      >
       <!-- Static nav items (Dashboard, Providers) -->
       <router-link
-        v-for="item in staticNavItems"
+        v-for="item in filteredStaticNavItems"
         :key="item.to"
         :to="item.to"
-        class="shell-nav-link flex items-center gap-2.5 rounded-md px-3 py-2 text-[11px] font-medium transition-colors duration-200"
-        :class="[isActive(item.to, item.exact) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary', sidebarExpanded ? '' : 'justify-center']"
-        :title="sidebarExpanded ? undefined : item.label"
-        :aria-label="sidebarExpanded ? undefined : item.label"
+        class="shell-nav-link flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"
+        :class="isActive(item.to, item.exact) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
+        :title="effectiveSidebarExpanded ? undefined : item.label"
+        :aria-label="effectiveSidebarExpanded ? undefined : item.label"
         :aria-current="isActive(item.to, item.exact) ? 'page' : undefined"
       >
-        <component :is="item.icon" class="h-4 w-4 flex-shrink-0" :stroke-width="1.75" />
-        <span v-if="sidebarExpanded">{{ item.label }}</span>
+        <span class="flex h-8 w-10 shrink-0 items-center justify-center">
+          <component :is="item.icon" class="h-4 w-4 flex-shrink-0" :stroke-width="1.75" />
+        </span>
+        <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ item.label }}</span>
       </router-link>
 
       <!-- Providers catalog is the primary destination immediately below
            Dashboard; provider categories and their entries follow it. -->
       <router-link
+        v-if="showProvidersHeaderInFilter"
         :to="providersHeaderItem.to"
-        class="shell-nav-link flex items-center gap-2.5 rounded-md px-3 py-2 text-[11px] font-medium transition-colors duration-200"
-        :class="[isActive(providersHeaderItem.to, true) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary', sidebarExpanded ? '' : 'justify-center']"
-        :title="sidebarExpanded ? undefined : providersHeaderItem.label"
-        :aria-label="sidebarExpanded ? undefined : providersHeaderItem.label"
+        class="shell-nav-link flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"
+        :class="isActive(providersHeaderItem.to, true) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
+        :title="effectiveSidebarExpanded ? undefined : providersHeaderItem.label"
+        :aria-label="effectiveSidebarExpanded ? undefined : providersHeaderItem.label"
         :aria-current="isActive(providersHeaderItem.to, true) ? 'page' : undefined"
       >
-        <Puzzle class="h-3.5 w-3.5 flex-shrink-0" :stroke-width="1.75" />
-        <span v-if="sidebarExpanded">{{ providersHeaderItem.label }}</span>
+        <span class="flex h-8 w-10 shrink-0 items-center justify-center">
+          <Puzzle class="h-4 w-4 flex-shrink-0" :stroke-width="1.75" />
+        </span>
+        <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ providersHeaderItem.label }}</span>
       </router-link>
 
-      <!-- Provider categories render as non-clickable section dividers:
-           a thin rule with the category icon + label inline, then the
-           providers in that category as indented rows. Children of a
-           provider (e.g. Workloads under Kubernetes) get one more level
-           of indent, with a leading dot glyph for visual hierarchy. -->
-      <template v-for="group in providersStore.categorizedNavItems.groups" :key="'cat-' + group.name">
-        <!-- Category header doubles as the group toggle when expanded. The
-             chevron rotates closed; a group holding the active route stays
-             forced open (isNavGroupOpen). -->
-        <button
-          v-if="sidebarExpanded"
-          type="button"
-          class="shell-nav-group-toggle k-btn k-btn--text mt-3 mb-1 flex w-full items-center justify-start gap-2 px-3 py-0 text-left"
-          :title="isNavGroupOpen('cat:' + group.name, group.items) ? 'Collapse ' + group.name : 'Expand ' + group.name"
-          :aria-expanded="isNavGroupOpen('cat:' + group.name, group.items)"
-          :aria-controls="navGroupPanelId('cat:' + group.name)"
-          @click="toggleNavGroup('cat:' + group.name)"
-        >
-          <component :is="categoryIcon(group.icon)" class="h-3 w-3 flex-shrink-0 text-text-secondary/80" :stroke-width="2" />
-          <span class="text-[9px] font-semibold uppercase tracking-wider text-text-secondary">{{ group.name }}</span>
-          <div class="h-px flex-1 bg-border-default/40" />
-          <ChevronDown
-            class="h-3 w-3 flex-shrink-0 text-text-secondary/80 transition-transform duration-200"
-            :class="isNavGroupOpen('cat:' + group.name, group.items) ? '' : '-rotate-90'"
-            :stroke-width="2"
-          />
-        </button>
+      <!-- Provider categories: fixed 28px section height in both states so
+           icons never jump vertically during collapse/expand. -->
+      <template v-for="group in filteredVerticalGroups" :key="'cat-' + group.name">
         <div
-          v-else
-          class="shell-nav-category-cue mx-1 mt-3 mb-1 flex h-5 items-center justify-center rounded-sm border border-border-subtle/60 bg-surface-overlay/30 text-text-secondary"
+          class="shell-nav-category-cue flex h-7 shrink-0 items-center"
           role="group"
           :aria-label="`Category: ${group.name}`"
-          :title="`Category: ${group.name}`"
+          :title="effectiveSidebarExpanded ? undefined : `Category: ${group.name}`"
         >
-          <component :is="categoryIcon(group.icon)" class="h-3 w-3" :stroke-width="2" aria-hidden="true" />
-          <span class="sr-only">Category: {{ group.name }}</span>
+          <span
+            v-if="effectiveSidebarExpanded"
+            class="truncate px-2.5 font-mono text-[10px] uppercase tracking-[0.12em] text-text-secondary/80"
+          >
+            {{ group.name }}
+          </span>
+          <template v-else>
+            <div class="mx-2 h-px w-full bg-border-default/50" />
+            <span class="sr-only">Category: {{ group.name }}</span>
+          </template>
         </div>
-        <div
-          :id="navGroupPanelId('cat:' + group.name)"
-          :hidden="sidebarExpanded && !isNavGroupOpen('cat:' + group.name, group.items)"
-        >
+        <div>
           <template v-for="item in group.items" :key="item.to">
             <div
-              class="group/nav flex items-center gap-2.5 rounded-md px-3 py-1.5 text-[11px] font-medium transition-colors duration-200"
-              :class="[isProviderItemActive(item) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary', sidebarExpanded ? '' : 'justify-center']"
-              :title="sidebarExpanded ? undefined : item.label"
+              class="group/nav flex h-8 items-center rounded-md text-xs font-medium transition-colors duration-200"
+              :class="[isProviderRowHighlighted(item) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary', effectiveSidebarExpanded ? 'pr-1.5' : '']"
+              :title="effectiveSidebarExpanded ? undefined : item.label"
             >
               <router-link
                 :to="item.to"
-                class="shell-nav-link flex min-w-0 flex-1 items-center gap-2.5"
-                :class="sidebarExpanded ? '' : 'justify-center'"
-                :aria-label="sidebarExpanded ? undefined : item.label"
+                class="shell-nav-link flex h-8 min-w-0 flex-1 items-center"
+                :aria-label="effectiveSidebarExpanded ? undefined : item.label"
                 :aria-current="isProviderItemActive(item) ? 'page' : undefined"
               >
-                <img v-if="item.iconURL" :src="item.iconURL" alt="" class="h-3.5 w-3.5 flex-shrink-0 object-contain" />
-                <Puzzle v-else class="h-3.5 w-3.5 flex-shrink-0" :stroke-width="1.75" />
-                <span v-if="sidebarExpanded" class="min-w-0 flex-1 truncate">{{ item.label }}</span>
+                <span class="flex h-8 w-10 shrink-0 items-center justify-center">
+                  <img v-if="item.iconURL" :src="item.iconURL" alt="" class="h-4 w-4 flex-shrink-0 object-contain" />
+                  <Puzzle v-else class="h-4 w-4 flex-shrink-0" :stroke-width="1.75" />
+                </span>
+                <span class="min-w-0 flex-1 truncate transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ item.label }}</span>
               </router-link>
-              <!-- Sub-nav toggle is a sibling of the route link so each
-                   control has one clear keyboard activation target. Hidden
-                   on the rail (children don't render there). -->
               <button
-                v-if="sidebarExpanded && item.children?.length"
+                v-if="effectiveSidebarExpanded && filteredChildren(item).length"
                 type="button"
-                class="shell-nav-group-toggle k-btn k-btn--text -mr-1 flex h-4 w-4 flex-shrink-0 items-center justify-center rounded-sm p-0 text-text-secondary hover:text-text-primary"
+                class="shell-nav-group-toggle k-btn k-btn--text flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-sm p-0 text-text-secondary hover:text-text-primary"
                 :title="isNavGroupOpen('item:' + item.to, item.children) ? 'Hide ' + item.label + ' pages' : 'Show ' + item.label + ' pages'"
                 :aria-expanded="isNavGroupOpen('item:' + item.to, item.children)"
                 :aria-controls="navGroupPanelId('item:' + item.to)"
                 @click="toggleNavGroup('item:' + item.to)"
               >
-                <ChevronDown
-                  class="h-3 w-3 transition-transform duration-200"
-                  :class="isNavGroupOpen('item:' + item.to, item.children) ? '' : '-rotate-90'"
+                <ChevronRight
+                  class="h-3.5 w-3.5 shrink-0 transition-transform duration-150"
+                  :class="isNavGroupOpen('item:' + item.to, item.children) ? 'rotate-90' : ''"
                   :stroke-width="2"
                 />
               </button>
             </div>
             <div
-              v-if="item.children?.length"
+              v-if="filteredChildren(item).length"
               :id="navGroupPanelId('item:' + item.to)"
-              :hidden="!sidebarExpanded || !isNavGroupOpen('item:' + item.to, item.children)"
+              :hidden="!effectiveSidebarExpanded || !isNavGroupOpen('item:' + item.to, item.children)"
+              class="ml-5 my-0.5 space-y-0.5 border-l border-border-default/50 pl-3"
             >
               <router-link
-                v-for="child in item.children"
+                v-for="child in filteredChildren(item)"
                 :key="'c-' + child.to"
                 :to="child.to"
-                class="shell-nav-link flex items-center gap-2 rounded-md py-1.5 pr-3 pl-8 text-[11px] font-medium transition-colors duration-200"
+                class="shell-nav-link flex items-center rounded-md px-2 py-1 text-xs font-medium transition-colors duration-200"
                 :class="isActive(child.to) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
                 :aria-current="isActive(child.to) ? 'page' : undefined"
               >
-                <Dot class="h-3.5 w-3.5 flex-shrink-0 -ml-1" :stroke-width="3" />
-                <span>{{ child.label }}</span>
+                <span class="truncate">{{ child.label }}</span>
               </router-link>
             </div>
           </template>
         </div>
       </template>
 
-      <!-- Uncategorized providers (third-party with no spec.category) sit
-           under their own divider so the rhythm of the sidebar stays
-           consistent. -->
-      <template v-if="providersStore.categorizedNavItems.uncategorized.length">
-        <button
-          v-if="sidebarExpanded"
-          type="button"
-          class="shell-nav-group-toggle k-btn k-btn--text mt-3 mb-1 flex w-full items-center justify-start gap-2 px-3 py-0 text-left"
-          :title="isNavGroupOpen('uncat', providersStore.categorizedNavItems.uncategorized) ? 'Collapse Other' : 'Expand Other'"
-          :aria-expanded="isNavGroupOpen('uncat', providersStore.categorizedNavItems.uncategorized)"
-          :aria-controls="navGroupPanelId('uncat')"
-          @click="toggleNavGroup('uncat')"
-        >
-          <Puzzle class="h-3 w-3 flex-shrink-0 text-text-secondary/80" :stroke-width="2" />
-          <span class="text-[9px] font-semibold uppercase tracking-wider text-text-secondary">Other</span>
-          <div class="h-px flex-1 bg-border-default/40" />
-          <ChevronDown
-            class="h-3 w-3 flex-shrink-0 text-text-secondary/80 transition-transform duration-200"
-            :class="isNavGroupOpen('uncat', providersStore.categorizedNavItems.uncategorized) ? '' : '-rotate-90'"
-            :stroke-width="2"
-          />
-        </button>
+      <!-- Uncategorized providers -->
+      <template v-if="filteredVerticalUncategorized.length">
         <div
-          v-else
-          class="shell-nav-category-cue mx-1 mt-3 mb-1 flex h-5 items-center justify-center rounded-sm border border-border-subtle/60 bg-surface-overlay/30 text-text-secondary"
+          class="shell-nav-category-cue flex h-7 shrink-0 items-center"
           role="group"
           aria-label="Category: Other"
-          title="Category: Other"
+          :title="effectiveSidebarExpanded ? undefined : 'Category: Other'"
         >
-          <Puzzle class="h-3 w-3" :stroke-width="2" aria-hidden="true" />
-          <span class="sr-only">Category: Other</span>
+          <span
+            v-if="effectiveSidebarExpanded"
+            class="truncate px-2.5 font-mono text-[10px] uppercase tracking-[0.12em] text-text-secondary/80"
+          >
+            Other
+          </span>
+          <template v-else>
+            <div class="mx-2 h-px w-full bg-border-default/50" />
+            <span class="sr-only">Category: Other</span>
+          </template>
         </div>
-        <div
-          :id="navGroupPanelId('uncat')"
-          :hidden="sidebarExpanded && !isNavGroupOpen('uncat', providersStore.categorizedNavItems.uncategorized)"
-        >
-          <template v-for="item in providersStore.categorizedNavItems.uncategorized" :key="'u-' + item.to">
+        <div>
+          <template v-for="item in filteredVerticalUncategorized" :key="'u-' + item.to">
             <div
-              class="flex items-center gap-2.5 rounded-md px-3 py-1.5 text-[11px] font-medium transition-colors duration-200"
-              :class="[isProviderItemActive(item) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary', sidebarExpanded ? '' : 'justify-center']"
-              :title="sidebarExpanded ? undefined : item.label"
+              class="flex h-8 items-center rounded-md text-xs font-medium transition-colors duration-200"
+              :class="[isProviderRowHighlighted(item) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary', effectiveSidebarExpanded ? 'pr-1.5' : '']"
+              :title="effectiveSidebarExpanded ? undefined : item.label"
             >
               <router-link
                 :to="item.to"
-                class="shell-nav-link flex min-w-0 flex-1 items-center gap-2.5"
-                :class="sidebarExpanded ? '' : 'justify-center'"
-                :aria-label="sidebarExpanded ? undefined : item.label"
+                class="shell-nav-link flex h-8 min-w-0 flex-1 items-center"
+                :aria-label="effectiveSidebarExpanded ? undefined : item.label"
                 :aria-current="isProviderItemActive(item) ? 'page' : undefined"
               >
-                <img v-if="item.iconURL" :src="item.iconURL" alt="" class="h-3.5 w-3.5 flex-shrink-0 object-contain" />
-                <Puzzle v-else class="h-3.5 w-3.5 flex-shrink-0" :stroke-width="1.75" />
-                <span v-if="sidebarExpanded" class="min-w-0 flex-1 truncate">{{ item.label }}</span>
+                <span class="flex h-8 w-10 shrink-0 items-center justify-center">
+                  <img v-if="item.iconURL" :src="item.iconURL" alt="" class="h-4 w-4 flex-shrink-0 object-contain" />
+                  <Puzzle v-else class="h-4 w-4 flex-shrink-0" :stroke-width="1.75" />
+                </span>
+                <span class="min-w-0 flex-1 truncate transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ item.label }}</span>
               </router-link>
               <button
-                v-if="sidebarExpanded && item.children?.length"
+                v-if="effectiveSidebarExpanded && filteredChildren(item).length"
                 type="button"
-                class="shell-nav-group-toggle k-btn k-btn--text -mr-1 flex h-4 w-4 flex-shrink-0 items-center justify-center rounded-sm p-0 text-text-secondary hover:text-text-primary"
+                class="shell-nav-group-toggle k-btn k-btn--text flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-sm p-0 text-text-secondary hover:text-text-primary"
                 :title="isNavGroupOpen('item:' + item.to, item.children) ? 'Hide ' + item.label + ' pages' : 'Show ' + item.label + ' pages'"
                 :aria-expanded="isNavGroupOpen('item:' + item.to, item.children)"
                 :aria-controls="navGroupPanelId('item:' + item.to)"
                 @click="toggleNavGroup('item:' + item.to)"
               >
-                <ChevronDown
-                  class="h-3 w-3 transition-transform duration-200"
-                  :class="isNavGroupOpen('item:' + item.to, item.children) ? '' : '-rotate-90'"
+                <ChevronRight
+                  class="h-3.5 w-3.5 shrink-0 transition-transform duration-150"
+                  :class="isNavGroupOpen('item:' + item.to, item.children) ? 'rotate-90' : ''"
                   :stroke-width="2"
                 />
               </button>
             </div>
             <div
-              v-if="item.children?.length"
+              v-if="filteredChildren(item).length"
               :id="navGroupPanelId('item:' + item.to)"
-              :hidden="!sidebarExpanded || !isNavGroupOpen('item:' + item.to, item.children)"
+              :hidden="!effectiveSidebarExpanded || !isNavGroupOpen('item:' + item.to, item.children)"
+              class="ml-5 my-0.5 space-y-0.5 border-l border-border-default/50 pl-3"
             >
               <router-link
-                v-for="child in item.children"
+                v-for="child in filteredChildren(item)"
                 :key="'uc-' + child.to"
                 :to="child.to"
-                class="shell-nav-link flex items-center gap-2 rounded-md py-1.5 pr-3 pl-8 text-[11px] font-medium transition-colors duration-200"
+                class="shell-nav-link flex items-center rounded-md px-2 py-1 text-xs font-medium transition-colors duration-200"
                 :class="isActive(child.to) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
                 :aria-current="isActive(child.to) ? 'page' : undefined"
               >
-                <Dot class="h-3.5 w-3.5 flex-shrink-0 -ml-1" :stroke-width="3" />
-                <span>{{ child.label }}</span>
+                <span class="truncate">{{ child.label }}</span>
               </router-link>
             </div>
           </template>
         </div>
       </template>
+
+      <div
+        v-if="effectiveSidebarExpanded && navFilterQuery.trim() && !hasAnyNavFilterMatches"
+        class="px-3 py-4 text-xs text-text-secondary"
+        role="status"
+      >
+        No matching pages
+      </div>
 
       <div
         v-if="providerBindingStatusVisible"
@@ -795,7 +1010,7 @@ const contextStatus = computed<ContextStatus>(() => {
           <CircleAlert v-if="providerBindingRetryable" class="h-3 w-3 shrink-0 text-danger" :stroke-width="1.75" aria-hidden="true" />
           <Loader2 v-else-if="providerBindingState === 'loading'" class="h-3 w-3 shrink-0 animate-spin text-accent" :stroke-width="1.75" aria-hidden="true" />
           <RefreshCw v-else class="h-3 w-3 shrink-0 text-accent" :stroke-width="1.75" aria-hidden="true" />
-          <span v-if="sidebarExpanded" class="min-w-0 flex-1 truncate">{{ providerBindingStatusLabel }}</span>
+          <span v-if="effectiveSidebarExpanded" class="min-w-0 flex-1 truncate">{{ providerBindingStatusLabel }}</span>
           <span v-else class="sr-only">{{ providerBindingStatusLabel }}</span>
           <button
             type="button"
@@ -807,44 +1022,79 @@ const contextStatus = computed<ContextStatus>(() => {
           >
             <Loader2 v-if="providerBindingState === 'loading'" class="h-3 w-3 animate-spin" :stroke-width="1.75" aria-hidden="true" />
             <RefreshCw v-else class="h-3 w-3" :stroke-width="1.75" aria-hidden="true" />
-            <span v-if="sidebarExpanded" class="sr-only">{{ providerBindingState === 'loading' ? 'Refreshing' : 'Retry' }}</span>
+            <span v-if="effectiveSidebarExpanded" class="sr-only">{{ providerBindingState === 'loading' ? 'Refreshing' : 'Retry' }}</span>
           </button>
         </div>
-        <p v-if="sidebarExpanded && providerBindingError" class="mt-1 text-[10px] text-danger">{{ providerBindingError }}</p>
+        <p v-if="effectiveSidebarExpanded && providerBindingError" class="mt-1 text-[10px] text-danger">{{ providerBindingError }}</p>
       </div>
 
       </nav>
       <!-- end scrollable nav region -->
 
-      <div class="mx-2 my-2 h-px bg-border-default/50" />
+      <div class="mt-1 shrink-0 border-t border-border-default/60 pt-2 space-y-1">
+        <button
+          type="button"
+          aria-label="Open help and community"
+          aria-haspopup="dialog"
+          aria-controls="help-support-dialog"
+          :aria-expanded="showHelpModal"
+          class="shell-help flex h-8 w-full items-center rounded-md text-xs font-medium text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+          :title="effectiveSidebarExpanded ? undefined : 'Help'"
+          data-track="open_help"
+          @click="showHelpModal = true"
+        >
+          <span class="flex h-8 w-10 shrink-0 items-center justify-center">
+            <CircleHelp class="h-4 w-4 shrink-0" :stroke-width="1.75" aria-hidden="true" />
+          </span>
+          <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">Help</span>
+        </button>
 
-      <button
-        type="button"
-        aria-label="Open help and community"
-        aria-haspopup="dialog"
-        aria-controls="help-support-dialog"
-        :aria-expanded="showHelpModal"
-        class="shell-help mb-2 flex items-center rounded-md text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
-        :class="sidebarExpanded ? 'w-full gap-2 px-2.5 py-2' : 'h-8 w-8 justify-center p-0'"
-        :title="sidebarExpanded ? undefined : 'Help'"
-        data-track="open_help"
-        @click="showHelpModal = true"
-      >
-        <CircleHelp class="h-4 w-4 shrink-0" :stroke-width="1.75" aria-hidden="true" />
-        <span v-if="sidebarExpanded" class="text-[11px] font-medium">Help</span>
-      </button>
+        <!-- Identity, access, and the infrequent organization context share one
+             account flyout. Workspace remains the separate operating control. -->
+        <AccountAccessMenu
+          :expanded="effectiveSidebarExpanded"
+          :show-platform-admin="adminStore.isAdmin === true"
+          :show-undock="dockState.mode !== 'float'"
+          :undock-label="dockActionLabel"
+          @cli="showCliModal = true"
+          @undock="resetDockPos"
+          @logout="handleLogout"
+        />
 
-      <!-- Identity, access, and the infrequent organization context share one
-           account flyout. Workspace remains the separate operating control. -->
-      <AccountAccessMenu
-        :expanded="sidebarExpanded"
-        :show-platform-admin="adminStore.isAdmin === true"
-        :show-undock="dockState.mode !== 'float'"
-        :undock-label="dockActionLabel"
-        @cli="showCliModal = true"
-        @undock="resetDockPos"
-        @logout="handleLogout"
-      />
+        <!-- Bottom pin / collapse toggle + dock handle -->
+        <div class="flex h-8 items-center justify-between border-t border-border-default/60 pt-1.5">
+          <div class="flex w-10 shrink-0 items-center justify-center">
+            <button
+              type="button"
+              class="shell-sidebar-toggle k-btn k-btn--ghost flex h-6 w-6 shrink-0 items-center justify-center rounded-md border-0 bg-transparent p-0 text-text-secondary transition-colors hover:bg-surface-overlay/50 hover:text-text-primary"
+              :aria-label="sidebarExpanded ? 'Collapse sidebar' : 'Pin sidebar open'"
+              :title="sidebarExpanded ? 'Collapse sidebar (hover mode)' : 'Pin sidebar open'"
+              @click="toggleSidebarAndFocus"
+            >
+              <PanelLeftClose v-if="sidebarExpanded" class="h-3.5 w-3.5" :stroke-width="1.75" />
+              <PanelLeftOpen v-else class="h-3.5 w-3.5" :stroke-width="1.75" />
+            </button>
+          </div>
+          <div
+            class="flex items-center pr-1 transition-opacity duration-150"
+            :class="effectiveSidebarExpanded ? 'opacity-100' : 'pointer-events-none opacity-0'"
+            :inert="!effectiveSidebarExpanded"
+          >
+            <button
+              type="button"
+              class="shell-drag-handle flex h-6 w-6 shrink-0 touch-none cursor-grab items-center justify-center rounded-md border-0 bg-transparent p-0 text-text-secondary/70 transition-colors hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              aria-label="Move navigation dock"
+              :aria-describedby="dockHintId"
+              :aria-keyshortcuts="'ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight Shift+ArrowUp Shift+ArrowDown Enter Space Home End PageUp PageDown'"
+              :title="dockHintText"
+              @pointerdown="onDragStart"
+              @keydown="onDragHandleKeydown"
+            >
+              <GripVertical class="h-3 w-3" :stroke-width="2" />
+            </button>
+          </div>
+        </div>
+      </div>
     </aside>
 
     <!-- HORIZONTAL BAR (top or bottom) -->
@@ -876,8 +1126,8 @@ const contextStatus = computed<ContextStatus>(() => {
         <router-link
           :to="scopePath('/')"
           class="shell-brand-link group flex items-center gap-1.5 rounded-md transition-colors hover:bg-surface-overlay/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          aria-label="Go to dashboard"
-          title="Dashboard"
+          aria-label="Go to home"
+          title="Home"
         >
           <div class="flex h-6 w-6 items-center justify-center rounded-md border border-border-default bg-surface-overlay">
             <Hexagon class="h-3 w-3 text-accent" :stroke-width="2.5" aria-hidden="true" />
@@ -1096,8 +1346,8 @@ const contextStatus = computed<ContextStatus>(() => {
           <router-link
             :to="scopePath('/')"
             class="shell-brand-link group flex items-center gap-1.5 rounded-md transition-colors hover:bg-surface-overlay/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            aria-label="Go to dashboard"
-            title="Dashboard"
+            aria-label="Go to home"
+            title="Home"
           >
             <div class="flex h-6 w-6 items-center justify-center rounded-md border border-border-default bg-surface-overlay">
               <Hexagon class="h-3 w-3 text-accent" :stroke-width="2.5" aria-hidden="true" />
@@ -1264,6 +1514,55 @@ const contextStatus = computed<ContextStatus>(() => {
   flex: none;
 }
 
+.railgrid-shell-aside {
+  z-index: calc(var(--k-layer-menu, 1000) - 2);
+  background-color: var(--color-surface-raised);
+}
+
+.shell-sidebar-overlay--left {
+  box-shadow: 12px 0 32px -8px color-mix(in srgb, var(--color-surface) 65%, transparent);
+}
+.shell-sidebar-overlay--right {
+  box-shadow: -12px 0 32px -8px color-mix(in srgb, var(--color-surface) 65%, transparent);
+}
+
+.shell-quick-search-clear[type="button"] {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  gap: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+}
+.shell-quick-search-clear[type="button"]:hover {
+  background: var(--color-surface-overlay);
+  color: var(--color-text-primary);
+}
+
+.shell-nav-group-toggle[type="button"] {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  gap: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+}
+.shell-nav-group-toggle[type="button"]:hover {
+  background: var(--color-surface-overlay);
+  color: var(--color-text-primary);
+}
+.shell-nav-group-toggle[type="button"]:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.shell-nav-group-toggle[type="button"] > svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
 /* Keep the navigation usable for coarse pointers even though the visual
    system is intentionally dense on desktop. */
 @media (pointer: coarse) {
@@ -1272,6 +1571,7 @@ const contextStatus = computed<ContextStatus>(() => {
   .shell-brand-link,
   .shell-nav-link,
   .shell-nav-group-toggle,
+  .shell-quick-search-clear,
   .shell-status-action,
   .shell-help {
     min-height: 44px;

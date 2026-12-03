@@ -192,10 +192,12 @@ case "${job}" in
     while IFS=$'\t' read -r provider run_test run_typecheck; do
       echo "== providers/${provider}/portal"
       (
-        cd "providers/${provider}/portal"
-        npm ci --no-audit --no-fund
-        if [[ "${run_test}" == "true" ]]; then npm test; fi
-        if [[ "${run_typecheck}" == "true" ]]; then npm run typecheck; fi
+        # The failure handler below disables errexit inside this subshell.
+        # Stop this provider at its first failure while collecting the others.
+        cd "providers/${provider}/portal" || exit
+        npm ci --no-audit --no-fund || exit
+        if [[ "${run_test}" == "true" ]]; then npm test || exit; fi
+        if [[ "${run_typecheck}" == "true" ]]; then npm run typecheck || exit; fi
         npm run build
       ) || failed+=("${provider}")
     done < <(jq -r '."portal-matrix".include[] | [.provider, (.test // false), (.typecheck // false)] | @tsv' <<<"${selection}")

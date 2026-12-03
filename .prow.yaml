@@ -116,6 +116,16 @@ presubmits:
     decoration_config:
       timeout: 45m
     spec:
+      # Remove after the sk4/sk5 runtime includes containerd/containerd#14487.
+      # Runner tests need signals between processes in the same container.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: NotIn
+                    values: [sk4, sk5]
       containers:
         - image: ghcr.io/railgrid/railgrid-ci:v3
           command:

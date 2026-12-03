@@ -1784,7 +1784,7 @@ test('provider route links and sub-navigation toggles are sibling controls', () 
   assert.ok(linkBodies.some((body) => body.includes(':to="item.to"')))
   for (const body of linkBodies) assert.doesNotMatch(body, /<button\b/)
   assert.equal((appLayout.match(/@click="toggleNavGroup\('item:/g) ?? []).length, 2)
-  assert.equal((appLayout.match(/<div\n\s+class="(?:group\/nav )?flex items-center gap-2\.5 rounded-md px-3 py-1\.5/g) ?? []).length, 2)
+  assert.equal((appLayout.match(/<div\n\s+class="(?:group\/nav )?flex h-8 items-center rounded-md text-xs font-medium/g) ?? []).length, 2)
 })
 
 test('collapsed provider links expose their label on the interactive link', () => {
@@ -1794,20 +1794,20 @@ test('collapsed provider links expose their label on the interactive link', () =
   const vertical = appLayout.slice(verticalStart, verticalEnd)
   const providerLinks = [...vertical.matchAll(/<router-link\b[\s\S]*?:to="item\.to"[\s\S]*?<\/router-link>/g)]
     .map(([body]) => body)
-    .filter(body => !body.includes('v-for="item in staticNavItems"'))
+    .filter(body => !body.includes('v-for="item in filteredStaticNavItems"'))
   assert.equal(providerLinks.length, 2)
-  for (const link of providerLinks) assert.match(link, /:aria-label="sidebarExpanded \? undefined : item\.label"/)
-  assert.match(vertical, /:aria-label="sidebarExpanded \? undefined : providersHeaderItem\.label"/)
+  for (const link of providerLinks) assert.match(link, /:aria-label="effectiveSidebarExpanded \? undefined : item\.label"/)
+  assert.match(vertical, /:aria-label="effectiveSidebarExpanded \? undefined : providersHeaderItem\.label"/)
 })
 
 test('Providers follows Dashboard in every shell layout', () => {
-  assert.match(appLayout, /const staticNavItems = computed<NavItem\[\]>\(\(\) => \[\s*\{ label: 'Dashboard', to: scopePath\('\/'\), icon: LayoutDashboard, exact: true \},\s*\]\)/)
+  assert.match(appLayout, /const staticNavItems = computed<NavItem\[\]>\(\(\) => \[\s*\{ label: 'Home', to: scopePath\('\/'\), icon: Home, exact: true \},\s*\]\)/)
   assert.match(appLayout, /const providersHeaderItem = computed<NavItem>\(\(\) => \(\{ label: 'Providers', to: scopePath\('\/providers'\), icon: Puzzle, exact: true \}\)\)/)
   assert.match(appLayout, /items: \[\.\.\.staticNavItems\.value, providersHeaderItem\.value\]/)
 
-  const verticalStatic = appLayout.indexOf('v-for="item in staticNavItems"')
+  const verticalStatic = appLayout.indexOf('v-for="item in filteredStaticNavItems"')
   const verticalProviders = appLayout.indexOf(':to="providersHeaderItem.to"', verticalStatic)
-  const verticalCategories = appLayout.indexOf('v-for="group in providersStore.categorizedNavItems.groups"', verticalProviders)
+  const verticalCategories = appLayout.indexOf('v-for="group in filteredVerticalGroups"', verticalProviders)
   assert.ok(verticalStatic >= 0 && verticalProviders > verticalStatic && verticalCategories > verticalProviders)
 })
 

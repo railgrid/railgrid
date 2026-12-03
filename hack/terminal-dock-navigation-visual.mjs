@@ -32,6 +32,8 @@ limitations under the License.
  * event, navigates through two more AppLayout pages and back, and after every
  * step asserts the dock's left edge is at or past the rail's right edge and
  * that the element rendered at the dock's top-left corner belongs to the dock.
+ * It also exercises the unpinned rail's mouse, keyboard, and popover behavior
+ * and verifies that the first-login takeover covers it.
  *
  * Example:
  *   (cd portal && npx vite --port 3100 --strictPort --host 127.0.0.1)
@@ -44,6 +46,7 @@ limitations under the License.
  * Playwright's bundled Chromium.
  */
 
+import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
@@ -119,12 +122,83 @@ async function measure(page, label) {
   return { label, path: new URL(page.url()).pathname, ...geometry, ok }
 }
 
+async function checkSidebar(page) {
+  const rail = page.locator('aside.railgrid-shell-aside')
+  const nav = rail.getByRole('navigation', { name: 'Primary navigation' })
+  const search = rail.getByRole('textbox', { name: 'Quick search navigation' })
+  const account = rail.getByRole('button', { name: /Account & access/ })
+  const waitForCollapsed = () => rail.getByRole('button', { name: 'Quick search navigation' }).waitFor()
+  const moveOutside = () => page.mouse.move(500, 30)
+
+  await rail.locator('.shell-sidebar-toggle').click()
+  await moveOutside()
+  await waitForCollapsed()
+  assert.equal(await nav.evaluate(el => getComputedStyle(el).scrollbarWidth), 'none')
+
+  await page.keyboard.press('ControlOrMeta+k')
+  await search.waitFor()
+  assert.notEqual(await nav.evaluate(el => getComputedStyle(el).scrollbarWidth), 'none')
+  assert.equal(await search.evaluate(input => input === document.activeElement), true)
+  await rail.hover({ position: { x: 20, y: 35 } })
+  await moveOutside()
+  await search.fill('no matching route')
+  await rail.getByText('No matching pages').waitFor()
+  await search.press('Escape')
+  await waitForCollapsed()
+  await page.keyboard.press('ControlOrMeta+k')
+  await search.waitFor()
+  assert.equal(await search.inputValue(), '')
+  await search.press('Escape')
+  await waitForCollapsed()
+
+  await rail.hover({ position: { x: 20, y: 35 } })
+  await search.waitFor()
+  await rail.getByRole('link', { name: 'Go to home' }).press('Escape')
+  await moveOutside()
+  await waitForCollapsed()
+
+  await rail.hover({ position: { x: 20, y: 35 } })
+  await search.waitFor()
+  await account.click()
+  assert.equal(await account.getAttribute('aria-expanded'), 'true')
+  await moveOutside()
+  await page.waitForTimeout(200)
+  assert.equal(await search.count(), 1)
+  await page.mouse.click(500, 30)
+  await waitForCollapsed()
+
+  // A touch-style mouseenter followed immediately by same-view navigation
+  // leaves no mouseleave event to cancel the pending hover timer.
+  await rail.evaluate(el => {
+    el.dispatchEvent(new MouseEvent('mouseenter'))
+    history.pushState({}, '', '?sidebar-test=1')
+    dispatchEvent(new PopStateEvent('popstate', { state: {} }))
+  })
+  await page.waitForURL(url => url.search === '?sidebar-test=1')
+  await page.waitForTimeout(200)
+  assert.equal(await search.count(), 0)
+
+  await rail.hover({ position: { x: 20, y: 35 } })
+  await search.waitFor()
+  await page.evaluate(async () => {
+    const { useTenantStore } = await import('/ui/src/stores/tenant.ts')
+    useTenantStore().bootstrapState = 'provisioning'
+  })
+  await page.getByRole('heading', { name: 'Creating your control plane' }).waitFor()
+  assert.equal(await page.evaluate(() => {
+    const rail = document.querySelector('aside.railgrid-shell-aside')
+    const top = document.elementFromPoint(20, 35)
+    return !!rail && !!top?.closest('[aria-busy="true"]') && !rail.contains(top)
+  }), true)
+}
+
 async function runTheme(playwright, theme) {
   const browser = await playwright.chromium.launch({ channel })
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: theme })
   await context.addInitScript(({ auth, tenant, theme }) => {
     localStorage.setItem('railgrid-auth', JSON.stringify(auth))
     localStorage.setItem('railgrid:portal:tenant', JSON.stringify(tenant))
+    localStorage.setItem(`railgrid:portal:welcome-seen:${encodeURIComponent(auth.userId)}`, 'true')
     localStorage.setItem('railgrid-sidebar-expanded', '1')
     localStorage.setItem('railgrid-theme', theme)
   }, {
@@ -167,6 +241,11 @@ async function runTheme(playwright, theme) {
       results.push(await measure(page, `${theme}: after navigating to ${target.replace(workspaceBase, '') || '/'}`))
     }
     await page.screenshot({ path: resolve(outputDir, `terminal-dock-${theme}.png`) })
+    await checkSidebar(page)
+    results.push({ label: `${theme}: sidebar interaction and provisioning layering`, ok: true })
+  } catch (error) {
+    console.error(`${theme} at ${page.url()}: ${pageErrors.join('; ') || (await page.locator('body').innerText()).slice(0, 500)}`)
+    throw error
   } finally {
     await browser.close()
   }

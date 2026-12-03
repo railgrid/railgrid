@@ -452,27 +452,29 @@ onBeforeUnmount(() => {
     :aria-controls="panelId"
     aria-haspopup="dialog"
     :aria-expanded="isOpen"
-    class="account-trigger k-btn k-btn--ghost group flex min-w-0 items-center rounded-md text-left transition-colors hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
-    :class="[
-      expanded ? 'w-full gap-2 px-2.5 py-2' : 'h-8 w-8 justify-center p-0',
-      contextRouteActive ? 'border-accent/30 text-accent' : '',
-    ]"
+    class="account-trigger group flex h-9 w-full min-w-0 items-center overflow-hidden rounded-md border-0 bg-transparent p-0 text-left text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+    :class="contextRouteActive ? 'bg-accent-subtle text-accent' : ''"
     :title="expanded ? undefined : 'Account & access'"
     @click="toggleMenu"
   >
-    <span class="k-avatar k-avatar--sm" aria-hidden="true">
-      <UserRound v-if="initials === '?'" class="h-3 w-3" :stroke-width="1.75" />
-      <span v-else>{{ initials }}</span>
+    <span class="flex h-9 w-10 shrink-0 items-center justify-center">
+      <span class="k-avatar k-avatar--sm" aria-hidden="true">
+        <UserRound v-if="initials === '?'" class="h-3 w-3" :stroke-width="1.75" />
+        <span v-else>{{ initials }}</span>
+      </span>
     </span>
 
-    <span v-if="expanded" class="min-w-0 flex-1">
+    <span
+      class="min-w-0 flex-1 pr-2 transition-opacity duration-150"
+      :class="expanded ? 'opacity-100' : 'pointer-events-none opacity-0'"
+      :aria-hidden="!expanded"
+    >
       <span class="block truncate font-mono text-[10px] text-text-secondary group-hover:text-text-primary">{{ email }}</span>
       <span class="mt-0.5 block truncate text-[10px] text-text-secondary">{{ orgLabel }}</span>
     </span>
     <ChevronDown
-      v-if="expanded"
-      class="h-3.5 w-3.5 shrink-0 text-text-muted transition-transform"
-      :class="isOpen ? 'rotate-180' : ''"
+      class="mr-2 h-3.5 w-3.5 shrink-0 text-text-muted transition-[transform,opacity] duration-150"
+      :class="[isOpen ? 'rotate-180' : '', expanded ? 'opacity-100' : 'pointer-events-none opacity-0']"
       :stroke-width="1.75"
       aria-hidden="true"
     />
@@ -486,7 +488,7 @@ onBeforeUnmount(() => {
       role="dialog"
       aria-label="Account and access"
       tabindex="-1"
-      class="k-menu fixed z-[80] max-h-[calc(100vh-24px)] w-[340px] max-w-[calc(100vw-24px)] overflow-y-auto"
+      class="k-menu fixed z-[1000] max-h-[calc(100vh-24px)] w-[340px] max-w-[calc(100vw-24px)] overflow-y-auto"
       :style="popoverStyle"
       @keydown="onPanelKeydown"
     >
