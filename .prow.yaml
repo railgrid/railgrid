@@ -1,0 +1,145 @@
+# Prow jobs for the v2 branch, served at https://prow-dev.railgrid.ai.
+# Prow reads this file from the pull request's own HEAD, so a PR that changes
+# it is tested with its own version. Runbook: hack/ci/prow/README.md.
+#
+# Every job runs `hack/ci/prow/job.sh <job>` in the CI image that main builds
+# (main: hack/ci/prow/image/). job.sh holds the commands; each is a Makefile
+# target, so a job is reproduced locally by running that target.
+#
+# These jobs gate pull requests to v2. None is `optional`, so Tide does not
+# merge past a red one; an approver can waive a job on one PR with
+# `/override <context>`. Markdown-only PRs start none of them.
+#
+# Nothing here needs Docker: the e2e suite runs the hub binary with an
+# embedded kcp, so no job is privileged.
+#
+# Every job has a CPU limit equal to its request, and a memory limit: the
+# nodes also run the dev platform. The numbers are main's for the same kind of
+# job; tune them from observed usage once v2 has a few runs.
+presubmits:
+  # make build, license headers, generated code, go vet.
+  - name: pull-railgrid-v2-build
+    skip_if_only_changed: '\.md$'
+    branches:
+      - ^v2$
+    decoration_config:
+      timeout: 30m
+    spec:
+      containers:
+        - image: ghcr.io/railgrid/railgrid-ci:v3
+          command:
+            - runner.sh
+          args:
+            - hack/ci/prow/job.sh
+            - build
+          resources:
+            requests:
+              cpu: "4"
+              memory: 4Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+
+  # golangci-lint, the e2e suite included (build tag e2e in .golangci.yml).
+  - name: pull-railgrid-v2-lint
+    skip_if_only_changed: '\.md$'
+    branches:
+      - ^v2$
+    decoration_config:
+      timeout: 30m
+    spec:
+      containers:
+        - image: ghcr.io/railgrid/railgrid-ci:v3
+          command:
+            - runner.sh
+          args:
+            - hack/ci/prow/job.sh
+            - lint
+          resources:
+            requests:
+              cpu: "4"
+              memory: 6Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+
+  # Go unit tests under the race detector.
+  - name: pull-railgrid-v2-test
+    skip_if_only_changed: '\.md$'
+    branches:
+      - ^v2$
+    decoration_config:
+      timeout: 30m
+    spec:
+      containers:
+        - image: ghcr.io/railgrid/railgrid-ci:v3
+          command:
+            - runner.sh
+          args:
+            - hack/ci/prow/job.sh
+            - test
+          resources:
+            requests:
+              cpu: "4"
+              memory: 5Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+
+  # Portal unit tests, type check and build, then the hub with it embedded.
+  - name: pull-railgrid-v2-portal
+    skip_if_only_changed: '\.md$'
+    branches:
+      - ^v2$
+    decoration_config:
+      timeout: 30m
+    spec:
+      containers:
+        - image: ghcr.io/railgrid/railgrid-ci:v3
+          command:
+            - runner.sh
+          args:
+            - hack/ci/prow/job.sh
+            - portal
+          resources:
+            requests:
+              cpu: "4"
+              memory: 4Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+
+  # The end-to-end suite: the hub binary with an embedded kcp, driven through
+  # kcp's address (test/e2e). The hub log is kept as an artifact.
+  - name: pull-railgrid-v2-e2e
+    skip_if_only_changed: '\.md$'
+    branches:
+      - ^v2$
+    decoration_config:
+      timeout: 45m
+    spec:
+      # Remove after the sk4/sk5 runtime includes containerd/containerd#14487.
+      # The suite stops the hub it started with a signal, and on those nodes
+      # signals between processes in the same container are not delivered.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: NotIn
+                    values: [sk4, sk5]
+      containers:
+        - image: ghcr.io/railgrid/railgrid-ci:v3
+          command:
+            - runner.sh
+          args:
+            - hack/ci/prow/job.sh
+            - e2e
+          resources:
+            requests:
+              cpu: "4"
+              memory: 4Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi

@@ -1,0 +1,57 @@
+# Prow CI (v2 branch)
+
+Prow runs on the railgrid-dev cluster at https://prow-dev.railgrid.ai (log in
+with GitHub; railgrid org members only). Its deployment and configuration live
+in `railgrid/ops` (`cicd/apps/railgrid-dev/prow/`). This branch owns its own
+job definitions and what they run.
+
+| File | What |
+| ---- | ---- |
+| `/.prow.yaml` | The jobs: name, trigger, image, resources. Read from the PR's own HEAD |
+| `hack/ci/prow/job.sh` | What each job runs. One `case` per job, Makefile targets only |
+| `/test/e2e/` | The end-to-end suite the `e2e` job runs |
+| `/OWNERS` | Who can approve |
+
+The CI image (`ghcr.io/railgrid/railgrid-ci`) is built from `main`
+(`hack/ci/prow/image/`). Keep its Go version on this branch's `go.mod` `go`
+line; a newer `go.mod` still works, the toolchain is downloaded on each run.
+
+## Jobs
+
+All of them start on every pull request to `v2` that changes more than
+Markdown, and all are required.
+
+| Job | Runs | Locally |
+| --- | ---- | ------- |
+| `pull-railgrid-v2-build` | build, license headers, generated code, vet | `make build verify-boilerplate verify-codegen vet` |
+| `pull-railgrid-v2-lint` | golangci-lint, e2e suite included | `make lint` |
+| `pull-railgrid-v2-test` | Go unit tests with `-race` | `make test GOFLAGS=-race` |
+| `pull-railgrid-v2-portal` | portal build and type check, hub with the portal embedded, portal unit tests | `make build-hub-portal test-portal` |
+| `pull-railgrid-v2-e2e` | the end-to-end suite | `make e2e` |
+
+## The e2e suite
+
+`make e2e` builds the hub and runs `test/e2e` (build tag `e2e`, so `make test`
+does not pick it up). The suite starts the hub binary with an embedded kcp in
+a temporary directory, on ports the kernel picks, and drives it the way a
+tenant does: through kcp's address with a static bearer token. It needs no
+Docker and does not collide with a running `tilt up`.
+
+It covers sign-in and the personal organization, a shared organization's
+workspaces and members with what each can reach in kcp, the workspace
+kubeconfig, and organization and account deletion. It does not cover OIDC
+sign-in (that needs Dex) or the portal in a browser.
+
+On failure the test output ends with the tail of the hub log; in Prow the
+whole log is the `hub.log` artifact.
+
+## Working with it
+
+| Comment on a PR | Effect |
+| --------------- | ------ |
+| `/test all` or `/test pull-railgrid-v2-build` | Run all jobs, or one |
+| `/retest` | Re-run failed jobs |
+| `/ok-to-test` | Org member: allow tests on a PR from outside the org |
+| `/approve`, `/approve cancel` | Approver from `OWNERS`: add or remove `approved` |
+| `/hold`, `/hold cancel` | Stop or resume merging |
+| `/override pull-railgrid-v2-<job>` | Approver: waive one job on this PR |

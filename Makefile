@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 
-.PHONY: all build build-hub build-hub-portal build-portal dev-portal test lint fix-lint vet \
+.PHONY: all build build-hub build-hub-portal build-portal dev-portal test test-portal e2e lint fix-lint vet \
 	boilerplate verify-boilerplate codegen verify-codegen verify tools certs clean \
 	docker-build-dex run-dex run-kcp run-hub run-hub-oidc run-hub-external docker-build-hub ldflags
 
@@ -80,6 +80,14 @@ test: ## Run Go unit tests
 
 test-portal: ## Run portal unit tests
 	cd portal && npm test
+
+# The suite starts the hub binary itself, on ports the kernel picks, with an
+# embedded kcp in a temporary directory: no Docker, and safe next to `tilt up`.
+E2E_TIMEOUT ?= 20m
+E2E_FLAGS ?=
+
+e2e: build-hub ## Run the end-to-end suite against the hub binary (embedded kcp)
+	RAILGRID_HUB_BIN=$(abspath $(BINDIR))/railgrid-hub go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_TIMEOUT) $(E2E_FLAGS) ./test/e2e/...
 
 lint: $(GOLANGCI_LINT) ## Run golangci-lint
 	$(GOLANGCI_LINT) run ./...
