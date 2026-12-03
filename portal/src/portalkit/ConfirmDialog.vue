@@ -1,21 +1,12 @@
-<!-- CANONICAL SOURCE — provider-sdk/portalkit-vue. Do not edit vendored copies
-     under providers/*/portal/src/portalkit/; edit here and run
-     `make sync-portalkit`.
-
-     Mount ONE instance at the app root; it renders whenever confirmDialog()
-     sets confirmState.open. Native button activation follows the focused action;
-     Escape/backdrop cancels. Styles are
-     self-injected + token-based, so the component drops into any Vue provider
-     portal (Tailwind or plain-CSS) without an extracted CSS asset. -->
+<!--
+  Mount ONE instance at the app root; it renders whenever confirmDialog()
+  sets confirmState.open. Native button activation follows the focused action;
+  Escape/backdrop cancels.
+-->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { Info, TriangleAlert } from 'lucide-vue-next'
 import { confirmState, resolveConfirm } from './confirm'
-import { ensureRailgridUIStyles } from '../portalkit/styles'
-
-// Standalone provider portals load the exact canonical recipe through the
-// shared helper; the host portal already imports the same railgrid-ui.css file.
-ensureRailgridUIStyles()
 
 const cancelBtn = ref<HTMLButtonElement | null>(null)
 const confirmBtn = ref<HTMLButtonElement | null>(null)
@@ -84,8 +75,7 @@ watch(() => confirmState.open, (open) => {
   if (!open) composingVerification.value = false
 }, { flush: 'sync' })
 
-// Native modal dialogs participate in the browser's shared top-layer stack,
-// including dialogs opened by another independently bundled provider.
+// Native modal dialogs participate in the browser's shared top-layer stack.
 watch(() => confirmState.open, (open) => {
   if (!open) dialogRef.value?.close()
 }, { flush: 'sync' })

@@ -17,10 +17,32 @@ const selectionSource = readFileSync(new URL('../router/workspaceEntry.ts', impo
 const selectionCode = ts.transpileModule(selectionSource.replace(/^import .*$/gm, '').replace('export function', 'function'), {
   compilerOptions: { target: ts.ScriptTarget.ES2020 },
 }).outputText
-const available = row => !!row && !row.deletionRequestedAt
-const usable = row => available(row) && !!row.clusterName
+const usable = row => !!row?.clusterName
+// The real tenancy API module, so the request and the object-to-row
+// conversion under test are the ones the page ships with.
+const tenancySource = readFileSync(new URL('../lib/tenancyApi.ts', import.meta.url), 'utf8')
+const tenancyModule = { exports: {} }
+new Function('module', 'exports', 'TENANCY_API', ts.transpileModule(tenancySource.replace(/^import .*$/gm, ''), {
+  compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
+}).outputText)(tenancyModule, tenancyModule.exports, '/services/tenancy')
+const tenancyApi = tenancyModule.exports
+
+// The Organization object the hub serves for a row.
+function organizationObject(row) {
+  return new Response(JSON.stringify({
+    apiVersion: 'tenants.railgrid.ai/v1alpha1', kind: 'Organization',
+    metadata: {
+      name: row.uuid,
+      annotations: {
+        'tenants.railgrid.ai/role': row.role,
+        ...(row.initialWorkspacePending ? { 'tenants.railgrid.ai/initial-workspace-pending': 'true' } : {}),
+      },
+    },
+    spec: { displayName: row.displayName, personal: false },
+  }), { status: 200 })
+}
 const preferredWorkspace = runInNewContext(`${selectionCode}\npreferredWorkspace`, {
-  isWorkspaceAvailable: available, isWorkspaceUsable: usable,
+  isWorkspaceUsable: usable,
 })
 
 function setup(historyState = {}) {
@@ -46,6 +68,7 @@ function setup(historyState = {}) {
     async createWorkspace() { state.createCalls++; return state.create ? state.create() : state.createResult },
   })
   const api = runInNewContext(`${code}\n({ load, retry, retryNavigation, enter, create, loading, error, createError, navigationError, opening, hasSnapshot, waiting, timedOut, creating, name, org })`, {
+    ...tenancyApi,
     ref, computed, nextTick, useRoute: () => route,
     useRouter: () => ({
       options: { history },
@@ -54,8 +77,13 @@ function setup(historyState = {}) {
     window: { location: { reload: () => reloads.push(route.fullPath) } },
     useTenantStore: () => tenant, useAuthStore: () => ({ user: { userId: 'alice' } }),
     useRouteContextStore: () => ({ blocksRoute: () => false }),
-    authFetch: async () => state.orgRead ? state.orgRead() : new Response(JSON.stringify(state.org), { status: state.orgStatus }),
-    isWorkspaceAvailable: available, isWorkspaceUsable: usable, preferredWorkspace,
+    authFetch: async (url, options = {}) => {
+      assert.equal(url, `/services/tenancy/apis/tenants.railgrid.ai/v1alpha1/organizations/${route.params.orgID}`)
+      assert.equal(options.headers, undefined)
+      if (state.orgRead) return state.orgRead()
+      return state.orgStatus === 200 ? organizationObject(state.org) : new Response('{}', { status: state.orgStatus })
+    },
+    isWorkspaceUsable: usable, preferredWorkspace,
     readOrganizationWorkspace: () => null,
     watch: (source, callback) => { if (!Array.isArray(source)) onOrgChange = callback },
     onBeforeUnmount: callback => { onDispose = callback },
@@ -124,7 +152,7 @@ test('late readiness results cannot navigate after leaving the chooser', async (
   state.rows = [{ uuid: 'ws-a', orgUUID: 'org-a', clusterName: 'cluster-a' }]
   const pending = api.retry()
   dispose()
-  resolve(new Response(JSON.stringify({ ...state.org, initialWorkspacePending: false })))
+  resolve(organizationObject({ ...state.org, initialWorkspacePending: false }))
   await pending
   assert.equal(navigations.length, 0)
   assert.equal(timers.size, 0)
@@ -163,7 +191,7 @@ test('reads completed organization readiness before taking the workspace snapsho
   // Bootstrap finishes while the organization response is in flight. Reading
   // workspaces in parallel would have captured the earlier empty list.
   state.rows = [{ uuid: 'ws-a', orgUUID: 'org-a', clusterName: 'cluster-a' }]
-  resolve(new Response(JSON.stringify({ ...state.org, initialWorkspacePending: false })))
+  resolve(organizationObject({ ...state.org, initialWorkspacePending: false }))
   await pending
   assert.equal(navigations.length, 1)
 })
@@ -182,7 +210,7 @@ test('read retry retains its failure and snapshot while preventing duplicate rea
   assert.equal(calls, 1)
   assert.equal(api.error.value, failure)
   assert.equal(api.hasSnapshot.value, true)
-  resolve(new Response(JSON.stringify(state.org)))
+  resolve(organizationObject(state.org))
   await retry
   assert.equal(api.error.value, '')
   assert.equal(api.loading.value, false)
@@ -281,7 +309,7 @@ test('a previous organization cannot publish late creation or navigation failure
 })
 
 test('refresh clears navigation failures for removed or unusable workspaces', async () => {
-  for (const unavailable of [null, { uuid: 'ws-b', clusterName: 'cluster-b', deletionRequestedAt: '2026-11-16' }]) {
+  for (const unavailable of [null, { uuid: 'ws-b' }]) {
     const { api, state, navigations } = setup()
     state.org.initialWorkspacePending = false
     state.rows = [{ uuid: 'ws-a', clusterName: 'cluster-a' }, { uuid: 'ws-b', clusterName: 'cluster-b' }]

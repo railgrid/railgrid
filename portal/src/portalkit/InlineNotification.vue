@@ -1,15 +1,10 @@
 <!--
-  CANONICAL SOURCE — provider-sdk/portalkit-vue. Do not edit vendored copies
-  under providers/*/portal/src/portalkit/; edit here and run
-  `make sync-portalkit`.
-
   InlineNotification is for contextual state that belongs beside the failed
   operation. Toasts remain for transient success and context-free feedback.
 -->
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { Check, Info, TriangleAlert, X } from 'lucide-vue-next'
-import { ensureRailgridUIStyles } from '../portalkit/styles'
 
 export type InlineNotificationTone = 'info' | 'success' | 'warning' | 'error'
 export type InlineNotificationAnnouncement = 'auto' | 'polite' | 'assertive' | 'off'
@@ -43,7 +38,6 @@ const emit = defineEmits<{
   dismiss: []
 }>()
 
-ensureRailgridUIStyles()
 
 const assertive = () => props.tone === 'error'
 const liveRole = () => {

@@ -26,6 +26,3 @@ var (
 	// BuildDate is the RFC3339 build timestamp.
 	BuildDate = "unknown"
 )
-
-// Get returns the current binary version string.
-func Get() string { return Version }

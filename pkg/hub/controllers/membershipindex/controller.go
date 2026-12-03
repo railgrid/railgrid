@@ -40,9 +40,9 @@ limitations under the License.
 // What it deliberately does NOT do:
 //   - Invent workspace rows from Membership CRs (the workspace-scope
 //     source of truth IS the UMI; there is nothing to reconcile against).
-//   - Resurrect rows for Organizations that no longer exist or are
-//     soft-deleted — teardown is the softdelete reconciler's domain, and
-//     healing must never race it back to life.
+//   - Resurrect rows for Organizations that no longer exist or are being
+//     deleted — teardown is the deletion controller's domain, and healing
+//     must never race it back to life.
 //   - Touch roles on existing rows (the REST layer owns role changes).
 package membershipindex
 
@@ -99,7 +99,7 @@ func SetupWithManager(mgr manager.Manager, ensurer MembershipEnsurer) error {
 
 // NewManager constructs a controller-runtime manager bound to the
 // root:railgrid:users workspace config (Bootstrapper.UsersConfig), matching
-// the organization and softdelete managers. Separate manager so an
+// the organization and deletion managers. Separate manager so an
 // invariant-repair crash can't take their workqueues down.
 func NewManager(cfg *rest.Config, scheme *runtime.Scheme) (manager.Manager, error) {
 	return manager.New(cfg, manager.Options{
@@ -127,8 +127,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, fmt.Errorf("getting UserMembershipIndex: %w", err)
 	}
 
-	// Orgs with an org-scope row (any role, including soft-deleted rows —
-	// a soft-deleted org row means teardown owns this org, not us).
+	// Orgs with an org-scope row (any role).
 	orgRows := map[string]bool{}
 	for _, e := range idx.Spec.Entries {
 		if e.WorkspaceUUID == "" {
@@ -139,7 +138,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// Orgs reachable only through live workspace-scope rows → violations.
 	missing := map[string]bool{}
 	for _, e := range idx.Spec.Entries {
-		if e.WorkspaceUUID != "" && e.SoftDeletedAt == nil && !orgRows[e.OrgUUID] {
+		if e.WorkspaceUUID != "" && !orgRows[e.OrgUUID] {
 			missing[e.OrgUUID] = true
 		}
 	}
@@ -153,16 +152,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		var org tenancyv1alpha1.Organization
 		if err := r.client.Get(ctx, client.ObjectKey{Name: orgUUID}, &org); err != nil {
 			if apierrors.IsNotFound(err) {
-				// Org is gone; the stale ws rows are softdelete's cleanup,
+				// Org is gone; the stale ws rows are the deletion controller's cleanup,
 				// not ours to either heal or remove.
 				logger.Info("Skipping heal for missing Organization", "org", orgUUID)
 				continue
 			}
 			return ctrl.Result{}, fmt.Errorf("getting Organization %s: %w", orgUUID, err)
 		}
-		if org.Status.DeletionRequestedAt != nil {
-			// Org is inside its grace window — healing visibility into a
-			// dying org would fight the softdelete reconciler.
+		if !org.DeletionTimestamp.IsZero() {
+			// The organization is being deleted; its rows are on their way out.
 			continue
 		}
 

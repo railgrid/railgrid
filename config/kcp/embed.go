@@ -14,71 +14,40 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package kcp embeds kcp configuration files.
+// Package kcp embeds the kcp objects the hub applies at bootstrap. The
+// workspace layout they build is described in pkg/kcppaths.
 package kcp
 
 import "embed"
 
-// RootWorkspaceFS contains the railgrid workspace definition applied to the root workspace.
+// RootWorkspaceFS is applied to the kcp root workspace: root:railgrid.
 //
 //go:embed workspace-railgrid.yaml
 var RootWorkspaceFS embed.FS
 
-// RailgridWorkspaceFS contains workspace definitions for children of root:railgrid:
-// the provider sub-workspace parent, the tenant-fleet parent, and the `system`
-// container. The User/Organization CR-object storage moved from
-// root:railgrid:users into root:railgrid:system:tenants, so workspace-users.yaml is
-// gone. The `organization` + `workspace` + `edge` + `provider` WorkspaceTypes
-// ship in PostProvidersFS (they carry defaultAPIBindings to exports that must
-// exist first).
+// RailgridWorkspaceFS is applied to root:railgrid: the tenant-fleet parent and
+// the system container.
 //
-//go:embed workspace-providers.yaml workspace-tenants.yaml workspace-system.yaml
+//go:embed workspace-tenants.yaml workspace-system.yaml
 var RailgridWorkspaceFS embed.FS
 
-// SystemWorkspaceFS contains the children of root:railgrid:system — controllers
-// (all platform APIExports), providers (Provider/CatalogEntry objects), and
-// tenants (User/Organization/Membership objects). Applied INTO root:railgrid:system
-// after it is Ready.
+// SystemWorkspaceFS is applied to root:railgrid:system: controllers (platform
+// APIExports and hub coordination objects) and tenants (User, Organization and
+// UserMembershipIndex objects).
 //
-//go:embed workspace-system-controllers.yaml workspace-system-providers.yaml workspace-system-tenants.yaml
+//go:embed workspace-system-controllers.yaml workspace-system-tenants.yaml
 var SystemWorkspaceFS embed.FS
 
-// PermissionClaimPolicyFS contains the generated kcp PermissionClaimPolicy
-// (group admin.kcp.io), written by hack/generate-permission-claim-policy.mjs
-// from every provider manifest's spec.requires[] entries that name a provider.
-//
-// It is applied only when the cluster actually serves the API — see
-// pkg/hub/bootstrap.InstallPermissionClaimPolicy. The type is unmerged in kcp
-// (kcp-dev/kcp#4385), so this stays a YAML blob the hub applies through the
-// dynamic client: nothing here compiles against it.
-//
-//go:embed permissionclaimpolicy.yaml
-var PermissionClaimPolicyFS embed.FS
-
-// PermissionClaimPolicyFile is the name of the single file in
-// PermissionClaimPolicyFS.
-const PermissionClaimPolicyFile = "permissionclaimpolicy.yaml"
-
-// ProvidersFS contains the platform APIResourceSchemas + APIExports applied to
-// root:railgrid:system:controllers (the single home for all platform exports).
+// ExportsFS holds the generated APIResourceSchemas and APIExports, applied to
+// root:railgrid:system:controllers.
 //
 //go:embed apiresourceschema-*.yaml apiexport-*.yaml
-var ProvidersFS embed.FS
+var ExportsFS embed.FS
 
-// PostProvidersFS contains workspace-scoped objects that must be applied in
-// root:railgrid AFTER ProvidersFS has populated root:railgrid:system:controllers with
-// the APIExports they reference. Ships the `organization` + `workspace` +
-// `edge` + `provider` WorkspaceTypes. They carry defaultAPIBindings to exports
-// under root:railgrid:system:controllers (e.g. tenants.railgrid.ai,
-// providers.railgrid.ai); kcp's WorkspaceType admission
-// validates bind permission on every APIExport in defaultAPIBindings, so the
-// referenced export has to exist by the time the WT is applied, otherwise
-// the LogicalCluster lookup fails and admission returns 403 forbidden (see
-// PR #205 / commit 3d2d277 for the failure shape). The `edge` WorkspaceType
-// has no defaultAPIBindings (it is a pure mount point) but ships here too so
-// the `workspace` type's limitAllowedChildren reference to it resolves.
-// `system-service`, the type of the workspaces a SystemWorkspace provisions
-// under root:railgrid:system, has none either and ships with the rest.
+// WorkspaceTypesFS holds the organization and workspace WorkspaceTypes,
+// applied to root:railgrid after ExportsFS: the organization type carries a
+// defaultAPIBinding to tenants.railgrid.ai, and kcp's WorkspaceType admission
+// requires that export to exist.
 //
-//go:embed workspacetype-organization.yaml workspacetype-workspace.yaml workspacetype-edge.yaml workspacetype-provider.yaml workspacetype-system-service.yaml
-var PostProvidersFS embed.FS
+//go:embed workspacetype-organization.yaml workspacetype-workspace.yaml
+var WorkspaceTypesFS embed.FS

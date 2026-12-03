@@ -15,9 +15,8 @@ limitations under the License.
 */
 
 // Tenant store: tracks the active Organization + Workspace for the
-// portal switcher, persists the selection to localStorage, exposes
-// the headers the hub REST surface expects, and lazily loads the
-// caller's UMI projection.
+// portal switcher, persists the selection to localStorage, and lazily
+// loads the caller's organizations, workspaces and members.
 //
 // The store does NOT make any choices on the user's behalf — it just
 // reflects what's selected. Bootstrap on first login picks the
@@ -27,22 +26,23 @@ limitations under the License.
 import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
 import { authFetch } from '@/auth/session'
+import {
+  addMemberRequest,
+  createOrganizationRequest,
+  createWorkspaceRequest,
+  listRows,
+  memberRow,
+  membershipsURL,
+  organizationRow,
+  organizationsURL,
+  patchSpecRequest,
+  statusMessage,
+  workspaceRow,
+  workspacesURL,
+} from '@/lib/tenancyApi'
 import { authSessionRevision } from '@/auth/token'
 
 const STORAGE_KEY = 'railgrid:portal:tenant'
-
-// statusMessage pulls the human-readable `.message` out of the hub's
-// kube-style Status envelope (see restapi.writeStatus) so callers can
-// surface the real reason instead of a bare HTTP code. Returns '' when
-// the body isn't a Status envelope or can't be parsed.
-async function statusMessage(resp: Response): Promise<string> {
-  try {
-    const data = (await resp.clone().json()) as { message?: string }
-    return data?.message ?? ''
-  } catch {
-    return ''
-  }
-}
 
 interface PersistedTenant {
   orgUUID: string | null
@@ -53,69 +53,13 @@ interface PersistedTenant {
   workspaceMode?: 'workspace' | 'organization'
 }
 
-// Billing, as GET /api/orgs/{org}/billing projects it: the organization's
-// plan and what it buys, usage against it, the subscription behind it, and
-// the plans on offer. installed is false without metering; enabled is false
-// when the deployment sells nothing (no Checkout, no Customer Portal).
-export interface OrgBillingLimit {
-  meter: string
-  shape?: string
-  enforce: string
-  max?: string
-}
-export interface OrgBillingPlan {
-  name: string
-  displayName?: string
-  sellable: boolean
-  current: boolean
-  limits: OrgBillingLimit[]
-  /** Authoritative recurring price supplied by the billing provider. */
-  price?: OrgBillingPrice
-}
-export interface OrgBillingPrice {
-  id: string
-  /** Decimal amount in major currency units, preserving the provider's precision. */
-  amount: string
-  currency: string
-  interval: 'day' | 'week' | 'month' | 'year'
-  intervalCount: number
-  taxBehavior?: 'inclusive' | 'exclusive' | 'unspecified'
-}
-export interface OrgBillingSubscription {
-  entitledPlan?: string
-  status?: string
-  currentPeriodEnd?: string
-  cancelAtPeriodEnd: boolean
-  syncedAt?: string
-}
-export interface OrgBilling {
-  installed: boolean
-  enabled: boolean
-  livemode: boolean
-  defaultPlan?: string
-  plan?: string
-  planDisplayName?: string
-  managedBy?: string
-  limits: OrgBillingLimit[]
-  /** Persistent entitlement overrides; absent on older hubs means unknown. */
-  overrides?: OrgBillingLimit[]
-  usage: Record<string, string>
-  window?: { start: string; end: string }
-  overSoftLimit: boolean
-  overHardLimit: boolean
-  subscription?: OrgBillingSubscription
-  plans: OrgBillingPlan[]
-}
-
 export interface OrgRow {
   uuid: string
   displayName: string
   personal: boolean
   workspaceCreation?: string
   initialWorkspacePending?: boolean
-  catalogEntryCreation?: string
   createdAt?: string
-  deletionRequestedAt?: string | null
   // The CALLER's org-scope role. The tenant settings page hides
   // admin-only controls (member management, rename, delete) when this
   // isn't 'admin', instead of rendering buttons that only 403.
@@ -125,20 +69,14 @@ export interface OrgRow {
 export interface WorkspaceRow {
   uuid: string
   orgUUID: string
-  // Optional: the REST layer omits the field for the default workspace,
-  // which has no display-name annotation yet. Callers must guard with
+  // Optional: the hub omits the field for a workspace without a display
+  // name. Callers must guard with
   // `?? ''` or `w.displayName || w.uuid` before reading.
   displayName?: string
   // kcp logical-cluster short hash backing the workspace. Used to
   // retarget `/clusters/{clusterName}` when the user switches workspace
   // in the sidebar; omitted by the hub until the workspace reports Ready.
   clusterName?: string
-  deletionRequestedAt?: string | null
-  recoveryDeadline?: string | null
-  // Set with deletionRequestedAt when the deletion skipped the recovery
-  // window (DELETE ?force=true): the hub cascades on its next sweep and
-  // refuses to restore the row.
-  deletionForced?: boolean
   // The CALLER's workspace-scope role. Org admins are implicitly admin in
   // every child workspace, so the hub projects 'admin' for workspaces they
   // hold no explicit row in; an explicit row (admin or member) wins when
@@ -147,14 +85,9 @@ export interface WorkspaceRow {
 }
 
 // A workspace can be selected while its cluster is still provisioning. It is
-// not an operating target until the hub supplies a clusterName, and a row
-// marked for deletion is never a valid target even if it still has one.
-export function isWorkspaceAvailable(workspace: WorkspaceRow | null | undefined): boolean {
-  return !!workspace && !workspace.deletionRequestedAt
-}
-
+// not an operating target until the hub supplies a clusterName.
 export function isWorkspaceUsable(workspace: WorkspaceRow | null | undefined): boolean {
-  return isWorkspaceAvailable(workspace) && !!workspace?.clusterName
+  return !!workspace?.clusterName
 }
 
 export interface MemberRow {
@@ -165,40 +98,16 @@ export interface MemberRow {
   // may be absent (pending invites, token users without profile data).
   email?: string
   userDisplayName?: string
+  // What the roster search also matches for accounts without an email.
+  rbacIdentity?: string
   orgUUID: string
   workspaceUUID?: string
-  orgDisplayName?: string
-  workspaceDisplayName?: string
-}
-
-// AppAccessGrantRow is one published-app invitation: plain workspace RBAC (a
-// labeled ClusterRoleBinding granting `get` on the app instance's `access`
-// subresource), surfaced so tenant settings shows who can open which private
-// app. Created by App Studio's share dialog; revocable here.
-export interface AppAccessGrantRow {
-  binding: string
-  app: string
-  user: string
-  createdAt?: string
-}
-
-export interface SARow {
-  uuid: string
-  displayName: string
-  role: 'admin' | 'member'
-  createdAt: string
-  lastTokenIssuedAt?: string
 }
 
 export interface ListReadStatus {
   sequence: number
   status: number | null
   denied: boolean
-}
-
-export interface TokenResponse {
-  token: string
-  expiresAt: string
 }
 
 export interface CreateWorkspaceOptions {
@@ -241,8 +150,8 @@ function loadPersisted(): PersistedTenant {
       workspaceUUID: workspaceMode === 'organization' ? null : storedWorkspaceUUID,
       workspaceMode,
     }
-    // Normalize the persisted boundary before any other store (notably the
-    // provider catalog) can read the old workspace UUID on this tick.
+    // Normalize the persisted boundary before any other store can read the
+    // old workspace UUID on this tick.
     if (normalized.workspaceUUID !== storedWorkspaceUUID || normalized.workspaceMode !== parsed.workspaceMode) {
       savePersisted(normalized)
     }
@@ -297,21 +206,16 @@ export const useTenantStore = defineStore('tenant', () => {
   // reads for the same org still use latest-result-wins semantics.
   const workspacePendingByOrg = ref<Record<string, number>>({})
   const workspaceRequestEpochByOrg = new Map<string, number>()
-  // Successful workspace deletes update cached rows immediately. Keep this overlay
-  // until a list confirms the deletion, an explicit undelete succeeds, or the
-  // identity resets, so a lagging list cannot make the workspace usable again.
-  const locallyDeletingWorkspacesByOrg = new Map<string, Map<string, string>>()
-  // A restore that succeeds after a DELETE was sent supersedes that DELETE's
-  // eventual cache write, even when its HTTP response arrives later. Keep the
-  // sequence monotonic across identity resets to prevent an ABA match.
-  const workspaceRestoreRevisionByKey = new Map<string, number>()
-  let workspaceRestoreRevisionSequence = 0
+  // A delete is final, but a list read that raced the DELETE can still carry
+  // the row. Keep deleted IDs until a list omits them or the identity resets,
+  // so a lagging list cannot bring a deleted workspace back.
+  const deletedWorkspacesByOrg = new Map<string, Set<string>>()
   const loading = ref(false)
   const error = ref<string | null>(null)
   let orgRequestEpoch = 0
   let orgPending = 0
   let identityRevision = 0
-  // The organization list is independent of the selected tenant headers, but
+  // The organization list is independent of the selected tenant, but
   // its result still belongs to the selection authority that started it. Keep
   // one request per selection revision so App bootstrap, the shell, and a
   // mounted settings page can share the same read. A later selection gets a
@@ -325,40 +229,16 @@ export const useTenantStore = defineStore('tenant', () => {
     loading.value = orgPending > 0 || workspacePending
   }
 
-  function workspaceRestoreKey(targetOrgUUID: string, wsUUID: string): string {
-    return `${targetOrgUUID}\u0000${wsUUID}`
-  }
-
-  function workspaceRestoreRevision(targetOrgUUID: string, wsUUID: string): number {
-    return workspaceRestoreRevisionByKey.get(workspaceRestoreKey(targetOrgUUID, wsUUID)) ?? 0
-  }
-
-  function recordSuccessfulWorkspaceRestore(targetOrgUUID: string, wsUUID: string): void {
-    workspaceRestoreRevisionSequence++
-    workspaceRestoreRevisionByKey.set(
-      workspaceRestoreKey(targetOrgUUID, wsUUID),
-      workspaceRestoreRevisionSequence,
-    )
-  }
-
-  function markLocallyDeletingWorkspace(targetOrgUUID: string, wsUUID: string): void {
-    const requestedAt = new Date().toISOString()
-    const overrides = locallyDeletingWorkspacesByOrg.get(targetOrgUUID) ?? new Map<string, string>()
-    overrides.set(wsUUID, requestedAt)
-    locallyDeletingWorkspacesByOrg.set(targetOrgUUID, overrides)
-    const cached = workspacesByOrg.value[targetOrgUUID] ?? []
+  function dropDeletedWorkspace(targetOrgUUID: string, wsUUID: string): void {
+    const deleted = deletedWorkspacesByOrg.get(targetOrgUUID) ?? new Set<string>()
+    deleted.add(wsUUID)
+    deletedWorkspacesByOrg.set(targetOrgUUID, deleted)
+    const cached = workspacesByOrg.value[targetOrgUUID]
+    if (!cached) return
     workspacesByOrg.value = {
       ...workspacesByOrg.value,
-      [targetOrgUUID]: cached.map((workspace) => workspace.uuid === wsUUID
-        ? { ...workspace, deletionRequestedAt: workspace.deletionRequestedAt || requestedAt }
-        : workspace),
+      [targetOrgUUID]: cached.filter((workspace) => workspace.uuid !== wsUUID),
     }
-  }
-
-  function clearLocalWorkspaceDeletion(targetOrgUUID: string, wsUUID: string): void {
-    const overrides = locallyDeletingWorkspacesByOrg.get(targetOrgUUID)
-    overrides?.delete(wsUUID)
-    if (overrides?.size === 0) locallyDeletingWorkspacesByOrg.delete(targetOrgUUID)
   }
 
   function beginWorkspaceRequest(targetOrgUUID: string): { epoch: number; selectionRevisionAtStart: number } {
@@ -396,7 +276,7 @@ export const useTenantStore = defineStore('tenant', () => {
   // let a slower read overwrite another section's explanation. Keys include
   // the exact org/workspace target so a locally inspected workspace never
   // inherits a different target's failure.
-  type ListReadKind = 'org-members' | 'workspace-members' | 'app-access' | 'service-accounts'
+  type ListReadKind = 'org-members' | 'workspace-members'
   const listReadErrors = ref<Record<string, string | null>>({})
   const listReadStatuses = ref<Record<string, ListReadStatus>>({})
   const listReadSequences = new Map<string, number>()
@@ -529,10 +409,10 @@ export const useTenantStore = defineStore('tenant', () => {
   let selectionRevision = 0
   let workspaceCreationSequence = 0
 
-  // Workspace switches briefly invalidate the routed provider surface while
-  // the dashboard route is being restored. Keep that interval explicit so
-  // the shell can suppress the outgoing provider before its stale access
-  // checks render an unavailable state. The token is monotonic because a
+  // Workspace switches briefly invalidate the routed page while the
+  // workspace route is being restored. Keep that interval explicit so the
+  // shell can suppress the outgoing page before its stale access checks
+  // render an unavailable state. The token is monotonic because a
   // second switch may begin before the first navigation settles; an older
   // finally must never clear the newer transition.
   const workspaceTransitionToken = ref<number | null>(null)
@@ -569,7 +449,7 @@ export const useTenantStore = defineStore('tenant', () => {
   const activeWorkspace = computed<WorkspaceRow | null>(() => {
     if (!orgUUID.value || !workspaceUUID.value) return null
     const wss = workspacesByOrg.value[orgUUID.value] ?? []
-    return wss.find((w) => w.uuid === workspaceUUID.value && isWorkspaceAvailable(w)) ?? null
+    return wss.find((w) => w.uuid === workspaceUUID.value) ?? null
   })
   const activeWorkspaceUsable = computed(() => isWorkspaceUsable(activeWorkspace.value))
   const workspaceLoadState = computed<WorkspaceLoadState>(() =>
@@ -618,8 +498,7 @@ export const useTenantStore = defineStore('tenant', () => {
     // Keep epochs monotonic so a new read cannot reuse an old request's ID.
     for (const [org, epoch] of workspaceRequestEpochByOrg) workspaceRequestEpochByOrg.set(org, epoch + 1)
     orgRequestsBySelectionRevision.clear()
-    locallyDeletingWorkspacesByOrg.clear()
-    workspaceRestoreRevisionByKey.clear()
+    deletedWorkspacesByOrg.clear()
     listReadSequences.clear()
     listReadContexts.clear()
     orgPending = 0
@@ -646,16 +525,6 @@ export const useTenantStore = defineStore('tenant', () => {
 
   function clearError() {
     error.value = null
-  }
-
-  // tenantHeaders is what every /api/orgs/* request needs alongside
-  // the bearer token. Empty when nothing is selected so the caller
-  // can decide whether the endpoint requires them.
-  function tenantHeaders(): Record<string, string> {
-    const h: Record<string, string> = {}
-    if (orgUUID.value) h['X-Railgrid-Org'] = orgUUID.value
-    if (workspaceUUID.value) h['X-Railgrid-Workspace'] = workspaceUUID.value
-    return h
   }
 
   function fetchOrgs(): Promise<void> {
@@ -685,7 +554,7 @@ export const useTenantStore = defineStore('tenant', () => {
     let request!: Promise<void>
     request = (async (): Promise<void> => {
       try {
-        const resp = await authFetch('/api/orgs')
+        const resp = await authFetch(organizationsURL())
         if (requestEpoch !== orgRequestEpoch || selectionRevision !== selectionRevisionAtStart) {
           resetStaleLoadState()
           return
@@ -697,13 +566,13 @@ export const useTenantStore = defineStore('tenant', () => {
           orgError.value = message
           return
         }
-        const data = (await resp.json()) as { items: OrgRow[] }
+        const data = await listRows(resp, organizationRow)
         if (requestEpoch !== orgRequestEpoch || selectionRevision !== selectionRevisionAtStart) {
           resetStaleLoadState()
           return
         }
         orgListLoaded.value = true
-        orgs.value = data.items ?? []
+        orgs.value = data
         orgLoadState.value = 'ready'
         orgError.value = null
         // A user selection made while this request was in flight is the
@@ -761,9 +630,7 @@ export const useTenantStore = defineStore('tenant', () => {
     const { epoch, selectionRevisionAtStart } = beginWorkspaceRequest(targetOrgUUID)
     if (targetOrgUUID === orgUUID.value) clearError()
     try {
-      const resp = await authFetch(`/api/orgs/${targetOrgUUID}/workspaces`, {
-        headers: { 'X-Railgrid-Org': targetOrgUUID },
-      })
+      const resp = await authFetch(workspacesURL(targetOrgUUID))
       if (epoch !== workspaceRequestEpochByOrg.get(targetOrgUUID)) return
       if (!resp.ok) {
         const message = `failed to list workspaces: ${resp.status}`
@@ -780,18 +647,16 @@ export const useTenantStore = defineStore('tenant', () => {
         }
         return
       }
-      const data = (await resp.json()) as { items: WorkspaceRow[] }
+      const items = await listRows(resp, (object) => workspaceRow(object, targetOrgUUID))
       if (epoch !== workspaceRequestEpochByOrg.get(targetOrgUUID)) return
-      const deletionOverrides = locallyDeletingWorkspacesByOrg.get(targetOrgUUID)
-      const list = (data.items ?? []).map((workspace) => {
-        const requestedAt = deletionOverrides?.get(workspace.uuid)
-        if (workspace.deletionRequestedAt) {
-          deletionOverrides?.delete(workspace.uuid)
-          return workspace
+      const deleted = deletedWorkspacesByOrg.get(targetOrgUUID)
+      if (deleted) {
+        for (const uuid of [...deleted]) {
+          if (!items.some((workspace) => workspace.uuid === uuid)) deleted.delete(uuid)
         }
-        return requestedAt ? { ...workspace, deletionRequestedAt: requestedAt } : workspace
-      })
-      if (deletionOverrides?.size === 0) locallyDeletingWorkspacesByOrg.delete(targetOrgUUID)
+        if (deleted.size === 0) deletedWorkspacesByOrg.delete(targetOrgUUID)
+      }
+      const list = deleted?.size ? items.filter((workspace) => !deleted.has(workspace.uuid)) : items
       workspacesByOrg.value = { ...workspacesByOrg.value, [targetOrgUUID]: list }
       workspaceListLoadedByOrg.value = { ...workspaceListLoadedByOrg.value, [targetOrgUUID]: true }
       workspaceLoadStateByOrg.value = {
@@ -811,7 +676,7 @@ export const useTenantStore = defineStore('tenant', () => {
           ? list.find((w) => w.uuid === workspaceUUID.value)
           : null
         if (!selected || !isWorkspaceUsable(selected)) {
-          // Deleting and still-provisioning rows are not operating targets.
+          // Still-provisioning rows are not operating targets.
           // Clear a stale persisted UUID, then choose only a ready row for
           // automatic defaults; the user can explicitly retry once the row
           // reports a clusterName.
@@ -876,9 +741,9 @@ export const useTenantStore = defineStore('tenant', () => {
     orgUUID.value = uuid
     workspaceMode.value = 'organization'
     workspaceUUID.value = null
-    // Persist this authority boundary synchronously. The App/provider
-    // watchers may run before Vue's persistence watcher flushes, and must not
-    // observe the previous workspace while loading the new org catalog.
+    // Persist this authority boundary synchronously. The App watchers may
+    // run before Vue's persistence watcher flushes, and must not observe the
+    // previous workspace while loading the new org.
     savePersisted({ orgUUID: uuid, workspaceUUID: null, workspaceMode: 'organization' })
     if (!workspacesByOrg.value[uuid] || workspaceLoadStateByOrg.value[uuid] !== 'ready') {
       await fetchWorkspaces(uuid, { selectDefault: false })
@@ -895,27 +760,22 @@ export const useTenantStore = defineStore('tenant', () => {
     selectionRevision++
     workspaceMode.value = 'workspace'
     workspaceUUID.value = uuid
-    // Persist the boundary synchronously. Provider enable/disable requests can
-    // complete before Vue flushes the persistence watcher; they must observe
-    // this workspace rather than the one that was selected previously.
+    // Persist the boundary synchronously. Requests can complete before Vue
+    // flushes the persistence watcher; they must observe this workspace
+    // rather than the one that was selected previously.
     savePersisted({ orgUUID: orgUUID.value, workspaceUUID: uuid, workspaceMode: 'workspace' })
     return true
   }
 
   async function createOrg(displayName: string, requestId?: string): Promise<OrgRow | null> {
-    const resp = await authFetch('/api/orgs', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ displayName, requestId }),
-    })
+    const resp = await authFetch(organizationsURL(), createOrganizationRequest(displayName, requestId))
     if (!resp.ok) {
       // A 409 QuotaExceeded carries the hub's own sentence (how many of how
       // many); show that rather than a bare status.
-      const body = (await resp.json().catch(() => ({}))) as { message?: string }
-      error.value = body.message || `failed to create org: ${resp.status}`
+      error.value = (await statusMessage(resp)) || `failed to create org: ${resp.status}`
       return null
     }
-    const created = (await resp.json()) as OrgRow
+    const created = organizationRow(await resp.json())
     await fetchOrgs()
     if (!routeManaged.value) await selectOrganization(created.uuid)
     return created
@@ -929,14 +789,7 @@ export const useTenantStore = defineStore('tenant', () => {
     const creationSequence = ++workspaceCreationSequence
     const selectionRevisionAtStart = selectionRevision
     const workspaceAtStart = workspaceUUID.value
-    const resp = await authFetch(`/api/orgs/${targetOrgUUID}/workspaces`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Railgrid-Org': targetOrgUUID,
-      },
-      body: JSON.stringify({ displayName }),
-    })
+    const resp = await authFetch(workspacesURL(targetOrgUUID), createWorkspaceRequest(displayName))
     if (!resp.ok) {
       const message = await hubMessage(resp, 'Unable to create workspace', 'Try again.')
       // The POST may resolve after the caller switched organizations. Do not
@@ -948,7 +801,7 @@ export const useTenantStore = defineStore('tenant', () => {
       if (options.throwOnError) throw new Error(message)
       return null
     }
-    const created = (await resp.json()) as WorkspaceRow
+    const created = workspaceRow(await resp.json(), targetOrgUUID)
     const selectCreated = options.selectCreated !== false
     // Refresh the target list without selecting a default. Per-org epochs keep
     // this late refresh from superseding another organization's request, and
@@ -973,8 +826,8 @@ export const useTenantStore = defineStore('tenant', () => {
     return created
   }
 
-  // bootstrap drives the first-login experience. It polls /api/orgs and
-  // the active org's /workspaces until the hub's org-bootstrap controller
+  // bootstrap drives the first-login experience. It polls the organization
+  // list and the active org's workspaces until the hub's org-bootstrap controller
   // has produced a personal org and a workspace that reports a clusterName
   // (i.e. its kcp cluster is Ready and /clusters/{cluster} will resolve).
   // While it waits, bootstrapState stays 'provisioning' and App.vue shows
@@ -1059,11 +912,7 @@ export const useTenantStore = defineStore('tenant', () => {
 
   async function patchOrgDisplayName(targetOrgUUID: string, displayName: string): Promise<boolean> {
     const selectionRevisionAtStart = selectionRevision
-    const resp = await authFetch(`/api/orgs/${targetOrgUUID}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', 'X-Railgrid-Org': targetOrgUUID },
-      body: JSON.stringify({ displayName }),
-    })
+    const resp = await authFetch(organizationsURL(targetOrgUUID), patchSpecRequest({ displayName }))
     if (!resp.ok) {
       publishTargetError(targetOrgUUID, `failed to patch org: ${resp.status}`, selectionRevisionAtStart)
       return false
@@ -1075,65 +924,28 @@ export const useTenantStore = defineStore('tenant', () => {
   // hubMessage is the hub's own sentence from a failed response, else the
   // fallback with the status.
   async function hubMessage(resp: Response, fallback: string, recovery?: string): Promise<string> {
-    const body = (await resp.json().catch(() => ({}))) as { message?: string; error?: string } | null
-    if (!body?.message && !body?.error && recovery) return `${fallback} (HTTP ${resp.status}). ${recovery}`
-    return body?.message || body?.error || `${fallback}: ${resp.status}`
+    const message = await statusMessage(resp)
+    if (!message && recovery) return `${fallback} (HTTP ${resp.status}). ${recovery}`
+    return message || `${fallback}: ${resp.status}`
   }
 
-  async function fetchOrgBilling(targetOrgUUID: string, signal?: AbortSignal): Promise<OrgBilling> {
-    const resp = await authFetch(`/api/orgs/${targetOrgUUID}/billing`, {
-      signal,
-      headers: { 'X-Railgrid-Org': targetOrgUUID },
-    })
-    if (!resp.ok) throw new Error(await hubMessage(resp, 'failed to load billing'))
-    return (await resp.json()) as OrgBilling
-  }
-
-  // startOrgCheckout and openOrgBillingPortal return the hosted page's URL
-  // the caller redirects to; the hub supplies the return addresses.
-  async function startOrgCheckout(targetOrgUUID: string, plan: string, priceID?: string, onboarding?: boolean): Promise<string> {
-    const resp = await authFetch(`/api/orgs/${targetOrgUUID}/billing/checkout`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Railgrid-Org': targetOrgUUID },
-      body: JSON.stringify({ plan, priceID, onboarding }),
-    })
-    if (!resp.ok) throw new Error(await hubMessage(resp, 'failed to start checkout'))
-    return ((await resp.json()) as { url: string }).url
-  }
-
-  async function openOrgBillingPortal(targetOrgUUID: string): Promise<string> {
-    const resp = await authFetch(`/api/orgs/${targetOrgUUID}/billing/portal`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Railgrid-Org': targetOrgUUID },
-      body: '{}',
-    })
-    if (!resp.ok) throw new Error(await hubMessage(resp, 'failed to open the billing portal'))
-    return ((await resp.json()) as { url: string }).url
-  }
-
+  // Deleting an organization is final. The hub hides an organization while its
+  // cleanup runs, so the refreshed list no longer carries it.
   async function deleteOrg(targetOrgUUID: string): Promise<boolean> {
     const selectionRevisionAtStart = selectionRevision
-    const resp = await authFetch(`/api/orgs/${targetOrgUUID}`, {
-      method: 'DELETE',
-      headers: { 'X-Railgrid-Org': targetOrgUUID },
-    })
+    const identityRevisionAtStart = identityRevision
+    const resp = await authFetch(organizationsURL(targetOrgUUID), { method: 'DELETE' })
     if (!resp.ok) {
-      publishTargetError(targetOrgUUID, `failed to delete org: ${resp.status}`, selectionRevisionAtStart)
+      const msg = await statusMessage(resp)
+      publishTargetError(
+        targetOrgUUID,
+        msg ? `failed to delete org: ${msg}` : `failed to delete org: ${resp.status}`,
+        selectionRevisionAtStart,
+      )
       return false
     }
-    await fetchOrgs()
-    return true
-  }
-
-  async function undeleteOrg(targetOrgUUID: string): Promise<boolean> {
-    const selectionRevisionAtStart = selectionRevision
-    const resp = await authFetch(`/api/orgs/${targetOrgUUID}/undelete`, {
-      method: 'POST',
-      headers: { 'X-Railgrid-Org': targetOrgUUID },
-    })
-    if (!resp.ok) {
-      publishTargetError(targetOrgUUID, `failed to undelete org: ${resp.status}`, selectionRevisionAtStart)
-      return false
+    if (identityRevision === identityRevisionAtStart) {
+      orgs.value = orgs.value.filter((org) => org.uuid !== targetOrgUUID)
     }
     await fetchOrgs()
     return true
@@ -1143,15 +955,7 @@ export const useTenantStore = defineStore('tenant', () => {
 
   async function patchWorkspaceDisplayName(targetOrgUUID: string, wsUUID: string, displayName: string): Promise<boolean> {
     const selectionRevisionAtStart = selectionRevision
-    const resp = await authFetch(`/api/orgs/${targetOrgUUID}/workspaces/${wsUUID}`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Railgrid-Org': targetOrgUUID,
-        'X-Railgrid-Workspace': wsUUID,
-      },
-      body: JSON.stringify({ displayName }),
-    })
+    const resp = await authFetch(workspacesURL(targetOrgUUID, wsUUID), patchSpecRequest({ displayName }))
     if (!resp.ok) {
       publishTargetError(targetOrgUUID, `failed to patch workspace: ${resp.status}`, selectionRevisionAtStart)
       return false
@@ -1160,82 +964,37 @@ export const useTenantStore = defineStore('tenant', () => {
     return true
   }
 
+  // Deleting a workspace is immediate and final.
   async function deleteWorkspace(targetOrgUUID: string, wsUUID: string): Promise<boolean> {
     const selectionRevisionAtStart = selectionRevision
     const identityRevisionAtStart = identityRevision
     const authRevisionAtStart = authSessionRevision()
-    const restoreRevisionAtSend = workspaceRestoreRevision(targetOrgUUID, wsUUID)
-    const resp = await authFetch(`/api/orgs/${targetOrgUUID}/workspaces/${wsUUID}`, {
-      method: 'DELETE',
-      headers: {
-        'X-Railgrid-Org': targetOrgUUID,
-        'X-Railgrid-Workspace': wsUUID,
-      },
-    })
+    const resp = await authFetch(workspacesURL(targetOrgUUID, wsUUID), { method: 'DELETE' })
     if (!resp.ok) {
-      publishTargetError(targetOrgUUID, `failed to delete workspace: ${resp.status}`, selectionRevisionAtStart)
+      const msg = await statusMessage(resp)
+      publishTargetError(
+        targetOrgUUID,
+        msg ? `failed to delete workspace: ${msg}` : `failed to delete workspace: ${resp.status}`,
+        selectionRevisionAtStart,
+      )
       return false
     }
-    // The list reload remains this single-delete API's existing behavior. The
-    // response may be late relative to a successful restore, so only keep the
-    // local deleting hint while its restore revision is still current.
+    // Drop the row locally only while the initiating scope still owns this
+    // cache; the follow-up list adopts the hub's inventory.
     if (
-      workspaceRestoreRevision(targetOrgUUID, wsUUID) === restoreRevisionAtSend &&
       identityRevision === identityRevisionAtStart &&
       authSessionRevision() === authRevisionAtStart &&
       orgUUID.value === targetOrgUUID &&
       selectionRevision === selectionRevisionAtStart
     ) {
-      markLocallyDeletingWorkspace(targetOrgUUID, wsUUID)
+      dropDeletedWorkspace(targetOrgUUID, wsUUID)
     }
     await fetchWorkspaces(targetOrgUUID, { selectDefault: false })
     return true
   }
 
   /**
-   * Delete one workspace without the recovery window. The hub marks the kcp
-   * Workspace forced and its reconciler cascades on the next sweep, so the
-   * row stays listed as deleting until the inventory drops it. Never
-   * restorable: the hub refuses undelete for a forced row. Rejections throw
-   * with the hub's message so the caller can show the reason.
-   */
-  async function forceDeleteWorkspace(targetOrgUUID: string, wsUUID: string): Promise<void> {
-    const selectionRevisionAtStart = selectionRevision
-    const identityRevisionAtStart = identityRevision
-    const authRevisionAtStart = authSessionRevision()
-    const resp = await authFetch(`/api/orgs/${targetOrgUUID}/workspaces/${wsUUID}?force=true`, {
-      method: 'DELETE',
-      headers: {
-        'X-Railgrid-Org': targetOrgUUID,
-        'X-Railgrid-Workspace': wsUUID,
-      },
-    })
-    if (!resp.ok) {
-      const detail = await statusMessage(resp)
-      throw new Error(detail || `Failed to delete workspace now (HTTP ${resp.status}).`)
-    }
-    // Reflect the accepted request locally only while the initiating scope
-    // still owns this cache; the follow-up list adopts the hub's projection.
-    if (
-      identityRevision === identityRevisionAtStart &&
-      authSessionRevision() === authRevisionAtStart &&
-      selectionRevision === selectionRevisionAtStart &&
-      orgUUID.value === targetOrgUUID
-    ) {
-      markLocallyDeletingWorkspace(targetOrgUUID, wsUUID)
-      const cached = workspacesByOrg.value[targetOrgUUID] ?? []
-      workspacesByOrg.value = {
-        ...workspacesByOrg.value,
-        [targetOrgUUID]: cached.map((workspace) => workspace.uuid === wsUUID
-          ? { ...workspace, deletionForced: true }
-          : workspace),
-      }
-    }
-    await fetchWorkspaces(targetOrgUUID, { selectDefault: false })
-  }
-
-  /**
-   * Soft-delete multiple workspaces with bounded concurrency and per-item
+   * Delete multiple workspaces with bounded concurrency and per-item
    * outcomes. This intentionally does not reload the workspace list; callers
    * should perform one final `fetchWorkspaces(targetOrgUUID, { selectDefault:
    * false })` after the batch settles.
@@ -1310,9 +1069,6 @@ export const useTenantStore = defineStore('tenant', () => {
       if (orgUUID.value === targetOrgUUID && workspaceUUID.value === uuid) {
         return { error: 'Cannot delete the current workspace.' }
       }
-      if (workspace.deletionRequestedAt) {
-        return { error: 'Workspace deletion is already in progress.' }
-      }
       return { workspace }
     }
 
@@ -1345,15 +1101,8 @@ export const useTenantStore = defineStore('tenant', () => {
           continue
         }
 
-        const restoreRevisionAtSend = workspaceRestoreRevision(targetOrgUUID, uuid)
         try {
-          const resp = await authFetch(`/api/orgs/${targetOrgUUID}/workspaces/${uuid}`, {
-            method: 'DELETE',
-            headers: {
-              'X-Railgrid-Org': targetOrgUUID,
-              'X-Railgrid-Workspace': uuid,
-            },
-          })
+          const resp = await authFetch(workspacesURL(targetOrgUUID, uuid), { method: 'DELETE' })
           if (!resp.ok) {
             const detail = await statusMessage(resp)
             report(index, {
@@ -1364,17 +1113,16 @@ export const useTenantStore = defineStore('tenant', () => {
             continue
           }
 
-          // Record accepted deletion locally only while the initiating scope
+          // Drop the deleted row locally only while the initiating scope
           // still owns this cache. The result itself remains truthful even if
           // the user changed account, route, or tenant during the request.
           if (
             identityRevision === identityRevisionAtStart &&
             authSessionRevision() === authRevisionAtStart &&
             selectionRevision === selectionRevisionAtStart &&
-            orgUUID.value === targetOrgUUID &&
-            workspaceRestoreRevision(targetOrgUUID, uuid) === restoreRevisionAtSend
+            orgUUID.value === targetOrgUUID
           ) {
-            markLocallyDeletingWorkspace(targetOrgUUID, uuid)
+            dropDeletedWorkspace(targetOrgUUID, uuid)
           }
           report(index, { uuid, ok: true })
         } catch (errorValue: unknown) {
@@ -1390,52 +1138,20 @@ export const useTenantStore = defineStore('tenant', () => {
     return results
   }
 
-  async function undeleteWorkspace(targetOrgUUID: string, wsUUID: string): Promise<boolean> {
-    const identityRevisionAtStart = identityRevision
-    const authRevisionAtStart = authSessionRevision()
-    const selectionRevisionAtStart = selectionRevision
-    const resp = await authFetch(`/api/orgs/${targetOrgUUID}/workspaces/${wsUUID}/undelete`, {
-      method: 'POST',
-      headers: {
-        'X-Railgrid-Org': targetOrgUUID,
-        'X-Railgrid-Workspace': wsUUID,
-      },
-    })
-    if (!resp.ok) {
-      publishTargetError(targetOrgUUID, `failed to undelete workspace: ${resp.status}`, selectionRevisionAtStart)
-      return false
-    }
-    // A stale restore completion must not clear or advance the cache authority
-    // belonging to a different account that has since replaced this identity.
-    if (
-      identityRevision === identityRevisionAtStart &&
-      authSessionRevision() === authRevisionAtStart
-    ) {
-      recordSuccessfulWorkspaceRestore(targetOrgUUID, wsUUID)
-      clearLocalWorkspaceDeletion(targetOrgUUID, wsUUID)
-    } else {
-      return true
-    }
-    await fetchWorkspaces(targetOrgUUID, { selectDefault: false })
-    return true
-  }
-
   // ===== Org membership =====
 
   async function listOrgMembers(targetOrgUUID: string): Promise<MemberRow[]> {
     const read = beginListRead('org-members', targetOrgUUID)
     try {
-      const resp = await authFetch(`/api/orgs/${targetOrgUUID}/memberships`, {
-        headers: { 'X-Railgrid-Org': targetOrgUUID },
-      })
+      const resp = await authFetch(membershipsURL(targetOrgUUID))
       if (!resp.ok) {
         const message = `failed to list org members: ${resp.status}`
         publishListReadError(read, message, resp.status)
         return []
       }
-      const data = (await resp.json()) as { items: MemberRow[] }
+      const members = await listRows(resp, (object) => memberRow(object, targetOrgUUID))
       finishListRead(read, null, resp.status)
-      return data.items ?? []
+      return members
     } catch (errorValue: unknown) {
       const message = readException('failed to list org members', errorValue)
       publishListReadError(read, message)
@@ -1445,11 +1161,7 @@ export const useTenantStore = defineStore('tenant', () => {
 
   async function addOrgMember(targetOrgUUID: string, user: string, role: 'admin' | 'member'): Promise<boolean> {
     const selectionRevisionAtStart = selectionRevision
-    const resp = await authFetch(`/api/orgs/${targetOrgUUID}/memberships`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Railgrid-Org': targetOrgUUID },
-      body: JSON.stringify({ user, role }),
-    })
+    const resp = await authFetch(membershipsURL(targetOrgUUID), addMemberRequest(user, role))
     if (!resp.ok) {
       const msg = await statusMessage(resp)
       publishTargetError(
@@ -1464,11 +1176,7 @@ export const useTenantStore = defineStore('tenant', () => {
 
   async function patchOrgMemberRole(targetOrgUUID: string, user: string, role: 'admin' | 'member'): Promise<boolean> {
     const selectionRevisionAtStart = selectionRevision
-    const resp = await authFetch(`/api/orgs/${targetOrgUUID}/memberships/${user}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', 'X-Railgrid-Org': targetOrgUUID },
-      body: JSON.stringify({ role }),
-    })
+    const resp = await authFetch(membershipsURL(targetOrgUUID, undefined, user), patchSpecRequest({ role }))
     if (!resp.ok) {
       publishTargetError(targetOrgUUID, `failed to patch member role: ${resp.status}`, selectionRevisionAtStart)
       return false
@@ -1476,31 +1184,15 @@ export const useTenantStore = defineStore('tenant', () => {
     return true
   }
 
-  async function removeOrgMember(targetOrgUUID: string, user: string, cascade = false): Promise<boolean> {
+  // Removing someone from an organization also removes them from its
+  // workspaces.
+  async function removeOrgMember(targetOrgUUID: string, user: string): Promise<boolean> {
     const selectionRevisionAtStart = selectionRevision
-    const url = `/api/orgs/${targetOrgUUID}/memberships/${user}${cascade ? '?cascade=true' : ''}`
-    const resp = await authFetch(url, {
-      method: 'DELETE',
-      headers: { 'X-Railgrid-Org': targetOrgUUID },
-    })
+    const resp = await authFetch(membershipsURL(targetOrgUUID, undefined, user), { method: 'DELETE' })
     if (!resp.ok) {
       publishTargetError(targetOrgUUID, `failed to remove member: ${resp.status}`, selectionRevisionAtStart)
       return false
     }
-    return true
-  }
-
-  async function leaveOrg(targetOrgUUID: string): Promise<boolean> {
-    const selectionRevisionAtStart = selectionRevision
-    const resp = await authFetch(`/api/orgs/${targetOrgUUID}/memberships/me`, {
-      method: 'DELETE',
-      headers: { 'X-Railgrid-Org': targetOrgUUID },
-    })
-    if (!resp.ok) {
-      publishTargetError(targetOrgUUID, `failed to leave org: ${resp.status}`, selectionRevisionAtStart)
-      return false
-    }
-    await fetchOrgs()
     return true
   }
 
@@ -1514,64 +1206,20 @@ export const useTenantStore = defineStore('tenant', () => {
   async function listWorkspaceMembers(targetOrgUUID: string, wsUUID: string): Promise<MemberRow[]> {
     const read = beginListRead('workspace-members', targetOrgUUID, wsUUID)
     try {
-      const resp = await authFetch(`/api/orgs/${targetOrgUUID}/workspaces/${wsUUID}/memberships`, {
-        headers: { 'X-Railgrid-Org': targetOrgUUID, 'X-Railgrid-Workspace': wsUUID },
-      })
+      const resp = await authFetch(membershipsURL(targetOrgUUID, wsUUID))
       if (!resp.ok) {
         const message = `failed to list workspace members: ${resp.status}`
         publishListReadError(read, message, resp.status)
         return []
       }
-      const data = (await resp.json()) as { items: MemberRow[] }
+      const members = await listRows(resp, (object) => memberRow(object, targetOrgUUID, wsUUID))
       finishListRead(read, null, resp.status)
-      return data.items ?? []
+      return members
     } catch (errorValue: unknown) {
       const message = readException('failed to list workspace members', errorValue)
       publishListReadError(read, message)
       return []
     }
-  }
-
-  async function listAppAccessGrants(targetOrgUUID: string, wsUUID: string): Promise<AppAccessGrantRow[]> {
-    const read = beginListRead('app-access', targetOrgUUID, wsUUID)
-    try {
-      const resp = await authFetch(`/api/orgs/${targetOrgUUID}/workspaces/${wsUUID}/app-access`, {
-        headers: { 'X-Railgrid-Org': targetOrgUUID, 'X-Railgrid-Workspace': wsUUID },
-      })
-      if (!resp.ok) {
-        const message = `failed to list app access grants: ${resp.status}`
-        publishListReadError(read, message, resp.status)
-        return []
-      }
-      const data = (await resp.json()) as { items: AppAccessGrantRow[] }
-      finishListRead(read, null, resp.status)
-      return data.items ?? []
-    } catch (errorValue: unknown) {
-      const message = readException('failed to list app access grants', errorValue)
-      publishListReadError(read, message)
-      return []
-    }
-  }
-
-  async function revokeAppAccessGrant(targetOrgUUID: string, wsUUID: string, binding: string): Promise<boolean> {
-    const selectionRevisionAtStart = selectionRevision
-    const resp = await authFetch(
-      `/api/orgs/${targetOrgUUID}/workspaces/${wsUUID}/app-access/${encodeURIComponent(binding)}`,
-      {
-        method: 'DELETE',
-        headers: { 'X-Railgrid-Org': targetOrgUUID, 'X-Railgrid-Workspace': wsUUID },
-      },
-    )
-    if (!resp.ok) {
-      const msg = await statusMessage(resp)
-      publishTargetError(
-        targetOrgUUID,
-        msg ? `failed to revoke app access: ${msg}` : `failed to revoke app access: ${resp.status}`,
-        selectionRevisionAtStart,
-      )
-      return false
-    }
-    return true
   }
 
   async function addWorkspaceMember(
@@ -1581,15 +1229,7 @@ export const useTenantStore = defineStore('tenant', () => {
     role: 'admin' | 'member',
   ): Promise<boolean> {
     const selectionRevisionAtStart = selectionRevision
-    const resp = await authFetch(`/api/orgs/${targetOrgUUID}/workspaces/${wsUUID}/memberships`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Railgrid-Org': targetOrgUUID,
-        'X-Railgrid-Workspace': wsUUID,
-      },
-      body: JSON.stringify({ user, role }),
-    })
+    const resp = await authFetch(membershipsURL(targetOrgUUID, wsUUID), addMemberRequest(user, role))
     if (!resp.ok) {
       const msg = await statusMessage(resp)
       publishTargetError(
@@ -1609,15 +1249,7 @@ export const useTenantStore = defineStore('tenant', () => {
     role: 'admin' | 'member',
   ): Promise<boolean> {
     const selectionRevisionAtStart = selectionRevision
-    const resp = await authFetch(`/api/orgs/${targetOrgUUID}/workspaces/${wsUUID}/memberships/${user}`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Railgrid-Org': targetOrgUUID,
-        'X-Railgrid-Workspace': wsUUID,
-      },
-      body: JSON.stringify({ role }),
-    })
+    const resp = await authFetch(membershipsURL(targetOrgUUID, wsUUID, user), patchSpecRequest({ role }))
     if (!resp.ok) {
       publishTargetError(targetOrgUUID, `failed to patch member role: ${resp.status}`, selectionRevisionAtStart)
       return false
@@ -1627,156 +1259,9 @@ export const useTenantStore = defineStore('tenant', () => {
 
   async function removeWorkspaceMember(targetOrgUUID: string, wsUUID: string, user: string): Promise<boolean> {
     const selectionRevisionAtStart = selectionRevision
-    const resp = await authFetch(`/api/orgs/${targetOrgUUID}/workspaces/${wsUUID}/memberships/${user}`, {
-      method: 'DELETE',
-      headers: { 'X-Railgrid-Org': targetOrgUUID, 'X-Railgrid-Workspace': wsUUID },
-    })
+    const resp = await authFetch(membershipsURL(targetOrgUUID, wsUUID, user), { method: 'DELETE' })
     if (!resp.ok) {
       publishTargetError(targetOrgUUID, `failed to remove member: ${resp.status}`, selectionRevisionAtStart)
-      return false
-    }
-    return true
-  }
-
-  // ===== Service Accounts =====
-
-  async function listServiceAccounts(targetOrgUUID: string, wsUUID: string): Promise<SARow[]> {
-    const read = beginListRead('service-accounts', targetOrgUUID, wsUUID)
-    try {
-      const resp = await authFetch(`/api/orgs/${targetOrgUUID}/workspaces/${wsUUID}/serviceaccounts`, {
-        headers: {
-          'X-Railgrid-Org': targetOrgUUID,
-          'X-Railgrid-Workspace': wsUUID,
-        },
-      })
-      if (!resp.ok) {
-        const message = `failed to list service accounts: ${resp.status}`
-        publishListReadError(read, message, resp.status)
-        return []
-      }
-      const data = (await resp.json()) as { items: SARow[] }
-      finishListRead(read, null, resp.status)
-      return data.items ?? []
-    } catch (errorValue: unknown) {
-      const message = readException('failed to list service accounts', errorValue)
-      publishListReadError(read, message)
-      return []
-    }
-  }
-
-  async function createServiceAccount(
-    targetOrgUUID: string,
-    wsUUID: string,
-    displayName: string,
-    role: 'admin' | 'member',
-  ): Promise<SARow | null> {
-    const selectionRevisionAtStart = selectionRevision
-    const resp = await authFetch(`/api/orgs/${targetOrgUUID}/workspaces/${wsUUID}/serviceaccounts`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Railgrid-Org': targetOrgUUID,
-        'X-Railgrid-Workspace': wsUUID,
-      },
-      body: JSON.stringify({ displayName, role }),
-    })
-    if (!resp.ok) {
-      publishTargetError(targetOrgUUID, `failed to create SA: ${resp.status}`, selectionRevisionAtStart)
-      return null
-    }
-    return (await resp.json()) as SARow
-  }
-
-  async function deleteServiceAccount(targetOrgUUID: string, wsUUID: string, saUUID: string): Promise<boolean> {
-    const selectionRevisionAtStart = selectionRevision
-    const resp = await authFetch(`/api/orgs/${targetOrgUUID}/workspaces/${wsUUID}/serviceaccounts/${saUUID}`, {
-      method: 'DELETE',
-      headers: {
-        'X-Railgrid-Org': targetOrgUUID,
-        'X-Railgrid-Workspace': wsUUID,
-      },
-    })
-    if (!resp.ok) {
-      publishTargetError(targetOrgUUID, `failed to delete SA: ${resp.status}`, selectionRevisionAtStart)
-      return false
-    }
-    return true
-  }
-
-  async function issueSAToken(targetOrgUUID: string, wsUUID: string, saUUID: string): Promise<TokenResponse | null> {
-    const selectionRevisionAtStart = selectionRevision
-    const resp = await authFetch(`/api/orgs/${targetOrgUUID}/workspaces/${wsUUID}/serviceaccounts/${saUUID}/tokens`, {
-      method: 'POST',
-      headers: {
-        'X-Railgrid-Org': targetOrgUUID,
-        'X-Railgrid-Workspace': wsUUID,
-      },
-    })
-    if (!resp.ok) {
-      publishTargetError(targetOrgUUID, `failed to issue token: ${resp.status}`, selectionRevisionAtStart)
-      return null
-    }
-    return (await resp.json()) as TokenResponse
-  }
-
-  // downloadKubeconfig fetches the workspace-scoped kubeconfig from the
-  // hub and triggers a browser download. The hub embeds either an exec
-  // credential plugin (OIDC mode) or the caller's bearer token
-  // (static-token mode); the portal just relays bytes. Returns true on
-  // success — failures populate `error` and surface in the calling page.
-  //
-  // `install` selects the exec credential plugin Command in OIDC mode:
-  //   - 'railgrid'         → Command="railgrid" (curl/tar.gz install on PATH)
-  //   - 'krew'          → Command="kubectl-railgrid" (krew install, no
-  //                       symlink). The same binary, just renamed by krew.
-  // Defaults to 'railgrid' for back-compat with the v1 endpoint. Ignored in
-  // static-token mode (no exec plugin emitted).
-  async function downloadKubeconfig(
-    targetOrgUUID: string,
-    wsUUID: string,
-    install: 'railgrid' | 'krew' = 'railgrid',
-  ): Promise<boolean> {
-    const selectionRevisionAtStart = selectionRevision
-    const url = `/api/orgs/${targetOrgUUID}/workspaces/${wsUUID}/kubeconfig?install=${encodeURIComponent(install)}`
-    const resp = await authFetch(url, {
-      headers: {
-        'X-Railgrid-Org': targetOrgUUID,
-        'X-Railgrid-Workspace': wsUUID,
-      },
-    })
-    if (!resp.ok) {
-      publishTargetError(targetOrgUUID, `failed to download kubeconfig: ${resp.status}`, selectionRevisionAtStart)
-      return false
-    }
-    const blob = await resp.blob()
-    // Prefer the server's Content-Disposition filename so the slug
-    // (display-name or UUID) stays in sync with what the backend
-    // sanitised. Fallback to a UUID-based name if the header is missing.
-    const cd = resp.headers.get('Content-Disposition') ?? ''
-    const match = cd.match(/filename="?([^";]+)"?/i)
-    const filename = match?.[1] ?? `railgrid-${wsUUID}.kubeconfig`
-    const blobURL = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = blobURL
-    a.download = filename
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    URL.revokeObjectURL(blobURL)
-    return true
-  }
-
-  async function revokeSATokens(targetOrgUUID: string, wsUUID: string, saUUID: string): Promise<boolean> {
-    const selectionRevisionAtStart = selectionRevision
-    const resp = await authFetch(`/api/orgs/${targetOrgUUID}/workspaces/${wsUUID}/serviceaccounts/${saUUID}/tokens`, {
-      method: 'DELETE',
-      headers: {
-        'X-Railgrid-Org': targetOrgUUID,
-        'X-Railgrid-Workspace': wsUUID,
-      },
-    })
-    if (!resp.ok) {
-      publishTargetError(targetOrgUUID, `failed to revoke tokens: ${resp.status}`, selectionRevisionAtStart)
       return false
     }
     return true
@@ -1816,7 +1301,6 @@ export const useTenantStore = defineStore('tenant', () => {
     workspaceTransitionToken,
     workspaceTransitioning,
     // actions: selection
-    tenantHeaders,
     fetchOrgs,
     fetchWorkspaces,
     selectOrg,
@@ -1829,36 +1313,19 @@ export const useTenantStore = defineStore('tenant', () => {
     createOrg,
     patchOrgDisplayName,
     deleteOrg,
-    undeleteOrg,
-    fetchOrgBilling,
-    startOrgCheckout,
-    openOrgBillingPortal,
     // actions: workspace
     createWorkspace,
     patchWorkspaceDisplayName,
     deleteWorkspace,
     deleteWorkspaces,
-    forceDeleteWorkspace,
-    undeleteWorkspace,
     // actions: membership
     listOrgMembers,
     addOrgMember,
     patchOrgMemberRole,
     removeOrgMember,
-    leaveOrg,
     listWorkspaceMembers,
-    listAppAccessGrants,
-    revokeAppAccessGrant,
     addWorkspaceMember,
     patchWorkspaceMemberRole,
     removeWorkspaceMember,
-    // actions: service accounts
-    listServiceAccounts,
-    createServiceAccount,
-    deleteServiceAccount,
-    issueSAToken,
-    revokeSATokens,
-    // actions: kubeconfig
-    downloadKubeconfig,
   }
 })

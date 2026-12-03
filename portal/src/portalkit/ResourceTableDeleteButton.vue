@@ -1,4 +1,3 @@
-<!-- CANONICAL SOURCE — edit here, then run make sync-portalkit. -->
 <script setup lang="ts">
 import { Trash2 } from 'lucide-vue-next'
 import ResourceTableActionButton from './ResourceTableActionButton.vue'

@@ -17,19 +17,15 @@ limitations under the License.
 import { reactive, readonly } from 'vue'
 
 // Shared, app-lifetime insets describing how much room the nav chrome
-// (side/bottom docks) occupies. AppLayout is the single writer; the
-// persistent TerminalDock (mounted at the app root, *outside* AppLayout's
-// DOM subtree) is a reader. A plain reactive singleton is used instead of
-// CSS custom properties because the dock lives above the router-view
-// boundary and can't reliably inherit vars set inside a per-page component.
+// (side/bottom docks) occupies. AppLayout is the single writer; app-root
+// chrome mounted *outside* AppLayout's DOM subtree (the toast host) is a
+// reader. A plain reactive singleton is used instead of CSS custom properties
+// because those readers live above the router-view boundary and can't
+// reliably inherit vars set inside a per-page component.
 export interface LayoutInsets {
   left: string
   right: string
   bottom: string
-  /** Navigation-only edges, excluding reserved chat width. */
-  navigationWidth?: number
-  navigationTop?: string
-  navigationRight?: string
 }
 
 export interface LayoutInsetsClaim {
@@ -39,7 +35,7 @@ export interface LayoutInsetsClaim {
   release(): void
 }
 
-const ZERO: LayoutInsets = { left: '0px', right: '0px', bottom: '0px', navigationTop: '0px', navigationRight: '0px', navigationWidth: 0 }
+const ZERO: LayoutInsets = { left: '0px', right: '0px', bottom: '0px' }
 
 const state = reactive<LayoutInsets>({ ...ZERO })
 
@@ -47,9 +43,6 @@ function assign(next: LayoutInsets) {
   state.left = next.left
   state.right = next.right
   state.bottom = next.bottom
-  state.navigationWidth = next.navigationWidth ?? 0
-  state.navigationTop = next.navigationTop ?? '0px'
-  state.navigationRight = next.navigationRight ?? '0px'
 }
 
 let nextOwner = 0
@@ -59,7 +52,7 @@ let activeOwner = 0
 // swaps one AppLayout instance for another. Vue runs the outgoing instance's
 // `onUnmounted` hooks post-flush, *after* the incoming instance's setup has
 // already published its insets; a plain "reset on unmount" therefore wiped
-// the live sidebar width and left the TerminalDock sliding under the rail.
+// the live sidebar width.
 // Claims make the writer explicit: the newest claim owns the state, and a
 // stale one can neither overwrite nor clear it.
 export function claimLayoutInsets(): LayoutInsetsClaim {

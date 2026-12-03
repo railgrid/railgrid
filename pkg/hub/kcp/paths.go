@@ -1,0 +1,71 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package kcp
+
+import "strings"
+
+// The railgrid kcp workspace topology:
+//
+//	root:railgrid
+//	  tenants:<org>          organization workspaces (hub-mediated)
+//	    <ws>                 team workspaces, where tenant work lives
+//	  system
+//	    controllers          platform APIExports + APIResourceSchemas, and the
+//	                         hub's own coordination objects
+//	    tenants              User / Organization / UserMembershipIndex objects
+//
+// `tenants` holds the tenant workspaces, `system:tenants` the objects that
+// describe them.
+const (
+	// rootPath is the railgrid root workspace.
+	rootPath = "root:railgrid"
+	// tenantsParentPath is the parent of the per-organization workspaces.
+	tenantsParentPath = rootPath + ":tenants"
+	// systemPath groups the platform-internal workspaces.
+	systemPath = rootPath + ":system"
+	// systemControllersPath holds the platform APIExports and
+	// APIResourceSchemas. Every consumer binds the exports from here.
+	systemControllersPath = systemPath + ":controllers"
+	// systemTenantsPath holds the User / Organization / UserMembershipIndex
+	// objects. Not the tenant workspaces themselves.
+	systemTenantsPath = systemPath + ":tenants"
+
+	// HubSystemNamespace is the namespace in system:controllers that holds
+	// the hub's cross-replica coordination state: the controller
+	// leader-election Lease. No tenant or user identity is ever granted
+	// access to system:controllers.
+	HubSystemNamespace = "railgrid-hub"
+)
+
+// orgPath returns the workspace path of an organization:
+// root:railgrid:tenants:<org>.
+func orgPath(orgUUID string) string { return tenantsParentPath + ":" + orgUUID }
+
+// workspacePath returns the path of a team workspace within an organization:
+// root:railgrid:tenants:<org>:<ws>.
+func workspacePath(orgUUID, wsUUID string) string { return orgPath(orgUUID) + ":" + wsUUID }
+
+// clusterURL returns base with a /clusters/<cluster> suffix: the address of
+// one kcp logical cluster or workspace path. If base already contains a
+// /clusters/ path it is replaced.
+func clusterURL(base, cluster string) string {
+	base = strings.TrimSuffix(base, "/")
+	if idx := strings.Index(base, "/clusters/"); idx != -1 {
+		base = base[:idx]
+	}
+	return base + "/clusters/" + cluster
+}

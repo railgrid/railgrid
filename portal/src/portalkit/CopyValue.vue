@@ -1,12 +1,8 @@
-<!-- CANONICAL SOURCE — provider-sdk/portalkit-vue. Edit here, then run
-     `make sync-portalkit` to update the self-contained portal copies. -->
 <script setup lang="ts">
 import { Check, Copy } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
-import { ensureRailgridUIStyles } from '../portalkit/styles'
 import { useClipboardFeedback } from './useClipboardFeedback'
 
-ensureRailgridUIStyles()
 
 const props = defineProps<{
   value: string

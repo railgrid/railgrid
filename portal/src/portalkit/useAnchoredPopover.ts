@@ -1,7 +1,3 @@
-// CANONICAL SOURCE — provider-sdk/portalkit-vue. Do not edit vendored copies
-// under providers/*/portal/src/portalkit/; edit here and run
-// `make sync-portalkit`.
-
 import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, watch, type Ref } from 'vue'
 
 // Select the host before mounting so focusable descendants never move after

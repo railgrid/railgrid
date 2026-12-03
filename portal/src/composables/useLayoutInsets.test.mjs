@@ -47,8 +47,8 @@ test('a claim publishes and releases its insets', () => {
 
 test('a stale release cannot wipe the insets of the page that took over', () => {
   // Vue runs the outgoing AppLayout's onUnmounted post-flush, i.e. after the
-  // incoming AppLayout's setup already claimed and published. The terminal
-  // dock used to lose the sidebar inset on every page navigation this way.
+  // incoming AppLayout's setup already claimed and published. App-root
+  // readers used to lose the sidebar inset on every page navigation this way.
   const outgoing = mod.claimLayoutInsets()
   outgoing.set(RAIL)
   const incoming = mod.claimLayoutInsets()
@@ -62,7 +62,7 @@ test('a stale release cannot wipe the insets of the page that took over', () => 
 })
 
 test('the live claim still resets the insets for standalone shells', () => {
-  // Platform admin and login render no AppLayout, so the last page's release
+  // Login renders no AppLayout, so the last page's release
   // must clear the insets when nothing newer has claimed them.
   const page = mod.claimLayoutInsets()
   page.set({ left: '0px', right: '0px', bottom: '44px' })

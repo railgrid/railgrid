@@ -42,26 +42,22 @@ type fakeProvisioner struct {
 	memCalls           []membershipCall
 	childCalls         []childWorkspaceCall
 	nameCalls          []displayNameCall
-	railgridBindCalls  []childWorkspaceCall
 	adminCalls         []workspaceAdminCall
-	mcpCalls           []childWorkspaceCall
 	clusterCalls       []childWorkspaceCall
 	wsErr              error
 	memErr             error
 	childErr           error
 	nameErr            error
-	railgridBindErr    error
 	adminErr           error
-	mcpErr             error
 	clusterErr         error
 	// clusterHash is the value returned by GetChildWorkspaceClusterName.
 	// Defaults to a fixed test hash; tests can override.
 	clusterHash string
-	// teamWorkspaces is what ListChildTeamWorkspaces answers per org.
+	// teamWorkspaces is what ListChildWorkspaces answers per org.
 	teamWorkspaces map[string][]string
 }
 
-func (f *fakeProvisioner) ListChildTeamWorkspaces(_ context.Context, orgUUID string) ([]string, error) {
+func (f *fakeProvisioner) ListChildWorkspaces(_ context.Context, orgUUID string) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.teamWorkspaces[orgUUID]...), nil
@@ -136,25 +132,11 @@ func (f *fakeProvisioner) EnsureChildWorkspaceDisplayName(_ context.Context, org
 	return f.nameErr
 }
 
-func (f *fakeProvisioner) EnsureChildWorkspaceRailgridBinding(_ context.Context, orgUUID, wsUUID string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.railgridBindCalls = append(f.railgridBindCalls, childWorkspaceCall{OrgUUID: orgUUID, WSUUID: wsUUID})
-	return f.railgridBindErr
-}
-
 func (f *fakeProvisioner) EnsureChildWorkspaceAdmin(_ context.Context, orgUUID, wsUUID, rbacIdentity string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.adminCalls = append(f.adminCalls, workspaceAdminCall{OrgUUID: orgUUID, WSUUID: wsUUID, RBACIdentity: rbacIdentity})
 	return f.adminErr
-}
-
-func (f *fakeProvisioner) EnsureChildWorkspaceDefaultMCPServer(_ context.Context, orgUUID, wsUUID string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.mcpCalls = append(f.mcpCalls, childWorkspaceCall{OrgUUID: orgUUID, WSUUID: wsUUID})
-	return f.mcpErr
 }
 
 func (f *fakeProvisioner) GetChildWorkspaceClusterName(_ context.Context, orgUUID, wsUUID string) (string, error) {
@@ -202,27 +184,11 @@ func (f *fakeProvisioner) DisplayNameCalls() []displayNameCall {
 	return out
 }
 
-func (f *fakeProvisioner) RailgridBindCalls() []childWorkspaceCall {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := make([]childWorkspaceCall, len(f.railgridBindCalls))
-	copy(out, f.railgridBindCalls)
-	return out
-}
-
 func (f *fakeProvisioner) AdminCalls() []workspaceAdminCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := make([]workspaceAdminCall, len(f.adminCalls))
 	copy(out, f.adminCalls)
-	return out
-}
-
-func (f *fakeProvisioner) MCPCalls() []childWorkspaceCall {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := make([]childWorkspaceCall, len(f.mcpCalls))
-	copy(out, f.mcpCalls)
 	return out
 }
 
@@ -310,14 +276,8 @@ func TestReconciler_CreatesPersonalOrgForNewUser(t *testing.T) {
 	if !hasCondition(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionDefaultWorkspaceReady, metav1.ConditionTrue, reasonDefaultWorkspaceProvisioned) {
 		t.Errorf("expected DefaultWorkspaceReady=True/DefaultWorkspaceProvisioned condition, got %#v", org.Status.Conditions)
 	}
-	if !hasCondition(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionDefaultWorkspaceRailgridBound, metav1.ConditionTrue, reasonRailgridBindingReady) {
-		t.Errorf("expected DefaultWorkspaceRailgridBound=True/RailgridBindingWritten condition, got %#v", org.Status.Conditions)
-	}
 	if !hasCondition(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionDefaultWorkspaceAdminReady, metav1.ConditionTrue, reasonWorkspaceAdminReady) {
 		t.Errorf("expected DefaultWorkspaceAdminReady=True/WorkspaceAdminGranted condition, got %#v", org.Status.Conditions)
-	}
-	if !hasCondition(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionDefaultWorkspaceMCPServerReady, metav1.ConditionTrue, reasonMCPServerReady) {
-		t.Errorf("expected DefaultWorkspaceMCPServerReady=True/DefaultMCPServerCreated condition, got %#v", org.Status.Conditions)
 	}
 	if !hasCondition(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionIndexSynced, metav1.ConditionTrue, reasonIndexSynced) {
 		t.Errorf("expected IndexSynced=True/IndexEntryWritten condition, got %#v", org.Status.Conditions)
@@ -347,17 +307,9 @@ func TestReconciler_CreatesPersonalOrgForNewUser(t *testing.T) {
 	if len(nameCalls) != 1 || nameCalls[0].OrgUUID != org.Name || nameCalls[0].WSUUID != wsUUID || nameCalls[0].DisplayName != defaultWorkspaceDisplayName {
 		t.Errorf("expected exactly one EnsureChildWorkspaceDisplayName call for %s/%s with %q, got %v", org.Name, wsUUID, defaultWorkspaceDisplayName, nameCalls)
 	}
-	railgridCalls := prov.RailgridBindCalls()
-	if len(railgridCalls) != 1 || railgridCalls[0].OrgUUID != org.Name || railgridCalls[0].WSUUID != wsUUID {
-		t.Errorf("expected exactly one EnsureChildWorkspaceRailgridBinding call for %s/%s, got %v", org.Name, wsUUID, railgridCalls)
-	}
 	adminCalls := prov.AdminCalls()
 	if len(adminCalls) != 1 || adminCalls[0].OrgUUID != org.Name || adminCalls[0].WSUUID != wsUUID || adminCalls[0].RBACIdentity != "rbac-alice" {
 		t.Errorf("expected exactly one EnsureChildWorkspaceAdmin call for %s/%s with rbac-alice, got %v", org.Name, wsUUID, adminCalls)
-	}
-	mcpCalls := prov.MCPCalls()
-	if len(mcpCalls) != 1 || mcpCalls[0].OrgUUID != org.Name || mcpCalls[0].WSUUID != wsUUID {
-		t.Errorf("expected exactly one EnsureChildWorkspaceDefaultMCPServer call for %s/%s, got %v", org.Name, wsUUID, mcpCalls)
 	}
 
 	// Step J: the controller patches User.spec.DefaultCluster to the

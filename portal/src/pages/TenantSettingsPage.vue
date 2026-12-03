@@ -29,44 +29,30 @@ import { useRoute, useRouter } from 'vue-router'
 import AppLayout from '@/components/AppLayout.vue'
 import MemberList from '@/components/MemberList.vue'
 import AddMemberDialog from '@/components/AddMemberDialog.vue'
-import CreateServiceAccountDialog from '@/components/CreateServiceAccountDialog.vue'
 import WorkspaceControlHeader from '@/components/WorkspaceControlHeader.vue'
 import WorkspaceDeletionProgress from '@/components/WorkspaceDeletionProgress.vue'
-import OrgBillingCard from '@/components/OrgBillingCard.vue'
-import CreateWorkspaceDialog from '@/components/CreateWorkspaceDialog.vue'
-import { useTenantStore, type AppAccessGrantRow, type MemberRow, type OrgRow, type SARow, type TokenResponse, type WorkspaceRow } from '@/stores/tenant'
+import { useTenantStore, type MemberRow, type WorkspaceRow } from '@/stores/tenant'
 import { useAuthStore } from '@/stores/auth'
 import { useSettingsBulkAction, type SettingsBulkItem } from '@/composables/useSettingsBulkAction'
 import { confirmDialog } from '@/portalkit/confirm'
 import ResourceTable from '@/portalkit/ResourceTable.vue'
 import ResourceTimestamp from '@/portalkit/ResourceTimestamp.vue'
-import { formatFullTimestamp } from '@/portalkit/timestamp'
-import ActionMenu, { type ActionMenuItem } from '@/portalkit/ActionMenu.vue'
 import ResourceTableActionButton from '@/portalkit/ResourceTableActionButton.vue'
-import ResourceTableDeleteButton from '@/portalkit/ResourceTableDeleteButton.vue'
 import StatusBadge from '@/portalkit/StatusBadge.vue'
-import FirstRunGuide from '@/portalkit/FirstRunGuide.vue'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
 import type { TableFilterDefinition } from '@/portalkit/table'
 import { toast } from '@/portalkit/toast'
-import { useEscapeKey } from '@/composables/useEscapeKey'
-import { useGettingStartedFocus as useFocusedTask } from '@/composables/gettingStartedFocus'
 import Tabs from '@/portalkit/Tabs.vue'
 import {
-  AlertCircle,
   Building2,
   Check,
-  Copy,
-  Download,
   FolderTree,
-  KeyRound,
   Loader2,
   Pencil,
   Plus,
   RotateCcw,
   Settings2,
   Trash2,
-  X,
 } from 'lucide-vue-next'
 
 const { scopePath, routePath } = useScopedNavigation()
@@ -108,12 +94,6 @@ function navigateSettings(section: string): void {
 // ===== Active organization and workspace selection =========================
 
 const activeOrg = computed(() => tenant.activeOrg)
-const billingWorkspaceDraft = ref<string | null>(null)
-const organizationPanel = computed(() => route.query.panel === 'billing' || typeof route.query.billing === 'string' ? 'billing' : 'general')
-function navigateOrganizationPanel(panel: string): void {
-  void router.replace({ query: { ...route.query, panel } })
-}
-watch(() => tenant.orgUUID, () => { billingWorkspaceDraft.value = null })
 let creationFeedbackGeneration = 0
 let pageDisposed = false
 
@@ -121,41 +101,10 @@ function isCurrentCreationFeedback(generation: number): boolean {
   return !pageDisposed && generation === creationFeedbackGeneration
 }
 
-// The org list endpoint intentionally hides soft-deleted organizations. A
-// successful delete therefore refreshes the store and may move the shell to a
-// different organization (or to no organization at all). Keep only the
-// just-managed org locally until its recovery action completes so the user
-// still has an honest Restore affordance. Ordinary org changes clear this
-// exception immediately.
-const managedOrgSnapshot = ref<OrgRow | null>(null)
-const managedOrgTargetUUID = ref<string | null>(null)
-const expectedOrgLifecycleRefresh = ref<string | null>(null)
+const organizationTargetUUID = computed(() => activeOrg.value?.uuid ?? null)
 
-const organizationSettingsOrg = computed(() => {
-  if (activeSection.value === 'organizations' && managedOrgTargetUUID.value && managedOrgSnapshot.value?.uuid === managedOrgTargetUUID.value) {
-    return managedOrgSnapshot.value
-  }
-  return activeOrg.value
-})
-
-// Only take over the shell when the chooser and its Back action can render.
-const billingPlanFocused = computed(() => activeSection.value === 'organizations' && organizationPanel.value === 'billing' && route.query.review === '1' &&
-  !!organizationSettingsOrg.value && organizationSettingsOrg.value.uuid === tenant.orgUUID && !organizationSettingsOrg.value.deletionRequestedAt)
-// Reuse onboarding's presentation-only takeover. Navigation preferences and
-// running terminal/assistant sessions survive the focused plan selection.
-useFocusedTask(billingPlanFocused)
-
-const organizationTargetUUID = computed(() => organizationSettingsOrg.value?.uuid ?? null)
-
-function clearManagedOrgSnapshot(): void {
-  managedOrgSnapshot.value = null
-  managedOrgTargetUUID.value = null
-}
-
-const canManageOrg = computed(() => organizationSettingsOrg.value?.role === 'admin')
-const canEditOrg = computed(() => canManageOrg.value && !organizationSettingsOrg.value?.deletionRequestedAt)
-const canManageOrgMembers = computed(() => canManageOrg.value && !organizationSettingsOrg.value?.deletionRequestedAt)
-const canDeleteOrg = computed(() => canEditOrg.value && !organizationSettingsOrg.value?.personal)
+const canManageOrg = computed(() => activeOrg.value?.role === 'admin')
+const canDeleteOrg = computed(() => canManageOrg.value && !activeOrg.value?.personal)
 
 // A settings mutation failure is contextual to the route and selected
 // authority that initiated it. Clear the shared fallback on navigation so an
@@ -200,8 +149,8 @@ function cancelEditOrgName(): void {
 }
 
 function startEditOrgName(): void {
-  const org = organizationSettingsOrg.value
-  if (!org || !canEditOrg.value || orgMemberBulkLocked.value) return
+  const org = activeOrg.value
+  if (!org || !canManageOrg.value || orgMemberBulkLocked.value) return
   orgRenameGeneration.value++
   orgNameDraft.value = org.displayName
   editingOrgName.value = true
@@ -217,7 +166,7 @@ watch([activeSection, () => tenant.orgUUID, () => tenant.workspaceMode, organiza
 
 async function saveOrgName(): Promise<void> {
   const target = organizationTargetUUID.value
-  if (!target || !canEditOrg.value || !orgNameDraft.value.trim() || orgMemberBulkLocked.value || orgBusy.value) return
+  if (!target || !canManageOrg.value || !orgNameDraft.value.trim() || orgMemberBulkLocked.value || orgBusy.value) return
   const generation = orgRenameGeneration.value
   const editor = orgRenameEditor.value
   const finishTrackingFocus = trackRenameFocus(editor)
@@ -245,8 +194,8 @@ async function saveOrgName(): Promise<void> {
 }
 
 async function onDeleteOrg(): Promise<void> {
-  const org = organizationSettingsOrg.value
-  if (!org || !canEditOrg.value || orgMemberBulkLocked.value) return
+  const org = activeOrg.value
+  if (!org || !canManageOrg.value || orgMemberBulkLocked.value) return
   if (org.personal) {
     toast('error', 'Personal organizations cannot be deleted.')
     return
@@ -254,49 +203,21 @@ async function onDeleteOrg(): Promise<void> {
   const requestRoute = route.fullPath
   if (!(await confirmDialog({
     title: `Delete organization "${org.displayName}"?`,
-    message: 'It enters a recovery window. Restore it before the window closes to cancel deletion.',
+    message: 'The organization, its workspaces and everything in them are deleted permanently. This cannot be undone.',
     danger: true,
     confirmLabel: 'Delete',
   }))) return
 
-  if (route.fullPath !== requestRoute || organizationTargetUUID.value !== org.uuid || !canEditOrg.value || orgMemberBulkLocked.value) return
+  if (route.fullPath !== requestRoute || organizationTargetUUID.value !== org.uuid || !canManageOrg.value || orgMemberBulkLocked.value) return
   const target = org.uuid
-  // Capture the pre-refresh identity and a local timestamp before calling the
-  // store. The store's delete action refreshes /api/orgs and the target is
-  // normally absent from that response, so waiting until it resolves would
-  // leave a render with no recovery target.
-  managedOrgTargetUUID.value = target
-  managedOrgSnapshot.value = {
-    ...org,
-    deletionRequestedAt: new Date().toISOString(),
-  }
-  expectedOrgLifecycleRefresh.value = target
   orgBusy.value = true
   try {
     const ok = await tenant.deleteOrg(target)
     if (ok) {
-      toast('ok', 'Organization deletion requested. Restore it before the recovery window closes.')
-    } else {
-      clearManagedOrgSnapshot()
-    }
-  } finally {
-    expectedOrgLifecycleRefresh.value = null
-    orgBusy.value = false
-  }
-}
-
-async function onUndeleteOrg(): Promise<void> {
-  const target = organizationTargetUUID.value
-  if (!target || !canManageOrg.value || orgMemberBulkLocked.value) return
-  orgBusy.value = true
-  try {
-    const ok = await tenant.undeleteOrg(target)
-    if (ok) {
-      toast('ok', 'Organization restored.')
-      // Leave the shell on the safe post-delete organization selected by the
-      // store. The local snapshot was only a recovery bridge, not a second
-      // organization chooser.
-      clearManagedOrgSnapshot()
+      toast('ok', 'Organization deleted.')
+      // The deleted organization is no longer a valid scope: leave it unless
+      // the user already moved to another one.
+      if (!pageDisposed && tenant.orgUUID === target) await router.push({ name: 'organizations' })
     }
   } finally {
     orgBusy.value = false
@@ -413,7 +334,7 @@ async function onAddOrgMember(user: string, role: 'admin' | 'member'): Promise<b
 
 async function onChangeOrgMemberRole(user: string, role: 'admin' | 'member'): Promise<void> {
   const target = organizationTargetUUID.value
-  if (!target || !canManageOrgMembers.value || orgMemberBulkLocked.value || orgBusy.value) return
+  if (!target || !canManageOrg.value || orgMemberBulkLocked.value || orgBusy.value) return
   const context: OrgMemberContext = { target, generation: orgMemberContextGeneration }
   orgMemberBusy.value = { ...orgMemberBusy.value, [user]: true }
   try {
@@ -434,7 +355,7 @@ async function onChangeOrgMemberRole(user: string, role: 'admin' | 'member'): Pr
 
 async function onRemoveOrgMember(user: string): Promise<void> {
   const target = organizationTargetUUID.value
-  if (!target || !canManageOrgMembers.value || orgMemberBulkLocked.value || orgBusy.value) return
+  if (!target || !canManageOrg.value || orgMemberBulkLocked.value || orgBusy.value) return
   const context: OrgMemberContext = { target, generation: orgMemberContextGeneration }
   if (!(await confirmDialog({
     title: `Remove ${user} from this organization?`,
@@ -445,7 +366,7 @@ async function onRemoveOrgMember(user: string): Promise<void> {
   if (!currentOrgMemberContext(context) || orgMemberBulkLocked.value || orgBusy.value) return
   orgMemberBusy.value = { ...orgMemberBusy.value, [user]: true }
   try {
-    const ok = await tenant.removeOrgMember(target, user, true)
+    const ok = await tenant.removeOrgMember(target, user)
     if (!currentOrgMemberContext(context)) return
     if (ok) {
       clearFailedOrgMemberRemoval(target, user)
@@ -461,24 +382,13 @@ async function onRemoveOrgMember(user: string): Promise<void> {
   }
 }
 
-// The active-org watcher normally resets every local org detail. The one
-// exception is the store refresh performed by deleteOrg: its target is the
-// expected previous selection and must remain available for restore.
+// An organization, section or mode change resets every local org detail.
 watch(
   [activeSection, () => tenant.orgUUID, () => tenant.workspaceMode],
   ([section, orgUUID, workspaceMode], [previousSection, previousOrgUUID, previousWorkspaceMode]) => {
     if (section === previousSection && orgUUID === previousOrgUUID && workspaceMode === previousWorkspaceMode) return
     orgMemberContextGeneration++
     orgMembersRequest++
-    const isExpectedDeleteRefresh = !!expectedOrgLifecycleRefresh.value &&
-      previousOrgUUID === expectedOrgLifecycleRefresh.value &&
-      workspaceMode === 'workspace'
-    if (!isExpectedDeleteRefresh) {
-      clearManagedOrgSnapshot()
-    }
-    // A lifecycle refresh can intentionally retain the managed organization
-    // identity so Restore remains reachable, but it still changes the
-    // membership authority. Never carry a prior roster through that boundary.
     orgMembers.value = []
     orgMembersHasSnapshot.value = false
     orgMembersReadDenied.value = false
@@ -508,7 +418,6 @@ const workspaceListError = ref<string | null>(null)
 const workspaceColumns = [
   { key: 'name', label: 'Name', primary: true },
   { key: 'status', label: 'Status' },
-  { key: 'deletion', label: 'Deletion' },
   { key: 'uuid', label: 'UUID' },
   { key: 'actions', label: '', ariaLabel: 'Actions' },
 ]
@@ -519,7 +428,6 @@ const workspaceFilters: TableFilterDefinition[] = [{
   options: [
     { value: 'Ready', label: 'Ready' },
     { value: 'Provisioning', label: 'Provisioning' },
-    { value: 'Deleting', label: 'Deleting' },
   ],
 }]
 let workspaceListRequest = 0
@@ -542,7 +450,6 @@ const workspaceRows = computed(() => workspaces.value.map((workspace) => ({
   ...workspace,
   name: workspace.displayName || workspace.uuid,
   status: workspaceStatus(workspace),
-  deletion: workspaceDeletionCountdown(workspace),
 })))
 
 const selectedWorkspace = computed<WorkspaceRow | null>(() => {
@@ -550,20 +457,8 @@ const selectedWorkspace = computed<WorkspaceRow | null>(() => {
   return workspaces.value.find((workspace) => workspace.uuid === tenant.workspaceUUID) ?? null
 })
 
-function workspaceStatus(workspace: WorkspaceRow): 'Ready' | 'Provisioning' | 'Deleting' {
-  if (workspace.deletionRequestedAt) return 'Deleting'
-  if (!workspace.clusterName) return 'Provisioning'
-  return 'Ready'
-}
-
-function workspaceDeletionCountdown(workspace: WorkspaceRow): string | null {
-  const { deletionRequestedAt } = workspace
-  if (!deletionRequestedAt) return null
-  // A forced deletion has no window: the hub cascades on its next sweep.
-  if (workspace.deletionForced) return 'Deleting now. No recovery window.'
-  const deadline = formatFullTimestamp(workspace.recoveryDeadline)
-  if (deadline) return `Recovery deadline: ${deadline}.`
-  return 'Pending deletion. Recovery deadline unavailable.'
+function workspaceStatus(workspace: WorkspaceRow): 'Ready' | 'Provisioning' {
+  return workspace.clusterName ? 'Ready' : 'Provisioning'
 }
 
 const workspaceInventoryVerified = computed(() =>
@@ -577,7 +472,7 @@ type WorkspaceDeleteOutcome = { uuid: string; ok: boolean; error?: string }
 type WorkspaceDeleteSummaryItem = {
   uuid: string
   name: string
-  status: 'requested' | 'failed'
+  status: 'deleted' | 'failed'
   error?: string
   attempts: number
 }
@@ -609,15 +504,15 @@ function scheduleWorkspaceDeleteAnnouncement(): void {
   workspaceDeleteAnnouncementTimer = setTimeout(() => {
     workspaceDeleteAnnouncementTimer = undefined
     const progress = workspaceDeleteProgress.value
-    if (progress) workspaceDeleteAnnouncement.value = `${progress.completed} of ${progress.total} workspace deletion requests finished. ${progress.succeeded} accepted; ${progress.failed} failed.`
+    if (progress) workspaceDeleteAnnouncement.value = `${progress.completed} of ${progress.total} workspace deletions finished. ${progress.succeeded} deleted; ${progress.failed} failed.`
   }, 1000)
 }
 
 function finishWorkspaceDeleteAnnouncement(outcomes: WorkspaceDeleteOutcome[]): void {
   clearTimeout(workspaceDeleteAnnouncementTimer)
   workspaceDeleteAnnouncementTimer = undefined
-  const accepted = outcomes.filter((outcome) => outcome.ok).length
-  workspaceDeleteAnnouncement.value = `Workspace deletion results: ${accepted} accepted; ${outcomes.length - accepted} failed.`
+  const deleted = outcomes.filter((outcome) => outcome.ok).length
+  workspaceDeleteAnnouncement.value = `Workspace deletion results: ${deleted} deleted; ${outcomes.length - deleted} failed.`
 }
 let workspaceDeleteScopeGeneration = 0
 let workspaceSelectionRevision = 0
@@ -642,9 +537,8 @@ watch(
 )
 
 const workspaceDeleteSelectionDisabled = computed(() =>
-  workspaceDeleteBatchBusy.value || !workspaceInventoryVerified.value || !!restoringWorkspaceUUID.value ||
-  !!forceDeletingWorkspaceUUID.value ||
-  !organizationTargetUUID.value || !!organizationSettingsOrg.value?.deletionRequestedAt,
+  workspaceDeleteBatchBusy.value || !workspaceInventoryVerified.value || !!deletingWorkspaceUUID.value ||
+  !organizationTargetUUID.value,
 )
 
 function workspaceBulkDeleteDisabledReason(workspace: WorkspaceRow): string | null {
@@ -653,17 +547,11 @@ function workspaceBulkDeleteDisabledReason(workspace: WorkspaceRow): string | nu
   if (!targetOrg || activeSection.value !== 'organizations' || workspace.orgUUID !== targetOrg || targetOrg !== tenant.orgUUID) {
     return 'This workspace is outside the current organization settings scope.'
   }
-  if (organizationSettingsOrg.value?.deletionRequestedAt || activeOrg.value?.deletionRequestedAt) {
-    return 'Restore the organization before deleting workspaces.'
-  }
   if (workspace.role !== 'admin') return 'Workspace admin access is required to delete this workspace.'
-  if (workspace.deletionForced) return 'This workspace is being deleted now.'
-  if (workspace.deletionRequestedAt) return 'This workspace is already scheduled for deletion.'
   if (tenant.workspaceMode === 'workspace' && tenant.workspaceUUID === workspace.uuid) {
     return 'Switch to another operating workspace before deleting this one.'
   }
-  if (restoringWorkspaceUUID.value) return 'Wait for the workspace restore to finish before selecting workspaces.'
-  if (forceDeletingWorkspaceUUID.value) return 'Wait for the running deletion to finish before selecting workspaces.'
+  if (deletingWorkspaceUUID.value) return 'Wait for the running deletion to finish before selecting workspaces.'
   return null
 }
 
@@ -707,21 +595,19 @@ const retryableWorkspaceDeleteIDs = computed(() => {
       return !!workspace && !workspaceBulkDeleteDisabledReason(workspace)
     })
 })
-const workspaceDeleteRequestedCount = computed(() => workspaceDeleteSummary.value?.items.filter((item) => item.status === 'requested').length ?? 0)
+const workspaceDeleteDeletedCount = computed(() => workspaceDeleteSummary.value?.items.filter((item) => item.status === 'deleted').length ?? 0)
 const workspaceDeleteFailedCount = computed(() => workspaceDeleteSummary.value?.items.filter((item) => item.status === 'failed').length ?? 0)
 
 function workspaceDeleteContextIsCurrent(context: WorkspaceDeleteContext): boolean {
   return !pageDisposed && context.generation === workspaceDeleteScopeGeneration &&
     activeSection.value === 'organizations' && route.fullPath === context.routePath &&
     tenant.orgUUID === context.orgUUID && organizationTargetUUID.value === context.orgUUID &&
-    organizationSettingsOrg.value?.uuid === context.orgUUID &&
     tenant.workspaceMode === context.workspaceMode && (tenant.workspaceUUID ?? null) === context.workspaceUUID
 }
 
 function workspaceDeleteDispatchIsAllowed(context: WorkspaceDeleteContext): boolean {
   return workspaceDeleteContextIsCurrent(context) &&
-    !organizationSettingsOrg.value?.deletionRequestedAt && !activeOrg.value?.deletionRequestedAt &&
-    workspaceInventoryVerified.value && !restoringWorkspaceUUID.value && !forceDeletingWorkspaceUUID.value
+    workspaceInventoryVerified.value && !deletingWorkspaceUUID.value
 }
 
 function workspaceDeleteTargetIsEligible(context: WorkspaceDeleteContext, uuid: string): boolean {
@@ -748,7 +634,7 @@ function recordWorkspaceDeleteOutcomes(
     byUUID.set(outcome.uuid, {
       uuid: outcome.uuid,
       name: names.get(outcome.uuid) ?? previous?.name ?? outcome.uuid,
-      status: outcome.ok ? 'requested' : 'failed',
+      status: outcome.ok ? 'deleted' : 'failed',
       error: outcome.ok ? undefined : outcome.error || 'The request did not complete. Retry after checking the workspace inventory.',
       attempts: (previous?.attempts ?? 0) + 1,
     })
@@ -757,9 +643,9 @@ function recordWorkspaceDeleteOutcomes(
 }
 
 async function requestWorkspaceDeletions(keys: Array<string | number>, retryOnly: boolean): Promise<void> {
-  if (workspaceDeleteBatchBusy.value || !workspaceInventoryVerified.value || restoringWorkspaceUUID.value || forceDeletingWorkspaceUUID.value) return
+  if (workspaceDeleteBatchBusy.value || !workspaceInventoryVerified.value || deletingWorkspaceUUID.value) return
   const orgUUID = organizationTargetUUID.value
-  if (!orgUUID || activeSection.value !== 'organizations' || organizationSettingsOrg.value?.deletionRequestedAt || activeOrg.value?.deletionRequestedAt) return
+  if (!orgUUID || activeSection.value !== 'organizations') return
 
   const ids = [...new Set(keys.map((key) => String(key)))].filter(Boolean)
   if (retryOnly) {
@@ -796,11 +682,11 @@ async function requestWorkspaceDeletions(keys: Array<string | number>, retryOnly
   }))
   const countLabel = `${ids.length} workspace${ids.length === 1 ? '' : 's'}`
   const workspaceSubject = ids.length === 1 ? 'This workspace' : `These ${countLabel}`
-  const restorePronoun = ids.length === 1 ? 'it' : 'them'
+  const workspacePronoun = ids.length === 1 ? 'it' : 'them'
   const selectionList = ids.map((uuid) => `${names.get(uuid)} (UUID ${uuid})`).join('\n')
   const confirmed = await confirmDialog({
     title: `Delete ${countLabel}?`,
-    message: `${workspaceSubject} in "${organizationSettingsOrg.value?.displayName || orgUUID}" will enter a recovery window. Restore ${restorePronoun} before the window closes to cancel deletion.\n\nSelected workspaces:\n${selectionList}`,
+    message: `${workspaceSubject} in "${activeOrg.value?.displayName || orgUUID}" and everything in ${workspacePronoun} will be deleted permanently. This cannot be undone.\n\nSelected workspaces:\n${selectionList}`,
     danger: true,
     confirmLabel: `Delete ${countLabel}`,
   })
@@ -814,7 +700,7 @@ async function requestWorkspaceDeletions(keys: Array<string | number>, retryOnly
   activeWorkspaceDeleteRun = runID
   workspaceDeleteProgress.value = { orgUUID, total: ids.length, completed: 0, succeeded: 0, failed: 0 }
   clearWorkspaceDeleteAnnouncement()
-  workspaceDeleteAnnouncement.value = `Submitting ${ids.length} workspace deletion requests.`
+  workspaceDeleteAnnouncement.value = `Deleting ${countLabel}.`
   const observed = new Map<string, WorkspaceDeleteOutcome>()
   try {
     const results = await tenant.deleteWorkspaces(orgUUID, ids, {
@@ -850,13 +736,13 @@ async function requestWorkspaceDeletions(keys: Array<string | number>, retryOnly
       })
       recordWorkspaceDeleteOutcomes(orgUUID, names, outcomes)
       finishWorkspaceDeleteAnnouncement(outcomes)
-      // The store marks successful rows locally before returning. Refresh once
+      // The store drops deleted rows locally before returning. Refresh once
       // to adopt server state, but never hold the batch busy state on this GET.
       if (!workspaceListLoading.value) void reloadScopedWorkspaces(orgUUID)
     }
     if (activeWorkspaceDeleteRun === runID) {
       if (context.generation === workspaceDeleteScopeGeneration) workspaceDeleteProgress.value = null
-      // Scope changes clear feedback and stop queued sends. Keep Restore locked
+      // Scope changes clear feedback and stop queued sends. Keep row actions locked
       // until this exact worker pool returns, without waiting for its follow-up GET.
       workspaceDeleteBatchBusy.value = false
       activeWorkspaceDeleteRun = 0
@@ -872,61 +758,28 @@ async function onRetryFailedWorkspaceDeletions(): Promise<void> {
   await requestWorkspaceDeletions(retryableWorkspaceDeleteIDs.value, true)
 }
 
-const restoringWorkspaceUUID = ref<string | null>(null)
-const forceDeletingWorkspaceUUID = ref<string | null>(null)
+const deletingWorkspaceUUID = ref<string | null>(null)
 const workspaceInventoryHeading = ref<HTMLElement | null>(null)
-async function restoreWorkspace(workspace: WorkspaceRow, event?: MouseEvent): Promise<void> {
-  if (!workspaceInventoryVerified.value || workspace.orgUUID !== tenant.orgUUID ||
-    activeOrg.value?.deletionRequestedAt || workspace.role !== 'admin' || !workspace.deletionRequestedAt ||
-    workspace.deletionForced || restoringWorkspaceUUID.value || forceDeletingWorkspaceUUID.value || workspaceDeleteBatchBusy.value) return
-  const source = event && event.currentTarget instanceof HTMLElement && document.activeElement === event.currentTarget
-    ? event.currentTarget : null
-  const org = workspace.orgUUID
-  const generation = workspaceDeleteScopeGeneration
-  restoringWorkspaceUUID.value = workspace.uuid
-  try {
-    const ok = await tenant.undeleteWorkspace(org, workspace.uuid)
-    if (ok && tenant.orgUUID === org) {
-      toast('ok', 'Workspace restored.')
-      await nextTick()
-      if (source && !source.isConnected && document.activeElement === document.body &&
-        !pageDisposed && generation === workspaceDeleteScopeGeneration && tenant.orgUUID === org) {
-        workspaceInventoryHeading.value?.focus({ preventScroll: true })
-      }
-    }
-  } catch (error) {
-    if (tenant.orgUUID === org) toast('error', error instanceof Error ? error.message : 'Could not restore workspace. Try again.')
-  } finally {
-    if (restoringWorkspaceUUID.value === workspace.uuid) restoringWorkspaceUUID.value = null
-  }
-}
 
-function workspaceForceDeleteDisabledReason(workspace: WorkspaceRow): string | null {
+function workspaceRowDeleteDisabledReason(workspace: WorkspaceRow): string | null {
   if (!workspaceInventoryVerified.value) return 'Verify the current workspace inventory before deleting.'
   if (workspace.orgUUID !== tenant.orgUUID || organizationTargetUUID.value !== tenant.orgUUID) {
     return 'This workspace is outside the current organization settings scope.'
   }
-  if (organizationSettingsOrg.value?.deletionRequestedAt || activeOrg.value?.deletionRequestedAt) {
-    return 'Restore the organization before deleting workspaces.'
-  }
   if (workspace.role !== 'admin') return 'Workspace admin access is required to delete this workspace.'
-  if (workspace.deletionForced) return 'This workspace is already being deleted now.'
   if (tenant.workspaceMode === 'workspace' && tenant.workspaceUUID === workspace.uuid) {
     return 'Switch to another operating workspace before deleting this one.'
   }
-  if (restoringWorkspaceUUID.value || forceDeletingWorkspaceUUID.value || workspaceDeleteBatchBusy.value) {
+  if (deletingWorkspaceUUID.value || workspaceDeleteBatchBusy.value) {
     return 'Wait for the running workspace action to finish.'
   }
   return null
 }
 
-// forceDeleteWorkspace deletes one workspace without the recovery
-// window. The hub stamps the kcp Workspace forced and its reconciler
-// cascades on the next sweep, so the row reads "Deleting now" until the
-// inventory drops it. Unlike the bulk action this is never restorable, so
-// the confirmation says so in plain words and names the exact target.
-async function forceDeleteWorkspace(workspace: WorkspaceRow, event?: MouseEvent): Promise<void> {
-  if (workspaceForceDeleteDisabledReason(workspace)) return
+// Deletes one workspace from the inventory. A delete is immediate and final,
+// so the confirmation says so in plain words and names the exact target.
+async function deleteWorkspaceRow(workspace: WorkspaceRow, event?: MouseEvent): Promise<void> {
+  if (workspaceRowDeleteDisabledReason(workspace)) return
   const source = event && event.currentTarget instanceof HTMLElement && document.activeElement === event.currentTarget
     ? event.currentTarget : null
   const org = workspace.orgUUID
@@ -937,21 +790,21 @@ async function forceDeleteWorkspace(workspace: WorkspaceRow, event?: MouseEvent)
   // open while the user left and came back to this same URL cannot send.
   const generation = workspaceDeleteScopeGeneration
   const confirmed = await confirmDialog({
-    title: `Delete "${name}" now?`,
-    message: `This skips the recovery window. The workspace and everything in it are removed permanently and cannot be restored.\n\nWorkspace: ${name} (UUID ${workspace.uuid})`,
+    title: `Delete workspace "${name}"?`,
+    message: `The workspace and everything in it are deleted permanently. This cannot be undone.\n\nWorkspace: ${name} (UUID ${workspace.uuid})`,
     danger: true,
-    confirmLabel: 'Delete now',
+    confirmLabel: 'Delete',
   })
   if (!confirmed) return
   // Re-validate after the modal: the route, organization, operating
   // workspace or inventory may have changed while it was open.
   const current = workspaces.value.find((candidate) => candidate.uuid === workspace.uuid)
-  if (pageDisposed || generation !== workspaceDeleteScopeGeneration || !current || route.fullPath !== requestRoute || tenant.orgUUID !== org || workspaceForceDeleteDisabledReason(current)) return
-  forceDeletingWorkspaceUUID.value = workspace.uuid
+  if (pageDisposed || generation !== workspaceDeleteScopeGeneration || !current || route.fullPath !== requestRoute || tenant.orgUUID !== org || workspaceRowDeleteDisabledReason(current)) return
+  deletingWorkspaceUUID.value = workspace.uuid
   try {
-    await tenant.forceDeleteWorkspace(org, workspace.uuid)
-    if (tenant.orgUUID === org) {
-      toast('ok', `Deleting "${name}" now. It cannot be restored.`)
+    const ok = await tenant.deleteWorkspace(org, workspace.uuid)
+    if (ok && tenant.orgUUID === org) {
+      toast('ok', `Workspace "${name}" deleted.`)
       if (source) {
         await nextTick()
         if (!source.isConnected && document.activeElement === document.body &&
@@ -960,10 +813,8 @@ async function forceDeleteWorkspace(workspace: WorkspaceRow, event?: MouseEvent)
         }
       }
     }
-  } catch (error) {
-    if (tenant.orgUUID === org) toast('error', error instanceof Error ? error.message : 'Could not delete the workspace now. Try again.')
   } finally {
-    if (forceDeletingWorkspaceUUID.value === workspace.uuid) forceDeletingWorkspaceUUID.value = null
+    if (deletingWorkspaceUUID.value === workspace.uuid) deletingWorkspaceUUID.value = null
   }
 }
 
@@ -1072,60 +923,17 @@ function isCurrentTarget(target: WorkspaceTarget): boolean {
 
 // Capability gates, mirroring the server's authorization exactly so no
 // control is ever rendered that can only 403:
-//  - ws admin-only:    member management, rename, delete/restore,
-//                      app-access revoke, ALL service-account endpoints
-//  - any ws member:    kubeconfig, view member list, view app access
+//  - ws admin-only:    member management, rename, delete
+//  - any ws member:    view member list
 // The roles ride on the org/workspace REST projections (the caller's own
 // UMI rows) — the same rows the tenant middleware resolves server-side.
 const canManageWs = computed(() => selWs.value?.role === 'admin')
-const canEditWs = computed(() => canManageWs.value && !selWs.value?.deletionRequestedAt)
 
 // Self-removal is excluded from workspace bulk removal by the stable User CR
-// name returned from /api/users/me. Never guess from the cached login email.
+// name of the tenancy service's User "me". Never guess from the cached login email.
 watch(() => auth.token, () => { void auth.fetchSelf() }, { immediate: true })
 
-const kubeconfigDisabledReason = computed<string | null>(() => {
-  const workspace = selWs.value
-  if (!workspace) return 'Select a workspace before downloading a kubeconfig.'
-  if (workspace.deletionRequestedAt) return 'Kubeconfig is unavailable while workspace deletion is pending.'
-  if (!workspace.clusterName) return 'Kubeconfig is available after this workspace control plane is ready.'
-  return null
-})
-
-const appAccessColumns = computed(() => [
-  { key: 'app', label: 'App', primary: true },
-  { key: 'user', label: 'User' },
-  ...(canEditWs.value ? [{ key: 'actions', label: '', ariaLabel: 'Actions' }] : []),
-])
-
-const serviceAccountColumns = [
-  { key: 'displayName', label: 'Name', primary: true },
-  { key: 'role', label: 'Role' },
-  { key: 'createdAt', label: 'Created' },
-  { key: 'lastTokenIssuedAt', label: 'Last token' },
-  { key: 'uuid', label: 'UUID' },
-  { key: 'actions', label: '', ariaLabel: 'Actions' },
-]
-
-const serviceAccountFilters: TableFilterDefinition[] = [{
-  key: 'role',
-  label: 'Role',
-  allLabel: 'All roles',
-  options: [
-    { value: 'member', label: 'Member' },
-    { value: 'admin', label: 'Admin' },
-  ],
-}]
-
-watch(
-  () => tenant.orgUUID,
-  () => {
-    restoringWorkspaceUUID.value = null
-    dismissToken()
-  },
-)
-
-// ===== Workspace pane: rename / kubeconfig / danger zone ===================
+// ===== Workspace pane: rename / danger zone ================================
 
 const editingWsName = ref(false)
 const wsNameDraft = ref('')
@@ -1142,10 +950,9 @@ function cancelEditWsName() {
   editingWsName.value = false
   nextTick(() => wsRenameButton.value?.focus())
 }
-const kubeconfigBusy = ref(false)
 
 function startEditWsName() {
-  if (!selWs.value || !canEditWs.value) return
+  if (!selWs.value || !canManageWs.value) return
   // The default workspace has no display-name annotation, so the REST
   // projection omits the field — guard against undefined.
   wsRenameGeneration.value++
@@ -1163,7 +970,7 @@ watch([activeSection, () => tenant.orgUUID, selectedWorkspaceUUID], () => {
 
 async function saveWsName() {
   const target = selectedTarget()
-  if (!target || !canEditWs.value || !wsNameDraft.value.trim() || wsBusy.value) return
+  if (!target || !canManageWs.value || !wsNameDraft.value.trim() || wsBusy.value) return
   const generation = wsRenameGeneration.value
   const editor = wsRenameEditor.value
   const finishTrackingFocus = trackRenameFocus(editor)
@@ -1192,46 +999,22 @@ async function saveWsName() {
 
 async function onDeleteWorkspace() {
   const target = selectedTarget()
-  if (!target || !canEditWs.value) return
+  if (!target || !canManageWs.value) return
   const label = selWs.value?.displayName || target.ws
   const requestRoute = route.fullPath
-  if (!(await confirmDialog({ title: `Delete workspace "${label}"?`, message: 'It enters a recovery window and can be restored before the window closes.', danger: true, confirmLabel: 'Delete' }))) return
-  if (!isCurrentTarget(target) || !canEditWs.value || route.fullPath !== requestRoute) return
+  if (!(await confirmDialog({ title: `Delete workspace "${label}"?`, message: 'The workspace and everything in it are deleted permanently. This cannot be undone.', danger: true, confirmLabel: 'Delete' }))) return
+  if (!isCurrentTarget(target) || !canManageWs.value || route.fullPath !== requestRoute) return
   wsBusy.value = true
   try {
     const ok = await tenant.deleteWorkspace(target.org, target.ws)
-    if (ok && tenant.orgUUID === target.org && route.fullPath === requestRoute) {
-      toast('ok', 'Workspace deletion requested. Restore it in Organization settings before the recovery window closes.')
-      await router.push(`/${target.org}/settings/organizations`)
+    if (ok && tenant.orgUUID === target.org) {
+      toast('ok', 'Workspace deleted.')
+      // The deleted workspace is no longer a valid scope: leave it for the
+      // organization's workspace chooser unless the user already moved on.
+      if (!pageDisposed && tenant.workspaceUUID === target.ws) await router.push(`/${target.org}/workspaces`)
     }
   } finally {
     wsBusy.value = false
-  }
-}
-
-async function onUndeleteWorkspace() {
-  const target = selectedTarget()
-  if (!target || !canManageWs.value || !selWs.value?.deletionRequestedAt) return
-  wsBusy.value = true
-  try {
-    const ok = await tenant.undeleteWorkspace(target.org, target.ws)
-    if (ok) toast('ok', 'Workspace restored.')
-  } finally {
-    wsBusy.value = false
-  }
-}
-
-async function onDownloadKubeconfig() {
-  const target = selectedTarget()
-  if (!target || !selWs.value?.clusterName || selWs.value.deletionRequestedAt) return
-  kubeconfigBusy.value = true
-  try {
-    // Reuse the persisted install variant for kubeconfig downloads. Defaults
-    // to 'railgrid'.
-    const install = (localStorage.getItem('railgrid:portal:kubeconfig:install') === 'krew' ? 'krew' : 'railgrid') as 'railgrid' | 'krew'
-    await tenant.downloadKubeconfig(target.org, target.ws, install)
-  } finally {
-    kubeconfigBusy.value = false
   }
 }
 
@@ -1258,14 +1041,13 @@ function isCurrentWsMembersContext(context: WorkspaceAccessContext): boolean {
   return context.generation === wsMembersContextGeneration &&
     activeSection.value === 'workspaces' &&
     isCurrentTarget(context.target) &&
-    !selWs.value?.deletionRequestedAt &&
-    canEditWs.value
+    canManageWs.value
 }
 
 async function reloadWsMembers() {
   const requestGeneration = ++wsMembersRequestGeneration
   const target = selectedTarget()
-  if (!target || selWs.value?.deletionRequestedAt) {
+  if (!target) {
     wsMembers.value = []
     wsMembersHasSnapshot.value = false
     wsMembersLoading.value = false
@@ -1283,7 +1065,7 @@ async function reloadWsMembers() {
   wsMembersError.value = null
   try {
     const members = await tenant.listWorkspaceMembers(target.org, target.ws)
-    if (requestGeneration === wsMembersRequestGeneration && isCurrentTarget(target) && !selWs.value?.deletionRequestedAt && activeSection.value === 'workspaces') {
+    if (requestGeneration === wsMembersRequestGeneration && isCurrentTarget(target) && activeSection.value === 'workspaces') {
       const readError = tenant.listReadError('workspace-members', target.org, target.ws)
       const readDenied = tenant.listReadDenied('workspace-members', target.org, target.ws)
       if (readDenied) {
@@ -1303,11 +1085,11 @@ async function reloadWsMembers() {
       }
     }
   } catch (error: unknown) {
-    if (requestGeneration === wsMembersRequestGeneration && isCurrentTarget(target) && !selWs.value?.deletionRequestedAt && activeSection.value === 'workspaces') {
+    if (requestGeneration === wsMembersRequestGeneration && isCurrentTarget(target) && activeSection.value === 'workspaces') {
       wsMembersError.value = error instanceof Error ? error.message : 'Failed to load workspace members.'
     }
   } finally {
-    if (requestGeneration === wsMembersRequestGeneration && isCurrentTarget(target) && !selWs.value?.deletionRequestedAt && activeSection.value === 'workspaces') {
+    if (requestGeneration === wsMembersRequestGeneration && isCurrentTarget(target) && activeSection.value === 'workspaces') {
       wsMembersLoading.value = false
     }
   }
@@ -1346,7 +1128,7 @@ async function onAddWsMember(user: string, role: 'admin' | 'member'): Promise<bo
 async function onChangeWsMemberRole(user: string, role: 'admin' | 'member') {
   if (anySettingsAccessMutationBusy.value) return
   const target = selectedTarget()
-  if (!target || !canEditWs.value) return
+  if (!target || !canManageWs.value) return
   invalidateWsMembersRequests()
   const context: WorkspaceAccessContext = { target, generation: wsMembersContextGeneration }
   wsMemberBusy.value = { ...wsMemberBusy.value, [user]: true }
@@ -1369,9 +1151,9 @@ async function onChangeWsMemberRole(user: string, role: 'admin' | 'member') {
 async function onRemoveWsMember(user: string) {
   if (anySettingsAccessMutationBusy.value) return
   const target = selectedTarget()
-  if (!target || !canEditWs.value) return
+  if (!target || !canManageWs.value) return
   if (!(await confirmDialog({ title: `Remove ${user} from this workspace?`, danger: true, confirmLabel: 'Remove' }))) return
-  if (anySettingsAccessMutationBusy.value || !isCurrentTarget(target) || !canEditWs.value || activeSection.value !== 'workspaces') return
+  if (anySettingsAccessMutationBusy.value || !isCurrentTarget(target) || !canManageWs.value || activeSection.value !== 'workspaces') return
   invalidateWsMembersRequests()
   const context: WorkspaceAccessContext = { target, generation: wsMembersContextGeneration }
   wsMemberBusy.value = { ...wsMemberBusy.value, [user]: true }
@@ -1391,205 +1173,10 @@ async function onRemoveWsMember(user: string) {
   }
 }
 
-// ===== Workspace pane: app access grants ===================================
-// Plain workspace RBAC (labeled ClusterRoleBindings) written by App Studio's
-// share dialog; listed here so invitations are visible and revocable in the
-// railgrid UI. Granting stays app-scoped in the share dialog, where the app and
-// member context live.
-
-const appAccessGrants = ref<AppAccessGrantRow[]>([])
-const appAccessLoading = ref(false)
-const appAccessError = ref<string | null>(null)
-const appAccessHasSnapshot = ref(false)
-const appAccessBusy = ref<Record<string, boolean>>({})
-let appAccessRequestGeneration = 0
-let appAccessContextGeneration = 0
-
-function invalidateAppAccessRequests(): void {
-  appAccessRequestGeneration += 1
-  appAccessContextGeneration += 1
-  appAccessLoading.value = false
-}
-
-function isCurrentAppAccessContext(context: WorkspaceAccessContext): boolean {
-  return context.generation === appAccessContextGeneration &&
-    activeSection.value === 'workspaces' &&
-    isCurrentTarget(context.target) &&
-    !selWs.value?.deletionRequestedAt &&
-    canEditWs.value
-}
-
-const appAccessRows = computed<Record<string, unknown>[]>(() =>
-  appAccessGrants.value.map((grant) => ({ ...grant })),
-)
-
-// App access is a workspace-local RBAC projection. Do not gate this card on
-// the provider catalog's global active-workspace binding map: Settings can
-// inspect a different workspace than the one currently operating in the
-// shell, and the hub endpoint below already scopes the read to `target`.
-const showAppAccess = computed(() => !!selWs.value)
-
-async function reloadAppAccessGrants() {
-  const requestGeneration = ++appAccessRequestGeneration
-  const target = selectedTarget()
-  if (!target || selWs.value?.deletionRequestedAt) {
-    appAccessGrants.value = []
-    appAccessHasSnapshot.value = false
-    appAccessLoading.value = false
-    appAccessError.value = null
-    return
-  }
-  if (activeSection.value !== 'workspaces') {
-    appAccessGrants.value = []
-    appAccessHasSnapshot.value = false
-    appAccessLoading.value = false
-    appAccessError.value = null
-    return
-  }
-  appAccessLoading.value = true
-  appAccessError.value = null
-  try {
-    const grants = await tenant.listAppAccessGrants(target.org, target.ws)
-    if (requestGeneration === appAccessRequestGeneration && isCurrentTarget(target) && !selWs.value?.deletionRequestedAt && activeSection.value === 'workspaces') {
-      const readError = tenant.listReadError('app-access', target.org, target.ws)
-      const readDenied = tenant.listReadDenied('app-access', target.org, target.ws)
-      if (readDenied) {
-        appAccessGrants.value = []
-        appAccessHasSnapshot.value = false
-        appAccessError.value = readError ?? 'You no longer have access to app access grants.'
-      } else if (readError) {
-        // The store intentionally returns [] for a failed read. Do not turn
-        // that sentinel into an authoritative empty grant list.
-        appAccessError.value = readError
-      } else {
-        appAccessGrants.value = grants
-        appAccessHasSnapshot.value = true
-        appAccessError.value = null
-      }
-    }
-  } catch (error: unknown) {
-    if (requestGeneration === appAccessRequestGeneration && isCurrentTarget(target) && !selWs.value?.deletionRequestedAt && activeSection.value === 'workspaces') {
-      appAccessError.value = error instanceof Error ? error.message : 'Failed to load app access grants.'
-    }
-  } finally {
-    if (requestGeneration === appAccessRequestGeneration && isCurrentTarget(target) && !selWs.value?.deletionRequestedAt && activeSection.value === 'workspaces') {
-      appAccessLoading.value = false
-    }
-  }
-}
-
-async function onRevokeAppAccess(grant: AppAccessGrantRow) {
-  if (anySettingsAccessMutationBusy.value) return
-  const target = selectedTarget()
-  if (!target || !canEditWs.value) return
-  const confirmed = await confirmDialog({
-    title: 'Revoke app access',
-    message: `Remove ${grant.user}'s access to “${grant.app}”? They can be re-invited from the app's share dialog.`,
-    confirmLabel: 'Revoke',
-    danger: true,
-  })
-  if (!confirmed) return
-  if (anySettingsAccessMutationBusy.value || !isCurrentTarget(target) || !canEditWs.value || activeSection.value !== 'workspaces') return
-  invalidateAppAccessRequests()
-  const context: WorkspaceAccessContext = { target, generation: appAccessContextGeneration }
-  appAccessBusy.value = { ...appAccessBusy.value, [grant.binding]: true }
-  try {
-    const ok = await tenant.revokeAppAccessGrant(target.org, target.ws, grant.binding)
-    if (!isCurrentAppAccessContext(context)) return
-    if (ok) {
-      toast('ok', `Revoked ${grant.user}'s access to ${grant.app}.`)
-      await reloadAppAccessGrants()
-    }
-  } finally {
-    if (isCurrentAppAccessContext(context)) {
-      const next = { ...appAccessBusy.value }
-      delete next[grant.binding]
-      appAccessBusy.value = next
-    }
-  }
-}
-
-// ===== Workspace pane: service accounts ====================================
-
-const sas = ref<SARow[]>([])
-const sasLoading = ref(false)
-const sasError = ref<string | null>(null)
-const sasHasSnapshot = ref(false)
-const sasReadDenied = ref(false)
-const saTableQuery = ref('')
-const saTableRevision = ref(0)
-type ServiceAccountOperation = 'issue' | 'revoke' | 'delete'
-const saBusy = ref<Record<string, ServiceAccountOperation>>({})
-const saCreateBusy = ref(false)
-let serviceAccountRequestGeneration = 0
-let serviceAccountContextGeneration = 0
-
-function invalidateServiceAccountRequests(): void {
-  serviceAccountRequestGeneration += 1
-  serviceAccountContextGeneration += 1
-  sasLoading.value = false
-}
-
-function isCurrentServiceAccountContext(context: WorkspaceAccessContext): boolean {
-  return context.generation === serviceAccountContextGeneration &&
-    activeSection.value === 'workspaces' &&
-    isCurrentTarget(context.target) &&
-    !selWs.value?.deletionRequestedAt &&
-    canEditWs.value
-}
-
-const serviceAccountRows = computed<Record<string, unknown>[]>(() =>
-  sas.value.map((serviceAccount) => ({ ...serviceAccount })),
-)
-const showServiceAccountFirstRun = computed(() => canCreateSA.value && sasHasSnapshot.value && !sasLoading.value && !sasError.value && sas.value.length === 0 && !saTableQuery.value.trim())
-const issuedToken = ref<TokenResponse | null>(null)
-const issuedTokenSA = ref<string | null>(null)
-const tokenVisible = ref(false)
-const tokenDialogRef = ref<HTMLElement | null>(null)
-const tokenCloseButton = ref<HTMLButtonElement | null>(null)
-let tokenPreviousFocus: HTMLElement | null = null
-
-function onTokenDialogKeydown(event: KeyboardEvent) {
-  if (!issuedToken.value || event.key !== 'Tab') return
-  const focusable = Array.from(tokenDialogRef.value?.querySelectorAll<HTMLElement>(
-    'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
-  ) ?? [])
-  if (!focusable.length) return
-  const first = focusable[0]
-  const last = focusable[focusable.length - 1]
-  if (event.shiftKey && document.activeElement === first) {
-    event.preventDefault()
-    last.focus()
-  } else if (!event.shiftKey && document.activeElement === last) {
-    event.preventDefault()
-    first.focus()
-  }
-}
-
-useEscapeKey(() => dismissToken(), () => !!issuedToken.value)
-
-watch(
-  () => !!issuedToken.value,
-  (open) => {
-    if (open) {
-      tokenVisible.value = false
-      tokenPreviousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-      window.addEventListener('keydown', onTokenDialogKeydown)
-      nextTick(() => tokenCloseButton.value?.focus())
-    } else {
-      window.removeEventListener('keydown', onTokenDialogKeydown)
-      const target = tokenPreviousFocus
-      tokenPreviousFocus = null
-      nextTick(() => target?.isConnected && target.focus())
-    }
-  },
-)
-
 onBeforeUnmount(() => {
   pageDisposed = true
   orgRenameGeneration.value++
   wsRenameGeneration.value++
-  dismissToken()
   creationFeedbackGeneration++
   orgMemberBulkScopeGeneration.value++
   orgMemberBulk.resetSelection()
@@ -1600,9 +1187,7 @@ onBeforeUnmount(() => {
   workspaceDeleteSummary.value = null
   workspaceDeleteBatchBusy.value = false
   settingsBulkScopeGeneration.value++
-  saBulk.resetSelection()
   wsMemberBulk.resetSelection()
-  appAccessBulk.resetSelection()
   // A same-workspace navigation can leave the target IDs unchanged. Retire
   // this page's requests so late mutations cannot publish feedback or reload.
   orgMembersRequest++
@@ -1610,218 +1195,8 @@ onBeforeUnmount(() => {
   failedOrgMemberRemovals.value = []
   workspaceListRequest++
   invalidateWsMembersRequests()
-  invalidateAppAccessRequests()
-  invalidateServiceAccountRequests()
-  window.removeEventListener('keydown', onTokenDialogKeydown)
   tenant.clearError()
 })
-
-function saOperation(uuid: string): ServiceAccountOperation | undefined {
-  return saBusy.value[uuid]
-}
-
-function isSABusy(uuid: string): boolean {
-  return saOperation(uuid) !== undefined
-}
-
-function serviceAccountActions(uuid: string): ActionMenuItem[] {
-  return [
-    { id: 'issue', label: 'Issue token', busy: saOperation(uuid) === 'issue' },
-    { id: 'revoke', label: 'Revoke tokens', tone: 'warning', busy: saOperation(uuid) === 'revoke' },
-    { id: 'delete', label: 'Delete service account', tone: 'danger', busy: saOperation(uuid) === 'delete' },
-  ]
-}
-
-function serviceAccountProgress(row: Record<string, unknown>): string {
-  const operation = saOperation(String(row.uuid))
-  const name = String(row.displayName)
-  if (operation === 'issue') return `Issuing token for ${name}…`
-  if (operation === 'revoke') return `Revoking tokens for ${name}…`
-  return `Deleting service account ${name}…`
-}
-
-async function onServiceAccountAction(action: string, row: Record<string, unknown>) {
-  const uuid = String(row.uuid)
-  const name = String(row.displayName)
-  const target = selectedTarget()
-  // Let the menu restore its trigger before a confirmation captures focus.
-  await nextTick()
-  if (anySettingsAccessMutationBusy.value || !target || !isCurrentTarget(target) || activeSection.value !== 'workspaces' || isSABusy(uuid)) return
-  if (action === 'issue') void onIssueToken(uuid, name)
-  else if (action === 'revoke') void onRevokeTokens(uuid, name)
-  else if (action === 'delete') void onDeleteSA(uuid, name)
-}
-
-function beginSAOperation(uuid: string, operation: ServiceAccountOperation): void {
-  saBusy.value = { ...saBusy.value, [uuid]: operation }
-}
-
-function endSAOperation(uuid: string): void {
-  const next = { ...saBusy.value }
-  delete next[uuid]
-  saBusy.value = next
-}
-
-async function reloadSAs() {
-  const requestGeneration = ++serviceAccountRequestGeneration
-  // Every SA endpoint (list included) requires workspace admin; for
-  // members the card renders an explanation instead, so don't fire a
-  // request that can only 403.
-  const target = selectedTarget()
-  const targetIsAdmin = canEditWs.value
-  if (!target || !targetIsAdmin) {
-    sas.value = []
-    sasHasSnapshot.value = false
-    sasLoading.value = false
-    sasError.value = null
-    return
-  }
-  if (activeSection.value !== 'workspaces') {
-    sas.value = []
-    sasHasSnapshot.value = false
-    sasLoading.value = false
-    sasError.value = null
-    return
-  }
-  sasLoading.value = true
-  sasError.value = null
-  try {
-    const serviceAccounts = await tenant.listServiceAccounts(target.org, target.ws)
-    if (requestGeneration === serviceAccountRequestGeneration && isCurrentTarget(target) && canEditWs.value && activeSection.value === 'workspaces') {
-      const readError = tenant.listReadError('service-accounts', target.org, target.ws)
-      const readDenied = tenant.listReadDenied('service-accounts', target.org, target.ws)
-      if (readDenied) {
-        sasReadDenied.value = true
-        sas.value = []
-        sasHasSnapshot.value = false
-        sasError.value = readError ?? 'You no longer have access to service accounts.'
-      } else if (readError) {
-        // [] is the tenant store's failure sentinel. Keep the prior rows
-        // visible and report this request as stale until a retry succeeds.
-        sasError.value = readError
-      } else {
-        sasReadDenied.value = false
-        sas.value = serviceAccounts
-        sasHasSnapshot.value = true
-        sasError.value = null
-      }
-    }
-  } catch (error: unknown) {
-    if (requestGeneration === serviceAccountRequestGeneration && isCurrentTarget(target) && canEditWs.value && activeSection.value === 'workspaces') {
-      sasError.value = error instanceof Error ? error.message : 'Failed to load service accounts.'
-    }
-  } finally {
-    if (requestGeneration === serviceAccountRequestGeneration && isCurrentTarget(target) && canEditWs.value && activeSection.value === 'workspaces') {
-      sasLoading.value = false
-    }
-  }
-}
-
-async function onCreateSA(name: string, role: 'admin' | 'member'): Promise<boolean> {
-  name = name.trim()
-  const target = selectedTarget()
-  if (anySettingsAccessMutationBusy.value || !name || !target || !canCreateSA.value || saCreateBusy.value) return false
-  invalidateServiceAccountRequests()
-  const context: WorkspaceAccessContext = { target, generation: serviceAccountContextGeneration }
-  const feedbackGeneration = creationFeedbackGeneration
-  saCreateBusy.value = true
-  try {
-    const created = await tenant.createServiceAccount(target.org, target.ws, name, role)
-    if (!isCurrentServiceAccountContext(context)) return false
-    if (created) {
-      toast('ok', `Created service account "${created.displayName}".`, {
-        action: { label: 'Show in list', run: () => {
-          if (!isCurrentCreationFeedback(feedbackGeneration) || !canCreateSA.value) return
-          saTableQuery.value = created.uuid
-          saTableRevision.value++
-          document.getElementById('workspace-service-accounts-title')?.scrollIntoView({ block: 'start' })
-        } },
-      })
-      void reloadSAs()
-      return true
-    }
-    return false
-  } finally {
-    if (isCurrentServiceAccountContext(context)) saCreateBusy.value = false
-  }
-}
-
-async function onDeleteSA(uuid: string, name: string) {
-  if (anySettingsAccessMutationBusy.value) return
-  const target = selectedTarget()
-  if (!target || !canEditWs.value) return
-  if (!(await confirmDialog({ title: `Delete service account "${name}"?`, message: 'Active tokens will stop working.', danger: true, confirmLabel: 'Delete' }))) return
-  if (anySettingsAccessMutationBusy.value || !isCurrentTarget(target) || !canEditWs.value || activeSection.value !== 'workspaces') return
-  invalidateServiceAccountRequests()
-  const context: WorkspaceAccessContext = { target, generation: serviceAccountContextGeneration }
-  beginSAOperation(uuid, 'delete')
-  try {
-    const ok = await tenant.deleteServiceAccount(target.org, target.ws, uuid)
-    if (!isCurrentServiceAccountContext(context)) return
-    if (ok) {
-      toast('ok', `Deleted service account "${name}".`)
-      await reloadSAs()
-    }
-  } finally {
-    if (isCurrentServiceAccountContext(context)) endSAOperation(uuid)
-  }
-}
-
-async function onIssueToken(uuid: string, name: string) {
-  if (anySettingsAccessMutationBusy.value) return
-  const target = selectedTarget()
-  const tokenRequestRoute = route.fullPath
-  const tokenRequestIsAdmin = canEditWs.value
-  if (!target || !tokenRequestIsAdmin) return
-  invalidateServiceAccountRequests()
-  const tokenRequestGeneration = serviceAccountRequestGeneration
-  const tokenRequestContextGeneration = serviceAccountContextGeneration
-  const tokenContext: WorkspaceAccessContext = { target, generation: tokenRequestContextGeneration }
-  beginSAOperation(uuid, 'issue')
-  try {
-    const tok = await tenant.issueSAToken(target.org, target.ws, uuid)
-    const tokenResponseIsCurrent =
-      tokenRequestGeneration === serviceAccountRequestGeneration &&
-      tokenRequestContextGeneration === serviceAccountContextGeneration &&
-      route.fullPath === tokenRequestRoute &&
-      isCurrentTarget(target) &&
-      canEditWs.value &&
-      activeSection.value === 'workspaces'
-    if (!tok) {
-      return
-    }
-    // A one-time token must never be shown under a different workspace,
-    // organization, route, or permission context if the request resolved
-    // after navigation or a role/list refresh.
-    if (!tokenResponseIsCurrent) return
-    issuedToken.value = tok
-    issuedTokenSA.value = name
-    await reloadSAs()
-  } finally {
-    if (isCurrentServiceAccountContext(tokenContext)) endSAOperation(uuid)
-  }
-}
-
-async function onRevokeTokens(uuid: string, name: string) {
-  if (anySettingsAccessMutationBusy.value) return
-  const target = selectedTarget()
-  if (!target || !canEditWs.value) return
-  if (!(await confirmDialog({ title: `Revoke all tokens for "${name}"?`, message: 'Existing token holders will be locked out.', danger: true, confirmLabel: 'Revoke' }))) return
-  if (anySettingsAccessMutationBusy.value || !isCurrentTarget(target) || !canEditWs.value || activeSection.value !== 'workspaces') return
-  invalidateServiceAccountRequests()
-  const context: WorkspaceAccessContext = { target, generation: serviceAccountContextGeneration }
-  beginSAOperation(uuid, 'revoke')
-  try {
-    const ok = await tenant.revokeSATokens(target.org, target.ws, uuid)
-    if (!isCurrentServiceAccountContext(context)) return
-    if (ok) {
-      toast('ok', `Revoked tokens for "${name}".`)
-      await reloadSAs()
-    }
-  } finally {
-    if (isCurrentServiceAccountContext(context)) endSAOperation(uuid)
-  }
-}
 
 // ===== Workspace bulk access actions ======================================
 
@@ -1839,27 +1214,24 @@ type OrgMemberBulkContext = {
   organizationName: string
 }
 
-type ServiceAccountBulkItem = SettingsBulkItem & Pick<SARow, 'uuid' | 'displayName'>
 type WorkspaceMemberBulkItem = SettingsBulkItem & Pick<MemberRow, 'user' | 'role' | 'email' | 'userDisplayName'>
 type OrgMemberBulkItem = SettingsBulkItem & Pick<MemberRow, 'user' | 'role' | 'email' | 'userDisplayName'>
 type OrgMemberRetryTarget = OrgMemberBulkItem & { organizationUUID: string }
-type AppAccessBulkItem = SettingsBulkItem & Pick<AppAccessGrantRow, 'binding' | 'app' | 'user'>
 
 const settingsBulkScopeGeneration = ref(0)
 const orgMemberBulkScopeGeneration = ref(0)
-const anySettingsSingleMutationBusy = computed(() => saCreateBusy.value ||
-  Object.keys(saBusy.value).length > 0 || Object.keys(wsMemberBusy.value).length > 0 || Object.keys(appAccessBusy.value).length > 0)
+const anySettingsSingleMutationBusy = computed(() => Object.keys(wsMemberBusy.value).length > 0)
 const orgMemberSingleMutationBusy = computed(() => Object.keys(orgMemberBusy.value).length > 0)
 
 function captureOrgMemberBulkContext(): OrgMemberBulkContext | null {
   const target = organizationTargetUUID.value
   if (!target || activeSection.value !== 'organizations' || tenant.orgUUID !== target ||
-    !canManageOrgMembers.value || orgMembersReadDenied.value || orgBusy.value) return null
+    !canManageOrg.value || orgMembersReadDenied.value || orgBusy.value) return null
   return {
     target,
     routePath: route.fullPath,
     generation: orgMemberBulkScopeGeneration.value,
-    organizationName: organizationSettingsOrg.value?.displayName || target,
+    organizationName: activeOrg.value?.displayName || target,
   }
 }
 
@@ -1867,13 +1239,13 @@ function isCurrentOrgMemberBulkContext(context: OrgMemberBulkContext): boolean {
   return !pageDisposed && context.generation === orgMemberBulkScopeGeneration.value &&
     context.routePath === route.fullPath && activeSection.value === 'organizations' &&
     tenant.orgUUID === context.target && organizationTargetUUID.value === context.target &&
-    organizationSettingsOrg.value?.uuid === context.target && canManageOrgMembers.value &&
+    activeOrg.value?.uuid === context.target && canManageOrg.value &&
     !orgMembersReadDenied.value && !orgBusy.value
 }
 
 function captureSettingsBulkContext(): SettingsBulkContext | null {
   const target = selectedTarget()
-  if (!target || activeSection.value !== 'workspaces' || !canEditWs.value) return null
+  if (!target || activeSection.value !== 'workspaces' || !canManageWs.value) return null
   return {
     target,
     routePath: route.fullPath,
@@ -1886,7 +1258,7 @@ function captureSettingsBulkContext(): SettingsBulkContext | null {
 function isCurrentSettingsBulkContext(context: SettingsBulkContext): boolean {
   return !pageDisposed && context.generation === settingsBulkScopeGeneration.value &&
     context.routePath === route.fullPath && activeSection.value === 'workspaces' &&
-    isCurrentTarget(context.target) && canEditWs.value && !selWs.value?.deletionRequestedAt
+    isCurrentTarget(context.target) && canManageWs.value
 }
 
 function workspaceScopeDescription(context: SettingsBulkContext): string {
@@ -1921,36 +1293,6 @@ function rememberFailedOrgMemberRemoval(context: OrgMemberBulkContext, item: Org
     target.organizationUUID !== context.target || target.user !== item.user)
   failedOrgMemberRemovals.value = [...next, { ...item, organizationUUID: context.target }]
 }
-
-const saBulk = useSettingsBulkAction<ServiceAccountBulkItem, SettingsBulkContext>({
-  captureContext: captureSettingsBulkContext,
-  isContextCurrent: isCurrentSettingsBulkContext,
-  resolveItems: (_context, keys) => keys.flatMap((key) => {
-    const row = sas.value.find((candidate) => candidate.uuid === key)
-    return row ? [{ key: row.uuid, name: row.displayName, uuid: row.uuid, displayName: row.displayName }] : []
-  }),
-  snapshotItem: (item) => serializeBulkItem({ key: item.key, name: item.name, uuid: item.uuid }),
-  ineligibleReason: (_context, item) => {
-    if (!sasHasSnapshot.value || sasLoading.value || !!sasError.value || sasReadDenied.value) return 'Verify the current service account list before deleting accounts.'
-    if (!canEditWs.value) return 'Workspace admin access is required.'
-    if (anySettingsSingleMutationBusy.value) return 'Wait for the current access action to finish.'
-    return sas.value.some((row) => row.uuid === item.uuid) ? null : 'This service account is no longer in the current list.'
-  },
-  confirm: async (context, items) => confirmDialog({
-    title: `Delete ${items.length} selected service account${items.length === 1 ? '' : 's'}?`,
-    message: `${workspaceScopeDescription(context)}. Deleting these accounts will stop their active tokens from working.\n\nSelected service accounts:\n${items.map((item) => `${item.name} (UUID ${item.uuid})`).join('\n')}`,
-    confirmLabel: `Delete ${items.length} account${items.length === 1 ? '' : 's'}`,
-    danger: true,
-  }),
-  mutate: (context, item) => tenant.deleteServiceAccount(context.target.org, context.target.ws, item.uuid),
-  clearError: () => tenant.clearError(),
-  readError: () => tenant.error,
-  onSuccess: (_context, item) => {
-    sas.value = sas.value.filter((row) => row.uuid !== item.uuid)
-  },
-  refresh: async () => { await reloadSAs() },
-  fallbackError: 'The service account could not be deleted. Retry after checking the current list.',
-})
 
 const wsMemberBulk = useSettingsBulkAction<WorkspaceMemberBulkItem, SettingsBulkContext>({
   captureContext: captureSettingsBulkContext,
@@ -2019,7 +1361,7 @@ const orgMemberBulk = useSettingsBulkAction<OrgMemberBulkItem, OrgMemberBulkCont
     if (!orgMembersHasSnapshot.value || orgMembersLoading.value || !!orgMembersError.value || orgMembersReadDenied.value) return 'Verify the current organization member list before removing members.'
     if (!auth.self?.user) return 'Your identity is still loading. Wait before selecting organization members.'
     if (item.user === auth.self.user) return 'You cannot remove yourself with a bulk action. Use the individual remove action.'
-    if (!canManageOrgMembers.value) return 'Organization admin access is required.'
+    if (!canManageOrg.value) return 'Organization admin access is required.'
     if (orgBusy.value) return 'Wait for the current organization action to finish.'
     if (orgMemberSingleMutationBusy.value) return 'Wait for the current organization member action to finish.'
     return orgMembers.value.some((row) => row.user === item.user) ? null : 'This member is no longer in the current list.'
@@ -2030,7 +1372,7 @@ const orgMemberBulk = useSettingsBulkAction<OrgMemberBulkItem, OrgMemberBulkCont
     confirmLabel: `Remove ${items.length} member${items.length === 1 ? '' : 's'}`,
     danger: true,
   }),
-  mutate: (context, item) => tenant.removeOrgMember(context.target, item.user, true),
+  mutate: (context, item) => tenant.removeOrgMember(context.target, item.user),
   clearError: () => tenant.clearError(),
   readError: () => tenant.error,
   onSuccess: (_context, item) => {
@@ -2051,7 +1393,7 @@ function orgMemberRetryIneligibleReason(context: OrgMemberBulkContext, item: Org
   }
   if (!auth.self?.user) return 'Your identity is still loading. Wait before retrying organization member cleanup.'
   if (item.user === auth.self.user) return 'You cannot remove yourself with a bulk action. Use the individual remove action.'
-  if (!canManageOrgMembers.value) return 'Organization admin access is required.'
+  if (!canManageOrg.value) return 'Organization admin access is required.'
   if (orgBusy.value) return 'Wait for the current organization action to finish.'
   if (orgMemberSingleMutationBusy.value) return 'Wait for the current organization member action to finish.'
   const current = orgMembers.value.find((row) => row.user === item.user)
@@ -2122,41 +1464,6 @@ async function onRetryFailedOrgMemberRemovals(): Promise<void> {
   })
 }
 
-const appAccessBulk = useSettingsBulkAction<AppAccessBulkItem, SettingsBulkContext>({
-  captureContext: captureSettingsBulkContext,
-  isContextCurrent: isCurrentSettingsBulkContext,
-  resolveItems: (_context, keys) => keys.flatMap((key) => {
-    const row = appAccessGrants.value.find((candidate) => candidate.binding === key)
-    return row ? [{ key: row.binding, name: `${row.app} — ${row.user}`, binding: row.binding, app: row.app, user: row.user }] : []
-  }),
-  snapshotItem: (item) => serializeBulkItem({ key: item.key, name: item.name, binding: item.binding, app: item.app, user: item.user }),
-  ineligibleReason: (_context, item) => {
-    if (!appAccessHasSnapshot.value || appAccessLoading.value || !!appAccessError.value) return 'Verify the current app access list before revoking grants.'
-    if (anySettingsSingleMutationBusy.value) return 'Wait for the current access action to finish.'
-    return appAccessGrants.value.some((grant) => grant.binding === item.binding) ? null : 'This app access grant is no longer in the current list.'
-  },
-  confirm: async (context, items) => confirmDialog({
-    title: `Revoke ${items.length} selected app access grant${items.length === 1 ? '' : 's'}?`,
-    message: `Remove these invitations from ${workspaceScopeDescription(context)}? The listed people will lose access to these private apps and can be invited again from each app's Share dialog.\n\nSelected grants:\n${items.map((item) => `${item.app} — ${item.user} (binding ${item.binding})`).join('\n')}`,
-    confirmLabel: `Revoke ${items.length} grant${items.length === 1 ? '' : 's'}`,
-    danger: true,
-  }),
-  mutate: (context, item) => tenant.revokeAppAccessGrant(context.target.org, context.target.ws, item.binding),
-  clearError: () => tenant.clearError(),
-  readError: () => tenant.error,
-  onSuccess: (_context, item) => {
-    appAccessGrants.value = appAccessGrants.value.filter((grant) => grant.binding !== item.binding)
-    const next = { ...appAccessBusy.value }
-    delete next[item.binding]
-    appAccessBusy.value = next
-  },
-  refresh: async () => { await reloadAppAccessGrants() },
-  fallbackError: 'The app access grant could not be revoked. Retry after checking the current list.',
-})
-
-const selectedSAKeys = saBulk.selectedKeys
-const saBulkBusy = saBulk.busy
-const saBulkOutcomes = saBulk.outcomes
 const selectedWsMemberKeys = wsMemberBulk.selectedKeys
 const wsMemberBulkBusy = wsMemberBulk.busy
 const wsMemberBulkOutcomes = wsMemberBulk.outcomes
@@ -2164,11 +1471,7 @@ const selectedOrgMemberKeys = orgMemberBulk.selectedKeys
 const orgMemberBulkBusy = orgMemberBulk.busy
 const orgMemberBulkLocked = orgMemberBulk.locked
 const orgMemberBulkOutcomes = orgMemberBulk.outcomes
-const selectedAppAccessKeys = appAccessBulk.selectedKeys
-const appAccessBulkBusy = appAccessBulk.busy
-const appAccessBulkOutcomes = appAccessBulk.outcomes
-const anySettingsBulkBusy = computed(() => saBulkBusy.value || wsMemberBulkBusy.value || appAccessBulkBusy.value)
-const anySettingsAccessMutationBusy = computed(() => anySettingsBulkBusy.value || anySettingsSingleMutationBusy.value)
+const anySettingsAccessMutationBusy = computed(() => wsMemberBulkBusy.value || anySettingsSingleMutationBusy.value)
 
 function memberBulkName(member: MemberRow): string {
   const profile = member.email && member.userDisplayName
@@ -2176,14 +1479,6 @@ function memberBulkName(member: MemberRow): string {
     : member.email || member.userDisplayName
   return profile ? `${profile} · ${member.user}` : member.user
 }
-
-const saBulkActionDisabled = computed(() => {
-  const context = captureSettingsBulkContext()
-  const keys = normalizedSettingsSelection(selectedSAKeys.value)
-  return anySettingsAccessMutationBusy.value || !context || !sasHasSnapshot.value || sasLoading.value || !!sasError.value ||
-    !keys.length || saBulk.resolveItems(context, keys).length !== keys.length ||
-    saBulk.resolveItems(context, keys).some((item) => saBulk.ineligibleReason(context, item))
-})
 
 const wsMemberBulkActionDisabled = computed(() => {
   const context = captureSettingsBulkContext()
@@ -2201,14 +1496,6 @@ const orgMemberBulkActionDisabled = computed(() => {
     orgMembersReadDenied.value || !auth.self?.user || !keys.length ||
     orgMemberBulk.resolveItems(context, keys).length !== keys.length ||
     orgMemberBulk.resolveItems(context, keys).some((item) => orgMemberBulk.ineligibleReason(context, item))
-})
-
-const appAccessBulkActionDisabled = computed(() => {
-  const context = captureSettingsBulkContext()
-  const keys = normalizedSettingsSelection(selectedAppAccessKeys.value)
-  return anySettingsAccessMutationBusy.value || !context || !appAccessHasSnapshot.value || appAccessLoading.value || !!appAccessError.value ||
-    !keys.length || appAccessBulk.resolveItems(context, keys).length !== keys.length ||
-    appAccessBulk.resolveItems(context, keys).some((item) => appAccessBulk.ineligibleReason(context, item))
 })
 
 function normalizedSettingsSelection(keys: readonly (string | number)[]): string[] {
@@ -2236,7 +1523,7 @@ function orgMemberRowSelectionDisabledReason(row: Record<string, unknown>): stri
   if (!auth.self?.user) return 'Your identity is still loading.'
   if (member.user === auth.self.user) return 'Use the individual remove action to remove yourself.'
   if (!orgMembersHasSnapshot.value || orgMembersLoading.value || !!orgMembersError.value || orgMembersReadDenied.value) return 'Verify the current organization member list before selecting members.'
-  if (!canManageOrgMembers.value) return 'Organization admin access is required.'
+  if (!canManageOrg.value) return 'Organization admin access is required.'
   if (orgBusy.value) return 'Wait for the current organization action to finish.'
   if (orgMemberSingleMutationBusy.value) return 'Wait for the current organization member action to finish.'
   return ''
@@ -2245,7 +1532,7 @@ function orgMemberRowSelectionDisabledReason(row: Record<string, unknown>): stri
 function orgMemberSelectionLabel(row: Record<string, unknown>): string {
   const user = String(row.user ?? 'Member')
   const member = orgMembers.value.find((candidate) => candidate.user === user)
-  return member ? `Select ${memberBulkName(member)} in ${organizationSettingsOrg.value?.displayName || 'this organization'}` : `Select ${user} in this organization`
+  return member ? `Select ${memberBulkName(member)} in ${activeOrg.value?.displayName || 'this organization'}` : `Select ${user} in this organization`
 }
 
 function wsMemberRowSelectionDisabledReason(row: Record<string, unknown>): string {
@@ -2265,44 +1552,31 @@ function memberSelectionLabel(row: Record<string, unknown>): string {
   return member ? `Select ${memberBulkName(member)} in ${selWs.value?.displayName || 'this workspace'}` : `Select ${user} in this workspace`
 }
 
-async function onDeleteSelectedSAs(keys: Array<string | number>): Promise<void> {
-  if (anySettingsAccessMutationBusy.value) return
-  await saBulk.run(keys)
-}
-
 async function onRemoveSelectedWsMembers(keys: Array<string | number>): Promise<void> {
   if (anySettingsAccessMutationBusy.value || !auth.self?.user) return
   await wsMemberBulk.run(keys)
 }
 
 async function onRemoveSelectedOrgMembers(keys: Array<string | number>): Promise<void> {
-  if (orgMemberSingleMutationBusy.value || orgBusy.value || !auth.self?.user || !canManageOrgMembers.value) return
+  if (orgMemberSingleMutationBusy.value || orgBusy.value || !auth.self?.user || !canManageOrg.value) return
   await orgMemberBulk.run(keys)
-}
-
-async function onRevokeSelectedAppAccess(keys: Array<string | number>): Promise<void> {
-  if (anySettingsAccessMutationBusy.value) return
-  await appAccessBulk.run(keys)
 }
 
 watch(
   [() => route.fullPath, () => tenant.orgUUID, () => activeOrg.value?.uuid, selectedWorkspaceUUID,
-    () => tenant.workspaceMode, () => tenant.workspaceUUID, activeSection, canEditWs,
-    wsMembersReadDenied, sasReadDenied,
-    () => tenant.listReadDenied('app-access', activeOrg.value?.uuid ?? '', selectedWorkspaceUUID.value ?? ''),
+    () => tenant.workspaceMode, () => tenant.workspaceUUID, activeSection, canManageWs,
+    wsMembersReadDenied,
     () => auth.token, () => auth.self?.user],
   () => {
     settingsBulkScopeGeneration.value++
-    saBulk.resetSelection()
     wsMemberBulk.resetSelection()
-    appAccessBulk.resetSelection()
   },
   { flush: 'sync' },
 )
 
 watch(
   [() => route.fullPath, () => tenant.orgUUID, () => tenant.workspaceMode, organizationTargetUUID, activeSection,
-    canManageOrgMembers, orgMembersReadDenied, () => auth.token, () => auth.self?.user, orgBusy],
+    canManageOrg, orgMembersReadDenied, () => auth.token, () => auth.self?.user, orgBusy],
   () => {
     orgMemberBulkScopeGeneration.value++
     orgMemberBulk.resetSelection()
@@ -2312,76 +1586,19 @@ watch(
 
 watch(
   [() => route.fullPath, () => tenant.orgUUID, () => tenant.workspaceMode, organizationTargetUUID, activeSection,
-    canManageOrgMembers, orgMembersReadDenied, () => auth.token, () => auth.self?.user],
+    canManageOrg, orgMembersReadDenied, () => auth.token, () => auth.self?.user],
   () => { failedOrgMemberRemovals.value = [] },
   { flush: 'sync' },
 )
 
-const copiedToken = ref(false)
-const tokenCopyError = ref<string | null>(null)
-let tokenCopySequence = 0
-let tokenCopyTimer: ReturnType<typeof setTimeout> | null = null
-async function copyToken() {
-  const currentToken = issuedToken.value
-  if (!currentToken) return
-  const sequence = ++tokenCopySequence
-  if (tokenCopyTimer) clearTimeout(tokenCopyTimer)
-  tokenCopyTimer = null
-  copiedToken.value = false
-  tokenCopyError.value = null
-  try {
-    await navigator.clipboard.writeText(currentToken.token)
-    if (sequence !== tokenCopySequence || issuedToken.value !== currentToken) return
-    copiedToken.value = true
-    tokenCopyTimer = setTimeout(() => {
-      if (sequence === tokenCopySequence && issuedToken.value === currentToken) copiedToken.value = false
-      tokenCopyTimer = null
-    }, 1500)
-  } catch {
-    if (sequence !== tokenCopySequence || issuedToken.value !== currentToken) return
-    tokenCopyError.value = 'The token could not be copied automatically. Show the token, then select it and copy it manually before closing this dialog.'
-  }
-}
-
-function dismissToken() {
-  tokenCopySequence++
-  if (tokenCopyTimer) clearTimeout(tokenCopyTimer)
-  tokenCopyTimer = null
-  issuedToken.value = null
-  issuedTokenSA.value = null
-  tokenVisible.value = false
-  copiedToken.value = false
-  tokenCopyError.value = null
-}
-
 function clearWorkspaceAccessState(): void {
   invalidateWsMembersRequests()
-  invalidateAppAccessRequests()
   wsMembers.value = []
   wsMembersHasSnapshot.value = false
   wsMembersReadDenied.value = false
   wsMembersLoading.value = false
   wsMembersError.value = null
   wsMemberBusy.value = {}
-  appAccessGrants.value = []
-  appAccessHasSnapshot.value = false
-  appAccessLoading.value = false
-  appAccessError.value = null
-  appAccessBusy.value = {}
-}
-
-function clearServiceAccountState(): void {
-  invalidateServiceAccountRequests()
-  sas.value = []
-  sasHasSnapshot.value = false
-  sasReadDenied.value = false
-  sasLoading.value = false
-  sasError.value = null
-  saBusy.value = {}
-  saCreateBusy.value = false
-  saTableQuery.value = ''
-  saTableRevision.value = 0
-  dismissToken()
 }
 
 // Access state is scoped to the workspace settings tab as well as to the
@@ -2393,15 +1610,13 @@ watch(
   ([section, orgUUID], [previousSection, previousOrgUUID]) => {
     if (section === previousSection && orgUUID === previousOrgUUID) return
     clearWorkspaceAccessState()
-    clearServiceAccountState()
     if (
       section === 'workspaces' &&
       previousSection !== 'workspaces' &&
       scopedOrgUUID.value === orgUUID &&
-      selectedWorkspaceUUID.value &&
-      !selWs.value?.deletionRequestedAt
+      selectedWorkspaceUUID.value
     ) {
-      void Promise.all([reloadWsMembers(), reloadAppAccessGrants(), reloadSAs()])
+      void reloadWsMembers()
     }
   },
 )
@@ -2409,59 +1624,40 @@ watch(
 // ===== Data loading per selected workspace ================================
 
 // Overview renders immediately from the selected workspace row. Access data
-// and the admin-only service-account list load independently in the same
-// continuous detail page, and every loader clears when selection or org scope
-// changes so stale rows cannot cross workspace boundaries.
+// loads independently in the same continuous detail page, and the loader
+// clears when selection or org scope changes so stale rows cannot cross
+// workspace boundaries.
 watch(
   selectedWorkspaceUUID,
   async () => {
     editingWsName.value = false
     clearWorkspaceAccessState()
-    clearServiceAccountState()
-    if (!selectedWorkspaceUUID.value || selWs.value?.deletionRequestedAt) return
-    await Promise.all([reloadWsMembers(), reloadAppAccessGrants(), reloadSAs()])
+    if (!selectedWorkspaceUUID.value) return
+    await reloadWsMembers()
   },
   { immediate: true },
 )
 
-// The SA list is gated on workspace-admin; if the viewer's role flips while
-// the node is open (workspaces refetch after a grant), fetch or clear
-// accordingly — the selection watcher alone won't refire.
-watch(
-  [canManageWs, () => !!selWs.value?.deletionRequestedAt],
-  () => {
-    if (!selectedWorkspaceUUID.value) return
-    if (!canEditWs.value) {
-      clearServiceAccountState()
-      return
-    }
-    void reloadSAs()
-  },
-)
-
 const memberDialog = ref<'workspace' | 'organization' | null>(null)
-const createSADialogOpen = ref(false)
 const wsMemberList = ref<InstanceType<typeof MemberList> | null>(null)
 const orgMemberList = ref<InstanceType<typeof MemberList> | null>(null)
 // Transport failures do not revoke creation permission or discard open drafts.
 // A denied read stays denied throughout retries until a successful read restores it.
-const canAddWsMembers = computed(() => canEditWs.value && !wsMembersReadDenied.value)
-const canAddOrgMembers = computed(() => canManageOrgMembers.value && !orgMembersReadDenied.value)
-const canCreateSA = computed(() => canEditWs.value && !sasReadDenied.value)
+const canAddWsMembers = computed(() => canManageWs.value && !wsMembersReadDenied.value)
+const canAddOrgMembers = computed(() => canManageOrg.value && !orgMembersReadDenied.value)
 
 // Toast actions outlive individual mutations, but never a route, authority, or
 // page lifetime. Retire them synchronously so leaving and returning cannot
 // resurrect an old action, even when the final target IDs are the same.
 watch(
   [() => route.fullPath, () => tenant.orgUUID, selectedWorkspaceUUID, organizationTargetUUID,
-    canEditWs, canManageOrgMembers, wsMembersReadDenied, orgMembersReadDenied, sasReadDenied],
+    canManageWs, canManageOrg, wsMembersReadDenied, orgMembersReadDenied],
   () => { creationFeedbackGeneration++ },
   { flush: 'sync' },
 )
 
 function dismissCreationDialogs() {
   memberDialog.value = null
-  createSADialogOpen.value = false
   tenant.clearError()
 }
 
@@ -2472,21 +1668,10 @@ function openMemberDialog(scope: 'workspace' | 'organization') {
   memberDialog.value = scope
 }
 
-function openServiceAccountDialog() {
-  if (anySettingsAccessMutationBusy.value) return
-  tenant.clearError()
-  createSADialogOpen.value = true
-}
-
-function serviceAccountFocusFallback(): HTMLElement | null {
-  return document.getElementById('workspace-service-accounts-title')
-}
-
 watch(() => route.fullPath, dismissCreationDialogs)
-watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organization, serviceAccount]) => {
+watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
   if (memberDialog.value === 'workspace' && !workspace) memberDialog.value = null
   if (memberDialog.value === 'organization' && !organization) memberDialog.value = null
-  if (!serviceAccount) createSADialogOpen.value = false
 })
 
 </script>
@@ -2494,8 +1679,8 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
 <template>
   <AppLayout>
     <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">{{ workspaceDeleteAnnouncement }}</div>
-    <div :class="{ 'billing-focus-page': billingPlanFocused }">
-      <header v-if="!billingPlanFocused" class="mb-4">
+    <div>
+      <header class="mb-4">
         <div>
           <h1 class="flex items-center gap-2 text-xl font-semibold text-text-primary">
             <FolderTree v-if="activeSection === 'workspaces'" class="h-5 w-5 text-accent" :stroke-width="1.75" />
@@ -2514,16 +1699,15 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
       </header>
 
       <Tabs
-        v-if="!billingPlanFocused"
         :tabs="visibleSettingsTabs"
         :active="activeSection"
         aria-label="Settings sections"
         @select="navigateSettings"
       />
 
-      <div :class="{ 'mt-4': !billingPlanFocused }">
+      <div class="mt-4">
         <InlineNotification
-          v-if="tenant.error && tenant.error !== workspaceListError && organizationSettingsOrg && !memberDialog && !createSADialogOpen"
+          v-if="tenant.error && tenant.error !== workspaceListError && activeOrg && !memberDialog"
           class="mb-4"
           tone="error"
           :title="activeSection === 'organizations' ? 'Organization operation failed' : 'Workspace operation failed'"
@@ -2531,14 +1715,14 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
           announce="auto"
         />
         <div
-          v-if="tenant.loading && !tenant.orgs.length && !organizationSettingsOrg"
+          v-if="tenant.loading && !tenant.orgs.length && !activeOrg"
           class="rounded-lg border border-border-subtle bg-surface-raised/60 p-8 text-center text-sm text-text-muted"
           role="status"
         >
           Loading organizations…
         </div>
         <section
-          v-else-if="!organizationSettingsOrg"
+          v-else-if="!activeOrg"
           class="mx-auto flex max-w-lg flex-col items-center rounded-lg border border-border-subtle bg-surface-raised/60 px-6 py-10 text-center"
           aria-labelledby="choose-organization-title"
         >
@@ -2590,22 +1774,8 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
               :workspace-name="selWs.displayName || selWs.uuid"
               :organization-name="activeOrg?.displayName || activeOrg?.uuid || 'Unknown Organization'"
               :status="workspaceStatus(selWs)"
-              :status-tone="workspaceStatus(selWs) === 'Ready' ? 'success' : workspaceStatus(selWs) === 'Deleting' ? 'danger' : 'warning'"
+              :status-tone="workspaceStatus(selWs) === 'Ready' ? 'success' : 'warning'"
             >
-              <template #actions>
-                <button
-                  type="button"
-                  class="k-btn k-btn--ghost min-h-11 px-2.5 text-[11px] text-text-muted hover:text-accent sm:min-h-0 sm:py-1"
-                  :disabled="kubeconfigBusy || !!kubeconfigDisabledReason"
-                  :title="kubeconfigDisabledReason ?? 'Download a kubeconfig targeting this Workspace control plane'"
-                  @click="onDownloadKubeconfig"
-                >
-                  <Loader2 v-if="kubeconfigBusy" class="h-3 w-3 animate-spin" :stroke-width="2" />
-                  <Download v-else class="h-3 w-3" :stroke-width="2" />
-                  Download kubeconfig
-                </button>
-              </template>
-
               <template #details>
                 <div class="grid gap-4 sm:grid-cols-2" role="group" aria-label="Workspace details">
                 <div class="sm:col-span-2">
@@ -2613,7 +1783,7 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
                   <div v-if="!editingWsName" class="mt-1 flex flex-wrap items-center gap-2">
                     <span class="text-sm text-text-primary">{{ selWs.displayName || selWs.uuid }}</span>
                     <button
-                      v-if="canEditWs"
+                      v-if="canManageWs"
                       ref="wsRenameButton"
                       type="button"
                       class="k-btn k-btn--ghost min-h-11 px-2 text-[11px] text-text-muted hover:text-accent sm:min-h-0 sm:py-0.5"
@@ -2654,10 +1824,6 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
                     {{ selWs.clusterName || 'provisioning…' }}
                   </div>
                 </div>
-                <div v-if="selWs.deletionRequestedAt">
-                  <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">Deletion requested</div>
-                  <div class="text-[12px] text-warning"><ResourceTimestamp :value="selWs.deletionRequestedAt" label="Workspace deletion requested" /></div>
-                </div>
                 </div>
               </template>
 
@@ -2669,34 +1835,20 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
                   <h3 id="workspace-danger-zone-title" class="mb-2 text-[10px] font-semibold uppercase tracking-wider text-danger/80">Danger zone</h3>
                   <div class="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-danger/20 p-3">
                     <div class="min-w-0">
-                      <h4 v-if="!selWs.deletionRequestedAt" class="text-[12px] font-semibold text-text-primary">Delete this workspace</h4>
-                      <h4 v-else class="text-[12px] font-semibold text-text-primary">Restore this workspace</h4>
-                      <p v-if="!selWs.deletionRequestedAt" class="mt-1 text-[11px] text-text-muted">
-                        Deleting starts a recovery window. Restore this workspace before the window closes to cancel deletion.
-                      </p>
-                      <p v-else class="mt-1 text-[11px] text-text-muted">
-                        This workspace is pending deletion. Restore it before the recovery window closes to cancel deletion.
+                      <h4 class="text-[12px] font-semibold text-text-primary">Delete this workspace</h4>
+                      <p class="mt-1 text-[11px] text-text-muted">
+                        Deleting this workspace is permanent. The workspace and everything in it are removed and cannot be recovered.
                       </p>
                     </div>
                     <div class="flex shrink-0 flex-wrap gap-2">
                       <button
-                        v-if="!selWs.deletionRequestedAt"
                         type="button"
                         class="k-btn k-btn--danger min-h-11 px-2.5 text-[11px] disabled:opacity-50 sm:min-h-0 sm:py-1"
                         :disabled="wsBusy"
-                        title="Delete with a recovery window"
+                        title="Delete permanently"
                         @click="onDeleteWorkspace"
                       >
                         <Trash2 class="h-3 w-3" :stroke-width="2" /> Delete workspace
-                      </button>
-                      <button
-                        v-else
-                        type="button"
-                        class="k-btn k-btn--ghost min-h-11 px-2.5 text-[11px] text-accent transition-colors hover:bg-accent-subtle disabled:opacity-50 sm:min-h-0 sm:py-1"
-                        :disabled="wsBusy"
-                        @click="onUndeleteWorkspace"
-                      >
-                        <RotateCcw class="h-3 w-3" :stroke-width="2" /> Restore workspace
                       </button>
                     </div>
                   </div>
@@ -2718,10 +1870,6 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
                       <Plus class="h-4 w-4" aria-hidden="true" /> Add member
                     </button>
                   </div>
-                  <div v-if="selWs.deletionRequestedAt" class="rounded-lg border border-border-subtle bg-surface-overlay/40 px-3 py-2 text-[12px] text-text-muted">
-                    Workspace access management is unavailable while deletion is pending.
-                  </div>
-                  <template v-else>
                     <MemberList
                       :key="`${tenant.orgUUID}/${selectedWorkspaceUUID}`"
                       :members="wsMembers"
@@ -2735,8 +1883,8 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
                       scope-label="this workspace"
                       table-label="Workspace members"
                       ref="wsMemberList"
-                      :readonly="!canEditWs"
-                      :selectable="canEditWs"
+                      :readonly="!canManageWs"
+                      :selectable="canManageWs"
                       v-model:selected-keys="selectedWsMemberKeys"
                       :selection-disabled="!auth.self?.user || anySettingsAccessMutationBusy || !wsMembersHasSnapshot || wsMembersLoading || !!wsMembersError"
                       :row-selectable="wsMemberRowSelectable"
@@ -2780,204 +1928,6 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
                         Failed members remain selected so you can retry them.
                       </p>
                     </div>
-                  </template>
-            </section>
-
-            <section v-if="showAppAccess && !selWs.deletionRequestedAt" class="rounded-lg border border-border-subtle bg-surface-raised/60 p-4 sm:p-5" aria-labelledby="workspace-app-access-title">
-                  <h2 id="workspace-app-access-title" class="mb-1 text-lg font-semibold text-text-primary">App access</h2>
-                  <p class="mb-4 text-[12px] text-text-muted">
-                    App-specific grants let people open private published apps without becoming Workspace members.
-                    Create grants from the app's Share dialog; revoke them here. Workspace members need no grant.
-                  </p>
-
-                  <ResourceTable
-                    :key="`${tenant.orgUUID}/${selectedWorkspaceUUID}`"
-                    :columns="appAccessColumns"
-                    :rows="appAccessRows"
-                    aria-label="Published app access grants"
-                    row-key="binding"
-                    :interactive="false"
-                    :selectable="canEditWs"
-                    v-model:selected-keys="selectedAppAccessKeys"
-                    :selection-disabled="!canEditWs || anySettingsAccessMutationBusy || !appAccessHasSnapshot || appAccessLoading || !!appAccessError"
-                    :selection-label="(row) => `Select app access for ${String(row.user)} to ${String(row.app)}`"
-                    :loaded="appAccessHasSnapshot"
-                    :loading="appAccessLoading"
-                    :error="appAccessError"
-                    :stale="appAccessHasSnapshot && !!appAccessError"
-                    retryable
-                    searchable
-                    search-placeholder="Search app access"
-                    :search-keys="['app', 'user']"
-                    paginated
-                    @retry="reloadAppAccessGrants"
-                    empty-text="No app access grants. Public apps need none; private apps grant access per person."
-                  >
-                    <template #selection-actions="{ keys, count }">
-                      <button
-                        type="button"
-                        class="k-btn k-btn--danger inline-flex min-h-10 items-center gap-1.5 px-3 text-[12px] disabled:opacity-50 sm:min-h-0 sm:py-1.5"
-                        :disabled="anySettingsAccessMutationBusy || appAccessBulkActionDisabled"
-                        :aria-busy="appAccessBulkBusy || undefined"
-                        :aria-label="`Revoke ${count} selected app access grant${count === 1 ? '' : 's'}`"
-                        @click="onRevokeSelectedAppAccess(keys)"
-                      >
-                        <Trash2 class="h-3.5 w-3.5" :stroke-width="2" aria-hidden="true" />
-                        {{ appAccessBulkBusy ? 'Revoking…' : 'Revoke selected' }}
-                      </button>
-                    </template>
-                    <template #app="{ row }">
-                      <span class="k-cell-mono">{{ row.app }}</span>
-                    </template>
-                    <template #user="{ row }">
-                      <span class="k-cell-mono">{{ row.user }}</span>
-                    </template>
-                    <template #actions="{ row }">
-                      <div class="flex justify-end">
-                        <ResourceTableDeleteButton
-                          :label="`Revoke ${String(row.user)}'s access to ${String(row.app)}`"
-                          :busy-label="`Revoking ${String(row.user)}'s access…`"
-                          :busy="!!appAccessBusy[String(row.binding)]"
-                          :disabled="anySettingsAccessMutationBusy"
-                          @click="onRevokeAppAccess(row as unknown as AppAccessGrantRow)"
-                        />
-                      </div>
-                    </template>
-                  </ResourceTable>
-                  <div v-if="appAccessBulkOutcomes.length" class="mt-3 space-y-2">
-                    <InlineNotification
-                      :tone="appAccessBulkOutcomes.some((item) => !item.succeeded) ? 'warning' : 'success'"
-                      title="App access revocation results"
-                      :message="`${appAccessBulkOutcomes.filter((item) => item.succeeded).length} revoked, ${appAccessBulkOutcomes.filter((item) => !item.succeeded).length} failed.`"
-                      announce="polite"
-                      dismissible
-                      dismiss-label="Dismiss app access revocation results"
-                      @dismiss="appAccessBulkOutcomes.splice(0)"
-                    />
-                    <ul class="max-h-36 space-y-1 overflow-y-auto text-[11px]" aria-label="App access revocation result details">
-                      <li v-for="item in appAccessBulkOutcomes" :key="item.key" class="flex flex-col gap-0.5 sm:flex-row sm:justify-between sm:gap-4">
-                        <span class="min-w-0 break-words text-text-primary">{{ item.name }}</span>
-                        <span :class="item.succeeded ? 'shrink-0 text-success' : 'min-w-0 break-words text-danger'">{{ item.succeeded ? 'Revoked' : item.error || 'Could not revoke' }}</span>
-                      </li>
-                    </ul>
-                    <p v-if="appAccessBulkOutcomes.some((item) => !item.succeeded)" class="text-[11px] text-text-muted">
-                      Failed grants remain selected so you can retry them.
-                    </p>
-                  </div>
-            </section>
-
-            <!-- Service accounts -->
-            <section class="rounded-lg border border-border-subtle bg-surface-raised/60 p-4 sm:p-5" aria-labelledby="workspace-service-accounts-title">
-                <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                  <div class="min-w-0 flex-1">
-                    <h2 id="workspace-service-accounts-title" tabindex="-1" class="text-lg font-semibold text-text-primary">Service accounts</h2>
-                    <p class="mt-1 text-[12px] text-text-muted">
-                      Machine identities for CI and automation in {{ selWs.displayName || selWs.uuid }}.
-                      Issued bearer tokens are shown only once. Check the expiry when each token is issued.
-                    </p>
-                  </div>
-                  <button v-if="canCreateSA && !showServiceAccountFirstRun" type="button" class="k-btn k-btn--primary self-start shrink-0" :disabled="anySettingsAccessMutationBusy" @click="openServiceAccountDialog">
-                    <Plus class="h-4 w-4" aria-hidden="true" /> Create service account
-                  </button>
-                </div>
-
-                <div v-if="selWs.deletionRequestedAt || !canManageWs" class="rounded-lg border border-border-subtle bg-surface-overlay/40 px-3 py-2 text-[12px] text-text-muted">
-                  <span v-if="selWs.deletionRequestedAt">Service-account management is unavailable while deletion is pending.</span>
-                  <span v-else>Only workspace admins can view and manage service accounts.</span>
-                </div>
-
-                <FirstRunGuide
-                  v-if="showServiceAccountFirstRun"
-                  title="Create a service account"
-                  description="Give CI and automation a workspace identity, then issue a token when needed."
-                  primary-label="Create service account"
-                  :steps="[]"
-                >
-                  <template #icon><KeyRound :stroke-width="1.75" aria-hidden="true" /></template>
-                  <template #actions><button type="button" class="k-btn k-btn--primary" :disabled="anySettingsAccessMutationBusy" @click="openServiceAccountDialog">Create service account</button></template>
-                </FirstRunGuide>
-                <ResourceTable
-                  v-else-if="canEditWs"
-                  :columns="serviceAccountColumns"
-                  :rows="serviceAccountRows"
-                  aria-label="Workspace service accounts"
-                  :key="`${tenant.orgUUID}/${selectedWorkspaceUUID}/${saTableRevision}`"
-                  v-model:query="saTableQuery"
-                  row-key="uuid"
-                  :interactive="false"
-                  selectable
-                  v-model:selected-keys="selectedSAKeys"
-                  :selection-disabled="anySettingsAccessMutationBusy || !!selWs.deletionRequestedAt || !sasHasSnapshot || sasLoading || !!sasError"
-                  :selection-label="(row) => `Select service account ${String(row.displayName)} for deletion`"
-                  :loaded="sasHasSnapshot"
-                  :loading="sasLoading"
-                  :error="sasError"
-                  :stale="sasHasSnapshot && !!sasError"
-                  retryable
-                  searchable
-                  search-placeholder="Search service accounts"
-                  :search-keys="['displayName', 'uuid']"
-                  :filters="serviceAccountFilters"
-                  paginated
-                  @retry="reloadSAs"
-                  empty-text="No service accounts in this workspace."
-                >
-                  <template #selection-actions="{ keys, count }">
-                    <button
-                      type="button"
-                      class="k-btn k-btn--danger inline-flex min-h-10 items-center gap-1.5 px-3 text-[12px] disabled:opacity-50 sm:min-h-0 sm:py-1.5"
-                      :disabled="anySettingsAccessMutationBusy || saBulkActionDisabled"
-                      :aria-busy="saBulkBusy || undefined"
-                      :aria-label="`Delete ${count} selected service account${count === 1 ? '' : 's'}`"
-                      @click="onDeleteSelectedSAs(keys)"
-                    >
-                      <Trash2 class="h-3.5 w-3.5" :stroke-width="2" aria-hidden="true" />
-                      {{ saBulkBusy ? 'Deleting…' : 'Delete selected' }}
-                    </button>
-                  </template>
-                  <template #uuid="{ row }">
-                    <span class="k-cell-mono">{{ row.uuid }}</span>
-                  </template>
-                  <template #role="{ row }">
-                    <span class="k-badge k-badge--muted k-badge--label">{{ row.role }}</span>
-                  </template>
-                  <template #createdAt="{ row }">
-                    <ResourceTimestamp :value="String(row.createdAt ?? '')" label="Service account created" />
-                  </template>
-                  <template #lastTokenIssuedAt="{ row }">
-                    <ResourceTimestamp :value="String(row.lastTokenIssuedAt ?? '')" label="Last token issued" />
-                  </template>
-                  <template #actions="{ row }">
-                    <ActionMenu
-                      :label="`Actions for ${String(row.displayName)}`"
-                      :items="serviceAccountActions(String(row.uuid))"
-                      :busy="isSABusy(String(row.uuid))"
-                      :busy-label="serviceAccountProgress(row)"
-                      :disabled="isSABusy(String(row.uuid)) || anySettingsAccessMutationBusy"
-                      @select="onServiceAccountAction($event, row)"
-                    />
-                  </template>
-                </ResourceTable>
-                <div v-if="saBulkOutcomes.length" class="mt-3 space-y-2">
-                  <InlineNotification
-                    :tone="saBulkOutcomes.some((item) => !item.succeeded) ? 'warning' : 'success'"
-                    title="Service account deletion results"
-                    :message="`${saBulkOutcomes.filter((item) => item.succeeded).length} deleted, ${saBulkOutcomes.filter((item) => !item.succeeded).length} failed.`"
-                    announce="polite"
-                    dismissible
-                    dismiss-label="Dismiss service account deletion results"
-                    @dismiss="saBulkOutcomes.splice(0)"
-                  />
-                  <ul class="max-h-36 space-y-1 overflow-y-auto text-[11px]" aria-label="Service account deletion result details">
-                    <li v-for="item in saBulkOutcomes" :key="item.key" class="flex flex-col gap-0.5 sm:flex-row sm:justify-between sm:gap-4">
-                      <span class="min-w-0 break-words text-text-primary">{{ item.name }}</span>
-                      <span :class="item.succeeded ? 'shrink-0 text-success' : 'min-w-0 break-words text-danger'">{{ item.succeeded ? 'Deleted' : item.error || 'Could not delete' }}</span>
-                    </li>
-                  </ul>
-                  <p v-if="saBulkOutcomes.some((item) => !item.succeeded)" class="text-[11px] text-text-muted">
-                    Failed accounts remain selected so you can retry them.
-                  </p>
-                </div>
             </section>
 
           </template>
@@ -2985,26 +1935,16 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
         </div>
       </div>
 
-      <!-- Organization settings are scoped to the active organization. The
-           local managed snapshot is used only while a just-requested delete
-           is absent from the refreshed org list, keeping Restore reachable. -->
+      <!-- Organization settings are scoped to the active organization. -->
       <template v-else-if="activeSection === 'organizations'">
         <div class="space-y-5">
-          <Tabs v-if="!billingPlanFocused" class="k-tabs--compact" :tabs="[{ id: 'general', label: 'General' }, { id: 'billing', label: 'Plan & billing' }]"
-            :active="organizationPanel" aria-label="Organization settings sections" @select="navigateOrganizationPanel" />
-          <OrgBillingCard
-            v-if="organizationPanel === 'billing' && organizationSettingsOrg.uuid === tenant.orgUUID && !organizationSettingsOrg.deletionRequestedAt"
-            :org-uuid="organizationSettingsOrg.uuid" :org-name="organizationSettingsOrg.displayName" :can-manage="canEditOrg"
-            @resume-workspace="billingWorkspaceDraft = $event"
-          />
-          <div v-else class="space-y-5">
           <section class="rounded-xl border border-border-subtle bg-surface-raised/60 p-5" aria-labelledby="organization-settings-title">
             <div class="mb-4 flex items-start justify-between gap-3">
               <div class="min-w-0">
                 <p class="text-[10px] font-semibold uppercase tracking-[0.15em] text-text-muted">Organization</p>
                 <div class="mt-1 flex flex-wrap items-center gap-3">
                   <h2 id="organization-settings-title" class="min-w-0 break-words text-lg font-semibold text-text-primary">
-                    {{ organizationSettingsOrg.displayName }}
+                    {{ activeOrg.displayName }}
                   </h2>
                   <router-link
                     :to="{ path: '/organizations', query: { from: scopePath('/settings/organizations') } }"
@@ -3018,49 +1958,42 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
                   Organization metadata and lifecycle for this selected organization.
                 </p>
               </div>
-              <StatusBadge
-                :status="organizationSettingsOrg.deletionRequestedAt ? 'Deleting' : 'Active'"
-                :tone="organizationSettingsOrg.deletionRequestedAt ? 'warning' : 'success'"
-              />
+              <StatusBadge status="Active" tone="success" />
             </div>
 
             <div class="grid gap-3 sm:grid-cols-2">
               <div>
                 <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">UUID</div>
-                <div class="font-mono text-[12px] text-text-secondary">{{ organizationSettingsOrg.uuid }}</div>
+                <div class="font-mono text-[12px] text-text-secondary">{{ activeOrg.uuid }}</div>
               </div>
               <div>
                 <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">Type</div>
                 <div class="text-[12px] text-text-secondary">
-                  {{ organizationSettingsOrg.personal ? 'Personal organization' : 'Shared organization' }}
+                  {{ activeOrg.personal ? 'Personal organization' : 'Shared organization' }}
                 </div>
               </div>
               <div>
                 <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">Role</div>
                 <span class="k-badge k-badge--muted k-badge--label">
-                  {{ (organizationSettingsOrg.role || 'member').replace(/^./, c => c.toUpperCase()) }}
+                  {{ (activeOrg.role || 'member').replace(/^./, c => c.toUpperCase()) }}
                 </span>
               </div>
               <div>
                 <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">Created</div>
-                <div class="text-[12px] text-text-secondary"><ResourceTimestamp :value="organizationSettingsOrg.createdAt" label="Organization created" /></div>
-              </div>
-              <div v-if="organizationSettingsOrg.deletionRequestedAt" class="sm:col-span-2">
-                <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">Deletion requested</div>
-                <div class="text-[12px] text-warning"><ResourceTimestamp :value="organizationSettingsOrg.deletionRequestedAt" label="Organization deletion requested" /></div>
+                <div class="text-[12px] text-text-secondary"><ResourceTimestamp :value="activeOrg.createdAt" label="Organization created" /></div>
               </div>
             </div>
 
             <div class="mt-4 border-t border-border-default/30 pt-3">
               <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">Display name</div>
               <div v-if="!editingOrgName" class="mt-1 flex flex-wrap items-center gap-2">
-                <span class="text-sm text-text-primary">{{ organizationSettingsOrg.displayName }}</span>
+                <span class="text-sm text-text-primary">{{ activeOrg.displayName }}</span>
                 <button
-                  v-if="canEditOrg"
+                  v-if="canManageOrg"
                   ref="orgRenameButton"
                   type="button"
                   class="k-btn k-btn--ghost px-2 py-0.5 text-[11px] text-text-muted transition-colors hover:text-accent disabled:opacity-50"
-                  :disabled="!!organizationSettingsOrg.deletionRequestedAt || orgMemberBulkBusy"
+                  :disabled="orgMemberBulkBusy"
                   @click="startEditOrgName"
                 >
                   <Pencil class="inline h-3 w-3" :stroke-width="2" /> Rename
@@ -3100,50 +2033,34 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
               <h3 class="mb-2 text-[10px] font-semibold uppercase tracking-wider text-danger/80">Danger zone</h3>
               <div class="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-danger/20 p-3">
                 <div class="min-w-0">
-                  <h4 v-if="!organizationSettingsOrg.deletionRequestedAt" class="text-[12px] font-semibold text-text-primary">Delete this organization</h4>
-                  <h4 v-else class="text-[12px] font-semibold text-text-primary">Restore this organization</h4>
-                  <p v-if="!organizationSettingsOrg.deletionRequestedAt" class="mt-1 text-[11px] text-text-muted">
-                    Deleting starts a recovery window. Restore this organization before the window closes to cancel deletion.
-                  </p>
-                  <p v-else class="mt-1 text-[11px] text-text-muted">
-                    This organization is pending deletion. Restore it before the recovery window closes to keep its workspaces and members.
+                  <h4 class="text-[12px] font-semibold text-text-primary">Delete this organization</h4>
+                  <p class="mt-1 text-[11px] text-text-muted">
+                    Deleting this organization is permanent. Its workspaces, members and everything in them are removed and cannot be recovered.
                   </p>
                 </div>
                 <div class="flex shrink-0 flex-wrap items-center gap-2">
                   <button
-                    v-if="!organizationSettingsOrg.deletionRequestedAt && canDeleteOrg"
+                    v-if="canDeleteOrg"
                     type="button"
                     class="k-btn k-btn--danger inline-flex items-center gap-1 px-2.5 py-1 text-[11px] disabled:opacity-50"
                     :disabled="orgBusy || orgMemberBulkBusy"
-                    title="Delete with a recovery window"
+                    title="Delete permanently"
                     @click="onDeleteOrg"
                   >
                     <Trash2 class="h-3 w-3" :stroke-width="2" /> Delete organization
                   </button>
-                  <span
-                    v-else-if="!organizationSettingsOrg.deletionRequestedAt && organizationSettingsOrg.personal"
-                    class="text-[11px] text-text-muted"
-                  >
+                  <span v-else class="text-[11px] text-text-muted">
                     Personal organizations cannot be deleted.
                   </span>
-                  <button
-                    v-else-if="organizationSettingsOrg.deletionRequestedAt"
-                    type="button"
-                    class="k-btn k-btn--ghost inline-flex items-center gap-1 px-2.5 py-1 text-[11px] text-accent transition-colors hover:bg-accent-subtle disabled:opacity-50"
-                    :disabled="orgBusy || orgMemberBulkBusy"
-                    @click="onUndeleteOrg"
-                  >
-                    <RotateCcw class="h-3 w-3" :stroke-width="2" /> Restore organization
-                  </button>
                 </div>
               </div>
             </div>
           </section>
 
-          <section v-if="organizationSettingsOrg.uuid === tenant.orgUUID && !organizationSettingsOrg.deletionRequestedAt" class="space-y-4 rounded-xl border border-border-subtle bg-surface-raised/60 p-5" aria-labelledby="organization-workspaces-title" :aria-busy="workspaceListLoading">
+          <section class="space-y-4 rounded-xl border border-border-subtle bg-surface-raised/60 p-5" aria-labelledby="organization-workspaces-title" :aria-busy="workspaceListLoading">
             <div>
               <h2 id="organization-workspaces-title" ref="workspaceInventoryHeading" tabindex="-1" class="text-lg font-semibold text-text-primary">Workspaces</h2>
-              <p class="mt-1 text-[12px] text-text-muted">All workspaces you can access in this organization, including those pending deletion.</p>
+              <p class="mt-1 text-[12px] text-text-muted">All workspaces you can access in this organization.</p>
             </div>
             <WorkspaceDeletionProgress
               v-if="workspaceDeleteBatchBusy && workspaceDeleteProgress?.orgUUID === organizationTargetUUID"
@@ -3161,7 +2078,7 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
                 <div class="min-w-0">
                   <h3 id="workspace-delete-results-title" class="text-[13px] font-semibold text-text-primary">Workspace deletion results</h3>
                   <p class="mt-1 text-[11px] text-text-secondary">
-                    {{ workspaceDeleteRequestedCount }} deletion request{{ workspaceDeleteRequestedCount === 1 ? '' : 's' }} accepted
+                    {{ workspaceDeleteDeletedCount }} workspace{{ workspaceDeleteDeletedCount === 1 ? '' : 's' }} deleted
                     <span v-if="workspaceDeleteFailedCount"> · {{ workspaceDeleteFailedCount }} failed</span>.
                   </p>
                 </div>
@@ -3190,13 +2107,13 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
                   <span class="min-w-0 break-words text-text-primary">
                     {{ item.name }} <span class="font-mono text-text-muted">(UUID {{ item.uuid }})</span>
                   </span>
-                  <span v-if="item.status === 'requested'" class="shrink-0 text-success">Deletion requested</span>
+                  <span v-if="item.status === 'deleted'" class="shrink-0 text-success">Deleted</span>
                   <span v-else class="min-w-0 break-words text-danger">{{ item.error }}</span>
                 </li>
               </ul>
             </section>
             <ResourceTable
-              :key="organizationSettingsOrg.uuid"
+              :key="activeOrg.uuid"
               :columns="workspaceColumns"
               :rows="workspaceRows"
               aria-label="Organization workspaces"
@@ -3207,7 +2124,7 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
               :row-selection-disabled-reason="workspaceRowSelectionDisabledReason"
               :selection-label="workspaceSelectionLabel"
               :selection-disabled="workspaceDeleteSelectionDisabled"
-              :selection-clear-disabled="workspaceDeleteBatchBusy || !!restoringWorkspaceUUID || !!forceDeletingWorkspaceUUID"
+              :selection-clear-disabled="workspaceDeleteBatchBusy || !!deletingWorkspaceUUID"
               :interactive="false"
               :loaded="workspaceListLoaded"
               :loading="workspaceListLoading"
@@ -3245,31 +2162,18 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
                 <span class="k-cell-mono">{{ row.uuid }}</span>
               </template>
               <template #status="{ row }">
-                <StatusBadge :status="String(row.status)" :tone="row.status === 'Ready' ? 'success' : row.status === 'Deleting' ? 'danger' : 'warning'" />
-              </template>
-              <template #deletion="{ row }">
-                <span v-if="row.deletion">{{ row.deletion }}</span>
-                <span v-else aria-label="Not scheduled for deletion">—</span>
+                <StatusBadge :status="String(row.status)" :tone="row.status === 'Ready' ? 'success' : 'warning'" />
               </template>
               <template #actions="{ row }">
                 <ResourceTableActionButton
-                  v-if="row.deletionRequestedAt && !row.deletionForced && row.role === 'admin'"
-                  :icon="RotateCcw"
-                  :label="`Restore workspace ${String(row.name)}`"
-                  :busy-label="`Restoring workspace ${String(row.name)}…`"
-                  :busy="restoringWorkspaceUUID === row.uuid"
-                  :disabled="!workspaceInventoryVerified || !!restoringWorkspaceUUID || !!forceDeletingWorkspaceUUID || workspaceDeleteBatchBusy"
-                  @click="restoreWorkspace(row as unknown as WorkspaceRow, $event)"
-                />
-                <ResourceTableActionButton
-                  v-if="row.role === 'admin' && !row.deletionForced"
+                  v-if="row.role === 'admin'"
                   :icon="Trash2"
                   tone="danger"
-                  :label="`Delete workspace ${String(row.name)} now, without the recovery window`"
-                  :busy-label="`Deleting workspace ${String(row.name)} now…`"
-                  :busy="forceDeletingWorkspaceUUID === row.uuid"
-                  :disabled="!!workspaceForceDeleteDisabledReason(row as unknown as WorkspaceRow)"
-                  @click="forceDeleteWorkspace(row as unknown as WorkspaceRow, $event)"
+                  :label="`Delete workspace ${String(row.name)}`"
+                  :busy-label="`Deleting workspace ${String(row.name)}…`"
+                  :busy="deletingWorkspaceUUID === row.uuid"
+                  :disabled="!!workspaceRowDeleteDisabledReason(row as unknown as WorkspaceRow)"
+                  @click="deleteWorkspaceRow(row as unknown as WorkspaceRow, $event)"
                 />
               </template>
             </ResourceTable>
@@ -3287,10 +2191,6 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
                 <Plus class="h-4 w-4" aria-hidden="true" /> Add member
               </button>
             </div>
-            <div v-if="organizationSettingsOrg.deletionRequestedAt" class="rounded-lg border border-border-subtle bg-surface-overlay/40 px-3 py-2 text-[12px] text-text-muted" role="status">
-              Organization membership is unavailable while deletion is pending.
-            </div>
-            <template v-else>
               <MemberList
                 :key="organizationTargetUUID ?? ''"
                 :members="orgMembers"
@@ -3304,8 +2204,8 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
                 scope-label="this organization"
                 table-label="Organization members"
                 ref="orgMemberList"
-                :readonly="!canManageOrgMembers"
-                :selectable="canManageOrgMembers"
+                :readonly="!canManageOrg"
+                :selectable="canManageOrg"
                 v-model:selected-keys="selectedOrgMemberKeys"
                 :selection-disabled="orgMemberBulkBusy || orgMemberSingleMutationBusy || orgBusy || !auth.self?.user || !orgMembersHasSnapshot || orgMembersLoading || !!orgMembersError || orgMembersReadDenied"
                 :selection-clear-disabled="orgMemberBulkBusy || orgMemberSingleMutationBusy || orgBusy"
@@ -3376,9 +2276,7 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
                   You can retry incomplete removals above.
                 </p>
               </div>
-            </template>
           </section>
-          </div>
         </div>
       </template>
 
@@ -3386,13 +2284,12 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
       </div>
     </div>
 
-    <CreateWorkspaceDialog v-if="billingWorkspaceDraft !== null && (canEditOrg || tenant.activeOrg?.workspaceCreation === 'members')" :initial-name="billingWorkspaceDraft" @close="billingWorkspaceDraft = null" />
     <AddMemberDialog
       v-if="memberDialog === 'workspace' && selWs && canAddWsMembers"
       :key="`workspace/${tenant.orgUUID}/${selectedWorkspaceUUID}`"
       scope="workspace"
       :scope-name="selWs.displayName || selWs.uuid"
-      :organization-name="organizationSettingsOrg?.displayName || ''"
+      :organization-name="activeOrg?.displayName || ''"
       :organization-settings-path="scopePath('/settings/organizations')"
       :can-manage-organization="canManageOrg"
       :members="wsMembers"
@@ -3401,96 +2298,15 @@ watch([canAddWsMembers, canAddOrgMembers, canCreateSA], ([workspace, organizatio
       @close="dismissCreationDialogs"
     />
     <AddMemberDialog
-      v-if="memberDialog === 'organization' && organizationSettingsOrg && canAddOrgMembers"
+      v-if="memberDialog === 'organization' && activeOrg && canAddOrgMembers"
       :key="`organization/${organizationTargetUUID}`"
       scope="organization"
-      :scope-name="organizationSettingsOrg.displayName"
-      :organization-name="organizationSettingsOrg.displayName"
+      :scope-name="activeOrg.displayName"
+      :organization-name="activeOrg.displayName"
       :members="orgMembers"
       :add="onAddOrgMember"
       :error-message="tenant.error"
       @close="dismissCreationDialogs"
     />
-    <CreateServiceAccountDialog
-      v-if="createSADialogOpen && selWs && canCreateSA"
-      :key="`${tenant.orgUUID}/${selectedWorkspaceUUID}`"
-      :workspace-name="selWs.displayName || selWs.uuid"
-      :organization-name="organizationSettingsOrg?.displayName || ''"
-      :create="onCreateSA"
-      :success-focus-fallback="serviceAccountFocusFallback"
-      :error-message="tenant.error"
-      @close="dismissCreationDialogs"
-    />
-
-    <!-- Issued-token modal. Only shown once — the token isn't retrievable
-         later (we don't store the plaintext) so the user must copy it now. -->
-    <div
-      v-if="issuedToken"
-      class="k-modal-overlay"
-      role="presentation"
-    >
-      <div ref="tokenDialogRef" class="k-modal w-full max-w-lg p-5" role="dialog" aria-modal="true" aria-labelledby="issued-token-title" aria-describedby="issued-token-description">
-        <div class="mb-3 flex items-start justify-between gap-3">
-          <div>
-            <h3 id="issued-token-title" class="flex items-center gap-2 text-base font-semibold text-text-primary">
-              <KeyRound class="h-4 w-4 text-accent" :stroke-width="1.75" />
-              Token for "{{ issuedTokenSA }}"
-            </h3>
-            <p id="issued-token-description" class="mt-1 text-[12px] text-text-muted">
-              Copy this token now — it cannot be retrieved later.
-              <span> <template v-if="formatFullTimestamp(issuedToken.expiresAt)">Expires <time :datetime="issuedToken.expiresAt">{{ formatFullTimestamp(issuedToken.expiresAt) }}</time>.</template><template v-else>Token expiry time unavailable.</template></span>
-            </p>
-          </div>
-          <button ref="tokenCloseButton" type="button" class="k-btn k-btn--ghost p-1 text-text-muted hover:text-text-secondary" aria-label="Close token dialog" @click="dismissToken">
-            <X class="h-4 w-4" />
-          </button>
-        </div>
-        <textarea
-          v-if="tokenVisible"
-          readonly
-          rows="4"
-          class="k-input w-full resize-none bg-surface-overlay/40 p-2 font-mono text-[11px] text-text-secondary"
-          aria-label="Issued service account token"
-          :aria-describedby="tokenCopyError ? 'issued-token-copy-error' : 'issued-token-description'"
-          :value="issuedToken.token"
-          @focus="($event.target as HTMLTextAreaElement).select()"
-        />
-        <p v-else class="rounded border border-border-subtle bg-surface-overlay/40 p-2 text-[12px] text-text-secondary">Token hidden</p>
-        <p
-          v-if="tokenCopyError"
-          id="issued-token-copy-error"
-          class="mt-2 flex items-start gap-2 text-[11px] leading-relaxed text-danger"
-          role="alert"
-        >
-          <AlertCircle class="mt-px h-3.5 w-3.5 shrink-0" :stroke-width="1.75" aria-hidden="true" />
-          {{ tokenCopyError }}
-        </p>
-        <span class="sr-only" role="status" aria-live="polite">{{ copiedToken ? 'Token copied.' : '' }}</span>
-        <div class="mt-3 flex flex-wrap justify-end gap-2">
-          <button type="button" class="k-btn k-btn--ghost min-h-11 px-3 text-[12px] sm:min-h-0 sm:py-1.5" @click="tokenVisible = !tokenVisible">{{ tokenVisible ? 'Hide token' : 'Show token' }}</button>
-          <button
-            type="button"
-            class="k-btn k-btn--primary min-h-11 px-3 text-[12px] sm:min-h-0 sm:py-1.5"
-            @click="copyToken"
-          >
-            <Check v-if="copiedToken" class="h-3 w-3" :stroke-width="2" />
-            <Copy v-else class="h-3 w-3" :stroke-width="2" />
-            {{ copiedToken ? 'Token copied' : 'Copy token' }}
-          </button>
-          <button
-            type="button"
-            class="k-btn k-btn--ghost min-h-11 px-3 text-[12px] text-text-muted hover:text-text-secondary sm:min-h-0 sm:py-1.5"
-            @click="dismissToken"
-          >
-            {{ tokenCopyError ? 'Close without copying' : 'I saved the token' }}
-          </button>
-        </div>
-      </div>
-    </div>
   </AppLayout>
 </template>
-
-<style scoped>
-/* Focused task exception to the ordinary fluid settings shell. */
-.billing-focus-page{width:100%;max-width:1248px;margin-inline:auto}
-</style>

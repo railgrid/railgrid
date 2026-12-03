@@ -1,4 +1,3 @@
-<!-- CANONICAL SOURCE — provider-sdk/portalkit-vue. Sync with make sync-portalkit. -->
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 

@@ -2,7 +2,7 @@ import { STORAGE_KEYS } from '@/lib/constants'
 import type { StoredAuth } from './types'
 
 const EXPIRY_BUFFER_SECONDS = 30
-// Login/logout replace the browser session; ordinary bearer refresh does not.
+// Login/logout replace the stored session; ordinary bearer refresh does not.
 // Fence async work even when an account logs out and immediately logs back in.
 let sessionRevision = 0
 

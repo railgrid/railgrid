@@ -1,18 +1,12 @@
-<!-- CANONICAL SOURCE — provider-sdk/portalkit-vue. Do not edit vendored copies
-     under providers/*/portal/src/portalkit/; edit here and run
-     `make sync-portalkit`.
-
-     Compact, accessible icon action for ResourceTable action cells. The
-     caller owns the action's confirmation and mutation behavior. -->
+<!--
+  Compact, accessible icon action for ResourceTable action cells. The
+  caller owns the action's confirmation and mutation behavior.
+-->
 <script setup lang="ts">
 import { computed, ref, type Component } from 'vue'
 import { Loader2 } from 'lucide-vue-next'
 import ResourceTableActionTooltip from './ResourceTableActionTooltip.vue'
-import { ensureRailgridUIStyles } from '../portalkit/styles'
 
-// Standalone provider portals load the exact canonical recipe through the
-// shared helper; the host portal already imports the same railgrid-ui.css file.
-ensureRailgridUIStyles()
 const button = ref<HTMLButtonElement | null>(null)
 
 type ResourceTableActionTone = 'neutral' | 'accent' | 'warning' | 'danger'

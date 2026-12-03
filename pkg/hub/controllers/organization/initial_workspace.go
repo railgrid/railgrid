@@ -69,7 +69,7 @@ func (r *organizationReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// The pre-schema migration retains already assigned shared workspace IDs
 	// in metadata until the new status field can be persisted. Adopt completed
 	// organizations too, without restarting their provisioning lifecycle.
-	if org.Status.DefaultWorkspace == "" && org.Annotations["tenants.railgrid.ai/initial-workspace"] != "" && org.Status.DeletionRequestedAt == nil && org.DeletionTimestamp.IsZero() {
+	if org.Status.DefaultWorkspace == "" && org.Annotations["tenants.railgrid.ai/initial-workspace"] != "" && org.DeletionTimestamp.IsZero() {
 		org.Status.DefaultWorkspace = org.Annotations["tenants.railgrid.ai/initial-workspace"]
 		if err := r.client.Status().Update(ctx, &org); err != nil {
 			return ctrl.Result{}, err
@@ -90,7 +90,7 @@ func (r *organizationReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			} // User watch resumes pending orgs.
 			return ctrl.Result{}, err
 		}
-		if user.Status.DeletionRequestedAt != nil || !user.DeletionTimestamp.IsZero() {
+		if !user.DeletionTimestamp.IsZero() {
 			return ctrl.Result{}, nil
 		}
 	}
@@ -134,7 +134,7 @@ func (r *organizationReconciler) Reconcile(ctx context.Context, req ctrl.Request
 }
 
 func needsOrganizationBootstrap(org *tenancyv1alpha1.Organization) bool {
-	return (org.Spec.Personal || org.Annotations[tenancyv1alpha1.OrganizationBootstrapAnnotation] == tenancyv1alpha1.OrganizationBootstrapVersion) && creatorName(org) != "" && org.Status.DeletionRequestedAt == nil && org.DeletionTimestamp.IsZero() && !apimeta.IsStatusConditionTrue(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionInitialWorkspaceInitialized)
+	return (org.Spec.Personal || org.Annotations[tenancyv1alpha1.OrganizationBootstrapAnnotation] == tenancyv1alpha1.OrganizationBootstrapVersion) && creatorName(org) != "" && org.DeletionTimestamp.IsZero() && !apimeta.IsStatusConditionTrue(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionInitialWorkspaceInitialized)
 }
 func (r *Reconciler) mapUserToOrganizations(ctx context.Context, obj client.Object) []reconcile.Request {
 	var orgs tenancyv1alpha1.OrganizationList

@@ -1,8 +1,4 @@
 <!--
-  CANONICAL SOURCE — provider-sdk/portalkit-vue. Do not edit vendored copies
-  under providers/*/portal/src/portalkit/; edit here and run
-  `make sync-portalkit`.
-
   Mount one `owner="primary"` instance in the shell. Provider bundles may mount
   one `owner="fallback"` instance as a dormant fallback for direct embeds;
   the global toast bridge guarantees that only the active host renders.
@@ -10,7 +6,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Check, Info, Loader2, TriangleAlert, X } from 'lucide-vue-next'
-import { ensureRailgridUIStyles } from '../portalkit/styles'
 import {
   dismissToast,
   registerToastHost,
@@ -29,7 +24,6 @@ const props = withDefaults(defineProps<{
   owner: 'primary',
 })
 
-ensureRailgridUIStyles()
 
 interface ToastEntry extends ToastView {
   action?: ToastAction

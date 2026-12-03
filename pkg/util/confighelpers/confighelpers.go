@@ -49,41 +49,6 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// TransformFileFunc transforms a resource file before being applied to the cluster.
-type TransformFileFunc func(bs []byte) ([]byte, error)
-
-// Option allows to customize the bootstrap process.
-type Option struct {
-	// TransformFile is a function that transforms a resource file before being applied to the cluster.
-	TransformFile TransformFileFunc
-	// SkipFiles lists base file names in the embed.FS that must NOT be applied,
-	// even though they are embedded. Used for files that are embedded for other
-	// reasons (e.g. consumed by a code generator) but whose objects should not
-	// exist in the running cluster.
-	SkipFiles []string
-}
-
-// SkipFilesOption creates an Option that excludes the named files (by base
-// name) from being applied during bootstrap.
-func SkipFilesOption(names ...string) Option {
-	return Option{SkipFiles: names}
-}
-
-// ReplaceOption creates an Option that performs string replacement on resource files.
-func ReplaceOption(pairs ...string) Option {
-	return Option{
-		TransformFile: func(bs []byte) ([]byte, error) {
-			if len(pairs)%2 != 0 {
-				return nil, fmt.Errorf("odd number of arguments: %v", pairs)
-			}
-			for i := 0; i < len(pairs); i += 2 {
-				bs = bytes.ReplaceAll(bs, []byte(pairs[i]), []byte(pairs[i+1]))
-			}
-			return bs, nil
-		},
-	}
-}
-
 // annotationCreateOnly marks a manifest Bootstrap creates once and never
 // updates, so an operator's later edits to the object survive a restart. It
 // is railgrid's own key, read only by this helper: kcp's bootstrap.kcp.io/
@@ -105,23 +70,12 @@ const annotationCreateOnlyKCP = "bootstrap.kcp.io/create-only"
 // cluster using a discovery-based REST mapper. It retries continuously until
 // all resources are successfully applied or the context is cancelled.
 // Files are applied in dependency order: APIResourceSchemas before APIExports.
-func Bootstrap(ctx context.Context, discoveryClient discovery.DiscoveryInterface, dynamicClient dynamic.Interface, embedFS embed.FS, opts ...Option) error {
+func Bootstrap(ctx context.Context, discoveryClient discovery.DiscoveryInterface, dynamicClient dynamic.Interface, embedFS embed.FS) error {
 	cache := memory.NewMemCacheClient(discoveryClient)
 	mapper := restmapper.NewDeferredDiscoveryRESTMapper(cache)
 
-	transformers := make([]TransformFileFunc, 0, len(opts))
-	skip := map[string]bool{}
-	for _, opt := range opts {
-		if opt.TransformFile != nil {
-			transformers = append(transformers, opt.TransformFile)
-		}
-		for _, name := range opt.SkipFiles {
-			skip[name] = true
-		}
-	}
-
 	return wait.PollUntilContextCancel(ctx, time.Second, true, func(ctx context.Context) (bool, error) {
-		if err := createResourcesFromFS(ctx, dynamicClient, mapper, embedFS, skip, transformers...); err != nil {
+		if err := createResourcesFromFS(ctx, dynamicClient, mapper, embedFS); err != nil {
 			klog.FromContext(ctx).V(2).Info("Failed to bootstrap resources, retrying", "err", err)
 			cache.Invalidate()
 			return false, nil
@@ -147,7 +101,7 @@ func bootstrapFileOrder(name string) int {
 // createResourcesFromFS reads all YAML files from an embed.FS and applies them.
 // Files are applied in dependency order: APIResourceSchemas first, then
 // APIExports (which reference schemas), then all other resources.
-func createResourcesFromFS(ctx context.Context, client dynamic.Interface, mapper meta.RESTMapper, embedFS embed.FS, skip map[string]bool, transformers ...TransformFileFunc) error {
+func createResourcesFromFS(ctx context.Context, client dynamic.Interface, mapper meta.RESTMapper, embedFS embed.FS) error {
 	entries, err := embedFS.ReadDir(".")
 	if err != nil {
 		return err
@@ -155,7 +109,7 @@ func createResourcesFromFS(ctx context.Context, client dynamic.Interface, mapper
 
 	files := make([]fs.DirEntry, 0, len(entries))
 	for _, e := range entries {
-		if e.IsDir() || skip[e.Name()] {
+		if e.IsDir() {
 			continue
 		}
 		files = append(files, e)
@@ -170,16 +124,16 @@ func createResourcesFromFS(ctx context.Context, client dynamic.Interface, mapper
 
 	var errs []error
 	for _, f := range files {
-		if err := createResourceFromFS(ctx, client, mapper, f.Name(), embedFS, transformers...); err != nil {
+		if err := createResourceFromFS(ctx, client, mapper, f.Name(), embedFS); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return utilerrors.NewAggregate(errs)
 }
 
-// createResourceFromFS reads a single YAML file (possibly multi-document),
-// applies transformers, and upserts each resource.
-func createResourceFromFS(ctx context.Context, client dynamic.Interface, mapper meta.RESTMapper, filename string, embedFS embed.FS, transformers ...TransformFileFunc) error {
+// createResourceFromFS reads a single YAML file (possibly multi-document)
+// and upserts each resource.
+func createResourceFromFS(ctx context.Context, client dynamic.Interface, mapper meta.RESTMapper, filename string, embedFS embed.FS) error {
 	raw, err := embedFS.ReadFile(filename)
 	if err != nil {
 		return fmt.Errorf("could not read %s: %w", filename, err)
@@ -199,13 +153,6 @@ func createResourceFromFS(ctx context.Context, client dynamic.Interface, mapper 
 		}
 		if len(bytes.TrimSpace(doc)) == 0 {
 			continue
-		}
-
-		for _, transformer := range transformers {
-			doc, err = transformer(doc)
-			if err != nil {
-				return err
-			}
 		}
 
 		if err := upsertResource(ctx, client, mapper, doc); err != nil {

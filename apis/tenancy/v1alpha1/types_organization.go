@@ -34,13 +34,6 @@ const (
 	// WorkspaceCreationAdmin restricts child Workspace creation to Org admins.
 	WorkspaceCreationAdmin = "admin"
 
-	// CatalogEntryCreationMembers lets any Org member publish Org-Private
-	// CatalogEntries.
-	CatalogEntryCreationMembers = "members"
-	// CatalogEntryCreationAdmin restricts Org-Private CatalogEntry publication
-	// to Org admins.
-	CatalogEntryCreationAdmin = "admin"
-
 	// OrganizationConditionReady reports completion of organization and default
 	// workspace provisioning. It is False during bootstrap or soft deletion.
 	OrganizationConditionReady = "Ready"
@@ -64,25 +57,10 @@ const (
 	// root:railgrid:tenants:{org-uuid}:{default-ws-uuid}.
 	OrganizationConditionDefaultWorkspaceReady = "DefaultWorkspaceReady"
 
-	// OrganizationConditionDefaultWorkspaceRailgridBound reports whether
-	// the railgrid APIBinding (core.railgrid.ai) has been written inside the
-	// default child Workspace, with the permission claims railgrid
-	// controllers need. Until this flips True the user can't read or
-	// write Edges / MCPServers / Placements in their default
-	// Workspace.
-	OrganizationConditionDefaultWorkspaceRailgridBound = "DefaultWorkspaceRailgridBound"
-
 	// OrganizationConditionDefaultWorkspaceAdminReady reports whether
-	// the user has been granted cluster-admin (via ClusterRoleBinding
+	// the user has been granted tenant-admin (via ClusterRoleBinding
 	// against their rbacIdentity) inside the default child Workspace.
 	OrganizationConditionDefaultWorkspaceAdminReady = "DefaultWorkspaceAdminReady"
-
-	// OrganizationConditionDefaultWorkspaceMCPServerReady reports
-	// whether the default MCPServer CR has been created inside the
-	// default child Workspace. Surfaces the legacy
-	// CreateTenantWorkspace seeding step at the bootstrap state-machine
-	// level so observers can see when it lands.
-	OrganizationConditionDefaultWorkspaceMCPServerReady = "DefaultWorkspaceMCPServerReady"
 
 	// OrganizationConditionInitialWorkspaceInitialized records completion of
 	// an organization's one-time bootstrap. Later workspace deletion, renaming,
@@ -90,7 +68,7 @@ const (
 	OrganizationConditionInitialWorkspaceInitialized = "InitialWorkspaceInitialized"
 
 	// OrganizationConditionInitialWorkspaceAccessInitialized hands bootstrap
-	// access ownership to membership management, independently of MCP readiness.
+	// access ownership to membership management.
 	OrganizationConditionInitialWorkspaceAccessInitialized = "InitialWorkspaceAccessInitialized"
 
 	// ReasonAwaitingWorkspaceType marks an Organization whose kcp workspace
@@ -98,11 +76,30 @@ const (
 	// not yet registered.
 	ReasonAwaitingWorkspaceType = "AwaitingWorkspaceType"
 
-	// OrganizationConditionDeletionInProgress reports the lifecycle
-	// stage of a soft-deleted Organization (status.deletionRequestedAt
-	// set). The soft-delete reconciler (roadmap step 8) sets this;
-	// the bootstrap controller never touches it.
-	OrganizationConditionDeletionInProgress = "DeletionInProgress"
+	// CleanupFinalizer holds a User or Organization until the hub has removed
+	// what hangs off it: the kcp workspaces, the Memberships and the rows in
+	// members' UserMembershipIndex. Deleting the object starts that cleanup.
+	CleanupFinalizer = "tenants.railgrid.ai/cleanup"
+
+	// CallerRoleAnnotation is set on objects served by the tenancy virtual
+	// workspace: the role ("admin" or "member") the caller holds on that
+	// object. It is computed per request and never stored.
+	CallerRoleAnnotation = "tenants.railgrid.ai/role"
+
+	// InitialWorkspacePendingAnnotation is set to "true" on an Organization
+	// served by the tenancy virtual workspace while its first workspace is
+	// still being prepared. Computed per request and never stored.
+	InitialWorkspacePendingAnnotation = "tenants.railgrid.ai/initial-workspace-pending"
+
+	// RequestIDAnnotation makes creating an Organization safe to retry. A
+	// client sets it to a fresh version 7 UUID; repeating the create with the
+	// same value returns the Organization the first attempt made.
+	RequestIDAnnotation = "tenants.railgrid.ai/request-id"
+
+	// InviteAnnotation, set to "true" on a Membership being created, lets
+	// spec.user name an email address that has no account yet: the account
+	// is created and the person joins on first sign-in.
+	InviteAnnotation = "tenants.railgrid.ai/invite"
 )
 
 // +genclient
@@ -116,10 +113,9 @@ const (
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // Organization is the unit of tenancy in railgrid. An Organization owns a kcp
-// workspace at root:railgrid:tenants:{metadata.name} that holds catalog metadata
-// and membership for its members. All tenant work (APIBindings, edges, MCP
-// instances, …) lives in child Workspaces beneath the Organization, never
-// in the Organization workspace itself.
+// workspace at root:railgrid:tenants:{metadata.name} that holds the membership
+// of its members. All tenant work lives in child Workspaces beneath the
+// Organization, never in the Organization workspace itself.
 //
 // metadata.name is a server-assigned UUID; spec.displayName carries the
 // human-facing label. Two Organizations may share a displayName. See
@@ -167,36 +163,6 @@ type OrganizationSpec struct {
 	// +kubebuilder:default=members
 	// +kubebuilder:validation:Enum=members;admin
 	WorkspaceCreation string `json:"workspaceCreation,omitempty"`
-
-	// CatalogEntryCreation controls who can register an org-owned provider
-	// (POST /api/orgs/{org}/providers, see docs/byo-providers.md):
-	//   admin   — only Org admins may register (default).
-	//   members — any Org Membership may register.
-	//
-	// The default is stricter than WorkspaceCreation's because registration
-	// mints a long-lived cluster-admin credential for the provider workspace
-	// and routes every org user's traffic for that provider name — possibly
-	// shadowing a platform provider — into whichever cluster the registrant
-	// chose. Unset is treated as admin by the hub. Organizations that predate
-	// the admin default carry an explicit "members", written once by the
-	// organization controller and recorded in the
-	// tenants.railgrid.ai/catalog-entry-creation-migrated annotation.
-	//
-	// +optional
-	// +kubebuilder:default=admin
-	// +kubebuilder:validation:Enum=members;admin
-	CatalogEntryCreation string `json:"catalogEntryCreation,omitempty"`
-
-	// Plan names the metering Plan this Organization's Entitlement is on.
-	// Empty (the default) means the hub's default plan, the free one; an
-	// Organization without a plan counts against its admins'
-	// free-organizations cap (docs/organizations.md O-5). Settable only by a
-	// platform admin (PUT /api/admin/organizations/{uuid}/plan); the hub's
-	// metering reconciler keeps the Entitlement's plan in step with it and
-	// preserves any overrides an admin added.
-	//
-	// +optional
-	Plan string `json:"plan,omitempty"`
 }
 
 // OrganizationStatus defines the observed state of an Organization.
@@ -214,15 +180,6 @@ type OrganizationStatus struct {
 	//
 	// +optional
 	WorkspacePath string `json:"workspacePath,omitempty"`
-
-	// DeletionRequestedAt records when a soft-delete was initiated for
-	// this Organization. Per O-13, the cascade controller waits 30 days
-	// from this timestamp before removing child Workspaces, Memberships,
-	// CatalogEntries, and finally the Organization itself. Undelete clears
-	// this field.
-	//
-	// +optional
-	DeletionRequestedAt *metav1.Time `json:"deletionRequestedAt,omitempty"`
 
 	// Conditions describe the current state.
 	//

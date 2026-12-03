@@ -5,45 +5,18 @@ metadata:
   annotations:
     bootstrap.railgrid.ai/create-only: "true"
 spec:
-  # Workspaces ("team" workspaces) hold APIBindings, edges, mcp instances,
-  # and any other tenant work. The ONLY child type they may host is `edge`:
-  # the edge mount reconciler creates an `edge` workspace per kubernetes Edge
-  # so users can navigate into the remote cluster through kcp. Arbitrary
-  # nested team workspaces are still deferred to v2 per
-  # docs/organizations.md §Open questions — capping the allowed child type to
-  # `edge` keeps a tenant kubectl-apply from creating anything else, while an
-  # `edge` workspace itself is an empty, leaf-only mount point (see
-  # workspacetype-edge.yaml). A tenant with cluster-admin in their team
-  # workspace can create an `edge` workspace by hand, but it carries no local
-  # API surface, so the blast radius is a dangling mount, not a usable
-  # workspace tree.
+  # A workspace is where tenant work lives. It is a leaf: it has no children.
   limitAllowedChildren:
-    types:
-    - name: edge
-      path: root:railgrid
-  # workspace workspaces must be children of an `organization` workspace —
-  # they only make sense as a team inside an Org. The kcp WorkspaceType
-  # admission rejects an attempt to create one at any other path.
+    none: true
+  # A workspace only makes sense inside an Organization.
   limitAllowedParents:
     types:
     - name: organization
       path: root:railgrid
   # Deliberately no `extend: universal` and no defaultAPIBindings:
-  #   * Universal would pull tenancy.kcp.io (Workspace/WorkspaceType) and
-  #     topology.kcp.io into the tenant's namespace, letting them spawn
-  #     arbitrary child workspaces and inspect cluster topology — both
-  #     are railgrid-system surfaces, not tenant surfaces.
-  #   * tenants.railgrid.ai (Membership / Organization / User /
-  #     UserMembershipIndex) is also a system primitive: tenants care
-  #     about edges, MCPServers, and Placements, not about org/user
-  #     plumbing. Membership management goes through the portal/hub
-  #     using admin creds, not via the tenant's kubectl.
-  # The trade-off: no `default` namespace is auto-created, so `kubectl
-  # get pods` (without -n) fails with `namespaces "default" not found`.
-  # Only cluster-scoped CRDs from the railgrid APIBinding (Edge / MCPServer /
-  # Placement / VirtualWorkload) are reachable without -n; everything
-  # else needs an explicit namespace the user creates themselves.
-  # The railgrid APIBinding (core.railgrid.ai) is added imperatively by the
-  # organization bootstrap controller (Step G) so the permission claims
-  # for secrets / namespaces / configmaps / serviceaccounts / clusterroles
-  # / clusterrolebindings are accepted at bind time.
+  #   * universal would bring tenancy.kcp.io (Workspace, WorkspaceType) and
+  #     topology.kcp.io into the tenant's reach. Both are platform surfaces.
+  #   * tenants.railgrid.ai (Membership, Organization, User) is platform
+  #     plumbing too; membership is managed through the hub.
+  # Without universal kcp creates no `default` namespace, so the hub creates
+  # it when it provisions the workspace.

@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
+import test from 'node:test'
+import ts from 'typescript'
+
+const source = await readFile(path.join(path.resolve(new URL('.', import.meta.url).pathname), 'tenancyApi.ts'), 'utf8')
+const { outputText } = ts.transpileModule(source.replace(/^import .*$/gm, ''), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+})
+const mod = { exports: {} }
+new Function('module', 'exports', 'TENANCY_API', outputText)(mod, mod.exports, '/services/tenancy')
+const api = mod.exports
+
+const G = 'apis/tenants.railgrid.ai/v1alpha1'
+
+function json(status, body) {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+}
+
+test('scope is part of the path: none, organization, and organization:workspace', () => {
+  assert.equal(api.organizationsURL(), `/services/tenancy/${G}/organizations`)
+  assert.equal(api.organizationsURL('org-a'), `/services/tenancy/${G}/organizations/org-a`)
+  assert.equal(api.workspacesURL('org-a'), `/services/tenancy/clusters/org-a/${G}/workspaces`)
+  assert.equal(api.workspacesURL('org-a', 'ws-a'), `/services/tenancy/clusters/org-a/${G}/workspaces/ws-a`)
+  assert.equal(api.membershipsURL('org-a'), `/services/tenancy/clusters/org-a/${G}/memberships`)
+  assert.equal(api.membershipsURL('org-a', undefined, 'user-abc'), `/services/tenancy/clusters/org-a/${G}/memberships/user-abc`)
+  assert.equal(api.membershipsURL('org-a', 'ws-a'), `/services/tenancy/clusters/org-a:ws-a/${G}/memberships`)
+  assert.equal(api.membershipsURL('org-a', 'ws-a', 'user-abc'), `/services/tenancy/clusters/org-a:ws-a/${G}/memberships/user-abc`)
+  assert.equal(api.selfURL(), `/services/tenancy/${G}/users/me`)
+})
+
+test('names and search text are escaped into one path segment or query value', () => {
+  assert.equal(api.membershipsURL('org-a', undefined, 'a/b?c'), `/services/tenancy/clusters/org-a/${G}/memberships/a%2Fb%3Fc`)
+  assert.equal(api.userSearchURL('alice@example.test'), `/services/tenancy/${G}/users?fieldSelector=search%3Dalice%40example.test`)
+  assert.equal(api.userSearchURL('a&b=c'), `/services/tenancy/${G}/users?fieldSelector=search%3Da%26b%3Dc`)
+})
+
+test('creates post a typed object without a name and carry no tenant headers', () => {
+  const organization = api.createOrganizationRequest('Acme', '0193-request')
+  assert.equal(organization.method, 'POST')
+  assert.deepEqual(organization.headers, { 'Content-Type': 'application/json' })
+  assert.deepEqual(JSON.parse(organization.body), {
+    apiVersion: 'tenants.railgrid.ai/v1alpha1',
+    kind: 'Organization',
+    metadata: { annotations: { 'tenants.railgrid.ai/request-id': '0193-request' } },
+    spec: { displayName: 'Acme' },
+  })
+  assert.deepEqual(JSON.parse(api.createOrganizationRequest('Acme').body).metadata, {},
+    'no request ID means no annotation, and the hub always picks the name')
+
+  assert.deepEqual(JSON.parse(api.createWorkspaceRequest('staging').body), {
+    apiVersion: 'tenants.railgrid.ai/v1alpha1', kind: 'Workspace', metadata: {}, spec: { displayName: 'staging' },
+  })
+  assert.deepEqual(JSON.parse(api.addMemberRequest('a@b.c', 'member').body), {
+    apiVersion: 'tenants.railgrid.ai/v1alpha1', kind: 'Membership', metadata: {}, spec: { user: 'a@b.c', role: 'member' },
+  })
+})
+
+test('changes are JSON merge patches of spec fields', () => {
+  const patch = api.patchSpecRequest({ role: 'admin' })
+  assert.equal(patch.method, 'PATCH')
+  assert.deepEqual(patch.headers, { 'Content-Type': 'application/merge-patch+json' })
+  assert.deepEqual(JSON.parse(patch.body), { spec: { role: 'admin' } })
+})
+
+test('an Organization becomes an organization row', () => {
+  assert.deepEqual(api.organizationRow({
+    kind: 'Organization',
+    apiVersion: 'tenants.railgrid.ai/v1alpha1',
+    metadata: {
+      name: 'org-a',
+      creationTimestamp: '2026-12-03T11:59:59Z',
+      annotations: { 'tenants.railgrid.ai/role': 'admin', 'tenants.railgrid.ai/initial-workspace-pending': 'true' },
+    },
+    spec: { displayName: 'Acme', personal: false, workspaceCreation: 'members' },
+    status: { defaultWorkspace: 'ws-a' },
+  }), {
+    uuid: 'org-a',
+    displayName: 'Acme',
+    personal: false,
+    workspaceCreation: 'members',
+    initialWorkspacePending: true,
+    createdAt: '2026-12-03T11:59:59Z',
+    role: 'admin',
+  })
+})
+
+test('an Organization without annotations is not pending and carries no role', () => {
+  const row = api.organizationRow({ metadata: { name: 'org-a' }, spec: { displayName: 'Mine', personal: true } })
+  assert.equal(row.personal, true)
+  assert.equal(row.initialWorkspacePending, false)
+  assert.equal(row.role, undefined)
+  assert.equal(api.organizationRow({
+    metadata: { name: 'org-a', annotations: { 'tenants.railgrid.ai/role': '' } }, spec: {},
+  }).role, undefined, 'an empty role annotation is no role')
+})
+
+test('a Workspace becomes a workspace row in the organization that was called', () => {
+  assert.deepEqual(api.workspaceRow({
+    kind: 'Workspace',
+    metadata: { name: 'ws-a', creationTimestamp: '2026-12-03T11:59:59Z', annotations: { 'tenants.railgrid.ai/role': 'member' } },
+    spec: { displayName: 'staging' },
+    status: { phase: 'Ready', clusterName: '2r4g6075o2pp5mr3' },
+  }, 'org-a'), {
+    uuid: 'ws-a', orgUUID: 'org-a', displayName: 'staging', clusterName: '2r4g6075o2pp5mr3', role: 'member',
+  })
+})
+
+test('a provisioning Workspace has no clusterName', () => {
+  for (const status of [{ phase: 'Provisioning' }, { phase: 'Provisioning', clusterName: '' }, undefined]) {
+    const row = api.workspaceRow({ metadata: { name: 'ws-a' }, spec: { displayName: 'staging' }, status }, 'org-a')
+    assert.equal(row.clusterName, undefined)
+    assert.equal(row.uuid, 'ws-a')
+  }
+})
+
+test('a Membership becomes a member row in the scope that was called', () => {
+  const object = {
+    kind: 'Membership',
+    metadata: { name: 'user-abc' },
+    spec: { user: 'user-abc', scope: 'workspace', role: 'admin' },
+    status: { email: 'a@b.c', displayName: 'Alice', rbacIdentity: 'railgrid:a@b.c' },
+  }
+  assert.deepEqual(api.memberRow(object, 'org-a', 'ws-a'), {
+    user: 'user-abc', role: 'admin', email: 'a@b.c', userDisplayName: 'Alice', rbacIdentity: 'railgrid:a@b.c',
+    orgUUID: 'org-a', workspaceUUID: 'ws-a',
+  })
+  assert.equal(api.memberRow(object, 'org-a').workspaceUUID, undefined)
+})
+
+test('a Membership without status keeps its name and role', () => {
+  assert.deepEqual(api.memberRow({ metadata: { name: 'user-abc' }, spec: { user: 'user-abc', scope: 'org', role: 'member' } }, 'org-a'), {
+    user: 'user-abc', role: 'member', email: undefined, userDisplayName: undefined, rbacIdentity: undefined,
+    orgUUID: 'org-a', workspaceUUID: undefined,
+  })
+})
+
+test('the User "me" becomes the caller identity', () => {
+  assert.deepEqual(api.selfIdentity({
+    kind: 'User',
+    metadata: { name: 'user-abc' },
+    spec: { email: 'a@b.c', name: 'Alice', rbacIdentity: 'railgrid:a@b.c', defaultCluster: 'x' },
+    status: { personalOrg: 'org-a', defaultWorkspace: 'ws-a' },
+  }), { user: 'user-abc', email: 'a@b.c', displayName: 'Alice', rbacIdentity: 'railgrid:a@b.c' })
+})
+
+test('a found User is added by email, or by RBAC identity without one', () => {
+  assert.deepEqual(api.userSuggestion({ metadata: { name: 'user-abc' }, spec: { email: 'a@b.c', name: 'Alice', rbacIdentity: 'railgrid:a@b.c' } }),
+    { user: 'user-abc', memberId: 'a@b.c', email: 'a@b.c', displayName: 'Alice' })
+  assert.equal(api.userSuggestion({ metadata: { name: 'static-1' }, spec: { email: '', rbacIdentity: 'railgrid:static:02d4b' } }).memberId,
+    'railgrid:static:02d4b')
+})
+
+test('a list response becomes rows, and a list without items is empty', async () => {
+  const rows = await api.listRows(json(200, {
+    kind: 'WorkspaceList',
+    items: [{ metadata: { name: 'ws-a' }, spec: {}, status: { phase: 'Provisioning' } }],
+  }), object => api.workspaceRow(object, 'org-a'))
+  assert.deepEqual(rows.map(row => [row.uuid, row.orgUUID]), [['ws-a', 'org-a']])
+  assert.deepEqual(await api.listRows(json(200, { kind: 'UserList' }), api.userSuggestion), [])
+})
+
+test('a Status failure yields its message and leaves the response readable', async () => {
+  const resp = json(409, {
+    kind: 'Status', status: 'Failure', reason: 'QuotaExceeded', code: 409,
+    message: 'You have reached the limit of 3 organizations.',
+  })
+  assert.equal(await api.statusMessage(resp), 'You have reached the limit of 3 organizations.')
+  assert.equal((await resp.json()).reason, 'QuotaExceeded')
+})
+
+test('a body without a message yields no message instead of throwing', async () => {
+  for (const body of ['', 'not json', 'null', '{"kind":"Status","status":"Success"}']) {
+    assert.equal(await api.statusMessage(new Response(body, { status: 503 })), '')
+  }
+})

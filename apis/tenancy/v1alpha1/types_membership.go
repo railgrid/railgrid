@@ -121,4 +121,17 @@ type MembershipStatus struct {
 	// +patchStrategy=merge
 	// +patchMergeKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type"`
+
+	// Email, DisplayName and RBACIdentity describe the member as a person.
+	// They are filled in by the tenancy virtual workspace when it serves a
+	// Membership, from the member's User, and never stored. RBACIdentity is
+	// the username kcp authenticates the member as: the subject to bind in
+	// workspace RBAC.
+	//
+	// +optional
+	Email string `json:"email,omitempty"`
+	// +optional
+	DisplayName string `json:"displayName,omitempty"`
+	// +optional
+	RBACIdentity string `json:"rbacIdentity,omitempty"`
 }

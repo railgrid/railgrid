@@ -22,12 +22,9 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
-	railgridclient "github.com/railgrid/railgrid/pkg/client"
+	tenancyfake "github.com/railgrid/railgrid/pkg/client/clientset/versioned/fake"
 )
 
 const (
@@ -74,10 +71,7 @@ func TestHasOIDCIdentity(t *testing.T) {
 }
 
 func TestFindUserByOIDCSubject(t *testing.T) {
-	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
-		railgridclient.UserGVR: "UserList",
-	})
-	client := railgridclient.NewFromDynamic(dyn)
+	client := tenancyfake.NewSimpleClientset().TenantsV1alpha1()
 	ctx := context.Background()
 	primary, linked := OIDCSubjectHash(testIssuer, testSub), OIDCSubjectHash(testIssuer, "google-sub")
 	if _, err := client.Users().Create(ctx, &tenancyv1alpha1.User{ObjectMeta: metav1.ObjectMeta{

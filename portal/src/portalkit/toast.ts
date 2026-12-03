@@ -1,7 +1,3 @@
-// CANONICAL SOURCE — provider-sdk/portalkit-vue. Do not edit vendored copies
-// under providers/*/portal/src/portalkit/; edit here and run
-// `make sync-portalkit`.
-//
 // Vue PortalKit toast transport. Vue providers are independently bundled, so
 // their modules cannot share a Vue ref directly. The global layer below owns
 // host arbitration and the live command ledger only; the active ToastHost owns

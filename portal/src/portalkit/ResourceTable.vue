@@ -1,4 +1,3 @@
-<!-- CANONICAL SOURCE — provider-sdk/portalkit-vue. Do not edit vendored copies under providers/*/portal/src/portalkit/; edit here and run `make sync-portalkit`. -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, reactive, ref, useId, watch } from 'vue'
 import { AlertCircle, ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Inbox, Info, MoveHorizontal, MoveLeft, Search, X } from 'lucide-vue-next'
@@ -235,7 +234,7 @@ const filterSignature = computed(() => Object.entries(currentFilters.value)
   .sort(([left], [right]) => left.localeCompare(right))
   .map(([key, value]) => `${key}\u0000${value}`)
   .join('\u0001'))
-// Client-side filtering can walk a complete provider result set. Keep the
+// Client-side filtering can walk a complete result set. Keep the
 // input/filter state responsive and apply the expensive walk after a short
 // quiet period so each keystroke does not synchronously scan every row.
 const deferredQuery = ref(currentQuery.value)

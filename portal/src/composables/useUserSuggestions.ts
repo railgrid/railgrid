@@ -1,4 +1,4 @@
-// useUserSuggestions backs the add-member box with GET /api/users/search.
+// useUserSuggestions backs the add-member box with the tenancy service's user search.
 //
 // The hub rate-limits that endpoint hard per caller (a small burst, then one
 // request every few seconds), so this spends requests carefully:
@@ -14,6 +14,7 @@
 
 import { onBeforeUnmount, ref, watch, type Ref } from 'vue'
 import { authFetch } from '@/auth/session'
+import { listRows, userSearchURL, userSuggestion } from '@/lib/tenancyApi'
 import { authSessionRevision } from '@/auth/token'
 
 export interface UserSuggestion {
@@ -103,15 +104,14 @@ export function useUserSuggestions(query: Ref<string>) {
     timer = setTimeout(async () => {
       if (Date.now() < blockedUntil) return
       try {
-        const resp = await authFetch(`/api/users/search?q=${encodeURIComponent(q)}`)
+        const resp = await authFetch(userSearchURL(q))
         if (resp.status === 429) {
           const seconds = Number(resp.headers.get('Retry-After')) || 6
           blockedUntil = Date.now() + seconds * 1000
           return
         }
         if (!resp.ok) return
-        const data = (await resp.json()) as { items?: UserSuggestion[] }
-        const items = data.items ?? []
+        const items = await listRows(resp, userSuggestion)
         currentCache().set(q, items)
         if (request === latest) suggestions.value = items
       } catch {

@@ -1,19 +1,13 @@
 <!--
-  CANONICAL SOURCE — provider-sdk/portalkit-vue. Do not edit vendored copies
-  under providers/*/portal/src/portalkit/; edit here and run
-  `make sync-portalkit`.
-
   ResourceTimestamp keeps the source value in native time semantics while
   presenting a compact relative label and an accessible exact date disclosure.
 -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ensureRailgridUIStyles } from '../portalkit/styles'
 import ResourceTableActionTooltip from './ResourceTableActionTooltip.vue'
 import { useReactiveTimestampNow } from './timestampClock'
 import { formatFullTimestamp, formatRelativeTimestamp, timestampSortValue } from './timestamp'
 
-ensureRailgridUIStyles()
 
 const props = withDefaults(defineProps<{
   /** Source timestamp, normally an RFC3339/ISO string from the resource API. */

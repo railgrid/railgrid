@@ -107,8 +107,8 @@ function loadDockState(): DockState {
   return { mode: 'left', x: -1, y: -1 }
 }
 
-export function useNavigationDock(sidebarExpanded: Ref<boolean>, reservedRight: Ref<number> = ref(0)): NavigationDock {
-  const viewportWidth = () => Math.max(0, window.innerWidth - reservedRight.value)
+export function useNavigationDock(sidebarExpanded: Ref<boolean>): NavigationDock {
+  const viewportWidth = () => window.innerWidth
   const floatRef = ref<HTMLElement | null>(null)
   const dockedRef = ref<HTMLElement | null>(null)
   const isDragging = ref(false)
@@ -341,7 +341,6 @@ export function useNavigationDock(sidebarExpanded: Ref<boolean>, reservedRight: 
   }
 
   const dockHeight = ref(44)
-  const dockWidth = ref(0)
   let dockResizeObserver: ResizeObserver | null = null
   function observeDock(element: HTMLElement | null): void {
     dockResizeObserver?.disconnect()
@@ -350,7 +349,6 @@ export function useNavigationDock(sidebarExpanded: Ref<boolean>, reservedRight: 
     const measure = () => {
       const rect = element.getBoundingClientRect()
       dockHeight.value = rect.height
-      dockWidth.value = rect.width
     }
     measure()
     dockResizeObserver = new ResizeObserver(measure)
@@ -358,7 +356,6 @@ export function useNavigationDock(sidebarExpanded: Ref<boolean>, reservedRight: 
   }
   watch(dockedRef, observeDock)
   watch(floatRef, observeFloatingDock)
-  watch(reservedRight, scheduleFloatingDockClamp)
 
   // Claimed in setup so this instance is the live inset writer before the
   // outgoing page's deferred onUnmounted release runs (see useLayoutInsets).
@@ -389,8 +386,8 @@ export function useNavigationDock(sidebarExpanded: Ref<boolean>, reservedRight: 
       window.cancelAnimationFrame(clampFrame)
       clampFrame = null
     }
-    // TerminalDock outlives routed layouts. Never carry this page's dock
-    // clearance into standalone shells such as platform admin or login.
+    // The toast host outlives routed layouts. Never carry this page's dock
+    // clearance into standalone shells such as login.
     // The release is a no-op when the next page's AppLayout has already
     // claimed the insets (Vue runs onUnmounted post-flush, after that
     // instance's setup), so a stale reset cannot wipe the live rail width.
@@ -402,12 +399,12 @@ export function useNavigationDock(sidebarExpanded: Ref<boolean>, reservedRight: 
 
   const floatStyle = computed<StyleValue>(() => {
     if (isDragging.value) {
-      return { left: `${dragPos.value.x}px`, top: `${dragPos.value.y}px`, maxWidth: `calc(100vw - ${reservedRight.value}px - 32px)` }
+      return { left: `${dragPos.value.x}px`, top: `${dragPos.value.y}px`, maxWidth: 'calc(100vw - 32px)' }
     }
     if (dockState.value.mode === 'float' && dockState.value.x >= 0) {
-      return { left: `${dockState.value.x}px`, top: `${dockState.value.y}px`, maxWidth: `calc(100vw - ${reservedRight.value}px - 32px)` }
+      return { left: `${dockState.value.x}px`, top: `${dockState.value.y}px`, maxWidth: 'calc(100vw - 32px)' }
     }
-    return { left: `calc((100% - ${reservedRight.value}px) / 2)`, maxWidth: `calc(100vw - ${reservedRight.value}px - 32px)` }
+    return { left: '50%', maxWidth: 'calc(100vw - 32px)' }
   })
 
   const layoutClass = computed(() => {
@@ -427,19 +424,13 @@ export function useNavigationDock(sidebarExpanded: Ref<boolean>, reservedRight: 
     }
   })
 
-  // AppLayout's DOM cannot pass these CSS variables to the app-level terminal
-  // dock, so publish the same reactive inset contract as the former inline
-  // implementation.
+  // AppLayout's DOM cannot pass these CSS variables to app-root chrome, so
+  // publish the same insets through the reactive contract.
   watchEffect(() => {
     layoutInsets.set({
       left: layoutInsetsStyle.value['--app-inset-left'],
-      right: reservedRight.value ? `calc(${layoutInsetsStyle.value['--app-inset-right']} + ${reservedRight.value}px)` : layoutInsetsStyle.value['--app-inset-right'],
+      right: layoutInsetsStyle.value['--app-inset-right'],
       bottom: layoutInsetsStyle.value['--app-inset-bottom'],
-      navigationTop: isHorizontalDock.value && dockState.value.mode === 'top' ? `${dockHeight.value}px` : '0px',
-      navigationRight: layoutInsetsStyle.value['--app-inset-right'],
-      navigationWidth: isVerticalDock.value
-        ? (sidebarExpanded.value ? dockWidth.value : Math.min(dockWidth.value, 56))
-        : 0,
     })
   })
 

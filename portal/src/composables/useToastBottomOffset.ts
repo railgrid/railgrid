@@ -14,23 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-/** The visual gap used by both toast renderers when no chrome is present. */
+/** The visual gap used by the toast renderer when no chrome is present. */
 export const TOAST_EDGE_GAP_PX = 16
-
-/** The rendered height of the minimized TerminalDock header. */
-export const MINIMIZED_TERMINAL_HEIGHT_PX = 44
-
-export interface ToastBottomOffsetInput {
-  /** The bottom inset published by the active navigation dock. */
-  navigationBottom: string
-  /** Whether the TerminalDock is currently mounted and exposed. */
-  terminalVisible: boolean
-  /** Session count gates the TerminalDock's v-if. */
-  terminalSessionCount: number
-  terminalHeight: number
-  terminalMinimized: boolean
-  terminalFullscreen: boolean
-}
 
 /**
  * Convert the layout-inset contract to pixels. The navigation composable
@@ -44,23 +29,7 @@ export function parsePixelLength(value: string): number {
   return Number.isFinite(parsed) ? Math.max(0, parsed) : 0
 }
 
-/**
- * Compute the root toast clearance from the active shell chrome.
- *
- * A fullscreen terminal is an overlay that reaches the viewport bottom, so
- * there is no useful empty strip in which to park a toast. Keep the normal
- * edge gap (and any bottom navigation inset) in that mode; the toast layer is
- * intentionally above the terminal's z-index and remains reachable.
- */
-export function toastBottomOffsetPx(input: ToastBottomOffsetInput): number {
-  const navigationBottom = parsePixelLength(input.navigationBottom)
-  const hasTerminal = input.terminalVisible && input.terminalSessionCount > 0
-  if (!hasTerminal || input.terminalFullscreen) {
-    return navigationBottom + TOAST_EDGE_GAP_PX
-  }
-
-  const terminalHeight = input.terminalMinimized
-    ? MINIMIZED_TERMINAL_HEIGHT_PX
-    : Number.isFinite(input.terminalHeight) ? Math.max(0, input.terminalHeight) : 0
-  return navigationBottom + terminalHeight + TOAST_EDGE_GAP_PX
+/** Compute the root toast clearance from the bottom navigation inset. */
+export function toastBottomOffsetPx(navigationBottom: string): number {
+  return parsePixelLength(navigationBottom) + TOAST_EDGE_GAP_PX
 }

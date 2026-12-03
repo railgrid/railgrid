@@ -26,7 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
-	railgridclient "github.com/railgrid/railgrid/pkg/client"
+	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
 )
 
 const (
@@ -74,7 +74,7 @@ func HasOIDCIdentity(user *tenancyv1alpha1.User) bool {
 // FindUserByOIDCSubject returns the User bound to the identity with the given
 // OIDCSubjectHash, as its primary identity or as a linked one, or nil when no
 // User is bound to it.
-func FindUserByOIDCSubject(ctx context.Context, client *railgridclient.Client, subjectHash string) (*tenancyv1alpha1.User, error) {
+func FindUserByOIDCSubject(ctx context.Context, client tenancyclient.TenantsV1alpha1Interface, subjectHash string) (*tenancyv1alpha1.User, error) {
 	for _, selector := range []string{
 		LabelSubject + "=" + subjectHash,
 		LinkedIdentityLabel(subjectHash),

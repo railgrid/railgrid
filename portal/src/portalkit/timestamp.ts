@@ -1,7 +1,3 @@
-// CANONICAL SOURCE — provider-sdk/portalkit-vue. Do not edit vendored copies
-// under providers/*/portal/src/portalkit/; edit here and run
-// `make sync-portalkit`.
-
 const RELATIVE_UNITS: readonly [Intl.RelativeTimeFormatUnit, number][] = [
   ['year', 60 * 60 * 24 * 365],
   ['month', 60 * 60 * 24 * 30],

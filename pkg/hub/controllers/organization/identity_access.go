@@ -62,7 +62,7 @@ func (r *Reconciler) reconcileIdentityAccess(ctx context.Context, user *tenancyv
 		return nil
 	}
 	for _, entry := range index.Spec.Entries {
-		if entry.SoftDeletedAt != nil || (entry.Role != tenancyv1alpha1.MembershipRoleAdmin && entry.Role != tenancyv1alpha1.MembershipRoleMember) {
+		if entry.Role != tenancyv1alpha1.MembershipRoleAdmin && entry.Role != tenancyv1alpha1.MembershipRoleMember {
 			continue
 		}
 		var org tenancyv1alpha1.Organization
@@ -72,7 +72,7 @@ func (r *Reconciler) reconcileIdentityAccess(ctx context.Context, user *tenancyv
 			}
 			return err
 		}
-		if org.Status.DeletionRequestedAt != nil || !org.DeletionTimestamp.IsZero() {
+		if !org.DeletionTimestamp.IsZero() {
 			continue
 		}
 		if entry.WorkspaceUUID != "" {
@@ -84,7 +84,7 @@ func (r *Reconciler) reconcileIdentityAccess(ctx context.Context, user *tenancyv
 		if entry.Role != tenancyv1alpha1.MembershipRoleAdmin {
 			continue
 		}
-		workspaces, err := r.provisioner.ListChildTeamWorkspaces(ctx, entry.OrgUUID)
+		workspaces, err := r.provisioner.ListChildWorkspaces(ctx, entry.OrgUUID)
 		if err != nil {
 			return err
 		}

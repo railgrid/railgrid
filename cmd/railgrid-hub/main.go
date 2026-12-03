@@ -51,63 +51,30 @@ func main() {
 	}
 
 	cmd.Flags().StringVar(&opts.DataDir, "data-dir", opts.DataDir, "Data directory for state")
-	cmd.Flags().StringVar(&opts.ListenAddr, "listen-addr", opts.ListenAddr, "Address to listen on")
+	cmd.Flags().StringVar(&opts.ListenAddr, "listen-addr", opts.ListenAddr, "Address the hub listens on. It is a backend: kcp is the public entry point and forwards the hub's /services paths here through its proxy mappings")
+	cmd.Flags().StringVar(&opts.BackendURL, "backend-url", "", "Address kcp uses to reach --listen-addr (default: derived from --listen-addr, on loopback when it names no host)")
 	cmd.Flags().StringVar(&opts.MetricsListenAddr, "metrics-listen-addr", opts.MetricsListenAddr, "Address of the plain-HTTP Prometheus /metrics listener (controller-runtime reconcile and client metrics, Go runtime); empty disables it")
-	cmd.Flags().StringVar(&opts.Kubeconfig, "kubeconfig", "", "Kubeconfig for hub cluster")
-	cmd.Flags().StringVar(&opts.ExternalKCPKubeconfig, "external-kcp-kubeconfig", "", "Kubeconfig for external kcp (empty for embedded)")
+	cmd.Flags().StringVar(&opts.ExternalKCPKubeconfig, "external-kcp-kubeconfig", "", "Admin kubeconfig for an external kcp. The hub needs kcp: set this or --embedded-kcp")
 	cmd.Flags().StringVar(&opts.IDPIssuerURL, "idp-issuer-url", "", "OIDC identity provider issuer URL")
 	cmd.Flags().StringVar(&opts.IDPBrowserAuthURL, "idp-browser-auth-url", "", "Optional public OIDC authorization endpoint for browser redirects (token exchange and issuer validation still use --idp-issuer-url)")
 	cmd.Flags().BoolVar(&opts.DisableTokenLogin, "disable-token-login", false, "Disable the interactive static-token login (endpoint + portal form); static bearer tokens still authenticate API calls")
 	cmd.Flags().StringVar(&opts.IDPClientID, "idp-client-id", "railgrid", "OIDC identity provider client ID")
 	cmd.Flags().StringSliceVar(&opts.IDPLinkVerifiedEmailIssuers, "idp-link-verified-email-issuers", nil, "OIDC issuers (comma-separated or repeated) whose not-yet-known identities are linked onto the single existing User with the same email on first sign-in, provided the ID token has email_verified=true. Keeps accounts across an IdP or Dex-connector change. Listing an issuer trusts it to verify email ownership for every connector it fronts. Empty (default): an unknown identity always gets a new User.")
 	cmd.Flags().StringVar(&opts.IDPCAFile, "idp-ca-file", "", "PEM-encoded CA bundle for verifying the IdP's TLS cert (required for self-signed/private CAs)")
-	cmd.Flags().StringVar(&opts.ProviderCAFile, "provider-ca-file", "", "PEM CA bundle embedded in provider kubeconfigs for the Hub origin (empty uses system trust)")
 	cmd.Flags().StringVar(&opts.ServingCertFile, "serving-cert-file", "", "TLS certificate file for HTTPS serving")
 	cmd.Flags().StringVar(&opts.ServingKeyFile, "serving-key-file", "", "TLS key file for HTTPS serving")
-	cmd.Flags().StringVar(&opts.ProviderRelayURL, "provider-relay-url", "", "Dedicated HTTPS origin external kcp shards use for org-provider verbs")
-	cmd.Flags().StringVar(&opts.ProviderRelayListenAddr, "provider-relay-listen-addr", "", "Dedicated mTLS listener for org-provider verbs (for example :9444)")
-	cmd.Flags().StringVar(&opts.ProviderRelayCertFile, "provider-relay-cert-file", "", "TLS serving certificate for the shard-only provider relay")
-	cmd.Flags().StringVar(&opts.ProviderRelayKeyFile, "provider-relay-key-file", "", "TLS serving key for the shard-only provider relay")
-	cmd.Flags().StringVar(&opts.ProviderRelayClientCAFile, "provider-relay-client-ca-file", "", "CA bundle authenticating kcp shard client certificates")
-	cmd.Flags().StringSliceVar(&opts.ProviderRelayAllowedNames, "provider-relay-allowed-names", nil, "Exact allowed common names of kcp shard client certificates")
-	cmd.Flags().StringVar(&opts.HubExternalURL, "hub-external-url", opts.HubExternalURL, "External URL of this hub (for kubeconfig generation)")
-	cmd.Flags().StringVar(&opts.HubInternalURL, "hub-internal-url", "", "Address in-cluster components use to reach this hub instead of --hub-external-url; baked into minted provider kubeconfigs (default: --hub-external-url). Set to the hub's in-cluster Service so provider→hub traffic never leaves the cluster, e.g. https://railgrid-railgrid-hub.railgrid.svc.cluster.local:9443.")
+	cmd.Flags().StringVar(&opts.ExternalURL, "external-url", opts.ExternalURL, "Public address of the platform: kcp's, or its front-proxy's. The identity provider redirects back to it and login kubeconfigs point at it")
 	cmd.Flags().BoolVar(&opts.DevMode, "dev-mode", false, "Enable dev mode (skip TLS verification for OIDC)")
 	cmd.Flags().StringSliceVar(&opts.StaticAuthTokens, "static-auth-token", nil, "Static bearer tokens for access (can be specified multiple times)")
-	cmd.Flags().StringSliceVar(&opts.TrustedProxyCIDRs, "trusted-proxy-cidrs", nil, "CIDRs of the reverse proxies fronting this hub (comma-separated or repeated, e.g. 10.0.0.0/8,fd00::/8). Only a connection from inside these ranges has its X-Forwarded-For believed when the hub keys its pre-auth rate limits on the client address; unset, proxy headers are ignored and a hub behind a proxy throttles every client as the proxy's one address. REQUIRED when the hub is behind an ingress, load balancer or CDN; never include ranges clients connect from.")
-	cmd.Flags().StringSliceVar(&opts.AdminUsers, "admin-users", nil, "Platform-admin identities (User name, email, or rbacIdentity) allowed to reach /api/admin/* and the portal /bonkers area. Empty disables the admin surface.")
-	cmd.Flags().StringVar(&opts.ProviderDelegatedTokens, "provider-delegated-tokens", opts.ProviderDelegatedTokens,
-		"Which providers receive a short-lived workspace-scoped ServiceAccount token instead of the caller's own bearer on the hub's backend proxy (/services/providers/{name}/*: MCP, browser OAuth, webhooks; data-plane verbs are kcp custom subresources under /clusters/{id} and never carry this token): "+
-			"off (platform providers get the caller's bearer; org-owned providers are always delegated), "+
-			"platform (also platform providers, except --provider-delegated-tokens-exclude), or all (every platform provider). "+
-			"Default off for this release; the next release defaults to platform.")
-	cmd.Flags().StringSliceVar(&opts.ProviderDelegatedTokensExclude, "provider-delegated-tokens-exclude", opts.ProviderDelegatedTokensExclude,
-		"Platform providers that keep receiving the caller's bearer under --provider-delegated-tokens=platform (comma-separated or repeat).")
-	cmd.Flags().BoolVar(&opts.ProviderHubAccessPlatformDefault, "provider-hub-access-platform-default", opts.ProviderHubAccessPlatformDefault,
-		"Let platform providers use the hub capabilities they declare (spec.hub.access) in workspaces where no one has accepted or declined them yet. "+
-			"Org-owned providers always need an explicit acceptance. Set false to require acceptance for every provider.")
+	cmd.Flags().StringSliceVar(&opts.TrustedProxyCIDRs, "trusted-proxy-cidrs", nil, "CIDRs of the reverse proxies requests reach the hub through (comma-separated or repeated): kcp or its front-proxy, and whatever fronts that. Only a connection from inside these ranges has its X-Forwarded-For believed when the hub keys its pre-auth rate limits on the client address; unset, every client is throttled as kcp's one address. Loopback is trusted automatically with --embedded-kcp. Never include ranges clients connect from.")
 
 	cmd.Flags().Int32Var(&opts.DefaultOrgsPerUser, "default-orgs-per-user", opts.DefaultOrgsPerUser,
 		"How many organizations one user may create; personal organizations do not count, and a platform admin can override it per user in User.spec.quota. Must be positive.")
-	cmd.Flags().Int32Var(&opts.FreeOrgsPerUser, "free-orgs-per-user", opts.FreeOrgsPerUser,
-		"How many organizations on the default (free) metering plan one user may administer at once; creating another needs a plan on one of them. "+
-			"Personal organizations do not count, a platform admin can override it per user in User.spec.quota, and it applies only while a metering deployment is discovered in --metering-workspace. Zero forbids free organizations beyond the personal one.")
-	cmd.Flags().DurationVar(&opts.SoftDeleteGracePeriod, "soft-delete-grace-period", opts.SoftDeleteGracePeriod,
-		"How long a soft-deleted user, organization or workspace stays recoverable before the hub cascades it away (Go duration, e.g. 720h, 72h). "+
-			"One window for every kind; the undelete endpoints refuse a restore once it has elapsed. Must be positive.")
-	cmd.Flags().BoolVar(&opts.ProviderWorkspaceClusterAdmin, "provider-workspace-cluster-admin", opts.ProviderWorkspaceClusterAdmin,
-		"Bind each provider's ServiceAccount to cluster-admin inside its own provider workspace. "+
-			"False binds the narrower generated railgrid:provider ClusterRole instead. Default true for this release so "+
-			"operators can stage the change; the next release defaults to false. Changing it replaces the existing binding.")
-	cmd.Flags().StringVar(&opts.PortalDevURL, "portal-dev-url", "", "Reverse-proxy /ui/* to this URL (e.g. http://localhost:3000 for Vite dev server); takes precedence over embedded portal dist")
+	cmd.Flags().StringVar(&opts.PortalDevURL, "portal-dev-url", "", "Proxy the portal (/services/portal) to this URL (e.g. http://localhost:3000 for the Vite dev server); takes precedence over the embedded portal build")
 	cmd.Flags().StringSliceVar(&opts.PortalFrameSources, "portal-frame-source", nil, "Additional CSP frame-src source expressions allowed by the portal, e.g. https://*.preview.example.com")
-	cmd.Flags().BoolVar(&opts.Telemetry, "telemetry", opts.Telemetry, "Anonymous telemetry: console page and click events relayed by the hub, and a daily instance report. A released hub sends both to Railgrid by default; false sends nothing anywhere. See docs/telemetry.md")
-	cmd.Flags().BoolVar(&opts.TelemetryInstanceReport, "telemetry-instance-report", opts.TelemetryInstanceReport, "Send Railgrid one anonymous report a day (random instance ID, hub version, size classes). False turns only this off; --telemetry=false turns it off with everything else")
-	cmd.Flags().StringVar(&opts.TelemetryURL, "telemetry-url", "", "Send the console's page and click events to your own Umami instance at this base URL instead of Railgrid's. Empty (default) uses the built-in anonymous destination. See docs/telemetry.md")
-	cmd.Flags().StringVar(&opts.TelemetryWebsiteID, "telemetry-website-id", "", "Umami website ID the console's events are recorded under; required with --telemetry-url")
 
 	// Embedded kcp flags
-	cmd.Flags().BoolVar(&opts.EmbeddedKCP, "embedded-kcp", opts.EmbeddedKCP, "Enable embedded kcp server (runs kcp in-process)")
+	cmd.Flags().BoolVar(&opts.EmbeddedKCP, "embedded-kcp", opts.EmbeddedKCP, "Run kcp in-process. The hub needs kcp: set this or --external-kcp-kubeconfig")
 	cmd.Flags().StringVar(&opts.KCPRootDir, "kcp-root-dir", "", "Root directory for embedded kcp data (default: <data-dir>/kcp)")
 	cmd.Flags().IntVar(&opts.KCPEtcdClientPort, "kcp-etcd-client-port", 0, "Embedded etcd client port (default: 2379)")
 	cmd.Flags().IntVar(&opts.KCPEtcdPeerPort, "kcp-etcd-peer-port", 0, "Embedded etcd peer port (default: 2380)")
@@ -118,13 +85,24 @@ func main() {
 	cmd.Flags().StringVar(&opts.KCPBatteriesInclude, "kcp-batteries-include", opts.KCPBatteriesInclude, "Comma-separated list of kcp batteries to include")
 	cmd.Flags().StringVar(&opts.KCPTLSCertFile, "kcp-tls-cert-file", "", "TLS certificate file for embedded kcp API server")
 	cmd.Flags().StringVar(&opts.KCPTLSKeyFile, "kcp-tls-key-file", "", "TLS key file for embedded kcp API server")
-	cmd.Flags().StringVar(&opts.KCPAdmissionConfigFile, "kcp-admission-config-file", "", "AdmissionConfiguration file for the embedded kcp shard (kcp's --admission-control-config-file); carries the apis.kcp.io/GlobalValidatingWebhook section that wires the metering provider's enforcement webhook into every workspace")
-	cmd.Flags().StringVar(&opts.KCPAuditPolicyFile, "kcp-audit-policy-file", "", "Audit policy file for the embedded kcp shard (kcp's --audit-policy-file); set together with --kcp-audit-webhook-config-file")
-	cmd.Flags().StringVar(&opts.KCPAuditWebhookConfigFile, "kcp-audit-webhook-config-file", "", "Audit webhook kubeconfig for the embedded kcp shard (kcp's --audit-webhook-config-file, batch mode); the metering audit sink")
-	cmd.Flags().StringVar(&opts.MeteringWorkspace, "metering-workspace", "root:railgrid:system:metering", "kcp workspace the contrib-metering deployment owns; the hub discovers metering from the endpoints it publishes there and surfaces it in the admin area. Empty disables discovery.")
-	cmd.Flags().StringVar(&opts.MeteringDefaultPlan, "metering-default-plan", "free", "Metering Plan every organization is placed on when its Entitlement is first created; never changed by the hub afterwards")
 
-	cmd.AddCommand(newAppIdentityKeyRotationCommand())
+	cmd.AddCommand(&cobra.Command{
+		Use:   "mappings",
+		Short: "Print the kcp proxy mappings that mount the hub's virtual workspaces",
+		Long: "Print the path mappings, in kcp's --mapping-file / --miniproxy-mapping-file format, that make kcp forward the hub's /services paths to it. " +
+			"Give --backend-url, or --listen-addr to derive it. For a front-proxy, add its proxy_client_cert / proxy_client_key and backend_server_ca to each entry.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			out, err := opts.Mappings()
+			if err != nil {
+				return err
+			}
+			_, err = os.Stdout.Write(out)
+			return err
+		},
+	})
+	cmd.PersistentFlags().AddFlag(cmd.Flags().Lookup("backend-url"))
+	cmd.PersistentFlags().AddFlag(cmd.Flags().Lookup("listen-addr"))
 
 	// Add klog flags (provides -v for log verbosity, shared with embedded kcp)
 	goFlags := flag.NewFlagSet("", flag.ContinueOnError)

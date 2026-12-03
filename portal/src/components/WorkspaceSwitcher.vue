@@ -30,7 +30,7 @@ import {
   Plus,
 } from 'lucide-vue-next'
 import { useAnchoredPopover } from '@/composables/useAnchoredPopover'
-import { isWorkspaceAvailable, isWorkspaceUsable, useTenantStore, type WorkspaceRow } from '@/stores/tenant'
+import { isWorkspaceUsable, useTenantStore, type WorkspaceRow } from '@/stores/tenant'
 import CreateWorkspaceDialog from './CreateWorkspaceDialog.vue'
 
 const props = withDefaults(defineProps<{
@@ -51,18 +51,15 @@ const listboxId = useId()
 const createOpen = ref(false)
 const canCreateWorkspace = computed(() => {
   const org = tenant.activeOrg
-  return orgLoadState.value === 'ready' && !orgError.value && !!org && !org.deletionRequestedAt &&
+  return orgLoadState.value === 'ready' && !orgError.value && !!org &&
     (org.role === 'admin' || org.workspaceCreation === 'members')
 })
 const { open, triggerRef, panelRef, panelStyle, close, toggle } = useAnchoredPopover({ width: 344 })
 
 type WorkspaceStatus = 'Ready' | 'Pending' | 'Unverified'
 
-const cachedWorkspaces = computed(() =>
-  tenant.orgUUID ? tenant.workspacesByOrg[tenant.orgUUID] ?? [] : [],
-)
 const workspaces = computed(() =>
-  cachedWorkspaces.value.filter(isWorkspaceAvailable),
+  tenant.orgUUID ? tenant.workspacesByOrg[tenant.orgUUID] ?? [] : [],
 )
 const showWorkspaceSearch = computed(() => workspaces.value.length > WORKSPACE_SEARCH_THRESHOLD)
 const orgLoadState = computed(() => tenant.orgLoadState)

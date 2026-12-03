@@ -34,7 +34,7 @@ func newCRBClient(t *testing.T) dynamic.Interface {
 	return fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		clusterRoleBindingGVR: "ClusterRoleBindingList",
 		apiBindingGVR:         "APIBindingList",
-		tenantAdminRoleGVR:    "ClusterRoleList",
+		clusterRoleGVR:        "ClusterRoleList",
 	})
 }
 
@@ -83,36 +83,6 @@ func TestEnsureWorkspaceAdmin_GrantsAreAdditive(t *testing.T) {
 	}
 	if userAdminCRBName("railgrid:alice@example.com") == userAdminCRBName("railgrid:bob@example.com") {
 		t.Error("per-user binding names collide")
-	}
-}
-
-func TestEnsureWorkspaceAdmin_MigratesLegacySharedBinding(t *testing.T) {
-	c := newCRBClient(t)
-	ctx := context.Background()
-	legacy := &unstructured.Unstructured{Object: map[string]interface{}{
-		"apiVersion": "rbac.authorization.k8s.io/v1",
-		"kind":       "ClusterRoleBinding",
-		"metadata":   map[string]interface{}{"name": legacyWorkspaceAdminCRB},
-		"roleRef":    map[string]interface{}{"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "cluster-admin"},
-		"subjects": []interface{}{
-			map[string]interface{}{"apiGroup": "rbac.authorization.k8s.io", "kind": "User", "name": "railgrid:carol@example.com"},
-		},
-	}}
-	if _, err := c.Resource(clusterRoleBindingGVR).Create(ctx, legacy, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("seed legacy: %v", err)
-	}
-	if err := ensureWorkspaceAdmin(ctx, c, "railgrid:dave@example.com"); err != nil {
-		t.Fatalf("ensure: %v", err)
-	}
-	// carol, who only held access through the shared binding, keeps it.
-	if got := crbSubjects(t, c, userAdminCRBName("railgrid:carol@example.com")); len(got) != 1 || got[0] != "railgrid:carol@example.com" {
-		t.Errorf("carol not migrated: %v", got)
-	}
-	if got := crbSubjects(t, c, userAdminCRBName("railgrid:dave@example.com")); len(got) != 1 || got[0] != "railgrid:dave@example.com" {
-		t.Errorf("dave not granted: %v", got)
-	}
-	if !crbMissing(t, c, legacyWorkspaceAdminCRB) {
-		t.Error("legacy shared binding still present")
 	}
 }
 

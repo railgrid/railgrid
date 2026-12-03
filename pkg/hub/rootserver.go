@@ -1,0 +1,183 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package hub
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	openapinamer "k8s.io/apiserver/pkg/endpoints/openapi"
+
+	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/openapi"
+
+	frameworkoptions "github.com/kcp-dev/virtual-workspace-framework/pkg/options"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/runtime/serializer"
+	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apiserver/pkg/apis/apiserver"
+	"k8s.io/apiserver/pkg/authentication/authenticator"
+	"k8s.io/apiserver/pkg/authentication/authenticatorfactory"
+	"k8s.io/apiserver/pkg/authentication/user"
+	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
+	genericapiserver "k8s.io/apiserver/pkg/server"
+	genericfilters "k8s.io/apiserver/pkg/server/filters"
+	genericoptions "k8s.io/apiserver/pkg/server/options"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/portal"
+)
+
+// requestTimeout bounds one request. It is above the Kubernetes default of a
+// minute because creating an organization and the first login wait for the
+// bootstrap controller.
+const requestTimeout = 2 * time.Minute
+
+// runRootAPIServer serves the virtual workspaces from a kcp virtual-workspace
+// root API server on Options.ListenAddr until ctx ends. kcpConfig is used to
+// ask kcp who a caller is.
+func (s *Server) runRootAPIServer(ctx context.Context, kcpConfig *rest.Config, virtualWorkspaces []rootapiserver.NamedVirtualWorkspace) error {
+	scheme := runtime.NewScheme()
+	metav1.AddToGroupVersion(scheme, schema.GroupVersion{Group: "", Version: "v1"})
+	recommended := genericapiserver.NewRecommendedConfig(serializer.NewCodecFactory(scheme))
+	recommended.RequestTimeout = requestTimeout
+
+	// An API server will not install a resource group without OpenAPI models
+	// for its kinds. The resource-style virtual workspaces inherit this.
+	if err := tenancyv1alpha1.AddToScheme(scheme); err != nil {
+		return err
+	}
+	namer := openapinamer.NewDefinitionNamer(scheme)
+	recommended.OpenAPIConfig = genericapiserver.DefaultOpenAPIConfig(openapi.GetOpenAPIDefinitions, namer)
+	recommended.OpenAPIConfig.Info.Title = "Railgrid"
+	recommended.OpenAPIV3Config = genericapiserver.DefaultOpenAPIV3Config(openapi.GetOpenAPIDefinitions, namer)
+	recommended.OpenAPIV3Config.Info.Title = "Railgrid"
+
+	serving, err := s.secureServingOptions()
+	if err != nil {
+		return err
+	}
+	if err := serving.ApplyTo(&recommended.SecureServing, &recommended.LoopbackClientConfig); err != nil {
+		return fmt.Errorf("configuring serving: %w", err)
+	}
+
+	recommended.Authentication.Authenticator, err = requestAuthenticator(kcpConfig)
+	if err != nil {
+		return err
+	}
+	// The console's dev server keeps a WebSocket open for hot reload.
+	watches := genericfilters.BasicLongRunningRequestCheck(sets.NewString("watch"), sets.NewString())
+	recommended.LongRunningFunc = func(r *http.Request, info *genericapirequest.RequestInfo) bool {
+		return watches(r, info) || (builder.HasPathPrefix(r.URL.Path, portal.PathPrefix) && r.Header.Get("Upgrade") != "")
+	}
+
+	config, err := rootapiserver.NewConfig(recommended)
+	if err != nil {
+		return err
+	}
+	registered := func() []rootapiserver.NamedVirtualWorkspace { return config.Extra.VirtualWorkspaces }
+	if err := frameworkoptions.NewAuthorization().ApplyTo(&recommended.Config, registered); err != nil {
+		return err
+	}
+	if err := frameworkoptions.NewAdmission().ApplyTo(&recommended.Config, registered); err != nil {
+		return err
+	}
+	config.Extra.VirtualWorkspaces = virtualWorkspaces
+
+	server, err := rootapiserver.NewServer(config.Complete(), genericapiserver.NewEmptyDelegate())
+	if err != nil {
+		return fmt.Errorf("creating the virtual workspace root API server: %w", err)
+	}
+	return server.GenericAPIServer.PrepareRun().RunWithContext(ctx)
+}
+
+// secureServingOptions turns Options.ListenAddr and the serving certificate
+// flags into the root API server's listener. Without a certificate it serves
+// a self-signed one kept under the data directory: kcp's built-in proxy does
+// not verify its backends, and a front-proxy deployment configures a real one.
+func (s *Server) secureServingOptions() (*genericoptions.SecureServingOptionsWithLoopback, error) {
+	host, portText, err := net.SplitHostPort(s.opts.ListenAddr)
+	if err != nil {
+		return nil, fmt.Errorf("--listen-addr %q: %w", s.opts.ListenAddr, err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		return nil, fmt.Errorf("--listen-addr %q: %w", s.opts.ListenAddr, err)
+	}
+	serving := genericoptions.NewSecureServingOptions().WithLoopback()
+	serving.BindPort = port
+	if host != "" {
+		serving.BindAddress = net.ParseIP(host)
+		if serving.BindAddress == nil {
+			return nil, fmt.Errorf("--listen-addr %q: host must be an IP address", s.opts.ListenAddr)
+		}
+	}
+	if s.opts.ServingCertFile != "" && s.opts.ServingKeyFile != "" {
+		serving.ServerCert.CertKey.CertFile = s.opts.ServingCertFile
+		serving.ServerCert.CertKey.KeyFile = s.opts.ServingKeyFile
+		return serving, nil
+	}
+	serving.ServerCert.CertDirectory = filepath.Join(s.opts.DataDir, "serving-certs")
+	serving.ServerCert.PairName = "railgrid-hub"
+	if err := serving.MaybeDefaultWithSelfSignedCerts("localhost", nil, []net.IP{net.ParseIP("127.0.0.1")}); err != nil {
+		return nil, fmt.Errorf("creating a self-signed serving certificate: %w", err)
+	}
+	return serving, nil
+}
+
+// requestAuthenticator identifies callers by asking kcp: a bearer token is
+// checked with a TokenReview, so the hub accepts exactly the credentials kcp
+// does and holds none of its own. A request without a credential is anonymous.
+//
+// The authentication and portal virtual workspaces are for people who have no
+// credential yet, so a token sent to them is not checked at all. That keeps
+// the static-token login behind its own rate limiter instead of turning every
+// guess into a TokenReview.
+func requestAuthenticator(kcpConfig *rest.Config) (authenticator.Request, error) {
+	client, err := kubernetes.NewForConfig(kcpConfig)
+	if err != nil {
+		return nil, fmt.Errorf("creating the kcp token review client: %w", err)
+	}
+	delegating, _, err := authenticatorfactory.DelegatingAuthenticatorConfig{
+		Anonymous:                &apiserver.AnonymousAuthConfig{Enabled: true},
+		TokenAccessReviewClient:  client.AuthenticationV1(),
+		TokenAccessReviewTimeout: 10 * time.Second,
+		WebhookRetryBackoff:      genericoptions.DefaultAuthWebhookRetryBackoff(),
+		CacheTTL:                 10 * time.Second,
+	}.New()
+	if err != nil {
+		return nil, fmt.Errorf("creating the request authenticator: %w", err)
+	}
+	anonymous := &authenticator.Response{User: &user.DefaultInfo{Name: user.Anonymous, Groups: []string{user.AllUnauthenticated}}}
+	return authenticator.RequestFunc(func(r *http.Request) (*authenticator.Response, bool, error) {
+		if builder.HasPathPrefix(r.URL.Path, authentication.PathPrefix) || builder.HasPathPrefix(r.URL.Path, portal.PathPrefix) {
+			return anonymous, true, nil
+		}
+		return delegating.AuthenticateRequest(r)
+	}), nil
+}

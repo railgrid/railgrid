@@ -84,29 +84,3 @@ func TestWaitForWorkspaceReadyAcceptsLiveWorkspace(t *testing.T) {
 		t.Fatalf("a live Ready workspace was not accepted: %v", err)
 	}
 }
-
-func TestWaitForWorkspaceGone(t *testing.T) {
-	t.Run("returns once the workspace is absent", func(t *testing.T) {
-		client := workspaceClient(t)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-
-		if err := waitForWorkspaceGone(ctx, client, "infrastructure", 3*time.Second); err != nil {
-			t.Fatalf("absent workspace not reported gone: %v", err)
-		}
-	})
-
-	t.Run("keeps waiting while it lingers", func(t *testing.T) {
-		client := workspaceClient(t)
-		seed(t, client, workspaceObj("infrastructure", "Ready", true))
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-
-		// Must time out rather than return success: returning early would put
-		// the caller straight back into the AlreadyExists-then-forbidden path
-		// this exists to avoid.
-		if err := waitForWorkspaceGone(ctx, client, "infrastructure", time.Second); err == nil {
-			t.Fatal("a lingering workspace was reported gone")
-		}
-	})
-}

@@ -1,14 +1,7 @@
-<!--
-  CANONICAL SOURCE — provider-sdk/portalkit-vue. Do not edit vendored copies
-  under providers/*/portal/src/portalkit/; edit here and run
-  `make sync-portalkit`.
--->
 <script setup lang="ts">
 import { ArrowRight, Check, CircleDot } from 'lucide-vue-next'
 import { computed, useId } from 'vue'
-import { ensureRailgridUIStyles } from '../portalkit/styles'
 
-ensureRailgridUIStyles()
 
 export interface FirstRunStep {
   label: string

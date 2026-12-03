@@ -91,7 +91,7 @@ const memberFilters: TableFilterDefinition[] = [{
 }]
 
 // ResourceTable intentionally accepts record-shaped rows so it can remain a
-// reusable table for every provider. Copy the typed store rows at this
+// reusable table. Copy the typed store rows at this
 // boundary; the parent still owns the canonical MemberRow values and all
 // mutations continue to use the original user key.
 const memberRows = computed<Record<string, unknown>[]>(() =>

@@ -22,10 +22,9 @@ limitations under the License.
 // dependency kcp — no host-cluster ServiceAccount or RBAC is required, and the
 // hub works unchanged when it runs outside Kubernetes.
 //
-// Only *write* loops belong behind this gate. State that the request path reads
-// — most importantly the provider routing registry, which the catalog
-// controller keeps in sync — must be maintained on every replica, or a
-// non-leader would serve requests against an empty routing table.
+// Only *write* loops belong behind this gate. State that the request path
+// reads must be maintained on every replica, or a non-leader would serve
+// requests against empty state.
 package leaderelection
 
 import (
@@ -102,8 +101,7 @@ func (o *Options) defaultsWithoutConfig() error {
 // with a context that is cancelled the moment leadership is lost. It blocks
 // until ctx is done, re-entering the election after each loss, so a transient
 // kcp hiccup costs the hub a controller pause rather than a process restart —
-// the same replica keeps serving API-proxy, portal, and provider traffic
-// throughout.
+// the same replica keeps serving its virtual workspaces throughout.
 //
 // run must return promptly once its context is cancelled: the next leader may
 // already be reconciling.

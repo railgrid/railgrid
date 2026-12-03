@@ -136,56 +136,24 @@ func TestConsistentIndexUntouched(t *testing.T) {
 	}
 }
 
-// Orgs that are gone or in their soft-delete grace window are not healed:
-// teardown belongs to the softdelete reconciler and healing must not race
-// it. Soft-deleted workspace rows are equally not evidence of access.
+// Orgs that are gone or being deleted are not healed: teardown belongs to
+// the deletion controller and healing must not race it.
 func TestSkipsDeletedAndDyingOrgs(t *testing.T) {
 	now := metav1.Now()
 	dying := &tenancyv1alpha1.Organization{
-		ObjectMeta: metav1.ObjectMeta{Name: "org-dying"},
+		ObjectMeta: metav1.ObjectMeta{Name: "org-dying", DeletionTimestamp: &now, Finalizers: []string{tenancyv1alpha1.CleanupFinalizer}},
 		Spec:       tenancyv1alpha1.OrganizationSpec{DisplayName: "Dying"},
-		Status:     tenancyv1alpha1.OrganizationStatus{DeletionRequestedAt: &now},
 	}
 	idx := &tenancyv1alpha1.UserMembershipIndex{
 		ObjectMeta: metav1.ObjectMeta{Name: "user-bob"},
 		Spec: tenancyv1alpha1.UserMembershipIndexSpec{Entries: []tenancyv1alpha1.MembershipIndexEntry{
 			// Org CR does not exist at all.
 			{OrgUUID: "org-gone", WorkspaceUUID: "ws-1", Role: "member"},
-			// Org exists but is inside its grace window.
+			// Org exists but is being deleted.
 			{OrgUUID: "org-dying", WorkspaceUUID: "ws-2", Role: "member"},
-			// Workspace row itself soft-deleted → not evidence of access.
-			{OrgUUID: "org-dying", WorkspaceUUID: "ws-3", Role: "member", SoftDeletedAt: &now},
 		}},
 	}
 	r, e, c := newTestReconciler(t, dying, idx)
-
-	reconcile(t, r, "user-bob")
-
-	if len(e.memberships) != 0 {
-		t.Errorf("unexpected Membership writes: %v", e.memberships)
-	}
-	if got := len(getIndex(t, c, "user-bob").Spec.Entries); got != 3 {
-		t.Errorf("entries changed: %d, want 3", got)
-	}
-}
-
-// A soft-deleted ORG-scope row counts as "the org row exists": undelete
-// restores it, and healing a second live row next to it would leave the
-// index with two rows for one org.
-func TestSoftDeletedOrgRowBlocksHeal(t *testing.T) {
-	now := metav1.Now()
-	org := &tenancyv1alpha1.Organization{
-		ObjectMeta: metav1.ObjectMeta{Name: "org-a"},
-		Spec:       tenancyv1alpha1.OrganizationSpec{DisplayName: "A"},
-	}
-	idx := &tenancyv1alpha1.UserMembershipIndex{
-		ObjectMeta: metav1.ObjectMeta{Name: "user-bob"},
-		Spec: tenancyv1alpha1.UserMembershipIndexSpec{Entries: []tenancyv1alpha1.MembershipIndexEntry{
-			{OrgUUID: "org-a", Role: "member", SoftDeletedAt: &now},
-			{OrgUUID: "org-a", WorkspaceUUID: "ws-1", Role: "member"},
-		}},
-	}
-	r, e, c := newTestReconciler(t, org, idx)
 
 	reconcile(t, r, "user-bob")
 

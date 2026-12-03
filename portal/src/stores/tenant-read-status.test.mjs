@@ -64,7 +64,7 @@ test('workspace creation can return its own hub failure to the calling form', as
   setActivePinia(createPinia())
   const store = useTenantStore()
   const realFetch = globalThis.fetch
-  globalThis.fetch = async () => response(403, JSON.stringify({ message: 'Workspace limit reached. Review your plan.' }))
+  globalThis.fetch = async () => response(403, JSON.stringify({ kind: 'Status', status: 'Failure', reason: 'Forbidden', code: 403, message: 'Workspace limit reached. Review your plan.' }))
   try {
     await assert.rejects(
       store.createWorkspace('org-a', 'Development', { selectCreated: false, throwOnError: true }),
@@ -116,7 +116,7 @@ test('same-target status uses the latest generation and fences late older respon
 
     // The replacement is the latest shared-target generation and succeeds.
     // A late denial from the older generation must not replace its metadata.
-    pending[1].resolve(response(200, JSON.stringify({ items: [{ user: 'bob', role: 'admin', orgUUID: 'org-a' }] })))
+    pending[1].resolve(response(200, JSON.stringify({ kind: 'MembershipList', items: [{ kind: 'Membership', metadata: { name: 'bob' }, spec: { user: 'bob', scope: 'org', role: 'admin' } }] })))
     assert.equal((await replaced).length, 1)
     pending[0].resolve(response(403))
     assert.deepEqual(await first, [])
@@ -167,7 +167,7 @@ test('list status distinguishes transport, server, and authorization failures', 
     assert.equal(store.listReadStatus('org-members', 'org-a')?.status, 403)
     assert.equal(store.listReadDenied('org-members', 'org-a'), true)
 
-    queued.push(response(200, JSON.stringify({ items: [{ user: 'alice', role: 'member', orgUUID: 'org-a' }] })))
+    queued.push(response(200, JSON.stringify({ kind: 'MembershipList', items: [{ kind: 'Membership', metadata: { name: 'alice' }, spec: { user: 'alice', scope: 'org', role: 'member' } }] })))
     assert.equal((await store.listOrgMembers('org-a')).length, 1)
     assert.equal(store.listReadStatus('org-members', 'org-a')?.status, 200)
     assert.equal(store.listReadDenied('org-members', 'org-a'), false)
@@ -193,7 +193,7 @@ test('late same-target read cannot cross an organization authority revision', as
     const oldRead = store.listOrgMembers('org-a')
     store.selectOrg('org-b')
     await new Promise((resolve) => setImmediate(resolve))
-    const oldRequest = pending.find((request) => request.input.includes('/api/orgs/org-a/memberships'))
+    const oldRequest = pending.find((request) => request.input === '/services/tenancy/clusters/org-a/apis/tenants.railgrid.ai/v1alpha1/memberships')
     assert.ok(oldRequest)
     oldRequest.resolve(response(403))
     assert.deepEqual(await oldRead, [])

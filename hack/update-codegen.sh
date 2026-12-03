@@ -17,39 +17,31 @@ fi
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
-# Step 0: Generate deepcopy methods (zz_generated.deepcopy.go) for every
-# package under apis/. Required for the generated types to satisfy
-# runtime.Object so they can be registered with the scheme.
-# Generated files skip the license header — hack/ensure-boilerplate.sh
-# excludes zz_generated* by name.
+# 1. Deepcopy methods (zz_generated.deepcopy.go) for every package under apis/.
 echo "Generating deepcopy methods with controller-gen..."
 (
     cd "${REPO_ROOT}/apis"
-    "${REPO_ROOT}/${CONTROLLER_GEN}" \
-        object \
-        paths="./..."
+    "${REPO_ROOT}/${CONTROLLER_GEN}" object paths="./..."
 )
 
-# Step 1: Generate CRDs from Go types using controller-gen.
-# Run from railgrid API dir so paths resolve correctly.
+# 2. CRDs from the Go types. They are only the input for apigen: the hub
+#    serves these APIs through kcp APIExports and never installs CRDs.
 echo "Generating CRDs with controller-gen..."
+rm -rf "${REPO_ROOT}/config/crds"
 (
     cd "${REPO_ROOT}/apis"
-    "${REPO_ROOT}/${CONTROLLER_GEN}" \
-        crd \
-        paths="./..." \
-        output:crd:artifacts:config="${REPO_ROOT}"/config/crds
+    "${REPO_ROOT}/${CONTROLLER_GEN}" crd paths="./..." \
+        output:crd:artifacts:config="${REPO_ROOT}/config/crds"
 )
 
-# Copy CRDs into the bootstrap embed directory.
-echo "Copying CRDs to bootstrap embed..."
-rm -rf "${REPO_ROOT}/pkg/hub/bootstrap/crds"
-mkdir -p "${REPO_ROOT}/pkg/hub/bootstrap/crds"
-cp "${REPO_ROOT}"/config/crds/*.yaml "${REPO_ROOT}/pkg/hub/bootstrap/crds/"
+# Workspace is served only by the tenancy virtual workspace, which maps it
+# onto the kcp Workspace underneath. It is never stored, so it must not become
+# an APIResourceSchema in the export.
+rm -f "${REPO_ROOT}/config/crds/tenants.railgrid.ai_workspaces.yaml"
 
-# Step 2: Generate kcp APIResourceSchemas and APIExport from CRDs. Goes through
-# hack/apigen.sh, not apigen directly: a changed schema must get a NEW name
-# because APIResourceSchemas are immutable in kcp (see that script's header).
+# 3. kcp APIResourceSchemas and APIExports from the CRDs. Goes through
+#    hack/apigen.sh, not apigen directly: a changed schema must get a NEW name
+#    because APIResourceSchemas are immutable in kcp (see that script's header).
 echo "Generating kcp APIResourceSchemas with apigen..."
 (
     cd "${REPO_ROOT}"
@@ -58,10 +50,39 @@ echo "Generating kcp APIResourceSchemas with apigen..."
         --output-dir "${REPO_ROOT}/config/kcp"
 )
 
-# Step 3: Generate core.railgrid.ai merged APIExport from all individual APIExports.
-echo "Generating merged core.railgrid.ai APIExport..."
-go run "${REPO_ROOT}/hack/gen-core-apiexport" \
-    --config-dir "${REPO_ROOT}/config/kcp" \
-    --output "${REPO_ROOT}/config/kcp/apiexport-core.railgrid.ai.yaml"
+# 4. Typed clientset (and its fake) for the API types marked +genclient.
+#    client-gen is run from go.mod (see hack/tools.go) so the generated code
+#    matches the client-go this module builds against.
+echo "Generating clientset with client-gen..."
+(
+    cd "${REPO_ROOT}"
+    rm -rf pkg/client/clientset
+    go run k8s.io/code-generator/cmd/client-gen \
+        --go-header-file hack/boilerplate/boilerplate.go.txt \
+        --output-dir pkg/client/clientset \
+        --output-pkg github.com/railgrid/railgrid/pkg/client/clientset \
+        --clientset-name versioned \
+        --input-base "" \
+        --input github.com/railgrid/railgrid/apis/tenancy/v1alpha1 \
+        --plural-exceptions UserMembershipIndex:UserMembershipIndices
+)
+
+# 5. OpenAPI definitions for the kinds the tenancy virtual workspace serves.
+#    An API server will not install a group without them.
+echo "Generating OpenAPI definitions with openapi-gen..."
+(
+    cd "${REPO_ROOT}"
+    rm -rf pkg/openapi
+    go run k8s.io/kube-openapi/cmd/openapi-gen \
+        --go-header-file hack/boilerplate/boilerplate.go.txt \
+        --output-dir pkg/openapi \
+        --output-pkg github.com/railgrid/railgrid/pkg/openapi \
+        --output-file zz_generated.openapi.go \
+        --report-filename /dev/null \
+        github.com/railgrid/railgrid/apis/tenancy/v1alpha1 \
+        k8s.io/apimachinery/pkg/apis/meta/v1 \
+        k8s.io/apimachinery/pkg/runtime \
+        k8s.io/apimachinery/pkg/version
+)
 
 echo "Codegen complete."

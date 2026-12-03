@@ -39,7 +39,7 @@ _output/
 _artifacts/
 
 # Portal build artifacts (copied from portal/dist for embed)
-pkg/hub/portal/
+pkg/virtual-workspaces/portal/dist/
 # node_modules are never committed anywhere. dist/ is ignored for the hub
 # portal and the THIRD-PARTY providers (their images build it in Docker);
 # first-party providers (mcp, kubernetesedges, serveredges) COMMIT dist/

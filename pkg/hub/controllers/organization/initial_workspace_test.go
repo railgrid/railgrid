@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -68,8 +67,8 @@ func TestInitialWorkspace_ReusesBootstrapForEveryNewOrganization(t *testing.T) {
 	if len(prov.childCalls) != 2 || prov.childCalls[0].WSUUID == prov.childCalls[1].WSUUID {
 		t.Fatalf("expected independent workspaces: %#v", prov.childCalls)
 	}
-	if len(prov.railgridBindCalls) != 2 || len(prov.adminCalls) != 2 || len(prov.mcpCalls) != 2 {
-		t.Fatalf("bootstrap steps missing: bindings=%d admins=%d MCP=%d", len(prov.railgridBindCalls), len(prov.adminCalls), len(prov.mcpCalls))
+	if len(prov.adminCalls) != 2 {
+		t.Fatalf("bootstrap steps missing: admins=%d", len(prov.adminCalls))
 	}
 	for _, call := range prov.nameCalls {
 		if call.DisplayName != "default" {
@@ -102,7 +101,7 @@ func TestInitialWorkspace_RetriesAcrossRestartsAndStopsAfterCompletion(t *testin
 	org := newSharedOrg("org-one", "stable-workspace", user.Name)
 	c := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(user, org).
 		WithStatusSubresource(&tenancyv1alpha1.Organization{}, &tenancyv1alpha1.UserMembershipIndex{}).Build()
-	prov := &fakeProvisioner{mcpErr: errors.New("temporary failure")}
+	prov := &fakeProvisioner{adminErr: errors.New("temporary failure")}
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: org.Name}}
 	for range 2 {
 		// New reconciler instance represents process restart; no in-memory ownership.
@@ -117,7 +116,7 @@ func TestInitialWorkspace_RetriesAcrossRestartsAndStopsAfterCompletion(t *testin
 	if apimeta.IsStatusConditionTrue(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionReady) {
 		t.Fatal("failed bootstrap reported Ready")
 	}
-	prov.mcpErr = nil
+	prov.adminErr = nil
 	r := &organizationReconciler{&Reconciler{client: c, provisioner: prov}}
 	if _, err := r.Reconcile(ctx, req); err != nil {
 		t.Fatal(err)
@@ -151,9 +150,9 @@ func TestInitialWorkspace_SkipsLegacySharedAndDeletingOrganizations(t *testing.T
 			case "legacy":
 				org.Annotations = nil
 			case "deleting":
-				org.Status.DeletionRequestedAt = &now
+				org.DeletionTimestamp, org.Finalizers = &now, []string{tenancyv1alpha1.CleanupFinalizer}
 			case "deleted-user":
-				user.Status.DeletionRequestedAt = &now
+				user.DeletionTimestamp, user.Finalizers = &now, []string{tenancyv1alpha1.CleanupFinalizer}
 			}
 			c := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(user, org).Build()
 			prov := &fakeProvisioner{}
@@ -179,72 +178,6 @@ func TestInitialWorkspace_UserChangesEnqueueOnlyPendingOwnedOrganizations(t *tes
 	requests := r.mapUserToOrganizations(context.Background(), newUser("alice", "Alice"))
 	if len(requests) != 1 || requests[0].Name != "pending" {
 		t.Fatalf("unexpected requests: %#v", requests)
-	}
-}
-
-// Membership mutations are permitted after access handoff even if resource
-// provisioning is still failing. Neither role changes nor removal may be undone.
-func TestInitialWorkspace_PreservesMembershipChangesDuringMCPRetry(t *testing.T) {
-	for _, change := range []string{"demote", "remove", "personal-demote", "personal-remove"} {
-		t.Run(change, func(t *testing.T) {
-			ctx := context.Background()
-			user := newUser("alice", "Alice")
-			org := newSharedOrg("org-one", "workspace-one", user.Name)
-			if strings.HasPrefix(change, "personal-") {
-				org.Spec.Personal = true
-				org.Labels[labelPersonalOwner] = user.Name
-			}
-			c := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(user, org).
-				WithStatusSubresource(&tenancyv1alpha1.Organization{}, &tenancyv1alpha1.UserMembershipIndex{}).Build()
-			prov := &fakeProvisioner{mcpErr: errors.New("MCP provisioning unavailable")}
-			r := &organizationReconciler{&Reconciler{client: c, provisioner: prov}}
-			req := ctrl.Request{NamespacedName: types.NamespacedName{Name: org.Name}}
-			if _, err := r.Reconcile(ctx, req); err == nil {
-				t.Fatal("expected pending bootstrap")
-			}
-			if err := c.Get(ctx, req.NamespacedName, org); err != nil {
-				t.Fatal(err)
-			}
-			if !apimeta.IsStatusConditionTrue(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionInitialWorkspaceAccessInitialized) {
-				t.Fatal("access must be handed off independently of MCP readiness")
-			}
-			var idx tenancyv1alpha1.UserMembershipIndex
-			if err := c.Get(ctx, types.NamespacedName{Name: user.Name}, &idx); err != nil {
-				t.Fatal(err)
-			}
-			if strings.HasSuffix(change, "remove") {
-				idx.Spec.Entries = nil
-			} else {
-				for i := range idx.Spec.Entries {
-					idx.Spec.Entries[i].Role = "member"
-				}
-			}
-			if err := c.Update(ctx, &idx); err != nil {
-				t.Fatal(err)
-			}
-			memCalls, adminCalls := len(prov.memCalls), len(prov.adminCalls)
-			if _, err := r.Reconcile(ctx, req); err == nil {
-				t.Fatal("expected pending bootstrap")
-			}
-			prov.mcpErr = nil
-			if _, err := r.Reconcile(ctx, req); err != nil {
-				t.Fatal(err)
-			}
-			if len(prov.memCalls) != memCalls || len(prov.adminCalls) != adminCalls {
-				t.Fatal("bootstrap replayed access grants after handoff")
-			}
-			if err := c.Get(ctx, types.NamespacedName{Name: user.Name}, &idx); err != nil {
-				t.Fatal(err)
-			}
-			if strings.HasSuffix(change, "remove") && len(idx.Spec.Entries) != 0 {
-				t.Fatalf("removed memberships restored: %#v", idx.Spec.Entries)
-			}
-			for _, e := range idx.Spec.Entries {
-				if e.Role != "member" {
-					t.Fatalf("demotion overwritten: %#v", e)
-				}
-			}
-		})
 	}
 }
 
@@ -279,7 +212,7 @@ func TestInitialWorkspace_FailedStatusWriteDoesNotHandOffAccess(t *testing.T) {
 			}
 			return c.SubResource(sub).Update(ctx, obj, opts...)
 		}}).Build()
-	prov := &fakeProvisioner{mcpErr: errors.New("MCP unavailable")}
+	prov := &fakeProvisioner{}
 	r := &organizationReconciler{&Reconciler{client: c, apiReader: c, provisioner: prov}}
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: org.Name}}
 	if _, err := r.Reconcile(ctx, req); err == nil {
@@ -292,8 +225,8 @@ func TestInitialWorkspace_FailedStatusWriteDoesNotHandOffAccess(t *testing.T) {
 		t.Fatal("failed status write published handoff")
 	}
 	failStatus = false
-	if _, err := r.Reconcile(ctx, req); err == nil {
-		t.Fatal("MCP must still be pending")
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
 	}
 	if err := c.Get(ctx, req.NamespacedName, org); err != nil {
 		t.Fatal(err)
@@ -430,7 +363,7 @@ func TestOrganizationLifecycle_PreservesMigratedSharedIdentity(t *testing.T) {
 
 func TestOrganizationLifecycle_FailuresRetryForBothOrganizationKinds(t *testing.T) {
 	for _, personal := range []bool{false, true} {
-		for _, step := range []string{"org", "membership", "child", "display-name", "binding", "admin", "mcp"} {
+		for _, step := range []string{"org", "membership", "child", "display-name", "admin"} {
 			t.Run(fmt.Sprintf("personal=%t/%s", personal, step), func(t *testing.T) {
 				ctx := context.Background()
 				user := newUser("alice", "Alice")
@@ -448,12 +381,8 @@ func TestOrganizationLifecycle_FailuresRetryForBothOrganizationKinds(t *testing.
 					prov.childErr = failure
 				case "display-name":
 					prov.nameErr = failure
-				case "binding":
-					prov.railgridBindErr = failure
 				case "admin":
 					prov.adminErr = failure
-				case "mcp":
-					prov.mcpErr = failure
 				}
 				r := &organizationReconciler{&Reconciler{client: c, provisioner: prov}}
 				req := ctrl.Request{NamespacedName: types.NamespacedName{Name: org.Name}}
@@ -507,70 +436,6 @@ func TestOrganizationLifecycle_PersistsIdentityBeforeAnyProvisioning(t *testing.
 	}
 }
 
-func TestOrganizationLifecycle_FinishesSharedResourcesAfterCreatorDeletion(t *testing.T) {
-	for _, deletion := range []string{"soft", "hard"} {
-		t.Run(deletion, func(t *testing.T) {
-			ctx := context.Background()
-			creator := newUser("alice", "Alice")
-			org := newSharedOrg("org-one", "workspace-one", creator.Name)
-			c := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(creator, org).WithStatusSubresource(&tenancyv1alpha1.Organization{}, &tenancyv1alpha1.UserMembershipIndex{}, &tenancyv1alpha1.User{}).Build()
-			prov := &fakeProvisioner{mcpErr: errors.New("MCP unavailable")}
-			r := &organizationReconciler{&Reconciler{client: c, provisioner: prov}}
-			req := ctrl.Request{NamespacedName: types.NamespacedName{Name: org.Name}}
-			if _, err := r.Reconcile(ctx, req); err == nil {
-				t.Fatal("expected pending MCP provisioning")
-			}
-			if err := c.Get(ctx, req.NamespacedName, org); err != nil {
-				t.Fatal(err)
-			}
-			if !apimeta.IsStatusConditionTrue(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionInitialWorkspaceAccessInitialized) {
-				t.Fatal("expected access handoff before creator removal")
-			}
-			if deletion == "hard" {
-				if err := c.Delete(ctx, creator); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				now := metav1.Now()
-				creator.Status.DeletionRequestedAt = &now
-				if err := c.Status().Update(ctx, creator); err != nil {
-					t.Fatal(err)
-				}
-			}
-			// Creator membership was removed after handoff. It must stay removed.
-			var index tenancyv1alpha1.UserMembershipIndex
-			if err := c.Get(ctx, types.NamespacedName{Name: creator.Name}, &index); err != nil {
-				t.Fatal(err)
-			}
-			index.Spec.Entries = nil
-			if err := c.Update(ctx, &index); err != nil {
-				t.Fatal(err)
-			}
-			accessCalls := len(prov.adminCalls)
-			membershipCalls := len(prov.memCalls)
-			prov.mcpErr = nil
-			if _, err := r.Reconcile(ctx, req); err != nil {
-				t.Fatal(err)
-			}
-			if err := c.Get(ctx, req.NamespacedName, org); err != nil {
-				t.Fatal(err)
-			}
-			if !apimeta.IsStatusConditionTrue(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionInitialWorkspaceInitialized) {
-				t.Fatal("shared organization remained dependent on deleted creator")
-			}
-			if len(prov.adminCalls) != accessCalls || len(prov.memCalls) != membershipCalls {
-				t.Fatal("resource completion replayed creator grants")
-			}
-			if err := c.Get(ctx, types.NamespacedName{Name: creator.Name}, &index); err != nil {
-				t.Fatal(err)
-			}
-			if len(index.Spec.Entries) != 0 {
-				t.Fatal("resource completion restored creator membership")
-			}
-		})
-	}
-}
-
 func TestOrganizationLifecycle_GrantsAdminsAddedBeforeInitialWorkspaceExists(t *testing.T) {
 	for _, personal := range []bool{false, true} {
 		t.Run(fmt.Sprint(personal), func(t *testing.T) {
@@ -591,9 +456,8 @@ func TestOrganizationLifecycle_GrantsAdminsAddedBeforeInitialWorkspaceExists(t *
 			// workspaces for the membership endpoint to grant. Charlie remains a member.
 			prov.orgMembershipRoles = map[string]map[string]string{org.Name: {"alice": "admin", "bob": "admin", "charlie": "member"}}
 			prov.childErr = nil
-			prov.mcpErr = errors.New("MCP unavailable")
-			if _, err := r.Reconcile(ctx, req); err == nil {
-				t.Fatal("MCP should remain pending")
+			if _, err := r.Reconcile(ctx, req); err != nil {
+				t.Fatal(err)
 			}
 			got := map[string]bool{}
 			for _, call := range prov.adminCalls {
@@ -603,14 +467,13 @@ func TestOrganizationLifecycle_GrantsAdminsAddedBeforeInitialWorkspaceExists(t *
 				t.Fatalf("initial grants don't match current org admins: %#v", got)
 			}
 			count := len(prov.adminCalls)
-			// Bob's later demotion must not be undone while MCP retries.
+			// Bob's later demotion must not be undone by a later reconcile.
 			prov.orgMembershipRoles[org.Name]["bob"] = "member"
-			prov.mcpErr = nil
 			if _, err := r.Reconcile(ctx, req); err != nil {
 				t.Fatal(err)
 			}
 			if len(prov.adminCalls) != count {
-				t.Fatal("MCP recovery replayed access after handoff")
+				t.Fatal("reconcile replayed access after handoff")
 			}
 		})
 	}

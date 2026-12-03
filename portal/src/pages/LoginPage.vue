@@ -4,7 +4,6 @@ import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useThemeStore } from '@/stores/theme'
 import { consumePortalNext, rememberPortalNext } from '@/auth/portalNext'
-import { consumeAppAccessNext, peekAppAccessNext, rememberAppAccessNext } from '@/auth/appAccessNext'
 import { API_PATHS } from '@/lib/constants'
 import { AlertCircle, Hexagon, Loader2, Monitor, Moon, Sun } from 'lucide-vue-next'
 
@@ -36,47 +35,23 @@ const tokenFormVisible = computed(
 onMounted(async () => {
   const search = new URLSearchParams(window.location.search)
   const switching = search.get('switch') === '1'
-  // A private published app sent the browser here to establish the shared
-  // hub session; remember the hub-relative continuation across the flow.
-  rememberAppAccessNext(search.get('next'))
   rememberPortalNext(search.get('returnTo'))
-  // Login is public, so the protected-route guard cannot serve as the
-  // browser-session barrier for a cached portal bearer. App.vue shares this
-  // initialization promise when it starts its own mount-time check.
+  // Login is public, so the protected-route guard has not checked a cached
+  // portal bearer yet. App.vue shares this initialization promise when it
+  // starts its own mount-time check.
   await auth.detectAuthMode()
   if (auth.token && !switching) {
-    if (peekAppAccessNext() && !auth.browserSessionReady) {
-      // Preserve the app destination, but do not retry a rejected cached login.
-      auth.logout()
-      loginError.value = 'Could not restore the browser session. Sign in again to continue.'
-      return
-    }
-    const next = consumeAppAccessNext()
-    if (next) {
-      window.location.assign(next)
-      return
-    }
     router.replace(consumePortalNext() ?? '/')
     return
   }
   if (switching && oidcAvailable.value) handleOIDCLogin(true)
 })
 
-function resumeAfterLogin() {
-  const next = consumeAppAccessNext()
-  if (next) {
-    window.location.assign(next)
-    return true
-  }
-  return false
-}
-
 async function handleTokenLogin() {
   if (!tokenInput.value || auth.loading) return
   loginError.value = null
   try {
     await auth.loginStatic(tokenInput.value)
-    if (resumeAfterLogin()) return
     router.replace(consumePortalNext() ?? '/')
   } catch (e) {
     loginError.value = e instanceof Error ? e.message : 'Login failed'
@@ -163,8 +138,6 @@ async function revealTokenForm() {
           v-if="oidcAvailable"
           type="button"
           class="k-btn k-btn--primary min-h-11 w-full"
-          data-track="sign_in"
-          data-track-method="oidc"
           @click="startOIDCLogin"
         >
           Sign in with SSO
@@ -201,8 +174,6 @@ async function revealTokenForm() {
           </div>
           <button
             type="submit"
-            data-track="sign_in"
-            data-track-method="token"
             class="k-btn min-h-11 w-full"
             :class="oidcAvailable ? 'k-btn--ghost' : 'k-btn--primary'"
             :disabled="!tokenInput"

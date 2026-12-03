@@ -1,0 +1,34 @@
+issuer: https://localhost:5554/dex
+
+# In memory: signing keys and refresh tokens do not survive a Dex restart, so
+# a restart signs everyone out.
+storage:
+  type: memory
+
+web:
+  https: 0.0.0.0:5554
+  tlsCert: certs/apiserver.crt
+  tlsKey: certs/apiserver.key
+
+oauth2:
+  skipApprovalScreen: true
+
+staticClients:
+  # The hub is a PKCE public client: no secret, and refresh tokens
+  # (offline_access) work without one. A `secret:` here would make dex reject
+  # both the code exchange and every refresh with invalid_client.
+  - id: railgrid
+    name: Railgrid
+    public: true
+    redirectURIs:
+      - https://console.127.0.0.1.sslip.io:6443/services/authentication/callback
+      - https://localhost:6443/services/authentication/callback
+
+enablePasswordDB: true
+
+# admin@example.com / password
+staticPasswords:
+  - email: admin@example.com
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: admin
+    userID: "08a8684b-db88-4b73-90a9-3cd1661f5466"

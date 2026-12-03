@@ -1,12 +1,13 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import type { AuthMode, HealthzResponse, StoredAuth } from '@/auth/types'
+import type { AuthMode, StoredAuth } from '@/auth/types'
 import { loadAuth, saveAuth, clearAuth, parseClusterName, authSessionRevision, assertAuthSession } from '@/auth/token'
 import { authFetch, getBearerToken, resetSessionExpired } from '@/auth/session'
-import { bootstrapBrowserSession, fetchHealthz, loginWithToken } from '@/lib/api'
+import { fetchAuthConfig, loginWithToken } from '@/lib/api'
 import { STORAGE_KEYS } from '@/lib/constants'
+import { selfIdentity, selfURL } from '@/lib/tenancyApi'
 
-// SelfIdentity is the caller's own identity from GET /api/users/me.
+// SelfIdentity is the caller's own identity: the tenancy service's User "me".
 export interface SelfIdentity {
   user: string
   email?: string
@@ -24,8 +25,6 @@ export const useAuthStore = defineStore('auth', () => {
   const self = ref<SelfIdentity | null>(null)
   let selfRequest: Promise<void> | null = null
   const authMode = ref<AuthMode | null>(null)
-  const healthz = ref<HealthzResponse | null>(null)
-  const browserSessionReady = ref(false)
   const loading = ref(false)
   const error = ref<string | null>(null)
   const initialized = ref(false)
@@ -47,9 +46,9 @@ export const useAuthStore = defineStore('auth', () => {
     const revision = authSessionRevision()
     selfRequest = (async () => {
       try {
-        const resp = await authFetch('/api/users/me')
+        const resp = await authFetch(selfURL())
         if (!resp.ok) return
-        const data = (await resp.json()) as SelfIdentity
+        const data = selfIdentity(await resp.json())
         if (revision === authSessionRevision()) self.value = data
       } catch {
         /* identity display only; auth failures surface elsewhere */
@@ -75,49 +74,39 @@ export const useAuthStore = defineStore('auth', () => {
   async function initializeAuth() {
     try {
       try {
-        const h = await fetchHealthz()
-        healthz.value = h
-        // tokenLogin === false means the hub explicitly disabled interactive
-        // token login (e.g. OIDC-only deployments); absent = legacy hub that
-        // always offered it.
-        const tokenLoginOffered = h.tokenLogin !== false
-        authMode.value = h.oidc ? (tokenLoginOffered ? 'both' : 'oidc') : 'token'
+        const config = await fetchAuthConfig()
+        // tokenLogin false means the hub disabled interactive token login
+        // (e.g. OIDC-only deployments).
+        authMode.value = config.oidc ? (config.tokenLogin ? 'both' : 'oidc') : 'token'
       } catch {
-        // The portal can still restore a cached browser session when auth
-        // discovery is temporarily unavailable. Keep the login form usable.
+        // The persisted bearer still works when auth discovery is
+        // temporarily unavailable. Keep the login form usable.
         authMode.value = 'token'
       }
 
-      // A hard refresh may retain a portal bearer while the hub's opaque
-      // session cookie has expired or was cleared. Re-establish it through a
-      // same-origin request; failures are non-fatal because the bearer-backed
-      // portal can still complete its normal API bootstrap.
+      // The bearer persisted in localStorage is the whole session: there is
+      // no server-side cookie to fall back on. After a reload it may have
+      // expired, so refresh it here; one that cannot be refreshed signs the
+      // user out.
       if (token.value) {
         const revision = authSessionRevision()
         try {
           const valid = await getBearerToken()
-          if (valid) {
-            // getBearerToken refreshes an expired token into localStorage
-            // only; mirror it into the reactive ref so everything reading
-            // auth.token (provider contexts, the deprecated railgridContext.token)
-            // sees the fresh bearer instead of the one this store was seeded
-            // with before the refresh.
-            assertAuthSession(revision)
-            token.value = valid
-            await bootstrapBrowserSession(valid)
-            // A logout or new login may have replaced this session in flight.
-            assertAuthSession(revision)
-            browserSessionReady.value = true
-          }
+          // A logout or new login may have replaced this session in flight.
+          if (revision !== authSessionRevision()) return
+          // getBearerToken refreshes an expired token into localStorage
+          // only; mirror it into the reactive ref so everything reading
+          // auth.token sees the fresh bearer instead of the one this store
+          // was seeded with before the refresh.
+          if (valid) token.value = valid
+          else logout()
         } catch {
-          // Do not overwrite readiness established by a newer login.
-          if (revision === authSessionRevision()) browserSessionReady.value = false
+          /* superseded by a newer login or logout, which owns the state */
         }
       }
     } finally {
-      // Protected routes use this initialization as a barrier. In particular,
-      // provider UIs must not mount a private preview iframe before a retained
-      // portal bearer has re-established the hub's HttpOnly browser session.
+      // Protected routes use this initialization as a barrier: they wait
+      // until a retained bearer has been checked and, if needed, refreshed.
       initialized.value = true
     }
   }
@@ -147,7 +136,6 @@ export const useAuthStore = defineStore('auth', () => {
       user.value = { email: auth.email, userId: auth.userId }
       self.value = null
       clusterName.value = auth.clusterName
-      browserSessionReady.value = true
       resetSessionExpired()
     } catch (e) {
       error.value = e instanceof Error ? e.message : 'Login failed'
@@ -163,7 +151,6 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = { email: auth.email, userId: auth.userId }
     self.value = null
     clusterName.value = auth.clusterName
-    browserSessionReady.value = true
     resetSessionExpired()
   }
 
@@ -179,31 +166,29 @@ export const useAuthStore = defineStore('auth', () => {
       token.value = valid
       return valid
     }
-    // Every provider request resolves its bearer here, so a page that fans
+    // Every caller resolves its bearer here, so a page that fans
     // out N calls after the session died reaches this branch N times. Log
-    // out once: a second POST /auth/logout and a second clearAuth() would
-    // only duplicate what the first already did.
+    // out once: a second clearAuth() would only bump the session revision
+    // again.
     if (token.value !== null) logout()
     throw new Error('Session expired')
   }
 
+  // Logout is purely client-side: the hub keeps no session, so dropping the
+  // stored bearer is the whole operation.
   function logout() {
-    void fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {
-      /* local logout must still complete when the hub is unavailable */
-    })
     clearAuth()
     token.value = null
     user.value = null
     self.value = null
     clusterName.value = null
-    browserSessionReady.value = false
   }
 
   // setClusterName retargets every `/clusters/{clusterName}` request to a
   // different kcp logical cluster. Called from the tenant→auth sync in
   // App.vue when the user picks a different workspace in the sidebar
-  // switcher (without this, MCP/edges/workload pages keep showing data
-  // from the login-time DefaultCluster regardless of the selection).
+  // switcher (without this, workspace pages keep showing data from the
+  // login-time DefaultCluster regardless of the selection).
   //
   // Persists to StoredAuth so a hard refresh restores the same target
   // instead of snapping back to DefaultCluster. The tenant store also
@@ -235,8 +220,6 @@ export const useAuthStore = defineStore('auth', () => {
     memberId,
     clusterName,
     authMode,
-    healthz,
-    browserSessionReady,
     loading,
     error,
     initialized,

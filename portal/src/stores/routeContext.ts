@@ -1,8 +1,9 @@
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
 import { authFetch } from '@/auth/session'
+import { organizationRow, organizationsURL, workspaceRow, workspacesURL } from '@/lib/tenancyApi'
 import { useAuthStore } from './auth'
-import { useTenantStore, type OrgRow, type WorkspaceRow } from './tenant'
+import { useTenantStore } from './tenant'
 import { parsePortalScope, type NavigationScope } from '@/portalkit/navigation'
 import { readDestination } from '@/router/readDestination'
 
@@ -53,13 +54,13 @@ export const useRouteContextStore = defineStore('route-context', () => {
     auth.setClusterName(null)
     const current = () => revision === generation.value
     try {
-      const orgURL = `/api/orgs/${encodeURIComponent(scope.orgUUID!)}`
+      const orgUUID = scope.orgUUID!
       const workspaceUUID = scope.workspaceUUID
       const responses = await Promise.all([
-        readDestination(() => authFetch(orgURL, { headers: { 'X-Railgrid-Org': scope.orgUUID! } }), current),
-        workspaceUUID ? readDestination(() => authFetch(`${orgURL}/workspaces/${encodeURIComponent(workspaceUUID)}`, {
-          headers: { 'X-Railgrid-Org': scope.orgUUID!, 'X-Railgrid-Workspace': workspaceUUID },
-        }), current) : Promise.resolve(null),
+        readDestination(() => authFetch(organizationsURL(orgUUID)), current),
+        workspaceUUID
+          ? readDestination(() => authFetch(workspacesURL(orgUUID, workspaceUUID)), current)
+          : Promise.resolve(null),
       ])
       if (!current()) return false
       const failed = responses.find((response) => response && !response.ok)
@@ -70,16 +71,11 @@ export const useRouteContextStore = defineStore('route-context', () => {
           : 'Unable to verify this destination. Try again.'
         return true
       }
-      const org = await responses[0]!.json() as OrgRow
-      const workspace = responses[1] ? await responses[1].json() as WorkspaceRow : null
+      const org = organizationRow(await responses[0]!.json())
+      const workspace = responses[1] ? workspaceRow(await responses[1].json(), orgUUID) : null
       if (!current()) return false
-      if (org.uuid !== scope.orgUUID || (workspace && (workspace.uuid !== scope.workspaceUUID || workspace.orgUUID !== scope.orgUUID))) {
+      if (org.uuid !== orgUUID || (workspace && workspace.uuid !== workspaceUUID)) {
         throw new Error('Context response does not match the requested destination')
-      }
-      if (org.deletionRequestedAt || workspace?.deletionRequestedAt) {
-        state.value = 'unavailable'
-        message.value = `This ${org.deletionRequestedAt ? 'organization' : 'workspace'} is pending deletion.`
-        return true
       }
       tenant.activateRouteContext(org, workspace)
       if (workspace && !workspace.clusterName) {

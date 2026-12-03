@@ -18,24 +18,17 @@ limitations under the License.
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch, type CSSProperties } from 'vue'
 import { useRoute } from 'vue-router'
-import { authSessionRevision } from '@/auth/token'
 import {
-  ArrowUpRight,
   Building2,
   Check,
   ChevronDown,
-  Code2,
   Copy,
-  CreditCard,
   LogOut,
   Monitor,
   Moon,
   Pin,
-  Plug,
   Settings,
-  ShieldAlert,
   Sun,
-  Terminal,
   UserRound,
 } from 'lucide-vue-next'
 import { useAuthStore } from '@/stores/auth'
@@ -48,20 +41,17 @@ const { scopePath, routePath } = useScopedNavigation()
 
 interface Props {
   expanded?: boolean
-  showPlatformAdmin?: boolean
   showUndock?: boolean
   undockLabel?: string
 }
 
 const props = withDefaults(defineProps<Props>(), {
   expanded: false,
-  showPlatformAdmin: false,
   showUndock: false,
   undockLabel: 'Undock',
 })
 
 const emit = defineEmits<{
-  cli: []
   undock: []
   logout: []
 }>()
@@ -72,42 +62,6 @@ const theme = useThemeStore()
 const route = useRoute()
 
 const isOpen = ref(false)
-const canUpgrade = ref(false)
-const upgradeDestination = computed(() => ({
-  path: scopePath('/settings/organizations'),
-  query: { panel: 'billing', review: '1' },
-}))
-
-// Preload independently of the flyout. Keep a verified result visible while
-// refreshing so opening the menu never clears and reinserts its upgrade action.
-let planRequest: AbortController | undefined
-async function refreshUpgradeEligibility() {
-  const org = tenant.orgUUID
-  if (!org || !auth.user?.userId || planRequest) return
-  const controller = new AbortController()
-  planRequest = controller
-  const session = authSessionRevision()
-  try {
-    const billing = await tenant.fetchOrgBilling(org, AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]))
-    if (controller.signal.aborted || session !== authSessionRevision()) return
-    canUpgrade.value = billing.installed && (billing.plan || billing.defaultPlan)?.toLowerCase() === 'free'
-  } catch {
-    // Retain the last verified plan on transient failures. Without a verified
-    // result, the ordinary Plan & billing link remains available.
-  } finally {
-    if (planRequest === controller) planRequest = undefined
-  }
-}
-watch([() => tenant.orgUUID, () => auth.user?.userId], () => {
-  planRequest?.abort()
-  planRequest = undefined
-  canUpgrade.value = false
-  void refreshUpgradeEligibility()
-}, { immediate: true, flush: 'sync' })
-watch(isOpen, open => {
-  if (open) void refreshUpgradeEligibility()
-})
-onBeforeUnmount(() => planRequest?.abort())
 const triggerRef = ref<HTMLButtonElement | null>(null)
 const panelRef = ref<HTMLElement | null>(null)
 const positionReady = ref(false)
@@ -155,11 +109,9 @@ async function copyMemberId() {
 
 watch(() => auth.token, () => { void auth.fetchSelf() }, { immediate: true })
 
-const mcpActive = computed(() => routePath.value === '/mcp' || routePath.value.startsWith('/mcp/'))
 const settingsActive = computed(() => routePath.value === '/settings' || routePath.value.startsWith('/settings/'))
-const adminActive = computed(() => routePath.value === '/bonkers' || routePath.value.startsWith('/bonkers/'))
 const organizationsActive = computed(() => routePath.value === '/organizations' || routePath.value.startsWith('/organizations/'))
-const contextRouteActive = computed(() => mcpActive.value || settingsActive.value || adminActive.value || organizationsActive.value)
+const contextRouteActive = computed(() => settingsActive.value || organizationsActive.value)
 const orgLabel = computed(() => {
   const displayName = tenant.activeOrg?.displayName?.trim()
   if (displayName) return displayName
@@ -187,41 +139,6 @@ const initials = computed(() => {
   if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase()
   return (parts[0]?.slice(0, 2) || '?').toUpperCase()
 })
-
-type DeveloperWorkspaceState = 'loading' | 'error' | 'organization' | 'pending' | 'ready'
-
-const workspaceReadError = computed(() => tenant.orgUUID
-  ? tenant.workspaceErrorByOrg[tenant.orgUUID] ?? null
-  : null)
-const developerWorkspaceState = computed<DeveloperWorkspaceState>(() => {
-  if (!tenant.orgUUID) return 'organization'
-  if (tenant.orgLoadState === 'error' || tenant.orgError || tenant.workspaceLoadState === 'error' || workspaceReadError.value) return 'error'
-  if (
-    tenant.orgLoadState !== 'ready' ||
-    !tenant.workspaceSelectionHydrated ||
-    tenant.workspaceLoadState !== 'ready' ||
-    tenant.workspaceTransitioning
-  ) return 'loading'
-  if (!tenant.activeOrg) return 'error'
-  if (tenant.workspaceMode === 'organization' || !tenant.workspaceUUID) return 'organization'
-  if (!tenant.activeWorkspace) return 'error'
-  if (!tenant.activeWorkspaceUsable) return 'pending'
-  return 'ready'
-})
-const developerWorkspaceName = computed(() => {
-  const workspace = tenant.activeWorkspace
-  return workspace?.displayName?.trim() || workspace?.uuid || 'Workspace'
-})
-const developerAccessDisabledReason = computed<string | undefined>(() => {
-  switch (developerWorkspaceState.value) {
-    case 'ready': return undefined
-    case 'loading': return 'Workspace context is loading. Wait for verification before opening developer access.'
-    case 'error': return 'Workspace data could not be verified. Retry before opening developer access.'
-    case 'organization': return 'Select a Workspace before opening developer access.'
-    case 'pending': return `${developerWorkspaceName.value} will support developer access after its control plane is ready.`
-  }
-})
-const developerAccessReady = computed(() => developerWorkspaceState.value === 'ready')
 
 const appearanceOptions: Array<{
   mode: ThemeMode
@@ -373,13 +290,10 @@ function onDocumentFocusin(event: FocusEvent) {
   closeMenu()
 }
 
-function emitAndClose(eventName: 'cli' | 'undock' | 'logout') {
-  if (eventName === 'cli') emit('cli')
-  else if (eventName === 'undock') emit('undock')
+function emitAndClose(eventName: 'undock' | 'logout') {
+  if (eventName === 'undock') emit('undock')
   else emit('logout')
-  // Every menu action has to leave focus somewhere deterministic. Restoring
-  // the trigger also gives actions that open another surface (CLI setup) a
-  // stable handoff target while that surface establishes its own focus.
+  // Every menu action has to leave focus somewhere deterministic.
   closeMenu(true)
 }
 
@@ -550,47 +464,6 @@ onBeforeUnmount(() => {
       <div class="my-1 h-px bg-border-subtle" />
 
       <div class="px-2 py-1.5">
-        <span class="k-eyebrow">Developer access</span>
-      </div>
-      <button
-        type="button"
-        class="account-menu-item k-menu-item"
-        :disabled="!developerAccessReady"
-        :title="developerAccessDisabledReason"
-        data-track="open_cli_quickstart"
-        @click="emitAndClose('cli')"
-      >
-        <Terminal class="h-3.5 w-3.5 shrink-0 text-accent" :stroke-width="1.75" aria-hidden="true" />
-        <span class="flex-1">CLI setup</span>
-        <Code2 class="h-3 w-3 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />
-      </button>
-      <router-link
-        v-if="developerAccessReady"
-        :to="scopePath('/mcp')"
-        class="account-menu-item k-menu-item"
-        :class="mcpActive ? 'is-selected' : ''"
-        :aria-current="mcpActive ? 'page' : undefined"
-        @click="closeMenu(true)"
-      >
-        <Plug class="h-3.5 w-3.5 shrink-0 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />
-        <span class="flex-1">MCP Access</span>
-        <ChevronDown class="h-3 w-3 -rotate-90 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />
-      </router-link>
-      <button
-        v-else
-        type="button"
-        class="account-menu-item k-menu-item"
-        disabled
-        :title="developerAccessDisabledReason"
-      >
-        <Plug class="h-3.5 w-3.5 shrink-0 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />
-        <span class="flex-1">MCP Access</span>
-        <ChevronDown class="h-3 w-3 -rotate-90 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />
-      </button>
-
-      <div class="my-1 h-px bg-border-subtle" />
-
-      <div class="px-2 py-1.5">
         <span class="k-eyebrow">Appearance</span>
       </div>
       <div class="grid grid-cols-3 gap-1 px-1">
@@ -621,47 +494,12 @@ onBeforeUnmount(() => {
         <span class="flex-1">Settings</span>
         <ChevronDown class="h-3 w-3 -rotate-90 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />
       </router-link>
-      <router-link
-        v-if="tenant.orgUUID"
-        :to="{ path: scopePath('/settings/organizations'), query: { panel: 'billing' } }"
-        class="account-menu-item k-menu-item"
-        @click="closeMenu(true)"
-      >
-        <CreditCard class="h-3.5 w-3.5 shrink-0 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />
-        <span class="flex-1">Plan &amp; billing</span>
-        <ChevronDown class="h-3 w-3 -rotate-90 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />
-      </router-link>
-      <router-link
-        v-if="showPlatformAdmin"
-        to="/bonkers"
-        class="account-menu-item k-menu-item"
-        :class="adminActive ? 'is-selected' : ''"
-        :aria-current="adminActive ? 'page' : undefined"
-        @click="closeMenu(true)"
-      >
-        <ShieldAlert class="h-3.5 w-3.5 shrink-0 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />
-        <span class="flex-1">Platform admin</span>
-        <ChevronDown class="h-3 w-3 -rotate-90 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />
-      </router-link>
       <button v-if="showUndock" type="button" class="account-menu-item k-menu-item" @click="emitAndClose('undock')">
         <Pin class="h-3.5 w-3.5 shrink-0 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />
         <span class="flex-1">{{ undockLabel }}</span>
       </button>
 
       <div class="k-menu-sep" />
-      <template v-if="canUpgrade">
-        <div class="px-1 py-1.5">
-          <router-link
-            :to="upgradeDestination"
-            class="account-menu-upgrade k-btn k-btn--primary min-h-11 w-full justify-center text-xs"
-            @click="closeMenu(true)"
-          >
-            Upgrade plan
-            <ArrowUpRight class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
-          </router-link>
-        </div>
-        <div class="k-menu-sep" />
-      </template>
       <button type="button" class="account-menu-item k-menu-item k-menu-item--danger" @click="emitAndClose('logout')">
         <LogOut class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" aria-hidden="true" />
         <span class="flex-1">Logout</span>

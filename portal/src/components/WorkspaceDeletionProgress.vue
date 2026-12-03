@@ -21,11 +21,11 @@ defineProps<{ completed: number; total: number; succeeded: number; failed: numbe
   <div class="space-y-2 rounded-lg border border-border-subtle bg-surface-overlay/30 px-3 py-2.5">
     <div class="k-task-progress">
       <div class="k-task-progress__header">
-        <span class="k-task-progress__label">Submitting workspace deletion requests</span>
-        <span class="k-task-progress__value">{{ completed }} of {{ total }} requests finished</span>
+        <span class="k-task-progress__label">Deleting workspaces</span>
+        <span class="k-task-progress__value">{{ completed }} of {{ total }} finished</span>
       </div>
-      <progress class="k-progress-native" :value="completed" :max="total" aria-label="Workspace deletion requests finished" :aria-valuetext="`${completed} of ${total} requests finished`" />
+      <progress class="k-progress-native" :value="completed" :max="total" aria-label="Workspace deletions finished" :aria-valuetext="`${completed} of ${total} finished`" />
     </div>
-    <p class="text-[11px] text-text-muted">{{ succeeded }} requested<span v-if="failed"> · {{ failed }} failed</span>.</p>
+    <p class="text-[11px] text-text-muted">{{ succeeded }} deleted<span v-if="failed"> · {{ failed }} failed</span>.</p>
   </div>
 </template>

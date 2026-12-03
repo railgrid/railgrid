@@ -20,14 +20,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-const (
-	// UserConditionDeletionInProgress reports the lifecycle stage of a
-	// soft-deleted User (status.deletionRequestedAt set). The
-	// soft-delete reconciler sets this; the bootstrap controller never
-	// touches it.
-	UserConditionDeletionInProgress = "DeletionInProgress"
-)
-
 // +genclient
 // +genclient:nonNamespaced
 // +kubebuilder:subresource:status
@@ -62,17 +54,17 @@ type UserSpec struct {
 	DefaultCluster string         `json:"defaultCluster,omitempty"`
 	OIDCProviders  []OIDCProvider `json:"oidcProviders,omitempty"`
 
-	// Quota overrides the hub-wide caps on the Organizations this User may
-	// hold (docs/organizations.md O-5). Unset defers to the hub flags.
-	// Settable only by a platform admin.
+	// Quota overrides the hub-wide cap on the Organizations this User may
+	// create. Unset defers to the hub flag. Settable only by a platform
+	// admin.
 	//
 	// +optional
 	Quota *UserQuota `json:"quota,omitempty"`
 }
 
 // UserQuota is a platform admin's per-user override of the hub's
-// organization caps. A nil field keeps the hub default for that cap; 0 is a
-// real cap of zero.
+// organization cap. A nil field keeps the hub default; 0 is a real cap of
+// zero.
 type UserQuota struct {
 	// Organizations caps how many non-personal Organizations this User may
 	// create (the hub's --default-orgs-per-user).
@@ -80,14 +72,6 @@ type UserQuota struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	Organizations *int32 `json:"organizations,omitempty"`
-
-	// FreeOrganizations caps how many non-personal Organizations on the
-	// default (free) plan this User may administer at once (the hub's
-	// --free-orgs-per-user). Creating another needs a plan on one of them.
-	//
-	// +optional
-	// +kubebuilder:validation:Minimum=0
-	FreeOrganizations *int32 `json:"freeOrganizations,omitempty"`
 }
 
 // OIDCProvider stores OIDC provider information for a user. A User has one
@@ -141,12 +125,4 @@ type UserStatus struct {
 	//
 	// +optional
 	DefaultWorkspace string `json:"defaultWorkspace,omitempty"`
-
-	// DeletionRequestedAt records when a soft-delete was initiated for
-	// this User. Per O-8 the cascade controller waits 30 days from this
-	// timestamp before removing the personal Org and its Workspaces and
-	// finally the User itself. Undelete clears this field.
-	//
-	// +optional
-	DeletionRequestedAt *metav1.Time `json:"deletionRequestedAt,omitempty"`
 }

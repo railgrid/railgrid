@@ -1,15 +1,12 @@
-<!-- CANONICAL SOURCE — provider-sdk/portalkit-vue. Do not edit vendored copies
-     under providers/*/portal/src/portalkit/; edit here and run
-     `make sync-portalkit`.
-
-     FormSelect owns its accessible combobox behavior and composes the shared
-     k-input/k-menu recipes. Its teleported panel carries a generic PortalKit
-     scope class because it is rendered outside the component root. -->
+<!--
+  FormSelect owns its accessible combobox behavior and composes the shared
+  k-input/k-menu recipes. Its teleported panel carries a generic PortalKit
+  scope class because it is rendered outside the component root.
+-->
 <script setup lang="ts">
 import { usePopupHosting } from './useAnchoredPopover'
 import { Check, ChevronDown } from 'lucide-vue-next'
 import { computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, ref, useId, watch } from 'vue'
-import { ensureRailgridUIStyles } from '../portalkit/styles'
 
 export interface FormSelectOption {
   value: string
@@ -45,7 +42,6 @@ const emit = defineEmits<{
   'update:modelValue': [value: string]
 }>()
 
-ensureRailgridUIStyles()
 
 const instanceID = useId()
 const triggerID = computed(() => props.id || `form-select-${instanceID}`)

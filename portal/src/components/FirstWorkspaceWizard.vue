@@ -3,7 +3,7 @@ import { useRouter } from 'vue-router'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
 // Shown when the active org has zero workspaces. Replaces the would-be
 // page slot in AppLayout so the user gets a guided "create your first
-// workspace" affordance instead of a broken edges/dashboard/provider view
+// workspace" affordance instead of a broken workspace view
 // pointing at a non-existent cluster. Picking an org via the
 // Organization switching clears workspaceUUID; without this guard the app
 // keeps the previous org's clusterName pinned and every workspace request
@@ -15,50 +15,33 @@ import { useScopedNavigation } from '@/composables/useScopedNavigation'
 
 import { computed, ref } from 'vue'
 import { useTenantStore } from '@/stores/tenant'
-import { useAuthStore } from '@/stores/auth'
-import { trackEvent } from '@/telemetry/track'
-import { billingSettingsLocation, clearBillingState, saveWorkspaceBillingDraft, workspaceLimitError } from '@/lib/billing-flow'
 import { ArrowRight, FolderTree, Loader2, Sparkles, AlertCircle, Settings } from 'lucide-vue-next'
 
 const { scopePath } = useScopedNavigation()
 const router = useRouter()
 
 const tenant = useTenantStore()
-const auth = useAuthStore()
 const name = ref('')
 const busy = ref(false)
 const error = ref<string | null>(null)
 
 const trimmed = computed(() => name.value.trim())
 const canSubmit = computed(() => trimmed.value.length > 0 && !busy.value && !!tenant.orgUUID)
-async function reviewPlans() {
-  if (!tenant.orgUUID || busy.value) return
-  if (!saveWorkspaceBillingDraft(tenant.orgUUID, auth.user?.userId || '', name.value)) {
-    error.value = 'Your draft could not be saved. Keep a copy of the Workspace name before opening Organization settings.'
-    return
-  }
-  await router.push(billingSettingsLocation(tenant.orgUUID))
-}
-
 async function handleCreate() {
   if (!canSubmit.value || !tenant.orgUUID || busy.value) return
-  const userAtStart = auth.user?.userId || ''
   busy.value = true
   error.value = null
   try {
     const created = await tenant.createWorkspace(tenant.orgUUID, trimmed.value)
     if (!created) {
       error.value = tenant.error ?? 'Failed to create workspace'
-      trackEvent('workspace_create_failed', { placement: 'first', reason: workspaceLimitError(error.value) ? 'limit' : 'error' })
     } else {
-      clearBillingState('draft', created.orgUUID, userAtStart)
       await router.push({ name: 'dashboard', params: { orgID: created.orgUUID, workspaceID: created.uuid } })
     }
     // The destination guard selects and verifies the new workspace,
     // AppLayout re-keys the slot, and the original page renders.
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Failed to create workspace'
-    trackEvent('workspace_create_failed', { placement: 'first', reason: 'error' })
   } finally {
     busy.value = false
   }
@@ -81,7 +64,7 @@ async function handleCreate() {
         </h1>
         <p class="mt-1 text-[12px] text-text-muted">
           <span class="font-mono text-text-secondary">{{ tenant.activeOrg?.displayName ?? 'This org' }}</span>
-          doesn't have a workspace yet. Workspaces are isolated kcp clusters where edges, MCP servers, and workloads live.
+          doesn't have a workspace yet. Workspaces are isolated kcp clusters where your resources live.
         </p>
       </div>
     </div>
@@ -98,8 +81,6 @@ async function handleCreate() {
           <AlertCircle class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
           {{ error }}
         </div>
-
-        <button v-if="error && workspaceLimitError(error)" type="button" class="k-btn k-btn--ghost" data-track="review_plans" data-track-placement="first" @click="reviewPlans">Review plans · save this Workspace draft</button>
 
         <form class="space-y-5" @submit.prevent="handleCreate">
           <div>
@@ -130,8 +111,6 @@ async function handleCreate() {
             </router-link>
             <button
               type="submit"
-              data-track="create_workspace"
-              data-track-placement="first"
               class="k-btn k-btn--primary group px-4 py-2.5 text-[12px] disabled:pointer-events-none disabled:opacity-40"
               :disabled="!canSubmit"
             >

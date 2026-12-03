@@ -35,7 +35,7 @@ test('fetchOrgs exposes scoped authority state and preserves a cached list on fa
 
   // Success is the only path that replaces the list and clears the scoped
   // error. HTTP failure must leave the cached rows available for rendering.
-  assert.match(fetchOrgs, /orgs\.value = data\.items \?\? \[\][\s\S]*orgLoadState\.value = 'ready'[\s\S]*orgError\.value = null/)
+  assert.match(fetchOrgs, /const data = await listRows\(resp, organizationRow\)[\s\S]*orgs\.value = data\n[\s\S]*orgLoadState\.value = 'ready'[\s\S]*orgError\.value = null/)
   assert.match(fetchOrgs, /Unable to load organizations \(HTTP \$\{resp\.status\}\)\. Try again\./)
   assert.doesNotMatch(fetchOrgs, /orgs\.value = \[\]/)
   assert.match(fetchOrgs, /orgLoadState\.value = 'error'[\s\S]*orgError\.value = message/)
@@ -48,7 +48,7 @@ test('fetchOrgs tracks successful list history independently and fences it', () 
   assert.doesNotMatch(fetchOrgs, /orgListLoaded\.value = false/)
 
   const listLoaded = fetchOrgs.indexOf('orgListLoaded.value = true')
-  const listAssignment = fetchOrgs.indexOf('orgs.value = data.items ?? []')
+  const listAssignment = fetchOrgs.indexOf('orgs.value = data\n')
   const jsonFence = fetchOrgs.indexOf('if (requestEpoch !== orgRequestEpoch || selectionRevision !== selectionRevisionAtStart) {', fetchOrgs.indexOf('const data'))
   assert.ok(listLoaded >= 0 && listAssignment > listLoaded, 'empty or non-empty success records list history')
   assert.ok(jsonFence >= 0 && listLoaded > jsonFence, 'list history follows the current-response fence')
@@ -102,7 +102,7 @@ test('fetchOrgs keeps one pending count and permits a later retry', () => {
 
 test('fetchWorkspaces preserves cached rows on current HTTP and network failures', () => {
   const httpFailureStart = fetchWorkspaces.indexOf('if (!resp.ok) {')
-  const httpFailureEnd = fetchWorkspaces.indexOf('\n      const data', httpFailureStart)
+  const httpFailureEnd = fetchWorkspaces.indexOf('\n      const items', httpFailureStart)
   assert.ok(httpFailureStart >= 0 && httpFailureEnd > httpFailureStart, 'HTTP failure branch is present')
   const httpFailure = fetchWorkspaces.slice(httpFailureStart, httpFailureEnd)
   const httpFence = fetchWorkspaces.indexOf('if (epoch !== workspaceRequestEpochByOrg.get(targetOrgUUID)) return')

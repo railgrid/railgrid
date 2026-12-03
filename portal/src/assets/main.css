@@ -1,20 +1,5 @@
 @import "tailwindcss";
-/* The host imports this generated copy; provider-sdk/portalkit is canonical. */
 @import "./railgrid-ui.css" layer(components);
-
-/*
- * Some built-in providers ship their UI as separate Vite bundles under
- * providers/{name}/portal/, but render inside this portal's DOM via the
- * <railgrid-provider-{name}> custom element and use Tailwind utilities without
- * shipping any CSS of their own. Their classes therefore need to live in THIS
- * stylesheet (the only one the host page loads), so these @source directives
- * pull the provider .vue/.ts files into Tailwind's scan and compile them here.
- *
- * Self-contained providers are NOT listed here: code, kuery and app-studio
- * compile and inject their own styles, so they must not be scanned (doing so
- * would silently couple them to this build again).
- */
-@source "../../../providers/infrastructure/portal/src/**/*.{vue,ts}";
 
 /*
  * Theme tokens — "Violet Circuit". DARK is the token base (in @theme); LIGHT
@@ -25,7 +10,7 @@
  *
  * The radius scale is deliberately sharpened: Tailwind's default --radius-*
  * values are overridden here so every scattered `rounded-md/lg/xl` utility in
- * the portal AND the light-DOM providers compiles to the sharp scale without
+ * the portal compiles to the sharp scale without
  * per-component edits. Law: cards 6px, controls 4px, tags 3px. Never add a
  * softer radius back locally.
  *
@@ -33,8 +18,8 @@
  * buttons, focus rings, the live dot). --color-accent-glow is the single
  * source of glow strength; light theme dials it down.
  *
- * NOTE: no Tailwind `dark:` variant is used anywhere in the portal or the
- * providers. If one is ever introduced, add:
+ * NOTE: no Tailwind `dark:` variant is used anywhere in the portal. If one
+ * is ever introduced, add:
  *   @custom-variant dark (&:where(.dark, .dark *));
  * because Tailwind v4 defaults the `dark:` variant to prefers-color-scheme,
  * which would ignore the explicit class-based toggle.
@@ -75,7 +60,7 @@
   --color-danger: #ff5d5d;
   --color-danger-subtle: rgba(255, 93, 93, 0.12);
   --color-danger-hover: #ff7676;
-  /* Aliases some provider stylesheets and the portalkit reference. Kept as
+  /* Aliases used by some stylesheets and the portalkit reference. Kept as
    * real tokens so no var() ever falls through to a stale literal. */
   --color-danger-surface: rgba(255, 93, 93, 0.12);
   --color-surface-base: #0a0b12;
@@ -122,8 +107,8 @@ body {
   color: var(--color-text-primary);
   font-family: var(--font-sans);
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
-  /* Native checkboxes/radios/progress across the host AND every light-DOM
-   * provider pick up the brand violet instead of the OS default blue. */
+  /* Native checkboxes/radios/progress pick up the brand violet instead of
+   * the OS default blue. */
   accent-color: var(--color-accent);
 }
 
@@ -286,7 +271,7 @@ html.light .island {
   color: var(--color-text-primary);
 }
 
-/* Provider-owned modals retain their scoped styles inside main. Raise that
+/* Page-owned modals retain their scoped styles inside main. Raise that
    stacking context above shell navigation while a modal is mounted, but keep
    global confirmations and toasts above it. */
 .railgrid-shell-main:has([role="dialog"][aria-modal="true"]:not([hidden])) {

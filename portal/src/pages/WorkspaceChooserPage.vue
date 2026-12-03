@@ -6,7 +6,8 @@ import InlineNotification from '@/portalkit/InlineNotification.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useRouteContextStore } from '@/stores/routeContext'
 import { authFetch } from '@/auth/session'
-import { isWorkspaceAvailable, isWorkspaceUsable, useTenantStore, type OrgRow, type WorkspaceRow } from '@/stores/tenant'
+import { organizationRow, organizationsURL } from '@/lib/tenancyApi'
+import { isWorkspaceUsable, useTenantStore, type OrgRow, type WorkspaceRow } from '@/stores/tenant'
 import { readOrganizationWorkspace } from '@/router/landingPreference'
 import { preferredWorkspace } from '@/router/workspaceEntry'
 
@@ -18,7 +19,7 @@ const router = useRouter()
 const orgID = computed(() => String(route.params.orgID))
 const loadedOrg = ref<OrgRow | null>(null)
 const org = computed(() => loadedOrg.value ?? tenant.activeOrg)
-const rows = computed(() => (tenant.workspacesByOrg[orgID.value] ?? []).filter(isWorkspaceAvailable))
+const rows = computed(() => tenant.workspacesByOrg[orgID.value] ?? [])
 const search = ref('')
 const visible = computed(() => rows.value.filter(row => `${row.displayName ?? ''} ${row.uuid}`.toLowerCase().includes(search.value.toLowerCase())))
 const loading = ref(false)
@@ -49,7 +50,6 @@ async function enter(workspace: WorkspaceRow) {
     const failure = await router.replace({
       name: 'dashboard',
       params: { orgID: target, workspaceID: workspace.uuid },
-      ...(route.query.firstTask === 'personal' || route.query.firstTask === 'team' ? { query: { firstTask: route.query.firstTask } } : {}),
     })
     if (revision === generation) navigationError.value = failure ? { workspace, reload: false } : null
   } catch {
@@ -93,12 +93,12 @@ async function load(revision = generation) {
   try {
     // Read lifecycle first: a completed response must precede the workspace
     // list, otherwise a concurrent pre-creation list could look permanently empty.
-    const response = await authFetch(`/api/orgs/${encodeURIComponent(target)}`, { headers: { 'X-Railgrid-Org': target } })
+    const response = await authFetch(organizationsURL(target))
     if (revision !== generation) return
     if (!response.ok) throw new Error('Unable to check organization readiness. Try again.')
-    const latest = await response.json() as OrgRow
+    const latest = organizationRow(await response.json())
     if (revision !== generation) return
-    if (latest.uuid !== target || latest.deletionRequestedAt) throw new Error('This organization is unavailable.')
+    if (latest.uuid !== target) throw new Error('This organization is unavailable.')
     await tenant.fetchWorkspaces(target, { selectDefault: false })
     if (revision !== generation) return
     loadedOrg.value = latest

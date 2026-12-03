@@ -17,7 +17,7 @@ limitations under the License.
 // Package organization gives every new organization the same bootstrap lifecycle.
 // The User reconciler requests a personal organization and mirrors its references;
 // the Organization reconciler provisions both personal and additional orgs, their
-// default workspace, API binding, administrator access, MCP server, and index.
+// default workspace, administrator access, and index.
 // Access handoff and completion are durable and prevent subsequent grant replay
 // or workspace recreation. Delayed identity access repair follows current
 // memberships separately from organization provisioning.
@@ -91,27 +91,15 @@ type WorkspaceProvisioner interface {
 	// must survive reconciles. Idempotent.
 	EnsureChildWorkspaceDisplayName(ctx context.Context, orgUUID, wsUUID, displayName string) error
 
-	// EnsureChildWorkspaceRailgridBinding materializes an APIBinding to
-	// root:railgrid:providers.core.railgrid.ai inside the child team
-	// Workspace, with the permission claims railgrid controllers need.
-	// This is what makes Edge / MCPServer / Placement / VirtualWorkload
-	// usable inside the user's default Workspace. Idempotent.
-	EnsureChildWorkspaceRailgridBinding(ctx context.Context, orgUUID, wsUUID string) error
-
 	// EnsureChildWorkspaceAdmin grants cluster-admin to the User in
 	// the child team Workspace via a ClusterRoleBinding for the User's
 	// rbacIdentity. Idempotent.
 	EnsureChildWorkspaceAdmin(ctx context.Context, orgUUID, wsUUID, rbacIdentity string) error
 
-	// ListChildTeamWorkspaces lists the Org's team workspaces (no
+	// ListChildWorkspaces lists the Org's team workspaces (no
 	// infrastructure children). Used by the RBAC backfill to bind an
 	// org-scope admin into every child workspace (O-15).
-	ListChildTeamWorkspaces(ctx context.Context, orgUUID string) ([]string, error)
-
-	// EnsureChildWorkspaceDefaultMCPServer seeds the "default"
-	// MCPServer CR inside the child team Workspace so users have a
-	// working MCP endpoint out of the box. Idempotent.
-	EnsureChildWorkspaceDefaultMCPServer(ctx context.Context, orgUUID, wsUUID string) error
+	ListChildWorkspaces(ctx context.Context, orgUUID string) ([]string, error)
 
 	// GetChildWorkspaceClusterName returns the kcp logical-cluster
 	// short hash for the child team Workspace. Used by User reconciliation to patch
@@ -141,11 +129,6 @@ func SetupWithManager(mgr manager.Manager, provisioner WorkspaceProvisioner) err
 	klog.Info("Registering organization bootstrap controller")
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &tenancyv1alpha1.Organization{}, organizationCreatorIndex, organizationCreator); err != nil {
 		return fmt.Errorf("indexing initial workspace creators: %w", err)
-	}
-	// One-time backfill for the catalogEntryCreation default flip; see
-	// catalog_entry_creation_migration.go.
-	if err := mgr.Add(catalogEntryCreationBackfill(mgr)); err != nil {
-		return fmt.Errorf("registering catalogEntryCreation backfill: %w", err)
 	}
 	if err := builder.ControllerManagedBy(mgr).
 		Named(controllerName).
@@ -196,14 +179,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	var user tenancyv1alpha1.User
 	if err := r.reader().Get(ctx, req.NamespacedName, &user); err != nil {
 		if apierrors.IsNotFound(err) {
-			// User deleted. Cascade of the personal Org is owned by the
-			// soft-delete reconciler (PR #8) — nothing for us to do here.
+			// User deleted. Its personal Org is the deletion controller's
+			// to remove — nothing for us to do here.
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, fmt.Errorf("getting User: %w", err)
 	}
 
-	if user.Status.DeletionRequestedAt != nil || !user.DeletionTimestamp.IsZero() {
+	if !user.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
 
@@ -245,7 +228,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.reader().Get(ctx, types.NamespacedName{Name: user.Status.PersonalOrg}, &org); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if org.Status.DeletionRequestedAt != nil || !org.DeletionTimestamp.IsZero() {
+	if !org.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
 	if org.Status.DefaultWorkspace != "" && user.Status.DefaultWorkspace != org.Status.DefaultWorkspace {
@@ -300,6 +283,7 @@ func (r *Reconciler) createPersonalOrg(ctx context.Context, user *tenancyv1alpha
 	org := &tenancyv1alpha1.Organization{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        orgUUID,
+			Finalizers:  []string{tenancyv1alpha1.CleanupFinalizer},
 			Annotations: map[string]string{tenancyv1alpha1.OrganizationBootstrapAnnotation: tenancyv1alpha1.OrganizationBootstrapVersion},
 			Labels: map[string]string{
 				labelPersonalOwner: user.Name,
@@ -311,11 +295,6 @@ func (r *Reconciler) createPersonalOrg(ctx context.Context, user *tenancyv1alpha
 			DisplayName:       displayName,
 			Personal:          true,
 			WorkspaceCreation: tenancyv1alpha1.WorkspaceCreationMembers,
-			// Admin-only, the platform default: registering a provider hands
-			// out a cluster-admin credential and routes the Org's traffic to
-			// it. The owner is the personal Org's admin, so this costs them
-			// nothing and keeps anyone they later invite from registering.
-			CatalogEntryCreation: tenancyv1alpha1.CatalogEntryCreationAdmin,
 		},
 	}
 	if err := r.client.Create(ctx, org); err != nil {
@@ -485,58 +464,20 @@ func (r *Reconciler) reconcileBootstrap(ctx context.Context, user *tenancyv1alph
 	// management for additional users lands later via a hub-mediated
 	// API rather than direct in-workspace CR writes.)
 
-	// Step G: railgrid APIBinding inside the default child Workspace
-	// (only attempt after E succeeded). Without this binding the user
-	// cannot read/write Edges / MCPServers / Placements in their
-	// default Workspace.
-	var railgridBindCond metav1.Condition
-	railgridBindOK := false
-	switch {
-	case !defaultWorkspaceOK:
-		railgridBindCond = metav1.Condition{
-			Type:    tenancyv1alpha1.OrganizationConditionDefaultWorkspaceRailgridBound,
-			Status:  metav1.ConditionFalse,
-			Reason:  reasonAwaitingDefaultWorkspace,
-			Message: "railgrid APIBinding deferred until the default Workspace is Ready.",
-		}
-	default:
-		if err := r.provisioner.EnsureChildWorkspaceRailgridBinding(ctx, org.Name, wsUUID); err != nil {
-			logger.Error(err, "Writing railgrid APIBinding failed; will retry")
-			railgridBindCond = metav1.Condition{
-				Type:    tenancyv1alpha1.OrganizationConditionDefaultWorkspaceRailgridBound,
-				Status:  metav1.ConditionFalse,
-				Reason:  reasonRailgridBindingFailed,
-				Message: err.Error(),
-			}
-		} else {
-			railgridBindCond = metav1.Condition{
-				Type:    tenancyv1alpha1.OrganizationConditionDefaultWorkspaceRailgridBound,
-				Status:  metav1.ConditionTrue,
-				Reason:  reasonRailgridBindingReady,
-				Message: "railgrid APIBinding (core.railgrid.ai) written to " + desiredPath + ":" + wsUUID + ".",
-			}
-			railgridBindOK = true
-		}
-	}
-	if setCondition(&org.Status.Conditions, railgridBindCond, org.Generation) {
-		changed = true
-	}
-
 	// Step H: cluster-admin RBAC for every current org admin in the default Workspace
-	// (only attempt after G succeeded — the rbacIdentity needs the
-	// railgrid APIBinding's claim acceptance to write the ClusterRoleBinding).
+	// (only attempt after E succeeded).
 	var adminCond metav1.Condition
 	workspaceAdminOK := false
 	switch {
 	case accessInitialized:
 		workspaceAdminOK = true
 		adminCond = metav1.Condition{Type: tenancyv1alpha1.OrganizationConditionDefaultWorkspaceAdminReady, Status: metav1.ConditionTrue, Reason: reasonWorkspaceAdminReady, Message: "Initial workspace access established; subsequent changes are managed through membership operations."}
-	case !railgridBindOK:
+	case !defaultWorkspaceOK:
 		adminCond = metav1.Condition{
 			Type:    tenancyv1alpha1.OrganizationConditionDefaultWorkspaceAdminReady,
 			Status:  metav1.ConditionFalse,
-			Reason:  reasonAwaitingRailgridBinding,
-			Message: "Workspace-admin grant deferred until the railgrid APIBinding is Bound.",
+			Reason:  reasonAwaitingDefaultWorkspace,
+			Message: "Workspace-admin grant deferred until the default Workspace is Ready.",
 		}
 	case user.Spec.RBACIdentity == "":
 		// Sign-in flows that haven't yet set rbacIdentity (a transient
@@ -568,41 +509,6 @@ func (r *Reconciler) reconcileBootstrap(ctx context.Context, user *tenancyv1alph
 		}
 	}
 	if setCondition(&org.Status.Conditions, adminCond, org.Generation) {
-		changed = true
-	}
-
-	// Step I: default MCPServer (only after H succeeded — needs admin
-	// claims accepted via the railgrid APIBinding).
-	var mcpCond metav1.Condition
-	mcpOK := false
-	switch {
-	case !workspaceAdminOK:
-		mcpCond = metav1.Condition{
-			Type:    tenancyv1alpha1.OrganizationConditionDefaultWorkspaceMCPServerReady,
-			Status:  metav1.ConditionFalse,
-			Reason:  reasonAwaitingWorkspaceAdmin,
-			Message: "Default MCPServer creation deferred until workspace-admin is granted.",
-		}
-	default:
-		if err := r.provisioner.EnsureChildWorkspaceDefaultMCPServer(ctx, org.Name, wsUUID); err != nil {
-			logger.Error(err, "Creating default MCPServer failed; will retry")
-			mcpCond = metav1.Condition{
-				Type:    tenancyv1alpha1.OrganizationConditionDefaultWorkspaceMCPServerReady,
-				Status:  metav1.ConditionFalse,
-				Reason:  reasonMCPServerFailed,
-				Message: err.Error(),
-			}
-		} else {
-			mcpCond = metav1.Condition{
-				Type:    tenancyv1alpha1.OrganizationConditionDefaultWorkspaceMCPServerReady,
-				Status:  metav1.ConditionTrue,
-				Reason:  reasonMCPServerReady,
-				Message: "Default MCPServer created in " + desiredPath + ":" + wsUUID + ".",
-			}
-			mcpOK = true
-		}
-	}
-	if setCondition(&org.Status.Conditions, mcpCond, org.Generation) {
 		changed = true
 	}
 
@@ -651,7 +557,7 @@ func (r *Reconciler) reconcileBootstrap(ctx context.Context, user *tenancyv1alph
 		changed = true
 	}
 
-	// Hand access ownership to membership operations even if MCP setup fails.
+	// Hand access ownership to membership operations once the initial grants are in place.
 	// REST rejects creator membership mutations until this durable status write.
 	if membershipOK && workspaceAdminOK && indexCond.Status == metav1.ConditionTrue {
 		if setCondition(&org.Status.Conditions, metav1.Condition{Type: tenancyv1alpha1.OrganizationConditionInitialWorkspaceAccessInitialized, Status: metav1.ConditionTrue, Reason: reasonAllStepsReady, Message: "Initial access setup completed."}, org.Generation) {
@@ -659,10 +565,9 @@ func (r *Reconciler) reconcileBootstrap(ctx context.Context, user *tenancyv1alph
 		}
 	}
 
-	// Aggregate Ready = all seven business steps green
-	// (workspace, membership, default WS, railgrid binding, admin,
-	// MCPServer, index).
-	readyCond := aggregateReady(workspaceOK, membershipOK, defaultWorkspaceOK, railgridBindOK, workspaceAdminOK, mcpOK, indexCond.Status == metav1.ConditionTrue)
+	// Aggregate Ready = all five business steps green
+	// (workspace, membership, default WS, admin, index).
+	readyCond := aggregateReady(workspaceOK, membershipOK, defaultWorkspaceOK, workspaceAdminOK, indexCond.Status == metav1.ConditionTrue)
 	if setCondition(&org.Status.Conditions, readyCond, org.Generation) {
 		changed = true
 	}
@@ -730,22 +635,13 @@ const (
 	reasonAwaitingDefaultWorkspaceUUID       = "AwaitingDefaultWorkspaceUUID"
 	reasonAwaitingDefaultWorkspace           = "AwaitingDefaultWorkspace"
 
-	// railgrid APIBinding reasons (Step G).
-	reasonRailgridBindingReady  = "RailgridBindingWritten"
-	reasonRailgridBindingFailed = "RailgridBindingWriteFailed"
-
 	// Workspace-admin RBAC reasons (Step H).
 	reasonWorkspaceAdminReady  = "WorkspaceAdminGranted"
 	reasonWorkspaceAdminFailed = "WorkspaceAdminGrantFailed"
 
-	// Default MCPServer reasons (Step I).
-	reasonMCPServerReady  = "DefaultMCPServerCreated"
-	reasonMCPServerFailed = "DefaultMCPServerCreateFailed"
-
 	// Awaiting reasons for downstream steps when the immediate prerequisite
 	// has not yet finished.
-	reasonAwaitingRailgridBinding = "AwaitingRailgridBinding"
-	reasonAwaitingWorkspaceAdmin  = "AwaitingWorkspaceAdmin"
+	reasonAwaitingWorkspaceAdmin = "AwaitingWorkspaceAdmin"
 )
 
 // reconcileWorkspace runs step B (EnsureOrgWorkspace) and returns the
@@ -777,14 +673,13 @@ func (r *Reconciler) reconcileWorkspace(ctx context.Context, org *tenancyv1alpha
 	}, true
 }
 
-// aggregateReady combines the seven step outcomes (workspace,
-// membership, default child workspace, railgrid APIBinding,
-// workspace-admin grant, default MCPServer, index) into the overall
-// Ready condition. Ready=True iff all seven are True; otherwise
+// aggregateReady combines the five step outcomes (workspace,
+// membership, default child workspace, workspace-admin grant, index)
+// into the overall Ready condition. Ready=True iff all five are True; otherwise
 // Ready=False with reasonAllStepsNotReady so observers know to
 // consult the granular conditions for the specific failure cause.
-func aggregateReady(workspaceOK, membershipOK, defaultWorkspaceOK, railgridBindOK, workspaceAdminOK, mcpOK, indexOK bool) metav1.Condition {
-	if workspaceOK && membershipOK && defaultWorkspaceOK && railgridBindOK && workspaceAdminOK && mcpOK && indexOK {
+func aggregateReady(workspaceOK, membershipOK, defaultWorkspaceOK, workspaceAdminOK, indexOK bool) metav1.Condition {
+	if workspaceOK && membershipOK && defaultWorkspaceOK && workspaceAdminOK && indexOK {
 		return metav1.Condition{
 			Type:    tenancyv1alpha1.OrganizationConditionReady,
 			Status:  metav1.ConditionTrue,
@@ -854,9 +749,6 @@ func (r *Reconciler) syncUserMembershipIndex(ctx context.Context, user *tenancyv
 
 	// Upsert each desired entry; entries for other Orgs/workspaces (added
 	// by manual membership management in a follow-up PR) are untouched.
-	// SoftDeletedAt on the existing row is owned by the soft-delete
-	// reconciler (roadmap step 8) — preserve it across our writes so
-	// we don't fight it into the ground every reconcile.
 	mutated := false
 	for _, want := range desired {
 		idx := indexOfEntry(index.Spec.Entries, want.OrgUUID, want.WorkspaceUUID)
@@ -865,7 +757,6 @@ func (r *Reconciler) syncUserMembershipIndex(ctx context.Context, user *tenancyv
 			index.Spec.Entries = append(index.Spec.Entries, want)
 			mutated = true
 		default:
-			want.SoftDeletedAt = index.Spec.Entries[idx].SoftDeletedAt
 			if !entriesEqual(index.Spec.Entries[idx], want) {
 				index.Spec.Entries[idx] = want
 				mutated = true

@@ -1,7 +1,3 @@
-// CANONICAL SOURCE — provider-sdk/portalkit-vue. Do not edit vendored copies
-// under providers/*/portal/src/portalkit/; edit here and run
-// `make sync-portalkit`.
-
 import { onBeforeUnmount, onMounted, readonly, ref, type Ref } from 'vue'
 
 const CLOCK_INTERVAL_MS = 1_000

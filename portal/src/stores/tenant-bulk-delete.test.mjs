@@ -55,6 +55,19 @@ function response(status, body = '') {
   })
 }
 
+// A delete answers 200 with a Status object, not an empty 204.
+const deleted = () => response(200, JSON.stringify({ kind: 'Status', apiVersion: 'v1', status: 'Success' }))
+
+// The Workspace object the hub serves for a row.
+function workspaceObject(row) {
+  return {
+    kind: 'Workspace',
+    metadata: { name: row.uuid, annotations: { 'tenants.railgrid.ai/role': row.role } },
+    spec: { displayName: row.displayName },
+    status: { phase: 'Ready', clusterName: row.clusterName },
+  }
+}
+
 function initializeStore(workspaces) {
   installStorage()
   const restoreWindow = installWindow()
@@ -84,9 +97,9 @@ test('deleteWorkspaces deduplicates IDs, reports partial results and does not re
   store.error = 'keep existing global error'
   globalThis.fetch = async (input, init) => {
     requests.push({ url: String(input), init })
-    if (String(input).endsWith('/ws-a')) return response(204)
+    if (String(input).endsWith('/ws-a')) return deleted()
     if (String(input).endsWith('/ws-b')) {
-      return response(500, JSON.stringify({ message: 'Workspace is protected.' }))
+      return response(500, JSON.stringify({ kind: 'Status', status: 'Failure', reason: 'InternalError', code: 500, message: 'Workspace is protected.' }))
     }
     throw new Error(`Unexpected request: ${String(input)}`)
   }
@@ -103,40 +116,39 @@ test('deleteWorkspaces deduplicates IDs, reports partial results and does not re
     assert.equal(requests.length, 2, 'only unique workspace DELETEs are sent')
     assert.ok(requests.every(({ init }) => init.method === 'DELETE'))
     for (const { url, init } of requests) {
-      assert.match(url, /^\/api\/orgs\/org-a\/workspaces\/ws-[ab]$/)
+      assert.match(url, /^\/services\/tenancy\/clusters\/org-a\/apis\/tenants\.railgrid\.ai\/v1alpha1\/workspaces\/ws-[ab]$/)
       const headers = new Headers(init.headers)
-      assert.equal(headers.get('X-Railgrid-Org'), 'org-a')
-      assert.match(headers.get('X-Railgrid-Workspace'), /^ws-[ab]$/)
+      assert.equal(headers.get('X-Railgrid-Org'), null)
+      assert.equal(headers.get('X-Railgrid-Workspace'), null)
     }
     assert.deepEqual(progress.map(({ completed, total }) => ({ completed, total })), [
       { completed: 1, total: 2 },
       { completed: 2, total: 2 },
     ])
     assert.equal(store.error, 'keep existing global error', 'per-item failures stay out of the global error')
-    assert.ok(store.workspacesByOrg['org-a'].find((row) => row.uuid === 'ws-a')?.deletionRequestedAt)
-    assert.equal(store.workspacesByOrg['org-a'].find((row) => row.uuid === 'ws-b')?.deletionRequestedAt, undefined)
+    assert.deepEqual(store.workspacesByOrg['org-a'].map((row) => row.uuid), ['ws-b'],
+      'the deleted workspace leaves the cache and the failed one stays')
 
     // The bulk action itself did not list workspaces. A later lagging list
-    // also cannot erase the locally acknowledged deletion state.
+    // also cannot bring the deleted workspace back.
     assert.equal(requests.length, 2)
     globalThis.fetch = async (input, init) => {
       requests.push({ url: String(input), init })
-      return response(200, JSON.stringify({ items: [workspace('ws-a'), workspace('ws-b')] }))
+      return response(200, JSON.stringify({ kind: 'WorkspaceList', items: [workspace('ws-a'), workspace('ws-b')].map(workspaceObject) }))
     }
     await store.fetchWorkspaces('org-a', { selectDefault: false })
     assert.equal(requests.length, 3)
-    assert.ok(store.workspacesByOrg['org-a'].find((row) => row.uuid === 'ws-a')?.deletionRequestedAt)
+    assert.deepEqual(store.workspacesByOrg['org-a'].map((row) => row.uuid), ['ws-b'])
   } finally {
     globalThis.fetch = realFetch
     restoreWindow()
   }
 })
 
-test('deleteWorkspaces checks cached ownership, admin role, current selection, and deletion state', async () => {
+test('deleteWorkspaces checks cached ownership, admin role, and current selection', async () => {
   const { store, restoreWindow } = initializeStore([
     workspace('current', { clusterName: 'current-cluster' }),
     workspace('member-only', { role: 'member' }),
-    workspace('deleting', { deletionRequestedAt: '2026-01-01T00:00:00Z' }),
   ])
   store.activateRouteContext(
     { uuid: 'org-a', displayName: 'Organization A', personal: false, role: 'admin' },
@@ -146,7 +158,6 @@ test('deleteWorkspaces checks cached ownership, admin role, current selection, a
     'org-a': [
       workspace('current', { clusterName: 'current-cluster' }),
       workspace('member-only', { role: 'member' }),
-      workspace('deleting', { deletionRequestedAt: '2026-01-01T00:00:00Z' }),
     ],
     'org-b': [workspace('foreign', { orgUUID: 'org-b' })],
   }
@@ -155,13 +166,12 @@ test('deleteWorkspaces checks cached ownership, admin role, current selection, a
 
   try {
     const results = await store.deleteWorkspaces('org-a', [
-      'current', 'foreign', 'member-only', 'deleting', 'missing',
+      'current', 'foreign', 'member-only', 'missing',
     ])
     assert.deepEqual(results.map((result) => result.error), [
       'Cannot delete the current workspace.',
       'Workspace belongs to another organization.',
       'Workspace administration is required.',
-      'Workspace deletion is already in progress.',
       'Workspace is not present in the selected organization.',
     ])
     assert.ok(results.every((result) => !result.ok))
@@ -194,9 +204,9 @@ test('deleteWorkspaces cancels queued requests after tenant selection changes an
     store.activateRouteContext({
       uuid: 'org-b', displayName: 'Organization B', personal: false, role: 'admin',
     }, null)
-    pending.find((request) => request.url.endsWith('/ws-a')).resolve(response(204))
+    pending.find((request) => request.url.endsWith('/ws-a')).resolve(deleted())
     pending.find((request) => request.url.endsWith('/ws-b')).resolve(response(403))
-    pending.find((request) => request.url.endsWith('/ws-c')).resolve(response(204))
+    pending.find((request) => request.url.endsWith('/ws-c')).resolve(deleted())
 
     const results = await deletion
     assert.equal(pending.length, 3, 'the fourth request remains undispatched')
@@ -211,7 +221,7 @@ test('deleteWorkspaces cancels queued requests after tenant selection changes an
     assert.equal(progress.length, 4)
     assert.equal(progress.at(-1).completed, 4)
     assert.equal(progress.at(-1).total, 4)
-    assert.equal(store.workspacesByOrg['org-a'].find((row) => row.uuid === 'ws-a')?.deletionRequestedAt, undefined,
+    assert.ok(store.workspacesByOrg['org-a'].find((row) => row.uuid === 'ws-a'),
       'a completion from the old scope does not write into its cache after the scope changes')
   } finally {
     globalThis.fetch = realFetch
@@ -260,7 +270,7 @@ test('deleteWorkspaces stops queued sends when the authenticated account changes
       userId: 'next-account',
       clusterName: 'next-cluster',
     })
-    pending.forEach((request) => request.resolve(response(204)))
+    pending.forEach((request) => request.resolve(deleted()))
 
     const results = await deletion
     assert.equal(pending.length, 3, 'no queued request uses the new account session')
@@ -269,58 +279,6 @@ test('deleteWorkspaces stops queued sends when the authenticated account changes
     assert.match(results[3].error, /^Not sent: the authentication context changed/)
   } finally {
     clearAuth()
-    globalThis.fetch = realFetch
-    restoreWindow()
-  }
-})
-
-test('late bulk delete success cannot restamp a workspace after a successful restore', async () => {
-  const { store, restoreWindow } = initializeStore([workspace('ws-a')])
-  const realFetch = globalThis.fetch
-  let resolveDelete
-  let listCalls = 0
-  globalThis.fetch = (input, init = {}) => {
-    const url = String(input)
-    if (init.method === 'DELETE') {
-      return new Promise((resolve) => { resolveDelete = resolve })
-    }
-    if (init.method === 'POST' && url.endsWith('/ws-a/undelete')) return Promise.resolve(response(204))
-    if (url.endsWith('/api/orgs/org-a/workspaces')) {
-      listCalls++
-      const row = listCalls === 1
-        ? workspace('ws-a', { deletionRequestedAt: '2026-09-24T00:00:00Z' })
-        : workspace('ws-a')
-      return Promise.resolve(response(200, JSON.stringify({ items: [row] })))
-    }
-    throw new Error(`Unexpected request: ${url}`)
-  }
-
-  try {
-    const deletion = store.deleteWorkspaces('org-a', ['ws-a'])
-    for (let attempt = 0; attempt < 10 && !resolveDelete; attempt++) {
-      await new Promise((resolve) => setImmediate(resolve))
-    }
-    assert.equal(typeof resolveDelete, 'function', 'DELETE is in flight before the restore')
-
-    // The delayed DELETE has reached the server, which now lists the row as
-    // deleting. A successful restore reloads it as active before DELETE's
-    // response is allowed to finish.
-    await store.fetchWorkspaces('org-a', { selectDefault: false })
-    assert.ok(store.workspacesByOrg['org-a'].find((row) => row.uuid === 'ws-a')?.deletionRequestedAt)
-    assert.equal(await store.undeleteWorkspace('org-a', 'ws-a'), true)
-    assert.equal(store.workspacesByOrg['org-a'].find((row) => row.uuid === 'ws-a')?.deletionRequestedAt, undefined)
-
-    resolveDelete(response(204))
-    const results = await deletion
-    assert.equal(results[0].ok, true, 'the in-flight DELETE result remains truthful')
-    assert.equal(store.workspacesByOrg['org-a'].find((row) => row.uuid === 'ws-a')?.deletionRequestedAt, undefined,
-      'the late DELETE response cannot restore the obsolete local deleting state')
-
-    await store.fetchWorkspaces('org-a', { selectDefault: false })
-    assert.equal(listCalls, 3)
-    assert.equal(store.workspacesByOrg['org-a'].find((row) => row.uuid === 'ws-a')?.deletionRequestedAt, undefined,
-      'the active server row remains active after a later list merge')
-  } finally {
     globalThis.fetch = realFetch
     restoreWindow()
   }

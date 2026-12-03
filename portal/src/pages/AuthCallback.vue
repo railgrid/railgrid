@@ -3,7 +3,6 @@ import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { consumePortalNext } from '@/auth/portalNext'
-import { consumeAppAccessNext } from '@/auth/appAccessNext'
 import { parseClusterName } from '@/auth/token'
 import type { LoginResponse, StoredAuth } from '@/auth/types'
 import { AlertCircle, ArrowLeft, Loader2 } from 'lucide-vue-next'
@@ -43,14 +42,6 @@ onMounted(() => {
     auth.loginFromOIDCResponse(stored)
     sessionStorage.removeItem('oidc_verifier')
     sessionStorage.removeItem('oidc_session')
-    // A private published app started this login; the hub callback that
-    // brought us here also set the shared session cookie, so the authorize
-    // continuation completes without another prompt.
-    const next = consumeAppAccessNext()
-    if (next) {
-      window.location.assign(next)
-      return
-    }
     const portalNext = consumePortalNext()
     router.replace(resp.firstLogin && (!portalNext || portalNext === '/') ? '/onboarding' : portalNext ?? '/')
   } catch (e) {

@@ -33,7 +33,7 @@ COPY provider-sdk/go.mod provider-sdk/go.sum provider-sdk/
 RUN --mount=type=cache,target=/go/pkg/mod go-retry go mod download
 
 COPY . .
-COPY --from=portal /src/portal/dist pkg/hub/portal/dist/
+COPY --from=portal /src/portal/dist pkg/virtual-workspaces/portal/dist/
 
 ARG VERSION=dev
 ARG GIT_COMMIT=unknown

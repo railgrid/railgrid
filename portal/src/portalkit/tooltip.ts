@@ -1,5 +1,4 @@
-// CANONICAL SOURCE — shared by standalone portals and the host.
-// One delegated tooltip manager serves every bundle in the same document.
+// One delegated tooltip manager serves the whole document.
 const managerKey = Symbol.for('railgrid.portalkit.tooltip.manager')
 
 export function ensureTooltips(): void {

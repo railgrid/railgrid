@@ -1,6 +1,3 @@
-// CANONICAL SOURCE — provider-sdk/portalkit-vue. Edit here, then run
-// `make sync-portalkit` to update the self-contained portal copies.
-
 import { onScopeDispose, readonly, ref, watch, type WatchSource } from 'vue'
 
 /** Copy feedback belongs to the displayed value/context, never a later view. */

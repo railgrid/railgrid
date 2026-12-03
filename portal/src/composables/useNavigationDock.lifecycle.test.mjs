@@ -16,7 +16,7 @@ limitations under the License.
 
 // Mounts the real useNavigationDock composable under Vue's own renderer and
 // swaps page instances the way <router-view> does, so the unmount ordering
-// that hid the TerminalDock behind the sidebar is exercised by Vue itself
+// that used to wipe the published insets is exercised by Vue itself
 // rather than restated by the test. No DOM: the renderer gets no-op node ops.
 
 import assert from 'node:assert/strict'
@@ -112,59 +112,4 @@ test('the sidebar inset survives a router-view swap between AppLayout pages', as
 
   app.unmount()
   assert.equal(listeners.size, 0, 'the dock removed every window listener it added')
-})
-
-test('chat width reserves terminal space and bounds floating navigation inside the workspace', async () => {
-  const panelWidth = ref(440)
-  let dock
-  const app = createApp({ setup() {
-    dock = useNavigationDock(ref(true), panelWidth)
-    return () => h('div')
-  } })
-  app.mount({})
-  await nextTick()
-  assert.equal(snapshot().right, 'calc(0px + 440px)')
-  dock.resetDockPos()
-  await nextTick()
-  assert.equal(dock.floatStyle.value.left, 'calc((100% - 440px) / 2)')
-  dock.dockState.value = { mode: 'right', x: -1, y: -1 }
-  await nextTick()
-  assert.equal(snapshot().right, 'calc(15rem + 440px)')
-  assert.equal(insets.useLayoutInsets().navigationRight, '15rem', 'chat sits inside the right nav')
-  dock.dockState.value = { mode: 'top', x: -1, y: -1 }
-  dock.dockedRef.value = { getBoundingClientRect: () => ({ height: 53, width: 208 }) }
-  await nextTick()
-  assert.equal(insets.useLayoutInsets().navigationTop, '53px', 'use the rendered nav height')
-  assert.equal(insets.useLayoutInsets().navigationRight, '0px')
-  dock.dockState.value = { mode: 'bottom', x: -1, y: -1 }
-  await nextTick()
-  assert.equal(insets.useLayoutInsets().navigationTop, '0px')
-  assert.equal(snapshot().bottom, '53px')
-  dock.dockState.value = { mode: 'right', x: -1, y: -1 }
-  await nextTick()
-  panelWidth.value = 0
-  await nextTick()
-  assert.equal(snapshot().right, '15rem')
-  assert.equal(insets.useLayoutInsets().navigationWidth, 208)
-  app.unmount()
-  assert.deepEqual(snapshot(), { left: '0px', right: '0px', bottom: '0px' })
-})
-
-test('unpinned vertical rail caps published navigationWidth at 56px during hover-expand', async () => {
-  const expanded = ref(false)
-  let dock
-  const app = createApp({ setup() {
-    dock = useNavigationDock(expanded, ref(0))
-    return () => h('div')
-  } })
-  app.mount({})
-  await nextTick()
-  dock.dockState.value = { mode: 'left', x: -1, y: -1 }
-  dock.dockedRef.value = { getBoundingClientRect: () => ({ height: 800, width: 240 }) }
-  await nextTick()
-  assert.equal(insets.useLayoutInsets().navigationWidth, 56)
-  expanded.value = true
-  await nextTick()
-  assert.equal(insets.useLayoutInsets().navigationWidth, 240)
-  app.unmount()
 })

@@ -102,12 +102,10 @@ func TestIdentityAccess_RepairsStrandedPreviouslyInitializedMember(t *testing.T)
 	oldMarker := fmt.Sprintf("%x", sha256.Sum256([]byte(user.Spec.RBACIdentity)))
 	user.Annotations = map[string]string{identityAccessAnnotation: oldMarker}
 	org := newSharedOrg("org-a", "", "bob")
-	deleted := metav1.Now()
 	idx := &tenancyv1alpha1.UserMembershipIndex{
 		ObjectMeta: metav1.ObjectMeta{Name: user.Name},
 		Spec: tenancyv1alpha1.UserMembershipIndexSpec{Entries: []tenancyv1alpha1.MembershipIndexEntry{
 			{OrgUUID: org.Name, WorkspaceUUID: "stranded", Role: tenancyv1alpha1.MembershipRoleMember},
-			{OrgUUID: org.Name, WorkspaceUUID: "revoked", Role: tenancyv1alpha1.MembershipRoleMember, SoftDeletedAt: &deleted},
 			{OrgUUID: org.Name, Role: tenancyv1alpha1.MembershipRoleMember},
 		}},
 	}

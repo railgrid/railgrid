@@ -1,6 +1,5 @@
 import { isNavigationFailure, NavigationFailureType, type Router, type RouteLocationNormalized } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
-import { useAdminStore } from '@/stores/admin'
 import { useTenantStore } from '@/stores/tenant'
 import { useRouteContextStore } from '@/stores/routeContext'
 import { parsePortalScope, scopedPath } from '@/portalkit/navigation'
@@ -77,13 +76,8 @@ export function installContextGuard(router: Router): void {
     const context = useRouteContextStore()
     context.destination = to.fullPath
     const scope = parsePortalScope(to.path)
-    // Admin detail/query navigation has no tenant scope to resolve. Raising
-    // the loading gate here unmounts the current page and loses its list state.
-    // Keep that view mounted; authentication and admin checks still run below.
-    const retainAdminView = to.meta.admin && router.currentRoute.value.meta.admin
-      && to.path === router.currentRoute.value.path && context.state !== 'loading'
-    if (!retainAdminView && (to.meta.public || !scope || context.state !== 'ready' ||
-      scope.orgUUID !== context.target?.orgUUID || scope.workspaceUUID !== context.target?.workspaceUUID)) {
+    if (to.meta.public || !scope || context.state !== 'ready' ||
+      scope.orgUUID !== context.target?.orgUUID || scope.workspaceUUID !== context.target?.workspaceUUID) {
       context.invalidate()
       if (!to.meta.public) context.state = 'loading'
     }
@@ -92,10 +86,8 @@ export function installContextGuard(router: Router): void {
     const auth = useAuthStore()
     if (!to.meta.public) {
       // A hard refresh restores the portal bearer synchronously from storage,
-      // but its HttpOnly browser session is re-established asynchronously.
-      // Wait for that bootstrap before mounting provider routes; otherwise a
-      // private preview iframe can enter app authorization first and bounce
-      // through embedded login before the shared session exists.
+      // but it may have expired and is refreshed asynchronously. Wait for
+      // that check before mounting authenticated routes.
       await auth.detectAuthMode()
       if (!current()) return false
       // A bearer authenticates the portal caller; a cluster target is selected
@@ -106,21 +98,12 @@ export function installContextGuard(router: Router): void {
         return { name: 'login', query: { returnTo: to.fullPath } }
       }
     }
-    // Admin-only routes: confirm access before loading. Non-admins are bounced to
-    // the dashboard so the page never mounts and never fires admin data fetches.
-    if (to.meta.admin) {
-      const admin = useAdminStore()
-      const ok = admin.isAdmin === null ? await admin.checkAccess() : admin.isAdmin
-      if (!current()) return false
-      if (!ok) return { name: 'landing' }
-    }
     if (to.name === 'landing') {
       context.invalidate()
       context.state = 'loading'
       try {
         await tenant.fetchOrgs()
         if (!current()) return false
-        const availableOrgs = tenant.orgs.filter((item) => !item.deletionRequestedAt)
         if (tenant.orgLoadState !== 'ready') return { name: 'organizations' }
         // Resume the last visited scope only after rechecking membership.
         // Active state supports existing sessions; the per-account preference
@@ -128,8 +111,8 @@ export function installContextGuard(router: Router): void {
         const remembered = tenant.orgUUID
           ? { orgUUID: tenant.orgUUID, workspaceUUID: tenant.workspaceUUID }
           : readLandingScope(auth.user)
-        const rememberedOrg = availableOrgs.find((item) => item.uuid === remembered?.orgUUID)
-        const org = rememberedOrg ?? (availableOrgs.length === 1 ? availableOrgs[0] : null)
+        const rememberedOrg = tenant.orgs.find((item) => item.uuid === remembered?.orgUUID)
+        const org = rememberedOrg ?? (tenant.orgs.length === 1 ? tenant.orgs[0] : null)
         if (!org) return { name: 'organizations' }
         await tenant.fetchWorkspaces(org.uuid, { selectDefault: false })
         if (!current()) return false

@@ -1,16 +1,9 @@
 <!--
-  CANONICAL SOURCE — provider-sdk/portalkit-vue. Do not edit vendored copies
-  under providers/*/portal/src/portalkit/; edit here and run
-  `make sync-portalkit`.
-
   Tabs owns presentation and selection notification only. It deliberately does
   not know about routes: callers map `select` to their own navigation state.
-  The shared railgrid-ui.css recipe is injected once because standalone provider
-  portals render this component in light DOM without a Vite CSS asset.
 -->
 <script setup lang="ts">
 import type { Component } from 'vue'
-import { ensureRailgridUIStyles } from '../portalkit/styles'
 
 export interface PortalTabItem {
   id: string
@@ -34,7 +27,6 @@ const emit = defineEmits<{
   select: [id: string]
 }>()
 
-ensureRailgridUIStyles()
 
 function isActive(tab: PortalTabItem): boolean {
   return tab.active ?? props.active === tab.id

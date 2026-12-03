@@ -27,16 +27,17 @@ function workspaceFixture() {
   const confirmation = deferred()
   const deletion = deferred()
   const deletionStarted = deferred()
-  const calls = { delete: [], push: [], toast: [] }
+  const calls = { confirm: [], delete: [], push: [], toast: [] }
   const target = { org: 'org-a', ws: 'workspace-a' }
   const context = {
     selectedTarget: () => target,
     isCurrentTarget: (candidate) => candidate.org === context.tenant.orgUUID && candidate.ws === context.tenant.workspaceUUID,
-    canEditWs: { value: true },
+    canManageWs: { value: true },
     selWs: { value: { displayName: 'Production' } },
     wsBusy: { value: false },
     route: { fullPath: '/org-a/workspace-a/settings/workspaces' },
-    confirmDialog: () => confirmation.promise,
+    pageDisposed: false,
+    confirmDialog: (options) => { calls.confirm.push(options); return confirmation.promise },
     tenant: {
       orgUUID: 'org-a',
       workspaceUUID: 'workspace-a',
@@ -48,24 +49,26 @@ function workspaceFixture() {
   return { context, calls, confirmation, deletion, deletionStarted, remove: loadFunction('onDeleteWorkspace', context) }
 }
 
-test('deleting the current workspace opens a reload-safe organization inventory URL', async () => {
+test('deleting the current workspace is confirmed as permanent and lands on the workspace chooser', async () => {
   const fixture = workspaceFixture()
   const pending = fixture.remove()
+  assert.match(fixture.calls.confirm[0].message, /deleted permanently\. This cannot be undone\./)
+  assert.equal(fixture.calls.confirm[0].danger, true)
   fixture.confirmation.resolve(true)
   await fixture.deletionStarted.promise
   assert.deepEqual(fixture.calls.delete, [['org-a', 'workspace-a']])
   assert.equal(fixture.context.wsBusy.value, true)
   fixture.deletion.resolve(true)
   await pending
-  assert.deepEqual(fixture.calls.push, ['/org-a/settings/organizations'])
+  assert.deepEqual(fixture.calls.push, ['/org-a/workspaces'])
   assert.equal(fixture.context.wsBusy.value, false)
-  assert.match(fixture.calls.toast[0][1], /Restore it in Organization settings/)
+  assert.deepEqual(fixture.calls.toast, [['ok', 'Workspace deleted.']])
 })
 
 for (const [name, change] of [
   ['route changed', (context) => { context.route.fullPath = '/org-a/workspace-a/' }],
   ['workspace changed', (context) => { context.tenant.workspaceUUID = 'workspace-b' }],
-  ['admin access lost', (context) => { context.canEditWs.value = false }],
+  ['admin access lost', (context) => { context.canManageWs.value = false }],
 ]) {
   test(`workspace confirmation does not delete after ${name}`, async () => {
     const fixture = workspaceFixture()
@@ -78,11 +81,12 @@ for (const [name, change] of [
   })
 }
 
-for (const [name, change] of [
-  ['navigation', (context) => { context.route.fullPath = '/org-a/workspace-b/settings/workspaces' }],
-  ['organization change', (context) => { context.tenant.orgUUID = 'org-b' }],
+for (const [name, change, toasts] of [
+  ['workspace change', (context) => { context.tenant.workspaceUUID = 'workspace-b' }, [['ok', 'Workspace deleted.']]],
+  ['organization change', (context) => { context.tenant.orgUUID = 'org-b' }, []],
+  ['page unmount', (context) => { context.pageDisposed = true }, [['ok', 'Workspace deleted.']]],
 ]) {
-  test(`late workspace delete success does not redirect newer ${name}`, async () => {
+  test(`late workspace delete success does not redirect after a newer ${name}`, async () => {
     const fixture = workspaceFixture()
     const pending = fixture.remove()
     fixture.confirmation.resolve(true)
@@ -92,10 +96,21 @@ for (const [name, change] of [
     await pending
     assert.equal(fixture.calls.delete.length, 1)
     assert.deepEqual(fixture.calls.push, [])
-    assert.deepEqual(fixture.calls.toast, [])
+    assert.deepEqual(fixture.calls.toast, toasts)
     assert.equal(fixture.context.wsBusy.value, false)
   })
 }
+
+test('workspace delete still leaves the deleted workspace after moving to another of its pages', async () => {
+  const fixture = workspaceFixture()
+  const pending = fixture.remove()
+  fixture.confirmation.resolve(true)
+  await fixture.deletionStarted.promise
+  fixture.context.route.fullPath = '/org-a/workspace-a/'
+  fixture.deletion.resolve(true)
+  await pending
+  assert.deepEqual(fixture.calls.push, ['/org-a/workspaces'])
+})
 
 test('failed workspace deletion leaves settings available to retry', async () => {
   const fixture = workspaceFixture()
@@ -112,49 +127,66 @@ function organizationFixture({ personal = false, bulkBusy = false } = {}) {
   const calls = []
   const confirmations = []
   const toasts = []
+  const pushes = []
   const context = {
-    organizationSettingsOrg: { value: { uuid: 'org-a', displayName: 'Team A', personal } },
+    activeOrg: { value: { uuid: 'org-a', displayName: 'Team A', personal } },
     organizationTargetUUID: { value: 'org-a' },
-    canEditOrg: { value: true },
+    canManageOrg: { value: true },
     route: { fullPath: '/org-a/workspace-a/settings/organizations' },
+    pageDisposed: false,
     confirmDialog: (options) => { confirmations.push(options); return confirmation.promise },
-    tenant: { deleteOrg: async (target) => { calls.push(target); return true } },
-    managedOrgTargetUUID: { value: null },
-    managedOrgSnapshot: { value: null },
-    expectedOrgLifecycleRefresh: { value: null },
+    tenant: { orgUUID: 'org-a', deleteOrg: async (target) => { calls.push(target); return true } },
+    router: { push: async (to) => { pushes.push(to) } },
     orgBusy: { value: false },
     orgMemberBulkLocked: { value: bulkBusy },
-    clearManagedOrgSnapshot: () => {},
     toast: (...args) => toasts.push(args),
   }
-  return { context, calls, confirmations, toasts, confirmation, remove: loadFunction('onDeleteOrg', context) }
+  return { context, calls, confirmations, toasts, pushes, confirmation, remove: loadFunction('onDeleteOrg', context) }
 }
 
 for (const [name, change] of [
   ['organization target changed', (context) => { context.organizationTargetUUID.value = 'org-b' }],
   ['route changed', (context) => { context.route.fullPath = '/org-a/workspace-a/settings/workspaces' }],
-  ['admin access lost', (context) => { context.canEditOrg.value = false }],
+  ['admin access lost', (context) => { context.canManageOrg.value = false }],
 ]) {
-  test(`organization confirmation does not install stale recovery state after ${name}`, async () => {
+  test(`organization confirmation does not delete after ${name}`, async () => {
     const fixture = organizationFixture()
     const pending = fixture.remove()
     change(fixture.context)
     fixture.confirmation.resolve(true)
     await pending
     assert.deepEqual(fixture.calls, [])
-    assert.equal(fixture.context.managedOrgSnapshot.value, null)
-    assert.equal(fixture.context.managedOrgTargetUUID.value, null)
+    assert.deepEqual(fixture.pushes, [])
   })
 }
 
-test('confirmed current organization deletion preserves its recovery snapshot', async () => {
+test('confirmed organization deletion is permanent and lands on the organization chooser', async () => {
   const fixture = organizationFixture()
   fixture.confirmation.resolve(true)
   await fixture.remove()
+  assert.match(fixture.confirmations[0].message, /deleted permanently\. This cannot be undone\./)
+  assert.equal(fixture.confirmations[0].danger, true)
   assert.deepEqual(fixture.calls, ['org-a'])
-  assert.equal(fixture.context.managedOrgSnapshot.value.uuid, 'org-a')
-  assert.ok(fixture.context.managedOrgSnapshot.value.deletionRequestedAt)
-  assert.equal(fixture.context.expectedOrgLifecycleRefresh.value, null)
+  assert.deepEqual(fixture.toasts, [['ok', 'Organization deleted.']])
+  assert.deepEqual(fixture.pushes.map((to) => to.name), ['organizations'])
+  assert.equal(fixture.context.orgBusy.value, false)
+})
+
+test('late organization delete success does not redirect a newer organization', async () => {
+  const fixture = organizationFixture()
+  fixture.context.tenant.deleteOrg = async () => { fixture.context.tenant.orgUUID = 'org-b'; return true }
+  fixture.confirmation.resolve(true)
+  await fixture.remove()
+  assert.deepEqual(fixture.pushes, [])
+})
+
+test('failed organization deletion stays on settings', async () => {
+  const fixture = organizationFixture()
+  fixture.context.tenant.deleteOrg = async () => false
+  fixture.confirmation.resolve(true)
+  await fixture.remove()
+  assert.deepEqual(fixture.toasts, [])
+  assert.deepEqual(fixture.pushes, [])
   assert.equal(fixture.context.orgBusy.value, false)
 })
 
@@ -163,7 +195,6 @@ test('organization deletion cannot overlap a bulk member removal', async () => {
   await fixture.remove()
   assert.deepEqual(fixture.calls, [])
   assert.deepEqual(fixture.confirmations, [])
-  assert.equal(fixture.context.managedOrgSnapshot.value, null)
   assert.equal(fixture.context.orgBusy.value, false)
 })
 
@@ -173,17 +204,16 @@ test('personal organizations stay protected from deletion', async () => {
   assert.deepEqual(fixture.calls, [])
   assert.deepEqual(fixture.confirmations, [])
   assert.deepEqual(fixture.toasts, [['error', 'Personal organizations cannot be deleted.']])
-  assert.equal(fixture.context.managedOrgSnapshot.value, null)
 })
 
 function workspaceBulkDeleteFixture() {
   const confirmations = []
   const deletePlans = []
   const calls = { deletes: [], reloads: [] }
-  const organization = { uuid: 'org-a', displayName: 'Team A', deletionRequestedAt: null }
+  const organization = { uuid: 'org-a', displayName: 'Team A' }
   const rows = [
-    { uuid: 'workspace-a', orgUUID: 'org-a', displayName: 'Production', role: 'admin', deletionRequestedAt: null },
-    { uuid: 'workspace-b', orgUUID: 'org-a', displayName: 'Staging', role: 'admin', deletionRequestedAt: null },
+    { uuid: 'workspace-a', orgUUID: 'org-a', displayName: 'Production', role: 'admin' },
+    { uuid: 'workspace-b', orgUUID: 'org-a', displayName: 'Staging', role: 'admin' },
   ]
   const context = {
     selectedWorkspaceKeys: { value: ['workspace-a', 'workspace-b'] },
@@ -199,11 +229,9 @@ function workspaceBulkDeleteFixture() {
     activeWorkspaceDeleteRun: 0,
     workspaceInventoryVerified: { value: true },
     workspaceListLoading: { value: false },
-    restoringWorkspaceUUID: { value: null },
-    forceDeletingWorkspaceUUID: { value: null },
+    deletingWorkspaceUUID: { value: null },
     activeSection: { value: 'organizations' },
     organizationTargetUUID: { value: 'org-a' },
-    organizationSettingsOrg: { value: organization },
     activeOrg: { value: organization },
     workspaces: { value: rows },
     pageDisposed: false,
@@ -259,11 +287,11 @@ test('bulk deletion coalesces progress announcements and final results cancel pe
   const [id, callback] = [...timers][0]
   timers.delete(id)
   callback()
-  assert.equal(context.workspaceDeleteAnnouncement.value, '2 of 4 workspace deletion requests finished. 1 accepted; 1 failed.')
+  assert.equal(context.workspaceDeleteAnnouncement.value, '2 of 4 workspace deletions finished. 1 deleted; 1 failed.')
   context.scheduleWorkspaceDeleteAnnouncement()
   context.finishWorkspaceDeleteAnnouncement([{ ok: true }, { ok: false }])
   assert.equal(timers.size, 0)
-  assert.equal(context.workspaceDeleteAnnouncement.value, 'Workspace deletion results: 1 accepted; 1 failed.')
+  assert.equal(context.workspaceDeleteAnnouncement.value, 'Workspace deletion results: 1 deleted; 1 failed.')
   context.scheduleWorkspaceDeleteAnnouncement()
   context.clearWorkspaceDeleteAnnouncement()
   assert.equal(timers.size, 0)
@@ -275,7 +303,7 @@ test('bulk delete confirmation includes names and IDs and cancels queued work af
   const pending = fixture.context.requestWorkspaceDeletions(['workspace-a', 'workspace-b'], false)
   assert.equal(fixture.confirmations.length, 1)
   assert.equal(fixture.confirmations[0].options.title, 'Delete 2 workspaces?')
-  assert.match(fixture.confirmations[0].options.message, /recovery window/)
+  assert.match(fixture.confirmations[0].options.message, /These 2 workspaces in "Team A" and everything in them will be deleted permanently\. This cannot be undone\./)
   assert.match(fixture.confirmations[0].options.message, /Production \(UUID workspace-a\)/)
   assert.match(fixture.confirmations[0].options.message, /Staging \(UUID workspace-b\)/)
 
@@ -317,7 +345,7 @@ test('bulk delete keeps partial failures selected and a confirmed retry clears t
   assert.deepEqual(fixture.calls.deletes[1], { orgUUID: 'org-a', ids: ['workspace-b'] })
   assert.deepEqual(fixture.context.selectedWorkspaceKeys.value, [])
   const retried = fixture.context.workspaceDeleteSummary.value.items.find((item) => item.uuid === 'workspace-b')
-  assert.equal(retried.status, 'requested')
+  assert.equal(retried.status, 'deleted')
   assert.equal(retried.attempts, 2)
   assert.equal(fixture.context.workspaceDeleteBatchBusy.value, false)
   assert.deepEqual(fixture.calls.reloads, ['org-a', 'org-a'])
@@ -364,38 +392,26 @@ test('bulk delete settles through an inventory failure without reviving cleared 
   refresh.resolve()
 })
 
-function workspaceForceDeleteFixture({ current = false, forced = false, scheduled = false } = {}) {
+function workspaceRowDeleteFixture({ current = false } = {}) {
   const confirmations = []
-  const calls = { force: [], toast: [] }
-  const organization = { uuid: 'org-a', displayName: 'Team A', deletionRequestedAt: null }
-  const workspace = {
-    uuid: 'workspace-a',
-    orgUUID: 'org-a',
-    displayName: 'Production',
-    role: 'admin',
-    deletionRequestedAt: scheduled || forced ? '2026-10-01T00:00:00Z' : null,
-    deletionForced: forced,
-  }
+  const calls = { delete: [], toast: [] }
+  const organization = { uuid: 'org-a', displayName: 'Team A' }
+  const workspace = { uuid: 'workspace-a', orgUUID: 'org-a', displayName: 'Production', role: 'admin' }
   const context = {
     workspaceInventoryVerified: { value: true },
     organizationTargetUUID: { value: 'org-a' },
-    organizationSettingsOrg: { value: organization },
     activeOrg: { value: organization },
-    restoringWorkspaceUUID: { value: null },
-    forceDeletingWorkspaceUUID: { value: null },
+    deletingWorkspaceUUID: { value: null },
     workspaceDeleteBatchBusy: { value: false },
     workspaces: { value: [workspace] },
     pageDisposed: false,
     workspaceDeleteScopeGeneration: 0,
     route: { fullPath: '/org-a/settings/organizations' },
-    // The sandboxed function checks `error instanceof Error`; share this
-    // realm's Error so a rejection thrown by the fixture is recognised.
-    Error,
     tenant: {
       orgUUID: 'org-a',
       workspaceMode: current ? 'workspace' : 'organization',
       workspaceUUID: current ? 'workspace-a' : null,
-      forceDeleteWorkspace: async (orgUUID, uuid) => { calls.force.push([orgUUID, uuid]) },
+      deleteWorkspace: async (orgUUID, uuid) => { calls.delete.push([orgUUID, uuid]); return true },
     },
     confirmDialog: (options) => {
       const decision = deferred()
@@ -404,33 +420,32 @@ function workspaceForceDeleteFixture({ current = false, forced = false, schedule
     },
     toast: (...args) => calls.toast.push(args),
   }
-  for (const name of ['workspaceForceDeleteDisabledReason', 'forceDeleteWorkspace']) context[name] = loadFunction(name, context)
+  for (const name of ['workspaceRowDeleteDisabledReason', 'deleteWorkspaceRow']) context[name] = loadFunction(name, context)
   return { context, workspace, calls, confirmations }
 }
 
-test('delete now says in plain words that the workspace cannot be restored and names the target', async () => {
-  const fixture = workspaceForceDeleteFixture({ scheduled: true })
-  const pending = fixture.context.forceDeleteWorkspace(fixture.workspace)
+test('row delete says in plain words that deletion is permanent and names the target', async () => {
+  const fixture = workspaceRowDeleteFixture()
+  const pending = fixture.context.deleteWorkspaceRow(fixture.workspace)
   assert.equal(fixture.confirmations.length, 1)
-  assert.equal(fixture.confirmations[0].options.title, 'Delete "Production" now?')
-  assert.equal(fixture.confirmations[0].options.confirmLabel, 'Delete now')
+  assert.equal(fixture.confirmations[0].options.title, 'Delete workspace "Production"?')
+  assert.equal(fixture.confirmations[0].options.confirmLabel, 'Delete')
   assert.equal(fixture.confirmations[0].options.danger, true)
-  assert.match(fixture.confirmations[0].options.message, /skips the recovery window/)
-  assert.match(fixture.confirmations[0].options.message, /cannot be restored/)
+  assert.match(fixture.confirmations[0].options.message, /deleted permanently\. This cannot be undone\./)
   assert.match(fixture.confirmations[0].options.message, /Production \(UUID workspace-a\)/)
   fixture.confirmations[0].resolve(true)
   await pending
-  assert.deepEqual(fixture.calls.force, [['org-a', 'workspace-a']])
-  assert.equal(fixture.context.forceDeletingWorkspaceUUID.value, null)
-  assert.deepEqual(fixture.calls.toast, [['ok', 'Deleting "Production" now. It cannot be restored.']])
+  assert.deepEqual(fixture.calls.delete, [['org-a', 'workspace-a']])
+  assert.equal(fixture.context.deletingWorkspaceUUID.value, null)
+  assert.deepEqual(fixture.calls.toast, [['ok', 'Workspace "Production" deleted.']])
 })
 
-test('delete now does nothing when the confirmation is declined', async () => {
-  const fixture = workspaceForceDeleteFixture()
-  const pending = fixture.context.forceDeleteWorkspace(fixture.workspace)
+test('row delete does nothing when the confirmation is declined', async () => {
+  const fixture = workspaceRowDeleteFixture()
+  const pending = fixture.context.deleteWorkspaceRow(fixture.workspace)
   fixture.confirmations[0].resolve(false)
   await pending
-  assert.deepEqual(fixture.calls.force, [])
+  assert.deepEqual(fixture.calls.delete, [])
   assert.deepEqual(fixture.calls.toast, [])
 })
 
@@ -447,85 +462,50 @@ for (const [name, change] of [
   // Left and came back to the same URL: the route reads the same, but the
   // scope generation moved on, as it does for the bulk delete.
   ['scope generation moved on', (context) => { context.workspaceDeleteScopeGeneration += 1 }],
-  ['organization deletion started', (context) => { context.activeOrg.value = { ...context.activeOrg.value, deletionRequestedAt: '2026-10-01T00:00:00Z' } }],
 ]) {
-  test(`delete now confirmation does not send after ${name}`, async () => {
-    const fixture = workspaceForceDeleteFixture()
-    const pending = fixture.context.forceDeleteWorkspace(fixture.workspace)
+  test(`row delete confirmation does not send after ${name}`, async () => {
+    const fixture = workspaceRowDeleteFixture()
+    const pending = fixture.context.deleteWorkspaceRow(fixture.workspace)
     assert.equal(fixture.confirmations.length, 1)
     change(fixture.context)
     fixture.confirmations[0].resolve(true)
     await pending
-    assert.deepEqual(fixture.calls.force, [])
+    assert.deepEqual(fixture.calls.delete, [])
     assert.deepEqual(fixture.calls.toast, [])
   })
 }
 
-test('delete now is unavailable for the operating workspace, an already forced row, and non-admins', () => {
-  const current = workspaceForceDeleteFixture({ current: true })
-  assert.match(current.context.workspaceForceDeleteDisabledReason(current.workspace), /Switch to another operating workspace/)
-  const forced = workspaceForceDeleteFixture({ forced: true })
-  assert.match(forced.context.workspaceForceDeleteDisabledReason(forced.workspace), /already being deleted now/)
-  const member = workspaceForceDeleteFixture()
-  assert.match(member.context.workspaceForceDeleteDisabledReason({ ...member.workspace, role: 'member' }), /admin access/)
-  assert.equal(member.context.workspaceForceDeleteDisabledReason(member.workspace), null)
-  // A row already inside its grace period can still be deleted now.
-  const scheduled = workspaceForceDeleteFixture({ scheduled: true })
-  assert.equal(scheduled.context.workspaceForceDeleteDisabledReason(scheduled.workspace), null)
+test('row delete is unavailable for the operating workspace, non-admins, and while another delete runs', () => {
+  const current = workspaceRowDeleteFixture({ current: true })
+  assert.match(current.context.workspaceRowDeleteDisabledReason(current.workspace), /Switch to another operating workspace/)
+  const member = workspaceRowDeleteFixture()
+  assert.match(member.context.workspaceRowDeleteDisabledReason({ ...member.workspace, role: 'member' }), /admin access/)
+  assert.equal(member.context.workspaceRowDeleteDisabledReason(member.workspace), null)
+  member.context.workspaceDeleteBatchBusy.value = true
+  assert.match(member.context.workspaceRowDeleteDisabledReason(member.workspace), /running workspace action/)
 })
 
-test('delete now surfaces the hub rejection as an error toast and releases the row', async () => {
-  const fixture = workspaceForceDeleteFixture()
-  fixture.context.tenant.forceDeleteWorkspace = async () => { throw new Error('Workspace is protected.') }
-  const pending = fixture.context.forceDeleteWorkspace(fixture.workspace)
+test('a rejected row delete releases the row without announcing success', async () => {
+  const fixture = workspaceRowDeleteFixture()
+  fixture.context.tenant.deleteWorkspace = async () => false
+  const pending = fixture.context.deleteWorkspaceRow(fixture.workspace)
   fixture.confirmations[0].resolve(true)
   await pending
-  assert.deepEqual(fixture.calls.toast, [['error', 'Workspace is protected.']])
-  assert.equal(fixture.context.forceDeletingWorkspaceUUID.value, null)
+  assert.deepEqual(fixture.calls.toast, [])
+  assert.equal(fixture.context.deletingWorkspaceUUID.value, null)
 })
 
-test('bulk selection keeps explaining scheduled rows and names a forced row as deleting now', () => {
+test('bulk selection waits for a running row delete', () => {
   const fixture = workspaceBulkDeleteFixture()
-  const scheduled = { ...fixture.context.workspaces.value[0], deletionRequestedAt: '2026-10-01T00:00:00Z' }
-  assert.match(fixture.context.workspaceBulkDeleteDisabledReason(scheduled), /already scheduled for deletion/)
-  assert.match(fixture.context.workspaceBulkDeleteDisabledReason({ ...scheduled, deletionForced: true }), /being deleted now/)
-  fixture.context.forceDeletingWorkspaceUUID.value = 'workspace-b'
+  assert.equal(fixture.context.workspaceBulkDeleteDisabledReason(fixture.context.workspaces.value[0]), null)
+  fixture.context.deletingWorkspaceUUID.value = 'workspace-b'
   assert.match(fixture.context.workspaceBulkDeleteDisabledReason(fixture.context.workspaces.value[0]), /running deletion/)
 })
 
 for (const scenario of ['removed action', 'user moved focus', 'scope changed']) {
-  test(`workspace restore focus respects ${scenario}`, async () => {
+  test(`row delete focus respects ${scenario}`, async () => {
     class Element { constructor() { this.isConnected = true } }
-    const source = new Element()
-    const body = new Element()
-    const other = new Element()
-    const pendingRestore = deferred()
-    const calls = []
-    const context = {
-      HTMLElement: Element,
-      document: { activeElement: source, body },
-      workspaceInventoryVerified: { value: true }, activeOrg: { value: {} },
-      restoringWorkspaceUUID: { value: null }, forceDeletingWorkspaceUUID: { value: null }, workspaceDeleteBatchBusy: { value: false },
-      workspaceInventoryHeading: { value: { focus: () => calls.push('heading') } },
-      workspaceDeleteScopeGeneration: 1, pageDisposed: false,
-      tenant: { orgUUID: 'org-a', undeleteWorkspace: () => pendingRestore.promise },
-      toast: () => {}, nextTick: async () => {},
-    }
-    const restore = loadFunction('restoreWorkspace', context)
-    const operation = restore({ uuid: 'ws-a', orgUUID: 'org-a', role: 'admin', deletionRequestedAt: '2026-01-01' }, { currentTarget: source })
-    source.isConnected = false
-    context.document.activeElement = scenario === 'user moved focus' ? other : body
-    if (scenario === 'scope changed') context.workspaceDeleteScopeGeneration++
-    pendingRestore.resolve(true)
-    await operation
-    assert.deepEqual(calls, scenario === 'removed action' ? ['heading'] : [])
-  })
-}
-
-for (const scenario of ['removed action', 'user moved focus', 'scope changed']) {
-  test(`delete now focus respects ${scenario}`, async () => {
-    class Element { constructor() { this.isConnected = true } }
-    const fixture = workspaceForceDeleteFixture()
+    const fixture = workspaceRowDeleteFixture()
     const source = new Element()
     const body = new Element()
     const other = new Element()
@@ -536,14 +516,14 @@ for (const scenario of ['removed action', 'user moved focus', 'scope changed']) 
       workspaceInventoryHeading: { value: { focus: () => focusCalls.push('heading') } },
       nextTick: async () => {},
     })
-    fixture.context.tenant.forceDeleteWorkspace = () => action.promise
-    const pending = fixture.context.forceDeleteWorkspace(fixture.workspace, { currentTarget: source })
+    fixture.context.tenant.deleteWorkspace = () => action.promise
+    const pending = fixture.context.deleteWorkspaceRow(fixture.workspace, { currentTarget: source })
     fixture.confirmations[0].resolve(true)
     await Promise.resolve()
     source.isConnected = false
     fixture.context.document.activeElement = scenario === 'user moved focus' ? other : body
     if (scenario === 'scope changed') fixture.context.workspaceDeleteScopeGeneration++
-    action.resolve()
+    action.resolve(true)
     await pending
     assert.deepEqual(focusCalls, scenario === 'removed action' ? ['heading'] : [])
   })
@@ -564,7 +544,7 @@ for (const moveFocus of [false, true]) {
     }
     const context = {
       selectedTarget: () => ({ org: 'org-a', ws: 'workspace-a' }),
-      canEditWs: { value: true }, wsNameDraft: { value: 'Draft' }, wsRenameGeneration: { value: 1 }, wsRenamePending: { value: false },
+      canManageWs: { value: true }, wsNameDraft: { value: 'Draft' }, wsRenameGeneration: { value: 1 }, wsRenamePending: { value: false },
       isCurrentTarget: () => true,
       wsBusy: { value: false }, editingWsName: { value: true },
       wsNameInput: { value: { focus: () => focus++ } },
@@ -602,11 +582,11 @@ for (const success of [true, false]) {
       const input = { value: { focus: () => focused++ } }
       const context = {
         selectedTarget: () => ({ org: 'org-a', ws: 'workspace-a' }), isCurrentTarget: () => true,
-        canEditWs: { value: true }, wsNameDraft: draft, wsRenameGeneration: generation, wsRenamePending: { value: false }, wsBusy: busy, editingWsName: editing,
+        canManageWs: { value: true }, wsNameDraft: draft, wsRenameGeneration: generation, wsRenamePending: { value: false }, wsBusy: busy, editingWsName: editing,
         wsNameInput: input, wsRenameButton: input,
         wsRenameEditor: { value: null }, orgRenameEditor: { value: null },
         trackRenameFocus: () => () => false,
-        organizationTargetUUID: { value: 'org-a' }, canEditOrg: { value: true }, orgMemberBulkLocked: { value: false },
+        organizationTargetUUID: { value: 'org-a' }, canManageOrg: { value: true }, orgMemberBulkLocked: { value: false },
         orgNameDraft: draft, orgRenameGeneration: generation, orgRenamePending: { value: false }, orgBusy: busy, editingOrgName: editing,
         orgNameInput: input, orgRenameButton: input,
         nextTick: (fn) => fn(), toast: () => toasts++,
