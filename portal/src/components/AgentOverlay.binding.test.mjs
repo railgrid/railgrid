@@ -440,7 +440,7 @@ test('dashboard sends only after the current Agents chat has finished preparing'
   } finally { s.cleanup() }
 })
 
-test('askHandler drafts a new conversation, attaches resource, and disables on unacknowledged draft', async () => {
+test('askHandler drafts a new conversation, attaches resource only when followContext is on, and disables on unacknowledged draft', async () => {
   const s = scenario()
   try {
     await flush()
@@ -463,9 +463,12 @@ test('askHandler drafts a new conversation, attaches resource, and disables on u
       event.preventDefault()
     })
     assert.equal(s.overlay.askAgentAvailable, true)
+    s.overlay.followContext = false
     assert.equal(s.overlay.askHandler({ question: 'Why is jellyfin not ready?', resource: service, surface: 'row' }, { provider: 'edges' }), true)
     assert.deepEqual(drafted, { prompt: 'Why is jellyfin not ready?', newChat: true })
     assert.equal(s.overlay.open, true)
+    s.overlay.followContext = true
+    assert.equal(s.overlay.askHandler({ question: 'Why is homelab disconnected?', resource: service, surface: 'header' }, { provider: 'edges' }), true)
     assert.ok(s.host.children[0].overlayState)
   } finally { s.cleanup() }
 })

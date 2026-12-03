@@ -33,6 +33,7 @@ const MAX_CONCURRENCY = 6
 const CALL_TIMEOUT_MS = 5000
 const RECENT_DAYS_MS = 14 * 24 * 60 * 60 * 1000
 const REFRESH_INTERVAL_MS = 120_000
+const FOCUS_REFRESH_COOLDOWN_MS = 15_000
 
 async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const results: R[] = new Array(items.length)
@@ -62,6 +63,8 @@ export const useThreadsStore = defineStore('threads', () => {
   let requestGeneration = 0
   let pollingTimer: ReturnType<typeof setInterval> | null = null
   let focusBound = false
+  let inFlightRefresh: Promise<void> | null = null
+  let lastRefreshAt = 0
 
   const sources = computed<ThreadSourceSpec[]>(() => {
     const out: ThreadSourceSpec[] = []
@@ -112,6 +115,7 @@ export const useThreadsStore = defineStore('threads', () => {
   })
 
   async function refresh(): Promise<void> {
+    if (inFlightRefresh) return inFlightRefresh
     const cluster = auth.clusterName
     const sessionRev = authSessionRevision()
     if (!auth.token || !cluster || !tenant.activeWorkspaceUsable) {
@@ -132,76 +136,84 @@ export const useThreadsStore = defineStore('threads', () => {
     const nextEntries: HostThreadEntry[] = []
     const nextErrors: Array<{ providerName: string; displayName: string; message: string }> = []
 
-    try {
-      for (const src of activeSources) {
-        const providerEntry = providers.workspaceProvider(src.providerName)
-        if (!providerEntry?.ready) {
-          nextErrors.push({
-            providerName: src.providerName,
-            displayName: src.providerDisplayName,
-            message: `Couldn't load threads from ${src.providerDisplayName}. Try again`,
-          })
-          continue
-        }
-        try {
-          const listPath = `/clusters/${encodeURIComponent(cluster)}/apis/${src.apiVersion}/${encodeURIComponent(src.resource)}?limit=${MAX_OBJECTS}`
-          const listRes = await authFetch(listPath, { signal: AbortSignal.timeout(CALL_TIMEOUT_MS) })
-          if (!listRes.ok) throw new Error(`HTTP ${listRes.status}`)
-          const listJson = await listRes.json() as { items?: Array<{ metadata?: { name?: string } }> }
-          const names = (listJson.items ?? [])
-            .map(obj => obj?.metadata?.name)
-            .filter((n): n is string => typeof n === 'string' && n.length > 0)
-            .slice(0, MAX_OBJECTS)
+    const run = (async () => {
+      try {
+        for (const src of activeSources) {
+          const providerEntry = providers.workspaceProvider(src.providerName)
+          if (!providerEntry?.ready) {
+            nextErrors.push({
+              providerName: src.providerName,
+              displayName: src.providerDisplayName,
+              message: `Couldn't load threads from ${src.providerDisplayName}. Try again`,
+            })
+            continue
+          }
+          try {
+            const listPath = `/clusters/${encodeURIComponent(cluster)}/apis/${src.apiVersion}/${encodeURIComponent(src.resource)}?limit=${MAX_OBJECTS}`
+            const listRes = await authFetch(listPath, { signal: AbortSignal.timeout(CALL_TIMEOUT_MS) })
+            if (!listRes.ok) throw new Error(`HTTP ${listRes.status}`)
+            const listJson = await listRes.json() as { items?: Array<{ metadata?: { name?: string } }> }
+            const names = (listJson.items ?? [])
+              .map(obj => obj?.metadata?.name)
+              .filter((n): n is string => typeof n === 'string' && n.length > 0)
+              .slice(0, MAX_OBJECTS)
 
-          let anyFailed = false
-          const fetched = await mapWithConcurrency(names, MAX_CONCURRENCY, async (objectName) => {
-            try {
-              const verbPath = `/clusters/${encodeURIComponent(cluster)}/apis/${src.apiVersion}/${encodeURIComponent(src.resource)}/${encodeURIComponent(objectName)}/${encodeURIComponent(src.sourceVerb)}`
-              const res = await authFetch(verbPath, { signal: AbortSignal.timeout(CALL_TIMEOUT_MS) })
-              if (!res.ok) {
+            let anyFailed = false
+            const fetched = await mapWithConcurrency(names, MAX_CONCURRENCY, async (objectName) => {
+              try {
+                const verbPath = `/clusters/${encodeURIComponent(cluster)}/apis/${src.apiVersion}/${encodeURIComponent(src.resource)}/${encodeURIComponent(objectName)}/${encodeURIComponent(src.sourceVerb)}`
+                const res = await authFetch(verbPath, { signal: AbortSignal.timeout(CALL_TIMEOUT_MS) })
+                if (!res.ok) {
+                  anyFailed = true
+                  return [] as HostThreadEntry[]
+                }
+                const payload = await res.json()
+                const { items } = normalizeThreadsResponse(payload)
+                return items.map((item): HostThreadEntry => ({
+                  ...item,
+                  providerName: src.providerName,
+                  providerDisplayName: src.providerDisplayName,
+                  apiVersion: src.apiVersion,
+                  resource: src.resource,
+                  objectName,
+                  resolveVerb: src.resolveVerb,
+                  readVerb: src.readVerb,
+                }))
+              } catch {
                 anyFailed = true
                 return [] as HostThreadEntry[]
               }
-              const payload = await res.json()
-              const { items } = normalizeThreadsResponse(payload)
-              return items.map((item): HostThreadEntry => ({
-                ...item,
+            })
+            for (const chunk of fetched) nextEntries.push(...chunk)
+            if (anyFailed) {
+              nextErrors.push({
                 providerName: src.providerName,
-                providerDisplayName: src.providerDisplayName,
-                apiVersion: src.apiVersion,
-                resource: src.resource,
-                objectName,
-                resolveVerb: src.resolveVerb,
-                readVerb: src.readVerb,
-              }))
-            } catch {
-              anyFailed = true
-              return [] as HostThreadEntry[]
+                displayName: src.providerDisplayName,
+                message: `Couldn't load threads from ${src.providerDisplayName}. Try again`,
+              })
             }
-          })
-          for (const chunk of fetched) nextEntries.push(...chunk)
-          if (anyFailed) {
+          } catch {
             nextErrors.push({
               providerName: src.providerName,
               displayName: src.providerDisplayName,
               message: `Couldn't load threads from ${src.providerDisplayName}. Try again`,
             })
           }
-        } catch {
-          nextErrors.push({
-            providerName: src.providerName,
-            displayName: src.providerDisplayName,
-            message: `Couldn't load threads from ${src.providerDisplayName}. Try again`,
-          })
+        }
+        if (gen !== requestGeneration || sessionRev !== authSessionRevision() || auth.clusterName !== cluster) return
+        entries.value = nextEntries
+        providerErrors.value = nextErrors
+        loaded.value = true
+        lastRefreshAt = Date.now()
+      } finally {
+        if (gen === requestGeneration) {
+          loading.value = false
+          inFlightRefresh = null
         }
       }
-      if (gen !== requestGeneration || sessionRev !== authSessionRevision() || auth.clusterName !== cluster) return
-      entries.value = nextEntries
-      providerErrors.value = nextErrors
-      loaded.value = true
-    } finally {
-      if (gen === requestGeneration) loading.value = false
-    }
+    })()
+    inFlightRefresh = run
+    return run
   }
 
   async function resolveQuickAction(entry: HostThreadEntry, action: ThreadQuickAction): Promise<boolean> {
@@ -253,7 +265,9 @@ export const useThreadsStore = defineStore('threads', () => {
     if (!focusBound) {
       focusBound = true
       window.addEventListener('focus', () => {
-        if (document.visibilityState === 'visible') void refresh()
+        if (document.visibilityState === 'visible' && !loading.value && Date.now() - lastRefreshAt >= FOCUS_REFRESH_COOLDOWN_MS) {
+          void refresh()
+        }
       })
     }
     if (!pollingTimer) {

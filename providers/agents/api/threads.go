@@ -50,6 +50,30 @@ type threadEntry struct {
 	Preview        string          `json:"preview,omitempty"`
 }
 
+const recentUnreadWindow = 14 * 24 * time.Hour
+
+// sessionUnreadState computes per-caller unread state and latest assistant preview.
+// When no read row exists (lastRead is zero), only assistant replies within the
+// recent window count as unread so historical chats do not flood the inbox on rollout.
+func sessionUnreadState(lastRead time.Time, msgs []store.Message, cutoff time.Time) (bool, string) {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m.Role == "assistant" && strings.TrimSpace(m.Content) != "" {
+			if lastRead.IsZero() {
+				if m.CreatedAt.After(cutoff) {
+					return true, truncatePlain(m.Content, 160)
+				}
+				return false, ""
+			}
+			if m.CreatedAt.After(lastRead) {
+				return true, truncatePlain(m.Content, 160)
+			}
+			return false, ""
+		}
+	}
+	return false, ""
+}
+
 func truncatePlain(s string, maxRunes int) string {
 	s = strings.Join(strings.Fields(s), " ")
 	if utf8.RuneCountInString(s) <= maxRunes {
@@ -160,6 +184,7 @@ func (s *Server) listAgentThreads(w http.ResponseWriter, r *http.Request) {
 		readMap = map[string]time.Time{}
 	}
 
+	unreadCutoff := time.Now().Add(-recentUnreadWindow)
 	for _, sess := range sessions {
 		if sess.ID == "" || sess.MessageCount == 0 {
 			continue
@@ -180,16 +205,9 @@ func (s *Server) listAgentThreads(w http.ResponseWriter, r *http.Request) {
 		lastRead := readMap[sess.ID]
 		unread := false
 		preview := ""
-		if msgs, err := s.store.LoadRecentMessages(r.Context(), agentScope, sess.ID, 5); err == nil {
-			for i := len(msgs) - 1; i >= 0; i-- {
-				m := msgs[i]
-				if m.Role == "assistant" && strings.TrimSpace(m.Content) != "" {
-					if lastRead.IsZero() || m.CreatedAt.After(lastRead) {
-						unread = true
-						preview = truncatePlain(m.Content, 160)
-					}
-					break
-				}
+		if !lastRead.IsZero() || sess.LastActivity.IsZero() || sess.LastActivity.After(unreadCutoff) {
+			if msgs, err := s.store.LoadRecentMessages(r.Context(), agentScope, sess.ID, 5); err == nil {
+				unread, preview = sessionUnreadState(lastRead, msgs, unreadCutoff)
 			}
 		}
 		entries = append(entries, threadEntry{

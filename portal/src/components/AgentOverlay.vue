@@ -20,7 +20,7 @@ import { toastBottomOffsetPx } from '@/composables/useToastBottomOffset'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
 import { authFetch, notifySessionExpired } from '@/auth/session'
 import { createProviderContext, type HostCommandSummary, type ProviderContext } from '@/providers/providerContext'
-import { pageResourceForScope, providerAgentContextForScope } from '@/providers/agentOverlayContext'
+import { pageContextForOverlay, pageResourceForScope, providerAgentContextForScope } from '@/providers/agentOverlayContext'
 import { loadProviderScript } from '@/providers/providerScriptLoader'
 import { resolveProviderBundle } from '@/providers/providerBundle'
 import { trackEvent } from '@/telemetry/track'
@@ -220,7 +220,7 @@ const pageContext = computed(() => JSON.stringify({
   path: route.path.slice(0, 1024),
   view: route.hash.startsWith('#/') ? route.hash.split('?')[0]!.slice(0, 512) : null,
 }))
-const previewPayload = computed(() => pageContext.value)
+const previewPayload = computed(() => pageContextForOverlay(overlay.followContext, pageContext.value))
 const contextLabel = computed(() => {
   const hash = route.hash.startsWith('#/') ? route.hash.slice(2).split('?')[0] : ''
   return hash || (Array.isArray(route.params.rest) ? route.params.rest.join('/') : route.params.rest) || route.params.name || 'Workspace page'
@@ -335,7 +335,7 @@ watch([mountable, authorityKey, () => overlay.selectedAgent, mount], () => { voi
 watch(bundleRevision, () => { if (!element && !loading.value) void mountAgent() }, { flush: 'post' })
 // Navigation and context sharing must not replace the provider's fetch wrapper
 // or reset its API/store watchers while a conversation is streaming.
-watch([panelVisible, pageContext, () => commandBar.hostCommandSummaries, effectiveAgent, () => overlay.activeThread?.sessionID], pushOverlayState, { flush: 'sync' })
+watch([panelVisible, () => overlay.followContext, pageContext, () => commandBar.hostCommandSummaries, effectiveAgent, () => overlay.activeThread?.sessionID], pushOverlayState, { flush: 'sync' })
 watch(launcherVisible, show => overlay.setChatLauncherVisible(show), { immediate: true })
 watch([authorityKey, () => overlay.selectedAgent], () => {
   expanded.value = false
@@ -397,7 +397,7 @@ function openFromDashboard(prompt: string, origin: HTMLElement | null): boolean 
 
 function askFromProvider(request: AskAgentRequest, meta: { provider: string }): boolean {
   if (!visible.value || !element || error.value || loading.value || draftUnsupported.value) return false
-  if (request.resource) {
+  if (request.resource && overlay.followContext) {
     pageResource.setAskResource(contextScope.value, request.resource)
     pushOverlayState()
   }
@@ -499,7 +499,21 @@ function openCrossAgentThread(entry: HostThreadEntry, section: 'needs_you' | 'un
   trackEvent('thread_opened', { section })
   engage()
   hideChats()
-  overlay.openThread(entry.agent.name, entry.id)
+  const chatMatch = entry.openSubPath?.match(/^agents\/[^/]+\/chat\/([^/?#]+)/)
+  if (chatMatch?.[1]) {
+    let targetSessionID = chatMatch[1]
+    try { targetSessionID = decodeURIComponent(targetSessionID) } catch { /* ignore */ }
+    overlay.openThread(entry.agent.name, targetSessionID)
+    return
+  }
+  if (entry.kind === 'conversation') {
+    overlay.openThread(entry.agent.name, entry.id)
+    return
+  }
+  if (entry.openSubPath) {
+    overlay.closeForNavigation()
+    void router.push(scopePath(`/providers/${entry.providerName}`) + '#/' + entry.openSubPath)
+  }
 }
 
 async function runThreadQuickAction(entry: HostThreadEntry, action: ThreadQuickAction): Promise<void> {
@@ -649,7 +663,7 @@ onBeforeUnmount(() => {
           <SquarePen :size="15" aria-hidden="true" />
           <span>New chat</span>
         </button>
-        <button v-if="!inListView && !dedicatedChat" class="k-btn k-btn--text" type="button" title="Open in full window" aria-label="Open in full window" @click="openDedicated"><Maximize2 :size="16" aria-hidden="true" /></button>
+        <button v-if="!inListView" class="k-btn k-btn--text" type="button" title="Open in full window" aria-label="Open in full window" @click="openDedicated"><Maximize2 :size="16" aria-hidden="true" /></button>
         <button class="k-btn k-btn--text" type="button" title="Close chat panel" aria-label="Close chat panel" @click="collapse"><PanelRightClose :size="16" aria-hidden="true" /></button>
       </header>
 

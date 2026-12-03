@@ -54,8 +54,8 @@ func handoffTool(deps tools.Deps) backend.Tool {
 			if in.Agent == "" || in.Message == "" {
 				return "", fmt.Errorf("agent and message are required")
 			}
-			if len(in.Message) > 500 {
-				in.Message = in.Message[:500]
+			if runes := []rune(in.Message); len(runes) > 500 {
+				in.Message = string(runes[:500])
 			}
 			target, err := deps.CR.GetAgent(ctx, in.Agent)
 			if err != nil || target == nil {
