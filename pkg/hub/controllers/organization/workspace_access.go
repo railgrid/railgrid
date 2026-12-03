@@ -47,7 +47,7 @@ func (r *Reconciler) initializeWorkspaceAdminAccess(ctx context.Context, orgID, 
 			}
 			return fmt.Errorf("loading organization administrator %s: %w", name, err)
 		}
-		if user.Spec.RBACIdentity == "" || !user.DeletionTimestamp.IsZero() {
+		if user.Spec.RBACIdentity == "" {
 			continue
 		}
 		if err := r.provisioner.EnsureChildWorkspaceAdmin(ctx, orgID, workspaceID, user.Spec.RBACIdentity); err != nil {

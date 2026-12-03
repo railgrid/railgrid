@@ -93,7 +93,7 @@ func initialWorkspacePending(org *tenancyv1alpha1.Organization) bool {
 	bootstrap := org.Annotations[tenancyv1alpha1.OrganizationBootstrapAnnotation]
 	managed := org.Spec.Personal || bootstrap == tenancyv1alpha1.OrganizationBootstrapVersion
 	legacyReady := org.Spec.Personal && bootstrap == "" && apimeta.IsStatusConditionTrue(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionReady)
-	return managed && !legacyReady && org.DeletionTimestamp.IsZero() &&
+	return managed && !legacyReady &&
 		!apimeta.IsStatusConditionTrue(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionInitialWorkspaceInitialized)
 }
 
@@ -107,8 +107,8 @@ func (m *Manager) listOrganizations(ctx context.Context, req *request, _ *metain
 			continue
 		}
 		org, err := m.client.Organizations().Get(ctx, e.OrgUUID, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) || (err == nil && !org.DeletionTimestamp.IsZero()) {
-			// Gone, or on its way out.
+		if apierrors.IsNotFound(err) {
+			// Deleted, with this row still on its way out.
 			continue
 		}
 		if err != nil {
@@ -194,8 +194,7 @@ func (m *Manager) createOrganization(ctx context.Context, req *request, obj runt
 				return nil, err
 			}
 			if existing.Spec.Personal || existing.Labels[tenancyv1alpha1.OrganizationCreatorLabel] != req.user ||
-				existing.Spec.DisplayName != in.Spec.DisplayName || existing.Spec.WorkspaceCreation != policy ||
-				!existing.DeletionTimestamp.IsZero() {
+				existing.Spec.DisplayName != in.Spec.DisplayName || existing.Spec.WorkspaceCreation != policy {
 				return nil, apierrors.NewConflict(organizationsResource, name, errors.New("this request ID was already used for a different organization"))
 			}
 			return m.awaitCreatedOrganization(ctx, existing.Name, req.user, true)
@@ -214,7 +213,6 @@ func (m *Manager) createOrganization(ctx context.Context, req *request, obj runt
 	created, err := m.client.Organizations().Create(ctx, &tenancyv1alpha1.Organization{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        name,
-			Finalizers:  []string{tenancyv1alpha1.CleanupFinalizer},
 			Labels:      map[string]string{tenancyv1alpha1.OrganizationCreatorLabel: req.user},
 			Annotations: map[string]string{tenancyv1alpha1.OrganizationBootstrapAnnotation: tenancyv1alpha1.OrganizationBootstrapVersion},
 		},
@@ -257,9 +255,6 @@ func (m *Manager) awaitCreatedOrganization(ctx context.Context, name, user strin
 		if err != nil {
 			return false, err
 		}
-		if !latest.DeletionTimestamp.IsZero() {
-			return false, apierrors.NewNotFound(organizationsResource, name)
-		}
 		if !apimeta.IsStatusConditionTrue(latest.Status.Conditions, tenancyv1alpha1.OrganizationConditionMembershipReady) ||
 			!apimeta.IsStatusConditionTrue(latest.Status.Conditions, tenancyv1alpha1.OrganizationConditionIndexSynced) {
 			return false, nil
@@ -285,8 +280,7 @@ func (m *Manager) awaitCreatedOrganization(ctx context.Context, name, user strin
 }
 
 // checkOrganizationQuota applies the organizations cap for user. The count
-// excludes personal Organizations (one per user, made by the platform) and
-// Organizations that are being deleted.
+// excludes personal Organizations (one per user, made by the platform).
 func (m *Manager) checkOrganizationQuota(ctx context.Context, user string) error {
 	limit := m.OrgsPerUser()
 	if u, err := m.client.Users().Get(ctx, user, metav1.GetOptions{}); err == nil {
@@ -303,7 +297,7 @@ func (m *Manager) checkOrganizationQuota(ctx context.Context, user string) error
 		}
 		var n int32
 		for i := range list.Items {
-			if o := &list.Items[i]; !o.Spec.Personal && o.DeletionTimestamp.IsZero() {
+			if !list.Items[i].Spec.Personal {
 				n++
 			}
 		}
@@ -354,9 +348,9 @@ func (m *Manager) updateOrganization(ctx context.Context, req *request, name str
 	return servedOrganization(updated, tenancyv1alpha1.MembershipRoleAdmin), nil
 }
 
-// deleteOrganization deletes an Organization. It is final: the deletion
-// controller removes its workspaces, memberships and index rows, and the
-// Organization is gone once it has. A personal Organization is deleted with
+// deleteOrganization deletes an Organization. It is final and immediate: the
+// Organization, its workspaces and memberships, and every member's index rows
+// for it are removed in this request. A personal Organization is deleted with
 // its account, not on its own.
 func (m *Manager) deleteOrganization(ctx context.Context, req *request, name string) error {
 	if err := req.requireNoScope(organizationsResource); err != nil {
@@ -365,15 +359,45 @@ func (m *Manager) deleteOrganization(ctx context.Context, req *request, name str
 	if req.orgRole(name) != tenancyv1alpha1.MembershipRoleAdmin {
 		return forbidden(organizationsResource, name, "only an organization admin may delete it")
 	}
+	// A delete that died halfway is repeated by the same caller, who then
+	// finds the Organization already gone and the rest still to do.
 	org, err := m.client.Organizations().Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
+	if err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
-	if org.Spec.Personal {
+	if err == nil && org.Spec.Personal {
 		return apierrors.NewBadRequest("a personal organization is deleted with its account")
 	}
+	return m.removeOrganization(ctx, name, req.user)
+}
+
+// removeOrganization removes an Organization and everything that hangs off
+// it. Every step is repeatable, and the index of user last keeps its rows
+// until the end: they are what lets that user ask again if a step fails.
+//
+//   - the Organization goes first, so the bootstrap controller cannot bring
+//     back what is removed after it;
+//   - its kcp Workspace, which takes the team workspaces and the Memberships
+//     inside with it;
+//   - the rows naming it in members' indexes, the one thing that lives
+//     outside that workspace.
+func (m *Manager) removeOrganization(ctx context.Context, name, last string) error {
 	if err := m.client.Organizations().Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
-	return nil
+	if err := m.bootstrapper.DeleteOrgWorkspace(ctx, name); err != nil {
+		return err
+	}
+	indices, err := m.client.UserMembershipIndices().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
+	}
+	for i := range indices.Items {
+		if user := indices.Items[i].Name; user != last {
+			if err := m.removeUMIOrganization(ctx, user, name); err != nil {
+				return err
+			}
+		}
+	}
+	return m.removeUMIOrganization(ctx, last, name)
 }

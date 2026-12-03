@@ -175,3 +175,22 @@ test('a body without a message yields no message instead of throwing', async () 
     assert.equal(await api.statusMessage(new Response(body, { status: 503 })), '')
   }
 })
+
+test('a workspace kubeconfig is a subresource of the workspace', () => {
+  assert.equal(api.kubeconfigURL('org-a', 'ws-a'), `/services/tenancy/clusters/org-a/${G}/workspaces/ws-a/kubeconfig`)
+})
+
+test('the caller\'s token replaces the placeholder, quoted for YAML', () => {
+  const served = `users:\n- name: w\n  user:\n    token: ${api.KUBECONFIG_TOKEN_PLACEHOLDER}\n`
+  assert.equal(api.withKubeconfigToken(served, 'a: b#c'), 'users:\n- name: w\n  user:\n    token: "a: b#c"\n')
+  const oidc = 'users:\n- name: w\n  user:\n    exec:\n      command: kubectl\n'
+  assert.equal(api.withKubeconfigToken(oidc, 'secret'), oidc)
+})
+
+test('the download is named as the hub suggests', () => {
+  const named = new Response('', { headers: { 'Content-Disposition': 'attachment; filename="railgrid-team.kubeconfig"' } })
+  assert.equal(api.kubeconfigFilename(named, 'ws-a'), 'railgrid-team.kubeconfig')
+  assert.equal(api.kubeconfigFilename(new Response(''), 'ws-a'), 'ws-a.kubeconfig')
+  const hostile = new Response('', { headers: { 'Content-Disposition': 'attachment; filename="../x"' } })
+  assert.equal(api.kubeconfigFilename(hostile, 'ws-a'), 'ws-a.kubeconfig')
+})

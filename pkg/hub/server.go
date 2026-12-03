@@ -39,11 +39,11 @@ import (
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/railgrid/railgrid/pkg/client/clientset/versioned"
-	"github.com/railgrid/railgrid/pkg/hub/controllers/deletion"
 	"github.com/railgrid/railgrid/pkg/hub/controllers/membershipindex"
 	"github.com/railgrid/railgrid/pkg/hub/controllers/organization"
 	"github.com/railgrid/railgrid/pkg/hub/kcp"
 	"github.com/railgrid/railgrid/pkg/hub/leaderelection"
+	"github.com/railgrid/railgrid/pkg/util/kubeconfig"
 	"github.com/railgrid/railgrid/pkg/util/ratelimit"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/portal"
@@ -248,7 +248,14 @@ func (s *Server) Run(ctx context.Context) error {
 	// Tenancy virtual workspace: Organizations, Workspaces, Memberships and
 	// Users as resources.
 	tenancyManager := tenancy.NewManager(userClient, bootstrapper).
-		WithOrgsPerUser(s.opts.DefaultOrgsPerUser)
+		WithOrgsPerUser(s.opts.DefaultOrgsPerUser).
+		WithKubeconfig(kubeconfig.Options{
+			ExternalURL:   s.opts.ExternalURL,
+			DevMode:       s.opts.DevMode,
+			OIDCIssuerURL: s.opts.IDPIssuerURL,
+			OIDCClientID:  s.opts.IDPClientID,
+			OIDCScopes:    authentication.DefaultOIDCConfig().Scopes,
+		})
 
 	virtualWorkspaces := []rootapiserver.NamedVirtualWorkspace{
 		authVW.NamedVirtualWorkspace(),
@@ -282,19 +289,6 @@ func (s *Server) Run(ctx context.Context) error {
 			return
 		}
 
-		// Deletion: removes what hangs off a deleted User or Organization.
-		// Its own manager so a crash there does not take the bootstrap
-		// workqueue down.
-		deletionMgr, err := deletion.NewManager(bootstrapper.UsersConfig(), scheme)
-		if err != nil {
-			logger.Error(err, "Creating deletion manager failed")
-			return
-		}
-		if err := deletion.SetupWithManager(deletionMgr, bootstrapper); err != nil {
-			logger.Error(err, "Setting up deletion controller failed")
-			return
-		}
-
 		// Membership-index invariants: heals UserMembershipIndex objects where
 		// a workspace-scope row has no org-scope row. The REST layer writes
 		// both on the happy path; this converges a crash between the two.
@@ -309,8 +303,7 @@ func (s *Server) Run(ctx context.Context) error {
 		}
 
 		managers := map[string]interface{ Start(context.Context) error }{
-			"organization bootstrap":      orgMgr,
-			"deletion":                    deletionMgr,
+			"organizations":               orgMgr,
 			"membership-index invariants": umiMgr,
 		}
 		var wg sync.WaitGroup

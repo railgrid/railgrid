@@ -139,22 +139,20 @@ func TestInitialWorkspace_RetriesAcrossRestartsAndStopsAfterCompletion(t *testin
 	}
 }
 
-func TestInitialWorkspace_SkipsLegacySharedAndDeletingOrganizations(t *testing.T) {
-	for _, kind := range []string{"legacy", "deleting", "deleted-user"} {
+func TestInitialWorkspace_SkipsLegacySharedOrganizationsAndDeletedCreators(t *testing.T) {
+	for _, kind := range []string{"legacy", "deleted-user"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := context.Background()
 			user := newUser("alice", "Alice")
 			org := newSharedOrg("org-one", "workspace-one", user.Name)
-			now := metav1.Now()
+			objects := []client.Object{user, org}
 			switch kind {
 			case "legacy":
 				org.Annotations = nil
-			case "deleting":
-				org.DeletionTimestamp, org.Finalizers = &now, []string{tenancyv1alpha1.CleanupFinalizer}
 			case "deleted-user":
-				user.DeletionTimestamp, user.Finalizers = &now, []string{tenancyv1alpha1.CleanupFinalizer}
+				objects = []client.Object{org}
 			}
-			c := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(user, org).Build()
+			c := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(objects...).Build()
 			prov := &fakeProvisioner{}
 			r := &organizationReconciler{&Reconciler{client: c, provisioner: prov}}
 			if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: org.Name}}); err != nil {

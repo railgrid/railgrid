@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
@@ -75,10 +76,6 @@ func TestUserSearch(t *testing.T) {
 		e.user(fmt.Sprintf("carol%d", i))
 	}
 	e.user("named", func(u *tenancyv1alpha1.User) { u.Spec.Name = "Carolina Reaper" })
-	now := metav1.Now()
-	e.user("carolgone", func(u *tenancyv1alpha1.User) {
-		u.DeletionTimestamp, u.Finalizers = &now, []string{tenancyv1alpha1.CleanupFinalizer}
-	})
 	e.user("token", func(u *tenancyv1alpha1.User) {
 		u.Spec.Email, u.Spec.Name, u.Spec.RBACIdentity = "", "", "railgrid:static:abcdef0123"
 	})
@@ -127,14 +124,22 @@ func TestUserSearchIsRateLimitedPerCaller(t *testing.T) {
 	wantCode(t, err, 0)
 }
 
+// Deleting an account removes everything that is only its owner's, and takes
+// them out of every organization they shared, in the request.
 func TestDeleteOwnAccount(t *testing.T) {
 	e := newEnv(t)
 	e.user("alice")
-	e.user("bob")
+	e.user("bob", func(u *tenancyv1alpha1.User) { u.Status.PersonalOrg = "personal" })
 	e.org("shared")
 	e.org("personal", func(o *tenancyv1alpha1.Organization) { o.Spec.Personal = true })
+	e.workspace("shared", "w1")
+	e.workspace("shared", "w2")
 	e.join("alice", "shared", "", admin)
+	e.join("alice", "shared", "w1", admin)
 	e.join("bob", "shared", "", member)
+	e.join("bob", "shared", "w1", member)
+	// A guest in bob's personal organization.
+	e.join("alice", "personal", "", member)
 	users := e.mgr.users()
 	// The personal organization's row.
 	wantCode(t, e.mgr.upsertUMIEntry(t.Context(), "bob", tenancyv1alpha1.MembershipIndexEntry{OrgUUID: "personal", Role: admin, Personal: true}), 0)
@@ -143,8 +148,26 @@ func TestDeleteOwnAccount(t *testing.T) {
 	// A shared organization would be left without its admin.
 	wantCode(t, remove(as("alice"), users, SelfName), http.StatusConflict)
 	wantCode(t, remove(as("bob"), users, SelfName), 0)
+
 	_, err := e.client.TenantsV1alpha1().Users().Get(t.Context(), "bob", metav1.GetOptions{})
 	wantCode(t, err, http.StatusNotFound)
+	_, err = e.client.TenantsV1alpha1().UserMembershipIndices().Get(t.Context(), "bob", metav1.GetOptions{})
+	wantCode(t, err, http.StatusNotFound)
+	_, err = e.client.TenantsV1alpha1().Organizations().Get(t.Context(), "personal", metav1.GetOptions{})
+	wantCode(t, err, http.StatusNotFound)
+	equal(t, "deleted organization workspaces", e.ops.deletedOrgs, []string{"personal"})
+	// Nothing of bob is left in the organization he shared.
+	if _, err := e.ops.GetOrgMembershipRole(t.Context(), "shared", "bob"); !apierrors.IsNotFound(err) {
+		t.Errorf("bob is still a member of the shared organization: %v", err)
+	}
+	if e.ops.bound("shared", "w1", "bob") {
+		t.Error("bob still holds a role binding in a workspace of the shared organization")
+	}
+	// Everyone else is where they were, less bob's personal organization.
+	if !e.ops.bound("shared", "w1", "alice") {
+		t.Error("alice lost her role binding")
+	}
+	equal(t, "alice's rows", e.rows("alice"), []string{"shared/=admin", "shared/w1=admin"})
 }
 
 func TestTables(t *testing.T) {

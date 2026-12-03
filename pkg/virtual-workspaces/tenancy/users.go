@@ -157,7 +157,7 @@ func (m *Manager) searchUsers(ctx context.Context, req *request, options *metain
 	matches := make([]*tenancyv1alpha1.User, 0, UserSearchMaxResults)
 	for i := range list.Items {
 		u := &list.Items[i]
-		if u.Name == req.user || !u.DeletionTimestamp.IsZero() {
+		if u.Name == req.user {
 			continue
 		}
 		var match bool
@@ -190,10 +190,14 @@ func memberID(u *tenancyv1alpha1.User) string {
 	return strings.ToLower(u.Spec.RBACIdentity)
 }
 
-// deleteUser deletes the caller's account. It is final: the deletion
-// controller removes their personal Organization and membership index, and
-// the User is gone once it has. Refused while the caller still administers a
-// shared Organization, which would otherwise be left without them.
+// deleteUser deletes the caller's account. It is final and immediate: their
+// memberships elsewhere, their personal Organization, their membership index
+// and the User are removed in this request. Refused while the caller still
+// administers a shared Organization, which would otherwise be left without
+// them.
+//
+// Every step is repeatable and the User goes last, so a delete that died
+// halfway is finished by asking again.
 func (m *Manager) deleteUser(ctx context.Context, req *request, name string) error {
 	if err := req.requireNoScope(usersResource); err != nil {
 		return err
@@ -207,7 +211,46 @@ func (m *Manager) deleteUser(ctx context.Context, req *request, name string) err
 				fmt.Errorf("you administer organization %q; hand it over or delete it first", e.OrgDisplayName))
 		}
 	}
-	if err := m.client.Users().Delete(ctx, req.user, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+	user, err := m.client.Users().Get(ctx, req.user, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	personal := user.Status.PersonalOrg
+
+	// Leave every other organization: the Membership, and the role bindings
+	// in its workspaces. Those are keyed by identity, so one left behind
+	// would let the same person back in after signing up again.
+	left := map[string]bool{personal: true}
+	for _, e := range req.rows {
+		if left[e.OrgUUID] {
+			continue
+		}
+		left[e.OrgUUID] = true
+		if err := m.bootstrapper.DeleteOrgMembership(ctx, e.OrgUUID, user.Name); err != nil {
+			return err
+		}
+		if user.Spec.RBACIdentity == "" {
+			continue
+		}
+		workspaces, err := m.bootstrapper.ListChildWorkspaces(ctx, e.OrgUUID)
+		if err != nil {
+			return err
+		}
+		for _, ws := range workspaces {
+			if err := m.bootstrapper.RevokeChildWorkspaceAdmin(ctx, e.OrgUUID, ws, user.Spec.RBACIdentity); err != nil {
+				return err
+			}
+		}
+	}
+	if personal != "" {
+		if err := m.removeOrganization(ctx, personal, user.Name); err != nil {
+			return err
+		}
+	}
+	if err := m.client.UserMembershipIndices().Delete(ctx, user.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	if err := m.client.Users().Delete(ctx, user.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
 	return nil

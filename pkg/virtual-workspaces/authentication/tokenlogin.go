@@ -28,13 +28,12 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/tools/clientcmd"
-	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/klog/v2"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/util/identity"
+	"github.com/railgrid/railgrid/pkg/util/kubeconfig"
 	"github.com/railgrid/railgrid/pkg/util/ratelimit"
 )
 
@@ -280,8 +279,7 @@ func (p *TokenLogin) ensureStaticTokenUserOnce(ctx context.Context, id identity.
 	// the RBAC identity (a hash), which --admin-users can also match on.
 	user := &tenancyv1alpha1.User{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:       id.UserName,
-			Finalizers: []string{tenancyv1alpha1.CleanupFinalizer},
+			Name: id.UserName,
 			Labels: map[string]string{
 				identity.LabelSubject:           id.Sub,
 				"tenants.railgrid.ai/auth-type": "static-token",
@@ -455,28 +453,5 @@ func (p *TokenLogin) HandleTokenLogin(w http.ResponseWriter, r *http.Request) {
 
 // generateStaticTokenKubeconfig builds a kubeconfig for a static token user.
 func (p *TokenLogin) generateStaticTokenKubeconfig(user *tenancyv1alpha1.User, token string) ([]byte, error) {
-	config := clientcmdapi.NewConfig()
-
-	serverURL := p.externalURL
-	if user.Spec.DefaultCluster != "" {
-		serverURL = strings.TrimSuffix(p.externalURL, "/") + "/clusters/" + user.Spec.DefaultCluster
-	}
-
-	config.Clusters["railgrid"] = &clientcmdapi.Cluster{
-		Server:                serverURL,
-		InsecureSkipTLSVerify: p.devMode,
-	}
-
-	config.AuthInfos["railgrid"] = &clientcmdapi.AuthInfo{
-		Token: token,
-	}
-
-	config.Contexts["railgrid"] = &clientcmdapi.Context{
-		Cluster:  "railgrid",
-		AuthInfo: "railgrid",
-	}
-
-	config.CurrentContext = "railgrid"
-
-	return clientcmd.Write(*config)
+	return kubeconfig.Options{ExternalURL: p.externalURL, DevMode: p.devMode}.Write("railgrid", user.Spec.DefaultCluster, token)
 }

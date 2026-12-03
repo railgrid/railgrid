@@ -136,31 +136,23 @@ func TestConsistentIndexUntouched(t *testing.T) {
 	}
 }
 
-// Orgs that are gone or being deleted are not healed: teardown belongs to
-// the deletion controller and healing must not race it.
-func TestSkipsDeletedAndDyingOrgs(t *testing.T) {
-	now := metav1.Now()
-	dying := &tenancyv1alpha1.Organization{
-		ObjectMeta: metav1.ObjectMeta{Name: "org-dying", DeletionTimestamp: &now, Finalizers: []string{tenancyv1alpha1.CleanupFinalizer}},
-		Spec:       tenancyv1alpha1.OrganizationSpec{DisplayName: "Dying"},
-	}
+// An Organization that is gone is not healed: deleting it removes its rows,
+// and healing must not race that.
+func TestSkipsDeletedOrgs(t *testing.T) {
 	idx := &tenancyv1alpha1.UserMembershipIndex{
 		ObjectMeta: metav1.ObjectMeta{Name: "user-bob"},
 		Spec: tenancyv1alpha1.UserMembershipIndexSpec{Entries: []tenancyv1alpha1.MembershipIndexEntry{
-			// Org CR does not exist at all.
 			{OrgUUID: "org-gone", WorkspaceUUID: "ws-1", Role: "member"},
-			// Org exists but is being deleted.
-			{OrgUUID: "org-dying", WorkspaceUUID: "ws-2", Role: "member"},
 		}},
 	}
-	r, e, c := newTestReconciler(t, dying, idx)
+	r, e, c := newTestReconciler(t, idx)
 
 	reconcile(t, r, "user-bob")
 
 	if len(e.memberships) != 0 {
 		t.Errorf("unexpected Membership writes: %v", e.memberships)
 	}
-	if got := len(getIndex(t, c, "user-bob").Spec.Entries); got != 2 {
-		t.Errorf("entries changed: %d, want 2", got)
+	if got := len(getIndex(t, c, "user-bob").Spec.Entries); got != 1 {
+		t.Errorf("entries changed: %d, want 1", got)
 	}
 }

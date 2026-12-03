@@ -179,15 +179,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	var user tenancyv1alpha1.User
 	if err := r.reader().Get(ctx, req.NamespacedName, &user); err != nil {
 		if apierrors.IsNotFound(err) {
-			// User deleted. Its personal Org is the deletion controller's
-			// to remove — nothing for us to do here.
+			// User deleted, and its personal Organization with it.
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, fmt.Errorf("getting User: %w", err)
-	}
-
-	if !user.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
 	}
 
 	if err := r.reconcileIdentityAccess(ctx, &user); err != nil {
@@ -227,9 +222,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	var org tenancyv1alpha1.Organization
 	if err := r.reader().Get(ctx, types.NamespacedName{Name: user.Status.PersonalOrg}, &org); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
-	}
-	if !org.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
 	}
 	if org.Status.DefaultWorkspace != "" && user.Status.DefaultWorkspace != org.Status.DefaultWorkspace {
 		user.Status.DefaultWorkspace = org.Status.DefaultWorkspace
@@ -283,7 +275,6 @@ func (r *Reconciler) createPersonalOrg(ctx context.Context, user *tenancyv1alpha
 	org := &tenancyv1alpha1.Organization{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        orgUUID,
-			Finalizers:  []string{tenancyv1alpha1.CleanupFinalizer},
 			Annotations: map[string]string{tenancyv1alpha1.OrganizationBootstrapAnnotation: tenancyv1alpha1.OrganizationBootstrapVersion},
 			Labels: map[string]string{
 				labelPersonalOwner: user.Name,

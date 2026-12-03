@@ -18,6 +18,7 @@ package tenancy
 
 import (
 	"encoding/binary"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -56,18 +57,13 @@ func TestOrganizationsAreTheCallersOwn(t *testing.T) {
 	e := newEnv(t)
 	e.user("alice")
 	e.user("bob")
-	now := metav1.Now()
 	e.org("o1")
 	e.org("o2")
 	e.org("other")
-	e.org("dying", func(o *tenancyv1alpha1.Organization) {
-		o.DeletionTimestamp, o.Finalizers = &now, []string{tenancyv1alpha1.CleanupFinalizer}
-	})
 	e.workspace("o2", "w1")
 	e.join("alice", "o1", "", admin)
 	e.join("alice", "o2", "", member)
 	e.join("alice", "o2", "w1", admin)
-	e.join("alice", "dying", "", admin)
 	e.join("alice", "gone", "", admin)
 	e.join("bob", "other", "", admin)
 	orgs := e.mgr.organizations()
@@ -112,7 +108,7 @@ func TestCreateOrganization(t *testing.T) {
 	stored, err := e.client.TenantsV1alpha1().Organizations().Get(t.Context(), created.Name, metav1.GetOptions{})
 	wantCode(t, err, 0)
 	if stored.Labels[tenancyv1alpha1.OrganizationCreatorLabel] != "alice" ||
-		len(stored.Finalizers) != 1 || stored.Finalizers[0] != tenancyv1alpha1.CleanupFinalizer ||
+		len(stored.Finalizers) != 0 ||
 		stored.Spec.WorkspaceCreation != tenancyv1alpha1.WorkspaceCreationMembers || stored.Spec.Personal {
 		t.Errorf("stored organization: %+v %+v", stored.ObjectMeta, stored.Spec)
 	}
@@ -259,15 +255,22 @@ func TestUpdateOrganization(t *testing.T) {
 	}
 }
 
+// Deleting an organization removes it, its kcp workspace (kcp takes what is
+// inside) and every member's rows for it, in the request.
 func TestDeleteOrganization(t *testing.T) {
 	e := newEnv(t)
 	e.user("alice")
 	e.user("bob")
 	e.org("o1")
+	e.org("o2")
 	e.org("personal", func(o *tenancyv1alpha1.Organization) { o.Spec.Personal = true })
+	e.workspace("o1", "w1")
 	e.join("alice", "o1", "", admin)
+	e.join("alice", "o2", "", admin)
 	e.join("alice", "personal", "", admin)
 	e.join("bob", "o1", "", member)
+	e.join("bob", "o1", "w1", member)
+	e.join("bob", "o2", "", member)
 	orgs := e.mgr.organizations()
 
 	wantCode(t, remove(as("bob"), orgs, "o1"), http.StatusForbidden)
@@ -275,4 +278,31 @@ func TestDeleteOrganization(t *testing.T) {
 	wantCode(t, remove(as("alice"), orgs, "o1"), 0)
 	_, err := e.client.TenantsV1alpha1().Organizations().Get(t.Context(), "o1", metav1.GetOptions{})
 	wantCode(t, err, http.StatusNotFound)
+	equal(t, "deleted organization workspaces", e.ops.deletedOrgs, []string{"o1"})
+	equal(t, "alice's rows", e.rows("alice"), []string{"o2/=admin", "personal/=admin"})
+	equal(t, "bob's rows", e.rows("bob"), []string{"o2/=member"})
+}
+
+// A delete that got as far as removing the Organization is finished by asking
+// again: the caller's rows, which are what authorize it, go last.
+func TestDeleteOrganizationIsRepeatable(t *testing.T) {
+	e := newEnv(t)
+	e.user("alice")
+	e.user("bob")
+	e.org("o1")
+	e.join("alice", "o1", "", admin)
+	e.join("bob", "o1", "", member)
+	orgs := e.mgr.organizations()
+
+	e.ops.deleteOrgErr = errors.New("kcp is away")
+	if err := remove(as("alice"), orgs, "o1"); err == nil {
+		t.Fatal("the delete succeeded without its workspace being deleted")
+	}
+	equal(t, "alice's rows after the failure", e.rows("alice"), []string{"o1/=admin"})
+
+	e.ops.deleteOrgErr = nil
+	wantCode(t, remove(as("alice"), orgs, "o1"), 0)
+	equal(t, "deleted organization workspaces", e.ops.deletedOrgs, []string{"o1"})
+	equal(t, "alice's rows", e.rows("alice"), nil)
+	equal(t, "bob's rows", e.rows("bob"), nil)
 }

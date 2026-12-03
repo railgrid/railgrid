@@ -92,7 +92,7 @@ func (m *Manager) begin(ctx context.Context) (*request, error) {
 	if err != nil {
 		return nil, apierrors.NewInternalError(err)
 	}
-	if found == nil || !found.DeletionTimestamp.IsZero() {
+	if found == nil {
 		// kcp knows this identity but there is no account behind it: Users
 		// are created by signing in, not on first use.
 		return nil, apierrors.NewUnauthorized("sign in first")

@@ -21,7 +21,6 @@ import (
 	"net/http"
 	"testing"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apiserver/pkg/authentication/user"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 
@@ -58,10 +57,6 @@ func TestResolveRootPath(t *testing.T) {
 func TestCallerIsTheAccountBehindTheKCPIdentity(t *testing.T) {
 	e := newEnv(t)
 	e.user("alice")
-	now := metav1.Now()
-	e.user("leaving", func(u *tenancyv1alpha1.User) {
-		u.DeletionTimestamp, u.Finalizers = &now, []string{tenancyv1alpha1.CleanupFinalizer}
-	})
 	users := e.mgr.users()
 
 	if _, err := users.Get(as("alice"), SelfName, nil); err != nil {
@@ -75,10 +70,9 @@ func TestCallerIsTheAccountBehindTheKCPIdentity(t *testing.T) {
 	}
 
 	for name, ctx := range map[string]context.Context{
-		"no user":         context.Background(),
-		"anonymous":       genericapirequest.WithUser(context.Background(), &user.DefaultInfo{Name: user.Anonymous}),
-		"no account":      as("stranger"),
-		"account leaving": as("leaving"),
+		"no user":    context.Background(),
+		"anonymous":  genericapirequest.WithUser(context.Background(), &user.DefaultInfo{Name: user.Anonymous}),
+		"no account": as("stranger"),
 	} {
 		_, err := users.Get(ctx, SelfName, nil)
 		t.Run(name, func(t *testing.T) { wantCode(t, err, http.StatusUnauthorized) })

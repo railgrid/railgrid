@@ -23,6 +23,9 @@ staticClients:
     redirectURIs:
       - https://console.127.0.0.1.sslip.io:6443/services/authentication/callback
       - https://localhost:6443/services/authentication/callback
+      # kubectl oidc-login, which the workspace kubeconfigs sign in with.
+      - http://localhost:8000
+      - http://localhost:18000
 
 enablePasswordDB: true
 

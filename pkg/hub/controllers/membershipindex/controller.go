@@ -40,9 +40,8 @@ limitations under the License.
 // What it deliberately does NOT do:
 //   - Invent workspace rows from Membership CRs (the workspace-scope
 //     source of truth IS the UMI; there is nothing to reconcile against).
-//   - Resurrect rows for Organizations that no longer exist or are being
-//     deleted — teardown is the deletion controller's domain, and healing
-//     must never race it back to life.
+//   - Resurrect rows for Organizations that no longer exist: deleting one
+//     removes its rows, and healing must never race it back to life.
 //   - Touch roles on existing rows (the REST layer owns role changes).
 package membershipindex
 
@@ -152,16 +151,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		var org tenancyv1alpha1.Organization
 		if err := r.client.Get(ctx, client.ObjectKey{Name: orgUUID}, &org); err != nil {
 			if apierrors.IsNotFound(err) {
-				// Org is gone; the stale ws rows are the deletion controller's cleanup,
+				// Org is gone; its delete removes the stale ws rows, which are
 				// not ours to either heal or remove.
 				logger.Info("Skipping heal for missing Organization", "org", orgUUID)
 				continue
 			}
 			return ctrl.Result{}, fmt.Errorf("getting Organization %s: %w", orgUUID, err)
-		}
-		if !org.DeletionTimestamp.IsZero() {
-			// The organization is being deleted; its rows are on their way out.
-			continue
 		}
 
 		// Intent first (Membership CR in the org workspace), index second —

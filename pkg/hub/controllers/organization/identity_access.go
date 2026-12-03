@@ -72,9 +72,6 @@ func (r *Reconciler) reconcileIdentityAccess(ctx context.Context, user *tenancyv
 			}
 			return err
 		}
-		if !org.DeletionTimestamp.IsZero() {
-			continue
-		}
 		if entry.WorkspaceUUID != "" {
 			if err := grant(entry.OrgUUID, entry.WorkspaceUUID); err != nil {
 				return err

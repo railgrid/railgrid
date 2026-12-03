@@ -35,13 +35,12 @@ import (
 	"golang.org/x/oauth2"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/tools/clientcmd"
-	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/klog/v2"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/util/identity"
+	"github.com/railgrid/railgrid/pkg/util/kubeconfig"
 )
 
 // Handler provides OAuth2/OIDC authentication endpoints.
@@ -315,8 +314,7 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		clusterName = h.lookupDefaultCluster(ctx, userID)
 	}
 
-	// Generate kubeconfig using exec credential plugin for automatic token refresh.
-	kubeconfigBytes, err := h.generateKubeconfig(userID, clusterName, claims.Email)
+	kubeconfigBytes, err := h.generateKubeconfig(clusterName)
 	if err != nil {
 		h.logger.Error(err, "failed to generate kubeconfig")
 		http.Error(w, "failed to generate kubeconfig", http.StatusInternalServerError)
@@ -640,7 +638,6 @@ func (h *Handler) seedUser(ctx context.Context, id oidcIdentity) (string, bool, 
 	user = &tenancyv1alpha1.User{
 		ObjectMeta: metav1.ObjectMeta{
 			GenerateName: "user-",
-			Finalizers:   []string{tenancyv1alpha1.CleanupFinalizer},
 			Labels: map[string]string{
 				identity.LabelSubject: subHash,
 			},
@@ -713,49 +710,14 @@ func (h *Handler) lookupDefaultCluster(ctx context.Context, userID string) strin
 	}
 }
 
-// generateKubeconfig builds a kubeconfig pointing to the hub using an exec
-// credential plugin (railgrid get-token) for automatic OIDC token refresh.
-// When clusterName is set, the server URL includes /clusters/{clusterName}
-// for kcp-syntax compatibility.
-func (h *Handler) generateKubeconfig(userID, clusterName, email string) ([]byte, error) {
-	config := clientcmdapi.NewConfig()
-
-	serverURL := h.hubExternalURL
-	if clusterName != "" {
-		serverURL = strings.TrimSuffix(h.hubExternalURL, "/") + "/clusters/" + clusterName
-	}
-
-	config.Clusters["railgrid"] = &clientcmdapi.Cluster{
-		Server:                serverURL,
-		InsecureSkipTLSVerify: h.devMode,
-	}
-
-	userName := userID
-	// No --oidc-client-secret: PKCE public client refresh requires only the
-	// issuer URL and client ID. The refresh token is stored in the token cache.
-	execArgs := []string{
-		"get-token",
-		"--oidc-issuer-url=" + h.oidcConfig.IssuerURL,
-		"--oidc-client-id=" + h.oidcConfig.ClientID,
-	}
-	if h.devMode {
-		execArgs = append(execArgs, "--insecure-skip-tls-verify")
-	}
-
-	config.AuthInfos[userName] = &clientcmdapi.AuthInfo{
-		Exec: &clientcmdapi.ExecConfig{
-			APIVersion: "client.authentication.k8s.io/v1beta1",
-			Command:    "railgrid",
-			Args:       execArgs,
-		},
-	}
-
-	config.Contexts["railgrid"] = &clientcmdapi.Context{
-		Cluster:  "railgrid",
-		AuthInfo: userName,
-	}
-
-	config.CurrentContext = "railgrid"
-
-	return clientcmd.Write(*config)
+// generateKubeconfig writes the kubeconfig for the person's default
+// workspace; clusterName is empty while that workspace is being prepared.
+func (h *Handler) generateKubeconfig(clusterName string) ([]byte, error) {
+	return kubeconfig.Options{
+		ExternalURL:   h.hubExternalURL,
+		DevMode:       h.devMode,
+		OIDCIssuerURL: h.oidcConfig.IssuerURL,
+		OIDCClientID:  h.oidcConfig.ClientID,
+		OIDCScopes:    h.oidcConfig.Scopes,
+	}.Write("railgrid", clusterName, "")
 }

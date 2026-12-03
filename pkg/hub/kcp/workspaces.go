@@ -322,9 +322,8 @@ func ensureDefaultNamespace(ctx context.Context, wsClient dynamic.Interface) err
 var ErrWorkspaceDeletionForced = stderrors.New("workspace deletion was forced and cannot be restored")
 
 // DeleteOrgWorkspace removes the kcp Workspace at
-// root:railgrid:tenants:{orgUUID}. Idempotent on NotFound. Cascade callers
-// should ensure all child Workspaces and the in-workspace Memberships
-// have already been removed; kcp will delete the LogicalCluster.
+// root:railgrid:tenants:{orgUUID}. Idempotent on NotFound. kcp deletes
+// everything inside with it: the child Workspaces and the Memberships.
 func (b *Bootstrapper) DeleteOrgWorkspace(ctx context.Context, orgUUID string) error {
 	if orgUUID == "" {
 		return fmt.Errorf("DeleteOrgWorkspace: orgUUID is required")
@@ -396,36 +395,6 @@ func (b *Bootstrapper) ListChildWorkspaces(ctx context.Context, orgUUID string) 
 		names = append(names, list.Items[i].GetName())
 	}
 	return names, nil
-}
-
-// DeleteOrgMemberships removes every Membership CR inside the
-// Organization workspace at root:railgrid:tenants:{orgUUID}. Used by the
-// deletion controller right before tearing down the workspace itself.
-// Idempotent on NotFound /
-// empty list.
-func (b *Bootstrapper) DeleteOrgMemberships(ctx context.Context, orgUUID string) error {
-	if orgUUID == "" {
-		return fmt.Errorf("DeleteOrgMemberships: orgUUID is required")
-	}
-	orgConfig := configForPath(b.config, orgPath(orgUUID))
-	orgClient, err := dynamic.NewForConfig(orgConfig)
-	if err != nil {
-		return fmt.Errorf("creating org workspace client: %w", err)
-	}
-	list, err := orgClient.Resource(membershipGVR).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		if errors.IsNotFound(err) {
-			return nil
-		}
-		return fmt.Errorf("listing Memberships in org %s: %w", orgUUID, err)
-	}
-	for i := range list.Items {
-		name := list.Items[i].GetName()
-		if err := orgClient.Resource(membershipGVR).Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !errors.IsNotFound(err) {
-			return fmt.Errorf("deleting Membership %s in org %s: %w", name, orgUUID, err)
-		}
-	}
-	return nil
 }
 
 // WorkspaceDisplayNameAnnotation is the annotation key used to mark
@@ -612,33 +581,6 @@ func (b *Bootstrapper) DeleteOrgMembership(ctx context.Context, orgUUID, userNam
 		return fmt.Errorf("deleting Membership %s in org %s: %w", userName, orgUUID, err)
 	}
 	return nil
-}
-
-// ListOrgMemberships returns the user names (Membership.metadata.name)
-// of every Membership in the Organization workspace. Used by the
-// deletion controller to find whose index rows to strip. Empty
-// slice if the Org workspace has no Memberships or has been deleted.
-func (b *Bootstrapper) ListOrgMemberships(ctx context.Context, orgUUID string) ([]string, error) {
-	if orgUUID == "" {
-		return nil, fmt.Errorf("ListOrgMemberships: orgUUID is required")
-	}
-	orgConfig := configForPath(b.config, orgPath(orgUUID))
-	orgClient, err := dynamic.NewForConfig(orgConfig)
-	if err != nil {
-		return nil, fmt.Errorf("creating org workspace client: %w", err)
-	}
-	list, err := orgClient.Resource(membershipGVR).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		if errors.IsNotFound(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("listing Memberships in org %s: %w", orgUUID, err)
-	}
-	names := make([]string, 0, len(list.Items))
-	for i := range list.Items {
-		names = append(names, list.Items[i].GetName())
-	}
-	return names, nil
 }
 
 // ListOrgMembershipRoles returns user name → role for every Membership in

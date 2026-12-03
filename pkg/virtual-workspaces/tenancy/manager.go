@@ -31,6 +31,7 @@ import (
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/hub/kcp"
 	"github.com/railgrid/railgrid/pkg/util/identity"
+	"github.com/railgrid/railgrid/pkg/util/kubeconfig"
 	"github.com/railgrid/railgrid/pkg/util/ratelimit"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/tenancy/quota"
 )
@@ -57,6 +58,9 @@ type WorkspaceOps interface {
 	GetChildWorkspace(ctx context.Context, orgUUID, wsUUID string) (*kcp.ChildWorkspace, error)
 	SetWorkspaceDisplayName(ctx context.Context, orgUUID, wsUUID, displayName string) error
 	DeleteChildWorkspace(ctx context.Context, orgUUID, wsUUID string) (bool, error)
+	// DeleteOrgWorkspace deletes the organization's own kcp Workspace and,
+	// with it, everything inside. An already-missing workspace is done.
+	DeleteOrgWorkspace(ctx context.Context, orgUUID string) error
 
 	// EnsureChildWorkspaceAdmin gives rbacIdentity the tenant-admin role in
 	// the workspace; without it kcp refuses that identity there. Idempotent.
@@ -81,6 +85,8 @@ type Manager struct {
 	orgCreate keyedMutex
 	// userSearch rate-limits user searches per caller.
 	userSearch *ratelimit.IPRateLimiter
+	// kubeconfig is how this hub's workspaces are reached from outside.
+	kubeconfig kubeconfig.Options
 }
 
 // NewManager builds a Manager. client must target the workspace holding the
@@ -92,6 +98,12 @@ func NewManager(client tenancyclient.TenantsV1alpha1Interface, bootstrapper Work
 // WithOrgsPerUser installs the organizations-per-user cap.
 func (m *Manager) WithOrgsPerUser(n int32) *Manager {
 	m.orgsPerUser = &n
+	return m
+}
+
+// WithKubeconfig installs what the kubeconfigs served for workspaces point at.
+func (m *Manager) WithKubeconfig(o kubeconfig.Options) *Manager {
+	m.kubeconfig = o
 	return m
 }
 
@@ -229,6 +241,22 @@ func (m *Manager) removeUMIEntry(ctx context.Context, userName, orgUUID, wsUUID 
 		}
 		idx.Spec.Entries = next
 		return true
+	})
+}
+
+// removeUMIOrganization drops every row naming orgUUID, the organization's
+// own and its workspaces', from the user's UMI.
+func (m *Manager) removeUMIOrganization(ctx context.Context, userName, orgUUID string) error {
+	return m.mutateUMI(ctx, userName, func(idx *tenancyv1alpha1.UserMembershipIndex) bool {
+		kept := idx.Spec.Entries[:0]
+		for _, e := range idx.Spec.Entries {
+			if e.OrgUUID != orgUUID {
+				kept = append(kept, e)
+			}
+		}
+		changed := len(kept) != len(idx.Spec.Entries)
+		idx.Spec.Entries = kept
+		return changed
 	})
 }
 

@@ -42,10 +42,14 @@ import StatusBadge from '@/portalkit/StatusBadge.vue'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
 import type { TableFilterDefinition } from '@/portalkit/table'
 import { toast } from '@/portalkit/toast'
+import { authFetch } from '@/auth/session'
+import { loadAuth } from '@/auth/token'
+import { kubeconfigFilename, kubeconfigURL, statusMessage, withKubeconfigToken } from '@/lib/tenancyApi'
 import Tabs from '@/portalkit/Tabs.vue'
 import {
   Building2,
   Check,
+  Download,
   FolderTree,
   Loader2,
   Pencil,
@@ -938,6 +942,34 @@ watch(() => auth.token, () => { void auth.fetchSelf() }, { immediate: true })
 const editingWsName = ref(false)
 const wsNameDraft = ref('')
 const wsBusy = ref(false)
+
+// A kubeconfig points kubectl at the workspace's kcp cluster. With an
+// identity provider it signs in through the kubectl oidc-login plugin; a
+// token session gets its own token written in, which the hub cannot do.
+const kubeconfigBusy = ref(false)
+async function downloadKubeconfig() {
+  const ws = selWs.value
+  if (!ws || kubeconfigBusy.value) return
+  kubeconfigBusy.value = true
+  try {
+    const resp = await authFetch(kubeconfigURL(ws.orgUUID, ws.uuid))
+    if (!resp.ok) {
+      toast('error', (await statusMessage(resp)) || `Could not get the kubeconfig: ${resp.status}`)
+      return
+    }
+    let text = await resp.text()
+    const stored = loadAuth()
+    if (stored && !stored.issuerUrl) text = withKubeconfigToken(text, stored.idToken)
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(new Blob([text], { type: 'application/yaml' }))
+    link.download = kubeconfigFilename(resp, ws.uuid)
+    link.click()
+    URL.revokeObjectURL(link.href)
+    toast('ok', `Kubeconfig downloaded. Use it with: kubectl --kubeconfig ${link.download} get namespaces`)
+  } finally {
+    kubeconfigBusy.value = false
+  }
+}
 const wsRenameGeneration = ref(0)
 const wsRenamePending = ref(false)
 const wsNameInput = ref<HTMLInputElement | null>(null)
@@ -1823,6 +1855,18 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
                   <div class="font-mono text-[12px] text-text-secondary">
                     {{ selWs.clusterName || 'provisioning…' }}
                   </div>
+                </div>
+                <div>
+                  <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">kubectl access</div>
+                  <button
+                    type="button"
+                    class="k-btn k-btn--ghost mt-1 min-h-11 px-3 text-[11px] sm:min-h-0 sm:py-1"
+                    :disabled="!selWs.clusterName || kubeconfigBusy"
+                    @click="downloadKubeconfig"
+                  >
+                    <Loader2 v-if="kubeconfigBusy" class="h-3 w-3 animate-spin" :stroke-width="2" />
+                    <Download v-else class="h-3 w-3" :stroke-width="2" /> Download kubeconfig
+                  </button>
                 </div>
                 </div>
               </template>

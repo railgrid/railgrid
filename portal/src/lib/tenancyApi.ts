@@ -66,6 +66,29 @@ export function workspacesURL(orgUUID: string, workspaceUUID?: string): string {
   return named(collection('workspaces', encodeURIComponent(orgUUID)), workspaceUUID)
 }
 
+// kubeconfigURL serves a kubeconfig for one workspace, as a YAML file.
+export function kubeconfigURL(orgUUID: string, workspaceUUID: string): string {
+  return `${workspacesURL(orgUUID, workspaceUUID)}/kubeconfig`
+}
+
+// KUBECONFIG_TOKEN_PLACEHOLDER is what the hub writes where a bearer token
+// goes. The hub never sees the caller's token, so a kubeconfig for a
+// deployment without an identity provider arrives without one.
+export const KUBECONFIG_TOKEN_PLACEHOLDER = 'REPLACE_WITH_YOUR_TOKEN'
+
+// withKubeconfigToken puts the caller's own token where the placeholder is. A
+// kubeconfig that signs in through an identity provider has no placeholder
+// and comes back unchanged.
+export function withKubeconfigToken(kubeconfig: string, token: string): string {
+  return kubeconfig.split(KUBECONFIG_TOKEN_PLACEHOLDER).join(JSON.stringify(token))
+}
+
+// kubeconfigFilename is the name the hub suggests for the download.
+export function kubeconfigFilename(resp: Response, fallback: string): string {
+  const match = /filename="([^"/\\]+)"/.exec(resp.headers.get('Content-Disposition') ?? '')
+  return match ? match[1] : `${fallback}.kubeconfig`
+}
+
 // membershipsURL is the member list of an organization, or of one of its
 // workspaces when workspaceUUID is given; with user, that member's entry.
 export function membershipsURL(orgUUID: string, workspaceUUID?: string, user?: string): string {

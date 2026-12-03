@@ -35,7 +35,7 @@ const (
 	WorkspaceCreationAdmin = "admin"
 
 	// OrganizationConditionReady reports completion of organization and default
-	// workspace provisioning. It is False during bootstrap or soft deletion.
+	// workspace provisioning. It is False during bootstrap.
 	OrganizationConditionReady = "Ready"
 
 	// OrganizationConditionWorkspaceReady reports whether the underlying
@@ -75,11 +75,6 @@ const (
 	// has not been created yet because the organization WorkspaceType is
 	// not yet registered.
 	ReasonAwaitingWorkspaceType = "AwaitingWorkspaceType"
-
-	// CleanupFinalizer holds a User or Organization until the hub has removed
-	// what hangs off it: the kcp workspaces, the Memberships and the rows in
-	// members' UserMembershipIndex. Deleting the object starts that cleanup.
-	CleanupFinalizer = "tenants.railgrid.ai/cleanup"
 
 	// CallerRoleAnnotation is set on objects served by the tenancy virtual
 	// workspace: the role ("admin" or "member") the caller holds on that

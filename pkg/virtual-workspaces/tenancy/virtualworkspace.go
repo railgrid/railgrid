@@ -63,11 +63,12 @@ const (
 // NamedVirtualWorkspace returns the tenancy virtual workspace for the root
 // API server. Only callers kcp has authenticated reach it.
 func NamedVirtualWorkspace(mgr *Manager) rootapiserver.NamedVirtualWorkspace {
-	resources := map[string]*storage{
-		organizationsResource.Resource: mgr.organizations(),
-		workspacesResource.Resource:    mgr.workspaces(),
-		membershipsResource.Resource:   mgr.memberships(),
-		usersResource.Resource:         mgr.users(),
+	resources := map[string]rest.Storage{
+		organizationsResource.Resource:                            mgr.organizations(),
+		workspacesResource.Resource:                               mgr.workspaces(),
+		workspacesResource.Resource + "/" + KubeconfigSubresource: &workspaceKubeconfig{mgr: mgr},
+		membershipsResource.Resource:                              mgr.memberships(),
+		usersResource.Resource:                                    mgr.users(),
 	}
 	return rootapiserver.NamedVirtualWorkspace{
 		Name: Name,

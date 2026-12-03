@@ -411,17 +411,7 @@ func (m *Manager) deleteMembership(ctx context.Context, req *request, name strin
 	if err := m.bootstrapper.DeleteOrgMembership(ctx, org.Name, name); err != nil {
 		return err
 	}
-	if err := m.mutateUMI(ctx, name, func(idx *tenancyv1alpha1.UserMembershipIndex) bool {
-		kept := idx.Spec.Entries[:0]
-		for _, e := range idx.Spec.Entries {
-			if e.OrgUUID != org.Name {
-				kept = append(kept, e)
-			}
-		}
-		changed := len(kept) != len(idx.Spec.Entries)
-		idx.Spec.Entries = kept
-		return changed
-	}); err != nil {
+	if err := m.removeUMIOrganization(ctx, name, org.Name); err != nil {
 		return err
 	}
 	if target == nil {

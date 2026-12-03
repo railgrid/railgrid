@@ -51,6 +51,10 @@ type fakeOps struct {
 	members    map[string]map[string]string              // org → user → role
 	workspaces map[string]map[string]*kcp.ChildWorkspace // org → workspace
 	bindings   map[string]map[string]bool                // org/workspace → kcp identity
+	// deletedOrgs are the organizations whose own workspace was deleted;
+	// deleteOrgErr fails that delete.
+	deletedOrgs  []string
+	deleteOrgErr error
 }
 
 func newFakeOps() *fakeOps {
@@ -159,6 +163,21 @@ func (f *fakeOps) DeleteChildWorkspace(_ context.Context, org, ws string) (bool,
 	_, ok := f.workspaces[org][ws]
 	delete(f.workspaces[org], ws)
 	return ok, nil
+}
+
+func (f *fakeOps) DeleteOrgWorkspace(_ context.Context, org string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.deleteOrgErr != nil {
+		return f.deleteOrgErr
+	}
+	// kcp takes what is inside with it.
+	if _, ok := f.members[org]; ok || f.workspaces[org] != nil {
+		f.deletedOrgs = append(f.deletedOrgs, org)
+	}
+	delete(f.members, org)
+	delete(f.workspaces, org)
+	return nil
 }
 
 func (f *fakeOps) EnsureChildWorkspaceAdmin(_ context.Context, org, ws, rbacIdentity string) error {
