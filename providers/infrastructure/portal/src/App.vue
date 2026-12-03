@@ -34,6 +34,12 @@ const props = defineProps<{ ctx: RailgridContext | null }>()
 
 const route = computed(() => parseInfrastructureSubPath(props.ctx?.subPath))
 const tenantPath = computed(() => props.ctx?.tenant ?? null)
+const agentThreadReturn = computed(() =>
+  tenantPath.value && (route.value.page === 'templates' || route.value.page === 'instances') && route.value.id
+    ? props.ctx?.agentThreadReturn
+    : undefined,
+)
+watch(agentThreadReturn, link => link?.claim(), { flush: 'post', immediate: true })
 const catalogUserID = computed(() => props.ctx?.user?.userId || props.ctx?.user?.sub)
 const contextInitialized = computed(() => props.ctx !== null)
 const contextVersion = ref(0)
@@ -138,6 +144,7 @@ function provisioned(name: string) {
       <ProvisionPage
         :key="`provision:${contextVersion}:${route.id}`"
         :template-name="route.id"
+        :agent-thread-return="agentThreadReturn"
         @navigate="legacyNavigate"
         @provisioned="provisioned"
       />
@@ -154,6 +161,7 @@ function provisioned(name: string) {
       <InstanceDetailPage
         :key="`instance:${contextVersion}:${route.id}`"
         :instance-name="route.id"
+        :agent-thread-return="agentThreadReturn"
         :publish-page-resource="ctx?.publishPageResource"
         :tombstones="instanceTombstones"
         @navigate="legacyNavigate"

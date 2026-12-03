@@ -22,7 +22,7 @@ import {
   createServiceDeletions,
   type ResourceRefreshMode,
 } from './refresh'
-import { edgeTypeLabel, type Edge, type EdgeType, type RailgridContext, type ErrorResponse } from './types'
+import { edgeTypeLabel, type AgentThreadReturn, type Edge, type EdgeType, type RailgridContext, type ErrorResponse } from './types'
 import {
   edgeConnectPath,
   edgeCollectionHref,
@@ -49,6 +49,15 @@ watch(() => props.ctx, ctx => setTrackContext(ctx), { immediate: true, flush: 's
 // return to the same page and no stale local overlay can capture the UI.
 const route = computed<EdgeRoute>(() => parseSubPath(props.ctx?.subPath))
 const view = computed(() => route.value.page)
+// A citation opens an edge or service detail page. Those pages put the return
+// link where their own back link goes, and claiming it tells the shell not to
+// show its fallback copy above the page.
+const agentThreadReturn = computed<AgentThreadReturn | undefined>(() =>
+  props.ctx?.tenant && (route.value.edge || (route.value.page === 'services' && route.value.service))
+    ? props.ctx?.agentThreadReturn
+    : undefined,
+)
+watch(agentThreadReturn, link => link?.claim(), { flush: 'post', immediate: true })
 const serviceDeletions = createServiceDeletions()
 
 const edgeRouteTabs = computed(() => ([
@@ -303,6 +312,7 @@ onUnmounted(() => {
       :type="route.edge.type"
       :cluster="props.ctx?.tenant ?? null"
       :token="props.ctx?.token ?? null"
+      :agent-thread-return="agentThreadReturn"
       @back="navigate('', true)"
       @deleted="onEdgeDeleted"
       @add-service="navigate(serviceCreatePath(route.edge.type, route.edge.name))"
@@ -311,6 +321,7 @@ onUnmounted(() => {
       v-if="route.page === 'services' && route.service"
       :key="`service-detail:${contextGeneration}:${route.service}`"
       :selected-name="route.service"
+      :agent-thread-return="agentThreadReturn"
       :deletions="serviceDeletions"
       @navigate="onServiceNavigate"
     />

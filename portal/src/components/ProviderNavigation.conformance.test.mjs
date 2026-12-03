@@ -4,12 +4,13 @@ import test from 'node:test'
 
 const frame = fs.readFileSync(new URL('../pages/ProviderFrame.vue', import.meta.url), 'utf8')
 const tile = fs.readFileSync(new URL('./DashboardTile.vue', import.meta.url), 'utf8')
+const overlay = fs.readFileSync(new URL('./AgentOverlay.vue', import.meta.url), 'utf8')
 
-test('provider host consumers honor replace navigation while preserving push by default', () => {
-  for (const source of [frame, tile]) {
-    assert.match(source, /CustomEvent<\{ path: string; replace\?: boolean \}>/)
-    assert.match(source, /if \(typeof p !== 'string'[^\n]*\) return\n[\s\S]*?e\.preventDefault\(\)/)
-    assert.match(source, /if \(ce\.detail\.replace === true\) void router\.replace\(target\)/)
+test('provider hosts share destination validation and acknowledge only accepted navigation', () => {
+  for (const source of [frame, tile, overlay]) {
+    assert.match(source, /CustomEvent<RailgridNavigateDetail>/)
+    assert.match(source, /providerNavigatePath\(detail, providers[^)]*\)\n\s*if \(!detail \|\| path === null\) return\n[\s\S]*?\.preventDefault\(\)/)
+    assert.match(source, /if \(detail\.replace === true\) void router\.replace\(target\)/)
     assert.match(source, /else void router\.push\(target\)/)
   }
 })

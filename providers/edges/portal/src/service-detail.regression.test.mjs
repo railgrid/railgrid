@@ -84,7 +84,7 @@ describe('Service detail narrow-screen regressions', () => {
   })
 
   it('uses the provider UI route as the service backlink fallback', () => {
-    expect(serviceEdit).toMatch(/<ResourceBackLink class="service-detail__back" :href="portalHref\('\/ui\/providers\/edges\/services'\)" @back="emit\('back'\)">[\s\S]*Services[\s\S]*<\/ResourceBackLink>/)
+    expect(serviceEdit).toMatch(/<ResourceBackLink\s+class="service-detail__back"\s+:href="agentThreadReturn\?\.href \?\? portalHref\('\/ui\/providers\/edges\/services'\)"\s+@back="agentThreadReturn \? agentThreadReturn\.navigate\(\) : emit\('back'\)"\s*>[\s\S]*'Back to agent thread' : 'Services'[\s\S]*<\/ResourceBackLink>/)
     expect(serviceEdit).toMatch(/import ResourceBackLink from '\.\/portalkit\/ResourceBackLink\.vue'/)
   })
 })

@@ -1,0 +1,15 @@
+{
+  "description": "Object UID -> resource citation reference. The Agents backend (providers/agents/resulttypes.ObjectCitationRef) and the portal (provider-sdk/agentkit/resourceCitations.ts objectCitationRef) must both produce these; an empty ref means the UID cannot be cited. Both test suites read this file, so the two derivations cannot drift apart unnoticed.",
+  "cases": [
+    { "uid": "b4facd47-351a-4736-ae36-d19ed124540c", "ref": "o_b4facd47351a" },
+    { "uid": "1A2B3C4D-5E6F-7a8b-9c0d-ef0123456789", "ref": "o_1a2b3c4d5e6f" },
+    { "uid": "1a2b3c4d5e6f", "ref": "o_1a2b3c4d5e6f" },
+    { "uid": "1a2b3c4d5e6f7a8b", "ref": "o_1a2b3c4d5e6f" },
+    { "uid": "zzzz-1a2b3c4d5e6f", "ref": "o_1a2b3c4d5e6f" },
+    { "uid": "  0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0  ", "ref": "o_0f1e2d3c4b5a" },
+    { "uid": "1a2b3c4d5e6", "ref": "" },
+    { "uid": "1a2b-3c", "ref": "" },
+    { "uid": "not-a-uid", "ref": "" },
+    { "uid": "", "ref": "" }
+  ]
+}

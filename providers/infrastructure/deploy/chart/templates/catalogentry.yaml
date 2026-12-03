@@ -223,6 +223,10 @@ data:
               builtinRoute: templates
             - displayName: Instances
               builtinRoute: instances
+          resourceRoutes:
+            - resource: instances
+            - resource: templates
+              label: Provision from template
         backend:
           url: "http://{{ include "infrastructure.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}"
           healthPath: "/readyz"

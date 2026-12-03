@@ -55,6 +55,8 @@ export interface KubeObject {
 }
 
 export interface KubeListOptions {
+  /** Prefer metadata-only items when the API supports content negotiation. */
+  metadataOnly?: boolean
   namespace?: string
   labelSelector?: string
   fieldSelector?: string
@@ -346,13 +348,13 @@ export function createKubeClient(options: KubeClientOptions): KubeClient {
   if (typeof transport !== 'function') throw new Error('kube client: fetch transport is required')
   if (!cluster) throw new Error('kube client: cluster is required')
 
-  async function request<T>(method: string, path: string, init: { body?: unknown; contentType?: string; query?: Record<string, string | number | undefined> } = {}): Promise<T> {
+  async function request<T>(method: string, path: string, init: { body?: unknown; contentType?: string; accept?: string; query?: Record<string, string | number | undefined> } = {}): Promise<T> {
     const url = new URL(path, 'http://placeholder.invalid')
     for (const [key, value] of Object.entries(init.query ?? {})) {
       if (value !== undefined && value !== '') url.searchParams.set(key, String(value))
     }
     const target = url.pathname + url.search
-    const headers: Record<string, string> = { Accept: 'application/json' }
+    const headers: Record<string, string> = { Accept: init.accept ?? 'application/json' }
     let body: string | undefined
     if (init.body !== undefined) {
       headers['Content-Type'] = init.contentType ?? 'application/json'
@@ -390,6 +392,7 @@ export function createKubeClient(options: KubeClientOptions): KubeClient {
     async list(ref, opts = {}) {
       const path = kubeResourcePath(cluster, ref, { namespace: opts.namespace })
       const raw = await request<unknown>('GET', path, {
+        accept: opts.metadataOnly ? 'application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1,application/json' : undefined,
         query: {
           labelSelector: opts.labelSelector,
           fieldSelector: opts.fieldSelector,
@@ -469,4 +472,31 @@ export function createKubeClient(options: KubeClientOptions): KubeClient {
     },
   }
   return client
+}
+
+/** What one read says about an object a page was opened expecting. */
+export type ObjectIdentityState = 'current' | 'replaced' | 'missing' | 'forbidden' | 'unknown'
+
+/**
+ * Read the named object once, as the caller, and compare its UID with the
+ * one the destination was opened for (navigation.ts EXPECTED_UID_QUERY): the
+ * same UID is `current`; the same name with another UID was deleted and
+ * recreated, `replaced`. A failed read is `missing` (404), `forbidden` (403),
+ * or `unknown` for anything else, which callers treat as no finding.
+ */
+export async function checkObjectIdentity(
+  client: KubeClient,
+  ref: KubeResourceRef,
+  name: string,
+  expectedUID: string,
+  opts: { namespace?: string } = {},
+): Promise<ObjectIdentityState> {
+  try {
+    const current = await client.get(ref, name, opts)
+    return current?.metadata?.uid === expectedUID ? 'current' : 'replaced'
+  } catch (error) {
+    if (error instanceof KubeError && error.status === 404) return 'missing'
+    if (error instanceof KubeError && error.status === 403) return 'forbidden'
+    return 'unknown'
+  }
 }

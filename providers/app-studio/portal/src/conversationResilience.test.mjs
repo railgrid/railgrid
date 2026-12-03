@@ -25,6 +25,44 @@ const compileStatements = statements => ts.transpileModule(optimisticActorHelper
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText
 
+test('the explicit resource route and existing project URLs open the named project', () => {
+  const names = new Set([
+    'CREATE_PROJECT_ROUTE', 'MODELS_ROUTE', 'CREATE_MODEL_ROUTE', 'routeSegment', 'routePath',
+    'isCreateRoute', 'isModelsRoute', 'isCreateModelRoute', 'selectedNameFromPath', 'resourceProjectName',
+  ])
+  const statements = ast.statements.filter(node =>
+    (ts.isFunctionDeclaration(node) && node.name?.text === 'decodeProjectRouteSegment') ||
+    (ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => names.has(declaration.name.getText(ast)))))
+  assert.equal(statements.length, names.size + 1)
+  const selectProject = new Function('computed', 'props', `
+    ${compileStatements(statements)}
+    return selectedNameFromPath.value;
+  `)
+  assert.equal(selectProject(computed, { ctx: { subPath: 'sample' } }), 'sample')
+  assert.equal(selectProject(computed, { ctx: { subPath: '~projects/sample' } }), 'sample')
+  assert.equal(selectProject(computed, { ctx: { subPath: '~projects/sample/extra' } }), '')
+  assert.equal(selectProject(computed, { ctx: { subPath: '~new' } }), '')
+})
+
+test('nested navigation acknowledges self routes and leaves cross-resource events for the host', () => {
+  const node = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'onNestedProviderNavigate')
+  const createHandler = new Function('activeWorkbenchTab', 'workbench', 'updateWorkbenchProviderToolPath', 'nextTick', 'pushToolContext',
+    `${compileStatements([node])}; return onNestedProviderNavigate;`)
+  const workbench = { value: null }
+  const handle = createHandler({ value: { id: 'nested', kind: 'provider' } }, workbench,
+    (_state, id, path) => ({ id, path }), () => {}, () => {})
+  for (const target of ['provider', 'portal', 'self']) {
+    const calls = []
+    handle({
+      detail: { target, path: '/detail/sample', replace: true },
+      stopPropagation: () => calls.push('stop'),
+      preventDefault: () => calls.push('acknowledge'),
+    })
+    assert.deepEqual(calls, target === 'self' ? ['stop', 'acknowledge'] : [])
+    assert.deepEqual(workbench.value, target === 'self' ? { id: 'nested', path: 'detail/sample' } : null)
+  }
+})
+
 // Run the actual context watcher and fingerprint with Vue reactivity. The
 // service callbacks stand in for resets/reads so this checks the authority
 // boundary without starting unrelated preview or assistant services.

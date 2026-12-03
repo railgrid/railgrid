@@ -210,6 +210,10 @@ spec:
           builtinRoute: templates
         - displayName: Instances
           builtinRoute: instances
+      resourceRoutes:
+        - resource: instances
+        - resource: templates
+          label: Provision from template
     backend:
       url: "http://localhost:8082"
       healthPath: "/readyz"

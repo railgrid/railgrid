@@ -52,7 +52,7 @@ AGENTKIT_PORTALS=(
   "providers/agents/portal"
   "providers/app-studio/portal"
 )
-AGENTKIT_FILES=(activity.css activity.ts agent-ui.css conversation.css styles.ts)
+AGENTKIT_FILES=(activity.css activity.ts agent-ui.css conversation.css resourceCitations.ts styles.ts)
 # The host dashboard uses only the shared send control and its dependencies.
 HOST_AGENTKIT="$ROOT/portal/src/agentkit"
 HOST_AGENTKIT_FILES=(agent-ui.css activity.css conversation.css styles.ts)
@@ -61,6 +61,7 @@ AGENTKIT_VUE_FILES=(
   AIActionRow.vue AIActivityDisclosure.vue AIComposer.vue AIModelPicker.vue AIModelReasoningPicker.vue
   AIConversationHeader.vue AIConversationIdentity.vue AIConversationLayout.vue
   AIConversationRail.vue AIConversationRenameDialog.vue AIInterrupt.vue AIMessage.vue AIPrimaryAction.vue
+  AIResourceReferences.vue useResourceRouteCatalog.ts
   AITranscript.vue AIWorkbenchPane.vue AIWorkbenchSection.vue AIWorkbenchTab.vue AIWorkbenchTabs.vue AIWorkbenchLauncher.vue AIWorkspace.vue AIPaneDivider.vue
   ModelCollection.vue ModelConnectionCard.vue ModelUsageSection.vue ModelConnectionForm.vue
   ModelIDSelector.vue AIOverflowTitle.vue threadPins.ts threadReadState.ts ai.ts modelIDSelection.ts
@@ -121,7 +122,7 @@ sync_agentkit_vue_file() {
   local dst="$2"
   local name="$3"
   case "$name" in
-    ModelConnectionCard.vue|ModelConnectionForm.vue|ModelCollection.vue|AIModelReasoningPicker.vue|AICommandPalette.vue|AIConversationComposer.vue|AITimestamp.vue|timestamp.ts)
+    ModelConnectionCard.vue|ModelConnectionForm.vue|ModelCollection.vue|AIModelReasoningPicker.vue|AICommandPalette.vue|AIResourceReferences.vue|AIConversationComposer.vue|AITimestamp.vue|timestamp.ts)
       # Canonical AgentKit resolves core components from the sibling Vue kit.
       # The self-contained portal copy resolves those dependencies from its
       # vendored portalkit directory.
@@ -230,7 +231,7 @@ verify_agentkit_vue_file() {
   local expected
   expected="$(mktemp)"
   case "$name" in
-    ModelConnectionCard.vue|ModelConnectionForm.vue|ModelCollection.vue|AIModelReasoningPicker.vue|AICommandPalette.vue|AIConversationComposer.vue|AITimestamp.vue|timestamp.ts)
+    ModelConnectionCard.vue|ModelConnectionForm.vue|ModelCollection.vue|AIModelReasoningPicker.vue|AICommandPalette.vue|AIResourceReferences.vue|AIConversationComposer.vue|AITimestamp.vue|timestamp.ts)
       sed 's#\.\./portalkit-vue/#../portalkit/#g' "$src/$name" > "$expected"
       ;;
     *)

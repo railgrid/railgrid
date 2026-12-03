@@ -1,8 +1,11 @@
 <script setup lang="ts">
+import { providerNavigatePath } from '@/providers/resourceNavigation'
+import type { RailgridNavigateDetail } from '@/portalkit/navigation'
 import LoadingSkeleton from '@/portalkit/LoadingSkeleton.vue'
 import { useRouteContextStore } from '@/stores/routeContext'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
-import { computed, onBeforeUnmount, onMounted, ref, watch, nextTick } from 'vue'
+import { useAgentThreadReturn } from '@/composables/useAgentThreadReturn'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import AppLayout from '@/components/AppLayout.vue'
 import { useProvidersStore } from '@/stores/providers'
@@ -60,6 +63,13 @@ const tenant = useTenantStore()
 const theme = useThemeStore()
 const agentOverlay = useAgentOverlayStore()
 const router = useRouter()
+const agentThreadReturn = useAgentThreadReturn()
+const claimedThreadReturn = shallowRef<{ element: HTMLElement; route: string }>()
+const providerOwnsThreadReturn = computed(() =>
+  !!claimedThreadReturn.value &&
+  claimedThreadReturn.value.element === elementRef.value &&
+  claimedThreadReturn.value.route === router.currentRoute.value.fullPath,
+)
 watch(
   () => router.currentRoute.value.fullPath,
   () => {
@@ -510,8 +520,18 @@ function pushContext() {
   const isCurrentPageContext = () => isCurrentOwnerContext() &&
     providerRouteEpoch.isCurrent(routeEpoch) &&
     resourceScope === JSON.stringify([agentOverlay.preferenceKey, auth.clusterName, router.currentRoute.value.fullPath])
+  const returnPath = agentThreadReturn.value
   el.railgridContext = createProviderContext(
     {
+      // A provider can put this return link in its existing backlink slot.
+      // Keep the shell fallback until the current page claims that slot.
+      agentThreadReturn: returnPath ? {
+        href: router.resolve(returnPath).href,
+        navigate: guardProviderContextCallback(isCurrentPageContext, () => { void router.push(returnPath) }),
+        claim: guardProviderContextCallback(isCurrentPageContext, () => {
+          claimedThreadReturn.value = { element: el, route: resourceRoute }
+        }),
+      } : undefined,
       // subPath is what the shell's vue-router parsed from
       // /providers/{name}/<rest> — empty for the bare provider URL,
       // 'instances' for /providers/{name}/instances, etc. Providers
@@ -579,15 +599,17 @@ function onRouteReady(e: Event) {
 
 // Bubble railgrid-navigate CustomEvents up into Vue Router.
 function onNavigate(e: Event) {
-  const ce = e as CustomEvent<{ path: string; replace?: boolean }>
-  const p = ce.detail?.path
-  if (typeof p !== 'string' || !entry.value) return
+  const provider = entry.value
+  if (!provider) return
+  const detail = (e as CustomEvent<RailgridNavigateDetail>).detail
+  const path = providerNavigatePath(detail, providers, provider.name)
+  if (!detail || path === null) return
+  const target = scopePath(path)
   // A cancelable provider event uses preventDefault as a synchronous
   // acknowledgement that the host router owns this history transition.
   // Providers can otherwise fall back to standalone hash routing.
   e.preventDefault()
-  const target = scopePath(`/providers/${entry.value.name}/${p.replace(/^\//, '')}`)
-  if (ce.detail.replace === true) void router.replace(target)
+  if (detail.replace === true) void router.replace(target)
   else void router.push(target)
 }
 
@@ -664,7 +686,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <AppLayout :full-bleed="isFullBleedProvider">
+  <AppLayout :full-bleed="isFullBleedProvider" :provider-owns-thread-return="providerOwnsThreadReturn">
     <div ref="providerFrame" class="flex h-full min-h-0 min-w-0 flex-col" tabindex="-1">
       <!-- Portal chrome. Lives outside the provider's own element so the
            name/version/status come from the catalog, not the provider. -->

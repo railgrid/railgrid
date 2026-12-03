@@ -7,6 +7,15 @@ import { Marked } from 'marked'
 import type { AITurnProgressStatus } from '../agentkit/conversation'
 import type { ChatMessage, ChatProgress, ChatTraceBlock, ToolCall, TranscriptMessage } from '../types'
 import { parseAgentArtifactSources, parseSavedCaptureCitation } from '../agentArtifacts'
+import {
+  citedObjectsFromAttachments,
+  citedObjectsFromSources,
+  renderResourceCitations,
+  stripForgedResourceCitationAttributes,
+  type CitedObject,
+  type RenderedResourceCitations,
+  type RenderResourceCitationsOptions,
+} from '../agentkit/resourceCitations'
 
 const markdown = new Marked({ gfm: true, breaks: true })
 
@@ -14,6 +23,7 @@ DOMPurify.addHook('afterSanitizeAttributes', node => {
   node.removeAttribute('data-agent-tool-citation')
   node.removeAttribute('data-agent-saved-capture-citation')
   node.classList.remove('agents-tool-citation', 'agents-tool-citation-unavailable')
+  stripForgedResourceCitationAttributes(node)
   if (node instanceof HTMLAnchorElement && node.hasAttribute('href')) {
     node.setAttribute('target', '_blank')
     node.setAttribute('rel', 'noopener noreferrer')
@@ -431,4 +441,42 @@ export function transcriptWithProgress(history: TranscriptMessage[], progress: T
     const delta = Date.parse(a.createdAt) - Date.parse(b.createdAt)
     return Number.isFinite(delta) ? delta : 0
   })
+}
+
+/**
+ * Render an assistant reply: Markdown, tool citations, then resource
+ * citations resolved against the conversation's recorded evidence.
+ */
+export function renderAssistantMarkdown(
+  source: string,
+  citations: readonly InlineToolCitation[],
+  resources?: RenderResourceCitationsOptions,
+): RenderedResourceCitations {
+  const html = sanitizedMarkdownWithToolCitations(source, citations)
+  return resources ? renderResourceCitations(html, resources) : { html, references: [] }
+}
+
+/**
+ * The objects a transcript holds evidence for: resources users attached and
+ * the sources tool receipts recorded, each with the UID that was read.
+ */
+/**
+ * Whether a chat message id names a stored transcript message (`m<id>`, as
+ * the transcript loader builds them) rather than a live, client-local one
+ * (`u3`, `a4`) that no reloaded transcript will contain.
+ */
+export function isStoredMessageID(id: string): boolean {
+  return /^m[^\s]+$/.test(id)
+}
+
+export function transcriptCitationEvidence(messages: readonly ChatMessage[]): CitedObject[] {
+  const out: CitedObject[] = []
+  for (const message of messages) {
+    out.push(...citedObjectsFromAttachments(message.contextResources))
+    for (const tool of message.tools) out.push(...citedObjectsFromSources(tool.sources))
+    for (const block of message.progress?.trace ?? []) {
+      if (block.kind === 'tool') out.push(...citedObjectsFromSources(block.tool.sources))
+    }
+  }
+  return out
 }

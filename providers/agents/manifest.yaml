@@ -466,6 +466,15 @@ spec:
       children:
         - displayName: Activity
           builtinRoute: activity
+      resourceRoutes:
+        - resource: agents
+          pathTemplate: "agents/{name}/chat"
+        - resource: connections
+          pathTemplate: "connections/{name}/edit"
+        - resource: toolsets
+          pathTemplate: "toolsets/{name}/edit"
+        - resource: webhooks
+          pathTemplate: "webhooks/{name}/edit"
     backend:
       # The hub backend proxy forwards /services/providers/agents/* here for the
       # route classes that are not kcp API traffic: /mcp (with the caller's

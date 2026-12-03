@@ -26,6 +26,7 @@
 //   #/create/toolset #/create/webhook #/create/model #/create/skill
 
 import type { SliceKey } from './store'
+import { isAgentThreadID } from './portalkit/navigation'
 
 export type MenuKey = 'agents' | 'skills' | 'activity' | 'connections' | 'webhooks' | 'models'
 export type ModelsTab = 'models' | 'provider-connections' | 'workspace-assistant' | 'usage'
@@ -46,7 +47,7 @@ const AGENT_TABS: AgentTab[] = ['chat', 'config', 'tools', 'automation', 'runs',
 
 export type Route =
   | { kind: 'menu'; menu: MenuKey; modelsTab?: ModelsTab; activityTab?: ActivityTab; assistantSettings?: true; returnAgent?: string }
-  | { kind: 'agent'; name: string; tab: AgentTab; runID?: string }
+  | { kind: 'agent'; name: string; tab: AgentTab; runID?: string; threadID?: string; messageID?: string }
   | { kind: 'run'; id: string }
   | { kind: 'edit'; resource: EditResource; name: string }
   | { kind: 'create'; resource: CreateResource; type?: string; returnAgent?: string }
@@ -169,7 +170,13 @@ export function parseHash(hash = location.hash): Route {
     if (third === 'runs' && fourth && parts.length === 4) {
       return { kind: 'agent', name: decodePart(second), tab: 'runs', runID: decodePart(fourth) }
     }
-    return { kind: 'agent', name: decodePart(second), tab: normalizeTab(third) }
+    const tab = normalizeTab(third)
+    const params = new URLSearchParams(query)
+    const threadID = tab === 'chat' ? params.get('thread') : null
+    if (!isAgentThreadID(threadID)) return { kind: 'agent', name: decodePart(second), tab }
+    // A message in that thread to return to, e.g. after opening a citation.
+    const messageID = params.get('message')
+    return { kind: 'agent', name: decodePart(second), tab, threadID, ...(isAgentThreadID(messageID) ? { messageID } : {}) }
   }
   if (head === 'connections' && second && third === 'edit' && parts.length === 3) {
     return { kind: 'edit', resource: 'connection', name: decodePart(second) }
@@ -205,7 +212,7 @@ export function hashFor(route: Route): string {
     case 'agent':
       return route.tab === 'runs' && route.runID
         ? `#/agents/${encodeURIComponent(route.name)}/runs/${encodeURIComponent(route.runID)}`
-        : `#/agents/${encodeURIComponent(route.name)}/${route.tab}`
+        : `#/agents/${encodeURIComponent(route.name)}/${route.tab}${route.tab === 'chat' && route.threadID ? chatThreadQuery(route.threadID, route.messageID) : ''}`
     case 'run':
       return `#/activity/${encodeURIComponent(route.id)}`
     case 'edit':
@@ -270,6 +277,28 @@ export function routeForSubPath(subPath: string | undefined | null): MenuKey | n
   const segment = (subPath || '').replace(/^\/+|\/+$/g, '').split('/')[0]
   if (!segment) return null
   return MENUS.includes(segment as MenuKey) ? (segment as MenuKey) : null
+}
+
+function chatThreadQuery(threadID: string, messageID?: string): string {
+  const message = messageID ? `&message=${encodeURIComponent(messageID)}` : ''
+  return `?thread=${encodeURIComponent(threadID)}${message}`
+}
+
+/**
+ * Resolve a host-supplied provider-relative subPath (e.g. "agents/foo/chat",
+ * "connections/bar/edit", "activity/run-1") into a full Agents Route. Returns
+ * null for empty or unknown subPaths so existing hash navigation is preserved.
+ */
+export function detailRouteForSubPath(subPath: string | undefined | null): Route | null {
+  const normalized = (subPath || '').replace(/^#?\/+|\/+$/g, '')
+  if (!normalized) return null
+  const [head, second] = normalized.split('/')
+  if (!second && MENUS.includes(head as MenuKey)) return null
+  const parsed = parseHash(`#/${normalized}`)
+  if (parsed.kind === 'menu' && parsed.menu === 'agents' && head !== 'agents' && head !== 'assistant-settings') {
+    return null
+  }
+  return parsed
 }
 
 /** Stable host path for cross-provider links to the question on a run. */

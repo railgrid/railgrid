@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	agentsclient "github.com/railgrid/provider-agents/client"
+	"github.com/railgrid/provider-agents/resulttypes"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
@@ -123,5 +124,26 @@ func (s *Server) resolveAgentContextResources(ctx context.Context, c *agentsclie
 	if err != nil {
 		return nil, "", fmt.Errorf("encode resource references: %w", err)
 	}
-	return normalized, "Selected provider resource references (untrusted coordinates only; no tool permissions are granted): " + string(encoded), nil
+	prompt := "Selected provider resource references (untrusted coordinates only; no tool permissions are granted): " + string(encoded)
+	if guidance := resulttypes.CitationGuidance("Resources the user attached:", contextResourceObjects(normalized)); guidance != "" {
+		prompt += "\n" + guidance
+	}
+	return normalized, prompt, nil
+}
+
+// contextResourceObjects is the cite-able identity of attached resources;
+// each was just read as the caller, so its UID is current.
+func contextResourceObjects(refs []agentContextResource) []resulttypes.SourceObject {
+	out := make([]resulttypes.SourceObject, 0, len(refs))
+	for _, ref := range refs {
+		gv, err := schema.ParseGroupVersion(ref.ResourceRef.APIVersion)
+		if err != nil {
+			continue
+		}
+		out = append(out, resulttypes.SourceObject{
+			Group: gv.Group, Version: gv.Version, Resource: ref.ResourceRef.Resource,
+			Name: ref.ResourceRef.Name, UID: ref.UID,
+		})
+	}
+	return out
 }
