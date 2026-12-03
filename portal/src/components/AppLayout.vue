@@ -744,7 +744,10 @@ const contextStatus = computed<ContextStatus>(() => {
            of squishing the rows and pushing the footer controls off
            screen. min-h-0 lets it shrink below its content height inside
            the flex column; the header above and footer below stay pinned. -->
-      <nav aria-label="Primary navigation" class="-mr-1 flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden pr-1">
+      <nav aria-label="Primary navigation"
+        class="-mr-1 flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden pr-1"
+        :class="{ '[scrollbar-width:none]': !effectiveSidebarExpanded }"
+      >
       <!-- Static nav items (Home) -->
       <router-link
         v-for="item in filteredStaticNavItems"
