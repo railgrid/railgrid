@@ -1,0 +1,21 @@
+{
+  "name": "railgrid-addon-edges-portal",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The edges add-on's micro-frontend: one main.js that defines <railgrid-addon-edges>. The edges server serves it at /ui/, the hub hands it to the console at /services/portal/addons/edges/.",
+  "type": "module",
+  "scripts": {
+    "build": "vue-tsc --noEmit && vite build",
+    "typecheck": "vue-tsc --noEmit"
+  },
+  "dependencies": {
+    "lucide-vue-next": "^1.0.0",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.3",
+    "typescript": "~5.7.0",
+    "vite": "^6.3.0",
+    "vue-tsc": "^2.2.0"
+  }
+}

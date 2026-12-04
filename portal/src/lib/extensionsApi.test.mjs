@@ -57,11 +57,14 @@ test('an Addon becomes a catalog row', () => {
     spec: { displayName: 'Widgets', description: 'As a service', logo: png, docsURL: 'https://docs.example.dev', export: { name: 'widgets' } },
   }), {
     name: 'addon-1', displayName: 'Widgets', description: 'As a service', logo: png,
-    docsURL: 'https://docs.example.dev', exportName: 'widgets', bound: true,
+    docsURL: 'https://docs.example.dev', exportName: 'widgets', bound: true, hasUI: false,
   })
   const bare = api.addonRow({ metadata: { name: 'addon-2' }, spec: {} })
   assert.equal(bare.displayName, 'addon-2')
   assert.equal(bare.bound, false)
+  // An add-on brings pages when it says where its micro-frontend is.
+  assert.equal(api.addonRow({ metadata: { name: 'edges' }, spec: { ui: { url: 'http://edges:8088/ui' } } }).hasUI, true)
+  assert.equal(api.addonRow({ metadata: { name: 'edges' }, spec: { ui: {} } }).hasUI, false)
 })
 
 test('only an inline image is rendered as a logo, and only https as a link', () => {

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -84,13 +85,14 @@ func TestEndpointSliceCRDIsTheKindTheExportNames(t *testing.T) {
 }
 
 // The whole HTTP surface: health, the verbs kcp forwards, the agent tunnel,
-// and nothing else.
+// the micro-frontend's files, and nothing else.
 func TestRoutes(t *testing.T) {
 	conns, bound := tunnel.NewConnManager(), clustertest.New("11tcw27t4rdtnacy", clustertest.Reviews{})
 	handler := routes(
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }),
 		edgesvw.New(edgesvw.Options{Conns: conns, Clusters: bound}).Handler(),
 		agents.New(agents.Options{Conns: conns, Clusters: bound}).Handler(),
+		uiHandler(fstest.MapFS{"main.js": {Data: []byte("bundle")}, "assets/a.css": {Data: []byte("css")}}),
 	)
 
 	verb := "/clusters/11tcw27t4rdtnacy/apis/" + edgesv1alpha1.GroupName + "/" + edgesv1alpha1.Version + "/linuxservers/edge-1/ssh"
@@ -101,16 +103,49 @@ func TestRoutes(t *testing.T) {
 		verb: http.StatusUnauthorized,
 		// A path that is not cleaned on its way to the verb's parser.
 		"/clusters/11tcw27t4rdtnacy/apis/" + edgesv1alpha1.GroupName + "/" + edgesv1alpha1.Version + "/linuxservers/../ssh": http.StatusBadRequest,
-		"/":           http.StatusNotFound,
-		"/mcp":        http.StatusNotFound,
-		"/api/edges":  http.StatusNotFound,
-		"/clusters":   http.StatusNotFound,
-		"/agentproxy": http.StatusNotFound,
+		"/ui/main.js":      http.StatusOK,
+		"/ui/assets/a.css": http.StatusOK,
+		// Files only: no listing, nothing outside the build.
+		"/ui/":           http.StatusNotFound,
+		"/ui/assets":     http.StatusNotFound,
+		"/ui/../healthz": http.StatusNotFound,
+		"/ui":            http.StatusNotFound,
+		"/":              http.StatusNotFound,
+		"/mcp":           http.StatusNotFound,
+		"/api/edges":     http.StatusNotFound,
+		"/clusters":      http.StatusNotFound,
+		"/agentproxy":    http.StatusNotFound,
 	} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != want {
 			t.Errorf("GET %s = %d, want %d (%s)", path, rec.Code, want, strings.TrimSpace(rec.Body.String()))
 		}
+	}
+}
+
+// The Addon the add-on ships is what a catalog shows, what binding brings and
+// where the console finds the pages: it has to name the export `init`
+// installs and the path the server serves its micro-frontend at.
+func TestShippedAddon(t *testing.T) {
+	shipped, err := addon("http://edges:8088/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shipped.Spec.DisplayName == "" || shipped.Spec.Description == "" {
+		t.Errorf("the Addon is presented as %q, %q", shipped.Spec.DisplayName, shipped.Spec.Description)
+	}
+	if !strings.HasPrefix(shipped.Spec.Logo, "data:image/svg+xml;base64,") {
+		t.Errorf("the Addon's logo is not an inline SVG")
+	}
+	if shipped.Spec.Export == nil || shipped.Spec.Export.Name != edgesv1alpha1.APIExportName {
+		t.Errorf("the Addon names export %+v, want %s", shipped.Spec.Export, edgesv1alpha1.APIExportName)
+	}
+	if want := "http://edges:8088" + strings.TrimRight(uiRoot, "/"); shipped.Spec.UI == nil || shipped.Spec.UI.URL != want {
+		t.Errorf("the Addon's pages are at %+v, the server serves them at %s", shipped.Spec.UI, want)
+	}
+	// The name is the one the dev loop and the e2e suite start the hub with.
+	if shipped.Name != "edges" {
+		t.Errorf("assets/addon.yaml names the Addon %q", shipped.Name)
 	}
 }

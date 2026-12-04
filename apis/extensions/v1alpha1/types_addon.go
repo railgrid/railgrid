@@ -97,6 +97,29 @@ type AddonSpec struct {
 	//
 	// +optional
 	Export *AddonExport `json:"export,omitempty"`
+
+	// UI is the add-on's part of the portal. Unset, the add-on has none and
+	// is used through its API alone.
+	//
+	// Only a core add-on's UI is loaded: it runs as trusted code in the
+	// portal, with the signed-in user's access.
+	//
+	// +optional
+	UI *AddonUI `json:"ui,omitempty"`
+}
+
+// AddonUI is where an add-on serves its micro-frontend: a single script,
+// main.js, that defines the custom element <railgrid-addon-{name}>. The
+// portal loads it from its own origin, at /services/portal/addons/{name}/,
+// which the hub forwards to URL.
+type AddonUI struct {
+	// URL is the address the hub reaches the add-on's static files at, e.g.
+	// http://edges.railgrid.svc:8088/ui. main.js is served directly below it.
+	//
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^https?://`
+	URL string `json:"url"`
 }
 
 // AddonExport names an APIExport in the Addon's own workspace.

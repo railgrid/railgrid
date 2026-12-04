@@ -26,6 +26,12 @@ export const routes = [
     component: () => import('@/pages/WorkspaceOverviewPage.vue'),
   },
   {
+    // An add-on's pages. Everything after the add-on's name is its own.
+    path: WORKSPACE_ROUTE + '/addons/:addon([a-z0-9-]+)/:subPath(.*)*',
+    name: 'addon',
+    component: () => import('@/pages/AddonPage.vue'),
+  },
+  {
     path: ORGANIZATION_ROUTE + '/settings',
     name: 'settings',
     redirect: (to: { params: Record<string, unknown> }) => `/${to.params.orgID}/settings/workspaces`,

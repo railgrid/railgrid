@@ -171,6 +171,28 @@ func TestEdgesAddon(t *testing.T) {
 		}
 	})
 
+	// init also said where the add-on's micro-frontend is, which is what makes
+	// the console show its pages, and the server serves it there.
+	offered, err := alice.extensions(t, scope).Addons().Get(ctx, edgesAddon, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("reading the add-on from the catalog: %v", err)
+	}
+	if offered.Spec.UI == nil || offered.Spec.UI.URL != server+"/ui" {
+		t.Fatalf("the add-on's UI is %+v, want %s/ui", offered.Spec.UI, server)
+	}
+	wait(t, "the server to serve its micro-frontend", func(ctx context.Context) (bool, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, offered.Spec.UI.URL+"/main.js", nil)
+		if err != nil {
+			return false, err
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return false, err
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode == http.StatusOK, fmt.Errorf("GET %s: %d (was the binary built with `make build-edges`?)", req.URL, resp.StatusCode)
+	})
+
 	// An edge in the team workspace gets its join token from the server.
 	edges := alice.cluster(t, teamCluster).Resource(kubernetesClustersGVR)
 	if _, err := edges.Create(ctx, object("edges.railgrid.ai/v1alpha1", "KubernetesCluster", "demo", map[string]any{}), metav1.CreateOptions{}); err != nil {

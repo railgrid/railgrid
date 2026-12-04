@@ -16,11 +16,12 @@ The code is laid out by what each part is to kcp.
 |------|------|
 | `main.go`, `init.go`, `serve.go` | the binary: `init` installs the add-on, `serve` runs it |
 | `apis/v1alpha1/` | the API: `KubernetesCluster`, `LinuxServer`, the verbs' request kinds, and `EndpointSlice` |
-| `assets/` | what `init` installs, embedded in the binary: the APIExport (hand-written), its APIResourceSchemas and the `EndpointSlice` CRD (generated) |
+| `assets/` | what `init` installs, embedded in the binary: the APIExport and the `Addon` (hand-written), the APIResourceSchemas and the `EndpointSlice` CRD (generated) |
 | `controllers/` | the reconcilers, one package each: `jointoken`, `identity` (the ServiceAccount an edge's agent authenticates with), `lifecycle` (connectivity status); and the multicluster manager everything reaches workspaces through |
 | `virtual-workspaces/edges/` | the verbs kcp forwards: `k8s` and `mcp` on a KubernetesCluster, `k8s`, `ssh` and `ssh-credentials` on a LinuxServer |
 | `agents/` | the endpoint agents dial: join, authentication, the tunnel. Not a virtual workspace: agents reach it directly, not through kcp |
 | `tunnel/` | the reverse tunnels: which this replica holds, which replica holds the rest, and the relay between replicas |
+| `portal/` | the micro-frontend: the add-on's pages in the console, built to one `main.js` and embedded in the binary |
 | `utils/` | everything SSH: client, host key verification, sessions and exec over a WebSocket (`ssh`); WebSocket origin checks (`wsutil`); a workspace for tests (`clustertest`) |
 | `../sdk/` | what any add-on needs: install, the multi-workspace manager, leader election |
 
@@ -48,9 +49,12 @@ organization bind the same APIExport.
 
    `init` applies the schemas and the APIExport, writes the add-on's
    `EndpointSlice` (`--url`, the address kcp forwards the export's verbs to),
-   points the workspace's `Addon` at the export, which publishes it to every
-   workspace's catalog, and creates the ServiceAccount the server runs as,
-   writing its kubeconfig.
+   brings the workspace's `Addon` to `assets/addon.yaml` (named `edges`, like
+   the workspace; its display name, description, logo, the export it names, which publishes it to every
+   workspace's catalog, and where its pages are, with `{{url}}` standing for
+   `--url`), and creates the ServiceAccount the server runs as,
+   writing its kubeconfig. To change how the add-on is presented, edit that
+   file and run `init` again.
 
 3. Run the server with that kubeconfig:
 
@@ -61,15 +65,36 @@ organization bind the same APIExport.
 In the dev loop `make edges-dev-init` does step 2 with `.kcp/admin.kubeconfig`
 (Tilt runs it).
 
-The same binary also installs into an organization's own add-on workspace
-(**Add-ons → Create add-on** in the portal, or a `Request`), with an author's
-kubeconfig for it. It is then offered to that organization only.
-
 A team workspace then binds **Edges** from its add-on catalog. Binding accepts
 the export's permission claims.
 
 `init` is idempotent. After an upgrade that ships new schemas, run it again;
 the server's own kubeconfig is enough for that.
+
+## The pages in the console
+
+The add-on's pages are a micro-frontend: `portal/`, a Vite project that builds
+to a single `main.js` defining the custom element `<railgrid-addon-edges>`.
+
+- `make build-edges` builds it and embeds it; the server serves it at `/ui/`.
+- `assets/addon.yaml` says so (`spec.ui.url: "{{url}}/ui"`), and `init` writes it to the Addon with `--url` filled in.
+- The console loads it from its own path, `/services/portal/addons/edges/main.js`,
+  which the hub fetches from that address. The hub does this for core add-ons
+  only: the script runs as the console's own code.
+- The console lists the add-on in the navigation of every workspace that
+  bound it, attaches the element on `…/addons/edges/…`, and tells it where it
+  is through its `railgridContext` property: the workspace's cluster, the rest
+  of the address, the theme, and a `fetch` that acts as the signed-in user but
+  reaches only that workspace in kcp and the bundle's own files.
+
+The pages read and write the workspace's `KubernetesCluster` and `LinuxServer`
+objects in kcp, like `kubectl` does; the server has no API of its own for them.
+The shared components are the console's (`portal/src/portalkit`), imported from
+source, and the styles are the console's tokens and recipes: `portal/src/style.css`
+holds only the layout particular to edges.
+
+After changing `portal/`, rebuild (`make build-edges`, or let Tilt) and reload
+the page: a document loads an add-on's script once.
 
 ## Configuration (`serve`)
 
@@ -138,7 +163,9 @@ at a time:
 - The **agent** (`railgrid agent run`) and the CLI. The server side of the
   tunnel is here and covered by the e2e suite up to enrolment; there is no v2
   agent to hold the tunnel open.
-- The **portal UI**. Edges are created with `kubectl` for now.
+- In the console: the command that starts an agent (there is no agent yet, so
+  a new edge shows its join token and nothing to run), the SSH terminal, and
+  editing a LinuxServer's SSH settings.
 - **Service connectors**: `Service`, its discovery and validation, the app
   catalog and the service proxy and MCP verbs.
 - **Workloads**: `Workload`, `Placement`, scheduling and Helm rendering.

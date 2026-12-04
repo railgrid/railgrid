@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
@@ -81,11 +83,12 @@ func parseInitOptions(args []string) (initOptions, error) {
 //     endpoint slice the controllers watch the export through;
 //   - the add-on's own EndpointSlice, which is where kcp forwards the
 //     export's verbs;
-//   - the workspace's Addon, pointed at that export, which is what puts the
-//     add-on into the catalog of the organization's workspaces;
+//   - the workspace's Addon, brought to assets/addon.yaml: how the add-on is
+//     presented and the export it names, which is what puts it into the
+//     catalog of every organization's workspaces;
 //   - with --write-kubeconfig, the identity the server runs as.
 //
-// The first run needs the kubeconfig of one of the add-on's authors. Later
+// The first run needs a kubeconfig that may write there: kcp's admin. Later
 // runs (an upgrade that ships new schemas) work with the server's own.
 func runInit(ctx context.Context, opts initOptions) error {
 	log := klog.Background().WithName("edges-init")
@@ -111,7 +114,7 @@ func runInit(ctx context.Context, opts initOptions) error {
 	}
 	log.Info("API published", "export", edgesv1alpha1.APIExportName, "url", opts.url)
 
-	if err := publishAddon(ctx, config); err != nil {
+	if err := publishAddon(ctx, config, opts.url); err != nil {
 		return fmt.Errorf("publishing the Addon: %w", err)
 	}
 	log.Info("Addon points at the export; workspaces can bind it")
@@ -150,42 +153,35 @@ func publishEndpoint(ctx context.Context, client dynamic.Interface, url string) 
 	return nil
 }
 
-// publishAddon points the workspace's Addon at the export. The hub created
-// the Addon with the workspace; while it names no export it is still as the
-// hub left it, so init also gives it this add-on's presentation. Once it is
-// published the presentation is the authors' to edit, and init leaves it.
-func publishAddon(ctx context.Context, config *rest.Config) error {
+// publishAddon brings the workspace's Addon to the one this add-on ships
+// (assets/addon.yaml), for a server reached at url. The hub created an Addon
+// of that name with the workspace; init writes its spec. Naming the export
+// there is what puts the add-on into the catalog.
+func publishAddon(ctx context.Context, config *rest.Config, url string) error {
 	client, err := dynamic.NewForConfig(config)
 	if err != nil {
 		return err
 	}
-	addons, err := client.Resource(addonGVR).List(ctx, metav1.ListOptions{})
+	shipped, err := addon(url)
 	if err != nil {
-		return fmt.Errorf("listing Addons (is this an add-on workspace?): %w", err)
-	}
-	if len(addons.Items) != 1 {
-		return fmt.Errorf("expected the one Addon of an add-on workspace, found %d", len(addons.Items))
-	}
-	addon := &addons.Items[0]
-	current, _, _ := unstructured.NestedString(addon.Object, "spec", "export", "name")
-	if current == edgesv1alpha1.APIExportName {
-		return nil
-	}
-	if current == "" {
-		for field, value := range map[string]string{
-			"displayName": "Edges",
-			"description": "Connect Kubernetes clusters and Linux servers as edges: kubectl, SSH and the kube MCP tools through a reverse tunnel.",
-			"logo":        logo(),
-		} {
-			if err := unstructured.SetNestedField(addon.Object, value, "spec", field); err != nil {
-				return err
-			}
-		}
-	}
-	if err := unstructured.SetNestedField(addon.Object, edgesv1alpha1.APIExportName, "spec", "export", "name"); err != nil {
 		return err
 	}
-	_, err = client.Resource(addonGVR).Update(ctx, addon, metav1.UpdateOptions{})
+	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(shipped)
+	if err != nil {
+		return err
+	}
+	current, err := client.Resource(addonGVR).Get(ctx, shipped.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return fmt.Errorf("this workspace has no Addon %q: is it the %s add-on's workspace (the hub's --core-addons=%s)?", shipped.Name, shipped.Name, shipped.Name)
+	}
+	if err != nil {
+		return fmt.Errorf("reading Addon %s: %w", shipped.Name, err)
+	}
+	if reflect.DeepEqual(current.Object["spec"], object["spec"]) {
+		return nil
+	}
+	current.Object["spec"] = object["spec"]
+	_, err = client.Resource(addonGVR).Update(ctx, current, metav1.UpdateOptions{})
 	return err
 }
 

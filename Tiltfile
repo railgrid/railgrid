@@ -74,7 +74,10 @@ local_resource(
 # and `run-<name>` in the Makefile.
 ADDONS = {
     'edges': {
-        'deps': ['pkg/addons/edges', 'pkg/addons/sdk'],
+        # The micro-frontend is built from the console's UI kit too. What
+        # the build writes is not a reason to build again.
+        'deps': ['pkg/addons/edges', 'pkg/addons/sdk', 'portal/src/portalkit', 'portal/src/addons'],
+        'ignore': ['pkg/addons/edges/portal/dist', 'pkg/addons/edges/portal/node_modules'],
         'readyz': 'http://localhost:8088/readyz',
     },
 }
@@ -94,6 +97,7 @@ for name in [a for a in cfg.get('addons', ADDONS.keys()) if a]:
         name,
         serve_cmd = 'make run-%s' % name,
         deps = addon['deps'],
+        ignore = addon.get('ignore', []),
         resource_deps = [name + '-init'],
         readiness_probe = ready(addon['readyz']),
         allow_parallel = True,

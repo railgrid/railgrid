@@ -5,6 +5,7 @@ import { ref, onMounted, onUnmounted, computed, watch, watchEffect, nextTick } f
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useTenantStore } from '@/stores/tenant'
+import { useAddonsStore } from '@/stores/addons'
 import { useSidebarExpansion } from '@/composables/useSidebarExpansion'
 import { useNavigationDock } from '@/composables/useNavigationDock'
 import { normalizeNavFilterQuery, shouldHandleQuickSearchShortcut } from '@/composables/navFilter'
@@ -12,7 +13,7 @@ import { useDelayedLoading } from '@/portalkit/useDelayedLoading'
 import AccountAccessMenu from '@/components/AccountAccessMenu.vue'
 import WorkspaceSwitcher from '@/components/WorkspaceSwitcher.vue'
 import FirstWorkspaceWizard from '@/components/FirstWorkspaceWizard.vue'
-import { Hexagon, Home, GripHorizontal, GripVertical, PanelLeftClose, PanelLeftOpen, Loader2, Search, X, Command } from 'lucide-vue-next'
+import { Blocks, Hexagon, Home, GripHorizontal, GripVertical, PanelLeftClose, PanelLeftOpen, Loader2, Search, X, Command } from 'lucide-vue-next'
 import { isActiveRoute, type NavItem } from '@/lib/shellNavigation'
 
 const { scopePath, routePath } = useScopedNavigation()
@@ -139,8 +140,21 @@ const slotClass = computed(() => [
 // Settings lives in the account-and-access menu rather than competing as a
 // primary destination. The same menu is shared by vertical, horizontal, and
 // floating chrome.
+//
+// The add-ons the workspace has bound follow, each with the pages it brings.
+const addonsStore = useAddonsStore()
+watch(
+  () => [tenantStore.orgUUID, tenantStore.activeWorkspace?.uuid, tenantStore.activeWorkspace?.clusterName, tenantStore.activeWorkspace?.type] as const,
+  ([org, workspace, cluster, type]) => {
+    // An add-on's own workspace binds nothing, and has no catalog.
+    if (!org || !workspace || !cluster || type === 'Addon') addonsStore.clear()
+    else if (addonsStore.scope !== `${org}:${workspace}`) void addonsStore.load(org, workspace)
+  },
+  { immediate: true },
+)
 const staticNavItems = computed<NavItem[]>(() => [
   { label: 'Home', to: scopePath('/'), icon: Home, exact: true },
+  ...addonsStore.withPages.map(addon => ({ label: addon.displayName, to: scopePath(`/addons/${addon.name}`), icon: Blocks })),
 ])
 
 // Bind the browser route to the pure shell-navigation predicates. Keeping

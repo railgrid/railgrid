@@ -21,6 +21,8 @@
 //	                      edge (edges)
 //	agents/               the endpoint agents dial, directly
 //	tunnel/               the reverse tunnels, and which replica holds which
+//	portal/               the add-on's pages in the console, a micro-frontend
+//	                      embedded in the binary and served at /ui/
 //	utils/                SSH sessions and WebSocket helpers
 package main
 

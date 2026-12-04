@@ -1,0 +1,25 @@
+# The edges add-on, whole: how a workspace's catalog shows it, what binding it
+# brings, and where its pages are. `init` applies this spec to the Addon of
+# the add-on's workspace on every run, so this file is where to change it.
+#
+# {{url}} is the one thing only an installation knows: the address the server
+# is reached at, which is init's --url.
+#
+# The name is the add-on's, and its workspace's: the hub makes the workspace
+# and an empty Addon of this name for a core add-on (--core-addons=edges).
+apiVersion: extensions.railgrid.ai/v1alpha1
+kind: Addon
+metadata:
+  name: edges
+spec:
+  displayName: Edges
+  description: >-
+    Connect Kubernetes clusters and Linux servers as edges: kubectl, SSH and
+    the kube MCP tools through a reverse tunnel.
+  # An SVG, inline: a catalog never fetches an image from an address an
+  # add-on chose. To change it: base64 < logo.svg | tr -d '\n'
+  logo: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjOGI2YmZmIiBzdHJva2Utd2lkdGg9IjEuOCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIiB3aWR0aD0iMjQiIGhlaWdodD0iMjQiPgogIDxyZWN0IHg9IjkiIHk9IjIiIHdpZHRoPSI2IiBoZWlnaHQ9IjYiIHJ4PSIxIiAvPgogIDxyZWN0IHg9IjIiIHk9IjE2IiB3aWR0aD0iNiIgaGVpZ2h0PSI2IiByeD0iMSIgLz4KICA8cmVjdCB4PSIxNiIgeT0iMTYiIHdpZHRoPSI2IiBoZWlnaHQ9IjYiIHJ4PSIxIiAvPgogIDxwYXRoIGQ9Ik0xMiA4djQiIC8+CiAgPHBhdGggZD0iTTUgMTZ2LTNhMSAxIDAgMCAxIDEtMWgxMmExIDEgMCAwIDEgMSAxdjMiIC8+Cjwvc3ZnPgo=
+  export:
+    name: edges.providers.railgrid.ai
+  ui:
+    url: "{{url}}/ui"

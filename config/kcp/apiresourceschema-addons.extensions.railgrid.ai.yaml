@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261203-ece9ff801.addons.extensions.railgrid.ai
+  name: v261204-0887f8cc5.addons.extensions.railgrid.ai
 spec:
   group: extensions.railgrid.ai
   names:
@@ -89,6 +89,24 @@ spec:
               maxLength: 131072
               pattern: ^data:image/(png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$
               type: string
+            ui:
+              description: |-
+                UI is the add-on's part of the portal. Unset, the add-on has none and
+                is used through its API alone.
+
+                Only a core add-on's UI is loaded: it runs as trusted code in the
+                portal, with the signed-in user's access.
+              properties:
+                url:
+                  description: |-
+                    URL is the address the hub reaches the add-on's static files at, e.g.
+                    http://edges.railgrid.svc:8088/ui. main.js is served directly below it.
+                  maxLength: 2048
+                  pattern: ^https?://
+                  type: string
+              required:
+              - url
+              type: object
           required:
           - displayName
           type: object

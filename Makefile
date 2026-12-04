@@ -3,7 +3,7 @@ SHELL := /bin/bash
 .PHONY: all build build-hub build-hub-portal build-portal dev-portal test test-portal e2e lint fix-lint vet \
 	boilerplate verify-boilerplate codegen verify-codegen verify tools certs clean \
 	docker-build-dex run-dex run-kcp run-hub run-hub-oidc run-hub-external docker-build-hub ldflags \
-	build-edges docker-build-edges edges-init edges-dev-init run-edges
+	build-edges build-edges-portal docker-build-edges edges-init edges-dev-init run-edges
 
 # Single module, no Go workspace. Pinned off so a go.work in a parent
 # directory (e.g. when this checkout is a nested git worktree) is not picked up.
@@ -62,7 +62,22 @@ build: build-hub build-edges ## Build all binaries
 build-hub: ## Build the hub (no portal embedded; use --portal-dev-url or build-hub-portal)
 	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-hub ./cmd/railgrid-hub/
 
-build-edges: ## Build the edges add-on (init + serve in one binary)
+# The edges micro-frontend is embedded in the edges binary. It is rebuilt when
+# its sources, or the console's UI kit it is built from, change.
+EDGES_PORTAL := pkg/addons/edges/portal
+EDGES_PORTAL_SOURCES := $(shell find $(EDGES_PORTAL)/src portal/src/portalkit portal/src/addons -type f 2>/dev/null) \
+	$(EDGES_PORTAL)/package.json $(EDGES_PORTAL)/package-lock.json $(EDGES_PORTAL)/vite.config.ts $(EDGES_PORTAL)/tsconfig.json
+
+$(EDGES_PORTAL)/node_modules: $(EDGES_PORTAL)/package-lock.json
+	cd $(EDGES_PORTAL) && npm ci --no-audit --no-fund
+	@touch $@
+
+$(EDGES_PORTAL)/dist/main.js: $(EDGES_PORTAL_SOURCES) | $(EDGES_PORTAL)/node_modules
+	cd $(EDGES_PORTAL) && npm run build
+
+build-edges-portal: $(EDGES_PORTAL)/dist/main.js ## Build the edges add-on's micro-frontend
+
+build-edges: build-edges-portal ## Build the edges add-on (init + serve in one binary, micro-frontend embedded)
 	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-edges ./pkg/addons/edges/
 
 build-portal: ## Build the portal Vue.js SPA

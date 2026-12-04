@@ -13,6 +13,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -113,6 +114,7 @@ func runServe(ctx context.Context, opts serveOptions) error {
 			agents.New(agents.Options{
 				Conns: conns, Clusters: clusters, HubExternalURL: hubURL, HubCAData: hubCA,
 			}).Handler(),
+			uiHandler(portalFiles()),
 		),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -123,7 +125,7 @@ func runServe(ctx context.Context, opts serveOptions) error {
 // routes is the add-on's whole HTTP surface. It matches on the path as sent:
 // a ServeMux would clean it and redirect, and what ".." and "//" mean in a
 // path is for the handler's own parser to refuse, not for a mux to rewrite.
-func routes(ready, verbs, agentEndpoint http.Handler) http.Handler {
+func routes(ready, verbs, agentEndpoint, ui http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch path := r.URL.Path; {
 		case path == "/healthz":
@@ -135,9 +137,29 @@ func routes(ready, verbs, agentEndpoint http.Handler) http.Handler {
 			verbs.ServeHTTP(w, r)
 		case strings.HasPrefix(path, "/"+agents.Root+"/"):
 			agentEndpoint.ServeHTTP(w, r)
+		case strings.HasPrefix(path, uiRoot):
+			ui.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
+	})
+}
+
+// uiRoot is where the server serves the micro-frontend. The hub fetches it
+// from here for the console (the Addon's spec.ui.url); nobody else needs to.
+const uiRoot = "/ui/"
+
+// uiHandler serves the micro-frontend's files, and only files: they are
+// public, the same for every caller.
+func uiHandler(files fs.FS) http.Handler {
+	server := http.StripPrefix(uiRoot, http.FileServerFS(files))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(r.URL.Path, uiRoot)
+		if info, err := fs.Stat(files, name); err != nil || info.IsDir() || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+			http.NotFound(w, r)
+			return
+		}
+		server.ServeHTTP(w, r)
 	})
 }
 

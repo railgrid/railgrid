@@ -19,6 +19,7 @@ package kcp
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
@@ -121,6 +122,27 @@ func (b *Bootstrapper) DeleteAddonRequest(ctx context.Context, orgUUID, name str
 // CoreAddons returns the names of the core add-ons: the ones the hub was
 // started with, each a workspace under root:railgrid:system:addons.
 func (b *Bootstrapper) CoreAddons() []string { return b.coreAddons }
+
+// CoreAddonUI returns the address the core add-on name serves its
+// micro-frontend at. ok is false for any other name, and for a core add-on
+// that is not published or has no UI: the portal runs an add-on's UI as its
+// own code, so only the platform's own add-ons get one.
+func (b *Bootstrapper) CoreAddonUI(ctx context.Context, name string) (string, bool, error) {
+	if !slices.Contains(b.coreAddons, name) {
+		return "", false, nil
+	}
+	addon, err := b.GetAddon(ctx, "", name)
+	if errors.IsNotFound(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if addon.Spec.Export == nil || addon.Spec.UI == nil {
+		return "", false, nil
+	}
+	return addon.Spec.UI.URL, true, nil
+}
 
 // ensureCoreAddons creates the workspace of every core add-on, with what the
 // hub keeps in any add-on workspace: the `default` namespace, the authors'

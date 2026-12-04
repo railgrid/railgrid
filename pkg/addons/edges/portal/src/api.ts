@@ -1,0 +1,76 @@
+// The edges API, as the page reaches it: the KubernetesCluster and
+// LinuxServer objects of the workspace, in kcp, through the console's fetch.
+// kcp authorizes every call as the signed-in user.
+
+import { KINDS, edgeFrom, type Edge, type EdgeKind, type EdgeObject, type EdgesContext } from './types'
+
+const API = 'apis/edges.railgrid.ai/v1alpha1'
+
+export class APIError extends Error {
+  constructor(message: string, readonly status: number, readonly reason: string) {
+    super(message)
+    this.name = 'APIError'
+  }
+}
+
+function url(ctx: EdgesContext, kind: EdgeKind, name?: string): string {
+  const base = `/clusters/${encodeURIComponent(ctx.cluster)}/${API}/${KINDS[kind].resource}`
+  return name ? `${base}/${encodeURIComponent(name)}` : base
+}
+
+// failure reads the Status a Kubernetes API answers an error with.
+async function failure(response: Response, what: string): Promise<APIError> {
+  let message = ''
+  let reason = ''
+  try {
+    const status = (await response.json()) as { message?: string; reason?: string }
+    message = status.message ?? ''
+    reason = status.reason ?? ''
+  } catch {
+    // Not a Status: the HTTP code is all there is.
+  }
+  return new APIError(message || `${what} failed (HTTP ${response.status}).`, response.status, reason)
+}
+
+async function listKind(ctx: EdgesContext, kind: EdgeKind): Promise<Edge[]> {
+  const response = await ctx.fetch(url(ctx, kind))
+  if (!response.ok) throw await failure(response, `Listing ${KINDS[kind].plural}`)
+  const list = (await response.json()) as { items?: EdgeObject[] }
+  return (list.items ?? []).map(object => edgeFrom(kind, object))
+}
+
+// listEdges is every edge of the workspace, of both kinds, by name.
+export async function listEdges(ctx: EdgesContext): Promise<Edge[]> {
+  const lists = await Promise.all((Object.keys(KINDS) as EdgeKind[]).map(kind => listKind(ctx, kind)))
+  return lists.flat().sort((a, b) => a.name.localeCompare(b.name) || a.kind.localeCompare(b.kind))
+}
+
+// getEdge is one edge, or null when there is none of that name.
+export async function getEdge(ctx: EdgesContext, kind: EdgeKind, name: string): Promise<Edge | null> {
+  const response = await ctx.fetch(url(ctx, kind, name))
+  if (response.status === 404) return null
+  if (!response.ok) throw await failure(response, `Reading ${name}`)
+  return edgeFrom(kind, (await response.json()) as EdgeObject)
+}
+
+export async function createEdge(ctx: EdgesContext, kind: EdgeKind, name: string): Promise<Edge> {
+  const response = await ctx.fetch(url(ctx, kind), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ apiVersion: 'edges.railgrid.ai/v1alpha1', kind: KINDS[kind].kind, metadata: { name }, spec: {} }),
+  })
+  if (!response.ok) throw await failure(response, `Creating ${name}`)
+  return edgeFrom(kind, (await response.json()) as EdgeObject)
+}
+
+// deleteEdge deletes an edge; one already gone is deleted.
+export async function deleteEdge(ctx: EdgesContext, kind: EdgeKind, name: string): Promise<void> {
+  const response = await ctx.fetch(url(ctx, kind, name), { method: 'DELETE' })
+  if (!response.ok && response.status !== 404) throw await failure(response, `Deleting ${name}`)
+}
+
+// isStale says a call failed only because the page moved to another
+// workspace under it: nothing to show.
+export function isStale(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError'
+}

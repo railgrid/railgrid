@@ -38,6 +38,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonExport":            schema_railgrid_apis_extensions_v1alpha1_AddonExport(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonList":              schema_railgrid_apis_extensions_v1alpha1_AddonList(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonSpec":              schema_railgrid_apis_extensions_v1alpha1_AddonSpec(ref),
+		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonUI":                schema_railgrid_apis_extensions_v1alpha1_AddonUI(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.Request":                schema_railgrid_apis_extensions_v1alpha1_Request(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.RequestList":            schema_railgrid_apis_extensions_v1alpha1_RequestList(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.RequestSpec":            schema_railgrid_apis_extensions_v1alpha1_RequestSpec(ref),
@@ -394,12 +395,40 @@ func schema_railgrid_apis_extensions_v1alpha1_AddonSpec(ref common.ReferenceCall
 							Ref:         ref("github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonExport"),
 						},
 					},
+					"ui": {
+						SchemaProps: spec.SchemaProps{
+							Description: "UI is the add-on's part of the portal. Unset, the add-on has none and is used through its API alone.\n\nOnly a core add-on's UI is loaded: it runs as trusted code in the portal, with the signed-in user's access.",
+							Ref:         ref("github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonUI"),
+						},
+					},
 				},
 				Required: []string{"displayName"},
 			},
 		},
 		Dependencies: []string{
-			"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonExport"},
+			"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonExport", "github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonUI"},
+	}
+}
+
+func schema_railgrid_apis_extensions_v1alpha1_AddonUI(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddonUI is where an add-on serves its micro-frontend: a single script, main.js, that defines the custom element <railgrid-addon-{name}>. The portal loads it from its own origin, at /services/portal/addons/{name}/, which the hub forwards to URL.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"url": {
+						SchemaProps: spec.SchemaProps{
+							Description: "URL is the address the hub reaches the add-on's static files at, e.g. http://edges.railgrid.svc:8088/ui. main.js is served directly below it.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"url"},
+			},
+		},
 	}
 }
 

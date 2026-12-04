@@ -9,23 +9,42 @@
 package main
 
 import (
+	"bytes"
 	"embed"
-	"encoding/base64"
+	"fmt"
 	"io/fs"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
+	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	sdkinstall "github.com/railgrid/railgrid/pkg/addons/sdk/install"
 )
 
 // assets is everything the add-on installs into its workspace: the APIExport,
 // the APIResourceSchemas it names, the kind that says where its server is,
-// and the logo of its Addon. They ship inside
-// the binary, so init needs nothing but a kubeconfig.
+// and its Addon. They ship inside the binary, so init needs
+// nothing but a kubeconfig.
 //
 //go:embed assets
 var assets embed.FS
+
+// portalDist is the add-on's micro-frontend: the build of portal/, one
+// main.js the console loads and runs as <railgrid-addon-edges>. `make
+// build-edges` builds it first; a binary built without it serves no UI.
+//
+//go:embed all:portal/dist
+var portalDist embed.FS
+
+// portalFiles is the built micro-frontend's files.
+func portalFiles() fs.FS {
+	files, err := fs.Sub(portalDist, "portal/dist")
+	if err != nil {
+		panic(err)
+	}
+	return files
+}
 
 // kcpFiles is the APIExport (apiexport.yaml) and its schemas (schemas/).
 func kcpFiles() fs.FS {
@@ -41,13 +60,24 @@ func apiExport() (*unstructured.Unstructured, error) {
 	return sdkinstall.LoadAPIExport(kcpFiles())
 }
 
-// logo is the add-on's logo as the data: URI an Addon carries.
-func logo() string {
-	icon, err := assets.ReadFile("assets/icon.svg")
+// urlPlaceholder stands in assets/addon.yaml for the address the server is
+// reached at, which only an installation knows.
+const urlPlaceholder = "{{url}}"
+
+// addon is the Addon this add-on ships (assets/addon.yaml) for a server
+// reached at url. A field the kind does not have is an error: a typo would
+// otherwise be dropped in silence.
+func addon(url string) (*extensionsv1alpha1.Addon, error) {
+	raw, err := assets.ReadFile("assets/addon.yaml")
 	if err != nil {
-		panic(err)
+		return nil, err
 	}
-	return "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(icon)
+	raw = bytes.ReplaceAll(raw, []byte(urlPlaceholder), []byte(strings.TrimRight(url, "/")))
+	out := &extensionsv1alpha1.Addon{}
+	if err := yaml.UnmarshalStrict(raw, out); err != nil {
+		return nil, fmt.Errorf("assets/addon.yaml: %w", err)
+	}
+	return out, nil
 }
 
 // endpointSliceCRD is the kind the add-on says where its server is in.

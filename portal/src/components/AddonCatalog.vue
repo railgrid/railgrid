@@ -15,58 +15,42 @@ limitations under the License.
 -->
 
 <!--
-  The add-ons a team workspace may use: the published add-ons of its
-  organization, each with whether this workspace has bound it. A workspace
+  The add-ons a team workspace may use: the platform's and the published
+  add-ons of its organization, each with whether this workspace has bound it. A workspace
   admin binds and unbinds; anyone who may create workspaces here may start an
   add-on of their own.
 -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
 import { Blocks, ExternalLink, Loader2, Plus } from 'lucide-vue-next'
 import { authFetch } from '@/auth/session'
 import CreateAddonDialog from '@/components/CreateAddonDialog.vue'
-import { addonBindingsURL, addonRow, bindAddonRequest, catalogURL, type AddonObject, type AddonRow } from '@/lib/extensionsApi'
+import { addonBindingsURL, bindAddonRequest, type AddonRow } from '@/lib/extensionsApi'
 import { statusMessage } from '@/lib/tenancyApi'
 import { confirmDialog } from '@/portalkit/confirm'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
 import { toast } from '@/portalkit/toast'
+import { useAddonsStore } from '@/stores/addons'
 import { useTenantStore } from '@/stores/tenant'
 
 const props = defineProps<{ orgUUID: string; workspaceUUID: string }>()
 const tenant = useTenantStore()
 
-const addons = ref<AddonRow[]>([])
-const loading = ref(false)
-const error = ref('')
+// The list is the store's: the navigation shows a bound add-on's pages.
+const store = useAddonsStore()
+const { addons, loading, error } = storeToRefs(store)
 // busy is the add-on being bound or unbound.
 const busy = ref('')
 const creating = ref(false)
-let generation = 0
 
 const canBind = computed(() => tenant.activeWorkspace?.role === 'admin')
 // Starting an add-on follows who may create workspaces in the organization.
 const canCreate = computed(() => tenant.activeOrg?.role === 'admin' ||
   (tenant.activeOrg?.workspaceCreation === 'members' && tenant.activeWorkspace?.role === 'admin'))
 
-async function load() {
-  const revision = ++generation
-  loading.value = true
-  error.value = ''
-  try {
-    const response = await authFetch(catalogURL(props.orgUUID, props.workspaceUUID))
-    if (revision !== generation) return
-    if (!response.ok) {
-      throw new Error((await statusMessage(response)) || `Could not load add-ons (HTTP ${response.status}).`)
-    }
-    const list = (await response.json()) as { items?: AddonObject[] }
-    if (revision !== generation) return
-    addons.value = (list.items ?? []).map(addonRow).sort((a, b) => a.displayName.localeCompare(b.displayName))
-  } catch (e) {
-    if (revision !== generation) return
-    error.value = e instanceof Error ? e.message : 'Could not load add-ons.'
-  } finally {
-    if (revision === generation) loading.value = false
-  }
+function load() {
+  return store.load(props.orgUUID, props.workspaceUUID)
 }
 
 async function bind(addon: AddonRow) {
@@ -109,10 +93,7 @@ async function unbind(addon: AddonRow) {
   }
 }
 
-watch(() => [props.orgUUID, props.workspaceUUID], () => {
-  addons.value = []
-  void load()
-}, { immediate: true })
+watch(() => [props.orgUUID, props.workspaceUUID], () => void load(), { immediate: true })
 </script>
 
 <template>

@@ -27,6 +27,7 @@ export interface AddonSpec {
   logo?: string
   docsURL?: string
   export?: { name?: string } | null
+  ui?: { url?: string } | null
 }
 
 export interface AddonObject {
@@ -44,6 +45,8 @@ export interface AddonRow {
   docsURL: string
   exportName: string
   bound: boolean
+  // hasUI says the add-on brings pages of its own to the portal.
+  hasUI: boolean
 }
 
 // ===== paths =====
@@ -128,6 +131,7 @@ export function addonRow(object: AddonObject): AddonRow {
     docsURL: docsLink(object.spec?.docsURL),
     exportName: object.spec?.export?.name ?? '',
     bound: object.metadata?.annotations?.[BOUND_ANNOTATION] === 'true',
+    hasUI: !!object.spec?.ui?.url,
   }
 }
 

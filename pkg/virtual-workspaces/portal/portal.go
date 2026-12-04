@@ -45,6 +45,9 @@ type Options struct {
 	DevURL string
 	// FrameSources are additional CSP frame-src source expressions.
 	FrameSources []string
+	// AddonUI resolves where an add-on serves its micro-frontend. Unset, the
+	// console loads none.
+	AddonUI AddonUI
 }
 
 // NamedVirtualWorkspace returns the portal virtual workspace for the root API
@@ -83,6 +86,16 @@ func New(opts Options) (http.Handler, error) {
 			return nil, err
 		}
 		handler = spaHandler(dist)
+	}
+	if opts.AddonUI != nil {
+		console, addons := handler, addonsHandler(opts.AddonUI)
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, AddonsPrefix) {
+				addons.ServeHTTP(w, r)
+				return
+			}
+			console.ServeHTTP(w, r)
+		})
 	}
 	return WithSecurityHeaders(handler, opts.FrameSources...), nil
 }

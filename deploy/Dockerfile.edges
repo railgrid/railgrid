@@ -1,7 +1,20 @@
 # syntax=docker/dockerfile:1
 #
 # The edges add-on: one binary, `init` and `serve`. The APIExport and schemas
-# `init` installs are embedded in it, so the image carries nothing else.
+# `init` installs and the micro-frontend the console loads are embedded in it,
+# so the image carries nothing else.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS portal
+# The same layout as the repository: the micro-frontend is built from the
+# console's UI kit, which it imports by relative path.
+WORKDIR /workspace/pkg/addons/edges/portal
+COPY pkg/addons/edges/portal/package.json pkg/addons/edges/portal/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY portal/src/portalkit/ /workspace/portal/src/portalkit/
+COPY portal/src/addons/ /workspace/portal/src/addons/
+COPY portal/src/lib/constants.ts /workspace/portal/src/lib/constants.ts
+COPY pkg/addons/edges/portal/ ./
+RUN npm run build
+
 FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
 
 ARG TARGETARCH
@@ -17,6 +30,7 @@ RUN --mount=type=cache,target=/go/pkg/mod go-retry go mod download
 
 COPY apis/ apis/
 COPY pkg/ pkg/
+COPY --from=portal /workspace/pkg/addons/edges/portal/dist/ pkg/addons/edges/portal/dist/
 
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go-retry go build \

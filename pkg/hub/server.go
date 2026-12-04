@@ -268,7 +268,7 @@ func (s *Server) Run(ctx context.Context) error {
 		extensions.NamedVirtualWorkspace(extensionsManager),
 	}
 	// Portal virtual workspace: the web console.
-	if console, err := portal.NamedVirtualWorkspace(portal.Options{DevURL: s.opts.PortalDevURL, FrameSources: s.opts.PortalFrameSources}); err != nil {
+	if console, err := portal.NamedVirtualWorkspace(portal.Options{DevURL: s.opts.PortalDevURL, FrameSources: s.opts.PortalFrameSources, AddonUI: bootstrapper.CoreAddonUI}); err != nil {
 		logger.Info("Portal not available", "reason", err.Error())
 	} else {
 		virtualWorkspaces = append(virtualWorkspaces, console)
