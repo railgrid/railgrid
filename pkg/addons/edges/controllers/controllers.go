@@ -14,8 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package controllers runs the reconcilers of the edges add-on, and is where
-// the add-on's reach into the workspaces that bound it comes from.
+// Package controllers runs the reconcilers of the edges add-on.
 //
 // Both are multicluster managers over the add-on's APIExportEndpointSlice:
 // the manager engages each workspace that binds the export, through the
@@ -37,7 +36,6 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
@@ -59,32 +57,6 @@ import (
 // leaseName is the Lease, in the add-on workspace, the reconcilers are
 // elected on.
 const leaseName = "edges-controllers"
-
-// Clusters starts the manager that engages every workspace the add-on is
-// bound in, and returns it: its GetCluster is the add-on's reach into one of
-// them. config is the add-on's own, for the add-on workspace.
-func Clusters(ctx context.Context, config *rest.Config) (mcmanager.Manager, error) {
-	ctrl.SetLogger(klog.NewKlogr())
-	provider, err := apiexportprovider.New(config, edgesv1alpha1.APIExportName, apiexportprovider.Options{Scheme: edgescheme.NewScheme()})
-	if err != nil {
-		return nil, fmt.Errorf("creating the APIExport provider: %w", err)
-	}
-	mgr, err := mcmanager.New(config, provider, manager.Options{
-		Scheme:  edgescheme.NewScheme(),
-		Metrics: metricsserver.Options{BindAddress: "0"},
-		// Nothing here watches the add-on workspace itself.
-		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{}},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("creating the clusters manager: %w", err)
-	}
-	go func() {
-		if err := mgr.Start(ctx); err != nil {
-			klog.Background().Error(err, "the clusters manager exited")
-		}
-	}()
-	return mgr, nil
-}
 
 // Start runs the reconcilers under leader election, until ctx ends. The
 // manager is rebuilt for each term: a stopped controller-runtime manager

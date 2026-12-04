@@ -23,11 +23,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
@@ -36,6 +38,7 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/tunnel"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
 // The identities and coordinates the data-plane tests share. The cluster is a
@@ -88,9 +91,26 @@ func newFakeTenant(objects ...client.Object) *clustertest.Workspace {
 	}, objects...)
 }
 
+// testedServer is the verbs' Server behind the add-on's server: what a request
+// reaches is the whole chain, authentication and authorization included.
+type testedServer struct {
+	*Server
+	handler http.Handler
+}
+
+func (s testedServer) Handler() http.Handler { return s.handler }
+
 // testServer serves the verbs over one workspace and no tunnels.
-func testServer(tenant *clustertest.Workspace) *Server {
-	return New(Options{Conns: tunnel.NewConnManager(), Clusters: tenant, HubExternalURL: "https://kcp.example.com"})
+func testServer(tenant *clustertest.Workspace) testedServer {
+	verbs := New(Options{Conns: tunnel.NewConnManager(), Clusters: tenant, HubExternalURL: "https://kcp.example.com"})
+	server, err := virtualworkspace.New(virtualworkspace.Options{
+		Name:              "edges",
+		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{verbs.VirtualWorkspace(nil)},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return testedServer{Server: verbs, handler: server.Handler()}
 }
 
 // verbRequest is a request from user the way kcp forwards one: the path as
@@ -130,16 +150,16 @@ func (d *okDialer) Dial(context.Context) (net.Conn, error) {
 	return local, nil
 }
 
-// What is not a verb of this API is refused before anything is looked up: a
-// path that does not parse, a workspace path where a cluster belongs, another
-// group, and a verb nobody serves.
+// What is not a verb of this API is refused: a path that does not parse, the
+// object itself, a workspace path where a cluster belongs, another group, and
+// a verb nobody serves.
 func TestEdgesProxyHandlerRefusesWhatIsNotAVerb(t *testing.T) {
 	base := "/clusters/" + testCluster + "/apis/" + testGroup + "/" + testVersion
 	cases := map[string]int{
 		base + "/linuxservers/../k8s": http.StatusBadRequest,
-		base + "/linuxservers/edge-1": http.StatusBadRequest,
-		"/clusters/root:railgrid:tenants:a/apis/" + testGroup + "/" + testVersion + "/linuxservers/edge-1/k8s": http.StatusBadRequest,
-		"/clusters/" + testCluster + "/apis/other.example.dev/v1/linuxservers/edge-1/k8s":                      http.StatusBadRequest,
+		base + "/linuxservers/edge-1": http.StatusForbidden,
+		"/clusters/root:railgrid:tenants:a/apis/" + testGroup + "/" + testVersion + "/linuxservers/edge-1/k8s": http.StatusForbidden,
+		"/clusters/" + testCluster + "/apis/other.example.dev/v1/linuxservers/edge-1/k8s":                      http.StatusForbidden,
 		verbPath(linuxServerResource, "edge-1", "teleport", ""):                                                http.StatusNotFound,
 		verbPath(linuxServerResource, "edge-1", "status", ""):                                                  http.StatusNotFound,
 	}
@@ -152,22 +172,19 @@ func TestEdgesProxyHandlerRefusesWhatIsNotAVerb(t *testing.T) {
 			if rr.Code != want {
 				t.Fatalf("status = %d, want %d (body %q)", rr.Code, want, rr.Body.String())
 			}
-			if n := tenant.Asked.Load(); n != 0 {
-				t.Fatalf("the gate ran %d times for a path that is not a verb", n)
-			}
 		})
 	}
 }
 
-// A verb in a workspace the add-on cannot reach is answered like an object
-// that is not there.
+// A verb in a workspace the add-on cannot reach has nobody there to say who
+// the caller is.
 func TestEdgesProxyHandlerRefusesAForeignCluster(t *testing.T) {
 	s := testServer(newFakeTenant(edgeObject(linuxServerResource, "LinuxServer", "edge-1")))
 	path := "/clusters/2foreigncluster00/apis/" + testGroup + "/" + testVersion + "/linuxservers/edge-1/ssh"
 	rr := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rr, verbRequest(t, http.MethodGet, path, testUser))
-	if rr.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, want 404 (body %q)", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 (body %q)", rr.Code, rr.Body.String())
 	}
 }
 
@@ -206,9 +223,9 @@ func TestK8sVerbForwardsTheTailToTheAgent(t *testing.T) {
 	}
 }
 
-// A verb the kind does not serve is a 404 before any gate runs. The order
-// matters: such a verb must not be usable to probe whether an object exists.
-func TestUnservedVerbIsRefusedBeforeTheGate(t *testing.T) {
+// A verb the kind does not serve is a 404 whether or not the object exists:
+// such a verb must not be usable to probe for one.
+func TestUnservedVerbIsRefused(t *testing.T) {
 	for _, path := range []string{
 		verbPath(kubernetesClusterResource, "prod", VerbSSHCredentials, ""),
 		verbPath(kubernetesClusterResource, "prod", VerbSSH, ""),
@@ -226,17 +243,15 @@ func TestUnservedVerbIsRefusedBeforeTheGate(t *testing.T) {
 			if rr.Code != http.StatusNotFound {
 				t.Fatalf("status = %d, want 404 (body %q)", rr.Code, rr.Body.String())
 			}
-			if n := tenant.Asked.Load(); n != 0 {
-				t.Fatalf("gate ran %d times for an un-served verb", n)
-			}
 		})
 	}
 }
 
-// Every verb is gated on who kcp says asked, and only that: a caller who
-// cannot see the object is refused with 404 (never 403, which would disclose
-// existence), a request that does not say who asked is 401, and a granted
-// caller gets past the gate to the tunnel lookup.
+// Every verb is gated on who kcp says asked, and only that: a caller RBAC
+// does not allow is refused with 403, decided without looking at the object,
+// so it discloses nothing; an object that is not there is a 404 for a caller
+// who may; a request that does not say who asked is 401; and a granted caller
+// gets past the gate to the tunnel lookup.
 func TestEdgesProxyHandlerGatesOnTheCaller(t *testing.T) {
 	objects := []client.Object{
 		edgeObject(linuxServerResource, "LinuxServer", "edge-1"),
@@ -250,8 +265,9 @@ func TestEdgesProxyHandlerGatesOnTheCaller(t *testing.T) {
 	}{
 		{name: "granted caller reaches the tunnel lookup on ssh", path: verbPath(linuxServerResource, "edge-1", VerbSSH, ""), user: testUser, want: http.StatusBadGateway},
 		{name: "granted caller reaches the tunnel lookup on k8s", path: verbPath(kubernetesClusterResource, "prod", VerbK8s, "version"), user: testUser, want: http.StatusBadGateway},
-		{name: "a stranger is denied without disclosure", path: verbPath(linuxServerResource, "edge-1", VerbSSH, ""), user: strangerUser, want: http.StatusNotFound},
-		{name: "a stranger is denied on k8s", path: verbPath(kubernetesClusterResource, "prod", VerbK8s, "version"), user: strangerUser, want: http.StatusNotFound},
+		{name: "a stranger is denied without disclosure", path: verbPath(linuxServerResource, "edge-1", VerbSSH, ""), user: strangerUser, want: http.StatusForbidden},
+		{name: "a stranger is denied on k8s", path: verbPath(kubernetesClusterResource, "prod", VerbK8s, "version"), user: strangerUser, want: http.StatusForbidden},
+		{name: "a stranger is denied identically on an object that does not exist", path: verbPath(linuxServerResource, "ghost", VerbSSH, ""), user: strangerUser, want: http.StatusForbidden},
 		{name: "an object that does not exist is denied identically", path: verbPath(linuxServerResource, "ghost", VerbSSH, ""), user: testUser, want: http.StatusNotFound},
 		{name: "no credential is unauthorized", path: verbPath(linuxServerResource, "edge-1", VerbSSH, ""), user: "", want: http.StatusUnauthorized},
 	}
@@ -277,9 +293,9 @@ func TestWhoARequestIsFrom(t *testing.T) {
 		want          int
 	}{
 		"the caller's own bearer":                       {token: testUser, want: http.StatusBadGateway},
-		"a stranger naming someone else in the headers": {token: strangerUser, claims: testUser, want: http.StatusNotFound},
+		"a stranger naming someone else in the headers": {token: strangerUser, claims: testUser, want: http.StatusForbidden},
 		"kcp naming the caller":                         {token: kcpToken, claims: testUser, want: http.StatusBadGateway},
-		"kcp naming a stranger":                         {token: kcpToken, claims: strangerUser, want: http.StatusNotFound},
+		"kcp naming a stranger":                         {token: kcpToken, claims: strangerUser, want: http.StatusForbidden},
 		"kcp naming nobody":                             {token: kcpToken, want: http.StatusUnauthorized},
 		"a bearer kcp does not know":                    {token: "nobody", claims: testUser, want: http.StatusUnauthorized},
 		"the headers alone":                             {claims: testUser, want: http.StatusUnauthorized},
@@ -314,7 +330,7 @@ func TestVerbNeedsItsOwnGrant(t *testing.T) {
 			return attrs.Subresource == "" && attrs.Verb == "get" || attrs.Subresource == VerbSSH && attrs.Verb == "create"
 		},
 	}, edgeObject(linuxServerResource, "LinuxServer", "edge-1"))
-	for method, want := range map[string]int{http.MethodPost: http.StatusBadGateway, http.MethodGet: http.StatusNotFound} {
+	for method, want := range map[string]int{http.MethodPost: http.StatusBadGateway, http.MethodGet: http.StatusForbidden} {
 		rr := httptest.NewRecorder()
 		testServer(tenant).Handler().ServeHTTP(rr, verbRequest(t, method, verbPath(linuxServerResource, "edge-1", VerbSSH, ""), testUser))
 		if rr.Code != want {
@@ -324,7 +340,7 @@ func TestVerbNeedsItsOwnGrant(t *testing.T) {
 }
 
 // An edge's status.URL is the path of its default verb, relative to kcp, and
-// what the server's own parser reads back.
+// one the server serves.
 func TestStatusPath(t *testing.T) {
 	const base = "/clusters/11tcw27t4rdtnacy/apis/edges.railgrid.ai/v1alpha1"
 	for _, tc := range []struct{ resource, cluster, name, want string }{
@@ -340,9 +356,9 @@ func TestStatusPath(t *testing.T) {
 		if got == "" {
 			continue
 		}
-		parsed, err := Parse(httptest.NewRequest(http.MethodGet, got, nil), testGroup, testVersion)
-		if err != nil || parsed.ClusterID != tc.cluster || parsed.Resource != tc.resource || parsed.Name != tc.name || !Serves(parsed.Resource, parsed.Verb) {
-			t.Fatalf("%q does not parse back to a served verb: %+v, %v", got, parsed, err)
+		verb := got[strings.LastIndex(got, "/")+1:]
+		if !Serves(tc.resource, verb) {
+			t.Fatalf("%q is not a served verb", got)
 		}
 	}
 }

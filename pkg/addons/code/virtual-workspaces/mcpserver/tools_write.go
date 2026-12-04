@@ -1,0 +1,443 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+*/
+
+package mcpserver
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	codev1alpha1 "github.com/railgrid/railgrid/pkg/addons/code/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/code/utils/commitbundle"
+	"github.com/railgrid/railgrid/pkg/addons/code/utils/commitexec"
+)
+
+var (
+	deploykeysGVR    = codev1alpha1.SchemeGroupVersion.WithResource("deploykeys")
+	collaboratorsGVR = codev1alpha1.SchemeGroupVersion.WithResource("collaborators")
+)
+
+const (
+	// commitWaitTimeout bounds how long commit_files waits for a terminal phase.
+	commitWaitTimeout = 75 * time.Second
+)
+
+// Write tools are CRD-native: they create or delete a CR in the caller's tenant
+// workspace AS THE CALLER, and controllers do the reconciled host work. Pasting
+// a PAT remains a portal-only action (create_connection references an
+// already-stored Secret by name).
+
+type createConnectionInput struct {
+	Name            string `json:"name" jsonschema:"Object name for the Connection CR (cluster-scoped)"`
+	Provider        string `json:"provider,omitempty" jsonschema:"Git provider; defaults to github"`
+	Owner           string `json:"owner" jsonschema:"Org or user that repositories are created under"`
+	SecretName      string `json:"secretName" jsonschema:"Name of an existing Secret in your workspace holding the token"`
+	SecretNamespace string `json:"secretNamespace,omitempty" jsonschema:"Namespace of the Secret; defaults to the provider convention namespace"`
+	SecretKey       string `json:"secretKey,omitempty" jsonschema:"Data key within the Secret holding the token; defaults to token"`
+	BaseURL         string `json:"baseURL,omitempty" jsonschema:"Optional API base URL for GitHub Enterprise Server"`
+}
+
+type createRepositoryInput struct {
+	Name          string `json:"name" jsonschema:"Object name for the Repository CR (cluster-scoped)"`
+	ConnectionRef string `json:"connectionRef" jsonschema:"Name of the Connection to create the repo under"`
+	Repo          string `json:"repo,omitempty" jsonschema:"Repository name on the host; defaults to name"`
+	Owner         string `json:"owner,omitempty" jsonschema:"Override the connection owner for this repo"`
+	Visibility    string `json:"visibility,omitempty" jsonschema:"private|public|internal; defaults to private"`
+	Description   string `json:"description,omitempty"`
+	DefaultBranch string `json:"defaultBranch,omitempty"`
+	AutoInit      *bool  `json:"autoInit,omitempty" jsonschema:"Create an initial commit so the default branch exists; defaults to true"`
+}
+
+type commitFileInput struct {
+	Path     string `json:"path" jsonschema:"Repository-relative file path"`
+	Content  string `json:"content" jsonschema:"Complete file content: the UTF-8 text itself, or the base64 of the file bytes when encoding is base64"`
+	Encoding string `json:"encoding,omitempty" jsonschema:"Content encoding: utf-8 (default) for text, or base64 (RFC 4648 standard alphabet with padding, no line breaks) for binary files such as images. Limits apply to decoded bytes: 2 MiB per utf-8 file, 25 MiB per base64 file, 48 MiB and 500 files per commit"`
+}
+
+type commitFilesInput struct {
+	RepositoryRef string            `json:"repositoryRef" jsonschema:"Name of the managed Repository CR to commit into"`
+	Message       string            `json:"message,omitempty" jsonschema:"Commit message of at most 512 characters including the body; defaults to a generated update message"`
+	Branch        string            `json:"branch,omitempty" jsonschema:"Branch name; defaults to the Repository defaultBranch, then main"`
+	Files         []commitFileInput `json:"files,omitempty" jsonschema:"Files to write in this commit"`
+	DeletePaths   []string          `json:"deletePaths,omitempty" jsonschema:"Repository-relative file paths to delete in this commit"`
+}
+
+type addDeployKeyInput struct {
+	Name          string `json:"name" jsonschema:"Object name for the DeployKey CR (cluster-scoped)"`
+	RepositoryRef string `json:"repositoryRef" jsonschema:"Name of the Repository to install the key on"`
+	Title         string `json:"title,omitempty"`
+	PublicKey     string `json:"publicKey,omitempty" jsonschema:"OpenSSH public key to register; omit to have one generated"`
+	ReadOnly      bool   `json:"readOnly,omitempty"`
+}
+
+type addCollaboratorInput struct {
+	Name          string `json:"name" jsonschema:"Object name for the Collaborator CR (cluster-scoped)"`
+	RepositoryRef string `json:"repositoryRef" jsonschema:"Name of the Repository to grant access on"`
+	Username      string `json:"username" jsonschema:"Host login to grant access to"`
+	Permission    string `json:"permission,omitempty" jsonschema:"pull|push|admin; defaults to pull"`
+}
+
+type nameInput struct {
+	Name string `json:"name" jsonschema:"Object name of the CR to delete"`
+}
+
+type createOutput struct {
+	Name    string `json:"name"`
+	Kind    string `json:"kind"`
+	Created bool   `json:"created"`
+}
+
+type deleteOutput struct {
+	Deleted bool `json:"deleted"`
+}
+
+type commitFilesOutput struct {
+	RepositoryRef string   `json:"repositoryRef"`
+	Name          string   `json:"name,omitempty"`
+	Phase         string   `json:"phase,omitempty"`
+	BundleRef     string   `json:"bundleRef,omitempty"`
+	BundleDigest  string   `json:"bundleDigest,omitempty"`
+	CommitSHA     string   `json:"commitSHA,omitempty"`
+	CommitURL     string   `json:"commitURL,omitempty"`
+	Branch        string   `json:"branch,omitempty"`
+	Files         []string `json:"files,omitempty"`
+	DeletedPaths  []string `json:"deletedPaths,omitempty"`
+}
+
+func registerWriteTools(srv *mcp.Server, deps Deps, ident identity) {
+	no := false
+	yes := true
+	mutating := &mcp.ToolAnnotations{IdempotentHint: false, DestructiveHint: &no, OpenWorldHint: &yes}
+	commitMutating := &mcp.ToolAnnotations{IdempotentHint: false, DestructiveHint: &yes, OpenWorldHint: &yes}
+	destructive := &mcp.ToolAnnotations{DestructiveHint: &yes}
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "create_connection",
+		Title:       "Create a git connection",
+		Description: "Create a Connection that binds your workspace to a git account, referencing an existing Secret that holds the token. Paste the token into the portal first; this tool never transports it. The provider validates the credential and reports the login.",
+		Annotations: mutating,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in createConnectionInput) (*mcp.CallToolResult, createOutput, error) {
+		dyn, err := tenantClient(deps, ident)
+		if err != nil {
+			return nil, createOutput{}, err
+		}
+		provider := in.Provider
+		if provider == "" {
+			provider = string(codev1alpha1.ProviderGitHub)
+		}
+		secretRef := map[string]any{"name": in.SecretName}
+		if in.SecretNamespace != "" {
+			secretRef["namespace"] = in.SecretNamespace
+		}
+		if in.SecretKey != "" {
+			secretRef["key"] = in.SecretKey
+		}
+		spec := map[string]any{
+			"provider":  provider,
+			"type":      string(codev1alpha1.CredentialTypePAT),
+			"owner":     in.Owner,
+			"secretRef": secretRef,
+		}
+		if in.BaseURL != "" {
+			spec["baseURL"] = in.BaseURL
+		}
+		return createCR(ctx, dyn, connectionsGVR, "Connection", in.Name, spec)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "create_repository",
+		Title:       "Create a repository",
+		Description: "Create a Repository under a connection; the provider creates it on the git host and reports its URLs. Identity is taken from your bearer token.",
+		Annotations: mutating,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in createRepositoryInput) (*mcp.CallToolResult, createOutput, error) {
+		dyn, err := tenantClient(deps, ident)
+		if err != nil {
+			return nil, createOutput{}, err
+		}
+		repoName := in.Repo
+		if repoName == "" {
+			repoName = in.Name
+		}
+		return createCR(ctx, dyn, repositoriesGVR, "Repository", in.Name, repositorySpec(in, repoName))
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "delete_repository",
+		Title:       "Delete a repository",
+		Description: "Delete a Repository CR; the provider removes it from the git host. Idempotent: returns deleted=true even if already gone.",
+		Annotations: destructive,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in nameInput) (*mcp.CallToolResult, deleteOutput, error) {
+		dyn, err := tenantClient(deps, ident)
+		if err != nil {
+			return nil, deleteOutput{}, err
+		}
+		return deleteCR(ctx, dyn, repositoriesGVR, in.Name)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "commit_files",
+		Title:       "Commit files to a repository",
+		Description: "Atomically write and delete files in a managed Repository. Text files are sent as UTF-8; binary files (images, fonts, archives) as base64 with encoding=base64. The tool stores a provider-owned source bundle, creates a RepositoryCommit request in your workspace, and reports the resulting commit status.",
+		Annotations: commitMutating,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in commitFilesInput) (*mcp.CallToolResult, commitFilesOutput, error) {
+		dyn, err := tenantClient(deps, ident)
+		if err != nil {
+			return nil, commitFilesOutput{}, err
+		}
+		return commitFiles(ctx, dyn, deps.Bundles, ident.clusterID, in)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "add_deploy_key",
+		Title:       "Add a deploy key",
+		Description: "Install a deploy key on a repository. Omit publicKey to have an ed25519 keypair generated; the private half is stored in a Secret in your workspace (status.secretRef on the DeployKey).",
+		Annotations: mutating,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in addDeployKeyInput) (*mcp.CallToolResult, createOutput, error) {
+		dyn, err := tenantClient(deps, ident)
+		if err != nil {
+			return nil, createOutput{}, err
+		}
+		spec := map[string]any{"repositoryRef": in.RepositoryRef}
+		putIf(spec, "title", in.Title)
+		putIf(spec, "publicKey", in.PublicKey)
+		if in.ReadOnly {
+			spec["readOnly"] = true
+		}
+		return createCR(ctx, dyn, deploykeysGVR, "DeployKey", in.Name, spec)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "add_collaborator",
+		Title:       "Add a collaborator",
+		Description: "Grant a host user a permission level on a repository. The user may receive an invitation to accept (tracked via the Collaborator's InvitationPending status).",
+		Annotations: mutating,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in addCollaboratorInput) (*mcp.CallToolResult, createOutput, error) {
+		dyn, err := tenantClient(deps, ident)
+		if err != nil {
+			return nil, createOutput{}, err
+		}
+		spec := map[string]any{
+			"repositoryRef": in.RepositoryRef,
+			"username":      in.Username,
+		}
+		putIf(spec, "permission", in.Permission)
+		return createCR(ctx, dyn, collaboratorsGVR, "Collaborator", in.Name, spec)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "remove_collaborator",
+		Title:       "Remove a collaborator",
+		Description: "Delete a Collaborator CR; the provider revokes the grant (and cancels any pending invitation). Idempotent.",
+		Annotations: destructive,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in nameInput) (*mcp.CallToolResult, deleteOutput, error) {
+		dyn, err := tenantClient(deps, ident)
+		if err != nil {
+			return nil, deleteOutput{}, err
+		}
+		return deleteCR(ctx, dyn, collaboratorsGVR, in.Name)
+	})
+}
+
+// createCR creates a cluster-scoped CR in group code.railgrid.ai.
+func createCR(ctx context.Context, dyn dynamic.Interface, gvr schema.GroupVersionResource, kind, name string, spec map[string]any) (*mcp.CallToolResult, createOutput, error) {
+	if name == "" {
+		return nil, createOutput{}, fmt.Errorf("name is required")
+	}
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": codev1alpha1.SchemeGroupVersion.String(),
+		"kind":       kind,
+		"metadata":   map[string]any{"name": name},
+		"spec":       spec,
+	}}
+	if _, err := dyn.Resource(gvr).Create(ctx, obj, metav1.CreateOptions{}); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return nil, createOutput{}, fmt.Errorf("%s %q already exists", kind, name)
+		}
+		return nil, createOutput{}, fmt.Errorf("create %s: %w", kind, err)
+	}
+	return nil, createOutput{Name: name, Kind: kind, Created: true}, nil
+}
+
+// deleteCR deletes a cluster-scoped CR; a missing object is success.
+func deleteCR(ctx context.Context, dyn dynamic.Interface, gvr schema.GroupVersionResource, name string) (*mcp.CallToolResult, deleteOutput, error) {
+	if name == "" {
+		return nil, deleteOutput{}, fmt.Errorf("name is required")
+	}
+	err := dyn.Resource(gvr).Delete(ctx, name, metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return nil, deleteOutput{}, fmt.Errorf("delete %s: %w", name, err)
+	}
+	return nil, deleteOutput{Deleted: true}, nil
+}
+
+func commitFiles(ctx context.Context, dyn dynamic.Interface, bundles commitbundle.Store, tenantScope string, in commitFilesInput) (*mcp.CallToolResult, commitFilesOutput, error) {
+	files := make([]commitbundle.File, 0, len(in.Files)+len(in.DeletePaths))
+	for _, f := range in.Files {
+		files = append(files, commitbundle.File{Path: f.Path, Content: f.Content, Encoding: f.Encoding})
+	}
+	for _, path := range in.DeletePaths {
+		files = append(files, commitbundle.File{Path: path, Delete: true})
+	}
+	created, err := commitexec.Create(ctx, dyn, bundles, tenantScope, commitexec.Request{
+		RepositoryRef: in.RepositoryRef,
+		Message:       in.Message,
+		Branch:        in.Branch,
+		Files:         files,
+	})
+	if err != nil {
+		return nil, commitFilesOutput{}, err
+	}
+	out := commitFilesOutput{
+		RepositoryRef: strings.TrimSpace(in.RepositoryRef),
+		Name:          created.Name,
+		Phase:         string(codev1alpha1.RepositoryCommitPhasePending),
+		BundleRef:     created.Bundle.Name,
+		BundleDigest:  created.Bundle.Digest,
+		Files:         commitexec.BundleFilePaths(created.Bundle.Files),
+		DeletedPaths:  commitexec.BundleDeletedPaths(created.Bundle.Files),
+	}
+	waited, err := waitRepositoryCommit(ctx, dyn, created.Name, commitWaitTimeout)
+	if err != nil {
+		return nil, out, err
+	}
+	if waited != nil {
+		out = repositoryCommitOutput(waited, out)
+	}
+	switch out.Phase {
+	case string(codev1alpha1.RepositoryCommitPhaseSucceeded):
+		return nil, out, nil
+	case string(codev1alpha1.RepositoryCommitPhaseFailed):
+		return nil, out, fmt.Errorf("RepositoryCommit %q failed: %s", out.Name, repositoryCommitConditionMessage(waited))
+	}
+	return nil, out, unfinishedCommitError(waited, out)
+}
+
+// unfinishedCommitError reports a commit still in progress when the wait ends.
+// It is a tool error so callers do not build or promote files that have not
+// landed; the RepositoryCommit keeps running and names what to watch.
+func unfinishedCommitError(obj *unstructured.Unstructured, out commitFilesOutput) error {
+	if cond := repositoryCommitReadyCondition(obj); cond != nil && cond["reason"] == codev1alpha1.ReasonRateLimited {
+		detail, _ := cond["message"].(string)
+		return fmt.Errorf("RepositoryCommit %q is queued behind a GitHub rate limit (%s); the provider retries it until %s, then marks it Failed. The files are not committed yet: watch RepositoryCommit %q for phase Succeeded before relying on them",
+			out.Name, detail, rateLimitDeadline(obj).UTC().Format(time.RFC3339), out.Name)
+	}
+	return fmt.Errorf("RepositoryCommit %q did not finish within the %s wait (phase %s); the files may not be committed yet: watch RepositoryCommit %q for phase Succeeded or Failed",
+		out.Name, commitWaitTimeout, out.Phase, out.Name)
+}
+
+// rateLimitDeadline is when the controller stops retrying a rate-limited
+// commit: RepositoryCommitRateLimitWindow after status.startedAt.
+func rateLimitDeadline(obj *unstructured.Unstructured) time.Time {
+	start := obj.GetCreationTimestamp().Time
+	if raw, _, _ := unstructured.NestedString(obj.Object, "status", "startedAt"); raw != "" {
+		if startedAt, err := time.Parse(time.RFC3339, raw); err == nil {
+			start = startedAt
+		}
+	}
+	if start.IsZero() {
+		start = time.Now()
+	}
+	return start.Add(codev1alpha1.RepositoryCommitRateLimitWindow)
+}
+
+func repositorySpec(in createRepositoryInput, repoName string) map[string]any {
+	spec := map[string]any{
+		"connectionRef": in.ConnectionRef,
+		"name":          repoName,
+	}
+	putIf(spec, "owner", in.Owner)
+	putIf(spec, "visibility", in.Visibility)
+	putIf(spec, "description", in.Description)
+	putIf(spec, "defaultBranch", in.DefaultBranch)
+	if in.AutoInit == nil || *in.AutoInit {
+		spec["autoInit"] = true
+	}
+	return spec
+}
+
+// waitRepositoryCommit watches until the commit reaches a terminal phase.
+// Unlike the checkout and build-status waits, a timeout returns the last
+// state seen (nil when none was), so the caller can report the phase the
+// commit was still in and its rate-limit condition.
+func waitRepositoryCommit(ctx context.Context, dyn dynamic.Interface, name string, timeout time.Duration) (*unstructured.Unstructured, error) {
+	obj, _, err := commitexec.WaitForPhase(ctx, dyn, repositoryCommitsGVR, "RepositoryCommit", name, timeout,
+		commitexec.PhaseIn(string(codev1alpha1.RepositoryCommitPhaseSucceeded), string(codev1alpha1.RepositoryCommitPhaseFailed)))
+	if err != nil {
+		return nil, err
+	}
+	return obj, nil
+}
+
+func repositoryCommitOutput(obj *unstructured.Unstructured, fallback commitFilesOutput) commitFilesOutput {
+	out := fallback
+	if obj.GetName() != "" {
+		out.Name = obj.GetName()
+	}
+	if phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase"); phase != "" {
+		out.Phase = phase
+	}
+	if branch, _, _ := unstructured.NestedString(obj.Object, "status", "branch"); branch != "" {
+		out.Branch = branch
+	}
+	if sha, _, _ := unstructured.NestedString(obj.Object, "status", "commitSHA"); sha != "" {
+		out.CommitSHA = sha
+	}
+	if url, _, _ := unstructured.NestedString(obj.Object, "status", "commitURL"); url != "" {
+		out.CommitURL = url
+	}
+	if files := repositoryCommitFilePaths(obj); len(files) > 0 {
+		out.Files = files
+	}
+	return out
+}
+
+func repositoryCommitFilePaths(obj *unstructured.Unstructured) []string {
+	items, found, _ := unstructured.NestedSlice(obj.Object, "status", "files")
+	if !found {
+		return nil
+	}
+	paths := make([]string, 0, len(items))
+	for _, item := range items {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		path, _ := m["path"].(string)
+		if path != "" {
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
+func repositoryCommitConditionMessage(obj *unstructured.Unstructured) string {
+	return commitexec.ConditionMessage(obj)
+}
+
+// repositoryCommitReadyCondition returns the Ready condition, or nil.
+func repositoryCommitReadyCondition(obj *unstructured.Unstructured) map[string]any {
+	return commitexec.ReadyCondition(obj)
+}
+
+func putIf(m map[string]any, k, v string) {
+	if v != "" {
+		m[k] = v
+	}
+}

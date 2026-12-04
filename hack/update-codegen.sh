@@ -114,35 +114,38 @@ echo "Generating OpenAPI definitions with openapi-gen..."
         k8s.io/apimachinery/pkg/version
 )
 
-# 6. The edges add-on (pkg/addons/edges). Its API is generated the same way,
-#    into the files its binary embeds and `init` applies.
-echo "Generating the edges add-on API..."
-EDGES="${REPO_ROOT}/pkg/addons/edges"
-EDGES_CRDS="$(mktemp -d)"
-trap 'rm -rf "${EDGES_CRDS}"' EXIT
-(
-    cd "${REPO_ROOT}"
-    "${REPO_ROOT}/${CONTROLLER_GEN}" object paths="./pkg/addons/edges/apis/..."
-    "${REPO_ROOT}/${CONTROLLER_GEN}" crd paths="./pkg/addons/edges/apis/..." \
-        output:crd:artifacts:config="${EDGES_CRDS}"
-)
-# EndpointSlice is not exported: it stays a CRD, installed into the add-on's
-# own workspace.
-mv "${EDGES_CRDS}/edges.railgrid.ai_endpointslices.yaml" \
-    "${EDGES}/assets/crds/endpointslices.edges.railgrid.ai.yaml"
-(
-    cd "${REPO_ROOT}"
-    "${REPO_ROOT}/hack/apigen.sh" --input-dir "${EDGES_CRDS}" --output-dir "${EDGES}/assets/kcp"
-)
-# apigen writes an APIExport for the group. The add-on's own is
-# apiexport.yaml, hand-written because it also carries the permission claims
-# and the verbs; it takes only the schema names from here.
-rm -f "${EDGES}/assets/kcp/apiexport-edges.railgrid.ai.yaml"
-for schema in "${EDGES}"/assets/kcp/apiresourceschema-*.yaml; do
-    name="$(grep -m1 '^  name: v[0-9]' "${schema}" | awk '{print $2}')"
-    suffix="${name#*.}"
-    sed -i.bak -E "s/schema: v[0-9]+-[0-9a-f]+\.${suffix//./\\.}\$/schema: ${name}/" "${EDGES}/assets/kcp/apiexport.yaml"
+# 6. The add-ons (pkg/addons/<name>). Each one's API is generated the same
+#    way, into the files its binary embeds and `init` applies.
+for ADDON in edges code; do
+    echo "Generating the ${ADDON} add-on API..."
+    DIR="${REPO_ROOT}/pkg/addons/${ADDON}"
+    CRDS="$(mktemp -d)"
+    (
+        cd "${REPO_ROOT}"
+        "${REPO_ROOT}/${CONTROLLER_GEN}" object paths="./pkg/addons/${ADDON}/apis/..."
+        "${REPO_ROOT}/${CONTROLLER_GEN}" crd paths="./pkg/addons/${ADDON}/apis/..." \
+            output:crd:artifacts:config="${CRDS}"
+    )
+    # EndpointSlice is not exported: it stays a CRD, installed into the add-on's
+    # own workspace.
+    mkdir -p "${DIR}/assets/crds" "${DIR}/assets/kcp"
+    mv "${CRDS}/${ADDON}.railgrid.ai_endpointslices.yaml" \
+        "${DIR}/assets/crds/endpointslices.${ADDON}.railgrid.ai.yaml"
+    (
+        cd "${REPO_ROOT}"
+        "${REPO_ROOT}/hack/apigen.sh" --input-dir "${CRDS}" --output-dir "${DIR}/assets/kcp"
+    )
+    rm -rf "${CRDS}"
+    # apigen writes an APIExport for the group. The add-on's own is
+    # apiexport.yaml, hand-written because it also carries the permission
+    # claims and the verbs; it takes only the schema names from here.
+    rm -f "${DIR}/assets/kcp/apiexport-${ADDON}.railgrid.ai.yaml"
+    for schema in "${DIR}"/assets/kcp/apiresourceschema-*.yaml; do
+        name="$(grep -m1 '^  name: v[0-9]' "${schema}" | awk '{print $2}')"
+        suffix="${name#*.}"
+        sed -i.bak -E "s/schema: v[0-9]+-[0-9a-f]+\.${suffix//./\\.}\$/schema: ${name}/" "${DIR}/assets/kcp/apiexport.yaml"
+    done
+    rm -f "${DIR}/assets/kcp/apiexport.yaml.bak"
 done
-rm -f "${EDGES}/assets/kcp/apiexport.yaml.bak"
 
 echo "Codegen complete."

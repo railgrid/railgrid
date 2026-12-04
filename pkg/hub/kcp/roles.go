@@ -1,0 +1,90 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package kcp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
+	"k8s.io/klog/v2"
+)
+
+// The roles the hub keeps in a team workspace (tenant-admin, workspace-tools)
+// follow the add-ons it has bound: each bound export's resources become
+// rules. Bind and unbind write them; pkg/hub/controllers/addonroles writes
+// them again when a core add-on's export changes and when a hub starts, so
+// an export that grows a resource (an upgrade adding a verb, or the add-on's
+// MCP endpoint) reaches the workspaces that bound it.
+
+// SyncWorkspaceRoles brings the hub-managed roles of the team workspace
+// wsUUID of organization orgUUID to the add-ons it has bound. Idempotent.
+func (b *Bootstrapper) SyncWorkspaceRoles(ctx context.Context, orgUUID, wsUUID string) error {
+	return b.syncWorkspaceAdminRole(ctx, orgUUID, wsUUID)
+}
+
+// SyncAllWorkspaceRoles does SyncWorkspaceRoles for every team workspace of
+// every organization. A workspace that fails is reported and the rest are
+// still synced.
+func (b *Bootstrapper) SyncAllWorkspaceRoles(ctx context.Context) error {
+	tenants, err := dynamic.NewForConfig(configForPath(b.config, tenantsParentPath))
+	if err != nil {
+		return fmt.Errorf("creating tenants client: %w", err)
+	}
+	orgs, err := tenants.Resource(workspaceGVR).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("listing organization workspaces: %w", err)
+	}
+	var errs []error
+	synced := 0
+	for i := range orgs.Items {
+		org := orgs.Items[i].GetName()
+		if orgs.Items[i].GetDeletionTimestamp() != nil {
+			continue
+		}
+		workspaces, err := b.ListChildWorkspaces(ctx, org)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, ws := range workspaces {
+			if IsAddonWorkspace(ws) {
+				continue
+			}
+			if err := b.SyncWorkspaceRoles(ctx, org, ws); err != nil {
+				errs = append(errs, fmt.Errorf("workspace %s/%s: %w", org, ws, err))
+				continue
+			}
+			synced++
+		}
+	}
+	klog.FromContext(ctx).V(2).Info("Workspace roles synced", "workspaces", synced, "failed", len(errs))
+	return errors.Join(errs...)
+}
+
+// CoreAddonConfigs returns a rest.Config for the workspace of every core
+// add-on, by add-on name: where each one's APIExport lives.
+func (b *Bootstrapper) CoreAddonConfigs() map[string]*rest.Config {
+	out := make(map[string]*rest.Config, len(b.coreAddons))
+	for _, name := range b.coreAddons {
+		out[name] = configForPath(b.config, addonPath("", name))
+	}
+	return out
+}

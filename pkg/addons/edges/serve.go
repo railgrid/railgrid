@@ -26,6 +26,7 @@ import (
 	"k8s.io/client-go/discovery"
 
 	"github.com/go-logr/logr"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/klog/v2"
@@ -33,10 +34,13 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/edges/agents"
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/edges/controllers"
+	edgescheme "github.com/railgrid/railgrid/pkg/addons/edges/scheme"
 	"github.com/railgrid/railgrid/pkg/addons/edges/tunnel"
 	edgesvw "github.com/railgrid/railgrid/pkg/addons/edges/virtual-workspaces/edges"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/metrics"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/vwhealth"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/workspaces"
 	"github.com/railgrid/railgrid/pkg/version"
 )
 
@@ -100,7 +104,7 @@ func runServe(ctx context.Context, opts serveOptions) error {
 	startRegistry(ctx, log, config, conns)
 	conns.StartSweeper(ctx.Done())
 
-	clusters, err := controllers.Clusters(ctx, config)
+	clusters, err := workspaces.Start(ctx, config, edgesv1alpha1.APIExportName, edgescheme.NewScheme())
 	if err != nil {
 		return err
 	}
@@ -111,53 +115,68 @@ func runServe(ctx context.Context, opts serveOptions) error {
 	go vwhealth.Watch(ctx, config, edgesv1alpha1.APIExportName, ready, vwhealth.DefaultInterval)
 	controllers.Start(ctx, config, conns, ready)
 
-	// No write or idle timeout: tunnels and the streams through them are
-	// long-lived.
-	srv := &http.Server{
-		Addr: ":" + envOr("PORT", "8088"),
-		Handler: routes(
-			vwhealth.Handler(ready),
-			edgesvw.New(edgesvw.Options{
-				Conns: conns, Clusters: clusters, HubExternalURL: hubURL,
-				AllowUnverifiedSSHHostKey: opts.allowUnverifiedSSHHostKey,
-			}).Handler(),
-			agents.New(agents.Options{
-				Conns: conns, Clusters: clusters, HubExternalURL: hubURL, HubCAData: hubCA,
-			}).Handler(),
-			uiHandler(portalFiles(), uiConfig{AgentServer: strings.TrimRight(os.Getenv("RAILGRID_EDGES_AGENT_URL"), "/"), AgentVersion: version.Version}),
-		),
-		ReadHeaderTimeout: 10 * time.Second,
+	// The add-on's server is a virtual-workspace root API server, like the
+	// hub's: what kcp forwards is authenticated and authorized there, in the
+	// workspace it is for, before the verbs or the MCP endpoint see it. The
+	// endpoint agents dial and the micro-frontend authenticate their own
+	// callers.
+	verbs := edgesvw.New(edgesvw.Options{
+		Conns: conns, Clusters: clusters, HubExternalURL: hubURL,
+		AllowUnverifiedSSHHostKey: opts.allowUnverifiedSSHHostKey,
+	})
+	server, err := newServer(serverOptions{
+		addr:     ":" + envOr("PORT", "8088"),
+		certFile: os.Getenv("RAILGRID_EDGES_TLS_CERT_FILE"),
+		keyFile:  os.Getenv("RAILGRID_EDGES_TLS_KEY_FILE"),
+		verbs:    verbs,
+		ready:    ready.Check,
+		agents: agents.New(agents.Options{
+			Conns: conns, Clusters: clusters, HubExternalURL: hubURL, HubCAData: hubCA,
+		}).Handler(),
+		ui: uiHandler(portalFiles(), uiConfig{AgentServer: strings.TrimRight(os.Getenv("RAILGRID_EDGES_AGENT_URL"), "/"), AgentVersion: version.Version}),
+	})
+	if err != nil {
+		return err
 	}
-	log.Info("edges listening", "addr", srv.Addr)
-	return listenAndServe(ctx, srv)
+	return server.Run(ctx)
 }
 
-// routes is the add-on's whole HTTP surface. It matches on the path as sent:
-// a ServeMux would clean it and redirect, and what ".." and "//" mean in a
-// path is for the handler's own parser to refuse, not for a mux to rewrite.
-func routes(ready, verbs, agentEndpoint, ui http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch path := r.URL.Path; {
-		case path == "/healthz":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"status":"ok"}`))
-		case path == "/readyz":
-			ready.ServeHTTP(w, r)
-		case strings.HasPrefix(path, "/clusters/"):
-			verbs.ServeHTTP(w, r)
-		case strings.HasPrefix(path, "/"+agents.Root+"/"):
-			agentEndpoint.ServeHTTP(w, r)
-		case strings.HasPrefix(path, uiRoot):
-			ui.ServeHTTP(w, r)
-		default:
-			http.NotFound(w, r)
-		}
+// serverOptions are the parts of the add-on's server.
+type serverOptions struct {
+	addr              string
+	certFile, keyFile string
+	verbs             *edgesvw.Server
+	ready             func() error
+	agents, ui        http.Handler
+}
+
+// newServer is the add-on's whole HTTP surface: a virtual-workspace root API
+// server, like the hub's, with
+//
+//	/clusters/   what kcp forwards: the verbs and the mcp resource,
+//	             authenticated and authorized in the workspace they are for
+//	/agent/      the endpoint agents dial, directly; it authenticates agents
+//	             itself
+//	/ui/         the micro-frontend's files, fetched by the hub for the console
+//
+// and the API server's own /healthz, /livez and /readyz.
+func newServer(opts serverOptions) (*virtualworkspace.Server, error) {
+	return virtualworkspace.New(virtualworkspace.Options{
+		Name: "edges",
+		Addr: opts.addr,
+		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
+			opts.verbs.VirtualWorkspace(opts.ready),
+			virtualworkspace.Handler("edges-agents", "/"+agents.Root, opts.agents),
+			virtualworkspace.Handler("edges-ui", uiRoot, opts.ui),
+		},
+		CertFile: opts.certFile,
+		KeyFile:  opts.keyFile,
 	})
 }
 
 // uiRoot is where the server serves the micro-frontend. The hub fetches it
 // from here for the console (the Addon's spec.ui.url); nobody else needs to.
-const uiRoot = "/ui/"
+const uiRoot = "/ui"
 
 // waitForKCP returns once the add-on's workspace answers, however long that
 // takes. It says so while it waits; only ctx ending stops it.
@@ -199,10 +218,10 @@ type uiConfig struct {
 // uiHandler serves the micro-frontend's files, and only files: they are
 // public, the same for every caller.
 func uiHandler(files fs.FS, config uiConfig) http.Handler {
-	server := http.StripPrefix(uiRoot, http.FileServerFS(files))
+	server := http.StripPrefix(uiRoot+"/", http.FileServerFS(files))
 	configJSON, _ := json.Marshal(config)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		name := strings.TrimPrefix(r.URL.Path, uiRoot)
+		name := strings.TrimPrefix(r.URL.Path, uiRoot+"/")
 		if name == uiConfigFile && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(configJSON)

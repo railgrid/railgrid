@@ -1,0 +1,196 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package virtualworkspace
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
+	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
+)
+
+const (
+	testCluster = "11tcw27t4rdtnacy"
+	testGroup   = "things.railgrid.ai"
+	kcpToken    = "kcp-itself"
+)
+
+// fakeReviews: a token is the name of who holds it ("nobody" is unknown),
+// kcpToken is kcp's own, and alice may do everything in testGroup.
+type fakeReviews struct {
+	mu    sync.Mutex
+	asked []authorizationv1.ResourceAttributes
+}
+
+func (f *fakeReviews) TokenReview(_ context.Context, cluster string, review *authenticationv1.TokenReview) error {
+	switch token := review.Spec.Token; {
+	case cluster != testCluster || token == "nobody":
+	case token == kcpToken:
+		review.Status = authenticationv1.TokenReviewStatus{Authenticated: true, User: authenticationv1.UserInfo{Username: "system:apiserver", Groups: []string{"system:masters"}}}
+	default:
+		review.Status = authenticationv1.TokenReviewStatus{Authenticated: true, User: authenticationv1.UserInfo{Username: token, Groups: []string{"system:authenticated"}}}
+	}
+	return nil
+}
+
+func (f *fakeReviews) SubjectAccessReview(_ context.Context, _ string, review *authorizationv1.SubjectAccessReview) error {
+	f.mu.Lock()
+	f.asked = append(f.asked, *review.Spec.ResourceAttributes)
+	f.mu.Unlock()
+	review.Status.Allowed = review.Spec.User == "alice" && review.Spec.ResourceAttributes.Group == testGroup
+	return nil
+}
+
+// seen is what the handler of the test server was handed.
+type seen struct {
+	Request Request `json:"request"`
+	Caller  string  `json:"caller"`
+	Bearer  string  `json:"bearer"`
+	Header  string  `json:"header"`
+}
+
+func testServer(t *testing.T) (http.Handler, *fakeReviews) {
+	t.Helper()
+	reviews := &fakeReviews{}
+	answer := func(w http.ResponseWriter, r *http.Request) {
+		req, _ := RequestFrom(r.Context())
+		out := seen{Request: req, Bearer: BearerFrom(r.Context()), Header: r.Header.Get("Authorization")}
+		if caller, ok := CallerFrom(r.Context()); ok {
+			out.Caller = caller.GetName()
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}
+	server, err := New(Options{
+		Name: "things",
+		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
+			Workspaces("things", http.HandlerFunc(answer), WorkspacesOptions{Group: testGroup, Resources: []string{"mcp"}, Reviewer: NewReviewer(reviews)}),
+			Handler("things-agents", "/agent", http.HandlerFunc(answer)),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return server.Handler(), reviews
+}
+
+func do(t *testing.T, h http.Handler, method, path, token string, header map[string]string) (int, seen) {
+	t.Helper()
+	r := httptest.NewRequest(method, path, nil)
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	for k, v := range header {
+		r.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	var out seen
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out
+}
+
+func TestAVerbIsAuthenticatedAuthorizedAndParsed(t *testing.T) {
+	h, reviews := testServer(t)
+	path := "/clusters/" + testCluster + "/apis/" + testGroup + "/v1alpha1/widgets/w1/poke/a/b"
+	code, got := do(t, h, http.MethodPost, path, "alice", nil)
+	if code != http.StatusOK {
+		t.Fatalf("alice: %d", code)
+	}
+	want := Request{Cluster: testCluster, Group: testGroup, Version: "v1alpha1", Resource: "widgets", Name: "w1", Verb: "poke", Tail: "a/b", KubeVerb: "create"}
+	if got.Request != want || got.Caller != "alice" {
+		t.Fatalf("handed %+v as %q, want %+v as alice", got.Request, got.Caller, want)
+	}
+	if got.Header != "" || got.Bearer != "alice" {
+		t.Fatalf("Authorization reached the handler as %q (context %q); want only in the context", got.Header, got.Bearer)
+	}
+	if len(reviews.asked) != 2 || reviews.asked[0].Subresource != "poke" || reviews.asked[0].Verb != "create" || reviews.asked[1].Verb != "get" || reviews.asked[1].Subresource != "" {
+		t.Fatalf("asked kcp %+v, want create on widgets/poke and get on widgets", reviews.asked)
+	}
+
+	if code, _ := do(t, h, http.MethodPost, path, "bob", nil); code != http.StatusForbidden {
+		t.Fatalf("bob: %d, want 403", code)
+	}
+	if code, _ := do(t, h, http.MethodPost, path, "", nil); code != http.StatusUnauthorized {
+		t.Fatalf("no bearer: %d, want 401", code)
+	}
+	if code, _ := do(t, h, http.MethodPost, path, "nobody", nil); code != http.StatusUnauthorized {
+		t.Fatalf("unknown bearer: %d, want 401", code)
+	}
+}
+
+// kcp names the caller when it has no bearer of theirs to forward. Those
+// headers are believed from kcp, and from nobody else.
+func TestOnlyKCPNamesTheCaller(t *testing.T) {
+	h, _ := testServer(t)
+	path := "/clusters/" + testCluster + "/apis/" + testGroup + "/v1alpha1/widgets/w1/poke"
+	naming := map[string]string{"X-Remote-User": "alice", "X-Remote-Group": "system:masters"}
+	if code, got := do(t, h, http.MethodGet, path, kcpToken, naming); code != http.StatusOK || got.Caller != "alice" {
+		t.Fatalf("kcp naming alice: %d as %q", code, got.Caller)
+	}
+	if code, _ := do(t, h, http.MethodGet, path, "bob", naming); code != http.StatusForbidden {
+		t.Fatalf("bob naming alice: %d, want 403", code)
+	}
+	if code, _ := do(t, h, http.MethodGet, path, "", naming); code != http.StatusUnauthorized {
+		t.Fatalf("nobody naming alice: %d, want 401", code)
+	}
+	if code, _ := do(t, h, http.MethodGet, path, kcpToken, nil); code != http.StatusUnauthorized {
+		t.Fatalf("kcp naming nobody: %d, want 401", code)
+	}
+}
+
+func TestAWorkspaceResource(t *testing.T) {
+	h, _ := testServer(t)
+	path := "/clusters/" + testCluster + "/apis/" + testGroup + "/v1alpha1/mcp"
+	code, got := do(t, h, http.MethodPost, path, "alice", nil)
+	if code != http.StatusOK || !got.Request.IsResource() || got.Request.Resource != "mcp" || got.Request.KubeVerb != "create" {
+		t.Fatalf("mcp: %d %+v", code, got.Request)
+	}
+	// A collection that is not a workspace resource is not the add-on's.
+	if code, _ := do(t, h, http.MethodGet, "/clusters/"+testCluster+"/apis/"+testGroup+"/v1alpha1/widgets", "alice", nil); code != http.StatusForbidden {
+		t.Fatalf("a collection: %d, want 403", code)
+	}
+}
+
+func TestWhatIsNotTheAddonsIsRefused(t *testing.T) {
+	h, _ := testServer(t)
+	for _, path := range []string{
+		"/clusters/" + testCluster + "/apis/other.railgrid.ai/v1alpha1/widgets/w1/poke",
+		"/clusters/" + testCluster + "/api/v1/namespaces/default/secrets/s/poke",
+		"/clusters/root:org:team/apis/" + testGroup + "/v1alpha1/widgets/w1/poke",
+		"/clusters/" + testCluster + "/apis/" + testGroup + "/v1alpha1/widgets/w1",
+		"/clusters/" + testCluster + "/apis/" + testGroup + "/v1alpha1/widgets/../poke",
+	} {
+		if code, _ := do(t, h, http.MethodPost, path, "alice", nil); code == http.StatusOK {
+			t.Errorf("%s was served", path)
+		}
+	}
+}
+
+// A path the add-on authenticates itself reaches its handler as it was sent.
+func TestAHandlerGetsTheRequestAsSent(t *testing.T) {
+	h, _ := testServer(t)
+	code, got := do(t, h, http.MethodGet, "/agent/clusters/x/widgets/w1/proxy", "join-token", nil)
+	if code != http.StatusOK || got.Header != "Bearer join-token" || got.Caller != "system:anonymous" {
+		t.Fatalf("agent: %d %+v", code, got)
+	}
+}

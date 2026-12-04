@@ -1,0 +1,631 @@
+/*
+ * code add-on element styles. Imported as a string by main.ts and injected as
+ * one <style> tag in the host document. The element renders in LIGHT DOM so the
+ * portal's CSS custom properties (--color-*) cascade in; every selector is
+ * namespaced under railgrid-addon-code so these styles cannot leak into the
+ * portal. Structure + tokens mirror the infrastructure provider so the two look
+ * like one product.
+ */
+
+railgrid-addon-code {
+  display: block;
+  font-family: inherit;
+  color: var(--color-text-primary, #e9e9f2);
+}
+
+railgrid-addon-code .sr-only {
+  block-size: 1px;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  inline-size: 1px;
+  margin: -1px;
+  overflow: hidden;
+  padding: 0;
+  position: absolute;
+  white-space: nowrap;
+}
+
+railgrid-addon-code .app {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Page scaffold */
+railgrid-addon-code .page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+railgrid-addon-code .page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+railgrid-addon-code .page-head > div { min-width: 0; }
+railgrid-addon-code .page-title {
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 600;
+}
+railgrid-addon-code .page-meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-text-secondary, #8a8ca6);
+  max-width: 70ch;
+  line-height: 1.5;
+}
+
+/* Panels (cards) */
+railgrid-addon-code .panel {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+railgrid-addon-code .panel-title {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-text-secondary, #8a8ca6);
+}
+railgrid-addon-code .panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Page-specific composition around the canonical k-* controls. These names
+ * only describe Code's layout; button and table-action visuals stay owned by
+ * the shared PortalKit recipes. */
+railgrid-addon-code .code-form-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+railgrid-addon-code .code-create__back {
+  align-items: center;
+  align-self: flex-start;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  color: var(--color-accent, #8b6bff);
+  display: inline-flex;
+  font-size: 12px;
+  font-weight: 500;
+  gap: 6px;
+  margin-bottom: 8px;
+  min-height: auto;
+  padding: 0;
+}
+railgrid-addon-code .code-create__back:hover {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  color: var(--color-accent-hover, #a18aff);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+railgrid-addon-code .code-create__back:active { transform: none; }
+railgrid-addon-code .code-create__back svg { flex: none; }
+railgrid-addon-code .code-create-panel { max-width: 42rem; }
+/* Code's connection and repository forms are simple tasks. Keep their field
+ * track readable while the contextual rail uses the remaining wide surface. */
+railgrid-addon-code .code-create-body {
+  grid-template-columns: minmax(0, 42rem) minmax(17.5rem, 1fr);
+}
+railgrid-addon-code .code-create-fields {
+  width: 100%;
+  max-width: 42rem;
+}
+@container k-create-surface (max-width: 960px) {
+  railgrid-addon-code .code-create-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+railgrid-addon-code .code-row-actions {
+  align-items: center;
+  display: flex;
+  justify-content: flex-end;
+}
+/* Repository detail composition: a readable header followed by stacked cards. */
+railgrid-addon-code .repo-detail {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 16px;
+}
+railgrid-addon-code .repo-detail__resource {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+}
+railgrid-addon-code .repo-detail__provider-mark {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  inset-inline-start: 0;
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
+  border-radius: 6px;
+  background: var(--color-surface-raised, #111320);
+  color: var(--color-text-secondary, #8a8ca6);
+}
+railgrid-addon-code .repo-detail__resource > section > header {
+  padding-inline-start: 52px;
+}
+railgrid-addon-code .repo-detail__resource > section > header > div:first-child > div {
+  align-items: center;
+  gap: 7px;
+}
+railgrid-addon-code .repo-header__separator {
+  color: var(--color-text-muted, #5d5f78);
+}
+railgrid-addon-code .repo-detail__actions {
+  display: inline-flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+railgrid-addon-code .repo-detail__sections {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 14px;
+}
+railgrid-addon-code .repo-section-card__facts {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 14px;
+  margin-left: auto;
+  color: var(--color-text-muted, #5d5f78);
+  font-size: 11px;
+}
+railgrid-addon-code .repo-section-card__facts strong {
+  color: var(--color-text-primary, #e9e9f2);
+  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, Menlo, monospace);
+  font-size: 14px;
+  font-weight: 600;
+}
+railgrid-addon-code .repo-integration-card__description {
+  max-width: 66ch;
+  margin: 0;
+  color: var(--color-text-secondary, #8a8ca6);
+  font-size: 14px;
+  line-height: 1.55;
+}
+railgrid-addon-code .repo-integration-card__connection {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 22px;
+  border-top: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
+  padding-top: 19px;
+}
+railgrid-addon-code .repo-integration-card__connection-title {
+  margin: 0;
+  color: var(--color-text-secondary, #8a8ca6);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+railgrid-addon-code .repo-integration-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+railgrid-addon-code .repo-integration-row__content {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+railgrid-addon-code .repo-integration-row__provider {
+  color: var(--color-text-primary, #e9e9f2);
+  font-size: 13px;
+  font-weight: 600;
+}
+railgrid-addon-code .repo-integration-row__connection {
+  overflow-wrap: anywhere;
+  color: var(--color-text-secondary, #8a8ca6);
+  font-size: 11px;
+}
+railgrid-addon-code .repo-integration-editor {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
+  padding-top: 12px;
+}
+railgrid-addon-code .repo-integration-editor .conn-edit {
+  width: 100%;
+}
+railgrid-addon-code .repo-domain-block {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 12px;
+}
+railgrid-addon-code .repo-domain-block .panel-head {
+  border-bottom: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
+  padding-bottom: 10px;
+}
+railgrid-addon-code .repo-commands__steps {
+  margin: 0 0 12px;
+  padding-left: 20px;
+  list-style: decimal;
+  display: grid;
+  gap: 6px;
+}
+railgrid-addon-code .repo-commands__url {
+  margin: 0 0 12px;
+}
+railgrid-addon-code .repo-commands__value {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
+  border-radius: 6px;
+  background: var(--color-surface-raised, #111320);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+railgrid-addon-code .repo-conditions__facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px 18px;
+  margin: 0;
+}
+railgrid-addon-code .repo-conditions__facts > div {
+  min-width: 0;
+}
+railgrid-addon-code .repo-conditions__facts dt {
+  margin: 0 0 3px;
+  color: var(--color-text-muted, #5d5f78);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+railgrid-addon-code .repo-conditions__facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--color-text-primary, #e9e9f2);
+  font-size: 12px;
+}
+/* Preserve component-owned widths for menus, controls, and tooltips. */
+railgrid-addon-code .repo-detail *,
+railgrid-addon-code .repo-detail *::before,
+railgrid-addon-code .repo-detail *::after {
+  box-sizing: border-box;
+}
+railgrid-addon-code .repo-detail__resource,
+railgrid-addon-code .repo-section-card__facts,
+railgrid-addon-code .repo-integration-row,
+railgrid-addon-code .repo-integration-card__connection,
+railgrid-addon-code .repo-integration-card__description,
+railgrid-addon-code .repo-integration-editor,
+railgrid-addon-code .repo-domain-block,
+railgrid-addon-code .repo-detail input,
+railgrid-addon-code .repo-detail select,
+railgrid-addon-code .repo-detail textarea,
+railgrid-addon-code .repo-detail .form,
+railgrid-addon-code .repo-detail .conn-edit,
+railgrid-addon-code .repo-detail .props,
+railgrid-addon-code .repo-detail dl,
+railgrid-addon-code .repo-conditions__facts {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+}
+railgrid-addon-code .repo-detail input,
+railgrid-addon-code .repo-detail select,
+railgrid-addon-code .repo-detail textarea {
+  box-sizing: border-box;
+}
+railgrid-addon-code .repo-detail textarea {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* Connection detail composition: the shared resource shell owns the
+ * read/header boundary while Code owns these domain cards and facts. */
+railgrid-addon-code .connection-detail {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 16px;
+}
+railgrid-addon-code .connection-detail__resource {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+}
+railgrid-addon-code .connection-detail__provider-mark {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  inset-inline-start: 0;
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
+  border-radius: 6px;
+  background: var(--color-surface-raised, #111320);
+  color: var(--color-text-secondary, #8a8ca6);
+}
+railgrid-addon-code .connection-detail__resource > section > header {
+  padding-inline-start: 52px;
+}
+railgrid-addon-code .connection-detail__resource > section > header > div:first-child > div {
+  align-items: center;
+  gap: 7px;
+}
+railgrid-addon-code .connection-header__separator { color: var(--color-text-muted, #5d5f78); }
+railgrid-addon-code .connection-detail__actions {
+  display: inline-flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+railgrid-addon-code .connection-detail__sections {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 14px;
+}
+/* Preserve component-owned widths for menus, controls, and tooltips. */
+railgrid-addon-code .connection-detail *,
+railgrid-addon-code .connection-detail *::before,
+railgrid-addon-code .connection-detail *::after {
+  box-sizing: border-box;
+}
+railgrid-addon-code .connection-detail__resource,
+railgrid-addon-code .connection-detail .props,
+railgrid-addon-code .connection-detail dl,
+railgrid-addon-code .connection-detail__facts,
+railgrid-addon-code .connection-detail__health-facts {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+}
+railgrid-addon-code .connection-detail__facts dd {
+  overflow-wrap: anywhere;
+}
+railgrid-addon-code .connection-detail__hint {
+  margin-bottom: 18px;
+  border: 1px solid color-mix(in srgb, var(--color-warning, #f0a63a) 35%, transparent);
+  border-radius: 6px;
+  background: var(--color-warning-subtle, rgba(240, 166, 58, 0.12));
+  padding: 10px 12px;
+}
+railgrid-addon-code .connection-detail__hint-title {
+  margin: 0 0 4px;
+  color: var(--color-text-primary, #e9e9f2);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+railgrid-addon-code .connection-detail__hint p {
+  margin: 0;
+  color: var(--color-text-secondary, #8a8ca6);
+  font-size: 12px;
+  line-height: 1.5;
+}
+railgrid-addon-code .connection-detail__health-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px 18px;
+  margin: 18px 0 0;
+}
+railgrid-addon-code .connection-detail__health-facts > div { min-width: 0; }
+railgrid-addon-code .connection-detail__health-facts dt {
+  margin: 0 0 3px;
+  color: var(--color-text-muted, #5d5f78);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+railgrid-addon-code .connection-detail__health-facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--color-text-primary, #e9e9f2);
+  font-size: 12px;
+}
+
+@media (max-width: 640px) {
+  railgrid-addon-code .repo-section-card__facts {
+    margin-left: 0;
+  }
+}
+@media (max-width: 520px) {
+  railgrid-addon-code .repo-detail__provider-mark {
+    width: 32px;
+    height: 32px;
+  }
+  railgrid-addon-code .connection-detail__provider-mark {
+    width: 32px;
+    height: 32px;
+  }
+  railgrid-addon-code .repo-detail__resource > section > header {
+    padding-inline-start: 44px;
+  }
+  railgrid-addon-code .repo-detail__actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  railgrid-addon-code .repo-integration-row {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 10px;
+  }
+  railgrid-addon-code .repo-integration-row > button {
+    align-self: flex-start;
+  }
+  railgrid-addon-code .connection-detail__resource > section > header {
+    padding-inline-start: 44px;
+  }
+  railgrid-addon-code .connection-detail__actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}
+
+/* Two-column grid for the detail page */
+railgrid-addon-code .grid-2 {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: 1fr;
+}
+@media (min-width: 860px) {
+  railgrid-addon-code .grid-2 {
+    grid-template-columns: 1fr 1fr;
+    align-items: start;
+  }
+}
+
+/* Definition list for key/value rows on the detail page */
+railgrid-addon-code .props {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 16px;
+  margin: 0;
+  font-size: 12px;
+}
+railgrid-addon-code .props dt {
+  color: var(--color-text-muted, #5d5f78);
+}
+railgrid-addon-code .props dd {
+  margin: 0;
+  color: var(--color-text-secondary, #8a8ca6);
+  word-break: break-all;
+}
+
+/* Inline connection switcher on the detail page */
+railgrid-addon-code .conn-edit {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+railgrid-addon-code .conn-edit select {
+  flex: 1;
+  min-width: 0;
+}
+railgrid-addon-code .conn-warn {
+  margin: 6px 0 0;
+  color: var(--color-warning, #f0a63a);
+}
+/* Forms */
+railgrid-addon-code .form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 36rem;
+}
+railgrid-addon-code .field {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+railgrid-addon-code .field-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-text-secondary, #8a8ca6);
+}
+
+railgrid-addon-code .field-check {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--color-text-secondary, #8a8ca6);
+}
+railgrid-addon-code .field-check input {
+  width: auto;
+}
+
+/* Misc text */
+railgrid-addon-code .muted {
+  color: var(--color-text-muted, #5d5f78);
+  font-size: 12px;
+}
+railgrid-addon-code .mono { font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, Menlo, monospace); }
+railgrid-addon-code .error {
+  color: var(--color-danger, #ff5d5d);
+  font-size: 12px;
+}
+railgrid-addon-code .detail-loading {
+  background: var(--color-surface-raised, #111320);
+  border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
+  border-radius: 6px;
+  display: grid;
+  gap: 14px;
+  min-height: 210px;
+  padding: 24px;
+}
+railgrid-addon-code .detail-loading-line {
+  border-radius: 4px;
+  height: 14px;
+  max-width: 34rem;
+}
+railgrid-addon-code .detail-loading-line:nth-child(even) {
+  max-width: 22rem;
+}
+railgrid-addon-code .empty {
+  color: var(--color-text-secondary, #8a8ca6);
+  font-size: 12px;
+  padding: 8px 0;
+}
+railgrid-addon-code a {
+  text-decoration: none;
+}
+railgrid-addon-code a:where(:not([class~="k-btn"]), [class~="k-table-resource-link"]) {
+  color: var(--color-accent, #8b6bff);
+}
+railgrid-addon-code a:where(:not([class~="k-btn"]), [class~="k-table-resource-link"]):hover {
+  text-decoration: underline;
+}
+railgrid-addon-code code {
+  background: var(--color-surface-overlay, #171927);
+  color: var(--color-text-secondary, #8a8ca6);
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, Menlo, monospace);
+  font-size: 11px;
+}
+
+@media (max-width: 640px) {
+  railgrid-addon-code .page-head { flex-direction: column; align-items: stretch; }
+  railgrid-addon-code .page-head > button { align-self: flex-start; }
+  railgrid-addon-code .conn-edit { align-items: stretch; flex-direction: column; }
+  railgrid-addon-code .conn-edit > button { align-self: flex-start; }
+}

@@ -1,0 +1,298 @@
+# The APIExport of the code add-on. `code init` applies it as it stands.
+#
+#   spec.permissionClaims   what the add-on needs in a workspace that binds it,
+#                           beyond its own kinds. Binding the add-on accepts
+#                           them. Every Secret it writes there carries the
+#                           label railgrid.ai/owner: code, and the claim on
+#                           secrets reaches nothing else.
+#   spec.resources          the stored kinds; one "<resource>/<verb>" entry per
+#                           verb (a custom subresource kcp forwards to the
+#                           add-on's server, at the address in its
+#                           EndpointSlice); and "mcp", the workspace's MCP
+#                           endpoint, forwarded the same way.
+#
+# `make codegen` rewrites the schema names below when a kind changes; the
+# claims and the verb list are hand-written.
+apiVersion: apis.kcp.io/v1alpha2
+kind: APIExport
+metadata:
+  name: code.providers.railgrid.ai
+spec:
+  permissionClaims:
+  # Who a verb's caller is, and whether they may: every verb and the MCP
+  # endpoint review the request's bearer in the workspace it addresses.
+  - group: authentication.k8s.io
+    resource: tokenreviews
+    verbs:
+    - create
+  - group: authorization.k8s.io
+    resource: subjectaccessreviews
+    verbs:
+    - create
+  # A Connection's credential and a DeployKey's generated private key are
+  # Secrets of the workspace, written by the add-on and read by its
+  # reconcilers.
+  - defaultSelector:
+      matchLabels:
+        railgrid.ai/owner: code
+    resource: secrets
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+    - patch
+    - delete
+  resources:
+  - group: code.railgrid.ai
+    name: connections
+    schema: v261204-8b028a7ed.connections.code.railgrid.ai
+    storage:
+      crd: {}
+  - group: code.railgrid.ai
+    name: repositories
+    schema: v261204-8b028a7ed.repositories.code.railgrid.ai
+    storage:
+      crd: {}
+  - group: code.railgrid.ai
+    name: repositorycommits
+    schema: v261204-8b028a7ed.repositorycommits.code.railgrid.ai
+    storage:
+      crd: {}
+  - group: code.railgrid.ai
+    name: repositorycheckouts
+    schema: v261204-8b028a7ed.repositorycheckouts.code.railgrid.ai
+    storage:
+      crd: {}
+  - group: code.railgrid.ai
+    name: repositorybuildstatuses
+    schema: v261204-8b028a7ed.repositorybuildstatuses.code.railgrid.ai
+    storage:
+      crd: {}
+  - group: code.railgrid.ai
+    name: deploykeys
+    schema: v261204-8b028a7ed.deploykeys.code.railgrid.ai
+    storage:
+      crd: {}
+  - group: code.railgrid.ai
+    name: collaborators
+    schema: v261204-8b028a7ed.collaborators.code.railgrid.ai
+    storage:
+      crd: {}
+  - group: code.railgrid.ai
+    name: packages
+    schema: v261204-8b028a7ed.packages.code.railgrid.ai
+    storage:
+      crd: {}
+  - group: code.railgrid.ai
+    name: pullrequests
+    schema: v261204-8b028a7ed.pullrequests.code.railgrid.ai
+    storage:
+      crd: {}
+  - group: code.railgrid.ai
+    name: pullrequestcommands
+    schema: v261204-8b028a7ed.pullrequestcommands.code.railgrid.ai
+    storage:
+      crd: {}
+  - group: code.railgrid.ai
+    name: repositories/branches
+    schema: v261204-8b028a7ed.branches.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: repositories/branch-head
+    schema: v261204-8b028a7ed.branch-head.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: repositories/find-pull-request
+    schema: v261204-8b028a7ed.find-pull-request.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: repositories/pull-request
+    schema: v261204-8b028a7ed.pull-request.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: repositories/create-pull-request
+    schema: v261204-8b028a7ed.create-pull-request.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: repositories/update-pull-request
+    schema: v261204-8b028a7ed.update-pull-request.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: repositories/feedback
+    schema: v261204-8b028a7ed.feedback.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: repositories/comments
+    schema: v261204-8b028a7ed.comments.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: repositories/add-comment
+    schema: v261204-8b028a7ed.add-comment.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: repositories/reply-to-review
+    schema: v261204-8b028a7ed.reply-to-review.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: repositories/prepare-snapshot
+    schema: v261204-8b028a7ed.prepare-snapshot.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: repositories/publish-snapshot
+    schema: v261204-8b028a7ed.publish-snapshot.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: repositories/commit
+    schema: v261204-8b028a7ed.commit.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: repositories/stage-commit-bundle
+    schema: v261204-8b028a7ed.stage-commit-bundle.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: repositories/stage-snapshot
+    schema: v261204-8b028a7ed.stage-snapshot.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: repositories/checkout
+    schema: v261204-8b028a7ed.checkout.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: repositories/mint-clone-token
+    schema: v261204-8b028a7ed.mint-clone-token.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: connections/mint-registry-token
+    schema: v261204-8b028a7ed.mint-registry-token.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: pullrequests/submit-review
+    schema: v261204-8b028a7ed.submit-review.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: pullrequests/upsert-comment
+    schema: v261204-8b028a7ed.upsert-comment.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: pullrequests/ready
+    schema: v261204-8b028a7ed.ready.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  # The workspace's MCP endpoint: a resource of the workspace, not of one
+  # object. kcp authorizes it like any other resource (create, for a POST) and
+  # forwards it the same way as a verb.
+  - group: code.railgrid.ai
+    name: mcp
+    schema: v261204-8b028a7ed.mcp.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code

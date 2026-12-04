@@ -99,21 +99,33 @@ func TestEndpointSliceCRDIsTheKindTheExportNames(t *testing.T) {
 // the micro-frontend's files, and nothing else.
 func TestRoutes(t *testing.T) {
 	conns, bound := tunnel.NewConnManager(), clustertest.New("11tcw27t4rdtnacy", clustertest.Reviews{})
-	handler := routes(
-		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }),
-		edgesvw.New(edgesvw.Options{Conns: conns, Clusters: bound}).Handler(),
-		agents.New(agents.Options{Conns: conns, Clusters: bound}).Handler(),
-		uiHandler(fstest.MapFS{"main.js": {Data: []byte("bundle")}, "assets/a.css": {Data: []byte("css")}}, uiConfig{AgentServer: "https://edges.example"}),
-	)
+	server, err := newServer(serverOptions{
+		verbs:  edgesvw.New(edgesvw.Options{Conns: conns, Clusters: bound}),
+		agents: agents.New(agents.Options{Conns: conns, Clusters: bound}).Handler(),
+		ui:     uiHandler(fstest.MapFS{"main.js": {Data: []byte("bundle")}, "assets/a.css": {Data: []byte("css")}}, uiConfig{AgentServer: "https://edges.example"}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := server.Handler()
 
 	verb := "/clusters/11tcw27t4rdtnacy/apis/" + edgesv1alpha1.GroupName + "/" + edgesv1alpha1.Version + "/linuxservers/edge-1/ssh"
+	// Health is the API server's own, and readiness includes each virtual
+	// workspace's. (Its post-start hooks run only once the server runs.)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz?verbose", nil))
+	for _, check := range []string{"[+]ping ok", "[+]edges ok", "[+]edges-agents ok", "[+]edges-ui ok"} {
+		if !strings.Contains(rec.Body.String(), check) {
+			t.Errorf("/readyz does not report %q:\n%s", check, rec.Body.String())
+		}
+	}
+
 	for path, want := range map[string]int{
-		"/healthz": http.StatusOK,
-		"/readyz":  http.StatusTeapot,
-		// A verb that does not say who asked: it reached the verb handler.
+		// A verb that does not say who asked: it reached the verbs' gate.
 		verb: http.StatusUnauthorized,
-		// A path that is not cleaned on its way to the verb's parser.
-		"/clusters/11tcw27t4rdtnacy/apis/" + edgesv1alpha1.GroupName + "/" + edgesv1alpha1.Version + "/linuxservers/../ssh": http.StatusBadRequest,
+		// The agent tunnel, with no credential: it reached the agents'
+		// endpoint, which authenticates agents itself.
+		"/agent/clusters/11tcw27t4rdtnacy/linuxservers/edge-1/proxy": http.StatusUnauthorized,
 		"/ui/main.js":      http.StatusOK,
 		"/ui/assets/a.css": http.StatusOK,
 		"/ui/config.json":  http.StatusOK,
@@ -122,11 +134,12 @@ func TestRoutes(t *testing.T) {
 		"/ui/assets":     http.StatusNotFound,
 		"/ui/../healthz": http.StatusNotFound,
 		"/ui":            http.StatusNotFound,
-		"/":              http.StatusNotFound,
-		"/mcp":           http.StatusNotFound,
-		"/api/edges":     http.StatusNotFound,
-		"/clusters":      http.StatusNotFound,
-		"/agentproxy":    http.StatusNotFound,
+		// Anything else is no virtual workspace's, and nobody's to reach.
+		"/":           http.StatusForbidden,
+		"/mcp":        http.StatusForbidden,
+		"/api/edges":  http.StatusForbidden,
+		"/clusters":   http.StatusForbidden,
+		"/agentproxy": http.StatusForbidden,
 	} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))

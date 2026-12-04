@@ -60,9 +60,9 @@ func connectedCluster(name string) client.Object {
 	}
 }
 
-// The mcp resource is gated like a verb: a resource nobody serves is a 404
-// before the gate, a request with no credential is a 401, a caller who may
-// not use it is told nothing is there, and the workspace's member gets the
+// The mcp resource is gated like a verb: a resource nobody serves, or a path
+// below it, is not the add-on's, a request with no credential is a 401, a
+// caller who may not use it is refused, and the workspace's member gets the
 // server.
 func TestMCPResourceIsGated(t *testing.T) {
 	base := "/clusters/" + testCluster + "/apis/" + testGroup + "/" + testVersion
@@ -70,18 +70,15 @@ func TestMCPResourceIsGated(t *testing.T) {
 		tenant := newFakeTenant()
 		rr := httptest.NewRecorder()
 		testServer(tenant).Handler().ServeHTTP(rr, mcpRequest(t, base+"/widgets", testUser))
-		if rr.Code != http.StatusNotFound {
-			t.Fatalf("status = %d, want 404 (%s)", rr.Code, rr.Body.String())
-		}
-		if n := tenant.Asked.Load(); n != 0 {
-			t.Fatalf("the gate ran %d times for a resource nobody serves", n)
+		if rr.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403 (%s)", rr.Code, rr.Body.String())
 		}
 	})
 	t.Run("a path below the resource", func(t *testing.T) {
 		rr := httptest.NewRecorder()
 		testServer(newFakeTenant()).Handler().ServeHTTP(rr, mcpRequest(t, mcpPath+"/more", testUser))
-		if rr.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400 (%s)", rr.Code, rr.Body.String())
+		if rr.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403 (%s)", rr.Code, rr.Body.String())
 		}
 	})
 	for name, tc := range map[string]struct {
@@ -89,7 +86,7 @@ func TestMCPResourceIsGated(t *testing.T) {
 		want int
 	}{
 		"no credential": {"", http.StatusUnauthorized},
-		"a stranger":    {strangerUser, http.StatusNotFound},
+		"a stranger":    {strangerUser, http.StatusForbidden},
 		"a member":      {testUser, http.StatusOK},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -112,7 +109,7 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // connect is an MCP client on the server's workspace endpoint, as user.
-func connect(t *testing.T, s *Server, user string) *mcp.ClientSession {
+func connect(t *testing.T, s testedServer, user string) *mcp.ClientSession {
 	t.Helper()
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)

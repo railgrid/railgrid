@@ -1,0 +1,274 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package virtualworkspace
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+
+	"github.com/kcp-dev/logicalcluster/v3"
+	"github.com/kcp-dev/virtual-workspace-framework/framework"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/handler"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
+	authorizationv1 "k8s.io/api/authorization/v1"
+	"k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/apiserver/pkg/authorization/authorizer"
+	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
+	genericapiserver "k8s.io/apiserver/pkg/server"
+)
+
+// WorkspacesOptions configures the Workspaces virtual workspace.
+type WorkspacesOptions struct {
+	// Group is the add-on's API group. A request for any other group is
+	// refused.
+	Group string
+	// Resources are the add-on's workspace resources: entries of its
+	// APIExport with virtual storage that belong to the workspace rather than
+	// to one object (mcp). A request for a collection that is not one of
+	// them is refused.
+	Resources []string
+	// Reviewer asks kcp who a caller is and what they may do.
+	Reviewer *Reviewer
+	// Ready reports whether the add-on can serve; nil is always ready.
+	Ready func() error
+}
+
+// Workspaces is the virtual workspace kcp forwards an add-on's verbs and
+// workspace resources to, at
+//
+//	/clusters/<cluster>/apis/<group>/<version>/<resource>/<name>/<verb>[/<tail>]
+//	/clusters/<cluster>/apis/<group>/<version>/<resource>
+//
+// kcp forwards a virtual storage entry of an APIExport to
+// <EndpointSlice URL>/clusters/<cluster>/..., so this is the whole path the
+// add-on's server is reached at by kcp.
+//
+// The framework strips /clusters/<cluster>, keeps the cluster in the request's
+// context, authenticates the caller in that workspace and authorizes the
+// request (see Authorize) before h runs. h reads what it serves with
+// RequestFrom and who asked with genericapirequest.UserFrom.
+func Workspaces(name string, h http.Handler, opts WorkspacesOptions) rootapiserver.NamedVirtualWorkspace {
+	resources := map[string]bool{}
+	for _, r := range opts.Resources {
+		resources[r] = true
+	}
+	w := &workspaces{group: opts.Group, resources: resources, reviewer: opts.Reviewer}
+	ready := opts.Ready
+	if ready == nil {
+		ready = func() error { return nil }
+	}
+	return rootapiserver.NamedVirtualWorkspace{
+		Name: name,
+		VirtualWorkspace: &handler.VirtualWorkspace{
+			RootPathResolver: framework.RootPathResolverFunc(w.resolveRootPath),
+			Authorizer:       w,
+			ReadyChecker:     framework.ReadyFunc(ready),
+			HandlerFactory: func(genericapiserver.CompletedConfig) (http.Handler, error) {
+				return w.serve(h), nil
+			},
+		},
+	}
+}
+
+type workspaces struct {
+	group     string
+	resources map[string]bool
+	reviewer  *Reviewer
+}
+
+// reviewerKey marks a request as one for Workspaces, and holds the Reviewer
+// that authenticates it.
+type reviewerKey struct{}
+
+var clusterIDPattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+
+// IsClusterID reports whether s can be a kcp logical cluster name. A
+// workspace path (root:org:team) is not one.
+func IsClusterID(s string) bool { return clusterIDPattern.MatchString(s) }
+
+// resolveRootPath accepts /clusters/<cluster>/apis/... and strips
+// /clusters/<cluster>, so the request is a kube API request to the rest of
+// the chain.
+func (w *workspaces) resolveRootPath(urlPath string, ctx context.Context) (bool, string, context.Context) {
+	rest, ok := strings.CutPrefix(urlPath, "/clusters/")
+	if !ok {
+		return false, "", ctx
+	}
+	cluster, tail, ok := strings.Cut(rest, "/")
+	if !ok || !IsClusterID(cluster) || !strings.HasPrefix(tail, "apis/") {
+		return false, "", ctx
+	}
+	ctx = genericapirequest.WithCluster(ctx, genericapirequest.Cluster{Name: logicalcluster.Name(cluster)})
+	ctx = context.WithValue(ctx, reviewerKey{}, w.reviewer)
+	return true, "/clusters/" + cluster, ctx
+}
+
+// Authorize decides whether the caller may make the request, by asking kcp
+// in the request's workspace:
+//
+//   - a verb, {resource}/{verb} on a named object: the request's Kubernetes
+//     verb on that subresource, and get on the object itself, since a verb is
+//     a way to reach the object;
+//   - a workspace resource: the request's Kubernetes verb on the resource.
+//
+// Anything else is not the add-on's to serve and is refused.
+func (w *workspaces) Authorize(ctx context.Context, a authorizer.Attributes) (authorizer.Decision, string, error) {
+	cluster := genericapirequest.ClusterFrom(ctx)
+	who := a.GetUser()
+	if cluster == nil || cluster.Name.Empty() || who == nil || !a.IsResourceRequest() || a.GetAPIGroup() != w.group {
+		return authorizer.DecisionDeny, "not an API of this add-on", nil
+	}
+	var checks []authorizationv1.ResourceAttributes
+	switch {
+	case a.GetName() != "" && a.GetSubresource() != "":
+		checks = []authorizationv1.ResourceAttributes{
+			{Group: a.GetAPIGroup(), Version: a.GetAPIVersion(), Resource: a.GetResource(), Subresource: a.GetSubresource(), Name: a.GetName(), Verb: a.GetVerb()},
+			{Group: a.GetAPIGroup(), Version: a.GetAPIVersion(), Resource: a.GetResource(), Name: a.GetName(), Verb: "get"},
+		}
+	case a.GetName() == "" && a.GetSubresource() == "" && w.resources[a.GetResource()]:
+		checks = []authorizationv1.ResourceAttributes{
+			{Group: a.GetAPIGroup(), Version: a.GetAPIVersion(), Resource: a.GetResource(), Verb: a.GetVerb()},
+		}
+	default:
+		return authorizer.DecisionDeny, "not served by this add-on", nil
+	}
+	for _, attrs := range checks {
+		allowed, err := w.reviewer.Allowed(ctx, cluster.Name.String(), who, attrs)
+		if err != nil {
+			return authorizer.DecisionNoOpinion, "", err
+		}
+		if !allowed {
+			what := attrs.Resource
+			if attrs.Subresource != "" {
+				what += "/" + attrs.Subresource
+			}
+			return authorizer.DecisionDeny, fmt.Sprintf("%s cannot %s %s %s", who.GetName(), attrs.Verb, what, attrs.Name), nil
+		}
+	}
+	return authorizer.DecisionAllow, "", nil
+}
+
+// Request is what a request to Workspaces addresses.
+type Request struct {
+	// Cluster is the kcp logical cluster of the workspace.
+	Cluster  string
+	Group    string
+	Version  string
+	Resource string
+	// Name is the object a verb is on; empty for a workspace resource.
+	Name string
+	// Verb is the add-on's verb (the subresource); empty for a workspace
+	// resource.
+	Verb string
+	// Tail is what follows the verb, without a leading slash.
+	Tail string
+	// KubeVerb is the request's Kubernetes verb, as RBAC grants it.
+	KubeVerb string
+}
+
+// IsResource reports whether the request addresses a workspace resource
+// rather than a verb on one object.
+func (r Request) IsResource() bool { return r.Name == "" && r.Verb == "" }
+
+type requestKey struct{}
+
+// RequestFrom is the Request a handler of Workspaces serves.
+func RequestFrom(ctx context.Context) (Request, bool) {
+	r, ok := ctx.Value(requestKey{}).(Request)
+	return r, ok
+}
+
+// WithRequest puts a Request into ctx, for tests of a handler of Workspaces.
+func WithRequest(ctx context.Context, r Request) context.Context {
+	return context.WithValue(ctx, requestKey{}, r)
+}
+
+// CallerFrom is who made the request, as the chain authenticated them.
+func CallerFrom(ctx context.Context) (user.Info, bool) {
+	return genericapirequest.UserFrom(ctx)
+}
+
+// serve turns the chain's view of the request into a Request for h. The path
+// is the one the caller sent: a segment that is empty, "." or "..", or that
+// arrived percent-encoded, is refused rather than reinterpreted.
+func (w *workspaces) serve(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		info, ok := genericapirequest.RequestInfoFrom(r.Context())
+		cluster := genericapirequest.ClusterFrom(r.Context())
+		if !ok || cluster == nil || !info.IsResourceRequest || r.URL.RawPath != "" {
+			http.Error(rw, "not a request of this add-on", http.StatusBadRequest)
+			return
+		}
+		for _, part := range info.Parts {
+			if !validSegment(part) {
+				http.Error(rw, "not a request of this add-on", http.StatusBadRequest)
+				return
+			}
+		}
+		req := Request{
+			Cluster: cluster.Name.String(), Group: info.APIGroup, Version: info.APIVersion,
+			Resource: info.Resource, Name: info.Name, Verb: info.Subresource, KubeVerb: info.Verb,
+		}
+		if len(info.Parts) > 3 {
+			req.Tail = strings.Join(info.Parts[3:], "/")
+		}
+		if info.Namespace != "" || req.Group != w.group || (req.Name == "") != (req.Verb == "") {
+			http.NotFound(rw, r)
+			return
+		}
+		h.ServeHTTP(rw, r.WithContext(WithRequest(r.Context(), req)))
+	})
+}
+
+func validSegment(s string) bool {
+	if s == "" || s == "." || s == ".." || len(s) > 253 {
+		return false
+	}
+	return url.PathEscape(s) == s
+}
+
+// Path is the path of a verb, or with no Name and Verb of a workspace
+// resource, relative to kcp: what a caller sends, and what kcp forwards.
+func Path(r Request) (string, error) {
+	if !IsClusterID(r.Cluster) || !validSegment(r.Group) || !validSegment(r.Version) || !validSegment(r.Resource) {
+		return "", fmt.Errorf("invalid request %+v", r)
+	}
+	base := strings.Join([]string{"", "clusters", r.Cluster, "apis", r.Group, r.Version, r.Resource}, "/")
+	if r.IsResource() {
+		if r.Tail != "" {
+			return "", fmt.Errorf("invalid request %+v", r)
+		}
+		return base, nil
+	}
+	if !validSegment(r.Name) || !validSegment(r.Verb) {
+		return "", fmt.Errorf("invalid request %+v", r)
+	}
+	path := base + "/" + r.Name + "/" + r.Verb
+	if r.Tail != "" {
+		for _, segment := range strings.Split(r.Tail, "/") {
+			if !validSegment(segment) {
+				return "", fmt.Errorf("invalid request %+v", r)
+			}
+		}
+		path += "/" + r.Tail
+	}
+	return path, nil
+}

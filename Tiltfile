@@ -87,6 +87,11 @@ ADDONS = {
         'ignore': ['pkg/addons/edges/portal/dist', 'pkg/addons/edges/portal/node_modules'],
         'readyz': 'http://localhost:8088/readyz',
     },
+    'code': {
+        'deps': ['pkg/addons/code', 'pkg/addons/sdk', 'portal/src/portalkit', 'portal/src/addons'],
+        'ignore': ['pkg/addons/code/portal/dist', 'pkg/addons/code/portal/node_modules', 'pkg/addons/code/.env'],
+        'readyz': 'http://localhost:8083/readyz',
+    },
 }
 
 for name in [a for a in cfg.get('addons', ADDONS.keys()) if a]:

@@ -20,6 +20,7 @@ import (
 	"sort"
 
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
 // The three routes the add-on serves:
@@ -30,8 +31,8 @@ import (
 //
 // A verb is a custom subresource of the add-on's APIExport: the caller
 // addresses it in kcp like any other kube path, kcp authenticates them,
-// authorizes the request on {resource}/{verb}, and forwards it here saying who
-// asked (see package verbs).
+// authorizes the request on {resource}/{verb}, and forwards it to the add-on's
+// server, which asks kcp again before anything here runs.
 //
 // A resource is the same thing for the workspace as a whole: an entry of the
 // APIExport with virtual storage, which kcp authorizes like any resource and
@@ -126,8 +127,8 @@ func Resources() []string {
 // be rendered. It is what goes into an edge's status.URL and what an agent is
 // told to call.
 func VerbPath(cluster, resource, name, verb string) string {
-	path, err := Path(edgesv1alpha1.GroupName, edgesv1alpha1.Version, Request{
-		ClusterID: cluster, Resource: resource, Name: name, Verb: verb,
+	path, err := virtualworkspace.Path(Request{
+		Cluster: cluster, Group: edgesv1alpha1.GroupName, Version: edgesv1alpha1.Version, Resource: resource, Name: name, Verb: verb,
 	})
 	if err != nil {
 		return ""
@@ -138,7 +139,7 @@ func VerbPath(cluster, resource, name, verb string) string {
 // MCPPath is the path of a workspace's MCP endpoint relative to kcp, or "" for
 // a cluster that cannot be rendered.
 func MCPPath(cluster string) string {
-	path, err := Path(edgesv1alpha1.GroupName, edgesv1alpha1.Version, Request{ClusterID: cluster, Resource: ResourceMCP})
+	path, err := virtualworkspace.Path(Request{Cluster: cluster, Group: edgesv1alpha1.GroupName, Version: edgesv1alpha1.Version, Resource: ResourceMCP})
 	if err != nil {
 		return ""
 	}

@@ -41,6 +41,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
@@ -91,7 +92,9 @@ func TestEdgesAddon(t *testing.T) {
 	scope := org + ":" + team
 	// The hub made the add-on's workspace when it started. Until init has
 	// run there the add-on is a draft, offered to nobody.
-	equal(t, "the catalog before init", catalog(t, alice, scope), nil)
+	if slices.Contains(catalog(t, alice, scope), "Edges") {
+		t.Fatal("the catalog offers Edges before init")
+	}
 
 	// init, as the platform's operator: kcp's admin kubeconfig, pointed at
 	// the add-on's workspace.
@@ -122,7 +125,9 @@ func TestEdgesAddon(t *testing.T) {
 	}
 
 	// init published the add-on; binding it accepts what it claims.
-	equal(t, "the catalog after init", catalog(t, alice, scope), []string{"Edges"})
+	if !slices.Contains(catalog(t, alice, scope), "Edges") {
+		t.Fatalf("the catalog after init is %v, want Edges in it", catalog(t, alice, scope))
+	}
 	apiBindings := schema.GroupVersionResource{Group: "apis.kcp.io", Version: "v1alpha2", Resource: "apibindings"}
 	bind := func(who *caller, scope, cluster string) {
 		t.Helper()
@@ -218,7 +223,9 @@ func TestEdgesAddon(t *testing.T) {
 	bob := as(t, "e2e-bob")
 	bobOrg := createOrganization(t, bob, "Edges too")
 	bobTeam, bobCluster := firstWorkspace(t, bob, bobOrg)
-	equal(t, "another organization's catalog", catalog(t, bob, bobOrg+":"+bobTeam), []string{"Edges"})
+	if !slices.Contains(catalog(t, bob, bobOrg+":"+bobTeam), "Edges") {
+		t.Fatalf("another organization's catalog is %v, want Edges in it", catalog(t, bob, bobOrg+":"+bobTeam))
+	}
 	bind(bob, bobOrg+":"+bobTeam, bobCluster)
 	bobEdges := bob.cluster(t, bobCluster).Resource(kubernetesClustersGVR)
 	if _, err := bobEdges.Create(ctx, object("edges.railgrid.ai/v1alpha1", "KubernetesCluster", "demo", map[string]any{}), metav1.CreateOptions{}); err != nil {
@@ -409,6 +416,24 @@ func TestEdgesAddon(t *testing.T) {
 		t.Fatal("a workspace's ServiceAccount token reached another workspace's MCP endpoint")
 	}
 
+	// The roles follow the add-on after the bind too: the hub watches a core
+	// add-on's export and brings every workspace's roles to it on a change.
+	// The tools role is removed behind the hub's back and the export touched;
+	// the role comes back.
+	clusterRoles := schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"}
+	if err := kcpAdmin(t, teamCluster).Resource(clusterRoles).Delete(ctx, "railgrid:workspace-tools", metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("removing the tools role: %v", err)
+	}
+	touched, err := kcpAdmin(t, edgesWorkspace).Resource(apiExportsGVR).Patch(ctx, "edges.providers.railgrid.ai", types.MergePatchType,
+		[]byte(`{"metadata":{"annotations":{"e2e.railgrid.ai/touched":"1"}}}`), metav1.PatchOptions{})
+	if err != nil || touched.GetAnnotations()["e2e.railgrid.ai/touched"] != "1" {
+		t.Fatalf("touching the export: %v", err)
+	}
+	wait(t, "the hub to put the tools role back", func(ctx context.Context) (bool, error) {
+		_, err := kcpAdmin(t, teamCluster).Resource(clusterRoles).Get(ctx, "railgrid:workspace-tools", metav1.GetOptions{})
+		return err == nil, err
+	})
+
 	// The tenancy API does the same in one step: a Token is a ServiceAccount
 	// bound to the workspace's tools role, with the bearer in the answer to
 	// creating it and never again. Deleting it revokes the bearer.
@@ -499,8 +524,8 @@ func TestEdgesAddon(t *testing.T) {
 	if code := direct(""); code != http.StatusUnauthorized {
 		t.Fatalf("a request naming alice with no credential, straight to the server: got %d, want 401", code)
 	}
-	if code := direct(bob.token); code != http.StatusNotFound {
-		t.Fatalf("bob naming alice, straight to the server: got %d, want 404", code)
+	if code := direct(bob.token); code != http.StatusForbidden {
+		t.Fatalf("bob naming alice, straight to the server: got %d, want 403", code)
 	}
 	if code := direct(alice.token); code != http.StatusBadGateway {
 		t.Fatalf("alice herself, straight to the server: got %d, want 502", code)

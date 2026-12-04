@@ -39,6 +39,7 @@ import (
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/railgrid/railgrid/pkg/client/clientset/versioned"
+	"github.com/railgrid/railgrid/pkg/hub/controllers/addonroles"
 	"github.com/railgrid/railgrid/pkg/hub/controllers/membershipindex"
 	"github.com/railgrid/railgrid/pkg/hub/controllers/organization"
 	"github.com/railgrid/railgrid/pkg/hub/kcp"
@@ -317,9 +318,18 @@ func (s *Server) Run(ctx context.Context) error {
 			return
 		}
 
+		// Add-on roles: a team workspace's roles follow the add-ons it has
+		// bound, including an export that grows after the bind.
+		rolesMgr, err := addonroles.New(bootstrapper, bootstrapper.CoreAddonConfigs())
+		if err != nil {
+			logger.Error(err, "Creating add-on roles controller failed")
+			return
+		}
+
 		managers := map[string]interface{ Start(context.Context) error }{
 			"organizations":               orgMgr,
 			"membership-index invariants": umiMgr,
+			"add-on roles":                rolesMgr,
 		}
 		var wg sync.WaitGroup
 		for name, mgr := range managers {

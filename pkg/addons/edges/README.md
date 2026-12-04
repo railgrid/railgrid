@@ -18,7 +18,7 @@ The code is laid out by what each part is to kcp.
 | `apis/v1alpha1/` | the API: `KubernetesCluster`, `LinuxServer`, the verbs' request kinds, and `EndpointSlice` |
 | `assets/` | what `init` installs, embedded in the binary: the APIExport and the `Addon` (hand-written), the APIResourceSchemas and the `EndpointSlice` CRD (generated) |
 | `controllers/` | the reconcilers, one package each: `jointoken`, `identity` (the ServiceAccount an edge's agent authenticates with), `lifecycle` (connectivity status); and the multicluster manager everything reaches workspaces through |
-| `virtual-workspaces/edges/` | what kcp forwards: the verbs `k8s` on a KubernetesCluster and `k8s`, `ssh` and `ssh-credentials` on a LinuxServer, and the workspace's `mcp` resource, the MCP endpoint with every edge's tools |
+| `virtual-workspaces/edges/` | what kcp forwards, one virtual workspace of the add-on's server: the verbs `k8s` on a KubernetesCluster and `k8s`, `ssh` and `ssh-credentials` on a LinuxServer, and the workspace's `mcp` resource, the MCP endpoint with every edge's tools |
 | `agents/` | the endpoint agents dial: join, authentication, the tunnel. Not a virtual workspace: agents reach it directly, not through kcp |
 | `agent/`, `cmd/agent/` | the agent: what runs on an edge, dials that endpoint and holds the tunnel open. Its own binary, `railgrid-agent` |
 | `cli/` | the add-on's part of the `railgrid` command line: `edges`, `ssh`, and the Kubernetes edges `railgrid use` points kubectl into |
@@ -26,7 +26,7 @@ The code is laid out by what each part is to kcp.
 | `tunnel/` | the reverse tunnels: which this replica holds, which replica holds the rest, and the relay between replicas |
 | `portal/` | the micro-frontend: the add-on's pages in the console, built to one `main.js` and embedded in the binary |
 | `utils/` | everything SSH: client, host key verification, sessions and exec over a WebSocket (`ssh`); WebSocket origin checks (`wsutil`); a workspace for tests (`clustertest`) |
-| `../sdk/` | what any add-on needs: install, the multi-workspace manager, leader election |
+| `../sdk/` | what any add-on needs: its server (`virtualworkspace`), its reach into the workspaces that bound it (`workspaces`), install, leader election |
 
 Everything that touches a workspace asks the multicluster manager for it
 (`GetCluster`) and uses that workspace's own client, with the typed API
@@ -190,29 +190,54 @@ work the same wherever kubectl points.
 | `RAILGRID_HUB_CA_FILE` / `RAILGRID_HUB_CA_DATA` | CA agents verify that address with |
 | `RAILGRID_EDGES_AGENT_URL` | the address agents dial this server at, as seen from an edge. The console puts it into the command that starts an agent; unset, the command shows a placeholder |
 | `PORT` | listen port (8088). Agents dial `/agent/` on it; kcp forwards verbs to `/clusters/` |
+| `RAILGRID_EDGES_TLS_CERT_FILE`, `RAILGRID_EDGES_TLS_KEY_FILE` | serve TLS with this certificate instead of plain HTTP |
 | `RAILGRID_METRICS_LISTEN` | Prometheus listener |
 | `POD_NAME`, `POD_IP`, `EDGES_INTERNAL_PORT` | set all three to run more than one replica |
 
+## The server
+
+The add-on's server is a kcp virtual-workspace root API server, the same kind
+the hub serves its own virtual workspaces from (`../sdk/virtualworkspace`).
+Each part of its surface is one virtual workspace:
+
+| Path | Virtual workspace | Who decides about the caller |
+|------|-------------------|------------------------------|
+| `/clusters/<cluster>/apis/edges.railgrid.ai/...` | `edges`: the verbs and the `mcp` resource kcp forwards | the chain, in the workspace (below) |
+| `/agent/` | `edges-agents`: the endpoint agents dial | the endpoint: a join token or the edge's own token |
+| `/ui/` | `edges-ui`: the micro-frontend's files | nobody: they are public |
+
+and the API server's own `/healthz`, `/livez` and `/readyz`, where readiness
+includes each virtual workspace's (for the API one, whether the export's
+virtual workspace answers and the reconcilers are watching).
+
+It serves plain HTTP, for an address reached only by kcp and the add-on's own
+clients over a trusted network; with `RAILGRID_EDGES_TLS_CERT_FILE` and
+`RAILGRID_EDGES_TLS_KEY_FILE` it serves TLS.
+
 ## Who may use a verb
 
-The port is reachable by agents, so the server believes nothing about a request
-because of where it came from. For every verb it asks kcp, in the workspace
-the verb is in:
+What kcp forwards goes through the API server's handler chain before the
+add-on sees it, like a request to any Kubernetes API server. The port is
+reachable by agents too, so nothing about a request is believed because of
+where it came from. The chain asks kcp, in the workspace the request is for:
 
-- who the request's bearer is (a TokenReview);
-- whether they may use the verb, and may read the edge (two
-  SubjectAccessReviews).
+- who the request's bearer is (a TokenReview). kcp forwards a caller's own
+  bearer; when it has none to forward (a browser hands its token to kcp as a
+  WebSocket subprotocol) kcp presents its own credential and names the caller
+  in `X-Remote-User`, `X-Remote-Group` and `X-Remote-Extra-*`, which are
+  believed from kcp (`system:masters`) and from nobody else;
+- whether they may use the verb, and may read the object it is on (two
+  SubjectAccessReviews), or, for the `mcp` resource, whether they may use it.
 
-kcp forwards a caller's own bearer, so a request is the caller's whoever
-relayed it. When kcp has no bearer to forward (a browser hands its token to
-kcp as a WebSocket subprotocol) kcp presents its own credential and names the
-caller in `X-Remote-User`; those headers are believed from kcp
-(`system:masters`) and from nobody else. Answers are reused for ten seconds.
+A caller who may not is refused with 403 before anything looks at the object,
+so the answer says nothing about whether it exists; one who may, on an object
+that is not there, gets 404. Answers are reused for ten seconds. After the
+gate the add-on acts as itself, through its export's virtual workspace.
 
 A caller who authenticates to kcp with a client certificate has no bearer
 either. That works while kcp presents a bearer of its own, as the embedded kcp
 does; a kcp set up to present a client certificate to the add-on instead would
-need the add-on to serve TLS and verify it, which it does not do yet.
+need the add-on to verify it, which it does not do yet.
 
 ## What it does in a workspace that binds it
 

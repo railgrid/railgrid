@@ -3,7 +3,8 @@ SHELL := /bin/bash
 .PHONY: all build build-hub build-hub-portal build-portal dev-portal test test-portal e2e lint fix-lint vet \
 	boilerplate verify-boilerplate codegen verify-codegen verify tools certs clean \
 	docker-build-dex run-dex run-kcp run-hub run-hub-oidc run-hub-external docker-build-hub ldflags \
-	build-cli build-edges build-edges-portal build-agent docker-build-edges edges-init edges-dev-init run-edges
+	build-cli build-edges build-edges-portal build-agent docker-build-edges edges-init edges-dev-init run-edges \
+	build-code build-code-portal docker-build-code code-init code-dev-init run-code
 
 # Single module, no Go workspace. Pinned off so a go.work in a parent
 # directory (e.g. when this checkout is a nested git worktree) is not picked up.
@@ -57,7 +58,7 @@ all: build
 
 # --- Build ---
 
-build: build-hub build-cli build-edges build-agent ## Build all binaries
+build: build-hub build-cli build-edges build-agent build-code ## Build all binaries
 
 build-hub: ## Build the hub (no portal embedded; use --portal-dev-url or build-hub-portal)
 	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-hub ./cmd/railgrid-hub/
@@ -80,6 +81,23 @@ build-edges-portal: $(EDGES_PORTAL)/dist/main.js ## Build the edges add-on's mic
 build-edges: build-edges-portal ## Build the edges add-on (init + serve in one binary, micro-frontend embedded)
 	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-edges ./pkg/addons/edges/
 
+# The code add-on, built the same way.
+CODE_PORTAL := pkg/addons/code/portal
+CODE_PORTAL_SOURCES := $(shell find $(CODE_PORTAL)/src portal/src/portalkit portal/src/addons -type f 2>/dev/null) \
+	$(CODE_PORTAL)/package.json $(CODE_PORTAL)/package-lock.json $(CODE_PORTAL)/vite.config.ts $(CODE_PORTAL)/tsconfig.json
+
+$(CODE_PORTAL)/node_modules: $(CODE_PORTAL)/package-lock.json
+	cd $(CODE_PORTAL) && npm ci --no-audit --no-fund
+	@touch $@
+
+$(CODE_PORTAL)/dist/main.js: $(CODE_PORTAL_SOURCES) | $(CODE_PORTAL)/node_modules
+	cd $(CODE_PORTAL) && npm run build
+
+build-code-portal: $(CODE_PORTAL)/dist/main.js ## Build the code add-on's micro-frontend
+
+build-code: build-code-portal ## Build the code add-on (init + serve in one binary, micro-frontend embedded)
+	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-code ./pkg/addons/code/
+
 build-portal: ## Build the portal Vue.js SPA
 	cd portal && npm ci && npm run build
 
@@ -101,6 +119,9 @@ docker-build-hub: ## Build the railgrid-hub container image
 docker-build-edges: ## Build the edges add-on container image
 	docker build -f deploy/Dockerfile.edges -t ghcr.io/railgrid/railgrid-edges:$(VERSION) .
 
+docker-build-code: ## Build the code add-on container image
+	docker build -f deploy/Dockerfile.code -t ghcr.io/railgrid/railgrid-code:$(VERSION) .
+
 # --- Test / lint ---
 
 test: ## Run Go unit tests
@@ -114,8 +135,8 @@ test-portal: ## Run portal unit tests
 E2E_TIMEOUT ?= 20m
 E2E_FLAGS ?=
 
-e2e: build-hub build-cli build-edges build-agent ## Run the end-to-end suite against the hub binary (embedded kcp)
-	RAILGRID_HUB_BIN=$(abspath $(BINDIR))/railgrid-hub RAILGRID_EDGES_BIN=$(abspath $(BINDIR))/railgrid-edges RAILGRID_AGENT_BIN=$(abspath $(BINDIR))/railgrid-agent RAILGRID_CLI_BIN=$(abspath $(BINDIR))/railgrid go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_TIMEOUT) $(E2E_FLAGS) ./test/e2e/...
+e2e: build-hub build-cli build-edges build-agent build-code ## Run the end-to-end suite against the hub binary (embedded kcp)
+	RAILGRID_HUB_BIN=$(abspath $(BINDIR))/railgrid-hub RAILGRID_EDGES_BIN=$(abspath $(BINDIR))/railgrid-edges RAILGRID_AGENT_BIN=$(abspath $(BINDIR))/railgrid-agent RAILGRID_CODE_BIN=$(abspath $(BINDIR))/railgrid-code RAILGRID_CLI_BIN=$(abspath $(BINDIR))/railgrid go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_TIMEOUT) $(E2E_FLAGS) ./test/e2e/...
 
 lint: $(GOLANGCI_LINT) ## Run golangci-lint
 	$(GOLANGCI_LINT) run ./...
@@ -139,9 +160,9 @@ codegen: $(CONTROLLER_GEN) $(KCP_APIGEN_GEN) ## Generate deepcopy, CRDs and kcp 
 	./hack/ensure-boilerplate.sh
 
 verify-codegen: codegen ## Verify codegen is up to date
-	@if ! git diff --quiet HEAD -- apis config pkg/addons/edges/apis pkg/addons/edges/assets; then \
+	@if ! git diff --quiet HEAD -- apis config pkg/addons/*/apis pkg/addons/*/assets; then \
 		echo "ERROR: codegen produced a diff. Run 'make codegen' and commit the result."; \
-		git diff --stat HEAD -- apis config pkg/addons/edges/apis pkg/addons/edges/assets; \
+		git diff --stat HEAD -- apis config pkg/addons/*/apis pkg/addons/*/assets; \
 		exit 1; \
 	fi
 
@@ -177,7 +198,7 @@ STATIC_AUTH_TOKEN ?= dev-token
 KCP_DATA_DIR ?= .kcp
 KCP_MAPPINGS := $(abspath $(KCP_DATA_DIR))/hub-mappings.yaml
 # The add-ons the dev hub runs for every organization (see "The edges add-on").
-CORE_ADDONS ?= edges
+CORE_ADDONS ?= edges,code
 
 HUB_FLAGS_BASE := \
 	--serving-cert-file=certs/apiserver.crt \
@@ -276,6 +297,37 @@ edges-dev-init: build-edges ## Dev loop: install the edges core add-on as kcp's 
 
 run-edges: build-edges ## Run the edges add-on server with the kubeconfig edges-init wrote
 	RAILGRID_PROVIDER_KUBECONFIG=$(EDGES_KUBECONFIG) RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) RAILGRID_EDGES_AGENT_URL=$(EDGES_URL) $(BINDIR)/railgrid-edges serve
+
+# --- The code add-on ---
+#
+# Same shape as edges: a core add-on with one workspace, CODE_WORKSPACE.
+# `make code-init ADDON_KUBECONFIG=...` installs it, `make run-code` runs it;
+# the dev loop's `make code-dev-init` does the first with kcp's admin
+# kubeconfig and binds the add-on in the dev user's workspaces.
+#
+# `make run-code` sources pkg/addons/code/.env when it exists (gitignored):
+# GITHUB_OAUTH_* turns "Connect with GitHub" on, CODE_BUNDLE_STORE picks the
+# transient store. See pkg/addons/code/README.md.
+CODE_URL ?= http://localhost:8083
+CODE_KUBECONFIG ?= $(KCP_DATA_DIR)/code.kubeconfig
+CODE_WORKSPACE := root:railgrid:system:addons:code
+CODE_ENV := pkg/addons/code/.env
+CODE_BUNDLE_DIR ?= $(abspath $(KCP_DATA_DIR))/code-bundles
+
+code-init: build-code ## Install the code add-on into the add-on workspace of ADDON_KUBECONFIG and write the server's kubeconfig
+	@test -n "$(ADDON_KUBECONFIG)" || { echo "set ADDON_KUBECONFIG to your kubeconfig for the add-on workspace"; exit 1; }
+	KUBECONFIG=$(ADDON_KUBECONFIG) $(BINDIR)/railgrid-code init --url=$(CODE_URL) --write-kubeconfig=$(CODE_KUBECONFIG)
+
+code-dev-init: build-code ## Dev loop: install the code core add-on as kcp's admin and bind it in the dev user's workspaces (needs the hub with Dex)
+	@umask 077; kubectl --kubeconfig=$(KCP_DATA_DIR)/admin.kubeconfig config view --minify --flatten --context=root \
+		| sed 's|/clusters/root$$|/clusters/$(CODE_WORKSPACE)|' > $(KCP_DATA_DIR)/code-admin.kubeconfig
+	$(MAKE) code-init ADDON_KUBECONFIG=$(KCP_DATA_DIR)/code-admin.kubeconfig
+	DEV_URL=$(DEV_URL) hack/dev/addon.sh bind code
+
+run-code: build-code ## Run the code add-on server with the kubeconfig code-init wrote
+	@set -a; [ -f $(CODE_ENV) ] && . ./$(CODE_ENV); set +a; \
+	RAILGRID_PROVIDER_KUBECONFIG=$(CODE_KUBECONFIG) RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) CODE_COMMIT_BUNDLE_DIR=$(CODE_BUNDLE_DIR) \
+		$(BINDIR)/railgrid-code serve
 
 build-cli: ## Build the railgrid command line
 	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid ./cmd/railgrid/

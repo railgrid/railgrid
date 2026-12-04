@@ -24,11 +24,11 @@ limitations under the License.
 //	/clusters/{cluster}/apis/edges.railgrid.ai/v1alpha1/{resource}/{name}/{verb}[/{tail}]
 //
 // kcp authenticates them, authorizes the request on {resource}/{verb} with
-// the workspace's RBAC, and forwards it here unchanged. To kcp this package
-// is the virtual storage of those subresources.
-//
-// The add-on does not take kcp's word for it by where a request comes from:
-// it asks kcp who the request's bearer is and whether they may (auth.go).
+// the workspace's RBAC, and forwards it to the add-on's server. That server
+// is a virtual-workspace root API server (sdk/virtualworkspace), and this
+// package is one of its virtual workspaces: by the time Handler runs, the
+// caller has been authenticated in the workspace and allowed both the verb and
+// reading the edge.
 package edges
 
 import (
@@ -36,16 +36,21 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
-	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
+	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/klog/v2"
 
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/edges/tunnel"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
+
+// Name is the virtual workspace's name.
+const Name = "edges"
 
 // Clusters is the add-on's reach into the workspaces it is bound in: the
 // multicluster manager, which engages each of them through the add-on's
@@ -58,13 +63,13 @@ type Clusters interface {
 type Server struct {
 	conns    *tunnel.ConnManager
 	clusters Clusters
+	reviewer *virtualworkspace.Reviewer
 	// hubExternalURL is kcp's public address: the origin a browser's SSH
 	// session comes from.
 	hubExternalURL string
 	// allowUnverifiedSSHHostKey lets an SSH session to an edge with no known
 	// host key proceed unverified.
 	allowUnverifiedSSHHostKey bool
-	reviews                   *reviews
 	logger                    klog.Logger
 }
 
@@ -74,6 +79,9 @@ type Options struct {
 	Conns *tunnel.ConnManager
 	// Clusters reaches the workspaces the add-on is bound in.
 	Clusters Clusters
+	// Reviewer asks kcp what a caller may do. Unset, it asks through
+	// Clusters.
+	Reviewer *virtualworkspace.Reviewer
 	// HubExternalURL is kcp's public address.
 	HubExternalURL string
 	// AllowUnverifiedSSHHostKey opens SSH sessions to edges with no known
@@ -84,60 +92,64 @@ type Options struct {
 
 // New builds the server of the verbs.
 func New(opts Options) *Server {
+	reviewer := opts.Reviewer
+	if reviewer == nil {
+		reviewer = virtualworkspace.NewReviewer(virtualworkspace.ReviewsFromClusters(opts.Clusters))
+	}
 	return &Server{
 		conns:                     opts.Conns,
 		clusters:                  opts.Clusters,
+		reviewer:                  reviewer,
 		hubExternalURL:            opts.HubExternalURL,
 		allowUnverifiedSSHHostKey: opts.AllowUnverifiedSSHHostKey,
-		reviews:                   newReviews(),
 		logger:                    klog.Background().WithName("edges"),
 	}
 }
 
+// VirtualWorkspace is the edges API as kcp forwards it: the verbs and the
+// workspace's mcp resource. ready reports whether the add-on can serve; nil
+// is always ready.
+func (p *Server) VirtualWorkspace(ready func() error) rootapiserver.NamedVirtualWorkspace {
+	return virtualworkspace.Workspaces(Name, p.Handler(), virtualworkspace.WorkspacesOptions{
+		Group:     edgesv1alpha1.GroupName,
+		Resources: Resources(),
+		Reviewer:  p.reviewer,
+		Ready:     ready,
+	})
+}
+
 // Handler serves every verb of the edges API, and its workspace resource, as
-// kcp forwards them:
-//
-//	/clusters/{clusterID}/apis/edges.railgrid.ai/v1alpha1/{resource}/{name}/{verb}[/{tail}]
-//	/clusters/{clusterID}/apis/edges.railgrid.ai/v1alpha1/mcp
-//
-// Who is asking and whether they may is decided here, by asking kcp (see
-// auth.go). After that the add-on acts as itself.
+// the add-on's server hands them on. After the gate the add-on acts as
+// itself.
 func (p *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		req, err := Parse(r, edgesv1alpha1.GroupName, edgesv1alpha1.Version)
-		if err != nil {
-			WriteError(w, err)
+		req, ok := virtualworkspace.RequestFrom(r.Context())
+		caller, signedIn := virtualworkspace.CallerFrom(r.Context())
+		if !ok || !signedIn || req.Version != edgesv1alpha1.Version {
+			http.NotFound(w, r)
 			return
 		}
 		if req.IsResource() {
-			p.serveResource(w, r, req)
+			p.serveResource(w, r, req, caller)
 			return
 		}
-		// A verb the add-on does not serve is a 404 before anything else
-		// happens, so it cannot be used to probe whether an object exists.
+		// A verb the add-on does not serve is a 404 whoever asks.
 		if !Serves(req.Resource, req.Verb) {
-			http.Error(w, "not found", http.StatusNotFound)
+			http.NotFound(w, r)
 			return
 		}
 
-		verb := kubeVerb(r)
-		reader, workspace, err := p.workspace(r.Context(), req.ClusterID)
-		if err != nil {
-			WriteError(w, err)
-			return
-		}
-		caller, err := p.authenticate(r, workspace, req.ClusterID)
+		reader, _, err := p.workspace(r.Context(), req.Cluster)
 		if err == nil {
-			err = p.authorize(r.Context(), reader, workspace, caller, verb, req)
+			err = edgeFor(r.Context(), reader, req)
 		}
 		if err != nil {
 			p.logger.Error(err, "verb refused",
-				"cluster", req.ClusterID, "resource", req.Resource, "name", req.Name, "verb", req.Verb)
+				"cluster", req.Cluster, "resource", req.Resource, "name", req.Name, "verb", req.Verb)
 			WriteError(w, err)
 			return
 		}
 		r.Header.Del(hopsHeader)
-		r = r.WithContext(genericapirequest.WithUser(r.Context(), caller))
 
 		// This verb answers here, before any tunnel lookup: it acts on the
 		// object, not through the tunnel, and has to work while the edge is
@@ -148,10 +160,10 @@ func (p *Server) Handler() http.Handler {
 		}
 
 		// Look up the dialer registered by the agent-ingress handler.
-		key := tunnel.EdgeConnKey(req.Resource, req.ClusterID, req.Name)
+		key := tunnel.EdgeConnKey(req.Resource, req.Cluster, req.Name)
 		dialer, found := p.conns.Load(key)
 		if !found {
-			p.logger.Info("no active tunnel found for edge", "cluster", req.ClusterID, "name", req.Name)
+			p.logger.Info("no active tunnel found for edge", "cluster", req.Cluster, "name", req.Name)
 			http.Error(w, "upstream unavailable", http.StatusBadGateway)
 			return
 		}
@@ -164,36 +176,25 @@ func (p *Server) Handler() http.Handler {
 			// who the session's audit line names.
 			p.serveSSH(r.Context(), w, r, key, dialer, caller.GetName())
 		default:
-			http.Error(w, "not found", http.StatusNotFound)
+			http.NotFound(w, r)
 		}
 	})
 }
 
-// serveResource serves a resource of the workspace: the same gate as a verb,
-// on the resource itself rather than on an object of it, then the MCP
-// endpoint.
-func (p *Server) serveResource(w http.ResponseWriter, r *http.Request, req Request) {
+// serveResource serves a resource of the workspace: the MCP endpoint.
+func (p *Server) serveResource(w http.ResponseWriter, r *http.Request, req Request, caller user.Info) {
 	if !ServesResource(req.Resource) {
-		http.Error(w, "not found", http.StatusNotFound)
+		http.NotFound(w, r)
 		return
 	}
-	reader, workspace, err := p.workspace(r.Context(), req.ClusterID)
+	reader, workspace, err := p.workspace(r.Context(), req.Cluster)
 	if err != nil {
-		WriteError(w, err)
-		return
-	}
-	caller, err := p.authenticate(r, workspace, req.ClusterID)
-	if err == nil {
-		err = p.authorizeResource(r.Context(), workspace, caller, kubeVerb(r), req)
-	}
-	if err != nil {
-		p.logger.Error(err, "resource refused", "cluster", req.ClusterID, "resource", req.Resource)
+		p.logger.Error(err, "resource refused", "cluster", req.Cluster, "resource", req.Resource)
 		WriteError(w, err)
 		return
 	}
 	r.Header.Del(hopsHeader)
-	r = r.WithContext(genericapirequest.WithUser(r.Context(), caller))
-	p.serveMCP(w, r, req.ClusterID, caller, reader, workspace)
+	p.serveMCP(w, r, req.Cluster, caller, reader, workspace)
 }
 
 // workspace is the workspace a verb is in: reader reads it directly, and

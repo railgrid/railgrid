@@ -161,7 +161,7 @@ func (v *workspaceView) edges(ctx context.Context) ([]edgeSummary, error) {
 			return nil, fmt.Errorf("listing %s: %w", kind.GVR.Resource, err)
 		}
 		for _, edge := range items {
-			ok, err := v.server.mayGetEdge(ctx, v.workspace, v.cluster, v.caller, kind, edge.GetName())
+			ok, err := v.server.mayGetEdge(ctx, v.cluster, v.caller, kind, edge.GetName())
 			if err != nil {
 				return nil, err
 			}
@@ -276,7 +276,7 @@ func (v *workspaceView) kubeTargets(ctx context.Context) ([]string, error) {
 		if edge.GetDeletionTimestamp() != nil || !v.server.conns.HasConnection(tunnel.EdgeConnKey(kubernetesClusterResource, v.cluster, edge.GetName())) {
 			continue
 		}
-		ok, err := v.server.mayUseVerb(ctx, v.workspace, v.cluster, v.caller, kind, edge.GetName(), VerbK8s)
+		ok, err := v.server.mayUseVerb(ctx, v.cluster, v.caller, kind, edge.GetName(), VerbK8s)
 		if err != nil {
 			return nil, err
 		}
@@ -435,7 +435,7 @@ func (p *edgeProvider) GetDerivedKubernetes(ctx context.Context, name string) (*
 		return nil, fmt.Errorf("edge %q is not a connected Kubernetes cluster you may use; list_edges shows which are", name)
 	}
 	kind, _ := edgesv1alpha1.ConnectableFor(kubernetesClusterResource)
-	ok, err := p.view.server.mayUseVerb(ctx, p.view.workspace, p.view.cluster, p.view.caller, kind, name, VerbK8s)
+	ok, err := p.view.server.mayUseVerb(ctx, p.view.cluster, p.view.caller, kind, name, VerbK8s)
 	if err != nil {
 		return nil, err
 	}

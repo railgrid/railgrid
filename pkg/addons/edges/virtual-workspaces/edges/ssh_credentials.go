@@ -81,13 +81,13 @@ func (p *Server) serveSSHCredentials(w http.ResponseWriter, r *http.Request, req
 	var credentials *edgesv1alpha1.SSHCredentials
 	if body.Password != "" || len(body.PrivateKey) > 0 {
 		var err error
-		if credentials, err = p.storeSSHCredentials(ctx, req.ClusterID, req.Name, body); err != nil {
-			p.logger.Error(err, "ssh-credentials: storing the secret", "cluster", req.ClusterID, "edge", req.Name)
+		if credentials, err = p.storeSSHCredentials(ctx, req.Cluster, req.Name, body); err != nil {
+			p.logger.Error(err, "ssh-credentials: storing the secret", "cluster", req.Cluster, "edge", req.Name)
 			http.Error(w, "could not store the credentials", http.StatusServiceUnavailable)
 			return
 		}
 	}
-	err := p.updateLinuxServerStatus(ctx, req.ClusterID, req.Name, func(status *edgesv1alpha1.LinuxServerStatus) {
+	err := p.updateLinuxServerStatus(ctx, req.Cluster, req.Name, func(status *edgesv1alpha1.LinuxServerStatus) {
 		if credentials != nil {
 			status.SSHCredentials = credentials
 		}
@@ -96,7 +96,7 @@ func (p *Server) serveSSHCredentials(w http.ResponseWriter, r *http.Request, req
 		}
 	})
 	if err != nil {
-		p.logger.Error(err, "ssh-credentials: recording them on the edge", "cluster", req.ClusterID, "edge", req.Name)
+		p.logger.Error(err, "ssh-credentials: recording them on the edge", "cluster", req.Cluster, "edge", req.Name)
 		http.Error(w, "could not record the credentials", http.StatusServiceUnavailable)
 		return
 	}
