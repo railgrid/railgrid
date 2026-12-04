@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type { AuthMode, HealthzResponse, StoredAuth } from '@/auth/types'
-import { loadAuth, saveAuth, clearAuth, parseClusterName, authSessionRevision, assertAuthSession } from '@/auth/token'
+import { loadAuth, saveAuth, clearAuth, parseClusterName, authSessionRevision, assertAuthSession, authBrowserSessionID } from '@/auth/token'
 import { authFetch, getBearerToken, resetSessionExpired } from '@/auth/session'
 import { bootstrapBrowserSession, fetchHealthz, loginWithToken } from '@/lib/api'
 import { STORAGE_KEYS } from '@/lib/constants'
@@ -16,6 +16,7 @@ export interface SelfIdentity {
 
 export const useAuthStore = defineStore('auth', () => {
   const stored = loadAuth()
+  const browserSessionID = ref(authBrowserSessionID(stored))
   const token = ref<string | null>(stored?.idToken ?? null)
   const user = ref<{ email: string; userId: string } | null>(
     stored ? { email: stored.email, userId: stored.userId } : null,
@@ -32,6 +33,14 @@ export const useAuthStore = defineStore('auth', () => {
   let initializationPromise: Promise<void> | null = null
 
   const isAuthenticated = computed(() => !!token.value && !!clusterName.value)
+
+  function isBrowserSessionCurrent(expected: string | undefined): boolean {
+    return expected === browserSessionID.value && expected === authBrowserSessionID()
+  }
+
+  function assertBrowserSession(): void {
+    if (!isBrowserSessionCurrent(browserSessionID.value)) throw new DOMException('The account has changed', 'AbortError')
+  }
 
   // memberId is what someone types to add this user to an organization or
   // workspace: the email, or the RBAC identity when there is none (static
@@ -95,7 +104,9 @@ export const useAuthStore = defineStore('auth', () => {
       if (token.value) {
         const revision = authSessionRevision()
         try {
+          assertBrowserSession()
           const valid = await getBearerToken()
+          assertBrowserSession()
           if (valid) {
             // getBearerToken refreshes an expired token into localStorage
             // only; mirror it into the reactive ref so everything reading
@@ -107,6 +118,7 @@ export const useAuthStore = defineStore('auth', () => {
             await bootstrapBrowserSession(valid)
             // A logout or new login may have replaced this session in flight.
             assertAuthSession(revision)
+            assertBrowserSession()
             browserSessionReady.value = true
           }
         } catch {
@@ -142,7 +154,7 @@ export const useAuthStore = defineStore('auth', () => {
         userId: resp.userId ?? '',
         clusterName: cluster,
       }
-      saveAuth(auth)
+      browserSessionID.value = saveAuth(auth)
       token.value = auth.idToken
       user.value = { email: auth.email, userId: auth.userId }
       self.value = null
@@ -158,7 +170,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function loginFromOIDCResponse(auth: StoredAuth) {
-    saveAuth(auth)
+    browserSessionID.value = saveAuth(auth)
     token.value = auth.idToken
     user.value = { email: auth.email, userId: auth.userId }
     self.value = null
@@ -168,6 +180,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function getValidToken(): Promise<string> {
+    assertBrowserSession()
     const revision = authSessionRevision()
     // Shared load/refresh core (also used by REST authFetch). It fires
     // SESSION_EXPIRED_EVENT itself when an expired token can't be
@@ -175,6 +188,7 @@ export const useAuthStore = defineStore('auth', () => {
     // state and throw so in-flight callers stop.
     const valid = await getBearerToken()
     assertAuthSession(revision)
+    assertBrowserSession()
     if (valid) {
       token.value = valid
       return valid
@@ -192,6 +206,7 @@ export const useAuthStore = defineStore('auth', () => {
       /* local logout must still complete when the hub is unavailable */
     })
     clearAuth()
+    browserSessionID.value = undefined
     token.value = null
     user.value = null
     self.value = null
@@ -211,7 +226,7 @@ export const useAuthStore = defineStore('auth', () => {
   // workspace → clusterName once fetchWorkspaces resolves, keeping
   // both sides consistent.
   function setClusterName(name: string | null) {
-    if (clusterName.value === name) return
+    if (clusterName.value === name || !isBrowserSessionCurrent(browserSessionID.value)) return
     clusterName.value = name
     try {
       const raw = localStorage.getItem(STORAGE_KEYS.auth)
@@ -237,6 +252,8 @@ export const useAuthStore = defineStore('auth', () => {
     authMode,
     healthz,
     browserSessionReady,
+    browserSessionID,
+    isBrowserSessionCurrent,
     loading,
     error,
     initialized,

@@ -2133,6 +2133,12 @@ func TestDeleteOrgMembership_CascadeFlagReadsQueryParam(t *testing.T) {
 func TestPatchOrgMembershipRole(t *testing.T) {
 	mgr, ops, _ := newTestManager(t, &tenancyv1alpha1.Organization{ObjectMeta: metav1.ObjectMeta{Name: "org-a"}})
 	_ = ops.EnsureOrgMembership(context.Background(), "org-a", "bob", "member")
+	seedObject(t, mgr.client, &tenancyv1alpha1.UserMembershipIndex{
+		ObjectMeta: metav1.ObjectMeta{Name: "bob"},
+		Spec: tenancyv1alpha1.UserMembershipIndexSpec{Entries: []tenancyv1alpha1.MembershipIndexEntry{{
+			OrgUUID: "org-a", Role: "member", AccessGeneration: "before-promotion",
+		}}},
+	})
 	srv := newTestServer(t, mgr, adminTC("alice", "org-a", ""))
 	defer srv.Close()
 
@@ -2146,6 +2152,81 @@ func TestPatchOrgMembershipRole(t *testing.T) {
 	}
 	if ops.orgMemberships["org-a"]["bob"] != "admin" {
 		t.Errorf("CR not patched: %v", ops.orgMemberships)
+	}
+	idx, err := mgr.client.UserMembershipIndices().Get(context.Background(), "bob", metav1.GetOptions{})
+	if err != nil || len(idx.Spec.Entries) != 1 || idx.Spec.Entries[0].AccessGeneration == "" || idx.Spec.Entries[0].AccessGeneration == "before-promotion" {
+		t.Errorf("org role transition did not rotate access generation: %#v, %v", idx, err)
+	}
+}
+
+func TestUMIAccessGenerationMetadataChangesRoleChangesAndRejoin(t *testing.T) {
+	mgr, _, _ := newTestManager(t)
+	ctx := context.Background()
+	getGeneration := func(org, workspace string) string {
+		t.Helper()
+		idx, err := mgr.client.UserMembershipIndices().Get(ctx, "alice", metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("get UMI: %v", err)
+		}
+		for _, entry := range idx.Spec.Entries {
+			if entry.OrgUUID == org && entry.WorkspaceUUID == workspace {
+				return entry.AccessGeneration
+			}
+		}
+		t.Fatalf("UMI row %s/%s missing: %#v", org, workspace, idx.Spec.Entries)
+		return ""
+	}
+	assertUUID := func(generation string) {
+		t.Helper()
+		if generation == "" {
+			t.Fatal("access generation is empty")
+		}
+		if _, err := uuid.Parse(generation); err != nil {
+			t.Fatalf("access generation %q is not a UUID: %v", generation, err)
+		}
+	}
+
+	if err := mgr.upsertUMIEntry(ctx, "alice", tenancyv1alpha1.MembershipIndexEntry{OrgUUID: "org-a", Role: "member", OrgDisplayName: "A"}); err != nil {
+		t.Fatalf("insert org row: %v", err)
+	}
+	orgGeneration := getGeneration("org-a", "")
+	assertUUID(orgGeneration)
+	if err := mgr.upsertUMIEntry(ctx, "alice", tenancyv1alpha1.MembershipIndexEntry{OrgUUID: "org-a", Role: "member", OrgDisplayName: "Renamed"}); err != nil {
+		t.Fatalf("update org metadata: %v", err)
+	}
+	if got := getGeneration("org-a", ""); got != orgGeneration {
+		t.Fatalf("metadata update changed org generation: %q → %q", orgGeneration, got)
+	}
+	if err := mgr.upsertUMIEntry(ctx, "alice", tenancyv1alpha1.MembershipIndexEntry{OrgUUID: "org-a", Role: "admin", OrgDisplayName: "Renamed"}); err != nil {
+		t.Fatalf("promote org row: %v", err)
+	}
+	orgPromoted := getGeneration("org-a", "")
+	assertUUID(orgPromoted)
+	if orgPromoted == orgGeneration {
+		t.Fatal("org role promotion preserved the previous generation")
+	}
+
+	if err := mgr.upsertUMIEntry(ctx, "alice", tenancyv1alpha1.MembershipIndexEntry{OrgUUID: "org-a", WorkspaceUUID: "ws-a", Role: "member"}); err != nil {
+		t.Fatalf("insert workspace row: %v", err)
+	}
+	workspaceGeneration := getGeneration("org-a", "ws-a")
+	assertUUID(workspaceGeneration)
+	if err := mgr.upsertUMIEntry(ctx, "alice", tenancyv1alpha1.MembershipIndexEntry{OrgUUID: "org-a", WorkspaceUUID: "ws-a", Role: "admin"}); err != nil {
+		t.Fatalf("change workspace role: %v", err)
+	}
+	if got := getGeneration("org-a", "ws-a"); got != workspaceGeneration {
+		t.Fatalf("direct workspace role change changed generation: %q → %q", workspaceGeneration, got)
+	}
+	if err := mgr.removeUMIEntry(ctx, "alice", "org-a", "ws-a"); err != nil {
+		t.Fatalf("remove workspace row: %v", err)
+	}
+	if err := mgr.upsertUMIEntry(ctx, "alice", tenancyv1alpha1.MembershipIndexEntry{OrgUUID: "org-a", WorkspaceUUID: "ws-a", Role: "member"}); err != nil {
+		t.Fatalf("rejoin workspace: %v", err)
+	}
+	workspaceRejoined := getGeneration("org-a", "ws-a")
+	assertUUID(workspaceRejoined)
+	if workspaceRejoined == workspaceGeneration {
+		t.Fatal("rejoined workspace row reused its previous generation")
 	}
 }
 

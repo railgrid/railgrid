@@ -862,10 +862,18 @@ func (r *Reconciler) syncUserMembershipIndex(ctx context.Context, user *tenancyv
 		idx := indexOfEntry(index.Spec.Entries, want.OrgUUID, want.WorkspaceUUID)
 		switch {
 		case idx < 0:
+			want.AccessGeneration = uuid.NewString()
 			index.Spec.Entries = append(index.Spec.Entries, want)
 			mutated = true
 		default:
+			previous := index.Spec.Entries[idx]
 			want.SoftDeletedAt = index.Spec.Entries[idx].SoftDeletedAt
+			want.AccessGeneration = previous.AccessGeneration
+			if want.WorkspaceUUID == "" && previous.Role != want.Role {
+				// An org-role transition changes the implicit role in every
+				// child Workspace. Direct workspace rows keep their own epoch.
+				want.AccessGeneration = uuid.NewString()
+			}
 			if !entriesEqual(index.Spec.Entries[idx], want) {
 				index.Spec.Entries[idx] = want
 				mutated = true
@@ -928,6 +936,7 @@ func entriesEqual(a, b tenancyv1alpha1.MembershipIndexEntry) bool {
 		a.WorkspaceUUID == b.WorkspaceUUID &&
 		a.WorkspaceDisplayName == b.WorkspaceDisplayName &&
 		a.Role == b.Role &&
+		a.AccessGeneration == b.AccessGeneration &&
 		a.Personal == b.Personal
 }
 

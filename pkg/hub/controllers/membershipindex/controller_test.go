@@ -109,6 +109,9 @@ func TestHealsWorkspaceRowWithoutOrgRow(t *testing.T) {
 	if orgRow.Role != tenancyv1alpha1.MembershipRoleMember || orgRow.OrgDisplayName != "A" || !orgRow.Personal {
 		t.Errorf("healed row fields: %#v", orgRow)
 	}
+	if orgRow.AccessGeneration == "" {
+		t.Errorf("healed org row has no access generation: %#v", orgRow)
+	}
 }
 
 // A consistent index is left alone — no Membership writes, no update.
@@ -120,8 +123,8 @@ func TestConsistentIndexUntouched(t *testing.T) {
 	idx := &tenancyv1alpha1.UserMembershipIndex{
 		ObjectMeta: metav1.ObjectMeta{Name: "user-bob"},
 		Spec: tenancyv1alpha1.UserMembershipIndexSpec{Entries: []tenancyv1alpha1.MembershipIndexEntry{
-			{OrgUUID: "org-a", Role: "admin"},
-			{OrgUUID: "org-a", WorkspaceUUID: "ws-1", Role: "member"},
+			{OrgUUID: "org-a", Role: "admin", AccessGeneration: "org-generation"},
+			{OrgUUID: "org-a", WorkspaceUUID: "ws-1", Role: "member", AccessGeneration: "workspace-generation"},
 		}},
 	}
 	r, e, c := newTestReconciler(t, org, idx)
@@ -133,6 +136,14 @@ func TestConsistentIndexUntouched(t *testing.T) {
 	}
 	if got := len(getIndex(t, c, "user-bob").Spec.Entries); got != 2 {
 		t.Errorf("entries changed: %d, want 2", got)
+	}
+	for _, entry := range getIndex(t, c, "user-bob").Spec.Entries {
+		if entry.WorkspaceUUID == "" && entry.AccessGeneration != "org-generation" {
+			t.Errorf("org-row generation changed: %q", entry.AccessGeneration)
+		}
+		if entry.WorkspaceUUID == "ws-1" && entry.AccessGeneration != "workspace-generation" {
+			t.Errorf("workspace-row generation changed: %q", entry.AccessGeneration)
+		}
 	}
 }
 

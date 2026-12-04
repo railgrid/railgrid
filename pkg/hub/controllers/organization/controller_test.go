@@ -389,6 +389,9 @@ func TestReconciler_CreatesPersonalOrgForNewUser(t *testing.T) {
 	if orgEntry.OrgFirstAdmin != "alice" || orgEntry.Role != tenancyv1alpha1.MembershipRoleAdmin || !orgEntry.Personal {
 		t.Errorf("org entry meta: %#v", orgEntry)
 	}
+	if orgEntry.AccessGeneration == "" {
+		t.Errorf("org-scope entry has no access generation: %#v", orgEntry)
+	}
 
 	// Workspace-scope entry has WorkspaceUUID=wsUUID + displayName="default".
 	wsEntryIdx := indexOfEntry(index.Spec.Entries, org.Name, wsUUID)
@@ -401,6 +404,9 @@ func TestReconciler_CreatesPersonalOrgForNewUser(t *testing.T) {
 	}
 	if wsEntry.Role != tenancyv1alpha1.MembershipRoleAdmin {
 		t.Errorf("workspace entry role: got %q, want admin", wsEntry.Role)
+	}
+	if wsEntry.AccessGeneration == "" || wsEntry.AccessGeneration == orgEntry.AccessGeneration {
+		t.Errorf("workspace-scope entry access generation = %q, want its own nonempty generation", wsEntry.AccessGeneration)
 	}
 }
 
@@ -430,6 +436,40 @@ func TestReconciler_Idempotent(t *testing.T) {
 	}
 	if len(orgs.Items) != 1 {
 		t.Errorf("expected exactly one Organization after two reconciles, got %d", len(orgs.Items))
+	}
+}
+
+func TestMembershipIndexSyncRotatesOrgRoleAndPreservesWorkspaceRoleGeneration(t *testing.T) {
+	scheme := newTestScheme(t)
+	user := newUser("alice", "Alice")
+	org := &tenancyv1alpha1.Organization{
+		ObjectMeta: metav1.ObjectMeta{Name: "org-a"},
+		Spec:       tenancyv1alpha1.OrganizationSpec{DisplayName: "Alice", Personal: true},
+	}
+	index := &tenancyv1alpha1.UserMembershipIndex{
+		ObjectMeta: metav1.ObjectMeta{Name: user.Name},
+		Spec: tenancyv1alpha1.UserMembershipIndexSpec{Entries: []tenancyv1alpha1.MembershipIndexEntry{
+			{OrgUUID: org.Name, Role: tenancyv1alpha1.MembershipRoleMember, AccessGeneration: "org-old"},
+			{OrgUUID: org.Name, WorkspaceUUID: "ws-a", Role: tenancyv1alpha1.MembershipRoleMember, AccessGeneration: "workspace-old"},
+		}},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(user, org, index).Build()
+	r := &Reconciler{client: c}
+
+	if err := r.syncUserMembershipIndex(context.Background(), user, org, "ws-a"); err != nil {
+		t.Fatalf("syncUserMembershipIndex: %v", err)
+	}
+	var got tenancyv1alpha1.UserMembershipIndex
+	if err := c.Get(context.Background(), types.NamespacedName{Name: user.Name}, &got); err != nil {
+		t.Fatalf("get index: %v", err)
+	}
+	orgRow := got.Spec.Entries[indexOfEntry(got.Spec.Entries, org.Name, "")]
+	workspaceRow := got.Spec.Entries[indexOfEntry(got.Spec.Entries, org.Name, "ws-a")]
+	if orgRow.Role != tenancyv1alpha1.MembershipRoleAdmin || orgRow.AccessGeneration == "" || orgRow.AccessGeneration == "org-old" {
+		t.Errorf("org row after role promotion: %#v", orgRow)
+	}
+	if workspaceRow.Role != tenancyv1alpha1.MembershipRoleAdmin || workspaceRow.AccessGeneration != "workspace-old" {
+		t.Errorf("workspace row should preserve its generation: %#v", workspaceRow)
 	}
 }
 

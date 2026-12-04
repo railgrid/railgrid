@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,6 +29,8 @@ import (
 	"github.com/railgrid/provider-sdk/dataplane"
 	"github.com/railgrid/provider-sdk/tenantaccess"
 
+	providersv1alpha1 "github.com/railgrid/railgrid/apis/providers/v1alpha1"
+	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/apiurl"
 	"github.com/railgrid/railgrid/pkg/browsersession"
 	"github.com/railgrid/railgrid/pkg/hub/actionproof"
@@ -36,7 +39,10 @@ import (
 	"github.com/railgrid/railgrid/pkg/hub/tenant"
 )
 
-var errAppAccessRuntimeAbsent = errors.New("project has no persisted runtime binding")
+var (
+	errAppAccessRuntimeAbsent                = errors.New("project has no persisted runtime binding")
+	errDocumentsPageAccessFeatureNotDeclared = errors.New("Documents page-access proof feature is not declared")
+)
 
 // providerActionProofBridge authenticates a person at the hub front door and
 // passes only a narrow, expiring proof through kcp. The person's bearer remains
@@ -50,6 +56,7 @@ type providerActionProofBridge struct {
 	clients      func(string) (dynamic.Interface, error)
 	caller       func(context.Context, *http.Request, string) (authnv1.UserInfo, error)
 	authenticate func(context.Context, *http.Request, actionproof.Claims) error
+	mentionUser  func(context.Context, string) (*tenancyv1alpha1.User, error)
 }
 
 func newProviderActionProofBridge(config *rest.Config, keys serviceaccounts.ProofKeySource, registry *providers.Registry, identify func(*http.Request) (browsersession.Identity, error), memberships tenant.MembershipLookup) *providerActionProofBridge {
@@ -112,27 +119,93 @@ func newProviderActionProofBridge(config *rest.Config, keys serviceaccounts.Proo
 func (b *providerActionProofBridge) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = r.Clone(r.Context())
+		pageAccessHint := len(r.Header.Values(actionproof.DocumentsPageAccessRequestHeader)) == 1 &&
+			r.Header.Get(actionproof.DocumentsPageAccessRequestHeader) == "1"
+		r.Header.Del(actionproof.DocumentsPageAccessRequestHeader)
 		r.Header.Del(actionproof.Header)
 		route, err := dataplane.ParseSubresourceRequest(r)
-		if err != nil || route.Group != "ai.railgrid.ai" || route.APIVersion != "v1alpha1" || (route.Resource != "projects" && route.Resource != "sessions") {
+		if err != nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		provider := "app-studio"
+		var mentionAccounts []actionproof.MentionAccount
+		var pageGrant *actionproof.PageGrantIntent
+		pageAccess := false
+		optionalPageAccess := false
+		if actionproof.DocumentsMentionAction(route.Group, route.APIVersion, route.Resource, route.Verb, r.Method) && route.Tail == "" && route.Component == "" {
+			provider = "documents"
+			if route.Verb == "comment" || route.Verb == "reply" {
+				mentionAccounts = actionProofMentionAccounts(r)
+				if len(mentionAccounts) == 0 {
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+		} else if actionproof.DocumentsPageAccessAction(route.Group, route.APIVersion, route.Resource, route.Name, route.Verb, r.Method) && route.Tail == "" && route.Component == "" {
+			provider = "documents"
+			optionalPageAccess = actionproof.DocumentsOptionalPageAccessAction(route.Group, route.APIVersion, route.Resource, route.Name, route.Verb, r.Method)
+			if !optionalPageAccess || pageAccessHint {
+				pageAccess = true
+			}
+			if !pageAccess {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if !b.documentsPageAccessConfigured() {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if route.Verb == "set-page-grant" {
+				pageGrant, err = actionProofPageGrant(r)
+				if err != nil {
+					writeDiscoveryError(w, http.StatusBadRequest, "invalid_page_grant_intent", "The page grant request is invalid.")
+					return
+				}
+			}
+		} else if route.Group != "ai.railgrid.ai" || route.APIVersion != "v1alpha1" || (route.Resource != "projects" && route.Resource != "sessions") {
 			next.ServeHTTP(w, r)
 			return
 		}
 		person, err := b.identify(r)
 		if err != nil {
+			if pageAccess && !optionalPageAccess {
+				writeDiscoveryError(w, http.StatusForbidden, "caller_context_denied", "The caller's access to this Documents operation could not be verified.")
+				return
+			}
 			// ServiceAccounts keep their native kcp path, without acquiring a
 			// person's identity or any additional hub privileges.
 			next.ServeHTTP(w, r)
 			return
 		}
-		claims, err := b.claims(r, route, person)
+		claims, err := b.claims(r, route, person, provider, mentionAccounts, pageGrant)
 		if err != nil {
-			writeDiscoveryError(w, http.StatusForbidden, "caller_context_denied", "The caller's access to this App Studio operation could not be verified.")
+			if pageAccess && (optionalPageAccess || errors.Is(err, errDocumentsPageAccessFeatureNotDeclared)) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if provider == "documents" && (!pageAccess || optionalPageAccess) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			message := "The caller's access to this App Studio operation could not be verified."
+			if pageAccess && !optionalPageAccess {
+				message = "The caller's access to this Documents operation could not be verified."
+			}
+			writeDiscoveryError(w, http.StatusForbidden, "caller_context_denied", message)
 			return
 		}
 		proof, err := actionproof.Sign(r.Context(), b.keys, claims, time.Now())
 		if err != nil {
-			writeDiscoveryError(w, http.StatusServiceUnavailable, "caller_context_unavailable", "The hub could not establish a caller context. Retry the operation.")
+			if provider == "documents" && (!pageAccess || optionalPageAccess) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			message := "The hub could not establish a caller context. Retry the operation."
+			if pageAccess && !optionalPageAccess {
+				message = "The hub could not establish a Documents caller context. Retry the operation."
+			}
+			writeDiscoveryError(w, http.StatusServiceUnavailable, "caller_context_unavailable", message)
 			return
 		}
 		r.Header.Set(actionproof.Header, proof)
@@ -140,10 +213,10 @@ func (b *providerActionProofBridge) wrap(next http.Handler) http.Handler {
 	})
 }
 
-func (b *providerActionProofBridge) claims(r *http.Request, route dataplane.SubresourceRequest, person browsersession.Identity) (actionproof.Claims, error) {
+func (b *providerActionProofBridge) claims(r *http.Request, route dataplane.SubresourceRequest, person browsersession.Identity, provider string, mentionAccounts []actionproof.MentionAccount, pageGrant *actionproof.PageGrantIntent) (actionproof.Claims, error) {
 	claims := actionproof.Claims{UserID: person.UserID, RBACIdentity: person.RBACIdentity,
-		ClusterID: route.ClusterID, Provider: "app-studio", Group: route.Group, Version: route.APIVersion,
-		Resource: route.Resource, ParentName: route.Name, Verb: route.Verb, Method: r.Method}
+		ClusterID: route.ClusterID, Provider: provider, Group: route.Group, Version: route.APIVersion,
+		Resource: route.Resource, ParentName: route.Name, Verb: route.Verb, Method: r.Method, MentionAccounts: mentionAccounts}
 	dyn, err := b.clients(route.ClusterID)
 	if err != nil {
 		return claims, err
@@ -155,20 +228,54 @@ func (b *providerActionProofBridge) claims(r *http.Request, route dataplane.Subr
 	claims.OrgUUID, claims.WorkspaceUUID, _ = tenantaccess.ParseTenantPath(path)
 	entry, err := resolveProviderBoundCopy(r.Context(), dyn, b.registry, path, route.ClusterID, claims.Provider)
 	if err != nil || entry.Export == nil {
-		return claims, fmt.Errorf("app-studio provider is unavailable")
+		return claims, fmt.Errorf("action provider is unavailable")
 	}
 	claims.ProviderOrgUUID = entry.OrgUUID
-	declared := false
-	for _, resource := range entry.Export.Resources {
-		if resource.Name != route.Resource || resource.APIVersion != route.Group+"/"+route.APIVersion {
-			continue
+	pageAccessAction := provider == "documents" && actionproof.DocumentsPageAccessAction(route.Group, route.APIVersion, route.Resource, route.Name, route.Verb, r.Method)
+	if pageAccessAction {
+		if entry.WorkspaceCluster == "" {
+			return claims, fmt.Errorf("the Documents provider workspace is unavailable")
 		}
-		for _, verb := range resource.Verbs {
-			declared = declared || verb.Name == route.Verb
-		}
+		claims.ProviderWorkspaceCluster = entry.WorkspaceCluster
+	}
+	declared := providerDeclaresAction(entry.Export, route.Resource, route.Group+"/"+route.APIVersion, route.Verb)
+	if pageAccessAction && !declared {
+		return claims, errDocumentsPageAccessFeatureNotDeclared
+	}
+	if pageAccessAction && !documentsProviderDeclaresPageAccess(entry) {
+		return claims, errDocumentsPageAccessFeatureNotDeclared
 	}
 	if !declared {
-		return claims, fmt.Errorf("undeclared App Studio operation")
+		return claims, fmt.Errorf("undeclared provider operation")
+	}
+	if provider == "documents" {
+		mentionAction := actionproof.DocumentsMentionAction(route.Group, route.APIVersion, route.Resource, route.Verb, r.Method)
+		if !slices.ContainsFunc(entry.HubAccess, func(access providersv1alpha1.ProviderHubAccess) bool {
+			return access.Capability == providersv1alpha1.HubCapabilityMembershipsRead && access.Scope == providersv1alpha1.HubAccessScopeWorkspace
+		}) || b.mentionUser == nil {
+			return claims, errors.New("documents membership-read context is unavailable")
+		}
+		user, err := b.mentionUser(r.Context(), claims.UserID)
+		if err != nil || user == nil || user.Name != claims.UserID || !user.DeletionTimestamp.IsZero() || user.UID == "" || user.Spec.RBACIdentity != claims.RBACIdentity {
+			return claims, fmt.Errorf("the authenticated account could not be pinned")
+		}
+		if mentionAction {
+			claims.MentionActorUID = string(user.UID)
+		}
+		if pageAccessAction {
+			claims.PageAccessActorUID = string(user.UID)
+			generation, err := tenant.ResolveWorkspaceMembershipGeneration(r.Context(), b.memberships, claims.UserID, claims.OrgUUID, claims.WorkspaceUUID)
+			if err != nil || generation == "" {
+				return claims, fmt.Errorf("the authenticated account has no current membership generation")
+			}
+			claims.ActorMembershipGeneration = generation
+			claims.Grant = pageGrant
+			if pageGrant != nil && pageGrant.Operation == "grant" {
+				if err := b.validatePageGrantTarget(r.Context(), claims, pageGrant); err != nil {
+					return claims, err
+				}
+			}
+		}
 	}
 	if r.Method == http.MethodPost && route.Resource == "projects" && route.Tail == "" &&
 		(route.Verb == "publishing-grants" || route.Verb == "preview-grants") {
@@ -207,8 +314,18 @@ func (b *providerActionProofBridge) claims(r *http.Request, route dataplane.Subr
 	for key, value := range identity.Extra {
 		claims.Extra[key] = []string(value)
 	}
-	if err := b.validateScope(r.Context(), claims); err != nil {
+	uid, err := b.validateActionScope(r.Context(), claims)
+	if err != nil {
 		return claims, err
+	}
+	if provider == "documents" && actionproof.DocumentsMentionAction(route.Group, route.APIVersion, route.Resource, route.Verb, r.Method) {
+		claims.MentionParentUID = uid
+	}
+	if provider == "documents" && actionproof.DocumentsPageAccessAction(route.Group, route.APIVersion, route.Resource, route.Name, route.Verb, r.Method) {
+		claims.ParentUID = uid
+		if claims.Grant != nil && claims.Grant.DocumentUID != uid {
+			return claims, fmt.Errorf("the grant target does not match the addressed page")
+		}
 	}
 	return claims, nil
 }
@@ -547,37 +664,164 @@ func actionProofAppAuthGrant(r *http.Request) (string, string, error) {
 	return intent.User, intent.AppID, nil
 }
 
-func (b *providerActionProofBridge) validateScope(ctx context.Context, c actionproof.Claims) error {
-	if c.Provider != "app-studio" || c.Group != "ai.railgrid.ai" || c.Version != "v1alpha1" || (c.Resource != "projects" && c.Resource != "sessions") {
-		return fmt.Errorf("unsupported caller context")
+// actionProofPageGrant reads and restores the strict native action envelope so
+// the exact grant intent can be signed without changing what kcp forwards.
+func actionProofPageGrant(r *http.Request) (*actionproof.PageGrantIntent, error) {
+	if r == nil || r.Body == nil {
+		return nil, fmt.Errorf("page grant request is empty")
 	}
-	if _, err := tenant.ResolveWorkspaceContext(ctx, b.memberships, c.UserID, c.OrgUUID, c.WorkspaceUUID); err != nil {
-		return err
+	const maxPageGrantBodyBytes = 16 << 10
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxPageGrantBodyBytes+1))
+	_ = r.Body.Close()
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	if err != nil || len(body) > maxPageGrantBodyBytes {
+		return nil, fmt.Errorf("page grant request could not be read")
+	}
+	var envelope struct {
+		Input *struct {
+			DocumentUID string `json:"documentUID"`
+			Account     struct {
+				Account              string `json:"account"`
+				UID                  string `json:"uid"`
+				MembershipGeneration string `json:"membershipGeneration"`
+			} `json:"account"`
+			Operation       string `json:"operation"`
+			RequestID       string `json:"requestID"`
+			ExpectedVersion *int64 `json:"expectedVersion"`
+		} `json:"input"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&envelope) != nil || decoder.Decode(new(any)) != io.EOF || envelope.Input == nil || envelope.Input.ExpectedVersion == nil {
+		return nil, fmt.Errorf("page grant request is invalid")
+	}
+	input := envelope.Input
+	if input.DocumentUID == "" || input.DocumentUID != strings.TrimSpace(input.DocumentUID) || len(input.DocumentUID) > 128 ||
+		input.Account.Account == "" || input.Account.Account != strings.TrimSpace(input.Account.Account) ||
+		input.Account.UID == "" || input.Account.UID != strings.TrimSpace(input.Account.UID) ||
+		input.Account.MembershipGeneration == "" || input.Account.MembershipGeneration != strings.TrimSpace(input.Account.MembershipGeneration) ||
+		(input.Operation != "grant" && input.Operation != "revoke") ||
+		input.RequestID == "" || input.RequestID != strings.TrimSpace(input.RequestID) || len(input.RequestID) > 128 ||
+		*input.ExpectedVersion < 1 {
+		return nil, fmt.Errorf("page grant request is invalid")
+	}
+	return &actionproof.PageGrantIntent{
+		DocumentUID: input.DocumentUID,
+		Account: actionproof.MembershipAccount{
+			Account: input.Account.Account, UID: input.Account.UID,
+			MembershipGeneration: input.Account.MembershipGeneration,
+		},
+		Operation: input.Operation, RequestID: input.RequestID, ExpectedVersion: *input.ExpectedVersion,
+	}, nil
+}
+
+func (b *providerActionProofBridge) documentsPageAccessConfigured() bool {
+	if b == nil || b.registry == nil {
+		return false
+	}
+	for _, candidate := range b.registry.List() {
+		if candidate.Name == "documents" && documentsProviderDeclaresPageAccess(candidate) {
+			return true
+		}
+	}
+	return false
+}
+
+func documentsProviderDeclaresPageAccess(provider providers.Provider) bool {
+	if provider.Name != "documents" || provider.Export == nil {
+		return false
+	}
+	return providerDeclaresAction(provider.Export, "documents", "documents.railgrid.ai/v1alpha1", "page-grants")
+}
+
+func providerDeclaresAction(export *providersv1alpha1.ProviderExport, resource, apiVersion, verb string) bool {
+	if export == nil {
+		return false
+	}
+	for _, candidate := range export.Resources {
+		if candidate.Name != resource || candidate.APIVersion != apiVersion {
+			continue
+		}
+		for _, declared := range candidate.Verbs {
+			if declared.Name == verb {
+				return true
+			}
+		}
+		for _, declared := range candidate.Actions {
+			if declared.Name == verb {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (b *providerActionProofBridge) validatePageGrantTarget(ctx context.Context, claims actionproof.Claims, grant *actionproof.PageGrantIntent) error {
+	if b.mentionUser == nil || grant == nil {
+		return fmt.Errorf("the target account directory is unavailable")
+	}
+	user, err := b.mentionUser(ctx, grant.Account.Account)
+	if err != nil || user == nil || user.Name != grant.Account.Account || string(user.UID) != grant.Account.UID ||
+		!user.DeletionTimestamp.IsZero() {
+		return fmt.Errorf("the target account could not be pinned")
+	}
+	generation, err := tenant.ResolveWorkspaceMembershipGeneration(ctx, b.memberships,
+		grant.Account.Account, claims.OrgUUID, claims.WorkspaceUUID)
+	if err != nil || generation == "" || generation != grant.Account.MembershipGeneration {
+		return fmt.Errorf("the target account is not a current workspace member")
+	}
+	return nil
+}
+
+func (b *providerActionProofBridge) validateScope(ctx context.Context, c actionproof.Claims) error {
+	_, err := b.validateActionScope(ctx, c)
+	return err
+}
+
+func (b *providerActionProofBridge) validateActionScope(ctx context.Context, c actionproof.Claims) (string, error) {
+	appStudio := c.Provider == "app-studio" && c.Group == "ai.railgrid.ai" && c.Version == "v1alpha1" && (c.Resource == "projects" || c.Resource == "sessions")
+	documentsMention := c.Provider == "documents" && actionproof.DocumentsMentionAction(c.Group, c.Version, c.Resource, c.Verb, c.Method)
+	documentsPageAccess := c.Provider == "documents" && actionproof.DocumentsPageAccessAction(c.Group, c.Version, c.Resource, c.ParentName, c.Verb, c.Method)
+	documents := documentsMention || documentsPageAccess
+	if !appStudio && !documents {
+		return "", fmt.Errorf("unsupported caller context")
+	}
+	if documentsPageAccess {
+		generation, err := tenant.ResolveWorkspaceMembershipGeneration(ctx, b.memberships, c.UserID, c.OrgUUID, c.WorkspaceUUID)
+		if err != nil || generation == "" || generation != c.ActorMembershipGeneration {
+			return "", fmt.Errorf("the authenticated account membership changed")
+		}
+	} else if _, err := tenant.ResolveWorkspaceContext(ctx, b.memberships, c.UserID, c.OrgUUID, c.WorkspaceUUID); err != nil {
+		return "", err
 	}
 	dyn, err := b.clients(c.ClusterID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	path, err := tenantaccess.WorkspacePath(ctx, dyn)
 	if err != nil {
-		return err
+		return "", err
 	}
 	org, workspace, ok := tenantaccess.ParseTenantPath(path)
 	if !ok || org != c.OrgUUID || workspace != c.WorkspaceUUID {
-		return fmt.Errorf("workspace identity changed")
+		return "", fmt.Errorf("workspace identity changed")
 	}
 	entry, err := resolveProviderBoundCopy(ctx, dyn, b.registry, path, c.ClusterID, c.Provider)
 	if err != nil || entry.OrgUUID != c.ProviderOrgUUID {
-		return fmt.Errorf("provider identity changed")
+		return "", fmt.Errorf("provider identity changed")
+	}
+	if documentsPageAccess && (entry.WorkspaceCluster != c.ProviderWorkspaceCluster || !documentsProviderDeclaresPageAccess(entry) ||
+		!providerDeclaresAction(entry.Export, c.Resource, c.Group+"/"+c.Version, c.Verb)) {
+		return "", fmt.Errorf("Documents page-access capability changed")
 	}
 	bound, err := b.bound(ctx, c.ClusterID, entry)
 	if err != nil || !bound {
-		return fmt.Errorf("provider is not bound in this workspace")
+		return "", fmt.Errorf("provider is not bound in this workspace")
 	}
 	caller := dataplane.ProxiedIdentity{User: c.RBACIdentity, Groups: c.Groups, Extra: c.Extra}
 	methodVerb := map[string]string{http.MethodGet: "get", http.MethodPost: "create", http.MethodPut: "update", http.MethodPatch: "patch", http.MethodDelete: "delete"}[c.Method]
 	if methodVerb == "" {
-		return fmt.Errorf("unsupported operation method")
+		return "", fmt.Errorf("unsupported operation method")
 	}
 	for _, attr := range []dataplane.ResourceAttributes{
 		{Group: c.Group, Version: c.Version, Resource: c.Resource, Name: c.ParentName, Verb: "get"},
@@ -585,14 +829,54 @@ func (b *providerActionProofBridge) validateScope(ctx context.Context, c actionp
 	} {
 		allowed, err := dataplane.Authorize(ctx, dyn, caller, attr)
 		if err != nil || !allowed {
-			return fmt.Errorf("caller may not perform the addressed operation")
+			return "", fmt.Errorf("caller may not perform the addressed operation")
 		}
 	}
 	parent, err := dyn.Resource(schema.GroupVersionResource{Group: c.Group, Version: c.Version, Resource: c.Resource}).Get(ctx, c.ParentName, metav1.GetOptions{})
 	if err != nil || parent.GetDeletionTimestamp() != nil {
-		return fmt.Errorf("the action's parent resource is unavailable")
+		return "", fmt.Errorf("the action's parent resource is unavailable")
 	}
-	return nil
+	uid := string(parent.GetUID())
+	if documentsMention && (uid == "" || c.MentionParentUID != "" && c.MentionParentUID != uid) {
+		return "", fmt.Errorf("the action's parent resource changed")
+	}
+	if documentsPageAccess && (uid == "" || c.ParentUID != "" && c.ParentUID != uid || c.Grant != nil && c.Grant.DocumentUID != uid) {
+		return "", fmt.Errorf("the action's parent resource changed")
+	}
+	return uid, nil
+}
+
+// actionProofMentionAccounts reads only the bounded native action envelope and
+// preserves its entire body for kcp, including when the requested intent is invalid.
+func actionProofMentionAccounts(r *http.Request) []actionproof.MentionAccount {
+	if r.Body == nil {
+		return nil
+	}
+	const maxBodyBytes = 32 << 10
+	stream := r.Body
+	body, err := io.ReadAll(io.LimitReader(stream, maxBodyBytes+1))
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{Reader: io.MultiReader(bytes.NewReader(body), stream), Closer: stream}
+	if err != nil || len(body) > maxBodyBytes {
+		return nil
+	}
+	var envelope struct {
+		Input struct {
+			Mentions []actionproof.MentionAccount `json:"mentions"`
+		} `json:"input"`
+	}
+	if json.Unmarshal(body, &envelope) != nil || len(envelope.Input.Mentions) > actionproof.MaxMentionAccounts {
+		return nil
+	}
+	slices.SortFunc(envelope.Input.Mentions, func(a, b actionproof.MentionAccount) int {
+		if byName := strings.Compare(a.Account, b.Account); byName != 0 {
+			return byName
+		}
+		return strings.Compare(a.UID, b.UID)
+	})
+	return slices.Compact(envelope.Input.Mentions)
 }
 
 func (b *providerActionProofBridge) verifier() *actionproof.Verifier {

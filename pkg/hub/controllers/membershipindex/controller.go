@@ -62,6 +62,7 @@ import (
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/hub/leaderelection"
+	"github.com/railgrid/railgrid/pkg/hub/tenant"
 )
 
 const controllerName = "membership-index-invariants"
@@ -174,11 +175,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, fmt.Errorf("ensuring org Membership for %s in %s: %w", idx.Name, orgUUID, err)
 		}
 		healed.Spec.Entries = append(healed.Spec.Entries, tenancyv1alpha1.MembershipIndexEntry{
-			OrgUUID:        orgUUID,
-			OrgDisplayName: org.Spec.DisplayName,
-			OrgCreatedAt:   org.CreationTimestamp,
-			Role:           tenancyv1alpha1.MembershipRoleMember,
-			Personal:       org.Spec.Personal,
+			OrgUUID:          orgUUID,
+			OrgDisplayName:   org.Spec.DisplayName,
+			OrgCreatedAt:     org.CreationTimestamp,
+			Role:             tenancyv1alpha1.MembershipRoleMember,
+			Personal:         org.Spec.Personal,
+			AccessGeneration: tenant.NewMembershipAccessGeneration(),
 		})
 		changed = true
 		logger.Info("Healed org-scope index row", "org", orgUUID)

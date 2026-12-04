@@ -307,6 +307,149 @@ func TestAppAccessClaimsBindLegacyReadsAndAuthenticationGrantAudience(t *testing
 	}
 }
 
+func TestDocumentsPageAccessActionsAndGrantClaimsAreSeparateFromMentions(t *testing.T) {
+	allowed := []struct {
+		resource, name, verb string
+	}{
+		{"documents", "document-restricted-01234567-89ab-cdef", "read"},
+		{"documents", "document-restricted-01234567-89ab-cdef", "initialize"},
+		{"documents", "document-restricted-01234567-89ab-cdef", "edit"},
+		{"documents", "document-restricted-01234567-89ab-cdef", "collaboration-open"},
+		{"documents", "document-restricted-01234567-89ab-cdef", "collaboration-append"},
+		{"documents", "document-restricted-01234567-89ab-cdef", "collaboration-resume"},
+		{"documents", "document-restricted-01234567-89ab-cdef", "collaboration-checkpoint"},
+		{"documents", "document-restricted-01234567-89ab-cdef", "collaboration-stream"},
+		{"documents", "document-restricted-01234567-89ab-cdef", "collaboration-awareness"},
+		{"documents", "document-restricted-01234567-89ab-cdef", "resolve-synced-blocks"},
+		{"documents", "ordinary-page", "resolve-synced-blocks"},
+		{"documents", "document-restricted-01234567-89ab-cdef", "edit-synced-block-source"},
+		{"documents", "ordinary-page", "edit-synced-block-source"},
+		{"documents", "document-restricted-01234567-89ab-cdef", "page-owner-recovery"},
+		{"documents", "document-restricted-01234567-89ab-cdef", "recover-page-owner"},
+		{"documents", "document-restricted", "history"},
+		{"documents", "ordinary-page", "set-page-grant"},
+		{"documents", "ordinary-page", "page-grants"},
+		{"documentlibraries", "documents", "create-restricted-page"},
+		{"documentlibraries", "documents", "list-documents"},
+		{"documentlibraries", "documents", "search"},
+		{"documentlibraries", "documents", "personal-documents"},
+	}
+	for _, tc := range allowed {
+		if !DocumentsPageAccessAction("documents.railgrid.ai", "v1alpha1", tc.resource, tc.name, tc.verb, http.MethodPost) {
+			t.Errorf("page access action %s/%s on %s was not recognized", tc.resource, tc.verb, tc.name)
+		}
+	}
+	for name, optional := range map[string]bool{"ordinary-page": true, "document-restricted": true, "document-restricted-123": false} {
+		for _, verb := range []string{"resolve-synced-blocks", "edit-synced-block-source"} {
+			if got := DocumentsOptionalPageAccessAction("documents.railgrid.ai", "v1alpha1", "documents", name, verb, http.MethodPost); got != optional {
+				t.Errorf("optional proof for %s on %q = %t, want %t", verb, name, got, optional)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		group, version, resource, name, verb, method string
+	}{
+		{"documents.railgrid.ai", "v1alpha1", "documents", "ordinary-page", "read", http.MethodPost},
+		{"documents.railgrid.ai", "v1alpha1", "documents", "ordinary-page", "collaboration-stream", http.MethodPost},
+		{"documents.railgrid.ai", "v1alpha1", "documents", "ordinary-page", "resolve-synced-blocks", http.MethodGet},
+		{"documents.railgrid.ai", "v1alpha1", "documents", "document-restricted-123", "edit-synced-block-source", http.MethodGet},
+		{"documents.railgrid.ai", "v1alpha1", "documents", "ordinary-page", "make-synced-block-local", http.MethodPost},
+		{"documents.railgrid.ai", "v1alpha1", "documents", "", "resolve-synced-blocks", http.MethodPost},
+		{"documents.railgrid.ai", "v1alpha1", "documentlibraries", "documents", "resolve-synced-blocks", http.MethodPost},
+		{"documents.railgrid.ai", "v1alpha1", "documents", "document-restricted-123", "collaboration-stream", http.MethodGet},
+		{"documents.railgrid.ai", "v1alpha1", "documents", "ordinary-page", "page-owner-recovery", http.MethodPost},
+		{"documents.railgrid.ai", "v1alpha1", "documents", "document-restricted", "recover-page-owner", http.MethodPost},
+		{"documents.railgrid.ai", "v1alpha1", "documents", "document-restricted-", "recover-page-owner", http.MethodPost},
+		{"documents.railgrid.ai", "v1alpha1", "documents", "document-restricted-!", "recover-page-owner", http.MethodPost},
+		{"documents.railgrid.ai", "v1alpha1", "documentlibraries", "document-restricted-123", "recover-page-owner", http.MethodPost},
+		{"documents.railgrid.ai", "v1alpha1", "documents", "document-restricted-123", "recover-page-owner", http.MethodGet},
+		{"documents.railgrid.ai", "v1alpha2", "documents", "document-restricted-123", "recover-page-owner", http.MethodPost},
+		{"documents.railgrid.ai", "v1alpha1", "documents", "document-restricted-page", "unknown", http.MethodPost},
+		{"documents.railgrid.ai", "v1alpha1", "documentlibraries", "documents", "search", http.MethodGet},
+		{"other.railgrid.ai", "v1alpha1", "documentlibraries", "documents", "search", http.MethodPost},
+	} {
+		if DocumentsPageAccessAction(tc.group, tc.version, tc.resource, tc.name, tc.verb, tc.method) {
+			t.Errorf("unexpected page access action match: %+v", tc)
+		}
+	}
+
+	now := time.Date(2026, time.November, 20, 12, 0, 0, 0, time.UTC)
+	claims := Claims{
+		UserID: "user-alice", RBACIdentity: "railgrid:alice@example.test", OrgUUID: "org", WorkspaceUUID: "ws",
+		ClusterID: "cluster-id", Provider: "documents", ProviderWorkspaceCluster: "documents-ws",
+		Group: "documents.railgrid.ai", Version: "v1alpha1", Resource: "documents",
+		ParentName: "document-restricted-01234567-89ab-cdef", ParentUID: "document-uid", Verb: "set-page-grant", Method: http.MethodPost,
+		PageAccessActorUID: "alice-uid", ActorMembershipGeneration: "alice-generation",
+		Grant: &PageGrantIntent{DocumentUID: "document-uid", Account: MembershipAccount{
+			Account: "user-bob", UID: "bob-uid", MembershipGeneration: "bob-generation",
+		}, Operation: "grant", RequestID: "grant-1", ExpectedVersion: 3},
+	}
+	token, err := Sign(context.Background(), testKey, claims, now)
+	if err != nil {
+		t.Fatalf("Sign page grant intent: %v", err)
+	}
+	r := httptest.NewRequest(http.MethodGet, "https://hub.example"+"/api/providers/documents/page-access-context", nil)
+	r.Header.Set(Header, token)
+	r.Header.Set("Authorization", "Bearer provider-service-account-token")
+	verifier := &Verifier{Keys: testKey, Now: func() time.Time { return now.Add(time.Second) },
+		Authenticate: func(context.Context, *http.Request, Claims) error { return nil },
+		ValidateScope: func(_ context.Context, got Claims) error {
+			if got.ProviderWorkspaceCluster != "documents-ws" {
+				t.Fatalf("unexpected page access provider: %+v", got)
+			}
+			if got.Verb == "set-page-grant" && (got.Grant == nil || got.Grant.Account.UID != "bob-uid" || got.Grant.ExpectedVersion != 3) {
+				t.Fatalf("unexpected page grant claims: %+v", got)
+			}
+			if got.Verb != "set-page-grant" && got.Grant != nil {
+				t.Fatalf("unexpected page grant claims: %+v", got)
+			}
+			return nil
+		},
+	}
+	if got, err := verifier.VerifyDocumentsPageAccessContext(context.Background(), r); err != nil || got.ParentUID != "document-uid" {
+		t.Fatalf("VerifyDocumentsPageAccessContext=%+v, %v", got, err)
+	}
+	if _, err := verifier.VerifyDocumentsMentionContext(context.Background(), r); err == nil {
+		t.Fatal("page-access proof was accepted by the discussion mention verifier")
+	}
+
+	for _, verb := range []string{"page-owner-recovery", "recover-page-owner"} {
+		recovery := claims
+		recovery.Verb = verb
+		recovery.Grant = nil
+		recoveryToken, err := Sign(context.Background(), testKey, recovery, now)
+		if err != nil {
+			t.Fatalf("Sign %s proof: %v", verb, err)
+		}
+		recoveryRequest := httptest.NewRequest(http.MethodGet, "https://hub.example/api/providers/documents/page-access-context", nil)
+		recoveryRequest.Header.Set(Header, recoveryToken)
+		recoveryRequest.Header.Set("Authorization", "Bearer provider-service-account-token")
+		got, err := verifier.VerifyDocumentsPageAccessContext(context.Background(), recoveryRequest)
+		if err != nil || got.Verb != verb || got.ParentUID != "document-uid" || got.PageAccessActorUID != "alice-uid" ||
+			got.ActorMembershipGeneration != "alice-generation" || got.Grant != nil {
+			t.Fatalf("VerifyDocumentsPageAccessContext(%s)=%+v, %v", verb, got, err)
+		}
+	}
+
+	for name, mutate := range map[string]func(*Claims){
+		"missing actor generation":  func(c *Claims) { c.ActorMembershipGeneration = "" },
+		"wrong page UID":            func(c *Claims) { c.Grant.DocumentUID = "replacement-uid" },
+		"missing target generation": func(c *Claims) { c.Grant.Account.MembershipGeneration = "" },
+		"missing request ID":        func(c *Claims) { c.Grant.RequestID = "" },
+		"invalid version":           func(c *Claims) { c.Grant.ExpectedVersion = 0 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			changed := claims
+			grant := *claims.Grant
+			changed.Grant = &grant
+			mutate(&changed)
+			if _, err := Sign(context.Background(), testKey, changed, now); err == nil {
+				t.Fatal("Sign accepted incomplete or mismatched page-grant claims")
+			}
+		})
+	}
+}
+
 func TestAcceptedUntilIncludesVerifierClockSkew(t *testing.T) {
 	claims := Claims{ExpiresAt: 1_800_000_000}
 	want := time.Unix(claims.ExpiresAt, 0).Add(maxClockSkew)

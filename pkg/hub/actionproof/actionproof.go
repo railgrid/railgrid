@@ -103,15 +103,33 @@ type Claims struct {
 	ClusterID       string              `json:"clusterID"`
 	Provider        string              `json:"provider"`
 	ProviderOrgUUID string              `json:"providerOrgUUID,omitempty"`
-	Group           string              `json:"group"`
-	Version         string              `json:"version"`
-	Resource        string              `json:"resource"`
-	ParentName      string              `json:"parentName"`
-	Verb            string              `json:"verb"`
-	Method          string              `json:"method"`
+	// ProviderWorkspaceCluster pins page-access proofs to the exact bound
+	// Documents registration that existed when the native action was authorized.
+	ProviderWorkspaceCluster string `json:"providerWorkspaceCluster,omitempty"`
+	Group                    string `json:"group"`
+	Version                  string `json:"version"`
+	Resource                 string `json:"resource"`
+	ParentName               string `json:"parentName"`
+	Verb                     string `json:"verb"`
+	Method                   string `json:"method"`
 	// InviteUser binds an App Studio invitation proof to the one email named
 	// by the original publishing action. Empty for all other sharing intents.
 	InviteUser string `json:"inviteUser,omitempty"`
+	// MentionAccounts pins the exact workspace accounts selected by a Documents author.
+	MentionAccounts  []MentionAccount `json:"mentionAccounts,omitempty"`
+	MentionActorUID  string           `json:"mentionActorUID,omitempty"`
+	MentionParentUID string           `json:"mentionParentUID,omitempty"`
+	// ParentUID binds a non-mention Documents action to the exact Kubernetes
+	// object that was authorized at the Hub front door.
+	ParentUID          string `json:"parentUID,omitempty"`
+	PageAccessActorUID string `json:"pageAccessActorUID,omitempty"`
+	// ActorMembershipGeneration prevents an action proof issued before a
+	// membership removal from becoming valid again after the account rejoins.
+	ActorMembershipGeneration string `json:"actorMembershipGeneration,omitempty"`
+	// Grant is the exact per-page delegation intent from a Documents action.
+	// It is a separate optional claim so ordinary page actions and mention
+	// proofs retain their existing wire shape.
+	Grant *PageGrantIntent `json:"grant,omitempty"`
 	// AppAuthUser and AppAuthAppID bind an App Studio authentication-grant
 	// action to one existing platform account and one production app audience.
 	AppAuthUser  string `json:"appAuthUser,omitempty"`
@@ -185,6 +203,40 @@ type Verifier struct {
 // headers, unbounded tokens, expired proofs, tenant-header mismatches, missing
 // live checks, and any failed provider or scope validation.
 func (v *Verifier) Verify(ctx context.Context, r *http.Request) (Claims, error) {
+	return v.verify(ctx, r, func(claims Claims) bool {
+		return claims.Provider != "documents" &&
+			len(r.Header.Values("X-Railgrid-Org")) == 1 && len(r.Header.Values("X-Railgrid-Workspace")) == 1 &&
+			len(r.Header.Values(dataplane.HeaderTenant)) == 1 && len(r.Header.Values(dataplane.HeaderCluster)) == 1 &&
+			r.Header.Get("X-Railgrid-Org") == claims.OrgUUID && r.Header.Get("X-Railgrid-Workspace") == claims.WorkspaceUUID &&
+			r.Header.Get(dataplane.HeaderTenant) == claims.ClusterID && r.Header.Get(dataplane.HeaderCluster) == claims.ClusterID
+	})
+}
+
+// VerifyDocumentsMentionContext accepts only Documents mention proofs. Its
+// fixed redemption endpoint derives the tenant from the verified proof.
+func (v *Verifier) VerifyDocumentsMentionContext(ctx context.Context, r *http.Request) (Claims, error) {
+	return v.verify(ctx, r, func(claims Claims) bool {
+		return claims.Provider == "documents" && DocumentsMentionAction(claims.Group, claims.Version, claims.Resource, claims.Verb, claims.Method) &&
+			len(r.Header.Values("X-Railgrid-Org")) == 0 && len(r.Header.Values("X-Railgrid-Workspace")) == 0 &&
+			len(r.Header.Values(dataplane.HeaderTenant)) == 0 && len(r.Header.Values(dataplane.HeaderCluster)) == 0
+	})
+}
+
+// VerifyDocumentsPageAccessContext accepts only a short-lived proof for one
+// supported native Documents page-access action. The fixed endpoint derives
+// the tenant and target from the signed proof; caller-supplied tenant headers
+// are not part of this protocol.
+func (v *Verifier) VerifyDocumentsPageAccessContext(ctx context.Context, r *http.Request) (Claims, error) {
+	return v.verify(ctx, r, func(claims Claims) bool {
+		return claims.Provider == "documents" && DocumentsPageAccessAction(
+			claims.Group, claims.Version, claims.Resource, claims.ParentName, claims.Verb, claims.Method,
+		) &&
+			len(r.Header.Values("X-Railgrid-Org")) == 0 && len(r.Header.Values("X-Railgrid-Workspace")) == 0 &&
+			len(r.Header.Values(dataplane.HeaderTenant)) == 0 && len(r.Header.Values(dataplane.HeaderCluster)) == 0
+	})
+}
+
+func (v *Verifier) verify(ctx context.Context, r *http.Request, matches func(Claims) bool) (Claims, error) {
 	if v == nil || r == nil {
 		return Claims{}, errInvalid
 	}
@@ -211,14 +263,7 @@ func (v *Verifier) Verify(ctx context.Context, r *http.Request) (Claims, error) 
 	if err := validateTime(claims, now); err != nil {
 		return Claims{}, err
 	}
-	if len(r.Header.Values("X-Railgrid-Org")) != 1 ||
-		len(r.Header.Values("X-Railgrid-Workspace")) != 1 ||
-		len(r.Header.Values(dataplane.HeaderTenant)) != 1 ||
-		len(r.Header.Values(dataplane.HeaderCluster)) != 1 ||
-		r.Header.Get("X-Railgrid-Org") != claims.OrgUUID ||
-		r.Header.Get("X-Railgrid-Workspace") != claims.WorkspaceUUID ||
-		r.Header.Get(dataplane.HeaderTenant) != claims.ClusterID ||
-		r.Header.Get(dataplane.HeaderCluster) != claims.ClusterID {
+	if !matches(claims) {
 		return Claims{}, errInvalid
 	}
 	if v.Authenticate == nil || v.ValidateScope == nil {
@@ -283,6 +328,12 @@ func validateClaims(claims Claims) error {
 		return errInvalid
 	}
 	if strings.HasPrefix(claims.UserID, "system:serviceaccount:") || !validOptionalField(claims.ProviderOrgUUID) {
+		return errInvalid
+	}
+	if !validMentionAccounts(claims) {
+		return errInvalid
+	}
+	if !validDocumentsPageAccessClaims(claims) {
 		return errInvalid
 	}
 	if !validOptionalField(claims.InviteUser) || len(claims.InviteUser) > 320 {

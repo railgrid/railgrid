@@ -441,13 +441,17 @@ func actionProofInviteBodyMatches(claims actionproof.Claims, r *http.Request) bo
 
 // admit decides one delegated call. A non-zero status refuses it.
 func (g *Gate) admit(r *http.Request, caller Caller) (tenant.DelegatedCall, int, string) {
-	if caller.User == "" || strings.HasPrefix(caller.User, "system:serviceaccount:") {
-		return tenant.DelegatedCall{}, http.StatusForbidden, "a delegated token must stand for a person"
-	}
 	req, ok := Match(r.Method, r.URL.Path)
 	if !ok {
 		return tenant.DelegatedCall{}, http.StatusForbidden,
 			fmt.Sprintf("provider %q cannot call %s %s with a delegated token: the route is not part of the provider hub-access contract", caller.Provider, r.Method, r.URL.Path)
+	}
+	return g.admitCapability(r.Context(), caller, req)
+}
+
+func (g *Gate) admitCapability(ctx context.Context, caller Caller, req Requirement) (tenant.DelegatedCall, int, string) {
+	if caller.User == "" || strings.HasPrefix(caller.User, "system:serviceaccount:") {
+		return tenant.DelegatedCall{}, http.StatusForbidden, "a delegated token must stand for a person"
 	}
 
 	prov, ok := g.resolveProvider(caller)
@@ -467,7 +471,7 @@ func (g *Gate) admit(r *http.Request, caller Caller) (tenant.DelegatedCall, int,
 	}
 
 	key := GrantKey{OrgUUID: caller.OrgUUID, WorkspaceUUID: caller.WorkspaceUUID, Provider: prov.Name, ProviderOrgUUID: prov.OrgUUID}
-	grant, err := g.Grants.Get(r.Context(), key)
+	grant, err := g.Grants.Get(ctx, key)
 	if err != nil {
 		return tenant.DelegatedCall{}, http.StatusServiceUnavailable, "cannot read provider hub-access grants; retry"
 	}

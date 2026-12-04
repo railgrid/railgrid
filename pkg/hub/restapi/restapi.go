@@ -825,6 +825,12 @@ func (m *Manager) upsertUMIEntry(ctx context.Context, userName string, want tena
 				if e.Role == want.Role && e.OrgDisplayName == want.OrgDisplayName && e.WorkspaceDisplayName == want.WorkspaceDisplayName {
 					return false
 				}
+				if e.Role != want.Role && want.WorkspaceUUID == "" {
+					// Org-scope role changes alter implicit access to every
+					// child Workspace. Direct workspace role changes retain
+					// their own membership generation.
+					e.AccessGeneration = tenant.NewMembershipAccessGeneration()
+				}
 				e.Role = want.Role
 				if want.OrgDisplayName != "" {
 					e.OrgDisplayName = want.OrgDisplayName
@@ -834,6 +840,9 @@ func (m *Manager) upsertUMIEntry(ctx context.Context, userName string, want tena
 				}
 				return true
 			}
+		}
+		if want.AccessGeneration == "" {
+			want.AccessGeneration = tenant.NewMembershipAccessGeneration()
 		}
 		idx.Spec.Entries = append(idx.Spec.Entries, want)
 		return true
@@ -924,6 +933,7 @@ func (m *Manager) resolveUser(ctx context.Context, identifier string) (*tenancyv
 // carry alongside the CR name: the kcp RBAC subject, plus email and display
 // name so member lists can label `static-user-47b9dce0…` as an actual person.
 type userMeta struct {
+	AccountUID   string
 	RBACIdentity string
 	Email        string
 	DisplayName  string
@@ -941,6 +951,7 @@ func (m *Manager) userMetaByName(ctx context.Context) map[string]userMeta {
 	for i := range list.Items {
 		user := &list.Items[i]
 		out[user.Name] = userMeta{
+			AccountUID:   string(user.UID),
 			RBACIdentity: user.Spec.RBACIdentity,
 			Email:        user.Spec.Email,
 			DisplayName:  user.Spec.Name,
@@ -1069,6 +1080,11 @@ type WorkspaceView struct {
 // scope membership.
 type MembershipView struct {
 	User string `json:"user"`
+	// AccountUID pins the member as selected in this workspace's people picker.
+	AccountUID string `json:"accountUID,omitempty"`
+	// MembershipGeneration identifies this admission to the workspace. Page
+	// delegation binds it alongside AccountUID and verifies it again at use.
+	MembershipGeneration string `json:"membershipGeneration,omitempty"`
 	// RBACIdentity is the member's kcp username (User.Spec.RBACIdentity,
 	// "railgrid:<email>") — the subject string every tenant-workspace RBAC
 	// binding uses. Consumers writing RBAC (e.g. App Studio's app-access

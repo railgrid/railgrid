@@ -39,6 +39,9 @@ import (
 // Studio preview hosts): those are the portal's own iframes, not provider
 // bundles.
 //
+// media-src keeps same-origin playback and allows in-memory blobs so the
+// portal can render a media file after its authenticated fetch has completed.
+//
 // Applied to both the embedded portal SPA and the --portal-dev-url proxy so
 // the dev experience matches production.
 func WithPortalSecurityHeaders(next http.Handler, frameSources ...string) http.Handler {
@@ -64,6 +67,7 @@ func portalContentSecurityPolicy(frameSources []string) string {
 	return "default-src 'self'; " +
 		"frame-src " + strings.Join(portalFrameSources(frameSources), " ") + "; " +
 		"img-src 'self' data: blob:; " +
+		"media-src 'self' blob:; " +
 		"script-src 'self'; " +
 		"style-src 'self' 'unsafe-inline'; " +
 		"connect-src 'self'; " +

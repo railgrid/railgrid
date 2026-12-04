@@ -4,6 +4,7 @@ import App from './App.vue'
 import { router } from './router'
 import { registerProviderRoutes } from './router/providers'
 import { initTheme } from './stores/theme'
+import { installBrowserSessionCleanup } from './auth/token'
 // Self-hosted webfonts. Imported before main.css so @font-face rules are
 // registered ahead of the stylesheet that references them.
 import '@fontsource-variable/instrument-sans' // UI / body
@@ -16,6 +17,7 @@ import { ensureTooltips } from './portalkit/tooltip'
 // Apply theme before mount to prevent flash
 initTheme()
 ensureTooltips()
+installBrowserSessionCleanup()
 
 // Register the dynamic /providers/:name/:rest(.*)* matcher BEFORE the
 // router resolves the initial URL. If it lands in App.vue's setup instead

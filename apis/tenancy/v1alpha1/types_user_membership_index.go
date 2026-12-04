@@ -111,6 +111,17 @@ type MembershipIndexEntry struct {
 	// +kubebuilder:validation:Enum=admin;member
 	Role string `json:"role"`
 
+	// AccessGeneration identifies this incarnation of the membership row.
+	// Writers preserve it for metadata changes, create a new value when a
+	// membership is inserted again, and rotate org-scope rows when the org
+	// role changes. Consumers use it to invalidate grants tied to an earlier
+	// membership state. Older rows may omit it; Hub readers derive a stable
+	// legacy value from the containing index UID and this row's scope.
+	//
+	// +optional
+	// +kubebuilder:validation:Pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+	AccessGeneration string `json:"accessGeneration,omitempty"`
+
 	// Personal mirrors Organization.spec.personal so the portal can
 	// badge / filter the entry for the user's own personal Org.
 	//

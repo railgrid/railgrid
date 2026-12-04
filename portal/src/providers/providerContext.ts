@@ -17,6 +17,7 @@ export interface AgentOverlayControl {
 }
 
 export interface ProviderContext {
+  browserSession?: BrowserSessionScope
   publishPageResource?: PublishPageResource
   // Bounded provider-defined JSON for the shared Agents overlay. It is context
   // only; it does not grant authority or trigger a request.
@@ -47,6 +48,12 @@ export interface ProviderContext {
   token: string | null
 }
 
+/** Local storage namespace and live login check, independent of API authority. */
+export interface BrowserSessionScope {
+  id: string
+  isCurrent: () => boolean
+}
+
 /** A monotonically increasing revision that prevents route A → B → A reuse. */
 export function createProviderContextEpoch(): {
   capture: () => number
@@ -72,6 +79,7 @@ export function guardProviderContextCallback<Arguments extends unknown[]>(
 }
 
 export interface ProviderContextFields {
+  browserSession?: BrowserSessionScope
   publishPageResource?: PublishPageResource
   publishAgentContext?: PublishAgentContext
   agentOverlay?: AgentOverlayControl

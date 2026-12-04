@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v260615-5246b68.usermembershipindices.tenants.railgrid.ai
+  name: v261121-2230ed67.usermembershipindices.tenants.railgrid.ai
 spec:
   group: tenants.railgrid.ai
   names:
@@ -63,6 +63,16 @@ spec:
                   render the switcher (per O-4 always shows "created {date} by {first
                   admin}") without doing a fan-out lookup at request time.
                 properties:
+                  accessGeneration:
+                    description: |-
+                      AccessGeneration identifies this incarnation of the membership row.
+                      Writers preserve it for metadata changes, create a new value when a
+                      membership is inserted again, and rotate org-scope rows when the org
+                      role changes. Consumers use it to invalidate grants tied to an earlier
+                      membership state. Older rows may omit it; Hub readers derive a stable
+                      legacy value from the containing index UID and this row's scope.
+                    pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+                    type: string
                   orgCreatedAt:
                     description: |-
                       OrgCreatedAt mirrors the Organization CR creationTimestamp. Drives

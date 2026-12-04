@@ -66,6 +66,7 @@ function providerContextHarness() {
   const router = { currentRoute: { value: { fullPath: '/providers/agents?record=a' } }, pushes: [] }
   router.push = path => { router.pushes.push(path); return Promise.resolve() }
   const theme = { resolved: 'dark' }
+  auth.isBrowserSessionCurrent = expected => expected === auth.browserSessionID
   const props = { subPath: '' }
   const actions = []
   const agentOverlay = {
@@ -329,10 +330,11 @@ test('a catalog or bindings re-read holds the mounted element for the same ident
   assert.match(source, /v-else-if="bindingChecking && !accessHeld"/)
 })
 
-test('captured ProviderFrame context retires on provider, principal, workspace, access, and mount changes', () => {
+test('captured ProviderFrame context retires on provider, principal, login, workspace, access, and mount changes', () => {
   const changes = [
     ['provider', host => { host.entry.value.name = 'kuery' }],
     ['principal', host => { host.auth.user = { userId: 'bob' } }],
+    ['browser login', host => { host.auth.browserSessionID = 'another-login' }],
     ['logical cluster', host => { host.auth.clusterName = 'cluster-b' }],
     ['organization', host => { host.tenant.orgUUID = 'org-b' }],
     ['workspace', host => { host.tenant.workspaceUUID = 'workspace-b' }],

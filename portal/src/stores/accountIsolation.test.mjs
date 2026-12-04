@@ -51,6 +51,7 @@ const vite = await createServer({
   }],
 })
 const { useAuthStore } = await vite.ssrLoadModule('/src/stores/auth.ts')
+const { loadAuth, authBrowserSessionID, installBrowserSessionCleanup } = await vite.ssrLoadModule('/src/auth/token.ts')
 const { useAdminStore } = await vite.ssrLoadModule('/src/stores/admin.ts')
 const { useTerminalSessionsStore } = await vite.ssrLoadModule('/src/stores/terminalSessions.ts')
 const { default: TerminalInstance } = await vite.ssrLoadModule('/src/components/TerminalInstance.vue')
@@ -76,7 +77,7 @@ const deferred = () => { let resolve; const promise = new Promise(r => { resolve
 const flush = async () => { await nextTick(); await new Promise(resolve => setImmediate(resolve)) }
 function setup(t) {
   const data = new Map()
-  globalThis.localStorage = { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) }
+  globalThis.localStorage = { get length() { return data.size }, key: index => [...data.keys()][index] ?? null, getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) }
   globalThis.sessionStorage = globalThis.localStorage
   globalThis.location = { protocol: 'https:', host: 'railgrid.test', pathname: '/ui/bonkers/users' }
   globalThis.window = { location: globalThis.location, dispatchEvent() {} }
@@ -102,6 +103,44 @@ function mountTerminal(t, pinia) {
   t.after(() => app.unmount())
   return { app, component }
 }
+
+test('browser draft namespaces survive reload and are retired on same-account sign-in or logout', t => {
+  const { auth, login } = setup(t)
+  const first = auth.browserSessionID
+  assert.ok(first)
+  const firstKey = `railgrid:browser-session:${first}:documents:draft:test`
+  sessionStorage.setItem(firstKey, 'private draft')
+  sessionStorage.setItem('unrelated-preference', 'light')
+  auth.setClusterName('workspace-after-navigation')
+  assert.equal(authBrowserSessionID(loadAuth()), first)
+  assert.equal(sessionStorage.getItem(firstKey), 'private draft')
+  login()
+  assert.notEqual(auth.browserSessionID, first)
+  assert.equal(auth.isBrowserSessionCurrent(first), false)
+  assert.equal(sessionStorage.getItem(firstKey), null)
+  const currentKey = `railgrid:browser-session:${auth.browserSessionID}:documents:draft:test`
+  sessionStorage.setItem(currentKey, 'new draft')
+  auth.logout()
+  assert.equal(sessionStorage.getItem(currentKey), null)
+  assert.equal(sessionStorage.getItem('unrelated-preference'), 'light')
+})
+
+test('a login replaced in another tab invalidates the old provider identity and its draft storage', async t => {
+  const { auth } = setup(t)
+  const listeners = new Map()
+  window.addEventListener = (type, listener) => listeners.set(type, listener)
+  installBrowserSessionCleanup()
+  const first = auth.browserSessionID
+  const key = `railgrid:browser-session:${first}:documents:draft:test`
+  sessionStorage.setItem(key, 'private draft')
+  const replacement = { ...loadAuth(), idToken: 'replacement-bearer', browserSessionID: crypto.randomUUID() }
+  localStorage.setItem('railgrid-auth', JSON.stringify(replacement))
+  listeners.get('storage')({ storageArea: localStorage, key: 'railgrid-auth' })
+  await assert.rejects(auth.getValidToken(), { name: 'AbortError' })
+  assert.equal(auth.isBrowserSessionCurrent(first), false)
+  assert.equal(loadAuth().idToken, 'replacement-bearer')
+  assert.equal(sessionStorage.getItem(key), null)
+})
 
 test('logout closes live SSH immediately and removes all sessions; navigation and token rotation preserve them', async t => {
   const { auth, login, pinia, sessions } = setup(t)
@@ -323,7 +362,7 @@ test('an old request returning 401 cannot expire the replacement account', async
   const { authFetch } = await vite.ssrLoadModule('/src/auth/session.ts')
   const pending = deferred()
   let expired = 0
-  window.dispatchEvent = () => { expired++ }
+  window.dispatchEvent = event => { if (event.type === 'railgrid-session-expired') expired++ }
   globalThis.fetch = () => pending.promise
   const rejected = assert.rejects(authFetch('/api/admin/users'), { name: 'AbortError' })
   await flush()
@@ -341,7 +380,7 @@ test('a dead session logs out once however many provider requests resolve their 
   const { auth } = setup(t)
   auth.loginFromOIDCResponse({ idToken: 'expired-token', expiresAt: 1, email: 'admin@example.test', userId: 'admin', clusterName: 'cluster-a' })
   let expired = 0
-  window.dispatchEvent = () => { expired++ }
+  window.dispatchEvent = event => { if (event.type === 'railgrid-session-expired') expired++ }
   const logouts = []
   globalThis.fetch = async (path, init) => { if (path === '/auth/logout') logouts.push(init?.method); return response({}) }
   for (let i = 0; i < 4; i++) await assert.rejects(auth.getValidToken(), { message: 'Session expired' })
@@ -357,11 +396,13 @@ test('normal OIDC refresh preserves the same account admin cache and returns a u
   auth.loginFromOIDCResponse({ idToken: 'expired-token', expiresAt: 1,
     email: 'admin@example.test', userId: 'admin', refreshToken: 'refresh',
     issuerUrl: 'https://issuer.test', clientId: 'portal' })
+  const loginID = auth.browserSessionID
   globalThis.fetch = async path => path.endsWith('/.well-known/openid-configuration')
     ? response({ token_endpoint: 'https://issuer.test/token' })
     : response({ id_token: 'refreshed-token', expires_in: 3600 })
   assert.equal(await auth.getValidToken(), 'refreshed-token')
   assert.equal(auth.token, 'refreshed-token')
+  assert.equal(authBrowserSessionID(), loginID)
   assert.equal(admin.isAdmin, true)
   assert.equal(admin.users.length, 1)
 })

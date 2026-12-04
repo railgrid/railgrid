@@ -11,6 +11,7 @@ export interface LoginResponse {
 }
 
 export interface StoredAuth {
+  browserSessionID?: string
   idToken: string
   refreshToken?: string
   expiresAt: number

@@ -987,6 +987,10 @@ func (s *Server) Run(ctx context.Context) error {
 				clusterID:  newClusterIDResolver(kcpConfig),
 			}
 			actionProofBridge := newProviderActionProofBridge(kcpConfig, delegatedProofKeys, providerRegistry, kcpProxy.BrowserIdentity, membershipLookup)
+			lookupMentionAccount := func(ctx context.Context, name string) (*tenancyv1alpha1.User, error) {
+				return userClient.Users().Get(ctx, name, metav1.GetOptions{})
+			}
+			actionProofBridge.mentionUser = lookupMentionAccount
 			actionProofVerifier := actionProofBridge.verifier()
 			kcpAPIHandler = actionProofBridge.wrap(kcpProxy)
 			providerListHandler.SetMiddleware(providerCatalogMiddleware(
@@ -1014,6 +1018,8 @@ func (s *Server) Run(ctx context.Context) error {
 				Grants:          hubAccessGrants,
 				PlatformDefault: s.opts.ProviderHubAccessPlatformDefault,
 			}
+			router.Handle(hubaccess.DocumentsMentionContextPath, hubAccessGate.DocumentsMentionContext(membershipLookup, lookupMentionAccount)).Methods(http.MethodGet)
+			router.Handle(hubaccess.DocumentsPageAccessContextPath, hubAccessGate.DocumentsPageAccessContext(membershipLookup, lookupMentionAccount)).Methods(http.MethodGet)
 			membershipResolver := hubaccess.DelegatedUserResolver(userResolver)
 			providerTenantResolver := newKCPTenantResolver(kcpProxy, userClient, bootstrapper, delegatedProofKeys, kcpConfig)
 			backendProxy.SetTenantResolver(providerTenantResolver)

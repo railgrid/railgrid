@@ -214,6 +214,7 @@ func (h *Handler) patchOrgMembership(w http.ResponseWriter, r *http.Request) {
 			e := &idx.Spec.Entries[i]
 			if e.OrgUUID == orgUUID && e.WorkspaceUUID == "" && e.Role != req.Role {
 				e.Role = req.Role
+				e.AccessGeneration = tenant.NewMembershipAccessGeneration()
 				return true
 			}
 		}
@@ -366,9 +367,14 @@ func (h *Handler) listWorkspaceMemberships(w http.ResponseWriter, r *http.Reques
 				continue
 			}
 			meta := metaByUser[idx.Name]
+			generation := ""
+			if meta.AccountUID != "" {
+				generation, _ = tenant.WorkspaceMembershipGeneration(idx, tc.OrgUUID, tc.WorkspaceUUID)
+			}
 			out = append(out, MembershipView{
-				User: idx.Name, RBACIdentity: meta.RBACIdentity,
-				Email: meta.Email, UserDisplayName: meta.DisplayName,
+				User: idx.Name, AccountUID: meta.AccountUID, RBACIdentity: meta.RBACIdentity,
+				MembershipGeneration: generation,
+				Email:                meta.Email, UserDisplayName: meta.DisplayName,
 				Role:    e.Role,
 				OrgUUID: e.OrgUUID, WorkspaceUUID: e.WorkspaceUUID,
 				OrgDisplayName: e.OrgDisplayName, WorkspaceDisplayName: e.WorkspaceDisplayName,

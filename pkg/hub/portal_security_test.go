@@ -65,6 +65,7 @@ func TestWithPortalSecurityHeadersSetsExactContentSecurityPolicy(t *testing.T) {
 	const want = "default-src 'self'; " +
 		"frame-src 'self'; " +
 		"img-src 'self' data: blob:; " +
+		"media-src 'self' blob:; " +
 		"script-src 'self'; " +
 		"style-src 'self' 'unsafe-inline'; " +
 		"connect-src 'self'; " +

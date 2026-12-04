@@ -297,7 +297,8 @@ hangs off (`spec.export.resources[].actions[]`), as a `name` plus a `version`
 one `{resource}/{verb}` coordinate — `repositories/mint-clone-token` for the
 code provider's `mint-clone-token` v1 — exactly like a data-plane verb, and like
 one it is published on the owning provider's APIExport as a custom
-subresource. App Studio stores a non-owning `providerReference`, grants an
+subresource. Each exported resource can declare up to 64 actions.
+App Studio stores a non-owning `providerReference`, grants an
 exact provider action, resource reference, and schema digest, and
 **materializes the grant as kcp RBAC** (verbs `*` on that coordinate,
 name-scoped — kcp maps the HTTP method onto the RBAC verb) on the workload
@@ -366,6 +367,16 @@ and Instance UIDs, so stale bindings cannot approve a replacement app. The
 broker does not accept RBAC rules, subjects, groups, or other workspace objects
 from the provider. Grant creation requires an existing platform User; App
 Studio completes any invite or membership flow first.
+
+Documents uses the workspace `memberships.read` capability to verify
+discussion mentions. The Hub signs the exact kcp operation, the actor's
+account UID, the parent UID, and any selected recipients. The bound
+Documents service account redeems the proof at
+`GET /api/providers/documents/mention-context`. The Hub checks current
+membership before resolving each selected account. A stale recipient
+response can identify a prior post for retry. It cannot authorize a new
+post. The provider checks current page and discussion access before
+showing a recipient their mention.
 
 Membership removals, role changes, workspace membership writes and org or
 workspace management are not in the set and are refused for delegated tokens.
@@ -1055,6 +1066,7 @@ interface ProviderContext {
   basePath: string        // /ui/providers/{name}; assets and serviceBase only
   navigationBasePath?: string // /ui/{orgID}/{workspaceID}/providers/{name}
   fetch: ProviderFetch    // host-owned transport, see below
+  browserSession?: { id: string; isCurrent: () => boolean }
   /** @deprecated one release; read `fetch` instead */ token: string | null
 }
 ```
@@ -1079,6 +1091,14 @@ workspace switches invalidate old host fetch transports, including late
 responses. Capture the context that starts an asynchronous operation and do not
 reacquire a newer context to finish an older operation. Opening or sharing a
 portal URL never grants resource access or enables a provider.
+
+Provider pages can use the optional `browserSession` for tab-local draft
+recovery. Namespace records in `sessionStorage` under
+`railgrid:browser-session:<id>:`, then include the provider, workspace and
+resource identity. The ID survives page reload and token refresh and rotates
+on sign-in. The portal removes retired namespaces on sign-out, auth changes
+from another tab, and startup. Providers check `isCurrent()` before exposing
+or storing a draft and verify current resource access through the Hub.
 
 **The host fetch.** `railgridContext.fetch` is the only thing a bundle should use
 to reach the hub. It resolves relative URLs against the portal origin, injects

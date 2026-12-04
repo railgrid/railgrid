@@ -312,7 +312,7 @@ watch(
 // query-only navigation even when subPath and hash are unchanged; token
 // refreshes retain the route epoch.
 watch(
-  () => [theme.resolved, JSON.stringify(auth.user), auth.token, auth.clusterName, tenant.orgUUID, tenant.workspaceUUID, ...(entry.value?.name === 'agents' ? [agentOverlay.selectedAgent, agentOverlay.settingsOpen, agentOverlay.followContext] : []), props.subPath, router.currentRoute.value.fullPath] as const,
+  () => [theme.resolved, JSON.stringify(auth.user), auth.browserSessionID, auth.token, auth.clusterName, tenant.orgUUID, tenant.workspaceUUID, ...(entry.value?.name === 'agents' ? [agentOverlay.selectedAgent, agentOverlay.settingsOpen, agentOverlay.followContext] : []), props.subPath, router.currentRoute.value.fullPath] as const,
   () => {
     if (elementRef.value) routeFocus.before(elementRef.value, props.subPath || '')
     pushContext()
@@ -493,6 +493,8 @@ function pushContext() {
   if (!el || !entry.value || !accessActive.value) return
   const providerName = entry.value.name
   const principal = JSON.stringify(auth.user)
+  const browserSessionID = auth.browserSessionID
+  const sameBrowserSession = () => auth.isBrowserSessionCurrent(browserSessionID)
   const ownerClusterName = auth.clusterName
   const ownerOrgUUID = tenant.orgUUID
   const ownerWorkspaceUUID = tenant.workspaceUUID
@@ -504,7 +506,7 @@ function pushContext() {
   // transport must stay usable until the element itself is replaced.
   const isCurrentOwnerContext = () => ownerGeneration === mountGeneration && el === elementRef.value &&
     entry.value?.name === providerName &&
-    principal === JSON.stringify(auth.user) && auth.clusterName === ownerClusterName &&
+    sameBrowserSession() && principal === JSON.stringify(auth.user) && auth.clusterName === ownerClusterName &&
     tenant.orgUUID === ownerOrgUUID && tenant.workspaceUUID === ownerWorkspaceUUID &&
     contextGeneration === routeContext.generation && routeContext.state === 'ready' && accessActive.value
   const isCurrentPageContext = () => isCurrentOwnerContext() &&
@@ -520,6 +522,7 @@ function pushContext() {
       // upstream guarantees this object is re-pushed when the URL
       // changes (browser back / forward / refresh).
       subPath: props.subPath,
+      ...(browserSessionID ? { browserSession: { id: browserSessionID, isCurrent: sameBrowserSession } } : {}),
       publishAgentContext: createAgentContextPublisher(isCurrentPageContext,
         context => pageResource.publishAgentContext(resourceSource, resourceScope, context)),
       publishPageResource: createPageResourcePublisher(providerName, isCurrentPageContext,

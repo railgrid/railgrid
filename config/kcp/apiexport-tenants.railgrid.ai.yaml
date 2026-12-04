@@ -26,7 +26,7 @@ spec:
       crd: {}
   - group: tenants.railgrid.ai
     name: usermembershipindices
-    schema: v260615-5246b68.usermembershipindices.tenants.railgrid.ai
+    schema: v261121-2230ed67.usermembershipindices.tenants.railgrid.ai
     storage:
       crd: {}
   - group: tenants.railgrid.ai
