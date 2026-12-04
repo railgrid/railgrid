@@ -55,6 +55,10 @@ type fakeKCP struct {
 	exports    map[string]map[string]bool                        // org/addon → export
 	bindings   map[string]map[string]string                      // org/workspace → addon → export
 
+	// core names the core add-ons. Their Addon and APIExports are kept under
+	// the organization "", being no organization's.
+	core []string
+
 	// provisionErr fails provisioning an add-on workspace.
 	provisionErr error
 }
@@ -98,6 +102,16 @@ func (f *fakeKCP) DeleteAddonRequest(_ context.Context, org, name string) error 
 	return nil
 }
 
+func (f *fakeKCP) CoreAddons() []string { return f.core }
+
+// owner is the organization an add-on's objects are kept under.
+func (f *fakeKCP) owner(org, name string) string {
+	if kcp.IsAddonWorkspace(name) {
+		return org
+	}
+	return ""
+}
+
 func (f *fakeKCP) EnsureAddon(_ context.Context, org, name, displayName string) error {
 	if f.addons[org+"/"+name] == nil {
 		f.addons[org+"/"+name] = &extensionsv1alpha1.Addon{
@@ -109,6 +123,7 @@ func (f *fakeKCP) EnsureAddon(_ context.Context, org, name, displayName string) 
 }
 
 func (f *fakeKCP) GetAddon(_ context.Context, org, name string) (*extensionsv1alpha1.Addon, error) {
+	org = f.owner(org, name)
 	if a := f.addons[org+"/"+name]; a != nil && f.workspaces[org][name] {
 		return a.DeepCopy(), nil
 	}
@@ -116,6 +131,7 @@ func (f *fakeKCP) GetAddon(_ context.Context, org, name string) (*extensionsv1al
 }
 
 func (f *fakeKCP) AddonExportExists(_ context.Context, org, name, export string) (bool, error) {
+	org = f.owner(org, name)
 	return f.exports[org+"/"+name][export], nil
 }
 
@@ -233,6 +249,14 @@ func (f *fakeKCP) join(userName, org, ws, role string) {
 func (f *fakeKCP) publish(org, name, export string) {
 	f.addons[org+"/"+name].Spec.Export = &extensionsv1alpha1.AddonExport{Name: export}
 	f.exports[org+"/"+name] = map[string]bool{export: true}
+}
+
+// coreAddon adds a core add-on, as the hub leaves one at startup: a
+// workspace with a draft Addon.
+func (f *fakeKCP) coreAddon(name string) {
+	f.core = append(f.core, name)
+	f.workspace("", name)
+	_ = f.EnsureAddon(context.Background(), "", name, name)
 }
 
 // env is an extensions virtual workspace over fakes.

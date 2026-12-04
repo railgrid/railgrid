@@ -18,6 +18,7 @@ package extensions
 
 import (
 	"context"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -42,7 +43,11 @@ type Ops interface {
 	SetAddonRequestStatus(ctx context.Context, orgUUID, name string, status extensionsv1alpha1.RequestStatus) (*extensionsv1alpha1.Request, error)
 	DeleteAddonRequest(ctx context.Context, orgUUID, name string) error
 
-	// The Addon of an add-on workspace, and the APIExports next to it.
+	// The core add-ons: the ones the platform runs for every organization.
+	CoreAddons() []string
+
+	// The Addon of an add-on workspace, and the APIExports next to it. An
+	// add-on is named as an organization knows it: its own, or a core one.
 	EnsureAddon(ctx context.Context, orgUUID, name, displayName string) error
 	GetAddon(ctx context.Context, orgUUID, name string) (*extensionsv1alpha1.Addon, error)
 	AddonExportExists(ctx context.Context, orgUUID, name, export string) (bool, error)
@@ -92,9 +97,20 @@ func (m *Manager) teamWorkspaces(ctx context.Context, orgUUID string) ([]string,
 	return m.childWorkspaces(ctx, orgUUID, false)
 }
 
-// addonWorkspaces returns the organization's add-on workspaces.
-func (m *Manager) addonWorkspaces(ctx context.Context, orgUUID string) ([]string, error) {
-	return m.childWorkspaces(ctx, orgUUID, true)
+// addonNames returns every add-on the organization's workspaces may be
+// offered: the core add-ons, then the organization's own.
+func (m *Manager) addonNames(ctx context.Context, orgUUID string) ([]string, error) {
+	own, err := m.childWorkspaces(ctx, orgUUID, true)
+	if err != nil {
+		return nil, err
+	}
+	return append(slices.Clone(m.ops.CoreAddons()), own...), nil
+}
+
+// isAddonName reports whether name can name an add-on at all: one of the
+// core add-ons, or an add-on workspace of an organization.
+func (m *Manager) isAddonName(name string) bool {
+	return kcp.IsAddonWorkspace(name) || slices.Contains(m.ops.CoreAddons(), name)
 }
 
 func (m *Manager) childWorkspaces(ctx context.Context, orgUUID string, addons bool) ([]string, error) {

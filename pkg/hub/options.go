@@ -35,6 +35,11 @@ type Options struct {
 	// manager plus the Go runtime. Cluster-internal, never the serving port;
 	// empty disables it.
 	MetricsListenAddr string
+	// CoreAddons names the add-ons the platform runs once for every
+	// organization. Each gets a workspace at
+	// root:railgrid:system:addons:<name>; every team workspace binds the one
+	// APIExport its init publishes there.
+	CoreAddons []string
 	// ExternalKCPKubeconfig is the admin kubeconfig of an external kcp. The
 	// hub needs kcp: either this or EmbeddedKCP must be set.
 	ExternalKCPKubeconfig string

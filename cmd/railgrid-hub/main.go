@@ -64,6 +64,7 @@ func main() {
 	cmd.Flags().StringVar(&opts.ServingCertFile, "serving-cert-file", "", "TLS certificate file for HTTPS serving")
 	cmd.Flags().StringVar(&opts.ServingKeyFile, "serving-key-file", "", "TLS key file for HTTPS serving")
 	cmd.Flags().StringVar(&opts.ExternalURL, "external-url", opts.ExternalURL, "Public address of the platform: kcp's, or its front-proxy's. The identity provider redirects back to it and login kubeconfigs point at it")
+	cmd.Flags().StringSliceVar(&opts.CoreAddons, "core-addons", nil, "Names of the core add-ons (comma-separated or repeated): add-ons the platform runs once for every organization. The hub creates a workspace for each at root:railgrid:system:addons:<name> and offers it in every workspace's catalog once the add-on's own init has published its API there")
 	cmd.Flags().BoolVar(&opts.DevMode, "dev-mode", false, "Enable dev mode (skip TLS verification for OIDC)")
 	cmd.Flags().StringSliceVar(&opts.StaticAuthTokens, "static-auth-token", nil, "Static bearer tokens for access (can be specified multiple times)")
 	cmd.Flags().StringSliceVar(&opts.TrustedProxyCIDRs, "trusted-proxy-cidrs", nil, "CIDRs of the reverse proxies requests reach the hub through (comma-separated or repeated): kcp or its front-proxy, and whatever fronts that. Only a connection from inside these ranges has its X-Forwarded-For believed when the hub keys its pre-auth rate limits on the client address; unset, every client is throttled as kcp's one address. Loopback is trusted automatically with --embedded-kcp. Never include ranges clients connect from.")

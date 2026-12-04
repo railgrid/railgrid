@@ -80,3 +80,26 @@ func TestWorkspacePath(t *testing.T) {
 		}
 	}
 }
+
+// An add-on is an organization's own or a core one, and its name says which:
+// a core add-on is the same workspace whichever organization asks.
+func TestAddonPath(t *testing.T) {
+	const own = AddonWorkspacePrefix + "1cd72a89-9360-4edc-a6cb-783699bf6ce3"
+	for _, tc := range []struct{ org, addon, path string }{
+		{"org", own, "root:railgrid:tenants:org:addons:" + own},
+		{"org", "edges", "root:railgrid:system:addons:edges"},
+		{"other", "edges", "root:railgrid:system:addons:edges"},
+	} {
+		if got := addonPath(tc.org, tc.addon); got != tc.path {
+			t.Errorf("addonPath(%s, %s) = %s, want %s", tc.org, tc.addon, got, tc.path)
+		}
+	}
+	if err := validateCoreAddons([]string{"edges", "kuery"}); err != nil {
+		t.Errorf("validateCoreAddons: %v", err)
+	}
+	for _, name := range []string{"", "Edges", "a:b", "a.b", own} {
+		if err := validateCoreAddons([]string{name}); err == nil {
+			t.Errorf("validateCoreAddons accepted %q", name)
+		}
+	}
+}

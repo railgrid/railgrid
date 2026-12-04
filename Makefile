@@ -2,12 +2,19 @@ SHELL := /bin/bash
 
 .PHONY: all build build-hub build-hub-portal build-portal dev-portal test test-portal e2e lint fix-lint vet \
 	boilerplate verify-boilerplate codegen verify-codegen verify tools certs clean \
-	docker-build-dex run-dex run-kcp run-hub run-hub-oidc run-hub-external docker-build-hub ldflags
+	docker-build-dex run-dex run-kcp run-hub run-hub-oidc run-hub-external docker-build-hub ldflags \
+	build-edges docker-build-edges edges-init edges-dev-init run-edges
 
 # Single module, no Go workspace. Pinned off so a go.work in a parent
 # directory (e.g. when this checkout is a nested git worktree) is not picked up.
 GOWORK ?= off
 export GOWORK
+
+# Go 1.27 enables jsonv2 by default, which breaks kube-openapi's vendored
+# marshalling (kcp builtin.init panics with "$root has invalid property:
+# Extensions"). Pin the toolchain go.mod was written for.
+GOTOOLCHAIN ?= go1.26.10
+export GOTOOLCHAIN
 
 BINDIR ?= bin
 GOFLAGS ?=
@@ -50,10 +57,13 @@ all: build
 
 # --- Build ---
 
-build: build-hub ## Build all binaries
+build: build-hub build-edges ## Build all binaries
 
 build-hub: ## Build the hub (no portal embedded; use --portal-dev-url or build-hub-portal)
 	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-hub ./cmd/railgrid-hub/
+
+build-edges: ## Build the edges add-on (init + serve in one binary)
+	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-edges ./pkg/addons/edges/
 
 build-portal: ## Build the portal Vue.js SPA
 	cd portal && npm ci && npm run build
@@ -73,6 +83,9 @@ docker-build-hub: ## Build the railgrid-hub container image
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
 		-t ghcr.io/railgrid/railgrid-hub:$(VERSION) .
 
+docker-build-edges: ## Build the edges add-on container image
+	docker build -f deploy/Dockerfile.edges -t ghcr.io/railgrid/railgrid-edges:$(VERSION) .
+
 # --- Test / lint ---
 
 test: ## Run Go unit tests
@@ -86,8 +99,8 @@ test-portal: ## Run portal unit tests
 E2E_TIMEOUT ?= 20m
 E2E_FLAGS ?=
 
-e2e: build-hub ## Run the end-to-end suite against the hub binary (embedded kcp)
-	RAILGRID_HUB_BIN=$(abspath $(BINDIR))/railgrid-hub go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_TIMEOUT) $(E2E_FLAGS) ./test/e2e/...
+e2e: build-hub build-edges ## Run the end-to-end suite against the hub binary (embedded kcp)
+	RAILGRID_HUB_BIN=$(abspath $(BINDIR))/railgrid-hub RAILGRID_EDGES_BIN=$(abspath $(BINDIR))/railgrid-edges go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_TIMEOUT) $(E2E_FLAGS) ./test/e2e/...
 
 lint: $(GOLANGCI_LINT) ## Run golangci-lint
 	$(GOLANGCI_LINT) run ./...
@@ -111,9 +124,9 @@ codegen: $(CONTROLLER_GEN) $(KCP_APIGEN_GEN) ## Generate deepcopy, CRDs and kcp 
 	./hack/ensure-boilerplate.sh
 
 verify-codegen: codegen ## Verify codegen is up to date
-	@if ! git diff --quiet HEAD -- apis config; then \
+	@if ! git diff --quiet HEAD -- apis config pkg/addons/edges/apis pkg/addons/edges/assets; then \
 		echo "ERROR: codegen produced a diff. Run 'make codegen' and commit the result."; \
-		git diff --stat HEAD -- apis config; \
+		git diff --stat HEAD -- apis config pkg/addons/edges/apis pkg/addons/edges/assets; \
 		exit 1; \
 	fi
 
@@ -148,6 +161,8 @@ PORTAL_DEV_URL ?= http://localhost:3000
 STATIC_AUTH_TOKEN ?= dev-token
 KCP_DATA_DIR ?= .kcp
 KCP_MAPPINGS := $(abspath $(KCP_DATA_DIR))/hub-mappings.yaml
+# The add-ons the dev hub runs for every organization (see "The edges add-on").
+CORE_ADDONS ?= edges
 
 HUB_FLAGS_BASE := \
 	--serving-cert-file=certs/apiserver.crt \
@@ -155,6 +170,7 @@ HUB_FLAGS_BASE := \
 	--backend-url=$(HUB_BACKEND_URL) \
 	--external-url=$(DEV_URL) \
 	--portal-dev-url=$(PORTAL_DEV_URL) \
+	--core-addons=$(CORE_ADDONS) \
 	--dev-mode -v 2
 
 HUB_FLAGS_KCP_EMBEDDED := --embedded-kcp --kcp-root-dir=$(KCP_DATA_DIR) \
@@ -201,6 +217,7 @@ run-kcp: $(KCP) build-hub certs ## Run a standalone kcp that trusts the dev Dex 
 	$(BINDIR)/railgrid-hub mappings --backend-url=$(HUB_BACKEND_URL) > $(KCP_MAPPINGS)
 	$(KCP) start --root-directory=$(KCP_DATA_DIR) \
 		--miniproxy-mapping-file=$(KCP_MAPPINGS) \
+		--feature-gates=CacheAPIs=true \
 		--tls-cert-file=certs/apiserver.crt \
 		--tls-private-key-file=certs/apiserver.key \
 		--oidc-issuer-url=https://localhost:5554/dex \
@@ -210,6 +227,37 @@ run-kcp: $(KCP) build-hub certs ## Run a standalone kcp that trusts the dev Dex 
 		'--oidc-username-prefix=railgrid:' \
 		--oidc-groups-claim=groups \
 		'--oidc-groups-prefix=railgrid:'
+
+# --- The edges add-on ---
+#
+# An add-on runs beside the hub and reaches it only through kcp. Edges is a
+# core add-on: the hub (--core-addons) keeps one workspace for it,
+# EDGES_WORKSPACE, and every organization's workspaces bind the one APIExport
+# installed there. Point ADDON_KUBECONFIG at a kubeconfig for that workspace
+# (kcp's admin), then:
+#
+#   make edges-init ADDON_KUBECONFIG=addon.kubeconfig
+#   make run-edges
+#
+# In the dev loop `make edges-dev-init` derives that kubeconfig from kcp's
+# admin one and binds the add-on in the dev user's workspaces. Tilt runs both
+# (Tiltfile, "Add-ons").
+EDGES_URL ?= http://localhost:8088
+EDGES_KUBECONFIG ?= $(KCP_DATA_DIR)/edges.kubeconfig
+EDGES_WORKSPACE := root:railgrid:system:addons:edges
+
+edges-init: build-edges ## Install the edges add-on into the add-on workspace of ADDON_KUBECONFIG and write the server's kubeconfig
+	@test -n "$(ADDON_KUBECONFIG)" || { echo "set ADDON_KUBECONFIG to your kubeconfig for the add-on workspace"; exit 1; }
+	KUBECONFIG=$(ADDON_KUBECONFIG) $(BINDIR)/railgrid-edges init --url=$(EDGES_URL) --write-kubeconfig=$(EDGES_KUBECONFIG)
+
+edges-dev-init: build-edges ## Dev loop: install the edges core add-on as kcp's admin and bind it in the dev user's workspaces (needs the hub with Dex)
+	@umask 077; kubectl --kubeconfig=$(KCP_DATA_DIR)/admin.kubeconfig config view --minify --flatten --context=root \
+		| sed 's|/clusters/root$$|/clusters/$(EDGES_WORKSPACE)|' > $(KCP_DATA_DIR)/edges-admin.kubeconfig
+	$(MAKE) edges-init ADDON_KUBECONFIG=$(KCP_DATA_DIR)/edges-admin.kubeconfig
+	DEV_URL=$(DEV_URL) hack/dev/addon.sh bind edges
+
+run-edges: build-edges ## Run the edges add-on server with the kubeconfig edges-init wrote
+	RAILGRID_PROVIDER_KUBECONFIG=$(EDGES_KUBECONFIG) RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) $(BINDIR)/railgrid-edges serve
 
 clean: ## Remove build output and local dev state
 	rm -rf $(BINDIR) $(KCP_DATA_DIR) pkg/virtual-workspaces/portal/dist

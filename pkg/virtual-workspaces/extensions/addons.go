@@ -36,7 +36,8 @@ var addonsResource = extensionsv1alpha1.Resource("addons")
 // addressed through /clusters/<organization>:<workspace>. Read-only, for any
 // member of that workspace:
 //
-//	list    the published add-ons of the workspace's organization
+//	list    the published add-ons: the core ones, the same for every
+//	        organization, and the workspace's organization's own
 //	get     one of them
 //
 // An add-on is published once its Addon names an APIExport that exists next
@@ -81,10 +82,14 @@ func requireTeamWorkspace(req *resource.Request, gr schema.GroupResource) (strin
 	return role, nil
 }
 
-// publishedAddon reads the Addon of the add-on workspace name. It reports
-// false for one that is not offered: a draft, one whose APIExport is missing,
-// or one whose workspace is gone or going.
+// publishedAddon reads the Addon of the add-on the organization knows as
+// name. It reports false for one that is not offered: a name that is no
+// add-on's, a draft, one whose APIExport is missing, or one whose workspace
+// is gone or going.
 func (m *Manager) publishedAddon(ctx context.Context, orgUUID, name string) (*extensionsv1alpha1.Addon, bool, error) {
+	if !m.isAddonName(name) {
+		return nil, false, nil
+	}
 	addon, err := m.ops.GetAddon(ctx, orgUUID, name)
 	if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
 		return nil, false, nil
@@ -126,7 +131,7 @@ func (m *Manager) listAddons(ctx context.Context, req *resource.Request, _ *meta
 		return nil, err
 	}
 	org, ws := req.Scope.Org, req.Scope.Workspace
-	names, err := m.addonWorkspaces(ctx, org)
+	names, err := m.addonNames(ctx, org)
 	if err != nil {
 		return nil, err
 	}
@@ -156,9 +161,6 @@ func (m *Manager) getAddon(ctx context.Context, req *resource.Request, name stri
 		return nil, err
 	}
 	org, ws := req.Scope.Org, req.Scope.Workspace
-	if !kcp.IsAddonWorkspace(name) {
-		return nil, apierrors.NewNotFound(addonsResource, name)
-	}
 	addon, ok, err := m.publishedAddon(ctx, org, name)
 	if err != nil {
 		return nil, err

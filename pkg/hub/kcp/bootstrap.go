@@ -56,10 +56,13 @@ var (
 // hub's admin handle on the tenant workspace tree afterwards.
 type Bootstrapper struct {
 	config *rest.Config
+	// coreAddons names the add-ons the platform runs for every organization.
+	coreAddons []string
 }
 
 // NewBootstrapper creates a new bootstrapper from the kcp admin config.
-func NewBootstrapper(config *rest.Config) *Bootstrapper {
+// coreAddons names the core add-ons (see CoreAddons).
+func NewBootstrapper(config *rest.Config, coreAddons []string) *Bootstrapper {
 	// The hub admin client fans out across many kcp workspaces (every org and
 	// every child workspace). client-go's default 5 QPS / 10 burst throttles
 	// that fan-out, so give it headroom and force RateLimiter to nil so each
@@ -69,7 +72,7 @@ func NewBootstrapper(config *rest.Config) *Bootstrapper {
 	cfg.QPS = 50
 	cfg.Burst = 100
 	cfg.RateLimiter = nil
-	return &Bootstrapper{config: cfg}
+	return &Bootstrapper{config: cfg, coreAddons: coreAddons}
 }
 
 // Bootstrap creates the workspace hierarchy (see paths.go):
@@ -77,11 +80,15 @@ func NewBootstrapper(config *rest.Config) *Bootstrapper {
 //	root:railgrid                      - Root railgrid workspace
 //	root:railgrid:tenants:{org}:{ws}   - Tenant organization / team workspaces
 //	root:railgrid:system:controllers   - Platform APIExports + schemas, hub coordination objects
+//	root:railgrid:system:addons:{name} - Core add-on workspaces
 //	root:railgrid:system:tenants       - User/Organization/Membership objects
 //
 // Every step is idempotent, so replicas can run it concurrently at startup.
 func (b *Bootstrapper) Bootstrap(ctx context.Context) error {
 	logger := klog.FromContext(ctx)
+	if err := validateCoreAddons(b.coreAddons); err != nil {
+		return err
+	}
 	logger.Info("Bootstrapping kcp workspace hierarchy")
 
 	steps := []struct {
@@ -128,6 +135,12 @@ func (b *Bootstrapper) Bootstrap(ctx context.Context) error {
 	logger.Info("Bootstrapping WorkspaceTypes")
 	if err := confighelpers.Bootstrap(ctx, railgridDiscovery, railgridDynamic, kcp.WorkspaceTypesFS); err != nil {
 		return fmt.Errorf("bootstrapping WorkspaceTypes: %w", err)
+	}
+
+	// Add-on workspaces are of the WorkspaceTypes above.
+	logger.Info("Bootstrapping core add-on workspaces", "addons", b.coreAddons)
+	if err := b.ensureCoreAddons(ctx); err != nil {
+		return fmt.Errorf("bootstrapping core add-ons: %w", err)
 	}
 
 	logger.Info("Binding tenants.railgrid.ai in system:tenants")

@@ -19,14 +19,17 @@ package kcp
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
@@ -39,6 +42,11 @@ import (
 //	Request     the organization's workspace
 //	Addon       the add-on workspace, next to the APIExport it names
 //	APIBinding  the team workspace that uses the add-on
+//
+// An add-on workspace is an organization's own (asked for with a Request,
+// offered to that organization) or a core one (named when the hub starts,
+// offered to every organization). Both hold the same two objects and are
+// bound the same way; addonPath tells them apart by name.
 
 var apiExportGVR = schema.GroupVersionResource{
 	Group: "apis.kcp.io", Version: "v1alpha2", Resource: "apiexports",
@@ -110,10 +118,74 @@ func (b *Bootstrapper) DeleteAddonRequest(ctx context.Context, orgUUID, name str
 	return nil
 }
 
-// EnsureAddon creates the Addon of the add-on workspace name, named after it,
-// if it is not there yet. An existing one is its authors' and is left alone.
+// CoreAddons returns the names of the core add-ons: the ones the hub was
+// started with, each a workspace under root:railgrid:system:addons.
+func (b *Bootstrapper) CoreAddons() []string { return b.coreAddons }
+
+// ensureCoreAddons creates the workspace of every core add-on, with what the
+// hub keeps in any add-on workspace: the `default` namespace, the authors'
+// role and the Addon. Installing the add-on into it is the add-on's own
+// `init`, run by whoever operates the platform. Idempotent.
+func (b *Bootstrapper) ensureCoreAddons(ctx context.Context) error {
+	if len(b.coreAddons) == 0 {
+		return nil
+	}
+	system, err := dynamic.NewForConfig(configForPath(b.config, systemPath))
+	if err != nil {
+		return err
+	}
+	if err := ensureWorkspace(ctx, system, addonsWorkspaceName, "addons"); err != nil {
+		return err
+	}
+	parent, err := dynamic.NewForConfig(configForPath(b.config, systemAddonsPath))
+	if err != nil {
+		return err
+	}
+	for _, name := range b.coreAddons {
+		if err := ensureWorkspace(ctx, parent, name, "addon"); err != nil {
+			return err
+		}
+		path := addonPath("", name)
+		workspace, err := dynamic.NewForConfig(configForPath(b.config, path))
+		if err != nil {
+			return err
+		}
+		if err := ensureDefaultNamespace(ctx, workspace); err != nil {
+			return fmt.Errorf("core add-on %s: %w", name, err)
+		}
+		if err := ensureTenantAdminRole(ctx, workspace, append(tenantAdminRules(), addonAuthorRules()...)); err != nil {
+			return fmt.Errorf("core add-on %s: %w", name, err)
+		}
+		if err := b.ensureAddon(ctx, path, name, name); err != nil {
+			return fmt.Errorf("core add-on %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// validateCoreAddons refuses a core add-on name that is not a workspace name,
+// or that an organization's own add-on could carry.
+func validateCoreAddons(names []string) error {
+	for _, name := range names {
+		if problems := validation.IsDNS1123Label(name); len(problems) > 0 {
+			return fmt.Errorf("core add-on %q: %s", name, strings.Join(problems, "; "))
+		}
+		if IsAddonWorkspace(name) {
+			return fmt.Errorf("core add-on %q: the %q prefix is for the add-ons of organizations", name, AddonWorkspacePrefix)
+		}
+	}
+	return nil
+}
+
+// EnsureAddon creates the Addon of the organization's add-on workspace name,
+// named after it, if it is not there yet. An existing one is its authors' and
+// is left alone.
 func (b *Bootstrapper) EnsureAddon(ctx context.Context, orgUUID, name, displayName string) error {
-	client, err := b.extensions(workspacePath(orgUUID, name))
+	return b.ensureAddon(ctx, workspacePath(orgUUID, name), name, displayName)
+}
+
+func (b *Bootstrapper) ensureAddon(ctx context.Context, path, name, displayName string) error {
+	client, err := b.extensions(path)
 	if err != nil {
 		return err
 	}
@@ -127,19 +199,19 @@ func (b *Bootstrapper) EnsureAddon(ctx context.Context, orgUUID, name, displayNa
 	return nil
 }
 
-// GetAddon reads the Addon of the add-on workspace name.
+// GetAddon reads the Addon of the add-on the organization knows as name.
 func (b *Bootstrapper) GetAddon(ctx context.Context, orgUUID, name string) (*extensionsv1alpha1.Addon, error) {
-	client, err := b.extensions(workspacePath(orgUUID, name))
+	client, err := b.extensions(addonPath(orgUUID, name))
 	if err != nil {
 		return nil, err
 	}
 	return client.Addons().Get(ctx, name, metav1.GetOptions{})
 }
 
-// AddonExportExists reports whether the add-on workspace name holds an
+// AddonExportExists reports whether the workspace of the add-on name holds an
 // APIExport called export.
 func (b *Bootstrapper) AddonExportExists(ctx context.Context, orgUUID, name, export string) (bool, error) {
-	client, err := dynamic.NewForConfig(b.ChildWorkspaceConfig(orgUUID, name))
+	client, err := dynamic.NewForConfig(configForPath(b.config, addonPath(orgUUID, name)))
 	if err != nil {
 		return false, fmt.Errorf("creating add-on workspace client: %w", err)
 	}
@@ -179,13 +251,17 @@ func addonBindingFrom(binding *unstructured.Unstructured) AddonBinding {
 	}
 }
 
-// EnsureAddonBinding binds the team workspace wsUUID to export in the add-on
-// workspace addon: an APIBinding named after the add-on. Idempotent. None of
-// the export's permission claims are accepted.
+// EnsureAddonBinding binds the team workspace wsUUID to export in the
+// workspace of the add-on addon: an APIBinding named after the add-on. Every
+// workspace that binds a core add-on binds the one APIExport. Idempotent.
 func (b *Bootstrapper) EnsureAddonBinding(ctx context.Context, orgUUID, wsUUID, addon, export string) error {
 	client, err := dynamic.NewForConfig(b.ChildWorkspaceConfig(orgUUID, wsUUID))
 	if err != nil {
 		return fmt.Errorf("creating workspace client: %w", err)
+	}
+	claims, err := b.addonClaims(ctx, orgUUID, addon, export)
+	if err != nil {
+		return err
 	}
 	binding, err := toUnstructured(&apisv1alpha2.APIBinding{
 		TypeMeta: metav1.TypeMeta{APIVersion: apisv1alpha2.SchemeGroupVersion.String(), Kind: "APIBinding"},
@@ -195,8 +271,9 @@ func (b *Bootstrapper) EnsureAddonBinding(ctx context.Context, orgUUID, wsUUID, 
 		},
 		Spec: apisv1alpha2.APIBindingSpec{
 			Reference: apisv1alpha2.BindingReference{
-				Export: &apisv1alpha2.ExportBindingReference{Path: workspacePath(orgUUID, addon), Name: export},
+				Export: &apisv1alpha2.ExportBindingReference{Path: addonPath(orgUUID, addon), Name: export},
 			},
+			PermissionClaims: claims,
 		},
 	})
 	if err != nil {
@@ -217,6 +294,44 @@ func (b *Bootstrapper) EnsureAddonBinding(ctx context.Context, orgUUID, wsUUID, 
 	}
 	// kcp serves the API now; this lets the workspace's members use it.
 	return b.syncWorkspaceAdminRole(ctx, orgUUID, wsUUID)
+}
+
+// addonClaims is the permission claims of an add-on's APIExport, accepted:
+// what the add-on may do in a workspace that binds it, beyond its own kinds.
+// Binding an add-on is consenting to them, so they are accepted as declared,
+// each within the selector the export proposes.
+func (b *Bootstrapper) addonClaims(ctx context.Context, orgUUID, addon, export string) ([]apisv1alpha2.AcceptablePermissionClaim, error) {
+	client, err := dynamic.NewForConfig(configForPath(b.config, addonPath(orgUUID, addon)))
+	if err != nil {
+		return nil, fmt.Errorf("creating add-on workspace client: %w", err)
+	}
+	object, err := client.Resource(apiExportGVR).Get(ctx, export, metav1.GetOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("reading APIExport %s of add-on %s: %w", export, addon, err)
+	}
+	var typed apisv1alpha2.APIExport
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, &typed); err != nil {
+		return nil, fmt.Errorf("decoding APIExport %s of add-on %s: %w", export, addon, err)
+	}
+	claims := make([]apisv1alpha2.AcceptablePermissionClaim, 0, len(typed.Spec.PermissionClaims))
+	for _, claim := range typed.Spec.PermissionClaims {
+		selector := apisv1alpha2.PermissionClaimSelector{MatchAll: true}
+		if claim.DefaultSelector != nil {
+			selector = *claim.DefaultSelector
+		}
+		claims = append(claims, apisv1alpha2.AcceptablePermissionClaim{
+			ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{
+				PermissionClaim: apisv1alpha2.PermissionClaim{
+					GroupResource: claim.GroupResource,
+					Verbs:         claim.Verbs,
+					IdentityHash:  claim.IdentityHash,
+				},
+				Selector: selector,
+			},
+			State: apisv1alpha2.ClaimAccepted,
+		})
+	}
+	return claims, nil
 }
 
 // boundAddonRules is what the members of the team workspace wsUUID may do
@@ -243,7 +358,7 @@ func (b *Bootstrapper) boundAddonRules(ctx context.Context, orgUUID, wsUUID stri
 			continue
 		}
 		exportName, _, _ := unstructured.NestedString(binding.Object, "spec", "reference", "export", "name")
-		exportClient, err := dynamic.NewForConfig(b.ChildWorkspaceConfig(orgUUID, binding.GetName()))
+		exportClient, err := dynamic.NewForConfig(configForPath(b.config, addonPath(orgUUID, binding.GetName())))
 		if err != nil {
 			return nil, fmt.Errorf("creating add-on workspace client: %w", err)
 		}
@@ -263,11 +378,13 @@ func (b *Bootstrapper) boundAddonRules(ctx context.Context, orgUUID, wsUUID stri
 			if name == "" {
 				continue
 			}
-			rules = append(rules, rbacv1.PolicyRule{
-				APIGroups: []string{group},
-				Resources: []string{name},
-				Verbs:     []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"},
-			})
+			verbs := []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"}
+			if strings.Contains(name, "/") {
+				// A verb the add-on serves on the resource. kcp names the
+				// permission after the HTTP method the caller used.
+				verbs = []string{"*"}
+			}
+			rules = append(rules, rbacv1.PolicyRule{APIGroups: []string{group}, Resources: []string{name}, Verbs: verbs})
 		}
 	}
 	return rules, nil

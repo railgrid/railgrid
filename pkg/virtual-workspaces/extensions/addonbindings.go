@@ -38,16 +38,17 @@ var addonBindingsResource = extensionsv1alpha1.Resource("addonbindings")
 //
 //	list    the workspace's bindings (any member of it)
 //	get     one of them
-//	create  bind a published add-on of the organization (workspace admin).
-//	        Binding one that is already bound returns the binding unchanged
+//	create  bind a published add-on, a core one or the organization's own
+//	        (workspace admin). Binding one that is already bound returns the
+//	        binding unchanged
 //	delete  unbind (workspace admin): the add-on's API leaves the workspace,
 //	        and so does every object of it there
 //
 // An AddonBinding is never stored: it is the kcp APIBinding in the workspace,
 // which tenants can read but not write. The hub writes it so that using an
-// add-on never takes access to the add-on's own workspace. None of the
-// APIExport's permission claims are accepted, so an add-on reaches only the
-// objects of its own API in the workspaces that bind it.
+// add-on never takes access to the add-on's own workspace. Binding accepts
+// the APIExport's permission claims as declared: that is what the add-on may
+// reach in the workspace beyond the objects of its own API.
 func (m *Manager) addonBindings() *resource.Storage {
 	return m.newStorage(addonBindingsResource, "addonbinding",
 		func() runtime.Object { return &extensionsv1alpha1.AddonBinding{} },
@@ -122,14 +123,10 @@ func (m *Manager) createAddonBinding(ctx context.Context, req *resource.Request,
 		return nil, apierrors.NewBadRequest("metadata.name is required: the name of the add-on to bind")
 	}
 	org, ws := req.Scope.Org, req.Scope.Workspace
-	// Only what the catalog offers can be bound: an add-on of this
-	// organization that is published.
-	var addon *extensionsv1alpha1.Addon
-	published := false
-	if kcp.IsAddonWorkspace(name) {
-		if addon, published, err = m.publishedAddon(ctx, org, name); err != nil {
-			return nil, err
-		}
+	// Only what the catalog offers can be bound.
+	addon, published, err := m.publishedAddon(ctx, org, name)
+	if err != nil {
+		return nil, err
 	}
 	if !published {
 		return nil, apierrors.NewNotFound(addonsResource, name)

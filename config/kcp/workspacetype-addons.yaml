@@ -5,8 +5,9 @@ metadata:
   annotations:
     bootstrap.railgrid.ai/create-only: "true"
 spec:
-  # The parent of an Organization's add-on workspaces, at
-  # root:railgrid:tenants:{org}:addons. Like the Organization workspace it is
+  # The parent of add-on workspaces: an Organization's own, at
+  # root:railgrid:tenants:{org}:addons, and the core ones, at
+  # root:railgrid:system:addons. Like the Organization workspace it is
   # hub-mediated: nobody but the hub enters it. It extends universal for
   # tenancy.kcp.io, which holds the child Workspaces.
   extend:
@@ -17,6 +18,9 @@ spec:
     types:
     - name: organization
       path: root:railgrid
+    # root:railgrid:system
+    - name: universal
+      path: root
   limitAllowedChildren:
     types:
     - name: addon

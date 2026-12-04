@@ -1,0 +1,120 @@
+# The APIExport of the edges add-on. `edges init` applies it as it stands.
+#
+#   spec.permissionClaims   what the add-on needs in a workspace that binds it,
+#                           beyond its own kinds. Binding the add-on accepts
+#                           them. Every object it writes there carries the
+#                           label railgrid.ai/owner: edges, and the claims on
+#                           those types reach nothing else.
+#   spec.resources          the stored kinds, and one "<resource>/<verb>" entry
+#                           per verb: a custom subresource kcp forwards to the
+#                           add-on's server, at the address in its EndpointSlice.
+apiVersion: apis.kcp.io/v1alpha2
+kind: APIExport
+metadata:
+  name: edges.providers.railgrid.ai
+spec:
+  permissionClaims:
+  - resource: namespaces
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+  - defaultSelector:
+      matchLabels:
+        railgrid.ai/owner: edges
+    resource: secrets
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+  - defaultSelector:
+      matchLabels:
+        railgrid.ai/owner: edges
+    resource: serviceaccounts
+    verbs:
+    - get
+    - create
+  - defaultSelector:
+      matchLabels:
+        railgrid.ai/owner: edges
+    group: rbac.authorization.k8s.io
+    resource: clusterroles
+    verbs:
+    - get
+    - create
+    - update
+  - defaultSelector:
+      matchLabels:
+        railgrid.ai/owner: edges
+    group: rbac.authorization.k8s.io
+    resource: clusterrolebindings
+    verbs:
+    - get
+    - create
+  - group: authentication.k8s.io
+    resource: tokenreviews
+    verbs:
+    - create
+  - group: authorization.k8s.io
+    resource: subjectaccessreviews
+    verbs:
+    - create
+  resources:
+  - group: edges.railgrid.ai
+    name: kubernetesclusters
+    schema: v261204-2c9731f49.kubernetesclusters.edges.railgrid.ai
+    storage:
+      crd: {}
+  - group: edges.railgrid.ai
+    name: linuxservers
+    schema: v261204-2c9731f49.linuxservers.edges.railgrid.ai
+    storage:
+      crd: {}
+  - group: edges.railgrid.ai
+    name: kubernetesclusters/k8s
+    schema: v261204-2c9731f49.k8s.edges.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: edges.railgrid.ai
+          kind: EndpointSlice
+          name: edges
+  - group: edges.railgrid.ai
+    name: kubernetesclusters/mcp
+    schema: v261204-2c9731f49.mcp.edges.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: edges.railgrid.ai
+          kind: EndpointSlice
+          name: edges
+  - group: edges.railgrid.ai
+    name: linuxservers/k8s
+    schema: v261204-2c9731f49.k8s.edges.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: edges.railgrid.ai
+          kind: EndpointSlice
+          name: edges
+  - group: edges.railgrid.ai
+    name: linuxservers/ssh
+    schema: v261204-2c9731f49.ssh.edges.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: edges.railgrid.ai
+          kind: EndpointSlice
+          name: edges
+  - group: edges.railgrid.ai
+    name: linuxservers/ssh-credentials
+    schema: v261204-2c9731f49.ssh-credentials.edges.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: edges.railgrid.ai
+          kind: EndpointSlice
+          name: edges

@@ -27,6 +27,9 @@ import "strings"
 //	                         (hub-mediated, created with the first add-on)
 //	      addon-<id>         add-on workspaces: an add-on's APIExport and Addon
 //	  system
+//	    addons               parent of the core add-on workspaces
+//	      <name>             a core add-on's workspace: one APIExport and Addon,
+//	                         offered to the workspaces of every organization
 //	    controllers          platform APIExports + APIResourceSchemas, and the
 //	                         hub's own coordination objects
 //	    tenants              User / Organization / UserMembershipIndex objects
@@ -47,6 +50,10 @@ const (
 	// objects. Not the tenant workspaces themselves.
 	systemTenantsPath = systemPath + ":tenants"
 
+	// systemAddonsPath is the parent of the core add-on workspaces: the
+	// add-ons the platform itself runs, once, for every organization.
+	systemAddonsPath = systemPath + ":" + addonsWorkspaceName
+
 	// HubSystemNamespace is the namespace in system:controllers that holds
 	// the hub's cross-replica coordination state: the controller
 	// leader-election Lease. No tenant or user identity is ever granted
@@ -58,17 +65,29 @@ const (
 // root:railgrid:tenants:<org>.
 func orgPath(orgUUID string) string { return tenantsParentPath + ":" + orgUUID }
 
-// addonsWorkspaceName is the organization's child workspace that holds its
-// add-on workspaces.
+// addonsWorkspaceName is the workspace that holds add-on workspaces: a child
+// of an organization for its own add-ons, of system for the core ones.
 const addonsWorkspaceName = "addons"
 
-// AddonWorkspacePrefix starts the name of every add-on workspace, and of no
-// team workspace: those are bare UUIDs. The name alone therefore says which
-// kind a workspace is and where it sits, without asking kcp.
+// AddonWorkspacePrefix starts the name of every add-on workspace of an
+// organization, and of no team workspace (those are bare UUIDs) and no core
+// add-on. The name alone therefore says which kind a workspace is and where
+// it sits, without asking kcp.
 const AddonWorkspacePrefix = "addon-"
 
-// IsAddonWorkspace reports whether name names an add-on workspace.
+// IsAddonWorkspace reports whether name names an add-on workspace of an
+// organization.
 func IsAddonWorkspace(name string) bool { return strings.HasPrefix(name, AddonWorkspacePrefix) }
+
+// addonPath returns the path of the workspace of the add-on an organization
+// knows as addon: its own add-on workspace of that name, or else the core
+// add-on of that name, which is the same workspace for every organization.
+func addonPath(orgUUID, addon string) string {
+	if IsAddonWorkspace(addon) {
+		return workspacePath(orgUUID, addon)
+	}
+	return systemAddonsPath + ":" + addon
+}
 
 // workspaceParentPath returns the path of the workspace that holds the kcp
 // Workspace object of an organization's workspace: the organization for a

@@ -83,9 +83,18 @@ func tenantAdminRules() []rbacv1.PolicyRule {
 // through the export's virtual workspace, and editing the Addon that presents
 // it. The Addon itself is created by the hub and goes with the workspace, so
 // neither create nor delete is granted.
+//
+// An API with verbs of its own also names where kcp forwards them: an
+// EndpointSlice of the add-on's own group, a kind the add-on defines in its
+// workspace. That is why authors may define kinds there, and write the
+// endpoint slices of any group: the hub does not know an add-on's group.
 func addonAuthorRules() []rbacv1.PolicyRule {
+	write := []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"}
 	return []rbacv1.PolicyRule{
-		{APIGroups: []string{"apis.kcp.io"}, Resources: []string{"apiresourceschemas", "apiexports"}, Verbs: []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"}},
+		{APIGroups: []string{"apis.kcp.io"}, Resources: []string{"apiresourceschemas", "apiexports", "apiexportendpointslices"}, Verbs: write},
+		{APIGroups: []string{"apis.kcp.io"}, Resources: []string{"apiexports"}, Verbs: []string{"bind"}},
+		{APIGroups: []string{"apiextensions.k8s.io"}, Resources: []string{"customresourcedefinitions"}, Verbs: write},
+		{APIGroups: []string{"*"}, Resources: []string{"endpointslices", "endpointslices/status"}, Verbs: write},
 		{APIGroups: []string{"apis.kcp.io"}, Resources: []string{"apiexports/content"}, Verbs: []string{"*"}},
 		{APIGroups: []string{"extensions.railgrid.ai"}, Resources: []string{"addons"}, Verbs: []string{"get", "list", "watch", "update", "patch"}},
 	}

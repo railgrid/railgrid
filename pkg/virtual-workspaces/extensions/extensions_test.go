@@ -232,6 +232,45 @@ func TestCatalogOffersPublishedAddons(t *testing.T) {
 	wantCode(t, err, http.StatusBadRequest)
 }
 
+// A core add-on is one add-on for the whole platform: once published it is in
+// the catalog of every organization's workspaces, next to their own, and each
+// workspace binds it for itself.
+func TestCoreAddonsAreOfferedToEveryOrganization(t *testing.T) {
+	e := newEnv(t)
+	people(e)
+	e.user("other")
+	e.org("o2")
+	e.kcp.join("other", "o2", "", admin)
+	e.kcp.join("other", "o2", "team", admin)
+	e.kcp.coreAddon("edges")
+	widgets := e.request("lead", "o1", "Widgets")
+	e.kcp.publish("o1", widgets, "widgets")
+
+	// Not offered until its init has published the export.
+	equal(t, "o1's catalog before the core add-on is installed", catalogOf(t, e, "dev", "o1:team"), []string{"Widgets"})
+	equal(t, "o2's catalog before the core add-on is installed", catalogOf(t, e, "other", "o2:team"), nil)
+
+	e.kcp.publish("", "edges", "edges.example")
+	equal(t, "o1's catalog", catalogOf(t, e, "dev", "o1:team"), []string{"Widgets", "edges"})
+	equal(t, "o2's catalog", catalogOf(t, e, "other", "o2:team"), []string{"edges"})
+
+	bindings := e.mgr.addonBindings()
+	bind := func(who, scope, addon string) error {
+		_, err := bindings.Create(as(who, scope), &extensionsv1alpha1.AddonBinding{ObjectMeta: metav1.ObjectMeta{Name: addon}}, nil, nil)
+		return err
+	}
+	wantCode(t, bind("other", "o2:team", "edges"), 0)
+	equal(t, "o2's catalog once bound", catalogOf(t, e, "other", "o2:team"), []string{"edges=bound"})
+	equal(t, "o1's catalog, which did not bind it", catalogOf(t, e, "dev", "o1:team"), []string{"Widgets", "edges"})
+	// One organization's own add-on is not another's.
+	wantCode(t, bind("other", "o2:team", widgets), http.StatusNotFound)
+	// Nor is any other name an add-on.
+	wantCode(t, bind("other", "o2:team", "controllers"), http.StatusNotFound)
+
+	wantCode(t, remove(as("other", "o2:team"), bindings, "edges"), 0)
+	equal(t, "o2's catalog once unbound", catalogOf(t, e, "other", "o2:team"), []string{"edges"})
+}
+
 func TestBindAndUnbind(t *testing.T) {
 	e := newEnv(t)
 	people(e)

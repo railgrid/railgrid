@@ -195,7 +195,7 @@ func (s *Server) Run(ctx context.Context) error {
 	// Bootstrap the kcp workspace hierarchy, the platform APIExports and the
 	// WorkspaceTypes. Retried: sibling replicas bootstrap the same idempotent
 	// objects concurrently, so a lost write race is transient, not fatal.
-	bootstrapper := kcp.NewBootstrapper(kcpConfig)
+	bootstrapper := kcp.NewBootstrapper(kcpConfig, s.opts.CoreAddons)
 	if err := runStartupStepWithRetry(ctx, startupRetryPolicy{
 		Name:      "bootstrap kcp",
 		Interval:  5 * time.Second,
