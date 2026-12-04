@@ -1,0 +1,110 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+const (
+	// BoundAnnotation is set to "true" on an Addon served by the extensions
+	// virtual workspace when the workspace it was read through has bound it.
+	BoundAnnotation = "extensions.railgrid.ai/bound"
+
+	// AddonLabel marks the kcp APIBinding a workspace holds for an add-on
+	// with that add-on's name.
+	AddonLabel = "extensions.railgrid.ai/addon"
+)
+
+// +genclient
+// +genclient:nonNamespaced
+// +kubebuilder:resource:scope=Cluster
+// +kubebuilder:printcolumn:name="DisplayName",type="string",JSONPath=".spec.displayName"
+// +kubebuilder:printcolumn:name="Export",type="string",JSONPath=".spec.export.name"
+// +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// Addon is an add-on's contract with the workspaces that use it: how it is
+// presented, and which APIExport binding it brings. It lives in the add-on
+// workspace next to that APIExport and is edited by the add-on's authors.
+//
+// The hub creates it together with the add-on workspace; there is one per
+// add-on workspace, named after it. An Addon is offered to the workspaces of
+// its organization once the APIExport it names exists.
+type Addon struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              AddonSpec `json:"spec,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// AddonList is a list of Addons.
+type AddonList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []Addon `json:"items"`
+}
+
+// AddonSpec is the contract.
+type AddonSpec struct {
+	// DisplayName is the add-on's name in the catalog.
+	//
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	DisplayName string `json:"displayName"`
+
+	// Description says what the add-on does, in a sentence or two.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxLength=1024
+	Description string `json:"description,omitempty"`
+
+	// Logo is the add-on's logo as a data: URI holding a PNG, JPEG, WebP or
+	// SVG image. It is inline so that showing a catalog never fetches from
+	// an address the add-on's author chose.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxLength=131072
+	// +kubebuilder:validation:Pattern=`^data:image/(png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$`
+	Logo string `json:"logo,omitempty"`
+
+	// DocsURL links to the add-on's documentation.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^https://`
+	DocsURL string `json:"docsURL,omitempty"`
+
+	// Export is the APIExport a workspace binds to use the add-on. It must
+	// be in the same workspace as the Addon. Unset, the add-on is a draft
+	// and is not offered.
+	//
+	// +optional
+	Export *AddonExport `json:"export,omitempty"`
+}
+
+// AddonExport names an APIExport in the Addon's own workspace.
+type AddonExport struct {
+	// Name is the APIExport's name.
+	//
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+}

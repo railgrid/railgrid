@@ -548,6 +548,7 @@ onMounted(() => { void ensureContextLoaded() })
                 <span class="block truncate font-mono text-[11px] text-text-primary">{{ workspaceName(workspace) }}</span>
                 <span v-if="workspaceIdentifier(workspace)" class="mt-0.5 block truncate font-mono text-[9px] text-text-secondary">{{ workspaceIdentifier(workspace) }}</span>
               </span>
+              <span v-if="workspace.type === 'Addon'" class="k-badge k-badge--muted k-badge--label shrink-0">add-on</span>
               <StatusBadge
                 v-if="workspaceStatus(workspace) !== 'Ready'"
                 class="shrink-0"

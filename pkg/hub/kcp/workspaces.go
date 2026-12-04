@@ -155,63 +155,38 @@ func (b *Bootstrapper) EnsureOrgMembership(ctx context.Context, orgUUID, userNam
 	return nil
 }
 
-// EnsureChildWorkspace materializes a kcp Workspace at
-// root:railgrid:tenants:{orgUUID}:{wsUUID} of type `workspace` (see
-// config/kcp/workspacetype-workspace.yaml). Used by the organization
-// bootstrap controller to create the User's default team Workspace
-// inside their personal Org so the portal can pin a default
-// X-Railgrid-Workspace header. Idempotent: returns nil on AlreadyExists
-// and blocks until the workspace reports Ready.
+// EnsureChildWorkspace creates the kcp Workspace of an organization's
+// workspace and waits until it is Ready: a team workspace of type `workspace`
+// at root:railgrid:tenants:{orgUUID}:{wsUUID}, or, for an add-on workspace
+// name, one of type `addon` under the organization's add-ons parent, which is
+// created first if this is the organization's first add-on. Idempotent.
 //
-// The hub-mediated rule from O-10 only applies to the Organization
-// workspace itself; the child team Workspace IS tenant-accessible.
-// This method is invoked from the org bootstrap controller with the
-// hub's admin credentials so the WorkspaceType admission's bind check
-// against tenants.railgrid.ai passes (same chain that already
-// powers EnsureOrgWorkspace).
+// Runs with the hub's admin credentials: tenants cannot create Workspaces,
+// and kcp checks the caller's right to bind the types' default exports.
 func (b *Bootstrapper) EnsureChildWorkspace(ctx context.Context, orgUUID, wsUUID string) error {
 	if orgUUID == "" || wsUUID == "" {
 		return fmt.Errorf("EnsureChildWorkspace: orgUUID and wsUUID are required")
 	}
-	logger := klog.FromContext(ctx).WithValues("orgUUID", orgUUID, "wsUUID", wsUUID)
-
-	orgConfig := configForPath(b.config, orgPath(orgUUID))
-	orgClient, err := dynamic.NewForConfig(orgConfig)
-	if err != nil {
-		return fmt.Errorf("creating org workspace client: %w", err)
-	}
-
-	ws := &unstructured.Unstructured{
-		Object: map[string]interface{}{
-			"apiVersion": "tenancy.kcp.io/v1alpha1",
-			"kind":       "Workspace",
-			"metadata": map[string]interface{}{
-				"name": wsUUID,
-			},
-			"spec": map[string]interface{}{
-				"type": map[string]interface{}{
-					"name": "workspace",
-					"path": "root:railgrid",
-				},
-			},
-		},
-	}
-
-	if _, err := orgClient.Resource(workspaceGVR).Create(ctx, ws, metav1.CreateOptions{}); err != nil {
-		if !errors.IsAlreadyExists(err) {
-			return fmt.Errorf("creating child Workspace %s in org %s: %w", wsUUID, orgUUID, err)
+	typeName := "workspace"
+	if IsAddonWorkspace(wsUUID) {
+		typeName = "addon"
+		orgClient, err := dynamic.NewForConfig(configForPath(b.config, orgPath(orgUUID)))
+		if err != nil {
+			return fmt.Errorf("creating org workspace client: %w", err)
 		}
-		logger.V(4).Info("Child Workspace already exists")
-	} else {
-		logger.Info("Created child Workspace")
+		if err := ensureWorkspace(ctx, orgClient, addonsWorkspaceName, "addons"); err != nil {
+			return fmt.Errorf("ensuring the add-ons workspace of org %s: %w", orgUUID, err)
+		}
+	}
+	parentClient, err := dynamic.NewForConfig(configForPath(b.config, workspaceParentPath(orgUUID, wsUUID)))
+	if err != nil {
+		return fmt.Errorf("creating parent workspace client: %w", err)
+	}
+	if err := ensureWorkspace(ctx, parentClient, wsUUID, typeName); err != nil {
+		return fmt.Errorf("ensuring Workspace %s in org %s: %w", wsUUID, orgUUID, err)
 	}
 
-	if err := waitForWorkspaceReady(ctx, orgClient, wsUUID); err != nil {
-		return fmt.Errorf("waiting for child Workspace %s in org %s: %w", wsUUID, orgUUID, err)
-	}
-
-	// The workspace WorkspaceType does not extend universal, so kcp creates
-	// no `default` namespace in it.
+	// Neither type extends universal, so kcp creates no `default` namespace.
 	wsClient, err := dynamic.NewForConfig(b.ChildWorkspaceConfig(orgUUID, wsUUID))
 	if err != nil {
 		return fmt.Errorf("creating child workspace client: %w", err)
@@ -219,15 +194,43 @@ func (b *Bootstrapper) EnsureChildWorkspace(ctx context.Context, orgUUID, wsUUID
 	return ensureDefaultNamespace(ctx, wsClient)
 }
 
-// ChildWorkspaceConfig returns a rest.Config targeting the child
-// Workspace at root:railgrid:tenants:{orgUUID}:{wsUUID}.
+// ensureWorkspace creates the Workspace name of the railgrid WorkspaceType
+// typeName in the workspace client targets, and waits until it is Ready.
+// Idempotent on AlreadyExists.
+func ensureWorkspace(ctx context.Context, client dynamic.Interface, name, typeName string) error {
+	ws := &unstructured.Unstructured{
+		Object: map[string]interface{}{
+			"apiVersion": "tenancy.kcp.io/v1alpha1",
+			"kind":       "Workspace",
+			"metadata": map[string]interface{}{
+				"name": name,
+			},
+			"spec": map[string]interface{}{
+				"type": map[string]interface{}{
+					"name": typeName,
+					"path": rootPath,
+				},
+			},
+		},
+	}
+	if _, err := client.Resource(workspaceGVR).Create(ctx, ws, metav1.CreateOptions{}); err != nil && !errors.IsAlreadyExists(err) {
+		return fmt.Errorf("creating Workspace %s: %w", name, err)
+	}
+	if err := waitForWorkspaceReady(ctx, client, name); err != nil {
+		return fmt.Errorf("waiting for Workspace %s: %w", name, err)
+	}
+	return nil
+}
+
+// ChildWorkspaceConfig returns a rest.Config targeting the workspace wsUUID
+// of organization orgUUID.
 func (b *Bootstrapper) ChildWorkspaceConfig(orgUUID, wsUUID string) *rest.Config {
 	return configForPath(b.config, workspacePath(orgUUID, wsUUID))
 }
 
 // GetChildWorkspaceClusterName returns the kcp logical-cluster short
-// hash (e.g. "2mmugqjf6k4nwuve") for the child team Workspace at
-// root:railgrid:tenants:{orgUUID}:{wsUUID}. kcp sets it in
+// hash (e.g. "2mmugqjf6k4nwuve") for the workspace wsUUID of organization
+// orgUUID. kcp sets it in
 // Workspace.spec.cluster when the workspace reaches phase Ready;
 // EnsureChildWorkspace blocks on Ready, so by the time this method is
 // called the field is populated. The short hash is the form kubectl /
@@ -237,7 +240,7 @@ func (b *Bootstrapper) GetChildWorkspaceClusterName(ctx context.Context, orgUUID
 	if orgUUID == "" || wsUUID == "" {
 		return "", fmt.Errorf("GetChildWorkspaceClusterName: orgUUID and wsUUID are required")
 	}
-	orgConfig := configForPath(b.config, orgPath(orgUUID))
+	orgConfig := configForPath(b.config, workspaceParentPath(orgUUID, wsUUID))
 	orgClient, err := dynamic.NewForConfig(orgConfig)
 	if err != nil {
 		return "", fmt.Errorf("creating org workspace client: %w", err)
@@ -253,8 +256,8 @@ func (b *Bootstrapper) GetChildWorkspaceClusterName(ctx context.Context, orgUUID
 	return cluster, nil
 }
 
-// ChildWorkspace is what the hub reads off the kcp Workspace behind a team
-// workspace.
+// ChildWorkspace is what the hub reads off the kcp Workspace behind a
+// workspace of an organization.
 type ChildWorkspace struct {
 	Name            string
 	UID             types.UID
@@ -269,13 +272,13 @@ type ChildWorkspace struct {
 	Terminating bool
 }
 
-// GetChildWorkspace reads the team workspace wsUUID of organization orgUUID.
+// GetChildWorkspace reads the workspace wsUUID of organization orgUUID.
 // A missing workspace is returned as the API server's NotFound error.
 func (b *Bootstrapper) GetChildWorkspace(ctx context.Context, orgUUID, wsUUID string) (*ChildWorkspace, error) {
 	if orgUUID == "" || wsUUID == "" {
 		return nil, fmt.Errorf("GetChildWorkspace: orgUUID and wsUUID are required")
 	}
-	orgClient, err := dynamic.NewForConfig(configForPath(b.config, orgPath(orgUUID)))
+	orgClient, err := dynamic.NewForConfig(configForPath(b.config, workspaceParentPath(orgUUID, wsUUID)))
 	if err != nil {
 		return nil, fmt.Errorf("creating org workspace client: %w", err)
 	}
@@ -338,8 +341,8 @@ func (b *Bootstrapper) DeleteOrgWorkspace(ctx context.Context, orgUUID string) e
 	return nil
 }
 
-// DeleteChildWorkspace removes the kcp Workspace at
-// root:railgrid:tenants:{orgUUID}:{wsUUID}. Idempotent: a Workspace that is
+// DeleteChildWorkspace removes the kcp Workspace of the workspace wsUUID of
+// organization orgUUID. Idempotent: a Workspace that is
 // gone, or that kcp's finalizers are still releasing, is left alone and
 // reported as not deleted by this call; only a live Workspace is asked to
 // go, and that is reported as true so a caller can treat it as the one
@@ -348,7 +351,7 @@ func (b *Bootstrapper) DeleteChildWorkspace(ctx context.Context, orgUUID, wsUUID
 	if orgUUID == "" || wsUUID == "" {
 		return false, fmt.Errorf("DeleteChildWorkspace: orgUUID and wsUUID are required")
 	}
-	orgConfig := configForPath(b.config, orgPath(orgUUID))
+	orgConfig := configForPath(b.config, workspaceParentPath(orgUUID, wsUUID))
 	orgClient, err := dynamic.NewForConfig(orgConfig)
 	if err != nil {
 		return false, fmt.Errorf("creating org workspace client: %w", err)
@@ -372,14 +375,14 @@ func (b *Bootstrapper) DeleteChildWorkspace(ctx context.Context, orgUUID, wsUUID
 	return true, nil
 }
 
-// ListChildWorkspaces returns the names of every child Workspace under
-// root:railgrid:tenants:{orgUUID}. Empty list if the Org workspace is gone.
+// ListChildWorkspaces returns the names of every workspace of organization
+// orgUUID: its team workspaces and its add-on workspaces (see
+// IsAddonWorkspace). Empty if the Org workspace is gone.
 func (b *Bootstrapper) ListChildWorkspaces(ctx context.Context, orgUUID string) ([]string, error) {
 	if orgUUID == "" {
 		return nil, fmt.Errorf("ListChildWorkspaces: orgUUID is required")
 	}
-	orgConfig := configForPath(b.config, orgPath(orgUUID))
-	orgClient, err := dynamic.NewForConfig(orgConfig)
+	orgClient, err := dynamic.NewForConfig(configForPath(b.config, orgPath(orgUUID)))
 	if err != nil {
 		return nil, fmt.Errorf("creating org workspace client: %w", err)
 	}
@@ -391,8 +394,29 @@ func (b *Bootstrapper) ListChildWorkspaces(ctx context.Context, orgUUID string) 
 		return nil, fmt.Errorf("listing child Workspaces in org %s: %w", orgUUID, err)
 	}
 	names := make([]string, 0, len(list.Items))
+	hasAddons := false
 	for i := range list.Items {
+		// The add-ons parent is plumbing, not a workspace of the
+		// organization. One that is going away has nothing left to list.
+		if list.Items[i].GetName() == addonsWorkspaceName {
+			hasAddons = list.Items[i].GetDeletionTimestamp() == nil
+			continue
+		}
 		names = append(names, list.Items[i].GetName())
+	}
+	if !hasAddons {
+		return names, nil
+	}
+	addonsClient, err := dynamic.NewForConfig(configForPath(b.config, orgPath(orgUUID)+":"+addonsWorkspaceName))
+	if err != nil {
+		return nil, fmt.Errorf("creating add-ons workspace client: %w", err)
+	}
+	addons, err := addonsClient.Resource(workspaceGVR).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("listing add-on Workspaces in org %s: %w", orgUUID, err)
+	}
+	for i := range addons.Items {
+		names = append(names, addons.Items[i].GetName())
 	}
 	return names, nil
 }
@@ -426,7 +450,7 @@ func (b *Bootstrapper) patchWorkspaceAnnotation(ctx context.Context, orgUUID, ws
 	if orgUUID == "" || wsUUID == "" {
 		return fmt.Errorf("patchWorkspaceAnnotation: orgUUID and wsUUID are required")
 	}
-	orgConfig := configForPath(b.config, orgPath(orgUUID))
+	orgConfig := configForPath(b.config, workspaceParentPath(orgUUID, wsUUID))
 	orgClient, err := dynamic.NewForConfig(orgConfig)
 	if err != nil {
 		return fmt.Errorf("creating org workspace client: %w", err)
@@ -478,7 +502,7 @@ func (b *Bootstrapper) patchWorkspaceAnnotationIfAbsent(ctx context.Context, org
 	if orgUUID == "" || wsUUID == "" {
 		return fmt.Errorf("patchWorkspaceAnnotationIfAbsent: orgUUID and wsUUID are required")
 	}
-	orgConfig := configForPath(b.config, orgPath(orgUUID))
+	orgConfig := configForPath(b.config, workspaceParentPath(orgUUID, wsUUID))
 	orgClient, err := dynamic.NewForConfig(orgConfig)
 	if err != nil {
 		return fmt.Errorf("creating org workspace client: %w", err)

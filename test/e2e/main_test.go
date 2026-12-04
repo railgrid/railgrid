@@ -347,20 +347,32 @@ func (c *caller) canEnter(t *testing.T, cluster string) (bool, error) {
 	return err == nil, err
 }
 
-// organizationWorkspaces is the kcp Workspaces that hold organizations, as
-// kcp's admin sees them.
-func organizationWorkspaces(t *testing.T) dynamic.ResourceInterface {
+// kcpAdmin is the workspace at path (or the logical cluster of that name) as
+// kcp's admin sees it.
+func kcpAdmin(t *testing.T, path string) dynamic.Interface {
 	t.Helper()
 	config, err := clientcmd.BuildConfigFromFlags("", hub.adminKubeconfig)
 	if err != nil {
 		t.Fatalf("loading kcp's admin kubeconfig: %v", err)
 	}
-	config.Host = hub.url + "/clusters/root:railgrid:tenants"
+	config.Host = hub.url + "/clusters/" + path
 	client, err := dynamic.NewForConfig(config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return client.Resource(kcpWorkspacesGVR)
+	return client
+}
+
+// kcpWorkspaces is the kcp Workspaces in the workspace at path.
+func kcpWorkspaces(t *testing.T, path string) dynamic.ResourceInterface {
+	t.Helper()
+	return kcpAdmin(t, path).Resource(kcpWorkspacesGVR)
+}
+
+// organizationWorkspaces is the kcp Workspaces that hold organizations.
+func organizationWorkspaces(t *testing.T) dynamic.ResourceInterface {
+	t.Helper()
+	return kcpWorkspaces(t, "root:railgrid:tenants")
 }
 
 // wait polls until done reports true. A returned error is what is shown if it

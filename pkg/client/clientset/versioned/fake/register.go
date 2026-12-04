@@ -19,6 +19,7 @@ limitations under the License.
 package fake
 
 import (
+	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	tenantsv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
@@ -31,6 +32,7 @@ var scheme = runtime.NewScheme()
 var codecs = serializer.NewCodecFactory(scheme)
 
 var localSchemeBuilder = runtime.SchemeBuilder{
+	extensionsv1alpha1.AddToScheme,
 	tenantsv1alpha1.AddToScheme,
 }
 

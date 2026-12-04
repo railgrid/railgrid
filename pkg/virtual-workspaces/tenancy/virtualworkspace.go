@@ -51,6 +51,7 @@ import (
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
 )
 
 const (
@@ -73,7 +74,7 @@ func NamedVirtualWorkspace(mgr *Manager) rootapiserver.NamedVirtualWorkspace {
 	return rootapiserver.NamedVirtualWorkspace{
 		Name: Name,
 		VirtualWorkspace: &virtualWorkspace{FixedGroupVersionsVirtualWorkspace: fixedgvs.FixedGroupVersionsVirtualWorkspace{
-			RootPathResolver: framework.RootPathResolverFunc(resolveRootPath),
+			RootPathResolver: resource.Resolver(PathPrefix),
 			Authorizer:       builder.RequireAuthenticated,
 			ReadyChecker:     framework.ReadyFunc(func() error { return nil }),
 			GroupVersionAPISets: []fixedgvs.GroupVersionAPISet{{

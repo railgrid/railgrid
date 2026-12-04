@@ -31,6 +31,17 @@ import (
 
 func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenAPIDefinition {
 	return map[string]common.OpenAPIDefinition{
+		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.Addon":                  schema_railgrid_apis_extensions_v1alpha1_Addon(ref),
+		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonBinding":           schema_railgrid_apis_extensions_v1alpha1_AddonBinding(ref),
+		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonBindingList":       schema_railgrid_apis_extensions_v1alpha1_AddonBindingList(ref),
+		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonBindingStatus":     schema_railgrid_apis_extensions_v1alpha1_AddonBindingStatus(ref),
+		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonExport":            schema_railgrid_apis_extensions_v1alpha1_AddonExport(ref),
+		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonList":              schema_railgrid_apis_extensions_v1alpha1_AddonList(ref),
+		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonSpec":              schema_railgrid_apis_extensions_v1alpha1_AddonSpec(ref),
+		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.Request":                schema_railgrid_apis_extensions_v1alpha1_Request(ref),
+		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.RequestList":            schema_railgrid_apis_extensions_v1alpha1_RequestList(ref),
+		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.RequestSpec":            schema_railgrid_apis_extensions_v1alpha1_RequestSpec(ref),
+		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.RequestStatus":          schema_railgrid_apis_extensions_v1alpha1_RequestStatus(ref),
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.AuthCode":                  schema_railgrid_apis_tenancy_v1alpha1_AuthCode(ref),
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.LoginRequest":              schema_railgrid_apis_tenancy_v1alpha1_LoginRequest(ref),
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.LoginResponse":             schema_railgrid_apis_tenancy_v1alpha1_LoginResponse(ref),
@@ -111,6 +122,435 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtime.TypeMeta{}.OpenAPIModelName():                                          schema_k8sio_apimachinery_pkg_runtime_TypeMeta(ref),
 		runtime.Unknown{}.OpenAPIModelName():                                           schema_k8sio_apimachinery_pkg_runtime_Unknown(ref),
 		version.Info{}.OpenAPIModelName():                                              schema_k8sio_apimachinery_pkg_version_Info(ref),
+	}
+}
+
+func schema_railgrid_apis_extensions_v1alpha1_Addon(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "Addon is an add-on's contract with the workspaces that use it: how it is presented, and which APIExport binding it brings. It lives in the add-on workspace next to that APIExport and is edited by the add-on's authors.\n\nThe hub creates it together with the add-on workspace; there is one per add-on workspace, named after it. An Addon is offered to the workspaces of its organization once the APIExport it names exists.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref("github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonSpec"),
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonSpec", v1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_railgrid_apis_extensions_v1alpha1_AddonBinding(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddonBinding is one workspace's use of an add-on, as tenants see it through the extensions virtual workspace. It is never stored: creating one writes the kcp APIBinding to the add-on's APIExport into the workspace, deleting it removes that binding. metadata.name is the Addon's name.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref("github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonBindingStatus"),
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonBindingStatus", v1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_railgrid_apis_extensions_v1alpha1_AddonBindingList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddonBindingList is a list of AddonBindings.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref("github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonBinding"),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonBinding", v1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_railgrid_apis_extensions_v1alpha1_AddonBindingStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddonBindingStatus is the observed state of an AddonBinding.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"phase": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Phase is Binding until kcp serves the add-on's API in the workspace, then Bound.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"export": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Export is the APIExport the workspace is bound to.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func schema_railgrid_apis_extensions_v1alpha1_AddonExport(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddonExport names an APIExport in the Addon's own workspace.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Name is the APIExport's name.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"name"},
+			},
+		},
+	}
+}
+
+func schema_railgrid_apis_extensions_v1alpha1_AddonList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddonList is a list of Addons.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref("github.com/railgrid/railgrid/apis/extensions/v1alpha1.Addon"),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/extensions/v1alpha1.Addon", v1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_railgrid_apis_extensions_v1alpha1_AddonSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddonSpec is the contract.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"displayName": {
+						SchemaProps: spec.SchemaProps{
+							Description: "DisplayName is the add-on's name in the catalog.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"description": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Description says what the add-on does, in a sentence or two.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"logo": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Logo is the add-on's logo as a data: URI holding a PNG, JPEG, WebP or SVG image. It is inline so that showing a catalog never fetches from an address the add-on's author chose.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"docsURL": {
+						SchemaProps: spec.SchemaProps{
+							Description: "DocsURL links to the add-on's documentation.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"export": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Export is the APIExport a workspace binds to use the add-on. It must be in the same workspace as the Addon. Unset, the add-on is a draft and is not offered.",
+							Ref:         ref("github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonExport"),
+						},
+					},
+				},
+				Required: []string{"displayName"},
+			},
+		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonExport"},
+	}
+}
+
+func schema_railgrid_apis_extensions_v1alpha1_Request(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "Request asks for an add-on workspace in an organization. It is stored in the organization's workspace and is the handle on the add-on workspace: creating one provisions the workspace, deleting it removes the workspace.\n\nmetadata.name is assigned by the hub and is also the name of the add-on workspace and of the Addon inside it.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref("github.com/railgrid/railgrid/apis/extensions/v1alpha1.RequestSpec"),
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref("github.com/railgrid/railgrid/apis/extensions/v1alpha1.RequestStatus"),
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/extensions/v1alpha1.RequestSpec", "github.com/railgrid/railgrid/apis/extensions/v1alpha1.RequestStatus", v1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_railgrid_apis_extensions_v1alpha1_RequestList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "RequestList is a list of Requests.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref("github.com/railgrid/railgrid/apis/extensions/v1alpha1.Request"),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/extensions/v1alpha1.Request", v1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_railgrid_apis_extensions_v1alpha1_RequestSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "RequestSpec is what was asked for.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"displayName": {
+						SchemaProps: spec.SchemaProps{
+							Description: "DisplayName names the add-on workspace and seeds the Addon's own display name.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"displayName"},
+			},
+		},
+	}
+}
+
+func schema_railgrid_apis_extensions_v1alpha1_RequestStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "RequestStatus is how far the request got.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"phase": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Phase is Provisioning, Ready or Failed.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"message": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Message says why a request Failed.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"clusterName": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ClusterName is the kcp logical cluster backing the add-on workspace: its contents are reached at /clusters/<clusterName> on kcp's address. Empty until the request is Ready.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+			},
+		},
 	}
 }
 
@@ -1134,7 +1574,7 @@ func schema_railgrid_apis_tenancy_v1alpha1_Workspace(ref common.ReferenceCallbac
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "Workspace is a team workspace inside an Organization, as tenants see it through the tenancy virtual workspace. It is never stored: the hub maps it onto the kcp Workspace underneath, so kcp's own schema stays out of the tenant-facing API. metadata.name is the workspace UUID.",
+				Description: "Workspace is a workspace inside an Organization, as tenants see it through the tenancy virtual workspace. It is never stored: the hub maps it onto the kcp Workspace underneath, so kcp's own schema stays out of the tenant-facing API. metadata.name is the workspace UUID.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -1236,6 +1676,13 @@ func schema_railgrid_apis_tenancy_v1alpha1_WorkspaceSpec(ref common.ReferenceCal
 						SchemaProps: spec.SchemaProps{
 							Description: "DisplayName is the human-readable name.",
 							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"type": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Type is Team or Addon. Set by the hub; a workspace created here is a Team workspace.",
 							Type:        []string{"string"},
 							Format:      "",
 						},

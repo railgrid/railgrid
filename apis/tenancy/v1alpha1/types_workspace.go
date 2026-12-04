@@ -20,6 +20,16 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// Workspace types.
+const (
+	// WorkspaceTypeTeam is a workspace where tenant work lives.
+	WorkspaceTypeTeam = "Team"
+	// WorkspaceTypeAddon is an add-on's workspace: it holds the add-on's
+	// APIExport and its Addon. It is created and deleted through its Request
+	// in the extensions API, not here.
+	WorkspaceTypeAddon = "Addon"
+)
+
 // Workspace phases.
 const (
 	WorkspacePhaseProvisioning = "Provisioning"
@@ -29,8 +39,8 @@ const (
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// Workspace is a team workspace inside an Organization, as tenants see it
-// through the tenancy virtual workspace. It is never stored: the hub maps it
+// Workspace is a workspace inside an Organization, as tenants see it through
+// the tenancy virtual workspace. It is never stored: the hub maps it
 // onto the kcp Workspace underneath, so kcp's own schema stays out of the
 // tenant-facing API. metadata.name is the workspace UUID.
 type Workspace struct {
@@ -54,6 +64,9 @@ type WorkspaceList struct {
 type WorkspaceSpec struct {
 	// DisplayName is the human-readable name.
 	DisplayName string `json:"displayName"`
+	// Type is Team or Addon. Set by the hub; a workspace created here is a
+	// Team workspace.
+	Type string `json:"type,omitempty"`
 }
 
 // WorkspaceStatus is the observed state of a Workspace.

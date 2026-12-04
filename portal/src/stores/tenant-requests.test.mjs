@@ -115,7 +115,7 @@ test('createWorkspace posts a Workspace in the organization scope and maps the r
     contentType: 'application/json',
     body: { apiVersion: API_VERSION, kind: 'Workspace', metadata: {}, spec: { displayName: 'staging' } },
   })
-  const row = { uuid: 'ws-new', orgUUID: 'org-a', displayName: 'staging', clusterName: 'cluster-new', role: 'admin' }
+  const row = { uuid: 'ws-new', orgUUID: 'org-a', displayName: 'staging', type: 'Team', clusterName: 'cluster-new', role: 'admin' }
   assert.deepEqual(result, row)
   assert.deepEqual(store.workspacesByOrg['org-a'], [row])
 })

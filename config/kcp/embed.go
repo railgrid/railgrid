@@ -44,10 +44,9 @@ var SystemWorkspaceFS embed.FS
 //go:embed apiresourceschema-*.yaml apiexport-*.yaml
 var ExportsFS embed.FS
 
-// WorkspaceTypesFS holds the organization and workspace WorkspaceTypes,
-// applied to root:railgrid after ExportsFS: the organization type carries a
-// defaultAPIBinding to tenants.railgrid.ai, and kcp's WorkspaceType admission
-// requires that export to exist.
+// WorkspaceTypesFS holds the WorkspaceTypes, applied to root:railgrid after
+// ExportsFS: the organization and addon types carry defaultAPIBindings, and
+// kcp's WorkspaceType admission requires those exports to exist.
 //
-//go:embed workspacetype-organization.yaml workspacetype-workspace.yaml
+//go:embed workspacetype-*.yaml
 var WorkspaceTypesFS embed.FS

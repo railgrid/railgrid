@@ -37,6 +37,7 @@ import (
 	tenancyfake "github.com/railgrid/railgrid/pkg/client/clientset/versioned/fake"
 	"github.com/railgrid/railgrid/pkg/hub/kcp"
 	"github.com/railgrid/railgrid/pkg/util/identity"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
 )
 
 const (
@@ -319,7 +320,7 @@ func as(userName string, at ...string) context.Context {
 	if len(at) > 0 && at[0] != "" {
 		path = PathPrefix + "/clusters/" + at[0] + "/apis"
 	}
-	_, _, ctx = resolveRootPath(path, ctx)
+	_, _, ctx = resource.Resolver(PathPrefix)(path, ctx)
 	return ctx
 }
 
@@ -333,13 +334,13 @@ func change[T runtime.Object](mutate func(T)) rest.UpdatedObjectInfo {
 	})
 }
 
-func update[T runtime.Object](ctx context.Context, s *storage, name string, mutate func(T)) (T, error) {
+func update[T runtime.Object](ctx context.Context, s *resource.Storage, name string, mutate func(T)) (T, error) {
 	obj, _, err := s.Update(ctx, name, change(mutate), nil, nil, false, &metav1.UpdateOptions{})
 	out, _ := obj.(T)
 	return out, err
 }
 
-func remove(ctx context.Context, s *storage, name string) error {
+func remove(ctx context.Context, s *resource.Storage, name string) error {
 	_, _, err := s.Delete(ctx, name, nil, &metav1.DeleteOptions{})
 	return err
 }

@@ -1,0 +1,273 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package extensions
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"sort"
+	"strings"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
+	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/hub/kcp"
+)
+
+func asking(displayName string) *extensionsv1alpha1.Request {
+	return &extensionsv1alpha1.Request{Spec: extensionsv1alpha1.RequestSpec{DisplayName: displayName}}
+}
+
+// people sets up the usual cast in organization o1: an organization admin,
+// an admin and a member of its team workspace, and a stranger.
+func people(e *env) {
+	for _, name := range []string{"owner", "lead", "dev", "stranger"} {
+		e.user(name)
+	}
+	e.org("o1")
+	e.kcp.join("owner", "o1", "", admin)
+	e.kcp.join("lead", "o1", "", member)
+	e.kcp.join("lead", "o1", "team", admin)
+	e.kcp.join("dev", "o1", "", member)
+	e.kcp.join("dev", "o1", "team", member)
+}
+
+func TestWhoMayAskForAnAddon(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		adminsOnly bool
+		who        string
+		code       int32
+	}{
+		{name: "organization admin", who: "owner"},
+		{name: "team workspace admin", who: "lead"},
+		{name: "team workspace member", who: "dev", code: http.StatusForbidden},
+		{name: "not in the organization", who: "stranger", code: http.StatusForbidden},
+		{name: "organization admin, creation restricted", adminsOnly: true, who: "owner"},
+		{name: "team workspace admin, creation restricted", adminsOnly: true, who: "lead", code: http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			people(e)
+			if tc.adminsOnly {
+				orgs := e.kcp.client.TenantsV1alpha1().Organizations()
+				org, _ := orgs.Get(context.Background(), "o1", metav1.GetOptions{})
+				org.Spec.WorkspaceCreation = tenancyv1alpha1.WorkspaceCreationAdmin
+				if _, err := orgs.Update(context.Background(), org, metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := e.mgr.requests().Create(as(tc.who, "o1"), asking("Widgets"), nil, nil)
+			wantCode(t, err, tc.code)
+			if tc.code != 0 && len(e.kcp.requests["o1"]) != 0 {
+				t.Fatalf("a refused request was stored: %v", e.kcp.requests["o1"])
+			}
+		})
+	}
+}
+
+func TestRequestProvisionsAnAddonWorkspace(t *testing.T) {
+	e := newEnv(t)
+	people(e)
+	requests := e.mgr.requests()
+
+	obj, err := requests.Create(as("lead", "o1"), asking("Widgets"), nil, nil)
+	wantCode(t, err, 0)
+	got := obj.(*extensionsv1alpha1.Request)
+	if !kcp.IsAddonWorkspace(got.Name) {
+		t.Fatalf("the request is named %q, want an add-on workspace name", got.Name)
+	}
+	if got.Status.Phase != extensionsv1alpha1.RequestPhaseReady || got.Status.ClusterName != "cluster-"+got.Name {
+		t.Fatalf("status: got %+v, want Ready with the workspace's cluster", got.Status)
+	}
+	if role := got.Annotations[tenancyv1alpha1.CallerRoleAnnotation]; role != admin {
+		t.Fatalf("the requester is served as %q, want admin", role)
+	}
+	if !e.kcp.workspaces["o1"][got.Name] {
+		t.Fatal("no add-on workspace was provisioned")
+	}
+	addon := e.kcp.addons["o1/"+got.Name]
+	if addon == nil || addon.Spec.DisplayName != "Widgets" || addon.Spec.Export != nil {
+		t.Fatalf("the Addon is %+v, want a draft named after the request", addon)
+	}
+
+	// Its author and the organization's admins see it; nobody else does.
+	for who, want := range map[string]int{"lead": 1, "owner": 1, "dev": 0} {
+		list, err := requests.List(as(who, "o1"), nil)
+		wantCode(t, err, 0)
+		if n := len(list.(*extensionsv1alpha1.RequestList).Items); n != want {
+			t.Errorf("%s lists %d requests, want %d", who, n, want)
+		}
+	}
+	_, err = requests.Get(as("dev", "o1"), got.Name, nil)
+	wantCode(t, err, http.StatusForbidden)
+	_, err = requests.List(as("stranger", "o1"), nil)
+	wantCode(t, err, http.StatusForbidden)
+	_, err = requests.List(as("owner", "o1:team"), nil)
+	wantCode(t, err, http.StatusBadRequest)
+}
+
+func TestFailedRequestSaysWhy(t *testing.T) {
+	e := newEnv(t)
+	people(e)
+	e.kcp.provisionErr = errors.New("kcp is having a day")
+
+	_, err := e.mgr.requests().Create(as("owner", "o1"), asking("Widgets"), nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "having a day") {
+		t.Fatalf("got %v, want the provisioning error", err)
+	}
+	list, err := e.mgr.requests().List(as("owner", "o1"), nil)
+	wantCode(t, err, 0)
+	items := list.(*extensionsv1alpha1.RequestList).Items
+	if len(items) != 1 || items[0].Status.Phase != extensionsv1alpha1.RequestPhaseFailed || !strings.Contains(items[0].Status.Message, "having a day") {
+		t.Fatalf("the failed request is served as %+v, want one Failed request saying why", items)
+	}
+	// It is deleted like any other.
+	wantCode(t, remove(as("owner", "o1"), e.mgr.requests(), items[0].Name), 0)
+	if len(e.kcp.requests["o1"]) != 0 {
+		t.Fatal("the failed request is still stored")
+	}
+}
+
+func TestDeleteRequest(t *testing.T) {
+	e := newEnv(t)
+	people(e)
+	requests := e.mgr.requests()
+	name := e.request("lead", "o1", "Widgets")
+	e.kcp.publish("o1", name, "widgets")
+
+	wantCode(t, remove(as("dev", "o1"), requests, name), http.StatusForbidden)
+
+	// An add-on in use stays until its users let go of it.
+	_ = e.kcp.EnsureAddonBinding(context.Background(), "o1", "team", name, "widgets")
+	wantCode(t, remove(as("lead", "o1"), requests, name), http.StatusConflict)
+	if !e.kcp.workspaces["o1"][name] {
+		t.Fatal("a refused delete removed the add-on workspace")
+	}
+
+	_ = e.kcp.DeleteAddonBinding(context.Background(), "o1", "team", name)
+	wantCode(t, remove(as("owner", "o1"), requests, name), 0)
+	if e.kcp.workspaces["o1"][name] || len(e.kcp.requests["o1"]) != 0 {
+		t.Fatalf("after the delete: workspace=%v requests=%v, want both gone", e.kcp.workspaces["o1"][name], e.kcp.requests["o1"])
+	}
+	idx, _ := e.kcp.client.TenantsV1alpha1().UserMembershipIndices().Get(context.Background(), "lead", metav1.GetOptions{})
+	for _, row := range idx.Spec.Entries {
+		if row.WorkspaceUUID == name {
+			t.Fatal("the author still holds a membership of the deleted add-on workspace")
+		}
+	}
+	wantCode(t, remove(as("owner", "o1"), requests, name), http.StatusNotFound)
+}
+
+func catalogOf(t *testing.T, e *env, who, scope string) []string {
+	t.Helper()
+	list, err := e.mgr.addons().List(as(who, scope), nil)
+	wantCode(t, err, 0)
+	var out []string
+	for _, a := range list.(*extensionsv1alpha1.AddonList).Items {
+		name := a.Spec.DisplayName
+		if a.Annotations[extensionsv1alpha1.BoundAnnotation] == "true" {
+			name += "=bound"
+		}
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func TestCatalogOffersPublishedAddons(t *testing.T) {
+	e := newEnv(t)
+	people(e)
+	draft := e.request("lead", "o1", "Draft")
+	dangling := e.request("lead", "o1", "Dangling")
+	widgets := e.request("lead", "o1", "Widgets")
+	gears := e.request("owner", "o1", "Gears")
+	// A draft names no APIExport; a dangling one names an APIExport that is
+	// not there.
+	e.kcp.addons["o1/"+dangling].Spec.Export = &extensionsv1alpha1.AddonExport{Name: "missing"}
+	e.kcp.publish("o1", widgets, "widgets")
+	e.kcp.publish("o1", gears, "gears")
+	_ = e.kcp.EnsureAddonBinding(context.Background(), "o1", "team", gears, "gears")
+
+	// Every member of the workspace is offered the same.
+	for _, who := range []string{"owner", "lead", "dev"} {
+		got := catalogOf(t, e, who, "o1:team")
+		equal(t, who+"'s catalog", got, []string{"Gears=bound", "Widgets"})
+	}
+
+	addons := e.mgr.addons()
+	obj, err := addons.Get(as("dev", "o1:team"), gears, nil)
+	wantCode(t, err, 0)
+	if a := obj.(*extensionsv1alpha1.Addon); a.Annotations[extensionsv1alpha1.BoundAnnotation] != "true" || a.Spec.Export.Name != "gears" {
+		t.Fatalf("the bound add-on is served as %+v", a)
+	}
+	_, err = addons.Get(as("dev", "o1:team"), draft, nil)
+	wantCode(t, err, http.StatusNotFound)
+	_, err = addons.Get(as("dev", "o1:team"), "team", nil)
+	wantCode(t, err, http.StatusNotFound)
+
+	// The catalog belongs to a team workspace the caller is in.
+	_, err = addons.List(as("stranger", "o1:team"), nil)
+	wantCode(t, err, http.StatusForbidden)
+	_, err = addons.List(as("owner", "o1"), nil)
+	wantCode(t, err, http.StatusBadRequest)
+	_, err = addons.List(as("lead", "o1:"+widgets), nil)
+	wantCode(t, err, http.StatusBadRequest)
+}
+
+func TestBindAndUnbind(t *testing.T) {
+	e := newEnv(t)
+	people(e)
+	bindings := e.mgr.addonBindings()
+	widgets := e.request("lead", "o1", "Widgets")
+	draft := e.request("lead", "o1", "Draft")
+	e.kcp.publish("o1", widgets, "widgets")
+	bind := func(who, addon string) error {
+		_, err := bindings.Create(as(who, "o1:team"), &extensionsv1alpha1.AddonBinding{ObjectMeta: metav1.ObjectMeta{Name: addon}}, nil, nil)
+		return err
+	}
+
+	wantCode(t, bind("dev", widgets), http.StatusForbidden)
+	wantCode(t, bind("stranger", widgets), http.StatusForbidden)
+	wantCode(t, bind("lead", draft), http.StatusNotFound)
+	wantCode(t, bind("lead", "team"), http.StatusNotFound)
+	wantCode(t, bind("lead", ""), http.StatusBadRequest)
+	if len(e.kcp.bindings["o1/team"]) != 0 {
+		t.Fatalf("a refused bind wrote a binding: %v", e.kcp.bindings["o1/team"])
+	}
+
+	obj, err := bindings.Create(as("lead", "o1:team"), &extensionsv1alpha1.AddonBinding{ObjectMeta: metav1.ObjectMeta{Name: widgets}}, nil, nil)
+	wantCode(t, err, 0)
+	if b := obj.(*extensionsv1alpha1.AddonBinding); b.Name != widgets || b.Status.Export != "widgets" || b.Status.Phase != extensionsv1alpha1.AddonBindingPhaseBound {
+		t.Fatalf("the binding is served as %+v", b)
+	}
+	// Binding again changes nothing.
+	wantCode(t, bind("owner", widgets), 0)
+	list, err := bindings.List(as("dev", "o1:team"), nil)
+	wantCode(t, err, 0)
+	if n := len(list.(*extensionsv1alpha1.AddonBindingList).Items); n != 1 {
+		t.Fatalf("the workspace has %d bindings, want 1", n)
+	}
+
+	wantCode(t, remove(as("dev", "o1:team"), bindings, widgets), http.StatusForbidden)
+	wantCode(t, remove(as("lead", "o1:team"), bindings, widgets), 0)
+	wantCode(t, remove(as("lead", "o1:team"), bindings, widgets), http.StatusNotFound)
+	equal(t, "the catalog once unbound", catalogOf(t, e, "dev", "o1:team"), []string{"Widgets"})
+}

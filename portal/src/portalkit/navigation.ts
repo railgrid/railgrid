@@ -1,8 +1,13 @@
 // Canonical portal URL contract.
 export const UUID_PATTERN = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
 export const ORGANIZATION_ROUTE = `/:orgID(${UUID_PATTERN})`
-export const WORKSPACE_ROUTE = `${ORGANIZATION_ROUTE}/:workspaceID(${UUID_PATTERN})`
-const scopePattern = new RegExp(`^/(${UUID_PATTERN})(?:/(${UUID_PATTERN}))?(?=/|$)`)
+// A workspace is named by a UUID; an add-on workspace by "addon-" and a UUID.
+export const WORKSPACE_PATTERN = `(?:addon-)?${UUID_PATTERN}`
+// vue-router reads a param's pattern up to the first ")", so it cannot hold a
+// group. This spells the optional prefix without one; it lets a few misspelt
+// prefixes through to the hub, which knows no such workspace.
+export const WORKSPACE_ROUTE = `${ORGANIZATION_ROUTE}/:workspaceID([adon]{0,5}-?${UUID_PATTERN})`
+const scopePattern = new RegExp(`^/(${UUID_PATTERN})(?:/(${WORKSPACE_PATTERN}))?(?=/|$)`)
 
 export interface NavigationScope {
   orgUUID: string | null

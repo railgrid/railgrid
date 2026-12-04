@@ -1,0 +1,22 @@
+apiVersion: tenancy.kcp.io/v1alpha1
+kind: WorkspaceType
+metadata:
+  name: addon
+  annotations:
+    bootstrap.railgrid.ai/create-only: "true"
+spec:
+  # An add-on workspace is where an add-on's authors keep what they offer:
+  # the APIResourceSchemas, the APIExport and the Addon that presents it.
+  # A leaf, like a team workspace, and like it without `extend: universal`,
+  # so tenancy.kcp.io stays out of reach and the hub creates the `default`
+  # namespace.
+  limitAllowedChildren:
+    none: true
+  limitAllowedParents:
+    types:
+    - name: addons
+      path: root:railgrid
+  # Addon is the one platform kind an add-on's authors write.
+  defaultAPIBindings:
+  - path: root:railgrid:system:controllers
+    export: extensions.railgrid.ai

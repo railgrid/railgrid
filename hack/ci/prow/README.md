@@ -39,8 +39,10 @@ Docker and does not collide with a running `tilt up`.
 
 It covers sign-in and the personal organization, a shared organization's
 workspaces and members with what each can reach in kcp, the workspace
-kubeconfig, and organization and account deletion. It does not cover OIDC
-sign-in (that needs Dex) or the portal in a browser.
+kubeconfig, and organization and account deletion. It also takes an add-on
+from request to use: its workspace, publishing an APIExport through the
+Addon, binding it into a team workspace and using its API there. It does not
+cover OIDC sign-in (that needs Dex) or the portal in a browser.
 
 On failure the test output ends with the tail of the hub log; in Prow the
 whole log is the `hub.log` artifact.

@@ -6,7 +6,8 @@ metadata:
     bootstrap.railgrid.ai/create-only: "true"
 spec:
   # An Organization workspace is hub-mediated: tenants never reach it, the hub
-  # writes Memberships and child Workspaces into it with its own credentials.
+  # writes Memberships, add-on Requests and child Workspaces into it with its
+  # own credentials.
   # It extends universal for the standard kcp surface (tenancy.kcp.io for the
   # child Workspaces, a `default` namespace).
   extend:
@@ -16,6 +17,8 @@ spec:
   defaultAPIBindings:
   - path: root:railgrid:system:controllers
     export: tenants.railgrid.ai
+  - path: root:railgrid:system:controllers
+    export: requests.extensions.railgrid.ai
   defaultChildWorkspaceType:
     name: workspace
     path: root:railgrid

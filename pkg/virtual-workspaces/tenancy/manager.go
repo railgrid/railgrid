@@ -25,6 +25,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
@@ -33,6 +34,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/util/identity"
 	"github.com/railgrid/railgrid/pkg/util/kubeconfig"
 	"github.com/railgrid/railgrid/pkg/util/ratelimit"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/tenancy/quota"
 )
 
@@ -93,6 +95,15 @@ type Manager struct {
 // User, Organization and UserMembershipIndex objects.
 func NewManager(client tenancyclient.TenantsV1alpha1Interface, bootstrapper WorkspaceOps) *Manager {
 	return &Manager{client: client, bootstrapper: bootstrapper, userSearch: newUserSearchLimiter()}
+}
+
+// begin resolves the caller of a request.
+func (m *Manager) begin(ctx context.Context) (*resource.Request, error) {
+	return resource.Begin(ctx, m.client)
+}
+
+func (m *Manager) newStorage(gr schema.GroupResource, singular string, newObj, newList func() runtime.Object, columns []resource.Column, ops resource.Operations) *resource.Storage {
+	return resource.NewStorage(m.begin, gr, singular, newObj, newList, columns, ops)
 }
 
 // WithOrgsPerUser installs the organizations-per-user cap.

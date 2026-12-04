@@ -46,6 +46,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/util/kubeconfig"
 	"github.com/railgrid/railgrid/pkg/util/ratelimit"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/extensions"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/portal"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/tenancy"
 )
@@ -191,7 +192,7 @@ func (s *Server) Run(ctx context.Context) error {
 			"paths", virtualWorkspacePrefixes, "backend", backendURL)
 	}
 
-	// Bootstrap the kcp workspace hierarchy, the tenancy APIExport and the
+	// Bootstrap the kcp workspace hierarchy, the platform APIExports and the
 	// WorkspaceTypes. Retried: sibling replicas bootstrap the same idempotent
 	// objects concurrently, so a lost write race is transient, not fatal.
 	bootstrapper := kcp.NewBootstrapper(kcpConfig)
@@ -257,9 +258,14 @@ func (s *Server) Run(ctx context.Context) error {
 			OIDCScopes:    authentication.DefaultOIDCConfig().Scopes,
 		})
 
+	// Extensions virtual workspace: add-on requests, the add-on catalog and
+	// binding an add-on into a workspace.
+	extensionsManager := extensions.NewManager(userClient, bootstrapper, tenancyManager)
+
 	virtualWorkspaces := []rootapiserver.NamedVirtualWorkspace{
 		authVW.NamedVirtualWorkspace(),
 		tenancy.NamedVirtualWorkspace(tenancyManager),
+		extensions.NamedVirtualWorkspace(extensionsManager),
 	}
 	// Portal virtual workspace: the web console.
 	if console, err := portal.NamedVirtualWorkspace(portal.Options{DevURL: s.opts.PortalDevURL, FrameSources: s.opts.PortalFrameSources}); err != nil {

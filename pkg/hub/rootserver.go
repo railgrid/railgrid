@@ -27,6 +27,7 @@ import (
 
 	openapinamer "k8s.io/apiserver/pkg/endpoints/openapi"
 
+	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/openapi"
 
@@ -70,6 +71,9 @@ func (s *Server) runRootAPIServer(ctx context.Context, kcpConfig *rest.Config, v
 	// An API server will not install a resource group without OpenAPI models
 	// for its kinds. The resource-style virtual workspaces inherit this.
 	if err := tenancyv1alpha1.AddToScheme(scheme); err != nil {
+		return err
+	}
+	if err := extensionsv1alpha1.AddToScheme(scheme); err != nil {
 		return err
 	}
 	namer := openapinamer.NewDefinitionNamer(scheme)

@@ -25,9 +25,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
 )
 
-func workspaceNames(t *testing.T, s *storage, userName, org string) []string {
+func workspaceNames(t *testing.T, s *resource.Storage, userName, org string) []string {
 	t.Helper()
 	list, err := s.List(as(userName, org), nil)
 	wantCode(t, err, 0)
@@ -224,4 +225,36 @@ func TestDeleteWorkspace(t *testing.T) {
 	// An organization admin needs no row of their own.
 	wantCode(t, remove(as("alice", "o1"), ws, "w2"), 0)
 	equal(t, "bob's rows", e.rows("bob"), []string{"o1/=member"})
+}
+
+// An add-on workspace is a workspace of the organization like any other to
+// look at, but it exists through its add-on request, not through this
+// resource.
+func TestAddonWorkspaceIsServedNotManaged(t *testing.T) {
+	e := newEnv(t)
+	e.user("alice")
+	e.org("o1")
+	e.workspace("o1", "w1")
+	e.workspace("o1", "addon-1")
+	e.join("alice", "o1", "", admin)
+	ws := e.mgr.workspaces()
+
+	list, err := ws.List(as("alice", "o1"), nil)
+	wantCode(t, err, 0)
+	var types []string
+	for _, w := range list.(*tenancyv1alpha1.WorkspaceList).Items {
+		types = append(types, w.Name+"="+w.Spec.Type)
+	}
+	equal(t, "types", types, []string{"addon-1=Addon", "w1=Team"})
+
+	_, err = ws.Create(as("alice", "o1"), &tenancyv1alpha1.Workspace{
+		Spec: tenancyv1alpha1.WorkspaceSpec{DisplayName: "Mine", Type: tenancyv1alpha1.WorkspaceTypeAddon},
+	}, nil, nil)
+	wantCode(t, err, http.StatusBadRequest)
+	_, err = update(as("alice", "o1"), ws, "addon-1", func(w *tenancyv1alpha1.Workspace) { w.Spec.DisplayName = "Renamed" })
+	wantCode(t, err, http.StatusBadRequest)
+	wantCode(t, remove(as("alice", "o1"), ws, "addon-1"), http.StatusBadRequest)
+	if _, err := e.ops.GetChildWorkspace(t.Context(), "o1", "addon-1"); err != nil {
+		t.Fatalf("the add-on workspace after the refused delete: %v", err)
+	}
 }

@@ -1,0 +1,26 @@
+apiVersion: tenancy.kcp.io/v1alpha1
+kind: WorkspaceType
+metadata:
+  name: addons
+  annotations:
+    bootstrap.railgrid.ai/create-only: "true"
+spec:
+  # The parent of an Organization's add-on workspaces, at
+  # root:railgrid:tenants:{org}:addons. Like the Organization workspace it is
+  # hub-mediated: nobody but the hub enters it. It extends universal for
+  # tenancy.kcp.io, which holds the child Workspaces.
+  extend:
+    with:
+    - name: universal
+      path: root
+  limitAllowedParents:
+    types:
+    - name: organization
+      path: root:railgrid
+  limitAllowedChildren:
+    types:
+    - name: addon
+      path: root:railgrid
+  defaultChildWorkspaceType:
+    name: addon
+    path: root:railgrid

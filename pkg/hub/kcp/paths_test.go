@@ -60,3 +60,23 @@ func TestClusterURL(t *testing.T) {
 		})
 	}
 }
+
+// The name says where a workspace sits: add-on workspaces are kept under the
+// organization's add-ons parent, team workspaces directly under it.
+func TestWorkspacePath(t *testing.T) {
+	const team, addon = "1cd72a89-9360-4edc-a6cb-783699bf6ce3", AddonWorkspacePrefix + "1cd72a89-9360-4edc-a6cb-783699bf6ce3"
+	if IsAddonWorkspace(team) || !IsAddonWorkspace(addon) {
+		t.Fatalf("IsAddonWorkspace: team=%v addon=%v, want false true", IsAddonWorkspace(team), IsAddonWorkspace(addon))
+	}
+	for _, tc := range []struct{ ws, parent, path string }{
+		{team, "root:railgrid:tenants:org", "root:railgrid:tenants:org:" + team},
+		{addon, "root:railgrid:tenants:org:addons", "root:railgrid:tenants:org:addons:" + addon},
+	} {
+		if got := workspaceParentPath("org", tc.ws); got != tc.parent {
+			t.Errorf("workspaceParentPath(%s) = %s, want %s", tc.ws, got, tc.parent)
+		}
+		if got := workspacePath("org", tc.ws); got != tc.path {
+			t.Errorf("workspacePath(%s) = %s, want %s", tc.ws, got, tc.path)
+		}
+	}
+}

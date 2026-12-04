@@ -103,8 +103,13 @@ test('a Workspace becomes a workspace row in the organization that was called', 
     spec: { displayName: 'staging' },
     status: { phase: 'Ready', clusterName: '2r4g6075o2pp5mr3' },
   }, 'org-a'), {
-    uuid: 'ws-a', orgUUID: 'org-a', displayName: 'staging', clusterName: '2r4g6075o2pp5mr3', role: 'member',
+    uuid: 'ws-a', orgUUID: 'org-a', displayName: 'staging', type: 'Team', clusterName: '2r4g6075o2pp5mr3', role: 'member',
   })
+})
+
+test('an add-on Workspace keeps its type', () => {
+  const row = api.workspaceRow({ metadata: { name: 'addon-a' }, spec: { displayName: 'Widgets', type: 'Addon' } }, 'org-a')
+  assert.equal(row.type, 'Addon')
 })
 
 test('a provisioning Workspace has no clusterName', () => {

@@ -64,7 +64,7 @@ func TestEnsureWorkspaceAdmin_GrantsAreAdditive(t *testing.T) {
 	c := newCRBClient(t)
 	ctx := context.Background()
 	for _, id := range []string{"railgrid:alice@example.com", "railgrid:bob@example.com", "railgrid:alice@example.com"} {
-		if err := ensureWorkspaceAdmin(ctx, c, id); err != nil {
+		if err := ensureWorkspaceAdmin(ctx, c, tenantAdminRules(), id); err != nil {
 			t.Fatalf("ensure %s: %v", id, err)
 		}
 	}
@@ -90,7 +90,7 @@ func TestRevokeWorkspaceAdmin_OnlyTouchesThatUser(t *testing.T) {
 	c := newCRBClient(t)
 	ctx := context.Background()
 	for _, id := range []string{"railgrid:alice@example.com", "railgrid:bob@example.com"} {
-		if err := ensureWorkspaceAdmin(ctx, c, id); err != nil {
+		if err := ensureWorkspaceAdmin(ctx, c, tenantAdminRules(), id); err != nil {
 			t.Fatalf("ensure %s: %v", id, err)
 		}
 	}

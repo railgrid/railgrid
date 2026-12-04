@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/tenancy/quota"
 )
 
@@ -46,25 +47,25 @@ var organizationsResource = tenancyv1alpha1.Resource("organizations")
 //	create  a new shared organization; the caller becomes its admin
 //	update  display name and workspace-creation policy (organization admin)
 //	delete  the organization and everything in it (organization admin)
-func (m *Manager) organizations() *storage {
+func (m *Manager) organizations() *resource.Storage {
 	return m.newStorage(organizationsResource, "organization",
 		func() runtime.Object { return &tenancyv1alpha1.Organization{} },
 		func() runtime.Object { return &tenancyv1alpha1.OrganizationList{} },
-		[]column{
-			{"Display Name", func(o runtime.Object) string { return o.(*tenancyv1alpha1.Organization).Spec.DisplayName }},
-			{"Personal", func(o runtime.Object) string {
+		[]resource.Column{
+			{Name: "Display Name", Value: func(o runtime.Object) string { return o.(*tenancyv1alpha1.Organization).Spec.DisplayName }},
+			{Name: "Personal", Value: func(o runtime.Object) string {
 				return strconv.FormatBool(o.(*tenancyv1alpha1.Organization).Spec.Personal)
 			}},
-			{"Role", func(o runtime.Object) string {
+			{Name: "Role", Value: func(o runtime.Object) string {
 				return o.(*tenancyv1alpha1.Organization).Annotations[tenancyv1alpha1.CallerRoleAnnotation]
 			}},
 		},
-		operations{
-			list:   m.listOrganizations,
-			get:    m.getOrganization,
-			create: m.createOrganization,
-			update: m.updateOrganization,
-			delete: m.deleteOrganization,
+		resource.Operations{
+			List:   m.listOrganizations,
+			Get:    m.getOrganization,
+			Create: m.createOrganization,
+			Update: m.updateOrganization,
+			Delete: m.deleteOrganization,
 		})
 }
 
@@ -97,12 +98,12 @@ func initialWorkspacePending(org *tenancyv1alpha1.Organization) bool {
 		!apimeta.IsStatusConditionTrue(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionInitialWorkspaceInitialized)
 }
 
-func (m *Manager) listOrganizations(ctx context.Context, req *request, _ *metainternalversion.ListOptions) (runtime.Object, error) {
-	if err := req.requireNoScope(organizationsResource); err != nil {
+func (m *Manager) listOrganizations(ctx context.Context, req *resource.Request, _ *metainternalversion.ListOptions) (runtime.Object, error) {
+	if err := req.RequireNoScope(organizationsResource); err != nil {
 		return nil, err
 	}
 	out := &tenancyv1alpha1.OrganizationList{Items: []tenancyv1alpha1.Organization{}}
-	for _, e := range req.rows {
+	for _, e := range req.Rows {
 		if e.WorkspaceUUID != "" {
 			continue
 		}
@@ -119,18 +120,18 @@ func (m *Manager) listOrganizations(ctx context.Context, req *request, _ *metain
 	return out, nil
 }
 
-func (m *Manager) getOrganization(ctx context.Context, req *request, name string) (runtime.Object, error) {
-	if err := req.requireNoScope(organizationsResource); err != nil {
+func (m *Manager) getOrganization(ctx context.Context, req *resource.Request, name string) (runtime.Object, error) {
+	if err := req.RequireNoScope(organizationsResource); err != nil {
 		return nil, err
 	}
-	if !req.inOrg(name) {
-		return nil, forbidden(organizationsResource, name, "you are not a member of this organization")
+	if !req.InOrg(name) {
+		return nil, resource.Forbidden(organizationsResource, name, "you are not a member of this organization")
 	}
 	org, err := m.client.Organizations().Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return nil, err
 	}
-	return servedOrganization(org, req.orgRole(name)), nil
+	return servedOrganization(org, req.OrgRole(name)), nil
 }
 
 func validWorkspaceCreation(policy string) error {
@@ -147,8 +148,8 @@ func validWorkspaceCreation(policy string) error {
 // The name is the hub's to choose. A client that wants a retry-safe create
 // sets RequestIDAnnotation: the same caller repeating the same request gets
 // the organization the first attempt made.
-func (m *Manager) createOrganization(ctx context.Context, req *request, obj runtime.Object) (runtime.Object, error) {
-	if err := req.requireNoScope(organizationsResource); err != nil {
+func (m *Manager) createOrganization(ctx context.Context, req *resource.Request, obj runtime.Object) (runtime.Object, error) {
+	if err := req.RequireNoScope(organizationsResource); err != nil {
 		return nil, err
 	}
 	in := obj.(*tenancyv1alpha1.Organization)
@@ -181,11 +182,11 @@ func (m *Manager) createOrganization(ctx context.Context, req *request, obj runt
 		}
 		// Scoped to the caller, so one person's key never resolves to
 		// another's organization.
-		name = organizationNameForRequest(req.user, id)
+		name = organizationNameForRequest(req.User, id)
 	}
 
 	// Hold the caller's create lock through the quota check and the create.
-	unlock := m.orgCreate.Lock(req.user)
+	unlock := m.orgCreate.Lock(req.User)
 	if requestID != "" {
 		existing, err := m.client.Organizations().Get(ctx, name, metav1.GetOptions{})
 		if !apierrors.IsNotFound(err) {
@@ -193,14 +194,14 @@ func (m *Manager) createOrganization(ctx context.Context, req *request, obj runt
 			if err != nil {
 				return nil, err
 			}
-			if existing.Spec.Personal || existing.Labels[tenancyv1alpha1.OrganizationCreatorLabel] != req.user ||
+			if existing.Spec.Personal || existing.Labels[tenancyv1alpha1.OrganizationCreatorLabel] != req.User ||
 				existing.Spec.DisplayName != in.Spec.DisplayName || existing.Spec.WorkspaceCreation != policy {
 				return nil, apierrors.NewConflict(organizationsResource, name, errors.New("this request ID was already used for a different organization"))
 			}
-			return m.awaitCreatedOrganization(ctx, existing.Name, req.user, true)
+			return m.awaitCreatedOrganization(ctx, existing.Name, req.User, true)
 		}
 	}
-	if err := m.checkOrganizationQuota(ctx, req.user); err != nil {
+	if err := m.checkOrganizationQuota(ctx, req.User); err != nil {
 		unlock()
 		var exceeded *quota.QuotaExceededError
 		if errors.As(err, &exceeded) {
@@ -213,7 +214,7 @@ func (m *Manager) createOrganization(ctx context.Context, req *request, obj runt
 	created, err := m.client.Organizations().Create(ctx, &tenancyv1alpha1.Organization{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        name,
-			Labels:      map[string]string{tenancyv1alpha1.OrganizationCreatorLabel: req.user},
+			Labels:      map[string]string{tenancyv1alpha1.OrganizationCreatorLabel: req.User},
 			Annotations: map[string]string{tenancyv1alpha1.OrganizationBootstrapAnnotation: tenancyv1alpha1.OrganizationBootstrapVersion},
 		},
 		Spec: tenancyv1alpha1.OrganizationSpec{DisplayName: in.Spec.DisplayName, WorkspaceCreation: policy},
@@ -222,7 +223,7 @@ func (m *Manager) createOrganization(ctx context.Context, req *request, obj runt
 	if err != nil {
 		return nil, err
 	}
-	return m.awaitCreatedOrganization(ctx, created.Name, req.user, false)
+	return m.awaitCreatedOrganization(ctx, created.Name, req.User, false)
 }
 
 // organizationNameForRequest is the organization a caller's request ID
@@ -273,7 +274,7 @@ func (m *Manager) awaitCreatedOrganization(ctx context.Context, name, user strin
 			return nil, apierrors.NewInternalError(fmt.Errorf("resolving organization membership: %w", err))
 		}
 		if role != tenancyv1alpha1.MembershipRoleAdmin {
-			return nil, forbidden(organizationsResource, name, "you are no longer an admin of the organization this request created")
+			return nil, resource.Forbidden(organizationsResource, name, "you are no longer an admin of the organization this request created")
 		}
 	}
 	return servedOrganization(ready, tenancyv1alpha1.MembershipRoleAdmin), nil
@@ -312,12 +313,12 @@ func quotaMessage(exceeded *quota.QuotaExceededError) string {
 	return fmt.Sprintf("you already have %d of %d organizations; delete one, or ask a platform admin to raise your limit", exceeded.Count, exceeded.Cap)
 }
 
-func (m *Manager) updateOrganization(ctx context.Context, req *request, name string, modify func(runtime.Object) (runtime.Object, error)) (runtime.Object, error) {
-	if err := req.requireNoScope(organizationsResource); err != nil {
+func (m *Manager) updateOrganization(ctx context.Context, req *resource.Request, name string, modify func(runtime.Object) (runtime.Object, error)) (runtime.Object, error) {
+	if err := req.RequireNoScope(organizationsResource); err != nil {
 		return nil, err
 	}
-	if req.orgRole(name) != tenancyv1alpha1.MembershipRoleAdmin {
-		return nil, forbidden(organizationsResource, name, "only an organization admin may change it")
+	if req.OrgRole(name) != tenancyv1alpha1.MembershipRoleAdmin {
+		return nil, resource.Forbidden(organizationsResource, name, "only an organization admin may change it")
 	}
 	org, err := m.client.Organizations().Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
@@ -352,12 +353,12 @@ func (m *Manager) updateOrganization(ctx context.Context, req *request, name str
 // Organization, its workspaces and memberships, and every member's index rows
 // for it are removed in this request. A personal Organization is deleted with
 // its account, not on its own.
-func (m *Manager) deleteOrganization(ctx context.Context, req *request, name string) error {
-	if err := req.requireNoScope(organizationsResource); err != nil {
+func (m *Manager) deleteOrganization(ctx context.Context, req *resource.Request, name string) error {
+	if err := req.RequireNoScope(organizationsResource); err != nil {
 		return err
 	}
-	if req.orgRole(name) != tenancyv1alpha1.MembershipRoleAdmin {
-		return forbidden(organizationsResource, name, "only an organization admin may delete it")
+	if req.OrgRole(name) != tenancyv1alpha1.MembershipRoleAdmin {
+		return resource.Forbidden(organizationsResource, name, "only an organization admin may delete it")
 	}
 	// A delete that died halfway is repeated by the same caller, who then
 	// finds the Organization already gone and the rest still to do.
@@ -368,7 +369,7 @@ func (m *Manager) deleteOrganization(ctx context.Context, req *request, name str
 	if err == nil && org.Spec.Personal {
 		return apierrors.NewBadRequest("a personal organization is deleted with its account")
 	}
-	return m.removeOrganization(ctx, name, req.user)
+	return m.removeOrganization(ctx, name, req.User)
 }
 
 // removeOrganization removes an Organization and everything that hangs off

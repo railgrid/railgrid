@@ -31,6 +31,7 @@ export interface TenancyObject {
   }
   spec?: {
     displayName?: string
+    type?: string
     personal?: boolean
     workspaceCreation?: string
     role?: string
@@ -166,6 +167,7 @@ export function workspaceRow(object: TenancyObject, orgUUID: string): WorkspaceR
     uuid: object.metadata?.name ?? '',
     orgUUID,
     displayName: object.spec?.displayName,
+    type: object.spec?.type === 'Addon' ? 'Addon' : 'Team',
     clusterName: object.status?.clusterName || undefined,
     role: role(object.metadata?.annotations?.[ROLE_ANNOTATION]),
   }

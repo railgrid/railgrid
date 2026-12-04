@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
 )
 
 var membershipsResource = tenancyv1alpha1.Resource("memberships")
@@ -53,49 +54,49 @@ var membershipsResource = tenancyv1alpha1.Resource("memberships")
 // Changing and removing others takes an admin of that organization or
 // workspace. Removing someone from an organization removes them from its
 // workspaces too.
-func (m *Manager) memberships() *storage {
+func (m *Manager) memberships() *resource.Storage {
 	return m.newStorage(membershipsResource, "membership",
 		func() runtime.Object { return &tenancyv1alpha1.Membership{} },
 		func() runtime.Object { return &tenancyv1alpha1.MembershipList{} },
-		[]column{
-			{"Role", func(o runtime.Object) string { return o.(*tenancyv1alpha1.Membership).Spec.Role }},
-			{"Email", func(o runtime.Object) string { return o.(*tenancyv1alpha1.Membership).Status.Email }},
-			{"Identity", func(o runtime.Object) string { return o.(*tenancyv1alpha1.Membership).Status.RBACIdentity }},
+		[]resource.Column{
+			{Name: "Role", Value: func(o runtime.Object) string { return o.(*tenancyv1alpha1.Membership).Spec.Role }},
+			{Name: "Email", Value: func(o runtime.Object) string { return o.(*tenancyv1alpha1.Membership).Status.Email }},
+			{Name: "Identity", Value: func(o runtime.Object) string { return o.(*tenancyv1alpha1.Membership).Status.RBACIdentity }},
 		},
-		operations{
-			list:   m.listMemberships,
-			get:    m.getMembership,
-			create: m.createMembership,
-			update: m.updateMembership,
-			delete: m.deleteMembership,
+		resource.Operations{
+			List:   m.listMemberships,
+			Get:    m.getMembership,
+			Create: m.createMembership,
+			Update: m.updateMembership,
+			Delete: m.deleteMembership,
 		})
 }
 
-func (r *request) requireMembershipScope() error {
-	if r.scope.org == "" {
+func requireMembershipScope(r *resource.Request) error {
+	if r.Scope.Org == "" {
 		return apierrors.NewBadRequest("memberships belong to an organization or a workspace; use " + PathPrefix + "/clusters/<organization>[:<workspace>]/apis/...")
 	}
 	return nil
 }
 
 // roleInScope is the caller's role in the addressed organization or workspace.
-func (r *request) roleInScope() string {
-	if r.scope.workspace == "" {
-		return r.orgRole(r.scope.org)
+func roleInScope(r *resource.Request) string {
+	if r.Scope.Workspace == "" {
+		return r.OrgRole(r.Scope.Org)
 	}
-	return r.workspaceRole(r.scope.org, r.scope.workspace)
+	return r.WorkspaceRole(r.Scope.Org, r.Scope.Workspace)
 }
 
-func servedMembership(sc scope, userName, role string, meta userMeta) *tenancyv1alpha1.Membership {
+func servedMembership(sc resource.Scope, userName, role string, meta userMeta) *tenancyv1alpha1.Membership {
 	membershipScope := tenancyv1alpha1.MembershipScopeOrg
-	if sc.workspace != "" {
+	if sc.Workspace != "" {
 		membershipScope = tenancyv1alpha1.MembershipScopeWorkspace
 	}
 	// A Membership served here is assembled, not stored, so it has no UID or
 	// resourceVersion of its own. Both are derived: the API server treats an
 	// object without a resourceVersion as one that does not exist yet, which
 	// would turn every patch into a NotFound.
-	identity := sc.org + "/" + sc.workspace + "/" + userName
+	identity := sc.Org + "/" + sc.Workspace + "/" + userName
 	return &tenancyv1alpha1.Membership{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            userName,
@@ -112,9 +113,9 @@ func metaOf(user *tenancyv1alpha1.User) userMeta {
 }
 
 // memberRoles returns member User name → role for the addressed scope.
-func (m *Manager) memberRoles(ctx context.Context, sc scope) (map[string]string, error) {
-	if sc.workspace == "" {
-		return m.bootstrapper.ListOrgMembershipRoles(ctx, sc.org)
+func (m *Manager) memberRoles(ctx context.Context, sc resource.Scope) (map[string]string, error) {
+	if sc.Workspace == "" {
+		return m.bootstrapper.ListOrgMembershipRoles(ctx, sc.Org)
 	}
 	// Workspace membership lives in the members' indexes.
 	indices, err := m.client.UserMembershipIndices().List(ctx, metav1.ListOptions{})
@@ -124,7 +125,7 @@ func (m *Manager) memberRoles(ctx context.Context, sc scope) (map[string]string,
 	roles := map[string]string{}
 	for i := range indices.Items {
 		for _, e := range indices.Items[i].Spec.Entries {
-			if e.OrgUUID == sc.org && e.WorkspaceUUID == sc.workspace {
+			if e.OrgUUID == sc.Org && e.WorkspaceUUID == sc.Workspace {
 				roles[indices.Items[i].Name] = e.Role
 				break
 			}
@@ -133,16 +134,16 @@ func (m *Manager) memberRoles(ctx context.Context, sc scope) (map[string]string,
 	return roles, nil
 }
 
-func (m *Manager) listMemberships(ctx context.Context, req *request, _ *metainternalversion.ListOptions) (runtime.Object, error) {
-	if err := req.requireMembershipScope(); err != nil {
+func (m *Manager) listMemberships(ctx context.Context, req *resource.Request, _ *metainternalversion.ListOptions) (runtime.Object, error) {
+	if err := requireMembershipScope(req); err != nil {
 		return nil, err
 	}
 	// Any member of the organization may see who else is in it; a workspace's
 	// members are for that workspace's members.
-	if (req.scope.workspace == "" && !req.inOrg(req.scope.org)) || (req.scope.workspace != "" && req.roleInScope() == "") {
-		return nil, forbidden(membershipsResource, "", "you are not a member here")
+	if (req.Scope.Workspace == "" && !req.InOrg(req.Scope.Org)) || (req.Scope.Workspace != "" && roleInScope(req) == "") {
+		return nil, resource.Forbidden(membershipsResource, "", "you are not a member here")
 	}
-	roles, err := m.memberRoles(ctx, req.scope)
+	roles, err := m.memberRoles(ctx, req.Scope)
 	if err != nil {
 		return nil, err
 	}
@@ -154,12 +155,12 @@ func (m *Manager) listMemberships(ctx context.Context, req *request, _ *metainte
 	sort.Strings(names)
 	out := &tenancyv1alpha1.MembershipList{Items: make([]tenancyv1alpha1.Membership, 0, len(names))}
 	for _, name := range names {
-		out.Items = append(out.Items, *servedMembership(req.scope, name, roles[name], metaByUser[name]))
+		out.Items = append(out.Items, *servedMembership(req.Scope, name, roles[name], metaByUser[name]))
 	}
 	return out, nil
 }
 
-func (m *Manager) getMembership(ctx context.Context, req *request, name string) (runtime.Object, error) {
+func (m *Manager) getMembership(ctx context.Context, req *resource.Request, name string) (runtime.Object, error) {
 	list, err := m.listMemberships(ctx, req, nil)
 	if err != nil {
 		return nil, err
@@ -196,12 +197,12 @@ func requireInitialAccessHandoff(org *tenancyv1alpha1.Organization, workspace, u
 	return apierrors.NewConflict(membershipsResource, user, errors.New("initial workspace access is still being prepared; retry shortly"))
 }
 
-func (m *Manager) createMembership(ctx context.Context, req *request, obj runtime.Object) (runtime.Object, error) {
-	if err := req.requireMembershipScope(); err != nil {
+func (m *Manager) createMembership(ctx context.Context, req *resource.Request, obj runtime.Object) (runtime.Object, error) {
+	if err := requireMembershipScope(req); err != nil {
 		return nil, err
 	}
-	if req.roleInScope() != tenancyv1alpha1.MembershipRoleAdmin {
-		return nil, forbidden(membershipsResource, "", "only an admin may add members")
+	if roleInScope(req) != tenancyv1alpha1.MembershipRoleAdmin {
+		return nil, resource.Forbidden(membershipsResource, "", "only an admin may add members")
 	}
 	in := obj.(*tenancyv1alpha1.Membership)
 	if err := validRole(in.Spec.Role); err != nil {
@@ -211,23 +212,23 @@ func (m *Manager) createMembership(ctx context.Context, req *request, obj runtim
 	if err != nil {
 		return nil, err
 	}
-	org, err := m.client.Organizations().Get(ctx, req.scope.org, metav1.GetOptions{})
+	org, err := m.client.Organizations().Get(ctx, req.Scope.Org, metav1.GetOptions{})
 	if err != nil {
 		return nil, err
 	}
-	if err := requireInitialAccessHandoff(org, req.scope.workspace, target.Name, true); err != nil {
+	if err := requireInitialAccessHandoff(org, req.Scope.Workspace, target.Name, true); err != nil {
 		return nil, err
 	}
 	var role string
-	if req.scope.workspace == "" {
+	if req.Scope.Workspace == "" {
 		role, err = m.addOrganizationMember(ctx, org, target, in.Spec.Role)
 	} else {
-		role, err = m.addWorkspaceMember(ctx, org, req.scope.workspace, target, in.Spec.Role)
+		role, err = m.addWorkspaceMember(ctx, org, req.Scope.Workspace, target, in.Spec.Role)
 	}
 	if err != nil {
 		return nil, err
 	}
-	return servedMembership(req.scope, target.Name, role, metaOf(target)), nil
+	return servedMembership(req.Scope, target.Name, role, metaOf(target)), nil
 }
 
 // addOrganizationMember makes target a member of org and returns the role
@@ -310,12 +311,12 @@ func (m *Manager) addWorkspaceMember(ctx context.Context, org *tenancyv1alpha1.O
 	return role, nil
 }
 
-func (m *Manager) updateMembership(ctx context.Context, req *request, name string, modify func(runtime.Object) (runtime.Object, error)) (runtime.Object, error) {
-	if err := req.requireMembershipScope(); err != nil {
+func (m *Manager) updateMembership(ctx context.Context, req *resource.Request, name string, modify func(runtime.Object) (runtime.Object, error)) (runtime.Object, error) {
+	if err := requireMembershipScope(req); err != nil {
 		return nil, err
 	}
-	if req.roleInScope() != tenancyv1alpha1.MembershipRoleAdmin {
-		return nil, forbidden(membershipsResource, name, "only an admin may change a member's role")
+	if roleInScope(req) != tenancyv1alpha1.MembershipRoleAdmin {
+		return nil, resource.Forbidden(membershipsResource, name, "only an admin may change a member's role")
 	}
 	current, err := m.getMembership(ctx, req, name)
 	if err != nil {
@@ -329,14 +330,14 @@ func (m *Manager) updateMembership(ctx context.Context, req *request, name strin
 	if err := validRole(role); err != nil {
 		return nil, err
 	}
-	org, err := m.client.Organizations().Get(ctx, req.scope.org, metav1.GetOptions{})
+	org, err := m.client.Organizations().Get(ctx, req.Scope.Org, metav1.GetOptions{})
 	if err != nil {
 		return nil, err
 	}
-	if err := requireInitialAccessHandoff(org, req.scope.workspace, name, false); err != nil {
+	if err := requireInitialAccessHandoff(org, req.Scope.Workspace, name, false); err != nil {
 		return nil, err
 	}
-	if req.scope.workspace == "" {
+	if req.Scope.Workspace == "" {
 		if err := m.bootstrapper.PatchOrgMembershipRole(ctx, org.Name, name, role); err != nil {
 			return nil, err
 		}
@@ -344,7 +345,7 @@ func (m *Manager) updateMembership(ctx context.Context, req *request, name strin
 	if err := m.mutateUMI(ctx, name, func(idx *tenancyv1alpha1.UserMembershipIndex) bool {
 		for i := range idx.Spec.Entries {
 			e := &idx.Spec.Entries[i]
-			if e.OrgUUID == org.Name && e.WorkspaceUUID == req.scope.workspace && e.Role != role {
+			if e.OrgUUID == org.Name && e.WorkspaceUUID == req.Scope.Workspace && e.Role != role {
 				e.Role = role
 				return true
 			}
@@ -355,7 +356,7 @@ func (m *Manager) updateMembership(ctx context.Context, req *request, name strin
 	}
 	// An organization admin holds a role binding in every workspace of it; a
 	// workspace role is the hub's own distinction and needs no RBAC change.
-	if req.scope.workspace == "" {
+	if req.Scope.Workspace == "" {
 		target, err := m.userForRBAC(ctx, name)
 		if err != nil {
 			return nil, err
@@ -372,23 +373,23 @@ func (m *Manager) updateMembership(ctx context.Context, req *request, name strin
 		}
 	}
 	was := current.(*tenancyv1alpha1.Membership).Status
-	return servedMembership(req.scope, name, role, userMeta{RBACIdentity: was.RBACIdentity, Email: was.Email, DisplayName: was.DisplayName}), nil
+	return servedMembership(req.Scope, name, role, userMeta{RBACIdentity: was.RBACIdentity, Email: was.Email, DisplayName: was.DisplayName}), nil
 }
 
-func (m *Manager) deleteMembership(ctx context.Context, req *request, name string) error {
-	if err := req.requireMembershipScope(); err != nil {
+func (m *Manager) deleteMembership(ctx context.Context, req *resource.Request, name string) error {
+	if err := requireMembershipScope(req); err != nil {
 		return err
 	}
 	// Anyone may leave; removing someone else takes an admin.
-	leaving := name == req.user && req.roleInScope() != ""
-	if !leaving && req.roleInScope() != tenancyv1alpha1.MembershipRoleAdmin {
-		return forbidden(membershipsResource, name, "only an admin may remove other members")
+	leaving := name == req.User && roleInScope(req) != ""
+	if !leaving && roleInScope(req) != tenancyv1alpha1.MembershipRoleAdmin {
+		return resource.Forbidden(membershipsResource, name, "only an admin may remove other members")
 	}
-	org, err := m.client.Organizations().Get(ctx, req.scope.org, metav1.GetOptions{})
+	org, err := m.client.Organizations().Get(ctx, req.Scope.Org, metav1.GetOptions{})
 	if err != nil {
 		return err
 	}
-	if err := requireInitialAccessHandoff(org, req.scope.workspace, name, false); err != nil {
+	if err := requireInitialAccessHandoff(org, req.Scope.Workspace, name, false); err != nil {
 		return err
 	}
 	target, err := m.userForRBAC(ctx, name)
@@ -396,7 +397,7 @@ func (m *Manager) deleteMembership(ctx context.Context, req *request, name strin
 		return err
 	}
 
-	if ws := req.scope.workspace; ws != "" {
+	if ws := req.Scope.Workspace; ws != "" {
 		if err := m.removeUMIEntry(ctx, name, org.Name, ws); err != nil {
 			return err
 		}

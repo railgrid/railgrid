@@ -73,6 +73,9 @@ export interface WorkspaceRow {
   // name. Callers must guard with
   // `?? ''` or `w.displayName || w.uuid` before reading.
   displayName?: string
+  // 'Addon' for an add-on's own workspace, which holds its APIExport and its
+  // contract; 'Team' for a workspace where tenant work lives.
+  type?: 'Team' | 'Addon'
   // kcp logical-cluster short hash backing the workspace. Used to
   // retarget `/clusters/{clusterName}` when the user switches workspace
   // in the sidebar; omitted by the hub until the workspace reports Ready.
@@ -649,6 +652,9 @@ export const useTenantStore = defineStore('tenant', () => {
       }
       const items = await listRows(resp, (object) => workspaceRow(object, targetOrgUUID))
       if (epoch !== workspaceRequestEpochByOrg.get(targetOrgUUID)) return
+      // Team workspaces first: the default workspace is the first usable one,
+      // and that should be a place to work, not an add-on's own workspace.
+      items.sort((a, b) => Number(a.type === 'Addon') - Number(b.type === 'Addon'))
       const deleted = deletedWorkspacesByOrg.get(targetOrgUUID)
       if (deleted) {
         for (const uuid of [...deleted]) {

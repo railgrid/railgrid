@@ -23,6 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
 )
 
 func newMembership(who, role string, annotations ...string) *tenancyv1alpha1.Membership {
@@ -33,7 +34,7 @@ func newMembership(who, role string, annotations ...string) *tenancyv1alpha1.Mem
 	return m
 }
 
-func memberNames(t *testing.T, s *storage, userName, at string) []string {
+func memberNames(t *testing.T, s *resource.Storage, userName, at string) []string {
 	t.Helper()
 	list, err := s.List(as(userName, at), nil)
 	wantCode(t, err, 0)
@@ -46,7 +47,7 @@ func memberNames(t *testing.T, s *storage, userName, at string) []string {
 
 // membershipEnv: alice admins o1, bob is a member of it and of w1, carol is
 // in another organization, dave has no memberships.
-func membershipEnv(t *testing.T) (*env, *storage) {
+func membershipEnv(t *testing.T) (*env, *resource.Storage) {
 	e := newEnv(t)
 	for _, u := range []string{"alice", "bob", "carol", "dave"} {
 		e.user(u)

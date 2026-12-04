@@ -38,6 +38,9 @@ rm -rf "${REPO_ROOT}/config/crds"
 # onto the kcp Workspace underneath. It is never stored, so it must not become
 # an APIResourceSchema in the export.
 rm -f "${REPO_ROOT}/config/crds/tenants.railgrid.ai_workspaces.yaml"
+# AddonBinding likewise: the extensions virtual workspace maps it onto the kcp
+# APIBinding in the workspace.
+rm -f "${REPO_ROOT}/config/crds/extensions.railgrid.ai_addonbindings.yaml"
 
 # 3. kcp APIResourceSchemas and APIExports from the CRDs. Goes through
 #    hack/apigen.sh, not apigen directly: a changed schema must get a NEW name
@@ -47,8 +50,29 @@ echo "Generating kcp APIResourceSchemas with apigen..."
     cd "${REPO_ROOT}"
     "${REPO_ROOT}/hack/apigen.sh" \
         --input-dir "${REPO_ROOT}/config/crds" \
-        --output-dir "${REPO_ROOT}/config/kcp"
+        --output-dir "${REPO_ROOT}/config/kcp" \
+        --ignore-export-schemas requests.extensions.railgrid.ai
 )
+
+# Request gets an APIExport of its own. It is stored in organization
+# workspaces and Addon in add-on workspaces; one export for the group would
+# serve each kind in the other's workspace too. apigen writes one export per
+# group, so this one is written here, naming the schema apigen just chose.
+REQUESTS_SCHEMA="$(grep -m1 '^  name: v[0-9]' "${REPO_ROOT}/config/kcp/apiresourceschema-requests.extensions.railgrid.ai.yaml" | awk '{print $2}')"
+cat > "${REPO_ROOT}/config/kcp/apiexport-requests.extensions.railgrid.ai.yaml" <<EOF
+apiVersion: apis.kcp.io/v1alpha2
+kind: APIExport
+metadata:
+  name: requests.extensions.railgrid.ai
+spec:
+  resources:
+  - group: extensions.railgrid.ai
+    name: requests
+    schema: ${REQUESTS_SCHEMA}
+    storage:
+      crd: {}
+status: {}
+EOF
 
 # 4. Typed clientset (and its fake) for the API types marked +genclient.
 #    client-gen is run from go.mod (see hack/tools.go) so the generated code
@@ -64,10 +88,11 @@ echo "Generating clientset with client-gen..."
         --clientset-name versioned \
         --input-base "" \
         --input github.com/railgrid/railgrid/apis/tenancy/v1alpha1 \
+        --input github.com/railgrid/railgrid/apis/extensions/v1alpha1 \
         --plural-exceptions UserMembershipIndex:UserMembershipIndices
 )
 
-# 5. OpenAPI definitions for the kinds the tenancy virtual workspace serves.
+# 5. OpenAPI definitions for the kinds the virtual workspaces serve.
 #    An API server will not install a group without them.
 echo "Generating OpenAPI definitions with openapi-gen..."
 (
@@ -80,6 +105,7 @@ echo "Generating OpenAPI definitions with openapi-gen..."
         --output-file zz_generated.openapi.go \
         --report-filename /dev/null \
         github.com/railgrid/railgrid/apis/tenancy/v1alpha1 \
+        github.com/railgrid/railgrid/apis/extensions/v1alpha1 \
         k8s.io/apimachinery/pkg/apis/meta/v1 \
         k8s.io/apimachinery/pkg/runtime \
         k8s.io/apimachinery/pkg/version

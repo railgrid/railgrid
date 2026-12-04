@@ -23,6 +23,9 @@ import "strings"
 //	root:railgrid
 //	  tenants:<org>          organization workspaces (hub-mediated)
 //	    <ws>                 team workspaces, where tenant work lives
+//	    addons               parent of the organization's add-on workspaces
+//	                         (hub-mediated, created with the first add-on)
+//	      addon-<id>         add-on workspaces: an add-on's APIExport and Addon
 //	  system
 //	    controllers          platform APIExports + APIResourceSchemas, and the
 //	                         hub's own coordination objects
@@ -55,9 +58,34 @@ const (
 // root:railgrid:tenants:<org>.
 func orgPath(orgUUID string) string { return tenantsParentPath + ":" + orgUUID }
 
-// workspacePath returns the path of a team workspace within an organization:
-// root:railgrid:tenants:<org>:<ws>.
-func workspacePath(orgUUID, wsUUID string) string { return orgPath(orgUUID) + ":" + wsUUID }
+// addonsWorkspaceName is the organization's child workspace that holds its
+// add-on workspaces.
+const addonsWorkspaceName = "addons"
+
+// AddonWorkspacePrefix starts the name of every add-on workspace, and of no
+// team workspace: those are bare UUIDs. The name alone therefore says which
+// kind a workspace is and where it sits, without asking kcp.
+const AddonWorkspacePrefix = "addon-"
+
+// IsAddonWorkspace reports whether name names an add-on workspace.
+func IsAddonWorkspace(name string) bool { return strings.HasPrefix(name, AddonWorkspacePrefix) }
+
+// workspaceParentPath returns the path of the workspace that holds the kcp
+// Workspace object of an organization's workspace: the organization for a
+// team workspace, its add-ons parent for an add-on workspace.
+func workspaceParentPath(orgUUID, wsUUID string) string {
+	if IsAddonWorkspace(wsUUID) {
+		return orgPath(orgUUID) + ":" + addonsWorkspaceName
+	}
+	return orgPath(orgUUID)
+}
+
+// workspacePath returns the path of a workspace within an organization:
+// root:railgrid:tenants:<org>:<ws> for a team workspace,
+// root:railgrid:tenants:<org>:addons:<ws> for an add-on workspace.
+func workspacePath(orgUUID, wsUUID string) string {
+	return workspaceParentPath(orgUUID, wsUUID) + ":" + wsUUID
+}
 
 // clusterURL returns base with a /clusters/<cluster> suffix: the address of
 // one kcp logical cluster or workspace path. If base already contains a

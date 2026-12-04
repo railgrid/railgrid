@@ -932,6 +932,8 @@ function isCurrentTarget(target: WorkspaceTarget): boolean {
 // The roles ride on the org/workspace REST projections (the caller's own
 // UMI rows) — the same rows the tenant middleware resolves server-side.
 const canManageWs = computed(() => selWs.value?.role === 'admin')
+// An add-on workspace is named and deleted through its add-on, on its own page.
+const canEditWs = computed(() => canManageWs.value && selWs.value?.type !== 'Addon')
 
 // Self-removal is excluded from workspace bulk removal by the stable User CR
 // name of the tenancy service's User "me". Never guess from the cached login email.
@@ -1815,7 +1817,7 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
                   <div v-if="!editingWsName" class="mt-1 flex flex-wrap items-center gap-2">
                     <span class="text-sm text-text-primary">{{ selWs.displayName || selWs.uuid }}</span>
                     <button
-                      v-if="canManageWs"
+                      v-if="canEditWs"
                       ref="wsRenameButton"
                       type="button"
                       class="k-btn k-btn--ghost min-h-11 px-2 text-[11px] text-text-muted hover:text-accent sm:min-h-0 sm:py-0.5"
@@ -1823,7 +1825,7 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
                     >
                       <Pencil class="h-3 w-3" :stroke-width="2" /> Rename Workspace
                     </button>
-                    <span v-else class="k-badge k-badge--muted k-badge--label" title="Workspace admins manage this setting">
+                    <span v-else-if="!canManageWs" class="k-badge k-badge--muted k-badge--label" title="Workspace admins manage this setting">
                       member
                     </span>
                   </div>
@@ -1874,7 +1876,7 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
               <!-- Danger zone — workspace-admin only; members have no
                    destructive action to take here, so the zone disappears
                    entirely rather than showing disabled buttons. -->
-              <template v-if="canManageWs" #lifecycle>
+              <template v-if="canEditWs" #lifecycle>
                 <div aria-labelledby="workspace-danger-zone-title">
                   <h3 id="workspace-danger-zone-title" class="mb-2 text-[10px] font-semibold uppercase tracking-wider text-danger/80">Danger zone</h3>
                   <div class="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-danger/20 p-3">

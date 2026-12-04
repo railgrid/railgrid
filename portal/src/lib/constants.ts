@@ -3,6 +3,7 @@
 // read at runtime as import.meta.env.BASE_URL).
 export const AUTHENTICATION_API = '/services/authentication'
 export const TENANCY_API = '/services/tenancy'
+export const EXTENSIONS_API = '/services/extensions'
 
 export const API_PATHS = {
   authConfig: `${AUTHENTICATION_API}/config`,

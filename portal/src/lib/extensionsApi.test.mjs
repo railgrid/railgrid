@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
+import test from 'node:test'
+import ts from 'typescript'
+
+const source = await readFile(path.join(path.resolve(new URL('.', import.meta.url).pathname), 'extensionsApi.ts'), 'utf8')
+const { outputText } = ts.transpileModule(source.replace(/^import .*$/gm, ''), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+})
+const mod = { exports: {} }
+new Function('module', 'exports', 'EXTENSIONS_API', outputText)(mod, mod.exports, '/services/extensions')
+const api = mod.exports
+
+const G = 'apis/extensions.railgrid.ai/v1alpha1'
+const png = 'data:image/png;base64,iVBORw0KGgo='
+
+test('requests belong to an organization, the catalog and bindings to one of its workspaces', () => {
+  assert.equal(api.requestsURL('org-a'), `/services/extensions/clusters/org-a/${G}/requests`)
+  assert.equal(api.requestsURL('org-a', 'addon-1'), `/services/extensions/clusters/org-a/${G}/requests/addon-1`)
+  assert.equal(api.catalogURL('org-a', 'ws-a'), `/services/extensions/clusters/org-a:ws-a/${G}/addons`)
+  assert.equal(api.addonBindingsURL('org-a', 'ws-a'), `/services/extensions/clusters/org-a:ws-a/${G}/addonbindings`)
+  assert.equal(api.addonBindingsURL('org-a', 'ws-a', 'addon-1'), `/services/extensions/clusters/org-a:ws-a/${G}/addonbindings/addon-1`)
+})
+
+test('the contract and its APIExports are addressed in kcp, by cluster', () => {
+  assert.equal(api.addonURL('2r4g6075o2pp5mr3', 'addon-1'), `/clusters/2r4g6075o2pp5mr3/${G}/addons/addon-1`)
+  assert.equal(api.apiExportsURL('2r4g6075o2pp5mr3'), '/clusters/2r4g6075o2pp5mr3/apis/apis.kcp.io/v1alpha2/apiexports')
+})
+
+test('asking for an add-on names nothing; binding names the add-on', () => {
+  assert.deepEqual(JSON.parse(api.createAddonRequest('Widgets').body), {
+    apiVersion: 'extensions.railgrid.ai/v1alpha1', kind: 'Request', metadata: {}, spec: { displayName: 'Widgets' },
+  })
+  assert.deepEqual(JSON.parse(api.bindAddonRequest('addon-1').body), {
+    apiVersion: 'extensions.railgrid.ai/v1alpha1', kind: 'AddonBinding', metadata: { name: 'addon-1' },
+  })
+})
+
+test('saving the contract removes the fields left empty', () => {
+  const request = api.patchAddonRequest({ displayName: 'Widgets', description: '', logo: '', docsURL: '', exportName: '' })
+  assert.equal(request.method, 'PATCH')
+  assert.equal(request.headers['Content-Type'], 'application/merge-patch+json')
+  assert.deepEqual(JSON.parse(request.body), {
+    spec: { displayName: 'Widgets', description: null, logo: null, docsURL: null, export: null },
+  })
+  assert.deepEqual(JSON.parse(api.patchAddonRequest({
+    displayName: 'Widgets', description: 'As a service', logo: png, docsURL: 'https://docs.example.dev', exportName: 'widgets',
+  }).body).spec, {
+    displayName: 'Widgets', description: 'As a service', logo: png, docsURL: 'https://docs.example.dev', export: { name: 'widgets' },
+  })
+})
+
+test('an Addon becomes a catalog row', () => {
+  assert.deepEqual(api.addonRow({
+    metadata: { name: 'addon-1', annotations: { 'extensions.railgrid.ai/bound': 'true' } },
+    spec: { displayName: 'Widgets', description: 'As a service', logo: png, docsURL: 'https://docs.example.dev', export: { name: 'widgets' } },
+  }), {
+    name: 'addon-1', displayName: 'Widgets', description: 'As a service', logo: png,
+    docsURL: 'https://docs.example.dev', exportName: 'widgets', bound: true,
+  })
+  const bare = api.addonRow({ metadata: { name: 'addon-2' }, spec: {} })
+  assert.equal(bare.displayName, 'addon-2')
+  assert.equal(bare.bound, false)
+})
+
+test('only an inline image is rendered as a logo, and only https as a link', () => {
+  assert.equal(api.logoSource(png), png)
+  assert.equal(api.logoSource('https://tracker.example.dev/pixel.png'), '')
+  assert.equal(api.logoSource('data:text/html;base64,PHNjcmlwdD4='), '')
+  assert.equal(api.logoSource(`data:image/png;base64,${'A'.repeat(api.LOGO_MAX_LENGTH)}`), '')
+  assert.equal(api.logoSource(undefined), '')
+  assert.equal(api.docsLink('https://docs.example.dev'), 'https://docs.example.dev')
+  assert.equal(api.docsLink('javascript:alert(1)'), '')
+  assert.equal(api.docsLink('http://docs.example.dev'), '')
+})

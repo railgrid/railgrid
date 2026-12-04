@@ -27,13 +27,14 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
 )
 
 func searching(q string) *metainternalversion.ListOptions {
 	return &metainternalversion.ListOptions{FieldSelector: fields.OneTermEqualSelector(UserSearchField, q)}
 }
 
-func found(t *testing.T, s *storage, userName, q string) []string {
+func found(t *testing.T, s *resource.Storage, userName, q string) []string {
 	t.Helper()
 	list, err := s.List(as(userName), searching(q))
 	wantCode(t, err, 0)

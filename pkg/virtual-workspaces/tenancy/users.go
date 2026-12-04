@@ -32,6 +32,7 @@ import (
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/util/ratelimit"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
 )
 
 var usersResource = tenancyv1alpha1.Resource("users")
@@ -72,19 +73,19 @@ func newUserSearchLimiter() *ratelimit.IPRateLimiter {
 //
 // What is served is a projection: the fields other members may see, never the
 // identity-provider links or quota on the stored User.
-func (m *Manager) users() *storage {
+func (m *Manager) users() *resource.Storage {
 	return m.newStorage(usersResource, "user",
 		func() runtime.Object { return &tenancyv1alpha1.User{} },
 		func() runtime.Object { return &tenancyv1alpha1.UserList{} },
-		[]column{
-			{"Email", func(o runtime.Object) string { return o.(*tenancyv1alpha1.User).Spec.Email }},
-			{"Display Name", func(o runtime.Object) string { return o.(*tenancyv1alpha1.User).Spec.Name }},
-			{"Identity", func(o runtime.Object) string { return o.(*tenancyv1alpha1.User).Spec.RBACIdentity }},
+		[]resource.Column{
+			{Name: "Email", Value: func(o runtime.Object) string { return o.(*tenancyv1alpha1.User).Spec.Email }},
+			{Name: "Display Name", Value: func(o runtime.Object) string { return o.(*tenancyv1alpha1.User).Spec.Name }},
+			{Name: "Identity", Value: func(o runtime.Object) string { return o.(*tenancyv1alpha1.User).Spec.RBACIdentity }},
 		},
-		operations{
-			list:   m.searchUsers,
-			get:    m.getUser,
-			delete: m.deleteUser,
+		resource.Operations{
+			List:   m.searchUsers,
+			Get:    m.getUser,
+			Delete: m.deleteUser,
 		})
 }
 
@@ -102,18 +103,18 @@ func servedUser(u *tenancyv1alpha1.User, self bool) *tenancyv1alpha1.User {
 	return out
 }
 
-func (r *request) isSelf(name string) bool {
-	return name == SelfName || name == r.user
+func isSelf(r *resource.Request, name string) bool {
+	return name == SelfName || name == r.User
 }
 
-func (m *Manager) getUser(ctx context.Context, req *request, name string) (runtime.Object, error) {
-	if err := req.requireNoScope(usersResource); err != nil {
+func (m *Manager) getUser(ctx context.Context, req *resource.Request, name string) (runtime.Object, error) {
+	if err := req.RequireNoScope(usersResource); err != nil {
 		return nil, err
 	}
-	if !req.isSelf(name) {
-		return nil, forbidden(usersResource, name, "you may only read your own account")
+	if !isSelf(req, name) {
+		return nil, resource.Forbidden(usersResource, name, "you may only read your own account")
 	}
-	u, err := m.client.Users().Get(ctx, req.user, metav1.GetOptions{})
+	u, err := m.client.Users().Get(ctx, req.User, metav1.GetOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -126,8 +127,8 @@ func staticSearchHash(q string) (string, bool) {
 	return strings.CutPrefix(strings.TrimPrefix(q, "railgrid:"), "static:")
 }
 
-func (m *Manager) searchUsers(ctx context.Context, req *request, options *metainternalversion.ListOptions) (runtime.Object, error) {
-	if err := req.requireNoScope(usersResource); err != nil {
+func (m *Manager) searchUsers(ctx context.Context, req *resource.Request, options *metainternalversion.ListOptions) (runtime.Object, error) {
+	if err := req.RequireNoScope(usersResource); err != nil {
 		return nil, err
 	}
 	var query string
@@ -138,7 +139,7 @@ func (m *Manager) searchUsers(ctx context.Context, req *request, options *metain
 	if !searching {
 		return nil, apierrors.NewBadRequest("users are listed by searching: add fieldSelector=" + UserSearchField + "=<start of an email or name>")
 	}
-	if !m.userSearch.Allow(req.user) {
+	if !m.userSearch.Allow(req.User) {
 		return nil, apierrors.NewTooManyRequests("too many user searches; wait a few seconds", int(userSearchRefill/time.Second))
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
@@ -157,7 +158,7 @@ func (m *Manager) searchUsers(ctx context.Context, req *request, options *metain
 	matches := make([]*tenancyv1alpha1.User, 0, UserSearchMaxResults)
 	for i := range list.Items {
 		u := &list.Items[i]
-		if u.Name == req.user {
+		if u.Name == req.User {
 			continue
 		}
 		var match bool
@@ -198,20 +199,20 @@ func memberID(u *tenancyv1alpha1.User) string {
 //
 // Every step is repeatable and the User goes last, so a delete that died
 // halfway is finished by asking again.
-func (m *Manager) deleteUser(ctx context.Context, req *request, name string) error {
-	if err := req.requireNoScope(usersResource); err != nil {
+func (m *Manager) deleteUser(ctx context.Context, req *resource.Request, name string) error {
+	if err := req.RequireNoScope(usersResource); err != nil {
 		return err
 	}
-	if !req.isSelf(name) {
-		return forbidden(usersResource, name, "you may only delete your own account")
+	if !isSelf(req, name) {
+		return resource.Forbidden(usersResource, name, "you may only delete your own account")
 	}
-	for _, e := range req.rows {
+	for _, e := range req.Rows {
 		if e.WorkspaceUUID == "" && !e.Personal && e.Role == tenancyv1alpha1.MembershipRoleAdmin {
-			return apierrors.NewConflict(usersResource, req.user,
+			return apierrors.NewConflict(usersResource, req.User,
 				fmt.Errorf("you administer organization %q; hand it over or delete it first", e.OrgDisplayName))
 		}
 	}
-	user, err := m.client.Users().Get(ctx, req.user, metav1.GetOptions{})
+	user, err := m.client.Users().Get(ctx, req.User, metav1.GetOptions{})
 	if err != nil {
 		return err
 	}
@@ -221,7 +222,7 @@ func (m *Manager) deleteUser(ctx context.Context, req *request, name string) err
 	// in its workspaces. Those are keyed by identity, so one left behind
 	// would let the same person back in after signing up again.
 	left := map[string]bool{personal: true}
-	for _, e := range req.rows {
+	for _, e := range req.Rows {
 		if left[e.OrgUUID] {
 			continue
 		}

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Blocks, Building2, Settings } from 'lucide-vue-next'
+import { Building2, Settings } from 'lucide-vue-next'
+import AddonCatalog from '@/components/AddonCatalog.vue'
+import AddonContract from '@/components/AddonContract.vue'
 import AppLayout from '@/components/AppLayout.vue'
 import WorkspaceControlHeader from '@/components/WorkspaceControlHeader.vue'
 import CopyValue from '@/portalkit/CopyValue.vue'
@@ -11,10 +13,11 @@ const tenant = useTenantStore()
 const { scopePath } = useScopedNavigation()
 
 const workspace = computed(() => tenant.activeWorkspace)
+const isAddon = computed(() => workspace.value?.type === 'Addon')
 const workspaceName = computed(() => workspace.value?.displayName?.trim() || workspace.value?.uuid || 'Workspace')
 const organizationName = computed(() => tenant.activeOrg?.displayName?.trim() || tenant.orgUUID || 'Organization')
 const identifiers = computed(() => [
-  { label: 'Workspace ID', value: workspace.value?.uuid },
+  { label: isAddon.value ? 'Add-on ID' : 'Workspace ID', value: workspace.value?.uuid },
   { label: 'Organization ID', value: tenant.orgUUID },
   { label: 'Cluster', value: workspace.value?.clusterName },
 ].filter((row): row is { label: string; value: string } => !!row.value))
@@ -51,13 +54,10 @@ const identifiers = computed(() => [
         </template>
       </WorkspaceControlHeader>
 
-      <section class="rounded-lg border border-dashed border-border-default px-4 py-10 text-center" aria-labelledby="workspace-empty-title">
-        <Blocks class="mx-auto h-6 w-6 text-text-muted" :stroke-width="1.5" aria-hidden="true" />
-        <h2 id="workspace-empty-title" class="mt-3 text-[13px] font-semibold text-text-primary">No add-ons yet</h2>
-        <p class="mx-auto mt-1 max-w-sm text-[12px] text-text-secondary">
-          This workspace is ready. Manage who can access it in workspace settings.
-        </p>
-      </section>
+      <template v-if="workspace && tenant.orgUUID">
+        <AddonContract v-if="isAddon" :orgUUID="tenant.orgUUID" :workspace="workspace" />
+        <AddonCatalog v-else-if="workspace.clusterName" :orgUUID="tenant.orgUUID" :workspaceUUID="workspace.uuid" />
+      </template>
     </div>
   </AppLayout>
 </template>
