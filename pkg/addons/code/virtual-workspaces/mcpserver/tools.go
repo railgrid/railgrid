@@ -153,7 +153,7 @@ func list(ctx context.Context, dyn dynamic.Interface, gvr schema.GroupVersionRes
 }
 
 // listSources is the result _meta naming each object a list tool read as the
-// caller, so an assistant can cite that exact object (provider-sdk/mcpsources).
+// caller, so an assistant can cite that exact object (sdk/mcpsources).
 func listSources(gvr schema.GroupVersionResource, items []unstructured.Unstructured) map[string]any {
 	refs := make([]mcpsources.Reference, 0, len(items))
 	for _, u := range items {

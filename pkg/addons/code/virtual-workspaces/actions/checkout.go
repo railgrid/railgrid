@@ -19,7 +19,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
-// Checkout is the third uncatalogued large-transfer verb, and the commit flow
+// Checkout is a large-transfer verb, and the commit flow
 // in reverse: it reads a managed Repository's tree at a ref and returns the
 // files inline. It is the grammar's answer to the same question the
 // checkout_repository MCP tool answers, and both run the one executor in
@@ -38,13 +38,8 @@ import (
 // and restores a project workspace through this verb, as itself, under its
 // `repositories/checkout` claim.
 //
-// It is a verb rather than a catalogued action for the same reason
-// stage-commit-bundle is: the body it carries is past the catalogue's bounds.
 // A checkout returns up to 48 MiB of decoded files (64 MiB as base64, plus
-// the envelope), which is past the 64 MiB `limits.maxOutputBytes` ceiling the
-// CatalogEntry API allows an action to declare, so no honest action
-// declaration exists. See docs/provider-actions.md, "Uncatalogued
-// large-transfer verbs".
+// the envelope), so its output bound is its own.
 const Checkout = "checkout"
 
 // MaxCheckoutOutputBytes bounds a checkout envelope: the bundle store's

@@ -136,16 +136,6 @@ func VerbPath(cluster, resource, name, verb string) string {
 	return path
 }
 
-// MCPPath is the path of a workspace's MCP endpoint relative to kcp, or "" for
-// a cluster that cannot be rendered.
-func MCPPath(cluster string) string {
-	path, err := virtualworkspace.Path(Request{Cluster: cluster, Group: edgesv1alpha1.GroupName, Version: edgesv1alpha1.Version, Resource: ResourceMCP})
-	if err != nil {
-		return ""
-	}
-	return path
-}
-
 // StatusPath is the path an edge is reached at, relative to kcp: a
 // KubernetesCluster over "k8s", a LinuxServer over "ssh".
 func StatusPath(resource, cluster, name string) string {

@@ -37,11 +37,6 @@ var (
 	AddToScheme        = SchemeBuilder.AddToScheme
 )
 
-// Resource maps a string name (e.g. "kubernetesclusters") to its GroupResource.
-func Resource(resource string) schema.GroupResource {
-	return SchemeGroupVersion.WithResource(resource).GroupResource()
-}
-
 func addKnownTypes(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(SchemeGroupVersion,
 		&KubernetesCluster{},

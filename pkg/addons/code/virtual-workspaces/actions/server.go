@@ -50,40 +50,32 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
-// StageSnapshot is the one served verb that is not in the CatalogEntry: its
-// body carries a base64 git bundle far past the 1 MiB ceiling
-// an action's limits.maxInputBytes allows
-// (apis/providers/v1alpha1/actions.go). It is documented as the single
-// catalogue exception in docs/provider-actions.md, "Uncatalogued large-upload
-// verbs", declared as a plain verb on repositories so its coordinate stays
-// grantable, and
-// gated exactly like every catalogued action.
+// StageSnapshot uploads a git bundle: its body carries a base64 bundle far
+// past the 1 MiB every other verb takes inline.
 const StageSnapshot = "stage-snapshot"
 
 // MaxInputBytes bounds the stage-snapshot body: a 25 MiB decoded bundle plus
 // its base64 expansion and the surrounding JSON.
 const MaxInputBytes = 36 << 20
 
-// MaxCatalogInputBytes is the largest input a CatalogEntry may declare
-// (apis/providers/v1alpha1/actions.go caps limits.maxInputBytes at 1 MiB).
+// MaxCatalogInputBytes is the largest input a verb takes inline (1 MiB);
+// anything larger is staged first and named by reference.
 const MaxCatalogInputBytes = 1 << 20
 
-// MaxOutputBytes is the declared output bound shared by every action.
+// MaxOutputBytes is the output bound shared by every verb.
 const MaxOutputBytes = 512 << 10
 
-// actionTimeout is the declared timeoutSeconds of every catalogued action; it
-// bounds the upload, the backend call and the encode together.
+// actionTimeout bounds one verb: the upload, the backend call and the encode
+// together.
 const actionTimeout = 180 * time.Second
 
-// ContractVersion is the contract version every action here is declared at
-// (every spec.export.resources[].actions[] entry declares version: v1, and an
-// action's id is that name/version pair). The path does not carry it; serve's
-// adapter restores it from the declaration onto the route.
+// ContractVersion is the version of the verbs' wire contract, which every
+// envelope carries as actionVersion. The path does not carry it.
 const ContractVersion = "v1"
 
-// served maps each action name to the limits its CatalogEntry declaration
-// states (manifest.yaml). An action missing from this map is not served, so
-// adding a catalogue entry and serving it are one edit.
+// served maps each verb on a Repository to its limits. A verb missing from
+// this map is not served; each one is also a "repositories/<verb>" entry of
+// the APIExport (assets/kcp/apiexport.yaml), which a test keeps in step.
 var served = map[string]Limits{
 	"branches":            jsonAction(50),
 	"branch-head":         jsonAction(50),
@@ -97,7 +89,7 @@ var served = map[string]Limits{
 	"reply-to-review":     jsonAction(50),
 	"prepare-snapshot":    jsonAction(50),
 	"publish-snapshot":    jsonAction(50),
-	// commit takes the catalogue's whole 1 MiB input ceiling: a small
+	// commit takes the whole 1 MiB a verb takes inline: a small
 	// generated app fits inline, and anything larger arrives as a bundleRef
 	// staged through StageCommitBundle.
 	Commit: {

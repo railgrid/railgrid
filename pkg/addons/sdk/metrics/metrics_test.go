@@ -12,7 +12,6 @@ package metrics
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -49,22 +48,15 @@ func lookupUnset(t *testing.T) (string, bool) {
 	return "", false
 }
 
-// Serve exposes controller-runtime's registry (Go collectors included) plus a
-// provider's own collector, and a hand-rendered exposition merged through
-// TextGatherer, on one /metrics.
-func TestServeMergesRegistryAndText(t *testing.T) {
+// Serve exposes controller-runtime's registry (Go collectors included) plus an
+// add-on's own collector on one /metrics.
+func TestServeExposesTheRegistry(t *testing.T) {
 	own := prometheus.NewCounter(prometheus.CounterOpts{Name: "provider_test_own_total", Help: "own"})
 	if err := Registry.Register(own); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { Registry.Unregister(own) })
 	own.Inc()
-
-	text := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-		_, _ = fmt.Fprintln(w, "# TYPE provider_test_hand_total counter")
-		_, _ = fmt.Fprintln(w, `provider_test_hand_total{outcome="ok"} 7`)
-	})
 
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -75,7 +67,7 @@ func TestServeMergesRegistryAndText(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
-	go func() { ServeWith(ctx, addr, TextGatherer(text)); close(done) }()
+	go func() { ServeWith(ctx, addr); close(done) }()
 
 	var body string
 	for i := 0; i < 50; i++ {
@@ -88,7 +80,7 @@ func TestServeMergesRegistryAndText(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	for _, want := range []string{"go_goroutines", "provider_test_own_total 1", `provider_test_hand_total{outcome="ok"} 7`} {
+	for _, want := range []string{"go_goroutines", "provider_test_own_total 1"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("/metrics missing %q", want)
 		}

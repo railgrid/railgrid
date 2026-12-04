@@ -515,12 +515,6 @@ func (r *Reconciler) advance(ctx context.Context, host forge, conn *codev1alpha1
 	return nil
 }
 
-// open creates the pull request, or adopts the one the forge already has for
-// this head branch (a create whose answer was lost).
-func (r *Reconciler) open(ctx context.Context, host forge, conn *codev1alpha1.Connection, cred backend.Credential, repo *codev1alpha1.Repository, pr *codev1alpha1.PullRequest, body string) (*backend.PullRequest, error) {
-	return r.openWithHead(ctx, host, conn, cred, repo, pr, body, pr.Spec.DesiredHead)
-}
-
 func (r *Reconciler) openWithHead(ctx context.Context, host forge, conn *codev1alpha1.Connection, cred backend.Credential, repo *codev1alpha1.Repository, pr *codev1alpha1.PullRequest, body string, head *codev1alpha1.PullRequestHead) (*backend.PullRequest, error) {
 	if head == nil {
 		return nil, errors.New("no desired head to open")

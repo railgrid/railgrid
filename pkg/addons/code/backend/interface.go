@@ -13,13 +13,11 @@ You may obtain a copy of the License at
 // DeployKey / Collaborator reconcilers) never depends on a specific host —
 // it dispatches through this interface.
 //
-// PR A ships the interface + a stub used by the controllers' smoke tests.
-// PR B ships the real github backend. Future PRs add gitlab, etc.; nothing
-// in this file or in the reconcilers changes when they land.
+// GitHub is the one backend there is (github/); another host is another
+// implementation, and nothing in this file or in the reconcilers changes.
 //
-// Unlike the infrastructure provider's Backend, GitBackend has NO Run method:
-// the code provider's controllers own the watch loop (one multicluster
-// manager across all tenant workspaces). A GitBackend is a pure remote-API
+// GitBackend has no Run method: the add-on's controllers own the watch loop
+// (one multicluster manager across every workspace that bound the export). A GitBackend is a pure remote-API
 // dispatcher — every method is a synchronous, idempotent call against the
 // host, given the already-resolved credential.
 package backend

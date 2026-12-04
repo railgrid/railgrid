@@ -11,10 +11,7 @@ You may obtain a copy of the License at
 package vwhealth
 
 import (
-	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -56,33 +53,6 @@ func TestClearsOnRecovery(t *testing.T) {
 	r.set("https://x/y", nil)
 	if err := r.Check(); err != nil {
 		t.Errorf("a recovered probe still reports unready: %v", err)
-	}
-}
-
-func TestHandlerStatusAndReason(t *testing.T) {
-	var r Readiness
-	h := Handler(&r)
-
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-	if rec.Code != http.StatusOK {
-		t.Errorf("ready → %d, want 200", rec.Code)
-	}
-
-	r.set("https://x/y", errors.New("no such host"))
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("unready → %d, want 503", rec.Code)
-	}
-	// The reason has to travel in the body: whoever reads /readyz — the hub,
-	// a kubelet, a human with curl — gets the same explanation.
-	var body map[string]string
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode body: %v", err)
-	}
-	if !strings.Contains(body["reason"], "no such host") {
-		t.Errorf("body carries no reason: %v", body)
 	}
 }
 
@@ -180,23 +150,6 @@ func TestAttachReplacesByNameAndDetachIsScoped(t *testing.T) {
 	}
 }
 
-func TestHandlerCarriesAttachedReason(t *testing.T) {
-	var r Readiness
-	r.Attach("controllers", checkerFunc(func() error { return errors.New("kcp apiexport provider has not started") }))
-	rec := httptest.NewRecorder()
-	Handler(&r).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("unready → %d, want 503", rec.Code)
-	}
-	var body map[string]string
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("body is not JSON: %v", err)
-	}
-	if !strings.Contains(body["reason"], "has not started") {
-		t.Errorf("reason = %q", body["reason"])
-	}
-}
-
 // A provider nobody has enabled publishes no endpoints (kcp only publishes a
 // shard's URL once the export has a consumer). That is idle, not broken: it
 // must read as ready, or the catalog shows a fresh provider as "Not ready" and
@@ -208,27 +161,11 @@ func TestNoEndpointsIsIdleNotUnready(t *testing.T) {
 	if err := r.Check(); err != nil {
 		t.Fatalf("empty slice reported unready: %v", err)
 	}
-	if !r.Idle() {
-		t.Error("empty slice not reported as idle")
-	}
-
-	rec := httptest.NewRecorder()
-	Handler(&r).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("idle → %d, want 200", rec.Code)
-	}
-	var body map[string]string
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode body: %v", err)
-	}
-	if body["status"] != "ok" || !strings.Contains(body["detail"], "no workspace has enabled") {
-		t.Errorf("idle body = %v, want status ok with a detail", body)
-	}
 
 	// Once a workspace enables it, a published but unreachable URL is still
 	// the fault this package exists to report.
 	r.set("https://x/y", errors.New("no such host"))
-	if r.Check() == nil || r.Idle() {
+	if r.Check() == nil {
 		t.Error("an unreachable published endpoint must report unready")
 	}
 }

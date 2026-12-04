@@ -48,13 +48,6 @@ var (
 	AddToScheme        = SchemeBuilder.AddToScheme
 )
 
-// Resource maps a string name (e.g. "repositories") to its
-// schema.GroupResource so package callers don't have to repeat the
-// GroupVersion literal.
-func Resource(resource string) schema.GroupResource {
-	return SchemeGroupVersion.WithResource(resource).GroupResource()
-}
-
 func addKnownTypes(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(SchemeGroupVersion,
 		&Connection{},

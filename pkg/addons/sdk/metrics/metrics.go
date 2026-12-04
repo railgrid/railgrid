@@ -28,23 +28,16 @@ You may obtain a copy of the License at
 package metrics
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
-	"sort"
 	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	dto "github.com/prometheus/client_model/go"
-	"github.com/prometheus/common/expfmt"
-	"github.com/prometheus/common/model"
 	"k8s.io/klog/v2"
 
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
@@ -126,34 +119,4 @@ func ServeWith(ctx context.Context, addr string, extra ...prometheus.Gatherer) {
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		klog.ErrorS(err, "metrics listener failed; the process keeps running without metrics", "addr", addr)
 	}
-}
-
-// TextGatherer adapts a handler that writes Prometheus text exposition (the
-// hand-rolled kind: "# TYPE x counter" followed by samples) into a Gatherer,
-// so its families merge into the same /metrics as the registry. A handler
-// that fails or writes something unparsable yields an error for that scrape,
-// which promhttp reports while still serving the registry's families.
-func TextGatherer(h http.Handler) prometheus.Gatherer {
-	return prometheus.GathererFunc(func() ([]*dto.MetricFamily, error) {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-		if rec.Code != http.StatusOK {
-			return nil, fmt.Errorf("text gatherer: handler returned %d", rec.Code)
-		}
-		parser := expfmt.NewTextParser(model.UTF8Validation)
-		families, err := parser.TextToMetricFamilies(bytes.NewReader(rec.Body.Bytes()))
-		if err != nil {
-			return nil, fmt.Errorf("text gatherer: parse: %w", err)
-		}
-		names := make([]string, 0, len(families))
-		for n := range families {
-			names = append(names, n)
-		}
-		sort.Strings(names) // Gatherers expects sorted families
-		out := make([]*dto.MetricFamily, 0, len(names))
-		for _, n := range names {
-			out = append(out, families[n])
-		}
-		return out, nil
-	})
 }

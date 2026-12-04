@@ -42,7 +42,6 @@ package vwhealth
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -174,37 +173,6 @@ func (r *Readiness) Check() error {
 		}
 	}
 	return nil
-}
-
-// Idle reports whether the last probe found no published endpoints: the
-// provider is ready but no workspace has enabled it yet (see ErrNoEndpoints).
-func (r *Readiness) Idle() bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.checked && errors.Is(r.err, ErrNoEndpoints)
-}
-
-// Handler serves a readiness endpoint for r: 200 when ready, 503 with the
-// reason otherwise. Mount it at /readyz and point the provider's CatalogEntry
-// backend.healthPath there, so the hub's BackendHealthy reflects it.
-//
-// Do NOT mount this as liveness. A provider in this state is still serving its
-// API and still reconciling its own workspace, so restarting it would take away
-// the work it is still doing.
-func Handler(r *Readiness) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if err := r.Check(); err != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_ = json.NewEncoder(w).Encode(map[string]string{"status": "unready", "reason": err.Error()})
-			return
-		}
-		body := map[string]string{"status": "ok"}
-		if r.Idle() {
-			body["detail"] = "no workspace has enabled this provider yet"
-		}
-		_ = json.NewEncoder(w).Encode(body)
-	})
 }
 
 // Watch probes every interval until ctx ends, recording the result in r.

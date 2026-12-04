@@ -8,9 +8,10 @@ You may obtain a copy of the License at
     http://www.apache.org/licenses/LICENSE-2.0
 */
 
-// Package mcpserver exposes the code provider's MCP surface. The hub backend
-// proxy forwards /services/providers/code/mcp here so MCP clients can manage
-// repositories without the browser UI.
+// Package mcpserver is the code add-on's MCP endpoint: the workspace's mcp
+// resource, which kcp forwards to the add-on and the hub folds into each
+// workspace's MCP endpoint, so MCP clients can manage repositories without the
+// browser UI.
 //
 // Read-only tools query the caller's tenant workspace as the caller. Write tools
 // create/delete CRs for reconciled resources; commit_files stores a provider

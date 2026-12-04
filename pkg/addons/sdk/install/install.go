@@ -28,7 +28,6 @@ package install
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -37,12 +36,10 @@ import (
 	"strings"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
@@ -64,69 +61,31 @@ var (
 
 // Options bundles everything a provider's init needs.
 type Options struct {
-	// PrivateCRDs are provider-owned runtime types that are not themselves
-	// APIExport schemas. Platform providers apply them from init; organization
-	// providers include the declarations in the authenticated Hub bootstrap,
-	// which validates them and applies both the CRDs and their exact runtime
-	// object permissions.
+	// PrivateCRDs are kinds the add-on defines in its own workspace that are
+	// not part of its APIExport, such as the EndpointSlice its verbs name.
 	PrivateCRDs []*unstructured.Unstructured
-	// Config is the workspace-admin rest.Config (its Host already targets the
-	// provider workspace cluster, e.g. .../clusters/root:railgrid:providers:code).
+	// Config is a rest.Config for the add-on's workspace, of one of its authors
+	// (its Host already targets it, e.g. .../clusters/root:railgrid:system:addons:code).
 	Config *rest.Config
-	// ExportName is the provider's APIExport name (also the slice name by
-	// convention), e.g. "code.providers.railgrid.ai".
+	// ExportName is the add-on's APIExport name (also the endpoint slice's),
+	// e.g. "code.providers.railgrid.ai".
 	ExportName string
-	// WorkspacePath is the logical-cluster path the APIExport lives in, e.g.
-	// "root:railgrid:providers:code".
+	// Files holds the APIExport and its APIResourceSchemas, as the add-on
+	// ships them (its assets/kcp, embedded in the binary):
 	//
-	// OPTIONAL, and normally best left empty: empty means "the workspace Config
-	// targets", which is where the endpoint slice and the export both live. It
-	// is resolved at install time from that workspace's LogicalCluster and
-	// written to the slice explicitly (see EnsureAPIExportEndpointSlice).
+	//   apiexport.yaml   the APIExport: claims and verbs hand-written, schema
+	//                    names written by codegen
+	//   *.yaml           the APIResourceSchemas apigen generated
+	//                    (apiresourceschema-<resource>.<group>.yaml)
 	//
-	// Leaving it empty is what makes a provider chart workspace-agnostic: the
-	// same chart bootstraps correctly whether its kubeconfig points at
-	// root:railgrid:providers/<name> or at an org's own
-	// root:railgrid:tenants/<org>/providers/<name>. Hardcoding a platform path
-	// here instead would publish endpoints for an export that does not exist at
-	// that path when the provider is self-hosted by an organization.
-	//
-	// Set it only to reference an export in a DIFFERENT workspace than the one
-	// Config targets.
-	WorkspacePath string
-	// APIExportEndpointSliceAliases asks the installer to create additional
-	// APIExportEndpointSlices pointing to the same export. A small number of
-	// existing provider controllers use a stable slice name independent of the
-	// APIExport name.
-	APIExportEndpointSliceAliases []string
-	// KCPDir is the directory holding the generated APIExport and its
-	// APIResourceSchemas, exactly as codegen wrote them:
-	//
-	//   apiexport.yaml   the generated APIExport (name + permission claims
-	//                    from manifest.yaml, resources from kcp apigen)
-	//   *.yaml           the APIResourceSchemas, either directly in KCPDir
-	//                    (apiresourceschema-<resource>.<group>.yaml, as
-	//                    config/kcp/ names them) or in a schemas/
-	//                    subdirectory (the chart's flat
-	//                    <resource>.<group>.yaml names)
-	//
-	// The chart's deploy/chart/files/ IS this directory: it is baked into the
-	// image at /etc/railgrid/kcp and pointed at by RAILGRID_KCP_DIR. Required.
+	// Required.
 	Files fs.FS
-	// PrivateCRDs are optional runtime types not generated from the APIExport.
-	// Platform providers apply them before the export; organization providers
-	// submit them for Hub validation and application.
 
 	// BeforeExport runs after the schemas and the private CRDs are in place and
 	// before the APIExport is applied. An export with verbs of its own names,
 	// on each, the object that says where kcp forwards them; that object is of
 	// a kind the add-on defines, and it has to exist first.
 	BeforeExport func(ctx context.Context, client dynamic.Interface) error
-
-	// VirtualStorage resolves runtime catalog projections before publishing the
-	// export. Referenced endpoint slices must already exist. This avoids briefly
-	// exposing empty tenant-local CRD storage on every provider restart.
-	VirtualStorage map[schema.GroupResource]corev1.TypedLocalObjectReference
 }
 
 // Bootstrap runs the full provider workspace bootstrap idempotently:
@@ -151,12 +110,11 @@ func Bootstrap(ctx context.Context, opts Options) error {
 	if err != nil {
 		return fmt.Errorf("install: %w", err)
 	}
-	// The export the provider ships and the export the rest of init wires up
-	// (endpoint slice, bind grant) must be the same object. They are written
-	// down in two places — manifest.yaml, which generates the file, and the
-	// provider's own apiExportName constant — so check rather than assume: a
-	// mismatch would otherwise surface as a slice for an export that does not
-	// exist, which kcp reports as a bind-permission error.
+	// The export the add-on ships and the export the rest of init wires up
+	// (the endpoint slice) must be the same object. They are written down in
+	// two places, apiexport.yaml and the add-on's APIExportName constant, so
+	// check rather than assume: a mismatch would surface as a slice for an
+	// export that does not exist.
 	if name := export.GetName(); name != opts.ExportName {
 		return fmt.Errorf("install: %s declares APIExport %q but init was configured for %q; re-run codegen", APIExportFileName, name, opts.ExportName)
 	}
@@ -185,38 +143,13 @@ func Bootstrap(ctx context.Context, opts Options) error {
 			return fmt.Errorf("install: %w", err)
 		}
 	}
-	if err := configureVirtualStorage(export, opts.VirtualStorage); err != nil {
-		return err
-	}
 	if err := ApplyAPIExport(ctx, cl, export); err != nil {
 		return fmt.Errorf("install: apply APIExport: %w", err)
 	}
-	if err := EnsureAPIExportEndpointSlice(ctx, cl, opts.ExportName, opts.ExportName, opts.WorkspacePath); err != nil {
+	if err := EnsureAPIExportEndpointSlice(ctx, cl, opts.ExportName, opts.ExportName, ""); err != nil {
 		return fmt.Errorf("install: ensure APIExportEndpointSlice: %w", err)
 	}
-	aliases, err := validatedEndpointSliceAliases(opts.ExportName, opts.APIExportEndpointSliceAliases)
-	if err != nil {
-		return fmt.Errorf("install: %w", err)
-	}
-	for _, alias := range aliases {
-		if err := EnsureAPIExportEndpointSlice(ctx, cl, alias, opts.ExportName, opts.WorkspacePath); err != nil {
-			return fmt.Errorf("install: ensure APIExportEndpointSlice alias %s: %w", alias, err)
-		}
-	}
 	return nil
-}
-
-func validatedEndpointSliceAliases(exportName string, aliases []string) ([]string, error) {
-	seen := map[string]bool{exportName: true}
-	out := make([]string, 0, len(aliases))
-	for _, alias := range aliases {
-		if len(validation.IsDNS1123Label(alias)) != 0 || seen[alias] {
-			return nil, fmt.Errorf("APIExport endpoint slice alias %q is invalid or duplicated", alias)
-		}
-		seen[alias] = true
-		out = append(out, alias)
-	}
-	return out, nil
 }
 
 // APIExportFileName is the generated APIExport inside KCPDir. One fixed name,
@@ -308,10 +241,9 @@ func readSchema(files fs.FS, path string) (*unstructured.Unstructured, error) {
 	return u, nil
 }
 
-// LoadAPIExport reads the generated APIExport from path. The file is written by
-// provider-sdk/cmd/apiexportgen out of manifest.yaml (name + permission claims)
-// and kcp apigen (resources), so init applies a declaration a reviewer can read
-// in the diff rather than one assembled from Go literals at runtime.
+// LoadAPIExport reads the APIExport from files. It is a file the add-on ships,
+// so init applies a declaration a reviewer can read in the diff rather than
+// one assembled from Go literals at runtime.
 func LoadAPIExport(files fs.FS) (*unstructured.Unstructured, error) {
 	const path = APIExportFileName
 	raw, err := fs.ReadFile(files, path)
@@ -349,9 +281,8 @@ var ScopedCoreResources = map[string]bool{"secrets": true}
 // It runs at init, before the export is applied, because kcp will not refuse it
 // for us: an unscoped claim is perfectly valid to kcp and simply grants more
 // than the provider needs, silently, in every workspace that binds the export.
-// The generated file is an output of the manifest, so the fix is always the
-// same — add spec.requires[].resources[].selector.matchLabels to manifest.yaml
-// and re-run codegen.
+// The fix is always the same: add a defaultSelector to the claim in the
+// add-on's apiexport.yaml.
 func ValidateClaimScopes(export *unstructured.Unstructured) error {
 	claims, found, err := unstructured.NestedSlice(export.Object, "spec", "permissionClaims")
 	if err != nil {
@@ -639,49 +570,4 @@ func mergeAPIExportResources(existing, owned []any) []any {
 		out = append(out, r)
 	}
 	return out
-}
-
-// toUnstructured is retained for callers that build typed objects elsewhere.
-func toUnstructured(v any) (*unstructured.Unstructured, error) {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return nil, err
-	}
-	out := &unstructured.Unstructured{}
-	if err := json.Unmarshal(data, &out.Object); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-var _ = toUnstructured
-
-func configureVirtualStorage(export *unstructured.Unstructured, overrides map[schema.GroupResource]corev1.TypedLocalObjectReference) error {
-	if len(overrides) == 0 {
-		return nil
-	}
-	resources, _, err := unstructured.NestedSlice(export.Object, "spec", "resources")
-	if err != nil {
-		return err
-	}
-	for resource, reference := range overrides {
-		if reference.APIGroup == nil || *reference.APIGroup == "" || reference.Kind == "" || reference.Name == "" {
-			return fmt.Errorf("incomplete virtual storage reference for %s", resource)
-		}
-		found := false
-		for _, raw := range resources {
-			entry, ok := raw.(map[string]any)
-			if !ok || entry["group"] != resource.Group || entry["name"] != resource.Resource {
-				continue
-			}
-			entry["storage"] = map[string]any{"virtual": map[string]any{"reference": map[string]any{
-				"apiGroup": *reference.APIGroup, "kind": reference.Kind, "name": reference.Name,
-			}}}
-			found = true
-		}
-		if !found {
-			return fmt.Errorf("virtual storage resource %s is absent from generated APIExport", resource)
-		}
-	}
-	return unstructured.SetNestedSlice(export.Object, resources, "spec", "resources")
 }

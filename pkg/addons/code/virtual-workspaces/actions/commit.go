@@ -19,36 +19,30 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
-// Commit is the catalogued action that writes files to a managed Repository.
+// Commit is the verb that writes files to a managed Repository.
 //
 // It is the grammar's answer to the same question commit_files answers over
 // MCP, and both run the one executor in commitexec: store the source bundle
-// in this provider's own store, then create the RepositoryCommit that points
-// at it. What the action adds is the contract's authorization — kcp proves the
-// caller holds `create` on repositories/commit, the gate that it can see the
-// Repository — and a result a consumer can follow: the commit's name
+// in this add-on's own store, then create the RepositoryCommit that points
+// at it. What the verb adds is its authorization — the caller holds `create`
+// on repositories/commit and may get the Repository — and a result a
+// consumer can follow: the commit's name
 // and UID. It does NOT wait for the commit to land; the CR is the thing to
 // watch, and a consumer that needs the outcome watches it (App Studio's
 // project reconciler does exactly that).
 const Commit = "commit"
 
-// StageCommitBundle is the second uncatalogued large-upload verb, alongside
-// StageSnapshot and for the same reason: a repository's worth of generated
-// files does not fit in the 1 MiB a catalogued action's limits
-// .maxInputBytes ceiling (apis/providers/v1alpha1/actions.go), and inventing
-// a catalogue that lies about its own bounds would be worse than declaring
-// the exception. A caller with more than one mebibyte of files uploads them
-// here, gets an opaque bundle handle back, and passes that handle to Commit
+// StageCommitBundle is a large-upload verb, alongside StageSnapshot and for
+// the same reason: a repository's worth of generated files does not fit in
+// the 1 MiB a verb takes inline. A caller with more than one mebibyte of
+// files uploads them here, gets an opaque bundle handle back, and passes that handle to Commit
 // as `bundleRef`. Each successful upload gets its own opaque handle, even when
 // another request stages identical bytes, so one commit's terminal cleanup
 // cannot remove another request's pending source. A handle belongs to one
 // logical commit; retries reuse that handle with the same requestID, while a
-// separate intent stages its own handle. Both verbs are gated exactly like a
-// catalogued action, and kcp authorizes this one as `create` on
-// repositories/stage-commit-bundle, so the grant to upload is separate from
-// the grant to commit.
-//
-// See docs/provider-actions.md, "Uncatalogued large-upload verbs".
+// separate intent stages its own handle. kcp authorizes this one as `create`
+// on repositories/stage-commit-bundle, so the grant to upload is separate
+// from the grant to commit.
 const StageCommitBundle = "stage-commit-bundle"
 
 // MaxCommitBundleInputBytes bounds a stage-commit-bundle body: the bundle
