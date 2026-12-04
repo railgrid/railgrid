@@ -18,10 +18,9 @@ package agents
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
-	"strings"
+
+	"github.com/railgrid/railgrid/pkg/addons/edges/agentapi"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -32,61 +31,6 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/edges/controllers/identity"
 	edgesvw "github.com/railgrid/railgrid/pkg/addons/edges/virtual-workspaces/edges"
 )
-
-// AgentCredentialHeader carries the enrolment bundle on the WebSocket upgrade
-// response of a join-token connect.
-const AgentCredentialHeader = "X-Railgrid-Agent-Credential"
-
-// AgentCredential is the enrolment bundle, base64(JSON) in the header above:
-// the token of the edge's own identity, and where to use it. An agent that
-// holds one needs nothing compiled in.
-type AgentCredential struct {
-	// Token is the bearer the agent presents on every reconnect and on every
-	// call it makes to kcp. It is the token of the edge's ServiceAccount (see
-	// agentidentity) and stops working when the edge is deleted.
-	Token string `json:"token"`
-
-	// HubURL is kcp's public address.
-	HubURL string `json:"hubURL"`
-	// CACertData is the CA (PEM) to verify that address with. Empty means
-	// the system pool.
-	CACertData []byte `json:"caCertData,omitempty"`
-
-	// Which object this credential is for.
-	ClusterID string `json:"clusterID"`
-	Resource  string `json:"resource"`
-	Name      string `json:"name"`
-
-	// SSHCredentialsPath is the path, relative to HubURL, a host agent hands
-	// its SSH credentials to. Empty for a kind with no SSH.
-	SSHCredentialsPath string `json:"sshCredentialsPath,omitempty"`
-}
-
-// Encode renders the bundle for the upgrade header.
-func (c AgentCredential) Encode() (string, error) {
-	raw, err := json.Marshal(c)
-	if err != nil {
-		return "", fmt.Errorf("encoding the agent credential: %w", err)
-	}
-	return base64.StdEncoding.EncodeToString(raw), nil
-}
-
-// DecodeAgentCredential parses what Encode produced. It lives here so the
-// agent and the add-on cannot drift on the wire format.
-func DecodeAgentCredential(encoded string) (AgentCredential, error) {
-	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
-	if err != nil {
-		return AgentCredential{}, fmt.Errorf("decoding the agent credential: %w", err)
-	}
-	var credential AgentCredential
-	if err := json.Unmarshal(raw, &credential); err != nil {
-		return AgentCredential{}, fmt.Errorf("parsing the agent credential: %w", err)
-	}
-	if strings.TrimSpace(credential.Token) == "" {
-		return AgentCredential{}, fmt.Errorf("the agent credential carries no token")
-	}
-	return credential, nil
-}
 
 // enrolmentHeader renders the edge's agent credential for the WebSocket
 // upgrade response.
@@ -114,16 +58,16 @@ func (p *Server) enrolmentHeader(ctx context.Context, kind edgesv1alpha1.Connect
 // reconciler's identity carries, read from its Secret. It is
 // identity.ErrNotReady until that identity exists and kcp has issued its
 // token; the agent keeps its join token and asks again.
-func (p *Server) agentCredential(ctx context.Context, gvr schema.GroupVersionResource, cluster, name string, uid types.UID) (AgentCredential, error) {
+func (p *Server) agentCredential(ctx context.Context, gvr schema.GroupVersionResource, cluster, name string, uid types.UID) (agentapi.Credential, error) {
 	reader, _, err := p.workspace(ctx, cluster)
 	if err != nil {
-		return AgentCredential{}, err
+		return agentapi.Credential{}, err
 	}
 	token, err := identity.Token(ctx, reader, gvr, name, uid)
 	if err != nil {
-		return AgentCredential{}, err
+		return agentapi.Credential{}, err
 	}
-	credential := AgentCredential{
+	credential := agentapi.Credential{
 		Token:      token,
 		HubURL:     p.hubExternalURL,
 		CACertData: p.hubCAData,

@@ -20,6 +20,8 @@
 //	virtual-workspaces/   what the add-on serves through kcp: the verbs of an
 //	                      edge (edges)
 //	agents/               the endpoint agents dial, directly
+//	agent/, cmd/agent/    the agent itself, which runs on an edge: its own
+//	                      binary, sharing only agentapi/ with the add-on
 //	tunnel/               the reverse tunnels, and which replica holds which
 //	portal/               the add-on's pages in the console, a micro-frontend
 //	                      embedded in the binary and served at /ui/

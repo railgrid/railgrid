@@ -24,7 +24,8 @@ limitations under the License.
 //
 // An agent that has never connected presents its edge's join token and is
 // handed the token of the edge's own identity (see controllers/identity).
-// From then on it presents that.
+// From then on it presents that. What the two say to each other is package
+// agentapi; the agent itself is package agent.
 package agents
 
 import (
@@ -33,6 +34,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/railgrid/railgrid/pkg/addons/edges/agentapi"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
@@ -51,12 +54,12 @@ import (
 
 const (
 	// Root is the first path segment of everything served here.
-	Root = "agent"
+	Root = agentapi.Root
 	// Verb is what an agent does to its edge: hold its tunnel open. kcp does
 	// not forward it. It names the RBAC rule an agent's identity needs,
 	// "create" on {resource}/proxy for its own edge, which the add-on asks
 	// kcp about when the agent reconnects.
-	Verb = "proxy"
+	Verb = agentapi.Verb
 )
 
 // Clusters is the add-on's reach into the workspaces it is bound in: the
@@ -214,7 +217,7 @@ func (p *Server) tunnelHandler(upgrader websocket.Upgrader) http.Handler {
 				p.logger.Error(cerr, "no agent credential to hand out on join; the join token stays valid for the next attempt",
 					"cluster", cluster, "name", name)
 			} else {
-				upgradeHeaders.Set(AgentCredentialHeader, header)
+				upgradeHeaders.Set(agentapi.CredentialHeader, header)
 				credentialDelivered = true
 			}
 		}
@@ -296,12 +299,6 @@ func parseAgentPath(path string) (cluster, resource, name string, ok bool) {
 	return cluster, resource, name, true
 }
 
-// AgentHostnameHeader is the WebSocket upgrade header on which the agent
-// reports the hostname of the machine it runs on; the add-on records it in
-// status.hostname (edgesv1alpha1.ConnectionStatus.Hostname) on every tunnel open.
-// Absent or empty leaves the recorded value untouched.
-const AgentHostnameHeader = "X-Railgrid-Agent-Hostname"
-
 // maxAgentHostnameLen bounds the agent-asserted value stored in status: a
 // hostname is at most 253 characters (RFC 1035), and anything longer is not
 // one.
@@ -310,7 +307,7 @@ const maxAgentHostnameLen = 253
 // agentHostnameFromHeader reads the agent's reported hostname, or "" when it
 // did not send one (older agents) or sent something that is not a hostname.
 func agentHostnameFromHeader(r *http.Request) string {
-	h := strings.TrimSpace(r.Header.Get(AgentHostnameHeader))
+	h := strings.TrimSpace(r.Header.Get(agentapi.HostnameHeader))
 	if h == "" || len(h) > maxAgentHostnameLen {
 		return ""
 	}

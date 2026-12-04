@@ -72,6 +72,11 @@ local_resource(
 #
 # To add one: an entry here, its name in CORE_ADDONS, and `<name>-dev-init`
 # and `run-<name>` in the Makefile.
+#
+# Edges also has two edges to try it with, under "edges". They start when you
+# click them: each creates its edge in the dev user's workspace as the dev
+# user would in the portal, starts something to connect (a kind cluster, an
+# sshd in a container) and runs a real agent for it on this machine.
 ADDONS = {
     'edges': {
         # The micro-frontend is built from the console's UI kit too. What
@@ -103,3 +108,18 @@ for name in [a for a in cfg.get('addons', ADDONS.keys()) if a]:
         allow_parallel = True,
         labels = ['addons'],
     )
+
+# --- Edges ---
+if 'edges' in [a for a in cfg.get('addons', ADDONS.keys()) if a]:
+    for edge in ['kubernetes', 'server']:
+        local_resource(
+            'edge-' + edge,
+            cmd = 'make dev-edge-create EDGE=' + edge,
+            serve_cmd = 'make dev-edge-run EDGE=' + edge,
+            deps = ['pkg/addons/edges/agent', 'pkg/addons/edges/agentapi', 'pkg/addons/edges/cmd/agent'],
+            resource_deps = ['edges'],
+            trigger_mode = TRIGGER_MODE_MANUAL,
+            auto_init = False,
+            allow_parallel = True,
+            labels = ['edges'],
+        )

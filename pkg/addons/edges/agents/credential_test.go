@@ -24,6 +24,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/railgrid/railgrid/pkg/addons/edges/agentapi"
+
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -39,7 +41,7 @@ import (
 // is, the CA it trusts, and where it posts SSH credentials. The round trip is
 // pinned here against the JSON the agent decodes.
 func TestAgentCredentialRoundTrip(t *testing.T) {
-	want := AgentCredential{
+	want := agentapi.Credential{
 		Token:              "tok-1",
 		HubURL:             "https://hub.example.com",
 		CACertData:         []byte("-----BEGIN CERTIFICATE-----"),
@@ -53,9 +55,9 @@ func TestAgentCredentialRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
 	}
-	got, err := DecodeAgentCredential(encoded)
+	got, err := agentapi.DecodeCredential(encoded)
 	if err != nil {
-		t.Fatalf("DecodeAgentCredential: %v", err)
+		t.Fatalf("agentapi.DecodeCredential: %v", err)
 	}
 	if got.Token != want.Token || got.HubURL != want.HubURL || got.ClusterID != want.ClusterID ||
 		got.Resource != want.Resource || got.Name != want.Name ||
@@ -64,11 +66,11 @@ func TestAgentCredentialRoundTrip(t *testing.T) {
 		t.Fatalf("round-trip lost addressing:\n got  %+v\n want %+v", got, want)
 	}
 
-	if _, err := DecodeAgentCredential("not base64 !!"); err == nil {
+	if _, err := agentapi.DecodeCredential("not base64 !!"); err == nil {
 		t.Error("a malformed bundle must be an error")
 	}
-	tokenless, _ := json.Marshal(AgentCredential{HubURL: "https://hub.example.com"})
-	if _, err := DecodeAgentCredential(base64.StdEncoding.EncodeToString(tokenless)); err == nil {
+	tokenless, _ := json.Marshal(agentapi.Credential{HubURL: "https://hub.example.com"})
+	if _, err := agentapi.DecodeCredential(base64.StdEncoding.EncodeToString(tokenless)); err == nil {
 		t.Error("a tokenless bundle must be an error, not an enrolment")
 	}
 }
@@ -81,7 +83,7 @@ func TestAgentCredentialIsTheIdentitysToken(t *testing.T) {
 	gvr := edgesv1alpha1.LinuxServerGVR
 	workspace := reviewingWorkspace(nil)
 	s := testServer(workspace)
-	credential := func(uid types.UID) (AgentCredential, error) {
+	credential := func(uid types.UID) (agentapi.Credential, error) {
 		return s.agentCredential(t.Context(), gvr, testCluster, "edge-1", uid)
 	}
 

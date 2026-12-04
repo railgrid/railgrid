@@ -219,13 +219,14 @@ func TestEdgesAddon(t *testing.T) {
 	if _, err := bobEdges.Create(ctx, object("edges.railgrid.ai/v1alpha1", "KubernetesCluster", "demo", map[string]any{}), metav1.CreateOptions{}); err != nil {
 		t.Fatalf("creating an edge in another organization: %v", err)
 	}
+	var bobJoinToken string
 	wait(t, "the join token of another organization's edge", func(ctx context.Context) (bool, error) {
 		edge, err := bobEdges.Get(ctx, "demo", metav1.GetOptions{})
 		if err != nil {
 			return false, err
 		}
-		token, _, _ := unstructured.NestedString(edge.Object, "status", "joinToken")
-		return token != "" && token != joinToken, nil
+		bobJoinToken, _, _ = unstructured.NestedString(edge.Object, "status", "joinToken")
+		return bobJoinToken != "" && bobJoinToken != joinToken, nil
 	})
 	if _, err := bob.cluster(t, teamCluster).Resource(kubernetesClustersGVR).Get(ctx, "demo", metav1.GetOptions{}); !apierrors.IsForbidden(err) {
 		t.Fatalf("one organization reading another's edge: got %v, want Forbidden", err)
@@ -337,6 +338,12 @@ func TestEdgesAddon(t *testing.T) {
 		}
 		t.Fatalf("alice's browser on the k8s verb: got %d (%v), want 502 from the server", status, err)
 	}
+
+	// With real agents the edges are reached: see agents below. They use the
+	// other organization's workspace, whose edge still has its join token.
+	t.Run("agents", func(t *testing.T) {
+		edgeAgents(t, server, bob, alice, bobCluster, bobJoinToken)
+	})
 
 	// The edge owns its agent's identity. Deleting the edge is all it takes
 	// for kcp to collect the identity, and with it the agent's token.

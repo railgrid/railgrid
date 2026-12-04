@@ -20,6 +20,8 @@ The code is laid out by what each part is to kcp.
 | `controllers/` | the reconcilers, one package each: `jointoken`, `identity` (the ServiceAccount an edge's agent authenticates with), `lifecycle` (connectivity status); and the multicluster manager everything reaches workspaces through |
 | `virtual-workspaces/edges/` | the verbs kcp forwards: `k8s` and `mcp` on a KubernetesCluster, `k8s`, `ssh` and `ssh-credentials` on a LinuxServer |
 | `agents/` | the endpoint agents dial: join, authentication, the tunnel. Not a virtual workspace: agents reach it directly, not through kcp |
+| `agent/`, `cmd/agent/` | the agent: what runs on an edge, dials that endpoint and holds the tunnel open. Its own binary, `railgrid-agent` |
+| `agentapi/` | what the agent and the add-on say to each other: the path, the headers, the bodies. All the two share |
 | `tunnel/` | the reverse tunnels: which this replica holds, which replica holds the rest, and the relay between replicas |
 | `portal/` | the micro-frontend: the add-on's pages in the console, built to one `main.js` and embedded in the binary |
 | `utils/` | everything SSH: client, host key verification, sessions and exec over a WebSocket (`ssh`); WebSocket origin checks (`wsutil`); a workspace for tests (`clustertest`) |
@@ -96,6 +98,55 @@ holds only the layout particular to edges.
 After changing `portal/`, rebuild (`make build-edges`, or let Tilt) and reload
 the page: a document loads an add-on's script once.
 
+## The agent
+
+`railgrid-agent` runs on the edge. It only dials out: to the add-on, where it
+holds the tunnel open, and to kcp, where it reports as the edge's identity.
+
+```sh
+railgrid-agent --server https://edges.example.com \
+    --cluster <workspace cluster> --kind kubernetes --name prod-eu-1 --token <join token>
+```
+
+- **Enrolment.** The first connection presents the edge's join token and is
+  handed the token of the edge's own ServiceAccount, which the agent keeps in
+  `--state-dir` (default `~/.railgrid`, one owner-only file per edge) and
+  presents from then on. `--token` is needed that once. If the add-on refuses
+  a saved credential (the edge was deleted and created again) and a join token
+  was given, the agent enrols again with it.
+- **`--kind kubernetes`** serves the API of the cluster at `--kubeconfig`, or
+  of the cluster the agent runs in, as the identity that configuration has
+  there. Everyone who reaches the cluster through the edge acts as that one
+  identity; who may use the edge is decided in the workspace.
+- **`--kind server`** carries bytes to the machine's sshd (`--ssh-port`) and
+  tells the workspace how to log in: `--ssh-user` with `--ssh-password` or
+  `--ssh-private-key`, or, with neither, a key it generates and adds to the
+  `authorized_keys` of the user it runs as. It also reports sshd's host key,
+  which sessions are then verified against.
+- It reports its version on the edge (`status.agentVersion`).
+
+Every flag has a `RAILGRID_AGENT_*` environment variable.
+
+### Trying it locally
+
+Tilt has two edges under **edges**, started by clicking them. Each creates its
+edge in the dev user's workspace, starts something to connect and runs a real
+agent for it on this machine:
+
+| Resource | Edge | What it connects |
+|---|---|---|
+| `edge-kubernetes` | `KubernetesCluster` `dev-kubernetes` | a kind cluster, `railgrid-edge` |
+| `edge-server` | `LinuxServer` `dev-server` | an sshd in a container, on `127.0.0.1:2222` (`railgrid` / `password`) |
+
+Without Tilt: `make dev-edge-create EDGE=server && make dev-edge-run EDGE=server`.
+`make dev-edge-down` removes the kind cluster and the container. Then, as
+yourself:
+
+```sh
+kubectl --server "$DEV_URL/clusters/<cluster>/apis/edges.railgrid.ai/v1alpha1/kubernetesclusters/dev-kubernetes/k8s" \
+    --token <your token> get nodes
+```
+
 ## Configuration (`serve`)
 
 | Variable | Meaning |
@@ -160,12 +211,13 @@ schema change on the same commit cannot, so commit between them.
 Taken out until there is something to run them against, to be added back one
 at a time:
 
-- The **agent** (`railgrid agent run`) and the CLI. The server side of the
-  tunnel is here and covered by the e2e suite up to enrolment; there is no v2
-  agent to hold the tunnel open.
-- In the console: the command that starts an agent (there is no agent yet, so
-  a new edge shows its join token and nothing to run), the SSH terminal, and
-  editing a LinuxServer's SSH settings.
+- The **CLI** (`railgrid ssh`, `railgrid kubeconfig`, ...): edges are used with
+  `kubectl --server` and a WebSocket client for now.
+- Packaging the agent: an image, a chart for running it in the cluster it
+  serves, a service unit for a server, and upgrading it in place.
+- In the console: the command that starts an agent (a new edge shows its join
+  token only; the console does not know the address agents dial), the SSH
+  terminal, and editing a LinuxServer's SSH settings.
 - **Service connectors**: `Service`, its discovery and validation, the app
   catalog and the service proxy and MCP verbs.
 - **Workloads**: `Workload`, `Placement`, scheduling and Helm rendering.

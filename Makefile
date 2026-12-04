@@ -3,7 +3,7 @@ SHELL := /bin/bash
 .PHONY: all build build-hub build-hub-portal build-portal dev-portal test test-portal e2e lint fix-lint vet \
 	boilerplate verify-boilerplate codegen verify-codegen verify tools certs clean \
 	docker-build-dex run-dex run-kcp run-hub run-hub-oidc run-hub-external docker-build-hub ldflags \
-	build-edges build-edges-portal docker-build-edges edges-init edges-dev-init run-edges
+	build-edges build-edges-portal build-agent docker-build-edges edges-init edges-dev-init run-edges
 
 # Single module, no Go workspace. Pinned off so a go.work in a parent
 # directory (e.g. when this checkout is a nested git worktree) is not picked up.
@@ -57,7 +57,7 @@ all: build
 
 # --- Build ---
 
-build: build-hub build-edges ## Build all binaries
+build: build-hub build-edges build-agent ## Build all binaries
 
 build-hub: ## Build the hub (no portal embedded; use --portal-dev-url or build-hub-portal)
 	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-hub ./cmd/railgrid-hub/
@@ -114,8 +114,8 @@ test-portal: ## Run portal unit tests
 E2E_TIMEOUT ?= 20m
 E2E_FLAGS ?=
 
-e2e: build-hub build-edges ## Run the end-to-end suite against the hub binary (embedded kcp)
-	RAILGRID_HUB_BIN=$(abspath $(BINDIR))/railgrid-hub RAILGRID_EDGES_BIN=$(abspath $(BINDIR))/railgrid-edges go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_TIMEOUT) $(E2E_FLAGS) ./test/e2e/...
+e2e: build-hub build-edges build-agent ## Run the end-to-end suite against the hub binary (embedded kcp)
+	RAILGRID_HUB_BIN=$(abspath $(BINDIR))/railgrid-hub RAILGRID_EDGES_BIN=$(abspath $(BINDIR))/railgrid-edges RAILGRID_AGENT_BIN=$(abspath $(BINDIR))/railgrid-agent go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_TIMEOUT) $(E2E_FLAGS) ./test/e2e/...
 
 lint: $(GOLANGCI_LINT) ## Run golangci-lint
 	$(GOLANGCI_LINT) run ./...
@@ -273,6 +273,56 @@ edges-dev-init: build-edges ## Dev loop: install the edges core add-on as kcp's 
 
 run-edges: build-edges ## Run the edges add-on server with the kubeconfig edges-init wrote
 	RAILGRID_PROVIDER_KUBECONFIG=$(EDGES_KUBECONFIG) RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) $(BINDIR)/railgrid-edges serve
+
+build-agent: ## Build the edge agent (what runs on an edge and dials the edges add-on)
+	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-agent ./pkg/addons/edges/cmd/agent/
+
+# --- Dev edges ---
+#
+# Two edges to try the add-on with, each connected by a real agent running on
+# this machine. EDGE picks one:
+#
+#   kubernetes   a kind cluster (DEV_EDGE_KIND_CLUSTER), served with its admin
+#                kubeconfig
+#   server       an sshd in a container (DEV_EDGE_SSHD), reached on
+#                DEV_EDGE_SSH_PORT as railgrid / password
+#
+#   make dev-edge-create EDGE=server   the edge, in the dev user's workspace
+#   make dev-edge-run EDGE=server      its target and its agent
+#   make dev-edge-down                 remove both targets
+#
+# Tilt has one resource for each (Tiltfile, "Edges"). The agent keeps what it
+# enrolled with under KCP_DATA_DIR, so removing that starts over.
+EDGE ?= kubernetes
+DEV_EDGE_NAME ?= dev-$(EDGE)
+DEV_EDGE_ENV = $(KCP_DATA_DIR)/edge-$(EDGE).env
+DEV_EDGE_KIND_CLUSTER ?= railgrid-edge
+DEV_EDGE_KUBECONFIG ?= $(KCP_DATA_DIR)/edge-kind.kubeconfig
+DEV_EDGE_SSHD ?= railgrid-edge-sshd
+DEV_EDGE_SSH_PORT ?= 2222
+DEV_AGENT = set -a; . ./$(DEV_EDGE_ENV); set +a; exec $(BINDIR)/railgrid-agent \
+	--server=$(EDGES_URL) --state-dir=$(KCP_DATA_DIR) --insecure-skip-tls-verify
+
+.PHONY: dev-edge-create dev-edge-run dev-edge-down
+dev-edge-create: ## Dev loop: create the EDGE (kubernetes or server) as the dev user and write what its agent needs
+	DEV_URL=$(DEV_URL) hack/dev/edge.sh $(EDGE) $(DEV_EDGE_NAME) $(DEV_EDGE_ENV) $(KCP_DATA_DIR)
+
+dev-edge-run: build-agent ## Dev loop: start the EDGE's target (kind cluster or sshd container) and run its agent
+	@test -s $(DEV_EDGE_ENV) || { echo "run 'make dev-edge-create EDGE=$(EDGE)' first (no $(DEV_EDGE_ENV))"; exit 1; }
+ifeq ($(EDGE),server)
+	@docker rm -f $(DEV_EDGE_SSHD) >/dev/null 2>&1 || true
+	docker run -d --rm --name $(DEV_EDGE_SSHD) -p 127.0.0.1:$(DEV_EDGE_SSH_PORT):2222 \
+		-e PASSWORD_ACCESS=true -e USER_NAME=railgrid -e USER_PASSWORD=password \
+		lscr.io/linuxserver/openssh-server:latest >/dev/null
+	$(DEV_AGENT) --ssh-port=$(DEV_EDGE_SSH_PORT) --ssh-user=railgrid --ssh-password=password
+else
+	hack/dev/kind.sh $(DEV_EDGE_KIND_CLUSTER) $(DEV_EDGE_KUBECONFIG)
+	$(DEV_AGENT) --kubeconfig=$(DEV_EDGE_KUBECONFIG)
+endif
+
+dev-edge-down: ## Dev loop: remove the dev edges' targets (the kind cluster and the sshd container)
+	-docker rm -f $(DEV_EDGE_SSHD)
+	-kind delete cluster --name $(DEV_EDGE_KIND_CLUSTER)
 
 clean: ## Remove build output and local dev state
 	rm -rf $(BINDIR) $(KCP_DATA_DIR) pkg/virtual-workspaces/portal/dist

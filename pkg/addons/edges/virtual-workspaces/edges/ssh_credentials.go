@@ -23,6 +23,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/railgrid/railgrid/pkg/addons/edges/agentapi"
+
 	utilssh "github.com/railgrid/railgrid/pkg/addons/edges/utils/ssh"
 
 	corev1 "k8s.io/api/core/v1"
@@ -34,17 +36,6 @@ import (
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/edges/controllers/identity"
 )
-
-// sshCredentialsRequest is what a host agent POSTs to the ssh-credentials
-// verb: how its machine is reached over SSH. The agent holds these because it
-// generated them or was configured with them locally.
-type sshCredentialsRequest struct {
-	Username   string `json:"username"`
-	Password   string `json:"password,omitempty"`
-	PrivateKey []byte `json:"privateKey,omitempty"`
-	// HostKey is the machine's sshd host public key in authorized_keys form.
-	HostKey string `json:"hostKey,omitempty"`
-}
 
 const (
 	// maxSSHCredentialsBody bounds the request: a username, a password and a
@@ -70,7 +61,7 @@ func (p *Server) serveSSHCredentials(w http.ResponseWriter, r *http.Request, req
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	var body sshCredentialsRequest
+	var body agentapi.SSHCredentials
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxSSHCredentialsBody))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&body); err != nil {
@@ -114,7 +105,7 @@ func (p *Server) serveSSHCredentials(w http.ResponseWriter, r *http.Request, req
 
 // storeSSHCredentials writes the Secret holding one server's SSH credentials
 // and returns the reference to it that goes into the server's status.
-func (p *Server) storeSSHCredentials(ctx context.Context, cluster, name string, body sshCredentialsRequest) (*edgesv1alpha1.SSHCredentials, error) {
+func (p *Server) storeSSHCredentials(ctx context.Context, cluster, name string, body agentapi.SSHCredentials) (*edgesv1alpha1.SSHCredentials, error) {
 	reader, workspace, err := p.workspace(ctx, cluster)
 	if err != nil {
 		return nil, err
