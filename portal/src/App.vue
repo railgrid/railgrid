@@ -15,6 +15,7 @@ import ControlPlaneProvisioning from '@/components/ControlPlaneProvisioning.vue'
 import PkConfirmDialog from '@/portalkit/ConfirmDialog.vue'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
 import ToastHost from '@/portalkit/ToastHost.vue'
+import TerminalDock from '@/components/TerminalDock.vue'
 
 const routeContext = useRouteContextStore()
 
@@ -151,6 +152,9 @@ watch(
     announce="assertive"
   />
   <ControlPlaneProvisioning v-if="showProvisioning" :attempts="tenant.bootstrapAttempts" />
+  <!-- One dock for the whole portal, outside the routed page: a terminal an
+       add-on's page opened stays open while the user moves on. -->
+  <TerminalDock v-if="hasPortalSession" v-show="!scopeBlocked && !showProvisioning" />
   <PkConfirmDialog />
   <ToastHost owner="primary" />
 </template>

@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -20,6 +21,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/discovery"
 
 	"github.com/go-logr/logr"
 	"k8s.io/client-go/rest"
@@ -33,6 +37,7 @@ import (
 	edgesvw "github.com/railgrid/railgrid/pkg/addons/edges/virtual-workspaces/edges"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/metrics"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/vwhealth"
+	"github.com/railgrid/railgrid/pkg/version"
 )
 
 // serveOptions are the switches of `serve`. Each has a flag and an
@@ -87,6 +92,11 @@ func runServe(ctx context.Context, opts serveOptions) error {
 	go metrics.Serve(ctx, metrics.ListenFromEnv())
 
 	conns := tunnel.NewConnManager()
+	// Everything below talks to kcp, and gives up if it cannot when it starts.
+	// kcp restarting is not a reason for the add-on to be down afterwards.
+	if err := waitForKCP(ctx, log, config); err != nil {
+		return err
+	}
 	startRegistry(ctx, log, config, conns)
 	conns.StartSweeper(ctx.Done())
 
@@ -114,7 +124,7 @@ func runServe(ctx context.Context, opts serveOptions) error {
 			agents.New(agents.Options{
 				Conns: conns, Clusters: clusters, HubExternalURL: hubURL, HubCAData: hubCA,
 			}).Handler(),
-			uiHandler(portalFiles()),
+			uiHandler(portalFiles(), uiConfig{AgentServer: strings.TrimRight(os.Getenv("RAILGRID_EDGES_AGENT_URL"), "/"), AgentVersion: version.Version}),
 		),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -149,12 +159,55 @@ func routes(ready, verbs, agentEndpoint, ui http.Handler) http.Handler {
 // from here for the console (the Addon's spec.ui.url); nobody else needs to.
 const uiRoot = "/ui/"
 
+// waitForKCP returns once the add-on's workspace answers, however long that
+// takes. It says so while it waits; only ctx ending stops it.
+func waitForKCP(ctx context.Context, log logr.Logger, config *rest.Config) error {
+	client, err := discovery.NewDiscoveryClientForConfig(config)
+	if err != nil {
+		return err
+	}
+	waited := false
+	return wait.PollUntilContextCancel(ctx, 2*time.Second, true, func(context.Context) (bool, error) {
+		if _, err := client.ServerVersion(); err != nil {
+			if !waited {
+				log.Info("Waiting for kcp to answer", "address", config.Host, "err", err.Error())
+				waited = true
+			}
+			return false, nil
+		}
+		if waited {
+			log.Info("kcp answers")
+		}
+		return true, nil
+	})
+}
+
+// uiConfigFile is the one file of the micro-frontend that is not built: what
+// this installation tells its pages.
+const uiConfigFile = "config.json"
+
+// uiConfig is uiConfigFile. Like the rest of the micro-frontend it is public,
+// so it holds nothing an anonymous caller may not know.
+type uiConfig struct {
+	// AgentServer is the address agents dial, which the pages put into the
+	// command that starts one. Empty when the installation did not say.
+	AgentServer string `json:"agentServer,omitempty"`
+	// AgentVersion is the version of the agent that goes with this server.
+	AgentVersion string `json:"agentVersion,omitempty"`
+}
+
 // uiHandler serves the micro-frontend's files, and only files: they are
 // public, the same for every caller.
-func uiHandler(files fs.FS) http.Handler {
+func uiHandler(files fs.FS, config uiConfig) http.Handler {
 	server := http.StripPrefix(uiRoot, http.FileServerFS(files))
+	configJSON, _ := json.Marshal(config)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(r.URL.Path, uiRoot)
+		if name == uiConfigFile && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(configJSON)
+			return
+		}
 		if info, err := fs.Stat(files, name); err != nil || info.IsDir() || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 			http.NotFound(w, r)
 			return

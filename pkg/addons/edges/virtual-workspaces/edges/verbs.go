@@ -17,12 +17,15 @@ limitations under the License.
 package edges
 
 import (
+	"sort"
+
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
 )
 
-// The two routes the add-on serves:
+// The three routes the add-on serves:
 //
 //	a verb         /clusters/{id}/apis/edges.railgrid.ai/v1alpha1/{resource}/{name}/{verb}[/{tail}]
+//	a resource     /clusters/{id}/apis/edges.railgrid.ai/v1alpha1/{resource}
 //	agent tunnel   /agent/clusters/{id}/{resource}/{name}/proxy
 //
 // A verb is a custom subresource of the add-on's APIExport: the caller
@@ -30,9 +33,14 @@ import (
 // authorizes the request on {resource}/{verb}, and forwards it here saying who
 // asked (see package verbs).
 //
+// A resource is the same thing for the workspace as a whole: an entry of the
+// APIExport with virtual storage, which kcp authorizes like any resource and
+// forwards here. The one there is, mcp, is the workspace's MCP endpoint.
+//
 // The agent tunnel is the one route that carries a bearer, because an agent's
 // connection does not pass through kcp: it is terminated here, and the add-on
 // has kcp review the credential.
+
 // The resources of the connectable kinds, as they appear in a path.
 const (
 	kubernetesClusterResource = "kubernetesclusters"
@@ -46,8 +54,6 @@ const (
 	VerbK8s = "k8s"
 	// VerbSSH opens an SSH session to the edge through its tunnel.
 	VerbSSH = "ssh"
-	// VerbMCP reaches the kube MCP tools of a KubernetesCluster edge.
-	VerbMCP = "mcp"
 	// VerbProxy is the agent's own verb: holding the tunnel open. See AgentVerb.
 	VerbProxy = "proxy"
 	// VerbSSHCredentials hands a host agent's SSH credentials to the add-on,
@@ -55,6 +61,12 @@ const (
 	// own identity has no access to Secrets.
 	VerbSSHCredentials = "ssh-credentials"
 )
+
+// ResourceMCP is the workspace's MCP endpoint: the tools of every edge in the
+// workspace, for the caller. It is a resource of the workspace, not a verb on
+// one edge, so an MCP client has one address per workspace. kcp authorizes a
+// POST to it as create on mcp.
+const ResourceMCP = "mcp"
 
 // served is the closed {resource} x {verb} table of what kcp forwards
 // here. A pair that is not in it is a 404 before any gate runs, so a verb
@@ -68,13 +80,23 @@ const (
 // (base64url.bearer.authorization.k8s.io.<token>) and kcp authenticates the
 // upgrade like any other request.
 var served = map[string]map[string]bool{
-	kubernetesClusterResource: {VerbK8s: true, VerbMCP: true},
+	kubernetesClusterResource: {VerbK8s: true},
 	linuxServerResource:       {VerbK8s: true, VerbSSH: true, VerbSSHCredentials: true},
 }
+
+// servedResources is the closed table of the workspace resources kcp forwards
+// here, with the same rule: anything else is a 404 before any gate runs.
+var servedResources = map[string]bool{ResourceMCP: true}
 
 // Serves reports whether the add-on serves {resource}/{verb}.
 func Serves(resource, verb string) bool {
 	return served[resource][verb]
+}
+
+// ServesResource reports whether the add-on serves resource as a resource of
+// the workspace.
+func ServesResource(resource string) bool {
+	return servedResources[resource]
 }
 
 // Verbs returns the served verbs by resource. A test compares it with the
@@ -89,6 +111,17 @@ func Verbs() map[string][]string {
 	return out
 }
 
+// Resources returns the served workspace resources, sorted. A test compares it
+// with the APIExport the add-on ships.
+func Resources() []string {
+	out := make([]string, 0, len(servedResources))
+	for resource := range servedResources {
+		out = append(out, resource)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // VerbPath is the path of one verb relative to kcp, or "" for one that cannot
 // be rendered. It is what goes into an edge's status.URL and what an agent is
 // told to call.
@@ -96,6 +129,16 @@ func VerbPath(cluster, resource, name, verb string) string {
 	path, err := Path(edgesv1alpha1.GroupName, edgesv1alpha1.Version, Request{
 		ClusterID: cluster, Resource: resource, Name: name, Verb: verb,
 	})
+	if err != nil {
+		return ""
+	}
+	return path
+}
+
+// MCPPath is the path of a workspace's MCP endpoint relative to kcp, or "" for
+// a cluster that cannot be rendered.
+func MCPPath(cluster string) string {
+	path, err := Path(edgesv1alpha1.GroupName, edgesv1alpha1.Version, Request{ClusterID: cluster, Resource: ResourceMCP})
 	if err != nil {
 		return ""
 	}

@@ -159,6 +159,39 @@ func (p *Server) authorize(ctx context.Context, reader client.Reader, workspace 
 	return nil
 }
 
+// authorizeResource decides whether the caller may use a workspace resource:
+// what RBAC grants on the resource itself for the request's Kubernetes verb,
+// which is what kcp checks before it forwards. Every refusal is ErrDenied.
+func (p *Server) authorizeResource(ctx context.Context, workspace client.Client, caller user.Info, kubeVerb string, req Request) error {
+	attrs := authorizationv1.ResourceAttributes{
+		Group: edgesv1alpha1.GroupName, Version: edgesv1alpha1.Version, Resource: req.Resource, Verb: kubeVerb,
+	}
+	allowed, err := p.reviewAccess(ctx, workspace, req.ClusterID, caller, attrs)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return fmt.Errorf("%w: %s cannot %s %s", ErrDenied, caller.GetName(), kubeVerb, req.Resource)
+	}
+	return nil
+}
+
+// mayGetEdge reports whether the caller may see one edge: get on the object,
+// which is what every verb on it requires too.
+func (p *Server) mayGetEdge(ctx context.Context, workspace client.Client, cluster string, caller user.Info, kind edgesv1alpha1.ConnectableKind, name string) (bool, error) {
+	return p.reviewAccess(ctx, workspace, cluster, caller, authorizationv1.ResourceAttributes{
+		Group: kind.GVR.Group, Version: kind.GVR.Version, Resource: kind.GVR.Resource, Name: name, Verb: "get",
+	})
+}
+
+// mayUseVerb reports whether the caller may use verb on one edge, as kubectl
+// through it would need to: get on {resource}/{verb}.
+func (p *Server) mayUseVerb(ctx context.Context, workspace client.Client, cluster string, caller user.Info, kind edgesv1alpha1.ConnectableKind, name, verb string) (bool, error) {
+	return p.reviewAccess(ctx, workspace, cluster, caller, authorizationv1.ResourceAttributes{
+		Group: kind.GVR.Group, Version: kind.GVR.Version, Resource: kind.GVR.Resource, Subresource: verb, Name: name, Verb: "get",
+	})
+}
+
 // reviewAccess asks kcp whether a subject may do one thing, in one workspace.
 func (p *Server) reviewAccess(ctx context.Context, workspace client.Client, cluster string, caller user.Info, attrs authorizationv1.ResourceAttributes) (bool, error) {
 	extra := map[string]authorizationv1.ExtraValue{}

@@ -28,6 +28,7 @@ limitations under the License.
 //	/services/tenancy/clusters/<org>/apis/tenants.railgrid.ai/v1alpha1/workspaces
 //	/services/tenancy/clusters/<org>/apis/tenants.railgrid.ai/v1alpha1/memberships
 //	/services/tenancy/clusters/<org>:<ws>/apis/tenants.railgrid.ai/v1alpha1/memberships
+//	/services/tenancy/clusters/<org>:<ws>/apis/tenants.railgrid.ai/v1alpha1/tokens
 //
 // kcp authenticates the caller. What each caller may see and do follows from
 // their memberships, decided per resource (see request.go). Nothing here is
@@ -70,6 +71,7 @@ func NamedVirtualWorkspace(mgr *Manager) rootapiserver.NamedVirtualWorkspace {
 		workspacesResource.Resource + "/" + KubeconfigSubresource: &workspaceKubeconfig{mgr: mgr},
 		membershipsResource.Resource:                              mgr.memberships(),
 		usersResource.Resource:                                    mgr.users(),
+		tokensResource.Resource:                                   mgr.tokens(),
 	}
 	return rootapiserver.NamedVirtualWorkspace{
 		Name: Name,
@@ -120,6 +122,7 @@ func addToScheme(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(internal,
 		&tenancyv1alpha1.Organization{}, &tenancyv1alpha1.OrganizationList{},
 		&tenancyv1alpha1.Workspace{}, &tenancyv1alpha1.WorkspaceList{},
+		&tenancyv1alpha1.Token{}, &tenancyv1alpha1.TokenList{},
 		&tenancyv1alpha1.Membership{}, &tenancyv1alpha1.MembershipList{},
 		&tenancyv1alpha1.User{}, &tenancyv1alpha1.UserList{},
 	)

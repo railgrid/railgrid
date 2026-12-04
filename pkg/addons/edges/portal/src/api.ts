@@ -34,7 +34,7 @@ async function failure(response: Response, what: string): Promise<APIError> {
 
 async function listKind(ctx: EdgesContext, kind: EdgeKind): Promise<Edge[]> {
   const response = await ctx.fetch(url(ctx, kind))
-  if (!response.ok) throw await failure(response, `Listing ${KINDS[kind].plural}`)
+  if (!response.ok) throw await failure(response, `Listing ${KINDS[kind].label} edges`)
   const list = (await response.json()) as { items?: EdgeObject[] }
   return (list.items ?? []).map(object => edgeFrom(kind, object))
 }

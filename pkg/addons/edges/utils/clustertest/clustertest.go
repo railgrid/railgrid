@@ -21,6 +21,7 @@ package clustertest
 import (
 	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -44,6 +45,9 @@ type Workspace struct {
 	Client client.Client
 	// Asked counts how often the workspace was asked for.
 	Asked atomic.Int32
+
+	mu    sync.Mutex
+	extra []func(spec authorizationv1.SubjectAccessReviewSpec) bool
 }
 
 // Reviews says how the workspace answers the two reviews the add-on asks kcp
@@ -57,6 +61,7 @@ type Reviews struct {
 
 // New is a workspace named name holding objects, answering reviews as given.
 func New(name string, reviews Reviews, objects ...client.Object) *Workspace {
+	w := &Workspace{Name: name}
 	c := fake.NewClientBuilder().
 		WithScheme(edgescheme.NewScheme()).
 		WithObjects(objects...).
@@ -70,14 +75,34 @@ func New(name string, reviews Reviews, objects ...client.Object) *Workspace {
 					}
 					return nil
 				case *authorizationv1.SubjectAccessReview:
-					review.Status.Allowed = reviews.Access != nil && reviews.Access(review.Spec)
+					review.Status.Allowed = (reviews.Access != nil && reviews.Access(review.Spec)) || w.allowedAlso(review.Spec)
 					return nil
 				}
 				return c.Create(ctx, object, opts...)
 			},
 		}).
 		Build()
-	return &Workspace{Name: name, Client: c}
+	w.Client = c
+	return w
+}
+
+// AllowAlso adds an answer to the access reviews: a subject the workspace's
+// Reviews refuse is allowed when allow says so.
+func (w *Workspace) AllowAlso(allow func(spec authorizationv1.SubjectAccessReviewSpec) bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.extra = append(w.extra, allow)
+}
+
+func (w *Workspace) allowedAlso(spec authorizationv1.SubjectAccessReviewSpec) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, allow := range w.extra {
+		if allow(spec) {
+			return true
+		}
+	}
+	return false
 }
 
 // GetCluster is the manager's: the workspace, if it is the one asked for.

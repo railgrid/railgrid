@@ -116,7 +116,8 @@ func (b *Bootstrapper) workspaceAdminRules(ctx context.Context, orgUUID, wsUUID 
 }
 
 // syncWorkspaceAdminRole brings the tenant-admin role of a workspace to
-// workspaceAdminRules. Idempotent.
+// workspaceAdminRules, and a team workspace's tools role (see tokens.go)
+// along with it: both follow the add-ons the workspace has bound. Idempotent.
 func (b *Bootstrapper) syncWorkspaceAdminRole(ctx context.Context, orgUUID, wsUUID string) error {
 	rules, err := b.workspaceAdminRules(ctx, orgUUID, wsUUID)
 	if err != nil {
@@ -126,15 +127,27 @@ func (b *Bootstrapper) syncWorkspaceAdminRole(ctx context.Context, orgUUID, wsUU
 	if err != nil {
 		return fmt.Errorf("creating tenant client for %s/%s: %w", orgUUID, wsUUID, err)
 	}
-	return ensureTenantAdminRole(ctx, client, rules)
+	if err := ensureTenantAdminRole(ctx, client, rules); err != nil {
+		return err
+	}
+	if IsAddonWorkspace(wsUUID) {
+		return nil
+	}
+	return b.syncWorkspaceToolsRole(ctx, orgUUID, wsUUID)
 }
 
 // ensureTenantAdminRole brings the tenant-admin ClusterRole in the workspace
 // client targets to rules. Idempotent.
 func ensureTenantAdminRole(ctx context.Context, client dynamic.Interface, rules []rbacv1.PolicyRule) error {
+	return ensureClusterRole(ctx, client, TenantAdminRoleName, rules)
+}
+
+// ensureClusterRole brings the hub-managed ClusterRole name in the workspace
+// client targets to rules. Idempotent.
+func ensureClusterRole(ctx context.Context, client dynamic.Interface, name string, rules []rbacv1.PolicyRule) error {
 	desired, err := toUnstructured(&rbacv1.ClusterRole{
 		TypeMeta:   metav1.TypeMeta{APIVersion: rbacv1.SchemeGroupVersion.String(), Kind: "ClusterRole"},
-		ObjectMeta: metav1.ObjectMeta{Name: TenantAdminRoleName, Labels: map[string]string{managedByLabel: "hub"}},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{managedByLabel: "hub"}},
 		Rules:      rules,
 	})
 	if err != nil {
@@ -142,11 +155,11 @@ func ensureTenantAdminRole(ctx context.Context, client dynamic.Interface, rules 
 	}
 	roles := client.Resource(clusterRoleGVR)
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		current, err := roles.Get(ctx, TenantAdminRoleName, metav1.GetOptions{})
+		current, err := roles.Get(ctx, name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			_, err = roles.Create(ctx, desired, metav1.CreateOptions{})
 			if apierrors.IsAlreadyExists(err) {
-				return apierrors.NewConflict(clusterRoleGVR.GroupResource(), TenantAdminRoleName, err)
+				return apierrors.NewConflict(clusterRoleGVR.GroupResource(), name, err)
 			}
 			return err
 		}
@@ -162,7 +175,7 @@ func ensureTenantAdminRole(ctx context.Context, client dynamic.Interface, rules 
 		return err
 	})
 	if err != nil {
-		return fmt.Errorf("reconciling tenant-admin role: %w", err)
+		return fmt.Errorf("reconciling ClusterRole %s: %w", name, err)
 	}
 	return nil
 }

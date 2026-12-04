@@ -45,7 +45,8 @@ var (
 	ErrDenied = errors.New("denied")
 )
 
-// Request is one verb on one object.
+// Request is one verb on one object, or, with no Name and Verb, a resource of
+// the workspace.
 type Request struct {
 	// ClusterID is the kcp logical cluster of the workspace the object is in.
 	ClusterID string
@@ -55,6 +56,10 @@ type Request struct {
 	// Tail is the rest of the path after the verb, without a leading slash.
 	Tail string
 }
+
+// IsResource reports whether the request addresses a resource of the
+// workspace rather than a verb on one object.
+func (r Request) IsResource() bool { return r.Name == "" && r.Verb == "" }
 
 var clusterIDPattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
@@ -69,15 +74,26 @@ func validSegment(s string) bool {
 	return url.PathEscape(s) == s
 }
 
-// Parse reads the verb r addresses in group/version. The path is taken as
-// sent, never cleaned, so "..", "//" and an encoded separator are refused
-// rather than reinterpreted.
+// Parse reads the verb r addresses in group/version, or the workspace
+// resource: a path of exactly six segments names a resource, one of eight or
+// more a verb on an object. The path is taken as sent, never cleaned, so "..",
+// "//" and an encoded separator are refused rather than reinterpreted.
 func Parse(r *http.Request, group, version string) (Request, error) {
 	if r.URL.RawPath != "" {
 		return Request{}, ErrBadPath
 	}
 	segments := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	if len(segments) < 8 || segments[0] != "clusters" || segments[2] != "apis" || segments[3] != group || segments[4] != version {
+	if len(segments) < 6 || segments[0] != "clusters" || segments[2] != "apis" || segments[3] != group || segments[4] != version {
+		return Request{}, ErrBadPath
+	}
+	if len(segments) == 6 {
+		req := Request{ClusterID: segments[1], Resource: segments[5]}
+		if !IsClusterID(req.ClusterID) || !validSegment(req.Resource) {
+			return Request{}, ErrBadPath
+		}
+		return req, nil
+	}
+	if len(segments) < 8 {
 		return Request{}, ErrBadPath
 	}
 	req := Request{
@@ -93,9 +109,19 @@ func Parse(r *http.Request, group, version string) (Request, error) {
 	return req, nil
 }
 
-// Path is the path of a verb, relative to kcp. Parse reads it back.
+// Path is the path of a verb, or of a workspace resource, relative to kcp.
+// Parse reads it back.
 func Path(group, version string, r Request) (string, error) {
-	if !IsClusterID(r.ClusterID) || !validSegment(r.Resource) || !validSegment(r.Name) || !validSegment(r.Verb) {
+	if !IsClusterID(r.ClusterID) || !validSegment(r.Resource) {
+		return "", ErrBadPath
+	}
+	if r.IsResource() {
+		if r.Tail != "" {
+			return "", ErrBadPath
+		}
+		return strings.Join([]string{"", "clusters", r.ClusterID, "apis", group, version, r.Resource}, "/"), nil
+	}
+	if !validSegment(r.Name) || !validSegment(r.Verb) {
 		return "", ErrBadPath
 	}
 	path := strings.Join([]string{"", "clusters", r.ClusterID, "apis", group, version, r.Resource, r.Name, r.Verb}, "/")

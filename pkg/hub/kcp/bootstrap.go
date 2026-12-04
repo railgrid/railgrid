@@ -164,6 +164,13 @@ func (b *Bootstrapper) ControllersConfig() *rest.Config {
 	return configForPath(b.config, systemControllersPath)
 }
 
+// AnonymousConfig returns a rest.Config that reaches kcp with no credential:
+// its address and how to trust it, for a client that adds a caller's own
+// bearer to every request.
+func (b *Bootstrapper) AnonymousConfig() *rest.Config {
+	return rest.AnonymousClientConfig(b.config)
+}
+
 // EnsureHubSystemNamespace creates HubSystemNamespace in system:controllers.
 // Idempotent on AlreadyExists, so every replica can call it concurrently at
 // startup.

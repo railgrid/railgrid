@@ -51,6 +51,7 @@ import (
 
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/mcp"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/portal"
 )
 
@@ -117,6 +118,9 @@ func (s *Server) runRootAPIServer(ctx context.Context, kcpConfig *rest.Config, v
 	if err != nil {
 		return fmt.Errorf("creating the virtual workspace root API server: %w", err)
 	}
+	// The MCP virtual workspace hands the caller's bearer on to kcp; the
+	// chain's authentication filter would have removed it.
+	server.GenericAPIServer.Handler.FullHandlerChain = mcp.WithBearer(server.GenericAPIServer.Handler.FullHandlerChain)
 	return server.GenericAPIServer.PrepareRun().RunWithContext(ctx)
 }
 
@@ -161,7 +165,10 @@ func (s *Server) secureServingOptions() (*genericoptions.SecureServingOptionsWit
 // The authentication and portal virtual workspaces are for people who have no
 // credential yet, so a token sent to them is not checked at all. That keeps
 // the static-token login behind its own rate limiter instead of turning every
-// guess into a TokenReview.
+// guess into a TokenReview. The MCP virtual workspace relays the caller's
+// bearer to kcp on every request and acts on kcp's answer, so a token sent to
+// it is not checked here either: kcp checks it, in the workspace it is for,
+// which is also what lets a workspace ServiceAccount's token work there.
 func requestAuthenticator(kcpConfig *rest.Config) (authenticator.Request, error) {
 	client, err := kubernetes.NewForConfig(kcpConfig)
 	if err != nil {
@@ -179,7 +186,7 @@ func requestAuthenticator(kcpConfig *rest.Config) (authenticator.Request, error)
 	}
 	anonymous := &authenticator.Response{User: &user.DefaultInfo{Name: user.Anonymous, Groups: []string{user.AllUnauthenticated}}}
 	return authenticator.RequestFunc(func(r *http.Request) (*authenticator.Response, bool, error) {
-		if builder.HasPathPrefix(r.URL.Path, authentication.PathPrefix) || builder.HasPathPrefix(r.URL.Path, portal.PathPrefix) {
+		if builder.HasPathPrefix(r.URL.Path, authentication.PathPrefix) || builder.HasPathPrefix(r.URL.Path, portal.PathPrefix) || builder.HasPathPrefix(r.URL.Path, mcp.PathPrefix) {
 			return anonymous, true, nil
 		}
 		return delegating.AuthenticateRequest(r)

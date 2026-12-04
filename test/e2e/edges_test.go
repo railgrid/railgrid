@@ -28,11 +28,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/gorilla/websocket"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -41,6 +45,7 @@ import (
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
+	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 )
 
 const (
@@ -288,6 +293,186 @@ func TestEdgesAddon(t *testing.T) {
 	})
 	if code := verb(http.MethodPost, k8s, credential.Token); code != http.StatusBadGateway {
 		t.Fatalf("the agent on its own edge's k8s verb: got %d, want 502 from the server", code)
+	}
+
+	// The workspace's MCP endpoint is a resource of the add-on's API, reached
+	// through kcp the way a verb is: kcp authorizes it as create on mcp and
+	// forwards it, and the server answers with the tools of the edges the
+	// caller may see. With no agent connected those are the inventory tools
+	// alone, and the inventory is the edge.
+	edgesMCP := "/clusters/" + teamCluster + "/apis/edges.railgrid.ai/v1alpha1/mcp"
+	var session *mcp.ClientSession
+	wait(t, "kcp to forward the workspace's MCP endpoint to the server", func(ctx context.Context) (bool, error) {
+		s, err := mcpConnect(ctx, alice, edgesMCP)
+		if err != nil {
+			return false, err
+		}
+		session = s
+		return true, nil
+	})
+	defer session.Close() //nolint:errcheck
+	tools := mcpTools(t, session)
+	if !slices.Contains(tools, "list_edges") || slices.Contains(tools, "pods_list") {
+		t.Fatalf("the workspace's MCP tools are %v, want the inventory tools and no kube tools", tools)
+	}
+	inventory, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "list_edges"})
+	if err != nil || inventory.IsError {
+		t.Fatalf("list_edges: %v %+v", err, inventory)
+	}
+	if text := mcpText(inventory); !strings.Contains(text, `"demo"`) || !strings.Contains(text, `"connected":false`) {
+		t.Fatalf("list_edges = %s, want the disconnected edge demo", text)
+	}
+	// kcp refuses a caller with no access to the workspace before anything
+	// reaches the server.
+	if s, err := mcpConnect(ctx, bob, edgesMCP); err == nil {
+		_ = s.Close()
+		t.Fatal("bob connected to the MCP endpoint of alice's workspace")
+	}
+
+	// The hub's own MCP endpoint for the workspace folds the add-on's in,
+	// under the add-on's name, by asking kcp as the caller: alice sees the
+	// edges tools and the workspace resource, bob is refused by kcp.
+	hubMCP := "/services/mcp/clusters/" + teamCluster + "/mcp"
+	aggregate, err := mcpConnect(ctx, alice, hubMCP)
+	if err != nil {
+		t.Fatalf("connecting to the workspace's MCP endpoint on the hub: %v", err)
+	}
+	defer aggregate.Close() //nolint:errcheck
+	if tools := mcpTools(t, aggregate); !slices.Contains(tools, "edges__list_edges") {
+		t.Fatalf("the hub's MCP tools are %v, want the edges add-on's under its name", tools)
+	}
+	inventory, err = aggregate.CallTool(ctx, &mcp.CallToolParams{Name: "edges__list_edges"})
+	if err != nil || inventory.IsError {
+		t.Fatalf("edges__list_edges through the hub: %v %+v", err, inventory)
+	}
+	if text := mcpText(inventory); !strings.Contains(text, `"demo"`) {
+		t.Fatalf("edges__list_edges through the hub = %s, want the edge demo", text)
+	}
+	workspaceResource, err := aggregate.ReadResource(ctx, &mcp.ReadResourceParams{URI: "railgrid://workspace"})
+	if err != nil || len(workspaceResource.Contents) != 1 || !strings.Contains(workspaceResource.Contents[0].Text, `"name": "edges"`) {
+		t.Fatalf("railgrid://workspace: %v %+v", err, workspaceResource)
+	}
+	if s, err := mcpConnect(ctx, bob, hubMCP); err == nil {
+		_ = s.Close()
+		t.Fatal("bob connected to the hub's MCP endpoint of alice's workspace")
+	}
+
+	// A long-lived token for an automation is a ServiceAccount of the
+	// workspace, which its members may make themselves. kcp scopes the token
+	// to the workspace: it works on this workspace's endpoint as alice's own
+	// does, and nowhere else.
+	kube := alice.kube(t, teamCluster)
+	if _, err := kube.CoreV1().ServiceAccounts("default").Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "ci-bot"}}, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("creating a ServiceAccount: %v", err)
+	}
+	if _, err := kube.RbacV1().ClusterRoleBindings().Create(ctx, &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "ci-bot"},
+		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: "ci-bot", Namespace: "default"}},
+		RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "railgrid:tenant-admin"},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("binding the ServiceAccount: %v", err)
+	}
+	if _, err := kube.CoreV1().Secrets("default").Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "ci-bot-token", Annotations: map[string]string{corev1.ServiceAccountNameKey: "ci-bot"}},
+		Type:       corev1.SecretTypeServiceAccountToken,
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("creating the token Secret: %v", err)
+	}
+	var serviceAccountToken string
+	wait(t, "kcp to fill the ServiceAccount's token", func(ctx context.Context) (bool, error) {
+		secret, err := kube.CoreV1().Secrets("default").Get(ctx, "ci-bot-token", metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		serviceAccountToken = string(secret.Data[corev1.ServiceAccountTokenKey])
+		return serviceAccountToken != "", nil
+	})
+	robot := &caller{token: serviceAccountToken}
+	var robotSession *mcp.ClientSession
+	wait(t, "the ServiceAccount's grant to apply", func(ctx context.Context) (bool, error) {
+		s, err := mcpConnect(ctx, robot, hubMCP)
+		if err != nil {
+			return false, err
+		}
+		robotSession = s
+		return true, nil
+	})
+	defer robotSession.Close() //nolint:errcheck
+	if tools := mcpTools(t, robotSession); !slices.Contains(tools, "edges__list_edges") {
+		t.Fatalf("the ServiceAccount's MCP tools are %v, want the edges add-on's", tools)
+	}
+	if inventory, err := robotSession.CallTool(ctx, &mcp.CallToolParams{Name: "edges__list_edges"}); err != nil || inventory.IsError || !strings.Contains(mcpText(inventory), `"demo"`) {
+		t.Fatalf("edges__list_edges as the ServiceAccount: %v %+v", err, inventory)
+	}
+	if s, err := mcpConnect(ctx, robot, "/services/mcp/clusters/"+bobCluster+"/mcp"); err == nil {
+		_ = s.Close()
+		t.Fatal("a workspace's ServiceAccount token reached another workspace's MCP endpoint")
+	}
+
+	// The tenancy API does the same in one step: a Token is a ServiceAccount
+	// bound to the workspace's tools role, with the bearer in the answer to
+	// creating it and never again. Deleting it revokes the bearer.
+	tokens := alice.tokens(t, scope)
+	created, err := tokens.Create(ctx, object(tenancyv1alpha1.SchemeGroupVersion.String(), "Token", "claude", map[string]any{"description": "Claude Code on my laptop"}), metav1.CreateOptions{})
+	if err != nil {
+		t.Fatalf("creating a Token: %v", err)
+	}
+	minted, _, _ := unstructured.NestedString(created.Object, "status", "token")
+	tokenIdentity, _, _ := unstructured.NestedString(created.Object, "status", "identity")
+	if minted == "" || tokenIdentity != "system:serviceaccount:default:claude" {
+		t.Fatalf("the created Token carries token=%t identity=%q, want the bearer and the ServiceAccount's identity", minted != "", tokenIdentity)
+	}
+	listed, err := tokens.Get(ctx, "claude", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("reading the Token back: %v", err)
+	}
+	if again, _, _ := unstructured.NestedString(listed.Object, "status", "token"); again != "" {
+		t.Fatal("the bearer is readable after the Token was created")
+	}
+	if description, _, _ := unstructured.NestedString(listed.Object, "spec", "description"); description != "Claude Code on my laptop" {
+		t.Fatalf("the Token's description is %q", description)
+	}
+	if _, err := tokens.Create(ctx, object(tenancyv1alpha1.SchemeGroupVersion.String(), "Token", "claude", nil), metav1.CreateOptions{}); !apierrors.IsAlreadyExists(err) {
+		t.Fatalf("creating a Token twice: got %v, want AlreadyExists", err)
+	}
+	claude := &caller{token: minted}
+	var claudeSession *mcp.ClientSession
+	wait(t, "the Token's grant to apply", func(ctx context.Context) (bool, error) {
+		s, err := mcpConnect(ctx, claude, hubMCP)
+		if err != nil {
+			return false, err
+		}
+		claudeSession = s
+		return true, nil
+	})
+	if tools := mcpTools(t, claudeSession); !slices.Contains(tools, "edges__list_edges") {
+		t.Fatalf("the Token's MCP tools are %v, want the edges add-on's", tools)
+	}
+	if inventory, err := claudeSession.CallTool(ctx, &mcp.CallToolParams{Name: "edges__list_edges"}); err != nil || inventory.IsError || !strings.Contains(mcpText(inventory), `"demo"`) {
+		t.Fatalf("edges__list_edges with a Token: %v %+v", err, inventory)
+	}
+	_ = claudeSession.Close()
+	// The Token holds the tools role, not the member's: it may not read the
+	// workspace's Secrets.
+	if _, err := claude.kube(t, teamCluster).CoreV1().Secrets("default").List(ctx, metav1.ListOptions{}); !apierrors.IsForbidden(err) {
+		t.Fatalf("a Token listing Secrets: got %v, want Forbidden", err)
+	}
+	// Bob is no member of alice's workspace and sees no Tokens there.
+	if _, err := bob.tokens(t, scope).List(ctx, metav1.ListOptions{}); !apierrors.IsForbidden(err) {
+		t.Fatalf("bob listing alice's workspace's Tokens: got %v, want Forbidden", err)
+	}
+	if err := tokens.Delete(ctx, "claude", metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("deleting the Token: %v", err)
+	}
+	wait(t, "the deleted Token to stop working", func(ctx context.Context) (bool, error) {
+		s, err := mcpConnect(ctx, claude, hubMCP)
+		if err == nil {
+			_ = s.Close()
+		}
+		return err != nil, fmt.Errorf("the deleted Token still connects")
+	})
+	if _, err := tokens.Get(ctx, "claude", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("reading the deleted Token: got %v, want NotFound", err)
 	}
 
 	// The server believes kcp about who is asking, and nobody else. Reached

@@ -5,9 +5,11 @@
 #                           them. Every object it writes there carries the
 #                           label railgrid.ai/owner: edges, and the claims on
 #                           those types reach nothing else.
-#   spec.resources          the stored kinds, and one "<resource>/<verb>" entry
-#                           per verb: a custom subresource kcp forwards to the
-#                           add-on's server, at the address in its EndpointSlice.
+#   spec.resources          the stored kinds, one "<resource>/<verb>" entry per
+#                           verb (a custom subresource kcp forwards to the
+#                           add-on's server, at the address in its EndpointSlice)
+#                           and "mcp", the workspace's MCP endpoint, forwarded
+#                           the same way.
 apiVersion: apis.kcp.io/v1alpha2
 kind: APIExport
 metadata:
@@ -83,15 +85,6 @@ spec:
           kind: EndpointSlice
           name: edges
   - group: edges.railgrid.ai
-    name: kubernetesclusters/mcp
-    schema: v261204-2c9731f49.mcp.edges.railgrid.ai
-    storage:
-      virtual:
-        reference:
-          apiGroup: edges.railgrid.ai
-          kind: EndpointSlice
-          name: edges
-  - group: edges.railgrid.ai
     name: linuxservers/k8s
     schema: v261204-2c9731f49.k8s.edges.railgrid.ai
     storage:
@@ -112,6 +105,18 @@ spec:
   - group: edges.railgrid.ai
     name: linuxservers/ssh-credentials
     schema: v261204-2c9731f49.ssh-credentials.edges.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: edges.railgrid.ai
+          kind: EndpointSlice
+          name: edges
+  # The workspace's MCP endpoint: a resource of the workspace, not of one
+  # edge. kcp authorizes it like any other resource (create, for a POST) and
+  # forwards it the same way as a verb.
+  - group: edges.railgrid.ai
+    name: mcp
+    schema: v261204-ded5f883f.mcp.edges.railgrid.ai
     storage:
       virtual:
         reference:

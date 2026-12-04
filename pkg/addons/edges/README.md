@@ -18,9 +18,10 @@ The code is laid out by what each part is to kcp.
 | `apis/v1alpha1/` | the API: `KubernetesCluster`, `LinuxServer`, the verbs' request kinds, and `EndpointSlice` |
 | `assets/` | what `init` installs, embedded in the binary: the APIExport and the `Addon` (hand-written), the APIResourceSchemas and the `EndpointSlice` CRD (generated) |
 | `controllers/` | the reconcilers, one package each: `jointoken`, `identity` (the ServiceAccount an edge's agent authenticates with), `lifecycle` (connectivity status); and the multicluster manager everything reaches workspaces through |
-| `virtual-workspaces/edges/` | the verbs kcp forwards: `k8s` and `mcp` on a KubernetesCluster, `k8s`, `ssh` and `ssh-credentials` on a LinuxServer |
+| `virtual-workspaces/edges/` | what kcp forwards: the verbs `k8s` on a KubernetesCluster and `k8s`, `ssh` and `ssh-credentials` on a LinuxServer, and the workspace's `mcp` resource, the MCP endpoint with every edge's tools |
 | `agents/` | the endpoint agents dial: join, authentication, the tunnel. Not a virtual workspace: agents reach it directly, not through kcp |
 | `agent/`, `cmd/agent/` | the agent: what runs on an edge, dials that endpoint and holds the tunnel open. Its own binary, `railgrid-agent` |
+| `cli/` | the add-on's part of the `railgrid` command line: `edges`, `ssh`, and the Kubernetes edges `railgrid use` points kubectl into |
 | `agentapi/` | what the agent and the add-on say to each other: the path, the headers, the bodies. All the two share |
 | `tunnel/` | the reverse tunnels: which this replica holds, which replica holds the rest, and the relay between replicas |
 | `portal/` | the micro-frontend: the add-on's pages in the console, built to one `main.js` and embedded in the binary |
@@ -91,6 +92,23 @@ to a single `main.js` defining the custom element `<railgrid-addon-edges>`.
 
 The pages read and write the workspace's `KubernetesCluster` and `LinuxServer`
 objects in kcp, like `kubectl` does; the server has no API of its own for them.
+They are the pages of the earlier edges provider, less what is not here yet:
+the collection, a three-step connect wizard that ends in the command starting
+the agent, and a detail page with connectivity and technical details.
+
+Two things on the detail page are the console's to do, as the signed-in user,
+so the page asks it and never holds a token:
+
+- **Edge kubeconfig** (`ctx.downloadKubeconfig`): the workspace's kubeconfig
+  pointed at the edge's `k8s` verb. It signs in as the workspace's does;
+  `kubectl --kubeconfig <edge>.kubeconfig get nodes` then goes through the
+  tunnel.
+- **Open terminal** (`ctx.openTerminal`): a shell on a Linux host, over the
+  edge's `ssh` verb, in the console's terminal dock, where it stays open while
+  the user moves around.
+
+What an installation tells its pages is `config.json`, which the server answers
+next to the bundle: the address agents dial, for the agent command.
 The shared components are the console's (`portal/src/portalkit`), imported from
 source, and the styles are the console's tokens and recipes: `portal/src/style.css`
 holds only the layout particular to edges.
@@ -147,6 +165,22 @@ kubectl --server "$DEV_URL/clusters/<cluster>/apis/edges.railgrid.ai/v1alpha1/ku
     --token <your token> get nodes
 ```
 
+## From the command line
+
+```sh
+railgrid edges                    # the edges of the current workspace
+railgrid ssh build-1              # a shell on a Linux edge
+railgrid ssh build-1 -- uname -a  # or one command; stdin is forwarded when piped
+railgrid use prod-eu-1            # point kubectl into a Kubernetes edge
+kubectl get nodes                 # ...the cluster behind it
+railgrid use --workspace          # and back to the workspace
+```
+
+Pointing kubectl into an edge adds a kubeconfig context, `railgrid-edge`,
+next to the workspace's `railgrid`; it does not replace it. `railgrid`'s own
+commands always talk to the workspace, so `railgrid edges` and `railgrid ssh`
+work the same wherever kubectl points.
+
 ## Configuration (`serve`)
 
 | Variable | Meaning |
@@ -154,6 +188,7 @@ kubectl --server "$DEV_URL/clusters/<cluster>/apis/edges.railgrid.ai/v1alpha1/ku
 | `RAILGRID_PROVIDER_KUBECONFIG` | the kubeconfig `init --write-kubeconfig` wrote |
 | `RAILGRID_HUB_EXTERNAL_URL` | kcp's public address; agents are told to reach kcp there |
 | `RAILGRID_HUB_CA_FILE` / `RAILGRID_HUB_CA_DATA` | CA agents verify that address with |
+| `RAILGRID_EDGES_AGENT_URL` | the address agents dial this server at, as seen from an edge. The console puts it into the command that starts an agent; unset, the command shows a placeholder |
 | `PORT` | listen port (8088). Agents dial `/agent/` on it; kcp forwards verbs to `/clusters/` |
 | `RAILGRID_METRICS_LISTEN` | Prometheus listener |
 | `POD_NAME`, `POD_IP`, `EDGES_INTERNAL_PORT` | set all three to run more than one replica |
@@ -211,13 +246,12 @@ schema change on the same commit cannot, so commit between them.
 Taken out until there is something to run them against, to be added back one
 at a time:
 
-- The **CLI** (`railgrid ssh`, `railgrid kubeconfig`, ...): edges are used with
-  `kubectl --server` and a WebSocket client for now.
+- More of the **CLI**: creating and deleting edges, and printing the agent
+  command. `railgrid edges`, `railgrid ssh` and `railgrid use <edge>` are here.
 - Packaging the agent: an image, a chart for running it in the cluster it
   serves, a service unit for a server, and upgrading it in place.
-- In the console: the command that starts an agent (a new edge shows its join
-  token only; the console does not know the address agents dial), the SSH
-  terminal, and editing a LinuxServer's SSH settings.
+- In the console: editing a LinuxServer's SSH settings, and the agent upgrade
+  notice.
 - **Service connectors**: `Service`, its discovery and validation, the app
   catalog and the service proxy and MCP verbs.
 - **Workloads**: `Workload`, `Placement`, scheduling and Helm rendering.

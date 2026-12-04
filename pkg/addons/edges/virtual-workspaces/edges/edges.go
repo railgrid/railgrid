@@ -94,10 +94,11 @@ func New(opts Options) *Server {
 	}
 }
 
-// Handler serves every verb of the edges API, as kcp forwards
-// it:
+// Handler serves every verb of the edges API, and its workspace resource, as
+// kcp forwards them:
 //
 //	/clusters/{clusterID}/apis/edges.railgrid.ai/v1alpha1/{resource}/{name}/{verb}[/{tail}]
+//	/clusters/{clusterID}/apis/edges.railgrid.ai/v1alpha1/mcp
 //
 // Who is asking and whether they may is decided here, by asking kcp (see
 // auth.go). After that the add-on acts as itself.
@@ -106,6 +107,10 @@ func (p *Server) Handler() http.Handler {
 		req, err := Parse(r, edgesv1alpha1.GroupName, edgesv1alpha1.Version)
 		if err != nil {
 			WriteError(w, err)
+			return
+		}
+		if req.IsResource() {
+			p.serveResource(w, r, req)
 			return
 		}
 		// A verb the add-on does not serve is a 404 before anything else
@@ -158,12 +163,37 @@ func (p *Server) Handler() http.Handler {
 			// The caller is who an identity-mode SSH user is mapped from, and
 			// who the session's audit line names.
 			p.serveSSH(r.Context(), w, r, key, dialer, caller.GetName())
-		case VerbMCP:
-			p.mcpHandler(req.ClusterID, req.Resource, req.Name).ServeHTTP(w, r)
 		default:
 			http.Error(w, "not found", http.StatusNotFound)
 		}
 	})
+}
+
+// serveResource serves a resource of the workspace: the same gate as a verb,
+// on the resource itself rather than on an object of it, then the MCP
+// endpoint.
+func (p *Server) serveResource(w http.ResponseWriter, r *http.Request, req Request) {
+	if !ServesResource(req.Resource) {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	reader, workspace, err := p.workspace(r.Context(), req.ClusterID)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	caller, err := p.authenticate(r, workspace, req.ClusterID)
+	if err == nil {
+		err = p.authorizeResource(r.Context(), workspace, caller, kubeVerb(r), req)
+	}
+	if err != nil {
+		p.logger.Error(err, "resource refused", "cluster", req.ClusterID, "resource", req.Resource)
+		WriteError(w, err)
+		return
+	}
+	r.Header.Del(hopsHeader)
+	r = r.WithContext(genericapirequest.WithUser(r.Context(), caller))
+	p.serveMCP(w, r, req.ClusterID, caller, reader, workspace)
 }
 
 // workspace is the workspace a verb is in: reader reads it directly, and

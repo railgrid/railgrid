@@ -53,7 +53,9 @@ local_resource(
     'hub',
     serve_cmd = 'make run-hub-external' if external_kcp else 'make run-hub-oidc',
     deps = ['cmd', 'pkg', 'apis', 'config', 'go.mod'],
-    ignore = ['pkg/addons'],
+    # The command line is not part of the hub either: editing it must not
+    # restart kcp under everyone.
+    ignore = ['pkg/addons', 'pkg/cli', 'cmd/railgrid'],
     resource_deps = hub_deps,
     readiness_probe = ready('https://localhost:9443/readyz'),
     links = ['https://console.127.0.0.1.sslip.io:6443/services/portal/'],

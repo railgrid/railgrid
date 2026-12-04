@@ -27,6 +27,7 @@ import {
   Monitor,
   Moon,
   Pin,
+  Plug,
   Settings,
   Sun,
   UserRound,
@@ -110,8 +111,9 @@ async function copyMemberId() {
 watch(() => auth.token, () => { void auth.fetchSelf() }, { immediate: true })
 
 const settingsActive = computed(() => routePath.value === '/settings' || routePath.value.startsWith('/settings/'))
+const mcpActive = computed(() => routePath.value === '/mcp' || routePath.value.startsWith('/mcp/'))
 const organizationsActive = computed(() => routePath.value === '/organizations' || routePath.value.startsWith('/organizations/'))
-const contextRouteActive = computed(() => settingsActive.value || organizationsActive.value)
+const contextRouteActive = computed(() => settingsActive.value || mcpActive.value || organizationsActive.value)
 const orgLabel = computed(() => {
   const displayName = tenant.activeOrg?.displayName?.trim()
   if (displayName) return displayName
@@ -483,6 +485,18 @@ onBeforeUnmount(() => {
 
       <div class="my-1 h-px bg-border-subtle" />
 
+      <router-link
+        v-if="tenant.workspaceUUID"
+        :to="scopePath('/mcp')"
+        class="account-menu-item k-menu-item"
+        :class="mcpActive ? 'is-selected' : ''"
+        :aria-current="mcpActive ? 'page' : undefined"
+        @click="closeMenu(true)"
+      >
+        <Plug class="h-3.5 w-3.5 shrink-0 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />
+        <span class="flex-1">MCP Access</span>
+        <ChevronDown class="h-3 w-3 -rotate-90 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />
+      </router-link>
       <router-link
         :to="scopePath(tenant.workspaceUUID ? '/settings/workspaces' : '/settings/organizations')"
         class="account-menu-item k-menu-item"

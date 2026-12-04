@@ -24,6 +24,7 @@ import (
 
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/extensions"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/mcp"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/portal"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/tenancy"
 
@@ -32,7 +33,7 @@ import (
 
 // virtualWorkspacePrefixes are the paths kcp must forward to the hub: one per
 // virtual workspace it serves.
-var virtualWorkspacePrefixes = []string{authentication.PathPrefix, tenancy.PathPrefix, extensions.PathPrefix, portal.PathPrefix}
+var virtualWorkspacePrefixes = []string{authentication.PathPrefix, tenancy.PathPrefix, extensions.PathPrefix, mcp.PathPrefix, portal.PathPrefix}
 
 // pathMapping is one entry of kcp's proxy mapping file (the front-proxy's
 // --mapping-file and standalone kcp's --miniproxy-mapping-file).

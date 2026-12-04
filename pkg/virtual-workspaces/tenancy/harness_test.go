@@ -56,6 +56,8 @@ type fakeOps struct {
 	// deleteOrgErr fails that delete.
 	deletedOrgs  []string
 	deleteOrgErr error
+	// tokens are the workspaces' Tokens, by org/workspace then name.
+	tokens map[string]map[string]kcp.WorkspaceToken
 }
 
 func newFakeOps() *fakeOps {
@@ -188,6 +190,55 @@ func (f *fakeOps) EnsureChildWorkspaceAdmin(_ context.Context, org, ws, rbacIden
 		f.bindings[org+"/"+ws] = map[string]bool{}
 	}
 	f.bindings[org+"/"+ws][rbacIdentity] = true
+	return nil
+}
+
+// Tokens, by org/workspace then name.
+func (f *fakeOps) tokenKey(org, ws string) string { return org + "/" + ws }
+
+func (f *fakeOps) CreateWorkspaceToken(_ context.Context, org, ws, name, description, createdBy string) (*kcp.WorkspaceToken, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tokens == nil {
+		f.tokens = map[string]map[string]kcp.WorkspaceToken{}
+	}
+	key := f.tokenKey(org, ws)
+	if f.tokens[key] == nil {
+		f.tokens[key] = map[string]kcp.WorkspaceToken{}
+	}
+	if _, exists := f.tokens[key][name]; exists {
+		return nil, "", apierrors.NewAlreadyExists(tokensResource, name)
+	}
+	token := kcp.WorkspaceToken{Name: name, Description: description, CreatedBy: createdBy, UID: types.UID("uid-" + name)}
+	f.tokens[key][name] = token
+	return &token, "bearer-" + name, nil
+}
+
+func (f *fakeOps) GetWorkspaceToken(_ context.Context, org, ws, name string) (*kcp.WorkspaceToken, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	token, ok := f.tokens[f.tokenKey(org, ws)][name]
+	if !ok {
+		return nil, apierrors.NewNotFound(tokensResource, name)
+	}
+	return &token, nil
+}
+
+func (f *fakeOps) ListWorkspaceTokens(_ context.Context, org, ws string) ([]kcp.WorkspaceToken, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []kcp.WorkspaceToken
+	for _, token := range f.tokens[f.tokenKey(org, ws)] {
+		out = append(out, token)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+func (f *fakeOps) DeleteWorkspaceToken(_ context.Context, org, ws, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.tokens[f.tokenKey(org, ws)], name)
 	return nil
 }
 

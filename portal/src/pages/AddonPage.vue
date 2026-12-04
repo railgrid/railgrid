@@ -31,13 +31,18 @@ import { useRoute, useRouter } from 'vue-router'
 import { Loader2 } from 'lucide-vue-next'
 import type { AddonContext } from '@/addons/addonContext'
 import { createAddonFetch } from '@/addons/addonFetch'
+import { pointKubeconfigAt, withToken, workspaceSubPath } from '@/addons/addonKubeconfig'
 import { addonTag, loadAddonScript } from '@/addons/addonScript'
+import { authFetch } from '@/auth/session'
+import { loadAuth } from '@/auth/token'
 import AppLayout from '@/components/AppLayout.vue'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
+import { kubeconfigURL, statusMessage } from '@/lib/tenancyApi'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
 import { useAddonsStore } from '@/stores/addons'
 import { useAuthStore } from '@/stores/auth'
 import { useTenantStore } from '@/stores/tenant'
+import { useTerminalSessionsStore } from '@/stores/terminalSessions'
 import { useThemeStore } from '@/stores/theme'
 
 type AddonElement = HTMLElement & { railgridContext: AddonContext | null }
@@ -48,6 +53,7 @@ const auth = useAuthStore()
 const tenant = useTenantStore()
 const theme = useThemeStore()
 const addons = useAddonsStore()
+const terminals = useTerminalSessionsStore()
 const { scopePath } = useScopedNavigation()
 
 const name = computed(() => String(route.params.addon ?? ''))
@@ -78,8 +84,29 @@ function detach() {
   }
 }
 
+// downloadKubeconfig saves the workspace's kubeconfig pointed at a path
+// below the workspace: see addons/addonKubeconfig.ts.
+async function downloadKubeconfig(org: string, workspaceUUID: string, clusterName: string, target: { path: string; name: string }) {
+  const subPath = workspaceSubPath(target.path)
+  if (!subPath || !/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(target.name)) throw new Error('The add-on asked for a kubeconfig the portal cannot write.')
+  const response = await authFetch(kubeconfigURL(org, workspaceUUID))
+  if (!response.ok) throw new Error((await statusMessage(response)) || `Could not get the kubeconfig (HTTP ${response.status}).`)
+  let text = pointKubeconfigAt(await response.text(), clusterName, subPath, target.name)
+  if (text === null) throw new Error('The workspace\'s kubeconfig is not for this workspace\'s cluster.')
+  const stored = loadAuth()
+  if (stored && !stored.issuerUrl) text = withToken(text, stored.idToken)
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob([text], { type: 'application/yaml' }))
+  link.download = `${target.name}.kubeconfig`
+  link.click()
+  URL.revokeObjectURL(link.href)
+}
+
 function context(current: number): AddonContext {
   const base = scopePath(`/addons/${name.value}`)
+  const org = tenant.orgUUID ?? ''
+  const workspaceUUID = workspace.value?.uuid ?? ''
+  const clusterName = cluster.value
   return {
     addon: name.value,
     user: auth.user ? { id: auth.user.userId, email: auth.user.email } : null,
@@ -99,6 +126,15 @@ function context(current: number): AddonContext {
       if (current !== epoch) return
       const target = to ? `${base}/${to.replace(/^\/+/, '')}` : base
       void (options?.replace ? router.replace(target) : router.push(target))
+    },
+    openTerminal: session => {
+      const subPath = workspaceSubPath(session.path)
+      if (current !== epoch || !subPath) return
+      terminals.openSession({ path: `/clusters/${encodeURIComponent(clusterName)}/${subPath}`, displayName: session.title })
+    },
+    downloadKubeconfig: async target => {
+      if (current !== epoch) throw new DOMException('The workspace has changed', 'AbortError')
+      await downloadKubeconfig(org, workspaceUUID, clusterName, target)
     },
   }
 }

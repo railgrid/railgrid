@@ -47,6 +47,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/util/ratelimit"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/extensions"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/mcp"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/portal"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/tenancy"
 )
@@ -262,10 +263,18 @@ func (s *Server) Run(ctx context.Context) error {
 	// binding an add-on into a workspace.
 	extensionsManager := extensions.NewManager(userClient, bootstrapper, tenancyManager)
 
+	// MCP virtual workspace: one endpoint per workspace with the tools of
+	// its add-ons, every request made to kcp as the caller.
+	mcpVW, err := mcp.NamedVirtualWorkspace(mcp.Options{KCP: bootstrapper.AnonymousConfig()})
+	if err != nil {
+		return fmt.Errorf("creating the MCP virtual workspace: %w", err)
+	}
+
 	virtualWorkspaces := []rootapiserver.NamedVirtualWorkspace{
 		authVW.NamedVirtualWorkspace(),
 		tenancy.NamedVirtualWorkspace(tenancyManager),
 		extensions.NamedVirtualWorkspace(extensionsManager),
+		mcpVW,
 	}
 	// Portal virtual workspace: the web console.
 	if console, err := portal.NamedVirtualWorkspace(portal.Options{DevURL: s.opts.PortalDevURL, FrameSources: s.opts.PortalFrameSources, AddonUI: bootstrapper.CoreAddonUI}); err != nil {

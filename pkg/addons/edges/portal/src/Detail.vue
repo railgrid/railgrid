@@ -1,0 +1,388 @@
+<!--
+  One edge: where it stands, how to reach it, and what it reports.
+
+  Reaching it is the console's to do, as the signed-in user: the terminal for
+  a Linux host and the kubeconfig for a Kubernetes cluster are both asked of
+  the console (ctx.openTerminal, ctx.downloadKubeconfig), pointed at a verb of
+  this edge. The page never holds the user's token.
+-->
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { Boxes, Cable, ChevronDown, ChevronUp, Cloud, Cpu, Download, Globe2, Loader2, RefreshCw, Server, TerminalSquare } from 'lucide-vue-next'
+import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
+import ConditionsPanel from '@portal/portalkit/ConditionsPanel.vue'
+import { confirmDialog } from '@portal/portalkit/confirm'
+import InlineNotification from '@portal/portalkit/InlineNotification.vue'
+import ResourceBackLink from '@portal/portalkit/ResourceBackLink.vue'
+import ResourceDeleteFailure from '@portal/portalkit/ResourceDeleteFailure.vue'
+import ResourcePage from '@portal/portalkit/ResourcePage.vue'
+import ResourceSectionCard from '@portal/portalkit/ResourceSectionCard.vue'
+import ResourceStatCards, { type ResourceStatCard } from '@portal/portalkit/ResourceStatCards.vue'
+import ResourceTimestamp from '@portal/portalkit/ResourceTimestamp.vue'
+import StatusBadge from '@portal/portalkit/StatusBadge.vue'
+import { toast } from '@portal/portalkit/toast'
+import { deleteEdge, getEdge, isStale } from './api'
+import { MASKED, agentCommand, loadConfig, verbPath, type Config } from './config'
+import { href } from './links'
+import Snippet from './Snippet.vue'
+import { EDGE_DELETE_MESSAGE, KINDS, edgeStatus, statusTone, type EdgeKind, type EdgesContext } from './types'
+import { usePolled } from './useEdges'
+import { toYaml } from './yaml'
+
+const props = defineProps<{ ctx: EdgesContext; kind: EdgeKind; name: string }>()
+
+const read = usePolled(() => getEdge(props.ctx, props.kind, props.name), edge => !!edge && edge.connected && !edge.deleting)
+const edge = computed(() => read.value.value ?? null)
+const gone = computed(() => read.loaded.value && edge.value === null)
+const info = computed(() => KINDS[props.kind])
+const refreshing = computed(() => read.loading.value && read.foreground.value)
+const error = computed(() => (gone.value ? 'This edge is no longer available.' : read.error.value || null))
+
+const config = ref<Config | null>(null)
+void loadConfig(props.ctx).then(loaded => { config.value = loaded })
+
+const deleting = ref(false)
+const deleteError = ref('')
+// Until the first read has answered, the edge is being loaded, not missing.
+const status = computed(() => edgeStatus(edge.value, !read.loaded.value || read.loading.value))
+const tone = computed(() => statusTone(deleting.value ? 'deleting' : status.value))
+
+async function remove() {
+  const current = edge.value
+  if (!current || deleting.value) return
+  const label = `${info.value.label} edge`
+  if (!(await confirmDialog({ title: `Delete ${label} "${props.name}"?`, message: EDGE_DELETE_MESSAGE, danger: true, confirmLabel: 'Delete' }))) return
+  if (deleting.value || edge.value?.uid !== current.uid) return
+  deleting.value = true
+  try {
+    await deleteEdge(props.ctx, props.kind, props.name)
+    deleteError.value = ''
+    toast('info', `${label} deletion requested for ${props.name}.`)
+    props.ctx.navigate('', { replace: true })
+  } catch (e) {
+    if (!isStale(e)) deleteError.value = e instanceof Error ? e.message : 'Delete failed'
+    deleting.value = false
+  }
+}
+
+const actions = computed<ActionMenuItem[]>(() => [{
+  id: 'delete',
+  label: deleting.value ? `Deleting ${info.value.label} edge…` : `Delete ${info.value.label} edge`,
+  tone: 'danger',
+  disabled: !edge.value || refreshing.value || deleting.value,
+  busy: deleting.value,
+}])
+
+// ─── Reaching the edge ───────────────────────────────────────────────
+function openTerminal() {
+  props.ctx.openTerminal({ path: verbPath(info.value.resource, props.name, 'ssh'), title: props.name })
+}
+
+const kubeconfigBusy = ref(false)
+const kubeconfigError = ref('')
+const kubeconfigFile = computed(() => `${props.name}.kubeconfig`)
+async function downloadKubeconfig() {
+  if (kubeconfigBusy.value) return
+  kubeconfigBusy.value = true
+  kubeconfigError.value = ''
+  try {
+    await props.ctx.downloadKubeconfig({ path: verbPath(info.value.resource, props.name, 'k8s'), name: props.name })
+    toast('ok', `Kubeconfig downloaded. Use it with: kubectl --kubeconfig ${kubeconfigFile.value} get nodes`)
+  } catch (e) {
+    if (!isStale(e)) kubeconfigError.value = e instanceof Error ? e.message : 'Could not write the kubeconfig.'
+  } finally {
+    kubeconfigBusy.value = false
+  }
+}
+
+const joinShown = computed(() => agentCommand(config.value, props.ctx, props.kind, props.name, MASKED))
+const joinCopied = computed(() => agentCommand(config.value, props.ctx, props.kind, props.name, edge.value?.joinToken ?? ''))
+
+// ─── What the page shows ─────────────────────────────────────────────
+const stats = computed<ResourceStatCard[]>(() => [
+  { id: 'connection', label: 'Connection', value: status.value, icon: Cable, tone: tone.value === 'muted' ? 'default' : tone.value },
+  { id: 'addon', label: 'Add-on', value: 'Edges', icon: Cloud },
+  { id: 'type', label: 'Type', value: info.value.label, icon: props.kind === 'server' ? Server : Boxes },
+  { id: 'hostname', label: 'Hostname', value: edge.value?.hostname || '—', icon: Globe2, mono: true },
+  { id: 'agent', label: 'Agent version', value: edge.value?.agentVersion || '—', icon: Cpu, mono: true },
+])
+
+const technical = ref(false)
+const configuration = computed(() => {
+  const object = edge.value?.object
+  if (!object) return []
+  if (props.kind === 'server') {
+    return [
+      { label: 'SSH port', value: object.spec?.sshPort ?? 22, mono: true },
+      { label: 'SSH user mapping', value: object.spec?.sshUserMapping || 'inherited', mono: false },
+      { label: 'SSH user', value: object.status?.sshCredentials?.username || '—', mono: true },
+      { label: 'SSH credentials', value: object.spec?.sshCredentialsRef?.name || (object.status?.sshCredentials ? 'Agent-managed' : 'Not reported yet'), mono: false },
+      { label: 'Host key', value: object.spec?.sshHostKey ? 'Pinned in the spec' : object.status?.sshHostKey ? 'Reported by the agent' : `Unknown (policy: ${object.spec?.sshHostKeyPolicy || 'strict'})`, mono: false },
+    ]
+  }
+  return [{ label: 'Cluster access', value: edge.value?.connected ? 'Tunnel available' : 'Waiting for agent', mono: false }]
+})
+const metadata = computed(() => {
+  const object = edge.value?.object
+  return [
+    { label: 'Resource name', value: object?.metadata.name || props.name, mono: true },
+    { label: 'Kind', value: object?.kind || info.value.kind, mono: false },
+    { label: 'API version', value: object?.apiVersion || 'edges.railgrid.ai/v1alpha1', mono: true },
+    { label: 'Workspace', value: object?.status?.workspacePath || props.ctx.cluster, mono: true },
+    { label: 'UID', value: object?.metadata.uid || '—', mono: true },
+    { label: 'Resource version', value: object?.metadata.resourceVersion || '—', mono: true },
+    { label: 'Generation', value: object?.metadata.generation ?? '—', mono: true },
+    { label: 'Created', value: object?.metadata.creationTimestamp || '', mono: false },
+  ]
+})
+const labels = computed(() => Object.entries(edge.value?.object.metadata.labels ?? {}).sort(([a], [b]) => a.localeCompare(b)))
+// The snapshot leaves out the join token (a credential) and the server's
+// bookkeeping, which is not the object.
+const yaml = computed(() => {
+  const object = edge.value?.object
+  if (!object) return ''
+  const { managedFields: _managed, ...meta } = object.metadata
+  const status = object.status ? { ...object.status, ...(object.status.joinToken ? { joinToken: MASKED } : {}) } : undefined
+  return toYaml({ apiVersion: object.apiVersion, kind: object.kind, metadata: meta, spec: object.spec, status })
+})
+</script>
+
+<template>
+  <div class="edge-detail">
+    <ResourceBackLink class="edge-detail__back" :href="href(ctx, '')" @back="ctx.navigate('')">Edges</ResourceBackLink>
+
+    <div class="edge-detail__resource">
+      <div class="edge-detail__provider-mark" role="img" :aria-label="`${info.label} icon`">
+        <Server v-if="kind === 'server'" :size="20" :stroke-width="1.75" aria-hidden="true" />
+        <Boxes v-else :size="20" :stroke-width="1.75" aria-hidden="true" />
+      </div>
+
+      <ResourcePage
+        :title="name"
+        :kind="info.label"
+        :loaded="read.loaded.value && !gone"
+        :loading="read.loading.value"
+        :refresh-mode="read.foreground.value ? 'foreground' : 'background'"
+        :error="error"
+        :stale="Boolean(edge && read.error.value)"
+        retryable
+        @retry="read.refresh()"
+      >
+        <template #meta>
+          <span>Edges</span>
+          <template v-if="edge?.hostname">
+            <span class="edge-header__separator" aria-hidden="true">·</span>
+            <span class="mono">{{ edge.hostname }}</span>
+          </template>
+        </template>
+        <template #status>
+          <StatusBadge :status="status" :tone="tone" :connected="edge?.connected ?? null" />
+        </template>
+
+        <template #actions>
+          <div class="edge-detail__actions" role="group" aria-label="Edge actions">
+            <button v-if="kind === 'server' && edge?.connected" class="k-btn k-btn--primary" type="button" :disabled="deleting" @click="openTerminal">
+              <TerminalSquare :size="14" aria-hidden="true" /> Open terminal
+            </button>
+            <button
+              v-if="kind === 'kubernetes' && edge?.connected"
+              class="k-btn k-btn--primary"
+              type="button"
+              :disabled="deleting || kubeconfigBusy"
+              @click="downloadKubeconfig"
+            >
+              <component :is="kubeconfigBusy ? Loader2 : Download" :size="14" :class="{ 'k-spin': kubeconfigBusy }" aria-hidden="true" /> Edge kubeconfig
+            </button>
+            <button
+              type="button"
+              class="k-btn k-btn--ghost"
+              aria-label="Refresh edge"
+              :disabled="deleting"
+              :aria-disabled="refreshing || undefined"
+              :aria-busy="refreshing || undefined"
+              @click="refreshing || read.refresh()"
+            >
+              <RefreshCw :size="14" :class="{ 'k-spin': refreshing }" aria-hidden="true" />
+              {{ refreshing ? 'Refreshing…' : 'Refresh' }}
+            </button>
+            <ActionMenu
+              label="More edge actions"
+              :busy="deleting"
+              busy-label="Deleting edge…"
+              :items="actions"
+              :disabled="!edge || deleting || refreshing"
+              @select="action => action === 'delete' && remove()"
+            />
+          </div>
+        </template>
+
+        <template #summary>
+          <ResourceStatCards :cards="stats" aria-label="Edge summary" />
+        </template>
+
+        <template #body>
+          <ResourceDeleteFailure v-if="deleteError" :title="`Could not delete edge ${name}`" :message="deleteError" retry-hint="Use Delete to try again." @dismiss="deleteError = ''" />
+          <div v-if="deleting" class="waiting" role="status">Requesting deletion of this edge…</div>
+
+          <div class="edge-detail__sections">
+            <ResourceSectionCard id="edge-connectivity" eyebrow="Access" title="Connectivity" description="Connect the agent and reach the edge.">
+              <template #actions>
+                <StatusBadge :status="status" :tone="tone" :connected="edge?.connected ?? null" />
+              </template>
+
+              <div v-if="edge" class="edge-connectivity-content">
+                <!-- Collapsed, so the credential is not the default read. -->
+                <details v-if="!edge.connected && edge.joinToken" class="k-resource-technical">
+                  <summary class="k-resource-technical__summary">
+                    <span class="k-resource-technical__summary-copy">
+                      <span class="k-resource-technical__summary-label">Connect the agent</span>
+                      <span class="k-resource-technical__summary-context">Show agent command</span>
+                    </span>
+                    <ChevronDown class="k-resource-technical__chevron" :size="16" aria-hidden="true" />
+                  </summary>
+                  <div class="k-resource-technical__body edge-disclosure__body">
+                    <p class="muted">This edge is waiting for its agent. Run on the target {{ info.target }}:</p>
+                    <Snippet title="railgrid-agent" label="agent command" :text="joinShown" :copy-text="joinCopied" />
+                    <p class="muted">The join token is shown masked and is in what you copy. It works once.</p>
+                    <InlineNotification
+                      v-if="config && !config.agentServer"
+                      tone="warning"
+                      announce="off"
+                      message="This installation does not say where agents connect. Replace the --server placeholder with the address of the edges add-on."
+                    />
+                  </div>
+                </details>
+                <p v-else-if="!edge.connected" class="muted">
+                  The agent of this edge is not connected. It has joined before: start it again on the target
+                  {{ info.target }} and it reconnects with what it kept. No token is needed.
+                </p>
+
+                <!-- Kubernetes: a kubeconfig that reaches the cluster through the edge. -->
+                <details v-if="kind === 'kubernetes' && edge.connected" class="k-resource-technical" open>
+                  <summary class="k-resource-technical__summary">
+                    <span class="k-resource-technical__summary-copy">
+                      <span class="k-resource-technical__summary-label">Connect to this cluster</span>
+                      <span class="k-resource-technical__summary-context">Edge kubeconfig and kubectl</span>
+                    </span>
+                    <ChevronDown class="k-resource-technical__chevron" :size="16" aria-hidden="true" />
+                  </summary>
+                  <div class="k-resource-technical__body edge-disclosure__body">
+                    <p class="muted">
+                      Download a kubeconfig for this edge and use kubectl through its tunnel. It signs in as you, the
+                      way this workspace's kubeconfig does, and reaches the cluster as the edge's agent.
+                    </p>
+                    <div class="edge-connect-actions">
+                      <button type="button" class="k-btn k-btn--ghost" :disabled="kubeconfigBusy || deleting" @click="downloadKubeconfig">
+                        <component :is="kubeconfigBusy ? Loader2 : Download" :size="14" :class="{ 'k-spin': kubeconfigBusy }" aria-hidden="true" />
+                        {{ kubeconfigBusy ? 'Preparing…' : `Download ${kubeconfigFile}` }}
+                      </button>
+                    </div>
+                    <InlineNotification v-if="kubeconfigError" tone="error" title="Could not write the kubeconfig" :message="kubeconfigError" />
+                    <Snippet title="kubectl" label="kubectl command" :text="`kubectl --kubeconfig ${kubeconfigFile} get nodes`" />
+                  </div>
+                </details>
+
+                <!-- Linux: a shell in the browser. -->
+                <details v-if="kind === 'server' && edge.connected" class="k-resource-technical" open>
+                  <summary class="k-resource-technical__summary">
+                    <span class="k-resource-technical__summary-copy">
+                      <span class="k-resource-technical__summary-label">SSH access</span>
+                      <span class="k-resource-technical__summary-context">Terminal in the browser</span>
+                    </span>
+                    <ChevronDown class="k-resource-technical__chevron" :size="16" aria-hidden="true" />
+                  </summary>
+                  <div class="k-resource-technical__body edge-disclosure__body">
+                    <p class="muted">
+                      Open an interactive shell on this host. The session runs through the edge's tunnel and stays open
+                      in the dock at the bottom while you move around the console.
+                    </p>
+                    <div class="edge-connect-actions">
+                      <button type="button" class="k-btn k-btn--ghost" :disabled="deleting" @click="openTerminal">
+                        <TerminalSquare :size="14" aria-hidden="true" /> Open terminal
+                      </button>
+                    </div>
+                  </div>
+                </details>
+              </div>
+            </ResourceSectionCard>
+
+            <ResourceSectionCard id="edge-technical" eyebrow="Diagnostics" title="Technical details" description="Configuration, health, metadata, and the read-only object snapshot.">
+              <template #actions>
+                <button
+                  type="button"
+                  class="k-btn k-btn--ghost"
+                  :disabled="!edge"
+                  :aria-expanded="technical"
+                  aria-controls="edges-technical-content"
+                  @click="technical = !technical"
+                >
+                  {{ technical ? 'Hide technical details' : 'Show technical details' }}
+                  <component :is="technical ? ChevronUp : ChevronDown" :size="14" aria-hidden="true" />
+                </button>
+              </template>
+
+              <div v-if="edge && technical" id="edges-technical-content" class="edge-technical">
+                <div class="k-resource-technical__body">
+                  <section class="k-resource-technical__section">
+                    <h3 class="k-resource-technical__section-title">Configuration</h3>
+                    <div class="k-resource-technical__content">
+                      <dl class="k-resource-technical__definition">
+                        <div v-for="row in configuration" :key="row.label">
+                          <dt>{{ row.label }}</dt>
+                          <dd :class="{ mono: row.mono }">{{ row.value }}</dd>
+                        </div>
+                      </dl>
+                    </div>
+                  </section>
+
+                  <section class="k-resource-technical__section">
+                    <h3 class="k-resource-technical__section-title">Health data</h3>
+                    <div class="k-resource-technical__content">
+                      <ConditionsPanel :conditions="edge.conditions" empty-text="No health conditions reported yet." />
+                      <dl class="k-resource-technical__definition" style="margin-top: 12px;">
+                        <div><dt>Last heartbeat</dt><dd><ResourceTimestamp :value="edge.lastHeartbeat" label="Last heartbeat" /></dd></div>
+                        <div><dt>Edge address</dt><dd class="mono">{{ edge.url || '—' }}</dd></div>
+                      </dl>
+                    </div>
+                  </section>
+
+                  <section class="k-resource-technical__section">
+                    <h3 class="k-resource-technical__section-title">Metadata</h3>
+                    <div class="k-resource-technical__content">
+                      <dl class="k-resource-technical__definition">
+                        <div v-for="row in metadata" :key="row.label">
+                          <dt>{{ row.label }}</dt>
+                          <dd :class="{ mono: row.mono }">
+                            <ResourceTimestamp v-if="row.label === 'Created'" :value="String(row.value || '')" label="Edge created" />
+                            <template v-else>{{ row.value }}</template>
+                          </dd>
+                        </div>
+                      </dl>
+                      <template v-if="labels.length">
+                        <p class="k-resource-technical__section-title" style="margin-top: 14px;">Labels</p>
+                        <dl class="k-resource-technical__definition k-resource-technical__labels">
+                          <template v-for="([key, value]) in labels" :key="key">
+                            <dt>{{ key }}</dt>
+                            <dd class="mono">{{ value }}</dd>
+                          </template>
+                        </dl>
+                      </template>
+                    </div>
+                  </section>
+
+                  <section class="k-resource-technical__section">
+                    <h3 class="k-resource-technical__section-title">YAML / read-only object</h3>
+                    <div class="k-resource-technical__content">
+                      <p class="muted">Read-only snapshot from the latest successful object read. The join token is masked.</p>
+                      <pre class="k-resource-technical__pre">{{ yaml || 'No object snapshot available.' }}</pre>
+                    </div>
+                  </section>
+                </div>
+              </div>
+            </ResourceSectionCard>
+          </div>
+        </template>
+      </ResourcePage>
+    </div>
+  </div>
+</template>

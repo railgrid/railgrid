@@ -56,6 +56,10 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.OrganizationList":          schema_railgrid_apis_tenancy_v1alpha1_OrganizationList(ref),
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.OrganizationSpec":          schema_railgrid_apis_tenancy_v1alpha1_OrganizationSpec(ref),
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.OrganizationStatus":        schema_railgrid_apis_tenancy_v1alpha1_OrganizationStatus(ref),
+		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.Token":                     schema_railgrid_apis_tenancy_v1alpha1_Token(ref),
+		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.TokenList":                 schema_railgrid_apis_tenancy_v1alpha1_TokenList(ref),
+		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.TokenSpec":                 schema_railgrid_apis_tenancy_v1alpha1_TokenSpec(ref),
+		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.TokenStatus":               schema_railgrid_apis_tenancy_v1alpha1_TokenStatus(ref),
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.User":                      schema_railgrid_apis_tenancy_v1alpha1_User(ref),
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.UserList":                  schema_railgrid_apis_tenancy_v1alpha1_UserList(ref),
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.UserMembershipIndex":       schema_railgrid_apis_tenancy_v1alpha1_UserMembershipIndex(ref),
@@ -1220,6 +1224,155 @@ func schema_railgrid_apis_tenancy_v1alpha1_OrganizationStatus(ref common.Referen
 		},
 		Dependencies: []string{
 			v1.Condition{}.OpenAPIModelName()},
+	}
+}
+
+func schema_railgrid_apis_tenancy_v1alpha1_Token(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "Token is a long-lived credential of one workspace for a program: an MCP client, a CI job, an agent. It authenticates as a ServiceAccount of the workspace and holds the workspace's tools role: the APIs of the add-ons bound there, and what a client needs to find them. kcp scopes it to the workspace, so it works nowhere else.\n\nIt is never stored by the tenancy virtual workspace: creating one creates a ServiceAccount, its token Secret and its role binding in the workspace, deleting one removes them. The bearer itself is in the answer to the create and nowhere afterwards. metadata.name names the ServiceAccount.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref("github.com/railgrid/railgrid/apis/tenancy/v1alpha1.TokenSpec"),
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref("github.com/railgrid/railgrid/apis/tenancy/v1alpha1.TokenStatus"),
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.TokenSpec", "github.com/railgrid/railgrid/apis/tenancy/v1alpha1.TokenStatus", v1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_railgrid_apis_tenancy_v1alpha1_TokenList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "TokenList is a list of Tokens.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref("github.com/railgrid/railgrid/apis/tenancy/v1alpha1.Token"),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.Token", v1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_railgrid_apis_tenancy_v1alpha1_TokenSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "TokenSpec is what the token is for.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"description": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Description says what the token is for, for whoever lists them later.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func schema_railgrid_apis_tenancy_v1alpha1_TokenStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "TokenStatus is the observed state of a Token.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"token": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Token is the bearer. It is set in the answer to creating the Token and never again: whoever created it is the only one who ever saw it.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"identity": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Identity is the kcp username the token authenticates as.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"createdBy": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CreatedBy is the name of the User who created the token.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+			},
+		},
 	}
 }
 

@@ -70,6 +70,14 @@ type WorkspaceOps interface {
 	// RevokeChildWorkspaceAdmin takes it away again. Grants are per identity,
 	// so nobody else's access is touched. Idempotent.
 	RevokeChildWorkspaceAdmin(ctx context.Context, orgUUID, wsUUID, rbacIdentity string) error
+
+	// A team workspace's Tokens: ServiceAccounts with a long-lived token,
+	// bound to the workspace's tools role. CreateWorkspaceToken returns the
+	// bearer, which is never readable again.
+	CreateWorkspaceToken(ctx context.Context, orgUUID, wsUUID, name, description, createdBy string) (*kcp.WorkspaceToken, string, error)
+	GetWorkspaceToken(ctx context.Context, orgUUID, wsUUID, name string) (*kcp.WorkspaceToken, error)
+	ListWorkspaceTokens(ctx context.Context, orgUUID, wsUUID string) ([]kcp.WorkspaceToken, error)
+	DeleteWorkspaceToken(ctx context.Context, orgUUID, wsUUID, name string) error
 }
 
 // Manager holds what every resource needs: the client for the User,

@@ -28,8 +28,9 @@ import (
 // A verb exists twice: as a "<resource>/<verb>" entry of the APIExport, which
 // is what makes kcp forward it, and in the server's table, which is what
 // answers it. One without the other is a verb kcp forwards to a 404, or a
-// handler nothing reaches. Every entry also has to name the EndpointSlice
-// `init` writes, or kcp has nowhere to forward it.
+// handler nothing reaches. A workspace resource (mcp) is the same with no
+// slash. Every entry also has to name the EndpointSlice `init` writes, or kcp
+// has nowhere to forward it.
 func TestExportedVerbsAreTheServedVerbs(t *testing.T) {
 	export, err := apiExport()
 	if err != nil {
@@ -39,14 +40,18 @@ func TestExportedVerbsAreTheServedVerbs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var exported []string
+	var exported, exportedResources []string
 	for _, entry := range resources {
 		resource := entry.(map[string]any)
 		name, _ := resource["name"].(string)
-		if !strings.Contains(name, "/") {
+		if _, virtual, _ := unstructured.NestedMap(resource, "storage", "virtual"); !virtual {
 			continue
 		}
-		exported = append(exported, name)
+		if strings.Contains(name, "/") {
+			exported = append(exported, name)
+		} else {
+			exportedResources = append(exportedResources, name)
+		}
 		reference, _, _ := unstructured.NestedMap(resource, "storage", "virtual", "reference")
 		want := map[string]any{"apiGroup": edgesv1alpha1.GroupName, "kind": edgesv1alpha1.EndpointSliceKind, "name": serverEndpointName}
 		for key, value := range want {
@@ -66,6 +71,12 @@ func TestExportedVerbsAreTheServedVerbs(t *testing.T) {
 	sort.Strings(served)
 	if strings.Join(exported, " ") != strings.Join(served, " ") {
 		t.Fatalf("the APIExport declares\n  %v\nthe server answers\n  %v", exported, served)
+	}
+	// The same for the workspace resources: an export entry with virtual
+	// storage and no slash.
+	sort.Strings(exportedResources)
+	if got, want := strings.Join(exportedResources, " "), strings.Join(edgesvw.Resources(), " "); got != want {
+		t.Fatalf("the APIExport declares the workspace resources\n  %v\nthe server answers\n  %v", exportedResources, edgesvw.Resources())
 	}
 }
 
@@ -92,7 +103,7 @@ func TestRoutes(t *testing.T) {
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }),
 		edgesvw.New(edgesvw.Options{Conns: conns, Clusters: bound}).Handler(),
 		agents.New(agents.Options{Conns: conns, Clusters: bound}).Handler(),
-		uiHandler(fstest.MapFS{"main.js": {Data: []byte("bundle")}, "assets/a.css": {Data: []byte("css")}}),
+		uiHandler(fstest.MapFS{"main.js": {Data: []byte("bundle")}, "assets/a.css": {Data: []byte("css")}}, uiConfig{AgentServer: "https://edges.example"}),
 	)
 
 	verb := "/clusters/11tcw27t4rdtnacy/apis/" + edgesv1alpha1.GroupName + "/" + edgesv1alpha1.Version + "/linuxservers/edge-1/ssh"
@@ -105,6 +116,7 @@ func TestRoutes(t *testing.T) {
 		"/clusters/11tcw27t4rdtnacy/apis/" + edgesv1alpha1.GroupName + "/" + edgesv1alpha1.Version + "/linuxservers/../ssh": http.StatusBadRequest,
 		"/ui/main.js":      http.StatusOK,
 		"/ui/assets/a.css": http.StatusOK,
+		"/ui/config.json":  http.StatusOK,
 		// Files only: no listing, nothing outside the build.
 		"/ui/":           http.StatusNotFound,
 		"/ui/assets":     http.StatusNotFound,

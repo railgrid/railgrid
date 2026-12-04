@@ -5,26 +5,40 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import ConfirmDialog from '@portal/portalkit/ConfirmDialog.vue'
-import EdgeConnect from './EdgeConnect.vue'
-import EdgeDetail from './EdgeDetail.vue'
-import EdgeList from './EdgeList.vue'
-import { parseRoute } from './routes'
-import type { EdgesContext } from './types'
+import Detail from './Detail.vue'
+import EdgeCollection from './EdgeCollection.vue'
+import { edgePath, parseRoute } from './routes'
+import type { EdgeKind, EdgesContext } from './types'
+import Wizard from './Wizard.vue'
 
 const props = defineProps<{ ctx: EdgesContext }>()
 const route = computed(() => parseRoute(props.ctx.subPath))
+
+function created(name: string, kind: EdgeKind) {
+  props.ctx.navigate(edgePath(kind, name), { replace: true })
+}
 </script>
 
 <template>
   <!-- A page is for one workspace: another workspace starts it afresh. -->
-  <div :key="ctx.cluster" class="edges">
-    <EdgeList v-if="route.page === 'list'" :ctx="ctx" />
-    <EdgeConnect v-else-if="route.page === 'connect'" :ctx="ctx" />
-    <EdgeDetail v-else-if="route.page === 'edge'" :key="`${route.kind}/${route.name}`" :ctx="ctx" :kind="route.kind" :name="route.name" />
-    <div v-else class="edges-missing">
-      <h1>There is no such page</h1>
+  <div :key="ctx.cluster" class="edges-app">
+    <Wizard v-if="route.page === 'connect'" :ctx="ctx" @cancel="ctx.navigate('', { replace: true })" @created="created" />
+    <Detail
+      v-else-if="route.page === 'edge'"
+      :key="`${route.kind}/${route.name}`"
+      :ctx="ctx"
+      :kind="route.kind"
+      :name="route.name"
+    />
+    <div v-else-if="route.page === 'unknown'" class="waiting">
+      There is no such page.
       <a class="k-btn k-btn--ghost" :href="ctx.basePath" @click.prevent="ctx.navigate('')">Back to edges</a>
     </div>
+    <!-- The collection stays alive behind a detail or the wizard, so its
+         search, filters and page come back as they were. -->
+    <KeepAlive>
+      <EdgeCollection v-if="route.page === 'list'" :ctx="ctx" />
+    </KeepAlive>
     <!-- The kit's confirm dialog renders the state of this bundle's copy. -->
     <ConfirmDialog />
   </div>

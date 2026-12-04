@@ -319,6 +319,17 @@ func (c *caller) tenancy(t *testing.T, scope string) tenancyclient.TenantsV1alph
 
 // workspaces is the workspaces of one organization. Workspace is served only
 // by the virtual workspace and has no generated client.
+// tokens is the Tokens of one workspace, "<organization>:<workspace>". Token
+// is served only by the virtual workspace and has no generated client.
+func (c *caller) tokens(t *testing.T, scope string) dynamic.ResourceInterface {
+	t.Helper()
+	client, err := dynamic.NewForConfig(c.config(tenancyPath(scope)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client.Resource(tenancyv1alpha1.SchemeGroupVersion.WithResource("tokens"))
+}
+
 func (c *caller) workspaces(t *testing.T, org string) dynamic.ResourceInterface {
 	t.Helper()
 	client, err := dynamic.NewForConfig(c.config(tenancyPath(org)))

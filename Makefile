@@ -3,7 +3,7 @@ SHELL := /bin/bash
 .PHONY: all build build-hub build-hub-portal build-portal dev-portal test test-portal e2e lint fix-lint vet \
 	boilerplate verify-boilerplate codegen verify-codegen verify tools certs clean \
 	docker-build-dex run-dex run-kcp run-hub run-hub-oidc run-hub-external docker-build-hub ldflags \
-	build-edges build-edges-portal build-agent docker-build-edges edges-init edges-dev-init run-edges
+	build-cli build-edges build-edges-portal build-agent docker-build-edges edges-init edges-dev-init run-edges
 
 # Single module, no Go workspace. Pinned off so a go.work in a parent
 # directory (e.g. when this checkout is a nested git worktree) is not picked up.
@@ -57,7 +57,7 @@ all: build
 
 # --- Build ---
 
-build: build-hub build-edges build-agent ## Build all binaries
+build: build-hub build-cli build-edges build-agent ## Build all binaries
 
 build-hub: ## Build the hub (no portal embedded; use --portal-dev-url or build-hub-portal)
 	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-hub ./cmd/railgrid-hub/
@@ -114,8 +114,8 @@ test-portal: ## Run portal unit tests
 E2E_TIMEOUT ?= 20m
 E2E_FLAGS ?=
 
-e2e: build-hub build-edges build-agent ## Run the end-to-end suite against the hub binary (embedded kcp)
-	RAILGRID_HUB_BIN=$(abspath $(BINDIR))/railgrid-hub RAILGRID_EDGES_BIN=$(abspath $(BINDIR))/railgrid-edges RAILGRID_AGENT_BIN=$(abspath $(BINDIR))/railgrid-agent go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_TIMEOUT) $(E2E_FLAGS) ./test/e2e/...
+e2e: build-hub build-cli build-edges build-agent ## Run the end-to-end suite against the hub binary (embedded kcp)
+	RAILGRID_HUB_BIN=$(abspath $(BINDIR))/railgrid-hub RAILGRID_EDGES_BIN=$(abspath $(BINDIR))/railgrid-edges RAILGRID_AGENT_BIN=$(abspath $(BINDIR))/railgrid-agent RAILGRID_CLI_BIN=$(abspath $(BINDIR))/railgrid go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_TIMEOUT) $(E2E_FLAGS) ./test/e2e/...
 
 lint: $(GOLANGCI_LINT) ## Run golangci-lint
 	$(GOLANGCI_LINT) run ./...
@@ -220,9 +220,12 @@ run-hub-external: build-hub certs ## Hub against an external kcp + OIDC (needs `
 docker-build-dex: ## Build the Dex image with the Railgrid login pages
 	docker build -t $(DEX_IMAGE) hack/dex
 
-run-dex: certs docker-build-dex ## Run the dev Dex OIDC server in Docker (admin@example.com / password)
+run-dex: certs docker-build-dex ## Run the dev Dex OIDC server in Docker (admin@example.com / password); its keys and tokens are kept in $(KCP_DATA_DIR)/dex
 	@docker rm -f railgrid-dex >/dev/null 2>&1 || true
+	@mkdir -p $(KCP_DATA_DIR)/dex
 	docker run --rm --name railgrid-dex -p 5554:5554 -w /work \
+		--user $(shell id -u):$(shell id -g) \
+		-v $(abspath $(KCP_DATA_DIR))/dex:/work/data \
 		-v $(CURDIR)/certs:/work/certs:ro \
 		-v $(CURDIR)/hack/dev/dex-config.yaml:/work/dex-config.yaml:ro \
 		$(DEX_IMAGE) dex serve /work/dex-config.yaml
@@ -272,7 +275,16 @@ edges-dev-init: build-edges ## Dev loop: install the edges core add-on as kcp's 
 	DEV_URL=$(DEV_URL) hack/dev/addon.sh bind edges
 
 run-edges: build-edges ## Run the edges add-on server with the kubeconfig edges-init wrote
-	RAILGRID_PROVIDER_KUBECONFIG=$(EDGES_KUBECONFIG) RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) $(BINDIR)/railgrid-edges serve
+	RAILGRID_PROVIDER_KUBECONFIG=$(EDGES_KUBECONFIG) RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) RAILGRID_EDGES_AGENT_URL=$(EDGES_URL) $(BINDIR)/railgrid-edges serve
+
+build-cli: ## Build the railgrid command line
+	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid ./cmd/railgrid/
+
+# TOKEN signs in with a static token instead of the browser, for a hub
+# started with `make run-hub`: make dev-login TOKEN=$(STATIC_AUTH_TOKEN)
+.PHONY: dev-login
+dev-login: build-cli ## Dev loop: sign the railgrid command line in to the dev stack (browser; TOKEN=<token> for a static-token hub)
+	$(BINDIR)/railgrid login --server=$(DEV_URL) --insecure-skip-tls-verify $(if $(TOKEN),--token=$(TOKEN))
 
 build-agent: ## Build the edge agent (what runs on an edge and dials the edges add-on)
 	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-agent ./pkg/addons/edges/cmd/agent/

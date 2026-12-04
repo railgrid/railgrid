@@ -49,6 +49,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&UserMembershipIndexList{},
 		&Workspace{},
 		&WorkspaceList{},
+		&Token{},
+		&TokenList{},
 	)
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
 	return nil

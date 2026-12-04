@@ -16,13 +16,15 @@ limitations under the License.
 
 package v1alpha1
 
-// Custom subresource kinds: one per verb of the API.
+// Virtual kinds: one per verb of the API, and one for the workspace's MCP
+// endpoint.
 //
 // A verb is served by the add-on's own server; kcp forwards it as the
 // APIExport entry "<resource>/<verb>", to the address in the add-on's
 // EndpointSlice. Every such entry has to name an APIResourceSchema whose name
 // ends in ".<verb>.<group>". These types are that schema. Nothing is stored
-// under them.
+// under them. The "mcp" resource is forwarded the same way, as a resource of
+// the workspace rather than of one object.
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -48,7 +50,9 @@ type K8sRequest struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
-// McpRequest is the payload of the "mcp" custom subresource on kubernetesclusters, services.
+// McpRequest is the payload of the "mcp" resource: the workspace's MCP
+// endpoint, which serves the tools of every edge in it. Unlike the other kinds
+// here it is a resource of the workspace, not a subresource of an edge.
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:storageversion

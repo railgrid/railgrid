@@ -26,6 +26,12 @@ export const routes = [
     component: () => import('@/pages/WorkspaceOverviewPage.vue'),
   },
   {
+    // The workspace's MCP endpoint: how to connect, its tokens, its tools.
+    path: WORKSPACE_ROUTE + '/mcp',
+    name: 'mcp',
+    component: () => import('@/pages/MCPAccessPage.vue'),
+  },
+  {
     // An add-on's pages. Everything after the add-on's name is its own.
     path: WORKSPACE_ROUTE + '/addons/:addon([a-z0-9-]+)/:subPath(.*)*',
     name: 'addon',

@@ -2,10 +2,13 @@
 // without the page doing anything (an agent connects, a tunnel drops), so
 // the page asks again every few seconds while it is visible.
 
-import { onBeforeUnmount, onMounted, ref, type Ref } from 'vue'
+import { onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, type Ref } from 'vue'
 import { isStale } from './api'
 
-const REFRESH_MS = 5_000
+// Something still settling (an agent about to connect) is asked about
+// sooner than something that has.
+const FAST_MS = 3_000
+const STABLE_MS = 10_000
 
 export interface Polled<T> {
   value: Ref<T | undefined>
@@ -18,14 +21,16 @@ export interface Polled<T> {
   refresh: () => Promise<void>
 }
 
-export function usePolled<T>(read: () => Promise<T>): Polled<T> {
+// settled says whether what was read is expected to stay as it is.
+export function usePolled<T>(read: () => Promise<T>, settled: (value: T) => boolean = () => true): Polled<T> {
   const value = ref<T>() as Ref<T | undefined>
   const loaded = ref(false)
   const loading = ref(false)
   const foreground = ref(true)
   const error = ref('')
   let generation = 0
-  let timer: ReturnType<typeof setInterval> | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let active = false
 
   async function run(asked: boolean) {
     const revision = ++generation
@@ -41,20 +46,43 @@ export function usePolled<T>(read: () => Promise<T>): Polled<T> {
       if (revision !== generation || isStale(e)) return
       error.value = e instanceof Error ? e.message : 'The request failed.'
     } finally {
-      if (revision === generation) loading.value = false
+      if (revision === generation) {
+        loading.value = false
+        schedule()
+      }
     }
   }
 
-  onMounted(() => {
-    void run(true)
-    timer = setInterval(() => {
-      if (document.visibilityState === 'visible' && !loading.value) void run(false)
-    }, REFRESH_MS)
-  })
-  onBeforeUnmount(() => {
+  function schedule() {
+    clearTimeout(timer)
+    if (!active) return
+    const quiet = loaded.value && !error.value && value.value !== undefined && settled(value.value)
+    timer = setTimeout(() => {
+      if (document.visibilityState === 'visible') void run(false)
+      else schedule()
+    }, quiet ? STABLE_MS : FAST_MS)
+  }
+
+  function stop() {
+    active = false
     generation++
-    clearInterval(timer)
+    clearTimeout(timer)
+    loading.value = false
+  }
+
+  onMounted(() => {
+    active = true
+    void run(true)
   })
+  // Kept alive behind another page, it stops asking; back in front, it asks
+  // at once and keeps what it showed meanwhile.
+  onDeactivated(stop)
+  onActivated(() => {
+    if (active) return
+    active = true
+    void run(!loaded.value)
+  })
+  onBeforeUnmount(stop)
 
   return { value, loaded, loading, foreground, error, refresh: () => run(true) }
 }

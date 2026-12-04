@@ -38,6 +38,9 @@ rm -rf "${REPO_ROOT}/config/crds"
 # onto the kcp Workspace underneath. It is never stored, so it must not become
 # an APIResourceSchema in the export.
 rm -f "${REPO_ROOT}/config/crds/tenants.railgrid.ai_workspaces.yaml"
+# Token likewise: it is a ServiceAccount, its token Secret and its binding in
+# the workspace, served through the tenancy virtual workspace.
+rm -f "${REPO_ROOT}/config/crds/tenants.railgrid.ai_tokens.yaml"
 # AddonBinding likewise: the extensions virtual workspace maps it onto the kcp
 # APIBinding in the workspace.
 rm -f "${REPO_ROOT}/config/crds/extensions.railgrid.ai_addonbindings.yaml"

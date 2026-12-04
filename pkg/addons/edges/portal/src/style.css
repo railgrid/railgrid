@@ -1,62 +1,264 @@
 /*
- * The edges element's own styles. main.ts adds them to the document as one
- * <style>. The element renders in the light DOM, so the console's tokens and
- * its shared recipes (.k-card, .k-btn, .k-table, .k-badge, .k-input,
- * .k-eyebrow) apply; what is here is only the layout particular to edges.
- * Every selector starts at railgrid-addon-edges, so nothing leaks out, and
- * colour comes only from the console's tokens, so both themes work.
+ * The edges add-on's element styles. Imported as a string by main.ts and injected
+ * as one <style> tag in the host document. The element renders in LIGHT DOM so
+ * the portal's CSS custom properties cascade in; every selector is namespaced
+ * under railgrid-addon-edges so these styles cannot leak into the portal.
+ *
+ * STYLING CONTRACT — keep this in lock-step with the host portal:
+ *   - Colour ONLY through the portal's semantic tokens: var(--color-surface*),
+ *     var(--color-border-*), var(--color-accent*), var(--color-text-*),
+ *     var(--color-success|warning|danger*). NEVER hardcode hex values — raw
+ *     colours don't adapt to the light/dark theme and drift from the portal.
+ *   - For an accent/state-tinted border or fill, mix a token with transparent
+ *     via color-mix() (mirrors the portal's `border-accent/30` utilities).
+ *   - PREFER the shared recipe classes served by the host for cards, tables,
+ *     badges, buttons and inputs: .k-card, .k-table, .k-badge (+ --success/
+ *     --warning/--danger/--muted), .k-btn (+ --primary/--ghost/--danger),
+ *     .k-input, .k-eyebrow, .k-kpi. They live in portal/src/assets/railgrid-ui.css
+ *     and reach this element through the light DOM, so use them instead of
+ *     re-deriving the styling here; local rules should cover only
+ *     edges-specific layout. Recipe shapes: cards/tables = 6px radius,
+ *     controls = 4px, badges = square 3px mono tags, table headers =
+ *     10px/600 uppercase muted, rows = 13px. Only primary buttons, input
+ *     focus and active nav glow (--color-accent-glow) — nothing else.
  */
-railgrid-addon-edges { display: block; color: var(--color-text-primary); }
-railgrid-addon-edges .edges { display: flex; flex-direction: column; gap: 16px; font-size: 13px; }
 
+railgrid-addon-edges {
+  display: block;
+  font-family: inherit;
+  color: var(--color-text-primary, #e9e9f2);
+}
+
+railgrid-addon-edges .edges-app { display: flex; flex-direction: column; gap: 16px; font-size: 13px; }
+
+/* ── Header ── */
 railgrid-addon-edges .edges-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 railgrid-addon-edges .edges-header > :first-child { flex: 1 1 auto; min-width: 0; }
-railgrid-addon-edges .edges-header h1 { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0; font-size: 18px; font-weight: 600; overflow-wrap: anywhere; }
-railgrid-addon-edges .edges-header p { margin: 4px 0 0; font-size: 12px; color: var(--color-text-secondary); }
-railgrid-addon-edges .edges-actions { display: flex; flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-
-railgrid-addon-edges .edges-back { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; font-size: 12px; color: var(--color-text-secondary); text-decoration: none; }
-railgrid-addon-edges .edges-back:hover { color: var(--color-text-primary); }
-railgrid-addon-edges .edges-back:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 3px; }
-
-railgrid-addon-edges .edges-mono { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; color: var(--color-text-secondary); }
-railgrid-addon-edges .edges-help { margin: 0; font-size: 12px; color: var(--color-text-secondary); }
-railgrid-addon-edges .edges-help.is-error { color: var(--color-danger); }
-
-railgrid-addon-edges .edges-missing { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 32px 0; }
-railgrid-addon-edges .edges-missing h1 { margin: 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
-railgrid-addon-edges .edges-missing p { margin: 0; font-size: 12px; color: var(--color-text-secondary); }
-
-/* Sections of the detail page */
-railgrid-addon-edges .edges-section { display: flex; flex-direction: column; gap: 12px; padding: 16px; }
-railgrid-addon-edges .edges-section h2 { margin: 0; font-size: 13px; font-weight: 600; }
-railgrid-addon-edges .edges-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 14px 24px; margin: 0; }
-railgrid-addon-edges .edges-facts > div { min-width: 0; }
-railgrid-addon-edges .edges-facts__wide { grid-column: 1 / -1; }
-railgrid-addon-edges .edges-facts dd { margin: 4px 0 0; min-width: 0; overflow-wrap: anywhere; }
-railgrid-addon-edges .edges-conditions { width: 100%; }
-/* A condition's name is data, not a column heading. */
-railgrid-addon-edges .edges-conditions th.edges-condition { font: inherit; font-weight: 600; letter-spacing: normal; text-transform: none; text-align: left; white-space: nowrap; color: var(--color-text-primary); }
-railgrid-addon-edges .edges-section:has(.edges-conditions) { overflow-x: auto; }
-
-/* The connect form */
-railgrid-addon-edges .edges-form { display: flex; flex-direction: column; gap: 20px; max-width: 640px; padding: 20px; }
-railgrid-addon-edges .edges-kinds { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 0; padding: 0; border: 0; min-width: 0; }
-railgrid-addon-edges .edges-kinds legend { grid-column: 1 / -1; margin-bottom: 8px; padding: 0; }
-railgrid-addon-edges .edges-kind { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid var(--color-border-default); border-radius: 6px; cursor: pointer; color: var(--color-text-secondary); }
-railgrid-addon-edges .edges-kind input { position: absolute; opacity: 0; pointer-events: none; }
-railgrid-addon-edges .edges-kind span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-railgrid-addon-edges .edges-kind strong { font-size: 13px; font-weight: 600; color: var(--color-text-primary); }
-railgrid-addon-edges .edges-kind small { font-size: 12px; }
-railgrid-addon-edges .edges-kind:hover { border-color: var(--color-border-strong, var(--color-text-muted)); }
-railgrid-addon-edges .edges-kind.is-selected { border-color: var(--color-accent); background: var(--color-accent-subtle); color: var(--color-text-primary); }
-railgrid-addon-edges .edges-kind:has(input:focus-visible) { outline: 2px solid var(--color-accent); outline-offset: 2px; }
-railgrid-addon-edges .edges-field { display: flex; flex-direction: column; gap: 6px; }
-railgrid-addon-edges .edges-field .k-input { width: 100%; }
-railgrid-addon-edges .edges-form-actions { display: flex; justify-content: flex-end; gap: 8px; }
+railgrid-addon-edges .edges-header > :first-child > div { min-width: 0; }
+railgrid-addon-edges .edges-header h1 { font-size: 18px; font-weight: 600; margin: 0; color: var(--color-text-primary, #e9e9f2); }
+railgrid-addon-edges .edges-header p { margin: 4px 0 0; color: var(--color-text-secondary, #8a8ca6); font-size: 12px; }
+railgrid-addon-edges .edges-header h1, railgrid-addon-edges .edges-header p { overflow-wrap: anywhere; }
+railgrid-addon-edges .header-actions { display: flex; flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+railgrid-addon-edges .header-actions button { flex: 0 0 auto; white-space: nowrap; }
 
 @media (max-width: 720px) {
-  railgrid-addon-edges .edges-header { flex-direction: column; align-items: stretch; }
-  railgrid-addon-edges .edges-actions { justify-content: flex-start; }
-  railgrid-addon-edges .edges-form-actions { flex-direction: column-reverse; align-items: stretch; }
+  railgrid-addon-edges .edges-header { align-items: stretch; flex-direction: column; }
+  railgrid-addon-edges .header-actions { justify-content: flex-start; width: 100%; }
+  railgrid-addon-edges .wiz-actions { align-items: stretch; flex-direction: column-reverse; }
 }
+
+/* ── Inputs & labels ── */
+railgrid-addon-edges .lbl { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .15em; color: var(--color-text-muted, #5d5f78); }
+/* Labelled form field: label stacked above its control with a small gap. */
+railgrid-addon-edges .fld { display: flex; min-width: 0; flex-direction: column; gap: 5px; }
+railgrid-addon-edges .fld > .lbl,
+railgrid-addon-edges .wiz label.lbl,
+railgrid-addon-edges fieldset > legend.lbl,
+railgrid-addon-edges label > .lbl {
+  color: var(--color-text-secondary, #8a8ca6);
+  font-size: 11px;
+  letter-spacing: normal;
+  text-transform: none;
+}
+railgrid-addon-edges .fld > input,
+railgrid-addon-edges .fld > select,
+railgrid-addon-edges .fld > textarea { min-width: 0; }
+railgrid-addon-edges .fld > span { overflow-wrap: anywhere; }
+railgrid-addon-edges .field-error { color: var(--color-danger, #ff5d5d); font-size: 11px; }
+/* Persistent help text under a form control (swapped for .field-error while invalid). */
+
+/* ── Cards ── */
+railgrid-addon-edges .wiz-card { padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+railgrid-addon-edges .wiz-card.center { align-items: center; text-align: center; }
+railgrid-addon-edges .wiz-card h3 { margin: 0; font-size: 14px; font-weight: 600; color: var(--color-text-primary, #e9e9f2); }
+
+/* ── Wizard ── */
+railgrid-addon-edges .wiz { margin: 0; }
+railgrid-addon-edges .wiz-steps { margin: 16px 0; }
+railgrid-addon-edges .wiz-actions { display: flex; justify-content: flex-end; gap: 10px; }
+
+/* ── Type picker (radio cards) ── */
+railgrid-addon-edges .types { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+railgrid-addon-edges .types legend { grid-column: 1 / -1; margin: 0; padding: 0; }
+railgrid-addon-edges .type { display: flex; min-width: 0; align-items: center; gap: 8px; padding: 12px; border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07)); border-radius: 6px; background: var(--color-surface-overlay, #171927); color: var(--color-text-primary, #e9e9f2); cursor: pointer; text-align: left; transition: border-color .15s, background .15s; }
+railgrid-addon-edges .type:hover { border-color: color-mix(in srgb, var(--color-accent, #8b6bff) 30%, transparent); }
+railgrid-addon-edges .type.sel { border-color: var(--color-accent, #8b6bff); background: var(--color-accent-subtle, rgba(139, 107, 255, 0.14)); }
+railgrid-addon-edges .type:focus-within { outline: 2px solid var(--color-accent, #8b6bff); outline-offset: 2px; }
+railgrid-addon-edges .type-radio { flex: 0 0 auto; accent-color: var(--color-accent, #8b6bff); }
+railgrid-addon-edges .type > span { min-width: 0; }
+railgrid-addon-edges .type b { display: block; font-size: 12px; font-weight: 600; }
+railgrid-addon-edges .type small { color: var(--color-text-secondary, #8a8ca6); font-size: 10px; }
+
+/* ── Code snippets ── */
+railgrid-addon-edges .snippet { display: flex; min-width: 0; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07)); border-radius: 4px; background: var(--color-surface-overlay, #171927); box-shadow: none; }
+railgrid-addon-edges .snippet-head { display: flex; min-width: 0; justify-content: space-between; align-items: center; gap: 8px; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .12em; color: var(--color-text-muted, #5d5f78); }
+railgrid-addon-edges .snippet-head > span { min-width: 0; overflow-wrap: anywhere; }
+railgrid-addon-edges .snippet pre { min-width: 0; margin: 0; overflow-x: auto; background: var(--color-surface, #0a0b12); border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07)); border-radius: 4px; padding: 12px; font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace); font-size: 11px; line-height: 1.6; color: var(--color-text-secondary, #8a8ca6); }
+railgrid-addon-edges .snippet-copy { flex: 0 0 auto; }
+railgrid-addon-edges .wiz-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ── Banners / callouts ── */
+railgrid-addon-edges .waiting { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--color-accent, #8b6bff) 20%, transparent); background: var(--color-accent-subtle, rgba(139, 107, 255, 0.14)); border-radius: 6px; color: var(--color-text-secondary, #8a8ca6); }
+
+/* ── Misc text ── */
+railgrid-addon-edges .row { display: flex; align-items: center; gap: 8px; }
+railgrid-addon-edges .mono { font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace); }
+railgrid-addon-edges .muted { color: var(--color-text-secondary, #8a8ca6); }
+
+/* ── Empty / loading states ── */
+
+/* ── Table (mirrors portal ResourceTable card) ── */
+
+/* ── Tags & status badges (square mono tags, mirror portal .k-badge) ── */
+
+/* ── Detail view ── */
+
+/* Expanded Workloads row: per-edge status as a flat list (no table-in-table). */
+
+/* Target-namespace line above the per-edge status list in an expanded workload row. */
+
+
+railgrid-addon-edges .muted.small { font-size: 11px; margin-top: 6px; }
+
+/* --- Marketplace (Workloads page) --------------------------------------- */
+
+/* ── Resource detail composition ──────────────────────────────────────────
+ * One back link and one resource header are followed by stacked bordered
+ * cards. The disclosure controls below are intentionally local so provider
+ * actions and edge-specific content remain independent from ResourcePage. */
+railgrid-addon-edges .edge-detail {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 16px;
+}
+railgrid-addon-edges .edge-detail__resource {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+}
+railgrid-addon-edges .edge-detail__provider-mark {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  inset-inline-start: 0;
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
+  border-radius: 6px;
+  background: var(--color-surface-raised, #111320);
+  color: var(--color-text-secondary, #8a8ca6);
+}
+railgrid-addon-edges .edge-detail__resource > section > header {
+  padding-inline-start: 52px;
+}
+railgrid-addon-edges .edge-detail__resource > section > header > div:first-child > div {
+  align-items: center;
+  gap: 7px;
+}
+railgrid-addon-edges .edge-header__separator { color: var(--color-text-muted, #5d5f78); }
+railgrid-addon-edges .edge-detail__actions {
+  display: inline-flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+railgrid-addon-edges .edge-detail .sr-only,
+railgrid-addon-edges .edge-detail__sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+railgrid-addon-edges .edge-detail__sections {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 14px;
+}
+railgrid-addon-edges .edge-connectivity-content,
+railgrid-addon-edges .edge-technical {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 12px;
+}
+railgrid-addon-edges .edge-disclosure__body {
+  gap: 10px;
+  padding: 14px;
+}
+railgrid-addon-edges .edge-disclosure__body > p { margin: 0; font-size: 12px; }
+railgrid-addon-edges .edge-technical > div {
+  gap: 0;
+  border-top: 0;
+  padding: 0;
+}
+railgrid-addon-edges .edge-technical > div > section {
+  border-top: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
+  padding: 18px 0;
+}
+railgrid-addon-edges .edge-technical > div > section:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+railgrid-addon-edges .edge-detail,
+railgrid-addon-edges .edge-detail *,
+railgrid-addon-edges .edge-detail *::before,
+railgrid-addon-edges .edge-detail *::after,
+railgrid-addon-edges .edge-connectivity-content,
+railgrid-addon-edges .edge-technical,
+railgrid-addon-edges .edge-detail input,
+railgrid-addon-edges .edge-detail select,
+railgrid-addon-edges .edge-detail textarea,
+railgrid-addon-edges .edge-detail dl,
+railgrid-addon-edges .edge-technical pre {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+}
+railgrid-addon-edges .edge-detail textarea,
+railgrid-addon-edges .edge-technical pre {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+railgrid-addon-edges .edge-technical pre { overflow: auto; }
+
+@media (max-width: 520px) {
+  railgrid-addon-edges .edge-detail__provider-mark { width: 32px; height: 32px; }
+  railgrid-addon-edges .edge-detail__resource > section > header { padding-inline-start: 44px; }
+  railgrid-addon-edges .edge-detail__actions { width: 100%; justify-content: flex-start; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  railgrid-addon-edges *,
+  railgrid-addon-edges *::before,
+  railgrid-addon-edges *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+/* A copy that failed, or just succeeded, said next to the command. */
+railgrid-addon-edges .edge-copy-feedback { margin: 6px 0 0; font-size: 11px; color: var(--color-text-secondary); }
+railgrid-addon-edges .edge-copy-feedback--error { color: var(--color-danger); }
+railgrid-addon-edges .edge-connect-actions { display: flex; flex-wrap: wrap; gap: 8px; }

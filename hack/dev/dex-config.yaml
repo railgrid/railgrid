@@ -1,9 +1,13 @@
 issuer: https://localhost:5554/dex
 
-# In memory: signing keys and refresh tokens do not survive a Dex restart, so
-# a restart signs everyone out.
+# On disk, in the dev state directory (`make run-dex` mounts .kcp/dex here as
+# data/): signing keys and refresh tokens survive a Dex restart, so a restart
+# signs nobody out and a cached kubectl token stays valid. Removing .kcp
+# starts kcp and Dex over together.
 storage:
-  type: memory
+  type: sqlite3
+  config:
+    file: data/dex.db
 
 web:
   https: 0.0.0.0:5554

@@ -6,6 +6,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useTenantStore } from '@/stores/tenant'
 import { useAddonsStore } from '@/stores/addons'
+import { useTerminalSessionsStore } from '@/stores/terminalSessions'
 import { useSidebarExpansion } from '@/composables/useSidebarExpansion'
 import { useNavigationDock } from '@/composables/useNavigationDock'
 import { normalizeNavFilterQuery, shouldHandleQuickSearchShortcut } from '@/composables/navFilter'
@@ -119,6 +120,14 @@ watch(
 
 onUnmounted(() => {
   clearWorkspaceTransitionTimer()
+})
+
+// The terminal dock sits over the bottom of the page; the page ends above it.
+const terminalStore = useTerminalSessionsStore()
+const mainStyle = computed(() => {
+  if (!terminalStore.isVisible || terminalStore.sessions.length === 0 || terminalStore.panelState.isFullscreen) return undefined
+  const height = terminalStore.panelState.isMinimized ? 40 : terminalStore.panelState.height
+  return { paddingBottom: `${height + 16}px` }
 })
 
 const mainClass = computed(() => [
@@ -741,6 +750,7 @@ const contextStatus = computed<ContextStatus>(() => {
     <main
       class="railgrid-shell-main"
       :class="mainClass"
+      :style="mainStyle"
     >
       <!--
         Keying the slot on auth.clusterName forces the active page to

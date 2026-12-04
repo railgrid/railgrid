@@ -30,18 +30,28 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/gorilla/websocket"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/crypto/ssh"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
 )
 
 const (
+	// cliBinaryEnv names the railgrid command line binary under test.
+	cliBinaryEnv     = "RAILGRID_CLI_BIN"
+	defaultCLIBinary = "../../bin/railgrid"
+
 	// agentBinaryEnv names the edge agent binary under test.
 	agentBinaryEnv     = "RAILGRID_AGENT_BIN"
 	defaultAgentBinary = "../../bin/railgrid-agent"
@@ -137,6 +147,40 @@ func edgeAgents(t *testing.T, server string, owner, stranger *caller, cluster, j
 	if code, _ := get(stranger, kube+"/version"); code != http.StatusForbidden && code != http.StatusNotFound {
 		t.Fatalf("another organization through this one's edge: got %d, want 403 or 404", code)
 	}
+
+	// The workspace's MCP endpoint drives the same cluster with the kube
+	// tools, down the same tunnel: with one connected cluster they need no
+	// cluster parameter.
+	mcpSession, err := mcpConnect(ctx, owner, "/clusters/"+cluster+"/apis/edges.railgrid.ai/v1alpha1/mcp")
+	if err != nil {
+		t.Fatalf("connecting to the workspace's MCP endpoint: %v", err)
+	}
+	defer mcpSession.Close() //nolint:errcheck
+	if tools := mcpTools(t, mcpSession); !slices.Contains(tools, "namespaces_list") {
+		t.Fatalf("the workspace's MCP tools are %v, want the kube tools of the connected cluster", tools)
+	}
+	namespaces, err := mcpSession.CallTool(ctx, &mcp.CallToolParams{Name: "namespaces_list"})
+	if err != nil || namespaces.IsError {
+		t.Fatalf("namespaces_list through the edge: %v %s", err, mcpText(namespaces))
+	}
+	if text := mcpText(namespaces); !strings.Contains(text, "default") {
+		t.Fatalf("namespaces_list through the edge = %s, want the default namespace", text)
+	}
+	if s, err := mcpConnect(ctx, stranger, "/clusters/"+cluster+"/apis/edges.railgrid.ai/v1alpha1/mcp"); err == nil {
+		_ = s.Close()
+		t.Fatal("another organization connected to this one's MCP endpoint")
+	}
+	// And through the hub's endpoint for the workspace, under the add-on's
+	// name, as the caller all the way down.
+	aggregate, err := mcpConnect(ctx, owner, "/services/mcp/clusters/"+cluster+"/mcp")
+	if err != nil {
+		t.Fatalf("connecting to the hub's MCP endpoint: %v", err)
+	}
+	defer aggregate.Close() //nolint:errcheck
+	namespaces, err = aggregate.CallTool(ctx, &mcp.CallToolParams{Name: "edges__namespaces_list"})
+	if err != nil || namespaces.IsError || !strings.Contains(mcpText(namespaces), "default") {
+		t.Fatalf("edges__namespaces_list through the hub: %v %s", err, mcpText(namespaces))
+	}
 	edges := owner.cluster(t, cluster).Resource(kubernetesClustersGVR)
 	wait(t, "the edge to say it is connected, and by what", func(ctx context.Context) (bool, error) {
 		edge, err := edges.Get(ctx, "demo", metav1.GetOptions{})
@@ -218,6 +262,120 @@ func edgeAgents(t *testing.T, server string, owner, stranger *caller, cluster, j
 	})
 	if _, resp, err := dialer.DialContext(ctx, sshURL, http.Header{"Authorization": {"Bearer " + stranger.token}}); err == nil || resp == nil || (resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusNotFound) {
 		t.Fatalf("another organization opening an SSH session on this one's server: %v", err)
+	}
+
+	// The same two edges, from the command line.
+	t.Run("cli", func(t *testing.T) { commandLine(t, owner, stranger, cluster) })
+}
+
+// railgridCLI is the railgrid binary signed in as one caller, with a
+// kubeconfig and a state directory of its own.
+type railgridCLI struct {
+	t          *testing.T
+	binary     string
+	kubeconfig string
+	home       string
+}
+
+func signInCLI(t *testing.T, who *caller) *railgridCLI {
+	t.Helper()
+	binary := os.Getenv(cliBinaryEnv)
+	if binary == "" {
+		binary = defaultCLIBinary
+	}
+	binary, err := filepath.Abs(binary)
+	if err == nil {
+		_, err = os.Stat(binary)
+	}
+	if err != nil {
+		t.Fatalf("no railgrid binary (%v). Run `make e2e`, or build it and set %s.", err, cliBinaryEnv)
+	}
+	dir := t.TempDir()
+	cli := &railgridCLI{t: t, binary: binary, kubeconfig: filepath.Join(dir, "kubeconfig"), home: filepath.Join(dir, "home")}
+	if out, err := cli.run("login", "--server", hub.url, "--token", who.token, "--insecure-skip-tls-verify"); err != nil {
+		t.Fatalf("railgrid login: %v\n%s", err, out)
+	}
+	return cli
+}
+
+func (c *railgridCLI) run(args ...string) (string, error) {
+	// The flag goes first: after a "--" it would be part of a remote command.
+	cmd := exec.CommandContext(c.t.Context(), c.binary, append([]string{"--kubeconfig", c.kubeconfig}, args...)...)
+	// And nothing of the developer's own session is in reach.
+	cmd.Env = append(os.Environ(), "RAILGRID_HOME="+c.home, "RAILGRID_NO_BROWSER=1", "KUBECONFIG="+c.kubeconfig, "HOME="+filepath.Dir(c.kubeconfig))
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// kubectl is what kubectl would talk to: the kubeconfig's current context.
+func (c *railgridCLI) kubectl() (config *rest.Config, context string) {
+	c.t.Helper()
+	loader := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(&clientcmd.ClientConfigLoadingRules{ExplicitPath: c.kubeconfig}, &clientcmd.ConfigOverrides{})
+	config, err := loader.ClientConfig()
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	raw, err := loader.RawConfig()
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return config, raw.CurrentContext
+}
+
+// commandLine signs in with the railgrid binary and uses both edges through
+// it: listing them, a command over SSH, and kubectl pointed into the
+// Kubernetes edge without losing the workspace.
+func commandLine(t *testing.T, owner, stranger *caller, cluster string) {
+	cli := signInCLI(t, owner)
+	// Signing in lands in the account's own workspace; the edges are in the
+	// organization made for this test.
+	if out, err := cli.run("use", cluster); err != nil || !strings.Contains(out, "kubectl now talks to workspace") {
+		t.Fatalf("railgrid use <workspace>: %v\n%s", err, out)
+	}
+	out, err := cli.run("edges")
+	if err != nil || !regexp.MustCompile(`demo\s+Kubernetes\s+Connected`).MatchString(out) || !regexp.MustCompile(`box\s+Linux\s+Connected`).MatchString(out) {
+		t.Fatalf("railgrid edges: %v\n%s", err, out)
+	}
+	if out, err := cli.run("ssh", "box", "--", "uname", "-a"); err != nil || !strings.Contains(out, "ran: uname -a") {
+		t.Fatalf("railgrid ssh box -- uname -a: %v\n%s", err, out)
+	}
+	if out, err := cli.run("ssh", "demo", "--", "true"); err == nil {
+		t.Fatalf("railgrid ssh on a Kubernetes edge worked: %s", out)
+	}
+
+	// kubectl into the edge: the current context is the edge's, and what
+	// answers there is the cluster behind it.
+	if out, err := cli.run("use", "demo"); err != nil || !strings.Contains(out, "kubectl now talks to demo") {
+		t.Fatalf("railgrid use <edge>: %v\n%s", err, out)
+	}
+	config, context := cli.kubectl()
+	if context != "railgrid-edge" || !strings.HasSuffix(config.Host, "/kubernetesclusters/demo/k8s") {
+		t.Fatalf("kubectl is at context %s, %s", context, config.Host)
+	}
+	edge, err := kubernetes.NewForConfig(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := edge.CoreV1().Namespaces().Get(t.Context(), "default", metav1.GetOptions{}); err != nil {
+		t.Fatalf("kubectl through the edge's context: %v", err)
+	}
+	// The workspace is still reachable, by railgrid and by kubectl.
+	if out, err := cli.run("edges"); err != nil || !strings.Contains(out, "demo") {
+		t.Fatalf("railgrid edges while kubectl is in an edge: %v\n%s", err, out)
+	}
+	if out, err := cli.run("use"); err != nil || !strings.Contains(out, "kubectl talks to demo, inside the workspace") {
+		t.Fatalf("railgrid use while kubectl is in an edge: %v\n%s", err, out)
+	}
+	if out, err := cli.run("use", "--workspace"); err != nil {
+		t.Fatalf("railgrid use --workspace: %v\n%s", err, out)
+	}
+	if config, context = cli.kubectl(); context != "railgrid" || !strings.HasSuffix(config.Host, "/clusters/"+cluster) {
+		t.Fatalf("back at the workspace, kubectl is at context %s, %s", context, config.Host)
+	}
+
+	// Someone from another organization cannot switch into this workspace.
+	if out, err := signInCLI(t, stranger).run("use", cluster); err == nil {
+		t.Fatalf("another organization switched into this workspace: %s", out)
 	}
 }
 

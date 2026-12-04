@@ -212,7 +212,9 @@ func TestUnservedVerbIsRefusedBeforeTheGate(t *testing.T) {
 	for _, path := range []string{
 		verbPath(kubernetesClusterResource, "prod", VerbSSHCredentials, ""),
 		verbPath(kubernetesClusterResource, "prod", VerbSSH, ""),
-		verbPath(linuxServerResource, "edge-1", VerbMCP, ""),
+		// mcp is a resource of the workspace, not a verb on an edge.
+		verbPath(kubernetesClusterResource, "prod", ResourceMCP, ""),
+		verbPath(linuxServerResource, "edge-1", ResourceMCP, ""),
 		verbPath(linuxServerResource, "edge-1", VerbProxy, ""),
 		verbPath("services", "svc-1", VerbProxy, ""),
 	} {
