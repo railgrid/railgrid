@@ -168,7 +168,60 @@ func exportClient(t *testing.T, seed ...*unstructured.Unstructured) *dynamicfake
 		map[schema.GroupVersionResource]string{
 			apiExportGVR:         "APIExportList",
 			apiResourceSchemaGVR: "APIResourceSchemaList",
+			apiBindingGVR:        "APIBindingList",
 		}, objs...)
+}
+
+// The add-on's workspace binds its own export, with the claims accepted the
+// way a workspace that binds the add-on accepts them, and follows the export
+// when its claims change.
+func TestEnsureSelfBinding(t *testing.T) {
+	ctx := context.Background()
+	cl := exportClient(t)
+	export := func(claims string) *unstructured.Unstructured {
+		t.Helper()
+		e, err := LoadAPIExport(os.DirFS(writeKCPDir(t, strings.Replace(testExportYAML, "  permissionClaims:\n  - resource: secrets\n    verbs:\n    - get\n", claims, 1), nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	labelled := "  permissionClaims:\n  - resource: secrets\n    verbs:\n    - get\n    defaultSelector:\n      matchLabels:\n        railgrid.ai/owner: code\n"
+	if err := EnsureSelfBinding(ctx, cl, export(labelled)); err != nil {
+		t.Fatal(err)
+	}
+	binding, err := cl.Resource(apiBindingGVR).Get(ctx, "code.providers.railgrid.ai", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name, _, _ := unstructured.NestedString(binding.Object, "spec", "reference", "export", "name"); name != "code.providers.railgrid.ai" {
+		t.Errorf("the binding is of export %q", name)
+	}
+	if path, found, _ := unstructured.NestedString(binding.Object, "spec", "reference", "export", "path"); found {
+		t.Errorf("the binding names a path %q; it is of its own workspace", path)
+	}
+	claims, _, _ := unstructured.NestedSlice(binding.Object, "spec", "permissionClaims")
+	if len(claims) != 1 {
+		t.Fatalf("claims = %v", claims)
+	}
+	claim := claims[0].(map[string]any)
+	label, _, _ := unstructured.NestedString(claim, "selector", "matchLabels", "railgrid.ai/owner")
+	if claim["resource"] != "secrets" || claim["state"] != "Accepted" || label != "code" {
+		t.Errorf("claim = %v, want secrets accepted within the export's selector", claim)
+	}
+
+	widened := labelled + "  - group: authentication.k8s.io\n    resource: tokenreviews\n    verbs:\n    - create\n"
+	if err := EnsureSelfBinding(ctx, cl, export(widened)); err != nil {
+		t.Fatal(err)
+	}
+	binding, _ = cl.Resource(apiBindingGVR).Get(ctx, "code.providers.railgrid.ai", metav1.GetOptions{})
+	claims, _, _ = unstructured.NestedSlice(binding.Object, "spec", "permissionClaims")
+	if len(claims) != 2 || claims[1].(map[string]any)["resource"] != "tokenreviews" {
+		t.Fatalf("after the export grew a claim the binding has %v", claims)
+	}
+	if all, _, _ := unstructured.NestedBool(claims[1].(map[string]any), "selector", "matchAll"); !all {
+		t.Errorf("a claim with no default selector is accepted as %v, want matchAll", claims[1])
+	}
 }
 
 func TestMergeAPIExportResources(t *testing.T) {

@@ -57,6 +57,9 @@ var (
 	apiExportEndpointSliceGVR = schema.GroupVersionResource{
 		Group: "apis.kcp.io", Version: "v1alpha1", Resource: "apiexportendpointslices",
 	}
+	apiBindingGVR = schema.GroupVersionResource{
+		Group: "apis.kcp.io", Version: "v1alpha2", Resource: "apibindings",
+	}
 )
 
 // Options bundles everything a provider's init needs.
@@ -89,8 +92,8 @@ type Options struct {
 }
 
 // Bootstrap runs the full provider workspace bootstrap idempotently:
-// private CRDs → schemas → BeforeExport → APIExport → APIExportEndpointSlice.
-// Safe to re-run.
+// private CRDs → schemas → BeforeExport → APIExport → APIExportEndpointSlice
+// → the add-on's workspace binding its own export. Safe to re-run.
 func Bootstrap(ctx context.Context, opts Options) error {
 	if opts.Config == nil {
 		return fmt.Errorf("install: Config is required")
@@ -148,6 +151,66 @@ func Bootstrap(ctx context.Context, opts Options) error {
 	}
 	if err := EnsureAPIExportEndpointSlice(ctx, cl, opts.ExportName, opts.ExportName, ""); err != nil {
 		return fmt.Errorf("install: ensure APIExportEndpointSlice: %w", err)
+	}
+	if err := EnsureSelfBinding(ctx, cl, export); err != nil {
+		return fmt.Errorf("install: %w", err)
+	}
+	return nil
+}
+
+// EnsureSelfBinding binds export in the workspace it is in, with every
+// permission claim accepted within the selector the export proposes, as a
+// workspace that binds the add-on does. That makes the add-on's workspace one
+// the add-on serves, so its workspace resources can be read there through kcp:
+// the hub reads the micro-frontend (ui) that way. The binding is named after
+// the export. Its claims follow the export's on every run.
+func EnsureSelfBinding(ctx context.Context, cl dynamic.Interface, export *unstructured.Unstructured) error {
+	name := export.GetName()
+	exportClaims, _, err := unstructured.NestedSlice(export.Object, "spec", "permissionClaims")
+	if err != nil {
+		return fmt.Errorf("reading the permission claims of APIExport %s: %w", name, err)
+	}
+	claims := make([]any, 0, len(exportClaims))
+	for _, raw := range exportClaims {
+		claim, ok := raw.(map[string]any)
+		if !ok {
+			return fmt.Errorf("APIExport %s: a permission claim is not a mapping", name)
+		}
+		accepted := map[string]any{"state": "Accepted", "selector": map[string]any{"matchAll": true}}
+		for _, key := range []string{"group", "resource", "verbs", "identityHash"} {
+			if value, ok := claim[key]; ok {
+				accepted[key] = value
+			}
+		}
+		if selector, ok := claim["defaultSelector"]; ok {
+			accepted["selector"] = selector
+		}
+		claims = append(claims, accepted)
+	}
+	desired := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": apiBindingGVR.GroupVersion().String(),
+		"kind":       "APIBinding",
+		"metadata":   map[string]any{"name": name},
+		"spec": map[string]any{
+			"reference":        map[string]any{"export": map[string]any{"name": name}},
+			"permissionClaims": claims,
+		},
+	}}
+	existing, err := cl.Resource(apiBindingGVR).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		if _, err := cl.Resource(apiBindingGVR).Create(ctx, desired, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("binding APIExport %s in its own workspace: %w", name, err)
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading APIBinding %s: %w", name, err)
+	}
+	if err := unstructured.SetNestedSlice(existing.Object, claims, "spec", "permissionClaims"); err != nil {
+		return err
+	}
+	if _, err := cl.Resource(apiBindingGVR).Update(ctx, existing, metav1.UpdateOptions{}); err != nil {
+		return fmt.Errorf("updating APIBinding %s: %w", name, err)
 	}
 	return nil
 }

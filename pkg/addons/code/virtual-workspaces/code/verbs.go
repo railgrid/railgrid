@@ -19,6 +19,7 @@
 package code
 
 import (
+	"io/fs"
 	"net/http"
 
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
@@ -37,6 +38,11 @@ const ResourceMCP = "mcp"
 
 // Options configures the virtual workspace.
 type Options struct {
+	// UI is the micro-frontend, served as the workspace's ui resource.
+	UI fs.FS
+	// UIHandlers serve the objects of the ui resource that are not files
+	// (the GitHub sign-in's).
+	UIHandlers map[string]http.Handler
 	// Reviewer asks kcp who a caller is and what they may do.
 	Reviewer *virtualworkspace.Reviewer
 	// Actions answers the verbs.
@@ -50,10 +56,12 @@ type Options struct {
 // VirtualWorkspace is the code add-on's API, as kcp forwards it.
 func VirtualWorkspace(opts Options) rootapiserver.NamedVirtualWorkspace {
 	return virtualworkspace.Workspaces(Name, Handler(opts.Actions, opts.MCP), virtualworkspace.WorkspacesOptions{
-		Group:     codev1alpha1.GroupName,
-		Resources: []string{ResourceMCP},
-		Reviewer:  opts.Reviewer,
-		Ready:     opts.Ready,
+		Group:      codev1alpha1.GroupName,
+		Resources:  []string{ResourceMCP},
+		UI:         opts.UI,
+		UIHandlers: opts.UIHandlers,
+		Reviewer:   opts.Reviewer,
+		Ready:      opts.Ready,
 	})
 }
 

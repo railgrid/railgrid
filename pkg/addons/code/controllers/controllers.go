@@ -34,7 +34,6 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/code/controllers/deploykey"
 	"github.com/railgrid/railgrid/pkg/addons/code/controllers/packages"
 	"github.com/railgrid/railgrid/pkg/addons/code/controllers/pullrequest"
-	"github.com/railgrid/railgrid/pkg/addons/code/controllers/pullrequestcommand"
 	"github.com/railgrid/railgrid/pkg/addons/code/controllers/repository"
 	"github.com/railgrid/railgrid/pkg/addons/code/controllers/repositorybuildstatus"
 	"github.com/railgrid/railgrid/pkg/addons/code/controllers/repositorycheckout"
@@ -105,7 +104,6 @@ func run(ctx context.Context, config *rest.Config, backends *backend.Registry, s
 		"packages":              (&packages.Reconciler{Backends: backends}).SetupWithManager,
 		"repositorybuildstatus": (&repositorybuildstatus.Reconciler{Backends: backends}).SetupWithManager,
 		"pullrequest":           (&pullrequest.Reconciler{Backends: backends, Snapshots: stores.Snapshots}).SetupWithManager,
-		"pullrequestcommand":    (&pullrequestcommand.Reconciler{Backends: backends}).SetupWithManager,
 	} {
 		if err := setup(mgr); err != nil {
 			return fmt.Errorf("%s controller: %w", name, err)

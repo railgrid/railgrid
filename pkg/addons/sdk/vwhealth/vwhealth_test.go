@@ -18,81 +18,9 @@ import (
 
 // A provider that has not finished starting is not broken. Readiness gates
 // traffic, so the interesting state is a probe that RAN and failed.
-func TestReadyBeforeTheFirstProbe(t *testing.T) {
-	var r Readiness
-	if err := r.Check(); err != nil {
-		t.Errorf("unprobed provider reported unready: %v", err)
-	}
-}
-
-func TestReportsAFailedProbe(t *testing.T) {
-	var r Readiness
-	r.set("https://127.0.0.1:6443/services/apiexport/abc/x", errors.New("no such host"))
-
-	err := r.Check()
-	if err == nil {
-		t.Fatal("a failed probe reported ready; this is the silence the probe exists to break")
-	}
-	// The message is read by someone looking at a provider that appears fine,
-	// so it has to carry the address, the cause, what stops working, and where
-	// the address came from.
-	for _, want := range []string{"127.0.0.1:6443", "no such host", "will not reconcile", "virtualWorkspaceURL"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("message omits %q: %s", want, err)
-		}
-	}
-}
-
 // A transient blip must not pin a provider unready until someone notices.
-func TestClearsOnRecovery(t *testing.T) {
-	var r Readiness
-	r.set("https://x/y", errors.New("connection refused"))
-	if r.Check() == nil {
-		t.Fatal("setup: expected unready")
-	}
-	r.set("https://x/y", nil)
-	if err := r.Check(); err != nil {
-		t.Errorf("a recovered probe still reports unready: %v", err)
-	}
-}
-
 // An empty slice is normal right after install — kcp has not reconciled it yet
 // — and must read as "not yet", not as a bad URL.
-func TestFirstEndpointURL(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		obj     map[string]any
-		want    string
-		wantErr bool
-	}{{
-		name: "published",
-		obj:  map[string]any{"status": map[string]any{"endpoints": []any{map[string]any{"url": "https://h/services/apiexport/c/e"}}}},
-		want: "https://h/services/apiexport/c/e",
-	}, {
-		name: "no endpoints yet", obj: map[string]any{"status": map[string]any{"endpoints": []any{}}}, wantErr: true,
-	}, {
-		name: "empty url", obj: map[string]any{"status": map[string]any{"endpoints": []any{map[string]any{"url": ""}}}}, wantErr: true,
-	}, {
-		name: "no status", obj: map[string]any{}, wantErr: true,
-	}} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := FirstEndpointURL(tc.obj, "x.railgrid.ai")
-			if (tc.name == "no endpoints yet" || tc.name == "no status") != errors.Is(err, ErrNoEndpoints) {
-				t.Errorf("errors.Is(%v, ErrNoEndpoints) wrong for %q", err, tc.name)
-			}
-			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("expected an error, got %q", got)
-				}
-				return
-			}
-			if err != nil || got != tc.want {
-				t.Errorf("got (%q, %v), want %q", got, err, tc.want)
-			}
-		})
-	}
-}
-
 type checkerFunc func() error
 
 func (f checkerFunc) Check() error { return f() }
@@ -102,7 +30,6 @@ func (f checkerFunc) Check() error { return f() }
 // even while the reachability probe is fine.
 func TestAttachedCheckerMakesUnready(t *testing.T) {
 	var r Readiness
-	r.set("https://x/y", nil)
 	detach := r.Attach("controllers", checkerFunc(func() error { return errors.New("not watching endpoint") }))
 
 	err := r.Check()
@@ -116,20 +43,10 @@ func TestAttachedCheckerMakesUnready(t *testing.T) {
 	}
 
 	// Detaching — the controller term ended, this replica is no longer the
-	// leader — returns readiness to the probe alone.
+	// leader — leaves nothing failing.
 	detach()
 	if err := r.Check(); err != nil {
 		t.Errorf("detached checker still reported: %v", err)
-	}
-}
-
-func TestProbeFailureWinsOverAttachedCheckers(t *testing.T) {
-	var r Readiness
-	r.Attach("controllers", checkerFunc(func() error { return errors.New("controllers down") }))
-	r.set("https://x/y", errors.New("no such host"))
-	err := r.Check()
-	if err == nil || !strings.Contains(err.Error(), "no such host") {
-		t.Errorf("probe failure should be reported first, got: %v", err)
 	}
 }
 
@@ -154,18 +71,3 @@ func TestAttachReplacesByNameAndDetachIsScoped(t *testing.T) {
 // shard's URL once the export has a consumer). That is idle, not broken: it
 // must read as ready, or the catalog shows a fresh provider as "Not ready" and
 // nobody enables it.
-func TestNoEndpointsIsIdleNotUnready(t *testing.T) {
-	var r Readiness
-	_, err := FirstEndpointURL(map[string]any{"status": map[string]any{"endpoints": []any{}}}, "x.railgrid.ai")
-	r.set("", err)
-	if err := r.Check(); err != nil {
-		t.Fatalf("empty slice reported unready: %v", err)
-	}
-
-	// Once a workspace enables it, a published but unreachable URL is still
-	// the fault this package exists to report.
-	r.set("https://x/y", errors.New("no such host"))
-	if r.Check() == nil {
-		t.Error("an unreachable published endpoint must report unready")
-	}
-}

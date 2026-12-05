@@ -4,6 +4,7 @@ import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowLeft } from 'lucide-vue-next'
 import { api, normalizeResourceName } from '../api'
+import { readOAuthResult, type OAuthResult } from '../oauthPopup'
 import { contextGenerationKey } from '../context'
 import type { Connection, ErrorResponse } from '../types'
 import type { ConnectionCreateMethod } from '../routes'
@@ -51,11 +52,10 @@ const heading = ref<HTMLElement | null>(null)
 const oauthBusy = ref(false)
 const oauthAuthorized = ref(false)
 const oauthLogin = ref('')
-// Set when the OAuth App issues expiring tokens; the provider renews with it.
+// Set when the OAuth App issues expiring tokens; the add-on renews with it.
 const oauthRefreshToken = ref('')
 const oauthExpiry = ref('')
 let oauthState = ''
-let oauthOrigin = ''
 let oauthPopup: Window | null = null
 let oauthPopupTimer: number | undefined
 let mounted = false
@@ -150,7 +150,6 @@ function clearOAuthWait(message?: string): void {
   oauthPopupTimer = undefined
   oauthBusy.value = false
   oauthPopup = null
-  oauthOrigin = ''
   oauthState = ''
   oauthContextGeneration = 0
   if (popup && !popup.closed) popup.close()
@@ -174,37 +173,40 @@ function connectGitHub(): void {
   oauthState = randomState()
   let url: URL
   try {
-    // The provider normally returns a same-origin relative path. Resolve it
-    // before recording the trusted callback origin, and reject schemes that
-    // could execute in the opener's page context.
+    // The start is the add-on's, on the console's own origin; the callback
+    // is beside it, which is what lets this page read the result.
     url = new URL(oauthStartURL.value, window.location.href)
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('unsupported OAuth URL scheme')
+    if (url.origin !== window.location.origin) throw new Error('the GitHub sign-in is not on the console')
   } catch {
     clearOAuthWait('invalid GitHub OAuth start URL — contact a platform admin')
     return
   }
-  oauthOrigin = url.origin
   url.searchParams.set('state', oauthState)
   oauthPopup = window.open(url.toString(), 'railgrid-github-oauth', 'width=720,height=820')
   if (!oauthPopup) {
     clearOAuthWait('popup blocked — allow popups and retry')
     return
   }
+  // The popup goes to GitHub, which this page may not read, and comes back
+  // to the add-on's callback on the console, which it may: the result is
+  // read out of it there.
   oauthPopupTimer = window.setInterval(() => {
-    if (contextGeneration.value !== oauthContextGeneration) clearOAuthWait()
-    else if (oauthPopup?.closed) clearOAuthWait('GitHub sign-in window was closed — retry when ready')
+    if (!mounted || contextGeneration.value !== oauthContextGeneration) {
+      clearOAuthWait()
+      return
+    }
+    const popup = oauthPopup
+    if (!popup || popup.closed) {
+      clearOAuthWait('GitHub sign-in window was closed — retry when ready')
+      return
+    }
+    const result = readOAuthResult(popup)
+    if (result) onResult(result)
   }, 500)
 }
 
-function onMessage(ev: MessageEvent): void {
+function onResult(data: OAuthResult): void {
   if (!oauthBusy.value) return
-  if (!mounted || contextGeneration.value !== oauthContextGeneration) {
-    clearOAuthWait()
-    return
-  }
-  if (!oauthPopup || ev.source !== oauthPopup || ev.origin !== oauthOrigin) return
-  const data = ev.data as { type?: string; state?: string; token?: string; refreshToken?: string; expiry?: string; login?: string; error?: string }
-  if (!data || data.type !== 'railgrid-github-oauth') return
   if (data.state !== oauthState) {
     clearOAuthWait('oauth state mismatch — please retry')
     return
@@ -215,9 +217,9 @@ function onMessage(ev: MessageEvent): void {
   }
   clearOAuthWait()
   token.value = data.token
-  oauthRefreshToken.value = typeof data.refreshToken === 'string' ? data.refreshToken : ''
-  oauthExpiry.value = typeof data.expiry === 'string' ? data.expiry : ''
-  oauthLogin.value = typeof data.login === 'string' ? data.login : ''
+  oauthRefreshToken.value = data.refreshToken ?? ''
+  oauthExpiry.value = data.expiry ?? ''
+  oauthLogin.value = data.login ?? ''
   owner.value = oauthLogin.value
   name.value = oauthLogin.value ? 'github-' + oauthLogin.value : 'github'
   fieldErrors.value = {}
@@ -322,12 +324,8 @@ onUnmounted(() => {
   oauthGeneration += 1
   mutationGeneration += 1
   clearOAuthWait()
-  window.removeEventListener('message', onMessage)
 })
 
-// Register the listener after setup so a popup callback cannot race a route
-// change before the component has mounted.
-onMounted(() => window.addEventListener('message', onMessage))
 
 watch(contextGeneration, () => {
   if (!mounted) return

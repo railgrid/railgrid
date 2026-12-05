@@ -55,8 +55,12 @@ const (
 	VerbK8s = "k8s"
 	// VerbSSH opens an SSH session to the edge through its tunnel.
 	VerbSSH = "ssh"
-	// VerbProxy is the agent's own verb: holding the tunnel open. See AgentVerb.
+	// VerbProxy is the agent's own verb: holding the tunnel open, and the
+	// connections it opens back when it is dialled (agentapi).
 	VerbProxy = "proxy"
+	// VerbAgentCredential hands out what an edge's agent runs with, to the
+	// person connecting the edge.
+	VerbAgentCredential = "agent-credential"
 	// VerbSSHCredentials hands a host agent's SSH credentials to the add-on,
 	// which writes them into the workspace on the agent's behalf: an agent's
 	// own identity has no access to Secrets.
@@ -81,8 +85,8 @@ const ResourceMCP = "mcp"
 // (base64url.bearer.authorization.k8s.io.<token>) and kcp authenticates the
 // upgrade like any other request.
 var served = map[string]map[string]bool{
-	kubernetesClusterResource: {VerbK8s: true},
-	linuxServerResource:       {VerbK8s: true, VerbSSH: true, VerbSSHCredentials: true},
+	kubernetesClusterResource: {VerbK8s: true, VerbProxy: true, VerbAgentCredential: true},
+	linuxServerResource:       {VerbK8s: true, VerbSSH: true, VerbSSHCredentials: true, VerbProxy: true, VerbAgentCredential: true},
 }
 
 // servedResources is the closed table of the workspace resources kcp forwards

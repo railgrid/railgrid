@@ -21,6 +21,8 @@ import (
 	"context"
 	"embed"
 	"fmt"
+	"net/http"
+	"sync"
 	"time"
 
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
@@ -58,6 +60,11 @@ type Bootstrapper struct {
 	config *rest.Config
 	// coreAddons names the add-ons the platform runs for every organization.
 	coreAddons []string
+
+	// transport is the hub's round tripper to kcp (kcpTransport).
+	transportOnce sync.Once
+	transport     http.RoundTripper
+	transportErr  error
 }
 
 // NewBootstrapper creates a new bootstrapper from the kcp admin config.

@@ -28,8 +28,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kcp-dev/virtual-workspace-framework/framework"
-	"github.com/kcp-dev/virtual-workspace-framework/pkg/handler"
 	frameworkoptions "github.com/kcp-dev/virtual-workspace-framework/pkg/options"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -39,50 +37,12 @@ import (
 	"k8s.io/apiserver/pkg/authentication/authenticator"
 	"k8s.io/apiserver/pkg/authentication/request/headerrequest"
 	"k8s.io/apiserver/pkg/authentication/user"
-	"k8s.io/apiserver/pkg/authorization/authorizer"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	genericapiserver "k8s.io/apiserver/pkg/server"
 	"k8s.io/apiserver/pkg/server/healthz"
 	genericoptions "k8s.io/apiserver/pkg/server/options"
 	"k8s.io/klog/v2"
 )
-
-// Handler is a virtual workspace that serves h for every request under
-// pathPrefix, for a path the add-on authenticates itself: the request reaches
-// h as it was sent, path and Authorization header included, and the caller
-// is anonymous to the chain.
-func Handler(name, pathPrefix string, h http.Handler) rootapiserver.NamedVirtualWorkspace {
-	return rootapiserver.NamedVirtualWorkspace{
-		Name: name,
-		VirtualWorkspace: &handler.VirtualWorkspace{
-			RootPathResolver: framework.RootPathResolverFunc(func(urlPath string, ctx context.Context) (bool, string, context.Context) {
-				return HasPathPrefix(urlPath, pathPrefix), "", ctx
-			}),
-			Authorizer:   allowAll,
-			ReadyChecker: framework.ReadyFunc(func() error { return nil }),
-			HandlerFactory: func(genericapiserver.CompletedConfig) (http.Handler, error) {
-				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					// The chain's authentication filter removed the header;
-					// this handler decides about the caller itself.
-					if token := BearerFrom(r.Context()); token != "" && r.Header.Get("Authorization") == "" {
-						r.Header.Set("Authorization", "Bearer "+token)
-					}
-					h.ServeHTTP(w, r)
-				}), nil
-			},
-		},
-	}
-}
-
-// HasPathPrefix reports whether urlPath is pathPrefix itself or below it.
-func HasPathPrefix(urlPath, pathPrefix string) bool {
-	pathPrefix = strings.TrimSuffix(pathPrefix, "/")
-	return urlPath == pathPrefix || strings.HasPrefix(urlPath, pathPrefix+"/")
-}
-
-var allowAll = authorizer.AuthorizerFunc(func(context.Context, authorizer.Attributes) (authorizer.Decision, string, error) {
-	return authorizer.DecisionAllow, "", nil
-})
 
 // Options configures an add-on's server.
 type Options struct {

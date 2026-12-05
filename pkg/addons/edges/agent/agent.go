@@ -15,14 +15,14 @@ limitations under the License.
 */
 
 // Package agent is the edge's side of an edge: the process that runs on a
-// Kubernetes cluster or a Linux server, dials the edges add-on, and holds a
-// reverse tunnel open that kubectl, SSH and the kube MCP tools reach the edge
-// through. Nothing ever connects to the edge; the agent only dials out.
+// Kubernetes cluster or a Linux server, dials kcp as its edge's own identity,
+// and holds a reverse tunnel open on its edge's proxy verb, which kubectl, SSH
+// and the kube MCP tools reach the edge through. Nothing ever connects to the
+// edge; the agent only dials out.
 //
-//	enrol     the first connection presents the edge's join token and is
-//	          handed the token of the edge's own identity, which the agent
-//	          keeps on disk and presents from then on (state.go)
-//	tunnel    the connection, kept up across failures (tunnel.go)
+//	credential  what it runs with: the edge's identity's token and where kcp
+//	            is, handed out by the console (agentapi.Credential)
+//	tunnel      the connection, kept up across failures (tunnel.go)
 //	serve     what the add-on asks through the tunnel: the cluster's API for a
 //	          Kubernetes cluster, the machine's sshd for a server (serve.go)
 //	report    what the agent says about itself, through kcp, as the edge's
@@ -45,38 +45,24 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/edges/agentapi"
 )
 
-// The kinds of edge an agent can be, as its --kind flag names them.
-const (
-	KindKubernetes = "kubernetes"
-	KindServer     = "server"
-)
-
 // Options is how one agent is told what it is.
 type Options struct {
-	// Server is the edges add-on's address, where agents connect.
-	Server string
-	// Cluster is the kcp logical cluster of the workspace the edge is in.
-	Cluster string
-	// Kind is KindKubernetes or KindServer.
-	Kind string
-	// Name is the edge's name.
-	Name string
-	// JoinToken is the edge's join token. It is needed once: an agent that
-	// has enrolled keeps what it was handed in StateDir.
-	JoinToken string
-	// StateDir is where the agent keeps its credential and, for a server, the
-	// SSH key it generates. Default: ~/.railgrid.
+	// Credential is the edge's agent credential, encoded
+	// (agentapi.Credential.Encode): which edge, its identity's token, and
+	// where kcp is. The console hands it out for the command that starts the
+	// agent.
+	Credential string
+	// StateDir is where a server's agent keeps the SSH key it generates.
+	// Default: ~/.railgrid.
 	StateDir string
-	// InsecureSkipTLSVerify turns off verification of the add-on's and kcp's
-	// certificates. For development.
+	// InsecureSkipTLSVerify turns off verification of kcp's certificate. For
+	// development.
 	InsecureSkipTLSVerify bool
 	// Version is what the agent reports as its own.
 	Version string
-
 	// Kubeconfig is the cluster a Kubernetes agent serves. Empty means the
 	// one the agent runs in, or else the default kubeconfig.
 	Kubeconfig string
-
 	// SSHPort is the local port sshd listens on, for a server.
 	SSHPort int
 	// SSHUser, with SSHPassword or SSHPrivateKeyPath, is how the add-on logs
@@ -87,88 +73,71 @@ type Options struct {
 	SSHPrivateKeyPath string
 }
 
-// resource is the API resource of the agent's kind.
-func (o *Options) resource() (string, error) {
-	switch o.Kind {
-	case KindKubernetes:
-		return agentapi.ResourceKubernetesClusters, nil
-	case KindServer:
-		return agentapi.ResourceLinuxServers, nil
+// complete reads the credential and fills in the defaults.
+func (o *Options) complete() (agentapi.Credential, error) {
+	if strings.TrimSpace(o.Credential) == "" {
+		return agentapi.Credential{}, fmt.Errorf("--credential is required: take it from the edge's page in the console")
 	}
-	return "", fmt.Errorf("--kind must be %s or %s, not %q", KindKubernetes, KindServer, o.Kind)
-}
-
-func (o *Options) complete() error {
-	for flag, value := range map[string]string{"--server": o.Server, "--cluster": o.Cluster, "--name": o.Name} {
+	credential, err := agentapi.DecodeCredential(o.Credential)
+	if err != nil {
+		return agentapi.Credential{}, err
+	}
+	for field, value := range map[string]string{"hubURL": credential.HubURL, "clusterID": credential.ClusterID, "resource": credential.Resource, "name": credential.Name} {
 		if strings.TrimSpace(value) == "" {
-			return fmt.Errorf("%s is required", flag)
+			return agentapi.Credential{}, fmt.Errorf("the credential has no %s", field)
 		}
 	}
-	if _, err := o.resource(); err != nil {
-		return err
+	if credential.Resource != agentapi.ResourceKubernetesClusters && credential.Resource != agentapi.ResourceLinuxServers {
+		return agentapi.Credential{}, fmt.Errorf("the credential is for a %q, which is no kind of edge", credential.Resource)
 	}
-	server, err := url.Parse(o.Server)
-	if err != nil || server.Host == "" || (server.Scheme != "http" && server.Scheme != "https") {
-		return fmt.Errorf("--server %q is not an http(s) address", o.Server)
+	hub, err := url.Parse(credential.HubURL)
+	if err != nil || hub.Host == "" || (hub.Scheme != "http" && hub.Scheme != "https") {
+		return agentapi.Credential{}, fmt.Errorf("the credential's hubURL %q is not an http(s) address", credential.HubURL)
 	}
-	o.Server = strings.TrimRight(o.Server, "/")
+	credential.HubURL = strings.TrimRight(credential.HubURL, "/")
 	if o.StateDir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return fmt.Errorf("no --state-dir and no home directory: %w", err)
+			return agentapi.Credential{}, fmt.Errorf("no --state-dir and no home directory: %w", err)
 		}
 		o.StateDir = filepath.Join(home, ".railgrid")
 	}
-	if o.Kind == KindServer && o.SSHPort <= 0 {
+	if credential.Resource == agentapi.ResourceLinuxServers && o.SSHPort <= 0 {
 		o.SSHPort = 22
 	}
-	return nil
+	return credential, nil
 }
 
 // Run runs the agent until ctx ends. It returns early only for what no retry
 // will fix: options that make no sense, or a cluster it cannot be configured
 // for.
 func Run(ctx context.Context, opts Options) error {
-	if err := opts.complete(); err != nil {
+	credential, err := opts.complete()
+	if err != nil {
 		return err
 	}
-	resource, _ := opts.resource()
-	log := klog.FromContext(ctx).WithName("agent").WithValues("edge", opts.Name, "kind", opts.Kind)
-
-	a := &agent{opts: opts, resource: resource, log: log, state: stateFile(opts.StateDir, opts.Cluster, resource, opts.Name)}
-	switch opts.Kind {
-	case KindKubernetes:
+	log := klog.FromContext(ctx).WithName("agent").WithValues("edge", credential.Name, "resource", credential.Resource)
+	a := &agent{opts: opts, credential: credential, log: log}
+	switch credential.Resource {
+	case agentapi.ResourceKubernetesClusters:
 		handler, err := kubernetesHandler(opts.Kubeconfig)
 		if err != nil {
 			return fmt.Errorf("the cluster this agent serves: %w", err)
 		}
 		a.handler = handler
-	case KindServer:
+	case agentapi.ResourceLinuxServers:
 		a.handler = serverHandler(opts.SSHPort)
 	}
-	if credential, err := a.state.load(); err != nil {
-		return err
-	} else if credential != nil {
-		a.credential = credential
-		log.Info("Using the credential of an earlier enrolment", "file", a.state.path)
-	} else if opts.JoinToken == "" {
-		return fmt.Errorf("this agent has not enrolled yet (nothing at %s): pass the edge's join token with --token", a.state.path)
-	}
-
-	log.Info("Starting", "server", opts.Server, "cluster", opts.Cluster, "version", opts.Version)
+	log.Info("Starting", "kcp", credential.HubURL, "cluster", credential.ClusterID, "version", opts.Version)
 	a.run(ctx)
 	return nil
 }
 
 // agent is one running agent.
 type agent struct {
-	opts     Options
-	resource string
-	log      klog.Logger
-	state    state
+	opts       Options
+	credential agentapi.Credential
+	log        klog.Logger
 	// handler answers what the add-on asks through the tunnel.
 	handler http.Handler
-	// credential is what the agent was handed when it enrolled. Nil until
-	// then. Only the tunnel loop writes it.
-	credential *agentapi.Credential
 }

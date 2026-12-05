@@ -17,6 +17,7 @@ limitations under the License.
 package agent
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -29,82 +30,66 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/edges/agentapi"
 )
 
-// What an agent was handed at enrolment is a secret it keeps for itself, and
-// the agents of two edges never read each other's.
-func TestStateIsPrivateAndPerEdge(t *testing.T) {
-	dir := t.TempDir()
-	one := stateFile(dir, "c1", agentapi.ResourceLinuxServers, "box")
-	if got, err := one.load(); got != nil || err != nil {
-		t.Fatalf("before enrolment: %v, %v", got, err)
-	}
-	if err := one.save(agentapi.Credential{Token: "t1", HubURL: "https://kcp", ClusterID: "c1", Name: "box"}); err != nil {
+func encoded(t *testing.T, credential agentapi.Credential) string {
+	t.Helper()
+	out, err := credential.Encode()
+	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(one.path)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("the credential file is %v (%v), want 0600", info.Mode().Perm(), err)
-	}
-	if got, err := one.load(); err != nil || got.Token != "t1" {
-		t.Fatalf("loading it back: %+v, %v", got, err)
-	}
-	for _, other := range []state{
-		stateFile(dir, "c2", agentapi.ResourceLinuxServers, "box"),
-		stateFile(dir, "c1", agentapi.ResourceKubernetesClusters, "box"),
-		stateFile(dir, "c1", agentapi.ResourceLinuxServers, "box2"),
-	} {
-		if got, _ := other.load(); got != nil {
-			t.Fatalf("%s read another edge's credential", filepath.Base(other.path))
-		}
-	}
-	if err := os.WriteFile(one.path, []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := one.load(); err == nil {
-		t.Fatal("a damaged credential was not reported")
-	}
-	if err := one.forget(); err != nil {
-		t.Fatal(err)
-	}
-	if err := one.forget(); err != nil {
-		t.Fatalf("forgetting twice: %v", err)
-	}
+	return out
 }
 
-// A saved credential dies with its edge. Refused, the agent goes back to the
-// join token when it has one, and otherwise keeps what it has: a refusal can
-// also be the add-on restarting, and the credential is all it would have.
-func TestRefusedCredential(t *testing.T) {
-	credential := &agentapi.Credential{Token: "old"}
-	withToken := &agent{opts: Options{JoinToken: "join"}, credential: credential, state: stateFile(t.TempDir(), "c", "r", "n"), log: klog.Background()}
-	withToken.unauthorized()
-	if withToken.credential != nil || withToken.bearer() != "join" {
-		t.Fatalf("with a join token the agent kept presenting %q", withToken.bearer())
-	}
-	without := &agent{credential: credential, state: stateFile(t.TempDir(), "c", "r", "n"), log: klog.Background()}
-	without.unauthorized()
-	if without.bearer() != "old" {
-		t.Fatalf("without a join token the agent dropped its only credential")
-	}
-}
-
+// An agent runs with one thing, its edge's credential: everything it needs to
+// know about the edge and kcp comes from it.
 func TestOptions(t *testing.T) {
-	good := Options{Server: "https://edges.example/", Cluster: "c1", Kind: KindServer, Name: "box", StateDir: t.TempDir()}
-	if err := good.complete(); err != nil {
+	good := Options{
+		Credential: encoded(t, agentapi.Credential{Token: "t", HubURL: "https://kcp.example/", ClusterID: "c1", Resource: agentapi.ResourceLinuxServers, Name: "box"}),
+		StateDir:   t.TempDir(),
+	}
+	credential, err := good.complete()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if good.Server != "https://edges.example" || good.SSHPort != 22 {
-		t.Fatalf("completed as %+v", good)
+	if credential.HubURL != "https://kcp.example" || credential.Name != "box" || good.SSHPort != 22 {
+		t.Fatalf("completed as %+v, %+v", credential, good)
 	}
-	for name, bad := range map[string]Options{
-		"no server":    {Cluster: "c1", Kind: KindServer, Name: "box"},
-		"not a URL":    {Server: "edges.example", Cluster: "c1", Kind: KindServer, Name: "box"},
-		"unknown kind": {Server: "https://e", Cluster: "c1", Kind: "macos", Name: "box"},
-		"no cluster":   {Server: "https://e", Kind: KindServer, Name: "box"},
-		"no edge name": {Server: "https://e", Cluster: "c1", Kind: KindServer},
+	for name, bad := range map[string]agentapi.Credential{
+		"no token":     {HubURL: "https://kcp", ClusterID: "c1", Resource: agentapi.ResourceLinuxServers, Name: "box"},
+		"not a URL":    {Token: "t", HubURL: "kcp.example", ClusterID: "c1", Resource: agentapi.ResourceLinuxServers, Name: "box"},
+		"unknown kind": {Token: "t", HubURL: "https://kcp", ClusterID: "c1", Resource: "macosservers", Name: "box"},
+		"no cluster":   {Token: "t", HubURL: "https://kcp", Resource: agentapi.ResourceLinuxServers, Name: "box"},
+		"no edge name": {Token: "t", HubURL: "https://kcp", ClusterID: "c1", Resource: agentapi.ResourceLinuxServers},
 	} {
-		if err := bad.complete(); err == nil {
+		opts := Options{Credential: encoded(t, bad), StateDir: t.TempDir()}
+		if _, err := opts.complete(); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+	if _, err := (&Options{}).complete(); err == nil {
+		t.Error("no credential: accepted")
+	}
+}
+
+// The tunnel and every pick-up connection go to kcp, as the edge's identity.
+func TestTunnelGoesThroughKCP(t *testing.T) {
+	if got, want := agentapi.TunnelPath("c1", agentapi.ResourceLinuxServers, "box"), "/clusters/c1/apis/edges.railgrid.ai/v1alpha1/linuxservers/box/proxy"; got != want {
+		t.Fatalf("tunnel path = %q, want %q", got, want)
+	}
+	seen := make(chan *http.Request, 1)
+	kcp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r
+		http.Error(w, "no", http.StatusForbidden)
+	}))
+	defer kcp.Close()
+	a := &agent{credential: agentapi.Credential{Token: "edge-token", HubURL: kcp.URL}, log: klog.Background()}
+	_, _, err := a.dial(t.Context(), "/clusters/c1/apis/edges.railgrid.ai/v1alpha1/linuxservers/box/proxy/pickup?revdial.dialer=x", http.Header{})
+	var no *refused
+	if !errors.As(err, &no) || no.status != http.StatusForbidden {
+		t.Fatalf("dial: %v", err)
+	}
+	r := <-seen
+	if r.Header.Get("Authorization") != "Bearer edge-token" || r.URL.Path != "/clusters/c1/apis/edges.railgrid.ai/v1alpha1/linuxservers/box/proxy/pickup" || r.URL.Query().Get("revdial.dialer") != "x" {
+		t.Fatalf("kcp saw %s %s with Authorization %q", r.Method, r.URL, r.Header.Get("Authorization"))
 	}
 }
 

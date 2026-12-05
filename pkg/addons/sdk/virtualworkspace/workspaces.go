@@ -17,8 +17,10 @@ limitations under the License.
 package virtualworkspace
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -45,17 +47,35 @@ type WorkspacesOptions struct {
 	// to one object (mcp). A request for a collection that is not one of
 	// them is refused.
 	Resources []string
+	// UI is the add-on's micro-frontend. Set, the files at its root are
+	// served as the objects of the workspace resource UIResource, which the
+	// APIExport has to serve like mcp: GET .../<group>/<version>/ui/main.js.
+	// The hub reads them that way from the add-on's own workspace, which
+	// binds the export for it (install.Bootstrap).
+	UI fs.FS
+	// UIHandlers serve objects of UIResource that are not files: a GET of
+	// ui/<name> goes to UIHandlers[name], query and all. They are as public
+	// as the files: the console reaches them on its own origin, through the
+	// hub, which reads them as itself (the GitHub sign-in's start and
+	// callback, which a browser navigates to with no credential). A name here
+	// shadows a file of the same name.
+	UIHandlers map[string]http.Handler
 	// Reviewer asks kcp who a caller is and what they may do.
 	Reviewer *Reviewer
 	// Ready reports whether the add-on can serve; nil is always ready.
 	Ready func() error
 }
 
+// UIResource is the workspace resource an add-on's micro-frontend is
+// served as: each object one file, named by the file's name.
+const UIResource = "ui"
+
 // Workspaces is the virtual workspace kcp forwards an add-on's verbs and
 // workspace resources to, at
 //
 //	/clusters/<cluster>/apis/<group>/<version>/<resource>/<name>/<verb>[/<tail>]
 //	/clusters/<cluster>/apis/<group>/<version>/<resource>
+//	/clusters/<cluster>/apis/<group>/<version>/ui/<file>
 //
 // kcp forwards a virtual storage entry of an APIExport to
 // <EndpointSlice URL>/clusters/<cluster>/..., so this is the whole path the
@@ -70,7 +90,7 @@ func Workspaces(name string, h http.Handler, opts WorkspacesOptions) rootapiserv
 	for _, r := range opts.Resources {
 		resources[r] = true
 	}
-	w := &workspaces{group: opts.Group, resources: resources, reviewer: opts.Reviewer}
+	w := &workspaces{group: opts.Group, resources: resources, ui: opts.UI, uiHandlers: opts.UIHandlers, reviewer: opts.Reviewer}
 	ready := opts.Ready
 	if ready == nil {
 		ready = func() error { return nil }
@@ -89,10 +109,15 @@ func Workspaces(name string, h http.Handler, opts WorkspacesOptions) rootapiserv
 }
 
 type workspaces struct {
-	group     string
-	resources map[string]bool
-	reviewer  *Reviewer
+	group      string
+	resources  map[string]bool
+	ui         fs.FS
+	uiHandlers map[string]http.Handler
+	reviewer   *Reviewer
 }
+
+// servesUI reports whether the add-on has a micro-frontend to serve.
+func (w *workspaces) servesUI() bool { return w.ui != nil || len(w.uiHandlers) > 0 }
 
 // reviewerKey marks a request as one for Workspaces, and holds the Reviewer
 // that authenticates it.
@@ -127,7 +152,8 @@ func (w *workspaces) resolveRootPath(urlPath string, ctx context.Context) (bool,
 //   - a verb, {resource}/{verb} on a named object: the request's Kubernetes
 //     verb on that subresource, and get on the object itself, since a verb is
 //     a way to reach the object;
-//   - a workspace resource: the request's Kubernetes verb on the resource.
+//   - a workspace resource: the request's Kubernetes verb on the resource;
+//   - a file of the micro-frontend: get on that object of UIResource.
 //
 // Anything else is not the add-on's to serve and is refused.
 func (w *workspaces) Authorize(ctx context.Context, a authorizer.Attributes) (authorizer.Decision, string, error) {
@@ -146,6 +172,10 @@ func (w *workspaces) Authorize(ctx context.Context, a authorizer.Attributes) (au
 	case a.GetName() == "" && a.GetSubresource() == "" && w.resources[a.GetResource()]:
 		checks = []authorizationv1.ResourceAttributes{
 			{Group: a.GetAPIGroup(), Version: a.GetAPIVersion(), Resource: a.GetResource(), Verb: a.GetVerb()},
+		}
+	case w.servesUI() && a.GetResource() == UIResource && a.GetName() != "" && a.GetSubresource() == "" && a.GetVerb() == "get":
+		checks = []authorizationv1.ResourceAttributes{
+			{Group: a.GetAPIGroup(), Version: a.GetAPIVersion(), Resource: UIResource, Name: a.GetName(), Verb: "get"},
 		}
 	default:
 		return authorizer.DecisionDeny, "not served by this add-on", nil
@@ -230,12 +260,47 @@ func (w *workspaces) serve(h http.Handler) http.Handler {
 		if len(info.Parts) > 3 {
 			req.Tail = strings.Join(info.Parts[3:], "/")
 		}
+		if w.servesUI() && info.Namespace == "" && req.Group == w.group && req.Resource == UIResource && req.Name != "" && req.Verb == "" {
+			if h, ok := w.uiHandlers[req.Name]; ok {
+				h.ServeHTTP(rw, r.WithContext(WithRequest(r.Context(), req)))
+				return
+			}
+			if w.ui == nil {
+				http.NotFound(rw, r)
+				return
+			}
+			serveFile(rw, r, w.ui, req.Name)
+			return
+		}
 		if info.Namespace != "" || req.Group != w.group || (req.Name == "") != (req.Verb == "") {
 			http.NotFound(rw, r)
 			return
 		}
 		h.ServeHTTP(rw, r.WithContext(WithRequest(r.Context(), req)))
 	})
+}
+
+// serveFile serves the file name at the root of files: the same for every
+// caller, so it may be cached anywhere, but asked for again each time, since
+// a rebuilt bundle keeps its name.
+func serveFile(w http.ResponseWriter, r *http.Request, files fs.FS, name string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	info, err := fs.Stat(files, name)
+	if err != nil || info.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
+	content, err := fs.ReadFile(files, name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeContent(w, r, name, info.ModTime(), bytes.NewReader(content))
 }
 
 func validSegment(s string) bool {

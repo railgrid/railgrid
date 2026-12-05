@@ -23,6 +23,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/edges/tunnel"
 	"github.com/railgrid/railgrid/pkg/addons/edges/utils/clustertest"
 	edgesvw "github.com/railgrid/railgrid/pkg/addons/edges/virtual-workspaces/edges"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
 // A verb exists twice: as a "<resource>/<verb>" entry of the APIExport, which
@@ -73,10 +74,12 @@ func TestExportedVerbsAreTheServedVerbs(t *testing.T) {
 		t.Fatalf("the APIExport declares\n  %v\nthe server answers\n  %v", exported, served)
 	}
 	// The same for the workspace resources: an export entry with virtual
-	// storage and no slash.
+	// storage and no slash. The micro-frontend (ui) is one too.
+	servedResources := append(edgesvw.Resources(), virtualworkspace.UIResource)
 	sort.Strings(exportedResources)
-	if got, want := strings.Join(exportedResources, " "), strings.Join(edgesvw.Resources(), " "); got != want {
-		t.Fatalf("the APIExport declares the workspace resources\n  %v\nthe server answers\n  %v", exportedResources, edgesvw.Resources())
+	sort.Strings(servedResources)
+	if got, want := strings.Join(exportedResources, " "), strings.Join(servedResources, " "); got != want {
+		t.Fatalf("the APIExport declares the workspace resources\n  %v\nthe server answers\n  %v", exportedResources, servedResources)
 	}
 }
 
@@ -95,46 +98,43 @@ func TestEndpointSliceCRDIsTheKindTheExportNames(t *testing.T) {
 	}
 }
 
-// The whole HTTP surface: health, the verbs kcp forwards, the agent tunnel,
-// the micro-frontend's files, and nothing else.
+// The whole HTTP surface: health, what kcp forwards (the verbs, the agent
+// tunnel, the micro-frontend's files), and nothing else.
 func TestRoutes(t *testing.T) {
 	conns, bound := tunnel.NewConnManager(), clustertest.New("11tcw27t4rdtnacy", clustertest.Reviews{})
 	server, err := newServer(serverOptions{
-		verbs:  edgesvw.New(edgesvw.Options{Conns: conns, Clusters: bound}),
-		agents: agents.New(agents.Options{Conns: conns, Clusters: bound}).Handler(),
-		ui:     uiHandler(fstest.MapFS{"main.js": {Data: []byte("bundle")}, "assets/a.css": {Data: []byte("css")}}, uiConfig{AgentServer: "https://edges.example"}),
+		verbs: edgesvw.New(edgesvw.Options{
+			Conns: conns, Clusters: bound,
+			Agents: agents.New(agents.Options{Conns: conns, Clusters: bound}).Handler(),
+			UI:     fstest.MapFS{"main.js": {Data: []byte("bundle")}},
+		}),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	handler := server.Handler()
 
-	verb := "/clusters/11tcw27t4rdtnacy/apis/" + edgesv1alpha1.GroupName + "/" + edgesv1alpha1.Version + "/linuxservers/edge-1/ssh"
+	api := "/clusters/11tcw27t4rdtnacy/apis/" + edgesv1alpha1.GroupName + "/" + edgesv1alpha1.Version
 	// Health is the API server's own, and readiness includes each virtual
 	// workspace's. (Its post-start hooks run only once the server runs.)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz?verbose", nil))
-	for _, check := range []string{"[+]ping ok", "[+]edges ok", "[+]edges-agents ok", "[+]edges-ui ok"} {
+	for _, check := range []string{"[+]ping ok", "[+]edges ok"} {
 		if !strings.Contains(rec.Body.String(), check) {
 			t.Errorf("/readyz does not report %q:\n%s", check, rec.Body.String())
 		}
 	}
 
 	for path, want := range map[string]int{
-		// A verb that does not say who asked: it reached the verbs' gate.
-		verb: http.StatusUnauthorized,
-		// The agent tunnel, with no credential: it reached the agents'
-		// endpoint, which authenticates agents itself.
-		"/agent/clusters/11tcw27t4rdtnacy/linuxservers/edge-1/proxy": http.StatusUnauthorized,
-		"/ui/main.js":      http.StatusOK,
-		"/ui/assets/a.css": http.StatusOK,
-		"/ui/config.json":  http.StatusOK,
-		// Files only: no listing, nothing outside the build.
-		"/ui/":           http.StatusNotFound,
-		"/ui/assets":     http.StatusNotFound,
-		"/ui/../healthz": http.StatusNotFound,
-		"/ui":            http.StatusNotFound,
-		// Anything else is no virtual workspace's, and nobody's to reach.
+		// What kcp forwards, with nothing saying who asked: each reached
+		// the gate. The agent's tunnel and the micro-frontend are resources
+		// like the verbs.
+		api + "/linuxservers/edge-1/ssh":   http.StatusUnauthorized,
+		api + "/linuxservers/edge-1/proxy": http.StatusUnauthorized,
+		api + "/ui/main.js":                http.StatusUnauthorized,
+		// Nothing is served outside what kcp forwards.
+		"/agent/clusters/11tcw27t4rdtnacy/linuxservers/edge-1/proxy": http.StatusForbidden,
+		"/ui/main.js": http.StatusForbidden,
 		"/":           http.StatusForbidden,
 		"/mcp":        http.StatusForbidden,
 		"/api/edges":  http.StatusForbidden,
@@ -151,9 +151,9 @@ func TestRoutes(t *testing.T) {
 
 // The Addon the add-on ships is what a catalog shows, what binding brings and
 // where the console finds the pages: it has to name the export `init`
-// installs and the path the server serves its micro-frontend at.
+// installs and the API the server serves its micro-frontend in.
 func TestShippedAddon(t *testing.T) {
-	shipped, err := addon("http://edges:8088/")
+	shipped, err := addon()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,8 +166,8 @@ func TestShippedAddon(t *testing.T) {
 	if shipped.Spec.Export == nil || shipped.Spec.Export.Name != edgesv1alpha1.APIExportName {
 		t.Errorf("the Addon names export %+v, want %s", shipped.Spec.Export, edgesv1alpha1.APIExportName)
 	}
-	if want := "http://edges:8088" + strings.TrimRight(uiRoot, "/"); shipped.Spec.UI == nil || shipped.Spec.UI.URL != want {
-		t.Errorf("the Addon's pages are at %+v, the server serves them at %s", shipped.Spec.UI, want)
+	if ui := shipped.Spec.UI; ui == nil || ui.Group != edgesv1alpha1.GroupName || ui.Version != edgesv1alpha1.Version {
+		t.Errorf("the Addon's pages are in %+v, the server serves them in %s/%s", ui, edgesv1alpha1.GroupName, edgesv1alpha1.Version)
 	}
 	// The name is the one the dev loop and the e2e suite start the hub with.
 	if shipped.Name != "edges" {

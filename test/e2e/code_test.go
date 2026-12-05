@@ -250,33 +250,16 @@ func TestCodeAddon(t *testing.T) {
 		}
 	})
 
-	// init also said where the add-on's micro-frontend is, which is what makes
-	// the console show its pages, and the server serves it there, with the
-	// installation's config.json next to it.
+	// init also said which API serves the add-on's micro-frontend, which is
+	// what makes the console show its pages, read through kcp.
 	offered, err := alice.extensions(t, scope).Addons().Get(ctx, codeAddon, metav1.GetOptions{})
 	if err != nil {
 		t.Fatalf("reading the add-on from the catalog: %v", err)
 	}
-	if offered.Spec.UI == nil || offered.Spec.UI.URL != server+"/ui" {
-		t.Fatalf("the add-on's UI is %+v, want %s/ui", offered.Spec.UI, server)
+	if ui := offered.Spec.UI; ui == nil || ui.Group != "code.railgrid.ai" || ui.Version != "v1alpha1" {
+		t.Fatalf("the add-on's UI is %+v, want the ui resource of code.railgrid.ai/v1alpha1", offered.Spec.UI)
 	}
-	wait(t, "the server to serve its micro-frontend", func(ctx context.Context) (bool, error) {
-		for _, file := range []string{"/main.js", "/config.json"} {
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, offered.Spec.UI.URL+file, nil)
-			if err != nil {
-				return false, err
-			}
-			resp, err := http.DefaultClient.Do(req)
-			if err != nil {
-				return false, err
-			}
-			_ = resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				return false, fmt.Errorf("GET %s: %d (was the binary built with `make build-code`?)", req.URL, resp.StatusCode)
-			}
-		}
-		return true, nil
-	})
+	addonUIServedThroughKCP(t, codeAddon, codeWorkspace, "code.railgrid.ai", server)
 
 	// A Connection is a credential for one account: a Secret the add-on may
 	// read (its claim is scoped to the label), and the object pointing at it.

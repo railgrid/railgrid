@@ -17,9 +17,6 @@ limitations under the License.
 package v1alpha1
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -34,8 +31,7 @@ const (
 	ConnectionPhaseDisconnected ConnectionPhase = "Disconnected"
 )
 
-// ConnectionConditionRegistered indicates the agent has completed registration
-// via the bootstrap join token.
+// ConnectionConditionRegistered indicates the edge's agent has connected.
 const ConnectionConditionRegistered = "Registered"
 
 // ConnectionConditionSSHHostKeyChanged is set True on an SSH-server kind when a
@@ -45,24 +41,9 @@ const ConnectionConditionRegistered = "Registered"
 // condition by pinning spec.sshHostKey or clearing status.sshHostKey.
 const ConnectionConditionSSHHostKeyChanged = "SSHHostKeyChanged"
 
-// AnnotationRegenerateJoinToken is set on a connectable resource to instruct
-// the token reconciler to mint a fresh bootstrap join token.
-const AnnotationRegenerateJoinToken = "edges.railgrid.ai/regenerate-join-token"
-
 // ConnectionStatus is the tunnel/connection state shared by every connectable
 // kind, inlined into each kind's status.
 type ConnectionStatus struct {
-	// JoinToken is a bootstrap token for agent registration; cleared on register.
-	// +optional
-	JoinToken string `json:"joinToken,omitempty"`
-	// JoinTokenHash is the SHA-256 (hex) of the bootstrap token, kept after
-	// JoinToken is cleared so the agent that joined with it can enroll again.
-	//
-	// The token itself stops being readable from status once the edge has
-	// registered. Regenerating the token (AnnotationRegenerateJoinToken)
-	// replaces the hash, so rotation still invalidates the old one.
-	// +optional
-	JoinTokenHash string `json:"joinTokenHash,omitempty"`
 	// Phase describes the current lifecycle phase.
 	Phase ConnectionPhase `json:"phase,omitempty"`
 	// Connected indicates whether the agent currently has an active tunnel.
@@ -136,16 +117,4 @@ type SSHCredentials struct {
 	// PrivateKeySecretRef references a Secret containing the SSH private key (key: "privateKey").
 	// +optional
 	PrivateKeySecretRef *corev1.SecretReference `json:"privateKeySecretRef,omitempty"`
-}
-
-// HashJoinToken returns the hex SHA-256 of a bootstrap join token, the form
-// stored in ConnectionStatus.JoinTokenHash. The token is high-entropy random
-// (32 bytes), so a plain digest is enough: there is nothing to guess and no
-// password to stretch.
-func HashJoinToken(token string) string {
-	if token == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:])
 }

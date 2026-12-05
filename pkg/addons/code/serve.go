@@ -10,12 +10,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io/fs"
-	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -32,7 +28,6 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/code/controllers"
 	"github.com/railgrid/railgrid/pkg/addons/code/controllers/shared"
 	codescheme "github.com/railgrid/railgrid/pkg/addons/code/scheme"
-	"github.com/railgrid/railgrid/pkg/addons/code/utils/commandhook"
 	"github.com/railgrid/railgrid/pkg/addons/code/utils/oauthgithub"
 	"github.com/railgrid/railgrid/pkg/addons/code/utils/stores"
 	"github.com/railgrid/railgrid/pkg/addons/code/utils/tenant"
@@ -46,8 +41,7 @@ import (
 )
 
 // runServe runs the add-on until ctx ends: the verbs and the MCP endpoint kcp
-// forwards, the pages, the two routes reached directly (the GitHub OAuth
-// popup and the GitHub webhook), and the reconcilers.
+// forwards, the pages, and the reconcilers.
 func runServe(ctx context.Context) error {
 	log := klog.Background().WithName("code")
 
@@ -93,30 +87,30 @@ func runServe(ctx context.Context) error {
 		return err
 	}
 
-	// Ready means this process can reach the export's virtual workspace and,
-	// while it leads, that the reconcilers are watching the workspaces.
+	// Ready means this replica is watching every workspace that bound the
+	// export and, while it leads, that the reconcilers are too. A replica
+	// whose watches are dead is alive and not ready.
 	ready := &vwhealth.Readiness{}
-	go vwhealth.Watch(ctx, config, codev1alpha1.APIExportName, ready, vwhealth.DefaultInterval)
+	ready.Attach("workspaces", clusters)
 	controllers.Start(ctx, config, backends, transient, ready)
 
-	// The GitHub "Connect" popup. Off (token paste only) unless GITHUB_OAUTH_*
-	// is set; the pages read config.json and show the button only when on.
-	oauthCfg, oauthEnabled, oauthErr := oauthgithub.FromEnv()
-	if oauthErr != nil {
-		log.Error(oauthErr, "GitHub OAuth configuration invalid; Connect with GitHub is off")
-	} else if oauthEnabled {
-		log.Info("GitHub OAuth connect enabled", "callback", oauthCfg.RedirectURL)
+	// "Connect with GitHub": GitHub's OAuth web flow, served as objects of
+	// the ui resource, which the console reaches on its own origin. Off
+	// (token paste only) unless GITHUB_OAUTH_CLIENT_ID and _SECRET are set.
+	oauthCfg, oauthOn, err := oauthgithub.FromEnv(os.Getenv("RAILGRID_HUB_EXTERNAL_URL"), addonName)
+	if err != nil {
+		log.Error(err, "GitHub OAuth configuration invalid; Connect with GitHub is off")
+	} else if oauthOn {
+		log.Info("Connect with GitHub is on", "callback", oauthCfg.RedirectURL)
 	}
-	oauthHandler := oauthgithub.NewHandler(oauthCfg, oauthEnabled && oauthErr == nil)
-	// An OAuth App with expiring user tokens issues 8h access tokens; every
+	oauthFlow := oauthgithub.New(oauthCfg, oauthOn && err == nil)
+	// An OAuth App with expiring user tokens issues 8h tokens; every
 	// credential read renews them with the app's refresh grant.
 	credentials := tenant.CredentialResolver{}
-	if cfg := oauthHandler.OAuth2Config(); cfg != nil {
+	if cfg := oauthFlow.OAuth2Config(); cfg != nil {
 		credentials.OAuth = &tenant.OAuthRefresher{Config: cfg}
 	}
 	shared.Credentials = credentials
-	oauthRoutes := http.NewServeMux()
-	oauthHandler.Mount(oauthRoutes)
 
 	codeActions := actions.New(provider, backends)
 	codeActions.Credentials = credentials
@@ -125,25 +119,22 @@ func runServe(ctx context.Context) error {
 
 	// The add-on's server is a virtual-workspace root API server, like the
 	// hub's: what kcp forwards is authenticated and authorized there, in the
-	// workspace it is for, before the verbs or the MCP endpoint see it. The
-	// rest of the surface authenticates its own callers.
+	// workspace it is for, before the verbs, the MCP endpoint or the
+	// micro-frontend's files are served.
 	server, err := virtualworkspace.New(virtualworkspace.Options{
 		Name: "code",
 		Addr: ":" + envOr("PORT", "8083"),
 		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
-			// What kcp forwards: the verbs, and the mcp resource.
+			// What kcp forwards: the verbs, the mcp resource and the
+			// micro-frontend (ui).
 			codevw.VirtualWorkspace(codevw.Options{
-				Reviewer: virtualworkspace.NewReviewer(virtualworkspace.ReviewsFromClusters(clusters)),
-				Actions:  codeActions,
-				MCP:      mcpserver.NewHandler(mcpserver.Deps{Tenant: callers, Bundles: transient.Bundles}),
-				Ready:    ready.Check,
+				Reviewer:   virtualworkspace.NewReviewer(virtualworkspace.ReviewsFromClusters(clusters)),
+				Actions:    codeActions,
+				MCP:        mcpserver.NewHandler(mcpserver.Deps{Tenant: callers, Bundles: transient.Bundles}),
+				UI:         portalFiles(),
+				UIHandlers: oauthFlow.Handlers(),
+				Ready:      ready.Check,
 			}),
-			// The "Connect with GitHub" popup, reached by a browser.
-			virtualworkspace.Handler("code-oauth", "/oauth/github", oauthRoutes),
-			// GitHub's webhook deliveries, verified by their signature.
-			virtualworkspace.Handler("code-webhooks", "/webhooks/github", commandhook.Handler(provider)),
-			// The micro-frontend, fetched by the hub for the console.
-			virtualworkspace.Handler("code-ui", uiRoot, uiHandler(portalFiles(), uiConfig{OAuth: oauthHandler.UI()})),
 		},
 		CertFile: os.Getenv("RAILGRID_CODE_TLS_CERT_FILE"),
 		KeyFile:  os.Getenv("RAILGRID_CODE_TLS_KEY_FILE"),
@@ -152,42 +143,6 @@ func runServe(ctx context.Context) error {
 		return err
 	}
 	return server.Run(ctx)
-}
-
-// uiRoot is where the server serves the micro-frontend. The hub fetches it
-// from here for the console (the Addon's spec.ui.url); nobody else needs to.
-const uiRoot = "/ui"
-
-// uiConfigFile is the one file of the micro-frontend that is not built: what
-// this installation tells its pages.
-const uiConfigFile = "config.json"
-
-// uiConfig is uiConfigFile. Like the rest of the micro-frontend it is public,
-// so it holds nothing an anonymous caller may not know.
-type uiConfig struct {
-	// OAuth says whether "Connect with GitHub" is on, and where the popup
-	// starts.
-	OAuth oauthgithub.UIConfig `json:"oauth"`
-}
-
-// uiHandler serves the micro-frontend's files, and only files: they are
-// public, the same for every caller.
-func uiHandler(files fs.FS, config uiConfig) http.Handler {
-	server := http.StripPrefix(uiRoot+"/", http.FileServerFS(files))
-	configJSON, _ := json.Marshal(config)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		name := strings.TrimPrefix(r.URL.Path, uiRoot+"/")
-		if name == uiConfigFile && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(configJSON)
-			return
-		}
-		if info, err := fs.Stat(files, name); err != nil || info.IsDir() || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
-			http.NotFound(w, r)
-			return
-		}
-		server.ServeHTTP(w, r)
-	})
 }
 
 // waitForKCP returns once the add-on's workspace answers, however long that
@@ -230,3 +185,7 @@ func envOr(name, fallback string) string {
 	}
 	return fallback
 }
+
+// addonName is the add-on's name (assets/addon.yaml): where the console serves
+// its ui resource, /services/portal/addons/<name>/.
+const addonName = "code"

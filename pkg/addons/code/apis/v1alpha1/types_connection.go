@@ -72,9 +72,10 @@ type ConnectionCredentialType string
 const (
 	// CredentialTypePAT is a Personal Access Token stored in spec.secretRef.
 	CredentialTypePAT ConnectionCredentialType = "pat"
-	// CredentialTypeGitHubApp is a GitHub App installation (future).
+	// CredentialTypeGitHubApp is a GitHub App installation.
 	CredentialTypeGitHubApp ConnectionCredentialType = "github-app"
-	// CredentialTypeOAuth is an OAuth authorization (future).
+	// CredentialTypeOAuth is a token from the "Connect with GitHub" sign-in,
+	// stored like a PAT; an expiring one is renewed with its refresh token.
 	CredentialTypeOAuth ConnectionCredentialType = "oauth"
 )
 

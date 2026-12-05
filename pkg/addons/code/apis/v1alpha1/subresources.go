@@ -36,6 +36,19 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
+// UIRequest is the kind of the "ui" resource: the add-on's micro-frontend,
+// each object one of its files (main.js). The add-on's server answers a GET
+// with the file; the console reads it through kcp from the add-on's own
+// workspace, which binds the export for that.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=ui,scope=Cluster
+type UIRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+}
+
 // McpRequest is the payload of the "mcp" resource: the workspace's MCP
 // endpoint, with the tools of the code add-on. A resource of the workspace,
 // not a verb on one object, forwarded to the add-on like a verb.
@@ -447,6 +460,7 @@ type UpdatePullRequestRequest struct {
 func init() {
 	SchemeBuilder.Register(func(scheme *runtime.Scheme) error {
 		scheme.AddKnownTypes(SchemeGroupVersion,
+			&UIRequest{},
 			&McpRequest{},
 			&AddCommentRequest{},
 			&BranchHeadRequest{},

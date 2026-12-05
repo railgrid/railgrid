@@ -19,6 +19,8 @@ package kcp
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -32,10 +34,12 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/client/clientset/versioned"
 	extensionsclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/extensions/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/portal"
 )
 
 // The add-on objects, and where each lives:
@@ -123,25 +127,45 @@ func (b *Bootstrapper) DeleteAddonRequest(ctx context.Context, orgUUID, name str
 // started with, each a workspace under root:railgrid:system:addons.
 func (b *Bootstrapper) CoreAddons() []string { return b.coreAddons }
 
-// CoreAddonUI returns the address the core add-on name serves its
-// micro-frontend at. ok is false for any other name, and for a core add-on
-// that is not published or has no UI: the portal runs an add-on's UI as its
-// own code, so only the platform's own add-ons get one.
-func (b *Bootstrapper) CoreAddonUI(ctx context.Context, name string) (string, bool, error) {
+// CoreAddonUI says where the console reads the micro-frontend of the core
+// add-on name from: the "ui" resource of its export, in the add-on's own
+// workspace (which binds the export), read as the hub. nil for any other
+// name, and for a core add-on that is not published or has no UI: the portal
+// runs an add-on's UI as its own code, so only the platform's own add-ons get
+// one.
+func (b *Bootstrapper) CoreAddonUI(ctx context.Context, name string) (*portal.AddonUIFiles, error) {
 	if !slices.Contains(b.coreAddons, name) {
-		return "", false, nil
+		return nil, nil
 	}
 	addon, err := b.GetAddon(ctx, "", name)
 	if errors.IsNotFound(err) {
-		return "", false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return "", false, err
+		return nil, err
 	}
-	if addon.Spec.Export == nil || addon.Spec.UI == nil {
-		return "", false, nil
+	ui := addon.Spec.UI
+	if addon.Spec.Export == nil || ui == nil {
+		return nil, nil
 	}
-	return addon.Spec.UI.URL, true, nil
+	if len(validation.IsDNS1123Subdomain(ui.Group)) > 0 || len(validation.IsDNS1123Label(ui.Version)) > 0 {
+		return nil, fmt.Errorf("add-on %s names its UI in %q %q, which is no API", name, ui.Group, ui.Version)
+	}
+	base, err := url.Parse(configForPath(b.config, addonPath("", name)).Host)
+	if err != nil {
+		return nil, err
+	}
+	transport, err := b.kcpTransport()
+	if err != nil {
+		return nil, err
+	}
+	return &portal.AddonUIFiles{URL: base.JoinPath("apis", ui.Group, ui.Version, "ui"), Transport: transport}, nil
+}
+
+// kcpTransport is the hub's own round tripper to kcp, made once.
+func (b *Bootstrapper) kcpTransport() (http.RoundTripper, error) {
+	b.transportOnce.Do(func() { b.transport, b.transportErr = rest.TransportFor(b.config) })
+	return b.transport, b.transportErr
 }
 
 // ensureCoreAddons creates the workspace of every core add-on, with what the

@@ -31,6 +31,44 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
+// ProxyRequest is the payload of the "proxy" custom subresource on kubernetesclusters, linuxservers.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=proxy,scope=Cluster
+type ProxyRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// Input is the request body's "input" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response's "result" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
+// AgentCredentialRequest is the payload of the "agent-credential" custom subresource on kubernetesclusters, linuxservers.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=agent-credential,scope=Cluster
+type AgentCredentialRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// Input is the request body's "input" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response's "result" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
 // K8sRequest is the payload of the "k8s" custom subresource on kubernetesclusters, linuxservers.
 //
 // +kubebuilder:object:root=true
@@ -48,6 +86,19 @@ type K8sRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
+// UIRequest is the kind of the "ui" resource: the add-on's micro-frontend,
+// each object one of its files (main.js). The add-on's server answers a GET
+// with the file; the console reads it through kcp from the add-on's own
+// workspace, which binds the export for that.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=ui,scope=Cluster
+type UIRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
 }
 
 // McpRequest is the payload of the "mcp" resource: the workspace's MCP
@@ -112,7 +163,10 @@ type SshCredentialsRequest struct { //nolint:staticcheck // as SshRequest
 func init() {
 	SchemeBuilder.Register(func(scheme *runtime.Scheme) error {
 		scheme.AddKnownTypes(SchemeGroupVersion,
+			&ProxyRequest{},
+			&AgentCredentialRequest{},
 			&K8sRequest{},
+			&UIRequest{},
 			&McpRequest{},
 			&SshRequest{},
 			&SshCredentialsRequest{},

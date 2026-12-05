@@ -34,6 +34,7 @@ package edges
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"net/http"
 
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
@@ -61,7 +62,9 @@ type Clusters interface {
 
 // Server serves the verbs.
 type Server struct {
+	ui       fs.FS
 	conns    *tunnel.ConnManager
+	agents   http.Handler
 	clusters Clusters
 	reviewer *virtualworkspace.Reviewer
 	// hubExternalURL is kcp's public address: the origin a browser's SSH
@@ -77,6 +80,9 @@ type Server struct {
 type Options struct {
 	// Conns is where the edges' tunnels are found.
 	Conns *tunnel.ConnManager
+	// Agents serves the verbs about an edge's agent: its tunnel (proxy) and
+	// its credential (agent-credential).
+	Agents http.Handler
 	// Clusters reaches the workspaces the add-on is bound in.
 	Clusters Clusters
 	// Reviewer asks kcp what a caller may do. Unset, it asks through
@@ -84,6 +90,8 @@ type Options struct {
 	Reviewer *virtualworkspace.Reviewer
 	// HubExternalURL is kcp's public address.
 	HubExternalURL string
+	// UI is the micro-frontend, served as the workspace's ui resource.
+	UI fs.FS
 	// AllowUnverifiedSSHHostKey opens SSH sessions to edges with no known
 	// host key without verifying the server. An edge whose key is known or
 	// pinned is always verified.
@@ -98,21 +106,24 @@ func New(opts Options) *Server {
 	}
 	return &Server{
 		conns:                     opts.Conns,
+		agents:                    opts.Agents,
 		clusters:                  opts.Clusters,
 		reviewer:                  reviewer,
 		hubExternalURL:            opts.HubExternalURL,
+		ui:                        opts.UI,
 		allowUnverifiedSSHHostKey: opts.AllowUnverifiedSSHHostKey,
 		logger:                    klog.Background().WithName("edges"),
 	}
 }
 
-// VirtualWorkspace is the edges API as kcp forwards it: the verbs and the
-// workspace's mcp resource. ready reports whether the add-on can serve; nil
+// VirtualWorkspace is the edges API as kcp forwards it: the verbs, the
+// workspace's mcp resource and the micro-frontend. ready reports whether the add-on can serve; nil
 // is always ready.
 func (p *Server) VirtualWorkspace(ready func() error) rootapiserver.NamedVirtualWorkspace {
 	return virtualworkspace.Workspaces(Name, p.Handler(), virtualworkspace.WorkspacesOptions{
 		Group:     edgesv1alpha1.GroupName,
 		Resources: Resources(),
+		UI:        p.ui,
 		Reviewer:  p.reviewer,
 		Ready:     ready,
 	})
@@ -150,6 +161,17 @@ func (p *Server) Handler() http.Handler {
 			return
 		}
 		r.Header.Del(hopsHeader)
+
+		// The agent's own verbs open the tunnel and hand out what opens it,
+		// so they cannot go through it.
+		if req.Verb == VerbProxy || req.Verb == VerbAgentCredential {
+			if p.agents == nil {
+				http.NotFound(w, r)
+				return
+			}
+			p.agents.ServeHTTP(w, r)
+			return
+		}
 
 		// This verb answers here, before any tunnel lookup: it acts on the
 		// object, not through the tunnel, and has to work while the edge is

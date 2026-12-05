@@ -22,7 +22,6 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -66,9 +65,9 @@ var kubernetesClustersGVR = schema.GroupVersionResource{Group: "edges.railgrid.a
 // TestEdgesAddon installs edges as a core add-on, the way whoever operates
 // the platform does, and takes one edge as far as it goes without an agent:
 // `init` into the workspace the hub keeps for it, a workspace binding it from
-// the catalog, the server reconciling an edge there, an agent enrolling with
-// the edge's join token, and a verb on the edge reaching the server through
-// kcp. It is one add-on for every organization: a second one binds the same
+// the catalog, the server reconciling an edge there, the edge's agent
+// credential handed out through kcp, and a verb on the edge reaching the
+// server through kcp. It is one add-on for every organization: a second one binds the same
 // export and is served by the same server.
 func TestEdgesAddon(t *testing.T) {
 	binary := os.Getenv(edgesBinaryEnv)
@@ -181,42 +180,25 @@ func TestEdgesAddon(t *testing.T) {
 		}
 	})
 
-	// init also said where the add-on's micro-frontend is, which is what makes
-	// the console show its pages, and the server serves it there.
+	// init also said which API serves the add-on's micro-frontend, which is
+	// what makes the console show its pages. The hub reads them through kcp,
+	// from the add-on's workspace, which binds its own export for that; the
+	// server serves nothing but what kcp forwards.
 	offered, err := alice.extensions(t, scope).Addons().Get(ctx, edgesAddon, metav1.GetOptions{})
 	if err != nil {
 		t.Fatalf("reading the add-on from the catalog: %v", err)
 	}
-	if offered.Spec.UI == nil || offered.Spec.UI.URL != server+"/ui" {
-		t.Fatalf("the add-on's UI is %+v, want %s/ui", offered.Spec.UI, server)
+	if ui := offered.Spec.UI; ui == nil || ui.Group != "edges.railgrid.ai" || ui.Version != "v1alpha1" {
+		t.Fatalf("the add-on's UI is %+v, want the ui resource of edges.railgrid.ai/v1alpha1", offered.Spec.UI)
 	}
-	wait(t, "the server to serve its micro-frontend", func(ctx context.Context) (bool, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, offered.Spec.UI.URL+"/main.js", nil)
-		if err != nil {
-			return false, err
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			return false, err
-		}
-		_ = resp.Body.Close()
-		return resp.StatusCode == http.StatusOK, fmt.Errorf("GET %s: %d (was the binary built with `make build-edges`?)", req.URL, resp.StatusCode)
-	})
+	addonUIServedThroughKCP(t, edgesAddon, edgesWorkspace, "edges.railgrid.ai", server)
 
-	// An edge in the team workspace gets its join token from the server.
+	// An edge in the team workspace gets an identity from the server, whose
+	// token its agent runs with.
 	edges := alice.cluster(t, teamCluster).Resource(kubernetesClustersGVR)
 	if _, err := edges.Create(ctx, object("edges.railgrid.ai/v1alpha1", "KubernetesCluster", "demo", map[string]any{}), metav1.CreateOptions{}); err != nil {
 		t.Fatalf("creating an edge: %v", err)
 	}
-	var joinToken string
-	wait(t, "the edge's join token", func(ctx context.Context) (bool, error) {
-		edge, err := edges.Get(ctx, "demo", metav1.GetOptions{})
-		if err != nil {
-			return false, err
-		}
-		joinToken, _, _ = unstructured.NestedString(edge.Object, "status", "joinToken")
-		return joinToken != "", nil
-	})
 
 	// Another organization is offered the same add-on, binds the same export,
 	// and its edges are reconciled by the same server.
@@ -231,42 +213,21 @@ func TestEdgesAddon(t *testing.T) {
 	if _, err := bobEdges.Create(ctx, object("edges.railgrid.ai/v1alpha1", "KubernetesCluster", "demo", map[string]any{}), metav1.CreateOptions{}); err != nil {
 		t.Fatalf("creating an edge in another organization: %v", err)
 	}
-	var bobJoinToken string
-	wait(t, "the join token of another organization's edge", func(ctx context.Context) (bool, error) {
-		edge, err := bobEdges.Get(ctx, "demo", metav1.GetOptions{})
-		if err != nil {
-			return false, err
-		}
-		bobJoinToken, _, _ = unstructured.NestedString(edge.Object, "status", "joinToken")
-		return bobJoinToken != "" && bobJoinToken != joinToken, nil
-	})
 	if _, err := bob.cluster(t, teamCluster).Resource(kubernetesClustersGVR).Get(ctx, "demo", metav1.GetOptions{}); !apierrors.IsForbidden(err) {
 		t.Fatalf("one organization reading another's edge: got %v, want Forbidden", err)
 	}
 
-	// An agent enrols with the join token and is handed the identity the
-	// server keeps for its edge: one of the team workspace that reaches that
-	// edge and nothing else. Until the identity has its token there is nothing
-	// to hand out, and the agent joins again.
-	tunnel := fmt.Sprintf("ws://127.0.0.1:%d/agent/clusters/%s/kubernetesclusters/demo/proxy", ports[0], teamCluster)
-	var credential struct {
-		Token string `json:"token"`
+	// The edge's agent credential is a verb on the edge, read through kcp
+	// by whoever may connect it: the token of the identity the server keeps
+	// for the edge, one of the team workspace that reaches that edge and
+	// nothing else. Another organization cannot read it.
+	credential := agentCredential(t, alice, teamCluster, "kubernetesclusters", "demo")
+	if credential.HubURL != hub.url || credential.ClusterID != teamCluster || credential.Resource != "kubernetesclusters" || credential.Name != "demo" {
+		t.Fatalf("the agent credential addresses %s %s %s/%s, want %s %s kubernetesclusters/demo", credential.HubURL, credential.ClusterID, credential.Resource, credential.Name, hub.url, teamCluster)
 	}
-	wait(t, "the tunnel to hand out the agent's credential", func(ctx context.Context) (bool, error) {
-		conn, resp, err := websocket.DefaultDialer.DialContext(ctx, tunnel, http.Header{"Authorization": {"Bearer " + joinToken}})
-		if err != nil {
-			return false, fmt.Errorf("enrolling with the join token: %w", err)
-		}
-		_ = conn.Close()
-		raw, err := base64.StdEncoding.DecodeString(resp.Header.Get("X-Railgrid-Agent-Credential"))
-		if err != nil || len(raw) == 0 {
-			return false, err
-		}
-		if err := json.Unmarshal(raw, &credential); err != nil {
-			return false, err
-		}
-		return credential.Token != "", nil
-	})
+	if code := getStatus(t, bob, "/clusters/"+teamCluster+"/apis/edges.railgrid.ai/v1alpha1/kubernetesclusters/demo/agent-credential"); code != http.StatusForbidden {
+		t.Fatalf("another organization reading this one's agent credential: got %d, want 403", code)
+	}
 	agent := &caller{token: credential.Token}
 	if _, err := agent.cluster(t, teamCluster).Resource(kubernetesClustersGVR).Get(ctx, "demo", metav1.GetOptions{}); err != nil {
 		t.Fatalf("the agent reading its own edge: %v", err)
@@ -550,9 +511,9 @@ func TestEdgesAddon(t *testing.T) {
 	}
 
 	// With real agents the edges are reached: see agents below. They use the
-	// other organization's workspace, whose edge still has its join token.
+	// other organization's workspace, whose edge has no agent yet.
 	t.Run("agents", func(t *testing.T) {
-		edgeAgents(t, server, bob, alice, bobCluster, bobJoinToken)
+		edgeAgents(t, bob, alice, bobCluster)
 	})
 
 	// The edge owns its agent's identity. Deleting the edge is all it takes

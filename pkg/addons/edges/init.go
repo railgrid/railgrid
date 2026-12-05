@@ -162,7 +162,7 @@ func publishAddon(ctx context.Context, config *rest.Config, url string) error {
 	if err != nil {
 		return err
 	}
-	shipped, err := addon(url)
+	shipped, err := addon()
 	if err != nil {
 		return err
 	}

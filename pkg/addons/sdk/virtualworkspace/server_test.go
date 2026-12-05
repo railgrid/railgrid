@@ -21,8 +21,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -83,8 +85,16 @@ func testServer(t *testing.T) (http.Handler, *fakeReviews) {
 	server, err := New(Options{
 		Name: "things",
 		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
-			Workspaces("things", http.HandlerFunc(answer), WorkspacesOptions{Group: testGroup, Resources: []string{"mcp"}, Reviewer: NewReviewer(reviews)}),
-			Handler("things-agents", "/agent", http.HandlerFunc(answer)),
+			Workspaces("things", http.HandlerFunc(answer), WorkspacesOptions{
+				Group: testGroup, Resources: []string{"mcp"},
+				UI: fstest.MapFS{"main.js": {Data: []byte("bundle")}},
+				UIHandlers: map[string]http.Handler{
+					"hello": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						_, _ = w.Write([]byte("hello " + r.URL.Query().Get("who")))
+					}),
+				},
+				Reviewer: NewReviewer(reviews),
+			}),
 		},
 	})
 	if err != nil {
@@ -171,6 +181,45 @@ func TestAWorkspaceResource(t *testing.T) {
 	}
 }
 
+// The micro-frontend is the objects of the ui resource: get on the file, as
+// whoever may. An object with a handler gets the request, query and all.
+func TestTheUIIsAWorkspaceResource(t *testing.T) {
+	h, reviews := testServer(t)
+	ui := "/clusters/" + testCluster + "/apis/" + testGroup + "/v1alpha1/ui/"
+	get := func(method, path, token string) (int, string) {
+		t.Helper()
+		r := httptest.NewRequest(method, path, nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec.Code, rec.Body.String()
+	}
+	if code, body := get(http.MethodGet, ui+"main.js", "alice"); code != http.StatusOK || body != "bundle" {
+		t.Fatalf("alice reading main.js: %d %q", code, body)
+	}
+	if last := reviews.asked[len(reviews.asked)-1]; last.Resource != UIResource || last.Name != "main.js" || last.Verb != "get" {
+		t.Fatalf("asked kcp %+v, want get on ui main.js", last)
+	}
+	if code, body := get(http.MethodGet, ui+"hello?who=alice", "alice"); code != http.StatusOK || body != "hello alice" {
+		t.Fatalf("alice reading hello: %d %q", code, body)
+	}
+	for _, c := range []struct {
+		method, path, token string
+		want                int
+	}{
+		{http.MethodGet, ui + "main.js", "bob", http.StatusForbidden},
+		{http.MethodGet, ui + "hello", "bob", http.StatusForbidden},
+		{http.MethodGet, ui + "main.js", "", http.StatusUnauthorized},
+		{http.MethodGet, ui + "other.js", "alice", http.StatusNotFound},
+		{http.MethodPost, ui + "main.js", "alice", http.StatusForbidden},
+		{http.MethodGet, strings.TrimSuffix(ui, "/"), "alice", http.StatusForbidden},
+	} {
+		if code, _ := get(c.method, c.path, c.token); code != c.want {
+			t.Errorf("%s %s as %q: %d, want %d", c.method, c.path, c.token, code, c.want)
+		}
+	}
+}
+
 func TestWhatIsNotTheAddonsIsRefused(t *testing.T) {
 	h, _ := testServer(t)
 	for _, path := range []string{
@@ -183,14 +232,5 @@ func TestWhatIsNotTheAddonsIsRefused(t *testing.T) {
 		if code, _ := do(t, h, http.MethodPost, path, "alice", nil); code == http.StatusOK {
 			t.Errorf("%s was served", path)
 		}
-	}
-}
-
-// A path the add-on authenticates itself reaches its handler as it was sent.
-func TestAHandlerGetsTheRequestAsSent(t *testing.T) {
-	h, _ := testServer(t)
-	code, got := do(t, h, http.MethodGet, "/agent/clusters/x/widgets/w1/proxy", "join-token", nil)
-	if code != http.StatusOK || got.Header != "Bearer join-token" || got.Caller != "system:anonymous" {
-		t.Fatalf("agent: %d %+v", code, got)
 	}
 }

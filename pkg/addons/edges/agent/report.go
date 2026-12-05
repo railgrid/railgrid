@@ -61,7 +61,7 @@ func (a *agent) report(ctx context.Context, credential agentapi.Credential) {
 		path := fmt.Sprintf(apiPath, credential.ClusterID, credential.Resource, credential.Name) + "/status"
 		return a.call(ctx, client, credential, http.MethodPatch, path, "application/merge-patch+json", patch)
 	})
-	if a.opts.Kind == KindServer && credential.SSHCredentialsPath != "" {
+	if credential.Resource == agentapi.ResourceLinuxServers && credential.SSHCredentialsPath != "" {
 		a.until(ctx, "hand over the server's SSH credentials", func(ctx context.Context) error {
 			body, err := a.sshCredentials()
 			if err != nil {
@@ -166,14 +166,16 @@ func (a *agent) sshCredentials() (agentapi.SSHCredentials, error) {
 // generatedKey is the agent's own SSH key, made on first use and authorized
 // for the user the agent runs as. It returns the private key's path.
 func (a *agent) generatedKey() (string, error) {
-	path := filepath.Join(filepath.Dir(a.state.path), strings.TrimSuffix(filepath.Base(a.state.path), ".json")+".ssh-key")
+	// Named after the whole of what the edge is, so the agents of two edges
+	// of one name (in two workspaces, or of two kinds) never share a key.
+	path := filepath.Join(a.opts.StateDir, "agents", fmt.Sprintf("%s.%s.%s.ssh-key", a.credential.ClusterID, a.credential.Resource, a.credential.Name))
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		_, private, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
 			return "", err
 		}
-		block, err := ssh.MarshalPrivateKey(private, "railgrid-agent-"+a.opts.Name)
+		block, err := ssh.MarshalPrivateKey(private, "railgrid-agent-"+a.credential.Name)
 		if err != nil {
 			return "", err
 		}
@@ -191,7 +193,7 @@ func (a *agent) generatedKey() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("the agent's SSH key at %s is unreadable: %w", path, err)
 	}
-	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))) + " railgrid-agent-" + a.opts.Name
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))) + " railgrid-agent-" + a.credential.Name
 	if err := authorize(line); err != nil {
 		return "", fmt.Errorf("authorizing the agent's SSH key: %w", err)
 	}

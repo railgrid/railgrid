@@ -79,7 +79,7 @@ func TestRules(t *testing.T) {
 					if !slices.Equal(rule.ResourceNames, []string{testEdgeName}) {
 						t.Errorf("gate-1 get is not name-scoped: %+v", rule)
 					}
-				case slices.Equal(rule.Verbs, []string{"create"}):
+				case slices.Equal(rule.Verbs, []string{"create", "get"}):
 					sawCreate = true
 					if !slices.Equal(rule.ResourceNames, []string{testEdgeName}) {
 						t.Errorf("data-plane verbs are not name-scoped: %+v", rule)

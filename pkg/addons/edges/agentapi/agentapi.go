@@ -18,6 +18,10 @@ limitations under the License.
 // where the agent connects, the headers of that connection, and the bodies it
 // sends. Both sides build from this package, so neither can drift, and the
 // agent needs nothing else of the add-on's.
+//
+// The agent reaches the add-on only through kcp, as its edge's own identity:
+// its tunnel is the proxy verb on its edge, a custom subresource of the
+// add-on's APIExport that kcp forwards like any other.
 package agentapi
 
 import (
@@ -28,17 +32,22 @@ import (
 )
 
 const (
-	// Root is the first path segment of everything the add-on serves agents.
-	Root = "agent"
+	// Group and Version are the edges API's.
+	Group   = "edges.railgrid.ai"
+	Version = "v1alpha1"
+
 	// Verb is what an agent does to its edge: hold its tunnel open. It is
 	// also the RBAC subresource the agent's identity is granted for it.
 	Verb = "proxy"
+	// PickupPath follows Verb in the path of the connections an agent opens
+	// back when the add-on dials it: .../proxy/pickup[/{replica}].
+	PickupPath = "pickup"
+	// CredentialVerb is the verb that hands out an edge's agent credential,
+	// to whoever may get it: the person connecting the edge.
+	CredentialVerb = "agent-credential"
 
-	// CredentialHeader carries the enrolment bundle (Credential, encoded) on
-	// the WebSocket upgrade response of a connection made with a join token.
-	CredentialHeader = "X-Railgrid-Agent-Credential"
 	// HostnameHeader carries the name of the machine the agent runs on, on
-	// every WebSocket upgrade request.
+	// the tunnel's WebSocket upgrade request.
 	HostnameHeader = "X-Railgrid-Agent-Hostname"
 )
 
@@ -48,17 +57,25 @@ const (
 	ResourceLinuxServers       = "linuxservers"
 )
 
-// TunnelPath is where the agent of one edge connects, on the add-on's own
-// address: /agent/clusters/{cluster}/{resource}/{name}/proxy.
-func TunnelPath(cluster, resource, name string) string {
-	return "/" + Root + "/clusters/" + cluster + "/" + resource + "/" + name + "/" + Verb
+// VerbPath is a verb on one edge, relative to kcp:
+// /clusters/{cluster}/apis/edges.railgrid.ai/v1alpha1/{resource}/{name}/{verb}.
+func VerbPath(cluster, resource, name, verb string) string {
+	return strings.Join([]string{"", "clusters", cluster, "apis", Group, Version, resource, name, verb}, "/")
 }
 
-// Credential is the enrolment bundle: the token of the edge's own identity,
-// and where to use it. An agent that holds one needs nothing compiled in.
+// TunnelPath is where the agent of one edge connects, relative to kcp: the
+// edge's proxy verb.
+func TunnelPath(cluster, resource, name string) string {
+	return VerbPath(cluster, resource, name, Verb)
+}
+
+// Credential is what an agent runs with: the token of the edge's own
+// identity, and where to use it. An agent that holds one needs nothing
+// compiled in. The console hands it out (CredentialVerb), encoded, for the
+// command that starts the agent.
 type Credential struct {
-	// Token is the bearer the agent presents on every reconnect and on every
-	// call it makes to kcp. It is the token of the edge's ServiceAccount and
+	// Token is the bearer the agent presents on every call it makes to kcp,
+	// its tunnel included. It is the token of the edge's ServiceAccount and
 	// stops working when the edge is deleted.
 	Token string `json:"token"`
 
@@ -78,7 +95,7 @@ type Credential struct {
 	SSHCredentialsPath string `json:"sshCredentialsPath,omitempty"`
 }
 
-// Encode renders the bundle for CredentialHeader.
+// Encode renders the credential the way the agent takes it.
 func (c Credential) Encode() (string, error) {
 	raw, err := json.Marshal(c)
 	if err != nil {
@@ -112,4 +129,10 @@ type SSHCredentials struct {
 	PrivateKey []byte `json:"privateKey,omitempty"`
 	// HostKey is the machine's sshd host public key in authorized_keys form.
 	HostKey string `json:"hostKey,omitempty"`
+}
+
+// CredentialResponse is the body CredentialVerb answers with: the edge's
+// Credential, encoded the way the agent takes it.
+type CredentialResponse struct {
+	Credential string `json:"credential"`
 }

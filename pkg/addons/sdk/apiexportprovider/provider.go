@@ -276,8 +276,7 @@ func (p *Provider) IndexField(ctx context.Context, obj client.Object, field stri
 //
 // A slice that publishes no endpoints is ready, not unready: kcp publishes a
 // shard's URL only once the export has a consumer there, so an empty slice means
-// no workspace has enabled the provider yet and there is nothing to watch. See
-// vwhealth.ErrNoEndpoints.
+// no workspace has enabled the provider yet and there is nothing to watch.
 func (p *Provider) Check() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()

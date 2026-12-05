@@ -68,8 +68,6 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&PackageList{},
 		&PullRequest{},
 		&PullRequestList{},
-		&PullRequestCommand{},
-		&PullRequestCommandList{},
 		&EndpointSlice{},
 		&EndpointSliceList{},
 	)

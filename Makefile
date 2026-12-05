@@ -296,7 +296,7 @@ edges-dev-init: build-edges ## Dev loop: install the edges core add-on as kcp's 
 	DEV_URL=$(DEV_URL) hack/dev/addon.sh bind edges
 
 run-edges: build-edges ## Run the edges add-on server with the kubeconfig edges-init wrote
-	RAILGRID_PROVIDER_KUBECONFIG=$(EDGES_KUBECONFIG) RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) RAILGRID_EDGES_AGENT_URL=$(EDGES_URL) $(BINDIR)/railgrid-edges serve
+	RAILGRID_PROVIDER_KUBECONFIG=$(EDGES_KUBECONFIG) RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) $(BINDIR)/railgrid-edges serve
 
 # --- The code add-on ---
 #
@@ -306,8 +306,8 @@ run-edges: build-edges ## Run the edges add-on server with the kubeconfig edges-
 # kubeconfig and binds the add-on in the dev user's workspaces.
 #
 # `make run-code` sources pkg/addons/code/.env when it exists (gitignored):
-# GITHUB_OAUTH_* turns "Connect with GitHub" on, CODE_BUNDLE_STORE picks the
-# transient store. See pkg/addons/code/README.md.
+# GITHUB_OAUTH_* turns "Connect with GitHub" on, CODE_BUNDLE_STORE and
+# CODE_S3_* pick the transient store. See pkg/addons/code/README.md.
 CODE_URL ?= http://localhost:8083
 CODE_KUBECONFIG ?= $(KCP_DATA_DIR)/code.kubeconfig
 CODE_WORKSPACE := root:railgrid:system:addons:code
@@ -355,8 +355,8 @@ build-agent: ## Build the edge agent (what runs on an edge and dials the edges a
 #   make dev-edge-run EDGE=server      its target and its agent
 #   make dev-edge-down                 remove both targets
 #
-# Tilt has one resource for each (Tiltfile, "Edges"). The agent keeps what it
-# enrolled with under KCP_DATA_DIR, so removing that starts over.
+# Tilt has one resource for each (Tiltfile, "Edges"). The agent runs with the
+# edge's own credential, which dev-edge-create writes to DEV_EDGE_ENV.
 EDGE ?= kubernetes
 DEV_EDGE_NAME ?= dev-$(EDGE)
 DEV_EDGE_ENV = $(KCP_DATA_DIR)/edge-$(EDGE).env
@@ -365,7 +365,7 @@ DEV_EDGE_KUBECONFIG ?= $(KCP_DATA_DIR)/edge-kind.kubeconfig
 DEV_EDGE_SSHD ?= railgrid-edge-sshd
 DEV_EDGE_SSH_PORT ?= 2222
 DEV_AGENT = set -a; . ./$(DEV_EDGE_ENV); set +a; exec $(BINDIR)/railgrid-agent \
-	--server=$(EDGES_URL) --state-dir=$(KCP_DATA_DIR) --insecure-skip-tls-verify
+	--state-dir=$(KCP_DATA_DIR) --insecure-skip-tls-verify
 
 .PHONY: dev-edge-create dev-edge-run dev-edge-down
 dev-edge-create: ## Dev loop: create the EDGE (kubernetes or server) as the dev user and write what its agent needs
@@ -375,7 +375,11 @@ dev-edge-run: build-agent ## Dev loop: start the EDGE's target (kind cluster or 
 	@test -s $(DEV_EDGE_ENV) || { echo "run 'make dev-edge-create EDGE=$(EDGE)' first (no $(DEV_EDGE_ENV))"; exit 1; }
 ifeq ($(EDGE),server)
 	@docker rm -f $(DEV_EDGE_SSHD) >/dev/null 2>&1 || true
+	@# The container's /config (its host keys among it) lives in KCP_DATA_DIR, so a
+	@# restart keeps the host key the edge recorded and SSH sessions keep verifying.
+	@mkdir -p $(abspath $(KCP_DATA_DIR))/edge-sshd
 	docker run -d --rm --name $(DEV_EDGE_SSHD) -p 127.0.0.1:$(DEV_EDGE_SSH_PORT):2222 \
+		-v $(abspath $(KCP_DATA_DIR))/edge-sshd:/config \
 		-e PASSWORD_ACCESS=true -e USER_NAME=railgrid -e USER_PASSWORD=password \
 		lscr.io/linuxserver/openssh-server:latest >/dev/null
 	$(DEV_AGENT) --ssh-port=$(DEV_EDGE_SSH_PORT) --ssh-user=railgrid --ssh-password=password

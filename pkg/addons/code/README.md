@@ -17,14 +17,14 @@ The code is laid out by what each part is to kcp.
 | Path | What |
 |------|------|
 | `main.go`, `init.go`, `serve.go` | the binary: `init` installs the add-on, `serve` runs it |
-| `apis/v1alpha1/` | the API: the ten stored kinds, the verbs' request kinds (`subresources.go`), and `EndpointSlice` |
+| `apis/v1alpha1/` | the API: the nine stored kinds, the request kinds of the verbs and of the `mcp` and `ui` resources (`subresources.go`), and `EndpointSlice` |
 | `assets/` | what `init` installs, embedded in the binary: the APIExport and the `Addon` (hand-written), the APIResourceSchemas and the `EndpointSlice` CRD (generated) |
 | `controllers/` | the reconcilers, one package per kind, and `controllers.go`, which runs them on one multicluster manager under leader election |
-| `virtual-workspaces/code/` | what kcp forwards, one virtual workspace of the add-on's server: hands a verb to the actions and the `mcp` resource to the MCP server, once the server has decided who asked and that they may |
+| `virtual-workspaces/code/` | what kcp forwards, the add-on server's one virtual workspace: hands a verb to the actions and the `mcp` resource to the MCP server, and serves the micro-frontend as the `ui` resource, once the server has decided who asked and that they may |
 | `virtual-workspaces/actions/` | the verbs: custom subresources on `repositories`, `connections` and `pullrequests` |
 | `virtual-workspaces/mcpserver/` | the workspace's `mcp` resource: the tools, acting as the caller |
 | `backend/` | the git host behind a Connection (`GitBackend`; `github/` is the one there is) |
-| `utils/` | a Connection's credential (`tenant`); the transient artifacts kept outside kcp (`stores`, over `commitbundle`, `commitexec`, `snapshotstore`, `objectstore`); the "Connect with GitHub" popup (`oauthgithub`) and GitHub's webhook for `/railgrid` commands (`commandhook`), both reached directly |
+| `utils/` | a Connection's credential (`tenant`); the transient artifacts kept outside kcp (`stores`, over `commitbundle`, `commitexec`, `snapshotstore`, `objectstore`); "Connect with GitHub" (`oauthgithub`), served as objects of the `ui` resource |
 | `portal/` | the micro-frontend: the add-on's pages in the console, built to one `main.js` and embedded in the binary |
 | `../sdk/` | what any add-on needs: its server (`virtualworkspace`), its reach into the workspaces that bound it (`workspaces`), install, leader election |
 
@@ -47,8 +47,9 @@ organization bind the same APIExport.
 
    `init` applies the schemas and the APIExport, writes the add-on's
    `EndpointSlice` (`--url`, the address kcp forwards the export's verbs to),
-   brings the workspace's `Addon` to `assets/addon.yaml` (with `{{url}}`
-   standing for `--url`), and creates the ServiceAccount the server runs as,
+   binds the export in the add-on's own workspace (so the console can read the
+   `ui` resource there), brings the workspace's `Addon` to
+   `assets/addon.yaml`, and creates the ServiceAccount the server runs as,
    writing its kubeconfig.
 
 3. Run the server with that kubeconfig:
@@ -59,7 +60,8 @@ organization bind the same APIExport.
 
 In the dev loop `make code-dev-init` does step 2 with `.kcp/admin.kubeconfig`
 (Tilt runs it). `make run-code` sources `pkg/addons/code/.env` when it exists,
-which is where `GITHUB_OAUTH_*` goes for the dev loop.
+which is where `GITHUB_OAUTH_*` and the transient store's settings go for the
+dev loop.
 
 A team workspace then binds **Code** from its add-on catalog. Binding accepts
 the export's permission claims. `init` is idempotent; after an upgrade that
@@ -68,13 +70,37 @@ ships new schemas, run it again.
 ## The pages in the console
 
 `portal/` is a Vite project that builds to a single `main.js` defining the
-custom element `<railgrid-addon-code>`. `make build-code` builds and embeds it;
-the server serves it at `/ui/`, and the console loads it from its own path,
-`/services/portal/addons/code/main.js`. The pages read and write the
-workspace's objects in kcp through the console's `fetch`, as the signed-in
-user, like `kubectl` does: the server has no API of its own for them. The one
-file that is not built is `config.json`, served next to the bundle: whether
-"Connect with GitHub" is on, and where the popup starts.
+custom element `<railgrid-addon-code>`. `make build-code` builds and embeds it.
+The server serves each file as an object of the export's `ui` resource,
+`GET /clusters/<cluster>/apis/code.railgrid.ai/v1alpha1/ui/main.js`, which kcp
+forwards like any other. The Addon says so (`spec.ui`: the group and version),
+and the hub reads the bundle that way from the add-on's own workspace; the
+console loads it from its own path, `/services/portal/addons/code/main.js`.
+The pages read and write the workspace's objects in kcp through the console's
+`fetch`, as the signed-in user, like `kubectl` does: the server has no API of
+its own for them. A Connection is a pasted token (a PAT), a token from
+"Connect with GitHub", or a GitHub App's installation.
+
+### Connect with GitHub
+
+GitHub's OAuth web flow, in a popup. Its three endpoints are objects of the
+`ui` resource too, served by the add-on's virtual workspace and reached on the
+console's own origin through the hub, like `main.js`:
+
+| Object | What |
+|--------|------|
+| `oauth-config` | whether the flow is on, and the scopes it asks for |
+| `oauth-start` | redirects the popup to GitHub, with the state the page made |
+| `oauth-callback` | where GitHub sends the popup back: exchanges the code for a token with the client secret, and answers a page that holds the result as inert JSON |
+
+The callback is on the console's origin, so the page that opened the popup
+reads the result out of it, checks the state and stores the token as the
+signed-in user, as it does a pasted one (`type: oauth`). The callback runs no
+script and nothing is posted between windows. Register a GitHub **OAuth App**
+with the callback `<console>/services/portal/addons/code/oauth-callback`. If
+the app issues expiring user tokens, the page stores the refresh token and
+expiry next to the token, and the add-on renews the token with the app's
+refresh grant whenever it reads the credential, writing the new one back.
 
 The shared components are the console's (`portal/src/portalkit`), imported
 from source. The pages are those of the earlier code provider: connections,
@@ -108,19 +134,14 @@ in `virtual-workspaces/actions/`; `verbs_test.go` keeps this list and the APIExp
 ## The server
 
 The add-on's server is a kcp virtual-workspace root API server, the same kind
-the hub serves its own virtual workspaces from (`../sdk/virtualworkspace`).
-Each part of its surface is one virtual workspace:
-
-| Path | Virtual workspace | Who decides about the caller |
-|------|-------------------|------------------------------|
-| `/clusters/<cluster>/apis/code.railgrid.ai/...` | `code`: the verbs and the `mcp` resource kcp forwards | the chain, in the workspace (below) |
-| `/oauth/github/` | `code-oauth`: the "Connect with GitHub" popup | the portal, which owns the flow's state |
-| `/webhooks/github/` | `code-webhooks`: GitHub's deliveries | the delivery's signature, against the Repository's secret |
-| `/ui/` | `code-ui`: the micro-frontend's files and `config.json` | nobody: they are public |
-
-and the API server's own `/healthz`, `/livez` and `/readyz`, where readiness
-includes each virtual workspace's (for the API one, whether the export's
-virtual workspace answers and the reconcilers are watching).
+the hub serves its own virtual workspaces from (`../sdk/virtualworkspace`). It
+serves one virtual workspace, `code`, at
+`/clusters/<cluster>/apis/code.railgrid.ai/...`: the verbs, the `mcp` resource
+and the `ui` resource, all forwarded by kcp and all decided about by the chain,
+in the workspace (below). Nothing else is served but the API server's own
+`/healthz`, `/livez` and `/readyz`, where readiness includes the virtual
+workspace's: whether the export's virtual workspace answers and the
+reconcilers are watching.
 
 It serves plain HTTP, for an address reached only by kcp and the add-on's own
 clients over a trusted network; with `RAILGRID_CODE_TLS_CERT_FILE` and
@@ -129,9 +150,8 @@ clients over a trusted network; with `RAILGRID_CODE_TLS_CERT_FILE` and
 ## Who may use a verb
 
 What kcp forwards goes through the API server's handler chain before the
-add-on sees it, like a request to any Kubernetes API server. The port is
-reachable by browsers (the OAuth popup) and GitHub (the webhook) too, so nothing about a request is believed because of
-where it came from. The chain asks kcp, in the workspace the request is for:
+add-on sees it, like a request to any Kubernetes API server. Nothing about a
+request is believed because of where it came from. The chain asks kcp, in the workspace the request is for:
 
 - who the request's bearer is (a TokenReview). kcp forwards a caller's own
   bearer; when it has none to forward (a browser hands its token to kcp as a
@@ -139,12 +159,15 @@ where it came from. The chain asks kcp, in the workspace the request is for:
   in `X-Remote-User`, `X-Remote-Group` and `X-Remote-Extra-*`, which are
   believed from kcp (`system:masters`) and from nobody else;
 - whether they may use the verb, and may read the object it is on (two
-  SubjectAccessReviews), or, for the `mcp` resource, whether they may use it.
+  SubjectAccessReviews), or, for the `mcp` resource, whether they may use it,
+  or, for a file of the `ui` resource, whether they may `get` it.
 
 A caller who may not is refused with 403 before anything looks at the object,
 so the answer says nothing about whether it exists; one who may, on an object
 that is not there, gets 404. Answers are reused for ten seconds. After the
-gate the add-on acts as itself, through its export's virtual workspace; the `mcp` resource's tools act as the caller instead, with the bearer they came with.
+gate the add-on acts as itself, through its export's virtual workspace; the
+`mcp` resource's tools act as the caller instead, with the bearer they came
+with.
 
 ## MCP
 
@@ -167,15 +190,15 @@ hub's MCP endpoint for a workspace folds them in as `code__<tool>`.
 |----------|---------|
 | `RAILGRID_PROVIDER_KUBECONFIG` | the kubeconfig `init --write-kubeconfig` wrote |
 | `RAILGRID_HUB_EXTERNAL_URL` | kcp's public address |
-| `PORT` | listen port (8083). kcp forwards verbs and `mcp` to `/clusters/`; browsers reach `/oauth/github/` and GitHub `/webhooks/github/` |
+| `PORT` | listen port (8083). kcp forwards the verbs, `mcp` and `ui` to `/clusters/` |
+| `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` | turn "Connect with GitHub" on: a GitHub OAuth App's |
+| `GITHUB_OAUTH_REDIRECT_URL` | the callback registered on the OAuth App; by default `RAILGRID_HUB_EXTERNAL_URL` + `/services/portal/addons/code/oauth-callback` |
+| `GITHUB_OAUTH_SCOPES` | scopes the flow asks for (default: repo, workflow, delete_repo, read:org, admin:public_key, read:packages) |
 | `RAILGRID_CODE_TLS_CERT_FILE`, `RAILGRID_CODE_TLS_KEY_FILE` | serve TLS with this certificate instead of plain HTTP |
 | `RAILGRID_METRICS_LISTEN` | Prometheus listener |
 | `CODE_BUNDLE_STORE` | `file` (default, one replica) or `s3` for the transient stores |
 | `CODE_COMMIT_BUNDLE_DIR` | where the `file` store keeps bundles and staged snapshots |
 | `CODE_S3_ENDPOINT`, `CODE_S3_BUCKET`, `CODE_S3_REGION`, `CODE_S3_PREFIX`, `CODE_S3_USE_SSL`, `CODE_S3_ACCESS_KEY_ID`, `CODE_S3_SECRET_ACCESS_KEY` | the `s3` store |
-| `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET`, `GITHUB_OAUTH_REDIRECT_URL` | turn "Connect with GitHub" on. The redirect is this server's public `/oauth/github/callback`; the popup starts at the matching `/start` |
-| `GITHUB_OAUTH_PORTAL_ORIGIN` | the console's origin, which the popup posts the token back to |
-| `GITHUB_OAUTH_SCOPES` | scopes the popup asks for (default: repo, workflow, delete_repo, read:org, admin:public_key, read:packages) |
 
 ## What it does in a workspace that binds it
 
@@ -186,7 +209,7 @@ The export claims:
   a DeployKey's generated private key (written by the reconciler, owned by the
   DeployKey).
 - `tokenreviews`, `subjectaccessreviews`: authenticating and authorizing every
-  caller of a verb.
+  caller of a verb, of `mcp` and of `ui`.
 
 ## Changing the API
 

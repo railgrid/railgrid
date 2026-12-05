@@ -6,13 +6,15 @@
 //
 //	http://www.apache.org/licenses/LICENSE-2.0
 
-// railgrid-agent runs on an edge and connects it to a workspace: it dials the
-// edges add-on and holds a reverse tunnel open (package agent).
+// railgrid-agent runs on an edge and connects it to a workspace: it dials its
+// edge's proxy verb through kcp and holds a reverse tunnel open (package
+// agent).
 //
-//	railgrid-agent --server https://edges.example.com \
-//	    --cluster 2r4g6075o2pp5mr3 --kind kubernetes --name prod-eu-1 --token <join token>
+//	railgrid-agent --credential <the edge's agent credential>
 //
-// The join token is needed the first time only.
+// The credential is the edge's own, read from its agent-credential verb (the
+// console puts it in the command). It says where kcp is and which edge this
+// is, and works for as long as the edge exists.
 package main
 
 import (
@@ -31,23 +33,15 @@ import (
 
 func main() {
 	opts := agent.Options{
-		Server:    os.Getenv("RAILGRID_AGENT_SERVER"),
-		Cluster:   os.Getenv("RAILGRID_AGENT_CLUSTER"),
-		Kind:      os.Getenv("RAILGRID_AGENT_KIND"),
-		Name:      os.Getenv("RAILGRID_AGENT_NAME"),
-		JoinToken: os.Getenv("RAILGRID_AGENT_TOKEN"),
-		StateDir:  os.Getenv("RAILGRID_AGENT_STATE_DIR"),
-		Version:   version.Version,
+		Credential: os.Getenv("RAILGRID_AGENT_CREDENTIAL"),
+		StateDir:   os.Getenv("RAILGRID_AGENT_STATE_DIR"),
+		Version:    version.Version,
 	}
 	fs := flag.NewFlagSet("railgrid-agent", flag.ExitOnError)
 	klog.InitFlags(fs)
-	fs.StringVar(&opts.Server, "server", opts.Server, "address of the edges add-on, where agents connect (env RAILGRID_AGENT_SERVER)")
-	fs.StringVar(&opts.Cluster, "cluster", opts.Cluster, "kcp cluster of the workspace the edge is in (env RAILGRID_AGENT_CLUSTER)")
-	fs.StringVar(&opts.Kind, "kind", opts.Kind, "what the edge is: kubernetes or server (env RAILGRID_AGENT_KIND)")
-	fs.StringVar(&opts.Name, "name", opts.Name, "the edge's name (env RAILGRID_AGENT_NAME)")
-	fs.StringVar(&opts.JoinToken, "token", opts.JoinToken, "the edge's join token; needed the first time only (env RAILGRID_AGENT_TOKEN)")
-	fs.StringVar(&opts.StateDir, "state-dir", opts.StateDir, "where the agent keeps its credential (default ~/.railgrid; env RAILGRID_AGENT_STATE_DIR)")
-	fs.BoolVar(&opts.InsecureSkipTLSVerify, "insecure-skip-tls-verify", false, "do not verify the add-on's and kcp's certificates (development only)")
+	fs.StringVar(&opts.Credential, "credential", opts.Credential, "the edge's agent credential, from the edge's page in the console (env RAILGRID_AGENT_CREDENTIAL)")
+	fs.StringVar(&opts.StateDir, "state-dir", opts.StateDir, "server: where the agent keeps the SSH key it generates (default ~/.railgrid; env RAILGRID_AGENT_STATE_DIR)")
+	fs.BoolVar(&opts.InsecureSkipTLSVerify, "insecure-skip-tls-verify", false, "do not verify kcp's certificate (development only)")
 	fs.StringVar(&opts.Kubeconfig, "kubeconfig", "", "kubernetes: the cluster to serve (default: the one the agent runs in, else the default kubeconfig)")
 	fs.IntVar(&opts.SSHPort, "ssh-port", 22, "server: the local port sshd listens on")
 	fs.StringVar(&opts.SSHUser, "ssh-user", "", "server: the user SSH sessions log in as (default: the user the agent runs as)")

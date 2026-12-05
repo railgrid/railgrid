@@ -1,7 +1,8 @@
 <!--
   Connecting an edge, in three steps: name it, install its agent, see it
-  connect. The edge is an object in the workspace; the add-on answers it with
-  a join token, which the page puts into the command that starts the agent.
+  connect. The edge is an object in the workspace; the add-on keeps an
+  identity for it, whose credential the page puts into the command that starts
+  the agent.
 -->
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
@@ -9,7 +10,7 @@ import { ArrowLeft, ArrowRight, Boxes, Loader2, PartyPopper, Server } from 'luci
 import CreateGuidance from '@portal/portalkit/CreateGuidance.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import { createEdge, getEdge } from './api'
-import { MASKED, agentCommand, loadConfig, type Config } from './config'
+import { MASKED, agentCommand, agentCredential } from './config'
 import Snippet from './Snippet.vue'
 import { KINDS, type EdgeKind, type EdgesContext } from './types'
 
@@ -23,12 +24,10 @@ const kind = ref<EdgeKind>('kubernetes')
 const saving = ref(false)
 const error = ref('')
 
-const joinToken = ref('')
+const credential = ref('')
 const tokenError = ref('')
 const agentVersion = ref('')
 const elapsed = ref(0)
-const config = ref<Config | null>(null)
-void loadConfig(props.ctx).then(loaded => { config.value = loaded })
 
 let poll: ReturnType<typeof setInterval> | undefined
 let clock: ReturnType<typeof setInterval> | undefined
@@ -42,7 +41,7 @@ function stop() {
 onUnmounted(() => {
   active = false
   stop()
-  joinToken.value = ''
+  credential.value = ''
 })
 
 const trimmed = computed(() => name.value.trim())
@@ -58,7 +57,7 @@ const announcement = computed(() => {
   if (step.value === 1) return 'Step 1 of 3: Configure.'
   if (step.value === 3) return `${trimmed.value} connected.`
   if (tokenError.value) return ''
-  return joinToken.value ? `Waiting for ${trimmed.value} to connect.` : `Generating join token for ${trimmed.value}.`
+  return credential.value ? `Waiting for ${trimmed.value} to connect.` : `Preparing the agent credential for ${trimmed.value}.`
 })
 watch(step, async current => {
   if (current === 1) return
@@ -66,8 +65,8 @@ watch(step, async current => {
   if (active) document.getElementById('edge-wizard-step-heading')?.focus()
 })
 
-const shown = computed(() => agentCommand(config.value, props.ctx, kind.value, trimmed.value, MASKED))
-const copied = computed(() => agentCommand(config.value, props.ctx, kind.value, trimmed.value, joinToken.value))
+const shown = computed(() => agentCommand(MASKED))
+const copied = computed(() => agentCommand(credential.value))
 
 async function create() {
   if (!canContinue.value) return
@@ -85,8 +84,8 @@ async function create() {
   }
 }
 
-// watchEdge follows the new edge: first for its join token, then for its
-// agent connecting.
+// watchEdge follows the new edge: first for its agent credential, then for
+// its agent connecting.
 function watchEdge() {
   const edgeName = trimmed.value
   const edgeKind = kind.value
@@ -94,23 +93,27 @@ function watchEdge() {
   elapsed.value = 0
   clock = setInterval(() => {
     elapsed.value = Math.floor((Date.now() - started) / 1000)
-    if (elapsed.value >= 30 && !joinToken.value) {
-      tokenError.value = 'The edge has no join token yet. The add-on may be busy or down; this page keeps trying.'
+    if (elapsed.value >= 30 && !credential.value) {
+      tokenError.value = 'The edge has no agent credential yet. The add-on may be busy or down; this page keeps trying.'
     }
   }, 1000)
   poll = setInterval(async () => {
     if (!active || step.value !== 2) return
     try {
+      if (!credential.value) {
+        const issued = await agentCredential(props.ctx, KINDS[edgeKind].resource, edgeName)
+        if (!active || step.value !== 2) return
+        if (issued) {
+          credential.value = issued
+          tokenError.value = ''
+        }
+      }
       const edge = await getEdge(props.ctx, edgeKind, edgeName)
       if (!active || step.value !== 2 || !edge) return
-      if (edge.joinToken) {
-        joinToken.value = edge.joinToken
-        tokenError.value = ''
-      }
       if (edge.connected) {
         agentVersion.value = edge.agentVersion
         stop()
-        joinToken.value = ''
+        credential.value = ''
         step.value = 3
       }
     } catch {
@@ -122,7 +125,7 @@ function watchEdge() {
 function leave(event: 'cancel' | 'created') {
   active = false
   stop()
-  joinToken.value = ''
+  credential.value = ''
   if (event === 'cancel') emit('cancel')
   else emit('created', trimmed.value, kind.value)
 }
@@ -206,22 +209,16 @@ function duration(seconds: number) {
         <p class="muted">Run the command below on the target. This updates automatically when <b>{{ trimmed }}</b> connects.</p>
 
         <InlineNotification v-if="tokenError" tone="warning" announce="assertive" :message="tokenError" />
-        <div v-else-if="!joinToken" class="muted row"><Loader2 :size="14" class="k-spin" aria-hidden="true" /> Generating join token…</div>
+        <div v-else-if="!credential" class="muted row"><Loader2 :size="14" class="k-spin" aria-hidden="true" /> Preparing the agent credential…</div>
 
         <Snippet
-          v-if="joinToken"
+          v-if="credential"
           title="railgrid-agent"
           label="agent command"
           :text="shown"
           :copy-text="copied"
         />
-        <p v-if="joinToken" class="muted">The join token is shown masked and is in what you copy. It works once: the agent keeps what it is handed for it.</p>
-        <InlineNotification
-          v-if="joinToken && config && !config.agentServer"
-          tone="warning"
-          announce="off"
-          message="This installation does not say where agents connect. Replace the --server placeholder with the address of the edges add-on."
-        />
+        <p v-if="credential" class="muted">The credential is shown masked and is in what you copy. It is this edge's own and stops working when the edge is deleted.</p>
 
         <div class="waiting"><Loader2 :size="14" class="k-spin" aria-hidden="true" /> Waiting for <b>{{ trimmed }}</b> to connect… <span class="muted">({{ duration(elapsed) }})</span></div>
       </div>

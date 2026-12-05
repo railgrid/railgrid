@@ -1,9 +1,6 @@
 # The code add-on, whole: how a workspace's catalog shows it, what binding it
 # brings, and where its pages are. `init` applies this spec to the Addon of
 # the add-on's workspace on every run, so this file is where to change it.
-# {{url}} is the one thing only an installation knows: the address the server
-# is reached at, which is init's --url.
-#
 # The name is the add-on's, and its workspace's: the hub makes the workspace
 # and an empty Addon of this name for a core add-on (--core-addons=code).
 apiVersion: extensions.railgrid.ai/v1alpha1
@@ -21,5 +18,7 @@ spec:
   logo: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjOGI2YmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0Ij4KICA8Y2lyY2xlIGN4PSI2IiBjeT0iNiIgcj0iMyIgLz4KICA8Y2lyY2xlIGN4PSI2IiBjeT0iMTgiIHI9IjMiIC8+CiAgPGNpcmNsZSBjeD0iMTgiIGN5PSI5IiByPSIzIiAvPgogIDxwYXRoIGQ9Ik0xOCAxMmE5IDkgMCAwIDEtOSA5IiAvPgogIDxwYXRoIGQ9Ik02IDl2NiIgLz4KPC9zdmc+Cg==
   export:
     name: code.providers.railgrid.ai
+  # The pages: the export's "ui" resource, in this API.
   ui:
-    url: "{{url}}/ui"
+    group: code.railgrid.ai
+    version: v1alpha1

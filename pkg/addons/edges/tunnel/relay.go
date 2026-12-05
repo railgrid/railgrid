@@ -127,38 +127,34 @@ func (c *ConnManager) NewDialer(conn net.Conn, route, cluster, resource, name st
 	return revdial.NewDialer(conn, route+"?"+scope.Encode())
 }
 
-// PickupRouter serves the replica-addressed pick-up path, route + "/{replica}".
+// ServePickup serves a replica-addressed pick-up connection, for replicaID.
 // An agent's pick-up connection has to reach the replica that holds its
 // tunnel, because the dialer waiting for it lives in that process. A pick-up
 // for this replica goes to local; one for a peer is forwarded to it.
-func (c *ConnManager) PickupRouter(route string, local http.Handler) http.Handler {
-	logger := klog.Background().WithName("tunnel-pickup")
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		replicaID := strings.TrimPrefix(r.URL.Path, route+"/")
-		if replicaID == "" || strings.Contains(replicaID, "/") {
-			http.Error(w, "invalid pickup path", http.StatusBadRequest)
-			return
-		}
-		reg, _ := c.getRegistry()
-		if reg == nil || replicaID == c.ReplicaID() {
-			local.ServeHTTP(w, r)
-			return
-		}
-		addr, ok := reg.ReplicaAddr(r.Context(), replicaID)
-		if !ok {
-			logger.Info("pickup for unknown or dead replica", "replica", replicaID)
-			http.Error(w, "unknown replica", http.StatusBadGateway)
-			return
-		}
-		target := &url.URL{Scheme: "http", Host: addr}
-		proxy := &httputil.ReverseProxy{
-			Rewrite: func(pr *httputil.ProxyRequest) {
-				pr.SetURL(target)
-				pr.Out.URL.Path = internalPickupPath
-			},
-		}
-		proxy.ServeHTTP(w, r)
-	})
+func (c *ConnManager) ServePickup(w http.ResponseWriter, r *http.Request, replicaID string, local http.Handler) {
+	if replicaID == "" || strings.Contains(replicaID, "/") {
+		http.Error(w, "invalid pickup path", http.StatusBadRequest)
+		return
+	}
+	reg, _ := c.getRegistry()
+	if reg == nil || replicaID == c.ReplicaID() {
+		local.ServeHTTP(w, r)
+		return
+	}
+	addr, ok := reg.ReplicaAddr(r.Context(), replicaID)
+	if !ok {
+		klog.Background().WithName("tunnel-pickup").Info("pickup for unknown or dead replica", "replica", replicaID)
+		http.Error(w, "unknown replica", http.StatusBadGateway)
+		return
+	}
+	target := &url.URL{Scheme: "http", Host: addr}
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			pr.Out.URL.Path = internalPickupPath
+		},
+	}
+	proxy.ServeHTTP(w, r)
 }
 
 // internalPickupPath is where a peer forwards a pick-up connection to.

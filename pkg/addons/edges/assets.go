@@ -9,11 +9,9 @@
 package main
 
 import (
-	"bytes"
 	"embed"
 	"fmt"
 	"io/fs"
-	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
@@ -60,19 +58,13 @@ func apiExport() (*unstructured.Unstructured, error) {
 	return sdkinstall.LoadAPIExport(kcpFiles())
 }
 
-// urlPlaceholder stands in assets/addon.yaml for the address the server is
-// reached at, which only an installation knows.
-const urlPlaceholder = "{{url}}"
-
-// addon is the Addon this add-on ships (assets/addon.yaml) for a server
-// reached at url. A field the kind does not have is an error: a typo would
-// otherwise be dropped in silence.
-func addon(url string) (*extensionsv1alpha1.Addon, error) {
+// addon is the Addon this add-on ships (assets/addon.yaml). A field the kind
+// does not have is an error: a typo would otherwise be dropped in silence.
+func addon() (*extensionsv1alpha1.Addon, error) {
 	raw, err := assets.ReadFile("assets/addon.yaml")
 	if err != nil {
 		return nil, err
 	}
-	raw = bytes.ReplaceAll(raw, []byte(urlPlaceholder), []byte(strings.TrimRight(url, "/")))
 	out := &extensionsv1alpha1.Addon{}
 	if err := yaml.UnmarshalStrict(raw, out); err != nil {
 		return nil, fmt.Errorf("assets/addon.yaml: %w", err)

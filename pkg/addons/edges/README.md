@@ -17,10 +17,10 @@ The code is laid out by what each part is to kcp.
 | `main.go`, `init.go`, `serve.go` | the binary: `init` installs the add-on, `serve` runs it |
 | `apis/v1alpha1/` | the API: `KubernetesCluster`, `LinuxServer`, the verbs' request kinds, and `EndpointSlice` |
 | `assets/` | what `init` installs, embedded in the binary: the APIExport and the `Addon` (hand-written), the APIResourceSchemas and the `EndpointSlice` CRD (generated) |
-| `controllers/` | the reconcilers, one package each: `jointoken`, `identity` (the ServiceAccount an edge's agent authenticates with), `lifecycle` (connectivity status); and the multicluster manager everything reaches workspaces through |
-| `virtual-workspaces/edges/` | what kcp forwards, one virtual workspace of the add-on's server: the verbs `k8s` on a KubernetesCluster and `k8s`, `ssh` and `ssh-credentials` on a LinuxServer, and the workspace's `mcp` resource, the MCP endpoint with every edge's tools |
-| `agents/` | the endpoint agents dial: join, authentication, the tunnel. Not a virtual workspace: agents reach it directly, not through kcp |
-| `agent/`, `cmd/agent/` | the agent: what runs on an edge, dials that endpoint and holds the tunnel open. Its own binary, `railgrid-agent` |
+| `controllers/` | the reconcilers, one package each: `identity` (the ServiceAccount an edge's agent authenticates with), `lifecycle` (connectivity status); and the multicluster manager everything reaches workspaces through |
+| `virtual-workspaces/edges/` | what kcp forwards, one virtual workspace of the add-on's server: the verbs `k8s`, `proxy` and `agent-credential` on both kinds, `ssh` and `ssh-credentials` on a LinuxServer, and the workspace's `mcp` resource, the MCP endpoint with every edge's tools |
+| `agents/` | the agent's two verbs: `agent-credential`, which hands a person the edge's credential, and `proxy`, the tunnel the agent holds open and the connections it opens back |
+| `agent/`, `cmd/agent/` | the agent: what runs on an edge, dials its edge's `proxy` verb through kcp and holds the tunnel open. Its own binary, `railgrid-agent` |
 | `cli/` | the add-on's part of the `railgrid` command line: `edges`, `ssh`, and the Kubernetes edges `railgrid use` points kubectl into |
 | `agentapi/` | what the agent and the add-on say to each other: the path, the headers, the bodies. All the two share |
 | `tunnel/` | the reverse tunnels: which this replica holds, which replica holds the rest, and the relay between replicas |
@@ -31,7 +31,8 @@ The code is laid out by what each part is to kcp.
 Everything that touches a workspace asks the multicluster manager for it
 (`GetCluster`) and uses that workspace's own client, with the typed API
 objects. `agents` uses `virtual-workspaces/edges` for the paths it hands out
-and `controllers/identity` for the token; nothing depends on `agents`.
+and `controllers/identity` for the token; only the `edges` virtual workspace,
+which dispatches the two verbs to it, depends on `agents`.
 
 ## Install
 
@@ -79,8 +80,8 @@ the server's own kubeconfig is enough for that.
 The add-on's pages are a micro-frontend: `portal/`, a Vite project that builds
 to a single `main.js` defining the custom element `<railgrid-addon-edges>`.
 
-- `make build-edges` builds it and embeds it; the server serves it at `/ui/`.
-- `assets/addon.yaml` says so (`spec.ui.url: "{{url}}/ui"`), and `init` writes it to the Addon with `--url` filled in.
+- `make build-edges` builds it and embeds it. The server serves each file as an object of the export's `ui` resource, `GET /clusters/<cluster>/apis/edges.railgrid.ai/v1alpha1/ui/main.js`, which kcp forwards like any other.
+- `assets/addon.yaml` says so (`spec.ui`: the group and version), and `init` writes it to the Addon. `init` also binds the export in the add-on's own workspace, where the hub reads the bundle, as itself, for the console.
 - The console loads it from its own path, `/services/portal/addons/edges/main.js`,
   which the hub fetches from that address. The hub does this for core add-ons
   only: the script runs as the console's own code.
@@ -107,8 +108,9 @@ so the page asks it and never holds a token:
   edge's `ssh` verb, in the console's terminal dock, where it stays open while
   the user moves around.
 
-What an installation tells its pages is `config.json`, which the server answers
-next to the bundle: the address agents dial, for the agent command.
+The agent command is `railgrid-agent --credential <credential>`. The page reads
+the credential from the edge's `agent-credential` verb when the command is
+shown, and keeps it only while it is.
 The shared components are the console's (`portal/src/portalkit`), imported from
 source, and the styles are the console's tokens and recipes: `portal/src/style.css`
 holds only the layout particular to edges.
@@ -118,32 +120,38 @@ the page: a document loads an add-on's script once.
 
 ## The agent
 
-`railgrid-agent` runs on the edge. It only dials out: to the add-on, where it
-holds the tunnel open, and to kcp, where it reports as the edge's identity.
+`railgrid-agent` runs on the edge. It only dials out, and only to kcp: it
+holds the tunnel open on its edge's `proxy` verb, which kcp forwards to the
+add-on, and reports on the edge as the edge's identity.
 
 ```sh
-railgrid-agent --server https://edges.example.com \
-    --cluster <workspace cluster> --kind kubernetes --name prod-eu-1 --token <join token>
+railgrid-agent --credential <the edge's agent credential>
 ```
 
-- **Enrolment.** The first connection presents the edge's join token and is
-  handed the token of the edge's own ServiceAccount, which the agent keeps in
-  `--state-dir` (default `~/.railgrid`, one owner-only file per edge) and
-  presents from then on. `--token` is needed that once. If the add-on refuses
-  a saved credential (the edge was deleted and created again) and a join token
-  was given, the agent enrols again with it.
-- **`--kind kubernetes`** serves the API of the cluster at `--kubeconfig`, or
+- **The credential.** The edge's `agent-credential` verb answers whoever may
+  call it (a GET, so `get` on `<resource>/agent-credential`) with the token of
+  the edge's own ServiceAccount, kcp's address and CA, and which edge it is
+  for, encoded in one string. The console puts it in the command. It works
+  for as long as the edge exists; there is no join step and nothing is saved.
+- **The tunnel.** The agent opens a WebSocket on
+  `/clusters/<cluster>/apis/edges.railgrid.ai/v1alpha1/<resource>/<name>/proxy`
+  with its token. kcp authorizes it as `get` on `<resource>/proxy`, which only
+  the edge's identity is granted, and the add-on checks the caller is that
+  identity. When the add-on dials the edge, the agent opens the connection
+  back on `.../proxy/pickup[/<replica>]`, the same way.
+- **A Kubernetes cluster** serves the API of the cluster at `--kubeconfig`, or
   of the cluster the agent runs in, as the identity that configuration has
   there. Everyone who reaches the cluster through the edge acts as that one
   identity; who may use the edge is decided in the workspace.
-- **`--kind server`** carries bytes to the machine's sshd (`--ssh-port`) and
+- **A Linux server** carries bytes to the machine's sshd (`--ssh-port`) and
   tells the workspace how to log in: `--ssh-user` with `--ssh-password` or
   `--ssh-private-key`, or, with neither, a key it generates and adds to the
   `authorized_keys` of the user it runs as. It also reports sshd's host key,
   which sessions are then verified against.
 - It reports its version on the edge (`status.agentVersion`).
 
-Every flag has a `RAILGRID_AGENT_*` environment variable.
+Every flag has a `RAILGRID_AGENT_*` environment variable. `--state-dir`
+(default `~/.railgrid`) holds only the SSH key a server agent generates.
 
 ### Trying it locally
 
@@ -186,10 +194,9 @@ work the same wherever kubectl points.
 | Variable | Meaning |
 |----------|---------|
 | `RAILGRID_PROVIDER_KUBECONFIG` | the kubeconfig `init --write-kubeconfig` wrote |
-| `RAILGRID_HUB_EXTERNAL_URL` | kcp's public address; agents are told to reach kcp there |
+| `RAILGRID_HUB_EXTERNAL_URL` | kcp's public address, put into every agent credential |
 | `RAILGRID_HUB_CA_FILE` / `RAILGRID_HUB_CA_DATA` | CA agents verify that address with |
-| `RAILGRID_EDGES_AGENT_URL` | the address agents dial this server at, as seen from an edge. The console puts it into the command that starts an agent; unset, the command shows a placeholder |
-| `PORT` | listen port (8088). Agents dial `/agent/` on it; kcp forwards verbs to `/clusters/` |
+| `PORT` | listen port (8088). kcp forwards verbs, the agents' tunnels among them, to `/clusters/` |
 | `RAILGRID_EDGES_TLS_CERT_FILE`, `RAILGRID_EDGES_TLS_KEY_FILE` | serve TLS with this certificate instead of plain HTTP |
 | `RAILGRID_METRICS_LISTEN` | Prometheus listener |
 | `POD_NAME`, `POD_IP`, `EDGES_INTERNAL_PORT` | set all three to run more than one replica |
@@ -197,17 +204,13 @@ work the same wherever kubectl points.
 ## The server
 
 The add-on's server is a kcp virtual-workspace root API server, the same kind
-the hub serves its own virtual workspaces from (`../sdk/virtualworkspace`).
-Each part of its surface is one virtual workspace:
-
-| Path | Virtual workspace | Who decides about the caller |
-|------|-------------------|------------------------------|
-| `/clusters/<cluster>/apis/edges.railgrid.ai/...` | `edges`: the verbs and the `mcp` resource kcp forwards | the chain, in the workspace (below) |
-| `/agent/` | `edges-agents`: the endpoint agents dial | the endpoint: a join token or the edge's own token |
-| `/ui/` | `edges-ui`: the micro-frontend's files | nobody: they are public |
-
-and the API server's own `/healthz`, `/livez` and `/readyz`, where readiness
-includes each virtual workspace's (for the API one, whether the export's
+the hub serves its own virtual workspaces from (`../sdk/virtualworkspace`). It
+serves one virtual workspace, `edges`, at
+`/clusters/<cluster>/apis/edges.railgrid.ai/...`: the verbs (the agents'
+tunnels included), the `mcp` resource and the `ui` resource, all forwarded by
+kcp and all decided about by the chain, in the workspace (below). Nothing else
+is served but the API server's own `/healthz`, `/livez` and `/readyz`, where
+readiness includes the virtual workspace's (whether the export's
 virtual workspace answers and the reconcilers are watching).
 
 It serves plain HTTP, for an address reached only by kcp and the add-on's own
@@ -217,9 +220,8 @@ clients over a trusted network; with `RAILGRID_EDGES_TLS_CERT_FILE` and
 ## Who may use a verb
 
 What kcp forwards goes through the API server's handler chain before the
-add-on sees it, like a request to any Kubernetes API server. The port is
-reachable by agents too, so nothing about a request is believed because of
-where it came from. The chain asks kcp, in the workspace the request is for:
+add-on sees it, like a request to any Kubernetes API server. Nothing about a
+request is believed because of where it came from. The chain asks kcp, in the workspace the request is for:
 
 - who the request's bearer is (a TokenReview). kcp forwards a caller's own
   bearer; when it has none to forward (a browser hands its token to kcp as a
@@ -227,7 +229,8 @@ where it came from. The chain asks kcp, in the workspace the request is for:
   in `X-Remote-User`, `X-Remote-Group` and `X-Remote-Extra-*`, which are
   believed from kcp (`system:masters`) and from nobody else;
 - whether they may use the verb, and may read the object it is on (two
-  SubjectAccessReviews), or, for the `mcp` resource, whether they may use it.
+  SubjectAccessReviews), or, for the `mcp` resource, whether they may use it,
+  or, for a file of the `ui` resource, whether they may `get` it.
 
 A caller who may not is refused with 403 before anything looks at the object,
 so the answer says nothing about whether it exists; one who may, on an object
@@ -248,11 +251,11 @@ where the type allows a label:
 - `serviceaccounts`, `clusterroles`, `clusterrolebindings`: one identity per
   edge, for its agent: a ServiceAccount whose role names that edge only, with
   its token in a Secret. The edge's reconciler creates it, owned by the edge,
-  so it is garbage collected with the edge, which revokes the token. An agent
-  that joins with the edge's join token is handed that token; it does not
-  expire, and deleting the Secret makes kcp issue a new one.
+  so it is garbage collected with the edge, which revokes the token. The
+  `agent-credential` verb hands that token out; it does not expire, and
+  deleting the Secret makes kcp issue a new one.
 - `tokenreviews`, `subjectaccessreviews`: authenticating and authorizing
-  every caller of a verb and every reconnecting agent.
+  every caller of a verb, agents included.
 
 ## Changing the API
 

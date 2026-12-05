@@ -49,10 +49,22 @@ type Clusters interface {
 	GetCluster(ctx context.Context, name multicluster.ClusterName) (cluster.Cluster, error)
 }
 
+// Manager engages every workspace bound to the export. Its Check is the
+// add-on's readiness on every replica: whether the export's endpoint slice
+// has been seen and every virtual-workspace endpoint it publishes is being
+// watched (apiexportprovider.Provider.Check).
+type Manager struct {
+	mcmanager.Manager
+	provider *apiexportprovider.Provider
+}
+
+// Check reports why the workspaces are not being watched, or nil.
+func (m *Manager) Check() error { return m.provider.Check() }
+
 // Start runs the manager that engages every workspace bound to exportName,
 // until ctx ends, and returns it. config is the add-on's own, for its
 // workspace.
-func Start(ctx context.Context, config *rest.Config, exportName string, scheme *runtime.Scheme) (mcmanager.Manager, error) {
+func Start(ctx context.Context, config *rest.Config, exportName string, scheme *runtime.Scheme) (*Manager, error) {
 	ctrl.SetLogger(klog.NewKlogr())
 	provider, err := apiexportprovider.New(config, exportName, apiexportprovider.Options{Scheme: scheme})
 	if err != nil {
@@ -72,7 +84,7 @@ func Start(ctx context.Context, config *rest.Config, exportName string, scheme *
 			klog.Background().Error(err, "the workspaces manager exited")
 		}
 	}()
-	return mgr, nil
+	return &Manager{Manager: mgr, provider: provider}, nil
 }
 
 // Dynamic hands out dynamic clients acting as the add-on in one workspace,

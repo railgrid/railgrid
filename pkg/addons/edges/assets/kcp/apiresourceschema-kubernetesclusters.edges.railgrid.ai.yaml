@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261204-2c9731f49.kubernetesclusters.edges.railgrid.ai
+  name: v261204-673e3c621.kubernetesclusters.edges.railgrid.ai
 spec:
   group: edges.railgrid.ai
   names:
@@ -131,19 +131,6 @@ spec:
               type: boolean
             hostname:
               description: Hostname is the hostname reported by the connected agent.
-              type: string
-            joinToken:
-              description: JoinToken is a bootstrap token for agent registration;
-                cleared on register.
-              type: string
-            joinTokenHash:
-              description: |-
-                JoinTokenHash is the SHA-256 (hex) of the bootstrap token, kept after
-                JoinToken is cleared so the agent that joined with it can enroll again.
-
-                The token itself stops being readable from status once the edge has
-                registered. Regenerating the token (AnnotationRegenerateJoinToken)
-                replaces the hash, so rotation still invalidates the old one.
               type: string
             labels:
               additionalProperties:

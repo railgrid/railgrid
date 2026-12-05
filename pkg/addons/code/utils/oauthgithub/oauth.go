@@ -6,42 +6,42 @@ you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
     http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
 */
 
-// Package oauthgithub serves the provider-side half of a "Connect with GitHub"
-// OAuth App popup flow, so users onboard a Connection without pasting a PAT.
+// Package oauthgithub is "Connect with GitHub": GitHub's OAuth web flow, run
+// in a popup the add-on's pages open.
 //
-// Flow:
-//   - the portal fetches /oauth/github/config to learn whether OAuth is enabled
-//     and the absolute start URL to open in a popup;
-//   - the popup hits /oauth/github/start, which redirects to GitHub's authorize
-//     page (carrying the portal-supplied state);
-//   - GitHub redirects the popup back to /oauth/github/callback, which exchanges
-//     the code for an access token (server-side, using the client secret),
-//     reads the authenticated login + granted scopes, and renders a tiny HTML
-//     page that window.opener.postMessage()s {token, login, scopes, state} back
-//     to the portal and closes itself.
+// Its three endpoints are objects of the add-on's ui resource, served by the
+// add-on's virtual workspace like main.js (virtualworkspace.UIHandlers), so
+// kcp forwards them and the console reaches them on its own origin, through
+// the hub, at /services/portal/addons/<add-on>/<name>:
 //
-// The portal then creates the credential Secret + Connection(type=oauth) as the
-// caller — identical to the PAT path, only the token's origin differs. The
-// access token never transits kcp or the hub; it goes straight to the portal in
-// the user's browser.
+//   - oauth-config   whether the flow is on, and the scopes it asks for;
+//   - oauth-start    redirects the popup to GitHub's authorize page, carrying
+//     the state the page made;
+//   - oauth-callback where GitHub sends the popup back: exchanges the code for
+//     a token (with the client secret, which never leaves the server) and
+//     answers a page holding the result as inert JSON.
 //
-// Because the callback is a top-level browser redirect from GitHub (no railgrid
-// auth), start/callback are served on the provider's OWN externally-reachable
-// URL (GITHUB_OAUTH_REDIRECT_URL), not through the hub's authenticated
-// /services proxy. In dev that's http://localhost:8083; the config endpoint,
-// reached through the hub, hands the portal the matching start URL.
+// The callback is on the console's own origin, so the page that opened the
+// popup reads the result out of it directly, checks the state, closes it and
+// stores the token as the signed-in user, like a pasted one. Nothing is
+// posted between windows and the callback runs no script, which the console's
+// Content-Security-Policy would refuse anyway.
 package oauthgithub
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"html/template"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -52,59 +52,57 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/sdk/statuspage"
 )
 
-// Config is resolved from the environment at startup.
+// The names of the flow's objects of the ui resource.
+const (
+	ConfigName   = "oauth-config"
+	StartName    = "oauth-start"
+	CallbackName = "oauth-callback"
+)
+
+// ResultElementID is the id of the element of the callback page that holds
+// the result, as JSON: what the opener reads.
+const ResultElementID = "railgrid-github-oauth"
+
+// defaultScopes are what the flow asks for unless GITHUB_OAUTH_SCOPES says
+// otherwise. workflow is needed to write files under .github/workflows,
+// read:packages to list a repository's packages, and delete_repo to delete a
+// repository (repo alone does not allow it).
+const defaultScopes = "repo,workflow,delete_repo,read:org,admin:public_key,read:packages"
+
+// Config is the flow's configuration.
 type Config struct {
 	ClientID     string
 	ClientSecret string
-	RedirectURL  string // absolute callback URL registered on the GitHub OAuth App
-	StartURL     string // absolute start URL the portal opens (derived from RedirectURL)
-	PortalOrigin string // postMessage target origin (the hub/portal origin)
-	Scopes       []string
+	// RedirectURL is the callback as registered on the GitHub OAuth App: the
+	// console's origin, then /services/portal/addons/<add-on>/oauth-callback.
+	RedirectURL string
+	Scopes      []string
+
+	// Endpoint and APIURL are GitHub's; set for tests.
+	Endpoint oauth2.Endpoint
+	APIURL   string
 }
 
-// FromEnv builds a Config from GITHUB_OAUTH_* env vars. enabled is false (with
-// no error) when the required vars are unset — the provider then simply omits
-// the GitHub button and the PAT form remains the only path.
-func FromEnv() (cfg Config, enabled bool, err error) {
+// FromEnv reads the flow's configuration: GITHUB_OAUTH_CLIENT_ID and
+// GITHUB_OAUTH_CLIENT_SECRET turn it on. The callback is
+// GITHUB_OAUTH_REDIRECT_URL, by default the add-on's on consoleURL (the
+// console's origin). enabled is false, with no error, when the flow is off.
+func FromEnv(consoleURL, addon string) (cfg Config, enabled bool, err error) {
 	cfg.ClientID = os.Getenv("GITHUB_OAUTH_CLIENT_ID")
 	cfg.ClientSecret = os.Getenv("GITHUB_OAUTH_CLIENT_SECRET")
-	cfg.RedirectURL = os.Getenv("GITHUB_OAUTH_REDIRECT_URL")
-	if cfg.ClientID == "" || cfg.ClientSecret == "" || cfg.RedirectURL == "" {
+	if cfg.ClientID == "" || cfg.ClientSecret == "" {
 		return Config{}, false, nil
 	}
-	u, err := url.Parse(cfg.RedirectURL)
-	if err != nil {
-		return Config{}, false, fmt.Errorf("GITHUB_OAUTH_REDIRECT_URL: %w", err)
-	}
-	// Derive the start URL from the callback by swapping the trailing
-	// "/callback" path segment for "/start", keeping its host and any path
-	// prefix: https://code.example.com/oauth/github/callback starts at
-	// https://code.example.com/oauth/github/start.
-	if !strings.HasSuffix(u.Path, "/callback") {
-		return Config{}, false, fmt.Errorf("GITHUB_OAUTH_REDIRECT_URL path must end in /callback, got %q", u.Path)
-	}
-	startU := *u
-	startU.Path = strings.TrimSuffix(u.Path, "/callback") + "/start"
-	startU.RawQuery = ""
-	startU.Fragment = ""
-	cfg.StartURL = startU.String()
-
-	cfg.PortalOrigin = os.Getenv("GITHUB_OAUTH_PORTAL_ORIGIN")
-	if cfg.PortalOrigin == "" {
-		// No explicit portal origin → only safe default is to broadcast; warn
-		// loudly. Production should always set this to the hub origin.
-		cfg.PortalOrigin = "*"
+	cfg.RedirectURL = os.Getenv("GITHUB_OAUTH_REDIRECT_URL")
+	if cfg.RedirectURL == "" {
+		if consoleURL == "" {
+			return Config{}, false, fmt.Errorf("GITHUB_OAUTH_REDIRECT_URL is unset, and so is the console's address to derive it from")
+		}
+		cfg.RedirectURL = CallbackURL(consoleURL, addon)
 	}
 	scopes := os.Getenv("GITHUB_OAUTH_SCOPES")
 	if scopes == "" {
-		// workflow is REQUIRED to commit files under .github/workflows/ — GitHub
-		// rejects writing any workflow file without it (surfaced as a misleading
-		// 404 on the Git Data API), and App Studio scaffolds a build workflow
-		// into every project repo, so without this the whole CI-wiring fails.
-		// read:packages lets the portal list the packages published under a repo.
-		// delete_repo is required to remove repositories the provider created;
-		// the `repo` scope alone grants full control but NOT deletion.
-		scopes = "repo,workflow,delete_repo,read:org,admin:public_key,read:packages"
+		scopes = defaultScopes
 	}
 	for _, s := range strings.Split(scopes, ",") {
 		if s = strings.TrimSpace(s); s != "" {
@@ -114,125 +112,135 @@ func FromEnv() (cfg Config, enabled bool, err error) {
 	return cfg, true, nil
 }
 
-// Handler serves /oauth/github/{config,start,callback}.
-type Handler struct {
+// CallbackURL is where GitHub sends the popup back for the add-on, on the
+// console at consoleURL.
+func CallbackURL(consoleURL, addon string) string {
+	return strings.TrimRight(consoleURL, "/") + "/services/portal/addons/" + addon + "/" + CallbackName
+}
+
+// Flow serves the flow's three objects.
+type Flow struct {
 	cfg     Config
 	enabled bool
 	oauth   *oauth2.Config
+	client  *http.Client
 }
 
-// NewHandler returns a handler. When enabled is false it still serves
-// /oauth/github/config (reporting enabled:false) so the portal can probe.
-func NewHandler(cfg Config, enabled bool) *Handler {
-	h := &Handler{cfg: cfg, enabled: enabled}
+// New returns the flow. Off, it still answers oauth-config, so the pages
+// know to offer only a pasted token.
+func New(cfg Config, enabled bool) *Flow {
+	f := &Flow{cfg: cfg, enabled: enabled, client: &http.Client{Timeout: 15 * time.Second}}
+	if cfg.APIURL == "" {
+		f.cfg.APIURL = "https://api.github.com"
+	}
 	if enabled {
-		h.oauth = &oauth2.Config{
+		endpoint := cfg.Endpoint
+		if endpoint.AuthURL == "" {
+			endpoint = ghoauth.Endpoint
+		}
+		f.oauth = &oauth2.Config{
 			ClientID:     cfg.ClientID,
 			ClientSecret: cfg.ClientSecret,
 			RedirectURL:  cfg.RedirectURL,
-			Endpoint:     ghoauth.Endpoint,
+			Endpoint:     endpoint,
 			Scopes:       cfg.Scopes,
 		}
 	}
-	return h
+	return f
 }
 
-// OAuth2Config returns the OAuth App configuration used to exchange and
-// refresh tokens, or nil when the flow is disabled.
-func (h *Handler) OAuth2Config() *oauth2.Config { return h.oauth }
+// OAuth2Config is the OAuth App, for renewing an expiring token
+// (tenant.OAuthRefresher); nil while the flow is off.
+func (f *Flow) OAuth2Config() *oauth2.Config { return f.oauth }
 
-// Mount registers the routes on mux.
-func (h *Handler) Mount(mux *http.ServeMux) {
-	mux.HandleFunc("/oauth/github/config", h.handleConfig)
-	mux.HandleFunc("/oauth/github/start", h.handleStart)
-	mux.HandleFunc("/oauth/github/callback", h.handleCallback)
+// Handlers are the flow's objects of the ui resource, by name.
+func (f *Flow) Handlers() map[string]http.Handler {
+	return map[string]http.Handler{
+		ConfigName:   http.HandlerFunc(f.serveConfig),
+		StartName:    http.HandlerFunc(f.serveStart),
+		CallbackName: http.HandlerFunc(f.serveCallback),
+	}
 }
 
-type configResponse struct {
-	Enabled  bool   `json:"enabled"`
-	StartURL string `json:"startURL,omitempty"`
-	Scopes   string `json:"scopes,omitempty"`
+// UIConfig is oauth-config: public, like the pages.
+type UIConfig struct {
+	Enabled bool   `json:"enabled"`
+	Scopes  string `json:"scopes,omitempty"`
 }
 
-func (h *Handler) handleConfig(w http.ResponseWriter, _ *http.Request) {
+func (f *Flow) serveConfig(w http.ResponseWriter, _ *http.Request) {
+	out := UIConfig{Enabled: f.enabled}
+	if f.enabled {
+		out.Scopes = strings.Join(f.cfg.Scopes, ", ")
+	}
 	w.Header().Set("Content-Type", "application/json")
-	resp := configResponse{Enabled: h.enabled}
-	if h.enabled {
-		resp.StartURL = h.cfg.StartURL
-		resp.Scopes = strings.Join(h.cfg.Scopes, ", ")
-	}
-	_ = json.NewEncoder(w).Encode(resp)
+	_ = json.NewEncoder(w).Encode(out)
 }
 
-func (h *Handler) handleStart(w http.ResponseWriter, r *http.Request) {
-	if !h.enabled {
-		http.Error(w, "github oauth not configured", http.StatusNotFound)
+func (f *Flow) serveStart(w http.ResponseWriter, r *http.Request) {
+	if !f.enabled {
+		http.Error(w, "Connect with GitHub is not configured", http.StatusNotFound)
 		return
 	}
+	// The page made the state and checks it when it reads the result; it is
+	// handed through GitHub unchanged.
 	state := r.URL.Query().Get("state")
-	if state == "" {
-		http.Error(w, "missing state", http.StatusBadRequest)
+	if state == "" || len(state) > 128 {
+		http.Error(w, "missing or invalid state", http.StatusBadRequest)
 		return
 	}
-	// The portal owns CSRF: it generated state and validates it on the
-	// postMessage. We echo it through GitHub unchanged.
-	http.Redirect(w, r, h.oauth.AuthCodeURL(state), http.StatusFound)
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, f.oauth.AuthCodeURL(state), http.StatusFound)
 }
 
-func (h *Handler) handleCallback(w http.ResponseWriter, r *http.Request) {
-	if !h.enabled {
-		http.Error(w, "github oauth not configured", http.StatusNotFound)
+func (f *Flow) serveCallback(w http.ResponseWriter, r *http.Request) {
+	if !f.enabled {
+		http.Error(w, "Connect with GitHub is not configured", http.StatusNotFound)
 		return
 	}
 	q := r.URL.Query()
+	state := q.Get("state")
 	if e := q.Get("error"); e != "" {
-		h.renderResult(w, callbackResult{State: q.Get("state"), Error: e + ": " + q.Get("error_description")})
+		f.render(w, Result{State: state, Error: strings.TrimSpace(e + ": " + q.Get("error_description"))})
 		return
 	}
-	code, state := q.Get("code"), q.Get("state")
+	code := q.Get("code")
 	if code == "" || state == "" {
-		h.renderResult(w, callbackResult{State: state, Error: "missing code or state"})
+		f.render(w, Result{State: state, Error: "GitHub sent no code or state back"})
 		return
 	}
-
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-
-	tok, err := h.oauth.Exchange(ctx, code)
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, f.client)
+	token, err := f.oauth.Exchange(ctx, code)
 	if err != nil {
-		h.renderResult(w, callbackResult{State: state, Error: "token exchange failed: " + err.Error()})
+		f.render(w, Result{State: state, Error: "exchanging the code with GitHub failed: " + err.Error()})
 		return
 	}
-
-	login, scopes, err := fetchUser(ctx, tok.AccessToken)
+	login, scopes, err := f.user(ctx, token.AccessToken)
 	if err != nil {
-		// The token is valid even if the /user probe failed; still return it.
-		login = ""
+		login = "" // The token works without it; the page asks for the owner.
 	}
-	res := callbackResult{
-		State:        state,
-		Token:        tok.AccessToken,
-		RefreshToken: tok.RefreshToken,
-		Login:        login,
-		Scopes:       scopes,
+	res := Result{State: state, Token: token.AccessToken, Login: login, Scopes: scopes}
+	// An OAuth App with expiring user tokens issues an 8h token and a refresh
+	// token; the page stores both, and the add-on renews the token with them
+	// (tenant.OAuthRefresher).
+	if token.RefreshToken != "" && !token.Expiry.IsZero() {
+		res.RefreshToken = token.RefreshToken
+		res.Expiry = token.Expiry.UTC().Format(time.RFC3339)
 	}
-	// An OAuth App with expiring user tokens returns an 8h access token plus a
-	// refresh token; the portal stores both so the provider can renew it.
-	if tok.RefreshToken != "" && !tok.Expiry.IsZero() {
-		res.Expiry = tok.Expiry.UTC().Format(time.RFC3339)
-	}
-	h.renderResult(w, res)
+	f.render(w, res)
 }
 
-// fetchUser reads the authenticated login and granted scopes (X-OAuth-Scopes).
-func fetchUser(ctx context.Context, token string) (login, scopes string, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/user", nil)
+// user reads who the token is for, and the scopes it was granted.
+func (f *Flow) user(ctx context.Context, token string) (login, scopes string, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(f.cfg.APIURL, "/")+"/user", nil)
 	if err != nil {
 		return "", "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := f.client.Do(req)
 	if err != nil {
 		return "", "", err
 	}
@@ -250,88 +258,39 @@ func fetchUser(ctx context.Context, token string) (login, scopes string, err err
 	return u.Login, scopes, nil
 }
 
-type callbackResult struct {
-	State        string
-	Token        string
-	RefreshToken string
-	Expiry       string // RFC 3339; empty when the token does not expire
-	Login        string
-	Scopes       string
-	Error        string
+// Result is what the callback page holds for the opener.
+type Result struct {
+	Type  string `json:"type"`
+	State string `json:"state"`
+	Token string `json:"token,omitempty"`
+	// RefreshToken and Expiry are set for an expiring token.
+	RefreshToken string `json:"refreshToken,omitempty"`
+	Expiry       string `json:"expiry,omitempty"`
+	Login        string `json:"login,omitempty"`
+	Scopes       string `json:"scopes,omitempty"`
+	Error        string `json:"error,omitempty"`
 }
 
-// renderResult returns an HTML page that posts the result to the opener and
-// closes the popup. The message is sent to the configured portal origin only.
-func (h *Handler) renderResult(w http.ResponseWriter, res callbackResult) {
+// render answers the callback page: a status for the person in the popup,
+// and the result as inert JSON for the page that opened it. It runs no
+// script; the JSON is HTML-escaped, so nothing in it can close the element.
+func (f *Flow) render(w http.ResponseWriter, res Result) {
+	res.Type = ResultElementID
+	payload, _ := json.Marshal(res) // json.Marshal escapes <, > and &.
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	data := map[string]any{
-		"Origin": h.cfg.PortalOrigin,
-		"Payload": template.JS(mustJSON(map[string]string{
-			"type":         "railgrid-github-oauth",
-			"state":        res.State,
-			"token":        res.Token,
-			"refreshToken": res.RefreshToken,
-			"expiry":       res.Expiry,
-			"login":        res.Login,
-			"scopes":       res.Scopes,
-			"error":        res.Error,
-		})),
-	}
-	var script bytes.Buffer
-	_ = callbackScriptTmpl.Execute(&script, data)
-
-	state := statuspage.Success
-	heading := "GitHub connected"
-	message := "Connected — you can close this window."
-	if res.Error != "" {
-		state = statuspage.Error
-		heading = "GitHub connection failed"
-		message = "GitHub could not be connected."
-	}
-	_ = statuspage.Render(w, statuspage.Page{
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	page := statuspage.Page{
 		Title:   "GitHub connection",
-		Heading: heading,
-		Message: message,
-		State:   state,
-		Script:  template.HTML(script.String()),
-	})
-}
-
-func mustJSON(v any) string {
-	b, _ := json.Marshal(v)
-	return string(b)
-}
-
-var callbackScriptTmpl = template.Must(template.New("cb-script").Parse(`<script>
-(function(){
-  var payload = {{ .Payload }};
-  try {
-    // {{ .Origin }} is rendered by html/template as a quoted JS string literal.
-    if (window.opener) { window.opener.postMessage(payload, {{ .Origin }}); }
-  } catch (e) {}
-  var message = document.getElementById('status-message');
-  if (message) {
-    message.textContent = payload.error ? ('Failed: ' + payload.error) : 'Connected — you can close this window.';
-  }
-  setTimeout(function(){ window.close(); }, payload.error ? 4000 : 600);
-})();
-</script>`))
-
-// UIConfig is what the add-on's pages learn about the flow: whether it is on,
-// where the popup starts, and which scopes it asks for. It is public, like
-// the pages, and holds nothing a caller may not know.
-type UIConfig struct {
-	Enabled  bool   `json:"enabled"`
-	StartURL string `json:"startURL,omitempty"`
-	Scopes   string `json:"scopes,omitempty"`
-}
-
-// UI returns the flow's UIConfig.
-func (h *Handler) UI() UIConfig {
-	out := UIConfig{Enabled: h.enabled}
-	if h.enabled {
-		out.StartURL = h.cfg.StartURL
-		out.Scopes = strings.Join(h.cfg.Scopes, ", ")
+		Heading: "GitHub connected",
+		Message: "Connected. Return to the console to finish.",
+		State:   statuspage.Success,
+		Script:  template.HTML(`<script type="application/json" id="` + ResultElementID + `">` + string(payload) + `</script>`), //nolint:gosec // inert JSON, HTML-escaped by json.Marshal
 	}
-	return out
+	if res.Error != "" {
+		page.Heading = "GitHub connection failed"
+		page.Message = res.Error
+		page.State = statuspage.Error
+	}
+	_ = statuspage.Render(w, page)
 }

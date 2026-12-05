@@ -16,16 +16,14 @@ limitations under the License.
 
 // Package virtualworkspace is an add-on's server: a kcp virtual-workspace
 // root API server, the same kind the hub serves its own virtual workspaces
-// from, with the virtual workspaces an add-on needs.
-//
-//   - Workspaces serves what kcp forwards to the add-on: the verbs of its API
-//     (custom subresources, /clusters/<cluster>/apis/<group>/<version>/
-//     <resource>/<name>/<verb>) and its workspace resources (mcp). The
-//     framework's chain decides who the request is from and whether they may,
-//     the way any Kubernetes API server does, and hands the handler a
-//     request whose cluster, caller and RequestInfo are in its context.
-//   - Handler serves a path the add-on authenticates itself: the endpoint
-//     agents dial, the micro-frontend, an OAuth callback, a webhook.
+// from, serving one virtual workspace: Workspaces, what kcp forwards to the
+// add-on. That is the verbs of its API (custom subresources,
+// /clusters/<cluster>/apis/<group>/<version>/<resource>/<name>/<verb>), its
+// workspace resources (mcp) and its micro-frontend (ui). The framework's
+// chain decides who the request is from and whether they may, the way any
+// Kubernetes API server does, and hands the handler a request whose cluster,
+// caller and RequestInfo are in its context. Nothing reaches an add-on any
+// other way: every route is an APIExport resource, reached through kcp.
 //
 // Who a caller is, is asked of kcp, in the workspace the request is for: a
 // TokenReview of the request's bearer. kcp forwards a caller's own bearer;

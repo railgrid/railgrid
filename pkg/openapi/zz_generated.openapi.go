@@ -418,19 +418,27 @@ func schema_railgrid_apis_extensions_v1alpha1_AddonUI(ref common.ReferenceCallba
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "AddonUI is where an add-on serves its micro-frontend: a single script, main.js, that defines the custom element <railgrid-addon-{name}>. The portal loads it from its own origin, at /services/portal/addons/{name}/, which the hub forwards to URL.",
+				Description: "AddonUI says which API of the add-on's export serves its micro-frontend: a single script, main.js, that defines the custom element <railgrid-addon-{name}>. Each file is an object of the export's \"ui\" resource in Group and Version, read with a GET like any other:\n\n\t/clusters/<add-on workspace>/apis/<group>/<version>/ui/main.js\n\nThe add-on's workspace binds its own export for that. The portal loads the files from its own origin, at /services/portal/addons/{name}/, which the hub reads from kcp.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
-					"url": {
+					"group": {
 						SchemaProps: spec.SchemaProps{
-							Description: "URL is the address the hub reaches the add-on's static files at, e.g. http://edges.railgrid.svc:8088/ui. main.js is served directly below it.",
+							Description: "Group is the API group the export serves \"ui\" in.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"version": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Version is the version of Group the export serves \"ui\" in.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 				},
-				Required: []string{"url"},
+				Required: []string{"group", "version"},
 			},
 		},
 	}

@@ -101,15 +101,20 @@ spec:
                   Only a core add-on's UI is loaded: it runs as trusted code in the
                   portal, with the signed-in user's access.
                 properties:
-                  url:
-                    description: |-
-                      URL is the address the hub reaches the add-on's static files at, e.g.
-                      http://edges.railgrid.svc:8088/ui. main.js is served directly below it.
-                    maxLength: 2048
-                    pattern: ^https?://
+                  group:
+                    description: Group is the API group the export serves "ui" in.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  version:
+                    description: Version is the version of Group the export serves
+                      "ui" in.
+                    maxLength: 63
+                    minLength: 1
                     type: string
                 required:
-                - url
+                - group
+                - version
                 type: object
             required:
             - displayName

@@ -21,14 +21,14 @@
 //	controllers/          the reconcilers of those kinds, over every workspace
 //	                      that binds the export
 //	virtual-workspaces/   what the add-on serves through kcp: the gate (code),
-//	                      the verbs (actions) and the mcp resource (mcpserver)
+//	                      the verbs (actions), the mcp resource (mcpserver)
+//	                      and the ui resource
 //	backend/              the git host behind a Connection
-//	utils/                the credential of a Connection (tenant), the
+//	utils/                the credential of a Connection (tenant) and the
 //	                      transient artifacts kept outside kcp (stores and the
-//	                      stores behind it), the GitHub OAuth popup and the
-//	                      GitHub webhook, both reached directly
+//	                      stores behind it)
 //	portal/               the add-on's pages in the console, a micro-frontend
-//	                      embedded in the binary and served at /ui/
+//	                      embedded in the binary and served as the ui resource
 package main
 
 import (

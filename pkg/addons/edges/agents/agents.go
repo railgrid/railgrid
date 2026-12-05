@@ -14,52 +14,46 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package agents is the endpoint an edge's agent dials. It is the one thing
-// the add-on serves that does not come through kcp: an agent connects
-// straight to the add-on, proves which edge it is, and leaves a reverse tunnel
-// open that the edges' verbs are served through (see virtual-workspaces/edges).
+// Package agents serves the two verbs of an edge that are about its agent:
 //
-//	/agent/clusters/{cluster}/{resource}/{name}/proxy   the tunnel
-//	/agent/proxy[/{replica}]                            pick-up connections
+//	{resource}/{name}/proxy              the agent's tunnel, and below it
+//	{resource}/{name}/proxy/pickup[/r]   the connections it opens back
+//	{resource}/{name}/agent-credential   what the agent runs with
 //
-// An agent that has never connected presents its edge's join token and is
-// handed the token of the edge's own identity (see controllers/identity).
-// From then on it presents that. What the two say to each other is package
-// agentapi; the agent itself is package agent.
+// Both are custom subresources of the add-on's APIExport, reached through kcp
+// like every other verb and gated by the add-on's server before they get
+// here (sdk/virtualworkspace): the agent authenticates to kcp as its edge's
+// own identity, and the person connecting an edge fetches its credential as
+// themselves. The tunnel is held open, wrapped in a revdial.Dialer, and the
+// edges' other verbs are served through it (see virtual-workspaces/edges).
+// What the agent and the add-on say to each other is package agentapi; the
+// agent itself is package agent.
 package agents
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 
-	"github.com/railgrid/railgrid/pkg/addons/edges/agentapi"
-
+	"github.com/function61/holepunch-server/pkg/wsconnadapter"
+	"github.com/gorilla/websocket"
+	"k8s.io/apiserver/pkg/authentication/serviceaccount"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
-	"github.com/function61/holepunch-server/pkg/wsconnadapter"
-	"github.com/gorilla/websocket"
-	"k8s.io/klog/v2"
-
+	"github.com/railgrid/railgrid/pkg/addons/edges/agentapi"
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/edges/controllers/identity"
 	"github.com/railgrid/railgrid/pkg/addons/edges/tunnel"
 	utilhttp "github.com/railgrid/railgrid/pkg/addons/edges/utils/wsutil"
 	edgesvw "github.com/railgrid/railgrid/pkg/addons/edges/virtual-workspaces/edges"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/revdial"
-)
-
-const (
-	// Root is the first path segment of everything served here.
-	Root = agentapi.Root
-	// Verb is what an agent does to its edge: hold its tunnel open. kcp does
-	// not forward it. It names the RBAC rule an agent's identity needs,
-	// "create" on {resource}/proxy for its own edge, which the add-on asks
-	// kcp about when the agent reconnects.
-	Verb = agentapi.Verb
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
 // Clusters is the add-on's reach into the workspaces it is bound in: the
@@ -69,14 +63,16 @@ type Clusters interface {
 	GetCluster(ctx context.Context, name multicluster.ClusterName) (cluster.Cluster, error)
 }
 
-// Server serves the agent endpoint.
+// Server serves the agent's verbs.
 type Server struct {
 	conns    *tunnel.ConnManager
 	clusters Clusters
 	// hubExternalURL and hubCAData are kcp's public address and the CA to
-	// verify it with, which an agent is told when it joins.
+	// verify it with, which an agent's credential carries.
 	hubExternalURL string
 	hubCAData      []byte
+	upgrader       websocket.Upgrader
+	pickup         http.Handler
 	logger         klog.Logger
 }
 
@@ -93,210 +89,145 @@ type Options struct {
 	HubCAData []byte
 }
 
-// New builds the agent endpoint.
+// New builds the agent's verbs.
 func New(opts Options) *Server {
-	return &Server{
-		conns:          opts.Conns,
-		clusters:       opts.Clusters,
-		hubExternalURL: opts.HubExternalURL,
-		hubCAData:      opts.HubCAData,
-		logger:         klog.Background().WithName("agents"),
-	}
-}
-
-// Handler serves the agent endpoint. It is given the path as sent.
-//
-// Agents connect by WebSocket to
-//
-//	/agent/clusters/{cluster}/{resource}/{name}/proxy
-//
-// This is the one route that carries a bearer: an agent's connection does not
-// pass through kcp, so the add-on has kcp review the credential itself.
-//
-// The connection is upgraded, wrapped in a revdial.Dialer and stored in the
-// ConnManager under "{resource}/{cluster}/{name}". A verb looks that dialer up
-// to open back-connections to the agent.
-//
-// Two further routes carry the pick-up connections the agent opens when it is
-// dialled. They never name an object: the dialer id in the query is the
-// capability.
-//
-//	/agent/proxy                 pickup
-//	/agent/proxy/{replica}       replica-addressed pickup
-func (p *Server) Handler() http.Handler {
 	upgrader := websocket.Upgrader{
 		CheckOrigin: func(r *http.Request) bool {
 			return utilhttp.CheckSameOrAllowedOrigin(r, []url.URL{})
 		},
 	}
-
-	// Dispatched on the RAW path, never through an http.ServeMux: ServeMux
-	// cleans the path and answers a non-clean one with a redirect, and ".."
-	// and "//" are exactly what the grammar must refuse rather than rewrite.
-	pickup := revdial.ConnHandler(upgrader)
-	routedPickup := p.conns.PickupRouter(agentPickupRoute, pickup)
-	tunnelHandler := p.tunnelHandler(upgrader)
-
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == agentPickupRoute:
-			pickup.ServeHTTP(w, r)
-		case strings.HasPrefix(r.URL.Path, agentPickupRoute+"/"):
-			routedPickup.ServeHTTP(w, r)
-		default:
-			tunnelHandler.ServeHTTP(w, r)
-		}
-	})
+	return &Server{
+		conns:          opts.Conns,
+		clusters:       opts.Clusters,
+		hubExternalURL: strings.TrimRight(opts.HubExternalURL, "/"),
+		hubCAData:      opts.HubCAData,
+		upgrader:       upgrader,
+		pickup:         revdial.ConnHandler(upgrader),
+		logger:         klog.Background().WithName("agents"),
+	}
 }
 
-// agentPickupRoute is the revdial pick-up path under the agent mount.
-const agentPickupRoute = "/" + Root + "/proxy"
-
-// tunnelHandler serves /agent/clusters/{cluster}/{resource}/{name}/proxy.
-func (p *Server) tunnelHandler(upgrader websocket.Upgrader) http.Handler {
+// Handler serves agentapi.Verb and agentapi.CredentialVerb on an edge, as the
+// add-on's server hands them on.
+func (p *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// 0. Parse the route, exactly as sent: a malformed or
-		// traversal-carrying path is refused rather than cleaned, a workspace
-		// path is not a cluster ID, and the verb is pinned to "proxy" because
-		// the agent tunnel has one. A percent-encoded path (URL.RawPath set) is
-		// refused outright so an encoded separator cannot shift a segment.
-		cluster, resource, name, ok := parseAgentPath(r.URL.Path)
-		if !ok || r.URL.RawPath != "" {
-			http.Error(w, "invalid path: expected /"+Root+"/clusters/{cluster}/{resource}/{name}/"+Verb, http.StatusBadRequest)
+		req, ok := virtualworkspace.RequestFrom(r.Context())
+		caller, signedIn := virtualworkspace.CallerFrom(r.Context())
+		kind, known := edgesv1alpha1.ConnectableFor(req.Resource)
+		if !ok || !signedIn || !known {
+			http.NotFound(w, r)
 			return
 		}
-		connectable, known := edgesv1alpha1.ConnectableFor(resource)
-		if !known {
-			http.Error(w, "invalid path: unknown resource", http.StatusBadRequest)
-			return
-		}
-		gvr := connectable.GVR
-
-		// 1. Authenticate: require a valid bearer token.
-		token := tunnel.BearerToken(r)
-		if token == "" {
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
-			return
-		}
-
-		// 2. Authenticate. An agent that has enrolled presents the token of
-		//    its edge's ServiceAccount, which kcp reviews. One that has not
-		//    presents the edge's join token.
-		authenticatedByJoinToken := false
-		if isJWT(token) {
-			if err := p.authorizeByIssuedToken(r.Context(), gvr, cluster, name, token); err != nil {
-				p.logger.Info("Rejected edge agent tunnel: its token is not this edge's",
-					"cluster", cluster, "name", name, "err", err)
-				http.Error(w, "Unauthorized", http.StatusUnauthorized)
-				return
-			}
-		} else {
-			if err := p.authorizeByJoinToken(r.Context(), connectable, token, cluster, name); err != nil {
-				p.logger.Info("Rejected edge agent tunnel: invalid join token",
-					"cluster", cluster, "name", name, "err", err)
-				http.Error(w, "Unauthorized", http.StatusUnauthorized)
-				return
-			}
-			authenticatedByJoinToken = true
-		}
-
-		// 3. Upgrade to WebSocket.
-		//
-		// An agent that authenticated with its join token is enrolling: it
-		// has no credential of its own yet, so it is handed the token of the
-		// edge's identity on the upgrade response, with where to use it.
-		var upgradeHeaders http.Header
-		credentialDelivered := false
-		if authenticatedByJoinToken {
-			upgradeHeaders = http.Header{}
-			if header, cerr := p.enrolmentHeader(r.Context(), connectable, cluster, name); cerr != nil {
-				// Not fatal: the tunnel is up and useful, and the join token
-				// stays valid (see clearJoinToken) so the next attempt can
-				// enrol. An agent with no credential simply cannot reconnect
-				// on its own yet.
-				p.logger.Error(cerr, "no agent credential to hand out on join; the join token stays valid for the next attempt",
-					"cluster", cluster, "name", name)
-			} else {
-				upgradeHeaders.Set(agentapi.CredentialHeader, header)
-				credentialDelivered = true
-			}
-		}
-		wsConn, err := upgrader.Upgrade(w, r, upgradeHeaders)
+		edge, err := p.edge(r.Context(), kind, req.Cluster, req.Name)
 		if err != nil {
-			p.logger.Error(err, "failed to upgrade WebSocket connection",
-				"cluster", cluster, "name", name)
+			p.logger.V(2).Info("agent verb refused", "cluster", req.Cluster, "edge", req.Name, "verb", req.Verb, "err", err.Error())
+			http.NotFound(w, r)
 			return
 		}
-
-		// 4. Register the revdial tunnel.
-		// The pick-up path must match the absolute path at which the /proxy
-		// endpoint is reachable (i.e. the mount point + /proxy).
-		key := tunnel.EdgeConnKey(resource, cluster, name)
-		p.logger.Info("Edge agent connecting", "key", key)
-
-		conn := wsconnadapter.New(wsConn)
-		// With replica routing enabled the pickup path is replica-addressed so
-		// pickups reach THIS process (the dialer closes over the socket) no
-		// matter which replica the Service hands them to.
-		dialer := p.conns.NewDialer(conn, agentPickupRoute, cluster, resource, name)
-		p.conns.Store(key, dialer)
-		p.logger.Info("Edge agent tunnel established", "key", key)
-
-		// Connectivity (status.connected, phase, lastHeartbeatTime,
-		// Registered) is not written here. Store above claimed the edge's
-		// registry Lease, renewed while the tunnel lives; the lifecycle
-		// reconciler derives those fields from the Lease. The handler records
-		// only what it alone sees on tunnel open: the join token being used,
-		// the hostname and the URL.
-		//
-		// The join token is cleared only if the agent received a credential.
-		// Without one it needs the join token for its next attempt.
-		clearJoinToken := !authenticatedByJoinToken || credentialDelivered
-		go p.recordJoin(context.Background(), connectable, cluster, name, agentHostnameFromHeader(r), clearJoinToken)
-
-		// Block until the tunnel closes, then clean up the entry so stale
-		// look-ups don't succeed. revdial's keep-alive/pong loop detects a dead
-		// tunnel within ~60s; DeleteIf then releases the Lease and the lifecycle
-		// reconciler flips the edge to Disconnected. If this process dies
-		// instead, the Lease simply stops being renewed and expires after
-		// RegistryLeaseTTL — no server-side status write is needed either way.
-		<-dialer.Done()
-
-		// Identity-checked: the key is stable across reconnects, so if the agent
-		// has already dialled a replacement tunnel it — not us — owns this entry
-		// and the edge's status. Deleting unconditionally here erased a live
-		// registration and left a healthy agent unroutable until it restarted.
-		if !p.conns.DeleteIf(key, dialer) {
-			p.logger.Info("Superseded edge agent tunnel closed; a newer tunnel owns this edge", "key", key)
-			return
+		switch req.Verb {
+		case agentapi.CredentialVerb:
+			p.serveCredential(w, r, kind, edge)
+		case agentapi.Verb:
+			// Only this edge's own identity holds its tunnel: an operator who
+			// may use the verb is still not the edge's agent.
+			if caller.GetName() != serviceaccount.MakeUsername(identity.Namespace, identity.Name(kind.GVR, req.Name, edge.GetUID())) {
+				p.logger.Info("Refused an edge tunnel from someone other than the edge's agent", "cluster", req.Cluster, "edge", req.Name, "caller", caller.GetName())
+				http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+				return
+			}
+			switch tail := req.Tail; {
+			case tail == "":
+				p.serveTunnel(w, r, kind, req)
+			case tail == agentapi.PickupPath:
+				p.pickup.ServeHTTP(w, r)
+			case strings.HasPrefix(tail, agentapi.PickupPath+"/"):
+				p.conns.ServePickup(w, r, strings.TrimPrefix(tail, agentapi.PickupPath+"/"), p.pickup)
+			default:
+				http.NotFound(w, r)
+			}
+		default:
+			http.NotFound(w, r)
 		}
-		p.logger.Info("Edge agent tunnel closed", "key", key)
 	})
 }
 
-// parseAgentPath parses the agent tunnel's route,
-//
-//	/agent/clusters/{cluster}/{resource}/{name}/proxy
-//
-// and refuses anything else: a missing or extra segment, an empty or dotted
-// one, a cluster that is not a kcp logical-cluster ID (a workspace path never
-// is), or a verb other than Verb. The path is matched exactly as sent —
-// never cleaned — so ".." and "//" are refused rather than reinterpreted.
-func parseAgentPath(path string) (cluster, resource, name string, ok bool) {
-	segments := strings.Split(strings.TrimPrefix(path, "/"), "/")
-	if len(segments) != 6 || segments[0] != Root || segments[1] != "clusters" || segments[5] != Verb {
-		return "", "", "", false
+// serveCredential answers agentapi.CredentialVerb: the edge's agent
+// credential, encoded, for the command that starts the agent. It is
+// identity.ErrNotReady, answered 503, until the edge's identity exists and
+// kcp has issued its token; the page asks again.
+func (p *Server) serveCredential(w http.ResponseWriter, r *http.Request, kind edgesv1alpha1.ConnectableKind, edge client.Object) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+		return
 	}
-	cluster, resource, name = segments[2], segments[3], segments[4]
-	if !edgesvw.IsClusterID(cluster) {
-		return "", "", "", false
+	req, _ := virtualworkspace.RequestFrom(r.Context())
+	credential, err := p.agentCredential(r.Context(), kind.GVR, req.Cluster, edge.GetName(), edge.GetUID())
+	var encoded string
+	if err == nil {
+		encoded, err = credential.Encode()
 	}
-	for _, segment := range []string{resource, name} {
-		if segment == "" || segment == "." || segment == ".." || len(segment) > 253 {
-			return "", "", "", false
-		}
+	if err != nil {
+		p.logger.Info("No agent credential to hand out yet", "cluster", req.Cluster, "edge", edge.GetName(), "err", err.Error())
+		w.Header().Set("Retry-After", "2")
+		http.Error(w, "the edge's identity is not ready yet", http.StatusServiceUnavailable)
+		return
 	}
-	return cluster, resource, name, true
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(agentapi.CredentialResponse{Credential: encoded})
+}
+
+// serveTunnel upgrades the agent's connection, wraps it in a revdial.Dialer
+// and keeps it in the ConnManager under "{resource}/{cluster}/{name}" until
+// it closes. A verb looks that dialer up to open connections back to the
+// agent.
+func (p *Server) serveTunnel(w http.ResponseWriter, r *http.Request, kind edgesv1alpha1.ConnectableKind, req virtualworkspace.Request) {
+	wsConn, err := p.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		p.logger.Error(err, "failed to upgrade the agent's WebSocket connection", "cluster", req.Cluster, "name", req.Name)
+		return
+	}
+	key := tunnel.EdgeConnKey(req.Resource, req.Cluster, req.Name)
+	conn := wsconnadapter.New(wsConn)
+	// The agent dials its pick-ups through kcp too, on its own proxy verb;
+	// with replica routing the path also names this replica, so a pick-up
+	// reaches the process holding the dialer whichever replica it lands on.
+	dialer := p.conns.NewDialer(conn, edgesvw.VerbPath(req.Cluster, req.Resource, req.Name, agentapi.Verb)+"/"+agentapi.PickupPath, req.Cluster, req.Resource, req.Name)
+	p.conns.Store(key, dialer)
+	p.logger.Info("Edge agent tunnel established", "key", key)
+
+	// Connectivity (status.connected, phase, lastHeartbeatTime, Registered)
+	// is not written here: Store claimed the edge's registry Lease, renewed
+	// while the tunnel lives, and the lifecycle reconciler derives those from
+	// it. What only this endpoint sees is recorded: the hostname and the URL.
+	go p.recordConnect(context.Background(), kind, req.Cluster, req.Name, agentHostnameFromHeader(r))
+
+	// Until the tunnel closes; then the entry goes, so stale look-ups fail.
+	// The key is stable across reconnects: if the agent has dialled a
+	// replacement already, that one owns the entry and the edge's status.
+	<-dialer.Done()
+	if !p.conns.DeleteIf(key, dialer) {
+		p.logger.Info("Superseded edge agent tunnel closed; a newer tunnel owns this edge", "key", key)
+		return
+	}
+	p.logger.Info("Edge agent tunnel closed", "key", key)
+}
+
+// edge reads the edge a verb is on, as it is now.
+func (p *Server) edge(ctx context.Context, kind edgesv1alpha1.ConnectableKind, cluster, name string) (client.Object, error) {
+	reader, _, err := p.workspace(ctx, cluster)
+	if err != nil {
+		return nil, err
+	}
+	edge := kind.New()
+	if err := reader.Get(ctx, client.ObjectKey{Name: name}, edge); err != nil {
+		return nil, err
+	}
+	if edge.GetDeletionTimestamp() != nil {
+		return nil, fmt.Errorf("%s/%s is being deleted", kind.GVR.Resource, name)
+	}
+	return edge, nil
 }
 
 // maxAgentHostnameLen bounds the agent-asserted value stored in status: a
@@ -305,7 +236,7 @@ func parseAgentPath(path string) (cluster, resource, name string, ok bool) {
 const maxAgentHostnameLen = 253
 
 // agentHostnameFromHeader reads the agent's reported hostname, or "" when it
-// did not send one (older agents) or sent something that is not a hostname.
+// did not send one or sent something that is not a hostname.
 func agentHostnameFromHeader(r *http.Request) string {
 	h := strings.TrimSpace(r.Header.Get(agentapi.HostnameHeader))
 	if h == "" || len(h) > maxAgentHostnameLen {
@@ -320,9 +251,9 @@ func agentHostnameFromHeader(r *http.Request) string {
 }
 
 // workspace is the edge's workspace: reader reads it directly, and writer
-// writes to it. Nothing here reads through the manager's cache: an agent's
-// join token and identity have to be as they are now, and the add-on may not
-// list or watch everything it may get.
+// writes to it. Nothing here reads through the manager's cache: an edge and
+// its identity have to be as they are now, and the add-on may not list or
+// watch everything it may get.
 func (p *Server) workspace(ctx context.Context, name string) (client.Reader, client.Client, error) {
 	ws, err := p.clusters.GetCluster(ctx, multicluster.ClusterName(name))
 	if err != nil {

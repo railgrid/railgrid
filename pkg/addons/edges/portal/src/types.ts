@@ -47,7 +47,6 @@ export interface EdgeObject {
   status?: {
     phase?: string
     connected?: boolean
-    joinToken?: string
     hostname?: string
     agentVersion?: string
     lastHeartbeatTime?: string
@@ -73,7 +72,6 @@ export interface Edge {
   agentVersion: string
   lastHeartbeat: string | null
   created: string | null
-  joinToken: string
   url: string
   conditions: Condition[]
   // object is what was read, for the pages that show more of it.
@@ -95,7 +93,6 @@ export function edgeFrom(kind: EdgeKind, object: EdgeObject): Edge {
     agentVersion: status.agentVersion ?? '',
     lastHeartbeat: status.lastHeartbeatTime ?? null,
     created: object.metadata.creationTimestamp ?? null,
-    joinToken: status.joinToken ?? '',
     url: status.URL ?? '',
     conditions: status.conditions ?? [],
     object,

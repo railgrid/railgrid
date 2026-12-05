@@ -225,7 +225,6 @@ func TestNeverConnectedEdgeIsLeftAlone(t *testing.T) {
 	now := time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)
 	c := newLifecycleClient(t, linuxServer(func(ls *edgesv1alpha1.LinuxServer) {
 		ls.Status.Phase = edgesv1alpha1.ConnectionPhaseScheduling
-		ls.Status.JoinToken = "bootstrap"
 	}))
 	before := getLinuxServer(t, c)
 

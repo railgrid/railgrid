@@ -62,8 +62,9 @@ test('an Addon becomes a catalog row', () => {
   const bare = api.addonRow({ metadata: { name: 'addon-2' }, spec: {} })
   assert.equal(bare.displayName, 'addon-2')
   assert.equal(bare.bound, false)
-  // An add-on brings pages when it says where its micro-frontend is.
-  assert.equal(api.addonRow({ metadata: { name: 'edges' }, spec: { ui: { url: 'http://edges:8088/ui' } } }).hasUI, true)
+  // An add-on brings pages when it names the API that serves its micro-frontend.
+  assert.equal(api.addonRow({ metadata: { name: 'edges' }, spec: { ui: { group: 'edges.railgrid.ai', version: 'v1alpha1' } } }).hasUI, true)
+  assert.equal(api.addonRow({ metadata: { name: 'edges' }, spec: { ui: { group: 'edges.railgrid.ai' } } }).hasUI, false)
   assert.equal(api.addonRow({ metadata: { name: 'edges' }, spec: { ui: {} } }).hasUI, false)
 })
 

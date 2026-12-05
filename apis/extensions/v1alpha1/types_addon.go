@@ -108,18 +108,29 @@ type AddonSpec struct {
 	UI *AddonUI `json:"ui,omitempty"`
 }
 
-// AddonUI is where an add-on serves its micro-frontend: a single script,
-// main.js, that defines the custom element <railgrid-addon-{name}>. The
-// portal loads it from its own origin, at /services/portal/addons/{name}/,
-// which the hub forwards to URL.
+// AddonUI says which API of the add-on's export serves its micro-frontend: a
+// single script, main.js, that defines the custom element
+// <railgrid-addon-{name}>. Each file is an object of the export's "ui"
+// resource in Group and Version, read with a GET like any other:
+//
+//	/clusters/<add-on workspace>/apis/<group>/<version>/ui/main.js
+//
+// The add-on's workspace binds its own export for that. The portal loads the
+// files from its own origin, at /services/portal/addons/{name}/, which the
+// hub reads from kcp.
 type AddonUI struct {
-	// URL is the address the hub reaches the add-on's static files at, e.g.
-	// http://edges.railgrid.svc:8088/ui. main.js is served directly below it.
+	// Group is the API group the export serves "ui" in.
 	//
 	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:MaxLength=2048
-	// +kubebuilder:validation:Pattern=`^https?://`
-	URL string `json:"url"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Group string `json:"group"`
+	// Version is the version of Group the export serves "ui" in.
+	//
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Version string `json:"version"`
 }
 
 // AddonExport names an APIExport in the Addon's own workspace.

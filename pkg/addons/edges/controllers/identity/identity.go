@@ -77,7 +77,7 @@ func Name(gvr schema.GroupVersionResource, edgeName string, uid types.UID) strin
 
 // Verbs are the verbs an edge's own agent may call on its own edge.
 //
-//   - proxy            the agent presents its token on every reconnect
+//   - proxy            the agent's tunnel, and the connections it opens back
 //   - ssh-credentials  a LinuxServer agent hands its SSH credentials over
 //   - k8s, ssh         the verbs carried over the tunnel
 //
@@ -106,12 +106,13 @@ func Rules(gvr schema.GroupVersionResource, edgeName string) []rbacv1.PolicyRule
 			Verbs:         []string{"get"},
 		},
 		// The verbs, on this edge. kcp authorizes each call before
-		// forwarding it.
+		// forwarding it: a POST as create, a WebSocket upgrade (the tunnel)
+		// as get.
 		{
 			APIGroups:     []string{gvr.Group},
 			Resources:     subresources,
 			ResourceNames: []string{edgeName},
-			Verbs:         []string{"create"},
+			Verbs:         []string{"create", "get"},
 		},
 		// The agent watches its own edge for spec changes and reports its
 		// status. RBAC cannot scope list/watch to a name, so those are on the

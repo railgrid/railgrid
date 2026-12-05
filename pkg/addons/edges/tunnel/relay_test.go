@@ -116,14 +116,18 @@ func TestRelayRefusesBadTokenAndUnknownKey(t *testing.T) {
 
 // Pickup routing: the local replica serves pickups itself; a peer-addressed
 // pickup is forwarded to the peer's internal listener, an unknown replica 502s.
-func TestPickupRouterDispatch(t *testing.T) {
+func TestServePickupDispatch(t *testing.T) {
 	s := newRelayTestServer(t, "shared-token")
 
 	localHits := 0
-	router := s.PickupRouter("/agent/proxy", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	local := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		localHits++
 		w.WriteHeader(http.StatusTeapot) // sentinel
-	}))
+	})
+	// The replica is what follows .../proxy/pickup/ in the verb's path.
+	router := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.ServePickup(w, r, strings.TrimPrefix(r.URL.Path, "/agent/proxy/"), local)
+	})
 
 	// Without a registry every pickup is local (single-replica mode).
 	rec := httptest.NewRecorder()
@@ -171,10 +175,13 @@ func TestScopedAgentPickupWireThroughPeer(t *testing.T) {
 	owner.SetRegistry(ownerRegistry, "provider-peer-token")
 	peer.SetRegistry(peerRegistry, "provider-peer-token")
 	ownerRegistry.RenewOwned(ctx, nil)
-	peerHTTP := httptest.NewServer(peer.PickupRouter("/agent/proxy", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	peerLocal := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("pickup incorrectly dispatched to non-owning replica")
 		w.WriteHeader(http.StatusTeapot)
-	})))
+	})
+	peerHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peer.ServePickup(w, r, strings.TrimPrefix(r.URL.Path, "/agent/proxy/"), peerLocal)
+	}))
 	defer peerHTTP.Close()
 	control, agentControl := net.Pipe()
 	dialer := owner.NewDialer(control, "/agent/proxy", cluster, resource, edge)

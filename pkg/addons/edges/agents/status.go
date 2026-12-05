@@ -27,25 +27,19 @@ import (
 	edgesvw "github.com/railgrid/railgrid/pkg/addons/edges/virtual-workspaces/edges"
 )
 
-// recordJoin records on the edge what only this endpoint sees when a tunnel
-// opens: that the join token was used, the hostname the agent reported, and
-// the path the edge is reached at.
+// recordConnect records on the edge what only this endpoint sees when a
+// tunnel opens: the hostname the agent reported, and the path the edge is
+// reached at.
 //
 // It does not write connected, phase, the last heartbeat or Registered. A
 // tunnel being up is recorded in the registry's Lease, and the lifecycle
 // reconciler is the single writer that derives those from it.
 //
-// clearJoinToken is set only when the agent was handed a credential: without
-// one it needs the join token for its next attempt.
-//
 // It is one merge patch of the fields it owns. The agent's heartbeat and the
 // reconcilers write the same status, and a merge patch cannot lose to them.
-// Best-effort: a failure is logged, and the next join repeats it.
-func (p *Server) recordJoin(ctx context.Context, kind edgesv1alpha1.ConnectableKind, cluster, name, hostname string, clearJoinToken bool) {
+// Best-effort: a failure is logged, and the next connect repeats it.
+func (p *Server) recordConnect(ctx context.Context, kind edgesv1alpha1.ConnectableKind, cluster, name, hostname string) {
 	status := map[string]any{}
-	if clearJoinToken {
-		status["joinToken"] = nil
-	}
 	if path := edgesvw.StatusPath(kind.GVR.Resource, cluster, name); path != "" {
 		status["URL"] = path
 	}
@@ -62,8 +56,8 @@ func (p *Server) recordJoin(ctx context.Context, kind edgesv1alpha1.ConnectableK
 		}
 	}
 	if err != nil {
-		p.logger.Error(err, "could not record the join on the edge", "cluster", cluster, "edge", name)
+		p.logger.Error(err, "could not record the agent's connection on the edge", "cluster", cluster, "edge", name)
 		return
 	}
-	p.logger.Info("Recorded the join on the edge", "cluster", cluster, "edge", name, "hostname", hostname, "joinTokenCleared", clearJoinToken)
+	p.logger.Info("Recorded the agent's connection on the edge", "cluster", cluster, "edge", name, "hostname", hostname)
 }

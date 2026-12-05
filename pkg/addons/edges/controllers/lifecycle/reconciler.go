@@ -89,7 +89,7 @@ const (
 // status.connected, status.phase, status.lastHeartbeatTime and the Registered
 // condition (True). It derives them from the tunnel registry Lease and
 // nothing else. The tunnel handler stopped writing these on tunnel open/close
-// (it records only what it alone observes: joinToken clearing, hostname, SSH
+// (it records only what it alone observes: hostname, SSH
 // credentials / host key, URL), so there is exactly one owner per field and
 // no write race between the tunnel handler and the reconciler.
 //

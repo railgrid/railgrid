@@ -1,37 +1,27 @@
-// What this installation of the add-on tells its pages: config.json, which
-// the add-on's server answers next to the bundle. It is read once.
+// Connecting an edge's agent: the credential it runs with, and the command
+// that starts it.
 
 import type { EdgesContext } from './types'
 
-export interface Config {
-  // agentServer is the address agents dial. Empty when the installation did
-  // not say (RAILGRID_EDGES_AGENT_URL on the server).
-  agentServer: string
-  agentVersion: string
-}
-
-let loaded: Promise<Config> | null = null
-
-export function loadConfig(ctx: EdgesContext): Promise<Config> {
-  loaded ??= ctx.fetch(`/services/portal/addons/${encodeURIComponent(ctx.addon)}/config.json`)
-    .then(response => (response.ok ? response.json() : {}))
-    .catch(() => ({}))
-    .then((raw: Partial<Config>) => ({ agentServer: raw.agentServer ?? '', agentVersion: raw.agentVersion ?? '' }))
-  return loaded
-}
-
-// MASKED stands for the join token wherever a command is shown: the token
-// is a credential, and only the copy carries it.
+// MASKED stands for the agent credential wherever a command is shown: it is
+// a credential, and only the copy carries it.
 export const MASKED = '••••••••••••'
 
-// agentCommand is the command that starts an edge's agent on the edge.
-export function agentCommand(config: Config | null, ctx: EdgesContext, kind: string, name: string, token: string): string {
-  return `railgrid-agent \\
-  --server ${config?.agentServer || '<address of the edges add-on>'} \\
-  --cluster ${ctx.cluster} \\
-  --kind ${kind} \\
-  --name ${name} \\
-  --token ${token}`
+// agentCommand is the command that starts an edge's agent on the edge. The
+// credential says where kcp is and which edge the agent is.
+export function agentCommand(credential: string): string {
+  return `railgrid-agent --credential ${credential}`
+}
+
+// agentCredential asks kcp for what an edge's agent runs with: the edge's
+// agent-credential verb, answered by the add-on as the signed-in user is
+// allowed. null means the edge's identity is not ready yet; ask again.
+export async function agentCredential(ctx: EdgesContext, resource: string, name: string): Promise<string | null> {
+  const response = await ctx.fetch(`/clusters/${encodeURIComponent(ctx.cluster)}/${verbPath(resource, name, 'agent-credential')}`)
+  if (response.status === 503 || response.status === 404) return null
+  if (!response.ok) throw new Error(`Reading the agent credential failed (HTTP ${response.status}).`)
+  const body = (await response.json()) as { credential?: string }
+  return body.credential || null
 }
 
 // verbPath is a verb of an edge, below the workspace's cluster: what the

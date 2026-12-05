@@ -45,7 +45,6 @@ import (
 
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/edges/controllers/identity"
-	"github.com/railgrid/railgrid/pkg/addons/edges/controllers/jointoken"
 	"github.com/railgrid/railgrid/pkg/addons/edges/controllers/lifecycle"
 	edgescheme "github.com/railgrid/railgrid/pkg/addons/edges/scheme"
 	"github.com/railgrid/railgrid/pkg/addons/edges/tunnel"
@@ -117,9 +116,6 @@ func run(ctx context.Context, config *rest.Config, conns *tunnel.ConnManager, re
 	}
 
 	for _, kind := range edgesv1alpha1.Connectables {
-		if err := jointoken.SetupWithManager(mgr, kind.GVR, kind.New); err != nil {
-			return fmt.Errorf("%s join token controller: %w", kind.Kind, err)
-		}
 		if err := identity.SetupWithManager(mgr, kind.GVR, kind.Kind, kind.New); err != nil {
 			return fmt.Errorf("%s identity controller: %w", kind.Kind, err)
 		}

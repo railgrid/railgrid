@@ -7,7 +7,7 @@
   this edge. The page never holds the user's token.
 -->
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onUnmounted, ref } from 'vue'
 import { Boxes, Cable, ChevronDown, ChevronUp, Cloud, Cpu, Download, Globe2, Loader2, RefreshCw, Server, TerminalSquare } from 'lucide-vue-next'
 import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import ConditionsPanel from '@portal/portalkit/ConditionsPanel.vue'
@@ -22,7 +22,7 @@ import ResourceTimestamp from '@portal/portalkit/ResourceTimestamp.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { toast } from '@portal/portalkit/toast'
 import { deleteEdge, getEdge, isStale } from './api'
-import { MASKED, agentCommand, loadConfig, verbPath, type Config } from './config'
+import { MASKED, agentCommand, agentCredential, verbPath } from './config'
 import { href } from './links'
 import Snippet from './Snippet.vue'
 import { EDGE_DELETE_MESSAGE, KINDS, edgeStatus, statusTone, type EdgeKind, type EdgesContext } from './types'
@@ -37,9 +37,6 @@ const gone = computed(() => read.loaded.value && edge.value === null)
 const info = computed(() => KINDS[props.kind])
 const refreshing = computed(() => read.loading.value && read.foreground.value)
 const error = computed(() => (gone.value ? 'This edge is no longer available.' : read.error.value || null))
-
-const config = ref<Config | null>(null)
-void loadConfig(props.ctx).then(loaded => { config.value = loaded })
 
 const deleting = ref(false)
 const deleteError = ref('')
@@ -95,8 +92,26 @@ async function downloadKubeconfig() {
   }
 }
 
-const joinShown = computed(() => agentCommand(config.value, props.ctx, props.kind, props.name, MASKED))
-const joinCopied = computed(() => agentCommand(config.value, props.ctx, props.kind, props.name, edge.value?.joinToken ?? ''))
+// The agent credential is read only when the person opens the command, and
+// forgotten when they close it.
+const credential = ref('')
+const credentialError = ref('')
+async function toggleAgentCommand(event: Event) {
+  const open = (event.target as HTMLDetailsElement).open
+  credential.value = ''
+  credentialError.value = ''
+  if (!open) return
+  try {
+    const issued = await agentCredential(props.ctx, info.value.resource, props.name)
+    if (issued) credential.value = issued
+    else credentialError.value = 'This edge has no agent credential yet. Close and open this again in a moment.'
+  } catch (e) {
+    if (!isStale(e)) credentialError.value = e instanceof Error ? e.message : 'Could not read the agent credential.'
+  }
+}
+onUnmounted(() => { credential.value = '' })
+const joinShown = computed(() => agentCommand(MASKED))
+const joinCopied = computed(() => agentCommand(credential.value))
 
 // ─── What the page shows ─────────────────────────────────────────────
 const stats = computed<ResourceStatCard[]>(() => [
@@ -136,14 +151,12 @@ const metadata = computed(() => {
   ]
 })
 const labels = computed(() => Object.entries(edge.value?.object.metadata.labels ?? {}).sort(([a], [b]) => a.localeCompare(b)))
-// The snapshot leaves out the join token (a credential) and the server's
-// bookkeeping, which is not the object.
+// The snapshot leaves out the server's bookkeeping, which is not the object.
 const yaml = computed(() => {
   const object = edge.value?.object
   if (!object) return ''
   const { managedFields: _managed, ...meta } = object.metadata
-  const status = object.status ? { ...object.status, ...(object.status.joinToken ? { joinToken: MASKED } : {}) } : undefined
-  return toYaml({ apiVersion: object.apiVersion, kind: object.kind, metadata: meta, spec: object.spec, status })
+  return toYaml({ apiVersion: object.apiVersion, kind: object.kind, metadata: meta, spec: object.spec, status: object.status })
 })
 </script>
 
@@ -232,7 +245,7 @@ const yaml = computed(() => {
 
               <div v-if="edge" class="edge-connectivity-content">
                 <!-- Collapsed, so the credential is not the default read. -->
-                <details v-if="!edge.connected && edge.joinToken" class="k-resource-technical">
+                <details v-if="!edge.connected" class="k-resource-technical" @toggle="toggleAgentCommand">
                   <summary class="k-resource-technical__summary">
                     <span class="k-resource-technical__summary-copy">
                       <span class="k-resource-technical__summary-label">Connect the agent</span>
@@ -242,20 +255,14 @@ const yaml = computed(() => {
                   </summary>
                   <div class="k-resource-technical__body edge-disclosure__body">
                     <p class="muted">This edge is waiting for its agent. Run on the target {{ info.target }}:</p>
-                    <Snippet title="railgrid-agent" label="agent command" :text="joinShown" :copy-text="joinCopied" />
-                    <p class="muted">The join token is shown masked and is in what you copy. It works once.</p>
-                    <InlineNotification
-                      v-if="config && !config.agentServer"
-                      tone="warning"
-                      announce="off"
-                      message="This installation does not say where agents connect. Replace the --server placeholder with the address of the edges add-on."
-                    />
+                    <InlineNotification v-if="credentialError" tone="warning" announce="polite" :message="credentialError" />
+                    <div v-else-if="!credential" class="muted"><Loader2 :size="14" class="k-spin" aria-hidden="true" /> Reading the agent credential…</div>
+                    <template v-else>
+                      <Snippet title="railgrid-agent" label="agent command" :text="joinShown" :copy-text="joinCopied" />
+                      <p class="muted">The credential is shown masked and is in what you copy. It is this edge's own and stops working when the edge is deleted.</p>
+                    </template>
                   </div>
                 </details>
-                <p v-else-if="!edge.connected" class="muted">
-                  The agent of this edge is not connected. It has joined before: start it again on the target
-                  {{ info.target }} and it reconnects with what it kept. No token is needed.
-                </p>
 
                 <!-- Kubernetes: a kubeconfig that reaches the cluster through the edge. -->
                 <details v-if="kind === 'kubernetes' && edge.connected" class="k-resource-technical" open>
@@ -373,7 +380,7 @@ const yaml = computed(() => {
                   <section class="k-resource-technical__section">
                     <h3 class="k-resource-technical__section-title">YAML / read-only object</h3>
                     <div class="k-resource-technical__content">
-                      <p class="muted">Read-only snapshot from the latest successful object read. The join token is masked.</p>
+                      <p class="muted">Read-only snapshot from the latest successful object read.</p>
                       <pre class="k-resource-technical__pre">{{ yaml || 'No object snapshot available.' }}</pre>
                     </div>
                   </section>

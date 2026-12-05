@@ -18,13 +18,14 @@ import (
 	codev1alpha1 "github.com/railgrid/railgrid/pkg/addons/code/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/code/virtual-workspaces/actions"
 	codevw "github.com/railgrid/railgrid/pkg/addons/code/virtual-workspaces/code"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
 // A verb exists twice: as a "<resource>/<verb>" entry of the APIExport, which
 // is what makes kcp forward it, and in the actions' table, which is what
 // answers it. One without the other is a verb kcp forwards to a 404, or a
-// handler nothing reaches. The workspace resource (mcp) is the same with no
-// slash. Every entry also has to name the EndpointSlice `init` writes, or kcp
+// handler nothing reaches. The workspace resources (mcp, and ui for the
+// micro-frontend) are the same with no slash. Every entry also has to name the EndpointSlice `init` writes, or kcp
 // has nowhere to forward it.
 func TestExportedVerbsAreTheServedVerbs(t *testing.T) {
 	export, err := apiExport()
@@ -67,7 +68,8 @@ func TestExportedVerbsAreTheServedVerbs(t *testing.T) {
 	if !slices.Equal(exported, served) {
 		t.Errorf("the APIExport forwards %v\nthe actions serve   %v", exported, served)
 	}
-	if want := []string{codevw.ResourceMCP}; !slices.Equal(exportedResources, want) {
+	slices.Sort(exportedResources)
+	if want := []string{codevw.ResourceMCP, virtualworkspace.UIResource}; !slices.Equal(exportedResources, want) {
 		t.Errorf("the APIExport forwards the workspace resources %v, want %v", exportedResources, want)
 	}
 }
@@ -88,12 +90,27 @@ func TestExportNamesEveryStoredKind(t *testing.T) {
 			stored[resource["name"].(string)] = true
 		}
 	}
-	for _, want := range []string{"connections", "repositories", "repositorycommits", "repositorycheckouts", "repositorybuildstatuses", "deploykeys", "collaborators", "packages", "pullrequests", "pullrequestcommands"} {
+	for _, want := range []string{"connections", "repositories", "repositorycommits", "repositorycheckouts", "repositorybuildstatuses", "deploykeys", "collaborators", "packages", "pullrequests"} {
 		if !stored[want] {
 			t.Errorf("the APIExport does not store %s", want)
 		}
 	}
-	if len(stored) != 10 {
-		t.Errorf("the APIExport stores %d kinds, want 10: %v", len(stored), stored)
+	if len(stored) != 9 {
+		t.Errorf("the APIExport stores %d kinds, want 9: %v", len(stored), stored)
+	}
+}
+
+// The shipped Addon is named what the server builds the sign-in's callback
+// from, and names the API the server serves its micro-frontend in.
+func TestShippedAddon(t *testing.T) {
+	shipped, err := addon()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shipped.Name != addonName {
+		t.Errorf("assets/addon.yaml names the Addon %q, the server calls itself %q", shipped.Name, addonName)
+	}
+	if ui := shipped.Spec.UI; ui == nil || ui.Group != codev1alpha1.GroupName || ui.Version != codev1alpha1.Version {
+		t.Errorf("the Addon's pages are in %+v, the server serves them in %s/%s", ui, codev1alpha1.GroupName, codev1alpha1.Version)
 	}
 }

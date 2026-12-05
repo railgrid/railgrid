@@ -93,6 +93,8 @@ func addonAuthorRules() []rbacv1.PolicyRule {
 	return []rbacv1.PolicyRule{
 		{APIGroups: []string{"apis.kcp.io"}, Resources: []string{"apiresourceschemas", "apiexports", "apiexportendpointslices"}, Verbs: write},
 		{APIGroups: []string{"apis.kcp.io"}, Resources: []string{"apiexports"}, Verbs: []string{"bind"}},
+		// init binds the add-on's own export in its workspace (install.EnsureSelfBinding).
+		{APIGroups: []string{"apis.kcp.io"}, Resources: []string{"apibindings"}, Verbs: write},
 		{APIGroups: []string{"apiextensions.k8s.io"}, Resources: []string{"customresourcedefinitions"}, Verbs: write},
 		{APIGroups: []string{"*"}, Resources: []string{"endpointslices", "endpointslices/status"}, Verbs: write},
 		{APIGroups: []string{"apis.kcp.io"}, Resources: []string{"apiexports/content"}, Verbs: []string{"*"}},

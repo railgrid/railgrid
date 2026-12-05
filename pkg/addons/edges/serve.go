@@ -10,16 +10,13 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
 	"net"
 	"net/http"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -41,7 +38,6 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/vwhealth"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/workspaces"
-	"github.com/railgrid/railgrid/pkg/version"
 )
 
 // serveOptions are the switches of `serve`. Each has a flag and an
@@ -108,21 +104,24 @@ func runServe(ctx context.Context, opts serveOptions) error {
 	if err != nil {
 		return err
 	}
-	// Ready means this process can reach the export's virtual workspace and,
-	// while it leads, that the reconcilers are watching the workspaces. A
-	// replica whose watches are dead is alive and not ready.
+	// Ready means this replica is watching every workspace that bound the
+	// export and, while it leads, that the reconcilers are too. A replica
+	// whose watches are dead is alive and not ready.
 	ready := &vwhealth.Readiness{}
-	go vwhealth.Watch(ctx, config, edgesv1alpha1.APIExportName, ready, vwhealth.DefaultInterval)
+	ready.Attach("workspaces", clusters)
 	controllers.Start(ctx, config, conns, ready)
 
 	// The add-on's server is a virtual-workspace root API server, like the
 	// hub's: what kcp forwards is authenticated and authorized there, in the
-	// workspace it is for, before the verbs or the MCP endpoint see it. The
-	// endpoint agents dial and the micro-frontend authenticate their own
-	// callers.
+	// workspace it is for, before the verbs or the MCP endpoint see it. Edge
+	// agents come through kcp too, on their edge's proxy verb.
 	verbs := edgesvw.New(edgesvw.Options{
 		Conns: conns, Clusters: clusters, HubExternalURL: hubURL,
 		AllowUnverifiedSSHHostKey: opts.allowUnverifiedSSHHostKey,
+		UI:                        portalFiles(),
+		Agents: agents.New(agents.Options{
+			Conns: conns, Clusters: clusters, HubExternalURL: hubURL, HubCAData: hubCA,
+		}).Handler(),
 	})
 	server, err := newServer(serverOptions{
 		addr:     ":" + envOr("PORT", "8088"),
@@ -130,10 +129,6 @@ func runServe(ctx context.Context, opts serveOptions) error {
 		keyFile:  os.Getenv("RAILGRID_EDGES_TLS_KEY_FILE"),
 		verbs:    verbs,
 		ready:    ready.Check,
-		agents: agents.New(agents.Options{
-			Conns: conns, Clusters: clusters, HubExternalURL: hubURL, HubCAData: hubCA,
-		}).Handler(),
-		ui: uiHandler(portalFiles(), uiConfig{AgentServer: strings.TrimRight(os.Getenv("RAILGRID_EDGES_AGENT_URL"), "/"), AgentVersion: version.Version}),
 	})
 	if err != nil {
 		return err
@@ -147,17 +142,14 @@ type serverOptions struct {
 	certFile, keyFile string
 	verbs             *edgesvw.Server
 	ready             func() error
-	agents, ui        http.Handler
 }
 
 // newServer is the add-on's whole HTTP surface: a virtual-workspace root API
 // server, like the hub's, with
 //
-//	/clusters/   what kcp forwards: the verbs and the mcp resource,
+//	/clusters/   what kcp forwards: the verbs (the agents' tunnels among them),
+//	             the mcp resource and the micro-frontend's files (ui),
 //	             authenticated and authorized in the workspace they are for
-//	/agent/      the endpoint agents dial, directly; it authenticates agents
-//	             itself
-//	/ui/         the micro-frontend's files, fetched by the hub for the console
 //
 // and the API server's own /healthz, /livez and /readyz.
 func newServer(opts serverOptions) (*virtualworkspace.Server, error) {
@@ -166,17 +158,11 @@ func newServer(opts serverOptions) (*virtualworkspace.Server, error) {
 		Addr: opts.addr,
 		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
 			opts.verbs.VirtualWorkspace(opts.ready),
-			virtualworkspace.Handler("edges-agents", "/"+agents.Root, opts.agents),
-			virtualworkspace.Handler("edges-ui", uiRoot, opts.ui),
 		},
 		CertFile: opts.certFile,
 		KeyFile:  opts.keyFile,
 	})
 }
-
-// uiRoot is where the server serves the micro-frontend. The hub fetches it
-// from here for the console (the Addon's spec.ui.url); nobody else needs to.
-const uiRoot = "/ui"
 
 // waitForKCP returns once the add-on's workspace answers, however long that
 // takes. It says so while it waits; only ctx ending stops it.
@@ -198,40 +184,6 @@ func waitForKCP(ctx context.Context, log logr.Logger, config *rest.Config) error
 			log.Info("kcp answers")
 		}
 		return true, nil
-	})
-}
-
-// uiConfigFile is the one file of the micro-frontend that is not built: what
-// this installation tells its pages.
-const uiConfigFile = "config.json"
-
-// uiConfig is uiConfigFile. Like the rest of the micro-frontend it is public,
-// so it holds nothing an anonymous caller may not know.
-type uiConfig struct {
-	// AgentServer is the address agents dial, which the pages put into the
-	// command that starts one. Empty when the installation did not say.
-	AgentServer string `json:"agentServer,omitempty"`
-	// AgentVersion is the version of the agent that goes with this server.
-	AgentVersion string `json:"agentVersion,omitempty"`
-}
-
-// uiHandler serves the micro-frontend's files, and only files: they are
-// public, the same for every caller.
-func uiHandler(files fs.FS, config uiConfig) http.Handler {
-	server := http.StripPrefix(uiRoot+"/", http.FileServerFS(files))
-	configJSON, _ := json.Marshal(config)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		name := strings.TrimPrefix(r.URL.Path, uiRoot+"/")
-		if name == uiConfigFile && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(configJSON)
-			return
-		}
-		if info, err := fs.Stat(files, name); err != nil || info.IsDir() || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
-			http.NotFound(w, r)
-			return
-		}
-		server.ServeHTTP(w, r)
 	})
 }
 

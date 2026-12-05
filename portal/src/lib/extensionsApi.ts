@@ -27,7 +27,8 @@ export interface AddonSpec {
   logo?: string
   docsURL?: string
   export?: { name?: string } | null
-  ui?: { url?: string } | null
+  // ui names the API whose "ui" resource holds the add-on's micro-frontend.
+  ui?: { group?: string; version?: string } | null
 }
 
 export interface AddonObject {
@@ -131,7 +132,7 @@ export function addonRow(object: AddonObject): AddonRow {
     docsURL: docsLink(object.spec?.docsURL),
     exportName: object.spec?.export?.name ?? '',
     bound: object.metadata?.annotations?.[BOUND_ANNOTATION] === 'true',
-    hasUI: !!object.spec?.ui?.url,
+    hasUI: !!object.spec?.ui?.group && !!object.spec?.ui?.version,
   }
 }
 

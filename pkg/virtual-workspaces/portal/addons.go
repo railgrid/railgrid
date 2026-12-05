@@ -18,6 +18,7 @@ package portal
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -36,39 +37,40 @@ import (
 // no other address ever has to be allowed to run script there.
 const AddonsPrefix = PathPrefix + "/addons/"
 
-// AddonUI says where an add-on serves its micro-frontend. ok is false for a
-// name that is no add-on with a UI the console may load.
-type AddonUI func(ctx context.Context, name string) (address string, ok bool, err error)
+// AddonUIFiles is where an add-on's micro-frontend is read from: each file
+// is URL joined with its name, read with Transport. For an add-on it is the
+// "ui" resource of its export in kcp, read as the hub.
+type AddonUIFiles struct {
+	URL       *url.URL
+	Transport http.RoundTripper
+}
 
-// addonUITTL is how long an add-on's address is remembered: every file of a
-// bundle is a request, and each would otherwise be a read in kcp.
+// AddonUI says where an add-on's micro-frontend is read from: nil for a name
+// that is no add-on with a UI the console may load.
+type AddonUI func(ctx context.Context, name string) (*AddonUIFiles, error)
+
+// addonUITTL is how long where an add-on's files are is remembered: every
+// file of a bundle is a request, and each would otherwise be a read in kcp.
 const addonUITTL = 30 * time.Second
 
 // addonsHandler serves AddonsPrefix: the static files of each add-on's
-// micro-frontend, fetched from the add-on. The files are public, like the
-// console's own, so nothing about the caller goes upstream.
+// micro-frontend, read from kcp. The files are public, like the console's
+// own, so nothing about the caller goes upstream: they are read as the hub.
 func addonsHandler(resolve AddonUI) http.Handler {
 	type target struct {
-		url *url.URL
+		files *AddonUIFiles
 	}
 	known := utilcache.NewLRUExpireCache(256)
-	lookup := func(ctx context.Context, name string) (*url.URL, error) {
+	lookup := func(ctx context.Context, name string) (*AddonUIFiles, error) {
 		if cached, ok := known.Get(name); ok {
-			return cached.(target).url, nil
+			return cached.(target).files, nil
 		}
-		address, ok, err := resolve(ctx, name)
+		files, err := resolve(ctx, name)
 		if err != nil {
 			return nil, err
 		}
-		var parsed *url.URL
-		if ok {
-			if parsed, err = url.Parse(address); err != nil || parsed.Host == "" {
-				klog.FromContext(ctx).Info("Add-on names an unusable UI address", "addon", name, "url", address)
-				parsed = nil
-			}
-		}
-		known.Add(name, target{url: parsed}, addonUITTL)
-		return parsed, nil
+		known.Add(name, target{files: files}, addonUITTL)
+		return files, nil
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -77,9 +79,9 @@ func addonsHandler(resolve AddonUI) http.Handler {
 			return
 		}
 		name, file, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, AddonsPrefix), "/")
-		// The file is one the add-on's server holds below its UI address, and
-		// nothing else it serves.
-		if len(validation.IsDNS1123Label(name)) > 0 || file == "" || path.Clean("/"+file) != "/"+file {
+		// The file is one object of the add-on's ui resource, named by one
+		// path segment, and nothing else the add-on serves.
+		if len(validation.IsDNS1123Label(name)) > 0 || file == "" || strings.Contains(file, "/") || path.Clean("/"+file) != "/"+file {
 			http.NotFound(w, r)
 			return
 		}
@@ -94,9 +96,13 @@ func addonsHandler(resolve AddonUI) http.Handler {
 			return
 		}
 		proxy := &httputil.ReverseProxy{
+			Transport: upstream.Transport,
 			Rewrite: func(p *httputil.ProxyRequest) {
-				p.Out.URL = upstream.JoinPath(file)
-				p.Out.Host = upstream.Host
+				p.Out.URL = upstream.URL.JoinPath(file)
+				// An object that is not a file reads its query (the GitHub
+				// sign-in's state and code).
+				p.Out.URL.RawQuery = p.In.URL.RawQuery
+				p.Out.Host = upstream.URL.Host
 				p.Out.Header = http.Header{}
 				for _, header := range []string{"Accept", "Accept-Encoding", "If-None-Match", "If-Modified-Since", "Range"} {
 					if value := p.In.Header.Get(header); value != "" {
@@ -105,9 +111,33 @@ func addonsHandler(resolve AddonUI) http.Handler {
 				}
 			},
 			ModifyResponse: func(resp *http.Response) error {
-				// A rebuilt bundle keeps its name; the browser asks each time.
-				resp.Header.Set("Cache-Control", "no-cache")
 				resp.Header.Del("Set-Cookie")
+				// A redirect the add-on answers (the GitHub sign-in's start)
+				// goes to the browser as it is.
+				if resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusSeeOther {
+					return nil
+				}
+				// What kcp says about anything but a file (a Status) is not
+				// the browser's to read.
+				if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotModified && resp.StatusCode != http.StatusPartialContent {
+					status := http.StatusNotFound
+					if resp.StatusCode >= http.StatusInternalServerError {
+						status = http.StatusBadGateway
+					}
+					_ = resp.Body.Close()
+					resp.StatusCode = status
+					resp.Status = http.StatusText(status)
+					resp.Header = http.Header{"Content-Type": {"text/plain; charset=utf-8"}}
+					resp.Body = io.NopCloser(strings.NewReader(http.StatusText(status) + "\n"))
+					resp.ContentLength = -1
+					return nil
+				}
+				// A rebuilt bundle keeps its name; the browser asks each time.
+				// An answer the add-on says not to store (the sign-in's
+				// result) is not stored.
+				if resp.Header.Get("Cache-Control") != "no-store" {
+					resp.Header.Set("Cache-Control", "no-cache")
+				}
 				return nil
 			},
 			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {

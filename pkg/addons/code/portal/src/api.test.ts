@@ -595,10 +595,9 @@ describe('updateRepositoryConnection', () => {
   })
 })
 
-// oauthResponse is config.json as the add-on's server answers it: the OAuth
-// flow's configuration under "oauth".
+// oauthResponse is oauth-config as the add-on answers it.
 function oauthResponse(body: unknown, status = 200): Response {
-  return response({ oauth: body }, status)
+  return response(body, status)
 }
 
 describe('oauthConfig', () => {
@@ -642,29 +641,17 @@ describe('oauthConfig', () => {
     await expect(api.oauthConfig()).rejects.toMatchObject({ reason: 'ProtocolError' })
   })
 
-  it('rejects an enabled response without a usable start URL', async () => {
-    setAPIContext({ tenant: 'oauth-config-missing-url', fetch: hostFetch })
-    vi.stubGlobal('fetch', vi.fn(async () => oauthResponse({ enabled: true })))
-
-    await expect(api.oauthConfig()).rejects.toMatchObject({
-      reason: 'ProtocolError',
-      message: 'OAuth configuration response was enabled but missing a start URL',
-    })
-  })
-
-  it('preserves a configured relative OAuth start URL', async () => {
-    setAPIContext({ tenant: 'oauth-config-relative', fetch: hostFetch })
-    vi.stubGlobal('fetch', vi.fn(async () => oauthResponse({
-      enabled: true,
-      startURL: '/services/providers/code/oauth/github/start',
-      scopes: 'repo',
-    })))
+  it('starts an enabled flow at the add-on\'s oauth-start on the console', async () => {
+    setAPIContext({ tenant: 'oauth-config-enabled', fetch: hostFetch })
+    const fetchMock = vi.fn(async () => oauthResponse({ enabled: true, scopes: 'repo' }))
+    vi.stubGlobal('fetch', fetchMock)
 
     await expect(api.oauthConfig()).resolves.toEqual({
       enabled: true,
-      startURL: '/services/providers/code/oauth/github/start',
+      startURL: '/services/portal/addons/code/oauth-start',
       scopes: 'repo',
     })
+    expect(String((fetchMock.mock.calls[0] as unknown[])[0])).toContain('/services/portal/addons/code/oauth-config')
   })
 
   it('rejects a response that resolves after the authentication context changes', async () => {

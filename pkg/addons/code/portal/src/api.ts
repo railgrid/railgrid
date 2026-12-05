@@ -5,8 +5,9 @@
 // shapes: List envelopes for reads, server-side apply for create-or-update,
 // merge-patch for targeted updates, DELETE with a Status body on failure. The
 // shell pushes railgridContext.tenant (kcp cluster name, used as the /clusters
-// path segment) and railgridContext.token (bearer). The one non-kcp call is
-// oauthConfig, which probes the provider backend directly.
+// path segment); the console's fetch carries the signed-in user's credential.
+// The GitHub sign-in's objects (oauth-config, oauth-start, oauth-callback) are
+// the add-on's ui resource, which the console serves on its own origin.
 
 import { REMOTE_REPOSITORY_PATTERN, REPOSITORY_NAME_PATTERN } from './repositoryIdentity'
 import {
@@ -38,18 +39,25 @@ const GROUP = 'code.railgrid.ai'
 const VERSION = 'v1alpha1'
 const CRED_NAMESPACE = 'default'
 const TOKEN_KEY = 'token'
-// Written next to the token for an expiring OAuth token (see the provider's
-// tenant.OAuthRefresher); always written, empty when the token does not expire,
-// so a reconnect never leaves a previous token's refresh data behind.
+// Written next to the token for an expiring OAuth token (the add-on's
+// tenant.OAuthRefresher renews it); always written, empty when the token does
+// not expire, so a reconnect never leaves a previous token's refresh data.
 const REFRESH_TOKEN_KEY = 'refreshToken'
 const EXPIRY_KEY = 'expiry'
 // FIELD_MANAGER names this portal as the server-side-apply owner of the fields
 // it writes, so a later apply from the same portal can change them without
 // force-taking ownership from another manager.
 const FIELD_MANAGER = 'addon-code'
-// CONFIG_URL is config.json, which the add-on's server answers next to its
-// bundle: what this installation tells its pages (the OAuth flow, today).
-const CONFIG_URL = '/services/portal/addons/code/config.json'
+// The GitHub sign-in, as the console serves the add-on's ui resource: whether
+// it is on, and where the popup starts. The callback is beside them, on the
+// console's own origin, so the page reads the result out of the popup.
+const OAUTH_BASE = '/services/portal/addons/code/'
+const CONFIG_URL = OAUTH_BASE + 'oauth-config'
+export const OAUTH_START_URL = OAUTH_BASE + 'oauth-start'
+export const OAUTH_CALLBACK_PATH = OAUTH_BASE + 'oauth-callback'
+// OAUTH_RESULT_ID is the element of the callback page that holds the result,
+// as JSON (oauthgithub.ResultElementID).
+export const OAUTH_RESULT_ID = 'railgrid-github-oauth'
 
 type CodeResourceKind = 'Connection' | 'Repository' | 'DeployKey' | 'Collaborator' | 'Package'
 type NonRepositoryKind = Exclude<CodeResourceKind, 'Repository'>
@@ -380,7 +388,6 @@ function validateRepositoryResource(
     validateOptionalString(status.htmlURL, `${label} status.htmlURL`)
     validateOptionalString(status.cloneURL, `${label} status.cloneURL`)
     validateOptionalString(status.sshURL, `${label} status.sshURL`)
-    validateOptionalString(status.commandsWebhookPath, `${label} status.commandsWebhookPath`)
   }
   return resource
 }
@@ -513,7 +520,6 @@ function repoFromCR(cr: RawCR): Repository {
     htmlURL: status.htmlURL ? String(status.htmlURL) : undefined,
     cloneURL: status.cloneURL ? String(status.cloneURL) : undefined,
     sshURL: status.sshURL ? String(status.sshURL) : undefined,
-    commandsWebhookPath: typeof status.commandsWebhookPath === 'string' && status.commandsWebhookPath.startsWith('/services/providers/code/webhooks/github/') ? status.commandsWebhookPath : undefined,
     ready: reconciliation.reconciled && condTrue(cr, 'Ready'),
     failed: reconciliation.reconciled && condFalse(cr, 'Ready'),
     message: reconciliation.waitingMessage ?? condMsg(cr, 'Ready'),
@@ -875,8 +881,8 @@ export const api = {
     await deleteCodeResource('Connection', name)
   },
 
-  // oauthConfig reads config.json, which the add-on's server answers next to
-  // the bundle, for whether the "Connect with GitHub" flow is configured. A
+  // oauthConfig reads oauth-config, which the add-on answers as an object of
+  // its ui resource, for whether the "Connect with GitHub" flow is on. A
   // valid disabled response is expected when no OAuth app is configured, but
   // transport, status, and response-shape failures must reach the view so it
   // can offer a retry instead of reporting a false "not configured" state.
@@ -898,21 +904,17 @@ export const api = {
       throw protocolError('OAuth configuration returned malformed JSON')
     }
     assertRequestContext(context)
-    const body: unknown = isRecord(config) ? config.oauth : undefined
+    const body: unknown = config
     if (!isRecord(body) || typeof body.enabled !== 'boolean') {
       throw protocolError('OAuth configuration response had an invalid shape')
     }
-    if ((body.startURL !== undefined && typeof body.startURL !== 'string') ||
-      (body.scopes !== undefined && typeof body.scopes !== 'string')) {
+    if (body.scopes !== undefined && typeof body.scopes !== 'string') {
       throw protocolError('OAuth configuration response had an invalid shape')
-    }
-    if (body.enabled && (typeof body.startURL !== 'string' || !body.startURL.trim())) {
-      throw protocolError('OAuth configuration response was enabled but missing a start URL')
     }
     if (!body.enabled) return { enabled: false }
     return {
       enabled: true,
-      startURL: body.startURL as string,
+      startURL: OAUTH_START_URL,
       scopes: body.scopes as string | undefined,
     }
   },

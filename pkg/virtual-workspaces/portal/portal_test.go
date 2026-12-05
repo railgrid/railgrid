@@ -20,6 +20,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -67,26 +68,48 @@ func TestNewWithoutBuildOrDevURLFails(t *testing.T) {
 	}
 }
 
-// An add-on's micro-frontend is fetched from the add-on and served from the
-// console's own path. Only the files below the add-on's UI address are
-// reachable, only by reading, and nothing about the caller goes upstream.
+// An add-on's micro-frontend is read from kcp, as the hub, and served from
+// the console's own path. Only single files of the add-on's ui resource are
+// reachable, only by reading, nothing about the caller goes upstream, and
+// what kcp says about anything that is not a file stays with the hub.
 func TestAddonUI(t *testing.T) {
 	t.Parallel()
 	var seen http.Header
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = r.Header.Clone()
-		if r.URL.Path != "/ui/main.js" {
-			http.NotFound(w, r)
-			return
+		switch r.URL.Path {
+		case "/clusters/root:addons:edges/apis/edges.railgrid.ai/v1alpha1/ui/main.js":
+			w.Header().Set("Content-Type", "text/javascript")
+			w.Header().Set("Set-Cookie", "a=b")
+			_, _ = w.Write([]byte("bundle"))
+		case "/clusters/root:addons:edges/apis/edges.railgrid.ai/v1alpha1/ui/oauth-start":
+			http.Redirect(w, r, "https://github.example/authorize?"+r.URL.RawQuery, http.StatusFound)
+		case "/clusters/root:addons:edges/apis/edges.railgrid.ai/v1alpha1/ui/oauth-callback":
+			w.Header().Set("Cache-Control", "no-store")
+			_, _ = w.Write([]byte("result for " + r.URL.Query().Get("state")))
+		case "/clusters/root:addons:edges/apis/edges.railgrid.ai/v1alpha1/ui/broken.js":
+			http.Error(w, `{"kind":"Status","message":"internal detail"}`, http.StatusInternalServerError)
+		default:
+			http.Error(w, `{"kind":"Status","message":"forbidden detail"}`, http.StatusForbidden)
 		}
-		w.Header().Set("Content-Type", "text/javascript")
-		w.Header().Set("Set-Cookie", "a=b")
-		_, _ = w.Write([]byte("bundle"))
 	}))
 	t.Cleanup(upstream.Close)
+	base, err := url.Parse(upstream.URL + "/clusters/root:addons:edges/apis/edges.railgrid.ai/v1alpha1/ui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The hub's own credential, added by its transport.
+	asHub := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		r = r.Clone(r.Context())
+		r.Header.Set("Authorization", "Bearer hub")
+		return http.DefaultTransport.RoundTrip(r)
+	})
 
-	handler, err := New(Options{DevURL: "http://127.0.0.1:1", AddonUI: func(_ context.Context, name string) (string, bool, error) {
-		return upstream.URL + "/ui", name == "edges", nil
+	handler, err := New(Options{DevURL: "http://127.0.0.1:1", AddonUI: func(_ context.Context, name string) (*AddonUIFiles, error) {
+		if name != "edges" {
+			return nil, nil
+		}
+		return &AddonUIFiles{URL: base, Transport: asHub}, nil
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -104,25 +127,40 @@ func TestAddonUI(t *testing.T) {
 	if got.Code != http.StatusOK || got.Body.String() != "bundle" {
 		t.Fatalf("the bundle: %d %q", got.Code, got.Body.String())
 	}
-	if seen.Get("Authorization") != "" || seen.Get("Cookie") != "" {
-		t.Fatalf("the caller's credentials went to the add-on: %v", seen)
+	if seen.Get("Authorization") != "Bearer hub" || seen.Get("Cookie") != "" {
+		t.Fatalf("kcp was asked with %v, want the hub's credential and none of the caller's", seen)
 	}
 	if got.Header().Get("Set-Cookie") != "" || got.Header().Get("Content-Security-Policy") == "" {
 		t.Fatalf("response headers: %v", got.Header())
 	}
+	// An object that is not a file gets its query, and may redirect the
+	// browser; one the add-on says not to store is not.
+	if got := get(http.MethodGet, AddonsPrefix+"edges/oauth-start?state=s1"); got.Code != http.StatusFound || got.Header().Get("Location") != "https://github.example/authorize?state=s1" {
+		t.Fatalf("oauth-start: %d to %q", got.Code, got.Header().Get("Location"))
+	}
+	if got := get(http.MethodGet, AddonsPrefix+"edges/oauth-callback?state=s1&code=c"); got.Body.String() != "result for s1" || got.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("oauth-callback: %d %q %v", got.Code, got.Body.String(), got.Header())
+	}
 	for path, want := range map[string]int{
 		AddonsPrefix + "edges/missing.js":      http.StatusNotFound,
+		AddonsPrefix + "edges/broken.js":       http.StatusBadGateway,
 		AddonsPrefix + "edges/":                http.StatusNotFound,
+		AddonsPrefix + "edges/assets/a.css":    http.StatusNotFound,
 		AddonsPrefix + "edges/../main.js":      http.StatusNotFound,
 		AddonsPrefix + "edges/a/../../healthz": http.StatusNotFound,
 		AddonsPrefix + "widgets/main.js":       http.StatusNotFound,
 		AddonsPrefix + "Edges:other/main.js":   http.StatusNotFound,
 	} {
-		if code := get(http.MethodGet, path).Code; code != want {
-			t.Errorf("GET %s = %d, want %d", path, code, want)
+		got := get(http.MethodGet, path)
+		if got.Code != want || strings.Contains(got.Body.String(), "detail") {
+			t.Errorf("GET %s = %d %q, want %d and nothing kcp said", path, got.Code, got.Body.String(), want)
 		}
 	}
 	if code := get(http.MethodPost, AddonsPrefix+"edges/main.js").Code; code != http.StatusMethodNotAllowed {
 		t.Errorf("POST = %d, want 405", code)
 	}
 }
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

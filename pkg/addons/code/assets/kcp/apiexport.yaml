@@ -52,7 +52,7 @@ spec:
       crd: {}
   - group: code.railgrid.ai
     name: repositories
-    schema: v261204-8b028a7ed.repositories.code.railgrid.ai
+    schema: v261204-673e3c621.repositories.code.railgrid.ai
     storage:
       crd: {}
   - group: code.railgrid.ai
@@ -88,11 +88,6 @@ spec:
   - group: code.railgrid.ai
     name: pullrequests
     schema: v261204-8b028a7ed.pullrequests.code.railgrid.ai
-    storage:
-      crd: {}
-  - group: code.railgrid.ai
-    name: pullrequestcommands
-    schema: v261204-8b028a7ed.pullrequestcommands.code.railgrid.ai
     storage:
       crd: {}
   - group: code.railgrid.ai
@@ -290,6 +285,18 @@ spec:
   - group: code.railgrid.ai
     name: mcp
     schema: v261204-8b028a7ed.mcp.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  # The add-on's micro-frontend: each object of "ui" is one of its files,
+  # served by the add-on's server on a GET. The hub reads them from the
+  # add-on's own workspace, which binds this export.
+  - group: code.railgrid.ai
+    name: ui
+    schema: v261204-673e3c621.ui.code.railgrid.ai
     storage:
       virtual:
         reference:

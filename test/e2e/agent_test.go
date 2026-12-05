@@ -23,6 +23,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -45,6 +46,8 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+
+	"github.com/railgrid/railgrid/pkg/addons/edges/agentapi"
 )
 
 const (
@@ -102,6 +105,109 @@ func startAgent(t *testing.T, name string, args ...string) (stop func()) {
 	return stop
 }
 
+// issuedCredential is an edge's agent credential: as the console copies it
+// into the command, and decoded.
+type issuedCredential struct {
+	agentapi.Credential
+	encoded string
+}
+
+// agentCredential reads an edge's agent credential through kcp as who, the
+// way the console does. The server makes the edge's identity a moment after
+// the edge, and answers 503 until then.
+func agentCredential(t *testing.T, who *caller, cluster, resource, name string) issuedCredential {
+	t.Helper()
+	insecure := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} //nolint:gosec // the hub under test serves a self-signed certificate
+	path := "/clusters/" + cluster + "/apis/edges.railgrid.ai/v1alpha1/" + resource + "/" + name + "/agent-credential"
+	var issued issuedCredential
+	wait(t, "the agent credential of "+resource+"/"+name, func(ctx context.Context) (bool, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, hub.url+path, nil)
+		if err != nil {
+			return false, err
+		}
+		req.Header.Set("Authorization", "Bearer "+who.token)
+		resp, err := insecure.Do(req)
+		if err != nil {
+			return false, err
+		}
+		defer resp.Body.Close() //nolint:errcheck
+		if resp.StatusCode != http.StatusOK {
+			return false, fmt.Errorf("GET %s: %d", path, resp.StatusCode)
+		}
+		var body agentapi.CredentialResponse
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			return false, err
+		}
+		decoded, err := agentapi.DecodeCredential(body.Credential)
+		if err != nil {
+			return false, err
+		}
+		issued = issuedCredential{Credential: decoded, encoded: body.Credential}
+		return true, nil
+	})
+	return issued
+}
+
+// addonUIServedThroughKCP waits for the add-on's main.js to be readable the
+// way the hub reads it for the console: GET on the ui resource of group, in
+// the add-on's own workspace (which binds its export), as kcp's admin. The
+// suite's hub has no console built in, so the console's path is covered by
+// the portal's unit tests. It also checks that the add-on's server, at
+// server, serves nothing outside what kcp forwards.
+func addonUIServedThroughKCP(t *testing.T, addon, workspace, group, server string) {
+	t.Helper()
+	config, err := clientcmd.BuildConfigFromFlags("", hub.adminKubeconfig)
+	if err != nil {
+		t.Fatalf("loading kcp's admin kubeconfig: %v", err)
+	}
+	config.Host = hub.url + "/clusters/" + workspace
+	transport, err := rest.TransportFor(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asAdmin := &http.Client{Transport: transport}
+	fetch := func(ctx context.Context, client *http.Client, url string) (int, string, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return 0, "", err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, "", err
+		}
+		defer resp.Body.Close() //nolint:errcheck
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return resp.StatusCode, string(body), nil
+	}
+	wait(t, "kcp to serve the "+addon+" add-on's pages from its workspace", func(ctx context.Context) (bool, error) {
+		code, body, err := fetch(ctx, asAdmin, config.Host+"/apis/"+group+"/v1alpha1/ui/main.js")
+		if err != nil {
+			return false, err
+		}
+		return code == http.StatusOK && strings.Contains(body, "railgrid-addon-"+addon), fmt.Errorf("GET ui/main.js through kcp: %d (was the binary built with `make build-%s`?)", code, addon)
+	})
+	if code, _, err := fetch(t.Context(), http.DefaultClient, server+"/ui/main.js"); err != nil || code != http.StatusForbidden {
+		t.Fatalf("the add-on's server on /ui/main.js: %d %v, want 403: it serves only what kcp forwards", code, err)
+	}
+}
+
+// getStatus is the status kcp answers who's GET of path with.
+func getStatus(t *testing.T, who *caller, path string) int {
+	t.Helper()
+	insecure := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} //nolint:gosec // the hub under test serves a self-signed certificate
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, hub.url+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+who.token)
+	resp, err := insecure.Do(req)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}
+
 // edgeAgents connects two edges of owner's workspace with real agents and
 // uses them the way their users do: kubectl through a Kubernetes cluster's
 // edge, a command over SSH on a server's.
@@ -110,7 +216,7 @@ func startAgent(t *testing.T, name string, args ...string) (stop func()) {
 // kcp's admin kubeconfig: it is an API server the agent can serve, and the
 // suite needs no other. The machine behind the server edge is an SSH server
 // in this process.
-func edgeAgents(t *testing.T, server string, owner, stranger *caller, cluster, joinToken string) {
+func edgeAgents(t *testing.T, owner, stranger *caller, cluster string) {
 	ctx := t.Context()
 	state := t.TempDir()
 	insecure := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} //nolint:gosec // the hub under test serves a self-signed certificate
@@ -129,12 +235,13 @@ func edgeAgents(t *testing.T, server string, owner, stranger *caller, cluster, j
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 		return resp.StatusCode, string(body)
 	}
-	common := []string{"--server", server, "--cluster", cluster, "--state-dir", state, "--insecure-skip-tls-verify"}
+	common := []string{"--state-dir", state, "--insecure-skip-tls-verify"}
 
 	// --- A Kubernetes cluster ---
 	kube := "/clusters/" + cluster + "/apis/edges.railgrid.ai/v1alpha1/kubernetesclusters/demo/k8s"
-	kubeArgs := append([]string{"--kind", "kubernetes", "--name", "demo", "--kubeconfig", hub.adminKubeconfig}, common...)
-	stop := startAgent(t, "kubernetes", append(kubeArgs, "--token", joinToken)...)
+	kubeCredential := agentCredential(t, owner, cluster, "kubernetesclusters", "demo")
+	kubeArgs := append([]string{"--credential", kubeCredential.encoded, "--kubeconfig", hub.adminKubeconfig}, common...)
+	stop := startAgent(t, "kubernetes", kubeArgs...)
 	reached := func(context.Context) (bool, error) {
 		code, body := get(owner, kube+"/version")
 		return code == http.StatusOK && strings.Contains(body, "gitVersion"), fmt.Errorf("GET version through the edge: %d %s", code, body)
@@ -189,19 +296,18 @@ func edgeAgents(t *testing.T, server string, owner, stranger *caller, cluster, j
 		}
 		connected, _, _ := unstructured.NestedBool(edge.Object, "status", "connected")
 		version, _, _ := unstructured.NestedString(edge.Object, "status", "agentVersion")
-		token, _, _ := unstructured.NestedString(edge.Object, "status", "joinToken")
-		return connected && version != "" && token == "", fmt.Errorf("connected=%t agentVersion=%q joinToken set=%t", connected, version, token != "")
+		return connected && version != "", fmt.Errorf("connected=%t agentVersion=%q", connected, version)
 	})
 
-	// The join token was for once. An agent that starts again has what it
-	// was handed, and needs nothing else.
+	// The credential is the edge's for as long as the edge exists: an agent
+	// that starts again with it reconnects, and needs nothing else.
 	stop()
 	wait(t, "the edge to notice its agent is gone", func(context.Context) (bool, error) {
 		code, _ := get(owner, kube+"/version")
 		return code == http.StatusBadGateway, fmt.Errorf("GET version through the edge with no agent: %d", code)
 	})
 	startAgent(t, "kubernetes-again", kubeArgs...)
-	wait(t, "the restarted agent to reconnect with its saved credential", reached)
+	wait(t, "the restarted agent to reconnect with the same credential", reached)
 
 	// --- A Linux server ---
 	sshPort, hostKey := startSSHServer(t, "tester", "secret")
@@ -209,17 +315,9 @@ func edgeAgents(t *testing.T, server string, owner, stranger *caller, cluster, j
 	if _, err := servers.Create(ctx, object("edges.railgrid.ai/v1alpha1", "LinuxServer", "box", map[string]any{}), metav1.CreateOptions{}); err != nil {
 		t.Fatalf("creating a server edge: %v", err)
 	}
-	var serverToken string
-	wait(t, "the server edge's join token", func(ctx context.Context) (bool, error) {
-		edge, err := servers.Get(ctx, "box", metav1.GetOptions{})
-		if err != nil {
-			return false, err
-		}
-		serverToken, _, _ = unstructured.NestedString(edge.Object, "status", "joinToken")
-		return serverToken != "", nil
-	})
+	serverCredential := agentCredential(t, owner, cluster, "linuxservers", "box")
 	startAgent(t, "server", append([]string{
-		"--kind", "server", "--name", "box", "--token", serverToken,
+		"--credential", serverCredential.encoded,
 		"--ssh-port", fmt.Sprint(sshPort), "--ssh-user", "tester", "--ssh-password", "secret",
 	}, common...)...)
 	// The agent tells the workspace how its machine is reached, and which

@@ -34,10 +34,20 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/controllers/identity"
+	"github.com/railgrid/railgrid/pkg/addons/edges/tunnel"
+	"github.com/railgrid/railgrid/pkg/addons/edges/utils/clustertest"
 	edgesvw "github.com/railgrid/railgrid/pkg/addons/edges/virtual-workspaces/edges"
 )
 
-// The enrolment bundle is the agent's only source of addressing: where kcp
+// testCluster is the workspace the tests' edges are in.
+const testCluster = "11tcw27t4rdtnacy"
+
+// testServer is the agent's verbs over one workspace.
+func testServer(workspace *clustertest.Workspace) *Server {
+	return New(Options{Conns: tunnel.NewConnManager(), Clusters: workspace, HubExternalURL: "https://kcp.example.com"})
+}
+
+// The credential is the agent's only source of addressing: where kcp
 // is, the CA it trusts, and where it posts SSH credentials. The round trip is
 // pinned here against the JSON the agent decodes.
 func TestAgentCredentialRoundTrip(t *testing.T) {
@@ -71,17 +81,17 @@ func TestAgentCredentialRoundTrip(t *testing.T) {
 	}
 	tokenless, _ := json.Marshal(agentapi.Credential{HubURL: "https://hub.example.com"})
 	if _, err := agentapi.DecodeCredential(base64.StdEncoding.EncodeToString(tokenless)); err == nil {
-		t.Error("a tokenless bundle must be an error, not an enrolment")
+		t.Error("a tokenless credential must be an error")
 	}
 }
 
-// An agent that joins is handed the token of the identity the reconciler
-// keeps for its edge, and nothing is created for it on the way: until that
+// An edge's agent credential is the token of the identity the reconciler
+// keeps for the edge, and nothing is created for it on the way: until that
 // identity has a token there is nothing to hand out.
 func TestAgentCredentialIsTheIdentitysToken(t *testing.T) {
 	const uid = types.UID("uid-1")
 	gvr := edgesv1alpha1.LinuxServerGVR
-	workspace := reviewingWorkspace(nil)
+	workspace := clustertest.New(testCluster, clustertest.Reviews{})
 	s := testServer(workspace)
 	credential := func(uid types.UID) (agentapi.Credential, error) {
 		return s.agentCredential(t.Context(), gvr, testCluster, "edge-1", uid)
@@ -92,7 +102,7 @@ func TestAgentCredentialIsTheIdentitysToken(t *testing.T) {
 	}
 	secrets := &corev1.SecretList{}
 	if err := workspace.Client.List(t.Context(), secrets); err != nil || len(secrets.Items) != 0 {
-		t.Fatalf("joining wrote to the workspace: %v, %v", secrets.Items, err)
+		t.Fatalf("asking for a credential wrote to the workspace: %v, %v", secrets.Items, err)
 	}
 
 	if err := identity.Ensure(t.Context(), workspace.Client, workspace.Client, gvr, "LinuxServer", "edge-1", uid); err != nil {
@@ -124,46 +134,18 @@ func TestAgentCredentialIsTheIdentitysToken(t *testing.T) {
 	}
 }
 
-// The agent-tunnel route is parsed exactly as sent: a traversal segment, a
-// workspace path or a wrong verb is refused rather than cleaned.
-func TestParseAgentPath(t *testing.T) {
-	cases := []struct {
-		path                    string
-		ok                      bool
-		cluster, resource, name string
-	}{
-		{path: "/agent/clusters/11tcw27t4rdtnacy/linuxservers/edge-1/proxy", ok: true, cluster: "11tcw27t4rdtnacy", resource: "linuxservers", name: "edge-1"},
-		{path: "/agent/clusters/11tcw27t4rdtnacy/linuxservers/edge-1/ssh"},
-		{path: "/agent/clusters/11tcw27t4rdtnacy/linuxservers/edge-1/proxy/extra"},
-		{path: "/agent/clusters/11tcw27t4rdtnacy/linuxservers/../proxy"},
-		{path: "/agent/clusters/11tcw27t4rdtnacy/linuxservers//proxy"},
-		{path: "/agent/clusters/root:railgrid:tenants:a/linuxservers/edge-1/proxy"},
-		{path: "/agent/proxy"},
-		{path: "/clusters/11tcw27t4rdtnacy/apis/edges.railgrid.ai/v1alpha1/linuxservers/edge-1/proxy"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.path, func(t *testing.T) {
-			cluster, resource, name, ok := parseAgentPath(tc.path)
-			if ok != tc.ok {
-				t.Fatalf("parseAgentPath(%q) ok=%v, want %v", tc.path, ok, tc.ok)
-			}
-			if ok && (cluster != tc.cluster || resource != tc.resource || name != tc.name) {
-				t.Fatalf("parseAgentPath(%q) = %q %q %q", tc.path, cluster, resource, name)
-			}
-		})
-	}
-}
-
 // What an agent is granted and what the server answers are one fact seen from
 // two sides. A verb granted but not served is dead grant surface; a verb
 // served but not granted is a 403 on the agent's first call to it. So the two
-// are equal: every verb the server answers on some kind, plus the tunnel's own
-// verb, which kcp does not forward.
+// are equal, but for the one verb that is for people and never the agent's:
+// the credential it runs with.
 func TestGrantedVerbsAreServed(t *testing.T) {
-	served := map[string]bool{Verb: true}
+	served := map[string]bool{}
 	for _, verbs := range edgesvw.Verbs() {
 		for _, verb := range verbs {
-			served[verb] = true
+			if verb != agentapi.CredentialVerb {
+				served[verb] = true
+			}
 		}
 	}
 	var want []string

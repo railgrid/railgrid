@@ -20,11 +20,12 @@
 #   edge.sh <kubernetes|server> <name> <env file> <agent state dir>
 #       that edge in the dev user's first team workspace, created if it is not
 #       there, and what its agent needs to connect written to the env file
-#       (the RAILGRID_AGENT_* variables railgrid-agent reads)
+#       (RAILGRID_AGENT_CREDENTIAL, which railgrid-agent reads)
 #
-# The join token is single-use: once an agent has enrolled, the edge has none
-# and the agent uses what it saved in its state dir. If that state is gone
-# too, a fresh token is asked for.
+# The credential is the edge's own: the add-on keeps an identity for every
+# edge, and the edge's agent-credential verb hands its token out, as the
+# console does. It works for as long as the edge exists. The state dir holds
+# only the SSH key a server agent generates.
 #
 # It needs the dev stack with Dex (see lib.sh), and the edges add-on bound in
 # the workspace (`make edges-dev-init`).
@@ -58,31 +59,18 @@ EOF
   echo "edge $name: created in workspace $workspace ($cluster)"
 fi
 
-status() { k "$at" get "$resource" "$name" -o "jsonpath={.status.$1}"; }
+# The edge's identity is made by the add-on's reconciler, so the verb answers
+# 503 for a moment after the edge is created.
+credential() {
+  curl -fsSk -H "Authorization: Bearer $TOKEN" \
+    "$DEV_URL$at/apis/edges.railgrid.ai/v1alpha1/$resource/$name/agent-credential" \
+    | sed -n 's/.*"credential":"\([^"]*\)".*/\1/p'
+}
+token="$(retry credential)"
 
-# An edge is ready for an agent once it has a join token, or once an agent has
-# used it (the token is cleared and its hash stays).
-ready() { [[ -n "$(status joinToken)$(status joinTokenHash)" ]] && echo yes; }
-retry ready >/dev/null
-
-token="$(status joinToken)"
-saved="$state_dir/agents/$cluster.$resource.$name.json"
-if [[ -z "$token" && ! -s "$saved" ]]; then
-  echo "edge $name: its join token is used and the agent's state is gone; asking for a new token"
-  k "$at" annotate "$resource" "$name" edges.railgrid.ai/regenerate-join-token=true --overwrite >/dev/null
-  token="$(retry status joinToken)"
-fi
-
-mkdir -p "$(dirname "$env_file")"
+mkdir -p "$(dirname "$env_file")" "$state_dir"
 (umask 077; cat >"$env_file" <<EOF
-RAILGRID_AGENT_CLUSTER=$cluster
-RAILGRID_AGENT_KIND=$kind
-RAILGRID_AGENT_NAME=$name
-RAILGRID_AGENT_TOKEN=$token
+RAILGRID_AGENT_CREDENTIAL=$token
 EOF
 )
-if [[ -n "$token" ]]; then
-  echo "edge $name: waiting for its agent; join token written to $env_file"
-else
-  echo "edge $name: its agent has enrolled before and will use $saved"
-fi
+echo "edge $name: waiting for its agent; credential written to $env_file"
