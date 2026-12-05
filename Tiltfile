@@ -4,6 +4,7 @@
 #   tilt up -- --external-kcp    hub against a standalone kcp (also started here)
 #
 #   tilt up -- --addons=        none of the add-ons below (default: all)
+#   tilt up -- --no-kro         no kro kind cluster for the infrastructure add-on
 #
 # kcp is the entry point. Open
 # https://console.127.0.0.1.sslip.io:6443/services/portal/ and sign in as
@@ -11,8 +12,10 @@
 
 config.define_bool('external-kcp')
 config.define_string_list('addons')
+config.define_bool('no-kro')
 cfg = config.parse()
 external_kcp = cfg.get('external-kcp', False)
+no_kro = cfg.get('no-kro', False)
 
 # Every resource sets allow_parallel: Tilt otherwise runs local resources one
 # at a time, and the hub would queue behind an add-on's build.
@@ -92,9 +95,51 @@ ADDONS = {
         'ignore': ['pkg/addons/code/portal/dist', 'pkg/addons/code/portal/node_modules', 'pkg/addons/code/.env'],
         'readyz': 'http://localhost:8083/readyz',
     },
+    'infrastructure': {
+        'deps': ['pkg/addons/infrastructure', 'pkg/addons/sdk', 'portal/src/portalkit', 'portal/src/addons'],
+        'ignore': ['pkg/addons/infrastructure/portal/dist', 'pkg/addons/infrastructure/portal/node_modules'],
+        'readyz': 'http://localhost:8084/readyz',
+        # Instances run on the kro kind cluster below (--no-kro: none, and
+        # every verb answers 503), and their apps are served by its Gateway
+        # (dev-kro-up, the Makefile's DEV_APPS_*).
+        'args': '' if no_kro else ' '.join([
+            'INFRASTRUCTURE_KRO_KUBECONFIG=.kcp/kro-kind.kubeconfig',
+            'INFRASTRUCTURE_APP_BASE_DOMAIN=apps.127.0.0.1.sslip.io',
+            'INFRASTRUCTURE_GATEWAY_NAME=railgrid-apps',
+            'INFRASTRUCTURE_GATEWAY_NAMESPACE=envoy-gateway-system',
+            'INFRASTRUCTURE_APP_PUBLIC_PORT=10443',
+        ]),
+        'resource_deps': [] if no_kro else ['kro'],
+    },
 }
 
-for name in [a for a in cfg.get('addons', ADDONS.keys()) if a]:
+addons = [a for a in cfg.get('addons', ADDONS.keys()) if a]
+
+# --- kro ---
+#
+# The cluster the infrastructure add-on runs Instances on: a kind cluster
+# (railgrid-kro) with upstream kro and an Envoy Gateway, its kubeconfig in
+# .kcp/kro-kind.kubeconfig. It stays when Tilt stops; `make dev-kro-down`
+# deletes it. `kro-apps` forwards the Gateway to localhost:10443, where an
+# Instance's app answers as https://<host>.apps.127.0.0.1.sslip.io:10443
+# (self-signed).
+if 'infrastructure' in addons and not no_kro:
+    local_resource(
+        'kro',
+        cmd = 'make dev-kro-up',
+        deps = ['hack/dev/kind.sh', 'hack/dev/gateway.sh'],
+        allow_parallel = True,
+        labels = ['addons'],
+    )
+    local_resource(
+        'kro-apps',
+        serve_cmd = 'make dev-kro-apps',
+        resource_deps = ['kro'],
+        allow_parallel = True,
+        labels = ['addons'],
+    )
+
+for name in addons:
     if name not in ADDONS:
         fail('unknown add-on %s, have: %s' % (name, ', '.join(ADDONS.keys())))
     addon = ADDONS[name]
@@ -107,17 +152,17 @@ for name in [a for a in cfg.get('addons', ADDONS.keys()) if a]:
     )
     local_resource(
         name,
-        serve_cmd = 'make run-%s' % name,
+        serve_cmd = ('make run-%s %s' % (name, addon.get('args', ''))).strip(),
         deps = addon['deps'],
         ignore = addon.get('ignore', []),
-        resource_deps = [name + '-init'],
+        resource_deps = [name + '-init'] + addon.get('resource_deps', []),
         readiness_probe = ready(addon['readyz']),
         allow_parallel = True,
         labels = ['addons'],
     )
 
 # --- Edges ---
-if 'edges' in [a for a in cfg.get('addons', ADDONS.keys()) if a]:
+if 'edges' in addons:
     for edge in ['kubernetes', 'server']:
         local_resource(
             'edge-' + edge,

@@ -98,6 +98,10 @@ func addonAuthorRules() []rbacv1.PolicyRule {
 		{APIGroups: []string{"apiextensions.k8s.io"}, Resources: []string{"customresourcedefinitions"}, Verbs: write},
 		{APIGroups: []string{"*"}, Resources: []string{"endpointslices", "endpointslices/status"}, Verbs: write},
 		{APIGroups: []string{"apis.kcp.io"}, Resources: []string{"apiexports/content"}, Verbs: []string{"*"}},
+		// An export may serve a kind of the add-on's workspace to the
+		// workspaces that bind it read-only, from kcp's cache: the
+		// infrastructure add-on's catalog of Templates.
+		{APIGroups: []string{"cache.kcp.io"}, Resources: []string{"clustercachedresources", "clustercachedresourceendpointslices"}, Verbs: write},
 		{APIGroups: []string{"extensions.railgrid.ai"}, Resources: []string{"addons"}, Verbs: []string{"get", "list", "watch", "update", "patch"}},
 	}
 }

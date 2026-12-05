@@ -116,7 +116,7 @@ echo "Generating OpenAPI definitions with openapi-gen..."
 
 # 6. The add-ons (pkg/addons/<name>). Each one's API is generated the same
 #    way, into the files its binary embeds and `init` applies.
-for ADDON in edges code; do
+for ADDON in edges code infrastructure; do
     echo "Generating the ${ADDON} add-on API..."
     DIR="${REPO_ROOT}/pkg/addons/${ADDON}"
     CRDS="$(mktemp -d)"
@@ -131,6 +131,13 @@ for ADDON in edges code; do
     mkdir -p "${DIR}/assets/crds" "${DIR}/assets/kcp"
     mv "${CRDS}/${ADDON}.railgrid.ai_endpointslices.yaml" \
         "${DIR}/assets/crds/endpointslices.${ADDON}.railgrid.ai.yaml"
+    # Templates are the infrastructure catalog: a kind of the add-on's own
+    # workspace, which the export serves to bound workspaces from kcp's cache.
+    # Its CRD is installed there, and its schema is what the export names.
+    if [[ "${ADDON}" == "infrastructure" ]]; then
+        cp "${CRDS}/infrastructure.railgrid.ai_templates.yaml" \
+            "${DIR}/assets/crds/templates.infrastructure.railgrid.ai.yaml"
+    fi
     (
         cd "${REPO_ROOT}"
         "${REPO_ROOT}/hack/apigen.sh" --input-dir "${CRDS}" --output-dir "${DIR}/assets/kcp"

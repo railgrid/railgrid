@@ -1,0 +1,41 @@
+apiVersion: apis.kcp.io/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: v261204-61929c106.mcp.infrastructure.railgrid.ai
+spec:
+  group: infrastructure.railgrid.ai
+  names:
+    kind: McpRequest
+    listKind: McpRequestList
+    plural: mcp
+    singular: mcprequest
+  scope: Cluster
+  versions:
+  - name: v1alpha1
+    schema:
+      description: |-
+        McpRequest is the payload of the "mcp" resource: the workspace's MCP
+        endpoint, with the tools of the infrastructure add-on. A resource of the
+        workspace, not a verb on one object, forwarded to the add-on like a verb.
+      properties:
+        apiVersion:
+          description: |-
+            APIVersion defines the versioned schema of this representation of an object.
+            Servers should convert recognized schemas to the latest internal value, and
+            may reject unrecognized values.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+          type: string
+        kind:
+          description: |-
+            Kind is a string value representing the REST resource this object represents.
+            Servers may infer this from the endpoint the client submits requests to.
+            Cannot be updated.
+            In CamelCase.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+          type: string
+        metadata:
+          type: object
+      type: object
+    served: true
+    storage: true
+    subresources: {}

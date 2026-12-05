@@ -1,0 +1,23 @@
+# The infrastructure add-on, whole: how a workspace's catalog shows it, what
+# binding it brings, and where its pages are. `init` applies this spec to the Addon of the
+# add-on's workspace on every run, so this file is where to change it. The
+# name is the add-on's, and its workspace's: the hub makes the workspace and an
+# empty Addon of this name for a core add-on (--core-addons=infrastructure).
+apiVersion: extensions.railgrid.ai/v1alpha1
+kind: Addon
+metadata:
+  name: infrastructure
+spec:
+  displayName: Infrastructure
+  description: >-
+    Applications and infrastructure from a curated catalog of templates:
+    databases, caches, workers, web apps, run on a kro runtime cluster.
+  # An SVG, inline: a catalog never fetches an image from an address an
+  # add-on chose. To change it: base64 < portal/public/icon.svg | tr -d '\n'
+  logo: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIKICBzdHJva2U9IiMzYWEzZmYiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj4KICA8cmVjdCB4PSIzIiB5PSIzIiB3aWR0aD0iNyIgaGVpZ2h0PSI3IiByeD0iMSIvPgogIDxyZWN0IHg9IjE0IiB5PSIzIiB3aWR0aD0iNyIgaGVpZ2h0PSI3IiByeD0iMSIvPgogIDxyZWN0IHg9IjMiIHk9IjE0IiB3aWR0aD0iNyIgaGVpZ2h0PSI3IiByeD0iMSIvPgogIDxyZWN0IHg9IjE0IiB5PSIxNCIgd2lkdGg9IjciIGhlaWdodD0iNyIgcng9IjEiLz4KICA8cGF0aCBkPSJNMTAgNi41aDRNMTAgMTcuNWg0TTYuNSAxMHY0TTE3LjUgMTB2NCIvPgo8L3N2Zz4K
+  export:
+    name: infrastructure.providers.railgrid.ai
+  # The pages: the export's "ui" resource, in this API.
+  ui:
+    group: infrastructure.railgrid.ai
+    version: v1alpha1

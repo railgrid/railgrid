@@ -4,7 +4,9 @@ SHELL := /bin/bash
 	boilerplate verify-boilerplate codegen verify-codegen verify tools certs clean \
 	docker-build-dex run-dex run-kcp run-hub run-hub-oidc run-hub-external docker-build-hub ldflags \
 	build-cli build-edges build-edges-portal build-agent docker-build-edges edges-init edges-dev-init run-edges \
-	build-code build-code-portal docker-build-code code-init code-dev-init run-code
+	build-code build-code-portal docker-build-code code-init code-dev-init run-code \
+	build-infrastructure build-infrastructure-portal docker-build-infrastructure infrastructure-init infrastructure-dev-init run-infrastructure \
+	dev-kro-up dev-kro-down dev-kro-apps
 
 # Single module, no Go workspace. Pinned off so a go.work in a parent
 # directory (e.g. when this checkout is a nested git worktree) is not picked up.
@@ -58,7 +60,7 @@ all: build
 
 # --- Build ---
 
-build: build-hub build-cli build-edges build-agent build-code ## Build all binaries
+build: build-hub build-cli build-edges build-agent build-code build-infrastructure ## Build all binaries
 
 build-hub: ## Build the hub (no portal embedded; use --portal-dev-url or build-hub-portal)
 	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-hub ./cmd/railgrid-hub/
@@ -98,6 +100,23 @@ build-code-portal: $(CODE_PORTAL)/dist/main.js ## Build the code add-on's micro-
 build-code: build-code-portal ## Build the code add-on (init + serve in one binary, micro-frontend embedded)
 	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-code ./pkg/addons/code/
 
+# The infrastructure add-on, built the same way.
+INFRASTRUCTURE_PORTAL := pkg/addons/infrastructure/portal
+INFRASTRUCTURE_PORTAL_SOURCES := $(shell find $(INFRASTRUCTURE_PORTAL)/src $(INFRASTRUCTURE_PORTAL)/public portal/src/portalkit portal/src/addons -type f 2>/dev/null) \
+	$(INFRASTRUCTURE_PORTAL)/package.json $(INFRASTRUCTURE_PORTAL)/package-lock.json $(INFRASTRUCTURE_PORTAL)/vite.config.ts $(INFRASTRUCTURE_PORTAL)/tsconfig.json
+
+$(INFRASTRUCTURE_PORTAL)/node_modules: $(INFRASTRUCTURE_PORTAL)/package-lock.json
+	cd $(INFRASTRUCTURE_PORTAL) && npm ci --no-audit --no-fund
+	@touch $@
+
+$(INFRASTRUCTURE_PORTAL)/dist/main.js: $(INFRASTRUCTURE_PORTAL_SOURCES) | $(INFRASTRUCTURE_PORTAL)/node_modules
+	cd $(INFRASTRUCTURE_PORTAL) && npm run build
+
+build-infrastructure-portal: $(INFRASTRUCTURE_PORTAL)/dist/main.js ## Build the infrastructure add-on's micro-frontend
+
+build-infrastructure: build-infrastructure-portal ## Build the infrastructure add-on (init + serve in one binary, micro-frontend embedded)
+	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-infrastructure ./pkg/addons/infrastructure/
+
 build-portal: ## Build the portal Vue.js SPA
 	cd portal && npm ci && npm run build
 
@@ -122,6 +141,9 @@ docker-build-edges: ## Build the edges add-on container image
 docker-build-code: ## Build the code add-on container image
 	docker build -f deploy/Dockerfile.code -t ghcr.io/railgrid/railgrid-code:$(VERSION) .
 
+docker-build-infrastructure: ## Build the infrastructure add-on container image
+	docker build -f deploy/Dockerfile.infrastructure -t ghcr.io/railgrid/railgrid-infrastructure:$(VERSION) .
+
 # --- Test / lint ---
 
 test: ## Run Go unit tests
@@ -135,8 +157,8 @@ test-portal: ## Run portal unit tests
 E2E_TIMEOUT ?= 20m
 E2E_FLAGS ?=
 
-e2e: build-hub build-cli build-edges build-agent build-code ## Run the end-to-end suite against the hub binary (embedded kcp)
-	RAILGRID_HUB_BIN=$(abspath $(BINDIR))/railgrid-hub RAILGRID_EDGES_BIN=$(abspath $(BINDIR))/railgrid-edges RAILGRID_AGENT_BIN=$(abspath $(BINDIR))/railgrid-agent RAILGRID_CODE_BIN=$(abspath $(BINDIR))/railgrid-code RAILGRID_CLI_BIN=$(abspath $(BINDIR))/railgrid go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_TIMEOUT) $(E2E_FLAGS) ./test/e2e/...
+e2e: build-hub build-cli build-edges build-agent build-code build-infrastructure ## Run the end-to-end suite against the hub binary (embedded kcp)
+	RAILGRID_HUB_BIN=$(abspath $(BINDIR))/railgrid-hub RAILGRID_EDGES_BIN=$(abspath $(BINDIR))/railgrid-edges RAILGRID_AGENT_BIN=$(abspath $(BINDIR))/railgrid-agent RAILGRID_CODE_BIN=$(abspath $(BINDIR))/railgrid-code RAILGRID_INFRASTRUCTURE_BIN=$(abspath $(BINDIR))/railgrid-infrastructure RAILGRID_CLI_BIN=$(abspath $(BINDIR))/railgrid go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_TIMEOUT) $(E2E_FLAGS) ./test/e2e/...
 
 lint: $(GOLANGCI_LINT) ## Run golangci-lint
 	$(GOLANGCI_LINT) run ./...
@@ -198,7 +220,7 @@ STATIC_AUTH_TOKEN ?= dev-token
 KCP_DATA_DIR ?= .kcp
 KCP_MAPPINGS := $(abspath $(KCP_DATA_DIR))/hub-mappings.yaml
 # The add-ons the dev hub runs for every organization (see "The edges add-on").
-CORE_ADDONS ?= edges,code
+CORE_ADDONS ?= edges,code,infrastructure
 
 HUB_FLAGS_BASE := \
 	--serving-cert-file=certs/apiserver.crt \
@@ -328,6 +350,94 @@ run-code: build-code ## Run the code add-on server with the kubeconfig code-init
 	@set -a; [ -f $(CODE_ENV) ] && . ./$(CODE_ENV); set +a; \
 	RAILGRID_PROVIDER_KUBECONFIG=$(CODE_KUBECONFIG) RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) CODE_COMMIT_BUNDLE_DIR=$(CODE_BUNDLE_DIR) \
 		$(BINDIR)/railgrid-code serve
+
+# --- The infrastructure add-on ---
+#
+# Same shape as edges and code: a core add-on with one workspace,
+# INFRASTRUCTURE_WORKSPACE. `make infrastructure-init ADDON_KUBECONFIG=...`
+# installs it, `make run-infrastructure` runs it; the dev loop's
+# `make infrastructure-dev-init` does the first with kcp's admin kubeconfig.
+#
+# Instances run on a kro runtime cluster: set INFRASTRUCTURE_KRO_KUBECONFIG
+# to its kubeconfig. Without one the catalog is published, Instances wait and
+# every verb answers 503. `make dev-kro-up` makes one for the dev loop: a kind
+# cluster (DEV_KRO_KIND_CLUSTER) with upstream kro, whose kubeconfig is
+# DEV_KRO_KUBECONFIG; Tilt starts it and runs the add-on against it.
+INFRASTRUCTURE_URL ?= http://localhost:8084
+INFRASTRUCTURE_KUBECONFIG ?= $(KCP_DATA_DIR)/infrastructure.kubeconfig
+INFRASTRUCTURE_WORKSPACE := root:railgrid:system:addons:infrastructure
+INFRASTRUCTURE_KRO_KUBECONFIG ?=
+# The zone an Instance's app is served under (RAILGRID_APP_BASE_DOMAIN). An
+# Instance that exposes an app cannot be reconciled without one.
+INFRASTRUCTURE_APP_BASE_DOMAIN ?=
+# The Gateway an Instance's HTTPRoutes attach to, and the port its apps are
+# reached on when it is not 443. Unset, the add-on's production defaults.
+INFRASTRUCTURE_GATEWAY_NAME ?=
+INFRASTRUCTURE_GATEWAY_NAMESPACE ?=
+INFRASTRUCTURE_APP_PUBLIC_PORT ?=
+DEV_KRO_KIND_CLUSTER ?= railgrid-kro
+DEV_KRO_KUBECONFIG ?= $(KCP_DATA_DIR)/kro-kind.kubeconfig
+KRO_CHART ?= oci://registry.k8s.io/kro/charts/kro
+KRO_CHART_VERSION ?= 0.9.3
+KRO_NAMESPACE ?= kro-system
+# Templates that expose an app declare HTTPRoutes, which kro cannot accept
+# on a cluster without the Gateway API.
+GATEWAY_API_VERSION ?= v1.5.1
+# The dev runtime cluster's Gateway (Envoy Gateway), serving
+# https://<app>.DEV_APPS_DOMAIN:DEV_APPS_PORT through `make dev-kro-apps`.
+DEV_APPS_DOMAIN ?= apps.127.0.0.1.sslip.io
+DEV_APPS_GATEWAY ?= railgrid-apps
+DEV_APPS_GATEWAY_NAMESPACE ?= envoy-gateway-system
+DEV_APPS_PORT ?= 10443
+
+infrastructure-init: build-infrastructure ## Install the infrastructure add-on into the add-on workspace of ADDON_KUBECONFIG and write the server's kubeconfig
+	@test -n "$(ADDON_KUBECONFIG)" || { echo "set ADDON_KUBECONFIG to your kubeconfig for the add-on workspace"; exit 1; }
+	KUBECONFIG=$(ADDON_KUBECONFIG) $(BINDIR)/railgrid-infrastructure init --url=$(INFRASTRUCTURE_URL) --write-kubeconfig=$(INFRASTRUCTURE_KUBECONFIG)
+
+infrastructure-dev-init: build-infrastructure ## Dev loop: install the infrastructure core add-on as kcp's admin and bind it in the dev user's workspaces (needs the hub with Dex)
+	@umask 077; kubectl --kubeconfig=$(KCP_DATA_DIR)/admin.kubeconfig config view --minify --flatten --context=root \
+		| sed 's|/clusters/root$$|/clusters/$(INFRASTRUCTURE_WORKSPACE)|' > $(KCP_DATA_DIR)/infrastructure-admin.kubeconfig
+	$(MAKE) infrastructure-init ADDON_KUBECONFIG=$(KCP_DATA_DIR)/infrastructure-admin.kubeconfig
+	DEV_URL=$(DEV_URL) hack/dev/addon.sh bind infrastructure
+
+run-infrastructure: build-infrastructure ## Run the infrastructure add-on server with the kubeconfig infrastructure-init wrote
+	RAILGRID_PROVIDER_KUBECONFIG=$(INFRASTRUCTURE_KUBECONFIG) $(if $(INFRASTRUCTURE_KRO_KUBECONFIG),KRO_KUBECONFIG=$(INFRASTRUCTURE_KRO_KUBECONFIG)) \
+		$(if $(INFRASTRUCTURE_APP_BASE_DOMAIN),RAILGRID_APP_BASE_DOMAIN=$(INFRASTRUCTURE_APP_BASE_DOMAIN)) \
+		$(if $(INFRASTRUCTURE_GATEWAY_NAME),RAILGRID_GATEWAY_NAME=$(INFRASTRUCTURE_GATEWAY_NAME)) \
+		$(if $(INFRASTRUCTURE_GATEWAY_NAMESPACE),RAILGRID_GATEWAY_NAMESPACE=$(INFRASTRUCTURE_GATEWAY_NAMESPACE)) \
+		$(if $(INFRASTRUCTURE_APP_PUBLIC_PORT),RAILGRID_APP_PUBLIC_PORT=$(INFRASTRUCTURE_APP_PUBLIC_PORT)) \
+		$(BINDIR)/railgrid-infrastructure serve
+
+.PHONY: dev-kro-up dev-kro-down dev-kro-apps
+dev-kro-up: ## Dev loop: a kind cluster with upstream kro and a Gateway (Envoy) for the infrastructure add-on's Instances (kubeconfig: DEV_KRO_KUBECONFIG)
+	hack/dev/kind.sh $(DEV_KRO_KIND_CLUSTER) $(DEV_KRO_KUBECONFIG)
+	kubectl --kubeconfig=$(DEV_KRO_KUBECONFIG) apply --server-side \
+		-f https://github.com/kubernetes-sigs/gateway-api/releases/download/$(GATEWAY_API_VERSION)/standard-install.yaml
+	@# helm installs a chart's CRDs only the first time; apply them so a
+	@# version bump upgrades them too.
+	helm show crds $(KRO_CHART) --version $(KRO_CHART_VERSION) | kubectl --kubeconfig=$(DEV_KRO_KUBECONFIG) apply --server-side -f -
+	helm upgrade --install kro $(KRO_CHART) --version $(KRO_CHART_VERSION) \
+		--kubeconfig=$(DEV_KRO_KUBECONFIG) --namespace $(KRO_NAMESPACE) --create-namespace --wait --timeout 5m
+	hack/dev/gateway.sh $(DEV_KRO_KUBECONFIG) $(DEV_APPS_GATEWAY_NAMESPACE) $(DEV_APPS_GATEWAY) \
+		$(DEV_APPS_DOMAIN) $(DEV_APPS_PORT) $(KCP_DATA_DIR)/apps-gateway-tls
+
+# The Gateway's Service on localhost, for as long as it runs: an app is at
+# https://<host>.$(DEV_APPS_DOMAIN):$(DEV_APPS_PORT) (self-signed). The forward
+# is restarted when it drops, as it does when the Envoy pod is replaced.
+dev-kro-apps: ## Dev loop: forward the kro cluster's Gateway to localhost:DEV_APPS_PORT
+	@while true; do \
+		svc=$$(kubectl --kubeconfig=$(DEV_KRO_KUBECONFIG) -n $(DEV_APPS_GATEWAY_NAMESPACE) get svc \
+			-l gateway.envoyproxy.io/owning-gateway-name=$(DEV_APPS_GATEWAY) -o jsonpath='{.items[0].metadata.name}' 2>/dev/null); \
+		if [ -n "$$svc" ]; then \
+			kubectl --kubeconfig=$(DEV_KRO_KUBECONFIG) -n $(DEV_APPS_GATEWAY_NAMESPACE) \
+				port-forward --address 127.0.0.1 svc/$$svc $(DEV_APPS_PORT):$(DEV_APPS_PORT); \
+		fi; \
+		sleep 2; \
+	done
+
+dev-kro-down: ## Dev loop: delete the kro kind cluster
+	-kind delete cluster --name $(DEV_KRO_KIND_CLUSTER)
+	rm -f $(DEV_KRO_KUBECONFIG)
 
 build-cli: ## Build the railgrid command line
 	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid ./cmd/railgrid/

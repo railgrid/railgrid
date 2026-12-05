@@ -1,0 +1,176 @@
+# The APIExport of the infrastructure add-on. `infrastructure init` applies it
+# as it stands.
+#
+#   spec.permissionClaims   what the add-on needs in a workspace that binds it,
+#                           beyond its own kinds. Binding the add-on accepts
+#                           them. Every Secret it writes there carries the
+#                           label railgrid.ai/owner: infrastructure, and the
+#                           claim on secrets reaches nothing else.
+#   spec.resources          instances, stored in the workspace; templates, the
+#                           catalog, read from the add-on's own workspace
+#                           through kcp's cache (a ClusterCachedResource init
+#                           creates, named by its endpoint slice); and one
+#                           "instances/<verb>" entry per verb, a custom
+#                           subresource kcp forwards to the add-on's server at
+#                           the address in its EndpointSlice; "mcp", the
+#                           workspace's MCP endpoint, and "ui", the add-on's
+#                           micro-frontend, forwarded the same way.
+#
+# `make codegen` rewrites the schema names below when a kind changes; the
+# claims, the storage of each entry and the verb list are hand-written.
+apiVersion: apis.kcp.io/v1alpha2
+kind: APIExport
+metadata:
+  name: infrastructure.providers.railgrid.ai
+spec:
+  permissionClaims:
+  # Who a caller is, and whether they may: what kcp forwards is reviewed in
+  # the workspace it addresses.
+  - group: authentication.k8s.io
+    resource: tokenreviews
+    verbs:
+    - create
+  - group: authorization.k8s.io
+    resource: subjectaccessreviews
+    verbs:
+    - create
+  # An Instance's secrets (its image pull credential, the Secrets it
+  # publishes) are Secrets of the workspace the add-on writes and reads.
+  - defaultSelector:
+      matchLabels:
+        railgrid.ai/owner: infrastructure
+    resource: secrets
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+  resources:
+  - group: infrastructure.railgrid.ai
+    name: instances
+    schema: v261204-61929c106.instances.infrastructure.railgrid.ai
+    storage:
+      crd: {}
+  - group: infrastructure.railgrid.ai
+    name: templates
+    schema: v261204-61929c106.templates.infrastructure.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: cache.kcp.io
+          kind: ClusterCachedResourceEndpointSlice
+          name: templates
+  - group: infrastructure.railgrid.ai
+    name: instances/env
+    schema: v261204-61929c106.env.infrastructure.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: infrastructure.railgrid.ai
+          kind: EndpointSlice
+          name: infrastructure
+  - group: infrastructure.railgrid.ai
+    name: instances/exec
+    schema: v261204-61929c106.exec.infrastructure.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: infrastructure.railgrid.ai
+          kind: EndpointSlice
+          name: infrastructure
+  - group: infrastructure.railgrid.ai
+    name: instances/image-pull-credential
+    schema: v261204-61929c106.image-pull-credential.infrastructure.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: infrastructure.railgrid.ai
+          kind: EndpointSlice
+          name: infrastructure
+  - group: infrastructure.railgrid.ai
+    name: instances/log
+    schema: v261204-61929c106.log.infrastructure.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: infrastructure.railgrid.ai
+          kind: EndpointSlice
+          name: infrastructure
+  - group: infrastructure.railgrid.ai
+    name: instances/process
+    schema: v261204-61929c106.process.infrastructure.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: infrastructure.railgrid.ai
+          kind: EndpointSlice
+          name: infrastructure
+  - group: infrastructure.railgrid.ai
+    name: instances/proxy
+    schema: v261204-61929c106.proxy.infrastructure.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: infrastructure.railgrid.ai
+          kind: EndpointSlice
+          name: infrastructure
+  - group: infrastructure.railgrid.ai
+    name: instances/restart
+    schema: v261204-61929c106.restart.infrastructure.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: infrastructure.railgrid.ai
+          kind: EndpointSlice
+          name: infrastructure
+  - group: infrastructure.railgrid.ai
+    name: instances/runtime-status
+    schema: v261204-61929c106.runtime-status.infrastructure.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: infrastructure.railgrid.ai
+          kind: EndpointSlice
+          name: infrastructure
+  - group: infrastructure.railgrid.ai
+    name: instances/sync
+    schema: v261204-61929c106.sync.infrastructure.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: infrastructure.railgrid.ai
+          kind: EndpointSlice
+          name: infrastructure
+  - group: infrastructure.railgrid.ai
+    name: instances/workspace
+    schema: v261204-61929c106.workspace.infrastructure.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: infrastructure.railgrid.ai
+          kind: EndpointSlice
+          name: infrastructure
+  # The workspace's MCP endpoint: a resource of the workspace, which kcp
+  # forwards the same way as a verb.
+  - group: infrastructure.railgrid.ai
+    name: mcp
+    schema: v261204-61929c106.mcp.infrastructure.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: infrastructure.railgrid.ai
+          kind: EndpointSlice
+          name: infrastructure
+  # The add-on's micro-frontend: each object of "ui" is one of its files,
+  # served by the add-on's server on a GET. The hub reads them from the
+  # add-on's own workspace, which binds this export.
+  - group: infrastructure.railgrid.ai
+    name: ui
+    schema: v261204-61929c106.ui.infrastructure.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: infrastructure.railgrid.ai
+          kind: EndpointSlice
+          name: infrastructure
