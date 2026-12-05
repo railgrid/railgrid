@@ -215,7 +215,7 @@ type ProviderExportResource struct {
 	// +optional
 	// +listType=map
 	// +listMapKey=name
-	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:MaxItems=64
 	Actions []ProviderAction `json:"actions,omitempty"`
 }
 
