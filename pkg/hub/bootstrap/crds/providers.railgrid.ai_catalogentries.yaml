@@ -298,7 +298,7 @@ spec:
                             - schemaDigest
                             - version
                             type: object
-                          maxItems: 32
+                          maxItems: 64
                           type: array
                           x-kubernetes-list-map-keys:
                           - name

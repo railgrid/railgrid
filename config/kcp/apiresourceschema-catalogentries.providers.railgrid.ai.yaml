@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261202-df679a344.catalogentries.providers.railgrid.ai
+  name: v261204-585d40e2.catalogentries.providers.railgrid.ai
 spec:
   group: providers.railgrid.ai
   names:
@@ -293,7 +293,7 @@ spec:
                           - schemaDigest
                           - version
                           type: object
-                        maxItems: 32
+                        maxItems: 64
                         type: array
                         x-kubernetes-list-map-keys:
                         - name
