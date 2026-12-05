@@ -17,9 +17,9 @@ limitations under the License.
 // Package edges serves the verbs of the edges API: what you do to an edge
 // through the tunnel its agent holds open.
 //
-// A verb (kubernetesclusters/k8s, linuxservers/ssh, ...) is a custom
-// subresource of the add-on's APIExport. A caller addresses it in kcp like any
-// other kube path,
+// A verb (kubernetesclusters/k8s, linuxservers/ssh, linuxservers/harness,
+// ...) is a custom subresource of the add-on's APIExport. A caller addresses
+// it in kcp like any other kube path,
 //
 //	/clusters/{cluster}/apis/edges.railgrid.ai/v1alpha1/{resource}/{name}/{verb}[/{tail}]
 //
@@ -197,6 +197,8 @@ func (p *Server) Handler() http.Handler {
 			// The caller is who an identity-mode SSH user is mapped from, and
 			// who the session's audit line names.
 			p.serveSSH(r.Context(), w, r, key, dialer, caller.GetName())
+		case VerbHarness:
+			p.serveHarness(r.Context(), w, r, key, dialer, req.Tail)
 		default:
 			http.NotFound(w, r)
 		}

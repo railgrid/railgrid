@@ -25,7 +25,7 @@ import { deleteEdge, getEdge, isStale } from './api'
 import { MASKED, agentCommand, agentCredential, verbPath } from './config'
 import { href } from './links'
 import Snippet from './Snippet.vue'
-import { EDGE_DELETE_MESSAGE, KINDS, edgeStatus, statusTone, type EdgeKind, type EdgesContext } from './types'
+import { EDGE_DELETE_MESSAGE, KINDS, edgeStatus, statusTone, type EdgeKind, type EdgesContext, type HarnessStatus } from './types'
 import { usePolled } from './useEdges'
 import { toYaml } from './yaml'
 
@@ -123,6 +123,13 @@ const stats = computed<ResourceStatCard[]>(() => [
 ])
 
 const technical = ref(false)
+// harnesses is what a server's agent reports it offers: each enabled harness,
+// with its version and whether its runner is ready.
+function harnesses(statuses: HarnessStatus[] | undefined): string {
+  const offered = (statuses ?? []).filter((h) => h.enabled)
+  if (!offered.length) return statuses ? 'None offered' : 'Not reported yet'
+  return offered.map((h) => `${h.name}${h.version ? ` ${h.version}` : ''} (${h.ready ? 'ready' : h.detected ? 'not ready' : 'not installed'})`).join(', ')
+}
 const configuration = computed(() => {
   const object = edge.value?.object
   if (!object) return []
@@ -133,6 +140,8 @@ const configuration = computed(() => {
       { label: 'SSH user', value: object.status?.sshCredentials?.username || '—', mono: true },
       { label: 'SSH credentials', value: object.spec?.sshCredentialsRef?.name || (object.status?.sshCredentials ? 'Agent-managed' : 'Not reported yet'), mono: false },
       { label: 'Host key', value: object.spec?.sshHostKey ? 'Pinned in the spec' : object.status?.sshHostKey ? 'Reported by the agent' : `Unknown (policy: ${object.spec?.sshHostKeyPolicy || 'strict'})`, mono: false },
+      { label: 'Harness mode', value: object.spec?.harness?.mode || 'auto', mono: false },
+      { label: 'Coding harnesses', value: harnesses(object.status?.harnesses), mono: false },
     ]
   }
   return [{ label: 'Cluster access', value: edge.value?.connected ? 'Tunnel available' : 'Waiting for agent', mono: false }]

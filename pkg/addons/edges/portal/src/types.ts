@@ -43,6 +43,7 @@ export interface EdgeObject {
     sshHostKeyPolicy?: string
     sshHostKey?: string
     sshCredentialsRef?: { name?: string }
+    harness?: { mode?: string; enabled?: string[] }
   }
   status?: {
     phase?: string
@@ -54,8 +55,19 @@ export interface EdgeObject {
     workspacePath?: string
     sshHostKey?: string
     sshCredentials?: { username?: string }
+    harnesses?: HarnessStatus[]
     conditions?: Condition[]
   }
+}
+
+// HarnessStatus is one coding harness as a server's agent reports it.
+export interface HarnessStatus {
+  name: string
+  detected: boolean
+  enabled: boolean
+  ready: boolean
+  version?: string
+  reasons?: string[]
 }
 
 // Edge is an edge as the pages show it.

@@ -56,11 +56,21 @@ type Reviewer struct {
 	reviews Reviews
 	tokens  *utilcache.LRUExpireCache
 	allowed *utilcache.LRUExpireCache
+	// askDenials asks a denial again every time (RemembersGrantsOnly).
+	askDenials bool
 }
 
 // NewReviewer builds a Reviewer that asks through reviews.
 func NewReviewer(reviews Reviews) *Reviewer {
 	return &Reviewer{reviews: reviews, tokens: utilcache.NewLRUExpireCache(4096), allowed: utilcache.NewLRUExpireCache(4096)}
+}
+
+// RemembersGrantsOnly makes the Reviewer reuse an allowed answer only: a
+// denial is asked again every time. It is for a subject whose grant may be
+// being written as it is asked about, which a remembered denial would hide.
+func (r *Reviewer) RemembersGrantsOnly() *Reviewer {
+	r.askDenials = true
+	return r
 }
 
 // Authenticate is who the bearer token is, in the workspace cluster. A token
@@ -110,7 +120,9 @@ func (r *Reviewer) Allowed(ctx context.Context, cluster string, who user.Info, a
 	if err := r.reviews.SubjectAccessReview(ctx, cluster, review); err != nil {
 		return false, fmt.Errorf("access review for %s in %s: %w", who.GetName(), cluster, err)
 	}
-	r.allowed.Add(key, review.Status.Allowed, reviewTTL)
+	if review.Status.Allowed || !r.askDenials {
+		r.allowed.Add(key, review.Status.Allowed, reviewTTL)
+	}
 	return review.Status.Allowed, nil
 }
 

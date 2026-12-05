@@ -1,0 +1,259 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package longrunning
+
+import (
+	"bufio"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/serializer"
+	"k8s.io/apimachinery/pkg/util/sets"
+	genericapifilters "k8s.io/apiserver/pkg/endpoints/filters"
+	apirequest "k8s.io/apiserver/pkg/endpoints/request"
+	genericfilters "k8s.io/apiserver/pkg/server/filters"
+)
+
+// kubeDefault is the check kcp's generic control plane installs
+// (k8s.io/kubernetes/pkg/controlplane/apiserver.BuildGenericConfig).
+var kubeDefault = genericfilters.BasicLongRunningRequestCheck(
+	sets.NewString("watch", "proxy"),
+	sets.NewString("attach", "exec", "proxy", "log", "portforward"),
+)
+
+var infoFactory = &apirequest.RequestInfoFactory{
+	APIPrefixes:          sets.NewString("api", "apis"),
+	GrouplessAPIPrefixes: sets.NewString("api"),
+}
+
+func TestWithForwardedVerbs(t *testing.T) {
+	check := WithForwardedVerbs(kubeDefault)
+	for _, tc := range []struct {
+		method, path string
+		want         bool
+	}{
+		// Add-on verbs, whatever they are called and however they are asked for.
+		{http.MethodGet, "/apis/edges.railgrid.ai/v1alpha1/linuxservers/box/ssh", true},
+		{http.MethodPost, "/apis/ai.railgrid.ai/v1alpha1/sessions/s1/chat", true},
+		{http.MethodGet, "/apis/edges.railgrid.ai/v1alpha1/kubernetesclusters/demo/k8s/api/v1/pods", true},
+		{http.MethodGet, "/apis/edges.railgrid.ai/v1alpha1/namespaces/n/things/a/run", true},
+		// What the stock check already knows.
+		{http.MethodGet, "/apis/edges.railgrid.ai/v1alpha1/linuxservers?watch=true", true},
+		{http.MethodGet, "/api/v1/namespaces/n/pods/p/exec", true},
+		{http.MethodGet, "/apis/infrastructure.railgrid.ai/v1alpha1/instances/i/proxy", true},
+		// Ordinary calls keep their deadline.
+		{http.MethodGet, "/apis/edges.railgrid.ai/v1alpha1/linuxservers/box", false},
+		{http.MethodGet, "/apis/edges.railgrid.ai/v1alpha1/linuxservers", false},
+		{http.MethodPut, "/apis/edges.railgrid.ai/v1alpha1/linuxservers/box/status", false},
+		{http.MethodPut, "/apis/edges.railgrid.ai/v1alpha1/things/a/scale", false},
+		// kcp's own subresources keep theirs.
+		{http.MethodPut, "/api/v1/namespaces/n/finalize", false},
+		{http.MethodPost, "/api/v1/namespaces/n/serviceaccounts/sa/token", false},
+		{http.MethodPut, "/apis/certificates.k8s.io/v1/certificatesigningrequests/c/approval", false},
+		{http.MethodPost, "/apis/apps/v1/namespaces/n/deployments/d/rollback", false},
+		{http.MethodPut, "/apis/tenancy.kcp.io/v1alpha1/workspaces/w/whatever", false},
+		// Not a resource at all.
+		{http.MethodGet, "/healthz", false},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			r := httptest.NewRequest(tc.method, tc.path, nil)
+			info, err := infoFactory.NewRequestInfo(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := check(r, info); got != tc.want {
+				t.Errorf("long-running = %t, want %t (subresource %q, verb %q)", got, tc.want, info.Subresource, info.Verb)
+			}
+		})
+	}
+	if WithForwardedVerbs(nil)(httptest.NewRequest(http.MethodGet, "/healthz", nil), nil) {
+		t.Error("a request without request info is long-running")
+	}
+}
+
+const (
+	// requestTimeout stands in for kcp's --request-timeout.
+	requestTimeout = time.Second
+	tickEvery      = 200 * time.Millisecond
+	ticks          = 10 // 2s: twice the deadline
+)
+
+// TestDeadlineOnForwardedVerbs reproduces, in process, the hops a verb takes
+// on kcp: the deadline filters of kcp's handler chain, and a reverse proxy to
+// the add-on, which streams for twice the deadline. With the stock check the
+// deadline cuts both kinds of stream off; with WithForwardedVerbs both run to
+// the end, and every tick arrives when it is written, not at the end.
+func TestDeadlineOnForwardedVerbs(t *testing.T) {
+	addon := httptest.NewServer(http.HandlerFunc(streamingAddon))
+	t.Cleanup(addon.Close)
+
+	for _, tc := range []struct {
+		name  string
+		check apirequest.LongRunningRequestCheck
+		cut   bool
+	}{
+		{"stock check", kubeDefault, true},
+		{"forwarded verbs", WithForwardedVerbs(kubeDefault), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kcp := httptest.NewServer(kcpChain(t, addon.URL, tc.check))
+			t.Cleanup(kcp.Close)
+			for shape, stream := range map[string]func(*testing.T, string) []time.Duration{
+				"server-sent events": readEvents,
+				"upgrade":            readUpgrade,
+			} {
+				t.Run(shape, func(t *testing.T) {
+					t.Parallel()
+					arrivals := stream(t, kcp.URL)
+					if tc.cut {
+						if len(arrivals) >= ticks {
+							t.Fatalf("got all %d ticks past a %s deadline, want the stream cut off", len(arrivals), requestTimeout)
+						}
+						return
+					}
+					if len(arrivals) != ticks {
+						t.Fatalf("got %d of %d ticks: the stream was cut off", len(arrivals), ticks)
+					}
+					assertIncremental(t, arrivals)
+				})
+			}
+		})
+	}
+}
+
+// kcpChain is the part of kcp's handler chain that decides deadlines, in
+// front of the reverse proxy kcp forwards a verb with.
+func kcpChain(t *testing.T, addonURL string, check apirequest.LongRunningRequestCheck) http.Handler {
+	t.Helper()
+	target, err := url.Parse(addonURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var handler http.Handler = &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(target) }}
+	handler = genericfilters.WithTimeoutForNonLongRunningRequests(handler, check)
+	handler = genericapifilters.WithRequestDeadline(handler, nil, nil, check, serializer.NewCodecFactory(runtime.NewScheme()), requestTimeout)
+	return genericapifilters.WithRequestInfo(handler, infoFactory)
+}
+
+// streamingAddon writes one tick per interval, as server-sent events or,
+// asked to upgrade, as lines on the taken-over connection.
+func streamingAddon(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Upgrade") != "" {
+		w.Header().Set("Connection", "Upgrade")
+		w.Header().Set("Upgrade", "ticks")
+		w.WriteHeader(http.StatusSwitchingProtocols)
+		conn, buf, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close() //nolint:errcheck
+		for i := range ticks {
+			time.Sleep(tickEvery)
+			if _, err := fmt.Fprintf(buf, "tick %d\n", i); err != nil || buf.Flush() != nil {
+				return
+			}
+		}
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.WriteHeader(http.StatusOK)
+	flusher := http.NewResponseController(w)
+	for i := range ticks {
+		time.Sleep(tickEvery)
+		if _, err := fmt.Fprintf(w, "data: tick %d\n\n", i); err != nil || flusher.Flush() != nil {
+			return
+		}
+	}
+}
+
+// readEvents POSTs to a verb answering with server-sent events and returns
+// when, after the request, each tick arrived.
+func readEvents(t *testing.T, base string) []time.Duration {
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/apis/ai.railgrid.ai/v1alpha1/sessions/s1/chat", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	return readTicks(bufio.NewReader(resp.Body), start, "data: tick ")
+}
+
+// readUpgrade opens a verb that upgrades the connection and returns when,
+// after the request, each tick arrived.
+func readUpgrade(t *testing.T, base string) []time.Duration {
+	u, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.Dial("tcp", u.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close() //nolint:errcheck
+	start := time.Now()
+	fmt.Fprintf(conn, "GET /apis/edges.railgrid.ai/v1alpha1/linuxservers/box/ssh HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: ticks\r\n\r\n", u.Host) //nolint:errcheck
+	reader := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(reader, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("status %d, want 101", resp.StatusCode)
+	}
+	return readTicks(reader, start, "tick ")
+}
+
+func readTicks(reader *bufio.Reader, start time.Time, prefix string) []time.Duration {
+	var arrivals []time.Duration
+	for {
+		line, err := reader.ReadString('\n')
+		if strings.HasPrefix(line, prefix) {
+			arrivals = append(arrivals, time.Since(start))
+		}
+		if err != nil {
+			return arrivals
+		}
+	}
+}
+
+// assertIncremental fails unless the ticks arrived spread out as they were
+// written: a proxy that buffers delivers them all at the end.
+func assertIncremental(t *testing.T, arrivals []time.Duration) {
+	t.Helper()
+	first, last := arrivals[0], arrivals[len(arrivals)-1]
+	if first > requestTimeout/2 {
+		t.Errorf("first tick arrived after %s, want about %s: the response was buffered", first, tickEvery)
+	}
+	if spread := last - first; spread < tickEvery*(ticks-1)/2 {
+		t.Errorf("ticks arrived within %s of each other, want them about %s apart: the response was buffered", spread, tickEvery)
+	}
+}

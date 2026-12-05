@@ -1,0 +1,482 @@
+<script setup lang="ts">
+// One agent: v1's resource workspace. The conversation is primary; beside it
+// the workbench holds Config, Tools, Schedules & triggers, Runs and Skills as
+// tabs the person opens, closes and reorders. Config, Schedules & triggers
+// and Runs are addresses of their own (routes.ts); Tools and Skills are the
+// workbench's only.
+import ResourceDeleteFailure from '@portal/portalkit/ResourceDeleteFailure.vue'
+import StatusBadge from '@portal/portalkit/StatusBadge.vue'
+import ResourceBackLink from '@portal/portalkit/ResourceBackLink.vue'
+import ResourcePage from '@portal/portalkit/ResourcePage.vue'
+import { confirmDialog } from '@portal/portalkit/confirm'
+import AIConversationIdentity from '@portal/agentkit/AIConversationIdentity.vue'
+import AIWorkspace from '@portal/agentkit/AIWorkspace.vue'
+import ChatTitleControl from '../components/ChatTitleControl.vue'
+import { computed, ref, watch } from 'vue'
+import { Bot, PanelRight, Trash2 } from 'lucide-vue-next'
+import type { ApiClient } from '../api'
+import { mutate } from '../mutate'
+import { pathFor, type AgentTab, type Route } from '../routes'
+import {
+  activateAgentWorkbenchTab,
+  closeAgentWorkbenchTab,
+  createDefaultAgentWorkbenchState,
+  openAgentWorkbenchLauncher,
+  openAgentWorkbenchTab,
+  reorderAgentWorkbenchTab,
+  selectAgentWorkbenchLauncherTab,
+  type AgentWorkbenchBuiltInTab,
+  type AgentWorkbenchState,
+  type AgentWorkbenchTabDropPlacement,
+  type AgentWorkbenchTabKind,
+} from '../agent-workbench'
+import type { AppStore } from '../store'
+import { isReady } from '../types'
+import { sameDeleteTarget } from '../vue/tableDeletion'
+import { useAgentDOMID, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
+import { useAgentReadiness } from '../vue/agentReadiness'
+import Activity from './Activity.vue'
+import AgentChat from './AgentChat.vue'
+import AgentConfig from './AgentConfig.vue'
+import AgentSkillsWorkbench from './AgentSkillsWorkbench.vue'
+import AgentWorkbench from './AgentWorkbench.vue'
+import AgentWorkbenchHeader from './AgentWorkbenchHeader.vue'
+import AgentWorkbenchLauncher from './AgentWorkbenchLauncher.vue'
+import AgentsWorkbenchSection from './AgentsWorkbenchSection.vue'
+import RunDetail from './RunDetail.vue'
+
+type WorkbenchTab = AgentWorkbenchTabKind
+type NavMode = 'push' | 'replace'
+type AIWorkspaceHandle = {
+  open: (trigger?: HTMLElement | null) => void
+  close: () => void
+}
+
+const domID = useAgentDOMID()
+
+const props = defineProps<{
+  store: AppStore
+  api: ApiClient
+  name: string
+  tab: AgentTab
+  runId?: string
+  threadId?: string
+  automationCreateOpen?: boolean
+}>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: NavMode] }>()
+const revision = useStoreRevision(() => props.store)
+const { captureAuthority, authorityIsCurrent } = useAuthorityGuard(() => props.store, () => props.api)
+const deleteBusy = ref(false)
+const deleteButton = ref<HTMLButtonElement | null>(null)
+const deleteFailure = ref('')
+let deleteOperation = 0
+watch([() => props.store, () => props.name], () => {
+  deleteOperation++
+  deleteBusy.value = false
+  deleteFailure.value = ''
+}, { flush: 'sync' })
+const workspace = ref<AIWorkspaceHandle | null>(null)
+
+const agent = computed(() => { revision.value; return props.store.agent(props.name) })
+const slice = computed(() => { revision.value; return props.store.agents })
+const title = computed(() => agent.value?.spec.displayName || agent.value?.metadata.name || props.name)
+const subtitle = computed(() => agent.value?.spec.description || '')
+const readError = computed(() => {
+  if (!slice.value.error) return null
+  return !slice.value.hasSnapshot ? `Could not load this agent. ${slice.value.error}` : slice.value.error
+})
+// The reconciler's Ready, once it is about this generation: why the agent
+// cannot run, next to its name.
+const notReady = computed(() => {
+  const a = agent.value
+  const ready = a?.status?.conditions?.find(c => c.type === 'Ready')
+  if (!a || !ready || isReady(a)) return ''
+  if (ready.observedGeneration && a.metadata.generation && ready.observedGeneration < a.metadata.generation) return ''
+  return ready.reason || 'Not ready'
+})
+const notReadyMessage = computed(() => agent.value?.status?.conditions?.find(c => c.type === 'Ready')?.message || '')
+// The chat's composer waits for this: the Agent is followed until it is
+// ready (vue/agentReadiness.ts), so a just-created one opens on its setup.
+const { readiness, settled: agentRead, rearm: rearmReadiness } = useAgentReadiness(() => props.store, () => props.api, () => props.name)
+
+function isMobileViewport(): boolean {
+  if (typeof window === 'undefined') return false
+  if (typeof window.matchMedia === 'function') return window.matchMedia('(max-width: 767px)').matches
+  return window.innerWidth <= 767
+}
+
+// Layout choices are local to this browser, caller, workspace, and agent.
+const workbenchStorageKey = computed(() => {
+  const ctx = props.api.ctx
+  const userKey = ctx.user?.id || ctx.user?.email || ''
+  return `railgrid:agents:workbench:${encodeURIComponent(JSON.stringify([ctx.cluster, userKey, props.name]))}:keep-open:v2`
+})
+function preferredWorkbenchOpen(): boolean {
+  try { return localStorage.getItem(workbenchStorageKey.value) === '1' } catch { return false }
+}
+const keepWorkbenchOpen = ref(preferredWorkbenchOpen())
+function setKeepWorkbenchOpen(event: Event): void {
+  keepWorkbenchOpen.value = (event.target as HTMLInputElement).checked
+  try { localStorage.setItem(workbenchStorageKey.value, keepWorkbenchOpen.value ? '1' : '0') } catch { /* Storage may be unavailable. */ }
+}
+
+// The route's tab as a workbench tab: Schedules & triggers is the
+// automation tab, the rest map one to one.
+function workbenchTabFor(tab: AgentTab): AgentWorkbenchBuiltInTab | null {
+  return tab === 'chat' ? null : tab
+}
+
+const initialTab = workbenchTabFor(props.tab) ?? (props.automationCreateOpen ? 'automation' : null)
+const workbenchExplicitlyOpened = ref(initialTab !== null)
+const workspaceCompact = ref(isMobileViewport())
+function initialWorkbenchOpen(): boolean {
+  return initialTab !== null || (!workspaceCompact.value && keepWorkbenchOpen.value)
+}
+const workspaceOpen = ref(initialWorkbenchOpen())
+const workbench = ref<AgentWorkbenchState>(initialTab ? openAgentWorkbenchTab(createDefaultAgentWorkbenchState(), initialTab) : createDefaultAgentWorkbenchState())
+const configMounted = ref(initialTab === 'config' || initialTab === 'automation' || workspaceOpen.value)
+const runsMounted = ref(initialTab === 'runs')
+const skillsMounted = ref(false)
+const workbenchTab = computed(() => workbench.value.activeTabID)
+
+watch(workbenchStorageKey, () => {
+  keepWorkbenchOpen.value = preferredWorkbenchOpen()
+})
+
+function navigate(route: Route, mode?: NavMode): void { emit('navigate', route, mode) }
+
+function ensureWorkbenchSurfaceMounted(tab: AgentWorkbenchTabKind): void {
+  if (tab === 'config' || tab === 'tools' || tab === 'automation') configMounted.value = true
+  if (tab === 'runs') runsMounted.value = true
+  if (tab === 'skills') skillsMounted.value = true
+}
+
+// routeTab is the address a workbench tab has; Tools and Skills have none
+// of their own and keep the agent's chat address.
+function routeTab(tab: AgentWorkbenchTabKind): AgentTab {
+  return tab === 'config' || tab === 'automation' || tab === 'runs' ? tab : 'chat'
+}
+function navigateToTab(tab: AgentWorkbenchTabKind): void {
+  const target = routeTab(tab)
+  if (target === props.tab && !props.runId) return
+  navigate({ kind: 'agent', name: props.name, tab: target, ...(target === 'chat' && props.threadId ? { threadID: props.threadId } : {}) })
+}
+
+watch([() => props.tab, () => props.automationCreateOpen, () => props.runId], ([tab, createOpen], [previousTab]) => {
+  const wanted = workbenchTabFor(tab) ?? (createOpen ? 'automation' : null)
+  if (tab === previousTab && !createOpen && wanted !== 'runs') return
+  if (wanted) {
+    workbenchExplicitlyOpened.value = true
+    workbench.value = openAgentWorkbenchTab(workbench.value, wanted)
+    workspaceOpen.value = true
+    ensureWorkbenchSurfaceMounted(wanted)
+  } else if (workbench.value.activeTabID === 'config' || workbench.value.activeTabID === 'automation' || workbench.value.activeTabID === 'runs') {
+    // Chat is also the address an explicit workbench close and browser Back
+    // land on. Keep that close authoritative until the person reopens it.
+    workspaceOpen.value = false
+  }
+})
+
+function toggleWorkbench(event: MouseEvent): void {
+  const trigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  if (workspaceOpen.value) {
+    workspace.value?.close()
+    return
+  }
+  workbenchExplicitlyOpened.value = true
+  workspace.value?.open(trigger)
+  workspaceOpen.value = true
+  ensureWorkbenchSurfaceMounted(workbench.value.activeTabID)
+  if (workbench.value.activeTabID !== 'launcher') navigateToTab(workbench.value.activeTabID)
+}
+
+function openAgentConfig(event: MouseEvent): void {
+  const trigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  workspace.value?.open(trigger)
+  workbench.value = openAgentWorkbenchTab(workbench.value, 'config')
+  selectWorkbenchTab('config')
+}
+
+function onWorkspaceCompactChange(compact: boolean): void {
+  workspaceCompact.value = compact
+  if (compact && !workbenchExplicitlyOpened.value) workspaceOpen.value = false
+}
+
+function closeWorkbench(): void {
+  workbenchExplicitlyOpened.value = false
+  workspaceOpen.value = false
+  if (props.tab !== 'chat') navigate({ kind: 'agent', name: props.name, tab: 'chat' })
+}
+
+function selectWorkbenchTab(tab: WorkbenchTab): void {
+  workbenchExplicitlyOpened.value = true
+  workbench.value = activateAgentWorkbenchTab(workbench.value, tab)
+  workspaceOpen.value = true
+  ensureWorkbenchSurfaceMounted(tab)
+  if (tab !== 'launcher') navigateToTab(tab)
+}
+
+// The chat's list of the agent's skills opens the Skills tab.
+function openSkillsTab(): void {
+  workspace.value?.open()
+  workbench.value = openAgentWorkbenchTab(workbench.value, 'skills')
+  selectWorkbenchTab('skills')
+}
+
+function openWorkbenchLauncherTab(): void {
+  workbenchExplicitlyOpened.value = true
+  workspace.value?.open()
+  workspaceOpen.value = true
+  workbench.value = openAgentWorkbenchLauncher(workbench.value)
+}
+
+function selectWorkbenchLauncherTab(tab: AgentWorkbenchBuiltInTab): void {
+  workbenchExplicitlyOpened.value = true
+  workbench.value = selectAgentWorkbenchLauncherTab(workbench.value, tab)
+  workspaceOpen.value = true
+  ensureWorkbenchSurfaceMounted(tab)
+  navigateToTab(tab)
+}
+
+function closeWorkbenchTab(tab: WorkbenchTab): void {
+  workbenchExplicitlyOpened.value = true
+  const wasActive = workbench.value.activeTabID === tab
+  workbench.value = closeAgentWorkbenchTab(workbench.value, tab)
+  if (wasActive && workbench.value.activeTabID !== 'launcher') {
+    workspaceOpen.value = true
+    ensureWorkbenchSurfaceMounted(workbench.value.activeTabID)
+    navigateToTab(workbench.value.activeTabID)
+  }
+}
+
+function reorderWorkbenchTabs(draggedTab: WorkbenchTab, targetTab: WorkbenchTab, placement: AgentWorkbenchTabDropPlacement): void {
+  workbench.value = reorderAgentWorkbenchTab(workbench.value, draggedTab, targetTab, placement)
+}
+
+// A child page's navigation stays in this workspace when it is about this
+// agent: a run opens in the Runs tab, a tab of this agent in the workbench.
+function handleChildNavigate(route: Route, mode?: NavMode): void {
+  if (route.kind === 'run') {
+    navigate({ kind: 'agent', name: props.name, tab: 'runs', runID: route.id }, mode)
+    return
+  }
+  if (route.kind === 'agent' && route.name === props.name) {
+    if (route.tab !== 'chat') workbench.value = openAgentWorkbenchTab(workbench.value, route.tab)
+    navigate(route, mode)
+    return
+  }
+  navigate(route, mode)
+}
+
+const backHref = computed(() => `${(props.api.ctx.basePath ?? '').replace(/\/+$/, '')}/${pathFor({ kind: 'menu', menu: 'agents' })}`)
+
+async function remove(): Promise<void> {
+  if (deleteBusy.value) return
+  const target = agent.value
+  if (!target) return
+  const authority = captureAuthority()
+  const name = props.name
+  const ok = await confirmDialog({
+    title: `Delete agent “${name}”?`,
+    message: 'This also deletes its chat history and its ServiceAccount.',
+    danger: true,
+    confirmLabel: 'Delete agent',
+  })
+  if (!ok || !authorityIsCurrent(authority) || name !== props.name || deleteBusy.value ||
+      !sameDeleteTarget(target, agent.value ?? undefined, item => item.metadata.uid)) return
+  const operation = ++deleteOperation
+  const isCurrent = () => operation === deleteOperation && authorityIsCurrent(authority) && name === props.name
+  deleteBusy.value = true
+  try {
+    const result = await mutate(authority.store, {
+      run: async () => { await authority.api.deleteAgent(name, target.metadata.uid); return true },
+      success: `Agent deletion requested for ${name}.`,
+      failure: 'Delete failed',
+      reload: ['agents'],
+      onFailure: e => {
+        if (isCurrent()) deleteFailure.value = (e as Error).message || 'The request failed.'
+        return true
+      },
+    })
+    if (result && isCurrent()) {
+      deleteFailure.value = ''
+      navigate({ kind: 'menu', menu: 'agents' })
+    }
+  } finally {
+    if (operation === deleteOperation) deleteBusy.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="agents-detail agents-detail--workspace">
+    <ResourcePage
+      class="agents-resource-page"
+      :title="title"
+      fill
+      :show-header="!agent || !slice.hasSnapshot"
+      kind="Agent"
+      :subtitle="subtitle"
+      :loaded="slice.hasSnapshot"
+      :loading="slice.loading"
+      :error="readError"
+      :stale="slice.hasSnapshot && !!slice.error"
+      retryable
+      @retry="store.refresh('agents')"
+    >
+      <template #body>
+        <div v-if="!agent && !agentRead" class="k-card agents-state" role="status">Loading the agent…</div>
+        <div v-else-if="!agent" class="k-card agents-state agents-state-empty" role="status">
+          No agent named “{{ name }}” in {{ slice.error ? 'the last loaded workspace snapshot' : 'this workspace' }}.
+        </div>
+        <div v-else class="agents-resource-body agents-resource-body--workspace">
+          <AIWorkspace
+            ref="workspace"
+            :id="domID('agents-workbench')"
+            class="agents-workspace"
+            data-agent-workspace
+            :open="workspaceOpen"
+            :mobile-breakpoint="767"
+            aria-label="Agent workspace"
+            conversation-label="Agent conversation"
+            workbench-label="Agent workbench"
+            @compact-change="onWorkspaceCompactChange"
+            @close="closeWorkbench"
+          >
+            <template #conversation>
+              <AgentChat
+                class="agents-conversation-page"
+                :store="store"
+                :api="api"
+                :name="name"
+                :thread-id="threadId"
+                :readiness="readiness"
+                :conversation-hidden="workspaceOpen && workspaceCompact"
+                @not-ready="rearmReadiness"
+                @navigate="handleChildNavigate"
+                @open-skills="openSkillsTab"
+              >
+                <template #leading>
+                  <ResourceBackLink
+                    class="k-ai-conversation-back"
+                    icon-only
+                    :href="backHref"
+                    :disabled="deleteBusy"
+                    aria-label="Back to agents"
+                    title="Back to agents"
+                    @back="navigate({ kind: 'menu', menu: 'agents' })"
+                  />
+                  <span class="k-ai-conversation-header__divider" aria-hidden="true" />
+                </template>
+                <template #heading="{ titleControl }">
+                  <AIConversationIdentity class="agents-agent-heading">
+                    <template #icon>
+                      <Bot :size="16" :stroke-width="1.75" aria-hidden="true" />
+                    </template>
+                    <template #title>
+                      <ChatTitleControl v-bind="titleControl" />
+                    </template>
+                    <template #context>
+                      <h1 data-agent-workspace-title :title="title">{{ title }}</h1>
+                    </template>
+                  </AIConversationIdentity>
+                </template>
+                <template #actions>
+                  <StatusBadge v-if="notReady && readiness.state === 'blocked'" class="agents-agent-status" :status="notReady" tone="warning" :title="notReadyMessage || notReady" />
+                  <button
+                    class="k-icon-action agents-workbench-toggle"
+                    type="button"
+                    :aria-controls="domID('agents-workbench')"
+                    data-agent-workbench-toggle
+                    :aria-expanded="workspaceOpen ? 'true' : 'false'"
+                    :aria-label="workspaceOpen ? 'Hide workbench' : 'Show workbench'"
+                    :title="workspaceOpen ? 'Hide workbench' : 'Show workbench'"
+                    @click="toggleWorkbench"
+                  >
+                    <PanelRight :stroke-width="1.75" aria-hidden="true" />
+                  </button>
+                </template>
+                <template #empty-setup>
+                  <button
+                    v-show="!workspaceOpen"
+                    class="k-ai-launcher__card agents-chat-starter agents-chat-setup"
+                    type="button"
+                    :aria-labelledby="domID('agents-chat-setup-title')"
+                    :aria-describedby="domID('agents-chat-setup-description')"
+                    @click="openAgentConfig"
+                  >
+                    <span>
+                      <strong :id="domID('agents-chat-setup-title')">Configure agent</strong>
+                      <span :id="domID('agents-chat-setup-description')">Edit instructions, tools, identity and automation in the Workbench.</span>
+                    </span>
+                    <PanelRight :size="16" :stroke-width="1.75" aria-hidden="true" />
+                  </button>
+                </template>
+              </AgentChat>
+            </template>
+            <template #workbench-header>
+              <AgentWorkbenchHeader
+                :tabs="workbench.tabs"
+                :active="workbenchTab"
+                @select="selectWorkbenchTab"
+                @close="closeWorkbenchTab"
+                @reorder="reorderWorkbenchTabs"
+                @new-tab="openWorkbenchLauncherTab"
+              />
+            </template>
+            <template #workbench>
+              <AgentWorkbench :active="workbenchTab">
+                <template #config>
+                  <AgentConfig v-if="configMounted" :store="store" :api="api" :name="name" workbench-sections :automation-active="workspaceOpen && workbenchTab === 'automation'" @navigate="handleChildNavigate">
+                    <template #destructive-actions>
+                      <AgentsWorkbenchSection v-if="!workspaceCompact" class="agents-config-sec" :heading-id="domID('agent-layout-heading')" title="Layout">
+                        <label class="agents-check k-checkbox-hit">
+                          <input class="k-checkbox" type="checkbox" data-keep-workbench-open :checked="keepWorkbenchOpen" @change="setKeepWorkbenchOpen" />
+                          Keep the workbench open on desktop
+                        </label>
+                      </AgentsWorkbenchSection>
+                      <AgentsWorkbenchSection class="agents-config-sec" :heading-id="domID('agent-delete-heading')" title="Delete agent" description="Delete this agent, its chat history and its ServiceAccount.">
+                        <ResourceDeleteFailure
+                          v-if="deleteFailure"
+                          :title="`Could not delete agent ${name}`"
+                          :message="deleteFailure"
+                          :return-focus="deleteButton"
+                          retry-hint="Use Delete agent to try again."
+                          @dismiss="deleteFailure = ''"
+                        />
+                        <div class="agents-form-actions">
+                          <button
+                            ref="deleteButton"
+                            class="k-btn k-btn--danger-solid"
+                            type="button"
+                            aria-label="Delete agent"
+                            :aria-disabled="deleteBusy || undefined"
+                            :aria-busy="deleteBusy ? 'true' : undefined"
+                            @click="remove"
+                          >
+                            <Trash2 :stroke-width="1.75" aria-hidden="true" />
+                            {{ deleteBusy ? 'Deleting agent…' : 'Delete agent' }}
+                          </button>
+                        </div>
+                      </AgentsWorkbenchSection>
+                    </template>
+                  </AgentConfig>
+                </template>
+                <template #runs>
+                  <Activity v-if="runsMounted" v-show="!runId" :store="store" :api="api" :agent="name" @navigate="handleChildNavigate" />
+                  <RunDetail v-if="runsMounted && runId" :key="runId" :store="store" :api="api" :run-id="runId" :embedded-agent="name" @navigate="handleChildNavigate" />
+                </template>
+                <template #skills>
+                  <AgentSkillsWorkbench v-if="skillsMounted" :store="store" :api="api" :name="name" :active="workspaceOpen && workbenchTab === 'skills'" />
+                </template>
+                <template #launcher>
+                  <AgentWorkbenchLauncher :tabs="workbench.tabs" :active="workbenchTab === 'launcher'" @select="selectWorkbenchLauncherTab" />
+                </template>
+              </AgentWorkbench>
+            </template>
+          </AIWorkspace>
+        </div>
+      </template>
+    </ResourcePage>
+  </div>
+</template>

@@ -93,6 +93,35 @@ spec:
                 maxLength: 131072
                 pattern: ^data:image/(png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$
                 type: string
+              requires:
+                description: |-
+                  Requires names the add-ons this one builds on: it reads or calls
+                  their APIs, as itself, in the workspaces that bind it. A workspace
+                  binds it only where every one of them is bound, and unbinds none of
+                  them while it is bound.
+
+                  Its APIExport claims what it uses of theirs; init binds each of them
+                  in the add-on's own workspace, which is where those claims learn the
+                  identity of the APIExport they name.
+                items:
+                  description: |-
+                    AddonRequirement names an add-on as the required one's organization knows
+                    it: a core add-on by its name, another of the organization's own by its
+                    workspace's.
+                  properties:
+                    name:
+                      description: Name is the required add-on's name.
+                      maxLength: 63
+                      minLength: 1
+                      type: string
+                  required:
+                  - name
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               ui:
                 description: |-
                   UI is the add-on's part of the portal. Unset, the add-on has none and

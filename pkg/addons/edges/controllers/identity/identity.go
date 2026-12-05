@@ -77,16 +77,16 @@ func Name(gvr schema.GroupVersionResource, edgeName string, uid types.UID) strin
 
 // Verbs are the verbs an edge's own agent may call on its own edge.
 //
-//   - proxy            the agent's tunnel, and the connections it opens back
-//   - ssh-credentials  a LinuxServer agent hands its SSH credentials over
-//   - k8s, ssh         the verbs carried over the tunnel
+//   - proxy              the agent's tunnel, and the connections it opens back
+//   - ssh-credentials    a LinuxServer agent hands its SSH credentials over
+//   - k8s, ssh, harness  the verbs carried over the tunnel
 //
 // The list is per agent, not per kind: a verb the edge's kind does not serve
 // is a 404 either way. It has to be a subset of what the server serves
 // (tunnel/grammar.go); TestGrantedVerbsAreServed pins the two. The
 // workspace's mcp resource is not here: it is the workspace's, not one
 // edge's, and an agent has no business with the tools of other edges.
-var Verbs = []string{"k8s", "proxy", "ssh", "ssh-credentials"}
+var Verbs = []string{"harness", "k8s", "proxy", "ssh", "ssh-credentials"}
 
 // Rules is everything an edge's agent may do in the workspace. Every rule is
 // on the add-on's own group, and every per-edge rule names this edge alone:

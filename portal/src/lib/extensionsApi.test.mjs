@@ -57,8 +57,10 @@ test('an Addon becomes a catalog row', () => {
     spec: { displayName: 'Widgets', description: 'As a service', logo: png, docsURL: 'https://docs.example.dev', export: { name: 'widgets' } },
   }), {
     name: 'addon-1', displayName: 'Widgets', description: 'As a service', logo: png,
-    docsURL: 'https://docs.example.dev', exportName: 'widgets', bound: true, hasUI: false,
+    docsURL: 'https://docs.example.dev', exportName: 'widgets', bound: true, hasUI: false, requires: [],
   })
+  // The add-ons it requires are named in the row.
+  assert.deepEqual(api.addonRow({ metadata: { name: 'agents' }, spec: { requires: [{ name: 'ai' }, { name: 'edges' }, {}] } }).requires, ['ai', 'edges'])
   const bare = api.addonRow({ metadata: { name: 'addon-2' }, spec: {} })
   assert.equal(bare.displayName, 'addon-2')
   assert.equal(bare.bound, false)

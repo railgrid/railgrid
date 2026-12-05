@@ -1,0 +1,535 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	llm "github.com/railgrid/railgrid/pkg/addons/ai/assistant/model"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
+	modelruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/model"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/postgres"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/postgres/pgtest"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
+	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
+)
+
+// step is one scripted model response.
+type step func(ctx context.Context, req llm.Request, on func(llm.Delta)) (llm.Response, error)
+
+type script struct {
+	mu    sync.Mutex
+	steps []step
+	reqs  []llm.Request
+}
+
+func (s *script) add(steps ...step) {
+	s.mu.Lock()
+	s.steps = append(s.steps, steps...)
+	s.mu.Unlock()
+}
+
+func (s *script) requests() []llm.Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]llm.Request(nil), s.reqs...)
+}
+
+func (s *script) Stream(ctx context.Context, req llm.Request, on func(llm.Delta)) (llm.Response, error) {
+	s.mu.Lock()
+	s.reqs = append(s.reqs, req)
+	if len(s.steps) == 0 {
+		s.mu.Unlock()
+		return llm.Response{}, errors.New("script exhausted")
+	}
+	next := s.steps[0]
+	s.steps = s.steps[1:]
+	s.mu.Unlock()
+	resp, err := next(ctx, req, on)
+	resp.Usage = assistant.Usage{InputTokens: 5, OutputTokens: 2, Completeness: assistant.UsageComplete, CostBasis: assistant.CostCatalogEstimate}
+	return resp, err
+}
+
+func (s *script) ContextWindow() int64 { return 0 }
+
+func say(text string) step {
+	return func(_ context.Context, _ llm.Request, on func(llm.Delta)) (llm.Response, error) {
+		on(llm.Delta{Text: text})
+		return llm.Response{Content: text}, nil
+	}
+}
+
+func call(id, name, args string) step {
+	return func(context.Context, llm.Request, func(llm.Delta)) (llm.Response, error) {
+		return llm.Response{ToolCalls: []runtime.ToolCall{{ID: id, Name: name, Arguments: args}}}, nil
+	}
+}
+
+// block waits for release, or for the turn's context to end.
+func block(release <-chan struct{}, then step) step {
+	return func(ctx context.Context, req llm.Request, on func(llm.Delta)) (llm.Response, error) {
+		select {
+		case <-release:
+			return then(ctx, req, on)
+		case <-ctx.Done():
+			return llm.Response{}, ctx.Err()
+		}
+	}
+}
+
+type harness struct {
+	t      *testing.T
+	store  store.Store
+	script *script
+	a, b   *Engine
+	scope  assistant.Scope
+	runs   map[string]*atomic.Int32
+	gate   chan struct{}
+}
+
+var (
+	alice = assistant.Viewer{User: "alice"}
+	bob   = assistant.Viewer{User: "bob"}
+)
+
+// newStore is the store each test runs on; TestOnPostgres swaps it.
+var newStore = func(*testing.T) store.Store { return memory.New() }
+
+// TestOnPostgres runs the engine's tests on Postgres, where leases, the
+// revision CAS and watches go through the database.
+func TestOnPostgres(t *testing.T) {
+	newStore = func(t *testing.T) store.Store {
+		s := pgtest.New(t, postgres.Options{})
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	}
+	defer func() { newStore = func(*testing.T) store.Store { return memory.New() } }()
+	for name, test := range map[string]func(*testing.T){
+		"TurnCompletesAndIsJournaled":      TestTurnCompletesAndIsJournaled,
+		"SingleActiveTurnAndIdempotent":    TestSingleActiveTurnAndIdempotentStart,
+		"InterruptFromAnotherEngine":       TestInterruptFromAnotherEngine,
+		"ParkRespondCompleteAcrossEngines": TestParkRespondCompleteAcrossEngines,
+		"RecoverAfterWorkerDies":           TestRecoverAfterWorkerDies,
+		"SteerReachesTheRunningTurn":       TestSteerReachesTheRunningTurn,
+		"TurnCarriesItsAttachments":        TestATurnCarriesItsAttachments,
+	} {
+		t.Run(name, test)
+	}
+}
+
+func newHarness(t *testing.T, policy Policy) *harness {
+	t.Helper()
+	h := &harness{
+		t: t, store: newStore(t), script: &script{},
+		scope: assistant.Scope{Cluster: "c1", OwnerKind: "Agent", Owner: "helper", OwnerUID: "uid-1"},
+		runs:  map[string]*atomic.Int32{"look": {}, "deploy": {}, "slow": {}},
+		gate:  make(chan struct{}),
+	}
+	exec := func(name string) func(context.Context, json.RawMessage) (string, error) {
+		return func(ctx context.Context, args json.RawMessage) (string, error) {
+			h.runs[name].Add(1)
+			if name == "slow" {
+				select {
+				case <-h.gate:
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+			}
+			return name + " did " + string(args), nil
+		}
+	}
+	toolset := []tools.Tool{
+		{Name: "look", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Exec: exec("look")},
+		{Name: "deploy", Effect: assistant.ToolWrite, Approval: tools.ApprovalOnRequest, Exec: exec("deploy")},
+		{Name: "slow", Effect: assistant.ToolRead, Approval: tools.ApprovalNever, Exec: exec("slow")},
+	}
+	ask, _ := tools.AskUser().Open(context.Background(), tools.TurnInfo{})
+	toolset = append(toolset, ask.Tools...)
+	engine := func(worker string) *Engine {
+		rt := modelruntime.New(modelruntime.Options{NewClient: func([]resolve.Settings) (modelruntime.Client, error) { return h.script, nil }})
+		e, err := New(Config{
+			Store: h.store, Worker: worker, LeaseTTL: 300 * time.Millisecond, CoalesceInterval: 20 * time.Millisecond,
+			Runtimes: map[string]runtime.Runtime{modelruntime.Name: rt},
+			Hooks: Hooks{
+				Policy: func(assistant.Scope) Policy { return policy },
+				PrepareTurn: func(_ context.Context, tc TurnContext) (Plan, error) {
+					return Plan{
+						Model: "m",
+						Resolve: func(_ context.Context, name string) (resolve.Settings, error) {
+							return resolve.Settings{Model: name}, nil
+						},
+						System:  []string{"you are " + tc.Session.Scope.Owner},
+						Sources: []tools.Source{tools.Static(toolset...)},
+					}, nil
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(e.Close)
+		return e
+	}
+	h.a, h.b = engine("a"), engine("b")
+	return h
+}
+
+func (h *harness) ctx() context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	h.t.Cleanup(cancel)
+	return ctx
+}
+
+func (h *harness) session(e *Engine, v assistant.Viewer) assistant.Session {
+	h.t.Helper()
+	s, err := e.CreateSession(h.ctx(), h.scope, v, SessionSpec{Title: "t"})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return s
+}
+
+func (h *harness) start(e *Engine, s assistant.Session, content, clientID string) assistant.Turn {
+	h.t.Helper()
+	turn, err := e.StartTurn(h.ctx(), h.scope, alice, s.ID, TurnRequest{Content: content, ClientRequestID: clientID})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return turn
+}
+
+func (h *harness) wait(turn assistant.Turn, want assistant.TurnStatus) assistant.Turn {
+	h.t.Helper()
+	got, err := h.a.Wait(h.ctx(), h.scope.Cluster, turn.ID)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if got.Status != want {
+		h.t.Fatalf("turn is %s (error %s), want %s", got.Status, got.Error, want)
+	}
+	// The journal says so just after the turn does.
+	event := assistant.EventType("turn." + string(want))
+	waitFor(h.t, func() bool {
+		events, _ := h.store.ListEvents(h.ctx(), h.scope.Cluster, got.SessionID, 0, store.MaxLimit)
+		for _, e := range events {
+			if e.Type == event && e.TurnID == got.ID {
+				return true
+			}
+		}
+		return false
+	})
+	return got
+}
+
+func (h *harness) events(s assistant.Session) []assistant.Event {
+	h.t.Helper()
+	events, err := h.store.ListEvents(h.ctx(), h.scope.Cluster, s.ID, 0, store.MaxLimit)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return events
+}
+
+func types(events []assistant.Event) string {
+	var out []string
+	for _, e := range events {
+		out = append(out, string(e.Type))
+	}
+	return strings.Join(out, " ")
+}
+
+func TestTurnCompletesAndIsJournaled(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	h.script.add(call("1", "look", `{"at":"x"}`), say("all good"))
+	s := h.session(h.a, alice)
+	turn := h.wait(h.start(h.a, s, "check x", ""), assistant.TurnCompleted)
+	if answer(turn) != "all good" || turn.Usage.InputTokens != 10 || turn.StartedAt.IsZero() || turn.FinishedAt.IsZero() {
+		t.Fatalf("turn %+v", turn)
+	}
+	got := types(h.events(s))
+	want := "session.created turn.started item.completed item.completed item.started item.completed item.started item.completed usage turn.completed"
+	if got != want {
+		t.Fatalf("journal\n got %s\nwant %s", got, want)
+	}
+	items, _ := h.a.Items(h.ctx(), h.scope, alice, s.ID, store.ListOptions{})
+	if len(items) != 4 || items[1].Type != assistant.ItemAgentMessage || items[1].Phase != assistant.PhaseCommentary ||
+		items[2].Type != assistant.ItemToolCall || items[2].Content != `look did {"at":"x"}` || items[3].Phase != assistant.PhaseFinal {
+		t.Fatalf("items %+v", items)
+	}
+	if req := h.script.requests()[0]; req.System[0] != "you are helper" || len(req.Tools) != 4 {
+		t.Fatalf("first request %+v", req)
+	}
+
+	// The next turn sees the first as conversation, its call paired.
+	h.script.add(say("again"))
+	h.wait(h.start(h.a, s, "and now?", ""), assistant.TurnCompleted)
+	msgs := h.script.requests()[2].Messages
+	if len(msgs) != 5 || msgs[1].ToolCalls[0].ID != "1" || msgs[2].ToolCallID != "1" || msgs[4].Content != "and now?" {
+		t.Fatalf("second turn's conversation %+v", msgs)
+	}
+}
+
+func TestSingleActiveTurnAndIdempotentStart(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	release := make(chan struct{})
+	h.script.add(block(release, say("done")))
+	s := h.session(h.a, alice)
+	first := h.start(h.a, s, "go", "req-1")
+	again := h.start(h.b, s, "go", "req-1")
+	if again.ID != first.ID {
+		t.Fatalf("a retried start made turn %s, not %s", again.ID, first.ID)
+	}
+	if _, err := h.b.StartTurn(h.ctx(), h.scope, alice, s.ID, TurnRequest{Content: "other", ClientRequestID: "req-2"}); !errors.Is(err, store.ErrTurnActive) {
+		t.Fatalf("second active turn: %v", err)
+	}
+	close(release)
+	h.wait(first, assistant.TurnCompleted)
+	if n := len(h.script.requests()); n != 1 {
+		t.Fatalf("%d model requests for one turn", n)
+	}
+}
+
+func TestInterruptFromAnotherEngine(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	h.script.add(block(make(chan struct{}), say("never")))
+	s := h.session(h.a, alice)
+	turn := h.start(h.a, s, "go", "")
+	waitFor(t, func() bool { return len(h.script.requests()) == 1 })
+	if _, err := h.b.Interrupt(h.ctx(), h.scope, alice, s.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(turn, assistant.TurnInterrupted)
+	if got := types(h.events(s)); !strings.HasSuffix(got, "turn.interrupted") {
+		t.Fatalf("journal %s", got)
+	}
+	if _, err := h.a.Interrupt(h.ctx(), h.scope, alice, s.ID, ""); !errors.Is(err, ErrNoActiveTurn) {
+		t.Fatalf("interrupt with nothing running: %v", err)
+	}
+}
+
+func TestParkRespondCompleteAcrossEngines(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	h.script.add(call("d1", "deploy", `{"env":"prod"}`), say("deployed"))
+	s := h.session(h.a, alice)
+	turn := h.wait(h.start(h.a, s, "deploy it", ""), assistant.TurnWaiting)
+	waitFor(t, func() bool {
+		got, err := h.store.GetTurn(h.ctx(), h.scope.Cluster, turn.ID)
+		return err == nil && got.LeaseOwner == ""
+	})
+	pending, err := h.b.Requests(h.ctx(), h.scope, alice, s.ID, assistant.RequestPending)
+	if err != nil || len(pending) != 1 || pending[0].Kind != assistant.RequestApproval || pending[0].CallID != "d1" {
+		t.Fatalf("pending %+v: %v", pending, err)
+	}
+	if h.runs["deploy"].Load() != 0 {
+		t.Fatal("deploy ran before approval")
+	}
+	if _, err := h.b.Respond(h.ctx(), h.scope, bob, s.ID, pending[0].ID, Response{Approved: true}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("bob answered alice's private session: %v", err)
+	}
+	if _, err := h.b.Respond(h.ctx(), h.scope, alice, s.ID, pending[0].ID, Response{Approved: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.a.Respond(h.ctx(), h.scope, alice, s.ID, pending[0].ID, Response{Approved: false}); !errors.Is(err, store.ErrAlreadyResolved) {
+		t.Fatalf("second answer: %v", err)
+	}
+	done := h.wait(turn, assistant.TurnCompleted)
+	if answer(done) != "deployed" || h.runs["deploy"].Load() != 1 {
+		t.Fatalf("turn %+v after %d deploys", done, h.runs["deploy"].Load())
+	}
+	got := types(h.events(s))
+	for _, want := range []string{"approval.requested", "turn.waiting", "approval.resolved", "turn.completed"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("journal %s lacks %s", got, want)
+		}
+	}
+}
+
+func TestAskUser(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	h.script.add(call("q", tools.AskUserName, `{"question":"which env?"}`), func(_ context.Context, req llm.Request, _ func(llm.Delta)) (llm.Response, error) {
+		return llm.Response{Content: "using " + req.Messages[len(req.Messages)-1].Content}, nil
+	})
+	s := h.session(h.a, alice)
+	turn := h.wait(h.start(h.a, s, "deploy", ""), assistant.TurnWaiting)
+	pending, _ := h.a.Requests(h.ctx(), h.scope, alice, s.ID, assistant.RequestPending)
+	if len(pending) != 1 || pending[0].Kind != assistant.RequestInput || pending[0].Prompt != "which env?" {
+		t.Fatalf("pending %+v", pending)
+	}
+	if _, err := h.a.Respond(h.ctx(), h.scope, alice, s.ID, pending[0].ID, Response{Answer: "staging"}); err != nil {
+		t.Fatal(err)
+	}
+	if done := h.wait(turn, assistant.TurnCompleted); answer(done) != "using staging" {
+		t.Fatalf("turn %+v", done)
+	}
+}
+
+// TestRecoverAfterWorkerDies closes the Engine running a turn mid-request;
+// the other recovers it from the checkpoint once the lease lapses, without
+// running the settled call again.
+func TestRecoverAfterWorkerDies(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	h.script.add(call("w", "deploy", `{}`), block(make(chan struct{}), say("never")), say("recovered"))
+	s := h.session(h.a, alice)
+	turn := h.start(h.a, s, "go", "")
+	h.wait(turn, assistant.TurnWaiting)
+	pending, _ := h.a.Requests(h.ctx(), h.scope, alice, s.ID, assistant.RequestPending)
+	if _, err := h.a.Respond(h.ctx(), h.scope, alice, s.ID, pending[0].ID, Response{Approved: true}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(h.script.requests()) == 2 })
+	h.a.Close()
+	if got, _ := h.store.GetTurn(h.ctx(), h.scope.Cluster, turn.ID); got.Status != assistant.TurnRunning {
+		t.Fatalf("a closing engine wrote its turn as %s", got.Status)
+	}
+	if n, err := h.b.Recover(h.ctx(), 10); err != nil || n != 0 {
+		t.Fatalf("recovered %d turns with the lease still held: %v", n, err)
+	}
+	time.Sleep(400 * time.Millisecond)
+	if n, err := h.b.Recover(h.ctx(), 10); err != nil || n != 1 {
+		t.Fatalf("recovered %d turns: %v", n, err)
+	}
+	done, err := h.b.Wait(h.ctx(), h.scope.Cluster, turn.ID)
+	if err != nil || done.Status != assistant.TurnCompleted || answer(done) != "recovered" {
+		t.Fatalf("turn %+v: %v", done, err)
+	}
+	if h.runs["deploy"].Load() != 1 {
+		t.Fatalf("deploy ran %d times", h.runs["deploy"].Load())
+	}
+	last := h.script.requests()[2].Messages
+	if last[len(last)-1].Role != runtime.RoleTool || last[len(last)-1].Content != "deploy did {}" {
+		t.Fatalf("recovered conversation %+v", last)
+	}
+}
+
+func TestSteerReachesTheRunningTurn(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	h.script.add(call("s", "slow", `{}`), func(_ context.Context, req llm.Request, _ func(llm.Delta)) (llm.Response, error) {
+		return llm.Response{Content: "heard: " + req.Messages[len(req.Messages)-1].Content}, nil
+	})
+	s := h.session(h.a, alice)
+	turn := h.start(h.a, s, "start", "")
+	waitFor(t, func() bool { return h.runs["slow"].Load() == 1 })
+	if _, err := h.b.Steer(h.ctx(), h.scope, alice, s.ID, SteerRequest{Content: "also b"}); err != nil {
+		t.Fatal(err)
+	}
+	close(h.gate)
+	if done := h.wait(turn, assistant.TurnCompleted); answer(done) != "heard: also b" {
+		t.Fatalf("turn %+v", done)
+	}
+	if _, err := h.a.Steer(h.ctx(), h.scope, alice, s.ID, SteerRequest{Content: "late"}); !errors.Is(err, ErrNoActiveTurn) {
+		t.Fatalf("steer with no turn: %v", err)
+	}
+}
+
+func TestContinue(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	h.script.add(say("part one"), say("part two"))
+	s := h.session(h.a, alice)
+	first := h.wait(h.start(h.a, s, "write", ""), assistant.TurnCompleted)
+	next, err := h.b.Continue(h.ctx(), h.scope, alice, s.ID, ContinueRequest{TurnID: first.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := h.wait(next, assistant.TurnCompleted)
+	if done.ParentTurnID != first.ID || !strings.Contains(types(h.events(s)), "turn.continued") {
+		t.Fatalf("continued turn %+v", done)
+	}
+	if msgs := h.script.requests()[1].Messages; msgs[len(msgs)-1].Content != continuePrompt {
+		t.Fatalf("continue sent %+v", msgs)
+	}
+}
+
+func TestSharedSessionPolicy(t *testing.T) {
+	h := newHarness(t, Policy{
+		Visibility: assistant.VisibilityShared,
+		MayAct:     func(v assistant.Viewer, _ assistant.Session) bool { return v.User == "alice" || v.System },
+	})
+	s := h.session(h.a, bob)
+	if s.Visibility != assistant.VisibilityShared {
+		t.Fatalf("session %+v", s)
+	}
+	if _, err := h.a.Session(h.ctx(), h.scope, alice, s.ID); err != nil {
+		t.Fatalf("alice cannot see a shared session: %v", err)
+	}
+	if _, err := h.a.StartTurn(h.ctx(), h.scope, bob, s.ID, TurnRequest{Content: "hi"}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("bob acted against the policy: %v", err)
+	}
+	h.script.add(say("hello"))
+	turn, err := h.a.StartTurn(h.ctx(), h.scope, alice, s.ID, TurnRequest{Content: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.wait(turn, assistant.TurnCompleted)
+}
+
+func TestDeltasAreCoalesced(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	h.a.cfg.CoalesceBytes, h.a.cfg.CoalesceInterval = 8, time.Hour
+	var deltas []assistant.Event
+	var s assistant.Session
+	h.script.add(func(ctx context.Context, _ llm.Request, on func(llm.Delta)) (llm.Response, error) {
+		for range 5 {
+			on(llm.Delta{Text: "abc"})
+		}
+		events, _ := h.store.ListEvents(ctx, h.scope.Cluster, s.ID, 0, store.MaxLimit)
+		for _, e := range events {
+			if e.Type == assistant.EventItemDelta {
+				deltas = append(deltas, e)
+			}
+		}
+		return llm.Response{Content: strings.Repeat("abc", 5)}, nil
+	})
+	s = h.session(h.a, alice)
+	h.wait(h.start(h.a, s, "talk", ""), assistant.TurnCompleted)
+	if len(deltas) != 1 || string(deltas[0].Data) != `{"delta":"abcabcabc"}` {
+		t.Fatalf("delta events %+v", deltas)
+	}
+	for _, e := range h.events(s) {
+		if e.Type == assistant.EventItemDelta {
+			t.Fatalf("delta events survived their item's completion")
+		}
+	}
+}
+
+// answer is a completed turn's answer text; Postgres stores the result as
+// jsonb, which does not keep the bytes.
+func answer(turn assistant.Turn) string {
+	var result struct{ Text string }
+	_ = json.Unmarshal(turn.Result, &result)
+	return result.Text
+}
+
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not met")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

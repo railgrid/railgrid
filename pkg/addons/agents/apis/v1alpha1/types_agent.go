@@ -1,0 +1,474 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+import (
+	"strings"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// Autonomy postures: suggest gates every consequential tool behind approval,
+// ask honours the grant's requireApproval list, auto never gates.
+const (
+	AutonomySuggest = "suggest"
+	AutonomyAsk     = "ask"
+	AutonomyAuto    = "auto"
+)
+
+// Runtime types: where an Agent's turns execute.
+const (
+	// RuntimeModel runs a turn in the add-on against a chat Model.
+	RuntimeModel = "Model"
+	// RuntimeHarness runs a turn on a coding harness on an edge.
+	RuntimeHarness = "Harness"
+)
+
+// Workspace dispositions for a harness agent.
+const (
+	// HarnessWorkspacePersistent keeps one runner directory across turns.
+	HarnessWorkspacePersistent = "persistent"
+	// HarnessWorkspaceEphemeral asks for a fresh directory per turn.
+	HarnessWorkspaceEphemeral = "ephemeral"
+)
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:path=agents,singular=agent,scope=Cluster,shortName=agt
+// +kubebuilder:printcolumn:name="DisplayName",type=string,JSONPath=".spec.displayName"
+// +kubebuilder:printcolumn:name="Runtime",type=string,JSONPath=".spec.runtime.type"
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// Agent is a long-running assistant of a workspace. It chats, runs on its
+// own clock and on events, uses the tools it is granted and keeps a memory.
+// Sessions, transcripts and turns live in the assistant store; this object is
+// the configuration, and its status says whether it can run.
+//
+// Every Agent has a ServiceAccount of its own (status.serviceAccount). What
+// the agent may do is what the workspace's users grant that ServiceAccount
+// with RBAC: it may run on a Model and call a ToolConnection only with the
+// `use` verb on it.
+type Agent struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   AgentSpec   `json:"spec,omitempty"`
+	Status AgentStatus `json:"status,omitempty"`
+}
+
+// AgentSpec is the user-authored agent configuration.
+type AgentSpec struct {
+	// DisplayName is the human-readable agent name.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	DisplayName string `json:"displayName"`
+
+	// Description is a short summary of what this agent is for.
+	// +optional
+	// +kubebuilder:validation:MaxLength=2048
+	Description string `json:"description,omitempty"`
+
+	// SystemPrompt is the agent's persona and standing instructions, at the
+	// head of every turn.
+	// +optional
+	// +kubebuilder:validation:MaxLength=32768
+	SystemPrompt string `json:"systemPrompt,omitempty"`
+
+	// Runtime says where the agent's turns execute: in the add-on against a
+	// Model, or on a coding harness on an edge.
+	// +kubebuilder:validation:Required
+	Runtime AgentRuntime `json:"runtime"`
+
+	// Skills are the ai.railgrid.ai Skills the agent may load. An empty list
+	// gives it none.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=64
+	Skills []LocalObjectReference `json:"skills,omitempty"`
+
+	// Tools grants tool connections, per kind of turn, so unattended turns can
+	// be held to less than a person watching gets. What the platform's own
+	// tools let the agent do is its ServiceAccount's RBAC, not a grant here.
+	// +optional
+	Tools AgentTools `json:"tools,omitempty"`
+
+	// Memory configures long-term memory.
+	// +optional
+	Memory AgentMemory `json:"memory,omitempty"`
+
+	// Limits bounds a single turn.
+	// +optional
+	Limits AgentLimits `json:"limits,omitempty"`
+
+	// Channels are the chats the agent talks on. The one marked primary (else
+	// the first) is where output that names no channel goes: approval
+	// requests, questions, and the results of schedules and triggers with no
+	// channelRef. A message arriving on any of them reaches the agent.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	Channels []AgentChannel `json:"channels,omitempty"`
+
+	// Autonomy is the agent's posture toward acting: "suggest" drafts but
+	// never acts, "ask" acts after approval where the grant says so, "auto"
+	// acts freely within what it is granted.
+	// +optional
+	// +kubebuilder:validation:Enum=suggest;ask;auto
+	// +kubebuilder:default=ask
+	Autonomy string `json:"autonomy,omitempty"`
+}
+
+// LocalObjectReference names an object in the same workspace.
+type LocalObjectReference struct {
+	// Name is the object's name.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+}
+
+// AgentRuntime selects where an agent's turns execute, and configures the one
+// selected. The two blocks exclude each other: an agent that carried both
+// would read as configured for either.
+//
+// +kubebuilder:validation:XValidation:rule="self.type != 'Model' || (has(self.model) && !has(self.harness))",message="runtime type Model needs runtime.model and no runtime.harness"
+// +kubebuilder:validation:XValidation:rule="self.type != 'Harness' || (has(self.harness) && !has(self.model))",message="runtime type Harness needs runtime.harness and no runtime.model"
+type AgentRuntime struct {
+	// Type is Model (a chat model called by the add-on, with its own tool
+	// loop) or Harness (a Claude Code or Codex session on an edge, which
+	// brings its own tools).
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:Enum=Model;Harness
+	Type string `json:"type"`
+
+	// Model configures a Model runtime.
+	// +optional
+	Model *AgentModelRuntime `json:"model,omitempty"`
+
+	// Harness configures a Harness runtime.
+	// +optional
+	Harness *AgentHarnessRuntime `json:"harness,omitempty"`
+}
+
+// AgentModelRuntime names the ai.railgrid.ai Models an agent runs on.
+type AgentModelRuntime struct {
+	// ModelRef is the Model interactive turns run on, and every turn when
+	// background is not set.
+	// +kubebuilder:validation:Required
+	ModelRef LocalObjectReference `json:"modelRef"`
+
+	// Background is the Model unattended turns (schedules, triggers) run on,
+	// usually a cheaper one.
+	// +optional
+	Background *LocalObjectReference `json:"background,omitempty"`
+
+	// Fallbacks are tried, in order, when the model does not answer at all: a
+	// provider outage, a rate limit, a timeout.
+	// +optional
+	// +kubebuilder:validation:MaxItems=8
+	Fallbacks []LocalObjectReference `json:"fallbacks,omitempty"`
+}
+
+// AgentHarnessRuntime points an agent at a coding harness on an edge.
+//
+// Which harness answers follows from modelRef's provider: a claude-code
+// credential drives Claude Code, a codex one Codex.
+type AgentHarnessRuntime struct {
+	// EdgeRef names the machine whose runner executes the agent's turns.
+	// +kubebuilder:validation:Required
+	EdgeRef HarnessEdgeRef `json:"edgeRef"`
+
+	// ModelRef names an ai.railgrid.ai Model whose provider is claude-code or
+	// codex: the credential every turn runs with, and the model passed to the
+	// harness.
+	// +kubebuilder:validation:Required
+	ModelRef LocalObjectReference `json:"modelRef"`
+
+	// ReasoningEffort selects Codex reasoning effort. Empty is the harness's
+	// default.
+	// +optional
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:Pattern=`^$|^[a-z][a-z0-9_-]*$`
+	ReasoningEffort string `json:"reasoningEffort,omitempty"`
+
+	// Workspace decides whether consecutive turns share the runner's working
+	// directory: persistent (the default) keeps one per agent, ephemeral
+	// starts each turn in a fresh one.
+	// +optional
+	// +kubebuilder:validation:Enum=persistent;ephemeral
+	// +kubebuilder:default=persistent
+	Workspace string `json:"workspace,omitempty"`
+
+	// GitHubConnectionRef names an ai.railgrid.ai ToolConnection of type
+	// github whose token the harness runs with, as GH_TOKEN and GITHUB_TOKEN,
+	// for the length of one turn.
+	// +optional
+	GitHubConnectionRef *LocalObjectReference `json:"githubConnectionRef,omitempty"`
+}
+
+// HarnessEdgeRef names the edge a harness runs on. A runner is a process on a
+// machine, so only a LinuxServer can be one.
+type HarnessEdgeRef struct {
+	// Kind is the edge kind.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:Enum=LinuxServer
+	Kind string `json:"kind"`
+	// Name is the edge's name in this workspace.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+}
+
+// AgentTools grants tool connections per kind of turn.
+type AgentTools struct {
+	// Interactive applies to chat and channel turns, where a person is there
+	// to approve.
+	// +optional
+	Interactive ToolGrant `json:"interactive,omitempty"`
+	// Background applies to schedule and trigger turns.
+	// +optional
+	Background ToolGrant `json:"background,omitempty"`
+}
+
+// ToolGrant is what one kind of turn may call.
+type ToolGrant struct {
+	// Connections are the ai.railgrid.ai ToolConnections whose tools are
+	// offered. The agent's ServiceAccount needs `use` on each.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=32
+	Connections []LocalObjectReference `json:"connections,omitempty"`
+	// RequireApproval lists tool names, or "<connection>:*" wildcards, that a
+	// person approves before they run.
+	// +optional
+	// +kubebuilder:validation:MaxItems=64
+	RequireApproval []string `json:"requireApproval,omitempty"`
+}
+
+// AgentMemory configures long-term memory.
+type AgentMemory struct {
+	// Enabled turns long-term memory notes on. Defaults to true.
+	// +optional
+	// +kubebuilder:default=true
+	Enabled *bool `json:"enabled,omitempty"`
+	// MaxNotes bounds how many notes go into a turn's context. Zero is the
+	// add-on's default.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	MaxNotes int32 `json:"maxNotes,omitempty"`
+}
+
+// AgentLimits bounds a single turn.
+type AgentLimits struct {
+	// MaxToolTurns caps tool-call iterations in one turn. Zero is the
+	// engine's default.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	MaxToolTurns int32 `json:"maxToolTurns,omitempty"`
+	// TimeoutSeconds is the wall-clock budget of one turn. Zero is the
+	// engine's default.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	TimeoutSeconds int32 `json:"timeoutSeconds,omitempty"`
+}
+
+// AgentChannel binds a Channel to the agent under a role name schedules and
+// triggers refer to.
+type AgentChannel struct {
+	// Name is the role, e.g. "primary", "incidents". Unique within the agent.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Name string `json:"name"`
+	// ChannelRef names the Channel.
+	// +kubebuilder:validation:Required
+	ChannelRef LocalObjectReference `json:"channelRef"`
+	// Primary marks the default channel.
+	// +optional
+	Primary bool `json:"primary,omitempty"`
+}
+
+// AgentStatus is the observed agent state.
+type AgentStatus struct {
+	// ObservedGeneration is the generation the conditions are about.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// ServiceAccount is the agent's identity in this workspace. Grant it what
+	// the agent may do: `use` on its Models and ToolConnections, and whatever
+	// the platform's tools should reach.
+	// +optional
+	ServiceAccount *ServiceAccountReference `json:"serviceAccount,omitempty"`
+	// Conditions: Ready, and the ones it is made of (see conditions.go).
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// ServiceAccountReference names a ServiceAccount.
+type ServiceAccountReference struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+}
+
+// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// AgentList contains a list of Agents.
+type AgentList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []Agent `json:"items"`
+}
+
+// ServiceAccount is the ServiceAccount recorded on the status
+// (workloadidentity.Owner).
+func (a *Agent) ServiceAccount() (namespace, name string) {
+	if a.Status.ServiceAccount == nil {
+		return "", ""
+	}
+	return a.Status.ServiceAccount.Namespace, a.Status.ServiceAccount.Name
+}
+
+// SetServiceAccount records it (workloadidentity.Owner).
+func (a *Agent) SetServiceAccount(namespace, name string) {
+	a.Status.ServiceAccount = &ServiceAccountReference{Namespace: namespace, Name: name}
+}
+
+// HarnessBacked reports whether the agent's turns run on an edge harness.
+func (s *AgentSpec) HarnessBacked() bool { return s.Runtime.Type == RuntimeHarness }
+
+// ModelFor is the Model a turn runs on: background for an unattended turn
+// when one is set, else the agent's model. A harness agent's is its
+// credential's Model.
+func (s *AgentSpec) ModelFor(background bool) string {
+	switch {
+	case s.Runtime.Harness != nil:
+		return s.Runtime.Harness.ModelRef.Name
+	case s.Runtime.Model == nil:
+		return ""
+	case background && s.Runtime.Model.Background != nil:
+		return s.Runtime.Model.Background.Name
+	default:
+		return s.Runtime.Model.ModelRef.Name
+	}
+}
+
+// Models is every Model the agent names, once each, in the order named.
+func (s *AgentSpec) Models() []string {
+	var out []string
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		for _, seen := range out {
+			if seen == name {
+				return
+			}
+		}
+		if name != "" {
+			out = append(out, name)
+		}
+	}
+	if m := s.Runtime.Model; m != nil {
+		add(m.ModelRef.Name)
+		if m.Background != nil {
+			add(m.Background.Name)
+		}
+		for _, f := range m.Fallbacks {
+			add(f.Name)
+		}
+	}
+	if h := s.Runtime.Harness; h != nil {
+		add(h.ModelRef.Name)
+	}
+	return out
+}
+
+// ToolConnections is every ToolConnection the agent names, once each.
+func (s *AgentSpec) ToolConnections() []string {
+	var out []string
+	seen := map[string]bool{}
+	refs := append(append([]LocalObjectReference{}, s.Tools.Interactive.Connections...), s.Tools.Background.Connections...)
+	if h := s.Runtime.Harness; h != nil && h.GitHubConnectionRef != nil {
+		refs = append(refs, *h.GitHubConnectionRef)
+	}
+	for _, ref := range refs {
+		if name := strings.TrimSpace(ref.Name); name != "" && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// Grant is the tool grant of a turn.
+func (s *AgentSpec) Grant(background bool) ToolGrant {
+	if background {
+		return s.Tools.Background
+	}
+	return s.Tools.Interactive
+}
+
+// MemoryEnabled reports whether long-term memory is on; it is unless turned
+// off.
+func (s *AgentSpec) MemoryEnabled() bool {
+	return s.Memory.Enabled == nil || *s.Memory.Enabled
+}
+
+// PrimaryChannel is the agent's default channel: the one marked primary,
+// else the first. ok is false for an agent with none.
+func (s *AgentSpec) PrimaryChannel() (AgentChannel, bool) {
+	if len(s.Channels) == 0 {
+		return AgentChannel{}, false
+	}
+	for _, ch := range s.Channels {
+		if ch.Primary {
+			return ch, true
+		}
+	}
+	return s.Channels[0], true
+}
+
+// ResolveChannel is the Channel a role names. An empty role, or one the
+// agent does not have, is the primary channel: a mistyped channelRef
+// delivers rather than drops. ok is false for an agent with no channel.
+func (s *AgentSpec) ResolveChannel(role string) (string, bool) {
+	role = strings.TrimSpace(role)
+	for _, ch := range s.Channels {
+		if role != "" && ch.Name == role {
+			return ch.ChannelRef.Name, true
+		}
+	}
+	ch, ok := s.PrimaryChannel()
+	return ch.ChannelRef.Name, ok
+}
+
+// HasChannel reports whether the agent talks on the Channel name.
+func (s *AgentSpec) HasChannel(name string) bool {
+	for _, ch := range s.Channels {
+		if ch.ChannelRef.Name == name {
+			return true
+		}
+	}
+	return false
+}

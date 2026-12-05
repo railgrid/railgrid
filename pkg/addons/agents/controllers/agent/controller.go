@@ -1,0 +1,467 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package agent reconciles Agents: whether each one can run, said as
+// conditions. It writes nothing but status. The ServiceAccount, and the role
+// and binding that grant it what the Agent names (Uses), are kept by
+// sdk/workloadidentity's reconciler; this one says whether each Model and
+// ToolConnection the Agent names is there, and whether the grant is written
+// and in force (PermissionsReady). It is watch-driven: the role and binding
+// are watched like the objects the Agent names. The one wait on a clock is
+// kcp's authorizer catching up with a role just written, which nothing can
+// watch. A turn is refused until the Agent is Ready (engine.Hooks).
+package agent
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/cluster"
+	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
+	mchandler "sigs.k8s.io/multicluster-runtime/pkg/handler"
+	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
+	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
+	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
+
+	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/agents/controllers/shared"
+	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/workloadidentity"
+)
+
+// LinuxServerGVK is the edges kind a harness runs on. It is read
+// unstructured: the add-on only asks whether one is there.
+var LinuxServerGVK = schema.GroupVersionKind{Group: "edges.railgrid.ai", Version: "v1alpha1", Kind: "LinuxServer"}
+
+var (
+	modelsResource          = aiv1alpha1.SchemeGroupVersion.WithResource("models").GroupResource()
+	toolConnectionsResource = aiv1alpha1.SchemeGroupVersion.WithResource("toolconnections").GroupResource()
+)
+
+// permissionsRecheck is how soon kcp is asked again whether a role just
+// written is in force: its authorizer learns of it from its own informers.
+const permissionsRecheck = 2 * time.Second
+
+// Permissions says what of grants an Agent's identity does not have yet
+// (sdk/workloadidentity.Identities).
+type Permissions interface {
+	Permissions(ctx context.Context, c client.Reader, cluster string, owner client.Object, grants []workloadidentity.Grant) (missing string, written bool, err error)
+}
+
+// Reconciler keeps every Agent's conditions true.
+type Reconciler struct {
+	Manager     mcmanager.Manager
+	Permissions Permissions
+}
+
+// SetupWithManager wires the reconciler: an Agent is reconciled when it
+// changes (status included, which is where its ServiceAccount is recorded),
+// when anything it names does, and when its role or binding does.
+func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
+	r.Manager = mgr
+	linuxServer := &unstructured.Unstructured{}
+	linuxServer.SetGroupVersionKind(LinuxServerGVK)
+	ownerOf := mchandler.EnqueueRequestsFromMapFunc(workloadidentity.OwnerOf(agentsv1alpha1.SchemeGroupVersion.WithKind("Agent")))
+	return mcbuilder.ControllerManagedBy(mgr).
+		Named("agents-agent").
+		For(&agentsv1alpha1.Agent{}).
+		Watches(&rbacv1.ClusterRole{}, ownerOf).
+		Watches(&rbacv1.ClusterRoleBinding{}, ownerOf).
+		Watches(&aiv1alpha1.Model{}, shared.AgentsNaming(func(s *agentsv1alpha1.AgentSpec) []string { return s.Models() })).
+		Watches(&aiv1alpha1.ToolConnection{}, shared.AgentsNaming(func(s *agentsv1alpha1.AgentSpec) []string { return s.ToolConnections() })).
+		Watches(&aiv1alpha1.Skill{}, shared.AgentsNaming(skills)).
+		Watches(&agentsv1alpha1.Channel{}, shared.AgentsNaming(channels)).
+		Watches(linuxServer, shared.AgentsNaming(edges)).
+		// Another Agent taking or releasing a Channel moves the conflict.
+		Watches(&agentsv1alpha1.Agent{}, otherAgentsOnChannels).
+		Complete(r)
+}
+
+func skills(s *agentsv1alpha1.AgentSpec) []string {
+	var out []string
+	for _, ref := range s.Skills {
+		out = append(out, ref.Name)
+	}
+	return out
+}
+
+func channels(s *agentsv1alpha1.AgentSpec) []string {
+	var out []string
+	for _, ch := range s.Channels {
+		out = append(out, ch.ChannelRef.Name)
+	}
+	return out
+}
+
+func edges(s *agentsv1alpha1.AgentSpec) []string {
+	if h := s.Runtime.Harness; h != nil {
+		return []string{h.EdgeRef.Name}
+	}
+	return nil
+}
+
+// otherAgentsOnChannels enqueues the other Agents that share a Channel with
+// the Agent the event is about.
+func otherAgentsOnChannels(name multicluster.ClusterName, cl cluster.Cluster) mchandler.EventHandler {
+	return shared.Enqueue(name, cl, func() *agentsv1alpha1.AgentList { return &agentsv1alpha1.AgentList{} },
+		func(list *agentsv1alpha1.AgentList, obj client.Object) []string {
+			changed, ok := obj.(*agentsv1alpha1.Agent)
+			if !ok {
+				return nil
+			}
+			var out []string
+			for i := range list.Items {
+				other := &list.Items[i]
+				if other.Name == changed.Name {
+					continue
+				}
+				for _, ch := range channels(&changed.Spec) {
+					if other.Spec.HasChannel(ch) {
+						out = append(out, other.Name)
+						break
+					}
+				}
+			}
+			return out
+		})
+}
+
+// Reconcile settles one Agent's conditions.
+func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ctrl.Result, error) {
+	cl, err := r.Manager.GetCluster(ctx, req.ClusterName)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	c := cl.GetClient()
+	var agent agentsv1alpha1.Agent
+	if err := c.Get(ctx, req.NamespacedName, &agent); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !agent.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, nil
+	}
+
+	status := agent.Status.DeepCopy()
+	status.ObservedGeneration = agent.Generation
+	gen := agent.Generation
+
+	verdicts := []struct {
+		condition string
+		verdict   shared.Verdict
+	}{
+		{agentsv1alpha1.ConditionValidated, validate(&agent.Spec)},
+		{agentsv1alpha1.ConditionIdentityReady, identity(&agent)},
+	}
+	models, err := r.models(ctx, c, &agent)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	conns, err := r.toolConnections(ctx, c, &agent)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	permissions, authorizerLags, err := r.permissions(ctx, c, req.ClusterName.String(), &agent)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	skillsVerdict, err := resolveSkills(ctx, c, &agent.Spec)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	channelsVerdict, err := resolveChannels(ctx, c, &agent)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	backend, err := backendReady(ctx, c, &agent.Spec)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	verdicts = append(verdicts, []struct {
+		condition string
+		verdict   shared.Verdict
+	}{
+		{agentsv1alpha1.ConditionModelUsable, models},
+		{agentsv1alpha1.ConditionToolConnectionsUsable, conns},
+		{agentsv1alpha1.ConditionPermissionsReady, permissions},
+		{agentsv1alpha1.ConditionSkillsResolved, skillsVerdict},
+		{agentsv1alpha1.ConditionChannelsResolved, channelsVerdict},
+		{agentsv1alpha1.ConditionBackendReady, backend},
+	}...)
+
+	var notReady []string
+	for _, v := range verdicts {
+		shared.SetCondition(&status.Conditions, gen, v.condition, agentsv1alpha1.ReasonValid, v.verdict.Reason, v.verdict.Message)
+		if v.verdict.Reason != "" {
+			notReady = append(notReady, v.condition)
+		}
+	}
+	ready := shared.OK("the agent can run")
+	if len(notReady) > 0 {
+		ready = shared.Fail(agentsv1alpha1.ReasonNotReady, "not "+strings.Join(notReady, ", "))
+	}
+	shared.SetCondition(&status.Conditions, gen, agentsv1alpha1.ConditionReady, agentsv1alpha1.ReasonReady, ready.Reason, ready.Message)
+
+	result := ctrl.Result{}
+	if authorizerLags {
+		result.RequeueAfter = permissionsRecheck
+	}
+	if equalStatus(&agent.Status, status) {
+		return result, nil
+	}
+	agent.Status = *status
+	if err := c.Status().Update(ctx, &agent); err != nil && !apierrors.IsConflict(err) {
+		return ctrl.Result{}, err
+	}
+	return result, nil
+}
+
+// permissions is whether the Agent's identity has what the Agent names, and
+// whether all that is missing is kcp's authorizer catching up with a role
+// that is written: that is asked again shortly.
+func (r *Reconciler) permissions(ctx context.Context, c client.Reader, cluster string, agent *agentsv1alpha1.Agent) (shared.Verdict, bool, error) {
+	if _, sa := agent.ServiceAccount(); sa == "" {
+		return shared.Fail(agentsv1alpha1.ReasonIdentityPending, "waiting for the agent's ServiceAccount"), false, nil
+	}
+	grants, err := Uses(ctx, c, agent)
+	if err != nil {
+		return shared.Verdict{}, false, err
+	}
+	missing, written, err := r.Permissions.Permissions(ctx, c, cluster, agent, grants)
+	if err != nil {
+		return shared.Verdict{}, false, err
+	}
+	if missing != "" {
+		return shared.Fail(agentsv1alpha1.ReasonPermissionsPending, missing), written, nil
+	}
+	return shared.OK("the agent's ServiceAccount may use everything the agent names"), false, nil
+}
+
+// validate is the first problem with the spec on its own terms.
+func validate(spec *agentsv1alpha1.AgentSpec) shared.Verdict {
+	switch spec.Runtime.Type {
+	case agentsv1alpha1.RuntimeModel:
+		if spec.Runtime.Model == nil || strings.TrimSpace(spec.Runtime.Model.ModelRef.Name) == "" {
+			return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "spec.runtime.model.modelRef names no Model")
+		}
+	case agentsv1alpha1.RuntimeHarness:
+		if spec.Runtime.Harness == nil {
+			return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "spec.runtime.harness is required for a Harness runtime")
+		}
+		// A harness brings its own tools: a grant here would read as granted
+		// and do nothing.
+		if len(spec.Tools.Interactive.Connections)+len(spec.Tools.Background.Connections) > 0 {
+			return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "spec.tools grants tool connections, which a Harness runtime does not use: it brings its own tools")
+		}
+	default:
+		return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, fmt.Sprintf("spec.runtime.type %q is not Model or Harness", spec.Runtime.Type))
+	}
+	primaries := 0
+	for _, ch := range spec.Channels {
+		if ch.Primary {
+			primaries++
+		}
+	}
+	if primaries > 1 {
+		return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, fmt.Sprintf("%d channels are marked primary; mark one", primaries))
+	}
+	return shared.OK("the spec is usable")
+}
+
+// identity is whether the ServiceAccount is recorded.
+func identity(agent *agentsv1alpha1.Agent) shared.Verdict {
+	if _, name := agent.ServiceAccount(); name != "" {
+		return shared.OK(fmt.Sprintf("the agent runs as ServiceAccount %s/%s", agentsv1alpha1.SecretNamespace, name))
+	}
+	return shared.Fail(agentsv1alpha1.ReasonIdentityPending, "the agent's ServiceAccount is not created yet")
+}
+
+// models checks every Model the Agent names: there, Ready, a coding-harness
+// credential for a Harness runtime, and granted to the Agent's identity.
+func (r *Reconciler) models(ctx context.Context, c client.Client, agent *agentsv1alpha1.Agent) (shared.Verdict, error) {
+	names := agent.Spec.Models()
+	if len(names) == 0 {
+		return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "the agent names no Model"), nil
+	}
+	for _, name := range names {
+		var model aiv1alpha1.Model
+		err := c.Get(ctx, types.NamespacedName{Name: name}, &model)
+		if apierrors.IsNotFound(err) {
+			return shared.Fail(agentsv1alpha1.ReasonNotFound, fmt.Sprintf("Model %q is not there", name)), nil
+		}
+		if err != nil {
+			return shared.Verdict{}, err
+		}
+		if ready := apimeta.FindStatusCondition(model.Status.Conditions, aiv1alpha1.ConditionReady); ready == nil || ready.Status != metav1.ConditionTrue {
+			why := "it has not been checked yet"
+			if ready != nil {
+				why = ready.Message
+			}
+			return shared.Fail(agentsv1alpha1.ReasonModelNotReady, fmt.Sprintf("Model %q is not ready: %s", name, why)), nil
+		}
+		if agent.Spec.HarnessBacked() {
+			var provider aiv1alpha1.ModelProvider
+			if err := c.Get(ctx, types.NamespacedName{Name: model.Spec.ProviderRef.Name}, &provider); err != nil {
+				return shared.Verdict{}, client.IgnoreNotFound(err)
+			}
+			if !provider.Spec.Type.Harness() {
+				return shared.Fail(agentsv1alpha1.ReasonNotAHarnessCredential,
+					fmt.Sprintf("Model %q is served by a %s provider; a Harness runtime needs a claude-code or codex one", name, provider.Spec.Type)), nil
+			}
+		}
+	}
+	return shared.OK("every Model the agent names is ready"), nil
+}
+
+// toolConnections checks every ToolConnection the Agent names.
+func (r *Reconciler) toolConnections(ctx context.Context, c client.Client, agent *agentsv1alpha1.Agent) (shared.Verdict, error) {
+	names := agent.Spec.ToolConnections()
+	for _, name := range names {
+		var conn aiv1alpha1.ToolConnection
+		err := c.Get(ctx, types.NamespacedName{Name: name}, &conn)
+		if apierrors.IsNotFound(err) {
+			return shared.Fail(agentsv1alpha1.ReasonNotFound, fmt.Sprintf("ToolConnection %q is not there", name)), nil
+		}
+		if err != nil {
+			return shared.Verdict{}, err
+		}
+	}
+	if len(names) == 0 {
+		return shared.OK("the agent names no tool connection"), nil
+	}
+	return shared.OK("every ToolConnection the agent names is there"), nil
+}
+
+func resolveSkills(ctx context.Context, c client.Client, spec *agentsv1alpha1.AgentSpec) (shared.Verdict, error) {
+	for _, name := range skills(spec) {
+		var skill aiv1alpha1.Skill
+		err := c.Get(ctx, types.NamespacedName{Name: name}, &skill)
+		if apierrors.IsNotFound(err) {
+			return shared.Fail(agentsv1alpha1.ReasonNotFound, fmt.Sprintf("Skill %q is not there", name)), nil
+		}
+		if err != nil {
+			return shared.Verdict{}, err
+		}
+	}
+	return shared.OK("every Skill the agent names is there"), nil
+}
+
+// resolveChannels checks every Channel is there and is this Agent's to talk
+// on: an inbound message reaches exactly one Agent.
+func resolveChannels(ctx context.Context, c client.Client, agent *agentsv1alpha1.Agent) (shared.Verdict, error) {
+	names := channels(&agent.Spec)
+	if len(names) == 0 {
+		return shared.OK("the agent has no channel"), nil
+	}
+	var all agentsv1alpha1.AgentList
+	if err := c.List(ctx, &all); err != nil {
+		return shared.Verdict{}, err
+	}
+	for _, name := range names {
+		var ch agentsv1alpha1.Channel
+		err := c.Get(ctx, types.NamespacedName{Name: name}, &ch)
+		if apierrors.IsNotFound(err) {
+			return shared.Fail(agentsv1alpha1.ReasonNotFound, fmt.Sprintf("Channel %q is not there", name)), nil
+		}
+		if err != nil {
+			return shared.Verdict{}, err
+		}
+		if owner := shared.ChannelOwner(all.Items, name); owner != nil && owner.Name != agent.Name {
+			return shared.Fail(agentsv1alpha1.ReasonChannelConflict, fmt.Sprintf("agent %q already talks on Channel %q", owner.Name, name)), nil
+		}
+	}
+	return shared.OK("every Channel the agent names is its own"), nil
+}
+
+// backendReady is whether a harness Agent's edge is there and reports the
+// harness its Model logs in to (claude for claude-code, codex for codex)
+// ready in status.harnesses. A Model that is no harness credential is
+// ModelUsable's to report.
+func backendReady(ctx context.Context, c client.Client, spec *agentsv1alpha1.AgentSpec) (shared.Verdict, error) {
+	h := spec.Runtime.Harness
+	if h == nil {
+		return shared.OK("the agent runs on its Model"), nil
+	}
+	edge := &unstructured.Unstructured{}
+	edge.SetGroupVersionKind(LinuxServerGVK)
+	err := c.Get(ctx, types.NamespacedName{Name: h.EdgeRef.Name}, edge)
+	if apierrors.IsNotFound(err) {
+		return shared.Fail(agentsv1alpha1.ReasonNotFound, fmt.Sprintf("%s %q is not there", h.EdgeRef.Kind, h.EdgeRef.Name)), nil
+	}
+	if err != nil {
+		return shared.Verdict{}, err
+	}
+	want, err := harnessOf(ctx, c, h.ModelRef.Name)
+	if err != nil || want == "" {
+		return shared.OK(fmt.Sprintf("the agent runs on %s %q", h.EdgeRef.Kind, h.EdgeRef.Name)), err
+	}
+	harnesses, _, _ := unstructured.NestedSlice(edge.Object, "status", "harnesses")
+	for _, raw := range harnesses {
+		reported, _ := raw.(map[string]any)
+		if name, _ := reported["name"].(string); name != want {
+			continue
+		}
+		if ready, _ := reported["ready"].(bool); ready {
+			return shared.OK(fmt.Sprintf("the agent runs on %s %q, whose %s harness is ready", h.EdgeRef.Kind, h.EdgeRef.Name, want)), nil
+		}
+	}
+	return shared.Fail(agentsv1alpha1.ReasonHarnessNotReady,
+		fmt.Sprintf("%s %q does not report the %s harness ready (status.harnesses): enable it on the machine and check its runner", h.EdgeRef.Kind, h.EdgeRef.Name, want)), nil
+}
+
+// harnessOf is the harness a Model's credential is for: "claude", "codex",
+// or "" for a Model that is not there or is no harness credential.
+func harnessOf(ctx context.Context, c client.Reader, model string) (string, error) {
+	var m aiv1alpha1.Model
+	if err := c.Get(ctx, types.NamespacedName{Name: model}, &m); err != nil {
+		return "", client.IgnoreNotFound(err)
+	}
+	var provider aiv1alpha1.ModelProvider
+	if err := c.Get(ctx, types.NamespacedName{Name: m.Spec.ProviderRef.Name}, &provider); err != nil {
+		return "", client.IgnoreNotFound(err)
+	}
+	switch provider.Spec.Type {
+	case aiv1alpha1.ModelProviderClaudeCode:
+		return "claude", nil
+	case aiv1alpha1.ModelProviderCodex:
+		return "codex", nil
+	}
+	return "", nil
+}
+
+// equalStatus reports whether writing b over a changes nothing.
+func equalStatus(a, b *agentsv1alpha1.AgentStatus) bool {
+	if a.ObservedGeneration != b.ObservedGeneration || len(a.Conditions) != len(b.Conditions) {
+		return false
+	}
+	for _, x := range b.Conditions {
+		y := apimeta.FindStatusCondition(a.Conditions, x.Type)
+		if y == nil || x.Status != y.Status || x.Reason != y.Reason || x.Message != y.Message || x.ObservedGeneration != y.ObservedGeneration {
+			return false
+		}
+	}
+	return true
+}

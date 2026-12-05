@@ -1,0 +1,111 @@
+import { describe, expect, it } from 'vitest'
+import type { ChatMessage, Turn } from '../types'
+import { emptyChatState } from './reducer'
+import { authorLabel, canContinue, draftKey, draftReceipts, mergeOptimistic, readChatDraft, replyText, sendableContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft } from './view'
+
+const user = (id: string, turnID?: string, steer = false): ChatMessage => ({ id, role: 'user', content: id, turnID, steer, tools: [] })
+const turn = (status: Turn['status'], extra: Partial<Turn> = {}): Turn => ({ id: 't', sessionID: 's', actor: 'a', status, createdAt: 'x', ...extra })
+
+describe('optimistic messages', () => {
+  it('shows a sent message until its turn\'s opening message arrives', () => {
+    const pending = [{ id: 'o1', content: 'hi', createdAt: 'now' }, { id: 'o2', content: 'again', createdAt: 'now', turnID: 't2' }]
+    expect(mergeOptimistic([user('a', 't1')], pending).map(m => m.id)).toEqual(['a', 'o1', 'o2'])
+    expect(mergeOptimistic([user('a', 't1'), user('b', 't2')], pending).map(m => m.id)).toEqual(['a', 'b', 'o1'])
+    // A steering message of the same turn does not count as delivered.
+    expect(settledOptimistic([user('s', 't2', true)], pending).map(m => m.id)).toEqual(['o1', 'o2'])
+    expect(settledOptimistic([user('b', 't2')], pending).map(m => m.id)).toEqual(['o1'])
+  })
+})
+
+describe('sessionLoaded', () => {
+  it('waits for the journal to reach the listed sequence', () => {
+    const state = emptyChatState('s')
+    expect(sessionLoaded(null, { eventSeq: 1 }, true)).toBe(false)
+    expect(sessionLoaded(state, { eventSeq: 5 }, true)).toBe(false)
+    state.lastSeq = 5
+    expect(sessionLoaded(state, { eventSeq: 5 }, false)).toBe(true)
+    expect(sessionLoaded(emptyChatState('s'), { eventSeq: 0 }, true)).toBe(true)
+    expect(sessionLoaded(emptyChatState('s'), undefined, false)).toBe(false)
+    expect(sessionLoaded(emptyChatState('s'), undefined, true)).toBe(true)
+  })
+})
+
+describe('workingLabel', () => {
+  it('names what the active turn is doing', () => {
+    expect(workingLabel(undefined)).toBe('')
+    expect(workingLabel(turn('completed'))).toBe('')
+    expect(workingLabel(turn('running'))).toBe('Running')
+    expect(workingLabel(turn('queued'), { reconnecting: true })).toBe('Reconnecting')
+    expect(workingLabel(turn('running', { cancelRequested: true }))).toBe('Stopping…')
+    expect(workingLabel(turn('waiting'))).toBe('Waiting for approval')
+    expect(workingLabel(turn('waiting'), { waitingOn: 'question' })).toBe('Waiting for your answer')
+  })
+
+  it('offers continue after a stopped or failed turn only', () => {
+    expect(canContinue(turn('interrupted'), undefined)).toBe(true)
+    expect(canContinue(turn('failed'), undefined)).toBe(true)
+    expect(canContinue(turn('completed'), undefined)).toBe(false)
+    expect(canContinue(turn('interrupted'), turn('running'))).toBe(false)
+  })
+})
+
+describe('replies and authors', () => {
+  it('sends one answer as text and several as JSON', () => {
+    expect(replyText('main')).toBe('main')
+    expect(replyText({ a: 'main', b: null })).toBe('{"a":"main","b":null}')
+    expect(replyText(undefined)).toBe('')
+  })
+
+  it('names the signed-in user by email and others by user name', () => {
+    const me = { id: 'u1', email: 'admin@example.com' }
+    expect(authorLabel('oidc:admin@example.com', me)).toBe('admin@example.com')
+    expect(authorLabel('u1', me)).toBe('admin@example.com')
+    expect(authorLabel('railgrid:bob', me)).toBe('bob')
+    expect(authorLabel('', me)).toBe('admin@example.com')
+  })
+})
+
+const receipt = { id: 'att-1', filename: 'notes.md', contentType: 'text/markdown', sizeBytes: 12, sha256: 'abc', createdAt: '2026-12-05T10:00:00Z' }
+
+describe('drafts', () => {
+  it('keeps a draft per workspace, user, agent and session', () => {
+    const map = new Map<string, string>()
+    const storage = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => { map.set(k, v) }, removeItem: (k: string) => { map.delete(k) } }
+    const key = draftKey('c', 'u', 'helper', 's1')
+    expect(key).not.toBe(draftKey('c', 'u', 'helper', ''))
+    expect(draftKey('', 'u', 'helper', 's1')).toBe('')
+    writeChatDraft(key, { content: 'half a thought', contentParts: [] }, storage)
+    expect(readChatDraft(key, storage)).toEqual({ content: 'half a thought', contentParts: [] })
+    writeChatDraft(key, { content: '   ', contentParts: [] }, storage)
+    expect(map.size).toBe(0)
+  })
+
+  it('keeps attachment receipts and drops what a v2 message cannot carry', () => {
+    const map = new Map<string, string>()
+    const storage = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => { map.set(k, v) }, removeItem: (k: string) => { map.delete(k) } }
+    const key = draftKey('c', 'u', 'helper', 's1')
+    writeChatDraft(key, { content: '', contentParts: [{ type: 'skill', skillID: 'x' }, { type: 'attachment', attachment: receipt }] }, storage)
+    const draft = readChatDraft(key, storage)
+    expect(draft.contentParts).toEqual([{ type: 'attachment', attachment: receipt }])
+    expect(draftReceipts(draft.contentParts)).toEqual([receipt])
+    map.set(key, '{"content":1,"contentParts":[{"type":"attachment","attachment":{"id":"x"}}]}')
+    expect(readChatDraft(key, storage)).toEqual({ content: '', contentParts: [] })
+    map.set(key, 'not json')
+    expect(readChatDraft(key, storage)).toEqual({ content: '', contentParts: [] })
+  })
+})
+
+describe('sendableContent', () => {
+  it('sends the text, or names the files of a message without any', () => {
+    expect(sendableContent('  hi  ', [receipt])).toBe('hi')
+    expect(sendableContent('', [receipt, { ...receipt, id: 'b', filename: 'b.png' }])).toBe('Attached: notes.md, b.png')
+    expect(sendableContent(' ', [])).toBe('')
+  })
+})
+
+describe('optimistic messages', () => {
+  it('show the files they carry until the journal has them', () => {
+    const merged = mergeOptimistic([], [{ id: 'u-1', content: 'see', createdAt: '', attachments: ['att-1'] }])
+    expect(merged[0].attachments).toEqual(['att-1'])
+  })
+})

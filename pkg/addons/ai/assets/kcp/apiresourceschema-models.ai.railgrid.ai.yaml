@@ -1,0 +1,215 @@
+apiVersion: apis.kcp.io/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: v261205-7f985ee35.models.ai.railgrid.ai
+spec:
+  group: ai.railgrid.ai
+  names:
+    categories:
+    - railgrid
+    kind: Model
+    listKind: ModelList
+    plural: models
+    singular: model
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.providerRef.name
+      name: Provider
+      type: string
+    - jsonPath: .spec.model
+      name: Model
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Default")].status
+      name: Default
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      description: |-
+        Model is one model of a ModelProvider: what an agent or an app selects, and
+        the unit of permission. Granting someone a Model is granting them that
+        model on that provider's key, without the key.
+      properties:
+        apiVersion:
+          description: |-
+            APIVersion defines the versioned schema of this representation of an object.
+            Servers should convert recognized schemas to the latest internal value, and
+            may reject unrecognized values.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+          type: string
+        kind:
+          description: |-
+            Kind is a string value representing the REST resource this object represents.
+            Servers may infer this from the endpoint the client submits requests to.
+            Cannot be updated.
+            In CamelCase.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+          type: string
+        metadata:
+          type: object
+        spec:
+          description: ModelSpec is the provider and the model id sent to it.
+          properties:
+            contextWindow:
+              description: |-
+                ContextWindow is how many tokens the model reads at once. Unset is
+                unknown.
+              format: int64
+              minimum: 1
+              type: integer
+            default:
+              description: |-
+                Default makes this the workspace's model where nothing names one. Of
+                several Models marked default the oldest is honoured; each one's Default
+                condition says whether it is the one.
+              type: boolean
+            displayName:
+              description: DisplayName is how the model is shown. Empty shows the
+                name.
+              maxLength: 128
+              type: string
+            maxOutputTokens:
+              description: |-
+                MaxOutputTokens is the most tokens the model writes in one answer.
+                Unset is unknown.
+              format: int64
+              minimum: 1
+              type: integer
+            model:
+              description: Model is the id sent to the provider, e.g. gpt-5.
+              maxLength: 253
+              minLength: 1
+              type: string
+            price:
+              description: |-
+                Price is what the model costs. Unset is unknown: there is no catalog
+                to fall back to.
+              properties:
+                inputPerMillion:
+                  description: InputPerMillion is the price of a million tokens read.
+                  maxLength: 32
+                  pattern: ^[0-9]+(\.[0-9]+)?$
+                  type: string
+                outputPerMillion:
+                  description: OutputPerMillion is the price of a million tokens written.
+                  maxLength: 32
+                  pattern: ^[0-9]+(\.[0-9]+)?$
+                  type: string
+              type: object
+            providerRef:
+              description: ProviderRef names the ModelProvider serving the model.
+              properties:
+                name:
+                  description: Name is the object's name.
+                  maxLength: 253
+                  minLength: 1
+                  type: string
+              required:
+              - name
+              type: object
+            reasoningEffort:
+              description: |-
+                ReasoningEffort is sent with every request, e.g. low, medium or high.
+                Empty is the provider's default. What a model accepts is the model's.
+              maxLength: 32
+              pattern: ^$|^[a-z][a-z0-9_-]*$
+              type: string
+            wire:
+              description: |-
+                Wire is how the model is called: chat (Chat Completions, or the
+                provider's native messages API) or responses (OpenAI's Responses API).
+                Empty is the provider type's: responses for openai, chat for the rest.
+                Meaningless for a coding-harness credential.
+              enum:
+              - chat
+              - responses
+              type: string
+          required:
+          - model
+          - providerRef
+          type: object
+        status:
+          description: ModelStatus is what the reconciler last observed.
+          properties:
+            conditions:
+              description: |-
+                Conditions carries Ready (the provider is there and Ready, and serves
+                the model id) and, for a Model marked default, Default (whether it is
+                the workspace's default, and if not, which one is).
+              items:
+                description: Condition contains details for one aspect of the current
+                  state of this API Resource.
+                properties:
+                  lastTransitionTime:
+                    description: |-
+                      lastTransitionTime is the last time the condition transitioned from one status to another.
+                      This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                    format: date-time
+                    type: string
+                  message:
+                    description: |-
+                      message is a human readable message indicating details about the transition.
+                      This may be an empty string.
+                    maxLength: 32768
+                    type: string
+                  observedGeneration:
+                    description: |-
+                      observedGeneration represents the .metadata.generation that the condition was set based upon.
+                      For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                      with respect to the current state of the instance.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  reason:
+                    description: |-
+                      reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                      Producers of specific condition types may define expected values and meanings for this field,
+                      and whether the values are considered a guaranteed API.
+                      The value should be a CamelCase string.
+                      This field may not be empty.
+                    maxLength: 1024
+                    minLength: 1
+                    pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                    type: string
+                  status:
+                    description: status of the condition, one of True, False, Unknown.
+                    enum:
+                    - "True"
+                    - "False"
+                    - Unknown
+                    type: string
+                  type:
+                    description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                    maxLength: 316
+                    pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                    type: string
+                required:
+                - lastTransitionTime
+                - message
+                - reason
+                - status
+                - type
+                type: object
+              type: array
+              x-kubernetes-list-map-keys:
+              - type
+              x-kubernetes-list-type: map
+            observedGeneration:
+              description: ObservedGeneration is the generation the status was computed
+                from.
+              format: int64
+              type: integer
+          type: object
+      required:
+      - spec
+      type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

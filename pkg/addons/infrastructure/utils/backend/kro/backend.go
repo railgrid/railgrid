@@ -201,6 +201,13 @@ func accessGateTokens() map[string]string {
 	}
 }
 
+// PrivateAccessConfigured reports whether the access gate this backend
+// renders can serve private access: it needs a hub URL to sign a browser in
+// at (RAILGRID_ACCESS_HUB_URL, else RAILGRID_HUB_URL), and exits without one.
+func PrivateAccessConfigured() bool {
+	return accessGateTokens()[hubURLToken] != ""
+}
+
 func canonicalHubURL(raw string) string {
 	if normalized, err := huborigin.Normalize(raw); err == nil {
 		return normalized

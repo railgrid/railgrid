@@ -1,0 +1,44 @@
+# syntax=docker/dockerfile:1
+#
+# The ai add-on: one binary, `init` and `serve`. The APIExport and schemas
+# `init` installs and the micro-frontend the console loads are embedded in it,
+# so the image carries nothing else.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS portal
+# The same layout as the repository: the micro-frontend is built from the
+# console's UI kit, which it imports by relative path.
+WORKDIR /workspace/pkg/addons/ai/portal
+COPY pkg/addons/ai/portal/package.json pkg/addons/ai/portal/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY portal/src/portalkit/ /workspace/portal/src/portalkit/
+COPY portal/src/addons/ /workspace/portal/src/addons/
+COPY portal/src/lib/constants.ts /workspace/portal/src/lib/constants.ts
+COPY pkg/addons/ai/portal/ ./
+RUN npm run build
+
+FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
+
+ARG TARGETARCH
+ARG TARGETOS=linux
+# GODEBUG for the go commands that fetch modules (CI: http2client=0);
+# hack/go-retry.sh applies it to those commands only and retries them.
+ARG GO_BUILD_GODEBUG
+
+WORKDIR /workspace
+COPY --chmod=0755 hack/go-retry.sh /usr/local/bin/go-retry
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go-retry go mod download
+
+COPY apis/ apis/
+COPY pkg/ pkg/
+COPY --from=portal /workspace/pkg/addons/ai/portal/dist/ pkg/addons/ai/portal/dist/
+
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go-retry go build \
+    -trimpath -ldflags="-s -w" -o /railgrid-ai ./pkg/addons/ai/
+
+FROM gcr.io/distroless/static:nonroot
+COPY --from=builder /railgrid-ai /railgrid-ai
+EXPOSE 8085
+ENV PORT=8085
+USER nonroot:nonroot
+ENTRYPOINT ["/railgrid-ai"]

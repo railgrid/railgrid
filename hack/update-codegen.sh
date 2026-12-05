@@ -116,9 +116,12 @@ echo "Generating OpenAPI definitions with openapi-gen..."
 
 # 6. The add-ons (pkg/addons/<name>). Each one's API is generated the same
 #    way, into the files its binary embeds and `init` applies.
-for ADDON in edges code infrastructure; do
+for ADDON in edges code infrastructure ai apps agents; do
     echo "Generating the ${ADDON} add-on API..."
     DIR="${REPO_ROOT}/pkg/addons/${ADDON}"
+    # The API group is the one the add-on's types declare: not always
+    # <add-on>.railgrid.ai (apps is apps.ai.railgrid.ai).
+    GROUP="$(sed -n 's|^// +groupName=||p' "${DIR}/apis/v1alpha1/doc.go")"
     CRDS="$(mktemp -d)"
     (
         cd "${REPO_ROOT}"
@@ -129,8 +132,8 @@ for ADDON in edges code infrastructure; do
     # EndpointSlice is not exported: it stays a CRD, installed into the add-on's
     # own workspace.
     mkdir -p "${DIR}/assets/crds" "${DIR}/assets/kcp"
-    mv "${CRDS}/${ADDON}.railgrid.ai_endpointslices.yaml" \
-        "${DIR}/assets/crds/endpointslices.${ADDON}.railgrid.ai.yaml"
+    mv "${CRDS}/${GROUP}_endpointslices.yaml" \
+        "${DIR}/assets/crds/endpointslices.${GROUP}.yaml"
     # Templates are the infrastructure catalog: a kind of the add-on's own
     # workspace, which the export serves to bound workspaces from kcp's cache.
     # Its CRD is installed there, and its schema is what the export names.
@@ -146,7 +149,7 @@ for ADDON in edges code infrastructure; do
     # apigen writes an APIExport for the group. The add-on's own is
     # apiexport.yaml, hand-written because it also carries the permission
     # claims and the verbs; it takes only the schema names from here.
-    rm -f "${DIR}/assets/kcp/apiexport-${ADDON}.railgrid.ai.yaml"
+    rm -f "${DIR}/assets/kcp/apiexport-${GROUP}.yaml"
     for schema in "${DIR}"/assets/kcp/apiresourceschema-*.yaml; do
         name="$(grep -m1 '^  name: v[0-9]' "${schema}" | awk '{print $2}')"
         suffix="${name#*.}"

@@ -1,0 +1,171 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package projects serves the verbs that make a project and keep its
+// source: creating one from a Template, its Repository, and its working
+// copy and the files in it.
+//
+//	studios/{studio}    create-project, create-project-stream, create-readiness,
+//	                    development-templates, import-repositories
+//	projects/{project}  view, checkpoints, set-template, set-repository,
+//	                    scaffold, files, files-content, files-raw,
+//	                    files-upload, hydrate-workspace, restore-workspace
+//
+// They are App Studio's, carried over with their names, methods and shapes
+// (the verbs package is the wire). Each acts as the add-on in the workspace
+// the request is for: the Project, the Template it runs, the Repository its
+// source is in. The working copy is this replica's files under
+// Options.Files, with its ledger on the Project's status
+// (utils/projectledger): a write marks paths uncommitted there, and the
+// Project reconciler commits them (controllers/project/commit.go).
+package projects
+
+import (
+	"context"
+
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/scaffold"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/codecommit"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/projectledger"
+	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/thumbnail"
+	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
+	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
+)
+
+// Options configures the verbs.
+type Options struct {
+	// Files is the working copy of every project this replica serves. Nil
+	// answers the working-copy verbs 503, and creation seeds no scaffold.
+	Files *workspace.FileStore
+	// Fetch fetches a Template's scaffold; nil is scaffold.Fetch.
+	Fetch func(ctx context.Context, repository, ref string) ([]workspace.File, error)
+	// Checkout reads a Repository's tree through the code add-on's checkout
+	// verb; nil calls it on the workspace's client config (utils/codecommit).
+	Checkout func(ctx context.Context, call verbs.Call, req codecommit.CheckoutRequest) (codecommit.Checkout, error)
+	// AfterSourceChange is told about every change to a project's working
+	// copy, after it is recorded: the development sandbox syncs it. Nil
+	// tells no one.
+	AfterSourceChange func(ctx context.Context, call verbs.Call, project *appsv1alpha1.Project)
+	// Thumbnails reports a project's thumbnail in its view, and keeps it
+	// current. Nil reports none.
+	Thumbnails *thumbnail.Server
+}
+
+// Server answers the verbs.
+type Server struct {
+	opts Options
+}
+
+// New builds the server.
+func New(opts Options) *Server {
+	if opts.Fetch == nil {
+		opts.Fetch = scaffold.Fetch
+	}
+	if opts.Checkout == nil {
+		opts.Checkout = checkout
+	}
+	return &Server{opts: opts}
+}
+
+// Verbs is every verb this package serves, by resource.
+func Verbs() map[string][]string {
+	return New(Options{}).Table().Verbs()
+}
+
+// Table is the verbs and their handlers.
+func (s *Server) Table() verbs.Table {
+	return verbs.Table{
+		verbs.StudiosResource: {
+			"create-project":        verbs.Post(s.createProject),
+			"create-project-stream": verbs.Post(s.createProjectStream),
+			"create-readiness":      verbs.Get(s.createReadiness),
+			"development-templates": verbs.Get(s.developmentTemplates),
+			"import-repositories":   verbs.Get(s.importRepositories),
+		},
+		verbs.ProjectsResource: {
+			"view":           verbs.Get(s.view),
+			"checkpoints":    verbs.Get(s.checkpoints),
+			"set-template":   verbs.Post(s.setTemplate),
+			"set-repository": verbs.Post(s.setRepository),
+			"scaffold":       verbs.Post(s.reseedScaffold),
+			"files":          verbs.Get(s.listFiles),
+			"files-content": verbs.Route{
+				"GET":    s.readFile,
+				"PUT":    s.writeFile,
+				"DELETE": s.deleteFile,
+			},
+			"files-raw":         verbs.Get(s.readFileRaw),
+			"files-upload":      verbs.Post(s.uploadFiles),
+			"hydrate-workspace": verbs.Post(s.hydrateWorkspace),
+			"restore-workspace": verbs.Post(s.restoreWorkspace),
+		},
+	}
+}
+
+// scopeOf is the working copy of p in the workspace the call is for.
+func scopeOf(call verbs.Call, p *appsv1alpha1.Project) workspace.Scope {
+	return workspace.Scope{Cluster: call.Cluster, ProjectName: p.Name, ProjectUID: string(p.UID)}
+}
+
+// withLedger carries the working copy's ledger, on the Project's status, on
+// ctx: every ledger write the store makes goes there, as the add-on.
+func withLedger(ctx context.Context, c client.Client) context.Context {
+	return workspace.ContextWithLedger(ctx, projectledger.FromControllerClient(c))
+}
+
+// requireFiles is the working copy store, or the verb's 503.
+func (s *Server) requireFiles() (*workspace.FileStore, *verbs.Error) {
+	if s.opts.Files == nil {
+		return nil, unavailable("project workspace store is not configured")
+	}
+	return s.opts.Files, nil
+}
+
+// sourceChanged is the bookkeeping after a write to a project's working copy.
+func (s *Server) sourceChanged(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) {
+	if s.opts.AfterSourceChange != nil {
+		s.opts.AfterSourceChange(ctx, call, p)
+	}
+}
+
+// configs addresses one call's workspace for utils/codecommit.
+type configs struct{ call verbs.Call }
+
+// checkout reads a tree through the code add-on's checkout verb, as the
+// add-on, on the call's workspace.
+func checkout(ctx context.Context, call verbs.Call, req codecommit.CheckoutRequest) (codecommit.Checkout, error) {
+	return (&codecommit.Client{Configs: configs{call: call}}).Checkout(ctx, req)
+}
+
+// The errors the verbs answer with, by App Studio's reasons.
+
+func notFound(format string, args ...any) *verbs.Error {
+	return verbs.Errorf(404, "NotFound", format, args...)
+}
+
+func conflict(format string, args ...any) *verbs.Error {
+	return verbs.Errorf(409, "Conflict", format, args...)
+}
+
+func unavailable(format string, args ...any) *verbs.Error {
+	return verbs.Errorf(503, "ServiceUnavailable", format, args...)
+}
+
+func badGateway(format string, args ...any) *verbs.Error {
+	return verbs.Errorf(502, "BadGateway", format, args...)
+}

@@ -1,0 +1,191 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// ModelProviderType says what a ModelProvider is and how it is called.
+//
+// There are two families, and they are not variants of each other:
+//
+//   - API endpoints: openai-compatible (anything serving OpenAI's API and
+//     GET /models), openai, anthropic and google. A base URL and an API key;
+//     the add-on asks the endpoint which models it serves.
+//   - Coding-harness credentials: claude-code and codex. A subscription login
+//     a coding harness on an edge machine runs as. There is no endpoint to
+//     ask, so the add-on checks only that the Secret holds one in the right
+//     shape.
+//
+// +kubebuilder:validation:Enum=openai-compatible;openai;anthropic;google;claude-code;codex
+type ModelProviderType string
+
+const (
+	ModelProviderOpenAICompatible ModelProviderType = "openai-compatible"
+	ModelProviderOpenAI           ModelProviderType = "openai"
+	ModelProviderAnthropic        ModelProviderType = "anthropic"
+	ModelProviderGoogle           ModelProviderType = "google"
+	// ModelProviderClaudeCode is a Claude Code login: the Secret entry
+	// oauthToken (a `claude setup-token` value, the default) or apiKey (an
+	// Anthropic API key). Which entry it is says how the harness is given it.
+	ModelProviderClaudeCode ModelProviderType = "claude-code"
+	// ModelProviderCodex is a Codex login: the Secret entry auth.json, Codex's
+	// login session file.
+	ModelProviderCodex ModelProviderType = "codex"
+)
+
+// Secret entries a ModelProvider reads when spec.secretRef.key is empty.
+const (
+	// SecretKeyAPIKey is an API endpoint's key, and Claude Code's API key.
+	SecretKeyAPIKey = "apiKey"
+	// SecretKeyOAuthToken is a Claude Code subscription token.
+	SecretKeyOAuthToken = "oauthToken"
+	// SecretKeyCodexAuth is a Codex login session file.
+	SecretKeyCodexAuth = "auth.json"
+)
+
+// Harness reports whether t is a coding-harness credential rather than an
+// API endpoint.
+func (t ModelProviderType) Harness() bool {
+	return t == ModelProviderClaudeCode || t == ModelProviderCodex
+}
+
+// DefaultBaseURL is where a type is served when spec.baseURL is empty, or ""
+// for a type that has no default (openai-compatible) or no endpoint at all
+// (the harness credentials).
+func (t ModelProviderType) DefaultBaseURL() string {
+	switch t {
+	case ModelProviderOpenAI:
+		return "https://api.openai.com/v1"
+	case ModelProviderAnthropic:
+		return "https://api.anthropic.com/v1"
+	case ModelProviderGoogle:
+		return "https://generativelanguage.googleapis.com"
+	}
+	return ""
+}
+
+// ModelProvider is where models are served and with what key: an endpoint and
+// a Secret, or a coding harness's login. Models name one, and the key never
+// leaves the Secret: the object is safe to list and show, and its status says
+// whether the pair works and which models it serves.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:scope=Cluster,categories=railgrid,shortName=mprov
+// +kubebuilder:printcolumn:name="Type",type=string,JSONPath=`.spec.type`
+// +kubebuilder:printcolumn:name="Base URL",type=string,JSONPath=`.spec.baseURL`
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+type ModelProvider struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   ModelProviderSpec   `json:"spec"`
+	Status ModelProviderStatus `json:"status,omitempty"`
+}
+
+// ModelProviderSpec is the endpoint and the credential.
+//
+// +kubebuilder:validation:XValidation:rule="self.type != 'openai-compatible' || (has(self.baseURL) && size(self.baseURL) > 0)",message="spec.baseURL is required for an openai-compatible provider"
+// +kubebuilder:validation:XValidation:rule="!(self.type in ['claude-code', 'codex']) || !has(self.baseURL) || size(self.baseURL) == 0",message="a coding-harness credential has no baseURL"
+// +kubebuilder:validation:XValidation:rule="self.type != 'claude-code' || !has(self.secretRef.key) || self.secretRef.key in ['oauthToken', 'apiKey']",message="a claude-code credential is the Secret entry oauthToken or apiKey"
+// +kubebuilder:validation:XValidation:rule="self.type != 'codex' || !has(self.secretRef.key) || self.secretRef.key == 'auth.json'",message="a codex credential is the Secret entry auth.json"
+type ModelProviderSpec struct {
+	// Type says what the provider is and how it is called.
+	// +required
+	Type ModelProviderType `json:"type"`
+
+	// BaseURL is the API root, e.g. https://api.openai.com/v1. Empty is the
+	// type's own endpoint; an openai-compatible provider has none and needs
+	// one, a coding-harness credential has none at all.
+	// +optional
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^(https?://[^\s]+)?$`
+	BaseURL string `json:"baseURL,omitempty"`
+
+	// SecretRef is the Secret entry holding the credential. The key defaults
+	// to apiKey, oauthToken for claude-code and auth.json for codex.
+	// +required
+	SecretRef SecretKeyRef `json:"secretRef"`
+}
+
+// SecretKey is the Secret entry the credential is read from.
+func (s ModelProviderSpec) SecretKey() string {
+	if s.SecretRef.Key != "" {
+		return s.SecretRef.Key
+	}
+	switch s.Type {
+	case ModelProviderClaudeCode:
+		return SecretKeyOAuthToken
+	case ModelProviderCodex:
+		return SecretKeyCodexAuth
+	}
+	return SecretKeyAPIKey
+}
+
+// Endpoint is the API root the provider is called at: spec.baseURL, else the
+// type's default. "" for a coding-harness credential.
+func (s ModelProviderSpec) Endpoint() string {
+	if s.Type.Harness() {
+		return ""
+	}
+	if s.BaseURL != "" {
+		return s.BaseURL
+	}
+	return s.Type.DefaultBaseURL()
+}
+
+// ModelProviderStatus is what the reconciler last observed.
+type ModelProviderStatus struct {
+	// ObservedGeneration is the generation the status was computed from.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Models are the model ids the provider served at the last successful
+	// probe, sorted. A coding harness cannot be asked; for claude-code these
+	// are the aliases it accepts. An endpoint that serves more than the bound
+	// is cut off there.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=500
+	// +kubebuilder:validation:items:MaxLength=253
+	Models []string `json:"models,omitempty"`
+
+	// LastProbeTime is when the provider was last asked.
+	// +optional
+	LastProbeTime *metav1.Time `json:"lastProbeTime,omitempty"`
+
+	// Conditions carries Ready: the Secret resolves and the provider answered
+	// with it. A failure's message says what to fix; it never carries the key
+	// or what the provider answered.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// ModelProviderList is a list of ModelProviders.
+//
+// +kubebuilder:object:root=true
+type ModelProviderList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []ModelProvider `json:"items"`
+}

@@ -49,6 +49,11 @@ const canBind = computed(() => tenant.activeWorkspace?.role === 'admin')
 const canCreate = computed(() => tenant.activeOrg?.role === 'admin' ||
   (tenant.activeOrg?.workspaceCreation === 'members' && tenant.activeWorkspace?.role === 'admin'))
 
+// requiredNames is how the catalog names the add-ons addon requires.
+function requiredNames(addon: AddonRow): string {
+  return addon.requires.map(name => addons.value.find(a => a.name === name)?.displayName || name).join(', ')
+}
+
 function load() {
   return store.load(props.orgUUID, props.workspaceUUID)
 }
@@ -144,6 +149,7 @@ watch(() => [props.orgUUID, props.workspaceUUID], () => void load(), { immediate
           <span v-if="addon.bound" class="k-badge k-badge--success k-badge--label shrink-0">bound</span>
         </div>
         <p v-if="addon.description" class="break-words text-[12px] text-text-secondary">{{ addon.description }}</p>
+        <p v-if="addon.requires.length" class="break-words text-[12px] text-text-muted">Requires {{ requiredNames(addon) }}</p>
         <div class="mt-auto flex flex-wrap items-center justify-between gap-2">
           <a
             v-if="addon.docsURL"

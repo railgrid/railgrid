@@ -1,0 +1,289 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
+	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
+)
+
+// fake is an OpenAI-shaped server that answers each request with the next
+// scripted reply and records what it was sent.
+type fake struct {
+	t       *testing.T
+	replies []func(w http.ResponseWriter)
+	calls   atomic.Int32
+	bodies  []map[string]any
+	paths   []string
+	headers []http.Header
+}
+
+func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "Bearer key" && r.Header.Get("x-api-key") != "key" {
+		f.t.Errorf("request without the key: %q", r.Header.Get("Authorization"))
+	}
+	f.headers = append(f.headers, r.Header.Clone())
+	var body map[string]any
+	data, _ := io.ReadAll(r.Body)
+	_ = json.Unmarshal(data, &body)
+	f.bodies = append(f.bodies, body)
+	f.paths = append(f.paths, r.URL.Path)
+	n := int(f.calls.Add(1)) - 1
+	if n >= len(f.replies) {
+		http.Error(w, "no more replies", http.StatusTeapot)
+		return
+	}
+	f.replies[n](w)
+}
+
+func sse(events ...string) func(w http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, e := range events {
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", e)
+			w.(http.Flusher).Flush()
+		}
+	}
+}
+
+func status(code int, body string) func(w http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_, _ = io.WriteString(w, body)
+	}
+}
+
+func settings(name, url string, wire aiv1alpha1.ModelWire) resolve.Settings {
+	return resolve.Settings{
+		Model: name, Provider: "p", Type: aiv1alpha1.ModelProviderOpenAICompatible, BaseURL: url,
+		ModelID: name + "-id", Wire: wire, APIKey: "key",
+		InputPerMillion: "2.50", OutputPerMillion: "10",
+	}
+}
+
+func serve(t *testing.T, f *fake) string {
+	f.t = t
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	return srv.URL + "/v1"
+}
+
+func request() Request {
+	return Request{
+		System:   []string{"be brief"},
+		Messages: []runtime.Message{{Role: runtime.RoleUser, Content: "hi"}},
+		Tools:    []ToolSpec{{Name: "look", Description: "look", Schema: json.RawMessage(`{"type":"object"}`)}},
+	}
+}
+
+func TestChatWire(t *testing.T) {
+	f := &fake{replies: []func(http.ResponseWriter){sse(
+		`{"choices":[{"delta":{"reasoning_content":"think"}}]}`,
+		`{"choices":[{"delta":{"content":"Hel"}}]}`,
+		`{"choices":[{"delta":{"content":"lo"}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"look","arguments":"{\"a\""}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":":1}"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"c2","function":{"name":"look","arguments":"{}"}}]}}]}`,
+		`{"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":200}}`,
+		`[DONE]`,
+	)}}
+	c, err := New([]resolve.Settings{settings("m", serve(t, f), aiv1alpha1.ModelWireChat)}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text, thought strings.Builder
+	resp, err := c.Stream(context.Background(), request(), func(d Delta) { text.WriteString(d.Text); thought.WriteString(d.Reasoning) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Content != "Hello" || text.String() != "Hello" || thought.String() != "think" || resp.Model != "m" {
+		t.Fatalf("response %+v, streamed %q / %q", resp, text.String(), thought.String())
+	}
+	want := []runtime.ToolCall{{ID: "c1", Name: "look", Arguments: `{"a":1}`}, {ID: "c2", Name: "look", Arguments: "{}"}}
+	if fmt.Sprint(resp.ToolCalls) != fmt.Sprint(want) {
+		t.Fatalf("tool calls %+v, want %+v", resp.ToolCalls, want)
+	}
+	// 1000 * 2.50 + 200 * 10 = 4500 micro-dollars.
+	if resp.Usage != (assistant.Usage{InputTokens: 1000, OutputTokens: 200, USDMicros: 4500, Completeness: assistant.UsageComplete, CostBasis: assistant.CostCatalogEstimate}) {
+		t.Fatalf("usage %+v", resp.Usage)
+	}
+	body := f.bodies[0]
+	messages := body["messages"].([]any)
+	if f.paths[0] != "/v1/chat/completions" || body["model"] != "m-id" || body["stream"] != true ||
+		messages[0].(map[string]any)["role"] != "system" || len(body["tools"].([]any)) != 1 {
+		t.Fatalf("request %s %v", f.paths[0], body)
+	}
+}
+
+func TestResponsesWire(t *testing.T) {
+	f := &fake{replies: []func(http.ResponseWriter){sse(
+		`{"type":"response.created"}`,
+		`{"type":"response.reasoning_summary_text.delta","delta":"plan"}`,
+		`{"type":"response.output_text.delta","delta":"Sure"}`,
+		`{"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"fc1","call_id":"call_1","name":"look"}}`,
+		`{"type":"response.function_call_arguments.delta","item_id":"fc1","delta":"{\"q\":"}`,
+		`{"type":"response.function_call_arguments.delta","item_id":"fc1","delta":"\"x\"}"}`,
+		`{"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","id":"fc1","call_id":"call_1","name":"look","arguments":"{\"q\":\"x\"}"}}`,
+		`{"type":"response.completed","response":{"usage":{"input_tokens":10,"output_tokens":5}}}`,
+	)}}
+	c, err := New([]resolve.Settings{settings("m", serve(t, f), aiv1alpha1.ModelWireResponses)}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := request()
+	req.Messages = append(req.Messages,
+		runtime.Message{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: "call_0", Name: "look", Arguments: "{}"}}},
+		runtime.Message{Role: runtime.RoleTool, ToolCallID: "call_0", Name: "look", Content: "seen"},
+	)
+	resp, err := c.Stream(context.Background(), req, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Content != "Sure" || resp.Reasoning != "plan" || len(resp.ToolCalls) != 1 ||
+		resp.ToolCalls[0] != (runtime.ToolCall{ID: "call_1", Name: "look", Arguments: `{"q":"x"}`}) || resp.Usage.InputTokens != 10 {
+		t.Fatalf("response %+v", resp)
+	}
+	body := f.bodies[0]
+	input := body["input"].([]any)
+	if f.paths[0] != "/v1/responses" || body["instructions"] != "be brief" || body["store"] != false || len(input) != 3 ||
+		input[1].(map[string]any)["type"] != "function_call" || input[2].(map[string]any)["type"] != "function_call_output" {
+		t.Fatalf("request %s %v", f.paths[0], body)
+	}
+}
+
+func TestFallbackBeforeFirstToken(t *testing.T) {
+	primary := &fake{replies: []func(http.ResponseWriter){
+		status(503, `{"error":{"message":"overloaded"}}`),
+		status(503, `{"error":{"message":"overloaded"}}`),
+	}}
+	secondary := &fake{replies: []func(http.ResponseWriter){sse(`{"choices":[{"delta":{"content":"ok"}}]}`, `[DONE]`)}}
+	c, err := New([]resolve.Settings{
+		settings("a", serve(t, primary), aiv1alpha1.ModelWireChat),
+		settings("b", serve(t, secondary), aiv1alpha1.ModelWireChat),
+	}, Options{MaxRetries: 1, Backoff: time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Stream(context.Background(), request(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Content != "ok" || resp.Model != "b" || primary.calls.Load() != 2 {
+		t.Fatalf("response %+v after %d primary calls", resp, primary.calls.Load())
+	}
+	if resp.Usage.Completeness != assistant.UsageUnavailable || resp.Usage.CostBasis != assistant.CostUnavailable {
+		t.Fatalf("unreported usage %+v", resp.Usage)
+	}
+}
+
+func TestNoFallbackAfterFirstToken(t *testing.T) {
+	primary := &fake{replies: []func(http.ResponseWriter){sse(`{"choices":[{"delta":{"content":"half"}}]}`)}}
+	secondary := &fake{}
+	c, err := New([]resolve.Settings{
+		settings("a", serve(t, primary), aiv1alpha1.ModelWireChat),
+		settings("b", serve(t, secondary), aiv1alpha1.ModelWireChat),
+	}, Options{Backoff: time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Stream(context.Background(), request(), nil)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || secondary.calls.Load() != 0 || primary.calls.Load() != 1 {
+		t.Fatalf("err %v, primary %d, secondary %d", err, primary.calls.Load(), secondary.calls.Load())
+	}
+}
+
+func TestRetryThenSucceed(t *testing.T) {
+	f := &fake{replies: []func(http.ResponseWriter){
+		status(429, `{"error":{"message":"slow down","code":"rate_limit_exceeded"}}`),
+		sse(`{"type":"error","code":"server_error","message":"boom"}`),
+		sse(`{"type":"response.output_text.delta","delta":"done"}`, `{"type":"response.completed","response":{}}`),
+	}}
+	c, err := New([]resolve.Settings{settings("m", serve(t, f), aiv1alpha1.ModelWireResponses)}, Options{Backoff: time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Stream(context.Background(), request(), nil)
+	if err != nil || resp.Content != "done" || f.calls.Load() != 3 {
+		t.Fatalf("response %+v err %v after %d calls", resp, err, f.calls.Load())
+	}
+}
+
+func TestOverflowIsNotRetriedOrFallenOver(t *testing.T) {
+	primary := &fake{replies: []func(http.ResponseWriter){
+		status(400, `{"error":{"message":"This model's maximum context length is 8192 tokens","code":"context_length_exceeded"}}`),
+	}}
+	secondary := &fake{}
+	c, err := New([]resolve.Settings{
+		settings("a", serve(t, primary), aiv1alpha1.ModelWireChat),
+		settings("b", serve(t, secondary), aiv1alpha1.ModelWireChat),
+	}, Options{Backoff: time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Stream(context.Background(), request(), nil)
+	var overflow *OverflowError
+	if !errors.As(err, &overflow) || primary.calls.Load() != 1 || secondary.calls.Load() != 0 {
+		t.Fatalf("err %v, primary %d, secondary %d", err, primary.calls.Load(), secondary.calls.Load())
+	}
+}
+
+func TestClassification(t *testing.T) {
+	for _, tc := range []struct {
+		err                 error
+		retryable, overflow bool
+	}{
+		{&APIError{Status: 429}, true, false},
+		{&APIError{Status: 500}, true, false},
+		{&APIError{Status: 401, Message: "bad key"}, false, false},
+		{&APIError{Status: 400, Message: "prompt is too long: 210000 tokens > 200000 maximum"}, false, true},
+		{&APIError{Status: 429, Message: "rate limit on tokens per minute"}, true, false},
+		{&APIError{Code: "context_length_exceeded"}, false, true},
+		{fmt.Errorf("gateway: %w", errors.New("input exceeds the context window of this model")), false, true},
+		{io.ErrUnexpectedEOF, true, false},
+		{context.Canceled, false, false},
+	} {
+		if got := Retryable(tc.err); got != tc.retryable {
+			t.Errorf("Retryable(%v) = %v", tc.err, got)
+		}
+		if got := IsContextOverflow(tc.err); got != tc.overflow {
+			t.Errorf("IsContextOverflow(%v) = %v", tc.err, got)
+		}
+	}
+}
+
+func TestHarnessCredentialRefused(t *testing.T) {
+	s := settings("m", "http://x", "")
+	s.Type = aiv1alpha1.ModelProviderClaudeCode
+	if _, err := New([]resolve.Settings{s}, Options{}); err == nil {
+		t.Fatal("a harness credential was accepted")
+	}
+}

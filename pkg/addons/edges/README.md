@@ -2,7 +2,9 @@
 
 Connects Kubernetes clusters and Linux servers to a workspace as **edges**. An
 agent on the edge dials out to this add-on and holds a reverse tunnel open;
-`kubectl`, SSH and the kube MCP tools reach the edge through it.
+`kubectl`, SSH and the kube MCP tools reach the edge through it, and so do
+the coding harnesses (Claude Code, Codex) a Linux server runs for other
+add-ons.
 
 It is an ordinary add-on: it lives in an add-on workspace, publishes one
 APIExport there, and reaches the workspaces that bind it only through kcp. The
@@ -18,14 +20,15 @@ The code is laid out by what each part is to kcp.
 | `apis/v1alpha1/` | the API: `KubernetesCluster`, `LinuxServer`, the verbs' request kinds, and `EndpointSlice` |
 | `assets/` | what `init` installs, embedded in the binary: the APIExport and the `Addon` (hand-written), the APIResourceSchemas and the `EndpointSlice` CRD (generated) |
 | `controllers/` | the reconcilers, one package each: `identity` (the ServiceAccount an edge's agent authenticates with), `lifecycle` (connectivity status); and the multicluster manager everything reaches workspaces through |
-| `virtual-workspaces/edges/` | what kcp forwards, one virtual workspace of the add-on's server: the verbs `k8s`, `proxy` and `agent-credential` on both kinds, `ssh` and `ssh-credentials` on a LinuxServer, and the workspace's `mcp` resource, the MCP endpoint with every edge's tools |
+| `virtual-workspaces/edges/` | what kcp forwards, one virtual workspace of the add-on's server: the verbs `k8s`, `proxy` and `agent-credential` on both kinds, `ssh`, `ssh-credentials` and `harness` on a LinuxServer, and the workspace's `mcp` resource, the MCP endpoint with every edge's tools |
 | `agents/` | the agent's two verbs: `agent-credential`, which hands a person the edge's credential, and `proxy`, the tunnel the agent holds open and the connections it opens back |
-| `agent/`, `cmd/agent/` | the agent: what runs on an edge, dials its edge's `proxy` verb through kcp and holds the tunnel open. Its own binary, `railgrid-agent` |
+| `agent/`, `cmd/agent/` | the agent: what runs on an edge, dials its edge's `proxy` verb through kcp and holds the tunnel open. Its own binary, `railgrid-agent`. On a server it also supervises the harness runners (`agent/harnessplane`, `agent/supervisor`) |
+| `runner/` | the coding-harness runner: `runner` is the runner/v1 protocol, `runner/server` the runner itself, `runner/harness` the Claude Code and Codex adapters, `runner/runnercli` its launch (`railgrid-agent runner`); `runner/client` and `runner/dispatch` are what a consumer add-on drives one with |
 | `cli/` | the add-on's part of the `railgrid` command line: `edges`, `ssh`, and the Kubernetes edges `railgrid use` points kubectl into |
 | `agentapi/` | what the agent and the add-on say to each other: the path, the headers, the bodies. All the two share |
 | `tunnel/` | the reverse tunnels: which this replica holds, which replica holds the rest, and the relay between replicas |
 | `portal/` | the micro-frontend: the add-on's pages in the console, built to one `main.js` and embedded in the binary |
-| `utils/` | everything SSH: client, host key verification, sessions and exec over a WebSocket (`ssh`); WebSocket origin checks (`wsutil`); a workspace for tests (`clustertest`) |
+| `utils/` | everything SSH: client, host key verification, sessions and exec over a WebSocket (`ssh`); WebSocket origin checks (`wsutil`); a workspace for tests (`clustertest`); symlink-safe writes (`safeio`) and the runner account (`localuser`) for the harness plane |
 | `../sdk/` | what any add-on needs: its server (`virtualworkspace`), its reach into the workspaces that bound it (`workspaces`), install, leader election |
 
 Everything that touches a workspace asks the multicluster manager for it
@@ -149,9 +152,11 @@ railgrid-agent --credential <the edge's agent credential>
   `authorized_keys` of the user it runs as. It also reports sshd's host key,
   which sessions are then verified against.
 - It reports its version on the edge (`status.agentVersion`).
+- **A Linux server's harnesses**: see [Coding harnesses](#coding-harnesses).
 
 Every flag has a `RAILGRID_AGENT_*` environment variable. `--state-dir`
-(default `~/.railgrid`) holds only the SSH key a server agent generates.
+(default `~/.railgrid`) holds the SSH key a server agent generates, the last
+`spec.harness` it saw, and the state of harness runners it runs as itself.
 
 ### Trying it locally
 
@@ -164,6 +169,10 @@ agent for it on this machine:
 | `edge-kubernetes` | `KubernetesCluster` `dev-kubernetes` | a kind cluster, `railgrid-edge` |
 | `edge-server` | `LinuxServer` `dev-server` | an sshd in a container, on `127.0.0.1:2222` (`railgrid` / `password`) |
 
+`dev-server`'s agent runs on this machine, so with the default `spec.harness`
+it offers the coding harnesses installed here (`claude`, `codex`), keeping
+their runners' state under `.kcp/runners/`.
+
 Without Tilt: `make dev-edge-create EDGE=server && make dev-edge-run EDGE=server`.
 `make dev-edge-down` removes the kind cluster and the container. Then, as
 yourself:
@@ -172,6 +181,100 @@ yourself:
 kubectl --server "$DEV_URL/clusters/<cluster>/apis/edges.railgrid.ai/v1alpha1/kubernetesclusters/dev-kubernetes/k8s" \
     --token <your token> get nodes
 ```
+
+## Coding harnesses
+
+A Linux server can run coding harnesses, Claude Code and Codex, for other
+add-ons: an agent's turn is dispatched to a **runner** on the machine, which
+launches the CLI in a workspace directory, streams its events back, parks on
+permission prompts and questions, and reports usage and the result. The
+protocol is runner/v1 (`runner/`).
+
+**What the machine offers** is the edge's `spec.harness`:
+
+```yaml
+spec:
+  harness:
+    mode: auto            # auto (default): every harness installed; none; explicit
+    enabled: [claude]     # with explicit only
+    permissionMode: acceptEdits   # or bypassPermissions: the machine's ceiling
+    allowedTools: ["Bash(git *)"] # pre-approved on this machine
+```
+
+The agent watches its edge and applies a change without a restart. Its
+`--harness` flag (`RAILGRID_AGENT_HARNESS`: `auto`, `none` or a list) only
+seeds what it runs before it has seen the edge; the edge wins.
+
+**The agent** runs one runner per harness the edge asks for and the machine
+has: itself again, as `railgrid-agent runner --harness <name>`, on a loopback
+port with a bearer it generates, restarted when it fails. It looks for the CLI
+on its `PATH` and in the usual install directories. Run as root, it runs the
+runners as `--runner-user` (`RAILGRID_AGENT_RUNNER_USER`), creating
+`railgrid-runner` when none is named; otherwise as itself. A runner's state,
+and the workspace directories and clones its turns run in, are kept under
+`<state-dir>/runners/<edge>/<harness>` (as root, under the runner account's
+`~/.railgrid/runner/`); switching a harness off stops the runner and keeps
+them. No harness credential is kept on the machine: each turn brings its own.
+
+The agent reports every harness it knows in `status.harnesses` (detected,
+enabled, ready, version, and why not), and sums them up in the `HarnessReady`
+condition.
+
+**The verb** reaches one harness's runner through the tunnel:
+
+```
+/clusters/{cluster}/apis/edges.railgrid.ai/v1alpha1/linuxservers/{edge}/harness/{harness}/runner/v1/...
+```
+
+kcp authorizes it on `linuxservers/harness` (a GET as `get`, a POST as
+`create`, a PUT as `update`), and the add-on checks the caller may `get` the
+edge, as for every verb. The add-on forwards it with nothing of the caller's,
+the caller's bearer included; the agent adds the runner's own bearer. Event
+streams go through as they are written, and are not cut off by kcp's request
+timeout.
+
+### Driving a harness from another add-on
+
+A consumer imports the protocol and two packages, none of which pulls in the
+edge's side:
+
+```go
+import (
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner"          // runner/v1
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/client"   // one runner, through the verb
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/dispatch" // an attempt from start to end
+)
+
+// cfg is a credential in the edge's workspace, addressed at exactly
+// https://<kcp>/clusters/<cluster>: a bearer (or bearer file, or a
+// WrapTransport adding one) of an identity that may get the LinuxServer and
+// get, create and update linuxservers/harness on it. No client certificate,
+// impersonation, exec plugin or proxy; unverified TLS only with
+// client.AllowInsecureTLS().
+c, err := client.New(cfg, client.EdgeRef{Cluster: cluster, Edge: "build-1", Harness: "claude"})
+caps, err := c.Capabilities(ctx) // ready? which harness version, which toolchains
+outcome, err := dispatch.Start(ctx, dispatch.Wrap(c), runner.StartRequest{
+	RequestID: ..., TaskID: ..., AttemptID: ..., AttemptEpoch: 1,
+	WorkspaceID: "agent-x", // or RepositoryID + BaseCommit (+ Repository to clone)
+	Instructions: prompt,
+	ApprovedInput: provenance,
+	HarnessCredential: &runner.HarnessCredential{Kind: "claude-oauth", Value: token},
+	AskPermission: true,
+}, observer)
+```
+
+`client.New` checks nothing over the network; the first call reads the edge,
+refuses one that does not list the harness as enabled in `status.harnesses`,
+then reads the runner's capabilities and refuses a runner whose `runnerID`
+(when `EdgeRef.RunnerID` is set) or protocol is not the expected one. A 401,
+403 or 404 drops the cached coordinate. `dispatch` follows the attempt to its
+receipt through the event stream (`Observer` sees text, tools and
+checkpoints as they happen), and holds the rules a caller must not get wrong:
+the receipt, not an event, says how an attempt ended; a park is a question or
+a permission prompt, answered with `dispatch.ResumeRequest`; a cancel is done
+when the receipt says so; reads are retried through a tunnel outage, never a
+start. It persists nothing: a caller keeps the `Position` or `Snapshot` it
+returns and rejoins from it (`Rejoin`, `RejoinSnapshot`, `ResumeSnapshot`).
 
 ## From the command line
 
@@ -283,5 +386,4 @@ at a time:
 - **Service connectors**: `Service`, its discovery and validation, the app
   catalog and the service proxy and MCP verbs.
 - **Workloads**: `Workload`, `Placement`, scheduling and Helm rendering.
-- **Coding-harness runners** on edges.
 - **MacOSServer**, which was only reachable through service connectors.

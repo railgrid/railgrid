@@ -72,7 +72,7 @@ spec:
       crd: {}
   - group: edges.railgrid.ai
     name: linuxservers
-    schema: v261204-673e3c621.linuxservers.edges.railgrid.ai
+    schema: v261205-7f985ee35.linuxservers.edges.railgrid.ai
     storage:
       crd: {}
   - group: edges.railgrid.ai
@@ -105,6 +105,15 @@ spec:
   - group: edges.railgrid.ai
     name: linuxservers/ssh-credentials
     schema: v261204-2c9731f49.ssh-credentials.edges.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: edges.railgrid.ai
+          kind: EndpointSlice
+          name: edges
+  - group: edges.railgrid.ai
+    name: linuxservers/harness
+    schema: v261205-7f985ee35.harness.edges.railgrid.ai
     storage:
       virtual:
         reference:

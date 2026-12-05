@@ -46,7 +46,9 @@ func (p *Server) serveK8s(ctx context.Context, w http.ResponseWriter, r *http.Re
 
 	// Handle upgrade requests (exec, port-forward) via raw hijacking.
 	if isUpgradeRequest(r) {
-		p.upgradeK8s(ctx, w, r, deviceConn, tail)
+		// Rewrite the URL path to the /k8s/... form the agent's mux expects.
+		// Without this the agent router sees the full kube path and returns 404.
+		p.upgradeThrough(ctx, w, r, deviceConn, agentK8sPath(tail))
 		return
 	}
 
@@ -69,9 +71,10 @@ func (p *Server) serveK8s(ctx context.Context, w http.ResponseWriter, r *http.Re
 	proxy.ServeHTTP(w, r)
 }
 
-// upgradeK8s handles upgrade requests (exec, port-forward) to an
-// edge agent by hijacking the client connection and doing a bidirectional copy.
-func (p *Server) upgradeK8s(ctx context.Context, w http.ResponseWriter, r *http.Request, deviceConn net.Conn, tail string) {
+// upgradeThrough handles an upgrade request (exec, port-forward) to an edge
+// agent by hijacking the client connection and doing a bidirectional copy.
+// path is where the agent's mux serves it.
+func (p *Server) upgradeThrough(ctx context.Context, w http.ResponseWriter, r *http.Request, deviceConn net.Conn, path string) {
 	logger := klog.FromContext(ctx)
 
 	hijacker, ok := w.(http.Hijacker)
@@ -82,15 +85,13 @@ func (p *Server) upgradeK8s(ctx context.Context, w http.ResponseWriter, r *http.
 
 	clientConn, _, err := hijacker.Hijack()
 	if err != nil {
-		logger.Error(err, "failed to hijack client connection for edge k8s upgrade")
+		logger.Error(err, "failed to hijack client connection for an edge upgrade")
 		return
 	}
 	defer clientConn.Close() //nolint:errcheck
 	defer deviceConn.Close() //nolint:errcheck
 
-	// Rewrite the URL path to the /k8s/... form the agent's mux expects.
-	// Without this the agent router sees the full kube path and returns 404.
-	r.URL.Path = agentK8sPath(tail)
+	r.URL.Path, r.URL.RawPath = path, ""
 	r.RequestURI = r.URL.RequestURI()
 
 	if err := r.Write(deviceConn); err != nil {

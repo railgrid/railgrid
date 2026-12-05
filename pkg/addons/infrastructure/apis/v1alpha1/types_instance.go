@@ -220,6 +220,24 @@ const (
 	// falling back to a derived name, because a guessed name that happens to
 	// exist is how the wrong credential reaches a workload.
 	ConditionInstanceSecretsBridged = "SecretsBridged"
+
+	// ConditionInstanceAccessReady reports, for a Template with the
+	// platform's access input, whether the access gate in front of the app's
+	// URL can serve the access asked for. False means the URL answers no
+	// one: private access needs the platform sign-in, and the installation
+	// has none for the gate to send a browser to.
+	ConditionInstanceAccessReady = "AccessReady"
+)
+
+// Reasons for ConditionInstanceAccessReady.
+const (
+	// ReasonAccessPublic: anyone with the URL reaches the app.
+	ReasonAccessPublic = "Public"
+	// ReasonAccessPrivate: the gate signs a browser in through the platform.
+	ReasonAccessPrivate = "Private"
+	// ReasonPrivateAccessUnavailable: private access was asked for and the
+	// installation has no platform sign-in for the gate.
+	ReasonPrivateAccessUnavailable = "PrivateAccessUnavailable"
 )
 
 // Reason strings for ConditionInstanceValid and the mirrored baseline.

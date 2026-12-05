@@ -1,0 +1,490 @@
+apiVersion: apis.kcp.io/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: v261205-7f985ee35.agents.agents.ai.railgrid.ai
+spec:
+  group: agents.ai.railgrid.ai
+  names:
+    kind: Agent
+    listKind: AgentList
+    plural: agents
+    shortNames:
+    - agt
+    singular: agent
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.displayName
+      name: DisplayName
+      type: string
+    - jsonPath: .spec.runtime.type
+      name: Runtime
+      type: string
+    - jsonPath: .status.conditions[?(@.type=='Ready')].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      description: |-
+        Agent is a long-running assistant of a workspace. It chats, runs on its
+        own clock and on events, uses the tools it is granted and keeps a memory.
+        Sessions, transcripts and turns live in the assistant store; this object is
+        the configuration, and its status says whether it can run.
+
+        Every Agent has a ServiceAccount of its own (status.serviceAccount). What
+        the agent may do is what the workspace's users grant that ServiceAccount
+        with RBAC: it may run on a Model and call a ToolConnection only with the
+        `use` verb on it.
+      properties:
+        apiVersion:
+          description: |-
+            APIVersion defines the versioned schema of this representation of an object.
+            Servers should convert recognized schemas to the latest internal value, and
+            may reject unrecognized values.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+          type: string
+        kind:
+          description: |-
+            Kind is a string value representing the REST resource this object represents.
+            Servers may infer this from the endpoint the client submits requests to.
+            Cannot be updated.
+            In CamelCase.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+          type: string
+        metadata:
+          type: object
+        spec:
+          description: AgentSpec is the user-authored agent configuration.
+          properties:
+            autonomy:
+              default: ask
+              description: |-
+                Autonomy is the agent's posture toward acting: "suggest" drafts but
+                never acts, "ask" acts after approval where the grant says so, "auto"
+                acts freely within what it is granted.
+              enum:
+              - suggest
+              - ask
+              - auto
+              type: string
+            channels:
+              description: |-
+                Channels are the chats the agent talks on. The one marked primary (else
+                the first) is where output that names no channel goes: approval
+                requests, questions, and the results of schedules and triggers with no
+                channelRef. A message arriving on any of them reaches the agent.
+              items:
+                description: |-
+                  AgentChannel binds a Channel to the agent under a role name schedules and
+                  triggers refer to.
+                properties:
+                  channelRef:
+                    description: ChannelRef names the Channel.
+                    properties:
+                      name:
+                        description: Name is the object's name.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  name:
+                    description: Name is the role, e.g. "primary", "incidents". Unique
+                      within the agent.
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                  primary:
+                    description: Primary marks the default channel.
+                    type: boolean
+                required:
+                - channelRef
+                - name
+                type: object
+              maxItems: 16
+              type: array
+              x-kubernetes-list-map-keys:
+              - name
+              x-kubernetes-list-type: map
+            description:
+              description: Description is a short summary of what this agent is for.
+              maxLength: 2048
+              type: string
+            displayName:
+              description: DisplayName is the human-readable agent name.
+              maxLength: 128
+              minLength: 1
+              type: string
+            limits:
+              description: Limits bounds a single turn.
+              properties:
+                maxToolTurns:
+                  description: |-
+                    MaxToolTurns caps tool-call iterations in one turn. Zero is the
+                    engine's default.
+                  format: int32
+                  minimum: 0
+                  type: integer
+                timeoutSeconds:
+                  description: |-
+                    TimeoutSeconds is the wall-clock budget of one turn. Zero is the
+                    engine's default.
+                  format: int32
+                  minimum: 0
+                  type: integer
+              type: object
+            memory:
+              description: Memory configures long-term memory.
+              properties:
+                enabled:
+                  default: true
+                  description: Enabled turns long-term memory notes on. Defaults to
+                    true.
+                  type: boolean
+                maxNotes:
+                  description: |-
+                    MaxNotes bounds how many notes go into a turn's context. Zero is the
+                    add-on's default.
+                  format: int32
+                  minimum: 0
+                  type: integer
+              type: object
+            runtime:
+              description: |-
+                Runtime says where the agent's turns execute: in the add-on against a
+                Model, or on a coding harness on an edge.
+              properties:
+                harness:
+                  description: Harness configures a Harness runtime.
+                  properties:
+                    edgeRef:
+                      description: EdgeRef names the machine whose runner executes
+                        the agent's turns.
+                      properties:
+                        kind:
+                          description: Kind is the edge kind.
+                          enum:
+                          - LinuxServer
+                          type: string
+                        name:
+                          description: Name is the edge's name in this workspace.
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                      required:
+                      - kind
+                      - name
+                      type: object
+                    githubConnectionRef:
+                      description: |-
+                        GitHubConnectionRef names an ai.railgrid.ai ToolConnection of type
+                        github whose token the harness runs with, as GH_TOKEN and GITHUB_TOKEN,
+                        for the length of one turn.
+                      properties:
+                        name:
+                          description: Name is the object's name.
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    modelRef:
+                      description: |-
+                        ModelRef names an ai.railgrid.ai Model whose provider is claude-code or
+                        codex: the credential every turn runs with, and the model passed to the
+                        harness.
+                      properties:
+                        name:
+                          description: Name is the object's name.
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    reasoningEffort:
+                      description: |-
+                        ReasoningEffort selects Codex reasoning effort. Empty is the harness's
+                        default.
+                      maxLength: 32
+                      pattern: ^$|^[a-z][a-z0-9_-]*$
+                      type: string
+                    workspace:
+                      default: persistent
+                      description: |-
+                        Workspace decides whether consecutive turns share the runner's working
+                        directory: persistent (the default) keeps one per agent, ephemeral
+                        starts each turn in a fresh one.
+                      enum:
+                      - persistent
+                      - ephemeral
+                      type: string
+                  required:
+                  - edgeRef
+                  - modelRef
+                  type: object
+                model:
+                  description: Model configures a Model runtime.
+                  properties:
+                    background:
+                      description: |-
+                        Background is the Model unattended turns (schedules, triggers) run on,
+                        usually a cheaper one.
+                      properties:
+                        name:
+                          description: Name is the object's name.
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    fallbacks:
+                      description: |-
+                        Fallbacks are tried, in order, when the model does not answer at all: a
+                        provider outage, a rate limit, a timeout.
+                      items:
+                        description: LocalObjectReference names an object in the same
+                          workspace.
+                        properties:
+                          name:
+                            description: Name is the object's name.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      maxItems: 8
+                      type: array
+                    modelRef:
+                      description: |-
+                        ModelRef is the Model interactive turns run on, and every turn when
+                        background is not set.
+                      properties:
+                        name:
+                          description: Name is the object's name.
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      type: object
+                  required:
+                  - modelRef
+                  type: object
+                type:
+                  description: |-
+                    Type is Model (a chat model called by the add-on, with its own tool
+                    loop) or Harness (a Claude Code or Codex session on an edge, which
+                    brings its own tools).
+                  enum:
+                  - Model
+                  - Harness
+                  type: string
+              required:
+              - type
+              type: object
+              x-kubernetes-validations:
+              - message: runtime type Model needs runtime.model and no runtime.harness
+                rule: self.type != 'Model' || (has(self.model) && !has(self.harness))
+              - message: runtime type Harness needs runtime.harness and no runtime.model
+                rule: self.type != 'Harness' || (has(self.harness) && !has(self.model))
+            skills:
+              description: |-
+                Skills are the ai.railgrid.ai Skills the agent may load. An empty list
+                gives it none.
+              items:
+                description: LocalObjectReference names an object in the same workspace.
+                properties:
+                  name:
+                    description: Name is the object's name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+              maxItems: 64
+              type: array
+              x-kubernetes-list-map-keys:
+              - name
+              x-kubernetes-list-type: map
+            systemPrompt:
+              description: |-
+                SystemPrompt is the agent's persona and standing instructions, at the
+                head of every turn.
+              maxLength: 32768
+              type: string
+            tools:
+              description: |-
+                Tools grants tool connections, per kind of turn, so unattended turns can
+                be held to less than a person watching gets. What the platform's own
+                tools let the agent do is its ServiceAccount's RBAC, not a grant here.
+              properties:
+                background:
+                  description: Background applies to schedule and trigger turns.
+                  properties:
+                    connections:
+                      description: |-
+                        Connections are the ai.railgrid.ai ToolConnections whose tools are
+                        offered. The agent's ServiceAccount needs `use` on each.
+                      items:
+                        description: LocalObjectReference names an object in the same
+                          workspace.
+                        properties:
+                          name:
+                            description: Name is the object's name.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      maxItems: 32
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - name
+                      x-kubernetes-list-type: map
+                    requireApproval:
+                      description: |-
+                        RequireApproval lists tool names, or "<connection>:*" wildcards, that a
+                        person approves before they run.
+                      items:
+                        type: string
+                      maxItems: 64
+                      type: array
+                  type: object
+                interactive:
+                  description: |-
+                    Interactive applies to chat and channel turns, where a person is there
+                    to approve.
+                  properties:
+                    connections:
+                      description: |-
+                        Connections are the ai.railgrid.ai ToolConnections whose tools are
+                        offered. The agent's ServiceAccount needs `use` on each.
+                      items:
+                        description: LocalObjectReference names an object in the same
+                          workspace.
+                        properties:
+                          name:
+                            description: Name is the object's name.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      maxItems: 32
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - name
+                      x-kubernetes-list-type: map
+                    requireApproval:
+                      description: |-
+                        RequireApproval lists tool names, or "<connection>:*" wildcards, that a
+                        person approves before they run.
+                      items:
+                        type: string
+                      maxItems: 64
+                      type: array
+                  type: object
+              type: object
+          required:
+          - displayName
+          - runtime
+          type: object
+        status:
+          description: AgentStatus is the observed agent state.
+          properties:
+            conditions:
+              description: 'Conditions: Ready, and the ones it is made of (see conditions.go).'
+              items:
+                description: Condition contains details for one aspect of the current
+                  state of this API Resource.
+                properties:
+                  lastTransitionTime:
+                    description: |-
+                      lastTransitionTime is the last time the condition transitioned from one status to another.
+                      This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                    format: date-time
+                    type: string
+                  message:
+                    description: |-
+                      message is a human readable message indicating details about the transition.
+                      This may be an empty string.
+                    maxLength: 32768
+                    type: string
+                  observedGeneration:
+                    description: |-
+                      observedGeneration represents the .metadata.generation that the condition was set based upon.
+                      For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                      with respect to the current state of the instance.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  reason:
+                    description: |-
+                      reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                      Producers of specific condition types may define expected values and meanings for this field,
+                      and whether the values are considered a guaranteed API.
+                      The value should be a CamelCase string.
+                      This field may not be empty.
+                    maxLength: 1024
+                    minLength: 1
+                    pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                    type: string
+                  status:
+                    description: status of the condition, one of True, False, Unknown.
+                    enum:
+                    - "True"
+                    - "False"
+                    - Unknown
+                    type: string
+                  type:
+                    description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                    maxLength: 316
+                    pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                    type: string
+                required:
+                - lastTransitionTime
+                - message
+                - reason
+                - status
+                - type
+                type: object
+              type: array
+              x-kubernetes-list-map-keys:
+              - type
+              x-kubernetes-list-type: map
+            observedGeneration:
+              description: ObservedGeneration is the generation the conditions are
+                about.
+              format: int64
+              type: integer
+            serviceAccount:
+              description: |-
+                ServiceAccount is the agent's identity in this workspace. Grant it what
+                the agent may do: `use` on its Models and ToolConnections, and whatever
+                the platform's tools should reach.
+              properties:
+                name:
+                  type: string
+                namespace:
+                  type: string
+              required:
+              - name
+              - namespace
+              type: object
+          type: object
+      type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

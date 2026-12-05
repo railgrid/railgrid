@@ -1,0 +1,344 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package development serves a Project's development sandbox and preview:
+// the verbs that restart it, stream its logs, report its status, sync the
+// working copy into it, and say whether, where and to whom its preview is
+// served.
+//
+// The sandbox is an infrastructure Instance of the project's Template, named
+// by the project's development binding. Everything that reaches the runtime
+// goes through the infrastructure add-on's verbs on that Instance, called as
+// this add-on (runtime.go); the add-on holds no runtime credential.
+package development
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	utilcache "k8s.io/apimachinery/pkg/util/cache"
+
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/projectledger"
+	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
+	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
+)
+
+// syncBinaryTTL is how long an agent's answer about base64 is remembered: a
+// replaced sandbox may run another agent.
+const syncBinaryTTL = 10 * time.Minute
+
+// Options configures the development verbs.
+type Options struct {
+	// SourceTree is the projects' working copy, which sync-development
+	// reads.
+	SourceTree SourceTree
+	// PreviewInsecureSkipTLSVerify lets the preview probe accept a local
+	// gateway's self-signed certificate. Never set in production.
+	PreviewInsecureSkipTLSVerify bool
+	// PreviewProbe replaces the preview probe, for tests.
+	PreviewProbe func(ctx context.Context, url string) error
+	// Context bounds the syncs a change schedules: they stop when it ends.
+	// Nil is context.Background().
+	Context context.Context
+}
+
+// server is the development verbs' state: process memory only, each replica
+// its own.
+type server struct {
+	opts       Options
+	operations operations
+	revisions  revisions
+	edge       *edgeProbe
+	syncBinary *utilcache.LRUExpireCache
+
+	mu            sync.Mutex
+	binaryNotices map[string]bool
+	background
+}
+
+func newSyncBinaryCache() *utilcache.LRUExpireCache { return utilcache.NewLRUExpireCache(4096) }
+
+func (s *server) table() verbs.Table {
+	routes := map[string]verbs.Route{
+		"restart-development":           verbs.Post(s.restart),
+		"development-logs":              verbs.Get(s.logs),
+		"development-status":            verbs.Get(s.status),
+		"authorize-development-preview": verbs.Post(s.authorizePreview),
+		"preview": {
+			http.MethodGet:    s.getPreview,
+			http.MethodPost:   s.setPreview,
+			http.MethodDelete: s.resetPreview,
+		},
+		"sync-development": verbs.Post(s.syncDevelopment),
+	}
+	return verbs.Table{verbs.ProjectsResource: routes}
+}
+
+func (s *server) syncDevelopment(w http.ResponseWriter, r *http.Request, call verbs.Call) {
+	if s.opts.SourceTree == nil {
+		verbs.WriteError(w, r, call, verbs.Errorf(http.StatusServiceUnavailable, "ServiceUnavailable", "the project working copy store is not configured"))
+		return
+	}
+	// The working copy's ledger is the Project's status, written as the
+	// add-on in the workspace the verb addresses.
+	r = r.WithContext(workspace.ContextWithLedger(r.Context(), projectledger.FromControllerClient(call.Workspace.Client)))
+	p, err := call.Project(r.Context())
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	target, err := resolveTarget(r.Context(), call.Workspace.Client, p)
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	rt := sandbox{config: call.Workspace.Config}
+	result, err := s.sync(r.Context(), call.Workspace.Client, rt, scopeOf(call.Cluster, p), p, target)
+	if err != nil {
+		verbs.WriteError(w, r, call, syncError(err))
+		return
+	}
+	verbs.WriteResult(w, r, call, SyncResponse{Target: target, Result: result})
+}
+
+// restart restarts every development component, or the one ?component=
+// names, and answers with each one's answer.
+func (s *server) restart(w http.ResponseWriter, r *http.Request, call verbs.Call) {
+	ctx := r.Context()
+	p, err := call.Project(ctx)
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	release, err := s.operations.acquire(ctx, scopeOf(call.Cluster, p))
+	if err != nil {
+		verbs.WriteError(w, r, call, runtimeTargetError(err))
+		return
+	}
+	defer release()
+	if p, err = refreshProject(ctx, call.Workspace.Client, p); err != nil {
+		verbs.WriteError(w, r, call, runtimeTargetError(err))
+		return
+	}
+	target, err := resolveTarget(ctx, call.Workspace.Client, p)
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	if err := validateInstance(ctx, call.Workspace.Client, target); err != nil {
+		verbs.WriteError(w, r, call, runtimeTargetError(err))
+		return
+	}
+	components := target.sortedComponents()
+	if requested := strings.TrimSpace(r.URL.Query().Get("component")); requested != "" {
+		if _, ok := target.Components[requested]; !ok {
+			verbs.WriteError(w, r, call, verbs.BadRequest("unknown development component %s", requested))
+			return
+		}
+		components = []string{requested}
+	}
+	rt := sandbox{config: call.Workspace.Config}
+	results := map[string]json.RawMessage{}
+	for _, component := range components {
+		body, status, err := rt.post(ctx, ref{Name: target.ResourceName, Component: component}, verbRestart, []byte(`{}`), 0)
+		if err != nil {
+			verbs.WriteError(w, r, call, verbs.Errorf(http.StatusBadGateway, "BadGateway", "component %s: %v", component, err))
+			return
+		}
+		if status < 200 || status >= 300 {
+			verbs.WriteError(w, r, call, verbs.Errorf(http.StatusBadGateway, "BadGateway", "component %s restart returned %d: %s", component, status, strings.TrimSpace(string(body))))
+			return
+		}
+		results[component] = json.RawMessage(body)
+	}
+	verbs.WriteResult(w, r, call, results)
+}
+
+// logs streams one component's logs, the one ?component= names or the first.
+// It is the stream, not an envelope.
+func (s *server) logs(w http.ResponseWriter, r *http.Request, call verbs.Call) {
+	ctx := r.Context()
+	p, err := call.Project(ctx)
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	target, err := resolveTarget(ctx, call.Workspace.Client, p)
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	if err := validateInstance(ctx, call.Workspace.Client, target); err != nil {
+		verbs.WriteError(w, r, call, runtimeTargetError(err))
+		return
+	}
+	component := strings.TrimSpace(r.URL.Query().Get("component"))
+	if component == "" {
+		component = target.sortedComponents()[0]
+	} else if _, ok := target.Components[component]; !ok {
+		verbs.WriteError(w, r, call, verbs.BadRequest("unknown development component %s", component))
+		return
+	}
+	rt := sandbox{config: call.Workspace.Config}
+	if err := rt.stream(ctx, ref{Name: target.ResourceName, Component: component}, verbLog, w); err != nil {
+		verbs.WriteError(w, r, call, verbs.Errorf(http.StatusBadGateway, "BadGateway", "%s", err.Error()))
+	}
+}
+
+// status is the development Instance's status, and the names of the
+// development components (developmentComponents) the logs and restart verbs
+// take, which the Template binds and the status may not list.
+func (s *server) status(w http.ResponseWriter, r *http.Request, call verbs.Call) {
+	ctx := r.Context()
+	p, err := call.Project(ctx)
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	target, err := resolveTarget(ctx, call.Workspace.Client, p)
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	instance, err := readInstance(ctx, call.Workspace.Client, target)
+	if err != nil {
+		verbs.WriteError(w, r, call, runtimeTargetError(err))
+		return
+	}
+	status, _ := instance.Object["status"].(map[string]any)
+	out := make(map[string]any, len(status)+1)
+	for key, value := range status {
+		out[key] = value
+	}
+	out[developmentComponentsKey] = target.sortedComponents()
+	verbs.WriteResult(w, r, call, out)
+}
+
+// developmentComponentsKey is the member of development-status that names
+// the development components.
+const developmentComponentsKey = "developmentComponents"
+
+func (s *server) authorizePreview(w http.ResponseWriter, r *http.Request, call verbs.Call) {
+	ctx := r.Context()
+	p, err := call.Project(ctx)
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	target, err := resolveTarget(ctx, call.Workspace.Client, p)
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	preview, err := s.developmentPreview(ctx, call.Workspace.Client, target)
+	if err != nil {
+		verbs.WriteError(w, r, call, verbs.Errorf(http.StatusBadGateway, "BadGateway", "%s", err.Error()))
+		return
+	}
+	verbs.WriteResult(w, r, call, authorizeState(p, target, preview))
+}
+
+func (s *server) getPreview(w http.ResponseWriter, r *http.Request, call verbs.Call) {
+	p, err := call.Project(r.Context())
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	verbs.WriteResult(w, r, call, previewAccess(r.Context(), call.Workspace.Client, p))
+}
+
+// setPreview records the policy; the reconciler converges the Instance.
+func (s *server) setPreview(w http.ResponseWriter, r *http.Request, call verbs.Call) {
+	var req PreviewAccessRequest
+	if verr := verbs.DecodeInput(w, r, 0, &req); verr != nil {
+		verbs.WriteError(w, r, call, verr)
+		return
+	}
+	p, err := call.Project(r.Context())
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	mode, err := requestedPreviewMode(req.Mode, p)
+	if err != nil {
+		verbs.WriteError(w, r, call, verbs.BadRequest("%s", err.Error()))
+		return
+	}
+	updated, err := setPreviewMode(r.Context(), call.Workspace.Client, p, mode)
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	verbs.WriteResult(w, r, call, previewAccess(r.Context(), call.Workspace.Client, updated))
+}
+
+// resetPreview makes the preview private again.
+func (s *server) resetPreview(w http.ResponseWriter, r *http.Request, call verbs.Call) {
+	p, err := call.Project(r.Context())
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	updated, err := setPreviewMode(r.Context(), call.Workspace.Client, p, appsv1alpha1.ProjectSharingModePrivate)
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	verbs.WriteResult(w, r, call, previewAccess(r.Context(), call.Workspace.Client, updated))
+}
+
+// revisions maps the working copy's source revision onto the one each
+// component's agent expects. The offset only grows, so the mapping stays
+// monotonic.
+type revisions struct {
+	mu      sync.Mutex
+	offsets map[string]uint64
+}
+
+func revisionKey(cluster string, target ref) string {
+	return strings.Join([]string{cluster, target.Name, target.Component}, "/")
+}
+
+func (v *revisions) mapped(cluster string, target ref, workspaceRevision uint64) uint64 {
+	if workspaceRevision == 0 {
+		return 0
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return workspaceRevision + v.offsets[revisionKey(cluster, target)]
+}
+
+// adopt records that workspaceRevision maps to agentRevision, raising the
+// offset and never lowering it.
+func (v *revisions) adopt(cluster string, target ref, workspaceRevision, agentRevision uint64) {
+	if agentRevision <= workspaceRevision {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.offsets == nil {
+		v.offsets = map[string]uint64{}
+	}
+	key := revisionKey(cluster, target)
+	if offset := agentRevision - workspaceRevision; offset > v.offsets[key] {
+		v.offsets[key] = offset
+	}
+}

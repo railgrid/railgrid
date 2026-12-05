@@ -1,0 +1,47 @@
+# syntax=docker/dockerfile:1
+#
+# The agents add-on: one binary, `init` and `serve`. The APIExport and schemas
+# `init` installs and the micro-frontend the console loads are embedded in it,
+# so the image carries nothing else.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS portal
+# The same layout as the repository: the micro-frontend is built from the
+# console's UI kit and conversation kit, which it imports by relative path.
+WORKDIR /workspace/pkg/addons/agents/portal
+COPY pkg/addons/agents/portal/package.json pkg/addons/agents/portal/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY portal/src/portalkit/ /workspace/portal/src/portalkit/
+COPY portal/src/agentkit/ /workspace/portal/src/agentkit/
+COPY portal/src/addons/ /workspace/portal/src/addons/
+COPY portal/src/lib/constants.ts /workspace/portal/src/lib/constants.ts
+COPY pkg/addons/agents/portal/ ./
+RUN npm run build
+
+FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
+
+ARG TARGETARCH
+ARG TARGETOS=linux
+# GODEBUG for the go commands that fetch modules (CI: http2client=0);
+# hack/go-retry.sh applies it to those commands only and retries them.
+ARG GO_BUILD_GODEBUG
+
+WORKDIR /workspace
+COPY --chmod=0755 hack/go-retry.sh /usr/local/bin/go-retry
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go-retry go mod download
+
+COPY apis/ apis/
+COPY pkg/ pkg/
+COPY --from=portal /workspace/pkg/addons/agents/portal/dist/ pkg/addons/agents/portal/dist/
+
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go-retry go build \
+    -trimpath -ldflags="-s -w" -o /railgrid-agents ./pkg/addons/agents/
+
+FROM gcr.io/distroless/static:nonroot
+COPY --from=builder /railgrid-agents /railgrid-agents
+# 8089: what kcp forwards (verbs, mcp, ui). 8093: the public listener for
+# webhooks and chat services, exposed on AGENTS_PUBLIC_URL.
+EXPOSE 8089 8093
+ENV PORT=8089 AGENTS_PUBLIC_ADDR=:8093
+USER nonroot:nonroot
+ENTRYPOINT ["/railgrid-agents"]

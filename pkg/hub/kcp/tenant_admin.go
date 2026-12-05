@@ -122,9 +122,17 @@ func (b *Bootstrapper) workspaceAdminRules(ctx context.Context, orgUUID, wsUUID 
 }
 
 // syncWorkspaceAdminRole brings the tenant-admin role of a workspace to
-// workspaceAdminRules, and a team workspace's tools role (see tokens.go)
-// along with it: both follow the add-ons the workspace has bound. Idempotent.
+// workspaceAdminRules, and a team workspace's tools role (see tokens.go) and
+// the accepted claims of its add-on bindings (syncAddonClaims) along with
+// it: all follow the add-ons the workspace has bound. Idempotent.
 func (b *Bootstrapper) syncWorkspaceAdminRole(ctx context.Context, orgUUID, wsUUID string) error {
+	if !IsAddonWorkspace(wsUUID) {
+		// The add-ons' claims first: what they may do follows their exports
+		// like the roles do.
+		if err := b.syncAddonClaims(ctx, orgUUID, wsUUID); err != nil {
+			return err
+		}
+	}
 	rules, err := b.workspaceAdminRules(ctx, orgUUID, wsUUID)
 	if err != nil {
 		return err

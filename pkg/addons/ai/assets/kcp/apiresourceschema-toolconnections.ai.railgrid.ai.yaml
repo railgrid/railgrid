@@ -1,0 +1,184 @@
+apiVersion: apis.kcp.io/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: v261205-7f985ee35.toolconnections.ai.railgrid.ai
+spec:
+  group: ai.railgrid.ai
+  names:
+    categories:
+    - railgrid
+    kind: ToolConnection
+    listKind: ToolConnectionList
+    plural: toolconnections
+    shortNames:
+    - toolconn
+    singular: toolconnection
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.type
+      name: Type
+      type: string
+    - jsonPath: .spec.url
+      name: URL
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      description: |-
+        ToolConnection is an external tool source an assistant may be granted: an
+        MCP server, an HTTP API, GitHub or web search, and the Secret holding its
+        credential when it needs one. The reconciler says whether it is usable as
+        written; it does not call the source.
+      properties:
+        apiVersion:
+          description: |-
+            APIVersion defines the versioned schema of this representation of an object.
+            Servers should convert recognized schemas to the latest internal value, and
+            may reject unrecognized values.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+          type: string
+        kind:
+          description: |-
+            Kind is a string value representing the REST resource this object represents.
+            Servers may infer this from the endpoint the client submits requests to.
+            Cannot be updated.
+            In CamelCase.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+          type: string
+        metadata:
+          type: object
+        spec:
+          description: ToolConnectionSpec is the source and its credential.
+          properties:
+            displayName:
+              description: DisplayName is how the connection is shown. Empty shows
+                the name.
+              maxLength: 128
+              type: string
+            secretRef:
+              description: |-
+                SecretRef is the Secret entry holding the credential; the key defaults
+                to token. Optional: an mcp or http endpoint may need none.
+              properties:
+                key:
+                  description: |-
+                    Key is the entry of the Secret holding the credential. Empty is the
+                    kind's default for its type.
+                  maxLength: 253
+                  type: string
+                name:
+                  description: Name is the Secret's name.
+                  maxLength: 253
+                  minLength: 1
+                  type: string
+              required:
+              - name
+              type: object
+            type:
+              description: Type is the kind of tool source.
+              enum:
+              - mcp
+              - http
+              - github
+              - websearch
+              type: string
+            url:
+              description: |-
+                URL is the endpoint of an mcp or http connection, or of a self-hosted
+                web search.
+              maxLength: 2048
+              pattern: ^(https?://[^\s]+)?$
+              type: string
+          required:
+          - type
+          type: object
+          x-kubernetes-validations:
+          - message: spec.url is required for an mcp or http connection
+            rule: '!(self.type in [''mcp'', ''http'']) || (has(self.url) && size(self.url)
+              > 0)'
+          - message: a github connection needs spec.secretRef
+            rule: self.type != 'github' || has(self.secretRef)
+        status:
+          description: ToolConnectionStatus is what the reconciler last observed.
+          properties:
+            conditions:
+              description: |-
+                Conditions carries Ready: the spec is complete and its Secret, if it
+                names one, holds the credential.
+              items:
+                description: Condition contains details for one aspect of the current
+                  state of this API Resource.
+                properties:
+                  lastTransitionTime:
+                    description: |-
+                      lastTransitionTime is the last time the condition transitioned from one status to another.
+                      This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                    format: date-time
+                    type: string
+                  message:
+                    description: |-
+                      message is a human readable message indicating details about the transition.
+                      This may be an empty string.
+                    maxLength: 32768
+                    type: string
+                  observedGeneration:
+                    description: |-
+                      observedGeneration represents the .metadata.generation that the condition was set based upon.
+                      For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                      with respect to the current state of the instance.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  reason:
+                    description: |-
+                      reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                      Producers of specific condition types may define expected values and meanings for this field,
+                      and whether the values are considered a guaranteed API.
+                      The value should be a CamelCase string.
+                      This field may not be empty.
+                    maxLength: 1024
+                    minLength: 1
+                    pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                    type: string
+                  status:
+                    description: status of the condition, one of True, False, Unknown.
+                    enum:
+                    - "True"
+                    - "False"
+                    - Unknown
+                    type: string
+                  type:
+                    description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                    maxLength: 316
+                    pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                    type: string
+                required:
+                - lastTransitionTime
+                - message
+                - reason
+                - status
+                - type
+                type: object
+              type: array
+              x-kubernetes-list-map-keys:
+              - type
+              x-kubernetes-list-type: map
+            observedGeneration:
+              description: ObservedGeneration is the generation the status was computed
+                from.
+              format: int64
+              type: integer
+          type: object
+      required:
+      - spec
+      type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

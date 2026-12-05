@@ -1,0 +1,45 @@
+# syntax=docker/dockerfile:1
+#
+# The apps add-on (App Studio): one binary, `init` and `serve`. The APIExport
+# and schemas `init` installs and the micro-frontend the console loads are
+# embedded in it, so the image carries nothing else.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS portal
+# The same layout as the repository: the micro-frontend is built from the
+# console's UI kit and conversation kit, which it imports by relative path.
+WORKDIR /workspace/pkg/addons/apps/portal
+COPY pkg/addons/apps/portal/package.json pkg/addons/apps/portal/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY portal/src/portalkit/ /workspace/portal/src/portalkit/
+COPY portal/src/agentkit/ /workspace/portal/src/agentkit/
+COPY portal/src/addons/ /workspace/portal/src/addons/
+COPY portal/src/lib/constants.ts /workspace/portal/src/lib/constants.ts
+COPY pkg/addons/apps/portal/ ./
+RUN npm run build
+
+FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
+
+ARG TARGETARCH
+ARG TARGETOS=linux
+# GODEBUG for the go commands that fetch modules (CI: http2client=0);
+# hack/go-retry.sh applies it to those commands only and retries them.
+ARG GO_BUILD_GODEBUG
+
+WORKDIR /workspace
+COPY --chmod=0755 hack/go-retry.sh /usr/local/bin/go-retry
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go-retry go mod download
+
+COPY apis/ apis/
+COPY pkg/ pkg/
+COPY --from=portal /workspace/pkg/addons/apps/portal/dist/ pkg/addons/apps/portal/dist/
+
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go-retry go build \
+    -trimpath -ldflags="-s -w" -o /railgrid-apps ./pkg/addons/apps/
+
+FROM gcr.io/distroless/static:nonroot
+COPY --from=builder /railgrid-apps /railgrid-apps
+EXPOSE 8087
+ENV PORT=8087
+USER nonroot:nonroot
+ENTRYPOINT ["/railgrid-apps"]

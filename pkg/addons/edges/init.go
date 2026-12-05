@@ -97,6 +97,10 @@ func runInit(ctx context.Context, opts initOptions) error {
 	if err != nil {
 		return fmt.Errorf("init needs a kubeconfig for the add-on workspace (set RAILGRID_PROVIDER_KUBECONFIG or KUBECONFIG): %w", err)
 	}
+	shipped, err := addon()
+	if err != nil {
+		return err
+	}
 	crd, err := endpointSliceCRD()
 	if err != nil {
 		return err
@@ -105,6 +109,7 @@ func runInit(ctx context.Context, opts initOptions) error {
 		Config:      config,
 		ExportName:  edgesv1alpha1.APIExportName,
 		Files:       kcpFiles(),
+		Requires:    shipped.Spec.Requires,
 		PrivateCRDs: []*unstructured.Unstructured{crd},
 		BeforeExport: func(ctx context.Context, client dynamic.Interface) error {
 			return publishEndpoint(ctx, client, opts.url)

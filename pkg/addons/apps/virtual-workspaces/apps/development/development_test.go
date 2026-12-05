@@ -1,0 +1,418 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package development
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apiserver/pkg/authentication/user"
+	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	appsscheme "github.com/railgrid/railgrid/pkg/addons/apps/scheme"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
+	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
+)
+
+const testCluster = "ws1"
+
+var (
+	instanceGVK = schema.GroupVersionKind{Group: "infrastructure.railgrid.ai", Version: "v1alpha1", Kind: "Instance"}
+	templateGVK = schema.GroupVersionKind{Group: "infrastructure.railgrid.ai", Version: "v1alpha1", Kind: "Template"}
+)
+
+// call is one call of an infrastructure verb, as the fake export virtual
+// workspace saw it.
+type call struct {
+	Method, Instance, Verb, Component string
+	Body                              []byte
+}
+
+// runtimeFake is kcp's export virtual workspace, answering the
+// infrastructure verbs the way the sandbox's agent does.
+type runtimeFake struct {
+	mu     sync.Mutex
+	calls  []call
+	answer func(c call) (int, string)
+}
+
+func (f *runtimeFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/apis/infrastructure.railgrid.ai/v1alpha1/instances/"), "/")
+	body, _ := io.ReadAll(r.Body)
+	c := call{Method: r.Method, Instance: parts[0], Verb: parts[1], Component: r.URL.Query().Get("component"), Body: body}
+	f.mu.Lock()
+	f.calls = append(f.calls, c)
+	answer := f.answer
+	f.mu.Unlock()
+	status, out := http.StatusOK, `{}`
+	if answer != nil {
+		status, out = answer(c)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(out))
+}
+
+func (f *runtimeFake) recorded() []call {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]call(nil), f.calls...)
+}
+
+type fakeWorkspaces struct{ ws verbs.Workspace }
+
+func (f fakeWorkspaces) For(_ context.Context, cluster string) (verbs.Workspace, error) {
+	if cluster != testCluster {
+		return verbs.Workspace{}, errors.New("not bound")
+	}
+	return f.ws, nil
+}
+
+type env struct {
+	t       *testing.T
+	client  client.Client
+	runtime *runtimeFake
+	table   verbs.Table
+	ws      fakeWorkspaces
+}
+
+func newEnv(t *testing.T, opts Options, objects ...client.Object) *env {
+	t.Helper()
+	mapper := meta.NewDefaultRESTMapper(nil)
+	for _, gvk := range []schema.GroupVersionKind{instanceGVK, templateGVK, appsv1alpha1.SchemeGroupVersion.WithKind("Project")} {
+		mapper.Add(gvk, meta.RESTScopeRoot)
+	}
+	c := fake.NewClientBuilder().WithScheme(appsscheme.NewScheme()).WithRESTMapper(mapper).WithObjects(objects...).Build()
+	rt := &runtimeFake{}
+	server := httptest.NewServer(rt)
+	t.Cleanup(server.Close)
+	if opts.PreviewProbe == nil {
+		opts.PreviewProbe = func(context.Context, string) error { return nil }
+	}
+	return &env{
+		t: t, client: c, runtime: rt, table: New(opts).Table(),
+		ws: fakeWorkspaces{ws: verbs.Workspace{Client: c, Config: &rest.Config{Host: server.URL}}},
+	}
+}
+
+// do sends method to verb on the project shop, with query and an input,
+// and returns the answer.
+func (e *env) do(method, verb, query string, input any) *httptest.ResponseRecorder {
+	e.t.Helper()
+	var body io.Reader
+	if input != nil {
+		raw, err := json.Marshal(map[string]any{"input": input})
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		body = bytes.NewReader(raw)
+	}
+	target := "/apis/apps.ai.railgrid.ai/v1alpha1/projects/shop/" + verb
+	if query != "" {
+		target += "?" + query
+	}
+	r := httptest.NewRequest(method, target, body)
+	ctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{
+		Cluster: testCluster, Group: appsv1alpha1.GroupName, Version: appsv1alpha1.Version,
+		Resource: verbs.ProjectsResource, Name: "shop", Verb: verb,
+	})
+	ctx = genericapirequest.WithUser(ctx, &user.DefaultInfo{Name: "alice"})
+	w := httptest.NewRecorder()
+	e.table.Serve(w, r.WithContext(ctx), e.ws)
+	return w
+}
+
+// result decodes the envelope's result into out, failing on an error.
+func result(t *testing.T, w *httptest.ResponseRecorder, out any) {
+	t.Helper()
+	var envelope verbs.Envelope
+	if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("answer %d %q is not an envelope: %v", w.Code, w.Body.String(), err)
+	}
+	if w.Code != http.StatusOK || envelope.Error != nil {
+		t.Fatalf("answer %d %+v, want a result", w.Code, envelope.Error)
+	}
+	if out != nil {
+		if err := json.Unmarshal(envelope.Result, out); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// failure is the envelope's error, checked against status. It is a value,
+// so a test may drop it.
+func failure(t *testing.T, w *httptest.ResponseRecorder, status int) verbs.Error {
+	t.Helper()
+	var envelope verbs.Envelope
+	if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("answer %d %q is not an envelope: %v", w.Code, w.Body.String(), err)
+	}
+	if w.Code != status || envelope.Error == nil {
+		t.Fatalf("answer %d %s, want %d with an error", w.Code, w.Body.String(), status)
+	}
+	return *envelope.Error
+}
+
+func rawValues(t *testing.T, v map[string]any) runtime.RawExtension {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runtime.RawExtension{Raw: raw}
+}
+
+// project is a project on the Template application, with its development
+// binding.
+func project(t *testing.T) *appsv1alpha1.Project {
+	return &appsv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "shop", UID: "uid-1"},
+		Spec: appsv1alpha1.ProjectSpec{
+			DisplayName: "Shop",
+			Template:    &appsv1alpha1.ProjectTemplateSpec{Name: "application"},
+			Environments: []appsv1alpha1.ProjectEnvironmentSpec{{
+				Name: bindings.DevelopmentEnvironment,
+				Mode: appsv1alpha1.ProjectEnvironmentModeLive,
+				Bindings: []appsv1alpha1.ProjectProviderBindingSpec{{
+					Name: bindings.DevelopmentBinding, Provider: bindings.DevelopmentProvider,
+					Kind: appsv1alpha1.ProjectBindingKindProviderResource,
+					ResourceRef: &appsv1alpha1.ProjectProviderResourceReference{
+						APIVersion: "infrastructure.railgrid.ai/v1alpha1", Kind: "Instance", Resource: "instances",
+					},
+					Values: rawValues(t, map[string]any{"name": "shop-dev"}),
+				}},
+			}},
+		},
+	}
+}
+
+// template is the Template application: an api and a web component, each in
+// its own directory, and the platform's access input.
+func template() *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"spec": map[string]any{
+			"schema": map[string]any{"properties": map[string]any{
+				"access": map[string]any{"type": "string", "enum": []any{"private", "public"}},
+			}},
+			"development": map[string]any{"components": map[string]any{
+				"api": map[string]any{"workspacePath": "api", "devImage": "${railgrid.devImage.go}", "startCommand": "go run ."},
+				"web": map[string]any{"workspacePath": "web", "devImage": "${railgrid.devImage.node}", "startCommand": "npm run dev"},
+			}},
+		},
+	}}
+	obj.SetGroupVersionKind(templateGVK)
+	obj.SetName("application")
+	return obj
+}
+
+func instance(status map[string]any, values map[string]any) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"spec":   map[string]any{"template": "application", "values": values},
+		"status": status,
+	}}
+	obj.SetGroupVersionKind(instanceGVK)
+	obj.SetName("shop-dev")
+	return obj
+}
+
+func TestRestartRestartsEveryComponent(t *testing.T) {
+	e := newEnv(t, Options{}, project(t), template(), instance(map[string]any{}, nil))
+	e.runtime.answer = func(c call) (int, string) { return http.StatusOK, fmt.Sprintf(`{"restarted":%q}`, c.Component) }
+
+	var got map[string]map[string]string
+	result(t, e.do(http.MethodPost, "restart-development", "", nil), &got)
+	if got["api"]["restarted"] != "api" || got["web"]["restarted"] != "web" {
+		t.Errorf("result %v, want each component's answer", got)
+	}
+	calls := e.runtime.recorded()
+	if len(calls) != 2 || calls[0].Verb != "restart" || calls[0].Instance != "shop-dev" || calls[0].Method != http.MethodPost || calls[0].Component != "api" {
+		t.Errorf("calls %+v", calls)
+	}
+
+	result(t, e.do(http.MethodPost, "restart-development", "component=web", nil), nil)
+	if calls := e.runtime.recorded(); len(calls) != 3 || calls[2].Component != "web" {
+		t.Errorf("?component=web restarted %+v", calls)
+	}
+	failure(t, e.do(http.MethodPost, "restart-development", "component=db", nil), http.StatusBadRequest)
+
+	e.runtime.answer = func(call) (int, string) { return http.StatusServiceUnavailable, "agent down" }
+	if verr := failure(t, e.do(http.MethodPost, "restart-development", "", nil), http.StatusBadGateway); !strings.Contains(verr.Message, "agent down") {
+		t.Errorf("error %q does not carry the sandbox's answer", verr.Message)
+	}
+}
+
+// A project with no Template, or no Instance yet, is said to be so.
+func TestNoSandbox(t *testing.T) {
+	bare := project(t)
+	bare.Spec.Template = nil
+	e := newEnv(t, Options{}, bare)
+	if verr := failure(t, e.do(http.MethodPost, "restart-development", "", nil), http.StatusBadRequest); !strings.Contains(verr.Message, "no development template") {
+		t.Errorf("error %q", verr.Message)
+	}
+
+	e = newEnv(t, Options{}, project(t), template())
+	failure(t, e.do(http.MethodGet, "development-status", "", nil), http.StatusNotFound)
+	failure(t, e.do(http.MethodPost, "restart-development", "", nil), http.StatusNotFound)
+	if calls := e.runtime.recorded(); len(calls) != 0 {
+		t.Errorf("the runtime was called for an Instance that is not there: %+v", calls)
+	}
+	if verr := failure(t, e.do(http.MethodGet, "restart-development", "", nil), http.StatusMethodNotAllowed); verr.Code != "MethodNotAllowed" {
+		t.Errorf("error %+v", verr)
+	}
+}
+
+// Logs are the stream as the sandbox sent it, of the first component unless
+// another is named.
+func TestLogsStream(t *testing.T) {
+	e := newEnv(t, Options{}, project(t), template(), instance(map[string]any{}, nil))
+	e.runtime.answer = func(c call) (int, string) { return http.StatusOK, "log of " + c.Component }
+
+	w := e.do(http.MethodGet, "development-logs", "", nil)
+	if w.Code != http.StatusOK || w.Body.String() != "log of api" {
+		t.Errorf("answer %d %q", w.Code, w.Body.String())
+	}
+	if calls := e.runtime.recorded(); calls[0].Verb != "log" || calls[0].Method != http.MethodGet {
+		t.Errorf("calls %+v", calls)
+	}
+	if w := e.do(http.MethodGet, "development-logs", "component=web", nil); w.Body.String() != "log of web" {
+		t.Errorf("answer %q", w.Body.String())
+	}
+	failure(t, e.do(http.MethodGet, "development-logs", "component=db", nil), http.StatusBadRequest)
+}
+
+func TestStatus(t *testing.T) {
+	e := newEnv(t, Options{}, project(t), template(), instance(map[string]any{"phase": "Ready", "url": "https://shop.example"}, nil))
+	var got map[string]any
+	result(t, e.do(http.MethodGet, "development-status", "", nil), &got)
+	if got["phase"] != "Ready" || got["url"] != "https://shop.example" {
+		t.Errorf("status %v", got)
+	}
+	if names, _ := got["developmentComponents"].([]any); len(names) == 0 {
+		t.Errorf("status names no development components: %v", got)
+	}
+}
+
+func TestAuthorizePreview(t *testing.T) {
+	probed := errors.New("no certificate yet")
+	var probeErr error
+	opts := Options{PreviewProbe: func(context.Context, string) error { return probeErr }}
+
+	// Private by policy, private on the Instance, served by the edge.
+	e := newEnv(t, opts, project(t), template(), instance(map[string]any{"url": "https://shop.example"}, map[string]any{"access": "private"}))
+	var got AuthorizePreviewResponse
+	result(t, e.do(http.MethodPost, "authorize-development-preview", "", nil), &got)
+	if !got.Ready || got.PreviewURL != "https://shop.example" || !got.AccessConverged || got.DesiredAccess != "private" || got.Target.ResourceName != "shop-dev" {
+		t.Errorf("preview %+v", got)
+	}
+
+	// The edge does not serve it yet.
+	probeErr = probed
+	e = newEnv(t, opts, project(t), template(), instance(map[string]any{"url": "https://other.example"}, map[string]any{"access": "private"}))
+	result(t, e.do(http.MethodPost, "authorize-development-preview", "", nil), &got)
+	if got.Ready || got.Reason != reasonEdgeProvisioning {
+		t.Errorf("preview %+v, want edge provisioning", got)
+	}
+
+	// The Instance says its gate cannot serve private access: the preview
+	// says why, rather than waiting on the edge.
+	unservable := map[string]any{"url": "https://fourth.example", "conditions": []any{map[string]any{
+		"type": "AccessReady", "status": "False", "reason": "PrivateAccessUnavailable",
+		"message": "access is private, which needs the platform's sign-in",
+	}}}
+	e = newEnv(t, opts, project(t), template(), instance(unservable, map[string]any{"access": "private"}))
+	result(t, e.do(http.MethodPost, "authorize-development-preview", "", nil), &got)
+	if got.Ready || got.Reason != reasonAccessUnavailable || !strings.Contains(got.Message, "needs the platform's sign-in") {
+		t.Errorf("preview %+v, want access unavailable", got)
+	}
+
+	// The policy says public and the Instance has not caught up.
+	probeErr = nil
+	public := project(t)
+	public.Spec.Sharing.Preview.Mode = appsv1alpha1.ProjectSharingModePublic
+	e = newEnv(t, opts, public, template(), instance(map[string]any{"url": "https://third.example"}, map[string]any{"access": "private"}))
+	result(t, e.do(http.MethodPost, "authorize-development-preview", "", nil), &got)
+	if got.Ready || got.Reason != "preview_access_updating" || got.AccessConverged {
+		t.Errorf("preview %+v, want access updating", got)
+	}
+
+	// No Instance yet.
+	e = newEnv(t, opts, project(t), template())
+	result(t, e.do(http.MethodPost, "authorize-development-preview", "", nil), &got)
+	if got.Ready || got.Reason != "development_instance_not_found" {
+		t.Errorf("preview %+v", got)
+	}
+}
+
+func TestPreviewAccess(t *testing.T) {
+	e := newEnv(t, Options{}, project(t), template(), instance(map[string]any{}, map[string]any{"access": "private"}))
+	var got PreviewAccessResponse
+	result(t, e.do(http.MethodGet, "preview", "", nil), &got)
+	if got.Mode != "restricted" || !got.Supported || !got.Converged {
+		t.Errorf("preview %+v", got)
+	}
+
+	result(t, e.do(http.MethodPost, "preview", "", PreviewAccessRequest{Mode: "public"}), &got)
+	if got.Mode != "public" || got.Converged {
+		t.Errorf("preview %+v, want public and not converged", got)
+	}
+	stored := &appsv1alpha1.Project{}
+	if err := e.client.Get(t.Context(), client.ObjectKey{Name: "shop"}, stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Spec.Sharing.Preview.Mode != appsv1alpha1.ProjectSharingModePublic {
+		t.Errorf("stored policy %q", stored.Spec.Sharing.Preview.Mode)
+	}
+
+	// An empty request keeps the mode; never widens it.
+	result(t, e.do(http.MethodPost, "preview", "", nil), &got)
+	if got.Mode != "public" {
+		t.Errorf("an empty request changed the mode to %q", got.Mode)
+	}
+	failure(t, e.do(http.MethodPost, "preview", "", PreviewAccessRequest{Mode: "everyone"}), http.StatusBadRequest)
+
+	result(t, e.do(http.MethodDelete, "preview", "", nil), &got)
+	if got.Mode != "restricted" || !got.Converged {
+		t.Errorf("reset preview %+v", got)
+	}
+}
+
+// Without a working copy to read, sync-development says so.
+func TestSyncWithoutASourceTree(t *testing.T) {
+	e := newEnv(t, Options{}, project(t), template(), instance(map[string]any{}, nil))
+	if verr := failure(t, e.do(http.MethodPost, "sync-development", "", nil), http.StatusServiceUnavailable); !strings.Contains(verr.Message, "not configured") {
+		t.Errorf("error %q", verr.Message)
+	}
+}

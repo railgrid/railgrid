@@ -37,6 +37,7 @@ import (
 	serveroptions "github.com/kcp-dev/kcp/pkg/server/options"
 
 	"github.com/railgrid/railgrid/pkg/util/identity"
+	"github.com/railgrid/railgrid/pkg/util/longrunning"
 )
 
 // EmbeddedKCPOptions contains configuration for the embedded kcp server.
@@ -262,6 +263,8 @@ func (e *EmbeddedKCP) Run(ctx context.Context) error {
 		return fmt.Errorf("creating kcp server config: %w", err)
 	}
 
+	exemptForwardedVerbs(serverConfig)
+
 	// Complete the config.
 	completedConfig, err := serverConfig.Complete()
 	if err != nil {
@@ -362,4 +365,28 @@ func configureEmbeddedEtcd(opts *serveroptions.Options, clientPort, peerPort int
 		opts.EmbeddedEtcd.PeerPort = strconv.Itoa(peerPort)
 	}
 	return nil
+}
+
+// exemptForwardedVerbs keeps kcp from cutting an add-on's verb off at its
+// request timeout: a verb may be a terminal session, a stream, or a command
+// that runs for minutes. kcp has two handler chains with a deadline of their
+// own, both set before the config is completed:
+//
+//   - the mini-aggregator, the head of the chain a front-door request
+//     (/clusters/...) takes, which took its own copy of the generic config in
+//     NewConfig;
+//   - the virtual-workspace root server, which serves /services/ and so the
+//     APIExport virtual workspace an add-on calls another add-on's verb
+//     through (sdk/verbcall). Its config is a RecommendedConfig of its own,
+//     with the stock check, which knows no add-on verb.
+func exemptForwardedVerbs(c *server.Config) {
+	if c == nil {
+		return
+	}
+	if c.MiniAggregator != nil {
+		c.MiniAggregator.GenericConfig.LongRunningFunc = longrunning.WithForwardedVerbs(c.MiniAggregator.GenericConfig.LongRunningFunc)
+	}
+	if c.OptionalVirtual != nil && c.OptionalVirtual.Generic != nil {
+		c.OptionalVirtual.Generic.LongRunningFunc = longrunning.WithForwardedVerbs(c.OptionalVirtual.Generic.LongRunningFunc)
+	}
 }

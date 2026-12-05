@@ -122,11 +122,15 @@ func (failed) Error(w http.ResponseWriter, _ *http.Request, err error) {
 }
 
 // serverHandler serves a server's agent: a byte stream to the sshd listening
-// on the machine's own port. The add-on speaks SSH through it and brings the
-// credentials; the agent only carries bytes.
-func serverHandler(port int) http.Handler {
+// on the machine's own port, and the runners of its harnesses (harness.go).
+// The add-on speaks SSH through the stream and brings the credentials; the
+// agent only carries bytes.
+func serverHandler(port int, harnesses runners) http.Handler {
 	log := klog.Background().WithName("agent")
 	mux := http.NewServeMux()
+	if harnesses != nil {
+		mux.Handle(harnessPath, harnessHandler(harnesses))
+	}
 	mux.HandleFunc("GET "+sshPath, func(w http.ResponseWriter, r *http.Request) {
 		// sshd first: while the answer is still HTTP it can say what is wrong.
 		sshd, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", fmt.Sprint(port)), 10*time.Second)

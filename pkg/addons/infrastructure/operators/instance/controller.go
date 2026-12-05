@@ -127,6 +127,11 @@ type Config struct {
 	// tenant runtime namespace from other workspaces (networkpolicy.go).
 	// The zero value is disabled.
 	NetworkPolicy networkpolicy.Config
+	// PrivateAccess is whether the access gate can serve private access: a
+	// hub for its sign-in is configured (kro.PrivateAccessConfigured).
+	// Without it an Instance asking for private access reports
+	// AccessReady=False.
+	PrivateAccess bool
 }
 
 // Controller reconciles Instances across tenant workspaces.
@@ -434,7 +439,8 @@ func (r *reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		return ctrl.Result{}, nil
 	}
 
-	ready, err := c.mirrorStatus(ctx, tenantClient, inst, tmpl, runtimeObj, validCondition(metav1.ConditionTrue, infrav1alpha1.ReasonReady, ""), oidcCond, bridgedCond)
+	accessCond := accessCondition(traits, inst, c.cfg.PrivateAccess)
+	ready, err := c.mirrorStatus(ctx, tenantClient, inst, tmpl, runtimeObj, validCondition(metav1.ConditionTrue, infrav1alpha1.ReasonReady, ""), oidcCond, bridgedCond, accessCond)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("mirroring status: %w", err)
 	}

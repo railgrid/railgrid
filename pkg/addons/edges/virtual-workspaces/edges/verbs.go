@@ -65,6 +65,9 @@ const (
 	// which writes them into the workspace on the agent's behalf: an agent's
 	// own identity has no access to Secrets.
 	VerbSSHCredentials = "ssh-credentials"
+	// VerbHarness reaches the runner of one coding harness on a Linux
+	// server through its tunnel: .../harness/{harness}/{the runner's path}.
+	VerbHarness = "harness"
 )
 
 // ResourceMCP is the workspace's MCP endpoint: the tools of every edge in the
@@ -78,7 +81,8 @@ const ResourceMCP = "mcp"
 // nobody serves cannot be used to probe whether an object exists.
 //
 // ssh and ssh-credentials are on linuxservers alone: everything that says
-// how to reach a machine over SSH is part of a LinuxServer.
+// how to reach a machine over SSH is part of a LinuxServer. So is harness: a
+// coding harness runs on a machine.
 //
 // There is no "ticket" verb. A browser cannot set Authorization on a WebSocket
 // upgrade, so it presents the bearer as the Kubernetes subprotocol
@@ -86,7 +90,7 @@ const ResourceMCP = "mcp"
 // upgrade like any other request.
 var served = map[string]map[string]bool{
 	kubernetesClusterResource: {VerbK8s: true, VerbProxy: true, VerbAgentCredential: true},
-	linuxServerResource:       {VerbK8s: true, VerbSSH: true, VerbSSHCredentials: true, VerbProxy: true, VerbAgentCredential: true},
+	linuxServerResource:       {VerbK8s: true, VerbSSH: true, VerbSSHCredentials: true, VerbProxy: true, VerbAgentCredential: true, VerbHarness: true},
 }
 
 // servedResources is the closed table of the workspace resources kcp forwards

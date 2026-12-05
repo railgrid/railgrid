@@ -122,6 +122,10 @@ func runInit(ctx context.Context, opts initOptions) error {
 			return err
 		}
 	}
+	shipped, err := addon()
+	if err != nil {
+		return err
+	}
 	crds, err := privateCRDs()
 	if err != nil {
 		return err
@@ -130,6 +134,7 @@ func runInit(ctx context.Context, opts initOptions) error {
 		Config:      config,
 		ExportName:  infrav1alpha1.APIExportName,
 		Files:       kcpFiles(),
+		Requires:    shipped.Spec.Requires,
 		PrivateCRDs: crds,
 		BeforeExport: func(ctx context.Context, client dynamic.Interface) error {
 			if err := catalog.Publish(ctx, client); err != nil {

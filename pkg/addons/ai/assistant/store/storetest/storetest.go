@@ -1,0 +1,1231 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package storetest is the conformance suite every assistant store passes.
+// It is the specification of the store.Store contract: where the interface
+// comment and this suite disagree, the suite wins.
+package storetest
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"runtime/debug"
+	"sort"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
+)
+
+// Factory returns a store for one test. The suite closes it.
+type Factory func(t *testing.T) store.Store
+
+// Run runs the whole suite, its tests in parallel. Each test uses its own
+// clusters, but the sweeps (expired leases, expired attachments) cross
+// clusters, so the factory must give every test a store of its own: a fresh
+// memory store, or a fresh Postgres schema.
+func Run(t *testing.T, newStore Factory) {
+	tests := []struct {
+		name string
+		fn   func(t *testing.T, s store.Store)
+	}{
+		{"SessionCRUD", testSessionCRUD},
+		{"SessionScopeIsolation", testSessionScopeIsolation},
+		{"SessionVisibility", testSessionVisibility},
+		{"SessionPaging", testSessionPaging},
+		{"SessionDeleteCascades", testSessionDeleteCascades},
+		{"TurnCreateIdempotent", testTurnCreateIdempotent},
+		{"TurnOneActive", testTurnOneActive},
+		{"TurnUpdateCAS", testTurnUpdateCAS},
+		{"TurnLease", testTurnLease},
+		{"TurnExpiredLeases", testTurnExpiredLeases},
+		{"TurnCancel", testTurnCancel},
+		{"TurnConcurrentCreate", testTurnConcurrentCreate},
+		{"Items", testItems},
+		{"ItemsTranscript", testItemsTranscript},
+		{"Events", testEvents},
+		{"EventsDeltaPruning", testEventsDeltaPruning},
+		{"EventsConcurrentAppend", testEventsConcurrentAppend},
+		{"EventsWatch", testEventsWatch},
+		{"ToolCallLedger", testToolCallLedger},
+		{"ToolCallInterrupted", testToolCallInterrupted},
+		{"Requests", testRequests},
+		{"RequestsConcurrentResolve", testRequestsConcurrentResolve},
+		{"Attachments", testAttachments},
+		{"Validation", testValidation},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStore(t)
+			t.Cleanup(func() {
+				if err := s.Close(); err != nil {
+					t.Errorf("close store: %v", err)
+				}
+			})
+			defer func() {
+				if r := recover(); r != nil {
+					f, ok := r.(failure)
+					if !ok {
+						panic(r)
+					}
+					t.Fatalf("unexpected error: %v\n%s", f.err, f.stack)
+				}
+			}()
+			tc.fn(t, s)
+		})
+	}
+}
+
+// Fixtures.
+
+func newScope() assistant.Scope {
+	return assistant.Scope{
+		Cluster:   "cluster-" + uuid.NewString()[:8],
+		OwnerKind: "Agent",
+		Owner:     "helper",
+		OwnerUID:  uuid.NewString(),
+	}
+}
+
+var (
+	alice  = assistant.Viewer{User: "alice"}
+	bob    = assistant.Viewer{User: "bob"}
+	system = assistant.Viewer{System: true}
+)
+
+func ctx(t *testing.T) context.Context {
+	c, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	return c
+}
+
+// failure carries an unexpected error from must to the recover in Run,
+// which fails the test. must panics because Go cannot pass a multi-value
+// call along with another argument, and a must without t reads better than
+// one closure per call.
+type failure struct {
+	err   error
+	stack []byte
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(failure{err: err, stack: debug.Stack()})
+	}
+	return v
+}
+
+func wantErr(t *testing.T, err, want error) {
+	t.Helper()
+	if !errors.Is(err, want) {
+		t.Fatalf("got error %v, want %v", err, want)
+	}
+}
+
+func jsonEqual(t *testing.T, got, want json.RawMessage) {
+	t.Helper()
+	var g, w any
+	if len(got) == 0 && len(want) == 0 {
+		return
+	}
+	if err := json.Unmarshal(got, &g); err != nil {
+		t.Fatalf("got invalid JSON %q: %v", got, err)
+	}
+	if err := json.Unmarshal(want, &w); err != nil {
+		t.Fatalf("want invalid JSON %q: %v", want, err)
+	}
+	gb, _ := json.Marshal(g)
+	wb, _ := json.Marshal(w)
+	if !bytes.Equal(gb, wb) {
+		t.Fatalf("got JSON %s, want %s", got, want)
+	}
+}
+
+func session(t *testing.T, s store.Store, scope assistant.Scope, by string, visibility assistant.Visibility) assistant.Session {
+	t.Helper()
+	return must(s.CreateSession(ctx(t), assistant.Session{Scope: scope, CreatedBy: by, Visibility: visibility}))
+}
+
+func turn(t *testing.T, s store.Store, sess assistant.Session) assistant.Turn {
+	t.Helper()
+	tr, created, err := s.CreateTurn(ctx(t), assistant.Turn{Cluster: sess.Scope.Cluster, SessionID: sess.ID, Actor: sess.CreatedBy})
+	if err != nil || !created {
+		t.Fatalf("create turn: created=%v err=%v", created, err)
+	}
+	return tr
+}
+
+func finish(t *testing.T, s store.Store, tr assistant.Turn) assistant.Turn {
+	t.Helper()
+	tr.Status = assistant.TurnCompleted
+	return must(s.UpdateTurn(ctx(t), tr))
+}
+
+// Sessions.
+
+func testSessionCRUD(t *testing.T, s store.Store) {
+	scope := newScope()
+	created := must(s.CreateSession(ctx(t), assistant.Session{
+		Scope: scope, CreatedBy: "alice", Title: "first", Runtime: "eino", Model: "m1",
+		Settings: json.RawMessage(`{"b": 1, "a": [true]}`),
+	}))
+	if created.ID == "" || created.Visibility != assistant.VisibilityPrivate || created.CreatedAt.IsZero() {
+		t.Fatalf("create did not fill defaults: %+v", created)
+	}
+	if created.EventSeq != 0 || created.ItemSeq != 0 {
+		t.Fatalf("new session has sequences %d/%d", created.EventSeq, created.ItemSeq)
+	}
+	got := must(s.GetSession(ctx(t), scope, alice, created.ID))
+	if got.Title != "first" || got.Model != "m1" || got.Runtime != "eino" || got.CreatedBy != "alice" || got.Scope != scope {
+		t.Fatalf("get returned %+v", got)
+	}
+	jsonEqual(t, got.Settings, json.RawMessage(`{"a":[true],"b":1}`))
+
+	_, err := s.CreateSession(ctx(t), assistant.Session{Scope: scope, ID: created.ID, CreatedBy: "alice"})
+	wantErr(t, err, store.ErrExists)
+
+	title, archived := "renamed", true
+	updated := must(s.UpdateSession(ctx(t), scope, created.ID, store.SessionUpdate{
+		Title: &title, RuntimeState: json.RawMessage(`{"cursor":3}`), Archived: &archived,
+	}))
+	if updated.Title != "renamed" || !updated.Archived || updated.Model != "m1" {
+		t.Fatalf("update returned %+v", updated)
+	}
+	jsonEqual(t, updated.RuntimeState, json.RawMessage(`{"cursor":3}`))
+	jsonEqual(t, updated.Settings, created.Settings)
+	if updated.UpdatedAt.Before(created.UpdatedAt) {
+		t.Fatalf("update moved updatedAt backwards")
+	}
+
+	_, err = s.UpdateSession(ctx(t), scope, "missing", store.SessionUpdate{Title: &title})
+	wantErr(t, err, store.ErrNotFound)
+
+	if err := s.DeleteSession(ctx(t), scope, created.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.GetSession(ctx(t), scope, system, created.ID)
+	wantErr(t, err, store.ErrNotFound)
+	wantErr(t, s.DeleteSession(ctx(t), scope, created.ID), store.ErrNotFound)
+}
+
+func testSessionScopeIsolation(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityShared)
+
+	recreated := scope
+	recreated.OwnerUID = uuid.NewString()
+	otherOwner := scope
+	otherOwner.Owner = "other"
+	otherCluster := scope
+	otherCluster.Cluster = "cluster-other-" + uuid.NewString()[:8]
+
+	for name, other := range map[string]assistant.Scope{"recreated": recreated, "owner": otherOwner, "cluster": otherCluster} {
+		if _, err := s.GetSession(ctx(t), other, system, sess.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("%s: get across scopes: %v", name, err)
+		}
+		page := must(s.ListSessions(ctx(t), other, system, store.ListSessionsOptions{}))
+		if len(page.Sessions) != 0 {
+			t.Errorf("%s: list across scopes returned %d sessions", name, len(page.Sessions))
+		}
+		title := "x"
+		if _, err := s.UpdateSession(ctx(t), other, sess.ID, store.SessionUpdate{Title: &title}); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("%s: update across scopes: %v", name, err)
+		}
+		if err := s.DeleteSession(ctx(t), other, sess.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("%s: delete across scopes: %v", name, err)
+		}
+	}
+	must(s.GetSession(ctx(t), scope, system, sess.ID))
+}
+
+func testSessionVisibility(t *testing.T, s store.Store) {
+	scope := newScope()
+	private := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	shared := session(t, s, scope, "alice", assistant.VisibilityShared)
+	bobs := session(t, s, scope, "bob", assistant.VisibilityPrivate)
+
+	visible := func(v assistant.Viewer) []string {
+		page := must(s.ListSessions(ctx(t), scope, v, store.ListSessionsOptions{}))
+		var ids []string
+		for _, sess := range page.Sessions {
+			ids = append(ids, sess.ID)
+		}
+		sort.Strings(ids)
+		return ids
+	}
+	sorted := func(ids ...string) []string { sort.Strings(ids); return ids }
+
+	if got, want := visible(alice), sorted(private.ID, shared.ID); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("alice sees %v, want %v", got, want)
+	}
+	if got, want := visible(bob), sorted(shared.ID, bobs.ID); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("bob sees %v, want %v", got, want)
+	}
+	if got, want := visible(system), sorted(private.ID, shared.ID, bobs.ID); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("system sees %v, want %v", got, want)
+	}
+	if got := visible(assistant.Viewer{}); fmt.Sprint(got) != fmt.Sprint([]string{shared.ID}) {
+		t.Errorf("anonymous sees %v, want only the shared session", got)
+	}
+
+	_, err := s.GetSession(ctx(t), scope, bob, private.ID)
+	wantErr(t, err, store.ErrNotFound)
+	must(s.GetSession(ctx(t), scope, bob, shared.ID))
+	must(s.GetSession(ctx(t), scope, system, private.ID))
+}
+
+func testSessionPaging(t *testing.T, s store.Store) {
+	scope := newScope()
+	want := map[string]bool{}
+	for range 7 {
+		want[session(t, s, scope, "alice", assistant.VisibilityPrivate).ID] = true
+	}
+	archived := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	yes := true
+	must(s.UpdateSession(ctx(t), scope, archived.ID, store.SessionUpdate{Archived: &yes}))
+
+	var all []assistant.Session
+	opts := store.ListSessionsOptions{Limit: 3}
+	for pages := 0; ; pages++ {
+		if pages > 5 {
+			t.Fatalf("paging did not terminate")
+		}
+		page := must(s.ListSessions(ctx(t), scope, alice, opts))
+		if len(page.Sessions) > 3 {
+			t.Fatalf("page of %d exceeds the limit", len(page.Sessions))
+		}
+		all = append(all, page.Sessions...)
+		if page.Continue == "" {
+			break
+		}
+		opts.Continue = page.Continue
+	}
+	if len(all) != len(want) {
+		t.Fatalf("paged %d sessions, want %d", len(all), len(want))
+	}
+	for i, sess := range all {
+		if !want[sess.ID] {
+			t.Fatalf("unexpected or repeated session %s", sess.ID)
+		}
+		delete(want, sess.ID)
+		if i > 0 {
+			prev := all[i-1]
+			if sess.UpdatedAt.After(prev.UpdatedAt) || (sess.UpdatedAt.Equal(prev.UpdatedAt) && sess.ID > prev.ID) {
+				t.Fatalf("sessions not newest first at %d", i)
+			}
+		}
+	}
+
+	page := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Archived: true}))
+	if len(page.Sessions) != 1 || page.Sessions[0].ID != archived.ID {
+		t.Fatalf("archived list returned %+v", page.Sessions)
+	}
+
+	_, err := s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Continue: "not a cursor!"})
+	wantErr(t, err, store.ErrInvalid)
+}
+
+func testSessionDeleteCascades(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	tr := turn(t, s, sess)
+	must(s.AppendItem(ctx(t), assistant.Item{Cluster: scope.Cluster, SessionID: sess.ID, Type: assistant.ItemUserMessage, Content: "hi"}))
+	must(s.AppendEvent(ctx(t), assistant.Event{Cluster: scope.Cluster, SessionID: sess.ID, Type: assistant.EventTurnStarted, TurnID: tr.ID}))
+	call, _, err := s.BeginToolCall(ctx(t), assistant.ToolCall{Cluster: scope.Cluster, TurnID: tr.ID, CallID: "c1", Tool: "read", Effect: assistant.ToolRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := must(s.CreateRequest(ctx(t), assistant.Request{Scope: scope, SessionID: sess.ID, TurnID: tr.ID, Kind: assistant.RequestApproval}))
+	att := must(s.PutAttachment(ctx(t), assistant.Attachment{Scope: scope, CreatedBy: "alice", MediaType: "text/plain", Size: 2, SHA256: "ab", BlobRef: "blob/1"}))
+	must(s.BindAttachment(ctx(t), scope, att.ID, sess.ID, tr.ID))
+
+	if err := s.DeleteSession(ctx(t), scope, sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.GetTurn(ctx(t), scope.Cluster, tr.ID)
+	wantErr(t, err, store.ErrNotFound)
+	_, err = s.GetToolCall(ctx(t), scope.Cluster, tr.ID, call.CallID)
+	wantErr(t, err, store.ErrNotFound)
+	_, err = s.GetRequest(ctx(t), scope, req.ID)
+	wantErr(t, err, store.ErrNotFound)
+	if items := must(s.ListItems(ctx(t), scope.Cluster, sess.ID, store.ListOptions{})); len(items) != 0 {
+		t.Fatalf("items survived the session: %d", len(items))
+	}
+	if events := must(s.ListEvents(ctx(t), scope.Cluster, sess.ID, 0, 0)); len(events) != 0 {
+		t.Fatalf("events survived the session: %d", len(events))
+	}
+
+	// The attachment stays until the sweep collects it, so its blob can go
+	// with it.
+	must(s.GetAttachment(ctx(t), scope, att.ID))
+	if !sweepFinds(t, s, att.ID) {
+		t.Fatalf("orphaned attachment was not collected")
+	}
+	_, err = s.GetAttachment(ctx(t), scope, att.ID)
+	wantErr(t, err, store.ErrNotFound)
+}
+
+// sweepFinds runs the attachment sweep until it has collected id.
+func sweepFinds(t *testing.T, s store.Store, id string) bool {
+	t.Helper()
+	for range 50 {
+		swept := must(s.DeleteExpiredAttachments(ctx(t), store.MaxLimit))
+		for _, a := range swept {
+			if a.ID == id {
+				if a.BlobRef == "" {
+					t.Fatalf("swept attachment %s came back without its blob ref", id)
+				}
+				return true
+			}
+		}
+		if len(swept) == 0 {
+			break
+		}
+	}
+	return false
+}
+
+// Turns.
+
+func testTurnCreateIdempotent(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	in := assistant.Turn{Cluster: scope.Cluster, SessionID: sess.ID, Actor: "alice", Trigger: "user", ClientRequestID: "req-1", Mode: "chat"}
+	first, created, err := s.CreateTurn(ctx(t), in)
+	if err != nil || !created {
+		t.Fatalf("first create: created=%v err=%v", created, err)
+	}
+	if first.Status != assistant.TurnQueued || first.Revision == 0 || first.ID == "" || first.CreatedAt.IsZero() {
+		t.Fatalf("create did not fill defaults: %+v", first)
+	}
+	again, created, err := s.CreateTurn(ctx(t), in)
+	if err != nil || created || again.ID != first.ID {
+		t.Fatalf("retried create: created=%v err=%v id=%s want %s", created, err, again.ID, first.ID)
+	}
+	// The request id still answers once the turn finished.
+	finish(t, s, first)
+	again, created, err = s.CreateTurn(ctx(t), in)
+	if err != nil || created || again.ID != first.ID || again.Status != assistant.TurnCompleted {
+		t.Fatalf("retried create after finish: created=%v err=%v turn=%+v", created, err, again)
+	}
+
+	_, _, err = s.CreateTurn(ctx(t), assistant.Turn{Cluster: scope.Cluster, SessionID: "missing", Actor: "alice"})
+	wantErr(t, err, store.ErrNotFound)
+}
+
+func testTurnOneActive(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	first := turn(t, s, sess)
+	_, _, err := s.CreateTurn(ctx(t), assistant.Turn{Cluster: scope.Cluster, SessionID: sess.ID, Actor: "alice"})
+	wantErr(t, err, store.ErrTurnActive)
+
+	active := must(s.ActiveTurn(ctx(t), scope.Cluster, sess.ID))
+	if active.ID != first.ID {
+		t.Fatalf("active turn is %s, want %s", active.ID, first.ID)
+	}
+
+	// Another session is independent.
+	other := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	turn(t, s, other)
+
+	finished := finish(t, s, first)
+	_, err = s.ActiveTurn(ctx(t), scope.Cluster, sess.ID)
+	wantErr(t, err, store.ErrNotFound)
+	second := turn(t, s, sess)
+
+	// A finished turn cannot be revived while another is active.
+	finished.Status = assistant.TurnRunning
+	_, err = s.UpdateTurn(ctx(t), finished)
+	wantErr(t, err, store.ErrTurnActive)
+	must(s.GetTurn(ctx(t), scope.Cluster, second.ID))
+}
+
+func testTurnUpdateCAS(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	tr := turn(t, s, sess)
+
+	started := time.Now().UTC().Truncate(time.Second)
+	next := tr
+	next.Status = assistant.TurnRunning
+	next.StartedAt = started
+	next.Checkpoint = json.RawMessage(`{"step":1}`)
+	next.Usage = assistant.Usage{InputTokens: 10, OutputTokens: 5, USDMicros: 1234,
+		Completeness: assistant.UsagePartial, CostBasis: assistant.CostCatalogEstimate}
+	running := must(s.UpdateTurn(ctx(t), next))
+	if running.Revision != tr.Revision+1 {
+		t.Fatalf("revision %d, want %d", running.Revision, tr.Revision+1)
+	}
+
+	_, err := s.UpdateTurn(ctx(t), next) // stale revision
+	wantErr(t, err, store.ErrConflict)
+
+	running.Status = assistant.TurnCompleted
+	running.FinishedAt = started.Add(time.Minute)
+	running.WorkedMS = 4200
+	running.Result = json.RawMessage(`{"text":"done"}`)
+	done := must(s.UpdateTurn(ctx(t), running))
+
+	got := must(s.GetTurn(ctx(t), scope.Cluster, tr.ID))
+	if got.Status != assistant.TurnCompleted || got.WorkedMS != 4200 || got.Revision != done.Revision ||
+		!got.StartedAt.Equal(started) || !got.FinishedAt.Equal(started.Add(time.Minute)) {
+		t.Fatalf("get returned %+v", got)
+	}
+	if got.Usage != next.Usage {
+		t.Fatalf("usage %+v, want %+v", got.Usage, next.Usage)
+	}
+	jsonEqual(t, got.Checkpoint, json.RawMessage(`{"step":1}`))
+	jsonEqual(t, got.Result, json.RawMessage(`{"text":"done"}`))
+
+	_, err = s.UpdateTurn(ctx(t), assistant.Turn{Cluster: scope.Cluster, ID: "missing", Status: assistant.TurnFailed, Revision: 1})
+	wantErr(t, err, store.ErrNotFound)
+}
+
+func testTurnLease(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	tr := turn(t, s, sess)
+
+	a := must(s.AcquireLease(ctx(t), scope.Cluster, tr.ID, "worker-a", time.Minute))
+	if a.LeaseOwner != "worker-a" || !a.LeaseUntil.After(time.Now().Add(30*time.Second)) || a.Revision != tr.Revision+1 {
+		t.Fatalf("acquire returned %+v", a)
+	}
+	_, err := s.AcquireLease(ctx(t), scope.Cluster, tr.ID, "worker-b", time.Minute)
+	wantErr(t, err, store.ErrLeaseHeld)
+
+	renewed := must(s.RenewLease(ctx(t), scope.Cluster, tr.ID, "worker-a", 2*time.Minute))
+	if renewed.Revision != a.Revision || !renewed.LeaseUntil.After(a.LeaseUntil) {
+		t.Fatalf("renew returned %+v", renewed)
+	}
+	_, err = s.RenewLease(ctx(t), scope.Cluster, tr.ID, "worker-b", time.Minute)
+	wantErr(t, err, store.ErrLeaseLost)
+
+	// An expired lease can be taken over, which fences the old owner.
+	short := must(s.AcquireLease(ctx(t), scope.Cluster, tr.ID, "worker-a", time.Millisecond))
+	time.Sleep(20 * time.Millisecond)
+	b := must(s.AcquireLease(ctx(t), scope.Cluster, tr.ID, "worker-b", time.Minute))
+	if b.LeaseOwner != "worker-b" || b.Revision <= short.Revision {
+		t.Fatalf("takeover returned %+v", b)
+	}
+	stale := short
+	stale.Status = assistant.TurnRunning
+	_, err = s.UpdateTurn(ctx(t), stale)
+	wantErr(t, err, store.ErrConflict)
+	_, err = s.RenewLease(ctx(t), scope.Cluster, tr.ID, "worker-a", time.Minute)
+	wantErr(t, err, store.ErrLeaseLost)
+
+	// Only the owner releases, the revision stays, and another worker may
+	// acquire at once.
+	_, err = s.ReleaseLease(ctx(t), scope.Cluster, tr.ID, "worker-a")
+	wantErr(t, err, store.ErrLeaseLost)
+	released := must(s.ReleaseLease(ctx(t), scope.Cluster, tr.ID, "worker-b"))
+	if released.LeaseOwner != "" || !released.LeaseUntil.IsZero() || released.Revision != b.Revision {
+		t.Fatalf("release returned %+v", released)
+	}
+	_, err = s.RenewLease(ctx(t), scope.Cluster, tr.ID, "worker-b", time.Minute)
+	wantErr(t, err, store.ErrLeaseLost)
+	b = must(s.AcquireLease(ctx(t), scope.Cluster, tr.ID, "worker-b", time.Minute))
+
+	// Finishing releases the lease; a finished turn cannot be leased.
+	done := finish(t, s, b)
+	if done.LeaseOwner != "" || !done.LeaseUntil.IsZero() {
+		t.Fatalf("finished turn kept its lease: %+v", done)
+	}
+	_, err = s.AcquireLease(ctx(t), scope.Cluster, tr.ID, "worker-a", time.Minute)
+	wantErr(t, err, store.ErrTurnNotActive)
+	_, err = s.RenewLease(ctx(t), scope.Cluster, tr.ID, "worker-b", time.Minute)
+	wantErr(t, err, store.ErrLeaseLost)
+	_, err = s.AcquireLease(ctx(t), scope.Cluster, "missing", "worker-a", time.Minute)
+	wantErr(t, err, store.ErrNotFound)
+	_, err = s.ReleaseLease(ctx(t), scope.Cluster, tr.ID, "worker-b")
+	wantErr(t, err, store.ErrLeaseLost)
+	_, err = s.ReleaseLease(ctx(t), scope.Cluster, "missing", "worker-b")
+	wantErr(t, err, store.ErrNotFound)
+}
+
+func testTurnExpiredLeases(t *testing.T, s store.Store) {
+	scope := newScope()
+	unleased := turn(t, s, session(t, s, scope, "alice", assistant.VisibilityPrivate))
+	held := turn(t, s, session(t, s, scope, "alice", assistant.VisibilityPrivate))
+	expired := turn(t, s, session(t, s, scope, "alice", assistant.VisibilityPrivate))
+	finished := finish(t, s, turn(t, s, session(t, s, scope, "alice", assistant.VisibilityPrivate)))
+
+	must(s.AcquireLease(ctx(t), scope.Cluster, held.ID, "w", time.Hour))
+	must(s.AcquireLease(ctx(t), scope.Cluster, expired.ID, "w", time.Millisecond))
+	time.Sleep(20 * time.Millisecond)
+
+	found := map[string]bool{}
+	for _, tr := range must(s.ListExpiredLeases(ctx(t), store.MaxLimit)) {
+		if tr.Cluster == scope.Cluster {
+			found[tr.ID] = true
+		}
+	}
+	if !found[unleased.ID] || !found[expired.ID] || found[held.ID] || found[finished.ID] || len(found) != 2 {
+		t.Fatalf("expired leases %v: want the unleased and the expired turn only", found)
+	}
+}
+
+func testTurnCancel(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	tr := turn(t, s, sess)
+	canceled := must(s.RequestCancel(ctx(t), scope.Cluster, tr.ID))
+	if !canceled.CancelRequested || canceled.Revision != tr.Revision {
+		t.Fatalf("cancel returned %+v", canceled)
+	}
+	// The flag is durable and survives the engine's own writes.
+	canceled.Status = assistant.TurnRunning
+	running := must(s.UpdateTurn(ctx(t), canceled))
+	if !running.CancelRequested {
+		t.Fatalf("update cleared the cancel flag")
+	}
+	done := finish(t, s, running)
+	after := must(s.RequestCancel(ctx(t), scope.Cluster, tr.ID))
+	if after.Revision != done.Revision || after.Status != assistant.TurnCompleted {
+		t.Fatalf("cancel of a finished turn changed it: %+v", after)
+	}
+	_, err := s.RequestCancel(ctx(t), scope.Cluster, "missing")
+	wantErr(t, err, store.ErrNotFound)
+}
+
+func testTurnConcurrentCreate(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	const n = 8
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	created, active, ids := 0, 0, map[string]bool{}
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// Half retry one request id, half are distinct requests.
+			requestID := "same"
+			if i%2 == 1 {
+				requestID = fmt.Sprintf("distinct-%d", i)
+			}
+			tr, ok, err := s.CreateTurn(ctx(t), assistant.Turn{Cluster: scope.Cluster, SessionID: sess.ID, Actor: "alice", ClientRequestID: requestID})
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case errors.Is(err, store.ErrTurnActive):
+				active++
+			case err != nil:
+				t.Errorf("create: %v", err)
+			default:
+				ids[tr.ID] = true
+				if ok {
+					created++
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if created != 1 || len(ids) != 1 {
+		t.Fatalf("%d creates succeeded over %d turns; exactly one turn may exist", created, len(ids))
+	}
+}
+
+// Items.
+
+func testItems(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	c := scope.Cluster
+	var items []assistant.Item
+	for i := range 5 {
+		items = append(items, must(s.AppendItem(ctx(t), assistant.Item{
+			Cluster: c, SessionID: sess.ID, Type: assistant.ItemUserMessage, Role: "user",
+			Content: fmt.Sprintf("m%d", i), Data: json.RawMessage(`{"i":` + fmt.Sprint(i) + `}`),
+		})))
+	}
+	for i, it := range items {
+		if it.Seq != int64(i+1) || it.Status != assistant.ItemCompleted || it.ID == "" {
+			t.Fatalf("item %d: %+v", i, it)
+		}
+	}
+
+	// Re-appending an id returns the stored item and allocates nothing.
+	again := must(s.AppendItem(ctx(t), assistant.Item{Cluster: c, SessionID: sess.ID, ID: items[1].ID, Type: assistant.ItemNotice, Content: "other"}))
+	if again.Seq != 2 || again.Content != "m1" || again.Type != assistant.ItemUserMessage {
+		t.Fatalf("idempotent append returned %+v", again)
+	}
+
+	agent := must(s.AppendItem(ctx(t), assistant.Item{Cluster: c, SessionID: sess.ID, ID: "answer", Type: assistant.ItemAgentMessage,
+		Status: assistant.ItemInProgress, Phase: assistant.PhaseFinal}))
+	if agent.Seq != 6 {
+		t.Fatalf("seq after idempotent append is %d, want 6", agent.Seq)
+	}
+	agent.Status, agent.Content, agent.Data = assistant.ItemCompleted, "the answer", json.RawMessage(`{"sources":[]}`)
+	updated := must(s.UpdateItem(ctx(t), agent))
+	if updated.Status != assistant.ItemCompleted || updated.Content != "the answer" || updated.Seq != 6 || updated.Phase != assistant.PhaseFinal {
+		t.Fatalf("update returned %+v", updated)
+	}
+	// A streamed message learns its phase when it completes; an update
+	// without one leaves it.
+	other := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	streamed := must(s.AppendItem(ctx(t), assistant.Item{Cluster: c, SessionID: other.ID, ID: "streamed", Type: assistant.ItemAgentMessage, Status: assistant.ItemInProgress}))
+	streamed.Status, streamed.Phase = assistant.ItemCompleted, assistant.PhaseCommentary
+	if got := must(s.UpdateItem(ctx(t), streamed)); got.Phase != assistant.PhaseCommentary {
+		t.Fatalf("update did not set the phase: %+v", got)
+	}
+	streamed.Phase = ""
+	if got := must(s.UpdateItem(ctx(t), streamed)); got.Phase != assistant.PhaseCommentary {
+		t.Fatalf("update without a phase cleared it: %+v", got)
+	}
+	streamed.Phase = "draft"
+	_, err := s.UpdateItem(ctx(t), streamed)
+	wantErr(t, err, store.ErrInvalid)
+	_, err = s.UpdateItem(ctx(t), assistant.Item{Cluster: c, SessionID: sess.ID, ID: "missing", Status: assistant.ItemCompleted})
+	wantErr(t, err, store.ErrNotFound)
+
+	seqs := func(items []assistant.Item) []int64 {
+		var out []int64
+		for _, it := range items {
+			out = append(out, it.Seq)
+		}
+		return out
+	}
+	if got := seqs(must(s.ListItems(ctx(t), c, sess.ID, store.ListOptions{After: 2, Limit: 2}))); fmt.Sprint(got) != "[3 4]" {
+		t.Fatalf("after 2 limit 2: %v", got)
+	}
+	if got := seqs(must(s.ListItems(ctx(t), c, sess.ID, store.ListOptions{Before: 6, Limit: 2}))); fmt.Sprint(got) != "[4 5]" {
+		t.Fatalf("before 6 limit 2: %v", got)
+	}
+	if got := seqs(must(s.ListItems(ctx(t), c, sess.ID, store.ListOptions{Before: 2, Limit: 5}))); fmt.Sprint(got) != "[1]" {
+		t.Fatalf("before 2: %v", got)
+	}
+	listed := must(s.ListItems(ctx(t), c, sess.ID, store.ListOptions{}))
+	if len(listed) != 6 {
+		t.Fatalf("listed %d items", len(listed))
+	}
+	jsonEqual(t, listed[0].Data, json.RawMessage(`{"i":0}`))
+
+	got := must(s.GetSession(ctx(t), scope, system, sess.ID))
+	if got.ItemSeq != 6 {
+		t.Fatalf("session item seq %d, want 6", got.ItemSeq)
+	}
+
+	_, err = s.AppendItem(ctx(t), assistant.Item{Cluster: c, SessionID: "missing", Type: assistant.ItemNotice})
+	wantErr(t, err, store.ErrNotFound)
+}
+
+func testItemsTranscript(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	c := scope.Cluster
+	add := func(it assistant.Item) assistant.Item {
+		it.Cluster, it.SessionID = c, sess.ID
+		return must(s.AppendItem(ctx(t), it))
+	}
+	contents := func() []string {
+		var out []string
+		for _, it := range must(s.Transcript(ctx(t), c, sess.ID)) {
+			out = append(out, it.Content)
+		}
+		return out
+	}
+
+	for i := 1; i <= 4; i++ {
+		add(assistant.Item{Type: assistant.ItemUserMessage, Content: fmt.Sprint(i)})
+	}
+	if got := fmt.Sprint(contents()); got != "[1 2 3 4]" {
+		t.Fatalf("uncompacted transcript %s", got)
+	}
+
+	// A compaction summarizing through 3, written after 5 arrived: 4 and 5
+	// stay, the summary comes first.
+	add(assistant.Item{Type: assistant.ItemUserMessage, Content: "5"})
+	add(assistant.Item{Type: assistant.ItemCompaction, Content: "S1", Through: 3})
+	add(assistant.Item{Type: assistant.ItemAgentMessage, Content: "7"})
+	if got := fmt.Sprint(contents()); got != "[S1 4 5 7]" {
+		t.Fatalf("compacted transcript %s", got)
+	}
+
+	add(assistant.Item{Type: assistant.ItemCompaction, Content: "S2", Through: 7})
+	add(assistant.Item{Type: assistant.ItemUserMessage, Content: "9"})
+	if got := fmt.Sprint(contents()); got != "[S2 9]" {
+		t.Fatalf("recompacted transcript %s", got)
+	}
+
+	// The full history is still there for the UI.
+	if n := len(must(s.ListItems(ctx(t), c, sess.ID, store.ListOptions{}))); n != 9 {
+		t.Fatalf("history has %d items, want 9", n)
+	}
+
+	_, err := s.AppendItem(ctx(t), assistant.Item{Cluster: c, SessionID: sess.ID, Type: assistant.ItemCompaction, Through: 99})
+	wantErr(t, err, store.ErrInvalid)
+	_, err = s.AppendItem(ctx(t), assistant.Item{Cluster: c, SessionID: sess.ID, Type: assistant.ItemCompaction})
+	wantErr(t, err, store.ErrInvalid)
+}
+
+// Events.
+
+func testEvents(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	c := scope.Cluster
+	types := []assistant.EventType{assistant.EventSessionCreated, assistant.EventTurnStarted, "x.agents.channel_reply", assistant.EventUsage}
+	for i, typ := range types {
+		e := must(s.AppendEvent(ctx(t), assistant.Event{Cluster: c, SessionID: sess.ID, Type: typ, TurnID: "t1", Data: json.RawMessage(`{"n":` + fmt.Sprint(i) + `}`)}))
+		if e.Seq != int64(i+1) || e.CreatedAt.IsZero() {
+			t.Fatalf("event %d: %+v", i, e)
+		}
+	}
+	events := must(s.ListEvents(ctx(t), c, sess.ID, 1, 2))
+	if len(events) != 2 || events[0].Seq != 2 || events[1].Type != "x.agents.channel_reply" || events[0].TurnID != "t1" {
+		t.Fatalf("list after 1: %+v", events)
+	}
+	jsonEqual(t, events[1].Data, json.RawMessage(`{"n":2}`))
+	if got := must(s.GetSession(ctx(t), scope, system, sess.ID)); got.EventSeq != 4 {
+		t.Fatalf("session event seq %d", got.EventSeq)
+	}
+	_, err := s.AppendEvent(ctx(t), assistant.Event{Cluster: c, SessionID: "missing", Type: assistant.EventUsage})
+	wantErr(t, err, store.ErrNotFound)
+	for _, bad := range []assistant.EventType{"turn.exploded", "x.agents", "x..name", ""} {
+		_, err = s.AppendEvent(ctx(t), assistant.Event{Cluster: c, SessionID: sess.ID, Type: bad})
+		wantErr(t, err, store.ErrInvalid)
+	}
+}
+
+func testEventsDeltaPruning(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	c := scope.Cluster
+	add := func(typ assistant.EventType, item string) {
+		must(s.AppendEvent(ctx(t), assistant.Event{Cluster: c, SessionID: sess.ID, Type: typ, ItemID: item}))
+	}
+	add(assistant.EventItemStarted, "a") // 1
+	add(assistant.EventItemDelta, "a")   // 2
+	add(assistant.EventItemStarted, "b") // 3
+	add(assistant.EventItemDelta, "b")   // 4
+	add(assistant.EventItemDelta, "a")   // 5
+	add(assistant.EventItemCompleted, "a")
+	var got []string
+	for _, e := range must(s.ListEvents(ctx(t), c, sess.ID, 0, 0)) {
+		got = append(got, fmt.Sprintf("%d:%s:%s", e.Seq, e.Type, e.ItemID))
+	}
+	want := "[1:item.started:a 3:item.started:b 4:item.delta:b 6:item.completed:a]"
+	if fmt.Sprint(got) != want {
+		t.Fatalf("after pruning %v, want %s", got, want)
+	}
+	// Sequences keep increasing past the gaps.
+	add(assistant.EventItemCompleted, "b")
+	events := must(s.ListEvents(ctx(t), c, sess.ID, 4, 0))
+	if len(events) != 2 || events[1].Seq != 7 {
+		t.Fatalf("after second completion %+v", events)
+	}
+}
+
+func testEventsConcurrentAppend(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	const n = 40
+	var wg sync.WaitGroup
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := s.AppendEvent(ctx(t), assistant.Event{Cluster: scope.Cluster, SessionID: sess.ID, Type: assistant.EventUsage}); err != nil {
+				t.Errorf("append: %v", err)
+			}
+			if _, err := s.AppendItem(ctx(t), assistant.Item{Cluster: scope.Cluster, SessionID: sess.ID, Type: assistant.ItemNotice}); err != nil {
+				t.Errorf("append item: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	events := must(s.ListEvents(ctx(t), scope.Cluster, sess.ID, 0, 0))
+	items := must(s.ListItems(ctx(t), scope.Cluster, sess.ID, store.ListOptions{}))
+	if len(events) != n || len(items) != n {
+		t.Fatalf("%d events and %d items, want %d each", len(events), len(items), n)
+	}
+	for i := range n {
+		if events[i].Seq != int64(i+1) || items[i].Seq != int64(i+1) {
+			t.Fatalf("sequence gap at %d: event %d item %d", i, events[i].Seq, items[i].Seq)
+		}
+	}
+}
+
+func testEventsWatch(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	other := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	wake, cancel, err := s.Watch(ctx(t), scope.Cluster, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	wake2, cancel2, err := s.Watch(ctx(t), scope.Cluster, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Drain anything a store may deliver on subscribe.
+	drain := func(ch <-chan struct{}) {
+		for {
+			select {
+			case <-ch:
+			default:
+				return
+			}
+		}
+	}
+	drain(wake)
+	drain(wake2)
+
+	must(s.AppendEvent(ctx(t), assistant.Event{Cluster: scope.Cluster, SessionID: sess.ID, Type: assistant.EventTurnStarted}))
+	for _, ch := range []<-chan struct{}{wake, wake2} {
+		select {
+		case <-ch:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("watcher was not woken")
+		}
+	}
+
+	// Several appends coalesce into at least one wake and never block.
+	cancel2()
+	cancel2()
+	for range 5 {
+		must(s.AppendEvent(ctx(t), assistant.Event{Cluster: scope.Cluster, SessionID: sess.ID, Type: assistant.EventUsage}))
+	}
+	select {
+	case <-wake:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("watcher was not woken after several appends")
+	}
+
+	// An append elsewhere is no reason to wake this watcher, but a store may
+	// wake spuriously, so only the positive case is asserted. The reader's
+	// contract is to re-read from its cursor.
+	must(s.AppendEvent(ctx(t), assistant.Event{Cluster: scope.Cluster, SessionID: other.ID, Type: assistant.EventUsage}))
+	events := must(s.ListEvents(ctx(t), scope.Cluster, sess.ID, 1, 0))
+	if len(events) != 5 {
+		t.Fatalf("watched session has %d events after its cursor, want 5", len(events))
+	}
+}
+
+// Tool calls.
+
+func testToolCallLedger(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	tr := turn(t, s, sess)
+	call := assistant.ToolCall{Cluster: scope.Cluster, TurnID: tr.ID, CallID: "call-1", Tool: "deploy", Effect: assistant.ToolWrite,
+		Args: json.RawMessage(`{"b": 2, "a": {"y": 1, "x": [1, 2]}}`)}
+	begun, dispatch, err := s.BeginToolCall(ctx(t), call)
+	if err != nil || !dispatch {
+		t.Fatalf("begin: dispatch=%v err=%v", dispatch, err)
+	}
+	if begun.State != assistant.ToolCallStarted || begun.Attempts != 1 || begun.ArgsDigest == "" {
+		t.Fatalf("begin returned %+v", begun)
+	}
+	jsonEqual(t, begun.Args, call.Args)
+
+	result := "  deployed\n{not json} "
+	settled := begun
+	settled.State, settled.Result, settled.DurationMS = assistant.ToolCallSucceeded, result, 42
+	done := must(s.FinishToolCall(ctx(t), settled))
+	if done.State != assistant.ToolCallSucceeded || done.Result != result || done.DurationMS != 42 || done.SettledAt.IsZero() {
+		t.Fatalf("finish returned %+v", done)
+	}
+
+	// The first settlement wins.
+	late := begun
+	late.State, late.Error = assistant.ToolCallFailed, "late"
+	again := must(s.FinishToolCall(ctx(t), late))
+	if again.State != assistant.ToolCallSucceeded || again.Result != result {
+		t.Fatalf("second finish changed the call: %+v", again)
+	}
+
+	// A resumed turn replays: same call, arguments in another order.
+	reordered := call
+	reordered.Args = json.RawMessage(`{"a":{"x":[1,2],"y":1},"b":2}`)
+	replay, dispatch, err := s.BeginToolCall(ctx(t), reordered)
+	if err != nil || dispatch || replay.Result != result || replay.Attempts != 1 {
+		t.Fatalf("replay: dispatch=%v err=%v call=%+v", dispatch, err, replay)
+	}
+
+	changed := call
+	changed.Args = json.RawMessage(`{"b": 3}`)
+	_, _, err = s.BeginToolCall(ctx(t), changed)
+	wantErr(t, err, store.ErrToolCallConflict)
+	renamed := call
+	renamed.Tool = "delete"
+	_, _, err = s.BeginToolCall(ctx(t), renamed)
+	wantErr(t, err, store.ErrToolCallConflict)
+
+	wrongDigest := settled
+	wrongDigest.ArgsDigest = "sha256:0"
+	_, err = s.FinishToolCall(ctx(t), wrongDigest)
+	wantErr(t, err, store.ErrToolCallConflict)
+
+	got := must(s.GetToolCall(ctx(t), scope.Cluster, tr.ID, "call-1"))
+	if got.Result != result || got.Tool != "deploy" {
+		t.Fatalf("get returned %+v", got)
+	}
+	_, err = s.GetToolCall(ctx(t), scope.Cluster, tr.ID, "missing")
+	wantErr(t, err, store.ErrNotFound)
+	_, _, err = s.BeginToolCall(ctx(t), assistant.ToolCall{Cluster: scope.Cluster, TurnID: "missing", CallID: "c", Tool: "x", Effect: assistant.ToolRead})
+	wantErr(t, err, store.ErrNotFound)
+	_, err = s.FinishToolCall(ctx(t), assistant.ToolCall{Cluster: scope.Cluster, TurnID: tr.ID, CallID: "missing", ArgsDigest: "d", State: assistant.ToolCallFailed})
+	wantErr(t, err, store.ErrNotFound)
+}
+
+func testToolCallInterrupted(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	tr := turn(t, s, sess)
+
+	// A write that started and never settled may have happened: never again.
+	write := assistant.ToolCall{Cluster: scope.Cluster, TurnID: tr.ID, CallID: "w", Tool: "send_email", Effect: assistant.ToolWrite}
+	if _, _, err := s.BeginToolCall(ctx(t), write); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := s.BeginToolCall(ctx(t), write)
+	wantErr(t, err, store.ErrToolCallIncomplete)
+
+	// A read is retried, counting attempts.
+	read := assistant.ToolCall{Cluster: scope.Cluster, TurnID: tr.ID, CallID: "r", Tool: "get_file", Effect: assistant.ToolRead, Args: json.RawMessage(`{"path":"/a"}`)}
+	if _, _, err := s.BeginToolCall(ctx(t), read); err != nil {
+		t.Fatal(err)
+	}
+	retried, dispatch, err := s.BeginToolCall(ctx(t), read)
+	if err != nil || !dispatch || retried.Attempts != 2 {
+		t.Fatalf("read retry: dispatch=%v err=%v call=%+v", dispatch, err, retried)
+	}
+	retried.State, retried.Error = assistant.ToolCallFailed, "no such file"
+	failed := must(s.FinishToolCall(ctx(t), retried))
+	replay, dispatch, err := s.BeginToolCall(ctx(t), read)
+	if err != nil || dispatch || replay.State != assistant.ToolCallFailed || replay.Error != "no such file" || replay.Attempts != failed.Attempts {
+		t.Fatalf("failed read replay: dispatch=%v err=%v call=%+v", dispatch, err, replay)
+	}
+
+	// The same call id in another turn is another call.
+	finish(t, s, tr)
+	next := turn(t, s, sess)
+	write.TurnID = next.ID
+	if _, dispatch, err := s.BeginToolCall(ctx(t), write); err != nil || !dispatch {
+		t.Fatalf("call id in a new turn: dispatch=%v err=%v", dispatch, err)
+	}
+}
+
+// Requests.
+
+func testRequests(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	tr := turn(t, s, sess)
+	approval := must(s.CreateRequest(ctx(t), assistant.Request{Scope: scope, SessionID: sess.ID, TurnID: tr.ID,
+		Kind: assistant.RequestApproval, CallID: "call-1", Prompt: "Deploy?", Payload: json.RawMessage(`{"tool":"deploy"}`)}))
+	question := must(s.CreateRequest(ctx(t), assistant.Request{Scope: scope, SessionID: sess.ID, TurnID: tr.ID,
+		Kind: assistant.RequestInput, Prompt: "Which region?"}))
+	if approval.State != assistant.RequestPending || approval.ID == "" || approval.CreatedAt.IsZero() {
+		t.Fatalf("create returned %+v", approval)
+	}
+
+	resolved := must(s.ResolveRequest(ctx(t), scope, approval.ID, store.Resolution{
+		State: assistant.RequestResolved, Response: json.RawMessage(`{"approved":true}`), ResolvedBy: "alice"}))
+	if resolved.State != assistant.RequestResolved || resolved.ResolvedBy != "alice" || resolved.ResolvedAt.IsZero() {
+		t.Fatalf("resolve returned %+v", resolved)
+	}
+	jsonEqual(t, resolved.Response, json.RawMessage(`{"approved":true}`))
+	_, err := s.ResolveRequest(ctx(t), scope, approval.ID, store.Resolution{State: assistant.RequestCanceled})
+	wantErr(t, err, store.ErrAlreadyResolved)
+
+	pending := must(s.ListRequests(ctx(t), scope, store.RequestFilter{State: assistant.RequestPending}))
+	if len(pending) != 1 || pending[0].ID != question.ID {
+		t.Fatalf("pending requests %+v", pending)
+	}
+	all := must(s.ListRequests(ctx(t), scope, store.RequestFilter{SessionID: sess.ID}))
+	if len(all) != 2 || all[0].ID != approval.ID {
+		t.Fatalf("session requests %+v", all)
+	}
+
+	recreated := scope
+	recreated.OwnerUID = uuid.NewString()
+	_, err = s.GetRequest(ctx(t), recreated, question.ID)
+	wantErr(t, err, store.ErrNotFound)
+	_, err = s.ResolveRequest(ctx(t), recreated, question.ID, store.Resolution{State: assistant.RequestCanceled})
+	wantErr(t, err, store.ErrNotFound)
+	if n := len(must(s.ListRequests(ctx(t), recreated, store.RequestFilter{}))); n != 0 {
+		t.Fatalf("recreated owner lists %d requests", n)
+	}
+	_, err = s.CreateRequest(ctx(t), assistant.Request{Scope: recreated, SessionID: sess.ID, TurnID: tr.ID, Kind: assistant.RequestInput})
+	wantErr(t, err, store.ErrNotFound)
+	_, err = s.ResolveRequest(ctx(t), scope, question.ID, store.Resolution{State: assistant.RequestPending})
+	wantErr(t, err, store.ErrInvalid)
+}
+
+func testRequestsConcurrentResolve(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	tr := turn(t, s, sess)
+	req := must(s.CreateRequest(ctx(t), assistant.Request{Scope: scope, SessionID: sess.ID, TurnID: tr.ID, Kind: assistant.RequestApproval}))
+	const n = 8
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	won := 0
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := s.ResolveRequest(ctx(t), scope, req.ID, store.Resolution{State: assistant.RequestResolved, ResolvedBy: fmt.Sprint(i)})
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				won++
+			case !errors.Is(err, store.ErrAlreadyResolved):
+				t.Errorf("resolve: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if won != 1 {
+		t.Fatalf("%d resolutions succeeded, want exactly 1", won)
+	}
+}
+
+// Attachments.
+
+func testAttachments(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	other := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	tr := turn(t, s, sess)
+	draft := func(expires time.Time) assistant.Attachment {
+		return must(s.PutAttachment(ctx(t), assistant.Attachment{Scope: scope, CreatedBy: "alice", MediaType: "image/png",
+			Size: 1024, SHA256: "deadbeef", BlobRef: "blobs/" + uuid.NewString(), ExpiresAt: expires}))
+	}
+
+	expiry := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	att := draft(expiry)
+	got := must(s.GetAttachment(ctx(t), scope, att.ID))
+	if got.Size != 1024 || got.MediaType != "image/png" || got.BlobRef != att.BlobRef || !got.ExpiresAt.Equal(expiry) || got.SessionID != "" {
+		t.Fatalf("get returned %+v", got)
+	}
+	_, err := s.PutAttachment(ctx(t), att)
+	wantErr(t, err, store.ErrExists)
+
+	bound := must(s.BindAttachment(ctx(t), scope, att.ID, sess.ID, tr.ID))
+	if bound.SessionID != sess.ID || bound.TurnID != tr.ID || !bound.ExpiresAt.IsZero() {
+		t.Fatalf("bind returned %+v", bound)
+	}
+	must(s.BindAttachment(ctx(t), scope, att.ID, sess.ID, tr.ID))
+	_, err = s.BindAttachment(ctx(t), scope, att.ID, other.ID, "")
+	wantErr(t, err, store.ErrConflict)
+	_, err = s.BindAttachment(ctx(t), scope, draft(expiry).ID, "missing", "")
+	wantErr(t, err, store.ErrNotFound)
+
+	recreated := scope
+	recreated.OwnerUID = uuid.NewString()
+	_, err = s.GetAttachment(ctx(t), recreated, att.ID)
+	wantErr(t, err, store.ErrNotFound)
+
+	lapsed := draft(time.Now().Add(-time.Minute))
+	if !sweepFinds(t, s, lapsed.ID) {
+		t.Fatalf("lapsed draft was not collected")
+	}
+	// A bound attachment of a live session is kept.
+	must(s.GetAttachment(ctx(t), scope, att.ID))
+
+	// Listing: by uploader, by session, drafts.
+	named := must(s.PutAttachment(ctx(t), assistant.Attachment{Scope: scope, CreatedBy: "bob", Filename: "notes.md", MediaType: "text/markdown",
+		Size: 3, SHA256: "abc", BlobRef: "blobs/" + uuid.NewString(), ExpiresAt: expiry}))
+	if got := must(s.GetAttachment(ctx(t), scope, named.ID)); got.Filename != "notes.md" {
+		t.Fatalf("filename not kept: %+v", got)
+	}
+	ids := func(list []assistant.Attachment) map[string]bool {
+		out := map[string]bool{}
+		for _, a := range list {
+			out[a.ID] = true
+		}
+		return out
+	}
+	if got := ids(must(s.ListAttachments(ctx(t), scope, store.AttachmentFilter{CreatedBy: "bob"}))); len(got) != 1 || !got[named.ID] {
+		t.Fatalf("bob's attachments = %v", got)
+	}
+	if got := ids(must(s.ListAttachments(ctx(t), scope, store.AttachmentFilter{SessionID: sess.ID}))); len(got) != 1 || !got[att.ID] {
+		t.Fatalf("session's attachments = %v", got)
+	}
+	if got := ids(must(s.ListAttachments(ctx(t), scope, store.AttachmentFilter{Drafts: true}))); got[att.ID] || !got[named.ID] {
+		t.Fatalf("drafts = %v", got)
+	}
+	if got := ids(must(s.ListAttachments(ctx(t), scope, store.AttachmentFilter{SessionID: sess.ID, Drafts: true, CreatedBy: "alice"}))); !got[att.ID] || got[named.ID] {
+		t.Fatalf("alice's session and drafts = %v", got)
+	}
+	if got := must(s.ListAttachments(ctx(t), recreated, store.AttachmentFilter{})); len(got) != 0 {
+		t.Fatalf("another incarnation sees %d attachments", len(got))
+	}
+
+	// Deleting: a draft goes, a bound one stays with its session.
+	_, err = s.DeleteAttachment(ctx(t), scope, att.ID)
+	wantErr(t, err, store.ErrConflict)
+	if deleted := must(s.DeleteAttachment(ctx(t), scope, named.ID)); deleted.BlobRef != named.BlobRef {
+		t.Fatalf("deleted %+v, want the receipt with its blob ref", deleted)
+	}
+	_, err = s.DeleteAttachment(ctx(t), scope, named.ID)
+	wantErr(t, err, store.ErrNotFound)
+}
+
+// Validation.
+
+func testValidation(t *testing.T, s store.Store) {
+	scope := newScope()
+	c := ctx(t)
+	_, err := s.CreateSession(c, assistant.Session{Scope: assistant.Scope{Cluster: "x"}, CreatedBy: "alice"})
+	wantErr(t, err, store.ErrInvalid)
+	_, err = s.CreateSession(c, assistant.Session{Scope: scope})
+	wantErr(t, err, store.ErrInvalid)
+	_, err = s.CreateSession(c, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: "public"})
+	wantErr(t, err, store.ErrInvalid)
+	_, err = s.CreateSession(c, assistant.Session{Scope: scope, CreatedBy: "alice", Settings: json.RawMessage(`{`)})
+	wantErr(t, err, store.ErrInvalid)
+
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	_, _, err = s.CreateTurn(c, assistant.Turn{Cluster: scope.Cluster, SessionID: sess.ID})
+	wantErr(t, err, store.ErrInvalid)
+	_, _, err = s.CreateTurn(c, assistant.Turn{Cluster: scope.Cluster, SessionID: sess.ID, Actor: "a", Status: "sleeping"})
+	wantErr(t, err, store.ErrInvalid)
+	_, err = s.AcquireLease(c, scope.Cluster, "t", "w", 0)
+	wantErr(t, err, store.ErrInvalid)
+	_, err = s.AppendItem(c, assistant.Item{Cluster: scope.Cluster, SessionID: sess.ID, Type: "chat"})
+	wantErr(t, err, store.ErrInvalid)
+	_, err = s.AppendItem(c, assistant.Item{Cluster: scope.Cluster, SessionID: sess.ID, Type: assistant.ItemNotice, Through: 1})
+	wantErr(t, err, store.ErrInvalid)
+	_, _, err = s.BeginToolCall(c, assistant.ToolCall{Cluster: scope.Cluster, TurnID: "t", CallID: "c", Tool: "x", Effect: "maybe"})
+	wantErr(t, err, store.ErrInvalid)
+	_, _, err = s.BeginToolCall(c, assistant.ToolCall{Cluster: scope.Cluster, TurnID: "t", CallID: "c", Tool: "x", Effect: assistant.ToolRead, Args: json.RawMessage(`{} {}`)})
+	wantErr(t, err, store.ErrInvalid)
+	_, err = s.FinishToolCall(c, assistant.ToolCall{Cluster: scope.Cluster, TurnID: "t", CallID: "c", ArgsDigest: "d", State: assistant.ToolCallStarted})
+	wantErr(t, err, store.ErrInvalid)
+	_, err = s.CreateRequest(c, assistant.Request{Scope: scope, SessionID: sess.ID, TurnID: "t", Kind: "poll"})
+	wantErr(t, err, store.ErrInvalid)
+	_, err = s.PutAttachment(c, assistant.Attachment{Scope: scope, CreatedBy: "alice"})
+	wantErr(t, err, store.ErrInvalid)
+	_, _, err = s.Watch(c, scope.Cluster, "")
+	wantErr(t, err, store.ErrInvalid)
+}

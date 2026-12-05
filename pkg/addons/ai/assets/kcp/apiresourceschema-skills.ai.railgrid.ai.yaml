@@ -1,0 +1,89 @@
+apiVersion: apis.kcp.io/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: v261205-7f985ee35.skills.ai.railgrid.ai
+spec:
+  group: ai.railgrid.ai
+  names:
+    categories:
+    - railgrid
+    kind: Skill
+    listKind: SkillList
+    plural: skills
+    singular: skill
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      description: |-
+        Skill is reusable instructions: a SKILL.md document and the files it
+        refers to. Having one in the workspace grants nothing and turns nothing on;
+        an agent or an app names the skills it uses. Nothing reconciles it.
+      properties:
+        apiVersion:
+          description: |-
+            APIVersion defines the versioned schema of this representation of an object.
+            Servers should convert recognized schemas to the latest internal value, and
+            may reject unrecognized values.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+          type: string
+        kind:
+          description: |-
+            Kind is a string value representing the REST resource this object represents.
+            Servers may infer this from the endpoint the client submits requests to.
+            Cannot be updated.
+            In CamelCase.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+          type: string
+        metadata:
+          type: object
+        spec:
+          description: SkillSpec is the document and its files.
+          properties:
+            document:
+              description: |-
+                Document is the SKILL.md: name and description frontmatter, then the
+                instructions.
+              maxLength: 32768
+              minLength: 1
+              type: string
+            resources:
+              description: Resources are the files the document refers to, by path
+                relative to it.
+              items:
+                description: SkillResource is one file of a Skill.
+                properties:
+                  content:
+                    description: Content is the file's text.
+                    maxLength: 65536
+                    type: string
+                  name:
+                    description: |-
+                      Name is the file's path relative to SKILL.md. No segment starts with a
+                      dot, so none is "." or ".." and none leaves the skill.
+                    maxLength: 1024
+                    minLength: 1
+                    pattern: ^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$
+                    type: string
+                required:
+                - content
+                - name
+                type: object
+              maxItems: 64
+              type: array
+              x-kubernetes-list-map-keys:
+              - name
+              x-kubernetes-list-type: map
+          required:
+          - document
+          type: object
+      required:
+      - spec
+      type: object
+    served: true
+    storage: true
+    subresources: {}

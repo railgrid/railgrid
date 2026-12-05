@@ -1,0 +1,24 @@
+# The ai add-on, whole: how a workspace's catalog shows it, what binding it
+# brings, and where its pages are. `init` applies this spec to the Addon of
+# the add-on's workspace on every run, so this file is where to change it.
+# The name is the add-on's, and its workspace's: the hub makes the workspace
+# and an empty Addon of this name for a core add-on (--core-addons=ai).
+apiVersion: extensions.railgrid.ai/v1alpha1
+kind: Addon
+metadata:
+  name: ai
+spec:
+  displayName: AI
+  description: >-
+    The models your workspace can use: model providers and their keys, the
+    models agents and apps select, reusable skills, and the tool connections
+    an assistant may be granted.
+  # An SVG, inline: a catalog never fetches an image from an address an
+  # add-on chose. To change it: base64 < portal/public/icon.svg | tr -d '\n'
+  logo: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjOGI2YmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0Ij4KICA8cGF0aCBkPSJNMTIgM2wxLjkgNS4xTDE5IDEwbC01LjEgMS45TDEyIDE3bC0xLjktNS4xTDUgMTBsNS4xLTEuOXoiIC8+CiAgPHBhdGggZD0iTTE5IDE1bC45IDIuMUwyMiAxOGwtMi4xLjlMMTkgMjFsLS45LTIuMUwxNiAxOGwyLjEtLjl6IiAvPgo8L3N2Zz4K
+  export:
+    name: ai.providers.railgrid.ai
+  # The pages: the export's "ui" resource, in this API.
+  ui:
+    group: ai.railgrid.ai
+    version: v1alpha1

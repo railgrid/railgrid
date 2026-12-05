@@ -1,0 +1,106 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+
+	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
+	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/harness"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
+	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/client"
+)
+
+// harnessPlan is a turn of a Harness agent: it runs on the coding harness of
+// the agent's LinuxServer, logged in with the agent's Model (a claude-code or
+// codex credential), and reaches the edge as the Agent: with a token of its
+// ServiceAccount, which needs get on the LinuxServer and get, create and
+// update on linuxservers/harness. The harness owns its tools, so the plan
+// offers none and gates none: what it may do is decided on the runner, and
+// its permission prompts park the turn as approvals.
+func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnPlan, turn assistant.Turn) (assistantengine.Plan, error) {
+	h := tp.Harness
+	if a.runtimes[harness.Name] == nil || a.addons == nil || h == nil {
+		return assistantengine.Plan{}, ErrHarnessUnavailable
+	}
+	model, effort := tp.Model, h.ReasoningEffort
+	if name, ok := RunOf(turn); ok {
+		var run agentsv1alpha1.Run
+		err := tp.Workspace.Get(ctx, types.NamespacedName{Name: name}, &run)
+		switch {
+		case apierrors.IsNotFound(err):
+		case err != nil:
+			return assistantengine.Plan{}, fmt.Errorf("reading run %s: %w", name, err)
+		case run.Spec.Repository != nil:
+			return assistantengine.Plan{}, errors.New("a repository run of a Harness agent does not run in this add-on yet")
+		case run.Spec.HarnessSettings != nil:
+			if m := run.Spec.HarnessSettings.Model; m != "" && m != model {
+				if err := ws.Use(ctx, tools.Models, m); err != nil {
+					return assistantengine.Plan{}, err
+				}
+				model = m
+			}
+			if e := run.Spec.HarnessSettings.ReasoningEffort; e != "" {
+				effort = e
+			}
+		}
+	}
+	token, _, err := tp.Token(ctx)
+	if err != nil {
+		return assistantengine.Plan{}, fmt.Errorf("minting the agent's token: %w", err)
+	}
+	cluster := ws.Cluster
+	config := harness.Config{
+		REST:            a.addons.workspace(cluster, token),
+		Edge:            client.EdgeRef{Cluster: cluster, Edge: h.EdgeRef.Name},
+		ReasoningEffort: effort,
+		Workspace:       harness.Workspace(h.Workspace),
+	}
+	if ref := h.GitHubConnectionRef; ref != nil {
+		_, credential, err := ws.Connection(ctx, ref.Name, aiv1alpha1.ToolConnectionGitHub)
+		if err != nil {
+			return assistantengine.Plan{}, err
+		}
+		config.Environment = []runner.EnvironmentVariable{{Name: "GH_TOKEN", Value: credential}, {Name: "GITHUB_TOKEN", Value: credential}}
+	}
+	return assistantengine.Plan{
+		Runtime: harness.Name,
+		Model:   model,
+		Resolve: func(ctx context.Context, name string) (resolve.Settings, error) {
+			settings, err := resolve.Model(ctx, tp.Workspace, name)
+			if err == nil && !settings.Type.Harness() {
+				err = fmt.Errorf("model %q is served by a %s provider; a Harness agent needs a claude-code or codex one", name, settings.Type)
+			}
+			return settings, err
+		},
+		System:        systemPrompt(tp, turn.Trigger),
+		Limits:        runtime.Limits{MaxToolRounds: tp.MaxToolTurns},
+		Timeout:       tp.Timeout,
+		RuntimeConfig: config,
+	}, nil
+}

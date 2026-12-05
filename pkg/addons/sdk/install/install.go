@@ -44,6 +44,8 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/yaml"
+
+	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 )
 
 var (
@@ -84,6 +86,12 @@ type Options struct {
 	// Required.
 	Files fs.FS
 
+	// Requires is the add-ons this one requires: its Addon's spec.requires.
+	// Their exports are bound in the add-on's workspace, and the claims of
+	// the APIExport on their API groups get their identities
+	// (BindRequirements).
+	Requires []extensionsv1alpha1.AddonRequirement
+
 	// BeforeExport runs after the schemas and the private CRDs are in place and
 	// before the APIExport is applied. An export with verbs of its own names,
 	// on each, the object that says where kcp forwards them; that object is of
@@ -92,8 +100,9 @@ type Options struct {
 }
 
 // Bootstrap runs the full provider workspace bootstrap idempotently:
-// private CRDs → schemas → BeforeExport → APIExport → APIExportEndpointSlice
-// → the add-on's workspace binding its own export. Safe to re-run.
+// private CRDs → schemas → the exports of the required add-ons, bound →
+// BeforeExport → APIExport → APIExportEndpointSlice → the add-on's workspace
+// binding its own export. Safe to re-run.
 func Bootstrap(ctx context.Context, opts Options) error {
 	if opts.Config == nil {
 		return fmt.Errorf("install: Config is required")
@@ -137,6 +146,9 @@ func Bootstrap(ctx context.Context, opts Options) error {
 	}
 	if err := ApplySchemas(ctx, cl, opts.Files); err != nil {
 		return fmt.Errorf("install: apply schemas: %w", err)
+	}
+	if err := BindRequirements(ctx, opts.Config, cl, export, opts.Requires); err != nil {
+		return fmt.Errorf("install: %w", err)
 	}
 	if err := ValidateClaimScopes(export); err != nil {
 		return fmt.Errorf("install: %w", err)
@@ -364,12 +376,32 @@ func ValidateClaimScopes(export *unstructured.Unstructured) error {
 		if group != "" || !ScopedCoreResources[resource] {
 			continue
 		}
-		matchLabels, _, _ := unstructured.NestedStringMap(entry, "defaultSelector", "matchLabels")
-		if len(matchLabels) == 0 {
-			return fmt.Errorf("APIExport %s claims the core resource %q with no defaultSelector.matchLabels: a claim on %s must be narrowed to the objects this provider owns (add spec.requires[].resources[].selector.matchLabels to manifest.yaml and re-run codegen)", export.GetName(), resource, resource)
+		if !narrowed(entry) {
+			return fmt.Errorf("APIExport %s claims the core resource %q with no defaultSelector narrowing it: a claim on %s must select the objects this add-on owns, with matchLabels or with matchExpressions that are all `In` a list of values", export.GetName(), resource, resource)
 		}
 	}
 	return nil
+}
+
+// narrowed reports whether a claim's defaultSelector names the objects it
+// reaches: matchLabels, or matchExpressions each of which is `In` a list of
+// values (a label taking one of a few owners). NotIn, Exists and
+// DoesNotExist reach objects nobody listed, so they do not narrow.
+func narrowed(claim map[string]any) bool {
+	matchLabels, _, _ := unstructured.NestedStringMap(claim, "defaultSelector", "matchLabels")
+	expressions, _, _ := unstructured.NestedSlice(claim, "defaultSelector", "matchExpressions")
+	if len(matchLabels) == 0 && len(expressions) == 0 {
+		return false
+	}
+	for _, raw := range expressions {
+		expression, _ := raw.(map[string]any)
+		operator, _ := expression["operator"].(string)
+		values, _, _ := unstructured.NestedStringSlice(expression, "values")
+		if key, _ := expression["key"].(string); key == "" || operator != "In" || len(values) == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // ApplyAPIExport applies the provider's generated APIExport: the object read

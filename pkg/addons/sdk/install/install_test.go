@@ -23,6 +23,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+
+	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 )
 
 // writeKCPDir lays out a KCPDir the way the chart's files/ directory is laid
@@ -317,6 +319,29 @@ func TestValidateClaimScopes(t *testing.T) {
 		t.Error("an empty matchLabels was accepted as a scope")
 	}
 
+	// A label in a list of owners narrows it; any other expression does not.
+	expressions := func(exprs ...any) map[string]any {
+		return map[string]any{"resource": "secrets", "verbs": []any{"get"}, "defaultSelector": map[string]any{"matchExpressions": exprs}}
+	}
+	if err := ValidateClaimScopes(export(expressions(map[string]any{"key": "railgrid.ai/owner", "operator": "In", "values": []any{"apps", "ai"}}))); err != nil {
+		t.Errorf("a secrets claim In a list of owners was refused: %v", err)
+	}
+	for _, expr := range []any{
+		map[string]any{"key": "railgrid.ai/owner", "operator": "NotIn", "values": []any{"apps"}},
+		map[string]any{"key": "railgrid.ai/owner", "operator": "Exists"},
+		map[string]any{"key": "railgrid.ai/owner", "operator": "In", "values": []any{}},
+	} {
+		if err := ValidateClaimScopes(export(expressions(expr))); err == nil {
+			t.Errorf("the expression %v was accepted as a scope", expr)
+		}
+	}
+	if err := ValidateClaimScopes(export(expressions(
+		map[string]any{"key": "railgrid.ai/owner", "operator": "In", "values": []any{"apps"}},
+		map[string]any{"key": "railgrid.ai/owner", "operator": "Exists"},
+	))); err == nil {
+		t.Error("an Exists beside an In was accepted as a scope")
+	}
+
 	// Only the core group's credential-bearing resources are covered: a
 	// first-party claim is already pinned by identityHash to one export's
 	// types, and configmaps are not in the list.
@@ -336,5 +361,42 @@ func TestValidateClaimScopes(t *testing.T) {
 		"metadata": map[string]any{"name": "bare"}, "spec": map[string]any{},
 	}}); err != nil {
 		t.Errorf("ValidateClaimScopes on a claimless export: %v", err)
+	}
+}
+
+// A claim on the API of a required add-on gets the identity of its export,
+// read off the binding of that export in the add-on's own workspace. Claims
+// on any other group are left as written.
+func TestBindRequirementsWritesTheIdentity(t *testing.T) {
+	ctx := context.Background()
+	bound := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apis.kcp.io/v1alpha2",
+		"kind":       "APIBinding",
+		"metadata":   map[string]any{"name": "edges"},
+		"status": map[string]any{"boundResources": []any{
+			map[string]any{"group": "edges.railgrid.ai", "resource": "linuxservers", "schema": map[string]any{"identityHash": "abc"}},
+		}},
+	}}
+	cl := exportClient(t, bound)
+	export, err := LoadAPIExport(os.DirFS(writeKCPDir(t, strings.Replace(testExportYAML,
+		"  permissionClaims:\n",
+		"  permissionClaims:\n  - group: edges.railgrid.ai\n    resource: linuxservers\n    verbs: [get]\n  - group: edges.railgrid.ai\n    resource: linuxservers/proxy\n    verbs: [create]\n", 1), nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The binding is there already, so the required add-on's workspace is
+	// never reached: a later run of init, with the server's credential.
+	if err := BindRequirements(ctx, nil, cl, export, []extensionsv1alpha1.AddonRequirement{{Name: "edges"}}); err != nil {
+		t.Fatal(err)
+	}
+	claims, _, _ := unstructured.NestedSlice(export.Object, "spec", "permissionClaims")
+	want := []string{"abc", "abc", ""}
+	if len(claims) != len(want) {
+		t.Fatalf("claims = %v", claims)
+	}
+	for i, claim := range claims {
+		if got, _ := claim.(map[string]any)["identityHash"].(string); got != want[i] {
+			t.Errorf("claim %v has identity %q, want %q", claim, got, want[i])
+		}
 	}
 }

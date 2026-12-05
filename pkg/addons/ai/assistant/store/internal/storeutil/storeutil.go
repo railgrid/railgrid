@@ -1,0 +1,396 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package storeutil is what the store implementations share so they cannot
+// disagree: argument validation and defaults, id generation, the session
+// cursor, and the in-process watcher fan-out.
+package storeutil
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
+)
+
+// NewID returns a fresh object id.
+func NewID() string { return uuid.NewString() }
+
+// Now is the store clock: UTC at microsecond precision, which is what
+// Postgres keeps, so both stores hand back identical timestamps.
+func Now() time.Time { return Truncate(time.Now()) }
+
+// Truncate brings a time to the store's precision.
+func Truncate(t time.Time) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	return t.UTC().Truncate(time.Microsecond)
+}
+
+func invalid(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", store.ErrInvalid, fmt.Sprintf(format, args...))
+}
+
+// Required checks named non-empty strings, in the order given.
+func Required(pairs ...string) error {
+	for i := 0; i+1 < len(pairs); i += 2 {
+		if strings.TrimSpace(pairs[i+1]) == "" {
+			return invalid("%s is required", pairs[i])
+		}
+	}
+	return nil
+}
+
+// Scope validates a scope.
+func Scope(scope assistant.Scope) error {
+	if err := scope.Validate(); err != nil {
+		return fmt.Errorf("%w: %v", store.ErrInvalid, err)
+	}
+	return nil
+}
+
+// Session validates a new session and fills its defaults.
+func Session(s assistant.Session) (assistant.Session, error) {
+	if err := Scope(s.Scope); err != nil {
+		return s, err
+	}
+	if err := Required("created by", s.CreatedBy); err != nil {
+		return s, err
+	}
+	switch s.Visibility {
+	case "":
+		s.Visibility = assistant.VisibilityPrivate
+	case assistant.VisibilityPrivate, assistant.VisibilityShared:
+	default:
+		return s, invalid("unknown visibility %q", s.Visibility)
+	}
+	if s.ID == "" {
+		s.ID = NewID()
+	}
+	if err := JSON("settings", s.Settings); err != nil {
+		return s, err
+	}
+	if err := JSON("runtime state", s.RuntimeState); err != nil {
+		return s, err
+	}
+	s.EventSeq, s.ItemSeq = 0, 0
+	return s, nil
+}
+
+// SessionUpdate validates a partial update.
+func SessionUpdate(u store.SessionUpdate) error {
+	if err := JSON("settings", u.Settings); err != nil {
+		return err
+	}
+	return JSON("runtime state", u.RuntimeState)
+}
+
+// Turn validates a new turn and fills its defaults.
+func Turn(t assistant.Turn) (assistant.Turn, error) {
+	if err := Required("cluster", t.Cluster, "session id", t.SessionID, "actor", t.Actor); err != nil {
+		return t, err
+	}
+	if t.Status == "" {
+		t.Status = assistant.TurnQueued
+	}
+	if err := TurnFields(t); err != nil {
+		return t, err
+	}
+	if t.ID == "" {
+		t.ID = NewID()
+	}
+	t.Revision = 1
+	t.LeaseOwner, t.LeaseUntil, t.CancelRequested = "", time.Time{}, false
+	return t, nil
+}
+
+// TurnFields validates what UpdateTurn writes.
+func TurnFields(t assistant.Turn) error {
+	if !t.Status.Valid() {
+		return invalid("unknown turn status %q", t.Status)
+	}
+	for name, raw := range map[string]json.RawMessage{"checkpoint": t.Checkpoint, "result": t.Result, "error": t.Error} {
+		if err := JSON(name, raw); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Item validates a new item and fills its defaults.
+func Item(it assistant.Item) (assistant.Item, error) {
+	if err := Required("cluster", it.Cluster, "session id", it.SessionID); err != nil {
+		return it, err
+	}
+	if !it.Type.Valid() {
+		return it, invalid("unknown item type %q", it.Type)
+	}
+	if it.Status == "" {
+		it.Status = assistant.ItemCompleted
+	}
+	if err := ItemFields(it); err != nil {
+		return it, err
+	}
+	switch {
+	case it.Type == assistant.ItemCompaction && it.Through <= 0:
+		return it, invalid("a compaction item needs the sequence it summarizes through")
+	case it.Type != assistant.ItemCompaction && it.Through != 0:
+		return it, invalid("only a compaction item summarizes through a sequence")
+	}
+	if it.Phase != "" && it.Phase != assistant.PhaseCommentary && it.Phase != assistant.PhaseFinal {
+		return it, invalid("unknown phase %q", it.Phase)
+	}
+	if it.ID == "" {
+		it.ID = NewID()
+	}
+	return it, nil
+}
+
+// ItemFields validates what UpdateItem writes.
+func ItemFields(it assistant.Item) error {
+	switch it.Status {
+	case assistant.ItemInProgress, assistant.ItemCompleted, assistant.ItemFailed:
+	default:
+		return invalid("unknown item status %q", it.Status)
+	}
+	if it.Phase != "" && it.Phase != assistant.PhaseCommentary && it.Phase != assistant.PhaseFinal {
+		return invalid("unknown phase %q", it.Phase)
+	}
+	return JSON("item data", it.Data)
+}
+
+// Event validates a new event.
+func Event(e assistant.Event) error {
+	if err := Required("cluster", e.Cluster, "session id", e.SessionID); err != nil {
+		return err
+	}
+	if !e.Type.Valid() {
+		return invalid("unknown event type %q", e.Type)
+	}
+	if e.Type == assistant.EventItemCompleted || e.Type == assistant.EventItemDelta || e.Type == assistant.EventItemStarted {
+		if e.ItemID == "" {
+			return invalid("%s needs an item id", e.Type)
+		}
+	}
+	return JSON("event data", e.Data)
+}
+
+// BeginToolCall validates a call and computes its canonical arguments and
+// digest.
+func BeginToolCall(c assistant.ToolCall) (assistant.ToolCall, error) {
+	if err := Required("cluster", c.Cluster, "turn id", c.TurnID, "call id", c.CallID, "tool", c.Tool); err != nil {
+		return c, err
+	}
+	switch c.Effect {
+	case assistant.ToolRead, assistant.ToolWrite:
+	default:
+		return c, invalid("unknown tool effect %q", c.Effect)
+	}
+	canonical, digest, err := assistant.ArgsDigest(c.Tool, c.Args)
+	if err != nil {
+		return c, fmt.Errorf("%w: %v", store.ErrInvalid, err)
+	}
+	c.Args, c.ArgsDigest = canonical, digest
+	c.State, c.Attempts = assistant.ToolCallStarted, 1
+	c.Result, c.Error, c.DurationMS, c.SettledAt = "", "", 0, time.Time{}
+	return c, nil
+}
+
+// FinishToolCall validates a settlement.
+func FinishToolCall(c assistant.ToolCall) error {
+	if err := Required("cluster", c.Cluster, "turn id", c.TurnID, "call id", c.CallID, "args digest", c.ArgsDigest); err != nil {
+		return err
+	}
+	if !c.State.Settled() {
+		return invalid("a tool call settles as succeeded or failed, not %q", c.State)
+	}
+	return nil
+}
+
+// Request validates a new request and fills its defaults.
+func Request(r assistant.Request) (assistant.Request, error) {
+	if err := Scope(r.Scope); err != nil {
+		return r, err
+	}
+	if err := Required("session id", r.SessionID, "turn id", r.TurnID); err != nil {
+		return r, err
+	}
+	if r.Kind != assistant.RequestApproval && r.Kind != assistant.RequestInput {
+		return r, invalid("unknown request kind %q", r.Kind)
+	}
+	if err := JSON("request payload", r.Payload); err != nil {
+		return r, err
+	}
+	if r.ID == "" {
+		r.ID = NewID()
+	}
+	r.State, r.Response, r.ResolvedBy, r.ResolvedAt = assistant.RequestPending, nil, "", time.Time{}
+	return r, nil
+}
+
+// Resolution validates a resolution.
+func Resolution(res store.Resolution) error {
+	if res.State != assistant.RequestResolved && res.State != assistant.RequestCanceled {
+		return invalid("a request resolves as resolved or canceled, not %q", res.State)
+	}
+	return JSON("request response", res.Response)
+}
+
+// Attachment validates a new attachment receipt.
+func Attachment(a assistant.Attachment) (assistant.Attachment, error) {
+	if err := Scope(a.Scope); err != nil {
+		return a, err
+	}
+	if err := Required("created by", a.CreatedBy, "media type", a.MediaType, "sha256", a.SHA256, "blob ref", a.BlobRef); err != nil {
+		return a, err
+	}
+	if a.Size < 0 {
+		return a, invalid("attachment size is negative")
+	}
+	if a.ID == "" {
+		a.ID = NewID()
+	}
+	a.SessionID, a.TurnID = "", ""
+	a.ExpiresAt = Truncate(a.ExpiresAt)
+	return a, nil
+}
+
+// JSON accepts an empty or well-formed JSON value.
+func JSON(name string, raw json.RawMessage) error {
+	if len(raw) > 0 && !json.Valid(raw) {
+		return invalid("%s is not valid JSON", name)
+	}
+	return nil
+}
+
+// Clone copies raw JSON so a caller's buffer is never shared with the store.
+func Clone(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	return append(json.RawMessage(nil), raw...)
+}
+
+// EncodeCursor and DecodeCursor carry the session list's keyset position.
+func EncodeCursor(updatedAt time.Time, id string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatInt(updatedAt.UnixMicro(), 10) + ":" + id))
+}
+
+func DecodeCursor(cursor string) (time.Time, string, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return time.Time{}, "", invalid("malformed continue token")
+	}
+	micros, id, ok := strings.Cut(string(raw), ":")
+	n, err := strconv.ParseInt(micros, 10, 64)
+	if !ok || err != nil || id == "" {
+		return time.Time{}, "", invalid("malformed continue token")
+	}
+	return time.UnixMicro(n).UTC(), id, nil
+}
+
+// WatchKey names one session's journal across the fleet. Each part is
+// length-prefixed, so an id containing the separator is never ambiguous.
+func WatchKey(cluster, sessionID string) string {
+	var b strings.Builder
+	for _, part := range []string{cluster, sessionID} {
+		b.WriteString(strconv.Itoa(len(part)))
+		b.WriteByte(':')
+		b.WriteString(part)
+	}
+	return b.String()
+}
+
+// Broadcaster fans a journal arrival out to every watcher of that session in
+// this process. Each watcher channel has capacity one and is never blocked
+// on: a pending signal already means "look again", so coalescing is correct
+// and a slow reader never stalls an append.
+type Broadcaster struct {
+	mu   sync.Mutex
+	subs map[string]map[chan struct{}]struct{}
+}
+
+// Subscribe adds a watcher for key.
+func (b *Broadcaster) Subscribe(key string) (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	b.mu.Lock()
+	if b.subs == nil {
+		b.subs = map[string]map[chan struct{}]struct{}{}
+	}
+	if b.subs[key] == nil {
+		b.subs[key] = map[chan struct{}]struct{}{}
+	}
+	b.subs[key][ch] = struct{}{}
+	b.mu.Unlock()
+
+	var once sync.Once
+	return ch, func() {
+		once.Do(func() {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if set := b.subs[key]; set != nil {
+				delete(set, ch)
+				if len(set) == 0 {
+					delete(b.subs, key)
+				}
+			}
+		})
+	}
+}
+
+// Publish wakes the watchers of key.
+func (b *Broadcaster) Publish(key string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for ch := range b.subs[key] {
+		wake(ch)
+	}
+}
+
+// PublishAll wakes every watcher. A store uses it when it may have missed
+// arrivals, so each watcher re-reads.
+func (b *Broadcaster) PublishAll() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, set := range b.subs {
+		for ch := range set {
+			wake(ch)
+		}
+	}
+}
+
+// Len is the number of sessions watched.
+func (b *Broadcaster) Len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.subs)
+}
+
+func wake(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}

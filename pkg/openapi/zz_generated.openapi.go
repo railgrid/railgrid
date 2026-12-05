@@ -37,6 +37,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonBindingStatus":     schema_railgrid_apis_extensions_v1alpha1_AddonBindingStatus(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonExport":            schema_railgrid_apis_extensions_v1alpha1_AddonExport(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonList":              schema_railgrid_apis_extensions_v1alpha1_AddonList(ref),
+		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonRequirement":       schema_railgrid_apis_extensions_v1alpha1_AddonRequirement(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonSpec":              schema_railgrid_apis_extensions_v1alpha1_AddonSpec(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonUI":                schema_railgrid_apis_extensions_v1alpha1_AddonUI(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.Request":                schema_railgrid_apis_extensions_v1alpha1_Request(ref),
@@ -357,6 +358,28 @@ func schema_railgrid_apis_extensions_v1alpha1_AddonList(ref common.ReferenceCall
 	}
 }
 
+func schema_railgrid_apis_extensions_v1alpha1_AddonRequirement(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddonRequirement names an add-on as the required one's organization knows it: a core add-on by its name, another of the organization's own by its workspace's.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Name is the required add-on's name.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"name"},
+			},
+		},
+	}
+}
+
 func schema_railgrid_apis_extensions_v1alpha1_AddonSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -405,12 +428,33 @@ func schema_railgrid_apis_extensions_v1alpha1_AddonSpec(ref common.ReferenceCall
 							Ref:         ref("github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonUI"),
 						},
 					},
+					"requires": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"name",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Requires names the add-ons this one builds on: it reads or calls their APIs, as itself, in the workspaces that bind it. A workspace binds it only where every one of them is bound, and unbinds none of them while it is bound.\n\nIts APIExport claims what it uses of theirs; init binds each of them in the add-on's own workspace, which is where those claims learn the identity of the APIExport they name.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref("github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonRequirement"),
+									},
+								},
+							},
+						},
+					},
 				},
 				Required: []string{"displayName"},
 			},
 		},
 		Dependencies: []string{
-			"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonExport", "github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonUI"},
+			"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonExport", "github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonRequirement", "github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonUI"},
 	}
 }
 

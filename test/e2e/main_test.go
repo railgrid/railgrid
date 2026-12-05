@@ -138,7 +138,7 @@ func run(m *testing.M) int {
 		fmt.Sprintf("--kcp-etcd-client-port=%d", etcdClient),
 		fmt.Sprintf("--kcp-etcd-peer-port=%d", etcdPeer),
 		"--external-url=" + hub.url,
-		"--core-addons=" + edgesAddon + "," + codeAddon + "," + infrastructureAddon,
+		"--core-addons=" + edgesAddon + "," + codeAddon + "," + infrastructureAddon + "," + aiAddon + "," + appsAddon + "," + agentsAddon,
 		"--dev-mode",
 		"-v=2",
 	}

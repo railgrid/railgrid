@@ -1,0 +1,1177 @@
+<script setup lang="ts">
+// An agent's conversation: v1's AgentChat.vue on the shared assistant
+// engine's chat verbs. The session rail lists `sessions`; opening one follows
+// its journal (`events`, from the start, then live, resuming after a drop)
+// through chat/follow.ts into chat/reducer.ts, whose projection is what the
+// transcript renders. Sending starts a `turn`, or `steer`s the active one;
+// Stop `interrupt`s it; Continue resumes a stopped or failed one; approvals
+// and questions are answered with `respond`.
+//
+// The composer is v1's rich composer (components/AgentRichComposer.vue):
+// files are picked, pasted or dropped, uploaded as drafts with the
+// `attachments` verb and sent with the turn by id; a sent message shows the
+// files it carried. A new chat gets its session id in the browser, so files
+// can be attached before the first message creates it.
+//
+// Not carried over from v1, because the v2 engine has no such thing:
+// artifacts and MCP apps, resource citations, the dashboard overlay and page
+// context, the per-conversation model and reasoning picker (a turn runs on
+// the Agent's model: engine/hooks.go), skill and resource commands in the
+// composer (the turn verb takes no skills: an Agent's skills are its
+// configuration, engine/plan.go, so the composer lists them read-only).
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { ArrowDown, ArrowUpRight, BookOpen, Check, Circle, Loader2, MessageSquare, PanelLeft, Paperclip, Play, TriangleAlert } from 'lucide-vue-next'
+import AIComposer from '@portal/agentkit/AIComposer.vue'
+import AIConversationHeader from '@portal/agentkit/AIConversationHeader.vue'
+import AIConversationLayout from '@portal/agentkit/AIConversationLayout.vue'
+import AIConversationRail from '@portal/agentkit/AIConversationRail.vue'
+import RenameChatDialog from '@portal/agentkit/AIConversationRenameDialog.vue'
+import AIConversationStatus from '@portal/agentkit/AIConversationStatus.vue'
+import AIPrimaryAction from '@portal/agentkit/AIPrimaryAction.vue'
+import AITranscript from '@portal/agentkit/AITranscript.vue'
+import type { AIConversationItem, AIPrimaryActionState } from '@portal/agentkit/ai'
+import type { AgentKitAttachmentReceipt, AgentKitComposerPart } from '@portal/agentkit/composer'
+import { readAssistantThreadPins, removeAssistantThreadPin, toggleAssistantThreadPin } from '@portal/agentkit/threadPins'
+import {
+  markAssistantThreadRead, markAssistantThreadUnread, reconcileAssistantThreadReadState, removeAssistantThreadReadState,
+} from '@portal/agentkit/threadReadState'
+import InlineNotification from '@portal/portalkit/InlineNotification.vue'
+import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
+import { confirmDialog } from '@portal/portalkit/confirm'
+import { toast } from '@portal/portalkit/toast'
+import { aiPageHref, ApiError, isForbidden, isNotFound, type ApiClient } from '../api'
+import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
+import { followSession, type FollowStatus } from '../chat/follow'
+import { activeTurn, applyItems, applyRequests, applyTurn, emptyChatState, latestTurn, project, type ChatState } from '../chat/reducer'
+import {
+  authorLabel, canContinue, draftKey, draftReceipts, mergeOptimistic, newRequestID, newSessionID, readChatDraft, replyText,
+  sendableContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft, type OptimisticMessage,
+} from '../chat/view'
+import AgentRichComposer from '../components/AgentRichComposer.vue'
+import AgentApprovalCard from '../components/AgentApprovalCard.vue'
+import AgentQuestionCard from '../components/AgentQuestionCard.vue'
+import ChatTitleControl from '../components/ChatTitleControl.vue'
+import { inboxResolutionFailureMessage, type FailureRecoveryTarget } from '../failure-presentation'
+import type { Route } from '../routes'
+import type { AppStore } from '../store'
+import { pendingIsQuestion, sessionLabel, type ChatMessage, type InputCapabilities, type QuestionReply, type Session } from '../types'
+import { useAgentDOMID, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
+import ChatMessageView from './ChatMessage.vue'
+
+// readiness is the Agent's, as the page follows it (vue/agentReadiness.ts):
+// the composer waits for it. not-ready: a turn was refused as not ready.
+const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; compact?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': []; 'not-ready': [message: string] }>()
+const domID = useAgentDOMID()
+const revision = useStoreRevision(() => props.store)
+const { captureAuthority, authorityIsCurrent } = useAuthorityGuard(() => props.store, () => props.api)
+
+const agent = computed(() => { revision.value; return props.store.agent(props.name) })
+const user = computed(() => props.api.ctx.user)
+
+// ---- sessions -----------------------------------------------------------------
+
+const sessions = ref<Session[]>([])
+const sessionsLoading = ref(false)
+const sessionsError = ref<string | null>(null)
+const sessionsHasSnapshot = ref(false)
+// The selected session: the route's, or '' for a new chat not yet created.
+const sessionID = ref(props.threadId || '')
+const deletingSessionID = ref('')
+let sessionsSerial = 0
+
+async function loadSessions(): Promise<void> {
+  const serial = ++sessionsSerial
+  const authority = captureAuthority()
+  const name = props.name
+  sessionsLoading.value = true
+  try {
+    const page = await authority.api.sessions(name, { limit: 100 })
+    if (serial !== sessionsSerial || !authorityIsCurrent(authority) || props.name !== name) return
+    sessions.value = [...page.items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    sessionsError.value = null
+    sessionsHasSnapshot.value = true
+  } catch (error) {
+    if (serial !== sessionsSerial || !authorityIsCurrent(authority)) return
+    sessionsError.value = (error as Error).message
+  } finally {
+    if (serial === sessionsSerial) sessionsLoading.value = false
+  }
+}
+
+function retrySessions(): void { void loadSessions() }
+
+const activeSession = computed(() => sessions.value.find(session => session.id === sessionID.value))
+const activeSessionLabel = computed(() => {
+  const title = chat.value?.session?.title || activeSession.value?.title
+  return sessionID.value ? sessionLabel({ id: sessionID.value, title }) : 'New chat'
+})
+
+// ---- the open session's journal ------------------------------------------------
+
+const chat = shallowRef<ChatState | null>(null)
+const chatVersion = ref(0)
+const followStatus = ref<FollowStatus>('closed')
+const loadError = ref('')
+const messagesHasSnapshot = ref(false)
+const optimistic = ref<OptimisticMessage[]>([])
+const runIDs = ref(new Map<string, string>())
+let follow: AbortController | null = null
+// Declared before the route watcher below opens a session (which clears it).
+const approvalBusy = ref<Record<string, 'approve' | 'deny' | 'answer'>>({})
+
+function closeFollow(): void {
+  follow?.abort()
+  follow = null
+}
+
+function openSession(id: string): void {
+  closeFollow()
+  optimistic.value = []
+  runIDs.value = new Map()
+  loadError.value = ''
+  approvalBusy.value = {}
+  if (!id) {
+    chat.value = null
+    messagesHasSnapshot.value = true
+    followStatus.value = 'closed'
+    return
+  }
+  const state = emptyChatState(id)
+  chat.value = state
+  chatVersion.value++
+  messagesHasSnapshot.value = false
+  const controller = new AbortController()
+  follow = controller
+  const api = props.api
+  const name = props.name
+  void followSession({
+    state,
+    open: (after, signal, onOpen) => api.events(name, id, after, signal, onOpen),
+    onChange: () => {
+      if (follow !== controller) return
+      chatVersion.value++
+    },
+    onStatus: (status, error) => {
+      if (follow !== controller) return
+      followStatus.value = status
+      if (status === 'live') loadError.value = ''
+      else if (status === 'closed' && error) loadError.value = (error as Error).message
+      else if (status === 'reconnecting' && error && !messagesHasSnapshot.value) loadError.value = (error as Error).message
+    },
+    fatal: error => isNotFound(error) || isForbidden(error) || (error instanceof ApiError && error.status === 400),
+  }, controller.signal)
+  void loadRunLinks(id)
+}
+
+// A turn a Run started (a schedule's, a trigger's, the run verb's) links to
+// its Run.
+async function loadRunLinks(id: string): Promise<void> {
+  const authority = captureAuthority()
+  try {
+    const runs = await authority.api.listRuns({ agent: props.name })
+    if (!authorityIsCurrent(authority) || sessionID.value !== id) return
+    const map = new Map<string, string>()
+    for (const run of runs) {
+      if (run.status?.turn?.sessionID === id && run.status.turn.turnID) map.set(run.status.turn.turnID, run.metadata.name)
+    }
+    runIDs.value = map
+  } catch {
+    // Run links are a convenience; the conversation works without them.
+  }
+}
+
+const loaded = computed(() => {
+  chatVersion.value
+  return !sessionID.value || sessionLoaded(chat.value, activeSession.value, followStatus.value === 'live')
+})
+watch(loaded, value => { if (value) messagesHasSnapshot.value = true }, { immediate: true })
+
+const projected = computed<ChatMessage[]>(() => {
+  chatVersion.value
+  return chat.value ? project(chat.value, { runIDs: runIDs.value }) : []
+})
+const messages = computed<ChatMessage[]>(() => mergeOptimistic(projected.value, optimistic.value))
+watch(projected, value => {
+  if (optimistic.value.length) optimistic.value = settledOptimistic(value, optimistic.value)
+})
+const turn = computed(() => { chatVersion.value; return chat.value ? activeTurn(chat.value) : undefined })
+const latest = computed(() => { chatVersion.value; return chat.value ? latestTurn(chat.value) : undefined })
+
+// The session's title follows the journal (session.updated).
+watch(() => { chatVersion.value; return chat.value?.session }, session => {
+  if (!session) return
+  const index = sessions.value.findIndex(item => item.id === session.id)
+  if (index >= 0) sessions.value.splice(index, 1, { ...sessions.value[index], ...session })
+})
+// A turn ending changes what the rail shows (its time) and may link a run.
+watch(() => turn.value?.id, (current, previous) => {
+  if (previous && !current) {
+    void loadSessions()
+    if (sessionID.value) void loadRunLinks(sessionID.value)
+  }
+})
+
+// ---- the route ----------------------------------------------------------------
+
+let firstSelection = true
+watch(() => props.threadId, id => {
+  const next = id || ''
+  if (next === sessionID.value && (chat.value || !next)) return
+  sessionID.value = next
+  openSession(next)
+}, { immediate: true })
+
+watch(sessionsHasSnapshot, has => {
+  // An agent opened without a chat continues its most recent one. It is
+  // opened here, not by navigating to it: the agent may have been opened on
+  // another tab (agents/<name>/config), which a chat address would close.
+  if (!has || !firstSelection) return
+  firstSelection = false
+  if (!props.threadId && !sessionID.value && sessions.value.length) {
+    sessionID.value = sessions.value[0].id
+    openSession(sessionID.value)
+  }
+})
+
+function selectConversation(id: string, mode: 'push' | 'replace' = 'push'): void {
+  closeMobileRail()
+  firstSelection = false
+  if (id !== sessionID.value) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat', threadID: id }, mode)
+  focusComposer()
+}
+
+function createConversation(): void {
+  closeMobileRail()
+  firstSelection = false
+  if (props.threadId) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat' })
+  else {
+    // The most recent chat was opened without an address of its own.
+    sessionID.value = ''
+    openSession('')
+  }
+  focusComposer()
+}
+
+// ---- rail: pins, unread, rename, archive, delete -------------------------------
+
+const sessionRailScope = computed(() => ['agents', props.api.cluster, user.value?.id || user.value?.email || '', props.name].join(':'))
+const conversationItems = computed<AIConversationItem[]>(() => {
+  const items = sessions.value.map(session => ({
+    id: session.id,
+    title: sessionLabel(session),
+    status: session.id === sessionID.value && turn.value ? 'active' : undefined,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+  }))
+  if (!sessionID.value) items.unshift({ id: '', title: 'New chat', status: undefined, createdAt: '', updatedAt: '' })
+  return items
+})
+const unreadSessionIDs = ref<string[]>([])
+watch([sessionRailScope, sessionID, () => sessions.value.map(s => `${s.id}:${s.updatedAt}`).join('|')], () => {
+  unreadSessionIDs.value = sessionsHasSnapshot.value
+    ? reconcileAssistantThreadReadState(sessionRailScope.value, sessions.value.map(s => ({ id: s.id, updatedAt: s.updatedAt })), sessionID.value)
+    : []
+})
+function setSessionUnread(id: string, unread: boolean): void {
+  const session = sessions.value.find(s => s.id === id)
+  if (!session || id === sessionID.value) return
+  const thread = { id, updatedAt: session.updatedAt }
+  if (unread) markAssistantThreadUnread(sessionRailScope.value, thread)
+  else markAssistantThreadRead(sessionRailScope.value, thread)
+  unreadSessionIDs.value = reconcileAssistantThreadReadState(sessionRailScope.value, sessions.value.map(s => ({ id: s.id, updatedAt: s.updatedAt })), sessionID.value)
+}
+const pinnedSessionIDs = ref<string[]>([])
+watch(sessionRailScope, scope => { pinnedSessionIDs.value = readAssistantThreadPins(scope, []) }, { immediate: true })
+function toggleSessionPin(id: string): void {
+  if (!sessions.value.some(s => s.id === id)) return
+  pinnedSessionIDs.value = toggleAssistantThreadPin(sessionRailScope.value, id, pinnedSessionIDs.value)
+}
+function forgetSession(id: string): void {
+  removeAssistantThreadReadState(sessionRailScope.value, id)
+  removeAssistantThreadPin(sessionRailScope.value, id)
+  pinnedSessionIDs.value = pinnedSessionIDs.value.filter(candidate => candidate !== id)
+  unreadSessionIDs.value = unreadSessionIDs.value.filter(candidate => candidate !== id)
+  sessions.value = sessions.value.filter(s => s.id !== id)
+  if (sessionID.value !== id) return
+  if (props.threadId) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat' }, 'replace')
+  else {
+    sessionID.value = ''
+    openSession('')
+  }
+}
+
+const renameTarget = ref<{ id: string; title: string } | null>(null)
+const renameBusy = ref(false)
+const renameError = ref('')
+const canRenameActive = computed(() => !!activeSession.value)
+function startRename(id = sessionID.value): void {
+  if (renameBusy.value) return
+  const session = sessions.value.find(item => item.id === id)
+  if (!session) return
+  renameTarget.value = { id, title: sessionLabel(session) }
+  renameError.value = ''
+}
+function cancelRename(): void { renameTarget.value = null }
+const titleControl = computed(() => ({
+  title: activeSessionLabel.value,
+  disabled: !canRenameActive.value,
+  busy: renameBusy.value,
+  onStart: () => startRename(),
+}))
+async function saveRename(title: string, target = renameTarget.value): Promise<void> {
+  if (!target || renameBusy.value || !title.trim()) return
+  const authority = captureAuthority()
+  const name = props.name
+  renameBusy.value = true
+  renameError.value = ''
+  try {
+    const session = await authority.api.editSession(name, { sessionID: target.id, title: title.trim() })
+    if (!authorityIsCurrent(authority) || props.name !== name) return
+    const index = sessions.value.findIndex(item => item.id === target.id)
+    if (index >= 0) sessions.value.splice(index, 1, session)
+    if (renameTarget.value === target) cancelRename()
+  } catch (error) {
+    if (authorityIsCurrent(authority) && renameTarget.value === target) renameError.value = `Could not rename chat: ${(error as Error).message}`
+  } finally { renameBusy.value = false }
+}
+
+async function archiveSession(id: string): Promise<void> {
+  if (!id || deletingSessionID.value) return
+  const authority = captureAuthority()
+  deletingSessionID.value = id
+  try {
+    await authority.api.editSession(props.name, { sessionID: id, archived: true })
+    if (!authorityIsCurrent(authority)) return
+    forgetSession(id)
+    toast('ok', 'Chat archived.')
+  } catch (error) {
+    if (authorityIsCurrent(authority)) toast('error', `Could not archive chat: ${(error as Error).message}`)
+  } finally { deletingSessionID.value = '' }
+}
+
+async function deleteSession(id = sessionID.value): Promise<void> {
+  if (!id || deletingSessionID.value) return
+  if (id === sessionID.value && turn.value) {
+    toast('info', 'Stop the running turn before deleting this chat.')
+    return
+  }
+  const authority = captureAuthority()
+  const ok = await confirmDialog({
+    title: 'Delete this chat?',
+    message: 'The transcript is removed for everyone who can see this agent’s chats.',
+    danger: true,
+    confirmLabel: 'Delete',
+  })
+  if (!ok || !authorityIsCurrent(authority)) return
+  deletingSessionID.value = id
+  try {
+    await authority.api.discardSession(props.name, id)
+    if (!authorityIsCurrent(authority)) return
+    forgetSession(id)
+    toast('ok', 'Chat deleted.')
+  } catch (error) {
+    if (!authorityIsCurrent(authority)) return
+    toast('error', error instanceof ApiError && error.code === 'turn_active'
+      ? 'Stop the running turn before deleting this chat.'
+      : `Could not delete chat: ${(error as Error).message}`)
+  } finally { deletingSessionID.value = '' }
+}
+
+// ---- mobile and desktop rail -------------------------------------------------------
+
+interface ConversationRailHandle { openAndFocus?: () => void; toggle?: (returnFocus?: HTMLElement | null) => void; expanded?: boolean }
+const mobileRailOpen = ref(false)
+const mobileRailTrigger = ref<HTMLButtonElement | null>(null)
+const conversationRail = ref<ConversationRailHandle | null>(null)
+const conversationRailExpanded = computed(() => conversationRail.value?.expanded ?? true)
+
+function isNarrowViewport(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 767px)').matches
+}
+function openMobileRail(): void {
+  if (mobileRailOpen.value) return
+  mobileRailOpen.value = true
+  if (!isNarrowViewport()) return
+  void nextTick(() => conversationRail.value?.openAndFocus?.())
+}
+function closeMobileRail(): void {
+  if (!mobileRailOpen.value) return
+  mobileRailOpen.value = false
+  if (isNarrowViewport()) conversationRail.value?.toggle?.()
+  void nextTick(() => mobileRailTrigger.value?.focus())
+}
+function toggleMobileRail(): void {
+  if (mobileRailOpen.value) closeMobileRail()
+  else openMobileRail()
+}
+function toggleDesktopRail(event: MouseEvent): void {
+  const trigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  conversationRail.value?.toggle?.(trigger)
+  void nextTick(() => {
+    if (trigger?.isConnected && !trigger.hasAttribute('disabled')) trigger.focus()
+  })
+}
+function handleRailShellEscape(event: KeyboardEvent): void {
+  if (!mobileRailOpen.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  closeMobileRail()
+}
+function syncMobileRailViewport(): void {
+  if (mobileRailOpen.value && !isNarrowViewport()) mobileRailOpen.value = false
+}
+
+// ---- the model ---------------------------------------------------------------------
+
+// ---- readiness: nobody types to an Agent until it can answer -------------------
+//
+// The composer stays where it is, disabled, with one line saying what the
+// Agent waits for (readiness.ts): a draft typed earlier is kept. A missing
+// model is one of those reasons (Validated / ModelUsable say so).
+
+const readiness = computed<AgentReadiness>(() => props.readiness ?? agentReadiness(agent.value))
+const agentReady = computed(() => readiness.value.ready)
+const setupSteps = computed(() => agentSetupSteps(agent.value))
+const modelsHref = computed(() => aiPageHref(props.api.ctx, 'models'))
+function openConfig(): void {
+  emit('navigate', { kind: 'agent', name: props.name, tab: 'config' })
+}
+
+function navigateForFailure(_target: FailureRecoveryTarget): void {
+  // Models and their connections are the ai add-on's; the agent's choice of
+  // one is its configuration.
+  emit('navigate', { kind: 'agent', name: props.name, tab: 'config' })
+}
+
+// ---- composer --------------------------------------------------------------------
+
+const composer = ref<InstanceType<typeof AgentRichComposer> | null>(null)
+const draft = ref('')
+const contentParts = ref<AgentKitComposerPart[]>([])
+const attachmentsPending = ref(false)
+const sending = ref(false)
+const stopping = ref(false)
+const continuing = ref(false)
+// A new chat's session id, made here so files attached before the first
+// message belong to the session that message creates.
+const pendingSessionID = ref(newSessionID())
+const draftScope = computed(() => sessionID.value || pendingSessionID.value)
+const userKey = computed(() => user.value?.id || user.value?.email || '')
+const composerOwnerKey = computed(() => JSON.stringify([props.api.cluster, userKey.value, props.name]))
+const currentDraftKey = computed(() => draftKey(props.api.cluster, userKey.value, props.name, sessionID.value))
+let draftLoading = false
+watch(currentDraftKey, key => {
+  // A send in flight keeps what it is sending: the new session it created
+  // has no draft of its own yet.
+  if (sending.value) return
+  draftLoading = true
+  const saved = readChatDraft(key)
+  draft.value = saved.content
+  contentParts.value = saved.contentParts
+  attachmentsPending.value = false
+  draftLoading = false
+}, { immediate: true })
+watch([draft, contentParts], () => {
+  if (draftLoading || sending.value) return
+  writeChatDraft(currentDraftKey.value, { content: draft.value, contentParts: contentParts.value })
+}, { deep: true })
+
+// ---- attachments ---------------------------------------------------------------
+
+// What the caller uploaded in this session (and their drafts), by id: the
+// receipts a sent message's files are shown with. Someone else's upload is
+// not listed; its message says a file was attached.
+const receipts = ref(new Map<string, AgentKitAttachmentReceipt>())
+const receiptsLoaded = ref(false)
+const inputCapabilities = ref<InputCapabilities | undefined>(undefined)
+// attachmentsUnavailable is why files cannot be attached here: no blob store
+// (501), or what the agent's runtime says (a harness takes none yet).
+const attachmentsUnavailable = ref('')
+let attachmentSerial = 0
+
+async function loadAttachments(scope = draftScope.value): Promise<void> {
+  const serial = ++attachmentSerial
+  const authority = captureAuthority()
+  const name = props.name
+  try {
+    const list = await authority.api.listAttachments(name, scope)
+    if (serial !== attachmentSerial || !authorityIsCurrent(authority) || props.name !== name) return
+    const map = new Map(receipts.value)
+    for (const receipt of list.items) map.set(receipt.id, receipt)
+    receipts.value = map
+    receiptsLoaded.value = true
+    inputCapabilities.value = list.inputCapabilities
+    attachmentsUnavailable.value = list.inputCapabilities && !list.inputCapabilities.attachments
+      ? (list.inputCapabilities.reason || 'This agent cannot receive files.')
+      : ''
+    // A saved draft's receipt that is no longer listed expired (a draft is
+    // kept for a day) or was removed.
+    const listed = new Set(list.items.map(receipt => receipt.id))
+    const kept = contentParts.value.filter(part => part.type !== 'attachment' || listed.has(part.attachment.id))
+    if (kept.length !== contentParts.value.length && !sending.value) {
+      contentParts.value = kept
+      toast('info', 'Some saved attachment drafts expired and were removed. Attach those files again to send them.')
+    }
+  } catch (error) {
+    // Unread, whose files a message carries is unknown: none is called
+    // someone else's.
+    if (serial !== attachmentSerial || !authorityIsCurrent(authority)) return
+    if (error instanceof ApiError && error.status === 501) {
+      attachmentsUnavailable.value = 'File attachments are not available: the agents add-on has no attachment storage configured.'
+    }
+  }
+}
+watch([() => props.api, () => props.name], () => {
+  receipts.value = new Map()
+  receiptsLoaded.value = false
+  inputCapabilities.value = undefined
+  attachmentsUnavailable.value = ''
+})
+watch(draftScope, scope => { void loadAttachments(scope) }, { immediate: true })
+
+function loadChatAttachment(receipt: AgentKitAttachmentReceipt, signal: AbortSignal): Promise<Blob> {
+  return props.api.attachmentBytes(props.name, draftScope.value, receipt.id, signal)
+}
+function messageReceipts(message: ChatMessage): AgentKitAttachmentReceipt[] {
+  return (message.attachments ?? []).flatMap(id => receipts.value.get(id) ?? [])
+}
+function foreignAttachments(message: ChatMessage): number {
+  if (!receiptsLoaded.value) return 0
+  return (message.attachments ?? []).filter(id => !receipts.value.has(id)).length
+}
+
+// ---- skills (read-only: the agent's configuration) --------------------------
+
+const agentSkills = computed(() => (agent.value?.spec.skills ?? []).map(skill => skill.name))
+
+const sessionInputReady = computed(() => !sessionID.value || messagesHasSnapshot.value)
+const composerHasActiveRun = computed(() => !!turn.value)
+const composerStopping = computed(() => stopping.value || !!turn.value?.cancelRequested)
+const primaryActionState = computed<AIPrimaryActionState>(() => {
+  if (!composerHasActiveRun.value) return 'send'
+  return composerStopping.value ? 'stopping' : 'stop'
+})
+const composerHelp = computed(() => composerHasActiveRun.value
+  ? 'Send to steer the agent while it works.'
+  : 'Enter to send · Shift+Enter for a new line')
+const draftAttachments = computed(() => draftReceipts(contentParts.value))
+const composerHasContent = computed(() => Boolean(draft.value.trim()) || draftAttachments.value.length > 0)
+const harnessBacked = computed(() => agent.value?.spec?.runtime?.type === 'Harness')
+// A harness turn drops steering messages (README, Known gaps of the runtime).
+const steerUnsupported = computed(() => composerHasActiveRun.value && harnessBacked.value)
+const placeholder = computed(() => !agentReady.value
+  ? readiness.value.state === 'blocked' ? `${props.name} cannot answer yet` : `${props.name} is getting ready…`
+  : composerHasActiveRun.value
+  ? (steerUnsupported.value ? `${props.name} is working…` : `Steer ${props.name}…`)
+  : props.compact ? `Ask ${props.name}…` : `Message ${props.name}…`)
+
+function focusComposer(): void {
+  void nextTick(() => composer.value?.focus())
+}
+
+async function send(): Promise<void> {
+  const text = draft.value
+  const files = draftAttachments.value
+  const content = sendableContent(text, files)
+  if (!content || sending.value || attachmentsPending.value || !sessionInputReady.value || !agentReady.value) return
+  if (composerHasActiveRun.value) {
+    // A steer is text only: the files wait for the next message.
+    if (files.length) {
+      toast('info', 'Files are sent with a new message. Wait for the agent to finish, or stop it, then send.')
+      return
+    }
+    return steer(content)
+  }
+  const authority = captureAuthority()
+  const name = props.name
+  const requestID = newRequestID()
+  const ids = files.map(receipt => receipt.id)
+  const pending: OptimisticMessage = { id: `u-${requestID}`, content, createdAt: new Date().toISOString(), actorID: user.value?.email || user.value?.id, attachments: ids }
+  const scope = draftScope.value
+  const owner = composerOwnerKey.value
+  const draftAtSend = currentDraftKey.value
+  const requestComposer = composer.value
+  sending.value = true
+  draft.value = ''
+  atBottom.value = true
+  let session = sessionID.value
+  try {
+    if (!session) {
+      const created = await authority.api.createSession(name, { id: scope, title: content.slice(0, 80) })
+      if (!authorityIsCurrent(authority)) return
+      session = created.id
+      sessions.value = [created, ...sessions.value.filter(s => s.id !== created.id)]
+      // Follow the new session before the turn starts, so nothing is missed.
+      sessionID.value = session
+      openSession(session)
+      firstSelection = false
+      emit('navigate', { kind: 'agent', name, tab: 'chat', threadID: session }, 'replace')
+    }
+    // The sent message shows its files from their receipts.
+    if (files.length) {
+      const map = new Map(receipts.value)
+      for (const receipt of files) map.set(receipt.id, receipt)
+      receipts.value = map
+    }
+    optimistic.value = [...optimistic.value, pending]
+    scrollToBottom()
+    const started = await authority.api.turn(name, { sessionID: session, content, clientRequestID: requestID, ...(ids.length ? { attachments: ids } : {}) })
+    // The turn took the files: they are the session's now, not the
+    // composer's to delete.
+    requestComposer?.commitAttachments(ids, scope, owner)
+    writeChatDraft(draftAtSend, { content: '', contentParts: [] })
+    if (!authorityIsCurrent(authority) || sessionID.value !== session) return
+    contentParts.value = []
+    attachmentsPending.value = false
+    optimistic.value = optimistic.value.map(m => m.id === pending.id ? { ...m, turnID: started.id } : m)
+    if (chat.value) {
+      applyTurn(chat.value, started)
+      chatVersion.value++
+    }
+  } catch (error) {
+    // Not ready after all: the refusal takes the composer's line and the
+    // page follows the Agent again; nothing failed, the message waits. The
+    // console hands a new context when a first message's session is
+    // navigated to, so this holds for the same agent, not the same client.
+    if (isNotReadyAnswer(error) && props.name === name) {
+      optimistic.value = optimistic.value.filter(m => m.id !== pending.id)
+      if (!draft.value) draft.value = text
+      emit('not-ready', notReadyText(error))
+      return
+    }
+    if (!authorityIsCurrent(authority)) return
+    optimistic.value = optimistic.value.filter(m => m.id !== pending.id)
+    if (!draft.value) draft.value = text
+    toast('error', error instanceof ApiError && error.code === 'turn_active'
+      ? 'The agent is already working in this chat. Your message is back in the composer.'
+      : `Could not send: ${(error as Error).message}`)
+  } finally {
+    sending.value = false
+    // The new session's draft key now holds what is left in the composer.
+    if (sessionID.value) writeChatDraft(currentDraftKey.value, { content: draft.value, contentParts: contentParts.value })
+    focusComposer()
+  }
+}
+
+async function steer(content: string): Promise<void> {
+  if (steerUnsupported.value) return
+  const authority = captureAuthority()
+  const session = sessionID.value
+  sending.value = true
+  draft.value = ''
+  try {
+    const item = await authority.api.steer(props.name, { sessionID: session, content, turnID: turn.value?.id, clientRequestID: newRequestID() })
+    if (!authorityIsCurrent(authority) || sessionID.value !== session) return
+    if (chat.value && item) {
+      applyItems(chat.value, [item])
+      chatVersion.value++
+    }
+    scrollToBottom()
+  } catch (error) {
+    if (!authorityIsCurrent(authority)) return
+    if (!draft.value) draft.value = content
+    if (isNotReadyAnswer(error)) {
+      emit('not-ready', notReadyText(error))
+      return
+    }
+    toast('error', `Could not send: ${(error as Error).message}`)
+  } finally {
+    sending.value = false
+  }
+}
+
+async function stopActiveRun(): Promise<void> {
+  const active = turn.value
+  if (!active || composerStopping.value) return
+  const authority = captureAuthority()
+  stopping.value = true
+  try {
+    const result = await authority.api.interrupt(props.name, { sessionID: sessionID.value, turnID: active.id })
+    if (authorityIsCurrent(authority) && chat.value && result) {
+      applyTurn(chat.value, result)
+      chatVersion.value++
+    }
+  } catch (error) {
+    if (authorityIsCurrent(authority) && !(error instanceof ApiError && error.code === 'no_active_turn')) {
+      toast('error', `Could not stop: ${(error as Error).message}`)
+    }
+  } finally {
+    stopping.value = false
+  }
+}
+
+const continueOffered = computed(() => canContinue(latest.value, turn.value))
+async function continueTurn(): Promise<void> {
+  const last = latest.value
+  if (!last || continuing.value) return
+  const authority = captureAuthority()
+  continuing.value = true
+  try {
+    const started = await authority.api.continueTurn(props.name, { sessionID: sessionID.value, turnID: last.id, clientRequestID: newRequestID() })
+    if (authorityIsCurrent(authority) && chat.value && started) {
+      applyTurn(chat.value, started)
+      chatVersion.value++
+    }
+    atBottom.value = true
+    scrollToBottom()
+  } catch (error) {
+    if (!authorityIsCurrent(authority)) return
+    if (isNotReadyAnswer(error)) emit('not-ready', notReadyText(error))
+    else toast('error', `Could not continue: ${(error as Error).message}`)
+  } finally {
+    continuing.value = false
+  }
+}
+
+// ---- approvals and questions -------------------------------------------------------
+
+const dockedInterrupt = computed(() => {
+  for (let i = messages.value.length - 1; i >= 0; i--) {
+    const pending = messages.value[i].approval
+    if (pending && !pending.resolved) return pending
+  }
+  return undefined
+})
+const dockedQuestion = computed(() => dockedInterrupt.value && pendingIsQuestion(dockedInterrupt.value) ? dockedInterrupt.value : undefined)
+const dockedApproval = computed(() => dockedInterrupt.value && !pendingIsQuestion(dockedInterrupt.value) ? dockedInterrupt.value : undefined)
+
+async function resolveApproval(inboxID: string, decision: 'approve' | 'deny' | 'answer', response?: QuestionReply): Promise<void> {
+  if (approvalBusy.value[inboxID]) return
+  const authority = captureAuthority()
+  const session = sessionID.value
+  approvalBusy.value = { ...approvalBusy.value, [inboxID]: decision }
+  try {
+    const input = decision === 'answer'
+      ? { sessionID: session, requestID: inboxID, answer: replyText(response) }
+      : { sessionID: session, requestID: inboxID, approved: decision === 'approve' }
+    const request = await authority.api.respond(props.name, input)
+    if (!authorityIsCurrent(authority) || sessionID.value !== session) return
+    if (chat.value && request) {
+      applyRequests(chat.value, [request])
+      chatVersion.value++
+    }
+  } catch (error) {
+    if (!authorityIsCurrent(authority)) return
+    toast('error', error instanceof ApiError && error.code === 'already_resolved'
+      ? 'This request was already answered.'
+      : inboxResolutionFailureMessage(decision, (error as { status?: number }).status))
+  } finally {
+    const next = { ...approvalBusy.value }
+    delete next[inboxID]
+    approvalBusy.value = next
+  }
+}
+
+// ---- status line ---------------------------------------------------------------------
+
+const conversationWorkingLabel = computed(() => workingLabel(turn.value, {
+  stopping: composerStopping.value,
+  reconnecting: followStatus.value === 'reconnecting',
+  waitingOn: dockedInterrupt.value ? (pendingIsQuestion(dockedInterrupt.value) ? 'question' : 'approval') : undefined,
+}))
+const runLinkMessageIDs = computed(() => {
+  const owners = new Map<string, string>()
+  for (const message of messages.value) {
+    if (!message.runID) continue
+    if (!owners.has(message.runID) || message.role === 'assistant') owners.set(message.runID, message.id)
+  }
+  return new Set(owners.values())
+})
+
+// ---- transcript scrolling --------------------------------------------------------------
+
+const log = ref<HTMLElement | null>(null)
+const atBottom = ref(true)
+let followedScrollTop: number | undefined
+let logResizeObserver: ResizeObserver | null = null
+
+function onScroll(event: Event): void {
+  const element = event.target as HTMLElement
+  if (!element.clientHeight) return
+  const fromFollowing = atBottom.value && element.scrollTop === followedScrollTop
+  followedScrollTop = undefined
+  if (fromFollowing) {
+    scrollToBottom()
+    return
+  }
+  atBottom.value = element.scrollHeight - element.scrollTop - element.clientHeight < 48
+}
+
+function scrollToBottom(): void {
+  if (!atBottom.value) return
+  void nextTick(() => {
+    const element = log.value
+    if (atBottom.value && element?.clientHeight) {
+      const previousTop = element.scrollTop
+      element.scrollTop = element.scrollHeight
+      if (element.scrollTop !== previousTop) followedScrollTop = element.scrollTop
+    }
+  })
+}
+
+function returnToLatest(): void {
+  atBottom.value = true
+  scrollToBottom()
+  log.value?.focus({ preventScroll: true })
+}
+watch(messages, scrollToBottom, { flush: 'post' })
+watch(sessionID, () => { atBottom.value = true; scrollToBottom() })
+
+// ---- starters ----------------------------------------------------------------------------
+
+const starterPrompts = [
+  'What can you help me with, and which tools can you use?',
+  'Help me plan a task. Ask me about my goal and constraints first.',
+]
+const starterPromptHelp = computed(() => !sessionInputReady.value
+  ? 'Loading conversation…'
+  : !agentReady.value
+    ? 'Starter prompts can be used once the agent is ready.'
+    : draft.value ? 'Clear your draft to use a starter prompt.' : '')
+function applyStarterPrompt(prompt: string): void {
+  if (!sessionInputReady.value || starterPromptHelp.value) return
+  draft.value = prompt
+  contentParts.value = [{ type: 'text', text: prompt }, ...contentParts.value.filter(part => part.type === 'attachment')]
+  focusComposer()
+}
+
+// A new chat after a sent one gets a fresh session id for its uploads.
+watch(sessionID, (current, previous) => {
+  if (!current && previous && pendingSessionID.value === previous) pendingSessionID.value = newSessionID()
+})
+
+// ---- lifecycle -----------------------------------------------------------------------------
+
+watch([() => props.api, () => props.name], () => {
+  sessions.value = []
+  sessionsHasSnapshot.value = false
+  firstSelection = true
+  void loadSessions()
+}, { immediate: true })
+
+onMounted(() => {
+  window.addEventListener('resize', syncMobileRailViewport)
+  if (typeof ResizeObserver !== 'undefined' && log.value) {
+    logResizeObserver = new ResizeObserver(() => scrollToBottom())
+    logResizeObserver.observe(log.value)
+  }
+})
+onBeforeUnmount(() => {
+  closeFollow()
+  window.removeEventListener('resize', syncMobileRailViewport)
+  logResizeObserver?.disconnect()
+})
+</script>
+
+<template>
+  <div class="agents-chat-shell" :class="{ 'agents-chat-shell--compact': compact }">
+    <RenameChatDialog v-if="renameTarget" :title="renameTarget.title" :busy="renameBusy" :error="renameError" @save="saveRename($event)" @close="cancelRename" />
+    <AIConversationHeader
+      v-if="!compact"
+      class="agents-chat-head"
+      :class="{ 'agents-chat-head--agent': $slots.heading }"
+      aria-label="Conversation controls"
+    >
+      <button
+        ref="mobileRailTrigger"
+        class="agents-mobile-rail-toggle"
+        type="button"
+        :aria-controls="domID('agents-conversation-rail')"
+        :aria-label="$slots.heading ? 'Open conversations' : undefined"
+        :aria-expanded="mobileRailOpen ? 'true' : 'false'"
+        @click="toggleMobileRail"
+      >
+        <MessageSquare aria-hidden="true" />
+        <template v-if="!$slots.heading">
+          <span>Conversations</span>
+          <span class="agents-mobile-rail-current">{{ activeSessionLabel }}</span>
+        </template>
+      </button>
+      <button
+        class="agents-desktop-rail-toggle"
+        type="button"
+        aria-label="Toggle conversation panel"
+        title="Toggle conversation panel"
+        :aria-expanded="conversationRailExpanded"
+        :aria-controls="domID('agents-conversation-rail')"
+        @click="toggleDesktopRail"
+      >
+        <PanelLeft aria-hidden="true" />
+      </button>
+      <slot name="leading" />
+      <slot name="heading" :active-session-label="activeSessionLabel" :title-control="titleControl">
+        <div class="agents-chat-title">
+          <strong role="heading" aria-level="2" tabindex="-1">Conversation</strong>
+          <ChatTitleControl v-bind="titleControl" />
+        </div>
+      </slot>
+      <span v-if="renameError && !renameTarget" class="agents-chat-rename-error" role="alert">{{ renameError }}</span>
+      <span v-if="sessionID && !messagesHasSnapshot && !loadError" class="muted" role="status">Loading conversation…</span>
+      <div v-if="$slots.actions" class="agents-chat-actions agents-detail-actions" role="group" aria-label="Agent workspace actions">
+        <slot name="actions" :has-draft="!!draft.trim()" :streaming="composerHasActiveRun" />
+      </div>
+    </AIConversationHeader>
+
+    <AIConversationLayout v-show="!conversationHidden" class="agents-chat" aria-label="Agent conversation">
+      <div
+        v-if="!compact"
+        class="agents-conversation-rail-shell"
+        :class="{ 'is-open': mobileRailOpen }"
+        @keydown.capture.esc="handleRailShellEscape"
+      >
+        <button
+          v-if="mobileRailOpen"
+          class="agents-mobile-rail-backdrop"
+          type="button"
+          aria-label="Close conversations"
+          @click="closeMobileRail"
+        ></button>
+        <AIConversationRail
+          ref="conversationRail"
+          :panel-id="domID('agents-conversation-rail')"
+          :threads="conversationItems"
+          :active-thread-i-d="sessionID"
+          :loading="sessionsLoading && !sessionsHasSnapshot"
+          :actioning-thread-i-d="deletingSessionID"
+          :capabilities="{ create: true, rename: true, pin: true, unread: true, archive: true, delete: true }"
+          :pinned-thread-i-ds="pinnedSessionIDs"
+          :unread-thread-i-ds="unreadSessionIDs"
+          :storage-scope="sessionRailScope"
+          delete-label="Delete chat"
+          @set-unread="setSessionUnread"
+          @select="id => id ? selectConversation(id) : undefined"
+          @create="createConversation"
+          @delete="deleteSession"
+          @archive="archiveSession"
+          @rename="startRename($event)"
+          @toggle-pin="toggleSessionPin"
+        />
+      </div>
+
+      <div class="agents-chat-main">
+        <div class="agents-chat-workspace">
+          <section class="agents-conversation-column" aria-label="Conversation and composer">
+            <InlineNotification
+              v-if="sessionsError"
+              class="agents-chat-read-notice agents-chat-sessions-notice"
+              :tone="sessionsHasSnapshot ? 'warning' : 'error'"
+              :title="sessionsHasSnapshot ? 'Could not refresh conversations' : 'Could not load conversations'"
+              :message="sessionsHasSnapshot ? `Showing the last loaded conversations. ${sessionsError}` : sessionsError"
+              action-label="Retry"
+              action-busy-label="Retrying…"
+              :action-busy="sessionsLoading"
+              @action="retrySessions"
+            />
+
+            <InlineNotification
+              v-if="loadError"
+              class="agents-chat-read-notice agents-chat-transcript-notice"
+              :tone="messagesHasSnapshot ? 'warning' : 'error'"
+              :title="messagesHasSnapshot ? 'Could not refresh this conversation' : 'Could not load this conversation'"
+              :message="messagesHasSnapshot ? `Showing the last loaded transcript. ${loadError}` : loadError"
+              action-label="Retry"
+              action-busy-label="Retrying…"
+              :action-busy="followStatus === 'connecting'"
+              @action="openSession(sessionID)"
+            />
+
+            <div
+              ref="log"
+              class="agents-log k-ai-transcript-scroll"
+              :aria-busy="composerHasActiveRun"
+              aria-label="Conversation transcript"
+              role="region"
+              tabindex="-1"
+              @scroll="onScroll"
+            >
+              <AITranscript>
+                <template v-for="message in messages" :key="message.id">
+                  <ChatMessageView
+                    :message="message"
+                    :author-label="authorLabel(message.actorID, user)"
+                    :announce="message.role === 'assistant' && message.streaming"
+                    :show-run-link="runLinkMessageIDs.has(message.id)"
+                    :approval-docked="!!dockedApproval && message.approval?.inboxID === dockedApproval.inboxID"
+                    :question-docked="!!dockedQuestion && message.approval?.inboxID === dockedQuestion.inboxID"
+                    :approval-busy="message.approval ? approvalBusy[message.approval.inboxID] : undefined"
+                    :attachment-receipts="messageReceipts(message)"
+                    :foreign-attachments="foreignAttachments(message)"
+                    :load-attachment="loadChatAttachment"
+                    @approval="resolveApproval($event.inboxID, $event.decision, $event.response)"
+                    @view-run="emit('navigate', { kind: 'agent', name, tab: 'runs', runID: $event })"
+                    @recovery="navigateForFailure"
+                  />
+                </template>
+                <LoadingSkeleton v-if="sessionID && !messagesHasSnapshot && !loadError" label="Loading conversation…" />
+                <section
+                  v-if="messagesHasSnapshot && messages.length === 0 && agent && !agentReady"
+                  class="agents-chat-welcome agents-chat-setup-state"
+                  :aria-labelledby="domID('agents-setup-title')"
+                  data-agent-setup
+                >
+                  <h2 :id="domID('agents-setup-title')">{{ readiness.state === 'blocked' ? `${agent.spec.displayName || name} needs attention` : `Getting ${agent.spec.displayName || name} ready` }}</h2>
+                  <p class="muted">{{ readiness.state === 'blocked'
+                    ? 'The agent cannot answer until this is fixed. Your draft is kept.'
+                    : 'The composer opens by itself once the agent’s identity and permissions are in place.' }}</p>
+                  <ol class="agents-setup-steps" aria-label="Setup steps">
+                    <li v-for="step in setupSteps" :key="step.type" :class="`is-${step.state}`">
+                      <Check v-if="step.state === 'done'" :size="14" :stroke-width="2" aria-hidden="true" />
+                      <Loader2 v-else-if="step.state === 'current'" class="k-spin" :size="14" :stroke-width="2" aria-hidden="true" />
+                      <TriangleAlert v-else-if="step.state === 'blocked'" :size="14" :stroke-width="2" aria-hidden="true" />
+                      <Circle v-else :size="14" :stroke-width="2" aria-hidden="true" />
+                      <span class="agents-setup-step-label">{{ step.label }}</span>
+                      <span class="sr-only">{{ step.state === 'done' ? 'done' : step.state === 'current' ? 'in progress' : step.state === 'blocked' ? 'needs attention' : 'not started' }}</span>
+                    </li>
+                  </ol>
+                </section>
+                <section v-else-if="messagesHasSnapshot && messages.length === 0" class="agents-chat-welcome" aria-label="Start a conversation">
+                  <h2>Start a conversation with {{ agent?.spec.displayName || name }}</h2>
+                  <p class="muted" role="status" aria-live="polite">{{ agent?.spec.description || 'Share a goal, ask a question, or explore what this agent can help you do.' }}</p>
+                  <div class="agents-chat-starters" role="group" aria-label="Starter prompts">
+                    <button
+                      v-for="prompt in starterPrompts"
+                      :key="prompt"
+                      type="button"
+                      class="k-ai-launcher__card agents-chat-starter"
+                      :aria-disabled="!!starterPromptHelp"
+                      :aria-describedby="starterPromptHelp ? domID('agents-starter-help') : undefined"
+                      @click="applyStarterPrompt(prompt)"
+                    >
+                      <span>{{ prompt }}</span>
+                      <ArrowUpRight :size="16" :stroke-width="1.75" aria-hidden="true" />
+                    </button>
+                  </div>
+                  <p v-if="starterPromptHelp" :id="domID('agents-starter-help')" class="muted agents-starter-help">{{ starterPromptHelp }}</p>
+                  <slot name="empty-setup" />
+                </section>
+                <AIConversationStatus :label="conversationWorkingLabel" />
+              </AITranscript>
+            </div>
+
+            <div v-if="!atBottom && messages.length" class="agents-return-latest-anchor">
+              <button
+                type="button"
+                class="k-btn agents-return-latest"
+                aria-label="Return to latest"
+                title="Return to latest"
+                @click="returnToLatest"
+              >
+                <ArrowDown :size="18" :stroke-width="1.75" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div v-if="dockedQuestion" class="agents-question-dock k-ai-composer-dock">
+              <AgentQuestionCard
+                :question-id="dockedQuestion.inboxID"
+                :prompt="dockedQuestion.question"
+                :questions="dockedQuestion.questions"
+                :busy="approvalBusy[dockedQuestion.inboxID] === 'answer'"
+                :disabled="!!approvalBusy[dockedQuestion.inboxID]"
+                @answer="resolveApproval(dockedQuestion.inboxID, 'answer', $event)"
+              />
+            </div>
+            <div v-if="dockedApproval" class="agents-approval-dock k-ai-composer-dock">
+              <AgentApprovalCard
+                :tool="dockedApproval.tool"
+                :args="dockedApproval.args"
+                :busy="approvalBusy[dockedApproval.inboxID] === 'approve' ? 'approve' : approvalBusy[dockedApproval.inboxID] === 'deny' ? 'deny' : undefined"
+                :disabled="!!approvalBusy[dockedApproval.inboxID]"
+                @decide="resolveApproval(dockedApproval.inboxID, $event)"
+              />
+            </div>
+            <div v-if="continueOffered" class="k-ai-composer-dock agents-continue-dock">
+              <button type="button" class="k-btn k-btn--ghost" :disabled="continuing" @click="continueTurn">
+                <Play :size="14" :stroke-width="1.75" aria-hidden="true" />
+                {{ continuing ? 'Continuing…' : latest?.status === 'failed' ? 'Retry from where it failed' : 'Continue' }}
+              </button>
+            </div>
+            <div v-if="!sessionInputReady" class="k-ai-composer-dock">
+              <p class="muted agents-composer-readiness" role="status" aria-live="polite">Loading conversation…</p>
+            </div>
+            <form class="agents-composer k-ai-composer-dock" @submit.prevent="send">
+              <p
+                v-if="agent && !agentReady"
+                :id="domID('agents-composer-readiness')"
+                class="agents-composer-readiness agents-composer-waiting"
+                :class="{ 'is-blocked': readiness.state === 'blocked' }"
+                role="status"
+                aria-live="polite"
+                data-agent-readiness
+              >
+                <TriangleAlert v-if="readiness.state === 'blocked'" :size="14" :stroke-width="1.75" aria-hidden="true" />
+                <Loader2 v-else class="k-spin" :size="14" :stroke-width="1.75" aria-hidden="true" />
+                <span>{{ readiness.line }}</span>
+                <a v-if="readiness.fix === 'models'" class="k-btn k-btn--text k-btn--sm" :href="modelsHref">{{ readiness.fixLabel }}</a>
+                <button v-else-if="readiness.fix === 'config'" type="button" class="k-btn k-btn--text k-btn--sm" @click="openConfig">{{ readiness.fixLabel }}</button>
+              </p>
+              <p v-if="steerUnsupported" class="agents-composer-warning" role="status">
+                <TriangleAlert :size="14" :stroke-width="1.75" aria-hidden="true" />
+                <span>A harness turn cannot be steered. Stop it, or wait for it to finish.</span>
+              </p>
+              <AIComposer :compact="compact" class="agents-composer-surface k-ai-composer--adaptive" :disabled="!sessionInputReady || !agentReady">
+                <template #editor>
+                  <AgentRichComposer
+                    ref="composer"
+                    :api="api"
+                    :agent="name"
+                    :owner-key="composerOwnerKey"
+                    :draft-storage-key="currentDraftKey"
+                    :draft-scope-key="draftScope"
+                    :model-value="draft"
+                    :content-parts="contentParts"
+                    :attachments-available="!attachmentsUnavailable"
+                    :active-run="composerHasActiveRun"
+                    :submitting="sending"
+                    :placeholder="placeholder"
+                    :disabled="!sessionInputReady || !agentReady || steerUnsupported"
+                    @update:model-value="draft = $event"
+                    @update:content-parts="contentParts = $event"
+                    @update:attachments-pending="attachmentsPending = $event"
+                    @submit="send"
+                  />
+                  <span :id="domID('agents-composer-help')" class="sr-only">{{ composerHelp }}</span>
+                </template>
+                <template #primary>
+                  <AIPrimaryAction
+                    v-if="composerHasActiveRun && !composerHasContent"
+                    class="agents-composer-primary agents-stop is-stop"
+                    :state="primaryActionState"
+                    :aria-label="composerStopping ? 'Stop requested' : 'Stop turn'"
+                    :title="composerStopping ? 'Stopping…' : 'Stop turn'"
+                    type="button"
+                    :disabled="composerStopping"
+                    @click="stopActiveRun"
+                  />
+                  <AIPrimaryAction
+                    v-else
+                    class="agents-composer-primary"
+                    state="send"
+                    type="submit"
+                    :aria-label="composerHasActiveRun ? 'Steer' : 'Send'"
+                    :title="composerHasActiveRun ? 'Send to the running turn' : 'Send'"
+                    :disabled="!sessionInputReady || !agentReady || !composerHasContent || attachmentsPending || sending || steerUnsupported"
+                  />
+                </template>
+                <template v-if="attachmentsUnavailable || agentSkills.length" #help>
+                  <span v-if="attachmentsUnavailable" class="agents-composer-note" role="status"><Paperclip :size="12" :stroke-width="1.75" aria-hidden="true" /> {{ attachmentsUnavailable }}</span>
+                  <span v-if="agentSkills.length" class="agents-composer-note agents-composer-skills">
+                    <BookOpen :size="12" :stroke-width="1.75" aria-hidden="true" />
+                    <span>Skills it can load: {{ agentSkills.join(', ') }}</span>
+                    <button type="button" class="k-btn k-btn--text k-btn--sm" @click="emit('open-skills')">Manage</button>
+                  </span>
+                </template>
+              </AIComposer>
+            </form>
+          </section>
+        </div>
+      </div>
+    </AIConversationLayout>
+  </div>
+</template>
+
+<style scoped>
+.agents-chat-rename-error { color: var(--color-text-error); font-size: 12px; }
+.agents-continue-dock { display: flex; justify-content: center; padding-block: 4px; }
+.agents-continue-dock .k-btn { display: inline-flex; align-items: center; gap: 6px; }
+</style>

@@ -424,7 +424,11 @@ func (b *Bootstrapper) boundAddonRules(ctx context.Context, orgUUID, wsUUID stri
 			if name == "" {
 				continue
 			}
-			verbs := []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"}
+			// "use" is what an agent's or a project's ServiceAccount needs on
+			// a Model or a ToolConnection. A member can already rewrite the
+			// object, so holding it gives them nothing; they hold it so that
+			// kcp lets them grant it to such a ServiceAccount.
+			verbs := []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection", "use"}
 			if strings.Contains(name, "/") {
 				// A verb the add-on serves on the resource. kcp names the
 				// permission after the HTTP method the caller used.

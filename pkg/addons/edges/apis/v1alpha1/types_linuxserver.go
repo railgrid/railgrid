@@ -28,6 +28,7 @@ import (
 // +kubebuilder:printcolumn:name="Phase",type="string",JSONPath=".status.phase"
 // +kubebuilder:printcolumn:name="Connected",type="boolean",JSONPath=".status.connected"
 // +kubebuilder:printcolumn:name="Last Heartbeat",type="date",JSONPath=".status.lastHeartbeatTime"
+// +kubebuilder:printcolumn:name="Harness",type="string",JSONPath=".spec.harness.mode"
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 // +kubebuilder:printcolumn:name="Agent Version",type="string",JSONPath=".status.agentVersion",priority=1
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
@@ -36,6 +37,10 @@ import (
 // reverse tunnel its agent holds open:
 //
 //	/clusters/{cluster}/apis/edges.railgrid.ai/v1alpha1/linuxservers/{name}/ssh
+//
+// and, for each coding harness the machine offers, its runner:
+//
+//	/clusters/{cluster}/apis/edges.railgrid.ai/v1alpha1/linuxservers/{name}/harness/{harness}/...
 type LinuxServer struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -89,6 +94,14 @@ type LinuxServerSpec struct {
 	// +kubebuilder:default=strict
 	// +optional
 	SSHHostKeyPolicy SSHHostKeyPolicy `json:"sshHostKeyPolicy,omitempty"`
+
+	// Harness decides which coding harnesses this machine offers, each as a
+	// runner reached through the harness verb. Unset means the default,
+	// which is "auto": every harness installed on the machine. Set mode
+	// "none" to turn the machine into a plain edge again; the agent applies
+	// the change without a restart.
+	// +optional
+	Harness *EdgeHarnessSpec `json:"harness,omitempty"`
 }
 
 // LinuxServerStatus defines the observed state of a LinuxServer.
@@ -106,4 +119,14 @@ type LinuxServerStatus struct {
 	// the SSHHostKeyChanged condition instead. Overridden by spec.sshHostKey.
 	// +optional
 	SSHHostKey string `json:"sshHostKey,omitempty"`
+
+	// Harnesses are the coding harnesses this machine's agent knows about,
+	// reported by the agent: every one, whether or not it is installed or
+	// enabled, so that "installed but switched off" and "asked for but not
+	// installed" are both answers. The HarnessReady condition sums them up.
+	// +kubebuilder:validation:MaxItems=8
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	Harnesses []HarnessStatus `json:"harnesses,omitempty"`
 }

@@ -48,6 +48,12 @@
 #
 # Usage: hack/apigen.sh --input-dir <crds> --output-dir <kcp>
 # Requires KCP_APIGEN_GEN (exported by the Makefile).
+#
+# APIGEN_REVISION, when set, replaces the <HEAD-sha> part of the names minted
+# in step 1 (lowercase hex, so the name keeps its v<yymmdd>-<hex> shape). It is
+# for a second schema change on one commit, which apigen alone would refuse
+# below: pick a revision no earlier generation used, e.g. the sha and a digit.
+# Only changed and new schemas take it; unchanged ones keep their names.
 
 set -o errexit
 set -o nounset
@@ -85,6 +91,18 @@ mkdir -p "${OUTPUT_DIR}"
 # Step 1: fresh generation into an empty dir — every schema gets today's name.
 "${APIGEN}" --input-dir "${INPUT_DIR}" --output-dir "${TMP_DIR}" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} >/dev/null
 
+if [[ -n "${APIGEN_REVISION:-}" ]]; then
+    if [[ ! "${APIGEN_REVISION}" =~ ^[0-9a-f]+$ ]]; then
+        echo "APIGEN_REVISION must be lowercase hex, got ${APIGEN_REVISION}" >&2
+        exit 1
+    fi
+    for fresh in "${TMP_DIR}"/apiresourceschema-*.yaml; do
+        [[ -f "${fresh}" ]] || continue
+        sed -i.bak -E "s/^(  name: v[0-9]+)-[0-9a-f]+\./\1-${APIGEN_REVISION}./" "${fresh}"
+        rm -f "${fresh}.bak"
+    done
+fi
+
 # strip_name drops the single versioned `metadata.name` line so two generations
 # can be compared on content alone. Both files come from the same apigen build,
 # so nothing else about the formatting can differ.
@@ -116,7 +134,7 @@ for fresh in "${TMP_DIR}"/apiresourceschema-*.yaml; do
         # that cannot be applied.
         echo "  ! ${base}: content changed but the generated name is still ${new_name}." >&2
         echo "    apigen derives names from HEAD; commit the API change and re-run" >&2
-        echo "    codegen so the schema gets a distinct name." >&2
+        echo "    codegen so the schema gets a distinct name, or set APIGEN_REVISION." >&2
         exit 1
     fi
     echo "  ~ schema changed, bumping name: ${old_name} -> ${new_name}"

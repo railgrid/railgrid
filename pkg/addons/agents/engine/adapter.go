@@ -1,0 +1,241 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
+	"k8s.io/klog/v2"
+
+	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
+	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/stream"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/verbs"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
+)
+
+// Options builds the add-on's Adapter.
+type Options struct {
+	// Hooks are the add-on's side of every turn. Required.
+	Hooks *Hooks
+	// Store is the assistant store. Required.
+	Store assistantstore.Store
+	// Runtimes are the assistant runtimes a turn may run on, by name: the
+	// model runtime at least (runtime/model.Name).
+	Runtimes map[string]runtime.Runtime
+	// KCP is how a turn reaches the mcp resources of the add-ons bound in
+	// its workspace: kcp's address and how to trust it. Any credential in
+	// it is dropped; every request carries the Agent's token. Nil offers no
+	// add-on's tools.
+	KCP *rest.Config
+	// Worker and LeaseTTL tune the engine (engine.Config); zero is its
+	// default.
+	Worker   string
+	LeaseTTL time.Duration
+	// Stream tunes the events verb.
+	Stream stream.Options
+	// FetchClient replaces web_fetch's guarded client, for tests.
+	FetchClient *http.Client
+}
+
+// Adapter is the assistant engine with the agents add-on's hooks: what
+// serve.go runs, the Run reconciler starts turns with and the virtual
+// workspace mounts the chat verbs of.
+type Adapter struct {
+	engine      *assistantengine.Engine
+	hooks       *Hooks
+	runtimes    map[string]runtime.Runtime
+	addons      *addonEndpoints
+	fetchClient *http.Client
+	verbs       http.Handler
+}
+
+var _ Engine = (*Adapter)(nil)
+
+// New builds the Adapter.
+func New(opts Options) (*Adapter, error) {
+	if opts.Hooks == nil || opts.Store == nil {
+		return nil, errors.New("agents engine: Hooks and Store are required")
+	}
+	a := &Adapter{hooks: opts.Hooks, runtimes: opts.Runtimes, fetchClient: opts.FetchClient}
+	if opts.KCP != nil {
+		addons, err := newAddonEndpoints(opts.KCP)
+		if err != nil {
+			return nil, fmt.Errorf("agents engine: reaching kcp: %w", err)
+		}
+		a.addons = addons
+	}
+	e, err := assistantengine.New(assistantengine.Config{
+		Store:    opts.Store,
+		Runtimes: opts.Runtimes,
+		Worker:   opts.Worker,
+		LeaseTTL: opts.LeaseTTL,
+		Hooks: assistantengine.Hooks{
+			Policy:       a.policy,
+			PrepareTurn:  a.prepare,
+			OnTurnStatus: a.onTurnStatus,
+			OnTurnEnd:    a.onTurnEnd,
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	a.engine = e
+	a.verbs = verbs.New(verbs.Options{
+		Engine: e, AddOn: agentsv1alpha1.Owner,
+		Group: agentsv1alpha1.GroupName, Version: agentsv1alpha1.Version, Resource: "agents", Kind: OwnerKind,
+		Scope: a.scope, Ready: opts.Hooks.Ready, Stream: opts.Stream,
+	})
+	return a, nil
+}
+
+// Engine is the assistant engine underneath, for tests and for recovery.
+func (a *Adapter) Engine() *assistantengine.Engine { return a.engine }
+
+// Verbs is the chat verbs' handler.
+func (a *Adapter) Verbs() http.Handler { return a.verbs }
+
+// RunRecovery resumes, every interval until ctx ends, the turns whose
+// worker died: on any replica, since every one runs it.
+func (a *Adapter) RunRecovery(ctx context.Context, interval time.Duration) {
+	a.engine.RunRecovery(ctx, interval)
+}
+
+// Close stops this replica's turns for another to recover.
+func (a *Adapter) Close() { a.engine.Close() }
+
+// system is the viewer the add-on acts as: a Run's start, a cancel.
+func system(actor string) assistant.Viewer { return assistant.Viewer{System: true, User: actor} }
+
+// Start begins the turn of a Run, idempotently. A Run that names no session
+// gets one of its own, named after it, so a start repeated after a crash
+// finds the session and in it the turn.
+func (a *Adapter) Start(ctx context.Context, req StartRequest) (assistant.Turn, error) {
+	actor := req.Actor
+	if actor == "" {
+		actor = "system"
+	}
+	viewer := system(actor)
+	id := req.SessionID
+	if id == "" && req.ClientRequestID != "" {
+		id = strings.ReplaceAll(req.ClientRequestID, "/", "-")
+	}
+	switch _, err := a.engine.Session(ctx, req.Scope, viewer, id); {
+	case id != "" && err == nil:
+	case id == "" || errors.Is(err, assistantstore.ErrNotFound):
+		session, err := a.engine.CreateSession(ctx, req.Scope, viewer, assistantengine.SessionSpec{ID: id, Title: title(req.Title), CreatedBy: actor})
+		if err != nil && !errors.Is(err, assistantstore.ErrExists) {
+			return assistant.Turn{}, fmt.Errorf("creating the run's session: %w", err)
+		}
+		if id == "" {
+			id = session.ID
+		}
+	default:
+		return assistant.Turn{}, err
+	}
+	turn, err := a.engine.StartTurn(ctx, req.Scope, viewer, id, assistantengine.TurnRequest{
+		Content: req.Input, ClientRequestID: req.ClientRequestID, Trigger: req.Trigger,
+	})
+	if err != nil {
+		return assistant.Turn{}, err
+	}
+	// StartTurn answers with the turn as admitted; by now it runs.
+	if now, err := a.engine.Turn(ctx, req.Scope, viewer, id, turn.ID); err == nil {
+		turn = now
+	}
+	return turn, nil
+}
+
+// Interrupt stops a turn as the system.
+func (a *Adapter) Interrupt(ctx context.Context, scope assistant.Scope, sessionID, turnID string) (assistant.Turn, error) {
+	return a.engine.Interrupt(ctx, scope, system("system"), sessionID, turnID)
+}
+
+// Respond answers a request a turn of the scope's waits on, as the system
+// on behalf of by (a channel's sender), and resumes the turn: what a slash
+// command in a chat does.
+func (a *Adapter) Respond(ctx context.Context, scope assistant.Scope, sessionID, requestID string, resp assistantengine.Response, by string) (assistant.Request, error) {
+	return a.engine.Respond(ctx, scope, system(by), sessionID, requestID, resp)
+}
+
+// policy: an Agent's sessions are shared with everyone who may get the
+// Agent, and everyone kcp let through to a chat verb may act in them. A
+// private session (create-session can ask for one) is its creator's.
+func (a *Adapter) policy(assistant.Scope) assistantengine.Policy {
+	return assistantengine.Policy{
+		Visibility: a.hooks.DefaultVisibility(),
+		MayAct: func(v assistant.Viewer, s assistant.Session) bool {
+			return v.System || (v.User != "" && (s.Visibility == assistant.VisibilityShared || v.User == s.CreatedBy))
+		},
+	}
+}
+
+// scope is the Agent a chat verb is on, read as the add-on: its workspace,
+// name and incarnation.
+func (a *Adapter) scope(ctx context.Context, req virtualworkspace.Request) (assistant.Scope, error) {
+	c, err := a.hooks.workspace(ctx, req.Cluster)
+	if err != nil {
+		return assistant.Scope{}, err
+	}
+	var agent agentsv1alpha1.Agent
+	err = c.Get(ctx, types.NamespacedName{Name: req.Name}, &agent)
+	if apierrors.IsNotFound(err) || (err == nil && agent.DeletionTimestamp != nil) {
+		return assistant.Scope{}, fmt.Errorf("agent %q: %w", req.Name, assistantstore.ErrNotFound)
+	}
+	if err != nil {
+		return assistant.Scope{}, err
+	}
+	return assistant.Scope{Cluster: req.Cluster, OwnerKind: OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)}, nil
+}
+
+func (a *Adapter) onTurnStatus(ctx context.Context, _ assistant.Session, turn assistant.Turn, waitingOn *assistant.Request) {
+	var err error
+	if waitingOn != nil {
+		err = a.hooks.OnTurnWaiting(ctx, turn, *waitingOn)
+	} else {
+		err = a.hooks.OnTurnStatus(ctx, turn)
+	}
+	if err != nil {
+		klog.FromContext(ctx).Error(err, "projecting a turn onto its run", "cluster", turn.Cluster, "turn", turn.ID)
+	}
+}
+
+func (a *Adapter) onTurnEnd(ctx context.Context, _ assistant.Session, turn assistant.Turn) {
+	if err := a.hooks.OnTurnEnd(ctx, turn); err != nil {
+		klog.FromContext(ctx).Error(err, "projecting a finished turn onto its run", "cluster", turn.Cluster, "turn", turn.ID)
+	}
+}
+
+// title is a session title from a run's input: its first line, short.
+func title(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	return clip(s, 120)
+}

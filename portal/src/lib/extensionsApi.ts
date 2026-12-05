@@ -29,6 +29,8 @@ export interface AddonSpec {
   export?: { name?: string } | null
   // ui names the API whose "ui" resource holds the add-on's micro-frontend.
   ui?: { group?: string; version?: string } | null
+  // requires names the add-ons a workspace must have bound to bind this one.
+  requires?: { name?: string }[] | null
 }
 
 export interface AddonObject {
@@ -48,6 +50,8 @@ export interface AddonRow {
   bound: boolean
   // hasUI says the add-on brings pages of its own to the portal.
   hasUI: boolean
+  // requires is the names of the add-ons this one requires.
+  requires: string[]
 }
 
 // ===== paths =====
@@ -133,6 +137,7 @@ export function addonRow(object: AddonObject): AddonRow {
     exportName: object.spec?.export?.name ?? '',
     bound: object.metadata?.annotations?.[BOUND_ANNOTATION] === 'true',
     hasUI: !!object.spec?.ui?.group && !!object.spec?.ui?.version,
+    requires: (object.spec?.requires ?? []).map(r => r.name ?? '').filter(Boolean),
   }
 }
 

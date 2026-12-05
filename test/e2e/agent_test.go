@@ -36,6 +36,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -66,6 +67,12 @@ var linuxServersGVR = schema.GroupVersionResource{Group: "edges.railgrid.ai", Ve
 // returned stop is called.
 func startAgent(t *testing.T, name string, args ...string) (stop func()) {
 	t.Helper()
+	return startAgentEnv(t, name, nil, args...)
+}
+
+// startAgentEnv is startAgent with env added to the agent's environment.
+func startAgentEnv(t *testing.T, name string, env []string, args ...string) (stop func()) {
+	t.Helper()
 	binary := os.Getenv(agentBinaryEnv)
 	if binary == "" {
 		binary = defaultAgentBinary
@@ -82,6 +89,7 @@ func startAgent(t *testing.T, name string, args ...string) (stop func()) {
 		t.Fatal(err)
 	}
 	agent := exec.Command(binary, args...)
+	agent.Env = append(os.Environ(), env...)
 	agent.Stdout, agent.Stderr = logFile, logFile
 	if err := agent.Start(); err != nil {
 		t.Fatalf("starting the agent: %v", err)
@@ -362,6 +370,12 @@ func edgeAgents(t *testing.T, owner, stranger *caller, cluster string) {
 		t.Fatalf("another organization opening an SSH session on this one's server: %v", err)
 	}
 
+	// A server with a coding harness, driven through its harness verb.
+	t.Run("harness", func(t *testing.T) { harnessRunner(t, owner, stranger, cluster, sshPort, common) })
+
+	// Both edges' verbs, held open past kcp's request timeout.
+	t.Run("long-lived", func(t *testing.T) { longLivedVerbs(t, owner, cluster) })
+
 	// The same two edges, from the command line.
 	t.Run("cli", func(t *testing.T) { commandLine(t, owner, stranger, cluster) })
 }
@@ -539,7 +553,24 @@ func startSSHServer(t *testing.T, user, password string) (int, string) {
 							var command struct{ Value string }
 							_ = ssh.Unmarshal(request.Payload, &command)
 							_ = request.Reply(true, nil)
-							_, _ = fmt.Fprintf(channel, "ran: %s\n", command.Value)
+							// "ticks <n> <gap>" prints "tick <i>" n times, gap apart: a
+							// session that stays open and quiet in between.
+							var n int
+							var gapText string
+							_, scanErr := fmt.Sscanf(command.Value, "ticks %d %s", &n, &gapText)
+							gap, gapErr := time.ParseDuration(gapText)
+							if scanErr == nil && gapErr == nil {
+								for i := range n {
+									if i > 0 {
+										time.Sleep(gap)
+									}
+									if _, err := fmt.Fprintf(channel, "tick %d\n", i); err != nil {
+										return
+									}
+								}
+							} else {
+								_, _ = fmt.Fprintf(channel, "ran: %s\n", command.Value)
+							}
 							_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
 							return
 						}

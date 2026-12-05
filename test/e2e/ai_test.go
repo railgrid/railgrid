@@ -1,0 +1,348 @@
+//go:build e2e
+
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package e2e
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
+
+	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
+)
+
+const (
+	// aiBinaryEnv names the ai add-on binary under test.
+	aiBinaryEnv     = "RAILGRID_AI_BIN"
+	defaultAIBinary = "../../bin/railgrid-ai"
+	aiExport        = "ai.providers.railgrid.ai"
+
+	// aiAddon is the core add-on the hub under test is started with, and
+	// aiWorkspace where the hub keeps it.
+	aiAddon     = "ai"
+	aiWorkspace = "root:railgrid:system:addons:" + aiAddon
+	aiAPI       = "/apis/ai.railgrid.ai/v1alpha1"
+)
+
+var (
+	modelProvidersGVR = schema.GroupVersionResource{Group: "ai.railgrid.ai", Version: "v1alpha1", Resource: "modelproviders"}
+	modelsGVR         = schema.GroupVersionResource{Group: "ai.railgrid.ai", Version: "v1alpha1", Resource: "models"}
+)
+
+// fakeOpenAI is the slice of an OpenAI-compatible server the add-on calls:
+// GET /v1/models, for the one key it accepts.
+func fakeOpenAI(key string, models ...string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+key {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"Incorrect API key"}}`))
+			return
+		}
+		var data []map[string]string
+		for _, id := range models {
+			data = append(data, map[string]string{"id": id, "object": "model"})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+	})
+}
+
+// TestAIAddon installs ai as a core add-on, the way whoever operates the
+// platform does, and takes a model as far as it goes against a fake
+// OpenAI-compatible server: `init` into the workspace the hub keeps for it, a
+// workspace binding it from the catalog, a ModelProvider whose key the server
+// probes once its labelled Secret is there, a Model validated against the
+// models the provider listed, the test verb reaching the server through kcp
+// for a saved provider and for a draft, and the workspace's MCP endpoint
+// listing the model. A second organization binds the same export and sees
+// nothing of the first.
+func TestAIAddon(t *testing.T) {
+	binary := os.Getenv(aiBinaryEnv)
+	if binary == "" {
+		binary = defaultAIBinary
+	}
+	binary, err := filepath.Abs(binary)
+	if err == nil {
+		_, err = os.Stat(binary)
+	}
+	if err != nil {
+		t.Fatalf("no ai binary (%v). Run `make e2e`, or build it and set %s.", err, aiBinaryEnv)
+	}
+
+	alice := as(t, "e2e-alice")
+	ctx := t.Context()
+	dir := t.TempDir()
+
+	org := createOrganization(t, alice, "AI")
+	team, teamCluster := firstWorkspace(t, alice, org)
+	scope := org + ":" + team
+	if slices.Contains(catalog(t, alice, scope), "AI") {
+		t.Fatal("the catalog offers AI before init")
+	}
+
+	// init, as the platform's operator: kcp's admin kubeconfig, pointed at
+	// the add-on's workspace.
+	authorKubeconfig := filepath.Join(dir, "author.kubeconfig")
+	serveKubeconfig := filepath.Join(dir, "serve.kubeconfig")
+	kubeconfig, err := clientcmd.LoadFromFile(hub.adminKubeconfig)
+	if err != nil {
+		t.Fatalf("loading kcp's admin kubeconfig: %v", err)
+	}
+	current := kubeconfig.Contexts[kubeconfig.CurrentContext]
+	admin := kubeconfig.Clusters[current.Cluster].DeepCopy()
+	admin.Server = hub.url + "/clusters/" + aiWorkspace
+	kubeconfig.Clusters["addon"] = admin
+	kubeconfig.Contexts["addon"] = &clientcmdapi.Context{Cluster: "addon", AuthInfo: current.AuthInfo}
+	kubeconfig.CurrentContext = "addon"
+	if err := clientcmd.WriteToFile(*kubeconfig, authorKubeconfig); err != nil {
+		t.Fatal(err)
+	}
+	ports, err := freePorts(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := fmt.Sprintf("http://127.0.0.1:%d", ports[0])
+	init := exec.CommandContext(ctx, binary, "init", "--url", server, "--write-kubeconfig", serveKubeconfig)
+	init.Env = append(os.Environ(), "KUBECONFIG="+authorKubeconfig)
+	if out, err := init.CombinedOutput(); err != nil {
+		t.Fatalf("ai init: %v\n%s", err, out)
+	}
+
+	if !slices.Contains(catalog(t, alice, scope), "AI") {
+		t.Fatalf("the catalog after init is %v, want AI in it", catalog(t, alice, scope))
+	}
+	apiBindings := schema.GroupVersionResource{Group: "apis.kcp.io", Version: "v1alpha2", Resource: "apibindings"}
+	bind := func(who *caller, scope, cluster string) {
+		t.Helper()
+		if _, err := who.addonBindings(t, scope).Create(ctx, object(extensionsv1alpha1.SchemeGroupVersion.String(), "AddonBinding", aiAddon, nil), metav1.CreateOptions{}); err != nil {
+			t.Fatalf("binding the ai add-on in %s: %v", scope, err)
+		}
+		wait(t, "the permission claims of the binding in "+scope+" to apply", func(ctx context.Context) (bool, error) {
+			binding, err := kcpAdmin(t, cluster).Resource(apiBindings).Get(ctx, aiAddon, metav1.GetOptions{})
+			if err != nil {
+				return false, err
+			}
+			applied, _, _ := unstructured.NestedSlice(binding.Object, "status", "appliedPermissionClaims")
+			export, err := kcpAdmin(t, aiWorkspace).Resource(apiExportsGVR).Get(ctx, aiExport, metav1.GetOptions{})
+			if err != nil {
+				return false, err
+			}
+			declared, _, _ := unstructured.NestedSlice(export.Object, "spec", "permissionClaims")
+			return len(declared) > 0 && len(applied) == len(declared), nil
+		})
+	}
+	bind(alice, scope, teamCluster)
+	entry(t, alice, aiWorkspace, false)
+
+	// The model server the providers of this test point at.
+	openai := httptest.NewServer(fakeOpenAI("sk-alice", "gpt-5", "gpt-5-mini"))
+	t.Cleanup(openai.Close)
+
+	logFile, err := os.Create(filepath.Join(dir, "ai.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	serve := exec.Command(binary, "serve")
+	serve.Env = append(os.Environ(),
+		fmt.Sprintf("PORT=%d", ports[0]),
+		fmt.Sprintf("RAILGRID_METRICS_LISTEN=127.0.0.1:%d", ports[1]),
+		"RAILGRID_PROVIDER_KUBECONFIG="+serveKubeconfig,
+		// The fake model server is on loopback, which the add-on refuses
+		// to dial unless told otherwise.
+		"RAILGRID_AI_ALLOW_PRIVATE_ENDPOINTS=true",
+	)
+	serve.Stdout, serve.Stderr = logFile, logFile
+	if err := serve.Start(); err != nil {
+		t.Fatalf("starting the ai server: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = serve.Process.Signal(syscall.SIGTERM)
+		_ = serve.Wait()
+		_ = logFile.Close()
+		if t.Failed() {
+			t.Logf("the end of the ai server log:\n%s", tail(logFile.Name(), 40))
+		}
+	})
+	addonUIServedThroughKCP(t, aiAddon, aiWorkspace, "ai.railgrid.ai", server)
+
+	// A provider first, its key after: Ready waits for the Secret, and the
+	// Secret's arrival (a watch, not a timer) is what makes it Ready.
+	providers := alice.cluster(t, teamCluster).Resource(modelProvidersGVR)
+	if _, err := providers.Create(ctx, object("ai.railgrid.ai/v1alpha1", "ModelProvider", "gateway", map[string]any{
+		"type": "openai-compatible", "baseURL": openai.URL + "/v1", "secretRef": map[string]any{"name": "gateway-key"},
+	}), metav1.CreateOptions{}); err != nil {
+		t.Fatalf("creating a ModelProvider: %v", err)
+	}
+	var provider *unstructured.Unstructured
+	wait(t, "the server to say the provider's Secret is missing", func(ctx context.Context) (bool, error) {
+		provider, err = providers.Get(ctx, "gateway", metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		return slices.Contains(conditions(provider), "Ready=False/SecretUnresolved"), fmt.Errorf("conditions: %v", conditions(provider))
+	})
+	if _, err := alice.kube(t, teamCluster).CoreV1().Secrets("default").Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "gateway-key", Labels: map[string]string{"railgrid.ai/owner": "ai"}},
+		StringData: map[string]string{"apiKey": "sk-alice"},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("creating the provider's Secret: %v", err)
+	}
+	wait(t, "the server to probe the provider", func(ctx context.Context) (bool, error) {
+		provider, err = providers.Get(ctx, "gateway", metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		return conditionTrue(provider, "Ready"), fmt.Errorf("conditions: %v", conditions(provider))
+	})
+	if listed, _, _ := unstructured.NestedStringSlice(provider.Object, "status", "models"); !slices.Equal(listed, []string{"gpt-5", "gpt-5-mini"}) {
+		t.Fatalf("the provider lists %v, want what the server serves", listed)
+	}
+
+	// A Model the provider serves is Ready; one it does not is not, and says
+	// why.
+	models := alice.cluster(t, teamCluster).Resource(modelsGVR)
+	for name, id := range map[string]string{"gpt-5": "gpt-5", "gpt-9": "gpt-9"} {
+		if _, err := models.Create(ctx, object("ai.railgrid.ai/v1alpha1", "Model", name, map[string]any{
+			"providerRef": map[string]any{"name": "gateway"}, "model": id, "default": true,
+		}), metav1.CreateOptions{}); err != nil {
+			t.Fatalf("creating Model %s: %v", name, err)
+		}
+	}
+	wait(t, "the server to validate the models", func(ctx context.Context) (bool, error) {
+		served, err := models.Get(ctx, "gpt-5", metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		unserved, err := models.Get(ctx, "gpt-9", metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		return conditionTrue(served, "Ready") && slices.Contains(conditions(unserved), "Ready=False/ModelNotServed") &&
+				conditionTrue(served, "Default") && slices.Contains(conditions(unserved), "Default=False/DefaultOverridden"),
+			fmt.Errorf("gpt-5: %v, gpt-9: %v", conditions(served), conditions(unserved))
+	})
+
+	// The test verb is a request to kcp, which forwards it to the server.
+	insecure := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} //nolint:gosec // the hub under test serves a self-signed certificate
+	verb := func(path, token string, input map[string]any) (int, map[string]any) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"input": input})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, hub.url+path, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := insecure.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		defer resp.Body.Close() //nolint:errcheck
+		raw, _ := io.ReadAll(resp.Body)
+		var envelope map[string]any
+		_ = json.Unmarshal(raw, &envelope)
+		return resp.StatusCode, envelope
+	}
+	testSaved := "/clusters/" + teamCluster + aiAPI + "/modelproviders/gateway/test"
+	var envelope map[string]any
+	wait(t, "kcp to forward the test verb to the server", func(context.Context) (bool, error) {
+		code, got := verb(testSaved, alice.token, map[string]any{})
+		envelope = got
+		return code == http.StatusOK, fmt.Errorf("test answered %d: %v", code, got)
+	})
+	if result, _ := envelope["result"].(map[string]any); fmt.Sprint(result["models"]) != "[gpt-5 gpt-5-mini]" {
+		t.Fatalf("test = %v, want the server's models", envelope)
+	}
+	// A draft is tested before it is saved, under a name not taken yet; a
+	// wrong key is refused by the provider, and says so.
+	testDraft := "/clusters/" + teamCluster + aiAPI + "/modelproviders/not-saved/test"
+	draft := map[string]any{"type": "openai-compatible", "baseURL": openai.URL + "/v1", "apiKey": "sk-wrong"}
+	if code, got := verb(testDraft, alice.token, draft); code != http.StatusBadGateway || !strings.Contains(fmt.Sprint(got["error"]), "401") {
+		t.Fatalf("a draft with a wrong key: %d %v, want 502 naming the provider's 401", code, got)
+	}
+	draft["apiKey"] = "sk-alice"
+	if code, got := verb(testDraft, alice.token, draft); code != http.StatusOK {
+		t.Fatalf("a draft with the right key: %d %v", code, got)
+	}
+
+	// The workspace's MCP endpoint lists the models, as the caller.
+	aiMCP := "/clusters/" + teamCluster + aiAPI + "/mcp"
+	var session *mcp.ClientSession
+	wait(t, "kcp to forward the workspace's MCP endpoint to the server", func(ctx context.Context) (bool, error) {
+		s, err := mcpConnect(ctx, alice, aiMCP)
+		if err != nil {
+			return false, err
+		}
+		session = s
+		return true, nil
+	})
+	defer session.Close() //nolint:errcheck
+	for _, want := range []string{"list_models", "list_skills", "get_skill", "list_tool_connections"} {
+		if tools := mcpTools(t, session); !slices.Contains(tools, want) {
+			t.Fatalf("the workspace's MCP tools are %v, want %s among them", tools, want)
+		}
+	}
+	listed, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "list_models", Arguments: map[string]any{}})
+	if err != nil || listed.IsError {
+		t.Fatalf("list_models: %v %+v", err, listed)
+	}
+	if text := mcpText(listed); !strings.Contains(text, `"gpt-5"`) || !strings.Contains(text, `"default":true`) {
+		t.Fatalf("list_models = %s, want gpt-5 as the default", text)
+	}
+
+	// Another organization binds the same export and sees nothing of the
+	// first: not its providers, not their verb.
+	bob := as(t, "e2e-bob")
+	bobOrg := createOrganization(t, bob, "AI too")
+	bobTeam, bobCluster := firstWorkspace(t, bob, bobOrg)
+	bind(bob, bobOrg+":"+bobTeam, bobCluster)
+	if _, err := bob.cluster(t, teamCluster).Resource(modelProvidersGVR).Get(ctx, "gateway", metav1.GetOptions{}); !apierrors.IsForbidden(err) {
+		t.Fatalf("one organization reading another's provider: got %v, want Forbidden", err)
+	}
+	if code, _ := verb(testSaved, bob.token, map[string]any{}); code == http.StatusOK {
+		t.Fatal("bob tested a provider in alice's workspace")
+	}
+	if list, err := bob.cluster(t, bobCluster).Resource(modelProvidersGVR).List(ctx, metav1.ListOptions{}); err != nil || len(list.Items) != 0 {
+		t.Fatalf("bob's own workspace lists %v, %v; want no providers", list, err)
+	}
+}

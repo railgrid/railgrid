@@ -96,12 +96,14 @@ func TestTunnelGoesThroughKCP(t *testing.T) {
 // A server's agent carries bytes to sshd and nothing else: there is no other
 // path, and a machine with no sshd says so instead of hanging.
 func TestServerHandler(t *testing.T) {
-	handler := serverHandler(1) // nothing listens on port 1
+	handler := serverHandler(1, nil) // nothing listens on port 1
 	for path, want := range map[string]int{
 		"/ssh":          http.StatusBadGateway,
 		"/k8s/api":      http.StatusNotFound,
 		"/":             http.StatusNotFound,
 		"/ssh/anything": http.StatusNotFound,
+		// No harness plane, no runners.
+		"/harness/claude/runner/v1/capabilities": http.StatusNotFound,
 	} {
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))

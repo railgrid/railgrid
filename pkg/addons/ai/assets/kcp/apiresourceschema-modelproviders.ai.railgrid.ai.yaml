@@ -1,0 +1,207 @@
+apiVersion: apis.kcp.io/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: v261205-7f985ee35.modelproviders.ai.railgrid.ai
+spec:
+  group: ai.railgrid.ai
+  names:
+    categories:
+    - railgrid
+    kind: ModelProvider
+    listKind: ModelProviderList
+    plural: modelproviders
+    shortNames:
+    - mprov
+    singular: modelprovider
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.type
+      name: Type
+      type: string
+    - jsonPath: .spec.baseURL
+      name: Base URL
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      description: |-
+        ModelProvider is where models are served and with what key: an endpoint and
+        a Secret, or a coding harness's login. Models name one, and the key never
+        leaves the Secret: the object is safe to list and show, and its status says
+        whether the pair works and which models it serves.
+      properties:
+        apiVersion:
+          description: |-
+            APIVersion defines the versioned schema of this representation of an object.
+            Servers should convert recognized schemas to the latest internal value, and
+            may reject unrecognized values.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+          type: string
+        kind:
+          description: |-
+            Kind is a string value representing the REST resource this object represents.
+            Servers may infer this from the endpoint the client submits requests to.
+            Cannot be updated.
+            In CamelCase.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+          type: string
+        metadata:
+          type: object
+        spec:
+          description: ModelProviderSpec is the endpoint and the credential.
+          properties:
+            baseURL:
+              description: |-
+                BaseURL is the API root, e.g. https://api.openai.com/v1. Empty is the
+                type's own endpoint; an openai-compatible provider has none and needs
+                one, a coding-harness credential has none at all.
+              maxLength: 2048
+              pattern: ^(https?://[^\s]+)?$
+              type: string
+            secretRef:
+              description: |-
+                SecretRef is the Secret entry holding the credential. The key defaults
+                to apiKey, oauthToken for claude-code and auth.json for codex.
+              properties:
+                key:
+                  description: |-
+                    Key is the entry of the Secret holding the credential. Empty is the
+                    kind's default for its type.
+                  maxLength: 253
+                  type: string
+                name:
+                  description: Name is the Secret's name.
+                  maxLength: 253
+                  minLength: 1
+                  type: string
+              required:
+              - name
+              type: object
+            type:
+              description: Type says what the provider is and how it is called.
+              enum:
+              - openai-compatible
+              - openai
+              - anthropic
+              - google
+              - claude-code
+              - codex
+              type: string
+          required:
+          - secretRef
+          - type
+          type: object
+          x-kubernetes-validations:
+          - message: spec.baseURL is required for an openai-compatible provider
+            rule: self.type != 'openai-compatible' || (has(self.baseURL) && size(self.baseURL)
+              > 0)
+          - message: a coding-harness credential has no baseURL
+            rule: '!(self.type in [''claude-code'', ''codex'']) || !has(self.baseURL)
+              || size(self.baseURL) == 0'
+          - message: a claude-code credential is the Secret entry oauthToken or apiKey
+            rule: self.type != 'claude-code' || !has(self.secretRef.key) || self.secretRef.key
+              in ['oauthToken', 'apiKey']
+          - message: a codex credential is the Secret entry auth.json
+            rule: self.type != 'codex' || !has(self.secretRef.key) || self.secretRef.key
+              == 'auth.json'
+        status:
+          description: ModelProviderStatus is what the reconciler last observed.
+          properties:
+            conditions:
+              description: |-
+                Conditions carries Ready: the Secret resolves and the provider answered
+                with it. A failure's message says what to fix; it never carries the key
+                or what the provider answered.
+              items:
+                description: Condition contains details for one aspect of the current
+                  state of this API Resource.
+                properties:
+                  lastTransitionTime:
+                    description: |-
+                      lastTransitionTime is the last time the condition transitioned from one status to another.
+                      This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                    format: date-time
+                    type: string
+                  message:
+                    description: |-
+                      message is a human readable message indicating details about the transition.
+                      This may be an empty string.
+                    maxLength: 32768
+                    type: string
+                  observedGeneration:
+                    description: |-
+                      observedGeneration represents the .metadata.generation that the condition was set based upon.
+                      For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                      with respect to the current state of the instance.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  reason:
+                    description: |-
+                      reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                      Producers of specific condition types may define expected values and meanings for this field,
+                      and whether the values are considered a guaranteed API.
+                      The value should be a CamelCase string.
+                      This field may not be empty.
+                    maxLength: 1024
+                    minLength: 1
+                    pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                    type: string
+                  status:
+                    description: status of the condition, one of True, False, Unknown.
+                    enum:
+                    - "True"
+                    - "False"
+                    - Unknown
+                    type: string
+                  type:
+                    description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                    maxLength: 316
+                    pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                    type: string
+                required:
+                - lastTransitionTime
+                - message
+                - reason
+                - status
+                - type
+                type: object
+              type: array
+              x-kubernetes-list-map-keys:
+              - type
+              x-kubernetes-list-type: map
+            lastProbeTime:
+              description: LastProbeTime is when the provider was last asked.
+              format: date-time
+              type: string
+            models:
+              description: |-
+                Models are the model ids the provider served at the last successful
+                probe, sorted. A coding harness cannot be asked; for claude-code these
+                are the aliases it accepts. An endpoint that serves more than the bound
+                is cut off there.
+              items:
+                maxLength: 253
+                type: string
+              maxItems: 500
+              type: array
+              x-kubernetes-list-type: atomic
+            observedGeneration:
+              description: ObservedGeneration is the generation the status was computed
+                from.
+              format: int64
+              type: integer
+          type: object
+      required:
+      - spec
+      type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

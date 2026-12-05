@@ -1,0 +1,184 @@
+// What the chat page decides about the projected conversation, kept out of
+// the component so it can be tested: optimistic messages, the status line,
+// whether a session has finished loading, who a message is from, the reply
+// sent for a question, and where a draft is kept.
+
+import type { AgentKitAttachmentReceipt, AgentKitComposerPart } from '@portal/agentkit/composer'
+import { formatAIMessageAuthor } from '@portal/agentkit/conversation'
+import type { ChatMessage, QuestionReply, Session, Turn } from '../types'
+import { isTurnActive, type ChatState } from './reducer'
+
+// OptimisticMessage is a message sent and not yet in the journal. turnID is
+// set once the turn verb answered.
+export interface OptimisticMessage {
+  id: string
+  content: string
+  createdAt: string
+  actorID?: string
+  turnID?: string
+  attachments?: string[]
+}
+
+// mergeOptimistic appends the sent messages the journal has not shown yet.
+// One is shown until its turn's opening message arrives.
+export function mergeOptimistic(messages: readonly ChatMessage[], pending: readonly OptimisticMessage[]): ChatMessage[] {
+  const delivered = new Set(messages.filter(m => m.role === 'user' && m.turnID && !m.steer).map(m => m.turnID))
+  const out = [...messages]
+  for (const message of pending) {
+    if (message.turnID && delivered.has(message.turnID)) continue
+    out.push({ id: message.id, role: 'user', content: message.content, createdAt: message.createdAt, actorID: message.actorID, tools: [], ...(message.attachments?.length ? { attachments: message.attachments } : {}) })
+  }
+  return out
+}
+
+// settledOptimistic drops the optimistic messages the journal now shows.
+export function settledOptimistic(messages: readonly ChatMessage[], pending: readonly OptimisticMessage[]): OptimisticMessage[] {
+  const delivered = new Set(messages.filter(m => m.role === 'user' && m.turnID && !m.steer).map(m => m.turnID))
+  return pending.filter(message => !message.turnID || !delivered.has(message.turnID))
+}
+
+// sessionLoaded reports whether the journal has been read up to where the
+// session stood when it was listed. A session the list did not have (opened
+// by its address) counts as loaded once its stream is open.
+export function sessionLoaded(state: ChatState | null, session: Pick<Session, 'eventSeq'> | undefined, live: boolean): boolean {
+  if (!state) return false
+  if (!session) return live
+  return state.lastSeq >= session.eventSeq || (live && session.eventSeq === 0)
+}
+
+// workingLabel is the line under the transcript while a turn holds the
+// session (AIConversationStatus pulses only for exactly "Running").
+export function workingLabel(turn: Turn | undefined, opts: { stopping?: boolean; reconnecting?: boolean; waitingOn?: 'approval' | 'question' } = {}): string {
+  if (!turn || !isTurnActive(turn)) return ''
+  if (opts.stopping || turn.cancelRequested) return 'Stopping…'
+  if (opts.reconnecting) return 'Reconnecting'
+  if (turn.status === 'waiting' || opts.waitingOn) {
+    return opts.waitingOn === 'question' ? 'Waiting for your answer' : 'Waiting for approval'
+  }
+  return 'Running'
+}
+
+// replyText is what respond gets as the answer: a single answer as it is,
+// several (a harness's questions) as JSON keyed by question id.
+export function replyText(reply: QuestionReply | undefined): string {
+  if (reply === undefined) return ''
+  return typeof reply === 'string' ? reply : JSON.stringify(reply)
+}
+
+// authorLabel names who sent a message: the signed-in user as their email,
+// anyone else by their kcp user name.
+export function authorLabel(actorID: string | undefined, user: { id?: string; email?: string } | null | undefined): string {
+  const actor = (actorID ?? '').trim()
+  const email = user?.email?.trim()
+  if (!actor) return email || 'You'
+  if (email && (actor === email || actor.endsWith(`:${email}`))) return email
+  if (user?.id && actor === user.id) return email || actor
+  return formatAIMessageAuthor(actor)
+}
+
+// canContinue: the latest turn was stopped or failed and nothing runs.
+export function canContinue(latest: Turn | undefined, active: Turn | undefined): boolean {
+  return !active && !!latest && (latest.status === 'interrupted' || latest.status === 'failed')
+}
+
+// A draft is what the composer holds for one session: its text and the
+// parts beside it, the attachment receipts uploaded for it (v1's chatDraft).
+export interface ChatDraft {
+  content: string
+  contentParts: AgentKitComposerPart[]
+}
+
+const DRAFT_PREFIX = 'railgrid:agents:chat-draft:v3:'
+const MAX_DRAFT_CHARS = 128 * 1024
+const MAX_DRAFT_BYTES = 512 * 1024
+const MAX_DRAFT_PARTS = 64
+
+// draftKey is where a draft is kept: per workspace, user, agent and session
+// (a new chat is the provisional session id it will be created with).
+export function draftKey(cluster: string, user: string, agent: string, sessionID: string): string {
+  if (!cluster || !user || !agent) return ''
+  return `${DRAFT_PREFIX}${encodeURIComponent(JSON.stringify([cluster, user, agent, sessionID || '']))}`
+}
+
+export function emptyChatDraft(): ChatDraft {
+  return { content: '', contentParts: [] }
+}
+
+function validReceipt(value: unknown): value is AgentKitAttachmentReceipt {
+  if (!value || typeof value !== 'object') return false
+  const receipt = value as Record<string, unknown>
+  return typeof receipt.id === 'string' && typeof receipt.filename === 'string' &&
+    typeof receipt.contentType === 'string' && typeof receipt.sha256 === 'string' &&
+    typeof receipt.createdAt === 'string' && typeof receipt.sizeBytes === 'number' && Number.isSafeInteger(receipt.sizeBytes) && receipt.sizeBytes >= 0
+}
+
+// normalizeParts keeps what a draft may hold: text and attachment receipts.
+// Skills and resources are not per message in v2 (the agent's skills are
+// its configuration).
+function normalizeParts(value: unknown): AgentKitComposerPart[] {
+  if (!Array.isArray(value)) return []
+  return value.slice(0, MAX_DRAFT_PARTS).flatMap((part): AgentKitComposerPart[] => {
+    if (!part || typeof part !== 'object') return []
+    const candidate = part as Record<string, unknown>
+    if (candidate.type === 'text' && typeof candidate.text === 'string') return [{ type: 'text', text: candidate.text.slice(0, MAX_DRAFT_CHARS) }]
+    if (candidate.type === 'attachment' && validReceipt(candidate.attachment)) return [{ type: 'attachment', attachment: { ...candidate.attachment } }]
+    return []
+  })
+}
+
+export function readChatDraft(key: string, storage: Pick<Storage, 'getItem'> | undefined = globalThis.localStorage): ChatDraft {
+  if (!key || !storage) return emptyChatDraft()
+  try {
+    const raw = storage.getItem(key)
+    if (!raw || raw.length > MAX_DRAFT_BYTES) return emptyChatDraft()
+    const value = JSON.parse(raw) as Record<string, unknown>
+    return {
+      content: typeof value.content === 'string' ? value.content.slice(0, MAX_DRAFT_CHARS) : '',
+      contentParts: normalizeParts(value.contentParts),
+    }
+  } catch {
+    return emptyChatDraft()
+  }
+}
+
+export function writeChatDraft(key: string, draft: ChatDraft, storage: Pick<Storage, 'setItem' | 'removeItem'> | undefined = globalThis.localStorage): void {
+  if (!key || !storage) return
+  try {
+    const parts = normalizeParts(draft.contentParts)
+    if (!draft.content.trim() && !parts.some(part => part.type === 'attachment')) {
+      storage.removeItem(key)
+      return
+    }
+    const serialized = JSON.stringify({ content: draft.content.slice(0, MAX_DRAFT_CHARS), contentParts: parts })
+    if (serialized.length <= MAX_DRAFT_BYTES) storage.setItem(key, serialized)
+  } catch {
+    // Storage may be full or blocked; the draft stays in memory.
+  }
+}
+
+// draftReceipts are the attachment receipts a draft holds.
+export function draftReceipts(parts: readonly AgentKitComposerPart[]): AgentKitAttachmentReceipt[] {
+  return parts.flatMap(part => part.type === 'attachment' ? [part.attachment] : [])
+}
+
+// sendableContent is what the turn verb gets as the message: the text, or,
+// for a message of files only, a line naming them (the engine refuses a turn
+// without content).
+export function sendableContent(text: string, receipts: readonly AgentKitAttachmentReceipt[]): string {
+  const trimmed = text.trim()
+  if (trimmed || !receipts.length) return trimmed
+  return `Attached: ${receipts.map(receipt => receipt.filename).join(', ')}`
+}
+
+// newSessionID is a session id made in the browser for a chat not created
+// yet, so files can be attached to it before the first message creates it.
+export function newSessionID(): string {
+  const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return `chat-${random}`
+}
+
+// newRequestID names one send, so a retried turn is not started twice.
+export function newRequestID(): string {
+  const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return `chat-${random}`
+}

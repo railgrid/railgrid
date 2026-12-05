@@ -54,6 +54,7 @@ type templateTraits struct {
 	gateRequired       bool // oidc.mode enum offers no "none"
 	hasCredentials     bool // schema declares credentialsSecretName (stampable)
 	hasRailgridCluster bool // schema declares railgridCluster (stampable)
+	hasAccess          bool // schema declares the platform's access input
 }
 
 // traitsFor derives the exposure treatment from the Template's effective
@@ -76,6 +77,7 @@ func traitsFor(tmpl *infrav1alpha1.Template) (templateTraits, error) {
 	}
 	_, t.hasCredentials = spec.Properties["credentialsSecretName"]
 	_, t.hasRailgridCluster = spec.Properties["railgridCluster"]
+	_, t.hasAccess = spec.Properties[accessField]
 	return t, nil
 }
 
@@ -116,6 +118,33 @@ const oidcConditionType = "OIDCConfigured"
 
 func oidcCondition(status metav1.ConditionStatus, reason, message string) *conditionSpec {
 	return &conditionSpec{condType: oidcConditionType, status: status, reason: reason, message: message}
+}
+
+// accessField is the platform's access input of a Template: public or
+// private, in front of the app's URL by the access gate.
+const accessField = "access"
+
+// accessCondition reports whether the gate can serve the access asked for:
+// nil for a Template without the access input. A private gate signs a
+// browser in at the platform's hub; without a hub for it (privateAccess
+// false) it cannot start, and the URL answers no one. The access is not
+// widened to public in its place: the Instance says why instead.
+func accessCondition(traits templateTraits, inst *unstructured.Unstructured, privateAccess bool) *conditionSpec {
+	if !traits.hasAccess {
+		return nil
+	}
+	access := nestedString(inst, "spec", "values", accessField)
+	if access != "private" {
+		return &conditionSpec{condType: infrav1alpha1.ConditionInstanceAccessReady, status: metav1.ConditionTrue,
+			reason: infrav1alpha1.ReasonAccessPublic, message: "anyone with the URL reaches the app"}
+	}
+	if !privateAccess {
+		return &conditionSpec{condType: infrav1alpha1.ConditionInstanceAccessReady, status: metav1.ConditionFalse,
+			reason: infrav1alpha1.ReasonPrivateAccessUnavailable,
+			message: "access is private, which needs the platform's sign-in, and this installation has none configured for the access gate (RAILGRID_ACCESS_HUB_URL): the app's URL answers no one. Set access to public to open it on its URL, or reach it over the platform data plane (the instances/proxy verb)"}
+	}
+	return &conditionSpec{condType: infrav1alpha1.ConditionInstanceAccessReady, status: metav1.ConditionTrue,
+		reason: infrav1alpha1.ReasonAccessPrivate, message: "the access gate signs a browser in through the platform"}
 }
 
 // exposureOutcome is what applyExposure decided.

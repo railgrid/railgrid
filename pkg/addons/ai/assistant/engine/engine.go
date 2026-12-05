@@ -1,0 +1,752 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package engine runs assistant turns: it admits them, runs each detached
+// under a lease in the store, and writes every change of state to the
+// session's journal, which is what clients replay. An add-on plugs in with
+// Hooks (who may do what, and what a turn runs with) and serves the Engine
+// through the verbs package.
+//
+// Any number of Engines may share one store. A turn runs on the Engine that
+// holds its lease; one whose worker died is picked up by Recover on any of
+// them, from its last checkpoint. A turn that waits on a person holds no
+// lease, so whichever Engine receives the answer resumes it.
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
+	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
+)
+
+var (
+	// ErrForbidden is a viewer who may see a session but not act in it.
+	ErrForbidden = errors.New("not permitted in this session")
+	// ErrNoActiveTurn is a steer, interrupt or answer for a session with no
+	// turn to take it.
+	ErrNoActiveTurn = errors.New("no active turn")
+	// ErrInvalid is a request the engine refuses before touching anything.
+	ErrInvalid = errors.New("invalid request")
+)
+
+// Config configures an Engine.
+type Config struct {
+	Store    store.Store
+	Runtimes map[string]runtime.Runtime
+	Hooks    Hooks
+	// Worker names this Engine as a lease owner: unique per process.
+	// Default: the host name and a random suffix.
+	Worker string
+	// LeaseTTL is how long a turn's lease lasts unrenewed; default 30s. A
+	// dead worker's turns are recovered this long after it died.
+	LeaseTTL time.Duration
+	// CoalesceInterval and CoalesceBytes bound how streamed text is batched
+	// into item.delta events: whichever comes first. Default 250ms and 2KiB.
+	CoalesceInterval time.Duration
+	CoalesceBytes    int
+}
+
+// Hooks are what the add-on decides.
+type Hooks struct {
+	// Policy is the scope's rules; nil is DefaultPolicy(private).
+	Policy func(scope assistant.Scope) Policy
+	// PrepareTurn says what a turn runs with. It is called when the turn
+	// starts and again on every resume, so a turn always runs with what its
+	// owner may use now. Required.
+	PrepareTurn func(ctx context.Context, t TurnContext) (Plan, error)
+	// OnTurnEnd is told about a turn that completed, failed or was
+	// interrupted; it runs detached and its failures are its own.
+	OnTurnEnd func(ctx context.Context, session assistant.Session, turn assistant.Turn)
+	// OnTurnStatus is told when a turn starts or resumes running, and when it
+	// parks on a person, with the request it waits on. It runs on the turn's
+	// own goroutine, so it should be quick; its failures are its own.
+	OnTurnStatus func(ctx context.Context, session assistant.Session, turn assistant.Turn, waitingOn *assistant.Request)
+}
+
+// Policy is who may do what in a scope's sessions.
+type Policy struct {
+	// Visibility is a new session's, unless its creator chooses.
+	Visibility assistant.Visibility
+	// MayAct reports whether a viewer who can see a session may start
+	// turns, steer, interrupt, answer and edit there. nil: its creator and
+	// the system only.
+	MayAct func(viewer assistant.Viewer, session assistant.Session) bool
+}
+
+// DefaultPolicy gives new sessions visibility and lets only their creator
+// (and the system) act in them. Agents share sessions; apps keep them
+// private.
+func DefaultPolicy(visibility assistant.Visibility) Policy {
+	return Policy{Visibility: visibility}
+}
+
+func (p Policy) mayAct(v assistant.Viewer, s assistant.Session) bool {
+	if p.MayAct != nil {
+		return p.MayAct(v, s)
+	}
+	return v.System || (v.User != "" && v.User == s.CreatedBy)
+}
+
+// TurnContext is what PrepareTurn is told.
+type TurnContext struct {
+	Session assistant.Session
+	Turn    assistant.Turn
+	// Input is the user message that opened the turn; its Data is what the
+	// add-on passed with it (TurnRequest.Data), skills to load, say.
+	Input assistant.Item
+	// Resuming is set on every call after the first.
+	Resuming bool
+}
+
+// Plan is what a turn runs with.
+type Plan struct {
+	// Runtime names one of Config.Runtimes; empty is the session's, else
+	// "model".
+	Runtime string
+	// Model and Fallbacks are Model names, resolved with Resolve
+	// (tools.Workspace.Model checks the owner may use each).
+	Model     string
+	Fallbacks []string
+	Resolve   func(ctx context.Context, name string) (resolve.Settings, error)
+	// System is the system prompt; the tool sources' instructions follow.
+	System []string
+	// Sources yield the turn's tools. One that fails to open is reported
+	// as a notice and left out, so a dead server costs its tools only.
+	Sources    []tools.Source
+	Middleware []tools.Middleware
+	// Approver decides about calls; nil is tools.DefaultApprover.
+	Approver tools.Approver
+	Limits   runtime.Limits
+	// Timeout bounds each stretch the turn runs: from its start, or a
+	// resume, to its end or its next park. Time spent waiting on a person
+	// does not count. Zero is none.
+	Timeout time.Duration
+	// RuntimeConfig is handed to the runtime as Input.Config: what only that
+	// runtime understands, such as the edge, harness and credential of a
+	// harness turn. Never stored.
+	RuntimeConfig any
+	// Hydrate reads the attachments of the conversation's user messages for
+	// a model request (runtime.Input.Hydrate): the add-on keeps the bytes,
+	// and decides whose a turn may see. Nil sends the messages without them.
+	Hydrate func(ctx context.Context, attachments []string) (runtime.Hydrated, error)
+}
+
+// Engine runs turns. Safe for concurrent use.
+type Engine struct {
+	cfg  Config
+	base context.Context
+	stop context.CancelCauseFunc
+
+	mu      sync.Mutex
+	running map[string]*runner
+	wg      sync.WaitGroup
+}
+
+// errShutdown cancels the turns of an Engine that is closing. Their leases
+// lapse and another Engine recovers them; nothing is written as failed.
+var errShutdown = errors.New("engine shutting down")
+
+// New is an Engine.
+func New(cfg Config) (*Engine, error) {
+	if cfg.Store == nil || cfg.Hooks.PrepareTurn == nil || len(cfg.Runtimes) == 0 {
+		return nil, errors.New("engine: Store, Hooks.PrepareTurn and a runtime are required")
+	}
+	if cfg.Worker == "" {
+		host, _ := os.Hostname()
+		cfg.Worker = host + "-" + rand.Text()[:8]
+	}
+	if cfg.LeaseTTL <= 0 {
+		cfg.LeaseTTL = 30 * time.Second
+	}
+	if cfg.CoalesceInterval <= 0 {
+		cfg.CoalesceInterval = 250 * time.Millisecond
+	}
+	if cfg.CoalesceBytes <= 0 {
+		cfg.CoalesceBytes = 2 << 10
+	}
+	base, stop := context.WithCancelCause(context.Background())
+	return &Engine{cfg: cfg, base: base, stop: stop, running: map[string]*runner{}}, nil
+}
+
+// Close stops this Engine's turns without finishing them, for another
+// Engine to recover, and waits for them to let go.
+func (e *Engine) Close() {
+	e.stop(errShutdown)
+	e.wg.Wait()
+}
+
+func (e *Engine) policy(scope assistant.Scope) Policy {
+	if e.cfg.Hooks.Policy != nil {
+		return e.cfg.Hooks.Policy(scope)
+	}
+	return DefaultPolicy(assistant.VisibilityPrivate)
+}
+
+// SessionSpec is a new session.
+type SessionSpec struct {
+	// ID is generated when empty.
+	ID    string
+	Title string
+	// Visibility is the policy's when empty.
+	Visibility assistant.Visibility
+	Runtime    string
+	Model      string
+	Settings   json.RawMessage
+	// CreatedBy names the creator for a system viewer, which has no user.
+	CreatedBy string
+}
+
+// CreateSession creates a session for viewer.
+func (e *Engine) CreateSession(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, spec SessionSpec) (assistant.Session, error) {
+	createdBy := viewer.User
+	if viewer.System && spec.CreatedBy != "" {
+		createdBy = spec.CreatedBy
+	}
+	if createdBy == "" {
+		return assistant.Session{}, fmt.Errorf("%w: a session needs a creator", ErrInvalid)
+	}
+	if spec.Visibility == "" {
+		spec.Visibility = e.policy(scope).Visibility
+	}
+	if spec.Runtime != "" && e.cfg.Runtimes[spec.Runtime] == nil {
+		return assistant.Session{}, fmt.Errorf("%w: unknown runtime %q", ErrInvalid, spec.Runtime)
+	}
+	session, err := e.cfg.Store.CreateSession(ctx, assistant.Session{
+		Scope: scope, ID: spec.ID, CreatedBy: createdBy, Visibility: spec.Visibility,
+		Title: spec.Title, Runtime: spec.Runtime, Model: spec.Model, Settings: spec.Settings,
+	})
+	if err != nil {
+		return assistant.Session{}, err
+	}
+	if err := e.event(ctx, scope.Cluster, session.ID, "", "", assistant.EventSessionCreated, map[string]any{"session": session}); err != nil {
+		return assistant.Session{}, err
+	}
+	return session, nil
+}
+
+// Session is a session viewer can see.
+func (e *Engine) Session(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, id string) (assistant.Session, error) {
+	return e.cfg.Store.GetSession(ctx, scope, viewer, id)
+}
+
+// Sessions pages the sessions viewer can see.
+func (e *Engine) Sessions(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, opts store.ListSessionsOptions) (store.SessionPage, error) {
+	return e.cfg.Store.ListSessions(ctx, scope, viewer, opts)
+}
+
+// actable is a session viewer can see and act in.
+func (e *Engine) actable(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, id string) (assistant.Session, error) {
+	session, err := e.cfg.Store.GetSession(ctx, scope, viewer, id)
+	if err != nil {
+		return assistant.Session{}, err
+	}
+	if !e.policy(scope).mayAct(viewer, session) {
+		return assistant.Session{}, ErrForbidden
+	}
+	return session, nil
+}
+
+// EditSession updates a session.
+func (e *Engine) EditSession(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, id string, update store.SessionUpdate) (assistant.Session, error) {
+	if _, err := e.actable(ctx, scope, viewer, id); err != nil {
+		return assistant.Session{}, err
+	}
+	session, err := e.cfg.Store.UpdateSession(ctx, scope, id, update)
+	if err != nil {
+		return assistant.Session{}, err
+	}
+	return session, e.event(ctx, scope.Cluster, id, "", "", assistant.EventSessionUpdated, map[string]any{"session": session})
+}
+
+// DiscardSession deletes a session that has no active turn.
+func (e *Engine) DiscardSession(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, id string) error {
+	if _, err := e.actable(ctx, scope, viewer, id); err != nil {
+		return err
+	}
+	if _, err := e.cfg.Store.ActiveTurn(ctx, scope.Cluster, id); err == nil {
+		return fmt.Errorf("session %s: %w", id, store.ErrTurnActive)
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	return e.cfg.Store.DeleteSession(ctx, scope, id)
+}
+
+// Items pages the transcript of a session viewer can see.
+func (e *Engine) Items(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, id string, opts store.ListOptions) ([]assistant.Item, error) {
+	if _, err := e.cfg.Store.GetSession(ctx, scope, viewer, id); err != nil {
+		return nil, err
+	}
+	return e.cfg.Store.ListItems(ctx, scope.Cluster, id, opts)
+}
+
+// Events returns up to limit journal events after the sequence.
+func (e *Engine) Events(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, id string, after int64, limit int) ([]assistant.Event, error) {
+	if _, err := e.cfg.Store.GetSession(ctx, scope, viewer, id); err != nil {
+		return nil, err
+	}
+	return e.cfg.Store.ListEvents(ctx, scope.Cluster, id, after, limit)
+}
+
+// Watch wakes when a session viewer can see may have new events; see
+// store.Store.Watch.
+func (e *Engine) Watch(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, id string) (<-chan struct{}, func(), error) {
+	if _, err := e.cfg.Store.GetSession(ctx, scope, viewer, id); err != nil {
+		return nil, nil, err
+	}
+	return e.cfg.Store.Watch(ctx, scope.Cluster, id)
+}
+
+// TurnRequest starts a turn.
+type TurnRequest struct {
+	Content string
+	// Data rides on the user message item, for PrepareTurn.
+	Data json.RawMessage
+	// ClientRequestID makes the start idempotent.
+	ClientRequestID string
+	// Trigger is what started the turn: empty for a person.
+	Trigger string
+	Mode    string
+	// Attachments are uploads (store.PutAttachment) the message carries, by
+	// id: drafts of the scope that the turn's actor uploaded. Starting the
+	// turn binds them to the session, and their ids ride on the message's
+	// Data as "attachments", so Data must then be a JSON object or empty.
+	Attachments []string
+}
+
+// StartTurn admits a turn and runs it detached. A request with a client
+// request id that already started a turn returns that turn.
+func (e *Engine) StartTurn(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string, req TurnRequest) (assistant.Turn, error) {
+	return e.startTurn(ctx, scope, viewer, sessionID, req, "")
+}
+
+// ContinueRequest starts a turn that carries on from a finished one: an
+// interrupted turn, or one that ran out of rounds.
+type ContinueRequest struct {
+	TurnID string
+	// Content is the user message; empty asks the model to continue.
+	Content         string
+	Data            json.RawMessage
+	ClientRequestID string
+}
+
+const continuePrompt = "Continue from where you stopped."
+
+// Continue starts a turn after TurnID, which must have finished.
+func (e *Engine) Continue(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string, req ContinueRequest) (assistant.Turn, error) {
+	parent, err := e.cfg.Store.GetTurn(ctx, scope.Cluster, req.TurnID)
+	if err != nil {
+		return assistant.Turn{}, err
+	}
+	if parent.SessionID != sessionID {
+		return assistant.Turn{}, fmt.Errorf("turn %s: %w", req.TurnID, store.ErrNotFound)
+	}
+	if parent.Status.Active() {
+		return assistant.Turn{}, fmt.Errorf("turn %s is %s: %w", parent.ID, parent.Status, store.ErrTurnActive)
+	}
+	if strings.TrimSpace(req.Content) == "" {
+		req.Content = continuePrompt
+	}
+	return e.startTurn(ctx, scope, viewer, sessionID, TurnRequest{Content: req.Content, Data: req.Data, ClientRequestID: req.ClientRequestID}, parent.ID)
+}
+
+func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string, req TurnRequest, parent string) (assistant.Turn, error) {
+	if strings.TrimSpace(req.Content) == "" {
+		return assistant.Turn{}, fmt.Errorf("%w: a turn needs content", ErrInvalid)
+	}
+	session, err := e.actable(ctx, scope, viewer, sessionID)
+	if err != nil {
+		return assistant.Turn{}, err
+	}
+	actor := viewer.User
+	if actor == "" {
+		actor = session.CreatedBy
+	}
+	if len(req.Attachments) > 0 {
+		if req.Data, err = withAttachments(req.Data, req.Attachments); err != nil {
+			return assistant.Turn{}, err
+		}
+		if err := e.checkAttachments(ctx, scope, actor, sessionID, req.Attachments); err != nil {
+			return assistant.Turn{}, err
+		}
+	}
+	ck, err := json.Marshal(checkpoint{Scope: scope})
+	if err != nil {
+		return assistant.Turn{}, err
+	}
+	turn, created, err := e.cfg.Store.CreateTurn(ctx, assistant.Turn{
+		Cluster: scope.Cluster, SessionID: sessionID, Actor: actor, Trigger: req.Trigger,
+		ClientRequestID: req.ClientRequestID, Mode: req.Mode, ParentTurnID: parent,
+		Status: assistant.TurnQueued, Checkpoint: ck,
+	})
+	if err != nil || !created {
+		return turn, err
+	}
+	for _, id := range req.Attachments {
+		if _, err := e.cfg.Store.BindAttachment(ctx, scope, id, sessionID, turn.ID); err != nil {
+			return assistant.Turn{}, fmt.Errorf("attachment %s: %w", id, err)
+		}
+	}
+	item, err := e.cfg.Store.AppendItem(ctx, assistant.Item{
+		Cluster: scope.Cluster, SessionID: sessionID, ID: inputItemID(turn.ID), TurnID: turn.ID,
+		Type: assistant.ItemUserMessage, Role: string(runtime.RoleUser), Status: assistant.ItemCompleted,
+		Content: req.Content, Data: req.Data,
+	})
+	if err != nil {
+		return assistant.Turn{}, err
+	}
+	started := assistant.EventTurnStarted
+	if parent != "" {
+		started = assistant.EventTurnContinued
+	}
+	if err := e.event(ctx, scope.Cluster, sessionID, turn.ID, "", started, map[string]any{"turn": view(turn)}); err != nil {
+		return assistant.Turn{}, err
+	}
+	if err := e.event(ctx, scope.Cluster, sessionID, turn.ID, item.ID, assistant.EventItemCompleted, map[string]any{"item": item}); err != nil {
+		return assistant.Turn{}, err
+	}
+	e.launch(ctx, turn, nil)
+	return turn, nil
+}
+
+// SteerRequest is a user message sent into a running turn.
+type SteerRequest struct {
+	// TurnID, when set, must be the active turn.
+	TurnID          string
+	Content         string
+	ClientRequestID string
+}
+
+// Steer queues a message for the active turn, which takes it before its
+// next model request.
+func (e *Engine) Steer(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string, req SteerRequest) (assistant.Item, error) {
+	if strings.TrimSpace(req.Content) == "" {
+		return assistant.Item{}, fmt.Errorf("%w: a steer needs content", ErrInvalid)
+	}
+	if _, err := e.actable(ctx, scope, viewer, sessionID); err != nil {
+		return assistant.Item{}, err
+	}
+	active, err := e.cfg.Store.ActiveTurn(ctx, scope.Cluster, sessionID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && req.TurnID != "" && req.TurnID != active.ID) {
+		return assistant.Item{}, ErrNoActiveTurn
+	}
+	if err != nil {
+		return assistant.Item{}, err
+	}
+	id := "s-" + active.ID + "-" + rand.Text()[:10]
+	if req.ClientRequestID != "" {
+		id = "s-" + active.ID + "-" + req.ClientRequestID
+	}
+	data, _ := json.Marshal(steerData{Steer: true})
+	item, err := e.cfg.Store.AppendItem(ctx, assistant.Item{
+		Cluster: scope.Cluster, SessionID: sessionID, ID: id, TurnID: active.ID,
+		Type: assistant.ItemUserMessage, Role: string(runtime.RoleUser), Status: assistant.ItemCompleted,
+		Content: req.Content, Data: data,
+	})
+	if err != nil {
+		return assistant.Item{}, err
+	}
+	if err := e.event(ctx, scope.Cluster, sessionID, active.ID, item.ID, assistant.EventTurnSteered, map[string]any{"item": item}); err != nil {
+		return assistant.Item{}, err
+	}
+	return item, nil
+}
+
+// Interrupt stops a turn: it sets the durable cancel flag, which whichever
+// Engine runs the turn obeys at its next safe point, and stops it at once
+// when it runs here. A turn waiting on a person, or one nobody runs, is
+// finished on the spot.
+func (e *Engine) Interrupt(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID, turnID string) (assistant.Turn, error) {
+	if _, err := e.actable(ctx, scope, viewer, sessionID); err != nil {
+		return assistant.Turn{}, err
+	}
+	if turnID == "" {
+		active, err := e.cfg.Store.ActiveTurn(ctx, scope.Cluster, sessionID)
+		if errors.Is(err, store.ErrNotFound) {
+			return assistant.Turn{}, ErrNoActiveTurn
+		}
+		if err != nil {
+			return assistant.Turn{}, err
+		}
+		turnID = active.ID
+	}
+	turn, err := e.cfg.Store.GetTurn(ctx, scope.Cluster, turnID)
+	if err != nil {
+		return assistant.Turn{}, err
+	}
+	if turn.SessionID != sessionID {
+		return assistant.Turn{}, fmt.Errorf("turn %s: %w", turnID, store.ErrNotFound)
+	}
+	if !turn.Status.Active() {
+		return turn, nil
+	}
+	if turn, err = e.cfg.Store.RequestCancel(ctx, scope.Cluster, turnID); err != nil {
+		return assistant.Turn{}, err
+	}
+	if r := e.runnerOf(scope.Cluster, turnID); r != nil {
+		r.interrupt()
+		return turn, nil
+	}
+	// Nobody here runs it. Take it if nobody else does, and finish it.
+	leased, err := e.cfg.Store.AcquireLease(ctx, scope.Cluster, turnID, e.cfg.Worker, e.cfg.LeaseTTL)
+	if errors.Is(err, store.ErrLeaseHeld) || errors.Is(err, store.ErrTurnNotActive) {
+		return e.cfg.Store.GetTurn(ctx, scope.Cluster, turnID)
+	}
+	if err != nil {
+		return assistant.Turn{}, err
+	}
+	session, err := e.cfg.Store.GetSession(ctx, scope, assistant.Viewer{System: true}, sessionID)
+	if err != nil {
+		return assistant.Turn{}, err
+	}
+	r := e.newRunner(session, leased)
+	defer r.cancel(nil)
+	r.cancelRequests(ctx)
+	r.finish(ctx, runtime.Outcome{Status: runtime.StatusCanceled}, errInterrupted)
+	return r.turn, nil
+}
+
+// Response answers a request.
+type Response struct {
+	// Approved is the verdict on an approval.
+	Approved bool `json:"approved,omitempty"`
+	// Answer is the reply to a question.
+	Answer string `json:"answer,omitempty"`
+	// Note is the person's reason, shown to the model with a denial.
+	Note string `json:"note,omitempty"`
+}
+
+// Respond resolves a pending request once and resumes its turn.
+func (e *Engine) Respond(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID, requestID string, resp Response) (assistant.Request, error) {
+	if _, err := e.actable(ctx, scope, viewer, sessionID); err != nil {
+		return assistant.Request{}, err
+	}
+	request, err := e.cfg.Store.GetRequest(ctx, scope, requestID)
+	if err != nil {
+		return assistant.Request{}, err
+	}
+	if request.SessionID != sessionID {
+		return assistant.Request{}, fmt.Errorf("request %s: %w", requestID, store.ErrNotFound)
+	}
+	if request.Kind == assistant.RequestInput && strings.TrimSpace(resp.Answer) == "" {
+		return assistant.Request{}, fmt.Errorf("%w: a question needs an answer", ErrInvalid)
+	}
+	data, err := json.Marshal(resp)
+	if err != nil {
+		return assistant.Request{}, err
+	}
+	resolvedBy := viewer.User
+	if resolvedBy == "" {
+		resolvedBy = "system"
+	}
+	request, err = e.cfg.Store.ResolveRequest(ctx, scope, requestID, store.Resolution{State: assistant.RequestResolved, Response: data, ResolvedBy: resolvedBy})
+	if err != nil {
+		return assistant.Request{}, err
+	}
+	if err := e.settleRequest(ctx, request); err != nil {
+		return request, err
+	}
+	turn, err := e.cfg.Store.GetTurn(ctx, scope.Cluster, request.TurnID)
+	if err != nil {
+		return request, err
+	}
+	if turn.Status == assistant.TurnWaiting {
+		e.resume(ctx, turn, decisionOf(request))
+	}
+	return request, nil
+}
+
+// settleRequest journals a request that left pending, and settles its item.
+func (e *Engine) settleRequest(ctx context.Context, request assistant.Request) error {
+	typ := assistant.EventApprovalResolved
+	if request.Kind == assistant.RequestInput {
+		typ = assistant.EventInputResolved
+	}
+	item, err := e.cfg.Store.UpdateItem(ctx, assistant.Item{
+		Cluster: request.Scope.Cluster, SessionID: request.SessionID, ID: requestItemID(request.ID),
+		Status: assistant.ItemCompleted, Content: request.Prompt, Data: mustJSON(request),
+	})
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if err == nil {
+		if err := e.event(ctx, request.Scope.Cluster, request.SessionID, request.TurnID, item.ID, assistant.EventItemCompleted, map[string]any{"item": item}); err != nil {
+			return err
+		}
+	}
+	return e.event(ctx, request.Scope.Cluster, request.SessionID, request.TurnID, "", typ, map[string]any{"request": request})
+}
+
+func decisionOf(request assistant.Request) *runtime.Decision {
+	var resp Response
+	_ = json.Unmarshal(request.Response, &resp)
+	return &runtime.Decision{Kind: request.Kind, CallID: request.CallID, Approved: resp.Approved, Answer: resp.Answer, Note: resp.Note}
+}
+
+// Requests lists a session's requests, pending ones with state pending.
+func (e *Engine) Requests(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string, state assistant.RequestState) ([]assistant.Request, error) {
+	if _, err := e.cfg.Store.GetSession(ctx, scope, viewer, sessionID); err != nil {
+		return nil, err
+	}
+	return e.cfg.Store.ListRequests(ctx, scope, store.RequestFilter{SessionID: sessionID, State: state})
+}
+
+// Turn is a turn of a session viewer can see; empty turnID is the active
+// one.
+func (e *Engine) Turn(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID, turnID string) (assistant.Turn, error) {
+	if _, err := e.cfg.Store.GetSession(ctx, scope, viewer, sessionID); err != nil {
+		return assistant.Turn{}, err
+	}
+	var turn assistant.Turn
+	var err error
+	if turnID == "" {
+		turn, err = e.cfg.Store.ActiveTurn(ctx, scope.Cluster, sessionID)
+	} else {
+		turn, err = e.cfg.Store.GetTurn(ctx, scope.Cluster, turnID)
+	}
+	if err != nil {
+		return assistant.Turn{}, err
+	}
+	if turn.SessionID != sessionID {
+		return assistant.Turn{}, fmt.Errorf("turn %s: %w", turnID, store.ErrNotFound)
+	}
+	return view(turn), nil
+}
+
+// Wait blocks until the turn has finished, or waits on a person who has not
+// answered yet.
+func (e *Engine) Wait(ctx context.Context, cluster, turnID string) (assistant.Turn, error) {
+	turn, err := e.cfg.Store.GetTurn(ctx, cluster, turnID)
+	if err != nil {
+		return assistant.Turn{}, err
+	}
+	wake, release, err := e.cfg.Store.Watch(ctx, cluster, turn.SessionID)
+	if err != nil {
+		return assistant.Turn{}, err
+	}
+	defer release()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		if turn, err = e.cfg.Store.GetTurn(ctx, cluster, turnID); err != nil {
+			return assistant.Turn{}, err
+		}
+		if !turn.Status.Active() || (turn.Status == assistant.TurnWaiting && e.unanswered(ctx, turn)) {
+			return view(turn), nil
+		}
+		select {
+		case <-ctx.Done():
+			return assistant.Turn{}, ctx.Err()
+		case <-wake:
+		case <-tick.C:
+		}
+	}
+}
+
+// unanswered reports a waiting turn whose request is still pending.
+func (e *Engine) unanswered(ctx context.Context, turn assistant.Turn) bool {
+	ck, err := readCheckpoint(turn.Checkpoint)
+	if err != nil || ck.RequestID == "" {
+		return true
+	}
+	request, err := e.cfg.Store.GetRequest(ctx, ck.Scope, ck.RequestID)
+	return err != nil || request.State == assistant.RequestPending
+}
+
+// Recover claims turns whose lease lapsed, up to limit, and resumes them
+// from their last checkpoint: turns whose worker died, and waiting turns
+// whose answer arrived where they could not be resumed at once. It returns
+// how many it resumed.
+func (e *Engine) Recover(ctx context.Context, limit int) (int, error) {
+	turns, err := e.cfg.Store.ListExpiredLeases(ctx, limit)
+	if err != nil {
+		return 0, err
+	}
+	resumed := 0
+	for _, turn := range turns {
+		if e.runnerOf(turn.Cluster, turn.ID) != nil {
+			continue
+		}
+		var decision *runtime.Decision
+		if turn.Status == assistant.TurnWaiting {
+			ck, err := readCheckpoint(turn.Checkpoint)
+			if err != nil || ck.RequestID == "" {
+				continue
+			}
+			request, err := e.cfg.Store.GetRequest(ctx, ck.Scope, ck.RequestID)
+			if err != nil || request.State == assistant.RequestPending {
+				continue
+			}
+			if request.State == assistant.RequestResolved {
+				decision = decisionOf(request)
+			}
+		}
+		if e.launch(ctx, turn, decision) {
+			resumed++
+		}
+	}
+	return resumed, nil
+}
+
+// RunRecovery calls Recover every interval until ctx ends.
+func (e *Engine) RunRecovery(ctx context.Context, interval time.Duration) {
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		_, _ = e.Recover(ctx, store.MaxLimit)
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// event appends one journal event.
+func (e *Engine) event(ctx context.Context, cluster, sessionID, turnID, itemID string, typ assistant.EventType, data any) error {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	_, err = e.cfg.Store.AppendEvent(ctx, assistant.Event{Cluster: cluster, SessionID: sessionID, TurnID: turnID, ItemID: itemID, Type: typ, Data: raw})
+	return err
+}
+
+// view is a turn as the journal and the verbs show it: without the
+// runtime's state.
+func view(turn assistant.Turn) assistant.Turn {
+	turn.Checkpoint = nil
+	return turn
+}
+
+func mustJSON(v any) json.RawMessage {
+	data, _ := json.Marshal(v)
+	return data
+}
+
+func inputItemID(turnID string) string      { return "u-" + turnID }
+func requestItemID(requestID string) string { return "q-" + requestID }

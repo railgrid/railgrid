@@ -1,0 +1,410 @@
+// The ai add-on's client: every read and write is a plain Kubernetes request
+// to the workspace, /clusters/<cluster>/apis/…, through the console's fetch,
+// which acts as the signed-in user. The one verb, modelproviders/<name>/test,
+// is a POST on the same path grammar.
+
+import { createKubeClient, isKubeError, isKubeNotFound, type KubeClient, type KubeObject, type KubeResourceRef, type ProviderFetch } from '@portal/portalkit/kube'
+import { grantsFor, useGrantName, useRole, withSubject, withoutSubject, USE_GRANT_LABEL, type ClusterRole, type ClusterRoleBinding, type Grant, type Subject, type UseResource } from './access'
+import type { ConditionInfo, Model, ModelPrice, ModelProvider, ModelWire, ProbeResult, ProviderType, Readiness, Skill, SkillResource, ToolConnection, ToolConnectionType } from './types'
+
+const GROUP = 'ai.railgrid.ai'
+const VERSION = 'v1alpha1'
+const API_VERSION = `${GROUP}/${VERSION}`
+// Every Secret the add-on reads is in this namespace, and carries this label:
+// the add-on's claim on Secrets reaches only those.
+const SECRET_NAMESPACE = 'default'
+const OWNER_LABEL = 'railgrid.ai/owner'
+const OWNER = 'ai'
+
+const ref = (resource: string): KubeResourceRef => ({ group: GROUP, version: VERSION, resource })
+const PROVIDERS = ref('modelproviders')
+const MODELS = ref('models')
+const SKILLS = ref('skills')
+const TOOL_CONNECTIONS = ref('toolconnections')
+const SECRETS: KubeResourceRef = { group: '', version: 'v1', resource: 'secrets', namespaced: true }
+const SERVICE_ACCOUNTS: KubeResourceRef = { group: '', version: 'v1', resource: 'serviceaccounts', namespaced: true }
+const CLUSTER_ROLES: KubeResourceRef = { group: 'rbac.authorization.k8s.io', version: 'v1', resource: 'clusterroles' }
+const CLUSTER_ROLE_BINDINGS: KubeResourceRef = { group: 'rbac.authorization.k8s.io', version: 'v1', resource: 'clusterrolebindings' }
+
+let client: KubeClient | null = null
+// verbFetch is the console's fetch, kept for the verb, whose body is the
+// verb's own envelope rather than a Kubernetes object.
+let verbFetch: ProviderFetch | null = null
+let base: string | null = null
+
+// setContext points the client at the workspace the console shows.
+export function setContext(fetch: ProviderFetch | undefined, cluster: string | undefined): void {
+  client = fetch && cluster ? createKubeClient({ fetch, cluster, fieldManager: 'addon-ai' }) : null
+  verbFetch = fetch && cluster ? fetch : null
+}
+
+// setBasePath remembers the console's page for this add-on (ctx.basePath).
+export function setBasePath(path: string | undefined): void {
+  base = path || null
+}
+
+export function basePath(): string | null {
+  return base
+}
+
+function kube(): KubeClient {
+  if (!client) throw new Error('the console has not said which workspace this is yet')
+  return client
+}
+
+// errorMessage is what a failure says, for a person.
+export function errorMessage(e: unknown): string {
+  if (isKubeError(e)) return e.body?.message || e.message
+  return e instanceof Error ? e.message : String(e)
+}
+
+interface Raw extends KubeObject {
+  spec?: Record<string, any>
+  status?: { observedGeneration?: number; conditions?: ConditionInfo[] } & Record<string, any>
+}
+
+function meta(raw: Raw) {
+  return {
+    name: raw.metadata!.name!,
+    uid: raw.metadata?.uid,
+    resourceVersion: raw.metadata?.resourceVersion,
+    generation: raw.metadata?.generation,
+    observedGeneration: raw.status?.observedGeneration,
+    creationTimestamp: raw.metadata?.creationTimestamp,
+    conditions: raw.status?.conditions ?? [],
+  }
+}
+
+// readiness is the Ready condition for the current spec; one written for an
+// older generation says nothing yet.
+function readiness(raw: Raw): Readiness {
+  const ready = (raw.status?.conditions ?? []).find(c => c.type === 'Ready')
+  const generation = raw.metadata?.generation
+  const observed = raw.status?.observedGeneration
+  if (!ready || (generation !== undefined && observed !== generation)) return {}
+  return { ready: ready.status === 'True', reason: ready.reason, message: ready.message }
+}
+
+export const DEFAULT_BASE_URL: Partial<Record<ProviderType, string>> = {
+  openai: 'https://api.openai.com/v1',
+  anthropic: 'https://api.anthropic.com/v1',
+  google: 'https://generativelanguage.googleapis.com',
+}
+
+// defaultSecretKey is the Secret entry a provider type reads when its
+// secretRef names none (the API's ModelProviderSpec.SecretKey).
+export function defaultSecretKey(type: string): string {
+  if (type === 'claude-code') return 'oauthToken'
+  if (type === 'codex') return 'auth.json'
+  return 'apiKey'
+}
+
+function provider(raw: Raw): ModelProvider {
+  const spec = raw.spec ?? {}
+  const type = spec.type as ProviderType
+  return {
+    ...meta(raw),
+    ...readiness(raw),
+    type,
+    baseURL: spec.baseURL,
+    endpoint: spec.baseURL || DEFAULT_BASE_URL[type] || '',
+    secretName: spec.secretRef?.name ?? '',
+    secretKey: spec.secretRef?.key || defaultSecretKey(type),
+    models: raw.status?.models ?? [],
+    lastProbeTime: raw.status?.lastProbeTime,
+  }
+}
+
+function model(raw: Raw): Model {
+  const spec = raw.spec ?? {}
+  const def = (raw.status?.conditions ?? []).find(c => c.type === 'Default')
+  return {
+    ...meta(raw),
+    ...readiness(raw),
+    provider: spec.providerRef?.name ?? '',
+    model: spec.model ?? '',
+    displayName: spec.displayName || undefined,
+    reasoningEffort: spec.reasoningEffort || undefined,
+    markedDefault: !!spec.default,
+    isDefault: def?.status === 'True',
+    defaultMessage: def?.status === 'False' ? def.message : undefined,
+    wire: spec.wire || undefined,
+    contextWindow: spec.contextWindow || undefined,
+    maxOutputTokens: spec.maxOutputTokens || undefined,
+    price: spec.price || undefined,
+  }
+}
+
+function skill(raw: Raw): Skill {
+  return { name: raw.metadata!.name!, uid: raw.metadata?.uid, resourceVersion: raw.metadata?.resourceVersion, document: raw.spec?.document ?? '', resources: raw.spec?.resources ?? [] }
+}
+
+function toolConnection(raw: Raw): ToolConnection {
+  const spec = raw.spec ?? {}
+  return {
+    ...meta(raw),
+    ...readiness(raw),
+    type: spec.type,
+    displayName: spec.displayName || undefined,
+    url: spec.url || undefined,
+    secretName: spec.secretRef?.name,
+    secretKey: spec.secretRef ? spec.secretRef.key || 'token' : undefined,
+  }
+}
+
+// writeSecret writes the Secret holding a credential, labelled so the add-on
+// can read it and owned by the object naming it, so it goes with that object.
+// It replaces the whole Secret: a rotated key leaves no stale entry behind.
+async function writeSecret(name: string, owner: Raw, kind: string, data: Record<string, string>): Promise<void> {
+  await kube().apply(SECRETS, {
+    apiVersion: 'v1',
+    kind: 'Secret',
+    metadata: {
+      name,
+      namespace: SECRET_NAMESPACE,
+      labels: { [OWNER_LABEL]: OWNER },
+      ownerReferences: [{ apiVersion: API_VERSION, kind, name: owner.metadata!.name!, uid: owner.metadata!.uid! }],
+    },
+    type: 'Opaque',
+    stringData: data,
+  } as KubeObject, { namespace: SECRET_NAMESPACE, force: true })
+}
+
+// ---- providers ------------------------------------------------------------
+
+export interface ProviderDraft {
+  type: ProviderType
+  baseURL?: string
+  // secretKey is the Secret entry: claude-code's oauthToken or apiKey.
+  secretKey?: string
+  credential: string
+}
+
+export interface ModelSettings {
+  displayName?: string
+  reasoningEffort?: string
+  default?: boolean
+  wire?: ModelWire | ''
+  contextWindow?: number
+  maxOutputTokens?: number
+  price?: ModelPrice
+}
+
+function modelSpec(settings: ModelSettings): Record<string, unknown> {
+  const spec: Record<string, unknown> = {}
+  if (settings.displayName) spec.displayName = settings.displayName
+  if (settings.reasoningEffort) spec.reasoningEffort = settings.reasoningEffort
+  if (settings.default) spec.default = true
+  if (settings.wire) spec.wire = settings.wire
+  if (settings.contextWindow) spec.contextWindow = settings.contextWindow
+  if (settings.maxOutputTokens) spec.maxOutputTokens = settings.maxOutputTokens
+  const price: Record<string, string> = {}
+  if (settings.price?.inputPerMillion) price.inputPerMillion = settings.price.inputPerMillion
+  if (settings.price?.outputPerMillion) price.outputPerMillion = settings.price.outputPerMillion
+  if (Object.keys(price).length) spec.price = price
+  return spec
+}
+
+export const api = {
+  async listProviders(): Promise<ModelProvider[]> {
+    return (await kube().listAll<Raw>(PROVIDERS)).map(provider)
+  },
+  async getProvider(name: string): Promise<ModelProvider> {
+    return provider(await kube().get<Raw>(PROVIDERS, name))
+  },
+  // createProvider creates the ModelProvider, then the Secret it names, in
+  // that order so the Secret can be owned by it.
+  async createProvider(name: string, draft: ProviderDraft): Promise<ModelProvider> {
+    const secretName = `${name}-key`
+    const secretKey = draft.secretKey || defaultSecretKey(draft.type)
+    const spec: Record<string, unknown> = { type: draft.type, secretRef: { name: secretName, key: secretKey } }
+    if (draft.baseURL) spec.baseURL = draft.baseURL
+    const created = await kube().create<Raw>(PROVIDERS, { apiVersion: API_VERSION, kind: 'ModelProvider', metadata: { name }, spec } as Raw)
+    await writeSecret(secretName, created, 'ModelProvider', { [secretKey]: draft.credential })
+    return provider(created)
+  },
+  // updateProvider changes the endpoint and, with a credential, replaces the
+  // key in the provider's Secret. The type stays: a different kind of key is
+  // a different provider.
+  async updateProvider(current: ModelProvider, change: { baseURL?: string; secretKey?: string; credential?: string }): Promise<void> {
+    const secretKey = change.secretKey || current.secretKey
+    const spec: Record<string, unknown> = { baseURL: change.baseURL || null }
+    if (secretKey !== current.secretKey) spec.secretRef = { name: current.secretName, key: secretKey }
+    const updated = await kube().patch<Raw>(PROVIDERS, current.name, { spec })
+    if (change.credential) {
+      await writeSecret(current.secretName || `${current.name}-key`, updated, 'ModelProvider', { [secretKey]: change.credential })
+    }
+  },
+  async deleteProvider(name: string): Promise<void> {
+    await kube().delete(PROVIDERS, name)
+  },
+  // testProvider runs the test verb: the saved provider when draft is
+  // omitted, else the draft's settings and key. A failure is an answer, not
+  // an exception: it is shown as v1 showed a failed probe.
+  async testProvider(name: string, draft?: ProviderDraft): Promise<ProbeResult> {
+    const input = draft ? { type: draft.type, baseURL: draft.baseURL || undefined, secretKey: draft.secretKey || undefined, apiKey: draft.credential } : {}
+    return fetchVerb(kube().verbPath(PROVIDERS, name, 'test'), input)
+  },
+
+  // ---- models -------------------------------------------------------------
+  async listModels(): Promise<Model[]> {
+    return (await kube().listAll<Raw>(MODELS)).map(model)
+  },
+  async getModel(name: string): Promise<Model> {
+    return model(await kube().get<Raw>(MODELS, name))
+  },
+  async createModel(name: string, providerName: string, id: string, settings: ModelSettings): Promise<Model> {
+    const spec = { providerRef: { name: providerName }, model: id, ...modelSpec(settings) }
+    return model(await kube().create<Raw>(MODELS, { apiVersion: API_VERSION, kind: 'Model', metadata: { name }, spec } as Raw))
+  },
+  // updateModel writes the editable settings; a cleared one is removed.
+  async updateModel(name: string, id: string, settings: ModelSettings): Promise<void> {
+    const set = modelSpec(settings)
+    const spec: Record<string, unknown> = { model: id }
+    for (const key of ['displayName', 'reasoningEffort', 'wire', 'contextWindow', 'maxOutputTokens', 'price']) spec[key] = set[key] ?? null
+    await kube().patch(MODELS, name, { spec })
+  },
+  // setDefault marks name the default and unmarks every other Model, so it
+  // is the one honoured.
+  async setDefault(name: string, models: Model[]): Promise<void> {
+    await kube().patch(MODELS, name, { spec: { default: true } })
+    for (const other of models) {
+      if (other.name !== name && other.markedDefault) await kube().patch(MODELS, other.name, { spec: { default: null } })
+    }
+  },
+  async unsetDefault(name: string): Promise<void> {
+    await kube().patch(MODELS, name, { spec: { default: null } })
+  },
+  async deleteModel(name: string): Promise<void> {
+    await kube().delete(MODELS, name)
+  },
+
+  // ---- skills -------------------------------------------------------------
+  async listSkills(): Promise<Skill[]> {
+    return (await kube().listAll<Raw>(SKILLS)).map(skill)
+  },
+  async getSkill(name: string): Promise<Skill> {
+    return skill(await kube().get<Raw>(SKILLS, name))
+  },
+  async createSkill(name: string, document: string, resources: SkillResource[]): Promise<void> {
+    await kube().create(SKILLS, { apiVersion: API_VERSION, kind: 'Skill', metadata: { name }, spec: { document, resources } } as Raw)
+  },
+  // updateSkill replaces the document and files of the version read, and
+  // fails with a conflict when someone else saved in between.
+  async updateSkill(current: Skill, document: string, resources: SkillResource[]): Promise<void> {
+    await kube().update(SKILLS, { apiVersion: API_VERSION, kind: 'Skill', metadata: { name: current.name, resourceVersion: current.resourceVersion }, spec: { document, resources } } as Raw)
+  },
+  async deleteSkill(current: Skill): Promise<void> {
+    await kube().delete(SKILLS, current.name, { preconditions: { uid: current.uid, resourceVersion: current.resourceVersion } })
+  },
+
+  // ---- tool connections ---------------------------------------------------
+  async listToolConnections(): Promise<ToolConnection[]> {
+    return (await kube().listAll<Raw>(TOOL_CONNECTIONS)).map(toolConnection)
+  },
+  async getToolConnection(name: string): Promise<ToolConnection> {
+    return toolConnection(await kube().get<Raw>(TOOL_CONNECTIONS, name))
+  },
+  // createToolConnection creates the connection and, with a token, the
+  // Secret holding it.
+  async createToolConnection(name: string, input: { type: ToolConnectionType; displayName?: string; url?: string; token?: string }): Promise<void> {
+    const spec: Record<string, unknown> = { type: input.type }
+    if (input.displayName) spec.displayName = input.displayName
+    if (input.url) spec.url = input.url
+    const secretName = `${name}-token`
+    if (input.token) spec.secretRef = { name: secretName }
+    const created = await kube().create<Raw>(TOOL_CONNECTIONS, { apiVersion: API_VERSION, kind: 'ToolConnection', metadata: { name }, spec } as Raw)
+    if (input.token) await writeSecret(secretName, created, 'ToolConnection', { token: input.token })
+  },
+  // updateToolConnection changes the display name and endpoint and, with a
+  // token, rotates the credential (naming a Secret if it had none).
+  async updateToolConnection(current: ToolConnection, change: { displayName?: string; url?: string; token?: string }): Promise<void> {
+    const spec: Record<string, unknown> = { displayName: change.displayName || null, url: change.url || null }
+    const secretName = current.secretName || `${current.name}-token`
+    if (change.token && !current.secretName) spec.secretRef = { name: secretName }
+    const updated = await kube().patch<Raw>(TOOL_CONNECTIONS, current.name, { spec })
+    if (change.token) await writeSecret(secretName, updated, 'ToolConnection', { [current.secretKey || 'token']: change.token })
+  },
+  async deleteToolConnection(name: string): Promise<void> {
+    await kube().delete(TOOL_CONNECTIONS, name)
+  },
+
+  // ---- who may use a Model or a ToolConnection -----------------------------
+  async listUseGrants(resource: UseResource, name: string): Promise<Grant[]> {
+    const [roles, bindings] = await Promise.all([
+      kube().listAll<KubeObject>(CLUSTER_ROLES),
+      kube().listAll<KubeObject>(CLUSTER_ROLE_BINDINGS),
+    ])
+    return grantsFor(roles as unknown as ClusterRole[], bindings as unknown as ClusterRoleBinding[], resource, name)
+  },
+  // listWorkloadIdentities is the ServiceAccounts in default that an add-on
+  // keeps for its objects (agents, projects): what is usually granted.
+  async listWorkloadIdentities(): Promise<Array<{ name: string; owner: string }>> {
+    const accounts = await kube().listAll<KubeObject>(SERVICE_ACCOUNTS, { namespace: SECRET_NAMESPACE, labelSelector: OWNER_LABEL })
+    return accounts.map(sa => ({ name: sa.metadata.name!, owner: sa.metadata.labels?.[OWNER_LABEL] ?? '' })).sort((a, b) => a.name.localeCompare(b.name))
+  },
+  // grantUse lets subject use resource/name: the object's role, created if
+  // missing, and the subject added to its binding.
+  async grantUse(resource: UseResource, name: string, subject: Subject): Promise<void> {
+    const grantName = useGrantName(resource, name)
+    try {
+      await kube().get(CLUSTER_ROLES, grantName)
+    } catch (e) {
+      if (!isKubeNotFound(e)) throw e
+      await kube().create(CLUSTER_ROLES, useRole(resource, name) as unknown as KubeObject)
+    }
+    let current: ClusterRoleBinding | null = null
+    try {
+      current = await kube().get<KubeObject>(CLUSTER_ROLE_BINDINGS, grantName) as unknown as ClusterRoleBinding
+    } catch (e) {
+      if (!isKubeNotFound(e)) throw e
+    }
+    if (!current) {
+      await kube().create(CLUSTER_ROLE_BINDINGS, {
+        apiVersion: 'rbac.authorization.k8s.io/v1',
+        kind: 'ClusterRoleBinding',
+        metadata: { name: grantName, labels: { [USE_GRANT_LABEL]: 'true' } },
+        roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: grantName },
+        subjects: [subject],
+      } as unknown as KubeObject)
+      return
+    }
+    await kube().update(CLUSTER_ROLE_BINDINGS, { ...current, apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'ClusterRoleBinding', subjects: withSubject(current.subjects, subject) } as unknown as KubeObject)
+  },
+  // revokeUse removes subject from binding. The page's own binding and role
+  // go when nobody is left on them.
+  async revokeUse(resource: UseResource, name: string, bindingName: string, subject: Subject): Promise<void> {
+    const current = await kube().get<KubeObject>(CLUSTER_ROLE_BINDINGS, bindingName) as unknown as ClusterRoleBinding
+    const subjects = withoutSubject(current.subjects, subject)
+    const managed = bindingName === useGrantName(resource, name)
+    if (managed && !subjects.length) {
+      await kube().delete(CLUSTER_ROLE_BINDINGS, bindingName, { preconditions: { resourceVersion: current.metadata.resourceVersion } })
+      await kube().delete(CLUSTER_ROLES, bindingName).catch(e => { if (!isKubeNotFound(e)) throw e })
+      return
+    }
+    await kube().update(CLUSTER_ROLE_BINDINGS, { ...current, apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'ClusterRoleBinding', subjects } as unknown as KubeObject)
+  },
+}
+
+// fetchVerb posts {"input": input} to the verb and reads its envelope.
+async function fetchVerb(path: string, input: unknown): Promise<ProbeResult> {
+  if (!verbFetch) throw new Error('the console has not said which workspace this is yet')
+  const res = await verbFetch(path, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ input }),
+  })
+  const text = await res.text()
+  let envelope: { result?: { models?: string[]; message?: string }; error?: { message?: string }; message?: string } = {}
+  try {
+    envelope = text ? JSON.parse(text) : {}
+  } catch {
+    return { ok: false, models: [], error: `the test answered ${res.status}`, technicalDiagnostic: text.slice(0, 500) || res.statusText }
+  }
+  if (!res.ok || !envelope.result) {
+    const message = envelope.error?.message || envelope.message || `the test answered ${res.status}`
+    return { ok: false, models: [], error: message, technicalDiagnostic: message }
+  }
+  return { ok: true, models: envelope.result.models ?? [], message: envelope.result.message ?? '' }
+}

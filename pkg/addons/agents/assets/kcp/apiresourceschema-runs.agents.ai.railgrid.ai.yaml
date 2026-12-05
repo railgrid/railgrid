@@ -1,0 +1,350 @@
+apiVersion: apis.kcp.io/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: v261205-7f985ee35.runs.agents.ai.railgrid.ai
+spec:
+  group: agents.ai.railgrid.ai
+  names:
+    kind: Run
+    listKind: RunList
+    plural: runs
+    singular: run
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.agentRef
+      name: Agent
+      type: string
+    - jsonPath: .spec.trigger
+      name: Trigger
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.startedAt
+      name: Started
+      type: date
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      description: |-
+        Run is one unattended turn of an Agent: what a Schedule, a Trigger, a
+        channel message or the `run` verb asked for, and how it went.
+
+        It is a projection. The turn the assistant engine runs is the record: its
+        transcript, tool calls and journal are rows in the assistant store, and
+        status here is what a tenant needs to ask about the run without reading
+        them: the phase, the timings, what it cost. The engine's end of a turn
+        writes it back.
+
+        The add-on writes spec; a Run is the record of a request. Deleting one is
+        how a run is discarded. Its owner is the Agent, so deleting the agent
+        garbage-collects its runs.
+      properties:
+        apiVersion:
+          description: |-
+            APIVersion defines the versioned schema of this representation of an object.
+            Servers should convert recognized schemas to the latest internal value, and
+            may reject unrecognized values.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+          type: string
+        kind:
+          description: |-
+            Kind is a string value representing the REST resource this object represents.
+            Servers may infer this from the endpoint the client submits requests to.
+            Cannot be updated.
+            In CamelCase.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+          type: string
+        metadata:
+          type: object
+        spec:
+          description: RunSpec is what the run was asked to do. It is written once.
+          properties:
+            agentRef:
+              description: AgentRef is the Agent the run executes.
+              maxLength: 253
+              minLength: 1
+              type: string
+            delivery:
+              description: |-
+                Delivery is where the run's answer goes. It is part of the request: the
+                process that ends the turn has to know where to send it.
+              properties:
+                kind:
+                  description: |-
+                    Kind is what submitted the run: schedule, trigger or channel. Empty for
+                    a run somebody started and is watching.
+                  maxLength: 32
+                  type: string
+                notifyChannel:
+                  description: |-
+                    NotifyChannel is the role, in the agent's spec.channels, the answer goes
+                    to. Empty is the agent's primary channel. It is resolved when the answer
+                    is ready, so re-pointing a role takes effect at once.
+                  maxLength: 63
+                  type: string
+                replyTarget:
+                  description: |-
+                    ReplyTarget pins the chat inside a channel (the Telegram chat, the
+                    Slack thread) the question came from.
+                  maxLength: 253
+                  type: string
+                sourceName:
+                  description: |-
+                    SourceName is the Schedule, Trigger or Channel that asked, or the
+                    caller who did. A label, never a credential.
+                  maxLength: 253
+                  type: string
+              type: object
+            harnessSettings:
+              description: HarnessSettings freezes the model and effort a harness
+                run uses.
+              properties:
+                model:
+                  maxLength: 253
+                  type: string
+                reasoningEffort:
+                  maxLength: 32
+                  type: string
+              type: object
+            idempotencyKey:
+              description: |-
+                IdempotencyKey is the caller's de-duplication token the run was
+                accepted under: the same key on the same agent is the same run.
+              maxLength: 253
+              type: string
+            inputPreview:
+              description: |-
+                InputPreview is the opening of the task, so `kubectl get run -o yaml`
+                says what the run is about. The whole input, which can carry a webhook's
+                payload, is kept by the add-on and becomes the turn's first message.
+              maxLength: 2048
+              type: string
+            repository:
+              description: |-
+                Repository makes the run a repository attempt on a harness agent: a
+                fresh clone of an approved commit instead of the agent's workspace.
+              properties:
+                baseCommit:
+                  description: BaseCommit is the approved commit the attempt starts
+                    from.
+                  pattern: ^[a-f0-9]{40}$
+                  type: string
+                commitMessage:
+                  description: |-
+                    CommitMessage is the subject of the exported commit; empty is the
+                    runner's.
+                  maxLength: 200
+                  type: string
+                environmentID:
+                  description: EnvironmentID identifies an opt-in reusable development
+                    checkout.
+                  maxLength: 128
+                  type: string
+                repositoryID:
+                  description: RepositoryID is the repository's id on the runner.
+                  maxLength: 128
+                  minLength: 1
+                  type: string
+              required:
+              - baseCommit
+              - repositoryID
+              type: object
+            sessionID:
+              description: |-
+                SessionID is the assistant session the turn continues. Empty starts a
+                session of its own.
+              maxLength: 253
+              type: string
+            trigger:
+              description: |-
+                Trigger is what started the run: schedule, heartbeat, wakeup, event,
+                api or channel.
+              enum:
+              - schedule
+              - heartbeat
+              - wakeup
+              - event
+              - api
+              - channel
+              type: string
+          required:
+          - agentRef
+          - trigger
+          type: object
+          x-kubernetes-validations:
+          - message: a Run's spec is immutable
+            rule: self == oldSelf
+        status:
+          description: RunStatus is what happened.
+          properties:
+            conditions:
+              description: Conditions follows the standard Kubernetes conditions pattern.
+              items:
+                description: Condition contains details for one aspect of the current
+                  state of this API Resource.
+                properties:
+                  lastTransitionTime:
+                    description: |-
+                      lastTransitionTime is the last time the condition transitioned from one status to another.
+                      This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                    format: date-time
+                    type: string
+                  message:
+                    description: |-
+                      message is a human readable message indicating details about the transition.
+                      This may be an empty string.
+                    maxLength: 32768
+                    type: string
+                  observedGeneration:
+                    description: |-
+                      observedGeneration represents the .metadata.generation that the condition was set based upon.
+                      For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                      with respect to the current state of the instance.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  reason:
+                    description: |-
+                      reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                      Producers of specific condition types may define expected values and meanings for this field,
+                      and whether the values are considered a guaranteed API.
+                      The value should be a CamelCase string.
+                      This field may not be empty.
+                    maxLength: 1024
+                    minLength: 1
+                    pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                    type: string
+                  status:
+                    description: status of the condition, one of True, False, Unknown.
+                    enum:
+                    - "True"
+                    - "False"
+                    - Unknown
+                    type: string
+                  type:
+                    description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                    maxLength: 316
+                    pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                    type: string
+                required:
+                - lastTransitionTime
+                - message
+                - reason
+                - status
+                - type
+                type: object
+              type: array
+              x-kubernetes-list-map-keys:
+              - type
+              x-kubernetes-list-type: map
+            delivered:
+              description: |-
+                Delivered records that the answer was posted to its channel, so a
+                projection repeated after a restart does not post it twice.
+              type: boolean
+            finishedAt:
+              description: FinishedAt is when the run ended.
+              format: date-time
+              type: string
+            message:
+              description: Message explains a phase other than Succeeded.
+              maxLength: 2048
+              type: string
+            output:
+              description: Output is the opening of the run's final answer.
+              maxLength: 4096
+              type: string
+            phase:
+              description: |-
+                Phase is Pending, Running, PendingApproval, Succeeded, Failed or
+                Aborted.
+              type: string
+            result:
+              description: Result is a repository run's Git result.
+              properties:
+                baseCommit:
+                  description: BaseCommit is the approved base the attempt ran against.
+                  pattern: ^[a-f0-9]{40}$
+                  type: string
+                commit:
+                  description: Commit is the exported commit; absent when NoChanges.
+                  pattern: ^[a-f0-9]{40}$
+                  type: string
+                noChanges:
+                  description: NoChanges reports that the worktree still matched the
+                    base.
+                  type: boolean
+              required:
+              - baseCommit
+              type: object
+            startedAt:
+              description: StartedAt is when the turn started, not when the run was
+                accepted.
+              format: date-time
+              type: string
+            turn:
+              description: |-
+                Turn locates the run's turn in the assistant store: the coordinate the
+                trace verb reads, and the record status is projected from.
+              properties:
+                sessionID:
+                  description: SessionID is the session the turn is in.
+                  maxLength: 253
+                  type: string
+                turnID:
+                  description: TurnID is the turn.
+                  maxLength: 253
+                  type: string
+              required:
+              - sessionID
+              - turnID
+              type: object
+            usage:
+              description: Usage is what the run cost.
+              properties:
+                completeness:
+                  description: Completeness says whether all, some or none of the
+                    usage was observed.
+                  enum:
+                  - complete
+                  - partial
+                  - unavailable
+                  type: string
+                costBasis:
+                  description: CostBasis says where USDMicros came from.
+                  enum:
+                  - provider_reported
+                  - catalog_estimate
+                  - unavailable
+                  type: string
+                durationMS:
+                  description: DurationMS is wall-clock time from startedAt to finishedAt.
+                  format: int64
+                  type: integer
+                inputTokens:
+                  format: int64
+                  type: integer
+                outputTokens:
+                  format: int64
+                  type: integer
+                usdMicros:
+                  description: USDMicros is the cost in millionths of a USD.
+                  format: int64
+                  type: integer
+                workedDurationMS:
+                  description: |-
+                    WorkedDurationMS is model and tool time, without the pauses spent
+                    waiting on a person.
+                  format: int64
+                  type: integer
+              type: object
+          type: object
+      type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

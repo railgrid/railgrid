@@ -29,10 +29,11 @@ import (
 
 // The roles the hub keeps in a team workspace (tenant-admin, workspace-tools)
 // follow the add-ons it has bound: each bound export's resources become
-// rules. Bind and unbind write them; pkg/hub/controllers/addonroles writes
-// them again when a core add-on's export changes and when a hub starts, so
-// an export that grows a resource (an upgrade adding a verb, or the add-on's
-// MCP endpoint) reaches the workspaces that bound it.
+// rules. So do the claims each add-on binding accepts: they are the export's
+// (syncAddonClaims). Bind and unbind write them; pkg/hub/controllers/addonroles
+// writes them again when a core add-on's export changes and when a hub
+// starts, so an export that grows a resource (an upgrade adding a verb, or
+// the add-on's MCP endpoint) or a claim reaches the workspaces that bound it.
 
 // SyncWorkspaceRoles brings the hub-managed roles of the team workspace
 // wsUUID of organization orgUUID to the add-ons it has bound. Idempotent.

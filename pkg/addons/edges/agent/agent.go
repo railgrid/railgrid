@@ -24,9 +24,14 @@ limitations under the License.
 //	            is, handed out by the console (agentapi.Credential)
 //	tunnel      the connection, kept up across failures (tunnel.go)
 //	serve     what the add-on asks through the tunnel: the cluster's API for a
-//	          Kubernetes cluster, the machine's sshd for a server (serve.go)
+//	          Kubernetes cluster, the machine's sshd and its harnesses' runners
+//	          for a server (serve.go, harness.go)
+//	harness   a server's coding harnesses: a runner per harness the edge's
+//	          spec.harness asks for and the machine has (harness.go,
+//	          harnessplane)
 //	report    what the agent says about itself, through kcp, as the edge's
-//	          identity: its version, and a server's SSH credentials (report.go)
+//	          identity: its version, and a server's SSH credentials and
+//	          harnesses (report.go)
 //
 // What the agent and the add-on say to each other is package agentapi.
 package agent
@@ -42,6 +47,7 @@ import (
 
 	"k8s.io/klog/v2"
 
+	"github.com/railgrid/railgrid/pkg/addons/edges/agent/harnessplane"
 	"github.com/railgrid/railgrid/pkg/addons/edges/agentapi"
 )
 
@@ -52,8 +58,9 @@ type Options struct {
 	// where kcp is. The console hands it out for the command that starts the
 	// agent.
 	Credential string
-	// StateDir is where a server's agent keeps the SSH key it generates.
-	// Default: ~/.railgrid.
+	// StateDir is where a server's agent keeps the SSH key it generates, the
+	// last spec.harness it saw, and the state of harness runners it runs as
+	// itself. Default: ~/.railgrid.
 	StateDir string
 	// InsecureSkipTLSVerify turns off verification of kcp's certificate. For
 	// development.
@@ -71,6 +78,15 @@ type Options struct {
 	SSHUser           string
 	SSHPassword       string
 	SSHPrivateKeyPath string
+	// Harness SEEDS which coding harnesses a server offers: "auto" (every
+	// harness installed on the machine), "none", or a comma-separated list.
+	// It only fills the agent's cache of spec.harness before the agent has
+	// seen its edge; the edge's spec.harness wins, always.
+	Harness string
+	// RunnerUser is the non-root account harness runners run as. A root
+	// agent creates DefaultRunnerUser when it is empty; a non-root agent runs
+	// them as itself.
+	RunnerUser string
 }
 
 // complete reads the credential and fills in the defaults.
@@ -126,10 +142,19 @@ func Run(ctx context.Context, opts Options) error {
 		}
 		a.handler = handler
 	case agentapi.ResourceLinuxServers:
-		a.handler = serverHandler(opts.SSHPort)
+		var source runners
+		if a.harness = a.startHarness(ctx); a.harness != nil {
+			source = a.harness
+		}
+		a.handler = serverHandler(opts.SSHPort, source)
 	}
 	log.Info("Starting", "kcp", credential.HubURL, "cluster", credential.ClusterID, "version", opts.Version)
 	a.run(ctx)
+	if a.harnessStopped != nil {
+		// The runners drain before the agent goes: an attempt in flight is
+		// persisted and parked, not cut off.
+		<-a.harnessStopped
+	}
 	return nil
 }
 
@@ -140,4 +165,8 @@ type agent struct {
 	log        klog.Logger
 	// handler answers what the add-on asks through the tunnel.
 	handler http.Handler
+	// harness is a server's harness plane, or nil; harnessStopped is closed
+	// when it has stopped its runners.
+	harness        *harnessplane.Manager
+	harnessStopped chan struct{}
 }

@@ -1,0 +1,290 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package agent
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
+
+	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/agents/internal/fakes"
+	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/workloadidentity"
+)
+
+// permissions answers what Identities.Permissions would: missing, and
+// whether the role is written but kcp has not caught up.
+type permissions struct {
+	missing string
+	written bool
+	asked   *[]string
+}
+
+func (p permissions) Permissions(_ context.Context, _ client.Reader, _ string, _ client.Object, grants []workloadidentity.Grant) (string, bool, error) {
+	if p.asked != nil {
+		for _, rule := range workloadidentity.Rules(grants) {
+			*p.asked = append(*p.asked, rule.Resources[0]+"/"+strings.Join(rule.ResourceNames, ","))
+		}
+	}
+	return p.missing, p.written, nil
+}
+
+func readyModel(name, provider string) *aiv1alpha1.Model {
+	return &aiv1alpha1.Model{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec:       aiv1alpha1.ModelSpec{ProviderRef: aiv1alpha1.LocalObjectReference{Name: provider}, Model: "m"},
+		Status: aiv1alpha1.ModelStatus{Conditions: []metav1.Condition{{Type: aiv1alpha1.ConditionReady, Status: metav1.ConditionTrue,
+			Reason: "Ready", Message: "ok", LastTransitionTime: metav1.Now()}}},
+	}
+}
+
+func modelAgent() *agentsv1alpha1.Agent {
+	return &agentsv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid", Generation: 2},
+		Spec: agentsv1alpha1.AgentSpec{
+			DisplayName: "Helper",
+			Runtime: agentsv1alpha1.AgentRuntime{Type: agentsv1alpha1.RuntimeModel, Model: &agentsv1alpha1.AgentModelRuntime{
+				ModelRef: agentsv1alpha1.LocalObjectReference{Name: "smart"},
+			}},
+			Tools: agentsv1alpha1.AgentTools{Interactive: agentsv1alpha1.ToolGrant{Connections: []agentsv1alpha1.LocalObjectReference{{Name: "github"}}}},
+		},
+		Status: agentsv1alpha1.AgentStatus{ServiceAccount: &agentsv1alpha1.ServiceAccountReference{Namespace: "default", Name: "agent-helper-abc"}},
+	}
+}
+
+func reconcileAgent(t *testing.T, c client.Client, granted ...permissions) (*agentsv1alpha1.Agent, reconcile.Result) {
+	t.Helper()
+	p := permissions{}
+	if len(granted) > 0 {
+		p = granted[0]
+	}
+	r := &Reconciler{Manager: fakes.Manager{C: c}, Permissions: p}
+	res, err := r.Reconcile(context.Background(), mcreconcile.Request{ClusterName: fakes.Cluster,
+		Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: "helper"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := &agentsv1alpha1.Agent{}
+	if err := c.Get(context.Background(), client.ObjectKey{Name: "helper"}, got); err != nil {
+		t.Fatal(err)
+	}
+	return got, res
+}
+
+func condition(a *agentsv1alpha1.Agent, t string) metav1.Condition {
+	if c := apimeta.FindStatusCondition(a.Status.Conditions, t); c != nil {
+		return *c
+	}
+	return metav1.Condition{}
+}
+
+func TestAnAgentIsReadyWhenItsUseIsGranted(t *testing.T) {
+	toolConn := &aiv1alpha1.ToolConnection{ObjectMeta: metav1.ObjectMeta{Name: "github"}}
+	agent := modelAgent()
+	c := fakes.Client(agent, readyModel("smart", "openai"), toolConn)
+	got, res := reconcileAgent(t, c)
+	if ready := condition(got, agentsv1alpha1.ConditionReady); ready.Status != metav1.ConditionTrue {
+		t.Errorf("Ready = %+v; conditions %+v", ready, got.Status.Conditions)
+	}
+	if res.RequeueAfter != 0 {
+		t.Errorf("a usable agent requeues after %v", res.RequeueAfter)
+	}
+}
+
+// What the identity lacks is PermissionsReady, and the Agent is not Ready
+// without it. A role written that kcp has not caught up with is asked again
+// shortly; anything else waits for a watch.
+func TestPermissionsReady(t *testing.T) {
+	toolConn := &aiv1alpha1.ToolConnection{ObjectMeta: metav1.ObjectMeta{Name: "github"}}
+	for _, tc := range []struct {
+		name    string
+		p       permissions
+		requeue bool
+	}{
+		{name: "role not written", p: permissions{missing: "ClusterRole agent-helper-abc is not written yet"}},
+		{name: "authorizer lags", p: permissions{missing: "kcp does not yet let ServiceAccount default/agent-helper-abc use models \"smart\"", written: true}, requeue: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked []string
+			tc.p.asked = &asked
+			c := fakes.Client(modelAgent(), readyModel("smart", "openai"), toolConn)
+			got, res := reconcileAgent(t, c, tc.p)
+			cond := condition(got, agentsv1alpha1.ConditionPermissionsReady)
+			if cond.Status != metav1.ConditionFalse || cond.Reason != agentsv1alpha1.ReasonPermissionsPending || cond.Message != tc.p.missing {
+				t.Errorf("PermissionsReady = %+v", cond)
+			}
+			if condition(got, agentsv1alpha1.ConditionReady).Status != metav1.ConditionFalse {
+				t.Error("an agent without its permissions is Ready")
+			}
+			if (res.RequeueAfter != 0) != tc.requeue {
+				t.Errorf("RequeueAfter = %v, want a requeue: %v", res.RequeueAfter, tc.requeue)
+			}
+			if want := []string{"models/smart", "toolconnections/github", "apibindings/"}; !slices.Equal(asked, want) {
+				t.Errorf("asked about %v, want what the agent names %v", asked, want)
+			}
+		})
+	}
+}
+
+// What an Agent names is what its ServiceAccount is granted, by name: every
+// Model, every ToolConnection, and a harness Agent's edge.
+func TestUses(t *testing.T) {
+	agent := modelAgent()
+	agent.Spec.Runtime.Model.Background = &agentsv1alpha1.LocalObjectReference{Name: "cheap"}
+	agent.Spec.Runtime.Model.Fallbacks = []agentsv1alpha1.LocalObjectReference{{Name: "smart"}, {Name: "spare"}}
+	agent.Spec.Tools.Background.Connections = []agentsv1alpha1.LocalObjectReference{{Name: "slack"}}
+	grants, err := Uses(context.Background(), nil, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := workloadidentity.Rules(grants)
+	want := []rbacv1.PolicyRule{
+		{APIGroups: []string{"ai.railgrid.ai"}, Resources: []string{"models"}, ResourceNames: []string{"cheap", "smart", "spare"}, Verbs: []string{"use"}},
+		{APIGroups: []string{"ai.railgrid.ai"}, Resources: []string{"toolconnections"}, ResourceNames: []string{"github", "slack"}, Verbs: []string{"use"}},
+		{APIGroups: []string{"apis.kcp.io"}, Resources: []string{"apibindings"}, Verbs: []string{"get", "list"}},
+	}
+	if !equality.Semantic.DeepEqual(rules, want) {
+		t.Errorf("rules = %+v, want %+v", rules, want)
+	}
+
+	harness := &agentsv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "coder", UID: "u"}, Spec: agentsv1alpha1.AgentSpec{Runtime: agentsv1alpha1.AgentRuntime{
+		Type: agentsv1alpha1.RuntimeHarness,
+		Harness: &agentsv1alpha1.AgentHarnessRuntime{
+			EdgeRef:             agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+			ModelRef:            agentsv1alpha1.LocalObjectReference{Name: "sonnet"},
+			GitHubConnectionRef: &agentsv1alpha1.LocalObjectReference{Name: "gh"},
+		},
+	}}}
+	grants, err = Uses(context.Background(), nil, harness)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = []rbacv1.PolicyRule{
+		{APIGroups: []string{"ai.railgrid.ai"}, Resources: []string{"models"}, ResourceNames: []string{"sonnet"}, Verbs: []string{"use"}},
+		{APIGroups: []string{"ai.railgrid.ai"}, Resources: []string{"toolconnections"}, ResourceNames: []string{"gh"}, Verbs: []string{"use"}},
+		{APIGroups: []string{"apis.kcp.io"}, Resources: []string{"apibindings"}, Verbs: []string{"get", "list"}},
+		{APIGroups: []string{"edges.railgrid.ai"}, Resources: []string{"linuxservers"}, ResourceNames: []string{"box"}, Verbs: []string{"get"}},
+		{APIGroups: []string{"edges.railgrid.ai"}, Resources: []string{"linuxservers/harness"}, ResourceNames: []string{"box"}, Verbs: []string{"create", "get", "update"}},
+	}
+	if rules := workloadidentity.Rules(grants); !equality.Semantic.DeepEqual(rules, want) {
+		t.Errorf("harness rules = %+v, want %+v", rules, want)
+	}
+}
+
+func TestMissingThingsAndPendingIdentity(t *testing.T) {
+	agent := modelAgent()
+	agent.Status.ServiceAccount = nil
+	c := fakes.Client(agent)
+	got, _ := reconcileAgent(t, c)
+	for typ, reason := range map[string]string{
+		agentsv1alpha1.ConditionIdentityReady:         agentsv1alpha1.ReasonIdentityPending,
+		agentsv1alpha1.ConditionModelUsable:           agentsv1alpha1.ReasonNotFound,
+		agentsv1alpha1.ConditionToolConnectionsUsable: agentsv1alpha1.ReasonNotFound,
+	} {
+		if cond := condition(got, typ); cond.Reason != reason || cond.ObservedGeneration != 2 {
+			t.Errorf("%s = %+v, want %s", typ, cond, reason)
+		}
+	}
+}
+
+func TestAHarnessNeedsAHarnessCredentialAndItsEdge(t *testing.T) {
+	agent := &agentsv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid"},
+		Spec: agentsv1alpha1.AgentSpec{DisplayName: "Coder", Runtime: agentsv1alpha1.AgentRuntime{
+			Type: agentsv1alpha1.RuntimeHarness,
+			Harness: &agentsv1alpha1.AgentHarnessRuntime{
+				EdgeRef:  agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+				ModelRef: agentsv1alpha1.LocalObjectReference{Name: "smart"},
+			},
+		}},
+		Status: agentsv1alpha1.AgentStatus{ServiceAccount: &agentsv1alpha1.ServiceAccountReference{Namespace: "default", Name: "sa"}},
+	}
+	provider := &aiv1alpha1.ModelProvider{ObjectMeta: metav1.ObjectMeta{Name: "openai"}, Spec: aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderOpenAI}}
+	c := fakes.Client(agent, readyModel("smart", "openai"), provider)
+	got, _ := reconcileAgent(t, c)
+	if cond := condition(got, agentsv1alpha1.ConditionModelUsable); cond.Reason != agentsv1alpha1.ReasonNotAHarnessCredential {
+		t.Errorf("ModelUsable = %+v", cond)
+	}
+	if cond := condition(got, agentsv1alpha1.ConditionBackendReady); cond.Reason != agentsv1alpha1.ReasonNotFound {
+		t.Errorf("BackendReady = %+v", cond)
+	}
+}
+
+func TestAChannelBelongsToTheOldestAgent(t *testing.T) {
+	older := modelAgent()
+	older.Name, older.CreationTimestamp = "older", metav1.NewTime(time.Unix(1, 0))
+	older.Spec.Channels = []agentsv1alpha1.AgentChannel{{Name: "primary", ChannelRef: agentsv1alpha1.LocalObjectReference{Name: "tg"}}}
+	agent := modelAgent()
+	agent.CreationTimestamp = metav1.NewTime(time.Unix(2, 0))
+	agent.Spec.Channels = older.Spec.Channels
+	ch := &agentsv1alpha1.Channel{ObjectMeta: metav1.ObjectMeta{Name: "tg"}}
+	c := fakes.Client(agent, older, ch)
+	got, _ := reconcileAgent(t, c)
+	if cond := condition(got, agentsv1alpha1.ConditionChannelsResolved); cond.Reason != agentsv1alpha1.ReasonChannelConflict {
+		t.Errorf("ChannelsResolved = %+v", cond)
+	}
+}
+
+// A harness Agent's backend is ready when its edge reports the harness its
+// Model logs in to ready.
+func TestAHarnessAgentWaitsForItsHarness(t *testing.T) {
+	agent := &agentsv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid"},
+		Spec: agentsv1alpha1.AgentSpec{DisplayName: "Coder", Runtime: agentsv1alpha1.AgentRuntime{
+			Type: agentsv1alpha1.RuntimeHarness,
+			Harness: &agentsv1alpha1.AgentHarnessRuntime{
+				EdgeRef:  agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+				ModelRef: agentsv1alpha1.LocalObjectReference{Name: "sonnet"},
+			},
+		}},
+		Status: agentsv1alpha1.AgentStatus{ServiceAccount: &agentsv1alpha1.ServiceAccountReference{Namespace: "default", Name: "sa"}},
+	}
+	provider := &aiv1alpha1.ModelProvider{ObjectMeta: metav1.ObjectMeta{Name: "claude"}, Spec: aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderClaudeCode}}
+	edge := func(ready bool) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": "box"},
+			"status": map[string]any{"harnesses": []any{
+				map[string]any{"name": "codex", "ready": true},
+				map[string]any{"name": "claude", "ready": ready},
+			}}}}
+		u.SetGroupVersionKind(LinuxServerGVK)
+		return u
+	}
+	for _, ready := range []bool{false, true} {
+		c := fakes.Client(agent.DeepCopy(), readyModel("sonnet", "claude"), provider.DeepCopy(), edge(ready))
+		got, _ := reconcileAgent(t, c)
+		cond := condition(got, agentsv1alpha1.ConditionBackendReady)
+		if ready && cond.Status != metav1.ConditionTrue {
+			t.Errorf("with claude ready, BackendReady = %+v", cond)
+		}
+		if !ready && (cond.Reason != agentsv1alpha1.ReasonHarnessNotReady || !strings.Contains(cond.Message, "claude")) {
+			t.Errorf("with claude not ready, BackendReady = %+v", cond)
+		}
+	}
+}

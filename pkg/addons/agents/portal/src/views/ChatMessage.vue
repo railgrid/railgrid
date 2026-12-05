@@ -1,0 +1,488 @@
+<script setup lang="ts">
+// One message of an agent conversation: v1's ChatMessage.vue on the v2
+// projection (chat/reducer.ts). The turn's work (commentary, tool calls,
+// approval decisions) is the progress disclosure above the answer; a pending
+// approval or question is answered inline unless the composer dock shows it.
+// A person's message shows the files it carried (v1's attachment receipts,
+// with a download). v1's page context, resource citations, inline MCP apps
+// and charts are gone: the v2 engine records none of them.
+import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue'
+import { Download } from 'lucide-vue-next'
+import AIAttachmentReceipts from '@portal/agentkit/AIAttachmentReceipts.vue'
+import AIConversationTurn from '@portal/agentkit/AIConversationTurn.vue'
+import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
+import AITimestamp from '@portal/agentkit/AITimestamp.vue'
+import AITranscriptActivity from '@portal/agentkit/AITranscriptActivity.vue'
+import AITurnProgress from '@portal/agentkit/AITurnProgress.vue'
+import type { AIActivityRow } from '@portal/agentkit/activity'
+import { aiTurnProgressLabel, formatAIWorkedDuration, type AITurnProgressStatus } from '@portal/agentkit/conversation'
+import { isValidTimestamp } from '@portal/agentkit/timestamp'
+import { useTurnWorkDuration } from '@portal/agentkit/turn-work-duration'
+import AgentApprovalCard from '../components/AgentApprovalCard.vue'
+import AgentQuestionCard from '../components/AgentQuestionCard.vue'
+import AgentToolDetails from '../components/AgentToolDetails.vue'
+import ApprovalDisclosure from '../components/ApprovalDisclosure.vue'
+import TechnicalDetails from '../components/TechnicalDetails.vue'
+import { runFailurePresentation, sanitizeTechnicalDiagnostic, type FailureRecoveryTarget, type RunFailurePhase } from '../failure-presentation'
+import { questionPresentation, skippedQuestionResponse } from '../question-presentation'
+import { toolCommand, toolCommandActivity, toolOutcome, toolOutcomeLabel } from '../toolExecution'
+import { fmtDuration, fmtTokens, fmtUSD, pendingIsQuestion, type ChatMessage, type ChatTraceBlock, type QuestionAnswers, type QuestionReply, type ToolCall } from '../types'
+import { attachCodeCopy, renderAssistantMarkdown, sanitizedMarkdown } from '../vue/chat'
+
+const props = withDefaults(defineProps<{
+  message: ChatMessage
+  authorLabel?: string
+  announce?: boolean
+  questionDocked?: boolean
+  approvalDocked?: boolean
+  approvalBusy?: 'approve' | 'deny' | 'answer'
+  /** The parent chooses one stable message per run for navigation metadata. */
+  showRunLink?: boolean
+  /** The receipts of the files this message carried that the viewer uploaded. */
+  attachmentReceipts?: AgentKitAttachmentReceipt[]
+  /** How many of its files someone else uploaded: only their uploader may read them. */
+  foreignAttachments?: number
+  loadAttachment?: (receipt: AgentKitAttachmentReceipt, signal: AbortSignal) => Promise<Blob>
+}>(), { announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined })
+const emit = defineEmits<{
+  approval: [detail: { inboxID: string; decision: 'approve' | 'deny' | 'answer'; response?: QuestionReply }]
+  'view-run': [runID: string]
+  recovery: [target: FailureRecoveryTarget]
+}>()
+
+const messageAuthor = computed(() => props.authorLabel || 'You')
+
+// download saves one attachment's bytes. They are handed to the browser as an
+// opaque download, never opened in a tab of this origin.
+const downloading = ref('')
+async function download(receipt: AgentKitAttachmentReceipt): Promise<void> {
+  if (!props.loadAttachment || downloading.value) return
+  downloading.value = receipt.id
+  try {
+    const blob = await props.loadAttachment(receipt, new AbortController().signal)
+    const url = URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }))
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = receipt.filename || 'attachment'
+    anchor.rel = 'noopener'
+    document.body.append(anchor)
+    anchor.click()
+    anchor.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
+  } catch (error) {
+    downloadError.value = `Could not download ${receipt.filename}: ${(error as Error).message}`
+  } finally {
+    downloading.value = ''
+  }
+}
+const downloadError = ref('')
+
+// A reply to several questions at once is sent as JSON keyed by question id.
+function parsedAnswers(content: string): QuestionAnswers | null {
+  if (!content.startsWith('{')) return null
+  try {
+    const value = JSON.parse(content) as unknown
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+    return Object.values(value).every(v => v === null || typeof v === 'string') ? value as QuestionAnswers : null
+  } catch {
+    return null
+  }
+}
+
+const questionReplies = computed(() => {
+  const { questionPrompt, content } = props.message
+  const answers = parsedAnswers(content)
+  if (answers) {
+    return Object.entries(answers).map(([id, answer]) => ({ id, prompt: id, answer: answer === skippedQuestionResponse ? null : answer }))
+  }
+  return [{
+    id: props.message.id,
+    prompt: questionPresentation(questionPrompt).prompt,
+    answer: content === skippedQuestionResponse ? null : content,
+  }]
+})
+const skippedReplies = computed(() => questionReplies.value.filter(reply => reply.answer === null).length)
+const userText = computed(() => props.message.role === 'user' ? props.message.content : '')
+const userHasBubbleContent = computed(() => Boolean(userText.value.trim()))
+
+const root = ref<HTMLElement | null>(null)
+const expanded = ref(new Set<string>())
+const progressChoice = ref<boolean>()
+const progressExpanded = computed(() => progressChoice.value ?? (progressIsActive(progressStatus.value) || stoppedTurn.value))
+const assistantHTML = computed(() => props.message.role === 'assistant' ? renderAssistantMarkdown(props.message.content) : '')
+
+// An interrupted turn is a neutral outcome: someone stopped it.
+const stoppedTurn = computed(() => props.message.role === 'assistant' && props.message.progress?.status === 'interrupted' && !props.message.error)
+const stoppedLabel = computed(() => props.message.progress?.stoppedByViewer ? 'You stopped this turn' : 'Turn stopped')
+watch(stoppedTurn, (stopped) => {
+  if (stopped && progressChoice.value === undefined) progressChoice.value = true
+})
+const messageCreatedAt = computed(() => {
+  if (stoppedTurn.value) return null
+  const { role, progress, streaming, createdAt } = props.message
+  if (role === 'assistant' && (progress ? progressIsActive(progress.status) : streaming)) return null
+  return createdAt || null
+})
+const messageCopyText = computed(() => {
+  const { role, content, streaming, progress } = props.message
+  if (role === 'user') return userText.value
+  // Streamed text can still become commentary when the model calls a tool.
+  if (streaming || (progress && progress.status !== 'completed')) return ''
+  return content
+})
+const progressVisible = computed(() => {
+  const progress = props.message.progress
+  if (props.message.role !== 'assistant') return false
+  if (stoppedTurn.value || failurePhase.value) return true
+  if (!progress) return fallbackTools.value.length > 0
+  return progressIsActive(progress.status) || traceBlocks.value.length > 0
+})
+const progressStatus = computed<AITurnProgressStatus>(() =>
+  props.message.progress?.status || failurePhase.value || (fallbackTools.value.some(tool => tool.pending) ? 'running' : 'completed'),
+)
+const failurePhase = computed<RunFailurePhase | undefined>(() => {
+  if (props.message.role !== 'assistant') return undefined
+  const status = props.message.progress?.status
+  if (status === 'interrupted') return stoppedTurn.value ? undefined : 'interrupted'
+  if (status === 'aborted') return 'aborted'
+  if (status === 'failed') return 'failed'
+  if (status === 'completed') return undefined
+  if (props.message.error && status !== 'stopping') return 'failed'
+  return undefined
+})
+const failureDiagnostic = computed(() => sanitizeTechnicalDiagnostic(props.message.error))
+const failurePresentation = computed(() =>
+  failurePhase.value ? runFailurePresentation(failurePhase.value, failureDiagnostic.value) : undefined,
+)
+const progressTrace = computed(() => props.message.progress?.trace || [])
+const fallbackTools = computed(() => {
+  if (props.message.role !== 'assistant' || props.message.progress) return []
+  return props.message.tools
+})
+const workDuration = useTurnWorkDuration(() => {
+  const message = props.message
+  if (message.role !== 'assistant') return undefined
+  return { id: message.id, status: progressStatus.value, measuredMs: message.progress?.durationMS }
+})
+const progressDuration = computed(() => workDuration.value === undefined ? undefined : formatAIWorkedDuration(workDuration.value))
+const progressLabel = computed(() => {
+  const failure = failurePresentation.value
+  if (!failure) return stoppedTurn.value ? stoppedLabel.value : undefined
+  if (traceBlocks.value.length && progressDuration.value && !progressIsActive(progressStatus.value)) {
+    return `${failure.title} · ${aiTurnProgressLabel(progressStatus.value, progressDuration.value)}`
+  }
+  return failure.title
+})
+function progressIsActive(status: AITurnProgressStatus): boolean {
+  return status === 'pending' || status === 'running' || status === 'waiting' || status === 'stopping'
+}
+
+let mounted = false
+
+function toggle(id: string): void {
+  const next = new Set(expanded.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  expanded.value = next
+}
+
+type TracePresentation =
+  | { kind: 'commentary'; id: string; content: string }
+  | { kind: 'tools'; id: string; tools: ToolCall[] }
+  | Extract<ChatTraceBlock, { kind: 'permission' }>
+
+const traceBlocks = computed<TracePresentation[]>(() => {
+  const result: TracePresentation[] = []
+  for (const block of progressTrace.value) {
+    if (block.kind === 'commentary') {
+      if (block.content.trim()) result.push({ kind: 'commentary', id: block.id, content: block.content })
+      continue
+    }
+    if (block.kind === 'permission') {
+      result.push(block)
+      continue
+    }
+    const previous = result[result.length - 1]
+    if (previous?.kind === 'tools') {
+      previous.tools.push(block.tool)
+    } else {
+      result.push({ kind: 'tools', id: `tools-${block.id}`, tools: [block.tool] })
+    }
+  }
+  return result
+})
+
+const fallbackActivity = computed<Extract<TracePresentation, { kind: 'tools' }>>(() => ({
+  kind: 'tools',
+  id: 'unclassified-tools',
+  tools: [...fallbackTools.value],
+}))
+
+function actionStatus(tool: ToolCall): string {
+  if (tool.pending) return props.message.progress?.status === 'waiting' ? 'waiting' : 'running'
+  if (tool.error) return 'failed'
+  return 'succeeded'
+}
+
+function actionStatusLabel(status: string): string {
+  switch (status) {
+    case 'waiting': return 'Waiting for approval'
+    case 'running': return 'Running'
+    case 'failed': return 'Failed'
+    default: return 'Completed'
+  }
+}
+
+function actionOutcome(tool: ToolCall): string {
+  return tool.durationMS ? `Elapsed ${fmtDuration(tool.durationMS)}` : ''
+}
+
+type AgentToolIconKey = 'inspect' | 'edit' | 'run' | 'commit' | 'clarify' | 'other'
+
+function formatToolLabel(name: string): string {
+  const label = name.trim().replace(/[_:./-]+/g, ' ').replace(/\s+/g, ' ')
+  if (!label) return 'Tool'
+  return `${label.charAt(0).toUpperCase()}${label.slice(1)}`
+}
+
+function toolIconKey(name: string): AgentToolIconKey {
+  const normalized = name.trim().toLowerCase()
+  // Memory tools are provider-neutral operations: keep the neutral icon.
+  if (!normalized || /^memory(?:[_:./-]|$)/.test(normalized)) return 'other'
+  if (/(^|[_:./-])(inspect|search|query|read|get|list|fetch)(?:$|[_:./-])/.test(normalized)) return 'inspect'
+  if (/(^|[_:./-])(edit|write|update|patch)(?:$|[_:./-])/.test(normalized)) return 'edit'
+  if (/(^|[_:./-])(run|exec|execute|command|shell)(?:$|[_:./-])/.test(normalized)) return 'run'
+  if (/(^|[_:./-])commit(?:$|[_:./-])/.test(normalized)) return 'commit'
+  if (/(^|[_:./-])(clarify|ask|approval)(?:$|[_:./-])/.test(normalized)) return 'clarify'
+  return 'other'
+}
+
+const toolsByID = computed(() => {
+  const result = new Map<string, ToolCall>()
+  for (const block of progressTrace.value) {
+    if (block.kind === 'tool') result.set(block.tool.id, block.tool)
+  }
+  for (const tool of fallbackTools.value) result.set(tool.id, tool)
+  return result
+})
+
+function displayTool(tool: ToolCall): ToolCall {
+  if (tool.pending && ['failed', 'interrupted', 'completed', 'aborted'].includes(props.message.progress?.status || '')) {
+    return { ...tool, pending: false, outcomeUnknown: true }
+  }
+  return tool
+}
+
+function activityRowsFor(block: Extract<TracePresentation, { kind: 'tools' }>): AIActivityRow[] {
+  return block.tools.map(recorded => {
+    const tool = displayTool(recorded)
+    const outcome = toolOutcome(tool)
+    const label = toolOutcomeLabel(outcome)
+    const needsReview = outcome?.kind === 'unknown'
+    const command = toolCommand(tool)
+    const status = actionStatus(tool)
+    const statusLabel = actionStatusLabel(status)
+    const activity = command ? toolCommandActivity(command, outcome ? 'succeeded' : status, statusLabel) : undefined
+    return {
+      id: tool.id,
+      title: outcome?.kind === 'unknown' && command ? command : activity?.title ?? formatToolLabel(tool.name),
+      category: activity?.category,
+      iconKey: activity?.iconKey || toolIconKey(tool.name),
+      status: outcome ? (outcome.kind === 'unknown' ? 'unknown' : 'succeeded') : status,
+      statusLabel: label || statusLabel,
+      outcome: label || (command ? '' : actionOutcome(tool)),
+      busy: !outcome && status === 'running',
+      attention: needsReview,
+      needsReview,
+      exitCode: outcome?.exitCode,
+      error: !outcome && !!tool.error,
+      expandable: Boolean(outcome || tool.args || tool.result || tool.error),
+      detailsId: `agents-action-details-${tool.id}`,
+    }
+  })
+}
+
+function activityPanelID(message: ChatMessage, blockID: string): string {
+  return `agents-activity-${message.id}-${blockID}`
+}
+
+function wireCopyActions(): void {
+  void nextTick(() => {
+    if (mounted && root.value) attachCodeCopy(root.value)
+  })
+}
+
+onMounted(() => {
+  mounted = true
+  wireCopyActions()
+})
+onUpdated(wireCopyActions)
+onBeforeUnmount(() => { mounted = false })
+</script>
+
+<template>
+  <div
+    ref="root"
+    class="agents-msg"
+    :data-message-id="message.id"
+    :class="message.role"
+    :aria-live="announce && !stoppedTurn ? 'polite' : undefined"
+    :aria-atomic="announce ? 'false' : undefined"
+  >
+    <AIConversationTurn
+      class="agents-ai-message"
+      :id="message.id"
+      :role="message.role"
+      :copy-text="messageCopyText"
+      :bubble="message.role === 'user' && userHasBubbleContent && message.questionPrompt === undefined"
+      :aria-label="message.role === 'user' ? `Message from ${messageAuthor}` : 'Assistant message'"
+    >
+      <template v-if="message.role === 'user' && (attachmentReceipts.length || foreignAttachments)" #before>
+        <div class="agents-message-attachments">
+          <AIAttachmentReceipts :attachments="attachmentReceipts" :load-attachment="loadAttachment" />
+          <div v-if="attachmentReceipts.length && loadAttachment" class="agents-message-attachment-actions" role="group" aria-label="Download attachments">
+            <button
+              v-for="receipt in attachmentReceipts"
+              :key="receipt.id"
+              type="button"
+              class="k-ai-message-metadata__button agents-message-attachment-download"
+              :disabled="!!downloading"
+              :aria-busy="downloading === receipt.id || undefined"
+              :aria-label="`Download ${receipt.filename}`"
+              :title="`Download ${receipt.filename}`"
+              @click="download(receipt)"
+            ><Download :size="12" :stroke-width="1.75" aria-hidden="true" /> {{ receipt.filename }}</button>
+          </div>
+          <p v-if="foreignAttachments" class="k-ai-message-metadata agents-message-attachment-note">{{ foreignAttachments === 1 ? 'A file was attached' : `${foreignAttachments} files were attached` }}; only the person who attached {{ foreignAttachments === 1 ? 'it' : 'them' }} can open {{ foreignAttachments === 1 ? 'it' : 'them' }}.</p>
+          <p v-if="downloadError" class="k-ai-message-metadata agents-message-attachment-note" role="alert">{{ downloadError }}</p>
+        </div>
+      </template>
+      <template v-if="progressVisible" #progress>
+        <span v-if="failurePresentation" class="sr-only" :role="failurePhase === 'failed' ? 'alert' : 'status'">{{ failurePresentation.title }}</span>
+        <AITurnProgress
+          class="k-ai-turn-progress--divided"
+          :turn-id="message.id"
+          :status="progressStatus"
+          :duration="progressDuration"
+          :label="progressLabel"
+          :announce="stoppedTurn || (!announce && progressStatus === 'stopping')"
+          :expanded="progressExpanded"
+          @toggle="progressChoice = $event"
+        >
+          <template v-if="message.runID && showRunLink && progressIsActive(progressStatus)" #actions>
+            <div class="agents-progress-actions" role="group" aria-label="Run controls">
+              <button class="k-ai-message-metadata__button k-ai-message-hover-action agents-message-run-link" type="button" @click="emit('view-run', message.runID!)">View run</button>
+            </div>
+          </template>
+          <template #details>
+            <div v-if="failurePresentation" class="agents-turn-failure">
+              <p>{{ failurePresentation.summary }}</p>
+              <button
+                v-if="failurePresentation.recovery"
+                class="k-btn k-btn--ghost agents-run-state__recovery"
+                type="button"
+                @click="emit('recovery', failurePresentation.recovery.target)"
+              >
+                {{ failurePresentation.recovery.label }}
+              </button>
+              <TechnicalDetails :diagnostic="failureDiagnostic" compact copyable />
+            </div>
+            <template v-for="block in traceBlocks" :key="block.id">
+              <div
+                v-if="block.kind === 'commentary'"
+                class="agents-body agents-trace-commentary k-ai-prose"
+                v-html="sanitizedMarkdown(block.content)"
+              ></div>
+              <details v-else-if="block.kind === 'permission'" class="agents-approval-done">
+                <summary>{{ block.decision === 'approved' ? 'Permission approved' : 'Permission denied' }}</summary>
+                <ApprovalDisclosure :tool="block.tool" :args="block.args" details-only />
+              </details>
+              <AITranscriptActivity
+                v-else
+                :panel-id="activityPanelID(message, block.id)"
+                :rows="activityRowsFor(block)"
+                :expanded-row-keys="[...expanded]"
+                @toggle-row="toggle"
+              >
+                <template #details="{ row }">
+                  <template v-for="tool in [toolsByID.get(row.id)]" :key="row.id">
+                    <AgentToolDetails v-if="tool" :tool="displayTool(tool)" />
+                  </template>
+                </template>
+              </AITranscriptActivity>
+            </template>
+
+            <AITranscriptActivity
+              v-if="fallbackTools.length"
+              :panel-id="activityPanelID(message, fallbackActivity.id)"
+              :rows="activityRowsFor(fallbackActivity)"
+              :expanded-row-keys="[...expanded]"
+              @toggle-row="toggle"
+            >
+              <template #details="{ row }">
+                <template v-for="tool in [toolsByID.get(row.id)]" :key="row.id">
+                  <AgentToolDetails v-if="tool" :tool="displayTool(tool)" />
+                </template>
+              </template>
+            </AITranscriptActivity>
+          </template>
+        </AITurnProgress>
+      </template>
+
+      <div
+        v-if="message.role === 'assistant' && assistantHTML"
+        class="agents-body k-ai-prose"
+        v-html="assistantHTML"
+      ></div>
+      <div v-else-if="message.role === 'user' && message.questionPrompt !== undefined" class="agents-user-content">
+        <component :is="questionReplies.length > 1 ? 'details' : 'div'" class="agents-question-history">
+          <summary v-if="questionReplies.length > 1">Asked {{ questionReplies.length }} questions · {{ questionReplies.length - skippedReplies }} answered<span v-if="skippedReplies">, {{ skippedReplies }} skipped</span></summary>
+          <dl class="agents-question-replies">
+            <div v-for="reply in questionReplies" :key="reply.id">
+              <dt class="agents-answer-context">{{ reply.prompt }}</dt>
+              <dd class="agents-body">{{ reply.answer ?? 'Skipped this question' }}</dd>
+            </div>
+          </dl>
+        </component>
+      </div>
+      <div v-else-if="message.role === 'user' && userHasBubbleContent" class="agents-user-content">
+        <div class="agents-body">{{ userText }}</div>
+      </div>
+
+      <template v-if="message.approval" #interrupt>
+        <AgentQuestionCard
+          v-if="message.approval && !questionDocked && pendingIsQuestion(message.approval)"
+          :data-chat-interrupt="message.approval.inboxID"
+          :question-id="message.approval.inboxID"
+          :prompt="message.approval.question"
+          :questions="message.approval.questions"
+          :busy="approvalBusy === 'answer'"
+          :disabled="!!approvalBusy"
+          :resolved="message.approval.resolved === 'answer' ? 'answered' : message.approval.resolved ? 'dismissed' : undefined"
+          @answer="response => emit('approval', { inboxID: message.approval!.inboxID, decision: 'answer', response })"
+        />
+
+        <AgentApprovalCard
+          v-else-if="message.approval && !approvalDocked && !message.approval.resolved && !pendingIsQuestion(message.approval)"
+          :data-chat-interrupt="message.approval.inboxID"
+          :tool="message.approval.tool"
+          :args="message.approval.args"
+          :busy="approvalBusy === 'approve' || approvalBusy === 'deny' ? approvalBusy : undefined"
+          :disabled="!!approvalBusy"
+          @decide="decision => emit('approval', { inboxID: message.approval!.inboxID, decision })"
+        />
+      </template>
+
+      <template v-if="message.role === 'user' || (message.runID && showRunLink) || message.usage || isValidTimestamp(messageCreatedAt)" #after>
+        <div v-if="message.runID && showRunLink && !(progressVisible && progressIsActive(progressStatus))" class="k-ai-message-metadata agents-message-footer">
+          <button :id="`agents-view-run-${message.id}`" class="k-ai-message-metadata__button k-ai-message-hover-action agents-message-run-link" type="button" @click="emit('view-run', message.runID!)">View run</button>
+        </div>
+        <div v-if="message.usage" class="k-ai-message-metadata k-ai-message-hover-action agents-turn-usage">
+          {{ fmtTokens(message.usage.inputTokens) }} in · {{ fmtTokens(message.usage.outputTokens) }} out · {{ fmtUSD(message.usage.usdMicros) }}
+        </div>
+        <span v-if="message.role === 'user'" class="k-ai-message-metadata k-ai-message-author">{{ message.steer ? `${messageAuthor} · sent while working` : messageAuthor }}</span>
+        <AITimestamp v-if="isValidTimestamp(messageCreatedAt)" :value="messageCreatedAt" />
+      </template>
+    </AIConversationTurn>
+  </div>
+</template>

@@ -1,0 +1,141 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package ai
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+
+	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
+	aischeme "github.com/railgrid/railgrid/pkg/addons/ai/scheme"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
+)
+
+type oneWorkspace struct{ client dynamic.Interface }
+
+func (w oneWorkspace) For(context.Context, string) (dynamic.Interface, error) { return w.client, nil }
+
+func call(t *testing.T, s *Server, method, name, body string) (int, envelope) {
+	t.Helper()
+	r := httptest.NewRequest(method, "/clusters/ws/apis/ai.railgrid.ai/v1alpha1/modelproviders/"+name+"/test", strings.NewReader(body))
+	r = r.WithContext(virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{
+		Cluster: "ws", Group: aiv1alpha1.GroupName, Version: aiv1alpha1.Version, Resource: "modelproviders", Name: name, Verb: "test", KubeVerb: "create",
+	}))
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	var env envelope
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatalf("%s %s answered %d with %q, not an envelope", method, name, w.Code, w.Body.String())
+	}
+	return w.Code, env
+}
+
+func TestDraft(t *testing.T) {
+	var got struct {
+		spec       aiv1alpha1.ModelProviderSpec
+		credential string
+	}
+	s := New(Options{Probe: func(_ context.Context, spec aiv1alpha1.ModelProviderSpec, credential string) ([]string, error) {
+		got.spec, got.credential = spec, credential
+		if credential == "sk-bad" {
+			return nil, errors.New("GET http://gw/v1/models answered 401 Unauthorized; check the key")
+		}
+		return []string{"m1"}, nil
+	}})
+
+	code, env := call(t, s, http.MethodPost, "not-saved-yet", `{"input":{"type":"openai-compatible","baseURL":"http://gw/v1","apiKey":"sk-1"}}`)
+	var result TestResult
+	_ = json.Unmarshal(env.Result, &result)
+	if code != http.StatusOK || !slices.Equal(result.Models, []string{"m1"}) || got.credential != "sk-1" || got.spec.Endpoint() != "http://gw/v1" {
+		t.Fatalf("draft: %d %+v, probed %+v", code, env, got)
+	}
+	if strings.Contains(string(env.Result), "sk-1") {
+		t.Fatalf("the result carries the key: %s", env.Result)
+	}
+
+	code, env = call(t, s, http.MethodPost, "x", `{"input":{"type":"openai","apiKey":"sk-bad"}}`)
+	if code != http.StatusBadGateway || env.Error == nil || env.Error.Code != "probe_failed" || !strings.Contains(env.Error.Message, "401") {
+		t.Fatalf("refused key: %d %+v", code, env.Error)
+	}
+
+	for body, want := range map[string]string{
+		`{"input":{"type":"openai-compatible","apiKey":"k"}}`:                     "needs baseURL",
+		`{"input":{"type":"codex","apiKey":"not json"}}`:                          "not a codex credential",
+		`{"input":{"type":"claude-code","secretKey":"password","apiKey":"k"}}`:    "oauthToken or an apiKey",
+		`{"input":{"type":"bedrock","apiKey":"k"}}`:                               "not a provider type",
+		`{"input":{"type":"openai","baseURL":"file:///etc/passwd","apiKey":"k"}}`: "http(s)",
+		`{"input":{"type":"openai"}}`:                                             "needs apiKey",
+		`{"input":{},"extra":1}`:                                                  "only type",
+	} {
+		code, env := call(t, s, http.MethodPost, "x", body)
+		if code != http.StatusBadRequest || env.Error == nil || !strings.Contains(env.Error.Message, want) {
+			t.Errorf("%s: %d %+v, want 400 saying %q", body, code, env.Error, want)
+		}
+	}
+
+	if code, _ := call(t, s, http.MethodGet, "x", ""); code != http.StatusMethodNotAllowed {
+		t.Errorf("GET answered %d, want 405", code)
+	}
+}
+
+func TestSaved(t *testing.T) {
+	scheme := aischeme.NewScheme()
+	client := dynamicfake.NewSimpleDynamicClient(scheme,
+		&aiv1alpha1.ModelProvider{
+			TypeMeta:   metav1.TypeMeta{APIVersion: aiv1alpha1.SchemeGroupVersion.String(), Kind: "ModelProvider"},
+			ObjectMeta: metav1.ObjectMeta{Name: "anthropic"},
+			Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderAnthropic, SecretRef: aiv1alpha1.SecretKeyRef{Name: "anthropic-key"}},
+		},
+		&aiv1alpha1.ModelProvider{
+			TypeMeta:   metav1.TypeMeta{APIVersion: aiv1alpha1.SchemeGroupVersion.String(), Kind: "ModelProvider"},
+			ObjectMeta: metav1.ObjectMeta{Name: "keyless"},
+			Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderOpenAI, SecretRef: aiv1alpha1.SecretKeyRef{Name: "missing"}},
+		},
+		&corev1.Secret{
+			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "anthropic-key"},
+			Data:       map[string][]byte{"apiKey": []byte("sk-ant")},
+		},
+	)
+	var probed string
+	s := New(Options{Workspaces: oneWorkspace{client}, Probe: func(_ context.Context, spec aiv1alpha1.ModelProviderSpec, credential string) ([]string, error) {
+		probed = string(spec.Type) + " " + spec.Endpoint() + " " + credential
+		return []string{"claude-opus-4"}, nil
+	}})
+
+	code, env := call(t, s, http.MethodPost, "anthropic", `{"input":{}}`)
+	if code != http.StatusOK || probed != "anthropic https://api.anthropic.com/v1 sk-ant" {
+		t.Fatalf("saved: %d %+v, probed %q", code, env, probed)
+	}
+	if code, env := call(t, s, http.MethodPost, "nothing", `{}`); code != http.StatusNotFound || env.Error.Code != "not_found" {
+		t.Fatalf("absent provider: %d %+v", code, env.Error)
+	}
+	if code, env := call(t, s, http.MethodPost, "keyless", `{"input":null}`); code != http.StatusUnprocessableEntity || !strings.Contains(env.Error.Message, "railgrid.ai/owner=ai") {
+		t.Fatalf("keyless provider: %d %+v", code, env.Error)
+	}
+}

@@ -310,3 +310,39 @@ func TestBindAndUnbind(t *testing.T) {
 	wantCode(t, remove(as("lead", "o1:team"), bindings, widgets), http.StatusNotFound)
 	equal(t, "the catalog once unbound", catalogOf(t, e, "dev", "o1:team"), []string{"Widgets"})
 }
+
+// An add-on that requires another is bound only next to it, and the one it
+// requires stays bound while it is.
+func TestRequiredAddons(t *testing.T) {
+	e := newEnv(t)
+	people(e)
+	bindings := e.mgr.addonBindings()
+	e.kcp.coreAddon("code")
+	e.kcp.publish("", "code", "code.example")
+	gadgets := e.request("lead", "o1", "Gadgets")
+	e.kcp.publish("o1", gadgets, "gadgets")
+	e.kcp.addons["o1/"+gadgets].Spec.Requires = []extensionsv1alpha1.AddonRequirement{{Name: "code"}}
+	bind := func(addon string) error {
+		_, err := bindings.Create(as("lead", "o1:team"), &extensionsv1alpha1.AddonBinding{ObjectMeta: metav1.ObjectMeta{Name: addon}}, nil, nil)
+		return err
+	}
+
+	err := bind(gadgets)
+	wantCode(t, err, http.StatusConflict)
+	if !strings.Contains(err.Error(), "Gadgets requires code; bind that first") {
+		t.Fatalf("the refusal says %q", err)
+	}
+	if len(e.kcp.bindings["o1/team"]) != 0 {
+		t.Fatalf("a refused bind wrote a binding: %v", e.kcp.bindings["o1/team"])
+	}
+	wantCode(t, bind("code"), 0)
+	wantCode(t, bind(gadgets), 0)
+
+	err = remove(as("lead", "o1:team"), bindings, "code")
+	wantCode(t, err, http.StatusConflict)
+	if !strings.Contains(err.Error(), "Gadgets requires it; unbind that first") {
+		t.Fatalf("the refusal says %q", err)
+	}
+	wantCode(t, remove(as("lead", "o1:team"), bindings, gadgets), 0)
+	wantCode(t, remove(as("lead", "o1:team"), bindings, "code"), 0)
+}

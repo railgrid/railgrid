@@ -1,0 +1,31 @@
+# The apps add-on, whole: how a workspace's catalog shows it, what binding it
+# brings, and what it builds on. `init` applies this spec to the Addon of the
+# add-on's workspace on every run, so this file is where to change it. The
+# name is the add-on's, and its workspace's: the hub makes the workspace and
+# an empty Addon of this name for a core add-on (--core-addons=apps).
+apiVersion: extensions.railgrid.ai/v1alpha1
+kind: Addon
+metadata:
+  name: apps
+spec:
+  displayName: App Studio
+  description: >-
+    Build applications with an AI assistant: projects from a template, their
+    source in a repository, a development sandbox with a live preview, and
+    releases to production.
+  # An SVG, inline: a catalog never fetches an image from an address an
+  # add-on chose.
+  logo: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjOGI2YmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0Ij4KICA8cmVjdCB4PSIzIiB5PSIzIiB3aWR0aD0iMTgiIGhlaWdodD0iMTgiIHJ4PSIzIiAvPgogIDxwYXRoIGQ9Ik0zIDloMTgiIC8+CiAgPHBhdGggZD0iTTggMTRsMiAyLTIgMiIgLz4KICA8cGF0aCBkPSJNMTMgMThoMyIgLz4KPC9zdmc+Cg==
+  export:
+    name: apps.providers.railgrid.ai
+  # The add-ons a Project runs on: a workspace binds apps only where these
+  # are bound, and init binds them in the add-on's own workspace to learn the
+  # identity of each export its claims name (assets/kcp/apiexport.yaml).
+  requires:
+  - name: ai
+  - name: infrastructure
+  - name: code
+  # The pages: the export's "ui" resource, in this API (portal/).
+  ui:
+    group: apps.ai.railgrid.ai
+    version: v1alpha1

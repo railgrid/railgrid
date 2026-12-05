@@ -31,6 +31,18 @@ local_resource(
     labels = ['railgrid'],
 )
 
+# Postgres for the AI add-on's assistant store; its data is in .kcp/postgres.
+# The probe goes over TCP: during first-start initialization Postgres runs a
+# temporary server on the Unix socket only.
+local_resource(
+    'postgres',
+    serve_cmd = 'make run-postgres',
+    readiness_probe = probe(period_secs = 2, exec = exec_action(
+        ['docker', 'exec', 'railgrid-postgres', 'pg_isready', '-h', '127.0.0.1', '-U', 'railgrid', '-d', 'railgrid'])),
+    allow_parallel = True,
+    labels = ['railgrid'],
+)
+
 local_resource(
     'portal',
     serve_cmd = 'make dev-portal',
@@ -111,6 +123,31 @@ ADDONS = {
         ]),
         'resource_deps': [] if no_kro else ['kro'],
     },
+    'ai': {
+        'deps': ['pkg/addons/ai', 'pkg/addons/sdk', 'portal/src/portalkit', 'portal/src/addons'],
+        'ignore': ['pkg/addons/ai/portal/dist', 'pkg/addons/ai/portal/node_modules'],
+        'readyz': 'http://localhost:8085/readyz',
+    },
+    # App Studio. It requires ai, infrastructure and code: its init binds
+    # them in its own workspace, so theirs runs first, and its server calls
+    # their verbs.
+    'apps': {
+        'deps': ['pkg/addons/apps', 'pkg/addons/sdk', 'pkg/addons/ai/assistant', 'pkg/addons/ai/resolve', 'portal/src/portalkit', 'portal/src/agentkit', 'portal/src/addons'],
+        'ignore': ['pkg/addons/apps/portal/dist', 'pkg/addons/apps/portal/node_modules'],
+        'readyz': 'http://localhost:8087/readyz',
+        'requires': ['ai', 'infrastructure', 'code'],
+        'resource_deps': ['postgres'],
+    },
+    # Agents. It requires ai and edges, and keeps its turns and records in
+    # the dev Postgres. Its public listener (webhooks, chat services) is on
+    # localhost:8093.
+    'agents': {
+        'deps': ['pkg/addons/agents', 'pkg/addons/sdk', 'pkg/addons/ai/assistant', 'portal/src/portalkit', 'portal/src/agentkit', 'portal/src/addons'],
+        'ignore': ['pkg/addons/agents/portal/dist', 'pkg/addons/agents/portal/node_modules'],
+        'readyz': 'http://localhost:8089/readyz',
+        'requires': ['ai', 'edges'],
+        'resource_deps': ['postgres'],
+    },
 }
 
 addons = [a for a in cfg.get('addons', ADDONS.keys()) if a]
@@ -143,10 +180,13 @@ for name in addons:
     if name not in ADDONS:
         fail('unknown add-on %s, have: %s' % (name, ', '.join(ADDONS.keys())))
     addon = ADDONS[name]
+    # The add-ons it requires (Addon spec.requires): their init before its
+    # own, their servers before its server.
+    requires = [r for r in addon.get('requires', []) if r in addons]
     local_resource(
         name + '-init',
         cmd = 'make %s-dev-init' % name,
-        resource_deps = ['hub'],
+        resource_deps = ['hub'] + [r + '-init' for r in requires],
         allow_parallel = True,
         labels = ['addons'],
     )
@@ -155,7 +195,7 @@ for name in addons:
         serve_cmd = ('make run-%s %s' % (name, addon.get('args', ''))).strip(),
         deps = addon['deps'],
         ignore = addon.get('ignore', []),
-        resource_deps = [name + '-init'] + addon.get('resource_deps', []),
+        resource_deps = [name + '-init'] + addon.get('resource_deps', []) + requires,
         readiness_probe = ready(addon['readyz']),
         allow_parallel = True,
         labels = ['addons'],

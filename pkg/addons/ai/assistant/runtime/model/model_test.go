@@ -1,0 +1,445 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	llm "github.com/railgrid/railgrid/pkg/addons/ai/assistant/model"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
+	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
+)
+
+// scripted is a model that answers each request with the next step.
+type scripted struct {
+	mu     sync.Mutex
+	steps  []func(llm.Request) (llm.Response, error)
+	reqs   []llm.Request
+	window int64
+}
+
+func (s *scripted) Stream(_ context.Context, req llm.Request, on func(llm.Delta)) (llm.Response, error) {
+	s.mu.Lock()
+	req.Messages = append([]runtime.Message(nil), req.Messages...)
+	s.reqs = append(s.reqs, req)
+	if len(s.steps) == 0 {
+		s.mu.Unlock()
+		return llm.Response{}, errors.New("script exhausted")
+	}
+	step := s.steps[0]
+	s.steps = s.steps[1:]
+	s.mu.Unlock()
+	resp, err := step(req)
+	if err == nil && resp.Content != "" && on != nil {
+		on(llm.Delta{Text: resp.Content})
+	}
+	resp.Usage = assistant.Usage{InputTokens: 10, OutputTokens: 1, Completeness: assistant.UsageComplete, CostBasis: assistant.CostCatalogEstimate}
+	return resp, err
+}
+
+func (s *scripted) ContextWindow() int64 { return s.window }
+
+func say(text string) func(llm.Request) (llm.Response, error) {
+	return func(llm.Request) (llm.Response, error) { return llm.Response{Content: text}, nil }
+}
+
+func calls(cs ...runtime.ToolCall) func(llm.Request) (llm.Response, error) {
+	return func(llm.Request) (llm.Response, error) { return llm.Response{ToolCalls: cs}, nil }
+}
+
+// sink records what a turn reported.
+type sink struct {
+	mu          sync.Mutex
+	text        strings.Builder
+	messages    []runtime.AssistantMessage
+	started     []string
+	ended       []runtime.ToolResult
+	checkpoints []json.RawMessage
+	compacted   []string
+	steering    []runtime.Message
+	failToolEnd string
+	abort       error
+}
+
+func (s *sink) Delta(text string) { s.mu.Lock(); s.text.WriteString(text); s.mu.Unlock() }
+func (s *sink) Reasoning(string)  {}
+func (s *sink) lastCheckpoint() json.RawMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.checkpoints[len(s.checkpoints)-1]
+}
+func (s *sink) AssistantMessage(_ context.Context, m runtime.AssistantMessage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.messages = append(s.messages, m)
+	return nil
+}
+func (s *sink) Compacted(_ context.Context, summary string, _ []string) error {
+	s.compacted = append(s.compacted, summary)
+	return nil
+}
+func (s *sink) ToolStart(_ context.Context, call runtime.ToolCall) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.started = append(s.started, call.ID)
+	return nil
+}
+func (s *sink) ToolEnd(_ context.Context, r runtime.ToolResult) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r.Call.ID == s.failToolEnd {
+		return errors.New("the worker died")
+	}
+	s.ended = append(s.ended, r)
+	return nil
+}
+func (s *sink) Checkpoint(_ context.Context, state json.RawMessage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.checkpoints = append(s.checkpoints, state)
+	return nil
+}
+func (s *sink) SessionState(context.Context, json.RawMessage) error { return nil }
+func (s *sink) DrainSteering(context.Context) ([]runtime.Message, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.steering
+	s.steering = nil
+	return out, nil
+}
+func (s *sink) Aborted(context.Context) error { return s.abort }
+
+func newRuntime(model *scripted) *Runtime {
+	return New(Options{NewClient: func([]resolve.Settings) (Client, error) { return model, nil }})
+}
+
+// ledgered assembles tools with a ledger in a fresh memory store, the way
+// the engine does for a turn.
+func ledgered(t *testing.T, ts ...tools.Tool) []tools.Tool {
+	t.Helper()
+	ctx := context.Background()
+	s := memory.New()
+	scope := assistant.Scope{Cluster: "c", OwnerKind: "Agent", Owner: "a", OwnerUID: "u"}
+	sess, err := s.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, _, err := s.CreateTurn(ctx, assistant.Turn{Cluster: "c", SessionID: sess.ID, Actor: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assembled, err := tools.Assemble(ts, tools.Assembly{Ledger: &tools.Ledger{Store: s, Cluster: "c", TurnID: turn.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return assembled
+}
+
+func tool(name string, effect assistant.ToolEffect, approval tools.Approval, runs *atomic.Int32, exec func(json.RawMessage) (string, error)) tools.Tool {
+	return tools.Tool{Name: name, Effect: effect, Approval: approval, Exec: func(_ context.Context, args json.RawMessage) (string, error) {
+		runs.Add(1)
+		if exec != nil {
+			return exec(args)
+		}
+		return name + " ok", nil
+	}}
+}
+
+func input(ts []tools.Tool) runtime.Input {
+	return runtime.Input{
+		System:   []string{"you help"},
+		Messages: []runtime.Message{{Role: runtime.RoleUser, Content: "do it"}},
+		Tools:    ts,
+	}
+}
+
+var turn = runtime.Turn{TurnID: "t1"}
+
+func TestToolRoundsRunReadsInParallel(t *testing.T) {
+	var runs atomic.Int32
+	// Both reads must be running at once to get past the barrier.
+	var barrier sync.WaitGroup
+	barrier.Add(2)
+	wait := func(json.RawMessage) (string, error) {
+		barrier.Done()
+		done := make(chan struct{})
+		go func() { barrier.Wait(); close(done) }()
+		select {
+		case <-done:
+			return "read", nil
+		case <-time.After(5 * time.Second):
+			return "", errors.New("the reads ran one after another")
+		}
+	}
+	ts := ledgered(t, tool("a", assistant.ToolRead, tools.ApprovalNever, &runs, wait), tool("b", assistant.ToolRead, tools.ApprovalNever, &runs, wait))
+	model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+		calls(runtime.ToolCall{ID: "1", Name: "a", Arguments: "{}"}, runtime.ToolCall{ID: "2", Name: "b", Arguments: "{}"}),
+		say("all done"),
+	}}
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != runtime.StatusCompleted || out.Final != "all done" || out.Usage.InputTokens != 20 || runs.Load() != 2 {
+		t.Fatalf("outcome %+v after %d runs", out, runs.Load())
+	}
+	second := model.reqs[1].Messages
+	if len(second) != 4 || second[2].ToolCallID != "1" || second[2].Content != "read" || second[3].ToolCallID != "2" {
+		t.Fatalf("second request %+v", second)
+	}
+	if err := runtime.ValidatePairing(second); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.messages) != 2 || s.messages[0].Phase != assistant.PhaseCommentary || s.messages[1].Phase != assistant.PhaseFinal || s.text.String() != "all done" {
+		t.Fatalf("messages %+v", s.messages)
+	}
+}
+
+func TestParkOnApprovalAndResume(t *testing.T) {
+	for _, approved := range []bool{true, false} {
+		t.Run(fmt.Sprint("approved=", approved), func(t *testing.T) {
+			var runs atomic.Int32
+			ts := ledgered(t, tool("deploy", assistant.ToolWrite, tools.ApprovalOnRequest, &runs, nil))
+			model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+				calls(runtime.ToolCall{ID: "c1", Name: "deploy", Arguments: `{"env":"prod"}`}),
+				func(req llm.Request) (llm.Response, error) {
+					return llm.Response{Content: "saw: " + req.Messages[len(req.Messages)-1].Content}, nil
+				},
+			}}
+			rt := newRuntime(model)
+			s := &sink{}
+			out, err := rt.Start(context.Background(), turn, input(ts), s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.Status != runtime.StatusParked || out.Parked.Kind != assistant.RequestApproval || out.Parked.CallID != "c1" || runs.Load() != 0 {
+				t.Fatalf("outcome %+v after %d runs", out, runs.Load())
+			}
+			out, err = rt.Resume(context.Background(), turn, runtime.Resumption{
+				State:    out.Parked.State,
+				Decision: &runtime.Decision{Kind: assistant.RequestApproval, CallID: "c1", Approved: approved, Note: "not now"},
+				Input:    runtime.Input{Tools: ts},
+			}, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, wantRuns := "saw: deploy ok", int32(1)
+			if !approved {
+				want, wantRuns = "saw: the user denied this tool call: not now", 0
+			}
+			if out.Status != runtime.StatusCompleted || out.Final != want || runs.Load() != wantRuns {
+				t.Fatalf("outcome %+v after %d runs", out, runs.Load())
+			}
+			if out.Usage.InputTokens != 20 {
+				t.Fatalf("usage across the park %+v", out.Usage)
+			}
+		})
+	}
+}
+
+func TestAskUserAndResume(t *testing.T) {
+	set, _ := tools.AskUser().Open(context.Background(), tools.TurnInfo{})
+	ts := ledgered(t, set.Tools...)
+	model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+		calls(runtime.ToolCall{ID: "q", Name: tools.AskUserName, Arguments: `{"question":"which env?"}`}),
+		func(req llm.Request) (llm.Response, error) {
+			return llm.Response{Content: "going to " + req.Messages[len(req.Messages)-1].Content}, nil
+		},
+	}}
+	rt := newRuntime(model)
+	out, err := rt.Start(context.Background(), turn, input(ts), &sink{})
+	if err != nil || out.Status != runtime.StatusParked || out.Parked.Kind != assistant.RequestInput || out.Parked.Prompt != "which env?" {
+		t.Fatalf("outcome %+v: %v", out, err)
+	}
+	out, err = rt.Resume(context.Background(), turn, runtime.Resumption{
+		State: out.Parked.State, Decision: &runtime.Decision{Kind: assistant.RequestInput, CallID: "q", Answer: "staging"}, Input: runtime.Input{Tools: ts},
+	}, &sink{})
+	if err != nil || out.Final != "going to staging" {
+		t.Fatalf("outcome %+v: %v", out, err)
+	}
+}
+
+// TestCrashResumesFromCheckpointExactlyOnce kills the turn after the first
+// of two writes settled; the resumed turn replays the first from the ledger,
+// runs the second, and asks the model once more.
+func TestCrashResumesFromCheckpointExactlyOnce(t *testing.T) {
+	var first, second atomic.Int32
+	ts := ledgered(t,
+		tool("w1", assistant.ToolWrite, tools.ApprovalNever, &first, nil),
+		tool("w2", assistant.ToolWrite, tools.ApprovalNever, &second, nil))
+	model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+		calls(runtime.ToolCall{ID: "a", Name: "w1", Arguments: "{}"}, runtime.ToolCall{ID: "b", Name: "w2", Arguments: "{}"}),
+		say("both done"),
+	}}
+	rt := newRuntime(model)
+	crashed := &sink{failToolEnd: "a"}
+	if _, err := rt.Start(context.Background(), turn, input(ts), crashed); err == nil {
+		t.Fatal("the turn survived its worker")
+	}
+	if first.Load() != 1 || second.Load() != 0 {
+		t.Fatalf("before the crash: w1 %d, w2 %d", first.Load(), second.Load())
+	}
+	resumed := &sink{}
+	out, err := rt.Resume(context.Background(), turn, runtime.Resumption{State: crashed.lastCheckpoint(), Input: runtime.Input{Tools: ts}}, resumed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Final != "both done" || first.Load() != 1 || second.Load() != 1 || len(model.reqs) != 2 {
+		t.Fatalf("outcome %+v: w1 %d, w2 %d, %d model requests", out, first.Load(), second.Load(), len(model.reqs))
+	}
+	last := model.reqs[1].Messages
+	if last[2].Content != "w1 ok" || last[3].Content != "w2 ok" {
+		t.Fatalf("resumed conversation %+v", last)
+	}
+}
+
+func TestOverflowCompactsAndRetries(t *testing.T) {
+	model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, &llm.OverflowError{Model: "m", Err: &llm.APIError{Status: 400, Code: "context_length_exceeded"}}
+		},
+		func(req llm.Request) (llm.Response, error) {
+			if len(req.Tools) != 0 || req.Messages[len(req.Messages)-1].Content != runtime.CompactionPrompt {
+				return llm.Response{}, errors.New("not a compaction request")
+			}
+			return llm.Response{Content: "the user wants it done"}, nil
+		},
+		say("done after compaction"),
+	}}
+	in := input(nil)
+	in.Messages = []runtime.Message{
+		{Role: runtime.RoleUser, Content: "earlier"},
+		{Role: runtime.RoleAssistant, Content: "long answer"},
+		{Role: runtime.RoleUser, Content: "do it"},
+	}
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, in, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Final != "done after compaction" || len(s.compacted) != 1 || s.compacted[0] != "the user wants it done" {
+		t.Fatalf("outcome %+v, compacted %q", out, s.compacted)
+	}
+	got := model.reqs[2].Messages
+	if len(got) != 3 || got[0].Content != "earlier" || got[1].Content != "do it" || !runtime.IsSummary(got[2]) {
+		t.Fatalf("compacted conversation %+v", got)
+	}
+}
+
+func TestBudgetCompactsBeforeAsking(t *testing.T) {
+	model := &scripted{window: 400, steps: []func(llm.Request) (llm.Response, error){
+		say("summary"),
+		say("answer"),
+	}}
+	in := input(nil)
+	in.Messages = []runtime.Message{
+		{Role: runtime.RoleUser, Content: strings.Repeat("old ", 400)},
+		{Role: runtime.RoleAssistant, Content: "ok"},
+		{Role: runtime.RoleUser, Content: "now"},
+	}
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, in, s)
+	if err != nil || out.Final != "answer" || len(s.compacted) != 1 {
+		t.Fatalf("outcome %+v, compacted %q: %v", out, s.compacted, err)
+	}
+	if got := model.reqs[1].Messages; len(got) != 2 || got[0].Content != "now" {
+		t.Fatalf("compacted conversation %+v", got)
+	}
+}
+
+func TestSteeringAndAbort(t *testing.T) {
+	var runs atomic.Int32
+	ts := ledgered(t, tool("look", assistant.ToolRead, tools.ApprovalNever, &runs, nil))
+	s := &sink{}
+	model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			s.mu.Lock()
+			s.steering = append(s.steering, runtime.Message{Role: runtime.RoleUser, Content: "also check b"})
+			s.mu.Unlock()
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "1", Name: "look", Arguments: "{}"}}}, nil
+		},
+		say("checked"),
+	}}
+	out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+	if err != nil || out.Final != "checked" {
+		t.Fatalf("outcome %+v: %v", out, err)
+	}
+	if got := model.reqs[1].Messages; got[len(got)-1].Content != "also check b" {
+		t.Fatalf("steering not delivered: %+v", got)
+	}
+
+	stopped := &sink{abort: errors.New("interrupted")}
+	out, err = newRuntime(&scripted{}).Start(context.Background(), turn, input(nil), stopped)
+	if err == nil || out.Status != runtime.StatusCanceled {
+		t.Fatalf("aborted outcome %+v: %v", out, err)
+	}
+}
+
+func TestDuplicateCallIDsAreRenamed(t *testing.T) {
+	var runs atomic.Int32
+	ts := ledgered(t, tool("look", assistant.ToolRead, tools.ApprovalNever, &runs, func(args json.RawMessage) (string, error) {
+		return "saw " + string(args), nil
+	}))
+	model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+		calls(runtime.ToolCall{ID: "call_0", Name: "look", Arguments: `{"n":1}`}),
+		calls(runtime.ToolCall{ID: "call_0", Name: "look", Arguments: `{"n":1}`}),
+		say("done"),
+	}}
+	out, err := newRuntime(model).Start(context.Background(), turn, input(ts), &sink{})
+	if err != nil || out.Final != "done" || runs.Load() != 2 {
+		t.Fatalf("outcome %+v after %d runs: %v", out, runs.Load(), err)
+	}
+	if err := runtime.ValidatePairing(model.reqs[2].Messages); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A response's continuation goes back to the model with it on the next
+// round, and survives a checkpoint.
+func TestContinuationCarriedToTheNextRound(t *testing.T) {
+	var runs atomic.Int32
+	ts := ledgered(t, tool("a", assistant.ToolRead, tools.ApprovalNever, &runs, nil))
+	model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "1", Name: "a", Arguments: "{}"}}, Continuation: json.RawMessage(`{"signed":true}`)}, nil
+		},
+		say("done"),
+	}}
+	s := &sink{}
+	if _, err := newRuntime(model).Start(context.Background(), turn, input(ts), s); err != nil {
+		t.Fatal(err)
+	}
+	if got := model.reqs[1].Messages[1]; got.Role != runtime.RoleAssistant || string(got.Continuation) != `{"signed":true}` {
+		t.Fatalf("second request's assistant message %+v", got)
+	}
+	var st state
+	if err := json.Unmarshal(s.checkpoints[1], &st); err != nil || string(st.Messages[1].Continuation) != `{"signed":true}` {
+		t.Fatalf("checkpoint %s: %v", s.checkpoints[1], err)
+	}
+}

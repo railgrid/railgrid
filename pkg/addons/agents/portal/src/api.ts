@@ -1,0 +1,609 @@
+// The agents add-on's one data module. Everything goes through the console's
+// fetch (railgridContext.fetch), which adds the signed-in user's bearer and
+// reaches only /clusters/<cluster>/ and this add-on's own files:
+//
+//   - the kinds, through the kube client on
+//     /clusters/<cluster>/apis/agents.ai.railgrid.ai/v1alpha1/... (and the
+//     ai.railgrid.ai, edges.railgrid.ai and RBAC kinds the pages read or
+//     write as the user);
+//   - the add-on's own verbs (run, inbox, cancel, trace, ...), plain JSON in
+//     and out, a Status on failure;
+//   - the assistant engine's chat verbs mounted on agents/{name}: POST
+//     {"input": …} answered with an envelope, and `events`, a GET that streams
+//     the session's journal as server-sent events.
+
+import { createKubeClient, isKubeNotFound, kubeResourcePath, type KubeClient, type KubeResourceRef } from '@portal/portalkit/kube'
+import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
+import type { AgentTemplate } from './agent-template'
+import type {
+  Agent, AgentSkillCatalog, AgentSkillDetail, AttachmentList, Channel, InboxItem, Item, LinuxServer, Model, ModelProvider,
+  Request, Run, RunTrace, RunVerbResult, Schedule, Session, SessionEvent, Skill, SkillResourceRange, ToolConnection, Trigger,
+  TriggerFilterVerdict, Turn, Webhook, WebhookDelivery, WebhookDeliveryPage, WebhookRunResult, RailgridContext,
+} from './types'
+import { readSSE } from './chat/sse'
+import { agentModels, agentToolConnections } from './agent-config'
+import {
+  grantsFor, sameSubject, serviceAccountSubject, useGrantName, useRole, withSubject, withoutSubject, OWNER_LABEL, USE_GRANT_LABEL,
+  type ClusterRole, type ClusterRoleBinding, type Grant, type Subject, type UseResource,
+} from './access'
+
+export const GROUP = 'agents.ai.railgrid.ai'
+export const VERSION = 'v1alpha1'
+export const AI_GROUP = 'ai.railgrid.ai'
+export const EDGES_GROUP = 'edges.railgrid.ai'
+
+const ref = (group: string, version: string, resource: string): KubeResourceRef => ({ group, version, resource })
+
+export const R = {
+  agents: ref(GROUP, VERSION, 'agents'),
+  runs: ref(GROUP, VERSION, 'runs'),
+  schedules: ref(GROUP, VERSION, 'schedules'),
+  triggers: ref(GROUP, VERSION, 'triggers'),
+  webhooks: ref(GROUP, VERSION, 'webhooks'),
+  channels: ref(GROUP, VERSION, 'channels'),
+  models: ref(AI_GROUP, 'v1alpha1', 'models'),
+  modelproviders: ref(AI_GROUP, 'v1alpha1', 'modelproviders'),
+  toolconnections: ref(AI_GROUP, 'v1alpha1', 'toolconnections'),
+  skills: ref(AI_GROUP, 'v1alpha1', 'skills'),
+  linuxservers: ref(EDGES_GROUP, 'v1alpha1', 'linuxservers'),
+  secrets: { group: '', version: 'v1', resource: 'secrets' } as KubeResourceRef,
+  clusterroles: ref('rbac.authorization.k8s.io', 'v1', 'clusterroles'),
+  clusterrolebindings: ref('rbac.authorization.k8s.io', 'v1', 'clusterrolebindings'),
+} as const
+
+export const RUN_AGENT_LABEL = 'agents.ai.railgrid.ai/agent'
+// An attachment id the server takes as clientAttachmentID
+// (ai/assistant/attachments ValidateID); anything else lets it pick one.
+const ATTACHMENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+// Every assistant credential carries this label: the exports claim Secrets
+// with this selector (pkg/addons/agents README, Credentials).
+export const CREDENTIAL_LABEL = { 'railgrid.ai/owner': 'ai' }
+export const CREDENTIAL_NAMESPACE = 'default'
+
+// ApiError is a failed call, with the message the server gave.
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string
+  constructor(status: number, message: string, code = '') {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+  }
+}
+
+export function errorMessage(e: unknown): string {
+  if (e instanceof Error) return e.message
+  return String(e)
+}
+
+export function isNotFound(e: unknown): boolean {
+  return (e instanceof ApiError && e.status === 404) || isKubeNotFound(e)
+}
+
+export function isForbidden(e: unknown): boolean {
+  return (e instanceof ApiError && e.status === 403) || (e as { status?: number } | null)?.status === 403
+}
+
+async function failure(response: Response): Promise<ApiError> {
+  const text = await response.text().catch(() => '')
+  let message = ''
+  let code = ''
+  try {
+    const body = JSON.parse(text) as { message?: string; reason?: string; error?: { code?: string; message?: string } }
+    if (body.error && typeof body.error === 'object') {
+      message = body.error.message ?? ''
+      code = body.error.code ?? ''
+    } else {
+      message = body.message ?? ''
+      code = body.reason ?? ''
+    }
+  } catch {
+    message = text.trim()
+  }
+  return new ApiError(response.status, message || `HTTP ${response.status}`, code)
+}
+
+// The envelope of an engine chat verb (pkg/addons/ai/assistant/verbs/wire.go).
+interface Envelope<T> {
+  result?: T
+  error?: { code: string; message: string; retryable?: boolean }
+}
+
+export interface SessionsPage {
+  items: Session[]
+  continue?: string
+}
+
+// The run verb's input (README, Verbs): the task, and what an API caller
+// asks beyond it. wait is seconds, at most 120.
+export interface RunAgentInput {
+  task: string
+  sessionId?: string
+  idempotencyKey?: string
+  expectedAgentUID?: string
+  model?: string
+  reasoningEffort?: string
+  wait?: number
+  callback?: { url: string; secret?: string }
+  resultSchema?: unknown
+}
+
+export interface ListRunsOptions {
+  agent?: string
+  limit?: number
+}
+
+// What the detail page offers to grant an agent's ServiceAccount: the `use`
+// of the Models and ToolConnections it names (README, Identity).
+export interface AccessGrant {
+  models: string[]
+  toolConnections: string[]
+  // edge is the LinuxServer a harness agent runs on: get on it and
+  // get/create/update on its harness verb.
+  edge?: string
+  // workspaceTools binds railgrid:workspace-tools, the hub-kept role that
+  // lets the agent find and call the other add-ons' mcp tools.
+  workspaceTools?: boolean
+}
+
+// The hub-kept role that lets an agent find and call the other add-ons'
+// tools (README, What a turn runs with).
+export const WORKSPACE_TOOLS_ROLE = 'railgrid:workspace-tools'
+
+// The agent's own bindings: its machine, and the workspace-tools role.
+export function agentEdgeGrantName(agent: string): string {
+  return `agent-${agent}-edge`.slice(0, 253)
+}
+export function agentWorkspaceToolsGrantName(agent: string): string {
+  return `agent-${agent}-workspace-tools`.slice(0, 253)
+}
+
+// One Model or ToolConnection the agent names, and the grants through which
+// its ServiceAccount may use it (none: it may not).
+export interface UseGrant {
+  resource: UseResource
+  name: string
+  grants: Grant[]
+}
+
+export interface AgentAccess {
+  uses: UseGrant[]
+  edge: boolean
+  // edgeManagedBy is the add-on whose own role grants the agent its machine.
+  edgeManagedBy: string
+  workspaceTools: boolean
+}
+
+export class ApiClient {
+  readonly ctx: RailgridContext
+  readonly kube: KubeClient
+
+  constructor(ctx: RailgridContext) {
+    this.ctx = ctx
+    this.kube = createKubeClient({ fetch: ctx.fetch, cluster: ctx.cluster, fieldManager: 'railgrid-agents-portal' })
+  }
+
+  get cluster(): string {
+    return this.ctx.cluster
+  }
+
+  // ---- the kinds --------------------------------------------------------------
+
+  listAgents = () => this.kube.listAll(R.agents) as unknown as Promise<Agent[]>
+  getAgent = (name: string) => this.kube.get(R.agents, name) as unknown as Promise<Agent>
+  createAgent = (agent: Agent) => this.kube.create(R.agents, { apiVersion: `${GROUP}/${VERSION}`, kind: 'Agent', ...agent } as never) as unknown as Promise<Agent>
+  // updateAgent replaces the spec, guarded by the resourceVersion it was read at.
+  updateAgent = (agent: Agent) => this.kube.update(R.agents, { apiVersion: `${GROUP}/${VERSION}`, kind: 'Agent', ...agent } as never) as unknown as Promise<Agent>
+  patchAgent = (name: string, patch: unknown) => this.kube.patch(R.agents, name, patch, { type: 'merge' }) as unknown as Promise<Agent>
+  deleteAgent = (name: string, uid?: string) => this.kube.delete(R.agents, name, uid ? { preconditions: { uid } } : {}).then(() => undefined)
+
+  listRuns = async (opts: ListRunsOptions = {}): Promise<Run[]> => {
+    const items = await this.kube.listAll(R.runs, opts.agent ? { labelSelector: `${RUN_AGENT_LABEL}=${opts.agent}` } : {}) as unknown as Run[]
+    // A long agent name is cut to fit a label value; the spec says it whole.
+    const filtered = opts.agent ? items.filter(run => run.spec.agentRef === opts.agent) : items
+    filtered.sort((a, b) => runTime(b).localeCompare(runTime(a)))
+    return opts.limit ? filtered.slice(0, opts.limit) : filtered
+  }
+  getRun = (name: string) => this.kube.get(R.runs, name) as unknown as Promise<Run>
+  deleteRun = (name: string) => this.kube.delete(R.runs, name).then(() => undefined)
+
+  listSchedules = () => this.kube.listAll(R.schedules) as unknown as Promise<Schedule[]>
+  createSchedule = (s: Schedule) => this.kube.create(R.schedules, { apiVersion: `${GROUP}/${VERSION}`, kind: 'Schedule', ...s } as never) as unknown as Promise<Schedule>
+  updateSchedule = (s: Schedule) => this.kube.update(R.schedules, { apiVersion: `${GROUP}/${VERSION}`, kind: 'Schedule', ...s } as never) as unknown as Promise<Schedule>
+  deleteSchedule = (name: string, uid?: string) => this.kube.delete(R.schedules, name, uid ? { preconditions: { uid } } : {}).then(() => undefined)
+
+  listTriggers = () => this.kube.listAll(R.triggers) as unknown as Promise<Trigger[]>
+  createTrigger = (t: Trigger) => this.kube.create(R.triggers, { apiVersion: `${GROUP}/${VERSION}`, kind: 'Trigger', ...t } as never) as unknown as Promise<Trigger>
+  updateTrigger = (t: Trigger) => this.kube.update(R.triggers, { apiVersion: `${GROUP}/${VERSION}`, kind: 'Trigger', ...t } as never) as unknown as Promise<Trigger>
+  deleteTrigger = (name: string, uid?: string) => this.kube.delete(R.triggers, name, uid ? { preconditions: { uid } } : {}).then(() => undefined)
+
+  listWebhooks = () => this.kube.listAll(R.webhooks) as unknown as Promise<Webhook[]>
+  getWebhook = (name: string) => this.kube.get(R.webhooks, name) as unknown as Promise<Webhook>
+  createWebhook = (w: Webhook) => this.kube.create(R.webhooks, { apiVersion: `${GROUP}/${VERSION}`, kind: 'Webhook', ...w } as never) as unknown as Promise<Webhook>
+  updateWebhook = (w: Webhook) => this.kube.update(R.webhooks, { apiVersion: `${GROUP}/${VERSION}`, kind: 'Webhook', ...w } as never) as unknown as Promise<Webhook>
+  deleteWebhook = (name: string, uid?: string) => this.kube.delete(R.webhooks, name, uid ? { preconditions: { uid } } : {}).then(() => undefined)
+
+  listChannels = () => this.kube.listAll(R.channels) as unknown as Promise<Channel[]>
+  getChannel = (name: string) => this.kube.get(R.channels, name) as unknown as Promise<Channel>
+  createChannel = (c: Channel) => this.kube.create(R.channels, { apiVersion: `${GROUP}/${VERSION}`, kind: 'Channel', ...c } as never) as unknown as Promise<Channel>
+  updateChannel = (c: Channel) => this.kube.update(R.channels, { apiVersion: `${GROUP}/${VERSION}`, kind: 'Channel', ...c } as never) as unknown as Promise<Channel>
+  deleteChannel = (name: string, uid?: string) => this.kube.delete(R.channels, name, uid ? { preconditions: { uid } } : {}).then(() => undefined)
+
+  // writeCredential creates or replaces a Secret in namespace default with
+  // the assistant credential label, so the add-on's export may read it.
+  writeCredential = async (name: string, data: Record<string, string>): Promise<void> => {
+    const stringData: Record<string, string> = {}
+    for (const [k, v] of Object.entries(data)) if (v !== '') stringData[k] = v
+    const body = {
+      apiVersion: 'v1', kind: 'Secret', type: 'Opaque',
+      metadata: { name, namespace: CREDENTIAL_NAMESPACE, labels: { ...CREDENTIAL_LABEL } },
+      stringData,
+    }
+    await this.kube.apply(R.secrets, body as never, { namespace: CREDENTIAL_NAMESPACE, force: true })
+  }
+
+  // ---- what the pages pick from ----------------------------------------------
+
+  listModels = () => this.kube.listAll(R.models) as unknown as Promise<Model[]>
+  listModelProviders = () => this.kube.listAll(R.modelproviders) as unknown as Promise<ModelProvider[]>
+  listToolConnections = () => this.kube.listAll(R.toolconnections) as unknown as Promise<ToolConnection[]>
+  listSkills = () => this.kube.listAll(R.skills) as unknown as Promise<Skill[]>
+  listLinuxServers = () => this.kube.listAll(R.linuxservers) as unknown as Promise<LinuxServer[]>
+
+  // ---- the add-on's own verbs (plain JSON) ------------------------------------
+
+  private async verb<T>(resource: keyof typeof R, name: string, verb: string, init: { method?: 'GET' | 'POST'; body?: unknown; query?: Record<string, string | number | undefined>; tail?: string; signal?: AbortSignal } = {}): Promise<T> {
+    const path = this.kube.verbPath(R[resource], name, verb, { query: init.query, tail: init.tail })
+    const method = init.method ?? (init.body === undefined ? 'GET' : 'POST')
+    const response = await this.ctx.fetch(path, {
+      method,
+      headers: method === 'POST' ? { 'Content-Type': 'application/json', Accept: 'application/json' } : { Accept: 'application/json' },
+      body: method === 'POST' ? JSON.stringify(init.body ?? {}) : undefined,
+      signal: init.signal,
+    })
+    if (!response.ok) throw await failure(response)
+    const text = await response.text()
+    return (text ? JSON.parse(text) : {}) as T
+  }
+
+  runAgent = (name: string, body: RunAgentInput) => this.verb<RunVerbResult>('agents', name, 'run', { body })
+
+  // waitRun answers the Run once it ended or waits on a person, or as it is
+  // after timeoutSeconds (the server's default 60, at most 300).
+  waitRun = (name: string, timeoutSeconds?: number, signal?: AbortSignal) =>
+    this.verb<Run>('runs', name, 'wait', { query: { timeoutSeconds }, signal })
+
+  // ---- attachments (agents/{name}/attachments) --------------------------------
+
+  // listAttachments is the caller's uploads of the session (its drafts and
+  // the ones its messages carry), and what a message to the agent may carry.
+  listAttachments = async (agent: string, sessionID: string, signal?: AbortSignal): Promise<AttachmentList> => {
+    const out = await this.verb<Partial<AttachmentList>>('agents', agent, 'attachments', { query: { sessionID }, signal })
+    return { items: out.items ?? [], inputCapabilities: out.inputCapabilities }
+  }
+
+  // uploadAttachment keeps one file as a draft of the session: multipart, the
+  // browser writes the boundary. A retry with the same clientID answers the
+  // receipt the first one made.
+  uploadAttachment = async (agent: string, sessionID: string, file: File, signal?: AbortSignal, clientID?: string): Promise<AgentKitAttachmentReceipt> => {
+    const form = new FormData()
+    form.set('sessionID', sessionID)
+    form.set('draft', 'true')
+    if (clientID && ATTACHMENT_ID_RE.test(clientID)) form.set('clientAttachmentID', clientID)
+    form.set('file', file, file.name)
+    const response = await this.ctx.fetch(this.kube.verbPath(R.agents, agent, 'attachments'), {
+      method: 'POST', headers: { Accept: 'application/json' }, body: form, signal,
+    })
+    if (!response.ok) throw await failure(response)
+    return await response.json() as AgentKitAttachmentReceipt
+  }
+
+  // attachmentBytes reads one of the caller's attachments.
+  attachmentBytes = async (agent: string, sessionID: string, id: string, signal?: AbortSignal): Promise<Blob> => {
+    const response = await this.ctx.fetch(this.kube.verbPath(R.agents, agent, 'attachments', { tail: id, query: { sessionID } }), {
+      method: 'GET', headers: { Accept: '*/*' }, signal,
+    })
+    if (!response.ok) throw await failure(response)
+    return await response.blob()
+  }
+
+  // deleteAttachment removes a draft no message took.
+  deleteAttachment = async (agent: string, sessionID: string, id: string): Promise<void> => {
+    const response = await this.ctx.fetch(this.kube.verbPath(R.agents, agent, 'attachments', { tail: id, query: { sessionID } }), {
+      method: 'DELETE', headers: { Accept: 'application/json' },
+    })
+    if (!response.ok && response.status !== 404) throw await failure(response)
+  }
+
+  // ---- skills (agents/{name}/skill-catalog, skill-detail) ----------------------
+
+  skillCatalog = async (agent: string, signal?: AbortSignal): Promise<AgentSkillCatalog> => {
+    const out = await this.verb<Partial<AgentSkillCatalog>>('agents', agent, 'skill-catalog', { signal })
+    return { skills: out.skills ?? [], catalogDigest: out.catalogDigest, warnings: out.warnings ?? [], inputCapabilities: out.inputCapabilities }
+  }
+  skillDetail = (agent: string, skillID: string, signal?: AbortSignal) =>
+    this.verb<AgentSkillDetail>('agents', agent, 'skill-detail', { query: { skillID }, signal })
+  skillResource = (agent: string, skillID: string, resource: string, range: { offset?: number; limit?: number } = {}) =>
+    this.verb<SkillResourceRange>('agents', agent, 'skill-detail', { query: { skillID, resource, offset: range.offset, limit: range.limit } })
+
+  // ---- agent templates (the workspace's agent-templates resource) ------------
+
+  agentTemplates = async (): Promise<{ templates: AgentTemplate[]; note?: string }> => {
+    const path = kubeResourcePath(this.cluster, ref(GROUP, VERSION, 'agent-templates'))
+    const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
+    if (!response.ok) throw await failure(response)
+    const out = await response.json() as { templates?: AgentTemplate[]; note?: string }
+    return { templates: out.templates ?? [], note: out.note }
+  }
+
+  // inbox lists one agent's requests from the assistant store.
+  inbox = async (agent: string, state: 'pending' | 'resolved' | 'canceled' | 'all' = 'pending'): Promise<InboxItem[]> => {
+    const out = await this.verb<{ items?: InboxItem[] }>('agents', agent, 'inbox', { query: { state } })
+    return out.items ?? []
+  }
+
+  cancelRun = (name: string) => this.verb<{ runId: string; phase: string; cancelRequested?: boolean }>('runs', name, 'cancel', { method: 'POST', body: {} })
+  runTrace = (name: string, opts: { after?: number; limit?: number } = {}) =>
+    this.verb<RunTrace>('runs', name, 'trace', { query: { after: opts.after || undefined, limit: opts.limit } })
+
+  runSchedule = (name: string) => this.verb<{ runId: string }>('schedules', name, 'run', { method: 'POST', body: {} })
+  enableSchedule = (name: string, enabled: boolean) => this.verb<{ name: string; enabled: boolean }>('schedules', name, 'enable', { body: { enabled } })
+
+  runTrigger = (name: string, deliveryID?: string) =>
+    this.verb<{ runId?: string; deliveryID?: string; status?: string; reason?: string; runID?: string }>('triggers', name, 'run', { body: deliveryID ? { deliveryID } : {} })
+  enableTrigger = (name: string, enabled: boolean) => this.verb<{ name: string; enabled: boolean }>('triggers', name, 'enable', { body: { enabled } })
+  evaluateTrigger = (name: string, body: { filter?: Record<string, string>; deliveryID?: string; request?: { headers?: Record<string, string>; body?: string } }) =>
+    this.verb<TriggerFilterVerdict>('triggers', name, 'evaluate', { body })
+
+  webhookDeliveries = (name: string, query: { outcome?: string; trigger?: string; limit?: number } = {}) =>
+    this.verb<WebhookDeliveryPage>('webhooks', name, 'deliveries', { query })
+  webhookDelivery = (name: string, id: string) => this.verb<WebhookDelivery>('webhooks', name, 'deliveries', { tail: id })
+  runWebhook = (name: string, body: { deliveryID?: string; headers?: Record<string, string>; body?: unknown }) =>
+    this.verb<WebhookRunResult>('webhooks', name, 'run', { body })
+
+  testChannel = (name: string, text?: string) => this.verb<{ ok: boolean; message: string }>('channels', name, 'test', { body: text ? { text } : {} })
+  enableInbound = (name: string) => this.verb<{ webhookURL: string; registered: boolean; note: string }>('channels', name, 'enable-inbound', { method: 'POST', body: {} })
+  // authorizeChannel is where a person signs in to connect a Slack channel with
+  // OAuth; the add-on's public listener writes the token into its Secret.
+  authorizeChannel = (name: string) => this.verb<{ authorizeURL: string }>('channels', name, 'authorize', { method: 'POST', body: {} })
+
+  // ---- the engine's chat verbs on agents/{name} --------------------------------
+
+  private async chat<T>(agent: string, verb: string, input: unknown, signal?: AbortSignal): Promise<T> {
+    const path = this.kube.verbPath(R.agents, agent, verb)
+    const response = await this.ctx.fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ input: input ?? null }),
+      signal,
+    })
+    const text = await response.text()
+    let envelope: Envelope<T> | null = null
+    try { envelope = text ? JSON.parse(text) as Envelope<T> : null } catch { envelope = null }
+    if (!response.ok || envelope?.error) {
+      if (envelope?.error) throw new ApiError(response.status, envelope.error.message, envelope.error.code)
+      // Not an envelope: kcp refused before the add-on saw it (a Status).
+      let message = text.trim()
+      try { message = (JSON.parse(text) as { message?: string }).message || message } catch { /* plain text */ }
+      throw new ApiError(response.status, message || `HTTP ${response.status}`)
+    }
+    return (envelope?.result ?? ({} as T)) as T
+  }
+
+  sessions = (agent: string, opts: { archived?: boolean; limit?: number; continue?: string } = {}) => this.chat<SessionsPage>(agent, 'sessions', opts)
+  createSession = (agent: string, input: { id?: string; title?: string; visibility?: 'private' | 'shared'; model?: string } = {}) =>
+    this.chat<Session>(agent, 'create-session', input)
+  editSession = (agent: string, input: { sessionID: string; title?: string; model?: string; archived?: boolean }) =>
+    this.chat<Session>(agent, 'edit-session', input)
+  discardSession = (agent: string, sessionID: string) => this.chat<Record<string, never>>(agent, 'discard-session', { sessionID })
+  items = async (agent: string, input: { sessionID: string; after?: number; before?: number; limit?: number }) =>
+    (await this.chat<{ items?: Item[] }>(agent, 'items', input)).items ?? []
+  turn = async (agent: string, input: { sessionID: string; content: string; clientRequestID?: string; attachments?: string[] }) =>
+    (await this.chat<{ turn: Turn }>(agent, 'turn', input)).turn
+  steer = async (agent: string, input: { sessionID: string; content: string; turnID?: string; clientRequestID?: string }) =>
+    (await this.chat<{ item: Item }>(agent, 'steer', input)).item
+  interrupt = async (agent: string, input: { sessionID: string; turnID?: string }) =>
+    (await this.chat<{ turn: Turn }>(agent, 'interrupt', input)).turn
+  continueTurn = async (agent: string, input: { sessionID: string; turnID: string; content?: string; clientRequestID?: string }) =>
+    (await this.chat<{ turn: Turn }>(agent, 'continue', input)).turn
+  respond = async (agent: string, input: { sessionID: string; requestID: string; approved?: boolean; answer?: string; note?: string }) =>
+    (await this.chat<{ request: Request }>(agent, 'respond', input)).request
+  turnStatus = (agent: string, input: { sessionID: string; turnID?: string }) =>
+    this.chat<{ turn: Turn; requests: Request[] }>(agent, 'turn-status', input)
+
+  // events streams the session's journal after afterSequence until the
+  // stream ends or signal aborts. Each frame carries the event's sequence as
+  // its id.
+  async *events(agent: string, sessionID: string, afterSequence: number, signal: AbortSignal, onOpen?: () => void): AsyncGenerator<SessionEvent> {
+    const path = this.kube.verbPath(R.agents, agent, 'events', { query: { sessionID, afterSequence: afterSequence > 0 ? afterSequence : undefined } })
+    const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'text/event-stream' }, signal })
+    if (!response.ok) throw await failure(response)
+    if (!response.body) throw new ApiError(response.status, 'the events stream has no body')
+    onOpen?.()
+    for await (const frame of readSSE(response.body, signal)) {
+      if (!frame.data) continue
+      let event: SessionEvent
+      try {
+        event = JSON.parse(frame.data) as SessionEvent
+      } catch {
+        continue
+      }
+      if (typeof event.seq !== 'number' && frame.id) event.seq = Number(frame.id)
+      if (!event.type && frame.event) event.type = frame.event
+      yield event
+    }
+  }
+
+  // ---- identity ---------------------------------------------------------------
+  //
+  // The use of a Model or a ToolConnection is granted the ai add-on's way
+  // (access.ts): the object's shared role and binding, the agent's
+  // ServiceAccount added to or removed from the binding, as the signed-in
+  // user, so kcp's escalation check applies. The machine a harness agent runs
+  // on and the workspace-tools role are the agent's own bindings, owned by
+  // the Agent so they go with it.
+
+  // agentAccess is what the agent's ServiceAccount holds now, read from the
+  // workspace's ClusterRoles and ClusterRoleBindings.
+  agentAccess = async (agent: Agent): Promise<AgentAccess> => {
+    const sa = agent.status?.serviceAccount
+    const [roles, bindings] = await Promise.all([
+      this.kube.listAll(R.clusterroles) as unknown as Promise<ClusterRole[]>,
+      this.kube.listAll(R.clusterrolebindings) as unknown as Promise<ClusterRoleBinding[]>,
+    ])
+    const subject = sa?.name ? serviceAccountSubject(sa.namespace || 'default', sa.name) : null
+    const held = (list: Grant[]) => subject ? list.filter(grant => sameSubject(grant.subject, subject)) : []
+    const uses: UseGrant[] = [
+      ...agentModels(agent).map(name => ({ resource: 'models' as const, name, grants: held(grantsFor(roles, bindings, 'models', name)) })),
+      ...agentToolConnections(agent).map(name => ({ resource: 'toolconnections' as const, name, grants: held(grantsFor(roles, bindings, 'toolconnections', name)) })),
+    ]
+    const bound = (name: string) => !!subject && bindings.some(binding => binding.metadata.name === name && (binding.subjects ?? []).some(item => sameSubject(item, subject)))
+    // The add-on's own role for the agent (labelled railgrid.ai/owner) grants
+    // its machine too: shown as managed, never revoked.
+    const edgeName = agent.spec.runtime?.type === 'Harness' ? agent.spec.runtime.harness?.edgeRef?.name || '' : ''
+    const ownedEdgeRoles = new Map(roles
+      .filter(role => role.metadata.labels?.[OWNER_LABEL] && (role.rules ?? []).some(rule =>
+        rule.apiGroups?.includes(EDGES_GROUP) && rule.resources?.includes('linuxservers') && (!rule.resourceNames?.length || rule.resourceNames.includes(edgeName))))
+      .map(role => [role.metadata.name, role.metadata.labels![OWNER_LABEL]]))
+    const edgeManagedBy = !subject || !edgeName ? '' : bindings.find(binding => binding.roleRef.kind === 'ClusterRole' && ownedEdgeRoles.has(binding.roleRef.name) &&
+      binding.metadata.labels?.[OWNER_LABEL] === ownedEdgeRoles.get(binding.roleRef.name) && (binding.subjects ?? []).some(item => sameSubject(item, subject)))?.metadata.labels?.[OWNER_LABEL] ?? ''
+    return {
+      uses,
+      edge: bound(agentEdgeGrantName(agent.metadata.name)),
+      edgeManagedBy,
+      workspaceTools: !!subject && bindings.some(binding => binding.roleRef.kind === 'ClusterRole' && binding.roleRef.name === WORKSPACE_TOOLS_ROLE &&
+        (binding.subjects ?? []).some(item => sameSubject(item, subject))),
+    }
+  }
+
+  // grantUse lets subject use resource/name: the object's role, created if
+  // missing, and the subject added to its binding (the ai add-on's grantUse).
+  grantUse = async (resource: UseResource, name: string, subject: Subject): Promise<void> => {
+    const grantName = useGrantName(resource, name)
+    try {
+      await this.kube.get(R.clusterroles, grantName)
+    } catch (e) {
+      if (!isKubeNotFound(e)) throw e
+      await this.kube.create(R.clusterroles, useRole(resource, name) as never)
+    }
+    let current: ClusterRoleBinding | null = null
+    try {
+      current = await this.kube.get(R.clusterrolebindings, grantName) as unknown as ClusterRoleBinding
+    } catch (e) {
+      if (!isKubeNotFound(e)) throw e
+    }
+    if (!current) {
+      await this.kube.create(R.clusterrolebindings, {
+        apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'ClusterRoleBinding',
+        metadata: { name: grantName, labels: { [USE_GRANT_LABEL]: 'true' } },
+        roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: grantName },
+        subjects: [subject],
+      } as never)
+      return
+    }
+    if ((current.subjects ?? []).some(item => sameSubject(item, subject))) return
+    await this.kube.update(R.clusterrolebindings, { ...current, apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'ClusterRoleBinding', subjects: withSubject(current.subjects, subject) } as never)
+  }
+
+  // revokeUse removes subject from binding. The shared binding and role go
+  // when nobody is left on them (the ai add-on's revokeUse).
+  revokeUse = async (resource: UseResource, name: string, bindingName: string, subject: Subject): Promise<void> => {
+    const current = await this.kube.get(R.clusterrolebindings, bindingName) as unknown as ClusterRoleBinding
+    const subjects = withoutSubject(current.subjects, subject)
+    const managed = bindingName === useGrantName(resource, name)
+    if (managed && !subjects.length) {
+      await this.kube.delete(R.clusterrolebindings, bindingName, { preconditions: { resourceVersion: current.metadata.resourceVersion } })
+      await this.kube.delete(R.clusterroles, bindingName).catch(e => { if (!isKubeNotFound(e)) throw e })
+      return
+    }
+    await this.kube.update(R.clusterrolebindings, { ...current, apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'ClusterRoleBinding', subjects } as never)
+  }
+
+  // grantAccess grants what the agent's spec needs: the use of each of its
+  // Models and ToolConnections, its machine for a harness agent, and the
+  // workspace-tools role when asked.
+  grantAccess = async (agent: Agent, grant: AccessGrant): Promise<string[]> => {
+    const sa = agent.status?.serviceAccount
+    if (!sa?.name) throw new Error('The agent has no ServiceAccount yet: wait for IdentityReady.')
+    const subject = serviceAccountSubject(sa.namespace || 'default', sa.name)
+    const written: string[] = []
+    for (const model of grant.models) {
+      await this.grantUse('models', model, subject)
+      written.push(useGrantName('models', model))
+    }
+    for (const connection of grant.toolConnections) {
+      await this.grantUse('toolconnections', connection, subject)
+      written.push(useGrantName('toolconnections', connection))
+    }
+    const owner = agent.metadata.uid
+      ? [{ apiVersion: `${GROUP}/${VERSION}`, kind: 'Agent', name: agent.metadata.name, uid: agent.metadata.uid }]
+      : undefined
+    const labels = { [RUN_AGENT_LABEL]: agent.metadata.name.slice(0, 63) }
+    if (grant.edge) {
+      const name = agentEdgeGrantName(agent.metadata.name)
+      await this.kube.apply(R.clusterroles, {
+        apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'ClusterRole',
+        metadata: { name, labels, ownerReferences: owner },
+        rules: [
+          { apiGroups: [EDGES_GROUP], resources: ['linuxservers'], verbs: ['get'], resourceNames: [grant.edge] },
+          { apiGroups: [EDGES_GROUP], resources: ['linuxservers/harness'], verbs: ['get', 'create', 'update'], resourceNames: [grant.edge] },
+        ],
+      } as never, { force: true })
+      await this.kube.apply(R.clusterrolebindings, {
+        apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'ClusterRoleBinding',
+        metadata: { name, labels, ownerReferences: owner },
+        roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name },
+        subjects: [subject],
+      } as never, { force: true })
+      written.push(name)
+    }
+    if (grant.workspaceTools) {
+      const name = agentWorkspaceToolsGrantName(agent.metadata.name)
+      await this.kube.apply(R.clusterrolebindings, {
+        apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'ClusterRoleBinding',
+        metadata: { name, labels, ownerReferences: owner },
+        roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: WORKSPACE_TOOLS_ROLE },
+        subjects: [subject],
+      } as never, { force: true })
+      written.push(name)
+    }
+    return written
+  }
+
+  // revokeEdge and revokeWorkspaceTools remove the agent's own bindings.
+  revokeEdge = async (agent: string): Promise<void> => {
+    const name = agentEdgeGrantName(agent)
+    await this.kube.delete(R.clusterrolebindings, name).catch(e => { if (!isKubeNotFound(e)) throw e })
+    await this.kube.delete(R.clusterroles, name).catch(e => { if (!isKubeNotFound(e)) throw e })
+  }
+  revokeWorkspaceTools = async (agent: string): Promise<void> => {
+    await this.kube.delete(R.clusterrolebindings, agentWorkspaceToolsGrantName(agent)).catch(e => { if (!isKubeNotFound(e)) throw e })
+  }
+}
+
+function runTime(run: Run): string {
+  return run.status?.startedAt || run.metadata.creationTimestamp || ''
+}
+
+// aiPageHref is the console address of one of the ai add-on's pages (its
+// models, skills, tools), next to this add-on's own page. The console hands
+// an add-on no way to navigate to another one, so it is an ordinary link.
+export function aiPageHref(ctx: RailgridContext | null | undefined, subPath = ''): string {
+  const base = (ctx?.basePath ?? '').replace(/\/+$/, '')
+  const root = base.replace(/\/addons\/[^/]+$/, '/addons/ai')
+  const sub = subPath.replace(/^\/+/, '')
+  return sub ? `${root}/${sub}` : root
+}
+
+export function edgesPageHref(ctx: RailgridContext | null | undefined, subPath = ''): string {
+  const base = (ctx?.basePath ?? '').replace(/\/+$/, '')
+  const root = base.replace(/\/addons\/[^/]+$/, '/addons/edges')
+  const sub = subPath.replace(/^\/+/, '')
+  return sub ? `${root}/${sub}` : root
+}
+
+// The detail address of a channel credential's Secret: one per Channel.
+export function channelSecretName(channel: string): string {
+  return `channel-${channel}`.slice(0, 253)
+}

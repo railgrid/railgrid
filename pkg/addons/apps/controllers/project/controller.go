@@ -1,0 +1,448 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package project reconciles Projects, in every workspace that bound the
+// add-on, as the add-on, through its export's virtual workspace:
+//
+//   - every providerResource binding of every environment is an Instance of
+//     the infrastructure add-on the project owns: created when missing,
+//     brought back to the binding's values on drift, deleted with the
+//     project (teardown.go), and its state mirrored into
+//     status.environments;
+//   - the Repository the project names is a code Repository it creates
+//     (unless it adopted one) and releases, or deletes, with the project
+//     (repository.go);
+//   - a production Instance's registry credential is handed to
+//     infrastructure and renewed before it expires (pullcredential.go);
+//   - the working copy's uncommitted paths are committed to the Repository,
+//     and the commit followed to settlement (commit.go).
+//
+// Instances and Repositories are kinds of other add-ons that the export
+// claims. kcp serves them in the add-on's virtual workspace for every
+// workspace that accepted the claim, which binding the add-on does, so they
+// are read, written and watched on the same client as the Project. A change
+// to one wakes the project it belongs to; nothing is polled. The only clock
+// is the registry credential's expiry, a system outside kcp.
+//
+// What a binding's object looks like and how its status is read is
+// utils/bindings, shared with the verbs that write bindings.
+package project
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/klog/v2"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/cluster"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
+	mchandler "sigs.k8s.io/multicluster-runtime/pkg/handler"
+	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
+	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
+	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
+
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/store"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/projectledger"
+	appsworkspace "github.com/railgrid/railgrid/pkg/addons/apps/workspace"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
+)
+
+// InstanceGVK is the infrastructure add-on's Instance: what a binding's
+// object is, and what the reconciler watches.
+var InstanceGVK = schema.GroupVersionKind{Group: "infrastructure.railgrid.ai", Version: "v1alpha1", Kind: "Instance"}
+
+// convergeAttempts bounds how often an Instance is read and written again
+// after a conflict in one pass: the serving add-on stamping a computed value
+// between the read and the write is absorbed; anything more is the
+// controller's backoff's.
+const convergeAttempts = 2
+
+// Reconciler converges the Instances, the Repository, the pull credentials
+// and the working copy's commits of every Project.
+type Reconciler struct {
+	// Files is the projects' working copies. Nil commits nothing and leaves
+	// the working copy of a deleted project in place.
+	Files *appsworkspace.FileStore
+	// Store is what the add-on keeps outside kcp; a deleted project's rows
+	// are deleted with it. Nil deletes none.
+	Store store.Store
+	// Conversations deletes what the assistant keeps outside kcp for a
+	// deleted project incarnation (assistant.PurgeProject): its sessions'
+	// transcripts and its attachments. Nil deletes none.
+	Conversations func(ctx context.Context, cluster, name, uid string) error
+
+	clusters virtualworkspace.Clusters
+
+	// skipNotices is the last notice of files left uncommitted, per
+	// project, so an unchanged one is logged once.
+	noticeMu    sync.Mutex
+	skipNotices map[string]string
+}
+
+// SetupWithManager registers the reconciler: a Project, and the Instances,
+// Repositories and RepositoryCommits that belong to one, wake it.
+func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
+	r.clusters = mgr
+	instance := &unstructured.Unstructured{}
+	instance.SetGroupVersionKind(InstanceGVK)
+	repository := &unstructured.Unstructured{}
+	repository.SetGroupVersionKind(bindings.RepositoryGVK)
+	commit := &unstructured.Unstructured{}
+	commit.SetGroupVersionKind(repositoryCommitGVK)
+	return mcbuilder.ControllerManagedBy(mgr).
+		Named("apps-project").
+		For(&appsv1alpha1.Project{}).
+		Watches(instance, mchandler.EnqueueRequestsFromMapFunc(projectOfInstance)).
+		Watches(repository, projectsOfRepository).
+		Watches(commit, projectsOfRepositoryCommit).
+		Complete(r)
+}
+
+// projectOfInstance is the Project an Instance is labelled for.
+func projectOfInstance(_ context.Context, obj client.Object) []reconcile.Request {
+	if owner := obj.GetLabels()[bindings.ProjectLabel]; owner != "" {
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: owner}}}
+	}
+	return nil
+}
+
+// projectsOfRepository is the Project that claims a Repository, or, for one
+// without the claim (released, or never claimed), every Project of the
+// workspace that names it.
+func projectsOfRepository(name multicluster.ClusterName, cl cluster.Cluster) handler.TypedEventHandler[client.Object, mcreconcile.Request] {
+	return mchandler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		if owner := obj.GetLabels()[bindings.ProjectLabel]; owner != "" {
+			return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: owner}}}
+		}
+		return projectsNaming(ctx, cl, obj.GetName())
+	})(name, cl)
+}
+
+// projectsOfRepositoryCommit is every Project of the workspace whose
+// Repository a RepositoryCommit is of: a commit names its Repository only.
+func projectsOfRepositoryCommit(name multicluster.ClusterName, cl cluster.Cluster) handler.TypedEventHandler[client.Object, mcreconcile.Request] {
+	return mchandler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		u, ok := obj.(*unstructured.Unstructured)
+		if !ok {
+			return nil
+		}
+		ref, _, _ := unstructured.NestedString(u.Object, "spec", "repositoryRef")
+		return projectsNaming(ctx, cl, strings.TrimSpace(ref))
+	})(name, cl)
+}
+
+// projectsNaming is every Project of the workspace whose Repository is ref.
+func projectsNaming(ctx context.Context, cl cluster.Cluster, ref string) []reconcile.Request {
+	if ref == "" {
+		return nil
+	}
+	var projects appsv1alpha1.ProjectList
+	if err := cl.GetClient().List(ctx, &projects); err != nil {
+		klog.FromContext(ctx).Error(err, "listing the Projects a Repository may belong to", "repository", ref)
+		return nil
+	}
+	var out []reconcile.Request
+	for _, p := range projects.Items {
+		if p.Spec.Repository != nil && strings.TrimSpace(p.Spec.Repository.RepositoryRef) == ref {
+			out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Name: p.Name}})
+		}
+	}
+	return out
+}
+
+// Reconcile brings one Project's objects to its spec and its status to what
+// they are.
+func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ctrl.Result, error) {
+	log := klog.FromContext(ctx).WithValues("cluster", req.ClusterName, "project", req.Name)
+	cl, err := r.clusters.GetCluster(ctx, req.ClusterName)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("workspace %s: %w", req.ClusterName, err)
+	}
+	c := cl.GetClient()
+
+	var p appsv1alpha1.Project
+	if err := c.Get(ctx, req.NamespacedName, &p); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	scope := workingCopy(string(req.ClusterName), &p)
+	// The working copy's ledger is the Project's status, written through
+	// the same client.
+	ctx = appsworkspace.ContextWithLedger(ctx, projectledger.FromControllerClient(c))
+	if !p.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, r.finalize(ctx, c, scope, &p)
+	}
+	if err := r.blockPendingRepositoryBindingChange(ctx, scope, &p); err != nil {
+		return ctrl.Result{}, fmt.Errorf("check pending commit repository binding: %w", err)
+	}
+
+	bound := providerBindings(&p)
+	hasRepository := p.Spec.Repository != nil && strings.TrimSpace(p.Spec.Repository.RepositoryRef) != ""
+	// The finalizer comes before anything is created, so there is never an
+	// object nobody will tear down.
+	if (len(bound) > 0 || hasRepository) && !controllerutil.ContainsFinalizer(&p, appsv1alpha1.ProjectFinalizer) {
+		controllerutil.AddFinalizer(&p, appsv1alpha1.ProjectFinalizer)
+		if err := c.Update(ctx, &p); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, nil
+	}
+
+	// Every binding's Instance, folded per environment. A binding that cannot
+	// converge now is reported Pending and retried; it does not hold up the
+	// others, or the repository.
+	retry := false
+	var refreshIn time.Duration
+	live := make([]appsv1alpha1.ProjectEnvironmentStatus, 0, len(bound))
+	for _, env := range bound {
+		statuses := make([]appsv1alpha1.ProjectProviderBindingStatus, 0, len(env.bindings))
+		for _, binding := range env.bindings {
+			effective, err := effectiveBinding(&p, env.spec.Name, binding)
+			if err != nil {
+				statuses = append(statuses, bindings.InvalidStatus(binding, err))
+				continue
+			}
+			obj, err := ensureInstance(ctx, c, &p, effective)
+			switch {
+			case apierrors.IsInvalid(err) || bindings.IsInvalid(err):
+				// The spec is wrong, not the world: only a spec change helps.
+				statuses = append(statuses, bindings.InvalidStatus(binding, err))
+				continue
+			case err != nil:
+				// Most often a conflict with the infrastructure add-on writing
+				// the Instance at the same time.
+				log.Info("Instance not converged; retrying", "binding", binding.Name, "err", err.Error())
+				retry = true
+				statuses = append(statuses, bindings.StatusOf(binding, nil))
+				continue
+			}
+			status := bindings.StatusOf(binding, obj)
+			pull := ensurePullCredential(ctx, cl, &p, binding, obj)
+			if pull.problem != "" {
+				log.Info("Pull credential not handed over", "binding", binding.Name, "problem", pull.problem)
+				if status.Outputs == nil {
+					status.Outputs = map[string]string{}
+				}
+				status.Outputs[pullCredentialOutput] = pull.problem
+			}
+			retry = retry || pull.retry
+			if pull.refreshIn > 0 && (refreshIn == 0 || pull.refreshIn < refreshIn) {
+				refreshIn = pull.refreshIn
+			}
+			statuses = append(statuses, status)
+		}
+		live = append(live, bindings.FoldEnvironment(env.spec, statuses))
+	}
+
+	// Status, in one write: the environments, and the generation it saw.
+	// UpdatedAt orders the project list, so it follows a spec change by
+	// anyone (the console, kubectl, the assistant): kcp bumps the generation
+	// on every one.
+	before := p.Status.DeepCopy()
+	p.Status.Environments = bindings.MergeEnvironmentStatuses(p.Status.Environments, live)
+	if p.Status.ObservedGeneration != p.Generation || p.Status.Phase == "" || p.Status.UpdatedAt == nil {
+		now := metav1.Now()
+		p.Status.ObservedGeneration = p.Generation
+		p.Status.UpdatedAt = &now
+		p.Status.Phase = appsv1alpha1.ProjectPhaseReady
+	}
+	if !equality.Semantic.DeepEqual(*before, p.Status) {
+		if err := c.Status().Update(ctx, &p); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
+	if err := ensureRepository(ctx, c, &p); err != nil {
+		return ctrl.Result{}, fmt.Errorf("repository: %w", err)
+	}
+
+	// Git in step with the working copy. A failed commit is retried with
+	// backoff; it holds nothing else up.
+	repo, err := projectRepository(ctx, c, &p)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("repository: %w", err)
+	}
+	commit, err := r.commitWorkspace(ctx, c, scope, &p, repo)
+	if err != nil {
+		log.Info("Working copy not committed; retrying", "err", err.Error())
+		commit.retry = true
+	}
+
+	// What is still pending arrives as an event: an Instance, a Repository
+	// or a RepositoryCommit changing, or a write to the working copy (the
+	// Project's status), wakes this project. Only what this pass could not
+	// finish is requeued, with the controller's backoff; the credential is
+	// renewed on its own clock, and a failed commit retried after its
+	// cooldown.
+	if retry || commit.retry {
+		return ctrl.Result{}, errRetry
+	}
+	requeueAfter := commit.retryAfter
+	if refreshIn > 0 && (requeueAfter == 0 || refreshIn < requeueAfter) {
+		requeueAfter = refreshIn
+	}
+	return ctrl.Result{RequeueAfter: requeueAfter}, nil
+}
+
+// projectRepository is the project's Repository, or nil when it names none
+// or it is not there yet.
+func projectRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Project) (*unstructured.Unstructured, error) {
+	if p.Spec.Repository == nil || strings.TrimSpace(p.Spec.Repository.RepositoryRef) == "" {
+		return nil, nil
+	}
+	repo := &unstructured.Unstructured{}
+	repo.SetGroupVersionKind(bindings.RepositoryGVK)
+	err := c.Get(ctx, types.NamespacedName{Name: strings.TrimSpace(p.Spec.Repository.RepositoryRef)}, repo)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return repo, nil
+}
+
+// repositoryReady is a Repository whose Ready condition is True.
+func repositoryReady(repo *unstructured.Unstructured) bool {
+	status, ok := bindings.ConditionStatus(repo, "Ready")
+	return repo != nil && ok && strings.EqualFold(status, "True")
+}
+
+// errRetry hands a pass that could not finish to the controller's backoff.
+var errRetry = errors.New("some of the project's objects did not converge; retrying")
+
+// effectiveBinding is a binding as its object is asked for: the development
+// sandbox's carries the preview policy, and the add-on's own bindings carry
+// the project's sign-in settings.
+func effectiveBinding(p *appsv1alpha1.Project, environment string, binding appsv1alpha1.ProjectProviderBindingSpec) (appsv1alpha1.ProjectProviderBindingSpec, error) {
+	var err error
+	if bindings.IsDevelopment(environment, binding) {
+		if binding, err = bindings.WithAccess(binding, bindings.PreviewAccess(p)); err != nil {
+			return binding, err
+		}
+	}
+	return bindings.WithAuthentication(p, environment, binding)
+}
+
+// ensureInstance creates a binding's Instance, or brings the one there to
+// the binding: its values over the ones the infrastructure add-on computed,
+// its labels and its owner.
+func ensureInstance(ctx context.Context, c client.Client, p *appsv1alpha1.Project, binding appsv1alpha1.ProjectProviderBindingSpec) (*unstructured.Unstructured, error) {
+	want, _, err := bindings.Desired(p, binding)
+	if err != nil {
+		return nil, err
+	}
+	for attempt := 1; ; attempt++ {
+		// A fresh read every time: the infrastructure add-on stamps values
+		// between a read and a write, and a stale object would erase them.
+		got := &unstructured.Unstructured{}
+		got.SetGroupVersionKind(want.GroupVersionKind())
+		err := c.Get(ctx, types.NamespacedName{Name: want.GetName()}, got)
+		if apierrors.IsNotFound(err) {
+			created := want.DeepCopy()
+			err = c.Create(ctx, created)
+			if err == nil {
+				return created, nil
+			}
+			if apierrors.IsAlreadyExists(err) && attempt < convergeAttempts {
+				continue
+			}
+			return nil, err
+		}
+		if err != nil {
+			return nil, err
+		}
+
+		next := got.DeepCopy()
+		observed, _, _ := unstructured.NestedMap(got.Object, "spec", "values")
+		desired, _, _ := unstructured.NestedMap(want.Object, "spec", "values")
+		bindings.DropUnsupportedAccess(observed, desired)
+		template, _, _ := unstructured.NestedString(got.Object, "spec", "template")
+		if template == "" {
+			template, _, _ = unstructured.NestedString(want.Object, "spec", "template")
+		}
+		spec := map[string]any{"template": template, "values": bindings.MergeValues(observed, desired)}
+		// The pull-secret reference is the hand-over's to write: kept while
+		// the binding asks for a credential, dropped when it no longer does,
+		// so the Instance never names a Secret nobody keeps.
+		if ref := binding.ImagePullSecretRef; ref != nil && strings.TrimSpace(ref.Name) != "" {
+			if observedRef, found, _ := unstructured.NestedMap(got.Object, "spec", "imagePullSecretRef"); found {
+				spec["imagePullSecretRef"] = observedRef
+			}
+		}
+		next.Object["spec"] = spec
+		labels := next.GetLabels()
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		labels[bindings.ProjectLabel] = p.Name
+		next.SetLabels(labels)
+		next.SetOwnerReferences(want.GetOwnerReferences())
+		if equality.Semantic.DeepEqual(got.Object["spec"], next.Object["spec"]) &&
+			equality.Semantic.DeepEqual(got.GetLabels(), next.GetLabels()) &&
+			equality.Semantic.DeepEqual(got.GetOwnerReferences(), next.GetOwnerReferences()) {
+			return got, nil
+		}
+		err = c.Update(ctx, next)
+		if err == nil {
+			return next, nil
+		}
+		if !apierrors.IsConflict(err) || attempt >= convergeAttempts {
+			return nil, err
+		}
+	}
+}
+
+// boundEnv is an environment and its providerResource bindings.
+type boundEnv struct {
+	spec     appsv1alpha1.ProjectEnvironmentSpec
+	bindings []appsv1alpha1.ProjectProviderBindingSpec
+}
+
+// providerBindings are the bindings whose objects the project owns, in every
+// environment: development and production alike. Promotion appends the
+// production binding to the spec, and converging it here is what provisions
+// production.
+func providerBindings(p *appsv1alpha1.Project) []boundEnv {
+	var out []boundEnv
+	for _, env := range p.Spec.Environments {
+		var owned []appsv1alpha1.ProjectProviderBindingSpec
+		for _, binding := range env.Bindings {
+			if binding.Kind == appsv1alpha1.ProjectBindingKindProviderResource && binding.ResourceRef != nil {
+				owned = append(owned, binding)
+			}
+		}
+		if len(owned) > 0 {
+			out = append(out, boundEnv{spec: env, bindings: owned})
+		}
+	}
+	return out
+}

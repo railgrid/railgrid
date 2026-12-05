@@ -1,0 +1,821 @@
+# The APIExport of the apps add-on. `apps init` applies it as it stands.
+#
+#   spec.permissionClaims   what the add-on needs in a workspace that binds it,
+#                           beyond its own kinds. Binding the add-on accepts
+#                           them.
+#   spec.resources          the stored kinds; one "<resource>/<verb>" entry per
+#                           verb, a custom subresource kcp forwards to the
+#                           add-on's server at the address in its
+#                           EndpointSlice (virtual-workspaces/apps); and "ui",
+#                           the add-on's micro-frontend, forwarded the same
+#                           way.
+#
+# The kinds of the add-ons this one requires (assets/addon.yaml) are claimed
+# with no identityHash: init binds each of them in the add-on's workspace and
+# writes the identity of its export in (sdk/install.BindRequirements). A verb
+# of theirs is claimed like a kind, as "<resource>/<verb>": the add-on calls it
+# as itself, through its own export's virtual workspace (sdk/verbcall).
+#
+# `make codegen` rewrites the schema names below when a kind changes; the
+# claims are hand-written.
+apiVersion: apis.kcp.io/v1alpha2
+kind: APIExport
+metadata:
+  name: apps.providers.railgrid.ai
+spec:
+  permissionClaims:
+  # Who a caller is, and whether they may: what kcp forwards is reviewed in
+  # the workspace it addresses.
+  - group: authentication.k8s.io
+    resource: tokenreviews
+    verbs:
+    - create
+  - group: authorization.k8s.io
+    resource: subjectaccessreviews
+    verbs:
+    - create
+  # The workload identity of every Project (sdk/workloadidentity): its
+  # ServiceAccount and no other, a token for it, and the one ClusterRole and
+  # ClusterRoleBinding, named like it, that grant it `use` on the Models its
+  # turns run on, by name. All carry railgrid.ai/owner: apps; none is deleted
+  # here, kcp's garbage collector removes them with their Project.
+  - defaultSelector:
+      matchLabels:
+        railgrid.ai/owner: apps
+    resource: serviceaccounts
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+  - resource: serviceaccounts/token
+    verbs:
+    - create
+  - defaultSelector:
+      matchLabels:
+        railgrid.ai/owner: apps
+    group: rbac.authorization.k8s.io
+    resource: clusterroles
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+  - defaultSelector:
+      matchLabels:
+        railgrid.ai/owner: apps
+    group: rbac.authorization.k8s.io
+    resource: clusterrolebindings
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+  # Secrets: the add-on's own, the registry credential a promotion mints for
+  # a production Instance (<instance>-pull-credential), which the Project
+  # reconciler hands to infrastructure and renews; and the ai add-on's
+  # assistant credentials, the key of the ModelProvider a turn's Model is
+  # served by (read by pkg/addons/ai/resolve). kcp takes one claim per
+  # resource, so one selector reaches both labels and nothing else.
+  - defaultSelector:
+      matchExpressions:
+      - key: railgrid.ai/owner
+        operator: In
+        values:
+        - apps
+        - ai
+    resource: secrets
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+    - delete
+  # ai: the Models a Studio and a project's assistant select, and the
+  # ModelProviders they are served by, read only (pkg/addons/ai/resolve);
+  # and the Skills a project's catalog lists, which the add-on also creates,
+  # updates and deletes for a caller kcp allows to (virtual-workspaces/apps/skills).
+  - group: ai.railgrid.ai
+    resource: models
+    verbs:
+    - get
+    - list
+    - watch
+  - group: ai.railgrid.ai
+    resource: modelproviders
+    verbs:
+    - get
+    - list
+    - watch
+  - group: ai.railgrid.ai
+    resource: skills
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+    - delete
+  # infrastructure: the Instances a Project's environments and the Studio's
+  # services run on, which the add-on creates, converges and deletes, and the
+  # verbs it calls on them (the development sandbox, and the hand-over of a
+  # production Instance's pull credential). kcp authorizes the HTTP method as
+  # the verb of a custom subresource, so each verb is claimed with all of
+  # them.
+  - group: infrastructure.railgrid.ai
+    resource: instances
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+    - delete
+  # The Templates a project's sandbox runs: their development components,
+  # which a sync is routed by, and their production inputs. Read only.
+  - group: infrastructure.railgrid.ai
+    resource: templates
+    verbs:
+    - get
+    - list
+    - watch
+  - group: infrastructure.railgrid.ai
+    resource: instances/log
+    verbs:
+    - '*'
+  - group: infrastructure.railgrid.ai
+    resource: instances/sync
+    verbs:
+    - '*'
+  - group: infrastructure.railgrid.ai
+    resource: instances/restart
+    verbs:
+    - '*'
+  - group: infrastructure.railgrid.ai
+    resource: instances/proxy
+    verbs:
+    - '*'
+  - group: infrastructure.railgrid.ai
+    resource: instances/env
+    verbs:
+    - '*'
+  - group: infrastructure.railgrid.ai
+    resource: instances/process
+    verbs:
+    - '*'
+  - group: infrastructure.railgrid.ai
+    resource: instances/exec
+    verbs:
+    - '*'
+  - group: infrastructure.railgrid.ai
+    resource: instances/workspace
+    verbs:
+    - '*'
+  - group: infrastructure.railgrid.ai
+    resource: instances/image-pull-credential
+    verbs:
+    - '*'
+  - group: infrastructure.railgrid.ai
+    resource: instances/runtime-status
+    verbs:
+    - '*'
+  # code: the Repository a Project's source is in, which the add-on creates
+  # and releases (never deletes unless the deletion asks for it); the commits
+  # it follows, the images a release resolves to and the Connections a
+  # project picks from, read only; and the verbs it calls as itself: commit
+  # (and staging a large one), checkout, and minting a registry credential.
+  - group: code.railgrid.ai
+    resource: repositories
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+    - delete
+  - group: code.railgrid.ai
+    resource: repositorycommits
+    verbs:
+    - get
+    - list
+    - watch
+  - group: code.railgrid.ai
+    resource: packages
+    verbs:
+    - get
+    - list
+    - watch
+  - group: code.railgrid.ai
+    resource: connections
+    verbs:
+    - get
+    - list
+    - watch
+  - group: code.railgrid.ai
+    resource: repositories/commit
+    verbs:
+    - '*'
+  - group: code.railgrid.ai
+    resource: repositories/stage-commit-bundle
+    verbs:
+    - '*'
+  - group: code.railgrid.ai
+    resource: repositories/checkout
+    verbs:
+    - '*'
+  - group: code.railgrid.ai
+    resource: connections/mint-registry-token
+    verbs:
+    - '*'
+  # The CI run of a release, which the promotion form shows beside the
+  # images: a RepositoryBuildStatus is a request the code add-on answers, so
+  # the add-on creates one, reads the answer and deletes it.
+  - group: code.railgrid.ai
+    resource: repositorybuildstatuses
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - delete
+  resources:
+  - group: apps.ai.railgrid.ai
+    name: projects
+    schema: v261205-7f985ee35a1.projects.apps.ai.railgrid.ai
+    storage:
+      crd: {}
+  - group: apps.ai.railgrid.ai
+    name: sessions
+    schema: v261205-7f985ee35.sessions.apps.ai.railgrid.ai
+    storage:
+      crd: {}
+  - group: apps.ai.railgrid.ai
+    name: studios
+    schema: v261205-7f985ee35.studios.apps.ai.railgrid.ai
+    storage:
+      crd: {}
+  # The add-on's micro-frontend: each object of "ui" is one of its files.
+  - group: apps.ai.railgrid.ai
+    name: ui
+    schema: v261205-7f985ee35.ui.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  # The development sandbox and the preview (virtual-workspaces/apps/development).
+  - group: apps.ai.railgrid.ai
+    name: projects/sync-development
+    schema: v261205-7f985ee35.sync-development.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/restart-development
+    schema: v261205-7f985ee35.restart-development.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/development-logs
+    schema: v261205-7f985ee35.development-logs.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/development-status
+    schema: v261205-7f985ee35.development-status.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/authorize-development-preview
+    schema: v261205-7f985ee35.authorize-development-preview.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/preview
+    schema: v261205-7f985ee35.preview.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  # Releases and their promotion to production (virtual-workspaces/apps/release).
+  - group: apps.ai.railgrid.ai
+    name: projects/promote
+    schema: v261205-7f985ee35.promote.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/promotion
+    schema: v261205-7f985ee35.promotion.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/releases
+    schema: v261205-7f985ee35.releases.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  # Creating projects and keeping their source: templates, the repository,
+  # the working copy and its files (virtual-workspaces/apps/projects).
+  - group: apps.ai.railgrid.ai
+    name: studios/create-project
+    schema: v261205-7f985ee35.create-project.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: studios/create-project-stream
+    schema: v261205-7f985ee35.create-project-stream.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: studios/create-readiness
+    schema: v261205-7f985ee35.create-readiness.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: studios/development-templates
+    schema: v261205-7f985ee35.development-templates.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: studios/import-repositories
+    schema: v261205-7f985ee35.import-repositories.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/view
+    schema: v261205-7f985ee35.view.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/set-template
+    schema: v261205-7f985ee35.set-template.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/set-repository
+    schema: v261205-7f985ee35.set-repository.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/scaffold
+    schema: v261205-7f985ee35.scaffold.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/files
+    schema: v261205-7f985ee35.files.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/files-content
+    schema: v261205-7f985ee35.files-content.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/files-raw
+    schema: v261205-7f985ee35.files-raw.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/files-upload
+    schema: v261205-7f985ee35.files-upload.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/hydrate-workspace
+    schema: v261205-7f985ee35.hydrate-workspace.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/restore-workspace
+    schema: v261205-7f985ee35.restore-workspace.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  # A project's lifecycle checkpoints and its thumbnail
+  # (virtual-workspaces/apps/projects, virtual-workspaces/apps/thumbnail).
+  - group: apps.ai.railgrid.ai
+    name: projects/checkpoints
+    schema: v261205-7f985ee35.checkpoints.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/thumbnail
+    schema: v261205-7f985ee35.thumbnail.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  # A project's skill catalog (virtual-workspaces/apps/skills).
+  - group: apps.ai.railgrid.ai
+    name: projects/skills
+    schema: v261205-7f985ee35.skills.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/skill-detail
+    schema: v261205-7f985ee35.skill-detail.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/skills-create
+    schema: v261205-7f985ee35.skills-create.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/skills-import
+    schema: v261205-7f985ee35.skills-import.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/skills-activation
+    schema: v261205-7f985ee35.skills-activation.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/skill-export
+    schema: v261205-7f985ee35.skill-export.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/skill
+    schema: v261205-7f985ee35.skill.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  # The assistant (pkg/addons/apps/assistant): the shared assistant verbs on
+  # projects, the canonical surface, and App Studio's Session verbs on
+  # sessions, kept as aliases for its console. projects/sessions names the
+  # Session kind's schema.
+  - group: apps.ai.railgrid.ai
+    name: projects/sessions
+    schema: v261205-7f985ee35.sessions.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/create-session
+    schema: v261205-7f985ee35.create-session.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/edit-session
+    schema: v261205-7f985ee35.edit-session.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/discard-session
+    schema: v261205-7f985ee35.discard-session.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/items
+    schema: v261205-7f985ee35.items.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/events
+    schema: v261205-7f985ee35.events.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/turn
+    schema: v261205-7f985ee35.turn.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/steer
+    schema: v261205-7f985ee35.steer.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/interrupt
+    schema: v261205-7f985ee35.interrupt.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/continue
+    schema: v261205-7f985ee35.continue.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/respond
+    schema: v261205-7f985ee35.respond.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/turn-status
+    schema: v261205-7f985ee35.turn-status.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/attachments
+    schema: v261205-7f985ee35.attachments.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: sessions/turn
+    schema: v261205-7f985ee35.turn.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: sessions/review
+    schema: v261205-7f985ee35.review.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: sessions/steer
+    schema: v261205-7f985ee35.steer.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: sessions/interrupt
+    schema: v261205-7f985ee35.interrupt.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: sessions/continue
+    schema: v261205-7f985ee35.continue.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: sessions/approval
+    schema: v261205-7f985ee35.approval.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: sessions/input
+    schema: v261205-7f985ee35.input.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: sessions/items
+    schema: v261205-7f985ee35.items.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: sessions/events
+    schema: v261205-7f985ee35.events.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: sessions/active-turn
+    schema: v261205-7f985ee35.active-turn.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: sessions/turn-status
+    schema: v261205-7f985ee35.turn-status.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: sessions/edit
+    schema: v261205-7f985ee35.edit.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: sessions/discard
+    schema: v261205-7f985ee35.discard.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: sessions/approval-mode
+    schema: v261205-7f985ee35.approval-mode.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps

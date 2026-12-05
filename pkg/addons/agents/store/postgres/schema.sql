@@ -1,0 +1,81 @@
+-- The agents store's schema. It is applied as a whole on every start, under
+-- an advisory lock, so every statement is idempotent. There is no version
+-- ladder: a change to this file is a new statement that is safe to re-run,
+-- or a reset of a development database.
+--
+-- Every key starts with cluster, the kcp logical cluster that is the tenant.
+
+CREATE TABLE IF NOT EXISTS agents_memories (
+    cluster     text        NOT NULL,
+    agent_uid   text        NOT NULL,
+    id          text        NOT NULL,
+    title       text        NOT NULL DEFAULT '',
+    body        text        NOT NULL,
+    created_at  timestamptz NOT NULL,
+    updated_at  timestamptz NOT NULL,
+    PRIMARY KEY (cluster, agent_uid, id)
+);
+
+CREATE INDEX IF NOT EXISTS agents_memories_recent
+    ON agents_memories (cluster, agent_uid, updated_at DESC);
+
+-- seq orders a webhook's deliveries; received_at alone ties within a burst.
+CREATE TABLE IF NOT EXISTS agents_webhook_deliveries (
+    seq            bigserial   NOT NULL,
+    cluster        text        NOT NULL,
+    webhook_uid    text        NOT NULL,
+    id             text        NOT NULL,
+    webhook_name   text        NOT NULL,
+    delivery_id    text        NOT NULL DEFAULT '',
+    received_at    timestamptz NOT NULL,
+    outcome        text        NOT NULL,
+    reason         text        NOT NULL DEFAULT '',
+    event_type     text        NOT NULL DEFAULT '',
+    action         text        NOT NULL DEFAULT '',
+    repository     text        NOT NULL DEFAULT '',
+    content_type   text        NOT NULL DEFAULT '',
+    headers        jsonb,
+    body           text        NOT NULL DEFAULT '',
+    body_truncated boolean     NOT NULL DEFAULT false,
+    replay_of      text        NOT NULL DEFAULT '',
+    routes         jsonb       NOT NULL,
+    PRIMARY KEY (cluster, webhook_uid, id)
+);
+
+CREATE INDEX IF NOT EXISTS agents_webhook_deliveries_recent
+    ON agents_webhook_deliveries (cluster, webhook_uid, seq DESC);
+
+CREATE TABLE IF NOT EXISTS agents_run_inputs (
+    cluster     text        NOT NULL,
+    run         text        NOT NULL,
+    input       text        NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (cluster, run)
+);
+
+-- What a run call asked beyond the input (the answer's schema, a callback
+-- and its signing secret), kept until the run ends.
+CREATE TABLE IF NOT EXISTS agents_run_options (
+    cluster     text        NOT NULL,
+    run         text        NOT NULL,
+    options     text        NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (cluster, run)
+);
+
+CREATE TABLE IF NOT EXISTS agents_channel_sessions (
+    cluster     text        NOT NULL,
+    channel     text        NOT NULL,
+    chat        text        NOT NULL,
+    session_id  text        NOT NULL,
+    updated_at  timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (cluster, channel, chat)
+);
+
+CREATE TABLE IF NOT EXISTS agents_channel_inbound (
+    cluster     text        NOT NULL,
+    channel     text        NOT NULL,
+    id          text        NOT NULL,
+    received_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (cluster, channel, id)
+);

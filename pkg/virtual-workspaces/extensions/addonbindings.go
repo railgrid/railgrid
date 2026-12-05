@@ -18,6 +18,9 @@ package extensions
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
@@ -39,10 +42,11 @@ var addonBindingsResource = extensionsv1alpha1.Resource("addonbindings")
 //	list    the workspace's bindings (any member of it)
 //	get     one of them
 //	create  bind a published add-on, a core one or the organization's own
-//	        (workspace admin). Binding one that is already bound returns the
-//	        binding unchanged
-//	delete  unbind (workspace admin): the add-on's API leaves the workspace,
-//	        and so does every object of it there
+//	        (workspace admin), once every add-on it requires is bound.
+//	        Binding one that is already bound returns the binding unchanged
+//	delete  unbind (workspace admin), unless another bound add-on requires
+//	        it: the add-on's API leaves the workspace, and so does every
+//	        object of it there
 //
 // An AddonBinding is never stored: it is the kcp APIBinding in the workspace,
 // which tenants can read but not write. The hub writes it so that using an
@@ -131,6 +135,9 @@ func (m *Manager) createAddonBinding(ctx context.Context, req *resource.Request,
 	if !published {
 		return nil, apierrors.NewNotFound(addonsResource, name)
 	}
+	if err := m.requirementsBound(ctx, org, ws, addon); err != nil {
+		return nil, err
+	}
 	if err := m.ops.EnsureAddonBinding(ctx, org, ws, name, addon.Spec.Export.Name); err != nil {
 		return nil, err
 	}
@@ -148,5 +155,72 @@ func (m *Manager) deleteAddonBinding(ctx context.Context, req *resource.Request,
 	if _, err := m.getAddonBinding(ctx, req, name); err != nil {
 		return err
 	}
+	if err := m.notRequired(ctx, req.Scope.Org, req.Scope.Workspace, name); err != nil {
+		return err
+	}
 	return m.ops.DeleteAddonBinding(ctx, req.Scope.Org, req.Scope.Workspace, name)
+}
+
+// requirementsBound refuses to bind addon in the workspace while an add-on
+// it requires is not bound there. Binding never binds those too: what a
+// workspace binds is its admins' choice, one add-on at a time.
+func (m *Manager) requirementsBound(ctx context.Context, orgUUID, wsUUID string, addon *extensionsv1alpha1.Addon) error {
+	if len(addon.Spec.Requires) == 0 {
+		return nil
+	}
+	bindings, err := m.ops.ListAddonBindings(ctx, orgUUID, wsUUID)
+	if err != nil {
+		return err
+	}
+	var missing []string
+	for _, requirement := range addon.Spec.Requires {
+		if !slices.ContainsFunc(bindings, func(b kcp.AddonBinding) bool { return b.Addon == requirement.Name }) {
+			missing = append(missing, m.addonDisplayName(ctx, orgUUID, requirement.Name))
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return apierrors.NewConflict(addonBindingsResource, addon.Name,
+		fmt.Errorf("%s requires %s; bind that first", addon.Spec.DisplayName, strings.Join(missing, " and ")))
+}
+
+// notRequired refuses to unbind the add-on name from the workspace while
+// another add-on bound there requires it.
+func (m *Manager) notRequired(ctx context.Context, orgUUID, wsUUID, name string) error {
+	bindings, err := m.ops.ListAddonBindings(ctx, orgUUID, wsUUID)
+	if err != nil {
+		return err
+	}
+	var dependents []string
+	for _, binding := range bindings {
+		if binding.Addon == name {
+			continue
+		}
+		addon, err := m.ops.GetAddon(ctx, orgUUID, binding.Addon)
+		if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(addon.Spec.Requires, func(r extensionsv1alpha1.AddonRequirement) bool { return r.Name == name }) {
+			dependents = append(dependents, addon.Spec.DisplayName)
+		}
+	}
+	if len(dependents) == 0 {
+		return nil
+	}
+	return apierrors.NewConflict(addonBindingsResource, name,
+		fmt.Errorf("%s requires it; unbind that first", strings.Join(dependents, " and ")))
+}
+
+// addonDisplayName is how the catalog names the add-on name, or the name
+// itself for one it does not offer.
+func (m *Manager) addonDisplayName(ctx context.Context, orgUUID, name string) string {
+	addon, ok, err := m.publishedAddon(ctx, orgUUID, name)
+	if err != nil || !ok {
+		return name
+	}
+	return addon.Spec.DisplayName
 }

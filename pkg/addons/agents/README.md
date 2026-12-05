@@ -1,0 +1,483 @@
+# The agents add-on
+
+Long-running assistants of a workspace: Agents that chat, run on a clock and
+on events, talk on Telegram, Slack, Discord or email, and keep a memory. A
+core add-on (`--core-addons=agents`): one installation, in
+`root:railgrid:system:addons:agents`, bound by every workspace that wants it.
+
+It **requires** `ai` and `edges` (`spec.requires` in `assets/addon.yaml`): an
+Agent runs on the ai add-on's Models, Skills and ToolConnections, and a
+harness Agent on an edges LinuxServer. A workspace binds agents only where
+both are bound, and `init` binds them in the add-on's own workspace, which is
+where the claims on their kinds learn their exports' identities.
+
+The turn loop (the model, the transcript, the tools, approvals) is the shared
+assistant engine's, `pkg/addons/ai/assistant`. This add-on is everything
+around it: who an Agent is and what it may use, what starts it unattended,
+where its answers go, and the chat verbs that mount the engine on an Agent.
+See [Chatting with an Agent](#chatting-with-an-agent) and
+[The engine seam](#the-engine-seam).
+
+API group `agents.ai.railgrid.ai/v1alpha1`, exported as
+`agents.providers.railgrid.ai`. Every kind is cluster-scoped in the workspace
+that binds it.
+
+| Kind | What it is | Reconciled |
+|------|------------|------------|
+| `Agent` | Prompt, runtime (a `Model`, or a `Harness` on an edge), skills, tool connections per kind of turn, memory, limits, channels, autonomy | its ServiceAccount, and the role and binding granting it what the Agent names; `IdentityReady`, `ModelUsable`, `ToolConnectionsUsable`, `PermissionsReady`, `SkillsResolved`, `ChannelsResolved`, `BackendReady`, `Validated`, `Ready` |
+| `Run` | One unattended turn of an Agent: what started it, where its answer goes, how it went | its turn is started through the engine; status is projected from the turn |
+| `Schedule` | Runs an Agent on a cron expression, once at a time (`wakeup`), or on a heartbeat checklist | fires: each fire is a Run; `nextRun`, `lastRun`, `Validated` |
+| `Webhook` | An inbound URL and the record of what arrived at it | `status.url`, `status.routes`, `Validated`; deliveries purged on delete |
+| `Trigger` | Runs an Agent on what arrives at a Webhook, through a filter | `Validated` (agent, webhook, filter keys, task, channel) |
+| `Channel` | A chat an Agent talks on: `telegram`, `slack`, `discord`, `smtp` | `Validated`, `CredentialResolved`, `Ready`, `agentRef`, `inboundURL` |
+
+```yaml
+apiVersion: agents.ai.railgrid.ai/v1alpha1
+kind: Agent
+metadata: {name: helper}
+spec:
+  displayName: Helper
+  systemPrompt: You keep an eye on our deploys.
+  runtime:
+    type: Model
+    model:
+      modelRef: {name: gpt-5}             # an ai.railgrid.ai Model
+      background: {name: gpt-5-mini}      # schedules and triggers run on this
+  tools:
+    interactive: {connections: [{name: github}], requireApproval: ["github:*"]}
+    background: {connections: [{name: github}]}
+  channels:
+  - {name: primary, channelRef: {name: team-telegram}, primary: true}
+---
+apiVersion: agents.ai.railgrid.ai/v1alpha1
+kind: Schedule
+metadata: {name: morning}
+spec:
+  agentRef: helper
+  type: cron
+  schedule: "0 8 * * 1-5"
+  timeZone: Europe/Vilnius
+  task: Summarize what failed overnight.
+```
+
+## Identity: what an Agent may do
+
+Every Agent has a ServiceAccount of its own in namespace `default`,
+`agent-<name>-<hash of its UID>`, recorded in `status.serviceAccount`
+(`pkg/addons/sdk/workloadidentity`). It is owned by the Agent and goes with
+it; an Agent deleted and created again gets a new one, with nothing bound to
+it. A turn calls kcp, and other add-ons' `mcp` resources, with a short-lived
+token of the ServiceAccount, so it can do what was granted and nothing else.
+
+**What the Agent names, the add-on grants.** With the ServiceAccount the
+add-on keeps one ClusterRole and one ClusterRoleBinding, both named like the
+ServiceAccount, labelled `railgrid.ai/owner: agents` and owned by the Agent
+(kcp's garbage collector removes them with it). The role grants, by name and
+nothing else:
+
+- `use` on every Model the Agent names (`runtime.model.modelRef`,
+  `background`, `fallbacks`, `runtime.harness.modelRef`);
+- `use` on every ToolConnection it names (`tools.interactive` and
+  `tools.background` connections, `runtime.harness.githubConnectionRef`);
+- for a harness Agent, `get` on its LinuxServer and `get`, `create`,
+  `update` on `linuxservers/harness` of it;
+- `get`, `list` on `apis.kcp.io` `apibindings`, so a turn can find the
+  add-ons bound in the workspace: the one rule without names
+  (`workloadidentity.FindAddons`). Using an add-on's tools (its `mcp`
+  resource) stays a person's grant; an add-on the agent was not granted is
+  simply not offered.
+
+The role follows the spec: a Model swapped leaves the role and its successor
+enters, and a role or binding edited or deleted by hand is put back. A Model
+deleted and created again under its name is usable again with nothing done,
+since the role names it, not its UID. One whose `railgrid.ai/owner` label
+was taken off is out of the add-on's reach: it is reported, not taken over.
+The add-on writes these through its export (the claims on `clusterroles` and
+`clusterrolebindings`, selected by that label); kcp forwards such a write
+with a workspace admin's warrant, so whoever may create an Agent can have it
+granted the use of any Model or ToolConnection of the workspace they name.
+
+`ModelUsable` and `ToolConnectionsUsable` say whether each object is there
+(and a Model Ready). `PermissionsReady` says whether the role and binding
+grant what the Agent names and kcp, asked then and not from a cache, lets
+the ServiceAccount do each of it; it names what is missing. The role and
+binding are watched; the one wait on a clock is kcp's authorizer catching up
+with a role just written, asked again every two seconds. `Ready` is False
+until all of them are True, and until then a chat `turn` or `continue` is
+refused with 409 `not_ready`, naming the condition and why. A turn still asks
+kcp (a SubjectAccessReview) when it starts.
+
+Anything else the agent should reach is a person's grant, written with
+their own credentials (kcp's escalation check applies): `create` on
+`code.railgrid.ai` `repositories/checkout`, say, or other add-ons' tools
+(below).
+
+## Verbs
+
+Every verb is a custom subresource kcp forwards to the add-on's server, at
+`/clusters/<cluster>/apis/agents.ai.railgrid.ai/v1alpha1/<resource>/<name>/<verb>`,
+authorized there with ordinary RBAC on `<resource>/<verb>`. Bodies and answers
+are plain JSON (an error is a `Status`), the shapes the v1 console spoke:
+
+| Verb | Body | Answers |
+|------|------|---------|
+| `POST agents/{name}/run` | `{task, sessionId?, idempotencyKey?, expectedAgentUID?, model?, reasoningEffort?, repository?, wait?, callback?: {url, secret?}, resultSchema?}` | `{runId, phase, reused, run?}`; 202, or 200 for a reused key or a run that settled within `wait` seconds (at most 120), whose Run is then `run`. See [Runs](#runs) for `callback` and `resultSchema` |
+| `GET\|POST\|DELETE agents/{name}/attachments[/{id}]` | `POST`: multipart `sessionID`, `file`, `clientAttachmentID?`, `draft?=true` | `GET ?sessionID=`: `{items: [receipt], inputCapabilities: {attachments, skills, resources, reason?}}`, the caller's uploads of the session and not yet sent; `POST`: the receipt `{id, filename, contentType, sizeBytes, sha256, createdAt}`, 201 (200 for a retried id); `GET /{id}?sessionID=`: the bytes; `DELETE /{id}?sessionID=`: 204, a draft only. See [Attachments](#attachments) |
+| `GET agents/{name}/skill-catalog` | | `{skills: [{id, name, description, scope, packagePath, packageName, enabled, editable, version, digest, contentDigest, resources}], catalogDigest, warnings?, inputCapabilities}`: the workspace's Skills, enabled where the agent names them. The caller needs `list` on `ai.railgrid.ai` skills |
+| `GET agents/{name}/skill-detail?skillID=[&resource=&offset=&limit=]` | | the skill whole, `{...skill, resources[].content, instructions}`, or a range of one resource, `{path, content, size, nextOffset?, truncated}`; also `get` on that Skill |
+| `GET agents/{name}/inbox[?state=pending\|resolved\|canceled\|all]` | | `{items: [{id, agentName, runID, sessionID, turnID, kind: approval\|question, state, prompt, payload, response, ...}]}`, from the assistant store. Answering one is the engine's `respond` verb |
+| `POST runs/{name}/cancel` | | `{runId, phase, cancelRequested}`: a started turn is interrupted through the engine (at once when it waits on a person) and the Run ends Aborted; a run with none, or one waiting for its next attempt, is Aborted |
+| `GET runs/{name}/trace[?after=&limit=]` | | `{runId, sessionID, turnID, turn, items, events, next}`: the turn, its transcript items, its journal |
+| `GET runs/{name}/wait[?timeoutSeconds=]` | | the Run, once it ended or waits on a person, or as it is after the timeout (default 60s, at most 300) |
+| `POST schedules/{name}/run` | | `{runId}`: fire it now |
+| `POST schedules/{name}/enable`, `triggers/{name}/enable` | `{enabled}` | `{name, enabled}`: sets `spec.suspend` |
+| `POST triggers/{name}/run` | `{deliveryID?}` | fire now (`{runId}`), or replay a recorded delivery through this trigger alone (`{deliveryID, status, reason, runID}`) |
+| `POST triggers/{name}/evaluate` | `{filter?, deliveryID?\|request: {headers, body}}` | the filter's verdict per key, as the webhook would judge |
+| `GET webhooks/{name}/deliveries[/{id}][?outcome=&trigger=&limit=]` | | `{items, retention}`, newest first, bodies previewed; one delivery whole |
+| `POST webhooks/{name}/run` | `{deliveryID}` or `{headers, body}` | feed it to every routed trigger: `{deliveryID, status, reason, routes}`, 202 or 503 |
+| `POST channels/{name}/test` | `{text?}` | `{ok, message}` |
+| `POST channels/{name}/enable-inbound` | | `{webhookURL, registered, note}`: Telegram is told the URL; a Slack one is pasted into the app |
+| `POST channels/{name}/authorize` | `{publicBaseURL?}` (v1's; ignored) | `{authorizeURL}`: where a person signs in to connect a Slack channel with OAuth ([Talking on a Channel](#talking-on-a-channel)) |
+
+### Chatting with an Agent
+
+The chat verbs are the shared assistant engine's (`pkg/addons/ai/assistant/verbs`),
+mounted on `agents/{name}` next to the add-on's own and authorized by kcp the
+same way. They speak the v2 verb wire: `POST {"input": {...}}`, answered with
+an envelope carrying `result` or `error`; `events` is a `GET` that streams
+the session's journal (server-sent events, `?sessionID=&afterSequence=`).
+
+| Verb | Input | Result |
+|------|-------|--------|
+| `sessions` | `{archived?, limit?, continue?}` | `{items, continue}` |
+| `create-session` | `{id?, title?, visibility?}` | the session |
+| `edit-session` | `{sessionID, title?, model?, archived?}` | the session |
+| `discard-session` | `{sessionID}` | `{}`; refused while a turn is active |
+| `items` | `{sessionID, after?, before?, limit?}` | `{items}`: the transcript |
+| `GET events` | `?sessionID=` | the journal, streamed |
+| `turn` | `{sessionID, content, clientRequestID?, attachments?: [id]}` | `{turn}`; one active turn per session. `attachments` are the caller's uploads (the `attachments` verb) the message carries |
+| `steer` | `{sessionID, content}` | `{item}`: taken before the next model request |
+| `interrupt` | `{sessionID, turnID?}` | `{turn}` |
+| `continue` | `{sessionID, turnID, content?}` | `{turn}` after an interrupted or exhausted one |
+| `respond` | `{sessionID, requestID, approved? \| answer?, note?}` | `{request}`: what `inbox` lists |
+| `turn-status` | `{sessionID, turnID?}` | `{turn, requests}` |
+
+An Agent's sessions are shared: whoever may call a chat verb on the Agent
+sees and acts in them (a session created `private` is its creator's). A
+Run's turn runs in the session the Run names, else in one of its own named
+`run-<run>`; a Schedule continues one session, a channel's chat its own.
+
+### What a turn runs with
+
+`engine/plan.go` builds every turn, and again on every resume, from the
+Agent as it is then:
+
+- **Model**: `runtime.model.modelRef`, or `background` for an unattended turn
+  (`schedule`, `heartbeat`, `wakeup`, `event`, `api`), with its `fallbacks`,
+  resolved through the ai add-on (`pkg/addons/ai/resolve`). The Agent's
+  ServiceAccount is granted `use` on each (above), asked live; without it
+  the turn fails before the model is called.
+- **Prompt**: `systemPrompt`, who the agent is, whether nobody is watching,
+  and up to `memory.maxNotes` memory notes.
+- **Tools**, a tool whose name another already has being left out:
+  - `memory_save`, `memory_list`, `memory_forget` while `memory.enabled`;
+  - `ask_user` in a chat (not a channel or an unattended run);
+  - the `skills`' documents, and `read_skill_resource`;
+  - `web_fetch` (public addresses only), and `web_search` through the first
+    `websearch` ToolConnection the grant names;
+  - each granted `mcp` ToolConnection's tools, `<connection>__<tool>`; a
+    `github` one's are GitHub's MCP server's (`spec.url`, else
+    `https://api.githubcopilot.com/mcp`) as the account of its token, named
+    the same; an `http` one gives `<connection>__get` (a read) and
+    `<connection>__request` (POST, PUT, PATCH, DELETE: a write) on paths
+    under its `spec.url`, with its token as a bearer, redirects not
+    followed, bodies cut at 64 KiB, link-local addresses refused;
+  - **the tools of every other add-on bound in the workspace** that exports
+    an `mcp` resource, `<add-on>__<tool>`. The turn finds them as the Agent,
+    with a token of its ServiceAccount: the workspace's add-on bindings
+    (APIBindings labelled `extensions.railgrid.ai/addon`) name the groups,
+    API discovery the version, and each call goes to
+    `/clusters/<cluster>/apis/<group>/<version>/mcp` with that token, so kcp
+    decides it. The agents add-on's own tools are not offered.
+- **Approval**, the Agent's `autonomy`: `suggest` makes every call wait for a
+  person, `ask` the ones the grant's `requireApproval` names (a tool name, a
+  `prefix*`, `*`, or `<connection or add-on>:<tool>` / `:*`), `auto` none.
+  The memory tools, `ask_user` and `read_skill_resource` never wait. An
+  unattended run waits too: its Run is `PendingApproval`, its channel is
+  told, the `inbox` verb lists the request and `respond` answers it.
+- **Limits**: `limits.maxToolTurns` and `limits.timeoutSeconds` (a turn that
+  runs longer fails; time spent waiting on a person does not count).
+
+A `Harness` Agent's turn runs on the assistant's harness runtime
+(`pkg/addons/ai/assistant/runtime/harness`): Claude Code or Codex on the
+LinuxServer `runtime.harness.edgeRef` names, logged in with
+`runtime.harness.modelRef` (a Model of a `claude-code` or `codex`
+provider), with `reasoningEffort` (a Run's `harnessSettings` override it),
+`workspace`, and the `githubConnectionRef`'s token as `GH_TOKEN` and
+`GITHUB_TOKEN`. The turn reaches the edge as the Agent, with a token of its
+ServiceAccount, which the add-on grants `get` on the LinuxServer and `get`,
+`create`, `update` on `linuxservers/harness` of it. The harness brings its own tools, so
+none of the above are offered and `requireApproval`/`autonomy` do not
+apply: its permission prompts park the turn as approvals, answered with
+`respond`. `BackendReady` is False (`HarnessNotReady`) while the
+LinuxServer's `status.harnesses` does not report that harness ready. A
+repository run (`repository` on the `run` verb) is refused for now. Known
+gaps of the runtime: interrupting a parked harness turn does not reach the
+edge, and `steer` messages are dropped on harness turns.
+
+To let an Agent use the other add-ons' tools, grant its ServiceAccount what
+finding them takes, and the add-ons' `mcp` resources (or bind the
+workspace's `railgrid:workspace-tools` role, which the hub keeps in step with
+the bound add-ons):
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: agent-addon-tools}
+rules:
+- apiGroups: [apis.kcp.io]
+  resources: [apibindings]
+  verbs: [get, list]
+- nonResourceURLs: [/apis, /apis/*]
+  verbs: [get]
+- apiGroups: [edges.railgrid.ai, code.railgrid.ai]   # the add-ons whose tools it gets
+  resources: [mcp]
+  verbs: [create, get, list]
+```
+
+What a tool then does is checked again by its add-on, as the agent: `get` on
+LinuxServers for the edges tools, and so on.
+
+The workspace's `mcp` resource has `list_agents`, `list_runs`, `get_run` and
+`run_agent` (which calls the `run` verb as the caller). The `ui` resource
+serves the add-on's pages (`portal/`, `make build-agents-portal`): v1's agents
+console on the kube client, these verbs and the chat verbs, with the
+console's conversation kit (`portal/src/agentkit`).
+
+### Agent templates
+
+`GET /clusters/<cluster>/apis/agents.ai.railgrid.ai/v1alpha1/agent-templates`
+(`list` on `agent-templates`) answers `{templates, note}`: the built-in
+catalog (`templates/builtin/*.yaml`: researcher, news-reporter,
+workspace-assistant, code-reviewer), each whole, as an `AgentTemplate`
+manifest (`apiVersion`, `kind`, `metadata.name`, `spec`). A template's
+`spec.agent` is an Agent spec with the wired fields empty, its `parameters`
+fill `{{key}}` in the prompt and the schedules' text, and its `wiring`
+slots fill exactly one field each:
+
+| Slot | Fills |
+|------|-------|
+| `model` | `runtime.model.modelRef`: a Model (Model runtime) |
+| `channel` | `channels`: one `primary` role on a Channel |
+| `connection` | both tool grants' `connections`: a ToolConnection of `connectionType` |
+| `edge` | `runtime.harness.edgeRef`: `LinuxServer/<name>` (Harness runtime) |
+| `harnessModel` | `runtime.harness.modelRef`: a claude-code or codex Model |
+| `githubConnection` | `runtime.harness.githubConnectionRef`: a github ToolConnection |
+
+The create page instantiates one (`templates.Instantiate` is the same
+function in Go) and creates the Agent, then its cron Schedules
+(`<agent>-<name>`), with the kube client as the person. Nothing about a
+template is stored.
+
+## Runs
+
+A Run is created by a Schedule's fire, a Trigger taking a delivery, a channel
+message or the `run` verb, through `runs.Create`: the whole input is kept in
+the add-on's store under the Run's name, the Run carries a preview, and a
+name derived from what asked (the fire time, the idempotency key, the
+sender's delivery id) makes asking again a no-op. The Run reconciler then
+starts its turn through the engine, with the Run's name as the turn's client
+request id, so a reconcile repeated after a crash gets the same turn. The
+engine's end of the turn writes the outcome back (phase, timings, usage, the
+opening of the answer), and the answer of an unattended run goes to the
+channel its delivery names, once. A schedule continues one session of its
+own; a trigger's fire starts a new one; a chat on a channel continues its
+own.
+
+What a `run` call asks beyond the task is kept beside the input until the
+run ends (`store.RunOptions`), never on the Run: a callback carries its
+signing secret.
+
+- **`resultSchema`**: the final answer must be one JSON document matching
+  this JSON Schema (at most 16 KiB, no `$ref`). The task the agent is given
+  says so. When the turn completes the answer (one Markdown fence around it
+  is forgiven) is judged: the `StructuredResult` condition is `Valid`, with
+  the document's digest and size, or `Missing`/`Invalid`, and the run then
+  fails.
+- **`callback`**: when the run ends its outcome is POSTed to `url`
+  (`{runId, agent, phase, output, message, usage, finishedAt}`), signed with
+  `secret` as `X-Railgrid-Signature: sha256=<HMAC of the body>`. A private
+  address is allowed, link-local never. Best-effort: three tries, then the
+  `CallbackDelivered` condition says how it went; the Run is the record.
+- **`wait`**: the answer waits for the run to end or park, up to 120s;
+  `runs/{name}/wait` waits longer, or again.
+
+**Retries.** An unattended run (`spec.delivery.kind` schedule, trigger or
+channel) whose turn failed before anything ran (no model answered, no tool
+was called: a provider down, an edge not up yet) is not failed. It goes back
+to Pending (`TurnStarted` reason `RetryScheduled`, the message saying when)
+and its next attempt is a new turn of the same Run, in the same session,
+with client request id `run/<run>#<n>`: one minute after the failure, then
+doubling to five, 24 attempts in all, the last failure final
+(`RetriesExhausted`). The Run reconciler wakes at the time the failed turn
+says. A turn that did anything is never run again. A Schedule's own
+`spec.retry` is not there: the Schedule's schema cannot change in this
+version.
+
+**Deadlines.** The engine stops a turn that works longer than the agent's
+`limits.timeoutSeconds`, counting from its start or its last resume. The Run
+holds the same limit from outside, for a turn whose worker died and whose
+recovery started the clock again: its `Working` condition's
+`lastTransitionTime` is when the current stretch began, and past it plus the
+limit (and 30s) the reconciler interrupts the turn and the run fails
+(`DeadlineExceeded`). Time spent waiting on a person counts for neither.
+
+## Attachments
+
+A file attached to a chat is uploaded with the `attachments` verb (25 MiB at
+most; a PNG, JPEG or WebP image up to 8 MiB, a `.txt`/`.md` text file up to
+1 MiB, any other file opaque) and kept as a draft for a day: a receipt in
+the assistant store (`PutAttachment`) and the bytes in the blob store. A
+turn whose message names it (`turn`'s `attachments`) binds it to the
+session, which keeps it until the session is deleted; at most 8 per message.
+The bytes reach a model only while it is asked (the engine's
+`Plan.Hydrate`), never the transcript or a checkpoint: an image is shown,
+on the Chat Completions, Responses and Messages wires alike; a text file up
+to 32 KiB is read inline; a larger one through `read_chat_attachment`, in
+ranges; any other file is named and not opened. Only the uploader's turns
+see the bytes: in a shared session, somebody else's turn is told a file was
+attached, and nothing more. A harness agent takes no files yet (the list's
+`inputCapabilities` says so). Every replica collects, every ten minutes,
+what expired or lost its session, receipt first, then bytes
+(`DeleteExpiredAttachments`).
+
+## The public listener
+
+Webhooks and chat services post with no credential kcp knows, and their
+headers (the event, the signature) are the request. kcp does not route that:
+the hub's public route to an add-on, the one the code add-on's GitHub sign-in
+callback uses, is the `ui` resource proxied as a GET with the headers
+dropped. So the add-on has a listener of its own, `AGENTS_PUBLIC_ADDR`,
+which whoever runs it exposes (an Ingress, a tunnel) at `AGENTS_PUBLIC_URL`:
+
+    POST /webhooks/{cluster}/{webhook}/{token}
+    POST /channels/{cluster}/{channel}/{token}
+    GET  /oauth/callback
+
+The token is an HMAC over what it is for, the workspace and the name, keyed
+by `AGENTS_INBOUND_KEY`, else by the add-on's kubeconfig; nothing stores it.
+The reconcilers write the URLs into `status.url` (Webhook) and
+`status.inboundURL` (Channel). A Telegram update must also carry the secret
+token the add-on registered (`enable-inbound`), a Slack event the app's
+signing secret signature. The listener acts as the add-on in the workspace
+the path names.
+
+## Talking on a Channel
+
+What people write on a Channel reaches `package chat`, from the public
+listener (Telegram, Slack) or the Discord gateway. A message becomes a Run
+of the Agent that talks on the Channel, continuing the chat's session; its
+answer goes back to the chat when the turn ends. A slash command is answered
+in the chat at once, with no model:
+
+| Command | |
+|---|---|
+| `/help` | the commands |
+| `/inbox` | the agent's pending approvals and questions, newest first, numbered |
+| `/approve [N]`, `/deny [N]` | decide on an approval (the only one pending, or number N); its turn resumes |
+| `/answer [N] <text>` | answer a question; its turn resumes |
+| `/cancel [N]` | stop one of the agent's active runs, as `runs/{name}/cancel` does |
+| `/status` | the agent's model and how many requests wait |
+| `/new` | the next message starts a fresh session |
+
+An answer is the engine's `respond`, as the system, recorded as resolved by
+`channel/<channel>:<sender>`.
+
+**Discord** delivers messages over a gateway WebSocket only. A discord
+Channel with a bot token, a usable spec and an Agent that talks on it has
+one connection open, on the leader replica: the Channel reconciler opens it,
+replaces it when the token changes, and closes it when any of that stops
+being true (`GatewayConnected` on the Channel says which, and why a
+connection was refused; a refusal is retried with backoff). Every connection
+closes when the leader's term ends; the next leader opens its own. The bot
+answers in a direct message, where it is mentioned, and in the Channel's
+`spec.target` channel; the reply goes to the Discord channel the message came
+from. The application needs the privileged MESSAGE CONTENT intent.
+
+**OAuth** connects a Slack channel without a pasted token. `authorize`
+answers the sign-in URL; Slack sends the person back to
+`AGENTS_PUBLIC_URL/oauth/callback`, which exchanges the code and writes the
+bot token into the Secret `spec.secretRef` names, under `token` (created,
+labelled `railgrid.ai/owner: ai`, when it is not there). The OAuth app is the
+Channel's own (`client_id`, `client_secret` in its Secret) or the operator's
+(`AGENTS_SLACK_OAUTH_CLIENT_ID`, `AGENTS_SLACK_OAUTH_CLIENT_SECRET`).
+`spec.config` may set `oauthScopes` (comma-separated; default
+`chat:write,channels:history,groups:history,im:history`), `oauthAuthorizeURL`
+and `oauthTokenURL`. The state is signed with the inbound key and lasts 15
+minutes. Writing the Secret is what the `create` and `update` verbs on the
+export's Secrets claim are for. Slack bot tokens do not expire, so
+nothing refreshes them.
+
+## Credentials
+
+A Channel's Secret is in namespace `default`, labelled
+`railgrid.ai/owner: ai` like every assistant credential: an export claims
+Secrets once, with one selector, and the agents export reads the same keys
+the ai add-on's resolver needs for the Models an Agent runs on. `token` is
+the bot token or SMTP password, `signing_secret` Slack's signing secret.
+The export may create and update such Secrets, not delete them: a
+channel's OAuth sign-in writes its token into the Secret the Channel names.
+
+## Storage
+
+`AGENTS_DATABASE_URL` (Postgres, the same database as the assistant store):
+`store/postgres` holds memory notes, webhook deliveries, run inputs and options and which
+session each chat continues; the assistant store holds sessions, turns,
+transcripts and approvals. Without it both are in memory: one replica that
+forgets on restart.
+
+Attachments' bytes are in the blob store, `AGENTS_BLOB_STORE`: `file` (the
+default) keeps them under `AGENTS_BLOB_DIR` (default a directory of the
+system's temporary one), for one replica; `s3` in a bucket every replica
+reaches, configured as the code add-on's store is (`AGENTS_S3_ENDPOINT`,
+`_BUCKET`, `_REGION`, `_PREFIX`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`,
+`_USE_SSL`, `_CREATE_BUCKET`; without keys, the AWS chain).
+
+## The engine seam
+
+`engine/` is the one place the assistant engine is mounted:
+
+- `engine.Engine` is what the add-on calls: `Start(StartRequest)` (a turn in
+  a session of the Agent, idempotent by client request id), `Interrupt` (a
+  Run's cancel) and `Verbs()` (the engine's verbs, served next to the
+  add-on's own).
+- `engine.Hooks` is what the engine calls: shared session visibility,
+  `PrepareTurn` (the Agent's spec as a `TurnPlan`: model and fallbacks,
+  system prompt, skills, tool connections and approvals for the kind of turn,
+  memory notes, limits, a workspace reader and the Agent's token, after a
+  live `use` check), `OnTurnStatus`/`OnTurnWaiting`/`OnTurnEnd` (the turn
+  projected onto its Run, a request announced on the Run's channel, the
+  answer delivered once).
+- `engine.Adapter` is the assistant engine with those hooks; `plan.go` turns
+  a `TurnPlan` into the engine's `Plan`. `serve.go` builds it on every
+  replica, on the assistant store, with the model runtime, and runs its
+  recovery of turns whose worker died every 10s.
+
+## Running it
+
+| | |
+|---|---|
+| `make build-agents` | `bin/railgrid-agents` |
+| `make agents-init ADDON_KUBECONFIG=...` | install into the add-on workspace and write the server's kubeconfig |
+| `make agents-dev-init` | the dev loop's: install as kcp's admin and bind it in the dev user's workspaces (after ai and edges) |
+| `make run-agents` | serve on :8089 (what kcp forwards) and :8093 (the public listener), on the dev Postgres |
+| `make docker-build-agents` | the image (`deploy/Dockerfile.agents`) |
+
+| Variable | |
+|---|---|
+| `RAILGRID_PROVIDER_KUBECONFIG` | the server's kubeconfig, which `init --write-kubeconfig` wrote |
+| `PORT` | what kcp forwards to (8089) |
+| `AGENTS_DATABASE_URL` | Postgres; empty keeps everything in memory |
+| `AGENTS_PUBLIC_ADDR`, `AGENTS_PUBLIC_URL` | the public listener, and the address it is reached at from outside |
+| `AGENTS_INBOUND_KEY` | the key of the public URLs' tokens; default derived from the kubeconfig |
+| `RAILGRID_AGENTS_TLS_CERT_FILE`, `_KEY_FILE` | TLS for what kcp forwards |

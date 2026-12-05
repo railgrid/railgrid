@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261204-673e3c621.linuxservers.edges.railgrid.ai
+  name: v261205-7f985ee35.linuxservers.edges.railgrid.ai
 spec:
   group: edges.railgrid.ai
   names:
@@ -23,6 +23,9 @@ spec:
     - jsonPath: .status.lastHeartbeatTime
       name: Last Heartbeat
       type: date
+    - jsonPath: .spec.harness.mode
+      name: Harness
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -33,7 +36,8 @@ spec:
     name: v1alpha1
     schema:
       description: "LinuxServer is a bare-metal or VM Linux host, reached over SSH
-        through the\nreverse tunnel its agent holds open:\n\n\t/clusters/{cluster}/apis/edges.railgrid.ai/v1alpha1/linuxservers/{name}/ssh"
+        through the\nreverse tunnel its agent holds open:\n\n\t/clusters/{cluster}/apis/edges.railgrid.ai/v1alpha1/linuxservers/{name}/ssh\n\nand,
+        for each coding harness the machine offers, its runner:\n\n\t/clusters/{cluster}/apis/edges.railgrid.ai/v1alpha1/linuxservers/{name}/harness/{harness}/..."
       properties:
         apiVersion:
           description: |-
@@ -55,6 +59,59 @@ spec:
         spec:
           description: LinuxServerSpec defines the desired state of a LinuxServer.
           properties:
+            harness:
+              description: |-
+                Harness decides which coding harnesses this machine offers, each as a
+                runner reached through the harness verb. Unset means the default,
+                which is "auto": every harness installed on the machine. Set mode
+                "none" to turn the machine into a plain edge again; the agent applies
+                the change without a restart.
+              properties:
+                allowedTools:
+                  description: |-
+                    AllowedTools are harness tool patterns pre-approved on this machine, e.g.
+                    "Bash(git *)". They matter under acceptEdits, where a shell command is
+                    otherwise denied outright, and they are how a machine owner opens a
+                    specific door rather than all of them.
+                  items:
+                    type: string
+                  maxItems: 64
+                  type: array
+                enabled:
+                  description: |-
+                    Enabled names the harnesses to offer. It is required with mode
+                    "explicit" and rejected otherwise, so intent is never ambiguous: a list
+                    that is silently ignored under "auto" would be the worst outcome.
+                  items:
+                    enum:
+                    - claude
+                    - codex
+                    type: string
+                  maxItems: 8
+                  type: array
+                mode:
+                  default: auto
+                  description: Mode decides which harnesses this machine offers. Defaults
+                    to auto.
+                  enum:
+                  - auto
+                  - none
+                  - explicit
+                  type: string
+                permissionMode:
+                  default: acceptEdits
+                  description: |-
+                    PermissionMode is the most a harness on this machine may do without
+                    asking. Defaults to acceptEdits.
+
+                    It lives on the EDGE because the blast radius is the machine's: whoever
+                    connected the machine owns what a turn can reach, and a caller asking
+                    for more cannot grant themselves more. A caller may ask for less.
+                  enum:
+                  - acceptEdits
+                  - bypassPermissions
+                  type: string
+              type: object
             sshCredentialsRef:
               description: SSHCredentialsRef references a Secret with admin-configured
                 SSH credentials.
@@ -189,6 +246,61 @@ spec:
               description: Connected indicates whether the agent currently has an
                 active tunnel.
               type: boolean
+            harnesses:
+              description: |-
+                Harnesses are the coding harnesses this machine's agent knows about,
+                reported by the agent: every one, whether or not it is installed or
+                enabled, so that "installed but switched off" and "asked for but not
+                installed" are both answers. The HarnessReady condition sums them up.
+              items:
+                description: |-
+                  HarnessStatus is one coding harness as the agent on the machine sees it.
+
+                  Detected and Enabled are separate facts on purpose: Detected says the
+                  executable is installed; Enabled says spec.harness asks for it. A harness
+                  that is detected but not enabled is the opt-out working; one that is enabled
+                  but not detected is a machine that needs the binary installed, and saying so
+                  is more useful than dropping it from the list.
+                properties:
+                  detected:
+                    description: Detected reports whether the executable was found
+                      on the machine.
+                    type: boolean
+                  enabled:
+                    description: Enabled reports whether spec.harness asks for this
+                      harness.
+                    type: boolean
+                  name:
+                    description: 'Name is the harness: "claude" or "codex".'
+                    type: string
+                  ready:
+                    description: |-
+                      Ready reports whether the supervised runner answers runner/v1 with this
+                      harness ready. False while it is starting, and false for a harness that
+                      is not enabled.
+                    type: boolean
+                  reasons:
+                    description: Reasons say why Ready is false.
+                    items:
+                      type: string
+                    maxItems: 16
+                    type: array
+                  version:
+                    description: Version is the harness executable's version, when
+                      known.
+                    maxLength: 64
+                    type: string
+                required:
+                - detected
+                - enabled
+                - name
+                - ready
+                type: object
+              maxItems: 8
+              type: array
+              x-kubernetes-list-map-keys:
+              - name
+              x-kubernetes-list-type: map
             hostname:
               description: Hostname is the hostname reported by the connected agent.
               type: string

@@ -1,0 +1,840 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
+	modelruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/model"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
+)
+
+var (
+	// errInterrupted ends a turn someone interrupted.
+	errInterrupted = errors.New("the turn was interrupted")
+	// errLeaseLost stops a turn this Engine no longer owns. It writes
+	// nothing more: the new owner does.
+	errLeaseLost = errors.New("the turn's lease was lost")
+)
+
+// checkpoint is what the engine keeps in Turn.Checkpoint: the scope, so a
+// recovering Engine can find the session from the turn alone; how far the
+// turn has taken steering; the request it waits on; and the runtime's own
+// state.
+type checkpoint struct {
+	Scope          assistant.Scope `json:"scope"`
+	SteeredThrough int64           `json:"steeredThrough,omitempty"`
+	RequestID      string          `json:"requestID,omitempty"`
+	State          json.RawMessage `json:"state,omitempty"`
+}
+
+func readCheckpoint(raw json.RawMessage) (checkpoint, error) {
+	var ck checkpoint
+	if err := json.Unmarshal(raw, &ck); err != nil {
+		return checkpoint{}, err
+	}
+	if err := ck.Scope.Validate(); err != nil {
+		return checkpoint{}, err
+	}
+	return ck, nil
+}
+
+func turnKey(cluster, turnID string) string { return cluster + "/" + turnID }
+
+func (e *Engine) runnerOf(cluster, turnID string) *runner {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.running[turnKey(cluster, turnID)]
+}
+
+// launch takes the turn's lease and drives it detached. It reports whether
+// it did: a turn leased elsewhere, or already running here, is not.
+func (e *Engine) launch(ctx context.Context, turn assistant.Turn, decision *runtime.Decision) bool {
+	key := turnKey(turn.Cluster, turn.ID)
+	e.mu.Lock()
+	if _, taken := e.running[key]; taken || e.base.Err() != nil {
+		e.mu.Unlock()
+		return false
+	}
+	e.running[key] = nil // reserved
+	e.wg.Add(1)
+	e.mu.Unlock()
+	var r *runner
+	release := func() {
+		e.mu.Lock()
+		if current, ok := e.running[key]; ok && current == r {
+			delete(e.running, key)
+		}
+		e.mu.Unlock()
+		e.wg.Done()
+	}
+
+	ctx = context.WithoutCancel(ctx)
+	leased, err := e.cfg.Store.AcquireLease(ctx, turn.Cluster, turn.ID, e.cfg.Worker, e.cfg.LeaseTTL)
+	if err != nil {
+		release()
+		return false
+	}
+	ck, err := readCheckpoint(leased.Checkpoint)
+	var session assistant.Session
+	if err == nil {
+		session, err = e.cfg.Store.GetSession(ctx, ck.Scope, assistant.Viewer{System: true}, leased.SessionID)
+	}
+	if err != nil {
+		// Without its scope or session nobody can run the turn.
+		leased.Status, leased.FinishedAt = assistant.TurnFailed, time.Now()
+		leased.Error = mustJSON(map[string]string{"message": fmt.Sprintf("the turn cannot be resumed: %v", err)})
+		_, _ = e.cfg.Store.UpdateTurn(ctx, leased)
+		release()
+		return false
+	}
+	runner := e.newRunner(session, leased)
+	// The turn is running from here: whoever waits on it after this call
+	// returns sees it so.
+	if err := runner.update(ctx, func(t *assistant.Turn) {
+		t.Status = assistant.TurnRunning
+		if t.StartedAt.IsZero() {
+			t.StartedAt = time.Now()
+		}
+	}); err != nil {
+		runner.cancel(nil)
+		release()
+		return false
+	}
+	e.mu.Lock()
+	e.running[key] = runner
+	r = runner
+	e.mu.Unlock()
+	go func() {
+		defer release()
+		runner.drive(decision)
+		// An answer that arrived while the turn was parking resumes it now
+		// that this runner has let go.
+		if next := runner.handedOff(); next != nil {
+			e.mu.Lock()
+			delete(e.running, key)
+			e.mu.Unlock()
+			e.launch(context.WithoutCancel(ctx), runner.current(), next)
+		}
+	}()
+	return true
+}
+
+// handOff gives the turn's decision to the runner still letting go of it
+// here, which resumes the turn when it is done. It reports whether there
+// was one.
+func (e *Engine) handOff(turn assistant.Turn, decision *runtime.Decision) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	r := e.running[turnKey(turn.Cluster, turn.ID)]
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	r.next = decision
+	r.mu.Unlock()
+	return true
+}
+
+func (r *runner) handedOff() *runtime.Decision {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.next
+}
+
+// resume drives a waiting turn on with a decision: here, by the runner
+// that parked it if that one has not let go yet, or by whichever Engine
+// next gets its lease, which a parking Engine releases within moments.
+// Past a short wait it is left to Recover.
+func (e *Engine) resume(ctx context.Context, turn assistant.Turn, decision *runtime.Decision) {
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if e.launch(ctx, turn, decision) || e.handOff(turn, decision) || time.Now().After(deadline) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(25 * time.Millisecond):
+		}
+		next, err := e.cfg.Store.GetTurn(ctx, turn.Cluster, turn.ID)
+		if err != nil || next.Status != assistant.TurnWaiting {
+			return
+		}
+		turn = next
+	}
+}
+
+// runner is one turn being driven by this Engine, and the Sink its runtime
+// reports to.
+type runner struct {
+	e *Engine
+	// cluster and turnID never change; turn does, under mu.
+	cluster, turnID string
+	session         assistant.Session
+	rtTurn          runtime.Turn
+	ctx             context.Context
+	cancel          context.CancelCauseFunc
+	// resuming is set when the turn had run before this runner took it.
+	resuming bool
+
+	mu        sync.Mutex
+	turn      assistant.Turn
+	ck        checkpoint
+	rt        runtime.Runtime
+	message   *stream
+	reasoning *stream
+	sinkErr   error
+	// next is a decision that arrived while this runner was parking.
+	next *runtime.Decision
+}
+
+// stream is an item whose text is arriving.
+type stream struct {
+	item    assistant.Item
+	text    strings.Builder
+	pending strings.Builder
+	timer   *time.Timer
+}
+
+var _ runtime.Sink = (*runner)(nil)
+
+func (e *Engine) newRunner(session assistant.Session, turn assistant.Turn) *runner {
+	ctx, cancel := context.WithCancelCause(e.base)
+	ck, _ := readCheckpoint(turn.Checkpoint)
+	ck.Scope = session.Scope
+	return &runner{
+		e: e, cluster: turn.Cluster, turnID: turn.ID, session: session, turn: turn, ck: ck, ctx: ctx, cancel: cancel,
+		resuming: !turn.StartedAt.IsZero(),
+		rtTurn:   runtime.Turn{Scope: session.Scope, SessionID: session.ID, TurnID: turn.ID, Actor: turn.Actor},
+	}
+}
+
+func (r *runner) runtimeOf() runtime.Runtime {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.rt
+}
+
+func (r *runner) current() assistant.Turn {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.turn
+}
+
+// drive runs the turn to its end, or to a park.
+func (r *runner) drive(decision *runtime.Decision) {
+	defer r.cancel(nil)
+	go r.keepLease()
+	ctx := r.ctx
+	fail := func(err error) { r.finish(ctx, runtime.Outcome{Status: runtime.StatusFailed}, err) }
+	r.status(ctx, nil)
+
+	opening, err := r.findInput(ctx)
+	if err != nil {
+		fail(err)
+		return
+	}
+	plan, err := r.e.cfg.Hooks.PrepareTurn(ctx, TurnContext{Session: r.session, Turn: view(r.current()), Input: opening, Resuming: r.resuming})
+	if err != nil {
+		fail(fmt.Errorf("preparing the turn: %w", err))
+		return
+	}
+	if plan.Timeout > 0 {
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeoutCause(ctx, plan.Timeout, errTimedOut)
+		defer stop()
+	}
+	name := plan.Runtime
+	if name == "" {
+		name = r.session.Runtime
+	}
+	if name == "" {
+		name = modelruntime.Name
+	}
+	rt := r.e.cfg.Runtimes[name]
+	if rt == nil {
+		fail(fmt.Errorf("unknown runtime %q", name))
+		return
+	}
+	r.mu.Lock()
+	r.rt = rt
+	r.mu.Unlock()
+
+	in, closeSources, err := r.input(ctx, plan)
+	defer closeSources()
+	if err != nil {
+		fail(err)
+		return
+	}
+
+	started := time.Now()
+	var out runtime.Outcome
+	r.mu.Lock()
+	state := r.ck.State
+	r.mu.Unlock()
+	if len(state) == 0 {
+		// A fresh turn, or one that died before its first checkpoint: the
+		// transcript is its conversation, and the ledger keeps any call it
+		// already made from running twice.
+		transcript, err := r.e.cfg.Store.Transcript(ctx, r.cluster, r.session.ID)
+		if err != nil {
+			fail(err)
+			return
+		}
+		in.Messages = project(transcript)
+		if n := len(transcript); n > 0 {
+			r.mu.Lock()
+			r.ck.SteeredThrough = max(r.ck.SteeredThrough, transcript[n-1].Seq)
+			r.mu.Unlock()
+		}
+		out, err = rt.Start(ctx, r.rtTurn, in, r)
+		r.addWorked(time.Since(started))
+		out, err = timedOut(ctx, plan.Timeout, out, err)
+		r.finish(ctx, out, err)
+		return
+	}
+	out, err = rt.Resume(ctx, r.rtTurn, runtime.Resumption{State: state, Decision: decision, Input: in}, r)
+	r.addWorked(time.Since(started))
+	out, err = timedOut(ctx, plan.Timeout, out, err)
+	r.finish(ctx, out, err)
+}
+
+// errTimedOut stops a turn that ran past its plan's Timeout.
+var errTimedOut = errors.New("the turn ran out of time")
+
+// timedOut is a runtime's outcome as the turn ends when its Timeout stopped
+// it: failed, saying so, where the runtime saw only a cancellation.
+func timedOut(ctx context.Context, limit time.Duration, out runtime.Outcome, err error) (runtime.Outcome, error) {
+	if !errors.Is(context.Cause(ctx), errTimedOut) || out.Status == runtime.StatusCompleted || out.Status == runtime.StatusParked {
+		return out, err
+	}
+	out.Status = runtime.StatusFailed
+	return out, fmt.Errorf("the turn ran longer than its limit of %s", limit)
+}
+
+// status tells the add-on that the turn runs, or waits on request.
+func (r *runner) status(ctx context.Context, request *assistant.Request) {
+	if hook := r.e.cfg.Hooks.OnTurnStatus; hook != nil {
+		hook(context.WithoutCancel(ctx), r.session, view(r.current()), request)
+	}
+}
+
+// findInput is the user message that opened the turn.
+func (r *runner) findInput(ctx context.Context) (assistant.Item, error) {
+	var after int64
+	for {
+		page, err := r.e.cfg.Store.ListItems(ctx, r.cluster, r.session.ID, store.ListOptions{After: after, Limit: store.MaxLimit})
+		if err != nil {
+			return assistant.Item{}, err
+		}
+		for _, it := range page {
+			if it.ID == inputItemID(r.turnID) {
+				return it, nil
+			}
+		}
+		if len(page) < store.MaxLimit {
+			return assistant.Item{}, fmt.Errorf("turn %s has no input message", r.turnID)
+		}
+		after = page[len(page)-1].Seq
+	}
+}
+
+func (r *runner) addWorked(d time.Duration) {
+	r.mu.Lock()
+	r.turn.WorkedMS += d.Milliseconds()
+	r.mu.Unlock()
+}
+
+// input opens the plan's tool sources and resolves its models. A source
+// that fails is noted in the transcript and left out.
+func (r *runner) input(ctx context.Context, plan Plan) (runtime.Input, func(), error) {
+	var closers []func() error
+	closeAll := func() {
+		for _, c := range closers {
+			_ = c()
+		}
+	}
+	in := runtime.Input{
+		System: append([]string(nil), plan.System...), Limits: plan.Limits,
+		SessionState: r.session.RuntimeState, Config: plan.RuntimeConfig, Hydrate: plan.Hydrate,
+	}
+	info := tools.TurnInfo{Scope: r.session.Scope, SessionID: r.session.ID, TurnID: r.turnID, Actor: r.rtTurn.Actor}
+	var all []tools.Tool
+	for _, src := range plan.Sources {
+		set, err := src.Open(ctx, info)
+		if err != nil {
+			if nerr := r.notice(ctx, fmt.Sprintf("Some tools are unavailable for this turn: %v", err)); nerr != nil {
+				return in, closeAll, nerr
+			}
+			continue
+		}
+		if set.Close != nil {
+			closers = append(closers, set.Close)
+		}
+		all = append(all, set.Tools...)
+		in.System = append(in.System, set.Instructions...)
+	}
+	assembled, err := tools.Assemble(all, tools.Assembly{
+		Approver: plan.Approver, Middleware: plan.Middleware,
+		Ledger: &tools.Ledger{Store: r.e.cfg.Store, Cluster: r.cluster, TurnID: r.turnID},
+	})
+	if err != nil {
+		return in, closeAll, err
+	}
+	in.Tools = assembled
+	if plan.Model != "" {
+		if plan.Resolve == nil {
+			return in, closeAll, errors.New("the plan names a model and no Resolve")
+		}
+		for _, name := range append([]string{plan.Model}, plan.Fallbacks...) {
+			settings, err := plan.Resolve(ctx, name)
+			if err != nil {
+				return in, closeAll, fmt.Errorf("model %q: %w", name, err)
+			}
+			in.Models = append(in.Models, settings)
+		}
+	}
+	return in, closeAll, nil
+}
+
+// keepLease renews the lease while the turn runs, and stops the turn when
+// the lease is lost or someone set the cancel flag.
+func (r *runner) keepLease() {
+	tick := time.NewTicker(r.e.cfg.LeaseTTL / 3)
+	defer tick.Stop()
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-tick.C:
+		}
+		turn, err := r.e.cfg.Store.RenewLease(r.ctx, r.cluster, r.turnID, r.e.cfg.Worker, r.e.cfg.LeaseTTL)
+		switch {
+		case errors.Is(err, store.ErrLeaseLost) || errors.Is(err, store.ErrNotFound):
+			r.cancel(errLeaseLost)
+			return
+		case err == nil && turn.CancelRequested:
+			r.interrupt()
+			return
+		}
+	}
+}
+
+// interrupt stops the turn: the runtime first, so it knows the turn was
+// stopped rather than abandoned by an Engine closing, then the context.
+func (r *runner) interrupt() {
+	if rt := r.runtimeOf(); rt != nil {
+		_ = rt.Stop(context.WithoutCancel(r.ctx), r.rtTurn)
+	}
+	r.cancel(errInterrupted)
+}
+
+// update writes the turn. A revision conflict means another Engine took it.
+func (r *runner) update(ctx context.Context, mutate func(*assistant.Turn)) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.updateLocked(ctx, mutate)
+}
+
+func (r *runner) updateLocked(ctx context.Context, mutate func(*assistant.Turn)) error {
+	next := r.turn
+	mutate(&next)
+	saved, err := r.e.cfg.Store.UpdateTurn(ctx, next)
+	if errors.Is(err, store.ErrConflict) {
+		r.cancel(errLeaseLost)
+		return errLeaseLost
+	}
+	if err != nil {
+		return err
+	}
+	r.turn = saved
+	return nil
+}
+
+func (r *runner) event(ctx context.Context, itemID string, typ assistant.EventType, data any) error {
+	return r.e.event(ctx, r.cluster, r.session.ID, r.turnID, itemID, typ, data)
+}
+
+// item appends an item of this turn and journals it: completed items as
+// item.completed, others as item.started.
+func (r *runner) item(ctx context.Context, it assistant.Item) (assistant.Item, error) {
+	it.Cluster, it.SessionID, it.TurnID = r.cluster, r.session.ID, r.turnID
+	saved, err := r.e.cfg.Store.AppendItem(ctx, it)
+	if err != nil {
+		return assistant.Item{}, err
+	}
+	typ := assistant.EventItemCompleted
+	if saved.Status == assistant.ItemInProgress {
+		typ = assistant.EventItemStarted
+	}
+	return saved, r.event(ctx, saved.ID, typ, map[string]any{"item": saved})
+}
+
+func (r *runner) settle(ctx context.Context, it assistant.Item) error {
+	it.Cluster, it.SessionID = r.cluster, r.session.ID
+	saved, err := r.e.cfg.Store.UpdateItem(ctx, it)
+	if err != nil {
+		return err
+	}
+	return r.event(ctx, saved.ID, assistant.EventItemCompleted, map[string]any{"item": saved})
+}
+
+func (r *runner) notice(ctx context.Context, text string) error {
+	_, err := r.item(ctx, assistant.Item{ID: "n-" + r.turnID + "-" + rand.Text()[:10], Type: assistant.ItemNotice, Status: assistant.ItemCompleted, Content: text})
+	return err
+}
+
+// Sink.
+
+func (r *runner) Delta(text string) { r.streamText(&r.message, assistant.ItemAgentMessage, "m-", text) }
+func (r *runner) Reasoning(text string) {
+	r.streamText(&r.reasoning, assistant.ItemReasoning, "r-", text)
+}
+
+// streamText appends text to a streaming item, starting the item with its
+// first text, and journals it in batches: at CoalesceBytes, or
+// CoalesceInterval after the batch began.
+func (r *runner) streamText(slot **stream, typ assistant.ItemType, prefix, text string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sinkErr != nil {
+		return
+	}
+	s := *slot
+	if s == nil {
+		item, err := r.item(r.ctx, assistant.Item{
+			ID: prefix + r.turnID + "-" + rand.Text()[:10], Type: typ,
+			Role: string(runtime.RoleAssistant), Status: assistant.ItemInProgress,
+		})
+		if err != nil {
+			r.sinkErr = err
+			return
+		}
+		s = &stream{item: item}
+		*slot = s
+	}
+	s.text.WriteString(text)
+	s.pending.WriteString(text)
+	if s.pending.Len() >= r.e.cfg.CoalesceBytes {
+		r.flushLocked(s)
+		return
+	}
+	if s.timer == nil {
+		s.timer = time.AfterFunc(r.e.cfg.CoalesceInterval, func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if *slot == s {
+				r.flushLocked(s)
+			}
+		})
+	}
+}
+
+func (r *runner) flushLocked(s *stream) {
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	if s.pending.Len() == 0 || r.sinkErr != nil {
+		return
+	}
+	if err := r.event(context.WithoutCancel(r.ctx), s.item.ID, assistant.EventItemDelta, map[string]string{"delta": s.pending.String()}); err != nil {
+		r.sinkErr = err
+	}
+	s.pending.Reset()
+}
+
+// closeStream settles a streaming item.
+func (r *runner) closeStream(ctx context.Context, slot **stream, status assistant.ItemStatus, content string, phase assistant.Phase, data json.RawMessage) error {
+	s := *slot
+	if s == nil {
+		return nil
+	}
+	*slot = nil
+	r.flushLocked(s)
+	it := s.item
+	it.Status, it.Content, it.Phase, it.Data = status, content, phase, data
+	return r.settle(ctx, it)
+}
+
+func (r *runner) AssistantMessage(ctx context.Context, m runtime.AssistantMessage) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sinkErr != nil {
+		return r.sinkErr
+	}
+	if r.reasoning != nil {
+		if err := r.closeStream(ctx, &r.reasoning, assistant.ItemCompleted, r.reasoning.text.String(), "", nil); err != nil {
+			return err
+		}
+	}
+	data := mustJSON(messageData{ToolCalls: m.ToolCalls, Model: m.Model})
+	if r.message == nil {
+		if m.Content == "" && len(m.ToolCalls) == 0 {
+			return nil
+		}
+		_, err := r.item(ctx, assistant.Item{
+			ID: "m-" + r.turnID + "-" + rand.Text()[:10], Type: assistant.ItemAgentMessage, Role: string(runtime.RoleAssistant),
+			Status: assistant.ItemCompleted, Phase: m.Phase, Content: m.Content, Data: data,
+		})
+		return err
+	}
+	return r.closeStream(ctx, &r.message, assistant.ItemCompleted, m.Content, m.Phase, data)
+}
+
+func (r *runner) Compacted(ctx context.Context, summary string, retained []string) error {
+	session, err := r.e.cfg.Store.GetSession(ctx, r.session.Scope, assistant.Viewer{System: true}, r.session.ID)
+	if err != nil {
+		return err
+	}
+	if session.ItemSeq == 0 {
+		return nil
+	}
+	_, err = r.item(ctx, assistant.Item{
+		ID: "c-" + r.turnID + "-" + rand.Text()[:10], Type: assistant.ItemCompaction, Status: assistant.ItemCompleted,
+		Content: summary, Data: mustJSON(compactionData{Retained: retained}), Through: session.ItemSeq,
+	})
+	return err
+}
+
+func toolItemID(turnID, callID string) string { return "t-" + turnID + "-" + callID }
+
+func (r *runner) ToolStart(ctx context.Context, call runtime.ToolCall) error {
+	_, err := r.item(ctx, assistant.Item{
+		ID: toolItemID(r.turnID, call.ID), Type: assistant.ItemToolCall, Status: assistant.ItemInProgress,
+		Data: mustJSON(toolData{CallID: call.ID, Name: call.Name, Arguments: call.Arguments}),
+	})
+	return err
+}
+
+func (r *runner) ToolEnd(ctx context.Context, res runtime.ToolResult) error {
+	status := assistant.ItemCompleted
+	if res.Error {
+		status = assistant.ItemFailed
+	}
+	return r.settle(ctx, assistant.Item{
+		ID: toolItemID(r.turnID, res.Call.ID), Status: status, Content: res.Result,
+		Data: mustJSON(toolData{CallID: res.Call.ID, Name: res.Call.Name, Arguments: res.Call.Arguments, Error: res.Error}),
+	})
+}
+
+func (r *runner) Checkpoint(ctx context.Context, state json.RawMessage) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ck.State = append(json.RawMessage(nil), state...)
+	ck := mustJSON(r.ck)
+	return r.updateLocked(ctx, func(t *assistant.Turn) { t.Checkpoint = ck })
+}
+
+func (r *runner) SessionState(ctx context.Context, state json.RawMessage) error {
+	_, err := r.e.cfg.Store.UpdateSession(ctx, r.session.Scope, r.session.ID, store.SessionUpdate{RuntimeState: state})
+	return err
+}
+
+func (r *runner) DrainSteering(ctx context.Context) ([]runtime.Message, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []runtime.Message
+	for {
+		page, err := r.e.cfg.Store.ListItems(ctx, r.cluster, r.session.ID, store.ListOptions{After: r.ck.SteeredThrough, Limit: store.MaxLimit})
+		if err != nil {
+			return nil, err
+		}
+		for _, it := range page {
+			r.ck.SteeredThrough = it.Seq
+			var d steerData
+			if it.TurnID == r.turnID && it.Type == assistant.ItemUserMessage && json.Unmarshal(it.Data, &d) == nil && d.Steer {
+				out = append(out, runtime.Message{Role: runtime.RoleUser, Content: it.Content})
+			}
+		}
+		if len(page) < store.MaxLimit {
+			return out, nil
+		}
+	}
+}
+
+func (r *runner) Aborted(ctx context.Context) error {
+	if err := context.Cause(r.ctx); err != nil {
+		return err
+	}
+	turn, err := r.e.cfg.Store.GetTurn(ctx, r.cluster, r.turnID)
+	if err != nil {
+		return err
+	}
+	if turn.CancelRequested {
+		// Through Stop as well: a runtime that left the turn running
+		// elsewhere has to go and stop it.
+		r.interrupt()
+		return errInterrupted
+	}
+	return nil
+}
+
+var _ runtime.EventSink = (*runner)(nil)
+
+// Event journals an add-on's event of the turn; only x.<addon>.<name> types
+// are an add-on's to write.
+func (r *runner) Event(ctx context.Context, typ assistant.EventType, data json.RawMessage) error {
+	if !typ.Valid() || !strings.HasPrefix(string(typ), "x.") {
+		return fmt.Errorf("%w: %q is not an add-on event type", ErrInvalid, typ)
+	}
+	return r.event(ctx, "", typ, data)
+}
+
+// finish records how the turn came out. A turn whose lease was lost, or
+// whose Engine is closing, is left as it is for its next owner.
+func (r *runner) finish(ctx context.Context, out runtime.Outcome, runErr error) {
+	cause := context.Cause(r.ctx)
+	if errors.Is(cause, errShutdown) || errors.Is(cause, errLeaseLost) || errors.Is(runErr, errLeaseLost) {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	r.mu.Lock()
+	for _, slot := range []**stream{&r.message, &r.reasoning} {
+		if *slot != nil {
+			_ = r.closeStream(ctx, slot, assistant.ItemFailed, (*slot).text.String(), "", nil)
+		}
+	}
+	r.mu.Unlock()
+
+	if out.Status == runtime.StatusParked && out.Parked != nil && runErr == nil {
+		err := r.park(ctx, out)
+		if err == nil || errors.Is(err, errLeaseLost) {
+			return
+		}
+		runErr = err
+	}
+
+	status, typ := assistant.TurnFailed, assistant.EventTurnFailed
+	switch {
+	case out.Status == runtime.StatusCompleted && runErr == nil:
+		status, typ = assistant.TurnCompleted, assistant.EventTurnCompleted
+	case out.Status == runtime.StatusCanceled || errors.Is(cause, errInterrupted) || errors.Is(runErr, errInterrupted):
+		status, typ = assistant.TurnInterrupted, assistant.EventTurnInterrupted
+	}
+	r.cancelRequests(ctx)
+	err := r.update(ctx, func(t *assistant.Turn) {
+		t.Status, t.FinishedAt = status, time.Now()
+		if out.Usage != (assistant.Usage{}) {
+			t.Usage = out.Usage
+		}
+		switch status {
+		case assistant.TurnCompleted:
+			t.Result = out.Result
+			if len(t.Result) == 0 {
+				t.Result = mustJSON(map[string]string{"text": out.Final})
+			}
+		case assistant.TurnFailed:
+			message := "the turn failed"
+			if runErr != nil {
+				message = runErr.Error()
+			}
+			t.Error = mustJSON(map[string]string{"message": message})
+		}
+	})
+	if err != nil {
+		return
+	}
+	turn := view(r.current())
+	_ = r.event(ctx, "", assistant.EventUsage, map[string]any{"usage": turn.Usage})
+	_ = r.event(ctx, "", typ, map[string]any{"turn": turn})
+	if hook := r.e.cfg.Hooks.OnTurnEnd; hook != nil {
+		hook(ctx, r.session, turn)
+	}
+}
+
+// park files the request the turn waits on and lets go of the turn. Its id
+// is the call's, so a turn that parks on the same call again, after a
+// recovery that lost the answer, finds the request it already has; Recover
+// resumes a waiting turn whose request is answered.
+func (r *runner) park(ctx context.Context, out runtime.Outcome) error {
+	p := out.Parked
+	id := "q-" + r.turnID + "-" + p.CallID
+	request, err := r.e.cfg.Store.CreateRequest(ctx, assistant.Request{
+		Scope: r.session.Scope, ID: id, SessionID: r.session.ID, TurnID: r.turnID,
+		Kind: p.Kind, CallID: p.CallID, Prompt: p.Prompt, Payload: p.Payload,
+	})
+	switch {
+	case errors.Is(err, store.ErrExists):
+		if request, err = r.e.cfg.Store.GetRequest(ctx, r.session.Scope, id); err != nil {
+			return err
+		}
+	case err != nil:
+		return err
+	default:
+		itemType, eventType := assistant.ItemApproval, assistant.EventApprovalRequested
+		if p.Kind == assistant.RequestInput {
+			itemType, eventType = assistant.ItemInput, assistant.EventInputRequested
+		}
+		if _, err := r.item(ctx, assistant.Item{ID: requestItemID(request.ID), Type: itemType, Status: assistant.ItemInProgress, Content: p.Prompt, Data: mustJSON(request)}); err != nil {
+			return err
+		}
+		if err := r.event(ctx, "", eventType, map[string]any{"request": request}); err != nil {
+			return err
+		}
+	}
+	r.mu.Lock()
+	r.ck.State, r.ck.RequestID = p.State, request.ID
+	ck := mustJSON(r.ck)
+	err = r.updateLocked(ctx, func(t *assistant.Turn) {
+		t.Status, t.Checkpoint = assistant.TurnWaiting, ck
+		if out.Usage != (assistant.Usage{}) {
+			t.Usage = out.Usage
+		}
+	})
+	r.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if err := r.event(ctx, "", assistant.EventTurnWaiting, map[string]any{"turn": view(r.current()), "request": request}); err != nil {
+		return err
+	}
+	if _, err := r.e.cfg.Store.ReleaseLease(ctx, r.cluster, r.turnID, r.e.cfg.Worker); err != nil && !errors.Is(err, store.ErrLeaseLost) {
+		return err
+	}
+	r.status(ctx, &request)
+	return nil
+}
+
+// cancelRequests cancels what the turn still waits on: it ended without
+// the answer.
+func (r *runner) cancelRequests(ctx context.Context) {
+	pending, err := r.e.cfg.Store.ListRequests(ctx, r.session.Scope, store.RequestFilter{SessionID: r.session.ID, State: assistant.RequestPending})
+	if err != nil {
+		return
+	}
+	for _, request := range pending {
+		if request.TurnID != r.turnID {
+			continue
+		}
+		canceled, err := r.e.cfg.Store.ResolveRequest(ctx, r.session.Scope, request.ID, store.Resolution{State: assistant.RequestCanceled, ResolvedBy: "system"})
+		if err == nil {
+			_ = r.e.settleRequest(ctx, canceled)
+		}
+	}
+}

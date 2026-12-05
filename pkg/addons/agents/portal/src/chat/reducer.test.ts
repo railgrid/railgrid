@@ -1,0 +1,299 @@
+import { describe, expect, it } from 'vitest'
+import type { Item, Request, SessionEvent, Turn } from '../types'
+import { activeTurn, applyEvent, applyItems, attachmentsOf, emptyChatState, latestTurn, pendingRequests, project, type ChatState } from './reducer'
+
+const S = 's1'
+let seq = 0
+const at = (n: number) => `2026-12-05T10:00:${String(n).padStart(2, '0')}Z`
+
+function ev(type: string, data: unknown, extra: Partial<SessionEvent> = {}): SessionEvent {
+  seq++
+  return { sessionID: S, seq, type, data, createdAt: at(seq % 60), ...extra }
+}
+
+function turn(id: string, status: Turn['status'], extra: Partial<Turn> = {}): Turn {
+  return { id, sessionID: S, actor: 'alice', status, createdAt: at(1), ...extra }
+}
+
+let itemSeq = 0
+function item(id: string, turnID: string, type: string, status: string, extra: Partial<Item> = {}): Item {
+  return { sessionID: S, seq: extra.seq ?? ++itemSeq, id, turnID, type, status, createdAt: at(2), updatedAt: at(2), ...extra }
+}
+
+function run(events: SessionEvent[], state: ChatState = emptyChatState(S)): ChatState {
+  for (const e of events) applyEvent(state, e)
+  return state
+}
+
+// The journal of one plain turn as the engine writes it: turn.started, the
+// person's message, the streamed answer, usage, turn.completed.
+function plainTurn(): SessionEvent[] {
+  const m = item('m-t1-a', 't1', 'agent_message', 'in_progress', { role: 'assistant' })
+  return [
+    ev('turn.started', { turn: turn('t1', 'queued') }, { turnID: 't1' }),
+    ev('item.completed', { item: item('in-t1', 't1', 'user_message', 'completed', { content: 'hello' }) }, { turnID: 't1', itemID: 'in-t1' }),
+    ev('item.started', { item: m }, { turnID: 't1', itemID: m.id }),
+    ev('item.delta', { delta: 'Hi ' }, { turnID: 't1', itemID: m.id }),
+    ev('item.delta', { delta: 'there' }, { turnID: 't1', itemID: m.id }),
+  ]
+}
+
+describe('reducer', () => {
+  it('carries the attachment ids of a person\'s message to the rendered message', () => {
+    seq = 0
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'queued') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('in-t1', 't1', 'user_message', 'completed', { content: 'see these', data: { attachments: ['att-a', 'att-b'], other: 1 } }) }, { turnID: 't1' }),
+      ev('turn.started', { turn: turn('t2', 'queued', { createdAt: at(5) }) }, { turnID: 't2' }),
+      ev('item.completed', { item: item('in-t2', 't2', 'user_message', 'completed', { content: 'no files' }) }, { turnID: 't2' }),
+    ])
+    const users = project(state).filter(m => m.role === 'user')
+    expect(users.map(m => [m.content, m.attachments])).toEqual([['see these', ['att-a', 'att-b']], ['no files', undefined]])
+  })
+
+  it('reads only string ids from data.attachments', () => {
+    expect(attachmentsOf(item('x', 't', 'user_message', 'completed', { data: { attachments: ['a', 3, '', null, 'b'] } }))).toEqual(['a', 'b'])
+    expect(attachmentsOf(item('x', 't', 'user_message', 'completed', { data: { attachments: 'a' } }))).toBeUndefined()
+    expect(attachmentsOf(item('x', 't', 'user_message', 'completed', { data: null }))).toBeUndefined()
+  })
+
+  it('streams an answer and settles it', () => {
+    seq = 0
+    const state = run(plainTurn())
+    let messages = project(state)
+    expect(messages.map(m => [m.role, m.content])).toEqual([['user', 'hello'], ['assistant', 'Hi there']])
+    expect(messages[1].streaming).toBe(true)
+    expect(messages[1].progress?.status).toBe('pending')
+    expect(activeTurn(state)?.id).toBe('t1')
+
+    run([
+      ev('item.completed', { item: item('m-t1-a', 't1', 'agent_message', 'completed', { seq: 2, content: 'Hi there!', phase: 'final' }) }, { turnID: 't1', itemID: 'm-t1-a' }),
+      ev('usage', { usage: { inputTokens: 10, outputTokens: 3, usdMicros: 42 } }, { turnID: 't1' }),
+      ev('turn.completed', { turn: turn('t1', 'completed', { workedMS: 1200, usage: { inputTokens: 10, outputTokens: 3, usdMicros: 42 } }) }, { turnID: 't1' }),
+    ], state)
+    messages = project(state)
+    expect(messages[1]).toMatchObject({ content: 'Hi there!', streaming: false, usage: { inputTokens: 10, outputTokens: 3, usdMicros: 42 } })
+    expect(messages[1].progress).toMatchObject({ status: 'completed', durationMS: 1200 })
+    expect(activeTurn(state)).toBeUndefined()
+    expect(latestTurn(state)?.id).toBe('t1')
+  })
+
+  it('ignores events it already applied, so a resumed stream may overlap', () => {
+    seq = 0
+    const events = plainTurn()
+    const state = run(events)
+    const last = state.lastSeq
+    run(events, state)
+    expect(state.lastSeq).toBe(last)
+    expect(project(state)[1].content).toBe('Hi there')
+  })
+
+  it('drops a delta that arrives after its item settled', () => {
+    seq = 0
+    const state = run(plainTurn())
+    applyEvent(state, ev('item.completed', { item: item('m-t1-a', 't1', 'agent_message', 'completed', { seq: 2, content: 'Hi there' }) }, { itemID: 'm-t1-a' }))
+    applyEvent(state, ev('item.delta', { delta: ' again' }, { itemID: 'm-t1-a' }))
+    expect(project(state)[1].content).toBe('Hi there')
+  })
+
+  it('does not reopen a settled item on a replayed item.started', () => {
+    seq = 0
+    const state = emptyChatState(S)
+    applyItems(state, [item('x', 't1', 'tool_call', 'completed', { content: 'ok', data: { callID: 'c1', name: 'get' } })])
+    applyEvent(state, ev('item.started', { item: item('x', 't1', 'tool_call', 'in_progress', { data: { callID: 'c1', name: 'get' } }) }))
+    expect(project(state)[0].tools[0]).toMatchObject({ pending: false, result: 'ok' })
+  })
+
+  it('turns text before a tool call into commentary and keeps tools in the trace', () => {
+    seq = 0
+    itemSeq = 0
+    const state = emptyChatState(S)
+    applyEvent(state, ev('turn.started', { turn: turn('t1', 'running') }))
+    applyItems(state, [
+      item('in', 't1', 'user_message', 'completed', { content: 'list edges' }),
+      item('m1', 't1', 'agent_message', 'completed', { content: 'Let me look.' }),
+      item('tool', 't1', 'tool_call', 'completed', { content: '["a","b"]', data: { callID: 'c1', name: 'edges__list', arguments: '{"all":true}' } }),
+      item('bad', 't1', 'tool_call', 'failed', { content: 'boom', data: { callID: 'c2', name: 'edges__get', error: true } }),
+      item('m2', 't1', 'agent_message', 'in_progress', { content: 'There are two' }),
+    ])
+    const [, answer] = project(state)
+    expect(answer.content).toBe('There are two')
+    expect(answer.progress?.trace.map(b => b.kind)).toEqual(['commentary', 'tool', 'tool'])
+    expect(answer.tools).toEqual([
+      { id: 'c1', name: 'edges__list', args: '{"all":true}', result: '["a","b"]', error: undefined, pending: false },
+      { id: 'c2', name: 'edges__get', args: '', result: 'boom', error: 'boom', pending: false },
+    ])
+  })
+
+  it('keeps commentary-phase messages out of the answer', () => {
+    itemSeq = 0
+    const state = emptyChatState(S)
+    applyItems(state, [
+      item('m1', 't1', 'agent_message', 'completed', { content: 'thinking aloud', phase: 'commentary' }),
+      item('m2', 't1', 'agent_message', 'completed', { content: 'done', phase: 'final' }),
+    ])
+    const [answer] = project(state)
+    expect(answer.content).toBe('done')
+    expect(answer.progress?.trace).toEqual([{ id: 'm1', kind: 'commentary', content: 'thinking aloud', createdAt: at(2) }])
+  })
+
+  it('shows a pending approval and then the decision', () => {
+    seq = 0
+    itemSeq = 0
+    const req: Request = {
+      id: 'q-t1-c1', sessionID: S, turnID: 't1', kind: 'approval', callID: 'c1', prompt: 'Allow github__merge?',
+      payload: { tool: 'github__merge', callID: 'c1', args: { pr: 7 } }, state: 'pending', createdAt: at(3),
+    }
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }),
+      ev('item.completed', { item: item('in', 't1', 'user_message', 'completed', { content: 'merge it' }) }),
+      ev('item.started', { item: item('q-q-t1-c1', 't1', 'approval', 'in_progress', { content: req.prompt, data: req }) }),
+      ev('approval.requested', { request: req }),
+      ev('turn.waiting', { turn: turn('t1', 'waiting'), request: req }),
+    ])
+    let [, answer] = project(state)
+    expect(answer.approval).toEqual({ turnID: 't1', runID: undefined, inboxID: 'q-t1-c1', kind: 'approval', tool: 'github__merge', args: '{"pr":7}' })
+    expect(answer.progress?.status).toBe('waiting')
+    expect(pendingRequests(state).map(r => r.id)).toEqual(['q-t1-c1'])
+
+    const resolved: Request = { ...req, state: 'resolved', response: { approved: true }, resolvedBy: 'alice', resolvedAt: at(5) }
+    run([
+      ev('item.completed', { item: item('q-q-t1-c1', 't1', 'approval', 'completed', { seq: 3, content: req.prompt, data: resolved }) }),
+      ev('approval.resolved', { request: resolved }),
+      ev('turn.started', { turn: turn('t1', 'running') }),
+    ], state)
+    ;[, answer] = project(state)
+    expect(answer.approval).toBeUndefined()
+    expect(answer.progress?.trace).toContainEqual({ id: 'q-q-t1-c1', kind: 'permission', decision: 'approved', tool: 'github__merge', args: '{"pr":7}' })
+    expect(pendingRequests(state)).toEqual([])
+  })
+
+  it('does not offer a request whose turn ended', () => {
+    seq = 0
+    itemSeq = 0
+    const req: Request = { id: 'r1', sessionID: S, turnID: 't1', kind: 'approval', state: 'pending', payload: { tool: 'x' }, createdAt: at(1) }
+    const state = run([
+      ev('item.started', { item: item('q-r1', 't1', 'approval', 'in_progress', { data: req }) }),
+      ev('turn.failed', { turn: turn('t1', 'failed', { error: { message: 'the turn failed: model down' } }) }),
+    ])
+    const [answer] = project(state)
+    expect(answer.approval).toBeUndefined()
+    expect(answer.error).toBe('the turn failed: model down')
+    expect(answer.progress?.status).toBe('failed')
+    expect(pendingRequests(state)).toEqual([])
+  })
+
+  it('splits the answer around a question the person answered', () => {
+    seq = 0
+    itemSeq = 0
+    const req: Request = { id: 'q-t1-c9', sessionID: S, turnID: 't1', kind: 'input', prompt: 'Which branch?', state: 'pending', createdAt: at(3) }
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }),
+      ev('item.completed', { item: item('in', 't1', 'user_message', 'completed', { content: 'deploy' }) }),
+      ev('item.completed', { item: item('m1', 't1', 'agent_message', 'completed', { content: 'I need to know one thing.' }) }),
+      ev('item.started', { item: item('q-q-t1-c9', 't1', 'input', 'in_progress', { content: 'Which branch?', data: req }) }),
+      ev('input.requested', { request: req }),
+      ev('turn.waiting', { turn: turn('t1', 'waiting'), request: req }),
+    ])
+    let messages = project(state)
+    expect(messages[1].approval).toMatchObject({ kind: 'question', question: 'Which branch?', inboxID: 'q-t1-c9' })
+
+    const answered: Request = { ...req, state: 'resolved', response: { answer: 'main' }, resolvedBy: 'alice', resolvedAt: at(9) }
+    run([
+      ev('item.completed', { item: item('q-q-t1-c9', 't1', 'input', 'completed', { seq: 4, content: 'Which branch?', data: answered }) }),
+      ev('input.resolved', { request: answered }),
+      ev('turn.started', { turn: turn('t1', 'running') }),
+      ev('item.completed', { item: item('m2', 't1', 'agent_message', 'completed', { content: 'Deploying main.' }) }),
+      ev('turn.completed', { turn: turn('t1', 'completed') }),
+    ], state)
+    messages = project(state)
+    expect(messages.map(m => [m.role, m.content, m.questionPrompt ?? ''])).toEqual([
+      ['user', 'deploy', ''],
+      ['assistant', 'I need to know one thing.', ''],
+      ['user', 'main', 'Which branch?'],
+      ['assistant', 'Deploying main.', ''],
+    ])
+    expect(messages[1].progress?.status).toBe('completed')
+    expect(messages[3].progress?.status).toBe('completed')
+    expect(new Set(messages.map(m => m.id)).size).toBe(4)
+  })
+
+  it('places steering messages after the turn they were sent into', () => {
+    seq = 0
+    itemSeq = 0
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }),
+      ev('item.completed', { item: item('in', 't1', 'user_message', 'completed', { content: 'summarize' }) }),
+      ev('turn.steered', { item: item('st', 't1', 'user_message', 'completed', { content: 'shorter please', data: { steer: true } }) }),
+    ])
+    const messages = project(state)
+    expect(messages.map(m => [m.role, m.content, !!m.steer])).toEqual([
+      ['user', 'summarize', false],
+      ['assistant', '', false],
+      ['user', 'shorter please', true],
+    ])
+  })
+
+  it('orders turns by their first item and shows an interrupted one', () => {
+    seq = 0
+    itemSeq = 0
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running', { createdAt: at(1) }) }),
+      ev('item.completed', { item: item('a', 't1', 'user_message', 'completed', { content: 'one' }) }),
+      ev('turn.interrupted', { turn: turn('t1', 'interrupted', { createdAt: at(1) }) }),
+      ev('turn.started', { turn: turn('t2', 'running', { createdAt: at(4), parentTurnID: 't1' }) }),
+      ev('item.completed', { item: item('b', 't2', 'user_message', 'completed', { content: 'two' }) }),
+    ])
+    const messages = project(state)
+    expect(messages.map(m => m.content)).toEqual(['one', '', 'two', ''])
+    expect(messages[1].progress?.status).toBe('interrupted')
+    expect(messages[3].progress?.status).toBe('running')
+    expect(latestTurn(state)?.id).toBe('t2')
+  })
+
+  it('shows stopping while a cancel is requested', () => {
+    seq = 0
+    const state = run([ev('turn.started', { turn: turn('t1', 'running', { cancelRequested: true }) })])
+    expect(project(state)[0].progress?.status).toBe('stopping')
+  })
+
+  it('ignores events of another session and unknown types', () => {
+    seq = 0
+    const state = emptyChatState(S)
+    applyEvent(state, ev('turn.started', { turn: turn('t9', 'running') }, { sessionID: 'other' }))
+    applyEvent(state, ev('x.agents.something', { anything: true }))
+    expect(state.turns.size).toBe(0)
+    expect(state.lastSeq).toBe(2)
+  })
+
+  it('records the session title from session.updated', () => {
+    seq = 0
+    const state = run([ev('session.updated', { session: { id: S, title: 'Deploys', createdBy: 'a', visibility: 'shared', eventSeq: 1, itemSeq: 0, createdAt: at(1), updatedAt: at(1) } })])
+    expect(state.session?.title).toBe('Deploys')
+  })
+
+  it('reads a harness permission prompt and a multi-question payload', () => {
+    itemSeq = 0
+    const state = emptyChatState(S)
+    applyEvent(state, { sessionID: S, seq: 1, type: 'turn.waiting', data: { turn: turn('t1', 'waiting') }, createdAt: at(1) })
+    const gate: Request = { id: 'g', sessionID: S, turnID: 't1', kind: 'approval', state: 'pending', payload: { tool: 'Bash', input: 'ls -la' }, createdAt: at(1) }
+    applyItems(state, [item('q-g', 't1', 'approval', 'in_progress', { data: gate })])
+    expect(project(state)[0].approval).toMatchObject({ tool: 'Bash', args: 'ls -la' })
+
+    const question: Request = {
+      id: 'q', sessionID: S, turnID: 't1', kind: 'input', state: 'pending', prompt: 'Pick',
+      payload: { question: 'Pick', questions: [{ id: 'a', prompt: 'Branch?', options: [{ label: 'main' }] }, { id: 'b', prompt: 'Tag?' }, { bad: true }] },
+      createdAt: at(2),
+    }
+    applyItems(state, [item('q-q', 't1', 'input', 'in_progress', { data: question })])
+    expect(project(state)[0].approval).toMatchObject({ kind: 'question', questions: [{ id: 'a', prompt: 'Branch?', options: [{ label: 'main' }] }, { id: 'b', prompt: 'Tag?' }] })
+  })
+
+  it('links turns to the runs that started them', () => {
+    itemSeq = 0
+    const state = emptyChatState(S)
+    applyItems(state, [item('in', 't1', 'user_message', 'completed', { content: 'scheduled task' })])
+    const messages = project(state, { runIDs: new Map([['t1', 'run-42']]) })
+    expect(messages.every(m => m.runID === 'run-42')).toBe(true)
+  })
+})

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
@@ -202,5 +203,55 @@ func TestTraitsFor(t *testing.T) {
 	}
 	if tr != (templateTraits{}) {
 		t.Errorf("worker traits = %+v, want zero", tr)
+	}
+}
+
+// A Template with the access input reports whether its gate can serve the
+// access asked for. Private access without a hub for the gate's sign-in is
+// AccessReady=False with the reason, never widened to public.
+func TestAccessCondition(t *testing.T) {
+	schema, err := json.Marshal(map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"access": map[string]any{"type": "string", "enum": []any{"public", "private"}, "default": "public"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	traits, err := traitsFor(&infrav1alpha1.Template{Spec: infrav1alpha1.TemplateSpec{
+		Exposure: infrav1alpha1.ExposurePublic, Schema: &runtime.RawExtension{Raw: schema},
+	}})
+	if err != nil || !traits.hasAccess {
+		t.Fatalf("traits %+v: %v", traits, err)
+	}
+	instance := func(access string) *unstructured.Unstructured {
+		values := map[string]any{}
+		if access != "" {
+			values["access"] = access
+		}
+		return &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"values": values}}}
+	}
+	for _, tc := range []struct {
+		name          string
+		access        string
+		privateAccess bool
+		status        metav1.ConditionStatus
+		reason        string
+	}{
+		{"public", "public", false, metav1.ConditionTrue, infrav1alpha1.ReasonAccessPublic},
+		{"defaulted", "", false, metav1.ConditionTrue, infrav1alpha1.ReasonAccessPublic},
+		{"private with a hub", "private", true, metav1.ConditionTrue, infrav1alpha1.ReasonAccessPrivate},
+		{"private without a hub", "private", false, metav1.ConditionFalse, infrav1alpha1.ReasonPrivateAccessUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cond := accessCondition(traits, instance(tc.access), tc.privateAccess)
+			if cond == nil || cond.condType != infrav1alpha1.ConditionInstanceAccessReady || cond.status != tc.status || cond.reason != tc.reason {
+				t.Fatalf("condition %+v", cond)
+			}
+		})
+	}
+	if cond := accessCondition(templateTraits{}, instance("private"), false); cond != nil {
+		t.Errorf("a Template without the access input reported %+v", cond)
 	}
 }

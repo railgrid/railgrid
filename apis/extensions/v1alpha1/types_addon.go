@@ -106,6 +106,33 @@ type AddonSpec struct {
 	//
 	// +optional
 	UI *AddonUI `json:"ui,omitempty"`
+
+	// Requires names the add-ons this one builds on: it reads or calls
+	// their APIs, as itself, in the workspaces that bind it. A workspace
+	// binds it only where every one of them is bound, and unbinds none of
+	// them while it is bound.
+	//
+	// Its APIExport claims what it uses of theirs; init binds each of them
+	// in the add-on's own workspace, which is where those claims learn the
+	// identity of the APIExport they name.
+	//
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	Requires []AddonRequirement `json:"requires,omitempty"`
+}
+
+// AddonRequirement names an add-on as the required one's organization knows
+// it: a core add-on by its name, another of the organization's own by its
+// workspace's.
+type AddonRequirement struct {
+	// Name is the required add-on's name.
+	//
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Name string `json:"name"`
 }
 
 // AddonUI says which API of the add-on's export serves its micro-frontend: a

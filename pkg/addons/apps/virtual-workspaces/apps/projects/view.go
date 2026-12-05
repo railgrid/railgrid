@@ -1,0 +1,194 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package projects
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"time"
+
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
+	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/thumbnail"
+	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
+	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
+)
+
+// projectView is a project as App Studio shows it: the Project, joined with
+// its Repository and commit history and its working copy's source revision.
+// It is a verb, not a read of the Project, because the join is what no one
+// object carries.
+type projectView struct {
+	CommitBlock *workspace.CommitBlock `json:"commitBlock,omitempty"`
+	Name        string                 `json:"name"`
+	// UID is the project's incarnation: a name is reused after a deletion,
+	// so a change is never keyed on the name alone.
+	UID string `json:"uid"`
+	// Deleting is set from the deletion timestamp, not a phase the
+	// reconciler writes later.
+	Deleting              bool                            `json:"deleting"`
+	DisplayName           string                          `json:"displayName"`
+	Description           string                          `json:"description,omitempty"`
+	Phase                 string                          `json:"phase,omitempty"`
+	Template              string                          `json:"template,omitempty"`
+	Repository            *repositoryView                 `json:"repository,omitempty"`
+	Memory                appsv1alpha1.ProjectMemory      `json:"memory,omitempty"`
+	Sharing               appsv1alpha1.ProjectSharingSpec `json:"sharing,omitempty"`
+	Environments          []environmentView               `json:"environments,omitempty"`
+	CreatedAt             time.Time                       `json:"createdAt"`
+	UpdatedAt             *time.Time                      `json:"updatedAt,omitempty"`
+	LastSourceChange      *workspace.SourceChange         `json:"lastSourceChange,omitempty"`
+	LastPreviewCheckpoint *workspace.SourceChange         `json:"lastPreviewCheckpoint,omitempty"`
+	SourceRevision        uint64                          `json:"sourceRevision,omitempty"`
+	Thumbnail             *thumbnail.View                 `json:"thumbnail,omitempty"`
+}
+
+type environmentView struct {
+	Name     string        `json:"name"`
+	Mode     string        `json:"mode,omitempty"`
+	Phase    string        `json:"phase,omitempty"`
+	Bindings []bindingView `json:"bindings,omitempty"`
+}
+
+type bindingView struct {
+	Name           string                                         `json:"name"`
+	Provider       string                                         `json:"provider,omitempty"`
+	Kind           appsv1alpha1.ProjectBindingKind                `json:"kind,omitempty"`
+	ResourceRef    *appsv1alpha1.ProjectProviderResourceReference `json:"resourceRef,omitempty"`
+	AllowedActions []appsv1alpha1.ProjectProviderActionSpec       `json:"allowedActions,omitempty"`
+	Phase          string                                         `json:"phase,omitempty"`
+	URL            string                                         `json:"url,omitempty"`
+	PreviewURL     string                                         `json:"previewURL,omitempty"`
+	Outputs        map[string]string                              `json:"outputs,omitempty"`
+}
+
+// view is GET projects/{project}/view.
+func (s *Server) view(w http.ResponseWriter, r *http.Request, call verbs.Call) {
+	p, err := call.Project(r.Context())
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	verbs.WriteResult(w, r, call, s.projectView(r.Context(), call, p))
+}
+
+// projectView joins p with its Repository, its thumbnail and, when this
+// replica has the working copy, its source state.
+func (s *Server) projectView(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) projectView {
+	view := projectView{
+		Name:         p.Name,
+		UID:          string(p.UID),
+		Deleting:     p.DeletionTimestamp != nil,
+		DisplayName:  p.Spec.DisplayName,
+		Description:  p.Spec.Description,
+		Phase:        p.Status.Phase,
+		Repository:   projectRepository(ctx, call.Workspace.Client, p),
+		Memory:       p.Spec.Memory,
+		Sharing:      effectiveSharing(p.Spec.Sharing),
+		Environments: environmentViews(p),
+		CreatedAt:    p.CreationTimestamp.Time,
+	}
+	if ws := p.Status.Workspace; ws != nil && ws.PendingCommit != nil && ws.PendingCommit.BlockedReason != "" {
+		view.CommitBlock = &workspace.CommitBlock{RequestID: ws.PendingCommit.RequestID, Reason: ws.PendingCommit.BlockedReason, Message: ws.PendingCommit.BlockedMessage}
+	}
+	if p.Spec.Template != nil {
+		view.Template = strings.TrimSpace(p.Spec.Template.Name)
+	}
+	if p.Status.UpdatedAt != nil {
+		t := p.Status.UpdatedAt.Time
+		view.UpdatedAt = &t
+	}
+	if s.opts.Files != nil {
+		ctx := withLedger(ctx, call.Workspace.Client)
+		if state, err := s.opts.Files.SourceState(ctx, scopeOf(call, p)); err == nil {
+			view.CommitBlock = state.CommitBlock
+			view.SourceRevision = state.SourceRevision
+			view.LastSourceChange = state.LastSourceChange
+			view.LastPreviewCheckpoint = state.LastPreviewCheckpoint
+		}
+	}
+	// A thumbnail older than the preview's checkpoint is taken again; the
+	// stored one is reported meanwhile.
+	view.Thumbnail = s.opts.Thumbnails.View(ctx, call, p, view.LastPreviewCheckpoint)
+	return view
+}
+
+// effectiveSharing is the sharing policy as it applies: an empty mode is
+// private, and the preview is never "shared".
+func effectiveSharing(sharing appsv1alpha1.ProjectSharingSpec) appsv1alpha1.ProjectSharingSpec {
+	sharing.Preview.Mode = bindings.NormalizePreviewSharingMode(sharing.Preview.Mode)
+	if sharing.Publishing.Mode == "" {
+		sharing.Publishing.Mode = appsv1alpha1.ProjectSharingModePrivate
+	}
+	return sharing
+}
+
+func environmentViews(p *appsv1alpha1.Project) []environmentView {
+	statusByName := map[string]appsv1alpha1.ProjectEnvironmentStatus{}
+	for _, st := range p.Status.Environments {
+		statusByName[st.Name] = st
+	}
+	views := make([]environmentView, 0, len(p.Spec.Environments))
+	modeOf := func(modes ...appsv1alpha1.ProjectEnvironmentMode) string {
+		for _, mode := range modes {
+			if mode != "" {
+				return string(mode)
+			}
+		}
+		return string(appsv1alpha1.ProjectEnvironmentModeArtifact)
+	}
+	for _, spec := range p.Spec.Environments {
+		st := statusByName[spec.Name]
+		views = append(views, environmentView{
+			Name:     spec.Name,
+			Mode:     modeOf(spec.Mode, st.Mode),
+			Phase:    st.Phase,
+			Bindings: bindingViews(spec.Bindings, st.Bindings),
+		})
+		delete(statusByName, spec.Name)
+	}
+	for _, st := range statusByName {
+		views = append(views, environmentView{Name: st.Name, Mode: modeOf(st.Mode), Phase: st.Phase, Bindings: bindingViews(nil, st.Bindings)})
+	}
+	return views
+}
+
+func bindingViews(specs []appsv1alpha1.ProjectProviderBindingSpec, statuses []appsv1alpha1.ProjectProviderBindingStatus) []bindingView {
+	statusByName := map[string]appsv1alpha1.ProjectProviderBindingStatus{}
+	for _, st := range statuses {
+		statusByName[st.Name] = st
+	}
+	views := make([]bindingView, 0, len(specs)+len(statuses))
+	for _, spec := range specs {
+		st := statusByName[spec.Name]
+		provider := st.Provider
+		if strings.TrimSpace(provider) == "" {
+			provider = spec.Provider
+		}
+		views = append(views, bindingView{
+			Name: spec.Name, Provider: provider, Kind: spec.Kind, ResourceRef: spec.ResourceRef,
+			AllowedActions: append([]appsv1alpha1.ProjectProviderActionSpec(nil), spec.AllowedActions...),
+			Phase:          st.Phase, URL: st.URL, PreviewURL: st.PreviewURL, Outputs: st.Outputs,
+		})
+		delete(statusByName, spec.Name)
+	}
+	for _, st := range statusByName {
+		views = append(views, bindingView{Name: st.Name, Provider: st.Provider, Phase: st.Phase, URL: st.URL, PreviewURL: st.PreviewURL, Outputs: st.Outputs})
+	}
+	return views
+}

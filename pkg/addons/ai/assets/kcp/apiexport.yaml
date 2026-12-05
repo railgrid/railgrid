@@ -1,0 +1,98 @@
+# The APIExport of the ai add-on. `ai init` applies it as it stands.
+#
+#   spec.permissionClaims   what the add-on needs in a workspace that binds it,
+#                           beyond its own kinds. Binding the add-on accepts
+#                           them.
+#   spec.resources          the stored kinds; one "<resource>/<verb>" entry per
+#                           verb (a custom subresource kcp forwards to the
+#                           add-on's server, at the address in its
+#                           EndpointSlice); "mcp", the workspace's MCP
+#                           endpoint, and "ui", the add-on's micro-frontend,
+#                           forwarded the same way.
+#
+# `make codegen` rewrites the schema names below when a kind changes; the
+# claims and the verb list are hand-written.
+apiVersion: apis.kcp.io/v1alpha2
+kind: APIExport
+metadata:
+  name: ai.providers.railgrid.ai
+spec:
+  permissionClaims:
+  # Who a caller is, and whether they may: what kcp forwards is reviewed in
+  # the workspace it addresses.
+  - group: authentication.k8s.io
+    resource: tokenreviews
+    verbs:
+    - create
+  - group: authorization.k8s.io
+    resource: subjectaccessreviews
+    verbs:
+    - create
+  # The keys of ModelProviders and ToolConnections: Secrets the workspace's
+  # people write (the portal does, with the label) and the add-on only reads,
+  # to probe a provider and to hand a model's key to whoever uses it. Read
+  # verbs only, and only Secrets labelled railgrid.ai/owner: ai: binding the
+  # add-on shows it no other Secret of the workspace, and lets it change none.
+  - defaultSelector:
+      matchLabels:
+        railgrid.ai/owner: ai
+    resource: secrets
+    verbs:
+    - get
+    - list
+    - watch
+  resources:
+  - group: ai.railgrid.ai
+    name: modelproviders
+    schema: v261205-7f985ee35.modelproviders.ai.railgrid.ai
+    storage:
+      crd: {}
+  - group: ai.railgrid.ai
+    name: models
+    schema: v261205-7f985ee35.models.ai.railgrid.ai
+    storage:
+      crd: {}
+  - group: ai.railgrid.ai
+    name: skills
+    schema: v261205-7f985ee35.skills.ai.railgrid.ai
+    storage:
+      crd: {}
+  - group: ai.railgrid.ai
+    name: toolconnections
+    schema: v261205-7f985ee35.toolconnections.ai.railgrid.ai
+    storage:
+      crd: {}
+  # Try a provider's credential and list its models, saved or not.
+  - group: ai.railgrid.ai
+    name: modelproviders/test
+    schema: v261205-7f985ee35.test.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: ai.railgrid.ai
+          kind: EndpointSlice
+          name: ai
+  # The workspace's MCP endpoint: a resource of the workspace, not of one
+  # object. kcp authorizes it like any other resource (create, for a POST) and
+  # forwards it the same way as a verb.
+  - group: ai.railgrid.ai
+    name: mcp
+    schema: v261205-7f985ee35.mcp.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: ai.railgrid.ai
+          kind: EndpointSlice
+          name: ai
+  # The add-on's micro-frontend: each object of "ui" is one of its files,
+  # served by the add-on's server on a GET. The hub reads them from the
+  # add-on's own workspace, which binds this export.
+  - group: ai.railgrid.ai
+    name: ui
+    schema: v261205-7f985ee35.ui.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: ai.railgrid.ai
+          kind: EndpointSlice
+          name: ai

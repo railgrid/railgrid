@@ -1,0 +1,162 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package run
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
+
+	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
+	"github.com/railgrid/railgrid/pkg/addons/agents/internal/fakes"
+	"github.com/railgrid/railgrid/pkg/addons/agents/runs"
+	"github.com/railgrid/railgrid/pkg/addons/agents/store/memory"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
+)
+
+// fakeEngine starts turns in an assistant store, the way the engine would,
+// and runs nothing.
+type fakeEngine struct {
+	turns    *assistantmemory.Store
+	requests []engine.StartRequest
+}
+
+func (e *fakeEngine) Start(ctx context.Context, req engine.StartRequest) (assistant.Turn, error) {
+	e.requests = append(e.requests, req)
+	session, err := e.turns.GetSession(ctx, req.Scope, assistant.Viewer{System: true}, req.SessionID)
+	if req.SessionID == "" || err != nil {
+		session, err = e.turns.CreateSession(ctx, assistant.Session{Scope: req.Scope, ID: req.SessionID, CreatedBy: req.Actor, Visibility: assistant.VisibilityShared})
+	}
+	if err != nil {
+		return assistant.Turn{}, err
+	}
+	turn, created, err := e.turns.CreateTurn(ctx, assistant.Turn{Cluster: req.Scope.Cluster, SessionID: session.ID, Actor: req.Actor,
+		Trigger: req.Trigger, ClientRequestID: req.ClientRequestID, Status: assistant.TurnQueued})
+	if err != nil || !created {
+		return turn, err
+	}
+	_, err = e.turns.AppendItem(ctx, assistant.Item{Cluster: req.Scope.Cluster, SessionID: session.ID, ID: "u-" + turn.ID, TurnID: turn.ID,
+		Type: assistant.ItemUserMessage, Role: "user", Status: assistant.ItemCompleted, Content: req.Input})
+	return turn, err
+}
+
+func (e *fakeEngine) Interrupt(ctx context.Context, scope assistant.Scope, _, turnID string) (assistant.Turn, error) {
+	return e.turns.RequestCancel(ctx, scope.Cluster, turnID)
+}
+
+func (e *fakeEngine) Verbs() http.Handler { return nil }
+
+func setup(t *testing.T, eng engine.Engine) (*Reconciler, client.Client, *agentsv1alpha1.Run) {
+	t.Helper()
+	agent := &agentsv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid"}}
+	c := fakes.Client(agent)
+	s := memory.New()
+	run, _, err := runs.Create(context.Background(), c, s, fakes.Cluster, runs.Request{
+		Agent: agent, Name: "helper-1", Trigger: agentsv1alpha1.RunTriggerSchedule, Input: "do the thing",
+		Delivery: &agentsv1alpha1.RunDelivery{Kind: agentsv1alpha1.DeliverySchedule, SourceName: "daily"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Reconciler{Manager: fakes.Manager{C: c}, Store: s, Engine: eng}
+	if fe, ok := eng.(*fakeEngine); ok {
+		r.Turns = fe.turns
+	}
+	return r, c, run
+}
+
+func reconcileRun(t *testing.T, r *Reconciler, c client.Client, name string) *agentsv1alpha1.Run {
+	t.Helper()
+	if _, err := r.Reconcile(context.Background(), mcreconcile.Request{ClusterName: fakes.Cluster,
+		Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: name}}}); err != nil {
+		t.Fatal(err)
+	}
+	run := &agentsv1alpha1.Run{}
+	if err := c.Get(context.Background(), client.ObjectKey{Name: name}, run); err != nil {
+		t.Fatal(err)
+	}
+	return run
+}
+
+func TestARunStartsItsTurnOnceAndProjectsIt(t *testing.T) {
+	eng := &fakeEngine{turns: assistantmemory.New()}
+	r, c, _ := setup(t, eng)
+	run := reconcileRun(t, r, c, "helper-1")
+	if run.Status.Turn == nil || run.Status.Phase != agentsv1alpha1.RunPhasePending || len(eng.requests) != 1 {
+		t.Fatalf("status = %+v, %d starts", run.Status, len(eng.requests))
+	}
+	req := eng.requests[0]
+	if req.Input != "do the thing" || req.ClientRequestID != engine.RunRequestID("helper-1") || req.Scope.OwnerUID != "agent-uid" ||
+		req.Trigger != agentsv1alpha1.RunTriggerSchedule || !engine.Background(req.Trigger) {
+		t.Errorf("start request = %+v", req)
+	}
+	if _, ok, _ := r.Store.GetRunInput(context.Background(), fakes.Cluster, "helper-1"); !ok {
+		t.Error("the input is gone before the run ended: a retry needs it")
+	}
+
+	// The engine ends the turn; the hook projects it.
+	turn, err := eng.turns.GetTurn(context.Background(), fakes.Cluster, run.Status.Turn.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := time.Unix(1_800_000_000, 0)
+	turn.Status, turn.StartedAt, turn.FinishedAt = assistant.TurnCompleted, started, started.Add(3*time.Second)
+	turn.Result, _ = json.Marshal("all done")
+	turn.Usage = assistant.Usage{InputTokens: 10, OutputTokens: 5, USDMicros: 42}
+	if _, err := eng.turns.UpdateTurn(context.Background(), turn); err != nil {
+		t.Fatal(err)
+	}
+	turn, _ = eng.turns.GetTurn(context.Background(), fakes.Cluster, turn.ID)
+	if err := r.projector().ProjectRun(context.Background(), c, "helper-1", turn); err != nil {
+		t.Fatal(err)
+	}
+	run = &agentsv1alpha1.Run{}
+	_ = c.Get(context.Background(), client.ObjectKey{Name: "helper-1"}, run)
+	if run.Status.Phase != agentsv1alpha1.RunPhaseSucceeded || run.Status.Output != "all done" || run.Status.Usage == nil ||
+		run.Status.Usage.DurationMS != 3000 || !run.Status.Delivered {
+		t.Errorf("projected status = %+v", run.Status)
+	}
+
+	if _, ok, _ := r.Store.GetRunInput(context.Background(), fakes.Cluster, "helper-1"); ok {
+		t.Error("the input outlived the run")
+	}
+
+	// A reconcile after the end starts nothing.
+	reconcileRun(t, r, c, "helper-1")
+	if len(eng.requests) != 1 {
+		t.Errorf("%d starts", len(eng.requests))
+	}
+}
+
+func TestARunOfAGoneAgentFails(t *testing.T) {
+	r, c, _ := setup(t, nil)
+	_ = c.Delete(context.Background(), &agentsv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "helper"}})
+	run := reconcileRun(t, r, c, "helper-1")
+	if run.Status.Phase != agentsv1alpha1.RunPhaseFailed {
+		t.Errorf("phase = %s", run.Status.Phase)
+	}
+}

@@ -1,0 +1,470 @@
+# The APIExport of the agents add-on. `agents init` applies it as it stands,
+# after writing in the identity of the ai and edges exports, whose kinds it
+# claims (install.BindRequirements).
+#
+#   spec.permissionClaims   what the add-on needs in a workspace that binds it,
+#                           beyond its own kinds. Binding the add-on accepts
+#                           them.
+#   spec.resources          the stored kinds; one "<resource>/<verb>" entry per
+#                           verb (a custom subresource kcp forwards to the
+#                           add-on's server, at the address in its
+#                           EndpointSlice); "mcp", the workspace's MCP
+#                           endpoint, and "ui", the add-on's micro-frontend,
+#                           forwarded the same way.
+#
+# `make codegen` rewrites the schema names below when a kind changes; the
+# claims and the verb list are hand-written.
+apiVersion: apis.kcp.io/v1alpha2
+kind: APIExport
+metadata:
+  name: agents.providers.railgrid.ai
+spec:
+  permissionClaims:
+  # Who a caller is, and whether they may: what kcp forwards is reviewed in
+  # the workspace it addresses. SubjectAccessReviews also answer whether an
+  # Agent's ServiceAccount may `use` a Model or a ToolConnection.
+  - group: authentication.k8s.io
+    resource: tokenreviews
+    verbs:
+    - create
+  - group: authorization.k8s.io
+    resource: subjectaccessreviews
+    verbs:
+    - create
+  # Every Agent's ServiceAccount (sdk/workloadidentity), and no others: each
+  # carries railgrid.ai/owner: agents. No delete: kcp's garbage collector
+  # removes one with its Agent.
+  - defaultSelector:
+      matchLabels:
+        railgrid.ai/owner: agents
+    resource: serviceaccounts
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+  # A token for an Agent's ServiceAccount, which a turn calls kcp with.
+  - resource: serviceaccounts/token
+    verbs:
+    - create
+  # The one ClusterRole and ClusterRoleBinding of every Agent, named like its
+  # ServiceAccount, that grant it `use` on the Models and ToolConnections it
+  # names (and a harness Agent its edge), by name (sdk/workloadidentity), and
+  # no others: each carries railgrid.ai/owner: agents. No delete: kcp's
+  # garbage collector removes them with their Agent.
+  - defaultSelector:
+      matchLabels:
+        railgrid.ai/owner: agents
+    group: rbac.authorization.k8s.io
+    resource: clusterroles
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+  - defaultSelector:
+      matchLabels:
+        railgrid.ai/owner: agents
+    group: rbac.authorization.k8s.io
+    resource: clusterrolebindings
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+  # Assistant credentials: the keys of the Models an Agent runs on (read by
+  # the ai add-on's resolver) and a Channel's token, which a channel's OAuth
+  # sign-in writes into the Secret the Channel names. Only Secrets labelled
+  # railgrid.ai/owner: ai; no delete.
+  - defaultSelector:
+      matchLabels:
+        railgrid.ai/owner: ai
+    resource: secrets
+    verbs:
+    - get
+    - list
+    - watch
+    - create
+    - update
+  # The ai add-on's kinds an Agent names: read, to check them and to run on
+  # them. No identityHash: init writes it in.
+  - group: ai.railgrid.ai
+    resource: models
+    verbs:
+    - get
+    - list
+    - watch
+  - group: ai.railgrid.ai
+    resource: modelproviders
+    verbs:
+    - get
+    - list
+    - watch
+  - group: ai.railgrid.ai
+    resource: skills
+    verbs:
+    - get
+    - list
+    - watch
+  - group: ai.railgrid.ai
+    resource: toolconnections
+    verbs:
+    - get
+    - list
+    - watch
+  # The machine a harness Agent runs on.
+  - group: edges.railgrid.ai
+    resource: linuxservers
+    verbs:
+    - get
+    - list
+    - watch
+  resources:
+  - group: agents.ai.railgrid.ai
+    name: agents
+    schema: v261205-7f985ee35.agents.agents.ai.railgrid.ai
+    storage:
+      crd: {}
+  - group: agents.ai.railgrid.ai
+    name: channels
+    schema: v261205-7f985ee35.channels.agents.ai.railgrid.ai
+    storage:
+      crd: {}
+  - group: agents.ai.railgrid.ai
+    name: runs
+    schema: v261205-7f985ee35.runs.agents.ai.railgrid.ai
+    storage:
+      crd: {}
+  - group: agents.ai.railgrid.ai
+    name: schedules
+    schema: v261205-7f985ee35.schedules.agents.ai.railgrid.ai
+    storage:
+      crd: {}
+  - group: agents.ai.railgrid.ai
+    name: triggers
+    schema: v261205-7f985ee35.triggers.agents.ai.railgrid.ai
+    storage:
+      crd: {}
+  - group: agents.ai.railgrid.ai
+    name: webhooks
+    schema: v261205-7f985ee35.webhooks.agents.ai.railgrid.ai
+    storage:
+      crd: {}
+  # Start an unattended run of the agent.
+  - group: agents.ai.railgrid.ai
+    name: agents/run
+    schema: v261205-7f985ee35.run.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  # The approvals and questions the agent's turns wait on.
+  - group: agents.ai.railgrid.ai
+    name: agents/inbox
+    schema: v261205-7f985ee35.inbox.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  # The files attached to a chat with the agent; the skills its chat offers.
+  - group: agents.ai.railgrid.ai
+    name: agents/attachments
+    schema: v261205-7f985ee35.attachments.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: agents/skill-catalog
+    schema: v261205-7f985ee35.skill-catalog.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: agents/skill-detail
+    schema: v261205-7f985ee35.skill-detail.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  # The chat verbs, the assistant engine's: sessions, their transcript and
+  # journal, turns, and the answers to what a turn waits on.
+  - group: agents.ai.railgrid.ai
+    name: agents/sessions
+    schema: v261205-7f985ee35.sessions.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: agents/create-session
+    schema: v261205-7f985ee35.create-session.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: agents/edit-session
+    schema: v261205-7f985ee35.edit-session.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: agents/discard-session
+    schema: v261205-7f985ee35.discard-session.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: agents/items
+    schema: v261205-7f985ee35.items.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: agents/events
+    schema: v261205-7f985ee35.events.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: agents/turn
+    schema: v261205-7f985ee35.turn.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: agents/steer
+    schema: v261205-7f985ee35.steer.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: agents/interrupt
+    schema: v261205-7f985ee35.interrupt.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: agents/continue
+    schema: v261205-7f985ee35.continue.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: agents/respond
+    schema: v261205-7f985ee35.respond.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: agents/turn-status
+    schema: v261205-7f985ee35.turn-status.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  # Stop a run; read its turn's journal and transcript.
+  - group: agents.ai.railgrid.ai
+    name: runs/cancel
+    schema: v261205-7f985ee35.cancel.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: runs/trace
+    schema: v261205-7f985ee35.trace.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  # The run, once it settles.
+  - group: agents.ai.railgrid.ai
+    name: runs/wait
+    schema: v261205-7f985ee35.wait.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  # Fire a schedule now; pause or resume it.
+  - group: agents.ai.railgrid.ai
+    name: schedules/run
+    schema: v261205-7f985ee35.run.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: schedules/enable
+    schema: v261205-7f985ee35.enable.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  # Fire a trigger now, or replay a recorded delivery through it; pause or
+  # resume it; judge a filter against a delivery.
+  - group: agents.ai.railgrid.ai
+    name: triggers/run
+    schema: v261205-7f985ee35.run.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: triggers/enable
+    schema: v261205-7f985ee35.enable.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: triggers/evaluate
+    schema: v261205-7f985ee35.evaluate.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  # What arrived at a webhook; feed a delivery to every routed trigger again.
+  - group: agents.ai.railgrid.ai
+    name: webhooks/deliveries
+    schema: v261205-7f985ee35.deliveries.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: webhooks/run
+    schema: v261205-7f985ee35.run.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  # Send a test message; point the chat service at the inbound URL.
+  - group: agents.ai.railgrid.ai
+    name: channels/test
+    schema: v261205-7f985ee35.test.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: channels/enable-inbound
+    schema: v261205-7f985ee35.enable-inbound.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  # The address a person signs a channel's chat service in at.
+  - group: agents.ai.railgrid.ai
+    name: channels/authorize
+    schema: v261205-7f985ee35.authorize.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  # The workspace's MCP endpoint: a resource of the workspace, not of one
+  # object.
+  - group: agents.ai.railgrid.ai
+    name: mcp
+    schema: v261205-7f985ee35.mcp.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  # The built-in agent templates the create page starts from: a resource of
+  # the workspace.
+  - group: agents.ai.railgrid.ai
+    name: agent-templates
+    schema: v261205-7f985ee35.agent-templates.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  # The add-on's micro-frontend: each object of "ui" is one of its files.
+  - group: agents.ai.railgrid.ai
+    name: ui
+    schema: v261205-7f985ee35.ui.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents

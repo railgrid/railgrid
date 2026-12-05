@@ -1,0 +1,238 @@
+<!-- One provider connection or harness identity: v1's "Edit provider
+     connection" (endpoint, rotate the key, verify access), the models it
+     serves with a way to add each, and its health. -->
+<script setup lang="ts">
+import ConditionsPanel from '@portal/portalkit/ConditionsPanel.vue'
+import InlineNotification from '@portal/portalkit/InlineNotification.vue'
+import ResourceBackLink from '@portal/portalkit/ResourceBackLink.vue'
+import ResourcePage from '@portal/portalkit/ResourcePage.vue'
+import ResourceSectionCard from '@portal/portalkit/ResourceSectionCard.vue'
+import ResourceTable from '@portal/portalkit/ResourceTable.vue'
+import ResourceTimestamp from '@portal/portalkit/ResourceTimestamp.vue'
+import StatusBadge from '@portal/portalkit/StatusBadge.vue'
+import FormSelect from '@portal/portalkit/FormSelect.vue'
+import { confirmDialog } from '@portal/portalkit/confirm'
+import { toast } from '@portal/portalkit/toast'
+import { isKubeNotFound } from '@portal/portalkit/kube'
+import { Check, Loader2, Play, Plus, Trash2 } from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
+import { api, errorMessage } from '../api'
+import { CLAUDE_CODE_KEYS, presetFor } from '../conn-defs'
+import { endpointInputError, isValidEndpoint } from '../endpoint'
+import { failedProbe, presentModelProbeResult } from '../model-probe-result'
+import TechnicalDetails from '../components/TechnicalDetails.vue'
+import { addonHref } from '../links'
+import { isHarness, PROVIDER_TYPE_LABELS, type ModelProvider, type ProbeResult } from '../types'
+import { useRead } from '../useRead'
+
+const props = defineProps<{ name: string }>()
+const emit = defineEmits<{ navigate: [subPath: string, replace?: boolean] }>()
+
+const provider = useRead(() => api.getProvider(props.name), p => p.ready === undefined)
+const models = useRead(() => api.listModels())
+const p = computed(() => provider.value.value)
+const harness = computed(() => isHarness(p.value?.type))
+const notFound = computed(() => !!provider.error.value && /not found/i.test(provider.error.value))
+
+const testing = ref(false)
+const tested = ref<ProbeResult | null>(null)
+const deleting = ref(false)
+const saving = ref(false)
+const saveError = ref('')
+const baseURL = ref('')
+const credential = ref('')
+const secretKey = ref('')
+const hydratedFor = ref('')
+watch(p, value => {
+  if (!value || hydratedFor.value === value.uid) return
+  hydratedFor.value = value.uid ?? value.name
+  baseURL.value = value.baseURL ?? ''
+  secretKey.value = value.secretKey
+})
+
+const editableURL = computed(() => !harness.value && (p.value?.type === 'openai-compatible' || !!p.value?.baseURL))
+const endpointError = computed(() => editableURL.value ? endpointInputError(baseURL.value) : '')
+const changed = computed(() => !!p.value && (credential.value.trim() !== '' || (baseURL.value.trim() !== (p.value.baseURL ?? '')) || secretKey.value !== p.value.secretKey))
+
+const modelRows = computed(() => {
+  const added = new Map<string, string>()
+  for (const m of models.value.value ?? []) if (m.provider === props.name) added.set(m.model, m.displayName || m.name)
+  return (p.value?.models ?? []).map(id => ({ id, model: id, added: added.get(id) ?? '' }))
+})
+const statusLabel = computed(() => {
+  const value = p.value
+  if (!value) return ''
+  if (value.ready === true) return harness.value ? 'Credential checked' : 'Ready'
+  if (value.ready === false) return value.reason === 'SecretUnresolved' || value.reason === 'SecretIncomplete' ? 'Needs credential' : harness.value ? 'Needs attention' : 'Not reachable'
+  return 'Checking…'
+})
+const statusTone = computed(() => p.value?.ready === true ? 'success' : p.value?.ready === false ? 'danger' : 'muted')
+
+function follow(event: MouseEvent, subPath: string) {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  emit('navigate', subPath)
+}
+
+async function test() {
+  testing.value = true
+  tested.value = null
+  try {
+    const result = await api.testProvider(props.name)
+    tested.value = presentModelProbeResult(result, 'test')
+    if (result.ok) toast('info', `${props.name}: ${result.message}`)
+  } catch (e) {
+    tested.value = presentModelProbeResult(failedProbe(e), 'test')
+  } finally {
+    testing.value = false
+  }
+}
+
+// save verifies a new key or endpoint with the test verb before writing it,
+// as v1's "Verify & save" did; an unchanged key is not sent again.
+async function save() {
+  const value = p.value
+  if (!value || saving.value) return
+  saveError.value = ''
+  if (endpointError.value || (editableURL.value && baseURL.value.trim() && !isValidEndpoint(baseURL.value.trim()))) {
+    saveError.value = endpointError.value || 'Enter a valid HTTP or HTTPS API endpoint.'
+    return
+  }
+  if (value.type === 'openai-compatible' && !baseURL.value.trim()) {
+    saveError.value = 'An OpenAI-compatible provider needs its API endpoint.'
+    return
+  }
+  saving.value = true
+  try {
+    if (credential.value.trim()) {
+      const result = await api.testProvider(props.name, { type: value.type, baseURL: baseURL.value.trim() || undefined, secretKey: value.type === 'claude-code' ? secretKey.value : undefined, credential: credential.value.trim() })
+      if (!result.ok) {
+        tested.value = presentModelProbeResult(result, 'test')
+        saveError.value = 'The new key did not pass verification; nothing was saved.'
+        return
+      }
+    }
+    await api.updateProvider(value, { baseURL: baseURL.value.trim(), secretKey: secretKey.value, credential: credential.value.trim() || undefined })
+    credential.value = ''
+    hydratedFor.value = ''
+    toast('info', 'Provider connection updated.')
+    await provider.reload()
+  } catch (e) {
+    saveError.value = errorMessage(e)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function remove(value: ModelProvider) {
+  const used = (models.value.value ?? []).filter(m => m.provider === value.name).length
+  const ok = await confirmDialog({
+    title: `Delete ${harness.value ? 'harness identity' : 'provider connection'} “${value.name}”?`,
+    message: `${used ? `${used} model${used === 1 ? '' : 's'} on it stop working. ` : ''}Its key is deleted with it.`,
+    confirmLabel: 'Delete',
+    danger: true,
+  })
+  if (!ok) return
+  deleting.value = true
+  try {
+    await api.deleteProvider(value.name)
+    toast('info', 'Provider connection deletion requested.')
+    emit('navigate', 'providers', true)
+  } catch (e) {
+    if (isKubeNotFound(e)) emit('navigate', 'providers', true)
+    else saveError.value = errorMessage(e)
+  } finally {
+    deleting.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="ai-detail">
+    <ResourceBackLink :href="addonHref('providers')" @back="emit('navigate', 'providers')">Provider connections</ResourceBackLink>
+    <ResourcePage
+      :title="name"
+      :kind="harness ? `${PROVIDER_TYPE_LABELS[p?.type ?? 'codex']} identity` : 'Provider connection'"
+      :loaded="!!p || notFound"
+      :loading="provider.loading.value"
+      :error="notFound ? null : provider.error.value"
+      :stale="!!p && !!provider.error.value"
+      retryable
+      @retry="provider.reload"
+    >
+      <template v-if="p" #status><StatusBadge :status="statusLabel" :tone="statusTone" /></template>
+      <template v-if="p" #actions>
+        <button type="button" class="k-btn" :disabled="testing" @click="test"><Loader2 v-if="testing" :size="14" class="k-spin" aria-hidden="true" /><Play v-else :size="14" :stroke-width="1.75" aria-hidden="true" /> {{ testing ? 'Testing…' : 'Test connection' }}</button>
+        <a v-if="!harness" class="k-btn k-btn--primary" :href="addonHref(`create/model/${encodeURIComponent(name)}`)" @click="follow($event, `create/model/${encodeURIComponent(name)}`)"><Plus :size="14" :stroke-width="1.75" aria-hidden="true" /> Add model</a>
+        <button type="button" class="k-icon-action ai-danger" :disabled="deleting" :aria-label="`Delete ${name}`" :title="`Delete ${name}`" @click="remove(p)"><Loader2 v-if="deleting" class="k-spin" aria-hidden="true" /><Trash2 v-else :stroke-width="1.75" aria-hidden="true" /></button>
+      </template>
+      <template #body>
+        <div v-if="notFound" class="k-card ai-state" role="status">Provider connection “{{ name }}” was not found in this workspace.</div>
+        <div v-else-if="p" class="ai-detail__sections">
+          <InlineNotification v-if="p.ready === false" tone="warning" title="Needs attention" :message="p.message" />
+          <template v-if="tested">
+            <InlineNotification v-if="tested.ok" tone="success" title="Provider access verified" :message="tested.message" />
+            <template v-else>
+              <InlineNotification tone="error" :message="tested.error" />
+              <TechnicalDetails :diagnostic="tested.technicalDiagnostic" />
+            </template>
+          </template>
+
+          <ResourceSectionCard eyebrow="Configuration" title="Connection settings" :description="harness ? 'Replace the login the harness runs as. The stored value is never shown.' : 'Change the endpoint, or rotate the stored key. A new key is verified before it is saved.'">
+            <form class="k-model-form ai-settings-form" novalidate :aria-busy="saving" @submit.prevent="save">
+              <dl class="ai-facts">
+                <div><dt>Provider</dt><dd>{{ presetFor(p).label }}</dd></div>
+                <div v-if="!editableURL && !harness"><dt>API endpoint</dt><dd><code>{{ p.endpoint }}</code></dd></div>
+                <div><dt>Secret</dt><dd><code>{{ p.secretName }}</code> · entry <code>{{ p.secretKey }}</code></dd></div>
+                <div v-if="p.lastProbeTime"><dt>Last checked</dt><dd><ResourceTimestamp :value="p.lastProbeTime" /></dd></div>
+              </dl>
+              <label v-if="editableURL" class="k-model-form-field">API endpoint
+                <input v-model="baseURL" class="k-input ai-mono" type="url" :disabled="saving" placeholder="https://your-provider.example/v1" :aria-invalid="Boolean(endpointError)">
+                <span v-if="endpointError" class="k-model-form-hint" role="alert">{{ endpointError }}</span>
+                <span v-else class="k-model-form-hint">Changing the endpoint needs the key again only if the key belongs to the old one.</span>
+              </label>
+              <label v-if="p.type === 'claude-code'" class="k-model-form-field"><span id="ai-detail-key-label">Credential type</span>
+                <FormSelect id="ai-detail-key" v-model="secretKey" labelledby="ai-detail-key-label" :options="CLAUDE_CODE_KEYS.map(k => ({ value: k.value, label: k.label }))" :disabled="saving" />
+              </label>
+              <label class="k-model-form-field">{{ harness ? 'New credential' : 'New API key' }}
+                <textarea v-if="p.type === 'codex'" v-model="credential" class="k-input ai-mono" rows="5" spellcheck="false" placeholder="Leave blank to keep the current login" :disabled="saving" />
+                <input v-else v-model="credential" class="k-input" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved key" :disabled="saving">
+                <span class="k-model-form-hint">Stored in this workspace and never returned to the browser.</span>
+              </label>
+              <InlineNotification v-if="saveError" tone="error" :message="saveError" />
+              <div class="ai-form-actions">
+                <button type="submit" class="k-btn k-btn--primary" :disabled="saving || !changed"><Loader2 v-if="saving" :size="14" class="k-spin" aria-hidden="true" /><Check v-else :size="14" aria-hidden="true" /> {{ saving ? 'Saving…' : credential.trim() ? 'Verify & save' : 'Save changes' }}</button>
+              </div>
+            </form>
+          </ResourceSectionCard>
+
+          <ResourceSectionCard v-if="!harness || p.models.length" eyebrow="Models" :title="`Available models (${p.models.length})`" :description="harness ? 'The aliases the harness accepts.' : 'What the provider listed the last time it was asked. Add the ones agents and apps may use as Models.'">
+            <ResourceTable
+              :columns="[{ key: 'model', label: 'Model ID', primary: true }, { key: 'added', label: 'In this workspace' }, { key: 'actions', label: '', ariaLabel: 'Actions', align: 'end' }]"
+              :rows="modelRows"
+              row-key="id"
+              aria-label="Models the provider lists"
+              :interactive="false"
+              :loaded="true"
+              searchable
+              search-placeholder="Search models…"
+              :search-keys="['model']"
+              paginated
+              :empty-text="p.ready === false ? 'None listed: the provider is not ready.' : 'None listed yet.'"
+            >
+              <template #model="{ row }"><code>{{ row.model }}</code></template>
+              <template #added="{ row }"><span v-if="row.added">Added as {{ row.added }}</span><span v-else class="ai-muted">—</span></template>
+              <template #actions="{ row }">
+                <a v-if="!row.added && !harness" class="k-btn k-btn--ghost" :href="addonHref(`create/model/${encodeURIComponent(name)}/${encodeURIComponent(String(row.model))}`)" @click="follow($event, `create/model/${encodeURIComponent(name)}/${encodeURIComponent(String(row.model))}`)">Add</a>
+              </template>
+            </ResourceTable>
+          </ResourceSectionCard>
+
+          <ResourceSectionCard eyebrow="Diagnostics" title="Health" description="What the add-on found the last time it checked the key.">
+            <ConditionsPanel :conditions="p.conditions" :generation="p.generation" :observed-generation="p.observedGeneration" :show-title="false" empty-text="The add-on has not checked this provider yet." />
+          </ResourceSectionCard>
+        </div>
+      </template>
+    </ResourcePage>
+  </div>
+</template>

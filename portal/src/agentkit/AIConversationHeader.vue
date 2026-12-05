@@ -1,0 +1,24 @@
+<!--
+  Canonical: portal/src/agentkit (the console). Add-on bundles import it from source as @portal/agentkit/...
+
+  AIConversationHeader is a compact, neutral conversation titlebar. Callers
+  keep their own controls and title content in the default slot so rename,
+  rail, workbench, and loading behavior remain provider-owned.
+-->
+<script setup lang="ts">
+import { ensureAgentUIStyles } from '../agentkit/styles'
+
+withDefaults(defineProps<{
+  ariaLabel?: string
+}>(), {
+  ariaLabel: '',
+})
+
+ensureAgentUIStyles()
+</script>
+
+<template>
+  <header class="k-ai-conversation-header" :aria-label="ariaLabel || undefined">
+    <slot />
+  </header>
+</template>

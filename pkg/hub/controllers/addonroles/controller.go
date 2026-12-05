@@ -14,14 +14,17 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package addonroles keeps the roles the hub manages in team workspaces in
-// step with the add-ons bound there.
+// Package addonroles keeps the roles the hub manages in team workspaces, and
+// the claims their add-on bindings accept, in step with the add-ons bound
+// there.
 //
 // Binding an add-on writes the workspace's tenant-admin and tools roles from
 // the export's resources as they are then. An export that grows a resource
 // afterwards (an add-on upgrade adding a verb, or its MCP endpoint) changed
 // nothing in the workspace until the next bind or unbind: kcp served the new
-// resource and nobody could use it. So the roles are written again on two
+// resource and nobody could use it; an export that claims more was refused
+// the new claim in every workspace bound before. So the roles and the
+// bindings' accepted claims are written again on two
 // occasions: when a core add-on's APIExport changes, watched in its own
 // workspace, and when a hub starts leading, since an upgrade restarts the
 // hub. Both do the same thing, bring every team workspace's roles to its

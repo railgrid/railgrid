@@ -1,0 +1,31 @@
+# The agents add-on, whole: how a workspace's catalog shows it, what binding
+# it brings, what it requires, and where its pages are. `init` applies this
+# spec to the Addon of the add-on's workspace on every run, so this file is
+# where to change it. The name is the add-on's, and its workspace's: the hub
+# makes the workspace and an empty Addon of this name for a core add-on
+# (--core-addons=agents).
+apiVersion: extensions.railgrid.ai/v1alpha1
+kind: Addon
+metadata:
+  name: agents
+spec:
+  displayName: Agents
+  description: >-
+    Long-running assistants of your workspace: agents that chat, run on a
+    schedule or on webhook events, talk on Telegram, Slack, Discord or email,
+    and act with the permissions you grant each one.
+  # An SVG, inline: a catalog never fetches an image from an address an
+  # add-on chose. To change it: base64 < portal/public/icon.svg | tr -d '\n'
+  logo: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjOGI2YmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0Ij4KICA8cmVjdCB4PSI0IiB5PSI3IiB3aWR0aD0iMTYiIGhlaWdodD0iMTIiIHJ4PSIzIiAvPgogIDxwYXRoIGQ9Ik0xMiAzdjQiIC8+CiAgPGNpcmNsZSBjeD0iOSIgY3k9IjEzIiByPSIxIiAvPgogIDxjaXJjbGUgY3g9IjE1IiBjeT0iMTMiIHI9IjEiIC8+CiAgPHBhdGggZD0iTTkuNSAxNi41aDUiIC8+Cjwvc3ZnPgo=
+  export:
+    name: agents.providers.railgrid.ai
+  # An Agent runs on the ai add-on's Models, Skills and ToolConnections, and a
+  # harness Agent on an edges LinuxServer. A workspace binds this add-on only
+  # where both are bound.
+  requires:
+  - name: ai
+  - name: edges
+  # The pages: the export's "ui" resource, in this API.
+  ui:
+    group: agents.ai.railgrid.ai
+    version: v1alpha1

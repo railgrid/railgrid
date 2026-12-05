@@ -38,8 +38,15 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/util/retry"
 
+	"github.com/railgrid/railgrid/pkg/addons/edges/agent/harnessplane"
 	"github.com/railgrid/railgrid/pkg/addons/edges/agentapi"
 )
 
@@ -47,9 +54,10 @@ import (
 const apiPath = "/clusters/%s/apis/edges.railgrid.ai/v1alpha1/%s/%s"
 
 // report tells the workspace what only the agent knows, as the edge's own
-// identity and through kcp like any other client: its version, and for a
-// server how the machine is reached over SSH. Each is tried until it is
-// accepted or the connection it belongs to ends; the tunnel does not wait.
+// identity and through kcp like any other client: its version, for a server
+// how the machine is reached over SSH, and the coding harnesses it offers.
+// Each is tried until it is accepted or the connection it belongs to ends; the
+// tunnel does not wait.
 func (a *agent) report(ctx context.Context, credential agentapi.Credential) {
 	client, err := a.hubClient(credential)
 	if err != nil {
@@ -71,7 +79,114 @@ func (a *agent) report(ctx context.Context, credential agentapi.Credential) {
 			return a.call(ctx, client, credential, http.MethodPost, credential.SSHCredentialsPath, "application/json", raw)
 		})
 	}
+	if a.harness != nil {
+		a.reportHarnesses(ctx, client, credential)
+	}
 }
+
+// harnessReportInterval is how often the agent compares what its harnesses
+// are doing with what it last reported. It writes only on a difference: a
+// runner that becomes ready, a harness installed or switched off.
+const harnessReportInterval = 10 * time.Second
+
+// reportHarnesses keeps status.harnesses and the HarnessReady condition on the
+// edge in step with the harness plane until ctx ends. The two are the agent's
+// alone; the condition sits in a list other writers share, so the status is
+// read, changed and written back with its resourceVersion, never patched over.
+func (a *agent) reportHarnesses(ctx context.Context, client *http.Client, credential agentapi.Credential) {
+	var reported []harnessplane.HarnessStatus
+	ticker := time.NewTicker(harnessReportInterval)
+	defer ticker.Stop()
+	for {
+		current := a.harness.Statuses()
+		if reported == nil || !equality.Semantic.DeepEqual(current, reported) {
+			attempt, cancel := context.WithTimeout(ctx, 30*time.Second)
+			err := a.writeHarnesses(attempt, client, credential, current)
+			cancel()
+			switch {
+			case err == nil:
+				reported = current
+			case ctx.Err() == nil:
+				a.log.Error(err, "Could not report the edge's harnesses; trying again")
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// writeHarnesses writes statuses and the condition they add up to into the
+// edge's status.
+func (a *agent) writeHarnesses(ctx context.Context, client *http.Client, credential agentapi.Credential, statuses []harnessplane.HarnessStatus) error {
+	path := fmt.Sprintf(apiPath, credential.ClusterID, credential.Resource, credential.Name) + "/status"
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		edge, err := a.get(ctx, client, credential, path)
+		if err != nil {
+			return err
+		}
+		status, _ := edge["status"].(map[string]any)
+		if status == nil {
+			status = map[string]any{}
+		}
+		var conditions []metav1.Condition
+		if raw, err := json.Marshal(status["conditions"]); err == nil {
+			_ = json.Unmarshal(raw, &conditions)
+		}
+		meta.SetStatusCondition(&conditions, harnessCondition(statuses))
+		status["harnesses"], status["conditions"] = statuses, conditions
+		edge["status"] = status
+		body, err := json.Marshal(edge)
+		if err != nil {
+			return err
+		}
+		return a.call(ctx, client, credential, http.MethodPut, path, "application/json", body)
+	})
+}
+
+// harnessCondition sums the harnesses up: ready when any enabled harness's
+// runner answers ready.
+func harnessCondition(statuses []harnessplane.HarnessStatus) metav1.Condition {
+	var enabled, ready, reasons []string
+	for _, status := range statuses {
+		if !status.Enabled {
+			continue
+		}
+		enabled = append(enabled, status.Name)
+		if status.Ready {
+			ready = append(ready, status.Name)
+			continue
+		}
+		for _, reason := range status.Reasons {
+			reasons = append(reasons, status.Name+": "+reason)
+		}
+	}
+	condition := metav1.Condition{Type: harnessReadyCondition}
+	switch {
+	case len(ready) > 0:
+		condition.Status, condition.Reason = metav1.ConditionTrue, "RunnerReady"
+		condition.Message = "Ready: " + strings.Join(ready, ", ") + "."
+	case len(enabled) == 0:
+		condition.Status, condition.Reason = metav1.ConditionFalse, "NoneEnabled"
+		condition.Message = "No harness is enabled on this machine: none is installed, or spec.harness switched them off."
+	default:
+		condition.Status, condition.Reason = metav1.ConditionFalse, "RunnerNotReady"
+		condition.Message = "Not ready: " + strings.Join(enabled, ", ") + "."
+		if len(reasons) > 0 {
+			condition.Message += " " + strings.Join(reasons, "; ")
+		}
+	}
+	const maxMessage = 32 << 10
+	if len(condition.Message) > maxMessage {
+		condition.Message = condition.Message[:maxMessage]
+	}
+	return condition
+}
+
+// harnessReadyCondition mirrors v1alpha1.LinuxServerConditionHarnessReady.
+const harnessReadyCondition = "HarnessReady"
 
 // until tries what until it succeeds or ctx ends, a little later each time.
 func (a *agent) until(ctx context.Context, what string, try func(context.Context) error) {
@@ -113,6 +228,29 @@ func (a *agent) hubClient(credential agentapi.Credential) (*http.Client, error) 
 	return &http.Client{Transport: &http.Transport{TLSClientConfig: config, Proxy: http.ProxyFromEnvironment}}, nil
 }
 
+// get reads one object from kcp as the edge's identity.
+func (a *agent) get(ctx context.Context, client *http.Client, credential agentapi.Credential, path string) (map[string]any, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(credential.HubURL, "/")+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+credential.Token)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode >= 300 {
+		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("GET %s: HTTP %d: %s", path, resp.StatusCode, strings.TrimSpace(string(detail)))
+	}
+	var object map[string]any
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&object); err != nil {
+		return nil, fmt.Errorf("GET %s: %w", path, err)
+	}
+	return object, nil
+}
+
 // call makes one request to kcp as the edge's identity.
 func (a *agent) call(ctx context.Context, client *http.Client, credential agentapi.Credential, method, path, contentType string, body []byte) error {
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(credential.HubURL, "/")+path, bytes.NewReader(body))
@@ -128,7 +266,12 @@ func (a *agent) call(ctx context.Context, client *http.Client, credential agenta
 	defer resp.Body.Close() //nolint:errcheck
 	if resp.StatusCode >= 300 {
 		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("%s %s: HTTP %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(detail)))
+		err := fmt.Errorf("%s %s: HTTP %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(detail)))
+		if resp.StatusCode == http.StatusConflict {
+			// So a write made with a resourceVersion is tried again.
+			return apierrors.NewConflict(schema.GroupResource{Group: agentapi.Group, Resource: credential.Resource}, credential.Name, err)
+		}
+		return err
 	}
 	return nil
 }

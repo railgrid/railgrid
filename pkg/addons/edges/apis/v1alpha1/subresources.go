@@ -160,6 +160,27 @@ type SshCredentialsRequest struct { //nolint:staticcheck // as SshRequest
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
+// HarnessRequest is the payload of the "harness" custom subresource on
+// linuxservers: the runner of one harness on the machine, reached through the
+// edge's tunnel. Its body is runner/v1's.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=harness,scope=Cluster
+type HarnessRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// Input is the request body's "input" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response's "result" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
 func init() {
 	SchemeBuilder.Register(func(scheme *runtime.Scheme) error {
 		scheme.AddKnownTypes(SchemeGroupVersion,
@@ -170,6 +191,7 @@ func init() {
 			&McpRequest{},
 			&SshRequest{},
 			&SshCredentialsRequest{},
+			&HarnessRequest{},
 		)
 		return nil
 	})

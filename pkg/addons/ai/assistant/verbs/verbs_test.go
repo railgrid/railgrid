@@ -1,0 +1,385 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package verbs_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"k8s.io/apiserver/pkg/authentication/user"
+	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
+
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
+	llm "github.com/railgrid/railgrid/pkg/addons/ai/assistant/model"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
+	modelruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/model"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/stream"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/verbs"
+	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
+)
+
+// script answers model requests in order.
+type script struct {
+	mu    sync.Mutex
+	steps []func() llm.Response
+}
+
+func (s *script) Stream(_ context.Context, _ llm.Request, on func(llm.Delta)) (llm.Response, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.steps) == 0 {
+		return llm.Response{}, errors.New("script exhausted")
+	}
+	resp := s.steps[0]()
+	s.steps = s.steps[1:]
+	if resp.Content != "" {
+		on(llm.Delta{Text: resp.Content})
+	}
+	return resp, nil
+}
+
+func (s *script) ContextWindow() int64 { return 0 }
+
+const (
+	group    = "agents.railgrid.ai"
+	version  = "v1alpha1"
+	resource = "agents"
+)
+
+var scope = assistant.Scope{Cluster: "c1", OwnerKind: "Agent", Owner: "helper", OwnerUID: "uid-1"}
+
+// server serves the verbs the way the add-on's Workspaces hands them over:
+// the route parsed into a Request, the caller authenticated.
+func server(t *testing.T, s *script, deploys *atomic.Int32) *httptest.Server {
+	t.Helper()
+	deploy := tools.Tool{Name: "deploy", Effect: assistant.ToolWrite, Approval: tools.ApprovalOnRequest,
+		Exec: func(context.Context, json.RawMessage) (string, error) { deploys.Add(1); return "deployed to prod", nil }}
+	e, err := engine.New(engine.Config{
+		Store:    memory.New(),
+		Runtimes: map[string]runtime.Runtime{modelruntime.Name: modelruntime.New(modelruntime.Options{NewClient: func([]resolve.Settings) (modelruntime.Client, error) { return s, nil }})},
+		Hooks: engine.Hooks{PrepareTurn: func(context.Context, engine.TurnContext) (engine.Plan, error) {
+			return engine.Plan{
+				Model: "m", Resolve: func(context.Context, string) (resolve.Settings, error) { return resolve.Settings{Model: "m"}, nil },
+				Sources: []tools.Source{tools.Static(deploy)},
+			}, nil
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+	handler := verbs.New(verbs.Options{
+		Engine: e, AddOn: "agents", Group: group, Version: version, Resource: resource, Kind: "Agent",
+		Scope: func(_ context.Context, req virtualworkspace.Request) (assistant.Scope, error) {
+			if req.Name != scope.Owner {
+				return assistant.Scope{}, store.ErrNotFound
+			}
+			return scope, nil
+		},
+		Stream: streamOptions,
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
+		if len(parts) != 8 {
+			http.NotFound(w, r)
+			return
+		}
+		ctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{
+			Cluster: parts[1], Group: parts[3], Version: parts[4], Resource: parts[5], Name: parts[6], Verb: parts[7],
+		})
+		ctx = genericapirequest.WithUser(ctx, &user.DefaultInfo{Name: r.Header.Get("X-Test-User")})
+		handler.ServeHTTP(w, r.WithContext(ctx))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// streamOptions keeps a quiet stream talking, so the test also reads past
+// keepalives.
+var streamOptions = stream.Options{Keepalive: 20 * time.Millisecond}
+
+func path(srv *httptest.Server, verb string) string {
+	return fmt.Sprintf("%s/clusters/c1/apis/%s/%s/%s/%s/%s", srv.URL, group, version, resource, scope.Owner, verb)
+}
+
+// invoke posts a verb and decodes its result into out; it returns the
+// envelope's error code, "" on success.
+func invoke(t *testing.T, srv *httptest.Server, who, verb string, input, out any) (int, string) {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{"input": input})
+	req, _ := http.NewRequest(http.MethodPost, path(srv, verb), bytes.NewReader(body))
+	req.Header.Set("X-Test-User", who)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var env verbs.Envelope
+	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+		t.Fatalf("%s: %v", verb, err)
+	}
+	if env.Error != nil {
+		return resp.StatusCode, env.Error.Code
+	}
+	if out != nil {
+		if err := json.Unmarshal(env.Result, out); err != nil {
+			t.Fatalf("%s result %s: %v", verb, env.Result, err)
+		}
+	}
+	return resp.StatusCode, ""
+}
+
+type sse struct {
+	id    int64
+	event string
+	data  assistant.Event
+}
+
+// subscribe streams a session's events into a channel until the test ends.
+func subscribe(t *testing.T, srv *httptest.Server, sessionID string, after int64, lastEventID string) <-chan sse {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	url := path(srv, verbs.Events) + "?sessionID=" + sessionID
+	if after > 0 {
+		url += "&afterSequence=" + strconv.FormatInt(after, 10)
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req.Header.Set("X-Test-User", "alice")
+	if lastEventID != "" {
+		req.Header.Set("Last-Event-ID", lastEventID)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("events: %s %s", resp.Status, resp.Header.Get("Content-Type"))
+	}
+	out := make(chan sse, 256)
+	go func() {
+		defer func() { _ = resp.Body.Close() }()
+		defer close(out)
+		reader := bufio.NewReader(resp.Body)
+		var cur sse
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				return
+			}
+			line = strings.TrimRight(line, "\n")
+			switch {
+			case strings.HasPrefix(line, "id: "):
+				cur.id, _ = strconv.ParseInt(strings.TrimPrefix(line, "id: "), 10, 64)
+			case strings.HasPrefix(line, "event: "):
+				cur.event = strings.TrimPrefix(line, "event: ")
+			case strings.HasPrefix(line, "data: "):
+				_ = json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &cur.data)
+			case line == "" && cur.event != "":
+				out <- cur
+				cur = sse{}
+			}
+		}
+	}()
+	return out
+}
+
+// until reads events until one of type want arrives, and returns them all.
+func until(t *testing.T, events <-chan sse, want assistant.EventType) []sse {
+	t.Helper()
+	var seen []sse
+	timeout := time.After(10 * time.Second)
+	for {
+		select {
+		case e, ok := <-events:
+			if !ok {
+				t.Fatalf("stream ended before %s; saw %v", want, seen)
+			}
+			seen = append(seen, e)
+			if e.event == string(want) {
+				return seen
+			}
+		case <-timeout:
+			t.Fatalf("no %s; saw %v", want, seen)
+		}
+	}
+}
+
+func TestTurnRespondCompleteOverTheWire(t *testing.T) {
+	var deploys atomic.Int32
+	s := &script{steps: []func() llm.Response{
+		func() llm.Response {
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "d1", Name: "deploy", Arguments: `{}`}}}
+		},
+		func() llm.Response { return llm.Response{Content: "it is deployed"} },
+	}}
+	srv := server(t, s, &deploys)
+
+	var session assistant.Session
+	if status, code := invoke(t, srv, "alice", verbs.CreateSession, map[string]any{"title": "ops"}, &session); code != "" {
+		t.Fatalf("create-session: %d %s", status, code)
+	}
+	events := subscribe(t, srv, session.ID, 0, "")
+
+	var started struct{ Turn assistant.Turn }
+	if _, code := invoke(t, srv, "alice", verbs.Turn, map[string]any{"sessionID": session.ID, "content": "deploy", "clientRequestID": "c-1"}, &started); code != "" {
+		t.Fatalf("turn: %s", code)
+	}
+	var again struct{ Turn assistant.Turn }
+	if _, code := invoke(t, srv, "alice", verbs.Turn, map[string]any{"sessionID": session.ID, "content": "deploy", "clientRequestID": "c-1"}, &again); code != "" || again.Turn.ID != started.Turn.ID {
+		t.Fatalf("retried turn: %s %s", code, again.Turn.ID)
+	}
+
+	seen := until(t, events, assistant.EventApprovalRequested)
+	asked := seen[len(seen)-1]
+	var payload struct{ Request assistant.Request }
+	if err := json.Unmarshal(asked.data.Data, &payload); err != nil || payload.Request.CallID != "d1" {
+		t.Fatalf("approval.requested %s: %v", asked.data.Data, err)
+	}
+
+	var status struct {
+		Turn     assistant.Turn
+		Requests []assistant.Request
+	}
+	until(t, events, assistant.EventTurnWaiting)
+	if _, code := invoke(t, srv, "alice", verbs.TurnStatus, map[string]any{"sessionID": session.ID, "turnID": started.Turn.ID}, &status); code != "" ||
+		status.Turn.Status != assistant.TurnWaiting || len(status.Requests) != 1 || len(status.Turn.Checkpoint) != 0 {
+		t.Fatalf("turn-status %s %+v", code, status)
+	}
+
+	if httpStatus, code := invoke(t, srv, "bob", verbs.Respond, map[string]any{"sessionID": session.ID, "requestID": payload.Request.ID, "approved": true}, nil); code != "not_found" || httpStatus != http.StatusNotFound {
+		t.Fatalf("bob's respond: %d %s", httpStatus, code)
+	}
+	if _, code := invoke(t, srv, "alice", verbs.Respond, map[string]any{"sessionID": session.ID, "requestID": payload.Request.ID, "approved": true}, nil); code != "" {
+		t.Fatalf("respond: %s", code)
+	}
+	if httpStatus, code := invoke(t, srv, "alice", verbs.Respond, map[string]any{"sessionID": session.ID, "requestID": payload.Request.ID, "approved": false}, nil); code != "already_resolved" || httpStatus != http.StatusConflict {
+		t.Fatalf("second respond: %d %s", httpStatus, code)
+	}
+	rest := until(t, events, assistant.EventTurnCompleted)
+	if deploys.Load() != 1 {
+		t.Fatalf("deployed %d times", deploys.Load())
+	}
+	all := append(seen, rest...)
+	for i := 1; i < len(all); i++ {
+		if all[i].id <= all[i-1].id || all[i].id != all[i].data.Seq {
+			t.Fatalf("event ids out of order at %d: %d after %d", i, all[i].id, all[i-1].id)
+		}
+	}
+
+	// A client that reconnects after the approval request sees only what
+	// followed it, by query or by Last-Event-ID.
+	for _, resume := range []struct {
+		after int64
+		last  string
+	}{{after: asked.id}, {last: strconv.FormatInt(asked.id, 10)}} {
+		replay := until(t, subscribe(t, srv, session.ID, resume.after, resume.last), assistant.EventTurnCompleted)
+		if replay[0].id <= asked.id || replay[0].event == string(assistant.EventApprovalRequested) {
+			t.Fatalf("resumed stream starts at %d %s", replay[0].id, replay[0].event)
+		}
+		if replay[len(replay)-1].id != rest[len(rest)-1].id {
+			t.Fatalf("resumed stream ends at %d, the live one at %d", replay[len(replay)-1].id, rest[len(rest)-1].id)
+		}
+	}
+
+	var items struct{ Items []assistant.Item }
+	if _, code := invoke(t, srv, "alice", verbs.Items, map[string]any{"sessionID": session.ID}, &items); code != "" {
+		t.Fatalf("items: %s", code)
+	}
+	last := items.Items[len(items.Items)-1]
+	if last.Type != assistant.ItemAgentMessage || last.Content != "it is deployed" || last.Phase != assistant.PhaseFinal {
+		t.Fatalf("last item %+v", last)
+	}
+}
+
+func TestWireErrors(t *testing.T) {
+	var deploys atomic.Int32
+	srv := server(t, &script{}, &deploys)
+	var session assistant.Session
+	invoke(t, srv, "alice", verbs.CreateSession, nil, &session)
+
+	for _, tc := range []struct {
+		who, verb string
+		input     any
+		status    int
+		code      string
+	}{
+		{"bob", verbs.Items, map[string]any{"sessionID": session.ID}, http.StatusNotFound, "not_found"},
+		{"alice", verbs.Steer, map[string]any{"sessionID": session.ID, "content": "x"}, http.StatusConflict, "no_active_turn"},
+		{"alice", verbs.Turn, map[string]any{"sessionID": session.ID, "content": ""}, http.StatusBadRequest, "invalid_input"},
+		{"alice", verbs.Turn, map[string]any{"sessionID": session.ID, "content": "x", "surprise": 1}, http.StatusBadRequest, "invalid_input"},
+	} {
+		if status, code := invoke(t, srv, tc.who, tc.verb, tc.input, nil); status != tc.status || code != tc.code {
+			t.Errorf("%s %s: %d %s, want %d %s", tc.who, tc.verb, status, code, tc.status, tc.code)
+		}
+	}
+	var page struct{ Items []assistant.Session }
+	if _, code := invoke(t, srv, "bob", verbs.Sessions, nil, &page); code != "" || len(page.Items) != 0 {
+		t.Fatalf("bob listed %+v (%s)", page.Items, code)
+	}
+
+	get, _ := http.NewRequest(http.MethodGet, path(srv, verbs.Turn), nil)
+	get.Header.Set("X-Test-User", "alice")
+	resp, err := http.DefaultClient.Do(get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("GET of a verb: %s", resp.Status)
+	}
+	unknown, _ := http.NewRequest(http.MethodPost, path(srv, "explode"), strings.NewReader(`{"input":null}`))
+	unknown.Header.Set("X-Test-User", "alice")
+	if resp, err = http.DefaultClient.Do(unknown); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown verb: %s", resp.Status)
+	}
+	if code := streamStatus(t, srv, "bob", session.ID); code != http.StatusNotFound {
+		t.Fatalf("bob's stream: %d", code)
+	}
+}
+
+func streamStatus(t *testing.T, srv *httptest.Server, who, sessionID string) int {
+	req, _ := http.NewRequest(http.MethodGet, path(srv, verbs.Events)+"?sessionID="+sessionID, nil)
+	req.Header.Set("X-Test-User", who)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}

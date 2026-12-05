@@ -104,6 +104,7 @@ func Start(ctx context.Context, config *rest.Config, ready *vwhealth.Readiness) 
 		RuntimeConfig:        runtimeConfig,
 		CodingSandboxEnabled: CodingSandboxEnabled(),
 		NetworkPolicy:        netpol,
+		PrivateAccess:        krobackend.PrivateAccessConfigured(),
 	}
 	go func() {
 		err := leaderelection.Run(ctx, leaderelection.Options{

@@ -1,0 +1,112 @@
+apiVersion: apis.kcp.io/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: v261205-7f985ee35.sessions.apps.ai.railgrid.ai
+spec:
+  group: apps.ai.railgrid.ai
+  names:
+    categories:
+    - railgrid
+    kind: Session
+    listKind: SessionList
+    plural: sessions
+    singular: session
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.projectRef
+      name: Project
+      type: string
+    - jsonPath: .status.title
+      name: Title
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      description: |-
+        Session is one conversation with a project's assistant, as the control
+        plane sees it. The assistant's store holds the conversation; the Session is
+        its projection, so `kubectl get sessions` tells the truth without reading
+        the store. It belongs to the person who started it (ActorID), and to its
+        Project, which owns it: deleting the project deletes its sessions.
+      properties:
+        apiVersion:
+          description: |-
+            APIVersion defines the versioned schema of this representation of an object.
+            Servers should convert recognized schemas to the latest internal value, and
+            may reject unrecognized values.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+          type: string
+        kind:
+          description: |-
+            Kind is a string value representing the REST resource this object represents.
+            Servers may infer this from the endpoint the client submits requests to.
+            Cannot be updated.
+            In CamelCase.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+          type: string
+        metadata:
+          type: object
+        spec:
+          description: SessionSpec says which conversation a Session is.
+          properties:
+            actorID:
+              description: ActorID is the person the conversation belongs to. Nobody
+                else sees it.
+              type: string
+            projectRef:
+              description: ProjectRef names the Project the conversation belongs to.
+              minLength: 1
+              type: string
+            threadID:
+              description: ThreadID is the assistant store's session this Session
+                projects.
+              minLength: 1
+              type: string
+          required:
+          - projectRef
+          - threadID
+          type: object
+        status:
+          description: SessionStatus mirrors the conversation's state in the store.
+          properties:
+            activeTurnID:
+              description: ActiveTurnID is the turn in flight, empty when idle.
+              type: string
+            activeTurnStatus:
+              description: ActiveTurnStatus is the state of the turn in flight.
+              type: string
+            lastActivityAt:
+              description: |-
+                LastActivityAt is when the conversation last moved. Retention is
+                measured from it.
+              format: date-time
+              type: string
+            phase:
+              description: Phase is active or archived.
+              type: string
+            title:
+              description: Title is the conversation's title.
+              type: string
+            turnCount:
+              description: TurnCount is how many turns the conversation has.
+              format: int32
+              minimum: 0
+              type: integer
+            updatedAt:
+              description: UpdatedAt is the last store update the mirror observed.
+              format: date-time
+              type: string
+          type: object
+      required:
+      - spec
+      type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

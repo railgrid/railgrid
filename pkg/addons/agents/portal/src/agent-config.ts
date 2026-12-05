@@ -1,0 +1,148 @@
+// What the agent pages derive from the workspace's objects: which Models are
+// chat models and which are harness credentials (a Model of a claude-code or
+// codex ModelProvider), what an edge's harnesses say, and how an agent's
+// runtime reads in one line. v1 had credentials of two families; in v2 both
+// are ai.railgrid.ai Models, told apart by their provider's type.
+
+import type { AppStore } from './store'
+import { condition, type Agent, type Condition, type HarnessStatus, type LinuxServer, type Model } from './types'
+
+export const MODEL_PROVIDER_CLAUDE_CODE = 'claude-code'
+export const MODEL_PROVIDER_CODEX = 'codex'
+
+export const WORKSPACE_MODES: { id: 'persistent' | 'ephemeral'; label: string }[] = [
+  { id: 'persistent', label: 'Keep one working directory' },
+  { id: 'ephemeral', label: 'Fresh directory per turn' },
+]
+
+export function isHarnessProviderType(type: string | undefined): boolean {
+  return type === MODEL_PROVIDER_CLAUDE_CODE || type === MODEL_PROVIDER_CODEX
+}
+
+export function providerTypeOf(store: AppStore, model: Model | undefined): string {
+  if (!model) return ''
+  return store.modelProviders.data.find(p => p.metadata.name === model.spec.providerRef?.name)?.spec.type ?? ''
+}
+
+// Until the providers are read, a Model is taken for a chat model: the
+// pickers would otherwise be empty, and the reconciler rejects a mismatch.
+export function chatModels(store: AppStore): Model[] {
+  return store.models.data.filter(model => !isHarnessProviderType(providerTypeOf(store, model)))
+}
+
+export function harnessModels(store: AppStore): Model[] {
+  return store.models.data.filter(model => isHarnessProviderType(providerTypeOf(store, model)))
+}
+
+export function modelReady(model: Model | undefined): boolean {
+  return condition(model, 'Ready')?.status === 'True'
+}
+
+export function modelLabel(model: Model): string {
+  const name = model.spec.displayName?.trim() || model.metadata.name
+  return model.spec.model && model.spec.model !== name ? `${name} (${model.spec.model})` : name
+}
+
+// harnessLabel names the harness a provider type drives.
+export function harnessLabel(providerType: string | undefined): string {
+  if (providerType === MODEL_PROVIDER_CLAUDE_CODE) return 'Claude Code'
+  if (providerType === MODEL_PROVIDER_CODEX) return 'Codex'
+  return ''
+}
+
+// harnessName is the name the edge reports the harness under
+// (LinuxServer status.harnesses[].name).
+export function harnessName(providerType: string | undefined): string {
+  if (providerType === MODEL_PROVIDER_CLAUDE_CODE) return 'claude'
+  if (providerType === MODEL_PROVIDER_CODEX) return 'codex'
+  return ''
+}
+
+export function edgeHarness(edge: LinuxServer | undefined, name: string): HarnessStatus | undefined {
+  return edge?.status?.harnesses?.find(h => h.name === name)
+}
+
+// edgeHarnessSummary is what an edge offers, for its option label.
+export function edgeHarnessSummary(edge: LinuxServer): string {
+  const harnesses = edge.status?.harnesses ?? []
+  if (!harnesses.length) return 'no harness reported'
+  return harnesses.map(h => `${h.name} ${h.ready ? 'ready' : h.enabled ? 'not ready' : h.detected ? 'off' : 'not installed'}`).join(', ')
+}
+
+// harnessProblem says why the chosen harness cannot run on the chosen edge,
+// or '' when it can (or there is nothing to judge yet).
+export function harnessProblem(edge: LinuxServer | undefined, providerType: string): string {
+  const name = harnessName(providerType)
+  if (!edge || !name) return ''
+  const status = edgeHarness(edge, name)
+  const label = harnessLabel(providerType)
+  if (!status) return `${edge.metadata.name} does not report ${label}.`
+  if (status.ready) return ''
+  if (!status.detected) return `${label} is not installed on ${edge.metadata.name}.`
+  if (!status.enabled) return `${label} is not enabled on ${edge.metadata.name} (spec.harness).`
+  return `${label} is not ready on ${edge.metadata.name}${status.reasons?.length ? `: ${status.reasons.join('; ')}` : '.'}`
+}
+
+export function isHarnessAgent(agent: Agent | undefined): boolean {
+  return agent?.spec?.runtime?.type === 'Harness'
+}
+
+export function agentModelName(agent: Agent | undefined): string {
+  return agent?.spec?.runtime?.model?.modelRef?.name ?? ''
+}
+
+// agentModels is every Model the agent names, once each (AgentSpec.Models).
+export function agentModels(agent: Agent): string[] {
+  const out: string[] = []
+  const add = (name?: string) => { const n = name?.trim(); if (n && !out.includes(n)) out.push(n) }
+  const m = agent.spec.runtime?.model
+  if (m) {
+    add(m.modelRef?.name)
+    add(m.background?.name)
+    for (const f of m.fallbacks ?? []) add(f.name)
+  }
+  add(agent.spec.runtime?.harness?.modelRef?.name)
+  return out
+}
+
+// agentToolConnections is every ToolConnection the agent names, once each.
+export function agentToolConnections(agent: Agent): string[] {
+  const out: string[] = []
+  const refs = [...(agent.spec.tools?.interactive?.connections ?? []), ...(agent.spec.tools?.background?.connections ?? [])]
+  const gh = agent.spec.runtime?.harness?.githubConnectionRef
+  if (gh) refs.push(gh)
+  for (const ref of refs) { const n = ref.name?.trim(); if (n && !out.includes(n)) out.push(n) }
+  return out
+}
+
+// runtimeSummary is the agent's backend in one line, and what blocks it.
+export function runtimeSummary(store: AppStore, agent: Agent): { label: string; blocker?: string } {
+  if (isHarnessAgent(agent)) {
+    const h = agent.spec.runtime.harness
+    if (!h?.edgeRef?.name) return { label: 'Coding harness', blocker: 'Choose a machine in Config' }
+    if (!h.modelRef?.name) return { label: 'Coding harness', blocker: 'Choose a harness credential in Config' }
+    const model = store.models.data.find(m => m.metadata.name === h.modelRef.name)
+    if (store.models.hasSnapshot && !model) return { label: 'Coding harness', blocker: 'Replace the missing harness credential in Config' }
+    return { label: `${harnessLabel(providerTypeOf(store, model)) || 'Coding harness'} on ${h.edgeRef.name}` }
+  }
+  const ref = agentModelName(agent)
+  if (!ref) return { label: '', blocker: 'Set a default model in Config' }
+  const model = store.models.data.find(m => m.metadata.name === ref)
+  if (store.models.hasSnapshot && !model) return { label: '', blocker: 'Replace the missing model in Config' }
+  return { label: model ? modelLabel(model) : ref }
+}
+
+// The conditions the agent reconciler reports (conditions.go), in the order
+// the detail page lists them.
+export const AGENT_CONDITIONS = [
+  'Ready', 'Validated', 'IdentityReady', 'ModelUsable', 'ToolConnectionsUsable', 'SkillsResolved', 'ChannelsResolved', 'BackendReady',
+] as const
+
+export function orderedConditions(conditions: Condition[] | undefined): Condition[] {
+  const list = conditions ?? []
+  const rank = (type: string) => {
+    const i = (AGENT_CONDITIONS as readonly string[]).indexOf(type)
+    return i < 0 ? AGENT_CONDITIONS.length : i
+  }
+  return [...list].sort((a, b) => rank(a.type) - rank(b.type))
+}
