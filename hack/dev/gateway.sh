@@ -97,4 +97,12 @@ spec:
           from: All
 YAML
 "${kubectl[@]}" -n "$namespace" wait "gateway/$gateway" --for=condition=Programmed --timeout=5m >/dev/null
+
+# Inside the cluster *.<domain> resolves to Envoy's Service, not to the
+# loopback address a public resolver answers for it (sslip.io): the shared
+# browser, and anything else in the cluster that opens an app's URL, reaches
+# the app the way the host does. CoreDNS reloads its Corefile on change.
+"$(dirname "$0")/coredns.sh" "$kubeconfig" "$domain" \
+  "$("${kubectl[@]}" -n "$namespace" get svc -l "gateway.envoyproxy.io/owning-gateway-name=$gateway" -o jsonpath='{.items[0].spec.clusterIP}')"
+
 echo "Gateway $namespace/$gateway is programmed: https://*.$domain:$port"

@@ -61,6 +61,10 @@ type Options struct {
 	Stream stream.Options
 	// FetchClient replaces web_fetch's guarded client, for tests.
 	FetchClient *http.Client
+	// HubExternalURL is kcp's public address, as an edge reaches it: where a
+	// harness finds its agent's self-configuration tools (the add-on's mcp
+	// resource). Empty gives a harness none.
+	HubExternalURL string
 }
 
 // Adapter is the assistant engine with the agents add-on's hooks: what
@@ -73,6 +77,7 @@ type Adapter struct {
 	addons      *addonEndpoints
 	fetchClient *http.Client
 	verbs       http.Handler
+	hubURL      string
 }
 
 var _ Engine = (*Adapter)(nil)
@@ -82,7 +87,7 @@ func New(opts Options) (*Adapter, error) {
 	if opts.Hooks == nil || opts.Store == nil {
 		return nil, errors.New("agents engine: Hooks and Store are required")
 	}
-	a := &Adapter{hooks: opts.Hooks, runtimes: opts.Runtimes, fetchClient: opts.FetchClient}
+	a := &Adapter{hooks: opts.Hooks, runtimes: opts.Runtimes, fetchClient: opts.FetchClient, hubURL: strings.TrimRight(strings.TrimSpace(opts.HubExternalURL), "/")}
 	if opts.KCP != nil {
 		addons, err := newAddonEndpoints(opts.KCP)
 		if err != nil {
@@ -228,6 +233,13 @@ func (a *Adapter) onTurnStatus(ctx context.Context, _ assistant.Session, turn as
 func (a *Adapter) onTurnEnd(ctx context.Context, _ assistant.Session, turn assistant.Turn) {
 	if err := a.hooks.OnTurnEnd(ctx, turn); err != nil {
 		klog.FromContext(ctx).Error(err, "projecting a finished turn onto its run", "cluster", turn.Cluster, "turn", turn.ID)
+	}
+	// A turn interrupted or failed takes the tasks it handed over with it
+	// (delegation.go); the Run reconciler catches up on one this misses.
+	if ParentEnded(turn.Status) {
+		if err := a.CancelChildren(ctx, turn); err != nil {
+			klog.FromContext(ctx).Error(err, "cancelling the runs a turn handed over", "cluster", turn.Cluster, "turn", turn.ID)
+		}
 	}
 }
 

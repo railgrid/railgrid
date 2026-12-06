@@ -28,7 +28,7 @@ import (
 //
 // The hub proxy (pkg/server/proxy), the embedded kcp token-auth file
 // (pkg/hub/kcp) and the dev setup (pkg/cli/cmd/dev/plugin) MUST all use this
-// so the User CR, the kcp-authenticated username and --admin-users agree.
+// so the User CR, the kcp-authenticated username and --management-users agree.
 type StaticToken struct {
 	// Sub is the 63-char value stored in the User CR's
 	// tenants.railgrid.ai/sub label (a label value's maximum length).

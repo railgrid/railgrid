@@ -4,7 +4,7 @@
 //	connect          connect a new edge
 //	<kind>/<name>    one edge
 
-import type { EdgeKind } from './types'
+import { isEdgeKind, type EdgeKind } from './types'
 
 export type Route =
   | { page: 'list' }
@@ -16,7 +16,7 @@ export function parseRoute(subPath: string): Route {
   const parts = subPath.split('/').filter(Boolean)
   if (parts.length === 0) return { page: 'list' }
   if (parts.length === 1 && parts[0] === 'connect') return { page: 'connect' }
-  if (parts.length === 2 && (parts[0] === 'kubernetes' || parts[0] === 'server')) {
+  if (parts.length === 2 && isEdgeKind(parts[0])) {
     let name: string
     try {
       name = decodeURIComponent(parts[1])

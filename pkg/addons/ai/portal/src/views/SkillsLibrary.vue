@@ -27,7 +27,7 @@ import { useRead } from '../useRead'
 const props = defineProps<{ mode: 'list' | 'create' | 'edit'; name?: string }>()
 const emit = defineEmits<{ navigate: [subPath: string, replace?: boolean] }>()
 
-const skills = useRead(() => api.listSkills())
+const skills = useRead(() => api.listSkills(), undefined, ['skills'])
 const search = ref('')
 const packageName = ref('')
 const skillDocument = ref('')

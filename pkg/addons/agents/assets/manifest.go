@@ -1,0 +1,20 @@
+// Copyright 2026 The Railgrid Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+
+// Package assets gives the agents add-on's Addon manifest to code outside the
+// add-on's binary: the operator reads what the add-on requires from it. The
+// binary embeds this whole directory itself (../assets.go); importing this
+// package costs the manifest's bytes and nothing else.
+package assets
+
+import _ "embed"
+
+// Addon is addon.yaml, the Addon the add-on ships and `init` applies.
+//
+//go:embed addon.yaml
+var Addon []byte

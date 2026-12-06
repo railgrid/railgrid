@@ -96,6 +96,38 @@ func PreviewAccess(p *appsv1alpha1.Project) string {
 	return AccessPrivate
 }
 
+// Production is the binding of a project's production deployment: binding
+// ProductionBinding of environment ProductionEnvironment, which a promotion
+// writes (virtual-workspaces/apps/release).
+const (
+	ProductionEnvironment = "production"
+	ProductionBinding     = "prod"
+)
+
+// IsProduction reports whether binding is the production deployment's.
+func IsProduction(environment string, binding appsv1alpha1.ProjectProviderBindingSpec) bool {
+	return strings.TrimSpace(environment) == ProductionEnvironment &&
+		strings.TrimSpace(binding.Name) == ProductionBinding &&
+		strings.TrimSpace(binding.Provider) == DevelopmentProvider
+}
+
+// PublishingAccess is the Project's publishing policy as the Template's
+// access input: public for public, private for shared and private. ok is
+// false when no policy was set: the production binding's own access, which
+// a first promotion writes private, stands.
+func PublishingAccess(p *appsv1alpha1.Project) (access string, ok bool) {
+	if p == nil {
+		return "", false
+	}
+	switch p.Spec.Sharing.Publishing.Mode {
+	case appsv1alpha1.ProjectSharingModePublic:
+		return AccessPublic, true
+	case appsv1alpha1.ProjectSharingModeShared, appsv1alpha1.ProjectSharingModePrivate:
+		return AccessPrivate, true
+	}
+	return "", false
+}
+
 // WithAccess sets the access input of binding to access. It is applied on
 // every pass rather than written once, so a binding written before the
 // policy, or an Instance edited by hand, converges to the policy.

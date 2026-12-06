@@ -53,6 +53,13 @@ Load the relevant supporting resource before changing code or data ownership:
 - `ownership.md` for SQL ownership keyed by the Railgrid user ID.
 - `migration.md` before linking existing app accounts.
 
+Who can sign in is who can open the app. The development preview signs in
+the workspace's members only. Production signs in the workspace's members and
+the people production is shared with (Share, or approving them under Railgrid
+Auth in the project settings); making production public lets anyone open it but
+does not let anyone sign in. A person who is refused sees why on the platform's
+sign-in page; the app sees no request for them.
+
 This v1 supports existing Railgrid accounts only. If existing app records have
 another owner key, stop before assigning them to the first Railgrid user. Ask
 the project owner which users own those records and what linking policy to

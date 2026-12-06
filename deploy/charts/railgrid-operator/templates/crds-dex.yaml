@@ -1,0 +1,49 @@
+{{- /*
+The kinds the managed Dex keeps its state in. Dex would create them itself on
+its first start, which takes a permission on the whole cluster that its
+ServiceAccount is not given; with these in place it finds them and creates
+nothing. They are what Dex creates: namespaced, one version, any content.
+*/ -}}
+{{- if .Values.crds.dex.install }}
+{{- $kinds := list
+  (dict "plural" "authcodes" "singular" "authcode" "kind" "AuthCode")
+  (dict "plural" "authrequests" "singular" "authrequest" "kind" "AuthRequest")
+  (dict "plural" "connectors" "singular" "connector" "kind" "Connector")
+  (dict "plural" "devicerequests" "singular" "devicerequest" "kind" "DeviceRequest")
+  (dict "plural" "devicetokens" "singular" "devicetoken" "kind" "DeviceToken")
+  (dict "plural" "oauth2clients" "singular" "oauth2client" "kind" "OAuth2Client")
+  (dict "plural" "offlinesessionses" "singular" "offlinesessions" "kind" "OfflineSessions")
+  (dict "plural" "passwords" "singular" "password" "kind" "Password")
+  (dict "plural" "refreshtokens" "singular" "refreshtoken" "kind" "RefreshToken")
+  (dict "plural" "signingkeies" "singular" "signingkey" "kind" "SigningKey")
+}}
+{{- range $kinds }}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: {{ .plural }}.dex.coreos.com
+  labels:
+    {{- include "railgrid-operator.labels" $ | nindent 4 }}
+  {{- if $.Values.crds.keep }}
+  annotations:
+    helm.sh/resource-policy: keep
+  {{- end }}
+spec:
+  group: dex.coreos.com
+  scope: Namespaced
+  names:
+    plural: {{ .plural }}
+    singular: {{ .singular }}
+    kind: {{ .kind }}
+    listKind: {{ .kind }}List
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          x-kubernetes-preserve-unknown-fields: true
+{{- end }}
+{{- end }}

@@ -9,7 +9,8 @@ SHELL := /bin/bash
 	build-ai build-ai-portal docker-build-ai ai-init ai-dev-init run-ai \
 	build-apps build-apps-portal docker-build-apps apps-init apps-dev-init run-apps \
 	build-agents build-agents-portal docker-build-agents agents-init agents-dev-init run-agents \
-	dev-kro-up dev-kro-down dev-kro-apps
+	dev-kro-up dev-kro-down dev-kro-apps \
+	build-operator docker-build-operator docker-build-dex-release sync-operator-chart verify-operator-chart lint-operator-chart
 
 # Single module, no Go workspace. Pinned off so a go.work in a parent
 # directory (e.g. when this checkout is a nested git worktree) is not picked up.
@@ -63,7 +64,7 @@ all: build
 
 # --- Build ---
 
-build: build-hub build-cli build-edges build-agent build-code build-infrastructure build-ai build-apps build-agents ## Build all binaries
+build: build-hub build-cli build-edges build-agent build-code build-infrastructure build-ai build-apps build-agents build-operator ## Build all binaries
 
 build-hub: ## Build the hub (no portal embedded; use --portal-dev-url or build-hub-portal)
 	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-hub ./cmd/railgrid-hub/
@@ -174,6 +175,9 @@ build-agents-portal: $(AGENTS_PORTAL)/dist/main.js ## Build the agents add-on's 
 build-agents: build-agents-portal ## Build the agents add-on (init + serve in one binary, micro-frontend embedded)
 	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-agents ./pkg/addons/agents/
 
+build-operator: ## Build the operator (installs and runs Railgrid on a Kubernetes cluster)
+	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-operator ./cmd/railgrid-operator/
+
 build-portal: ## Build the portal Vue.js SPA
 	cd portal && npm ci && npm run build
 
@@ -209,6 +213,53 @@ docker-build-apps: ## Build the apps add-on container image
 
 docker-build-agents: ## Build the agents add-on container image
 	docker build -f deploy/Dockerfile.agents -t ghcr.io/railgrid/railgrid-agents:$(VERSION) .
+
+docker-build-operator: ## Build the operator container image
+	docker build -f deploy/Dockerfile.operator -t ghcr.io/railgrid/railgrid-operator:$(VERSION) .
+
+# The operator runs the managed Dex from <registry>/railgrid-dex:<version>
+# (resources.Image), where docker-build-dex tags the dev loop's $(DEX_IMAGE).
+# Same Dockerfile, the release's tag.
+docker-build-dex-release: ## Build the Dex image under the name a Platform runs it by (railgrid-dex:$(VERSION))
+	$(MAKE) docker-build-dex DEX_IMAGE=ghcr.io/railgrid/railgrid-dex:$(VERSION)
+
+# --- The operator's Helm chart ---
+#
+# The chart ships the operator's CRDs as a copy of the generated ones:
+# sync-operator-chart writes the copy after `make codegen` changed them, and
+# verify-operator-chart fails when the two differ.
+OPERATOR_CRDS := config/operator/crds
+OPERATOR_CHART := deploy/charts/railgrid-operator
+
+sync-operator-chart: ## Copy the operator's generated CRDs into its Helm chart
+	rm -rf $(OPERATOR_CHART)/files/crds
+	mkdir -p $(OPERATOR_CHART)/files/crds
+	cp $(OPERATOR_CRDS)/*.yaml $(OPERATOR_CHART)/files/crds/
+
+verify-operator-chart: ## Verify the Helm chart's CRDs are the generated ones
+	@if ! diff -r $(OPERATOR_CRDS) $(OPERATOR_CHART)/files/crds; then \
+		echo "ERROR: the chart's CRDs differ from $(OPERATOR_CRDS). Run 'make sync-operator-chart' and commit the result."; \
+		exit 1; \
+	fi
+
+lint-operator-chart: verify-operator-chart ## Lint the Helm chart and render it cluster-wide and for one namespace (needs helm)
+	helm lint $(OPERATOR_CHART)
+	helm template railgrid-operator $(OPERATOR_CHART) --namespace railgrid-system >/dev/null
+	helm template railgrid-operator $(OPERATOR_CHART) --namespace railgrid-system --set scope=namespace >/dev/null
+
+# The operator on a kind cluster of its own (railgrid-operator-e2e), installed
+# the way a user installs it: Gateway API and Envoy Gateway, the chart, a
+# Platform, the edges add-on, a sign-in through the public URL. One host port,
+# OPERATOR_E2E_PORT (31443); the kubeconfig and the Gateway's CA are kept in
+# .kcp/operator-e2e (OPERATOR_E2E_STATE), never in ~/.kube/config. See
+# hack/dev/operator-e2e.sh for the single steps and its `env` command for a
+# shell's variables.
+.PHONY: e2e-operator e2e-operator-down
+e2e-operator: ## Run the operator end to end on a kind cluster of its own (needs kind, helm, docker)
+	hack/dev/operator-e2e.sh up
+
+e2e-operator-down: ## Delete the operator's kind cluster and its state
+	hack/dev/operator-e2e.sh down
 
 # --- Test / lint ---
 
@@ -246,6 +297,7 @@ verify-boilerplate: ## Verify license boilerplate on all Go files
 codegen: $(CONTROLLER_GEN) $(KCP_APIGEN_GEN) ## Generate deepcopy, CRDs and kcp APIResourceSchemas/APIExports
 	./hack/update-codegen.sh
 	./hack/ensure-boilerplate.sh
+	$(MAKE) sync-operator-chart
 
 verify-codegen: codegen ## Verify codegen is up to date
 	@if ! git diff --quiet HEAD -- apis config pkg/addons/*/apis pkg/addons/*/assets; then \
@@ -254,7 +306,7 @@ verify-codegen: codegen ## Verify codegen is up to date
 		exit 1; \
 	fi
 
-verify: verify-boilerplate verify-codegen vet lint build test ## Run all checks
+verify: verify-boilerplate verify-codegen verify-operator-chart vet lint build test ## Run all checks
 
 # --- Tools ---
 
@@ -287,6 +339,9 @@ KCP_DATA_DIR ?= .kcp
 KCP_MAPPINGS := $(abspath $(KCP_DATA_DIR))/hub-mappings.yaml
 # The add-ons the dev hub runs for every organization (see "The edges add-on").
 CORE_ADDONS ?= edges,code,infrastructure,ai,apps,agents
+# The dev runtime cluster's apps (DEV_APPS_*), which the console frames: an
+# App Studio project's preview.
+PORTAL_FRAME_SOURCE ?= https://*.apps.127.0.0.1.sslip.io:10443
 
 HUB_FLAGS_BASE := \
 	--serving-cert-file=certs/apiserver.crt \
@@ -294,14 +349,20 @@ HUB_FLAGS_BASE := \
 	--backend-url=$(HUB_BACKEND_URL) \
 	--external-url=$(DEV_URL) \
 	--portal-dev-url=$(PORTAL_DEV_URL) \
+	--portal-frame-source=$(PORTAL_FRAME_SOURCE) \
 	--core-addons=$(CORE_ADDONS) \
 	--dev-mode -v 2
 
 HUB_FLAGS_KCP_EMBEDDED := --embedded-kcp --kcp-root-dir=$(KCP_DATA_DIR) \
 	--kcp-tls-cert-file=certs/apiserver.crt --kcp-tls-key-file=certs/apiserver.key
 HUB_FLAGS_KCP_EXTERNAL := --external-kcp-kubeconfig=$(KCP_DATA_DIR)/admin.kubeconfig
-HUB_FLAGS_STATIC := --static-auth-token=$(STATIC_AUTH_TOKEN)
+# The dev user is a platform manager (/services/management). A static token's
+# User is named after a hash of the token (identity.NewStaticToken).
+STATIC_AUTH_USER = static-user-$(shell printf 'static-token/%s' '$(STATIC_AUTH_TOKEN)' | openssl dgst -sha256 -r | cut -c1-16)
+OIDC_MANAGEMENT_USERS ?= admin@example.com
+HUB_FLAGS_STATIC = --static-auth-token=$(STATIC_AUTH_TOKEN) --management-users=$(STATIC_AUTH_USER)
 HUB_FLAGS_OIDC := \
+	--management-users=$(OIDC_MANAGEMENT_USERS) \
 	--idp-issuer-url=https://localhost:5554/dex \
 	--idp-client-id=railgrid \
 	--idp-ca-file=certs/apiserver.crt
@@ -459,6 +520,14 @@ INFRASTRUCTURE_APP_BASE_DOMAIN ?=
 INFRASTRUCTURE_GATEWAY_NAME ?=
 INFRASTRUCTURE_GATEWAY_NAMESPACE ?=
 INFRASTRUCTURE_APP_PUBLIC_PORT ?=
+# The hub a private app's gate signs a browser in at (RAILGRID_ACCESS_HUB_*):
+# its public address, where the browser is sent; the address the gate reaches
+# it at from the runtime cluster, when that is another; and whether the gate
+# skips verifying its certificate (a self-signed dev hub). Unset, an Instance
+# cannot be private.
+INFRASTRUCTURE_ACCESS_HUB_PUBLIC_URL ?=
+INFRASTRUCTURE_ACCESS_HUB_URL ?=
+INFRASTRUCTURE_ACCESS_HUB_INSECURE ?=
 DEV_KRO_KIND_CLUSTER ?= railgrid-kro
 DEV_KRO_KUBECONFIG ?= $(KCP_DATA_DIR)/kro-kind.kubeconfig
 KRO_CHART ?= oci://registry.k8s.io/kro/charts/kro
@@ -490,6 +559,9 @@ run-infrastructure: build-infrastructure ## Run the infrastructure add-on server
 		$(if $(INFRASTRUCTURE_GATEWAY_NAME),RAILGRID_GATEWAY_NAME=$(INFRASTRUCTURE_GATEWAY_NAME)) \
 		$(if $(INFRASTRUCTURE_GATEWAY_NAMESPACE),RAILGRID_GATEWAY_NAMESPACE=$(INFRASTRUCTURE_GATEWAY_NAMESPACE)) \
 		$(if $(INFRASTRUCTURE_APP_PUBLIC_PORT),RAILGRID_APP_PUBLIC_PORT=$(INFRASTRUCTURE_APP_PUBLIC_PORT)) \
+		$(if $(INFRASTRUCTURE_ACCESS_HUB_PUBLIC_URL),RAILGRID_ACCESS_HUB_PUBLIC_URL=$(INFRASTRUCTURE_ACCESS_HUB_PUBLIC_URL)) \
+		$(if $(INFRASTRUCTURE_ACCESS_HUB_URL),RAILGRID_ACCESS_HUB_URL=$(INFRASTRUCTURE_ACCESS_HUB_URL)) \
+		$(if $(INFRASTRUCTURE_ACCESS_HUB_INSECURE),RAILGRID_ACCESS_HUB_INSECURE=$(INFRASTRUCTURE_ACCESS_HUB_INSECURE)) \
 		$(BINDIR)/railgrid-infrastructure serve
 
 # --- The ai add-on ---
@@ -531,6 +603,11 @@ APPS_WORKSPACE := root:railgrid:system:addons:apps
 # self-signed certificate: the preview probe accepts it, or a preview is
 # never reported ready.
 APPS_PREVIEW_INSECURE_SKIP_TLS_VERIFY ?= true
+# Where a development sandbox's app calls its project's actions: kcp's front
+# door, the console's address. Inside the kro kind cluster that name is the
+# host's (dev-kro-up's CoreDNS alias), and the app trusts the dev certificate
+# with the CA apps trusts kcp with.
+APPS_ACTIONS_EXTERNAL_URL ?= $(DEV_URL)
 
 apps-init: build-apps ## Install the apps add-on into the add-on workspace of ADDON_KUBECONFIG and write the server's kubeconfig
 	@test -n "$(ADDON_KUBECONFIG)" || { echo "set ADDON_KUBECONFIG to your kubeconfig for the add-on workspace"; exit 1; }
@@ -547,6 +624,7 @@ run-apps: build-apps ## Run the apps add-on server with the kubeconfig apps-init
 		APPS_WORKSPACE_ROOT=$(abspath $(KCP_DATA_DIR))/apps-workspaces \
 		APPS_BLOB_DIR=$(abspath $(KCP_DATA_DIR))/apps-blobs \
 		RAILGRID_APPS_PREVIEW_INSECURE_SKIP_TLS_VERIFY=$(APPS_PREVIEW_INSECURE_SKIP_TLS_VERIFY) \
+		RAILGRID_ACTIONS_EXTERNAL_URL=$(APPS_ACTIONS_EXTERNAL_URL) \
 		$(BINDIR)/railgrid-apps serve
 
 # --- The agents add-on ---
@@ -562,6 +640,9 @@ AGENTS_KUBECONFIG ?= $(KCP_DATA_DIR)/agents.kubeconfig
 AGENTS_WORKSPACE := root:railgrid:system:addons:agents
 AGENTS_PUBLIC_PORT ?= 8093
 AGENTS_PUBLIC_URL ?= http://localhost:$(AGENTS_PUBLIC_PORT)
+# The MCP App HTML an operator reviewed, by ToolConnection name and exact
+# SHA-256, as JSON ({"reports":["<sha256>"]}); empty shows no app view.
+AGENTS_MCP_APP_APPROVED_DIGESTS ?=
 
 agents-init: build-agents ## Install the agents add-on into the add-on workspace of ADDON_KUBECONFIG and write the server's kubeconfig
 	@test -n "$(ADDON_KUBECONFIG)" || { echo "set ADDON_KUBECONFIG to your kubeconfig for the add-on workspace"; exit 1; }
@@ -576,6 +657,8 @@ agents-dev-init: build-agents ## Dev loop: install the agents core add-on as kcp
 run-agents: build-agents ## Run the agents add-on server with the kubeconfig agents-init wrote, on the dev Postgres
 	RAILGRID_PROVIDER_KUBECONFIG=$(AGENTS_KUBECONFIG) AGENTS_DATABASE_URL='$(POSTGRES_URL)' \
 		AGENTS_PUBLIC_ADDR=127.0.0.1:$(AGENTS_PUBLIC_PORT) AGENTS_PUBLIC_URL=$(AGENTS_PUBLIC_URL) \
+		RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) \
+		AGENTS_MCP_APP_APPROVED_DIGESTS='$(AGENTS_MCP_APP_APPROVED_DIGESTS)' \
 		$(BINDIR)/railgrid-agents serve
 
 .PHONY: dev-kro-up dev-kro-down dev-kro-apps
@@ -590,6 +673,9 @@ dev-kro-up: ## Dev loop: a kind cluster with upstream kro and a Gateway (Envoy) 
 		--kubeconfig=$(DEV_KRO_KUBECONFIG) --namespace $(KRO_NAMESPACE) --create-namespace --wait --timeout 5m
 	hack/dev/gateway.sh $(DEV_KRO_KUBECONFIG) $(DEV_APPS_GATEWAY_NAMESPACE) $(DEV_APPS_GATEWAY) \
 		$(DEV_APPS_DOMAIN) $(DEV_APPS_PORT) $(KCP_DATA_DIR)/apps-gateway-tls
+	@# Public DNS answers the console's name with loopback; inside the
+	@# cluster it is the host's, where an app calls its project's actions.
+	hack/dev/coredns.sh $(DEV_KRO_KUBECONFIG) --alias $(word 1,$(subst :, ,$(patsubst https://%,%,$(DEV_URL)))) host.docker.internal
 
 # The Gateway's Service on localhost, for as long as it runs: an app is at
 # https://<host>.$(DEV_APPS_DOMAIN):$(DEV_APPS_PORT) (self-signed). The forward
@@ -623,13 +709,15 @@ build-agent: ## Build the edge agent (what runs on an edge and dials the edges a
 
 # --- Dev edges ---
 #
-# Two edges to try the add-on with, each connected by a real agent running on
+# Edges to try the add-on with, each connected by a real agent running on
 # this machine. EDGE picks one:
 #
 #   kubernetes   a kind cluster (DEV_EDGE_KIND_CLUSTER), served with its admin
 #                kubeconfig
 #   server       an sshd in a container (DEV_EDGE_SSHD), reached on
 #                DEV_EDGE_SSH_PORT as railgrid / password
+#   macos        this Mac itself: its coding harnesses, and a shell when its
+#                Remote Login is on (the agent runs as you, macOS only)
 #
 #   make dev-edge-create EDGE=server   the edge, in the dev user's workspace
 #   make dev-edge-run EDGE=server      its target and its agent
@@ -648,7 +736,7 @@ DEV_AGENT = set -a; . ./$(DEV_EDGE_ENV); set +a; exec $(BINDIR)/railgrid-agent \
 	--state-dir=$(KCP_DATA_DIR) --insecure-skip-tls-verify
 
 .PHONY: dev-edge-create dev-edge-run dev-edge-down
-dev-edge-create: ## Dev loop: create the EDGE (kubernetes or server) as the dev user and write what its agent needs
+dev-edge-create: ## Dev loop: create the EDGE (kubernetes, server or macos) as the dev user and write what its agent needs
 	DEV_URL=$(DEV_URL) hack/dev/edge.sh $(EDGE) $(DEV_EDGE_NAME) $(DEV_EDGE_ENV) $(KCP_DATA_DIR)
 
 dev-edge-run: build-agent ## Dev loop: start the EDGE's target (kind cluster or sshd container) and run its agent
@@ -663,6 +751,9 @@ ifeq ($(EDGE),server)
 		-e PASSWORD_ACCESS=true -e USER_NAME=railgrid -e USER_PASSWORD=password \
 		lscr.io/linuxserver/openssh-server:latest >/dev/null
 	$(DEV_AGENT) --ssh-port=$(DEV_EDGE_SSH_PORT) --ssh-user=railgrid --ssh-password=password
+else ifeq ($(EDGE),macos)
+	@test "$$(uname -s)" = Darwin || { echo "EDGE=macos runs the agent on this machine, which is not a Mac"; exit 1; }
+	$(DEV_AGENT)
 else
 	hack/dev/kind.sh $(DEV_EDGE_KIND_CLUSTER) $(DEV_EDGE_KUBECONFIG)
 	$(DEV_AGENT) --kubeconfig=$(DEV_EDGE_KUBECONFIG)

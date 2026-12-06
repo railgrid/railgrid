@@ -15,10 +15,14 @@ limitations under the License.
 */
 
 // Package agent is the edge's side of an edge: the process that runs on a
-// Kubernetes cluster or a Linux server, dials kcp as its edge's own identity,
-// and holds a reverse tunnel open on its edge's proxy verb, which kubectl, SSH
-// and the kube MCP tools reach the edge through. Nothing ever connects to the
-// edge; the agent only dials out.
+// Kubernetes cluster, a Linux server or a Mac, dials kcp as its edge's own
+// identity, and holds a reverse tunnel open on its edge's proxy verb, which
+// kubectl, SSH and the kube MCP tools reach the edge through. Nothing ever
+// connects to the edge; the agent only dials out.
+//
+// Which kind of edge it is comes with the credential. A Linux server and a
+// Mac are both servers, served alike: the Mac's sshd is Remote Login, and its
+// harness runners run as the account the agent runs as (harness.go).
 //
 //	credential  what it runs with: the edge's identity's token and where kcp
 //	            is, handed out by the console (agentapi.Credential)
@@ -103,7 +107,7 @@ func (o *Options) complete() (agentapi.Credential, error) {
 			return agentapi.Credential{}, fmt.Errorf("the credential has no %s", field)
 		}
 	}
-	if credential.Resource != agentapi.ResourceKubernetesClusters && credential.Resource != agentapi.ResourceLinuxServers {
+	if credential.Resource != agentapi.ResourceKubernetesClusters && !agentapi.IsServer(credential.Resource) {
 		return agentapi.Credential{}, fmt.Errorf("the credential is for a %q, which is no kind of edge", credential.Resource)
 	}
 	hub, err := url.Parse(credential.HubURL)
@@ -118,7 +122,7 @@ func (o *Options) complete() (agentapi.Credential, error) {
 		}
 		o.StateDir = filepath.Join(home, ".railgrid")
 	}
-	if credential.Resource == agentapi.ResourceLinuxServers && o.SSHPort <= 0 {
+	if agentapi.IsServer(credential.Resource) && o.SSHPort <= 0 {
 		o.SSHPort = 22
 	}
 	return credential, nil
@@ -141,7 +145,7 @@ func Run(ctx context.Context, opts Options) error {
 			return fmt.Errorf("the cluster this agent serves: %w", err)
 		}
 		a.handler = handler
-	case agentapi.ResourceLinuxServers:
+	case agentapi.ResourceLinuxServers, agentapi.ResourceMacOSServers:
 		var source runners
 		if a.harness = a.startHarness(ctx); a.harness != nil {
 			source = a.harness

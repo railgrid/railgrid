@@ -126,7 +126,6 @@ func injectRailgridMode(spec *apiextensionsv1.JSONSchemaProps, tmpl *infrav1alph
 // not claim any reserved field in either mode.
 func injectRailgridActions(spec *apiextensionsv1.JSONSchemaProps, enabled bool) error {
 	fields := []string{
-		infrav1alpha1.RailgridActionsExchangeURLField,
 		infrav1alpha1.RailgridActionsBaseURLField,
 		infrav1alpha1.RailgridActionsTenantPathField,
 		infrav1alpha1.RailgridActionsOrgField,

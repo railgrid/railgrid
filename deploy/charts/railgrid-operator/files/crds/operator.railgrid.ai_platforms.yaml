@@ -1,0 +1,961 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.16.5
+  name: platforms.operator.railgrid.ai
+spec:
+  group: operator.railgrid.ai
+  names:
+    categories:
+    - railgrid
+    kind: Platform
+    listKind: PlatformList
+    plural: platforms
+    singular: platform
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.version
+      name: Version
+      type: string
+    - jsonPath: .spec.externalURL
+      name: URL
+      type: string
+    - jsonPath: .status.conditions[?(@.type=='Ready')].status
+      name: Ready
+      type: string
+    - jsonPath: .status.conditions[?(@.type=='Ready')].reason
+      name: Reason
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Platform is one installation of Railgrid: kcp, the hub behind it, the
+          identity provider users sign in with and the Postgres its add-ons use. The
+          operator runs all of it in the Platform's namespace, owned by the Platform.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: PlatformSpec is the installation an administrator asks for.
+            properties:
+              database:
+                default:
+                  managed: {}
+                description: |-
+                  Database says which Postgres the add-ons get their databases from.
+                  Exactly one of its fields is set; unset, the operator runs one.
+                properties:
+                  external:
+                    description: External uses a Postgres that already runs.
+                    properties:
+                      adminSecretRef:
+                        description: |-
+                          AdminSecretRef holds a postgres:// URL of a role that may create
+                          databases and roles. The operator creates one database and one role
+                          per add-on with it.
+                        properties:
+                          key:
+                            description: Key is the key in the Secret's data.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                          name:
+                            description: Name is the Secret's name.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                    required:
+                    - adminSecretRef
+                    type: object
+                  managed:
+                    description: |-
+                      Managed has the operator run Postgres: one replica on one volume. It
+                      is not highly available.
+                    properties:
+                      image:
+                        default: postgres:17
+                        description: Image is the Postgres image.
+                        maxLength: 512
+                        minLength: 1
+                        type: string
+                      resources:
+                        description: |-
+                          Resources are the Postgres container's resource requirements. Unset,
+                          it requests a tenth of a CPU and 256Mi of memory and has no limit.
+                        properties:
+                          claims:
+                            description: |-
+                              Claims lists the names of resources, defined in spec.resourceClaims,
+                              that are used by this container.
+
+                              This field depends on the
+                              DynamicResourceAllocation feature gate.
+
+                              This field is immutable. It can only be set for containers.
+                            items:
+                              description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                              properties:
+                                name:
+                                  description: |-
+                                    Name must match the name of one entry in pod.spec.resourceClaims of
+                                    the Pod where this field is used. It makes that resource available
+                                    inside a container.
+                                  type: string
+                                request:
+                                  description: |-
+                                    Request is the name chosen for a request in the referenced claim.
+                                    If empty, everything from the claim is made available, otherwise
+                                    only the result of this request.
+                                  type: string
+                              required:
+                              - name
+                              type: object
+                            type: array
+                            x-kubernetes-list-map-keys:
+                            - name
+                            x-kubernetes-list-type: map
+                          limits:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: |-
+                              Limits describes the maximum amount of compute resources allowed.
+                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                            type: object
+                          requests:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: |-
+                              Requests describes the minimum amount of compute resources required.
+                              If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                              otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                            type: object
+                        type: object
+                      storage:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        default: 20Gi
+                        description: Storage is the size of the data volume.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      storageClassName:
+                        description: |-
+                          StorageClassName is the volume's storage class. Unset, the cluster's
+                          default is used.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: exactly one of managed or external must be set
+                  rule: '(has(self.managed) ? 1 : 0) + (has(self.external) ? 1 : 0)
+                    == 1'
+              externalURL:
+                description: |-
+                  ExternalURL is the public address of the platform: kcp's, or its
+                  front proxy's. Users, the identity provider's redirects and the
+                  kubeconfigs handed out at login all use it.
+                maxLength: 2048
+                pattern: ^https://[^/?#]+$
+                type: string
+              gateway:
+                description: |-
+                  Gateway is the Gateway API Gateway the platform is published through.
+                  It is always brought by the administrator: the operator references
+                  it and never installs a Gateway or a Gateway controller.
+                properties:
+                  caSecretRef:
+                    description: |-
+                      CASecretRef holds the PEM CA bundle the Gateway's public certificate,
+                      the one spec.externalURL answers with, is verified against. It is
+                      for the callers of spec.externalURL that do not have the
+                      administrator's trust store: the hub and kcp fetching the managed
+                      Dex's keys, and the edge agents the edges add-on hands the bundle
+                      to. Unset, the certificate is publicly trusted and the system roots
+                      are used.
+                    properties:
+                      key:
+                        description: Key is the key in the Secret's data.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      name:
+                        description: Name is the Secret's name.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                  manageRoutes:
+                    default: true
+                    description: |-
+                      ManageRoutes has the operator create the routes that publish the
+                      platform on ParentRef. False, it creates none and only reports the
+                      Services to route to in status.services.
+                    type: boolean
+                  parentRef:
+                    description: ParentRef is the Gateway listener the operator's
+                      routes attach to.
+                    properties:
+                      name:
+                        description: Name is the Gateway's name.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      namespace:
+                        description: Namespace is the Gateway's namespace. Unset,
+                          it is the Platform's.
+                        maxLength: 63
+                        type: string
+                      sectionName:
+                        description: |-
+                          SectionName is the listener to attach to. Unset, the routes attach to
+                          every listener that admits them.
+                        maxLength: 253
+                        type: string
+                    required:
+                    - name
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: parentRef is required unless manageRoutes is false
+                  rule: (has(self.manageRoutes) && !self.manageRoutes) || has(self.parentRef)
+              hub:
+                description: Hub configures the hub workload.
+                properties:
+                  defaultOrgsPerUser:
+                    description: |-
+                      DefaultOrgsPerUser is how many organizations one user may create.
+                      Unset, the hub's own default applies.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  disableTokenLogin:
+                    description: DisableTokenLogin removes the interactive static-token
+                      login.
+                    type: boolean
+                  extraArgs:
+                    description: ExtraArgs are appended to the hub's command line
+                      as written.
+                    items:
+                      type: string
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  managementUsers:
+                    description: |-
+                      ManagementUsers are the platform managers: the only callers the
+                      hub's management API admits. An entry names one person by their
+                      User's name, their email or their kcp identity (railgrid:<email>).
+                      Unset, the managed Dex's local user is the one manager while Dex has
+                      it (status.identity.localUserEmail), and otherwise nobody is.
+                    items:
+                      maxLength: 320
+                      minLength: 1
+                      pattern: ^[^\s,]+$
+                      type: string
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: set
+                  portalFrameSources:
+                    description: |-
+                      PortalFrameSources are further sources the portal may show in a
+                      frame, each a source expression of the Content-Security-Policy
+                      frame-src directive, such as https://*.preview.example.com. Keep it
+                      narrow.
+                    items:
+                      maxLength: 2048
+                      minLength: 1
+                      pattern: ^[^\s,;]+$
+                      type: string
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: set
+                  replicas:
+                    default: 1
+                    description: Replicas is how many hub pods run. With embedded
+                      kcp it is 1.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  resources:
+                    description: Resources are the hub container's resource requirements.
+                    properties:
+                      claims:
+                        description: |-
+                          Claims lists the names of resources, defined in spec.resourceClaims,
+                          that are used by this container.
+
+                          This field depends on the
+                          DynamicResourceAllocation feature gate.
+
+                          This field is immutable. It can only be set for containers.
+                        items:
+                          description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                          properties:
+                            name:
+                              description: |-
+                                Name must match the name of one entry in pod.spec.resourceClaims of
+                                the Pod where this field is used. It makes that resource available
+                                inside a container.
+                              type: string
+                            request:
+                              description: |-
+                                Request is the name chosen for a request in the referenced claim.
+                                If empty, everything from the claim is made available, otherwise
+                                only the result of this request.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                      limits:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Limits describes the maximum amount of compute resources allowed.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                      requests:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Requests describes the minimum amount of compute resources required.
+                          If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                          otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                    type: object
+                  trustedProxyCIDRs:
+                    description: |-
+                      TrustedProxyCIDRs are the address ranges of the reverse proxies
+                      requests reach the hub through; only their X-Forwarded-For is
+                      believed. Never include ranges clients connect from.
+                    items:
+                      maxLength: 64
+                      type: string
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
+              identity:
+                default:
+                  dex: {}
+                description: |-
+                  Identity says how users sign in. Exactly one of its fields is set;
+                  unset, the operator runs Dex.
+                properties:
+                  dex:
+                    description: Dex has the operator run Dex as the platform's issuer.
+                    properties:
+                      configSecretRef:
+                        description: |-
+                          ConfigSecretRef holds further connectors: a YAML list in the same
+                          form as Connectors, appended to it. It is where a connector with a
+                          client secret goes.
+                        properties:
+                          key:
+                            description: Key is the key in the Secret's data.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                          name:
+                            description: Name is the Secret's name.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                      connectors:
+                        description: |-
+                          Connectors are the upstream identity providers, each an entry of
+                          Dex's own "connectors" configuration, passed through as written.
+                          Credentials do not belong here; put connectors that carry them in
+                          ConfigSecretRef.
+                        items:
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
+                        maxItems: 32
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      hostname:
+                        description: |-
+                          Hostname is the public host Dex is served at; its issuer is
+                          https://<hostname>/dex. Unset, it is the host of spec.externalURL.
+                        maxLength: 253
+                        pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?(:[0-9]+)?$
+                        type: string
+                      linkVerifiedEmailIssuers:
+                        description: |-
+                          LinkVerifiedEmailIssuers are the issuers whose identities are linked,
+                          on first sign-in, onto the one existing user with the same verified
+                          email. Listing an issuer trusts it to verify email ownership. With
+                          the managed Dex it keeps the users of an issuer the platform signed
+                          in with before, or of the Dex itself across a change of connector.
+                        items:
+                          maxLength: 2048
+                          type: string
+                        maxItems: 16
+                        type: array
+                        x-kubernetes-list-type: set
+                    type: object
+                  oidc:
+                    description: OIDC uses an issuer that already runs.
+                    properties:
+                      browserAuthURL:
+                        description: |-
+                          BrowserAuthURL overrides the authorization endpoint browsers are
+                          redirected to. Discovery, token exchange and issuer validation keep
+                          using IssuerURL.
+                        maxLength: 2048
+                        pattern: ^https://
+                        type: string
+                      caSecretRef:
+                        description: |-
+                          CASecretRef holds the PEM CA bundle the issuer's certificate is
+                          verified against. Unset, the system roots are used.
+                        properties:
+                          key:
+                            description: Key is the key in the Secret's data.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                          name:
+                            description: Name is the Secret's name.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                      clientID:
+                        description: ClientID is the client the platform is registered
+                          as with the issuer.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      issuerURL:
+                        description: IssuerURL is the issuer, as it appears in the
+                          tokens' iss claim.
+                        maxLength: 2048
+                        pattern: ^https://
+                        type: string
+                      linkVerifiedEmailIssuers:
+                        description: |-
+                          LinkVerifiedEmailIssuers are the issuers whose identities are linked,
+                          on first sign-in, onto the one existing user with the same verified
+                          email. Listing an issuer trusts it to verify email ownership.
+                        items:
+                          maxLength: 2048
+                          type: string
+                        maxItems: 16
+                        type: array
+                        x-kubernetes-list-type: set
+                    required:
+                    - clientID
+                    - issuerURL
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: exactly one of dex or oidc must be set
+                  rule: '(has(self.dex) ? 1 : 0) + (has(self.oidc) ? 1 : 0) == 1'
+              imageRegistry:
+                default: ghcr.io/railgrid
+                description: |-
+                  ImageRegistry is where the images are pulled from: a component's
+                  image is <imageRegistry>/railgrid-<component>:<version>.
+                maxLength: 253
+                minLength: 1
+                type: string
+              images:
+                additionalProperties:
+                  type: string
+                description: |-
+                  Images overrides the image of single components with a full image
+                  reference, keyed by component: hub, dex, or an add-on's name. It is
+                  meant for development; a release is installed with version alone.
+
+                  Two keys name images that are not part of the release. "postgres"
+                  is the Postgres image: the managed server's, in place of
+                  spec.database.managed.image, and the client the add-ons' databases
+                  are created with. "kcp" is the kcp image kcp-operator runs
+                  (spec.kcp.operator): it is set on the RootShard, every Shard and the
+                  FrontProxy, and must be <repository>:<tag>, which is all kcp-operator
+                  takes. Unset, kcp-operator runs the kcp release it supports.
+                maxProperties: 32
+                type: object
+              kcp:
+                description: KCP says where kcp comes from. Exactly one of its fields
+                  is set.
+                properties:
+                  embedded:
+                    description: |-
+                      Embedded runs kcp inside the hub process. The hub is then a
+                      StatefulSet of one replica with a volume for kcp's data.
+                    properties:
+                      storage:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        default: 20Gi
+                        description: |-
+                          Storage is the size of the volume kcp's data, its etcd included, is
+                          kept on.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      storageClassName:
+                        description: |-
+                          StorageClassName is the volume's storage class. Unset, the cluster's
+                          default is used.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    type: object
+                  external:
+                    description: External uses a kcp that already runs.
+                    properties:
+                      hubURL:
+                        description: |-
+                          HubURL is the address that kcp reaches the hub at, for a kcp the
+                          hub's in-cluster Service name does not resolve from: one outside the
+                          cluster. It is what the proxy mappings the operator publishes for
+                          that kcp name as their backend, and its host is added to the hub's
+                          serving certificate. Whoever sets it routes it to the Service in
+                          status.services.hub without terminating TLS. Unset, it is the
+                          Service's own address.
+                        maxLength: 2048
+                        pattern: ^https://[^/?#]+$
+                        type: string
+                      kubeconfigSecretRef:
+                        description: |-
+                          KubeconfigSecretRef holds an admin kubeconfig for that kcp. Its
+                          server must be reachable from the cluster's pods.
+                        properties:
+                          key:
+                            description: Key is the key in the Secret's data.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                          name:
+                            description: Name is the Secret's name.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                    required:
+                    - kubeconfigSecretRef
+                    type: object
+                  operator:
+                    description: |-
+                      Operator has kcp-operator run kcp: the operator creates its
+                      RootShard, Shard and FrontProxy objects. kcp-operator must be
+                      installed on the cluster.
+                    properties:
+                      certificates:
+                        description: |-
+                          Certificates says where kcp's certificates come from. Unset, the
+                          operator creates a self-signed cert-manager Issuer for them.
+                        properties:
+                          issuerRef:
+                            description: |-
+                              IssuerRef names the cert-manager issuer kcp-operator starts kcp's
+                              PKI from: it issues kcp's certificate authorities. Unset, the
+                              operator creates a self-signed Issuer, owned by the Platform, and
+                              uses that.
+                            properties:
+                              group:
+                                default: cert-manager.io
+                                description: Group is the issuer's API group.
+                                maxLength: 253
+                                minLength: 1
+                                type: string
+                              kind:
+                                default: Issuer
+                                description: Kind is the issuer's kind.
+                                enum:
+                                - Issuer
+                                - ClusterIssuer
+                                type: string
+                              name:
+                                description: Name is the issuer's name.
+                                maxLength: 253
+                                minLength: 1
+                                type: string
+                            required:
+                            - name
+                            type: object
+                        type: object
+                      etcd:
+                        description: |-
+                          Etcd is the etcd kcp stores its data in. The operator does not run
+                          one.
+                        properties:
+                          endpoints:
+                            description: Endpoints are the client URLs of the etcd
+                              members.
+                            items:
+                              maxLength: 2048
+                              minLength: 1
+                              type: string
+                            maxItems: 16
+                            minItems: 1
+                            type: array
+                            x-kubernetes-list-type: set
+                          tlsSecretRef:
+                            description: |-
+                              TLSSecretRef names a kubernetes.io/tls Secret with the client
+                              certificate kcp presents to etcd, and the CA etcd is verified
+                              against under ca.crt. Unset, etcd is reached without client
+                              certificates.
+                            properties:
+                              name:
+                                description: Name is the object's name.
+                                maxLength: 253
+                                minLength: 1
+                                type: string
+                            required:
+                            - name
+                            type: object
+                        required:
+                        - endpoints
+                        type: object
+                      shards:
+                        default: 1
+                        description: Shards is how many shards kcp runs, the root
+                          shard included.
+                        format: int32
+                        maximum: 16
+                        minimum: 1
+                        type: integer
+                    required:
+                    - etcd
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: exactly one of embedded, operator or external must be set
+                  rule: '(has(self.embedded) ? 1 : 0) + (has(self.operator) ? 1 :
+                    0) + (has(self.external) ? 1 : 0) == 1'
+              version:
+                description: |-
+                  Version is the Railgrid release to run. Every image the operator
+                  deploys is tagged with it unless spec.images overrides that image.
+                maxLength: 128
+                minLength: 1
+                pattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]*$
+                type: string
+            required:
+            - externalURL
+            - gateway
+            - kcp
+            - version
+            type: object
+            x-kubernetes-validations:
+            - message: 'hub.replicas must be 1 with kcp.embedded: the hub runs kcp
+                in-process on one volume'
+              rule: '!has(self.kcp.embedded) || !has(self.hub) || !has(self.hub.replicas)
+                || self.hub.replicas <= 1'
+          status:
+            description: |-
+              PlatformStatus is what the operator observed and resolved. Each part below
+              conditions has one writer: the sub-reconciler named on it.
+            properties:
+              conditions:
+                description: |-
+                  Conditions are IdentityReady, KCPReady, DatabaseReady, HubReady and
+                  their aggregate, Ready.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              database:
+                description: |-
+                  Database is the Postgres in use, whichever mode spec.database is in.
+                  Written by the database sub-reconciler.
+                properties:
+                  adminSecretRef:
+                    description: |-
+                      AdminSecretRef holds a postgres:// URL of a role that may create
+                      databases and roles.
+                    properties:
+                      key:
+                        description: Key is the key in the Secret's data.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      name:
+                        description: Name is the Secret's name.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                type: object
+              identity:
+                description: |-
+                  Identity is the issuer in use, whichever mode spec.identity is in.
+                  Written by the identity sub-reconciler.
+                properties:
+                  browserAuthURL:
+                    description: |-
+                      BrowserAuthURL is the authorization endpoint browsers are redirected
+                      to when it differs from the issuer's own.
+                    type: string
+                  caSecretRef:
+                    description: |-
+                      CASecretRef holds the PEM CA bundle the issuer's certificate is
+                      verified against: spec.identity.oidc.caSecretRef with an external
+                      issuer, spec.gateway.caSecretRef with the managed Dex, which is
+                      served through the Gateway. Unset, the system roots are used.
+                    properties:
+                      key:
+                        description: Key is the key in the Secret's data.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      name:
+                        description: Name is the Secret's name.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                  clientID:
+                    description: ClientID is the client the platform signs users in
+                      as.
+                    type: string
+                  issuerURL:
+                    description: IssuerURL is the issuer, as it appears in the tokens'
+                      iss claim.
+                    type: string
+                  linkVerifiedEmailIssuers:
+                    description: |-
+                      LinkVerifiedEmailIssuers are the issuers whose identities the hub
+                      links onto the existing user with the same verified email: the
+                      spec's, of whichever mode spec.identity is in.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  localUserEmail:
+                    description: |-
+                      LocalUserEmail is the email of the managed Dex's local user. It is
+                      set only while that user can sign in: with the managed Dex and no
+                      connector configured.
+                    type: string
+                type: object
+              kcp:
+                description: |-
+                  KCP is how kcp is reached, whichever mode spec.kcp is in. Written by
+                  the kcp sub-reconciler.
+                properties:
+                  adminKubeconfigSecretRef:
+                    description: |-
+                      AdminKubeconfigSecretRef holds an admin kubeconfig whose server is
+                      InternalURL. With embedded kcp the Secret exists only once the hub
+                      has started; the Platform's Ready condition covers that.
+                    properties:
+                      key:
+                        description: Key is the key in the Secret's data.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      name:
+                        description: Name is the Secret's name.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                  externalURL:
+                    description: 'ExternalURL is kcp''s public address: spec.externalURL.'
+                    type: string
+                  internalURL:
+                    description: InternalURL is kcp's address for pods of the cluster.
+                    type: string
+                type: object
+              observedGeneration:
+                description: ObservedGeneration is the generation the conditions describe.
+                format: int64
+                type: integer
+              services:
+                description: |-
+                  Services are the Services an administrator routes to when
+                  spec.gateway.manageRoutes is false. Each entry is written by the
+                  sub-reconciler that creates the Service.
+                properties:
+                  dex:
+                    description: |-
+                      Dex is the managed Dex. Written by the identity sub-reconciler; unset
+                      with an external issuer.
+                    properties:
+                      name:
+                        description: Name is the Service's name.
+                        type: string
+                      port:
+                        description: Port is the Service port.
+                        format: int32
+                        type: integer
+                    required:
+                    - name
+                    - port
+                    type: object
+                  frontProxy:
+                    description: |-
+                      FrontProxy is kcp's entry point: what spec.externalURL routes to.
+                      Written by the kcp sub-reconciler; with embedded kcp it is the hub's
+                      Service, on kcp's port.
+                    properties:
+                      name:
+                        description: Name is the Service's name.
+                        type: string
+                      port:
+                        description: Port is the Service port.
+                        format: int32
+                        type: integer
+                    required:
+                    - name
+                    - port
+                    type: object
+                  hub:
+                    description: |-
+                      Hub is the hub's own listener, a backend of kcp. Written by the hub
+                      sub-reconciler.
+                    properties:
+                      name:
+                        description: Name is the Service's name.
+                        type: string
+                      port:
+                        description: Port is the Service port.
+                        format: int32
+                        type: integer
+                    required:
+                    - name
+                    - port
+                    type: object
+                type: object
+              version:
+                description: Version is the release the platform last became Ready
+                  at.
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

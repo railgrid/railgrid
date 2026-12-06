@@ -26,3 +26,20 @@ func credentialsSecretName(instanceName string) string {
 // controller creates it and stamps spec.credentialsSecretName with this
 // value so the RGD references the same name.
 func CredentialsSecretName(instanceName string) string { return credentialsSecretName(instanceName) }
+
+// ActionsCredentialSuffix ends the name of an instance's actions-credential
+// Secret on the runtime cluster: the instance's name, then this. The
+// development overlay mounts "${schema.metadata.name}" + this suffix, so the
+// verb that writes it and the RGD that mounts it agree on one string.
+const ActionsCredentialSuffix = "-actions-credential"
+
+// ActionsCredentialKey is the one key of that Secret, and the name of the
+// file its volume shows: the token.
+const ActionsCredentialKey = "token"
+
+// ActionsCredentialSecretName is the runtime Secret that holds the token an
+// instance's application calls its actions with (the actions-credential
+// verb).
+func ActionsCredentialSecretName(instanceName string) string {
+	return instanceName + ActionsCredentialSuffix
+}

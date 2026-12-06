@@ -19,6 +19,7 @@
 // conversation. Neither does I/O, so a session replays from any point (an
 // `items` page, then the journal after afterSequence) to the same view.
 
+import { annotationsOf, type PreviewAnnotation } from '../annotations'
 import type { AITurnProgressStatus } from '@portal/agentkit/conversation'
 import { actionOfItem, isRecord } from './actionFeed'
 import { parseAssistantExecDisclosure } from './execDisclosure'
@@ -405,7 +406,7 @@ function projectTurn(state: AssistantState, turnID: string, items: Item[]): View
         } else if (!sawInput) {
           sawInput = true
           const attached = withAttachments(item)
-          if (item.content || attached.attachments) out.push({ id: item.id, role: 'user', content: item.content ?? '', createdAt: item.createdAt, turnID, actorID: turn.actor, ...attached })
+          if (item.content || attached.attachments || attached.annotations) out.push({ id: item.id, role: 'user', content: item.content ?? '', createdAt: item.createdAt, turnID, actorID: turn.actor, ...attached })
         }
         break
       case 'agent_message':
@@ -460,9 +461,10 @@ function projectTurn(state: AssistantState, turnID: string, items: Item[]): View
   return out
 }
 
-function withAttachments(item: Item): { attachments?: string[] } {
+function withAttachments(item: Item): { attachments?: string[]; annotations?: PreviewAnnotation[] } {
   const ids = attachmentsOf(item)
-  return ids.length ? { attachments: ids } : {}
+  const annotations = annotationsOf(item.data)
+  return { ...(ids.length ? { attachments: ids } : {}), ...(annotations.length ? { annotations } : {}) }
 }
 
 function flush(segment: Segment, turn: Turn, final: boolean): ViewMessage | undefined {
@@ -507,6 +509,7 @@ export interface OptimisticMessage {
   turnID?: string
   steer?: boolean
   attachments?: string[]
+  annotations?: PreviewAnnotation[]
 }
 
 function delivered(messages: readonly ViewMessage[]): Set<string> {
@@ -532,6 +535,7 @@ export function mergeOptimistic(messages: readonly ViewMessage[], pending: reado
     out.push({
       id: message.id, role: 'user', content: message.content, createdAt: message.createdAt, actorID: message.actorID, steer: message.steer, optimistic: true,
       ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+      ...(message.annotations?.length ? { annotations: message.annotations } : {}),
     })
   }
   return out

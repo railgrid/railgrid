@@ -1,0 +1,515 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package addon
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"path"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/operator/catalog"
+	"github.com/railgrid/railgrid/pkg/operator/resources"
+)
+
+// Reasons of the Available condition.
+const (
+	// ReasonAvailable: every replica of the server is ready.
+	ReasonAvailable = "Available"
+	// ReasonReplicasNotAllowed: the add-on does not run correctly with
+	// spec.replicas replicas as it is configured.
+	ReasonReplicasNotAllowed = "ReplicasNotAllowed"
+	// ReasonPublicRouteNotPublished: the add-on's public listener could not
+	// be published on the Platform's Gateway.
+	ReasonPublicRouteNotPublished = "PublicRouteNotPublished"
+	// ReasonRollingOut: the Deployment does not have its replicas ready.
+	ReasonRollingOut = "RollingOut"
+	// ReasonScaledToZero: spec.replicas is 0.
+	ReasonScaledToZero = "ScaledToZero"
+	// ReasonNotDeployed: there is no Deployment yet.
+	ReasonNotDeployed = "NotDeployed"
+	// ReasonExternalCANotReady: the Secret spec.gateway.caSecretRef of the
+	// Platform names, which the add-on hands on, has no bundle.
+	ReasonExternalCANotReady = "ExternalCANotReady"
+)
+
+const (
+	// kubeconfigDir is where the server mounts the kubeconfig init wrote,
+	// and runtimeDir the kubeconfig of its RuntimeCluster.
+	kubeconfigDir = "/etc/railgrid/kubeconfig"
+	runtimeDir    = "/etc/railgrid/runtime"
+	// dataDir is where the server's data volume is mounted.
+	dataDir = "/var/lib/railgrid"
+	// externalCADir is where the CA bundle of the Platform's public address
+	// is mounted, as externalCAFile, for the add-on that hands it on.
+	externalCADir  = "/etc/railgrid/external-ca"
+	externalCAFile = "ca.crt"
+
+	// defaultDataVolumeSize repeats the API server's default of
+	// spec.storage.size, which is also the size of the claim of an add-on
+	// whose spec has no storage at all.
+	defaultDataVolumeSize = "10Gi"
+
+	serverContainer = "server"
+)
+
+// reconcileServer runs the add-on's server, a Deployment behind a Service,
+// with the kubeconfig init wrote, and sets Available.
+func (r *Reconciler) reconcileServer(ctx context.Context, p *pass) (step, error) {
+	const condition = operatorv1alpha1.PlatformAddonConditionAvailable
+	addon, entry, platform := p.addon, p.entry, p.platform
+
+	replicas := ptr.Deref(addon.Spec.Replicas, 1)
+	// Files that must outlive the pod go on a volume claim, and a claim is
+	// one replica's disk. An add-on that may run more replicas only may with
+	// its files in an object store (CheckReplicas), and its directories are
+	// then scratch space of which each replica has its own. Directories
+	// that hold only what is in flight are scratch space at any number.
+	hasData := len(entry.DataDirs) > 0
+	persistent := entry.DurableDataDirs() && replicas <= 1
+	if addon.Spec.Storage != nil && !entry.DurableDataDirs() {
+		return p.unsatisfied(condition, ReasonInvalidSpec, fmt.Sprintf(
+			"The %s add-on keeps no files that need a volume: remove spec.storage", addon.Name)), nil
+	}
+
+	input := catalog.ServeInput{
+		KubeconfigPath: path.Join(kubeconfigDir, kubeconfigFile),
+		ExternalURL:    platform.Spec.ExternalURL,
+		Database:       p.database,
+		ExtraEnv:       addon.Spec.Env,
+	}
+	if addon.Spec.Config != nil {
+		input.Config = addon.Spec.Config.Raw
+	}
+	if hasData {
+		input.DataDir = dataDir
+	}
+	if p.runtime != nil {
+		input.Runtime = &catalog.RuntimeInput{KubeconfigPath: path.Join(runtimeDir, kubeconfigFile)}
+		if gateway := p.runtime.Spec.Gateway; gateway != nil {
+			input.Runtime.GatewayName = gateway.Name
+			input.Runtime.GatewayNamespace = gateway.Namespace
+			input.Runtime.AppBaseDomain = gateway.AppBaseDomain
+			input.Runtime.AppPublicPort = ptr.Deref(gateway.PublicPort, 0)
+		}
+	}
+	route := publicRouteFor(p)
+	if route != nil {
+		input.PublicURL = route.publicURL
+	}
+	// The bundle the Platform's public address is verified with, for the
+	// add-on that hands it to something outside the cluster.
+	externalCA := p.platform.Spec.Gateway.CASecretRef
+	if !entry.UsesExternalCA() {
+		externalCA = nil
+	}
+	if externalCA != nil {
+		secret := &corev1.Secret{}
+		err := r.client.Get(ctx, client.ObjectKey{Namespace: addon.Namespace, Name: externalCA.Name}, secret)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return step{}, err
+		}
+		// A pod that mounts a key that is not there never starts, and one
+		// started without the bundle would hand out credentials nobody can
+		// verify the platform with.
+		if len(secret.Data[externalCA.Key]) == 0 {
+			return p.unsatisfied(condition, ReasonExternalCANotReady, fmt.Sprintf(
+				"Secret %s has no CA bundle under %q (spec.gateway.caSecretRef of Platform %s)", externalCA.Name, externalCA.Key, platform.Name)), nil
+		}
+		input.ExternalCAFile = path.Join(externalCADir, externalCAFile)
+	}
+
+	env, err := entry.ServeEnv(input)
+	if err != nil {
+		return p.unsatisfied(condition, ReasonInvalidSpec, err.Error()), nil
+	}
+	// Checked before anything is written: a Deployment that runs is not
+	// scaled to a number of replicas it does not run correctly with.
+	if err := entry.CheckReplicas(replicas, env); err != nil {
+		return p.unsatisfied(condition, ReasonReplicasNotAllowed, err.Error()), nil
+	}
+
+	if err := r.applyService(ctx, p); err != nil {
+		return step{}, err
+	}
+	if err := r.reconcilePublicRoute(ctx, p, route); err != nil {
+		if errors.Is(err, resources.ErrGatewayKindNotServed) {
+			return p.unsatisfied(condition, ReasonPublicRouteNotPublished, fmt.Sprintf(
+				"The %s add-on's public listener cannot be published: %v", addon.Name, err)), nil
+		}
+		return step{}, err
+	}
+	volumeNote := ""
+	if persistent {
+		if volumeNote, err = r.ensureDataClaim(ctx, addon); err != nil {
+			return step{}, err
+		}
+	}
+	secretsHash, err := r.secretsHash(ctx, p, externalCA)
+	if err != nil {
+		return step{}, err
+	}
+
+	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: addon.Namespace, Name: resources.AddonDeploymentName(addon)}}
+	if _, err := resources.Apply(ctx, r.client, r.scheme, addon, deployment, func() error {
+		deployment.Labels = resources.MergeLabels(deployment.Labels, resources.AddonLabels(addon))
+		deployment.Spec.Replicas = ptr.To(replicas)
+		deployment.Spec.Selector = &metav1.LabelSelector{MatchLabels: resources.AddonSelectorLabels(addon)}
+		deployment.Spec.RevisionHistoryLimit = ptr.To[int32](10)
+		deployment.Spec.ProgressDeadlineSeconds = ptr.To[int32](600)
+		if persistent {
+			// The claim is mounted by one pod at a time: the old pod
+			// goes before the new one comes.
+			deployment.Spec.Strategy = appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}
+		} else {
+			quarter := intstr.FromString("25%")
+			deployment.Spec.Strategy = appsv1.DeploymentStrategy{
+				Type:          appsv1.RollingUpdateDeploymentStrategyType,
+				RollingUpdate: &appsv1.RollingUpdateDeployment{MaxUnavailable: &quarter, MaxSurge: &quarter},
+			}
+		}
+		deployment.Spec.Template = serverPodTemplate(p, env, hasData, persistent, externalCA, secretsHash, deployment.Spec.Template)
+		return nil
+	}); err != nil {
+		return step{}, fmt.Errorf("applying Deployment %s: %w", deployment.Name, err)
+	}
+
+	if reason, message, available := deploymentAvailable(deployment); !available {
+		return p.unsatisfied(condition, reason, message), nil
+	}
+	return p.satisfied(condition, ReasonAvailable, fmt.Sprintf("%d replica(s) of the server are ready", replicas)+volumeNote), nil
+}
+
+// applyService keeps the Service kcp reaches the server at.
+func (r *Reconciler) applyService(ctx context.Context, p *pass) error {
+	addon := p.addon
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: addon.Namespace, Name: resources.AddonServiceName(addon)}}
+	if _, err := resources.Apply(ctx, r.client, r.scheme, addon, service, func() error {
+		service.Labels = resources.MergeLabels(service.Labels, resources.AddonLabels(addon))
+		service.Spec.Type = corev1.ServiceTypeClusterIP
+		service.Spec.SessionAffinity = corev1.ServiceAffinityNone
+		service.Spec.Selector = resources.AddonSelectorLabels(addon)
+		service.Spec.Ports = p.entry.ServicePorts()
+		return nil
+	}); err != nil {
+		return fmt.Errorf("applying Service %s: %w", service.Name, err)
+	}
+	return nil
+}
+
+// storageSpec is spec.storage with its defaults.
+func storageSpec(addon *operatorv1alpha1.PlatformAddon) operatorv1alpha1.AddonStorage {
+	var spec operatorv1alpha1.AddonStorage
+	if addon.Spec.Storage != nil {
+		spec = *addon.Spec.Storage.DeepCopy()
+	}
+	if spec.Size.IsZero() {
+		spec.Size = resource.MustParse(defaultDataVolumeSize)
+	}
+	return spec
+}
+
+// ensureDataClaim creates the volume claim of the add-on's durable data
+// directories, of spec.storage's size and class, when there is none. A
+// claim's spec cannot be changed, so one that exists is left alone, and note
+// says, for the condition's message, when the spec asks for another volume
+// than the one there is. The PlatformAddon does not own the claim: deleting
+// the add-on keeps its tenants' files, as it keeps its kcp workspace, and an
+// add-on created again under the same name finds them.
+func (r *Reconciler) ensureDataClaim(ctx context.Context, addon *operatorv1alpha1.PlatformAddon) (note string, err error) {
+	spec := storageSpec(addon)
+	key := client.ObjectKey{Namespace: addon.Namespace, Name: resources.AddonDataClaimName(addon)}
+	existing := &corev1.PersistentVolumeClaim{}
+	err = r.client.Get(ctx, key, existing)
+	if err == nil {
+		have := existing.Spec.Resources.Requests[corev1.ResourceStorage]
+		switch {
+		case have.Cmp(spec.Size) != 0:
+			return fmt.Sprintf(". spec.storage.size is %s and PersistentVolumeClaim %s was created with %s: a volume claim cannot be changed, so it was not applied",
+				spec.Size.String(), key.Name, have.String()), nil
+		case spec.StorageClassName != nil && ptr.Deref(existing.Spec.StorageClassName, "") != *spec.StorageClassName:
+			return fmt.Sprintf(". spec.storage.storageClassName is %q and PersistentVolumeClaim %s was created with %q: a volume claim cannot be changed, so it was not applied",
+				*spec.StorageClassName, key.Name, ptr.Deref(existing.Spec.StorageClassName, "")), nil
+		}
+		return "", nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return "", err
+	}
+	claim := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name, Labels: resources.AddonLabels(addon)},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			StorageClassName: spec.StorageClassName,
+			Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{
+				corev1.ResourceStorage: spec.Size,
+			}},
+		},
+	}
+	if err := r.client.Create(ctx, claim); err != nil && !apierrors.IsAlreadyExists(err) {
+		return "", fmt.Errorf("creating PersistentVolumeClaim %s: %w", claim.Name, err)
+	}
+	return "", nil
+}
+
+// secretsHash is a hash of the content of every Secret key the server's pod
+// reads: its kubeconfig, its database URL, its RuntimeCluster's kubeconfig,
+// the CA bundle of the Platform's public address when it mounts one, and
+// what spec.env takes from Secrets. A pod does not see a Secret change
+// (a variable never, a kubeconfig file not until it is read again), so the
+// hash is put on the pod template and a changed Secret rolls the pods.
+func (r *Reconciler) secretsHash(ctx context.Context, p *pass, externalCA *operatorv1alpha1.SecretKeyReference) (string, error) {
+	addon := p.addon
+	refs := []operatorv1alpha1.SecretKeyReference{{Name: resources.AddonKubeconfigSecretName(addon), Key: resources.KubeconfigKey}}
+	if p.database != nil {
+		refs = append(refs, operatorv1alpha1.SecretKeyReference{Name: p.database.Name, Key: p.database.Key})
+	}
+	if p.runtime != nil {
+		refs = append(refs, p.runtime.Spec.KubeconfigSecretRef)
+	}
+	if externalCA != nil {
+		refs = append(refs, *externalCA)
+	}
+	for _, variable := range addon.Spec.Env {
+		if variable.ValueFrom != nil && variable.ValueFrom.SecretKeyRef != nil {
+			refs = append(refs, operatorv1alpha1.SecretKeyReference{Name: variable.ValueFrom.SecretKeyRef.Name, Key: variable.ValueFrom.SecretKeyRef.Key})
+		}
+	}
+
+	sums := map[string]string{}
+	secrets := map[string]*corev1.Secret{}
+	for _, ref := range refs {
+		secret, read := secrets[ref.Name]
+		if !read {
+			secret = &corev1.Secret{}
+			// A Secret that is not there hashes as an empty one: the
+			// kubelet reports it on the pod, and its arrival rolls.
+			if err := r.client.Get(ctx, client.ObjectKey{Namespace: addon.Namespace, Name: ref.Name}, secret); err != nil && !apierrors.IsNotFound(err) {
+				return "", err
+			}
+			secrets[ref.Name] = secret
+		}
+		sum := sha256.Sum256(secret.Data[ref.Key])
+		sums[ref.Name+"/"+ref.Key] = hex.EncodeToString(sum[:])
+	}
+	return hashOf(sums)
+}
+
+// serverPodTemplate is the server's pod. Fields the API server defaults are
+// set to those defaults, so that an unchanged spec is an unchanged object.
+// The labels and annotations others put on have's metadata are kept.
+//
+// The data directories are all below dataDir. With a volume claim (persistent)
+// the claim is mounted there and each directory that is not durable gets the
+// pod's scratch space mounted over its own path, so that what is only in
+// flight does not fill the volume the tenants' files are on. Without one the
+// whole of dataDir is scratch space.
+func serverPodTemplate(p *pass, env []corev1.EnvVar, hasData, persistent bool, externalCA *operatorv1alpha1.SecretKeyReference, secretsHash string, have corev1.PodTemplateSpec) corev1.PodTemplateSpec {
+	const (
+		kubeconfigVolume = "kubeconfig"
+		runtimeVolume    = "runtime-kubeconfig"
+		externalCAVolume = "external-ca"
+		dataVolume       = "data"
+		scratchVolume    = "scratch"
+	)
+	addon, entry := p.addon, p.entry
+
+	secretVolume := func(name, secret, key, file string) corev1.Volume {
+		return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName:  secret,
+			Items:       []corev1.KeyToPath{{Key: key, Path: file}},
+			DefaultMode: ptr.To[int32](corev1.SecretVolumeSourceDefaultMode),
+		}}}
+	}
+	volumes := []corev1.Volume{secretVolume(kubeconfigVolume, resources.AddonKubeconfigSecretName(addon), resources.KubeconfigKey, kubeconfigFile)}
+	mounts := []corev1.VolumeMount{{Name: kubeconfigVolume, MountPath: kubeconfigDir, ReadOnly: true}}
+	if p.runtime != nil {
+		ref := p.runtime.Spec.KubeconfigSecretRef
+		volumes = append(volumes, secretVolume(runtimeVolume, ref.Name, ref.Key, kubeconfigFile))
+		mounts = append(mounts, corev1.VolumeMount{Name: runtimeVolume, MountPath: runtimeDir, ReadOnly: true})
+	}
+	if externalCA != nil {
+		volumes = append(volumes, secretVolume(externalCAVolume, externalCA.Name, externalCA.Key, externalCAFile))
+		mounts = append(mounts, corev1.VolumeMount{Name: externalCAVolume, MountPath: externalCADir, ReadOnly: true})
+	}
+	if hasData {
+		source := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
+		if persistent {
+			source = corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: resources.AddonDataClaimName(addon)}}
+		}
+		volumes = append(volumes, corev1.Volume{Name: dataVolume, VolumeSource: source})
+		mounts = append(mounts, corev1.VolumeMount{Name: dataVolume, MountPath: dataDir})
+		if persistent {
+			scratch := false
+			for _, dir := range entry.DataDirs {
+				if dir.Durable {
+					continue
+				}
+				scratch = true
+				mounts = append(mounts, corev1.VolumeMount{Name: scratchVolume, MountPath: path.Join(dataDir, dir.Subdir), SubPath: dir.Subdir})
+			}
+			if scratch {
+				volumes = append(volumes, corev1.Volume{Name: scratchVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+			}
+		}
+	}
+
+	annotations := map[string]string{}
+	for k, v := range have.Annotations {
+		annotations[k] = v
+	}
+	annotations[secretsHashAnnotation] = secretsHash
+
+	return corev1.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{
+			Labels:      resources.MergeLabels(have.Labels, resources.AddonLabels(addon)),
+			Annotations: annotations,
+		},
+		Spec: corev1.PodSpec{
+			RestartPolicy:                 corev1.RestartPolicyAlways,
+			DNSPolicy:                     corev1.DNSClusterFirst,
+			SchedulerName:                 corev1.DefaultSchedulerName,
+			TerminationGracePeriodSeconds: ptr.To[int64](corev1.DefaultTerminationGracePeriodSeconds),
+			// The server talks to kcp with the kubeconfig init wrote, and
+			// to nothing of this cluster. Without a token it also cannot
+			// mistake this cluster for the one it should deploy to.
+			AutomountServiceAccountToken: ptr.To(false),
+			SecurityContext:              restrictedPodSecurityContext(addonUID),
+			Containers: []corev1.Container{{
+				Name:                     serverContainer,
+				Image:                    resources.AddonImage(p.platform, addon),
+				ImagePullPolicy:          corev1.PullIfNotPresent,
+				Args:                     entry.ServeArgs(),
+				Env:                      env,
+				Ports:                    entry.ContainerPorts(),
+				Resources:                addon.Spec.Resources,
+				VolumeMounts:             mounts,
+				ReadinessProbe:           defaultedProbe(entry.ReadinessProbe(false)),
+				LivenessProbe:            defaultedProbe(entry.LivenessProbe(false)),
+				SecurityContext:          restrictedContainerSecurityContext(),
+				TerminationMessagePath:   corev1.TerminationMessagePathDefault,
+				TerminationMessagePolicy: corev1.TerminationMessageReadFile,
+			}},
+			Volumes: volumes,
+		},
+	}
+}
+
+// defaultedProbe is probe with the API server's defaults filled in.
+func defaultedProbe(probe *corev1.Probe) *corev1.Probe {
+	if probe.TimeoutSeconds == 0 {
+		probe.TimeoutSeconds = 1
+	}
+	if probe.PeriodSeconds == 0 {
+		probe.PeriodSeconds = 10
+	}
+	if probe.SuccessThreshold == 0 {
+		probe.SuccessThreshold = 1
+	}
+	if probe.FailureThreshold == 0 {
+		probe.FailureThreshold = 3
+	}
+	return probe
+}
+
+// deploymentAvailable reports whether the Deployment has every replica its
+// spec asks for ready, on its current pod template.
+func deploymentAvailable(deployment *appsv1.Deployment) (reason, message string, available bool) {
+	want := ptr.Deref(deployment.Spec.Replicas, 1)
+	status := deployment.Status
+	switch {
+	case want == 0:
+		return ReasonScaledToZero, fmt.Sprintf("Deployment %s is scaled to zero replicas", deployment.Name), false
+	case status.ObservedGeneration < deployment.Generation:
+		return ReasonRollingOut, fmt.Sprintf("Deployment %s has not been observed at its current generation yet", deployment.Name), false
+	case status.UpdatedReplicas < want || status.Replicas > status.UpdatedReplicas:
+		return ReasonRollingOut, fmt.Sprintf("Deployment %s is rolling out: %d of %d replica(s) are updated", deployment.Name, status.UpdatedReplicas, want), false
+	case status.AvailableReplicas < want:
+		return ReasonRollingOut, fmt.Sprintf("Deployment %s has %d of %d replica(s) ready", deployment.Name, status.AvailableReplicas, want), false
+	}
+	return "", "", true
+}
+
+// observeServer sets Available from the Deployment as it is, without
+// touching it, for a pass that stopped before the server's step: the server
+// that runs keeps running, on what it was last deployed with.
+func (r *Reconciler) observeServer(ctx context.Context, p *pass, why string) {
+	const condition = operatorv1alpha1.PlatformAddonConditionAvailable
+	deployment := &appsv1.Deployment{}
+	err := r.client.Get(ctx, client.ObjectKey{Namespace: p.addon.Namespace, Name: resources.AddonDeploymentName(p.addon)}, deployment)
+	switch {
+	case apierrors.IsNotFound(err):
+		p.set(condition, metav1.ConditionUnknown, ReasonNotDeployed, why)
+	case err != nil:
+		p.set(condition, metav1.ConditionUnknown, ReasonReconcileError, err.Error())
+	default:
+		if reason, message, available := deploymentAvailable(deployment); !available {
+			p.set(condition, metav1.ConditionFalse, reason, message+". "+why)
+			return
+		}
+		p.set(condition, metav1.ConditionTrue, ReasonAvailable, "The server runs as it was last deployed. "+why)
+	}
+}
+
+// publicRoute is how an add-on's public listener is published.
+type publicRoute struct {
+	listener catalog.Listener
+	// publicURL is the address the listener is reached at from outside.
+	publicURL string
+	hostname  string
+}
+
+// publicRouteFor decides whether the operator publishes the add-on's public
+// listener: the add-on has one, the operator manages the Platform's routes,
+// and the user did not give the listener an address of their own, in which
+// case routing that address is theirs too. The listener is published on the
+// Platform's own host, under the listener's paths.
+func publicRouteFor(p *pass) *publicRoute {
+	listener, has := p.entry.PublicListener()
+	if !has || !resources.RoutesManaged(p.platform) || p.platform.Spec.Gateway.ParentRef == nil {
+		return nil
+	}
+	if listener.URLEnv != "" {
+		for _, variable := range p.addon.Spec.Env {
+			if variable.Name == listener.URLEnv {
+				return nil
+			}
+		}
+		if p.addon.Spec.Config != nil {
+			// A config that does not parse is reported by ServeEnv.
+			configured, _ := p.entry.ConfigEnv(p.addon.Spec.Config.Raw)
+			for _, variable := range configured {
+				if variable.Name == listener.URLEnv {
+					return nil
+				}
+			}
+		}
+	}
+	return &publicRoute{listener: listener, publicURL: p.platform.Spec.ExternalURL, hostname: externalHostname(p.platform)}
+}

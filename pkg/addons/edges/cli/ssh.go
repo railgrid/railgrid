@@ -50,13 +50,16 @@ type message struct {
 func newSSHCommand(session *railgridcli.Session) *cobra.Command {
 	return &cobra.Command{
 		Use:   "ssh <name> [-- command...]",
-		Short: "Open a shell, or run a command, on a Linux edge",
-		Long: `Open an interactive shell on a Linux edge of the current workspace, or run
-one command on it. The session goes through the edge's tunnel: nothing has
-to be able to reach the machine.
+		Short: "Open a shell, or run a command, on a Linux or Mac edge",
+		Long: `Open an interactive shell on a Linux or Mac edge of the current workspace,
+or run one command on it. The session goes through the edge's tunnel:
+nothing has to be able to reach the machine. A Mac needs Remote Login on.
+A Linux server and a Mac of the same name are told apart as linux/<name>
+and mac/<name>.
 
   railgrid ssh build-1
   railgrid ssh build-1 -- uname -a
+  railgrid ssh mac/mini
   cat notes.txt | railgrid ssh build-1 -- 'cat > notes.txt'`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -78,12 +81,16 @@ to be able to reach the machine.
 	}
 }
 
-func ssh(ctx context.Context, ws *railgridcli.Workspace, name, command string) error {
+func ssh(ctx context.Context, ws *railgridcli.Workspace, ref, command string) error {
+	k, name, err := serverNamed(ctx, ws, ref)
+	if err != nil {
+		return err
+	}
 	config, err := ws.Config()
 	if err != nil {
 		return err
 	}
-	target, err := url.Parse(config.Host + "/" + verbPath(server, name, "ssh"))
+	target, err := url.Parse(config.Host + "/" + verbPath(k, name, "ssh"))
 	if err != nil {
 		return err
 	}
@@ -160,7 +167,7 @@ func refusal(name string, resp *http.Response, err error) error {
 	case http.StatusUnauthorized:
 		return errors.New("railgrid did not accept your session: run 'railgrid login'")
 	case http.StatusForbidden, http.StatusNotFound:
-		return fmt.Errorf("the current workspace has no Linux edge called %q that you may reach: 'railgrid edges' lists them", name)
+		return fmt.Errorf("the current workspace has no Linux or Mac edge called %q that you may reach: 'railgrid edges' lists them", name)
 	case http.StatusBadGateway, http.StatusServiceUnavailable:
 		return fmt.Errorf("edge %q is not connected: its agent is not running, or cannot reach railgrid", name)
 	}

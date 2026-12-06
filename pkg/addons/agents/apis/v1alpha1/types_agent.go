@@ -135,7 +135,168 @@ type AgentSpec struct {
 	// +kubebuilder:validation:Enum=suggest;ask;auto
 	// +kubebuilder:default=ask
 	Autonomy string `json:"autonomy,omitempty"`
+
+	// Delegates are the other Agents this agent may hand a task to, with the
+	// delegate, spawn and join tools. A task handed over is a Run of the
+	// delegate (spec.parentRunRef names this agent's turn), run as the
+	// delegate's own identity: this agent's ServiceAccount is granted
+	// `create` on agents/run of exactly these. Empty gives the agent none of
+	// those tools.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=32
+	Delegates []LocalObjectReference `json:"delegates,omitempty"`
+
+	// SelfConfiguration lets the agent change parts of its own configuration
+	// from inside a turn: its prompt, the Triggers and Schedules that start
+	// it, and its memory settings. Off unless enabled. Its tools, runtime,
+	// autonomy, limits, channels, delegates and this block itself are never
+	// self-configurable: they bound what the agent may do, and an agent that
+	// could widen them would be bounded by nothing.
+	// +optional
+	SelfConfiguration *AgentSelfConfiguration `json:"selfConfiguration,omitempty"`
 }
+
+// Parts of its own configuration an agent may change, for
+// AgentSelfConfiguration.Scopes.
+const (
+	// SelfConfigScopePrompt covers spec.systemPrompt and spec.description.
+	SelfConfigScopePrompt = "Prompt"
+	// SelfConfigScopeTriggers covers the Triggers and Schedules whose
+	// agentRef is this agent: creating, retasking, refiltering, retiming,
+	// pausing and deleting them. Webhooks are read, never created.
+	SelfConfigScopeTriggers = "Triggers"
+	// SelfConfigScopeMemory covers spec.memory.
+	SelfConfigScopeMemory = "Memory"
+)
+
+// SelfConfigScopes is every scope, in the order the portal lists them.
+var SelfConfigScopes = []string{SelfConfigScopePrompt, SelfConfigScopeTriggers, SelfConfigScopeMemory}
+
+// When a self-configuration change waits for a person, for
+// AgentSelfConfiguration.Approval.
+const (
+	// SelfConfigApprovalAlways gates every change.
+	SelfConfigApprovalAlways = "Always"
+	// SelfConfigApprovalUnattended gates a change made by a turn nobody is
+	// watching (a schedule, a trigger, a delegation, whose input may be a
+	// webhook's payload) and lets a chat apply its change directly.
+	SelfConfigApprovalUnattended = "Unattended"
+	// SelfConfigApprovalNever applies every change directly. Autonomy
+	// suggest still gates them, as it gates every consequential tool.
+	SelfConfigApprovalNever = "Never"
+)
+
+// AgentSelfConfiguration says whether, and how far, an agent may reconfigure
+// itself.
+type AgentSelfConfiguration struct {
+	// Enabled gives the agent its self-configuration tools.
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
+
+	// Scopes lists the parts of its configuration the agent may change.
+	// Empty means every scope.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=3
+	Scopes []AgentSelfConfigurationScope `json:"scopes,omitempty"`
+
+	// Approval says which changes wait for a person to approve them: Always,
+	// Unattended (the default: changes made by turns nobody is watching) or
+	// Never.
+	// +optional
+	// +kubebuilder:validation:Enum=Always;Unattended;Never
+	Approval string `json:"approval,omitempty"`
+}
+
+// AgentSelfConfigurationScope names one part of the agent's configuration.
+type AgentSelfConfigurationScope struct {
+	// Name is the scope: Prompt, Triggers or Memory.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:Enum=Prompt;Triggers;Memory
+	Name string `json:"name"`
+}
+
+// SelfConfigures reports whether the agent may change scope of its own
+// configuration.
+func (s *AgentSpec) SelfConfigures(scope string) bool {
+	sc := s.SelfConfiguration
+	if sc == nil || !sc.Enabled {
+		return false
+	}
+	if len(sc.Scopes) == 0 {
+		return true
+	}
+	for _, sp := range sc.Scopes {
+		if sp.Name == scope {
+			return true
+		}
+	}
+	return false
+}
+
+// SelfConfigEnabled reports whether the agent has self-configuration on.
+func (s *AgentSpec) SelfConfigEnabled() bool {
+	return s.SelfConfiguration != nil && s.SelfConfiguration.Enabled
+}
+
+// SelfConfigApproval is spec.selfConfiguration.approval with its default.
+func (s *AgentSpec) SelfConfigApproval() string {
+	if s.SelfConfiguration == nil || s.SelfConfiguration.Approval == "" {
+		return SelfConfigApprovalUnattended
+	}
+	return s.SelfConfiguration.Approval
+}
+
+// SelfConfigScopesGranted is the scopes the agent may change, in
+// SelfConfigScopes order.
+func (s *AgentSpec) SelfConfigScopesGranted() []string {
+	var out []string
+	for _, scope := range SelfConfigScopes {
+		if s.SelfConfigures(scope) {
+			out = append(out, scope)
+		}
+	}
+	return out
+}
+
+// DelegateNames is every delegate the agent names, once each, in order.
+func (s *AgentSpec) DelegateNames() []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, d := range s.Delegates {
+		if name := strings.TrimSpace(d.Name); name != "" && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// HasDelegate reports whether the agent may hand a task to the Agent name.
+func (s *AgentSpec) HasDelegate(name string) bool {
+	for _, d := range s.DelegateNames() {
+		if d == name {
+			return true
+		}
+	}
+	return false
+}
+
+// Self-configuration's record on what it changed.
+const (
+	// SelfConfiguredByAnnotation is on an Agent, Trigger or Schedule the
+	// agent changed or created through its self-configuration tools: the
+	// turn that last did, as "<session>/<turn>", with " run/<name>" after it
+	// for a turn of a Run.
+	SelfConfiguredByAnnotation = "agents.ai.railgrid.ai/self-configured-by"
+	// CreatedByAgentAnnotation is on a Trigger or Schedule an agent created
+	// for itself: the agent's name. The object is owned by the Agent too,
+	// so it goes with it.
+	CreatedByAgentAnnotation = "agents.ai.railgrid.ai/created-by-agent"
+)
 
 // LocalObjectReference names an object in the same workspace.
 type LocalObjectReference struct {
@@ -226,11 +387,11 @@ type AgentHarnessRuntime struct {
 }
 
 // HarnessEdgeRef names the edge a harness runs on. A runner is a process on a
-// machine, so only a LinuxServer can be one.
+// machine, so only a server can be one: a LinuxServer or a MacOSServer.
 type HarnessEdgeRef struct {
 	// Kind is the edge kind.
 	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:Enum=LinuxServer
+	// +kubebuilder:validation:Enum=LinuxServer;MacOSServer
 	Kind string `json:"kind"`
 	// Name is the edge's name in this workspace.
 	// +kubebuilder:validation:Required
@@ -291,6 +452,19 @@ type AgentLimits struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	TimeoutSeconds int32 `json:"timeoutSeconds,omitempty"`
+	// MaxSpawnsPerRun caps how many tasks one turn may hand to its delegates
+	// (delegate and spawn together). Zero is the add-on's default, 10.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=20
+	MaxSpawnsPerRun int32 `json:"maxSpawnsPerRun,omitempty"`
+	// MaxConcurrentSpawns caps how many of those work at the same time; a
+	// spawn past it is refused until one is joined. Zero is the add-on's
+	// default, 4.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=8
+	MaxConcurrentSpawns int32 `json:"maxConcurrentSpawns,omitempty"`
 }
 
 // AgentChannel binds a Channel to the agent under a role name schedules and

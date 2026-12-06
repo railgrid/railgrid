@@ -4,7 +4,8 @@ import { createResourcePageReader } from '@portal/portalkit/refresh'
 import ActionMenu from '@portal/portalkit/ActionMenu.vue'
 import { computed, nextTick, onActivated, onDeactivated, onUnmounted, ref } from 'vue'
 import { ArrowRight, ExternalLink, GitBranch, Link2 } from 'lucide-vue-next'
-import { api } from '../api'
+import { api, watchSource } from '../api'
+import { createWatchedRefreshTimer } from '@portal/portalkit/watchRefresh'
 import { codeFirstRunModel, type CodeJourneyAction } from '../journey'
 import { repositoryDeletionPresentation } from '../repositoryDeletion'
 import type { Connection, ErrorResponse, Repository } from '../types'
@@ -20,7 +21,6 @@ import { isCompleteFirstCursorPage, type ResourceTableChange } from '@portal/por
 import {
   FAST_REFRESH_MS,
   STABLE_REFRESH_MS,
-  createAdaptiveRefreshTimer,
   createLatestRefreshController,
   createOperationLocks,
   operationKey,
@@ -145,7 +145,7 @@ let connectionRefresh!: LatestRefreshController
 let forceRepositoryFullRead = false
 const repositoryRefreshMode = ref<ResourceRefreshMode>('foreground')
 const connectionsRefreshMode = ref<ResourceRefreshMode>('foreground')
-const poller = createAdaptiveRefreshTimer(() => load('background'), () => {
+const poller = createWatchedRefreshTimer(() => load('background'), () => {
   if (!loaded.value || !connectionsLoaded.value || error.value || connectionsError.value) return FAST_REFRESH_MS
   const repositoryPending = repos.value.some(repository => {
     const status = repositoryStatus(repository)
@@ -158,7 +158,7 @@ const poller = createAdaptiveRefreshTimer(() => load('background'), () => {
     )
   ))
   return repositoryPending || connectionPending ? FAST_REFRESH_MS : STABLE_REFRESH_MS
-})
+}, () => watchSource(['Repository', 'Connection']), { failed: () => !!error.value || !!connectionsError.value })
 
 function errMessage(e: unknown): string {
   const err = e as ErrorResponse

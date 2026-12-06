@@ -108,6 +108,18 @@ make run-ai                                      # serve on :8085 (PORT)
 make ai-dev-init                                 # dev loop: install as kcp admin, bind for the dev user
 ```
 
+Run as a Kubernetes Job, `init` cannot leave a file for the server:
+`--write-kubeconfig-secret [<namespace>/]<name>` writes the same kubeconfig
+to a Secret of the cluster the Job runs in, under the key `kubeconfig`, for
+the server's Deployment to mount (`RAILGRID_PROVIDER_KUBECONFIG`). The
+namespace defaults to the pod's own. `init` writes it with the pod's service
+account, which needs `get`, `create` and `update` on Secrets in that
+namespace; it still installs with `RAILGRID_PROVIDER_KUBECONFIG`, kcp's
+admin. A Secret that exists keeps its labels, annotations, owner references
+and other keys. Both flags may be given. The kubeconfig carries the server
+address of the kubeconfig `init` ran with, so that address must be one the
+server's pod reaches too.
+
 `serve` takes `RAILGRID_PROVIDER_KUBECONFIG`, `PORT`,
 `RAILGRID_AI_TLS_CERT_FILE`/`_KEY_FILE`, `RAILGRID_METRICS_LISTEN` and
 `RAILGRID_AI_ALLOW_PRIVATE_ENDPOINTS`.

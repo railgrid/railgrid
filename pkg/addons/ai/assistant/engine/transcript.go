@@ -21,6 +21,7 @@ import (
 
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 )
 
 // messageData is the Data of an agent message item.
@@ -35,6 +36,9 @@ type toolData struct {
 	Name      string `json:"name"`
 	Arguments string `json:"arguments,omitempty"`
 	Error     bool   `json:"error,omitempty"`
+	// Receipt is what the call recorded besides its result (tools.Record):
+	// the objects it read. A failed call keeps none.
+	tools.Receipt
 }
 
 // compactionData is the Data of a compaction item.

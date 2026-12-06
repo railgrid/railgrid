@@ -291,6 +291,25 @@ type SkillDetailRequest struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
+// McpAppRequest is the payload of the "mcp-app" verb: a tool call's MCP App, its exact reviewed HTML read again now, with the call's result and arguments.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=mcp-app,scope=Cluster
+type McpAppRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// Input is the request body.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response body.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
 // WaitRequest is the payload of the "wait" verb: a run, once it settles or the timeout is up.
 //
 // +kubebuilder:object:root=true
@@ -588,6 +607,7 @@ func init() {
 			&AttachmentsRequest{},
 			&SkillCatalogRequest{},
 			&SkillDetailRequest{},
+			&McpAppRequest{},
 			&WaitRequest{},
 			&AuthorizeRequest{},
 			&AgentTemplatesRequest{},

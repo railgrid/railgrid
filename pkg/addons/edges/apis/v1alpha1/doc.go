@@ -17,7 +17,8 @@ limitations under the License.
 // +k8s:deepcopy-gen=package,register
 // +groupName=edges.railgrid.ai
 
-// Package v1alpha1 is the API of the edges add-on: KubernetesCluster and
-// LinuxServer, the kinds an agent holds a reverse tunnel open for, and the
+// Package v1alpha1 is the API of the edges add-on: KubernetesCluster,
+// LinuxServer and MacOSServer, the kinds an agent holds a reverse tunnel open
+// for, and the
 // add-on's own EndpointSlice. One group (edges.railgrid.ai), one APIExport.
 package v1alpha1

@@ -163,10 +163,14 @@ func upsertProductionBinding(p *appsv1alpha1.Project, binding appsv1alpha1.Proje
 	})
 }
 
-// productionAccess is the access the production binding carries: what it
-// had, public for an old binding that had none (the runtime served those
-// publicly), private for a first deployment.
+// productionAccess is the access the production binding carries: the
+// publishing policy when one is set; else what it had, public for an old
+// binding that had none (the runtime served those publicly), private for a
+// first deployment.
 func productionAccess(p *appsv1alpha1.Project) string {
+	if access, ok := bindings.PublishingAccess(p); ok {
+		return access
+	}
 	if binding := productionBinding(p); binding != nil {
 		if access, _ := bindingValues(binding)[bindings.AccessField].(string); access == bindings.AccessPublic || access == bindings.AccessPrivate {
 			return access

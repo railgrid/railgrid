@@ -97,7 +97,8 @@ func New(opts Options) (http.Handler, error) {
 			console.ServeHTTP(w, r)
 		})
 	}
-	return WithSecurityHeaders(handler, opts.FrameSources...), nil
+	// The MCP App proxy document has a policy of its own (mcpapp.go).
+	return withMCPAppSandbox(WithSecurityHeaders(handler, opts.FrameSources...)), nil
 }
 
 // spaHandler serves the built console from dist: a request for an existing

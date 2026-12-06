@@ -154,6 +154,32 @@ func (m *Manager) listWorkspaces(ctx context.Context, req *resource.Request, _ *
 	return out, nil
 }
 
+// OrganizationWorkspaces returns every workspace of the organization orgName
+// as this virtual workspace serves it, without a caller's role: the platform's
+// view, for the management virtual workspace.
+func (m *Manager) OrganizationWorkspaces(ctx context.Context, orgName string) (*tenancyv1alpha1.WorkspaceList, error) {
+	org, err := m.client.Organizations().Get(ctx, orgName, metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	names, err := m.bootstrapper.ListChildWorkspaces(ctx, orgName)
+	if err != nil {
+		return nil, err
+	}
+	out := &tenancyv1alpha1.WorkspaceList{Items: []tenancyv1alpha1.Workspace{}}
+	for _, name := range names {
+		ws, ok, err := m.servedWorkspace(ctx, org, name, "")
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			delete(ws.Annotations, tenancyv1alpha1.CallerRoleAnnotation)
+			out.Items = append(out.Items, *ws)
+		}
+	}
+	return out, nil
+}
+
 func (m *Manager) getWorkspace(ctx context.Context, req *resource.Request, name string) (runtime.Object, error) {
 	if err := req.RequireOrgScope(workspacesResource); err != nil {
 		return nil, err

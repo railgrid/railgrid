@@ -1,0 +1,115 @@
+# The operator's image is <registry>/<repository>:<tag>.
+image:
+  registry: ghcr.io/railgrid
+  repository: railgrid-operator
+  # Empty: the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# More than one replica needs leaderElection.enabled: one of them reconciles
+# and the others wait to take over.
+replicaCount: 1
+
+# What the operator watches, and with it the kind of its RBAC.
+#   cluster    Platforms in every namespace; a ClusterRole and ClusterRoleBinding.
+#              The operator caches, and so may read, every Secret of the cluster.
+#   namespace  Platforms of one namespace (--watch-namespace); a Role and
+#              RoleBinding in that namespace and nothing cluster-wide.
+scope: cluster
+# With scope: namespace, the namespace that is watched. Empty: the release's.
+# Another namespace has to exist before the chart is installed.
+watchNamespace: ""
+
+leaderElection:
+  enabled: true
+  # Namespace of the Lease. Empty: the release's, where the pod runs.
+  namespace: ""
+
+rbac:
+  # false: the chart creates no Role or binding and the ServiceAccount is
+  # given its permissions by other means.
+  create: true
+  # Rules for what only some installations use. Turn one off and the
+  # operator cannot serve the Platforms that need it:
+  #   gatewayAPI   HTTPRoute and BackendTLSPolicy; needed unless every Platform
+  #                has spec.gateway.manageRoutes: false
+  #   kcpOperator  kcp-operator's RootShard, Shard, FrontProxy and Kubeconfig;
+  #                needed for spec.kcp.operator
+  #   certManager  the self-signed Issuer of a spec.kcp.operator Platform that
+  #                names no issuer of its own
+  gatewayAPI: true
+  kcpOperator: true
+  certManager: true
+
+serviceAccount:
+  create: true
+  # Empty: the release's full name.
+  name: ""
+  annotations: {}
+
+crds:
+  # The three CustomResourceDefinitions of operator.railgrid.ai. They are
+  # templates, so `helm upgrade` upgrades them with the operator.
+  install: true
+  # Leave the CustomResourceDefinitions (the operator's and Dex's) in the
+  # cluster on `helm uninstall`. Deleting one deletes every object of its kind,
+  # and with a Platform everything it owns.
+  keep: true
+  dex:
+    # The ten CustomResourceDefinitions of dex.coreos.com the managed Dex
+    # (spec.identity.dex, the default) keeps its state in. Set false on a
+    # cluster that has them already, or where no Platform uses the managed Dex.
+    install: true
+
+metrics:
+  # The plain-HTTP Prometheus listener (--metrics-listen-addr) and the pod's
+  # prometheus.io scrape annotations.
+  enabled: true
+  port: 9090
+
+health:
+  # /healthz and /readyz, for the kubelet's probes (--health-listen-addr).
+  port: 8081
+
+# klog verbosity (-v).
+logLevel: 2
+
+# Further arguments of railgrid-operator, appended.
+extraArgs: []
+extraEnv: []
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+podAnnotations: {}
+podLabels: {}
+
+# The defaults satisfy the "restricted" Pod Security Standard. 65532 is the
+# image's nonroot user.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+priorityClassName: ""
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []

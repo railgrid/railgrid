@@ -29,3 +29,22 @@ spec:
   ui:
     group: agents.ai.railgrid.ai
     version: v1alpha1
+    # Where its pages show one object of a resource of this API: an
+    # object an assistant cites in a reply links there. A route without a
+    # pathTemplate is <resource>/{name}.
+    resourceRoutes:
+    - resource: agents
+      pathTemplate: "agents/{name}/chat"
+    - resource: runs
+      pathTemplate: "activity/{name}"
+    - resource: channels
+    - resource: webhooks
+    # Its sections, listed below the add-on in the console's navigation. The
+    # add-on itself opens the agents.
+    pages:
+    - displayName: Activity
+      path: activity
+    - displayName: Channels
+      path: channels
+    - displayName: Webhooks
+      path: webhooks

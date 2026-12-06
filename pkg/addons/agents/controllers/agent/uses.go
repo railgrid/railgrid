@@ -26,9 +26,6 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/sdk/workloadidentity"
 )
 
-// linuxServers is the edges resource a harness Agent runs on.
-const linuxServers = "linuxservers"
-
 // Uses is what an Agent's ServiceAccount is granted (workloadidentity
 // Options.Uses): `use` on every Model and ToolConnection the Agent names,
 // and for a harness Agent its edge and the harness verb on it. It reads the
@@ -44,14 +41,18 @@ func Uses(_ context.Context, _ client.Reader, owner workloadidentity.Owner) ([]w
 		// A turn offers the tools of the add-ons bound in the workspace.
 		workloadidentity.FindAddons,
 	}
-	if h := agent.Spec.Runtime.Harness; h != nil && h.EdgeRef.Kind == LinuxServerGVK.Kind {
-		// The turn reaches the edge as the Agent: a verb is answered only to
-		// a caller who may read the object it is on.
-		edge := []string{h.EdgeRef.Name}
-		grants = append(grants,
-			workloadidentity.Grant{Group: LinuxServerGVK.Group, Resource: linuxServers, Verbs: []string{"get"}, Names: edge},
-			workloadidentity.Grant{Group: LinuxServerGVK.Group, Resource: linuxServers + "/harness", Verbs: []string{"get", "create", "update"}, Names: edge},
-		)
+	if h := agent.Spec.Runtime.Harness; h != nil {
+		if kind, ok := harnessEdges[h.EdgeRef.Kind]; ok {
+			// The turn reaches the edge as the Agent: a verb is answered
+			// only to a caller who may read the object it is on.
+			edge := []string{h.EdgeRef.Name}
+			grants = append(grants,
+				workloadidentity.Grant{Group: kind.gvk.Group, Resource: kind.resource, Verbs: []string{"get"}, Names: edge},
+				workloadidentity.Grant{Group: kind.gvk.Group, Resource: kind.resource + "/harness", Verbs: []string{"get", "create", "update"}, Names: edge},
+			)
+		}
 	}
+	grants = append(grants, delegationGrants(agent)...)
+	grants = append(grants, selfConfigurationGrants(agent)...)
 	return grants, nil
 }

@@ -852,7 +852,7 @@ func TestTurnControlAliases(t *testing.T) {
 // aliases, nothing else.
 func TestVerbs(t *testing.T) {
 	got := Verbs()
-	if want := []string{"attachments", "continue", "create-session", "discard-session", "edit-session", "events", "interrupt", "items", "respond", "sessions", "steer", "turn", "turn-status"}; !slices.Equal(got[verbs.ProjectsResource], want) {
+	if want := []string{"annotation-capture", "attachments", "continue", "create-session", "discard-session", "edit-session", "events", "interrupt", "items", "respond", "sessions", "steer", "turn", "turn-status"}; !slices.Equal(got[verbs.ProjectsResource], want) {
 		t.Errorf("projects: %v", got[verbs.ProjectsResource])
 	}
 	want := slices.Clone(SessionVerbs)

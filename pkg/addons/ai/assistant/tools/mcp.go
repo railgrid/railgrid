@@ -32,12 +32,28 @@ import (
 
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
 )
 
 // mcpResultMax is the largest result an MCP tool may hand the model. A
 // larger one is refused whole rather than cut: a truncated page reads as a
 // complete one.
 const mcpResultMax = 64 << 10
+
+// A session's HTTP client has no timeout of its own: an http.Client timeout
+// covers reading the response body too, so it cut every tool call whose
+// answer streams for longer, and would cut a stream the session keeps open.
+// What bounds a request is its context instead.
+const (
+	// mcpOpenTimeout bounds connecting to a server and listing its tools.
+	mcpOpenTimeout = 60 * time.Second
+	// DefaultMCPCallTimeout bounds one tool call when MCP.CallTimeout does
+	// not say otherwise. The turn's own deadline, which the call's context
+	// carries, ends it sooner.
+	DefaultMCPCallTimeout = 10 * time.Minute
+	// MaxMCPCallTimeout caps whatever MCP.CallTimeout asks for.
+	MaxMCPCallTimeout = 30 * time.Minute
+)
 
 // MCP is a Source of the tools of one MCP server, reached over streamable
 // HTTP with a bearer token. Each tool is named <Prefix>__<tool>. A read-only
@@ -49,12 +65,22 @@ type MCP struct {
 	Endpoint string
 	// Token is the bearer for each connection, or "" for none.
 	Token func(ctx context.Context) (string, error)
-	// HTTPClient carries the requests; nil is a client with a 60s timeout.
+	// HTTPClient carries the requests; nil is http.DefaultTransport. Its
+	// Timeout is not used: connecting is bounded by mcpOpenTimeout and each
+	// call by CallTimeout, within the turn's deadline.
 	HTTPClient *http.Client
+	// CallTimeout is the deadline of one call of a tool (its name on the
+	// server) with these arguments; nil, or a non-positive answer, is
+	// DefaultMCPCallTimeout. It is capped at MaxMCPCallTimeout.
+	CallTimeout func(tool string, args map[string]any) time.Duration
 	// ForbiddenIsNone opens no tools, and says nothing, when the server
 	// refuses the connection as Forbidden: an add-on's mcp resource the
 	// owner's identity was not granted is a person's choice, not a failure.
 	ForbiddenIsNone bool
+	// AppConnection is the ToolConnection the server is: a call of a tool
+	// that names an MCP App (_meta.ui.resourceUri) keeps an AppReceipt
+	// naming it (mcpapp.go). Empty keeps none.
+	AppConnection string
 }
 
 // WorkspaceMCPEndpoint is the URL of an add-on's workspace mcp resource,
@@ -76,6 +102,9 @@ func ConnectionMCP(w Workspace, connection string, httpClient *http.Client) Sour
 			Endpoint:   conn.Spec.URL,
 			Token:      func(context.Context) (string, error) { return credential, nil },
 			HTTPClient: httpClient,
+			// A call of a tool with an MCP App keeps which app; the agents
+			// add-on reads it again when someone opens the view.
+			AppConnection: connection,
 		}.Open(ctx, turn)
 	})
 }
@@ -83,10 +112,12 @@ func ConnectionMCP(w Workspace, connection string, httpClient *http.Client) Sour
 // Open connects, lists the server's tools, and keeps the session for the
 // turn; Close ends it. The server's instructions become the set's.
 func (m MCP) Open(ctx context.Context, _ TurnInfo) (Set, error) {
-	httpClient := m.HTTPClient
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 60 * time.Second}
+	httpClient := &http.Client{}
+	if m.HTTPClient != nil {
+		copied := *m.HTTPClient
+		httpClient = &copied
 	}
+	httpClient.Timeout = 0
 	if m.Token != nil {
 		token, err := m.Token(ctx)
 		if err != nil {
@@ -106,7 +137,11 @@ func (m MCP) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 		httpClient = &watched
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "railgrid-assistant", Version: "v1"}, nil)
-	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+	// The session outlives openCtx: the SDK detaches its connection from the
+	// context it connects with.
+	openCtx, cancel := context.WithTimeout(ctx, mcpOpenTimeout)
+	defer cancel()
+	session, err := client.Connect(openCtx, &mcp.StreamableClientTransport{
 		Endpoint: m.Endpoint, HTTPClient: httpClient, DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
@@ -115,7 +150,7 @@ func (m MCP) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 		}
 		return Set{}, fmt.Errorf("connecting to MCP server %s: %w", m.Prefix, err)
 	}
-	listed, err := session.ListTools(ctx, &mcp.ListToolsParams{})
+	listed, err := session.ListTools(openCtx, &mcp.ListToolsParams{})
 	if err != nil {
 		_ = session.Close()
 		return Set{}, fmt.Errorf("listing the tools of MCP server %s: %w", m.Prefix, err)
@@ -127,13 +162,18 @@ func (m MCP) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 	}
 	for _, t := range listed.Tools {
 		name := t.Name
+		// The MCP App the tool names, kept on each call's receipt.
+		var app func(result string) *AppReceipt
+		if uri, ok := MCPAppResourceURI(t.Meta); ok && m.AppConnection != "" {
+			app = func(result string) *AppReceipt { return appReceipt(m.AppConnection, uri, result) }
+		}
 		tool := Tool{
 			Name:        clipName(prefix + "__" + sanitize(name)),
 			Description: clip(t.Description, 1000),
 			Effect:      assistant.ToolWrite,
 			Approval:    ApprovalOnRequest,
 			Exec: func(ctx context.Context, args json.RawMessage) (string, error) {
-				return callMCP(ctx, session, name, args)
+				return callMCP(ctx, session, name, args, m.callTimeout, app)
 			},
 		}
 		if t.Annotations != nil && t.Annotations.ReadOnlyHint {
@@ -149,13 +189,31 @@ func (m MCP) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 	return set, nil
 }
 
-func callMCP(ctx context.Context, session *mcp.ClientSession, name string, raw json.RawMessage) (string, error) {
+// callTimeout is the deadline of one call: CallTimeout's, or the default,
+// capped.
+func (m MCP) callTimeout(tool string, args map[string]any) time.Duration {
+	timeout := DefaultMCPCallTimeout
+	if m.CallTimeout != nil {
+		if asked := m.CallTimeout(tool, args); asked > 0 {
+			timeout = asked
+		}
+	}
+	return min(timeout, MaxMCPCallTimeout)
+}
+
+func callMCP(ctx context.Context, session *mcp.ClientSession, name string, raw json.RawMessage, timeout func(string, map[string]any) time.Duration, app func(string) *AppReceipt) (string, error) {
 	args, err := objectArgs(raw)
 	if err != nil {
 		return "", err
 	}
+	// ctx carries the turn's deadline; the call's own can only be sooner.
+	ctx, cancel := context.WithTimeout(ctx, timeout(name, args))
+	defer cancel()
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "", fmt.Errorf("the tool %s did not answer before its deadline: %w", name, err)
+		}
 		return "", err
 	}
 	var b strings.Builder
@@ -172,6 +230,22 @@ func callMCP(ctx context.Context, session *mcp.ClientSession, name string, raw j
 	if len(text) > mcpResultMax {
 		return "", fmt.Errorf("the tool returned %d bytes, more than the %d a result may have; nothing was passed on. It has run, so do not repeat a call that changes something; narrow a read instead", len(text), mcpResultMax)
 	}
+	// The tool's MCP App, with the digest of the result as the model gets
+	// it before anything is added to it.
+	var receipt Receipt
+	if app != nil {
+		receipt.App = app(text)
+	}
+	// The objects the call read: recorded on its tool item for the reader,
+	// and listed for the model so a reply can cite them. Sources a result
+	// carries malformed or too many of are left out, never the result.
+	if sources, err := mcpsources.FromMeta(result.Meta); err == nil && len(sources) > 0 {
+		receipt.Sources = sources
+		if guidance := mcpsources.CitationGuidance("Workspace objects this call read:", sources); guidance != "" {
+			text += "\n\n" + guidance
+		}
+	}
+	Record(ctx, receipt)
 	return text, nil
 }
 

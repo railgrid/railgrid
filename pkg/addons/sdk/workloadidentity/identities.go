@@ -168,6 +168,18 @@ func (i *Identities) CanUse(ctx context.Context, cluster string, owner client.Ob
 	})
 }
 
+// Allowed reports whether the owner's identity may do attrs in the workspace
+// cluster: a SubjectAccessReview for its ServiceAccount, remembered like
+// CanUse's. It is how an add-on asks whether an owner may do something it
+// is about to do on the owner's behalf, as itself.
+func (i *Identities) Allowed(ctx context.Context, cluster string, owner client.Object, attrs authorizationv1.ResourceAttributes) (bool, error) {
+	_, account, err := i.account(ctx, cluster, owner)
+	if err != nil {
+		return false, err
+	}
+	return i.reviewer.Allowed(ctx, cluster, subject(cluster, account), attrs)
+}
+
 // Permissions says what of grants the owner's identity does not have yet,
 // "" when it has all of it: the role and binding the reconciler keeps
 // (Options.Uses) written as Rules(grants), read through c, and kcp answering

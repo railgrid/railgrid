@@ -1,7 +1,7 @@
-<!-- The edges of the workspace, of both kinds. -->
+<!-- The edges of the workspace, of every kind. -->
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ArrowRight, Boxes, Plus, RefreshCw, Server } from 'lucide-vue-next'
+import { ArrowRight, Plus, RefreshCw, Server } from 'lucide-vue-next'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import FirstRunGuide from '@portal/portalkit/FirstRunGuide.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
@@ -11,14 +11,14 @@ import ResourceTableDeleteButton from '@portal/portalkit/ResourceTableDeleteButt
 import ResourceTimestamp from '@portal/portalkit/ResourceTimestamp.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { toast } from '@portal/portalkit/toast'
-import { deleteEdge, listEdges } from './api'
+import { deleteEdge, edgeWatch, listEdges } from './api'
 import { follow, href } from './links'
 import { edgePath } from './routes'
-import { EDGE_DELETE_MESSAGE, KINDS, type Edge, type EdgesContext } from './types'
+import { EDGE_DELETE_MESSAGE, KINDS, KIND_ICONS, type Edge, type EdgesContext } from './types'
 import { usePolled } from './useEdges'
 
 const props = defineProps<{ ctx: EdgesContext }>()
-const edges = usePolled(() => listEdges(props.ctx), list => list.every(edge => edge.connected && !edge.deleting))
+const edges = usePolled(() => listEdges(props.ctx), list => list.every(edge => edge.connected && !edge.deleting), () => edgeWatch(props.ctx))
 
 const columns = [
   { key: 'name', label: 'Name', primary: true },
@@ -82,7 +82,7 @@ function edgeHref(row: Record<string, unknown>): string {
     <header class="edges-header">
       <div>
         <h1 tabindex="-1">Edges</h1>
-        <p>Kubernetes clusters and Linux hosts connected to this workspace.</p>
+        <p>Kubernetes clusters, Linux hosts and Macs connected to this workspace.</p>
       </div>
       <div v-if="(edges.loaded.value || edges.error.value) && !firstRun" class="header-actions">
         <button
@@ -120,7 +120,7 @@ function edgeHref(row: Record<string, unknown>): string {
     <FirstRunGuide
       v-if="firstRun"
       title="Connect your first edge"
-      description="Connect a Kubernetes cluster or a Linux host. The Railgrid agent dials out, so the target needs no inbound firewall rule, VPN, or public IP."
+      description="Connect a Kubernetes cluster, a Linux host or a Mac. The Railgrid agent dials out, so the target needs no inbound firewall rule, VPN, or public IP."
       primary-label="Connect edge"
       :steps="[]"
     >
@@ -160,7 +160,7 @@ function edgeHref(row: Record<string, unknown>): string {
         <a class="k-btn k-btn--ghost k-table-resource-link" :href="edgeHref(row)" @click.stop="follow(ctx, edgePath((row as unknown as Edge).kind, String(value)), $event)">{{ value }}</a>
       </template>
       <template #typeLabel="{ value, row }">
-        <span class="k-badge k-badge--muted k-badge--label"><component :is="row.kind === 'server' ? Server : Boxes" :size="12" aria-hidden="true" />{{ value }}</span>
+        <span class="k-badge k-badge--muted k-badge--label"><component :is="KIND_ICONS[(row as unknown as Edge).kind]" :size="12" aria-hidden="true" />{{ value }}</span>
       </template>
       <template #status="{ value }"><StatusBadge :status="String(value)" /></template>
       <template #agentVersion="{ value }"><span class="mono muted">{{ value }}</span></template>

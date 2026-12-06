@@ -52,6 +52,7 @@ import (
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	tenancyclientset "github.com/railgrid/railgrid/pkg/client/clientset/versioned"
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/util/identity"
 )
 
 const (
@@ -145,6 +146,7 @@ func run(m *testing.M) int {
 	for _, token := range tokens {
 		args = append(args, "--static-auth-token="+token)
 	}
+	args = append(args, "--static-auth-token="+managerToken, "--management-users="+identity.NewStaticToken(managerToken).RBACIdentity)
 	cmd := exec.Command(binary, args...)
 	cmd.Dir = dir
 	cmd.Stdout, cmd.Stderr = logFile, logFile

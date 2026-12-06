@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -109,6 +110,11 @@ type fakeRuntime struct {
 
 	gotTokenNamespace string
 	gotTokenName      string
+
+	secrets map[string]*corev1.Secret
+	putErr  error
+	puts    int
+	deletes int
 }
 
 type activityRuntime struct {
@@ -131,6 +137,26 @@ func (f *fakeRuntime) ControlToken(_ context.Context, namespace, name string) (s
 	return f.token, nil
 }
 func (f *fakeRuntime) RecordActivity(context.Context, *unstructured.Unstructured) error { return nil }
+
+// PutSecret and DeleteSecret keep the runtime cluster's Secrets in a map, by
+// namespace/name. putErr, when set, fails every write.
+func (f *fakeRuntime) PutSecret(_ context.Context, secret *corev1.Secret) error {
+	if f.putErr != nil {
+		return f.putErr
+	}
+	if f.secrets == nil {
+		f.secrets = map[string]*corev1.Secret{}
+	}
+	f.secrets[secret.Namespace+"/"+secret.Name] = secret.DeepCopy()
+	f.puts++
+	return nil
+}
+
+func (f *fakeRuntime) DeleteSecret(_ context.Context, namespace, name string) error {
+	delete(f.secrets, namespace+"/"+name)
+	f.deletes++
+	return nil
+}
 
 func newTestHandler(t *testing.T, callers *fakeCallers, rt Runtime, options ...serverOption) *Server {
 	t.Helper()

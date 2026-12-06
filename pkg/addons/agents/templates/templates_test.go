@@ -206,12 +206,21 @@ func TestInstantiateInputErrors(t *testing.T) {
 	}
 
 	reviewer, _ := Lookup("code-reviewer")
-	for _, edge := range []string{"box", "KubernetesCluster/prod", "MacOSServer/mini", "/x", "LinuxServer/"} {
+	for _, edge := range []string{"box", "KubernetesCluster/prod", "/x", "LinuxServer/", "MacOSServer/"} {
 		_, err := Instantiate(reviewer, Inputs{Name: "r", Parameters: map[string]string{"repositories": "a/b"},
 			Wiring: map[string]string{"edge": edge, "harnessModel": "c", "githubConnection": "g"}})
 		if err == nil {
 			t.Errorf("edge %q accepted", edge)
 		}
+	}
+	// A harness runs on a Mac as well.
+	result, err := Instantiate(reviewer, Inputs{Name: "r", Parameters: map[string]string{"repositories": "a/b"},
+		Wiring: map[string]string{"edge": "MacOSServer/mini", "harnessModel": "c", "githubConnection": "g"}})
+	if err != nil {
+		t.Fatalf("a Mac's edge refused: %v", err)
+	}
+	if ref := result.Agent.Spec.Runtime.Harness.EdgeRef; ref.Kind != "MacOSServer" || ref.Name != "mini" {
+		t.Errorf("a Mac's edge wired as %+v", ref)
 	}
 }
 

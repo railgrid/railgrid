@@ -158,6 +158,67 @@ type AddonUI struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
 	Version string `json:"version"`
+
+	// ResourceRoutes say which of the add-on's pages shows one object of a
+	// resource, so the portal can link an object an assistant names in a
+	// reply (a resource citation) to the page that shows it.
+	//
+	// +optional
+	// +listType=map
+	// +listMapKey=resource
+	// +kubebuilder:validation:MaxItems=32
+	ResourceRoutes []AddonResourceRoute `json:"resourceRoutes,omitempty"`
+
+	// Pages are the add-on's sections: the pages a person goes to by name
+	// (its models, its repositories). The portal's navigation lists them
+	// below the add-on, in this order. Unset, the navigation shows the
+	// add-on alone, which opens its first page.
+	//
+	// +optional
+	// +listType=map
+	// +listMapKey=path
+	// +kubebuilder:validation:MaxItems=12
+	Pages []AddonPage `json:"pages,omitempty"`
+}
+
+// AddonPage is one section of an add-on's pages, as the portal's navigation
+// names it.
+type AddonPage struct {
+	// DisplayName is the section's name in the navigation.
+	//
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=40
+	DisplayName string `json:"displayName"`
+	// Path is the section's page below the add-on's own: "models". Every
+	// page whose path starts with it belongs to the section.
+	//
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_~-][A-Za-z0-9._~-]*(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*$`
+	Path string `json:"path"`
+}
+
+// AddonResourceRoute is the page of one cluster-scoped resource of the
+// export, in the UI's Group and Version.
+type AddonResourceRoute struct {
+	// Resource is the resource's plural name, as in its URL.
+	//
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Resource string `json:"resource"`
+	// PathTemplate is the page below the add-on's own, with {name} standing
+	// for the object's name: "agents/{name}/config". Unset, it is
+	// "<resource>/{name}".
+	//
+	// +optional
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_~{}-][A-Za-z0-9._~{}-]*(/[A-Za-z0-9_~{}-][A-Za-z0-9._~{}-]*)*$`
+	// +kubebuilder:validation:XValidation:rule="self.contains('{name}')",message="pathTemplate must contain {name}"
+	PathTemplate string `json:"pathTemplate,omitempty"`
 }
 
 // AddonExport names an APIExport in the Addon's own workspace.

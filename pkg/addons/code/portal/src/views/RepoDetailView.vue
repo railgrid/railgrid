@@ -4,7 +4,8 @@ import { createResourcePageReader } from '@portal/portalkit/refresh'
 import { addonHref } from '../links'
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { AlertTriangle, ArrowLeftRight, ExternalLink, Eye, GitBranch, Github, Package as PackageIcon, PackageOpen, Plug, RefreshCw, User, Users, X } from 'lucide-vue-next'
-import { api } from '../api'
+import { api, watchSource } from '../api'
+import { createWatchedRefreshTimer } from '@portal/portalkit/watchRefresh'
 import { repositoryDeletionPresentation } from '../repositoryDeletion'
 import type { Collaborator, Connection, DeployKey, ErrorResponse, Package, RepositoryDetail } from '../types'
 import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
@@ -24,7 +25,6 @@ import { isCompleteFirstCursorPage, type ResourceTableChange } from '@portal/por
 import {
   FAST_REFRESH_MS,
   STABLE_REFRESH_MS,
-  createAdaptiveRefreshTimer,
   createLatestRefreshController,
   createOperationLocks,
   operationKey,
@@ -382,7 +382,7 @@ function togglePackages() {
   if (packagesExpanded.value) loadPackages()
 }
 
-const poller = createAdaptiveRefreshTimer(() => loadAllMode('background'), () => {
+const poller = createWatchedRefreshTimer(() => loadAllMode('background'), () => {
   if (!repoLoaded.value || !connectionsLoaded.value || repoError.value || connectionsError.value) return FAST_REFRESH_MS
   const repositoryPending = repositoryStatus.value === 'pending' || repositoryStatus.value === 'Deleting'
   const connectionPending = connections.value.some(connection => (
@@ -399,7 +399,7 @@ const poller = createAdaptiveRefreshTimer(() => loadAllMode('background'), () =>
     !packagesLoaded.value || !!packagesError.value || packageRows.value.some(row => row.status === 'pending' || row.status === 'Deleting')
   )
   return repositoryPending || connectionPending || accessPending || packagesPending ? FAST_REFRESH_MS : STABLE_REFRESH_MS
-})
+}, () => watchSource(['Repository', 'Connection', 'DeployKey', 'Collaborator', 'Package']), { failed: () => !!repoError.value || !!connectionsError.value || !!keysError.value || !!collabsError.value || !!packagesError.value })
 
 function clearDeleteError(target: { value: Record<string, string> }, name: string) {
   const next = { ...target.value }

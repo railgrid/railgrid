@@ -17,6 +17,8 @@ vi.mock('./api', () => ({
     deleteInstance: vi.fn(),
   },
   isContextChangedError: vi.fn(() => false),
+  // No workspace to watch: the pages fall back to their timer.
+  watchSource: vi.fn(() => null),
 }))
 
 vi.mock('@portal/portalkit/confirm', () => ({

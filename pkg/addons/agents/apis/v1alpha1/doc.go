@@ -31,5 +31,6 @@ limitations under the License.
 //	Channel    a chat an Agent talks on: telegram, slack, discord or email
 //
 // The models, skills and tool connections an Agent names are the ai add-on's
-// (ai.railgrid.ai), and a harness agent's machine is an edges LinuxServer.
+// (ai.railgrid.ai), and a harness agent's machine is an edges LinuxServer or
+// MacOSServer.
 package v1alpha1

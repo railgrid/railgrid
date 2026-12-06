@@ -37,10 +37,10 @@ import (
 )
 
 // harnessPlan is a turn of a Harness agent: it runs on the coding harness of
-// the agent's LinuxServer, logged in with the agent's Model (a claude-code or
-// codex credential), and reaches the edge as the Agent: with a token of its
-// ServiceAccount, which needs get on the LinuxServer and get, create and
-// update on linuxservers/harness. The harness owns its tools, so the plan
+// the agent's server, a LinuxServer or a MacOSServer, logged in with the
+// agent's Model (a claude-code or codex credential), and reaches the edge as
+// the Agent: with a token of its ServiceAccount, which needs get on the edge
+// and get, create and update on its harness verb. The harness owns its tools, so the plan
 // offers none and gates none: what it may do is decided on the runner, and
 // its permission prompts park the turn as approvals.
 func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnPlan, turn assistant.Turn) (assistantengine.Plan, error) {
@@ -49,6 +49,7 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 		return assistantengine.Plan{}, ErrHarnessUnavailable
 	}
 	model, effort := tp.Model, h.ReasoningEffort
+	var repositoryRun *agentsv1alpha1.Run
 	if name, ok := RunOf(turn); ok {
 		var run agentsv1alpha1.Run
 		err := tp.Workspace.Get(ctx, types.NamespacedName{Name: name}, &run)
@@ -56,17 +57,20 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 		case apierrors.IsNotFound(err):
 		case err != nil:
 			return assistantengine.Plan{}, fmt.Errorf("reading run %s: %w", name, err)
-		case run.Spec.Repository != nil:
-			return assistantengine.Plan{}, errors.New("a repository run of a Harness agent does not run in this add-on yet")
-		case run.Spec.HarnessSettings != nil:
-			if m := run.Spec.HarnessSettings.Model; m != "" && m != model {
-				if err := ws.Use(ctx, tools.Models, m); err != nil {
-					return assistantengine.Plan{}, err
-				}
-				model = m
+		default:
+			if run.Spec.Repository != nil {
+				repositoryRun = &run
 			}
-			if e := run.Spec.HarnessSettings.ReasoningEffort; e != "" {
-				effort = e
+			if s := run.Spec.HarnessSettings; s != nil {
+				if m := s.Model; m != "" && m != model {
+					if err := ws.Use(ctx, tools.Models, m); err != nil {
+						return assistantengine.Plan{}, err
+					}
+					model = m
+				}
+				if e := s.ReasoningEffort; e != "" {
+					effort = e
+				}
 			}
 		}
 	}
@@ -77,7 +81,7 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	cluster := ws.Cluster
 	config := harness.Config{
 		REST:            a.addons.workspace(cluster, token),
-		Edge:            client.EdgeRef{Cluster: cluster, Edge: h.EdgeRef.Name},
+		Edge:            client.EdgeRef{Cluster: cluster, Kind: h.EdgeRef.Kind, Edge: h.EdgeRef.Name},
 		ReasoningEffort: effort,
 		Workspace:       harness.Workspace(h.Workspace),
 	}
@@ -87,6 +91,20 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 			return assistantengine.Plan{}, err
 		}
 		config.Environment = []runner.EnvironmentVariable{{Name: "GH_TOKEN", Value: credential}, {Name: "GITHUB_TOKEN", Value: credential}}
+	}
+	// Self-configuration reaches a harness over MCP (harness_selfconfig.go).
+	config.MCPServers = append(config.MCPServers, a.harnessSelfMCP(tp, cluster, turn, token)...)
+	if repositoryRun != nil {
+		// A repository attempt: a fresh clone of the approved commit, with a
+		// clone token minted as the Agent for this dispatch alone.
+		if a.hooks.Repositories == nil {
+			return assistantengine.Plan{}, errors.New("this add-on runs without repository runs")
+		}
+		repo, err := a.hooks.Repositories.Prepare(ctx, config.REST, repositoryRun)
+		if err != nil {
+			return assistantengine.Plan{}, fmt.Errorf("preparing repository run %s: %w", repositoryRun.Name, err)
+		}
+		config.Repository = repo
 	}
 	return assistantengine.Plan{
 		Runtime: harness.Name,

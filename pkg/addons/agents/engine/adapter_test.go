@@ -239,6 +239,8 @@ type fixture struct {
 	telegram *telegram
 	// harnessConfigs are what the harness runtime was given.
 	harnessConfigs chan harness.Config
+	// hooks are the adapter's, for a test to give it more.
+	hooks *engine.Hooks
 }
 
 // openStores are the add-on's store and the assistant store a test runs on;
@@ -352,7 +354,7 @@ func newFixture(t *testing.T, a *agentsv1alpha1.Agent) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(adapter.Close)
-	f.adapter = adapter
+	f.adapter, f.hooks = adapter, hooks
 	f.runs = &runcontroller.Reconciler{Manager: fakes.Manager{C: f.client}, Store: f.own, Turns: f.turns, Engine: adapter}
 
 	server := agentsvw.New(agentsvw.Options{Clusters: fakes.Manager{C: f.client}, Store: f.own, Turns: f.turns, Engine: adapter})

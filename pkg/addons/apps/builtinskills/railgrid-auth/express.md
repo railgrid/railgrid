@@ -41,7 +41,10 @@ audience is `<ProjectUID>/<environment>`; the instance UID must match the
 signed `railgrid_instance_uid` claim exactly.
 
 Only the signed `X-Railgrid-App-Identity` header is an identity source. The
-hub proxy strips inbound copies before adding its own assertion. Missing or
+access gate in front of the app strips inbound copies before adding its own
+assertion, and only on requests under `/api`. The SDK checks the assertion
+against the keys published at `${RAILGRID_AUTH_ISSUER}/jwks`, so the API
+component must reach the platform's address. Missing or
 invalid identity produces a structured `401`; a failed key lookup with no
 usable cache produces `503`. Unsafe methods require the exact configured
 `Origin` and receive `403` otherwise.
@@ -55,5 +58,6 @@ Use `get_project_authentication` to confirm `enabled` for the project and
 preview URL so requests pass through the access gate. Check that `/api/me`
 returns 401 without an app session, returns the user's ID after sign-in, and
 returns 401 again after logout. Keep preview access requirements in place
-during these checks. If the browser needs the user to complete sign-in, report
+during these checks. Signing in to the preview needs a workspace member's
+account; someone the preview was shared with can open it but not sign in. If the browser needs the user to complete sign-in, report
 which checks are pending.

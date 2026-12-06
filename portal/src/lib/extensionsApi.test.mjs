@@ -58,6 +58,7 @@ test('an Addon becomes a catalog row', () => {
   }), {
     name: 'addon-1', displayName: 'Widgets', description: 'As a service', logo: png,
     docsURL: 'https://docs.example.dev', exportName: 'widgets', bound: true, hasUI: false, requires: [],
+    api: { group: '', version: '' }, resourceRoutes: [], pages: [],
   })
   // The add-ons it requires are named in the row.
   assert.deepEqual(api.addonRow({ metadata: { name: 'agents' }, spec: { requires: [{ name: 'ai' }, { name: 'edges' }, {}] } }).requires, ['ai', 'edges'])
@@ -68,6 +69,21 @@ test('an Addon becomes a catalog row', () => {
   assert.equal(api.addonRow({ metadata: { name: 'edges' }, spec: { ui: { group: 'edges.railgrid.ai', version: 'v1alpha1' } } }).hasUI, true)
   assert.equal(api.addonRow({ metadata: { name: 'edges' }, spec: { ui: { group: 'edges.railgrid.ai' } } }).hasUI, false)
   assert.equal(api.addonRow({ metadata: { name: 'edges' }, spec: { ui: {} } }).hasUI, false)
+  // Its resource routes say which of its pages shows one object.
+  const routed = api.addonRow({ metadata: { name: 'agents' }, spec: { ui: {
+    group: 'agents.ai.railgrid.ai', version: 'v1alpha1',
+    resourceRoutes: [{ resource: 'agents', pathTemplate: 'agents/{name}/chat' }, { resource: 'runs' }, { pathTemplate: 'x/{name}' }],
+  } } })
+  assert.deepEqual(routed.api, { group: 'agents.ai.railgrid.ai', version: 'v1alpha1' })
+  assert.deepEqual(routed.resourceRoutes, [{ resource: 'agents', pathTemplate: 'agents/{name}/chat' }, { resource: 'runs', pathTemplate: '' }])
+  // Its pages are the sections the navigation lists; one that could leave
+  // the add-on's page, or has no name, is left out.
+  const paged = api.addonRow({ metadata: { name: 'ai' }, spec: { ui: { group: 'ai.railgrid.ai', version: 'v1alpha1', pages: [
+    { displayName: 'Models', path: 'models' }, { displayName: ' Tools ', path: 'tools/all' },
+    { displayName: 'Up', path: '../settings' }, { displayName: 'Root', path: '/models' }, { displayName: 'Query', path: 'models?x=1' },
+    { displayName: '', path: 'skills' }, { path: 'skills' }, { displayName: 'None' },
+  ] } } })
+  assert.deepEqual(paged.pages, [{ displayName: 'Models', path: 'models' }, { displayName: 'Tools', path: 'tools/all' }])
 })
 
 test('only an inline image is rendered as a logo, and only https as a link', () => {

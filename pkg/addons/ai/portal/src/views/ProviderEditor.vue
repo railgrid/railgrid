@@ -24,7 +24,7 @@ const props = defineProps<{ family: ProviderFamily }>()
 const emit = defineEmits<{ cancel: []; saved: [name: string, continueToModel: boolean] }>()
 
 const NAME = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/
-const existing = useRead(() => api.listProviders())
+const existing = useRead(() => api.listProviders(), undefined, ['modelproviders'])
 const presets = computed(() => PROVIDER_PRESETS.filter(item => item.family === props.family))
 const preset = ref(presets.value[0].id)
 const current = computed(() => providerPreset(preset.value))

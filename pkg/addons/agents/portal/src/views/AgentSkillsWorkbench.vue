@@ -16,7 +16,7 @@ import { ensureAgentUIStyles } from '@portal/agentkit/styles'
 import { toast } from '@portal/portalkit/toast'
 import { computed, nextTick, ref, watch } from 'vue'
 import { ArrowLeft, Loader2, Search, TriangleAlert, X } from 'lucide-vue-next'
-import { aiPageHref, type ApiClient } from '../api'
+import { aiPageHref, followAddonLink, type ApiClient } from '../api'
 import ConfigSaveFeedback, { type ConfigSaveStatus } from '../components/ConfigSaveFeedback.vue'
 import { mutate } from '../mutate'
 import type { AppStore } from '../store'
@@ -199,7 +199,7 @@ watch([() => props.name, () => props.api], () => {
 
 <template>
   <AIWorkbenchPane title="Skills" description="Choose which skills this agent can load.">
-    <template #actions><a class="k-btn k-btn--ghost" :href="aiPageHref(api.ctx, 'skills')">Open library</a></template>
+    <template #actions><a class="k-btn k-btn--ghost" :href="aiPageHref(api.ctx, 'skills')" @click="followAddonLink(api.ctx, 'ai', 'skills', $event)">Open library</a></template>
 
     <div v-if="selected" ref="detailHeading" tabindex="-1" class="agents-skill-detail" role="region" aria-label="Skill details">
       <button type="button" class="k-btn k-btn--ghost k-back-action" @click="closeSkill"><ArrowLeft :size="14" aria-hidden="true" /> Skills</button>

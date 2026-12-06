@@ -107,7 +107,8 @@ func Text(raw json.RawMessage) string {
 	}
 	var object map[string]any
 	if json.Unmarshal(raw, &object) == nil {
-		for _, key := range []string{"text", "output", "message"} {
+		// "final" is a repository attempt's (harness.Result).
+		for _, key := range []string{"text", "output", "message", "final"} {
 			if v, ok := object[key].(string); ok && v != "" {
 				return v
 			}

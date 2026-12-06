@@ -200,6 +200,20 @@ func (c *Controller) deleteBridgedSecret(ctx context.Context, tenant, srcNamespa
 	return nil
 }
 
+// deleteActionsCredential removes the token the actions-credential verb kept
+// beside the instance's workload. The runtime namespace is shared by the
+// tenant namespace's instances, so the Secret does not go with the runtime
+// object. NotFound is success.
+func (c *Controller) deleteActionsCredential(ctx context.Context, tenant, srcNamespace, name string) error {
+	ns := kro.RuntimeNamespace(tenant, srcNamespace)
+	err := c.cfg.Runtime.Resource(secretGVR).Namespace(ns).
+		Delete(ctx, kro.ActionsCredentialSecretName(name), metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	return nil
+}
+
 // bridgeRegistryPullSecret reads the Secret spec.imagePullSecretRef names,
 // bridges it into the runtime per-tenant namespace and attaches it to that
 // namespace's default ServiceAccount — so every pod there can pull the

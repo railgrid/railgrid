@@ -4,6 +4,8 @@
 // nothing else of the host's.
 
 import type { AddonFetch } from './addonFetch'
+import type { AddonResourceRoutes } from './addonResourceRoutes'
+import type { AddonOverlay } from './overlayContext'
 
 export interface AddonContext {
   // addon is the add-on's name, as the workspace bound it.
@@ -36,4 +38,38 @@ export interface AddonContext {
   // pointed there, so it signs in the same way. It rejects with what went
   // wrong.
   downloadKubeconfig: (target: { path: string; name: string }) => Promise<void>
+  // hrefFor is the address of another page in the same workspace, for a real
+  // <a href> (middle-click, copy the link): an add-on's page, or one of the
+  // console's own. An add-on the workspace has not bound gives the add-on
+  // catalog, which says so. null for a target the console refuses
+  // (addonNavigation.ts). Optional: a host before it has neither this nor
+  // navigateTo; @portal/addons/addonLinks.ts falls back to basePath.
+  hrefFor?: (target: AddonTarget) => string | null
+  // navigateTo goes there through the console's router, without reloading
+  // the document. It returns false when it refused the target or the context
+  // has ended.
+  navigateTo?: (target: AddonTarget, options?: { replace?: boolean }) => boolean
+  // resourceRoutes is the workspace's add-ons with pages and which of their
+  // pages shows one object of a resource (addonResourceRoutes.ts): where a
+  // resource citation in an assistant's reply links. It reads the catalog
+  // the console holds now. Optional: an older host has none, and citations
+  // render as plain names.
+  resourceRoutes?: () => readonly AddonResourceRoutes[]
+  // takeChatHandoff takes, once, a message another console surface (the
+  // workspace home's Agents composer) left for this agent's chat, to send in
+  // a new chat (chatHandoff.ts). Optional, and only the agents add-on's.
+  takeChatHandoff?: (agent: string) => string | undefined
+  // overlay is set when the element is mounted as the console's Agents
+  // overlay over another page rather than as the add-on's own page
+  // (overlayContext.ts). Optional, and only the agents add-on's.
+  overlay?: AddonOverlay
 }
+
+// ConsolePage is a console page an add-on may link to: the workspace's home
+// (its add-on catalog) and its MCP page.
+export type ConsolePage = 'home' | 'mcp'
+
+// AddonTarget is a page in the workspace the add-on's page is open in. path
+// is below the add-on's page ("models", "agents/a1/config?tab=x"), with no
+// dot or empty segments.
+export type AddonTarget = { addon: string; path?: string } | { console: ConsolePage }

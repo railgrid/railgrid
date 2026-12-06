@@ -22,3 +22,17 @@ spec:
   ui:
     group: code.railgrid.ai
     version: v1alpha1
+    # Where its pages show one object of a resource of this API: an
+    # object an assistant cites in a reply links there. A route without a
+    # pathTemplate is <resource>/{name}.
+    resourceRoutes:
+    - resource: repositories
+    - resource: connections
+    # Its sections, listed below the add-on in the console's navigation.
+    pages:
+    - displayName: Connections
+      path: connections
+    - displayName: Repositories
+      path: repositories
+    - displayName: Packages
+      path: packages

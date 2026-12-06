@@ -26,6 +26,7 @@ import (
 	"sync"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
@@ -94,6 +95,10 @@ func (r *persistentTestRuntime) ControlToken(context.Context, string, string) (s
 	return "control-token", nil
 }
 func (r *persistentTestRuntime) RecordActivity(context.Context, *unstructured.Unstructured) error {
+	return nil
+}
+func (r *persistentTestRuntime) PutSecret(context.Context, *corev1.Secret) error { return nil }
+func (r *persistentTestRuntime) DeleteSecret(context.Context, string, string) error {
 	return nil
 }
 

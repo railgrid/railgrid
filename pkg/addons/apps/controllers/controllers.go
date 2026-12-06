@@ -73,6 +73,12 @@ type Options struct {
 	// Conversations purges a deleted project's assistant conversations and
 	// attachments (project.Reconciler.Conversations).
 	Conversations func(ctx context.Context, cluster, name, uid string) error
+	// ActionsExternalURL is where a project's application reaches kcp to
+	// call its approved actions (RAILGRID_ACTIONS_EXTERNAL_URL).
+	ActionsExternalURL string
+	// ActionsCABundle is the PEM bundle the application trusts kcp's
+	// certificate with there (integrations.CABundle).
+	ActionsCABundle string
 }
 
 // Start runs the reconcilers under leader election, until ctx ends. The
@@ -121,7 +127,11 @@ func run(ctx context.Context, config *rest.Config, ready *vwhealth.Readiness, op
 		return fmt.Errorf("creating the controller manager: %w", err)
 	}
 	for name, setup := range map[string]func(mcmanager.Manager) error{
-		"project":   (&project.Reconciler{Files: opts.Files, Store: opts.Store, Conversations: opts.Conversations}).SetupWithManager,
+		"project": (&project.Reconciler{
+			Files: opts.Files, Store: opts.Store, Conversations: opts.Conversations,
+			Tokens: workloadidentity.NewIdentities(mgr, ProjectIdentityPrefix), ActionsExternalURL: opts.ActionsExternalURL,
+			ActionsCABundle: opts.ActionsCABundle,
+		}).SetupWithManager,
 		"studio":    (&studio.Reconciler{}).SetupWithManager,
 		"readiness": (&Readiness{Permissions: workloadidentity.NewIdentities(mgr, ProjectIdentityPrefix)}).SetupWithManager,
 		"workloadidentity": func(mgr mcmanager.Manager) error {

@@ -1,6 +1,6 @@
 // The Publishing tab's reading of promotion status, v1's (promotionState.ts,
-// useProductionSettings.ts) without its publishing half: v2 serves no
-// `publishing` verbs, so there is no access step to wait on and no Share.
+// useProductionSettings.ts) without its access step: who can open production
+// is the Share dialog's (ProjectShare.vue), set apart from the deployment.
 
 import { releasePipelineView, type ReleasePipelineOptions, type ReleasePipelineView } from './promotionState'
 import type { ProjectPromotionReadiness } from './types'

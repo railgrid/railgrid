@@ -55,7 +55,7 @@ func main() {
 	case "serve":
 		err = runServe(ctx)
 	default:
-		err = fmt.Errorf("unknown subcommand\nusage: ai init --url URL [--write-kubeconfig FILE] | ai serve")
+		err = fmt.Errorf("unknown subcommand\nusage: ai init --url URL [--write-kubeconfig FILE] [--write-kubeconfig-secret [NAMESPACE/]NAME] | ai serve")
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", command, err)

@@ -105,12 +105,24 @@ func runServe(ctx context.Context) error {
 	// project's conversations go with it.
 	ready := &vwhealth.Readiness{}
 	ready.Attach("workspaces", clusters)
+	actionsURL, actionsCA, err := actionsAddress(config)
+	if err != nil {
+		return err
+	}
 	controllers.Start(ctx, config, ready, controllers.Options{
 		Files: files, Store: appsStore, Conversations: appsassistant.PurgeProject(turns, uploads),
+		ActionsExternalURL: actionsURL, ActionsCABundle: actionsCA,
 	})
 
 	// The project assistant, on every replica: any of them runs the turns
 	// whose lease it holds, and recovers the ones whose worker died.
+	// A project's integrations with other add-ons' objects: its verbs and
+	// the assistant's tools, as the Project through kcp.
+	projectIntegrations, err := newIntegrations(clusters, config)
+	if err != nil {
+		return err
+	}
+
 	projectAssistant, err := appsassistant.New(appsassistant.Options{
 		Store:       turns,
 		Attachments: uploads,
@@ -119,6 +131,8 @@ func runServe(ctx context.Context) error {
 		Files:       files,
 		// The other add-ons' tools, reached through kcp as the Project.
 		KCP: config,
+		// The project's integrations and their approved actions.
+		Sources: []appsassistant.Source{projectIntegrations.AssistantSource()},
 	})
 	if err != nil {
 		return err
@@ -147,9 +161,13 @@ func runServe(ctx context.Context) error {
 				// What the verbs leave running stops with the server.
 				Context:   ctx,
 				Assistant: projectAssistant,
-				// A project card's thumbnail is taken by the Studio's browser.
-				// A private preview is not: there is no sign-in handoff yet.
-				CaptureThumbnail: preview.CaptureThumbnail(preview.ThumbnailOptions{Preview: projectAssistant.ThumbnailPreview}),
+				// A project card's thumbnail is taken by the Studio's browser,
+				// signed in to a private preview through a one-use handoff.
+				CaptureThumbnail: preview.CaptureThumbnail(preview.ThumbnailOptions{
+					Preview: projectAssistant.ThumbnailPreview, Handoff: projectAssistant.ThumbnailHandoff,
+				}),
+				// A project's integrations with other add-ons' objects.
+				Integrations: projectIntegrations,
 				// The micro-frontend, the workspace's ui resource.
 				UI: portalFiles(),
 			}).VirtualWorkspace(),

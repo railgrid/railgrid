@@ -61,6 +61,28 @@ spec:
           apiGroup: cache.kcp.io
           kind: ClusterCachedResourceEndpointSlice
           name: templates
+  # Who may open a private app: a person whom kcp lets get it is signed in to
+  # it by the hub. Called, it answers a one-use URL that signs a browser in.
+  - group: infrastructure.railgrid.ai
+    name: instances/access
+    schema: v261205-0eef8fd59.access.infrastructure.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: infrastructure.railgrid.ai
+          kind: EndpointSlice
+          name: infrastructure
+  # The token a running app calls its actions with: kept beside the workload
+  # on the runtime cluster, mounted at RAILGRID_ACTIONS_TOKEN_FILE.
+  - group: infrastructure.railgrid.ai
+    name: instances/actions-credential
+    schema: v261205-0eef8fd59.actions-credential.infrastructure.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: infrastructure.railgrid.ai
+          kind: EndpointSlice
+          name: infrastructure
   - group: infrastructure.railgrid.ai
     name: instances/env
     schema: v261204-61929c106.env.infrastructure.railgrid.ai

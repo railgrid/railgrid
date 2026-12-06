@@ -71,6 +71,28 @@ type Request struct {
 	// Options are what the run verb asked beyond the input: kept with it,
 	// until the run ends.
 	Options store.RunOptions
+	// ParentRunRef is the turn that handed a delegated run over; the Run is
+	// labelled with it (ParentLabels).
+	ParentRunRef *agentsv1alpha1.RunParentRef
+}
+
+// ParentTurnLabel is a turn's id as a label value: a digest, since an id
+// need not be one.
+func ParentTurnLabel(turnID string) string {
+	sum := sha256.Sum256([]byte(turnID))
+	return hex.EncodeToString(sum[:])[:32]
+}
+
+// ParentLabels are the labels of a Run handed over by parent.
+func ParentLabels(parent *agentsv1alpha1.RunParentRef) map[string]string {
+	if parent == nil {
+		return nil
+	}
+	labels := map[string]string{agentsv1alpha1.RunParentTurnLabel: ParentTurnLabel(parent.TurnID)}
+	if parent.Name != "" {
+		labels[agentsv1alpha1.RunParentRunLabel] = Label(parent.Name)
+	}
+	return labels
 }
 
 // Create keeps the input and creates the Run, in the workspace c addresses.
@@ -108,7 +130,11 @@ func Create(ctx context.Context, c client.Client, s store.Store, cluster string,
 			InputPreview:    Preview(req.Input),
 			HarnessSettings: req.HarnessSettings,
 			Repository:      req.Repository,
+			ParentRunRef:    req.ParentRunRef,
 		},
+	}
+	for k, v := range ParentLabels(req.ParentRunRef) {
+		run.Labels[k] = v
 	}
 	err = c.Create(ctx, run)
 	if apierrors.IsAlreadyExists(err) {

@@ -15,7 +15,7 @@
 //
 // The code is laid out by what each part is to kcp:
 //
-//	apis/                 the API: KubernetesCluster, LinuxServer
+//	apis/                 the API: KubernetesCluster, LinuxServer, MacOSServer
 //	controllers/          the reconcilers of those kinds
 //	virtual-workspaces/   what the add-on serves through kcp: the verbs of an
 //	                      edge (edges)
@@ -57,7 +57,7 @@ func main() {
 			err = runServe(ctx, opts)
 		}
 	default:
-		err = fmt.Errorf("unknown subcommand\nusage: edges init --url URL [--write-kubeconfig FILE] | edges serve [--allow-unverified-ssh-host-key]")
+		err = fmt.Errorf("unknown subcommand\nusage: edges init --url URL [--write-kubeconfig FILE] [--write-kubeconfig-secret [NAMESPACE/]NAME] | edges serve [--allow-unverified-ssh-host-key]")
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", command, err)

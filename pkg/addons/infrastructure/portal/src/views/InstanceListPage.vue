@@ -4,7 +4,8 @@ import { createResourcePageReader } from '@portal/portalkit/refresh'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import ViewValue from '../components/ViewValue.vue'
-import { api, isContextChangedError } from '../api'
+import { api, isContextChangedError, watchSource } from '../api'
+import { createWatchedRefreshTimer } from '@portal/portalkit/watchRefresh'
 import ResourceTable from '@portal/portalkit/ResourceTable.vue'
 import ResourceTimestamp from '@portal/portalkit/ResourceTimestamp.vue'
 import FirstRunGuide from '@portal/portalkit/FirstRunGuide.vue'
@@ -15,7 +16,6 @@ import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
 import { addonHref } from '../links'
 import {
-  createAdaptiveRefreshTimer,
   createLatestRefreshController,
   FAST_REFRESH_MS,
   sameResourceIdentity,
@@ -214,9 +214,11 @@ function refreshCadence(): number {
   return STABLE_REFRESH_MS
 }
 
-const pollTimer = createAdaptiveRefreshTimer(
+const pollTimer = createWatchedRefreshTimer(
   () => { void load('background') },
   refreshCadence,
+  () => watchSource(),
+  { failed: () => !!error.value },
 )
 
 const refresh = createLatestRefreshController(async (requestID, mode) => {

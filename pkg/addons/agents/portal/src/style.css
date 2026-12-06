@@ -1995,3 +1995,20 @@ railgrid-addon-agents .agents-chat-commands dd { margin: 0; color: var(--color-t
   railgrid-addon-agents .agents-chat-commands { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   railgrid-addon-agents .agents-chat-commands dd { margin-bottom: 8px; }
 }
+
+/* The page a message was sent from, in the console's Agents overlay. */
+railgrid-addon-agents .agents-page-context { display: flex; align-items: center; gap: 4px; margin: 6px 0 0; font-size: 11px; color: var(--color-text-muted); min-width: 0; }
+railgrid-addon-agents .agents-page-context span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The console's Agents overlay: one agent's chat in the console's panel. */
+railgrid-addon-agents .agents-overlay { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+railgrid-addon-agents .agents-overlay__header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--color-border-subtle); }
+railgrid-addon-agents .agents-overlay__agent { flex: 1 1 auto; min-width: 0; }
+railgrid-addon-agents .agents-overlay__select { width: 100%; min-height: 36px; }
+railgrid-addon-agents .agents-overlay__action { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; font-size: 12px; }
+railgrid-addon-agents .agents-overlay__close { flex: none; min-height: 36px; min-width: 36px; padding: 0; justify-content: center; }
+railgrid-addon-agents .agents-overlay__empty { display: grid; gap: 12px; justify-items: start; padding: 16px; }
+railgrid-addon-agents .agents-overlay__chat { flex: 1 1 auto; min-height: 0; }
+@media (max-width: 480px) {
+  railgrid-addon-agents .agents-overlay__action span { display: none; }
+}

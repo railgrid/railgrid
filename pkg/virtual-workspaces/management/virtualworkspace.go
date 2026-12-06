@@ -1,0 +1,371 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package management is the management virtual workspace: the platform as
+// the people who run it see it. Mounted on kcp's address under PathPrefix, it
+// serves the platform-wide resources — every organization, workspace, user
+// and add-on — as opposed to the tenancy and extensions virtual workspaces,
+// which show a caller only what their memberships reach.
+//
+// Only platform managers get in: the callers the hub was started with in
+// --management-users. Nobody becomes one through the API, and with the flag
+// unset there are none. The whole prefix is closed to everyone else, so a
+// route added here is manager-only without saying so.
+//
+// Everything is read-only, get and list, and read from the real state on
+// every call:
+//
+//	GET /services/management/access                                             200 {"user":"<User name>"}
+//	GET /services/management/apis/tenants.railgrid.ai/v1alpha1/organizations    every organization
+//	GET /services/management/apis/tenants.railgrid.ai/v1alpha1/users            every user, projected
+//	GET /services/management/clusters/<org>/apis/tenants.railgrid.ai/v1alpha1/workspaces
+//	GET /services/management/apis/extensions.railgrid.ai/v1alpha1/addons        every add-on
+//
+// The resources are one virtual workspace, built like the tenancy and
+// extensions ones; access is a second, registered before it, that accepts
+// that one path only. A client uses access to learn whether to offer
+// management at all.
+package management
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/kcp-dev/virtual-workspace-framework/framework"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/fixedgvs"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/handler"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/apiserver/pkg/authorization/authorizer"
+	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
+	"k8s.io/apiserver/pkg/registry/rest"
+	genericapiserver "k8s.io/apiserver/pkg/server"
+	"k8s.io/klog/v2"
+
+	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
+	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
+	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/openapi"
+	"github.com/railgrid/railgrid/pkg/util/identity"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
+)
+
+const (
+	// Name is the resource virtual workspace's name in the root API server.
+	Name = "management"
+	// AccessName is the name of the virtual workspace that serves PathAccess.
+	AccessName = "management-access"
+	// PathPrefix is where it is mounted on kcp's address.
+	PathPrefix = "/services/management"
+	// PathAccess answers whether the caller is a platform manager.
+	PathAccess = PathPrefix + "/access"
+
+	// OrganizationAnnotation is set on a served Addon to the UUID of the
+	// organization whose add-on workspace holds it. A core add-on has none.
+	OrganizationAnnotation = "management.railgrid.ai/organization"
+	// WorkspaceAnnotation is set on a served Addon to the name of the
+	// organization's add-on workspace that holds it. A core add-on has none.
+	WorkspaceAnnotation = "management.railgrid.ai/workspace"
+
+	annotationPrefix = "management.railgrid.ai/"
+)
+
+// Options configures the virtual workspace.
+type Options struct {
+	// Users are the platform managers. An entry names one person by any of
+	// their User's name, email or kcp identity (spec.rbacIdentity), compared
+	// case-insensitively. Empty means nobody is a manager.
+	Users []string
+}
+
+// Access is the body of PathAccess.
+type Access struct {
+	// User is the caller's User name.
+	User string `json:"user"`
+}
+
+// Ops is what the add-on list reads from kcp: the add-on workspaces and the
+// Addon in each. Implemented by *pkg/hub/kcp.Bootstrapper.
+type Ops interface {
+	// CoreAddons names the add-ons the platform runs for every organization.
+	CoreAddons() []string
+	// ListChildWorkspaces names every workspace of an organization, team and
+	// add-on.
+	ListChildWorkspaces(ctx context.Context, orgUUID string) ([]string, error)
+	// GetAddon reads the Addon of the add-on the organization knows as name;
+	// orgUUID "" for a core one.
+	GetAddon(ctx context.Context, orgUUID, name string) (*extensionsv1alpha1.Addon, error)
+}
+
+// Workspaces reads an organization's workspaces the way the tenancy virtual
+// workspace serves them. Implemented by
+// *pkg/virtual-workspaces/tenancy.Manager.
+type Workspaces interface {
+	OrganizationWorkspaces(ctx context.Context, orgName string) (*tenancyv1alpha1.WorkspaceList, error)
+}
+
+// Handler serves the management virtual workspace and decides who may reach
+// it.
+type Handler struct {
+	client     tenancyclient.TenantsV1alpha1Interface
+	ops        Ops
+	workspaces Workspaces
+	managers   sets.Set[string]
+}
+
+// New builds the handler. client must target the workspace holding the User
+// and Organization objects.
+func New(opts Options, client tenancyclient.TenantsV1alpha1Interface, ops Ops, workspaces Workspaces) *Handler {
+	managers := sets.New[string]()
+	for _, entry := range opts.Users {
+		if entry = normalize(entry); entry != "" {
+			managers.Insert(entry)
+		}
+	}
+	return &Handler{client: client, ops: ops, workspaces: workspaces, managers: managers}
+}
+
+// NamedVirtualWorkspaces returns the management virtual workspaces for the
+// root API server, in the order they must be registered: the root API server
+// hands a request to the first that accepts its path, and access is a path
+// under the resources' prefix.
+func NamedVirtualWorkspaces(h *Handler) []rootapiserver.NamedVirtualWorkspace {
+	return []rootapiserver.NamedVirtualWorkspace{h.accessVirtualWorkspace(), h.resourceVirtualWorkspace()}
+}
+
+// accessVirtualWorkspace serves PathAccess and nothing else.
+func (h *Handler) accessVirtualWorkspace() rootapiserver.NamedVirtualWorkspace {
+	return rootapiserver.NamedVirtualWorkspace{
+		Name: AccessName,
+		VirtualWorkspace: &handler.VirtualWorkspace{
+			RootPathResolver: framework.RootPathResolverFunc(acceptAccess),
+			Authorizer:       h,
+			ReadyChecker:     framework.ReadyFunc(func() error { return nil }),
+			HandlerFactory:   func(genericapiserver.CompletedConfig) (http.Handler, error) { return h, nil },
+		},
+	}
+}
+
+func acceptAccess(urlPath string, ctx context.Context) (bool, string, context.Context) {
+	return urlPath == PathAccess, "", ctx
+}
+
+// resourceVirtualWorkspace serves the platform-wide resources.
+func (h *Handler) resourceVirtualWorkspace() rootapiserver.NamedVirtualWorkspace {
+	return rootapiserver.NamedVirtualWorkspace{
+		Name: Name,
+		VirtualWorkspace: &virtualWorkspace{FixedGroupVersionsVirtualWorkspace: fixedgvs.FixedGroupVersionsVirtualWorkspace{
+			RootPathResolver: resource.Resolver(PathPrefix),
+			Authorizer:       h,
+			ReadyChecker:     framework.ReadyFunc(func() error { return nil }),
+			GroupVersionAPISets: []fixedgvs.GroupVersionAPISet{
+				apiSet(tenancyv1alpha1.SchemeGroupVersion, addTenancyToScheme, map[string]rest.Storage{
+					organizationsResource.Resource: h.organizations(),
+					workspacesResource.Resource:    h.workspaceList(),
+					usersResource.Resource:         h.users(),
+				}),
+				apiSet(extensionsv1alpha1.SchemeGroupVersion, addExtensionsToScheme, map[string]rest.Storage{
+					addonsResource.Resource: h.addons(),
+				}),
+			},
+		}},
+	}
+}
+
+func apiSet(gv schema.GroupVersion, addToScheme func(*runtime.Scheme) error, resources map[string]rest.Storage) fixedgvs.GroupVersionAPISet {
+	return fixedgvs.GroupVersionAPISet{
+		GroupVersion:       gv,
+		AddToScheme:        addToScheme,
+		OpenAPIDefinitions: openapi.GetOpenAPIDefinitions,
+		BootstrapRestResources: func(genericapiserver.CompletedConfig) (map[string]fixedgvs.RestStorageBuilder, error) {
+			builders := make(map[string]fixedgvs.RestStorageBuilder, len(resources))
+			for name, s := range resources {
+				builders[name] = func(genericapiserver.CompletedConfig) (rest.Storage, error) { return s, nil }
+			}
+			return builders, nil
+		},
+	}
+}
+
+// virtualWorkspace completes the framework's fixed-group-version workspace,
+// which does not implement admission. Nothing here is written.
+type virtualWorkspace struct {
+	fixedgvs.FixedGroupVersionsVirtualWorkspace
+}
+
+func (*virtualWorkspace) Admit(context.Context, admission.Attributes, admission.ObjectInterfaces) error {
+	return nil
+}
+
+func (*virtualWorkspace) Validate(context.Context, admission.Attributes, admission.ObjectInterfaces) error {
+	return nil
+}
+
+// The served kinds are registered a second time as their group's internal
+// version: the API server decodes into the internal version and encodes out
+// of it, and here both are the same Go types, so no conversion is needed.
+
+func addTenancyToScheme(scheme *runtime.Scheme) error {
+	if err := tenancyv1alpha1.AddToScheme(scheme); err != nil {
+		return err
+	}
+	scheme.AddKnownTypes(schema.GroupVersion{Group: tenancyv1alpha1.GroupName, Version: runtime.APIVersionInternal},
+		&tenancyv1alpha1.Organization{}, &tenancyv1alpha1.OrganizationList{},
+		&tenancyv1alpha1.Workspace{}, &tenancyv1alpha1.WorkspaceList{},
+		&tenancyv1alpha1.User{}, &tenancyv1alpha1.UserList{},
+	)
+	return nil
+}
+
+func addExtensionsToScheme(scheme *runtime.Scheme) error {
+	if err := extensionsv1alpha1.AddToScheme(scheme); err != nil {
+		return err
+	}
+	scheme.AddKnownTypes(schema.GroupVersion{Group: extensionsv1alpha1.GroupName, Version: runtime.APIVersionInternal},
+		&extensionsv1alpha1.Addon{}, &extensionsv1alpha1.AddonList{},
+	)
+	return nil
+}
+
+func normalize(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+// manager returns the User behind info when that User is a platform manager,
+// or nil. kcp authenticated the caller; the identity it authenticated them as
+// is mapped to their User, and the User is what the manager list is compared
+// against. It is read on every call, so a User that appears, changes or goes
+// away is seen at once.
+func (h *Handler) manager(ctx context.Context, info user.Info) (*tenancyv1alpha1.User, error) {
+	if h.managers.Len() == 0 || info == nil || info.GetName() == "" || info.GetName() == user.Anonymous {
+		return nil, nil
+	}
+	found, err := identity.FindUserByRBACIdentity(ctx, h.client, info.GetName())
+	if err != nil || found == nil {
+		return nil, err
+	}
+	for _, candidate := range []string{found.Name, found.Spec.Email, found.Spec.RBACIdentity} {
+		if candidate = normalize(candidate); candidate != "" && h.managers.Has(candidate) {
+			return found, nil
+		}
+	}
+	return nil, nil
+}
+
+// Authorize admits platform managers to everything under PathPrefix and
+// nobody else to any of it.
+func (h *Handler) Authorize(ctx context.Context, a authorizer.Attributes) (authorizer.Decision, string, error) {
+	if decision, reason, err := builder.RequireAuthenticated.Authorize(ctx, a); decision != authorizer.DecisionAllow {
+		return decision, reason, err
+	}
+	found, err := h.manager(ctx, a.GetUser())
+	if err != nil {
+		return authorizer.DecisionDeny, "", err
+	}
+	if found == nil {
+		return authorizer.DecisionDeny, "not a platform manager", nil
+	}
+	return authorizer.DecisionAllow, "", nil
+}
+
+var errNotManager = errors.New("not a platform manager")
+
+// begin resolves the caller of a resource request. The authorizer has already
+// turned everyone but a manager away; the caller is resolved again so that
+// nothing is served on the authorizer's word alone.
+func (h *Handler) begin(ctx context.Context) (*resource.Request, error) {
+	info, _ := genericapirequest.UserFrom(ctx)
+	found, err := h.manager(ctx, info)
+	if err != nil {
+		return nil, apierrors.NewInternalError(err)
+	}
+	if found == nil {
+		return nil, apierrors.NewForbidden(usersResource, "", errNotManager)
+	}
+	return &resource.Request{User: found.Name, Scope: resource.ScopeFrom(ctx)}, nil
+}
+
+// ServeHTTP serves PathAccess, resolving the caller again for the same reason
+// begin does.
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	info, _ := genericapirequest.UserFrom(r.Context())
+	found, err := h.manager(r.Context(), info)
+	switch {
+	case err != nil:
+		klog.FromContext(r.Context()).Error(err, "Resolving the caller of the management virtual workspace failed")
+		writeStatus(w, apierrors.NewInternalError(err))
+		return
+	case found == nil:
+		writeStatus(w, apierrors.NewForbidden(usersResource, "", errNotManager))
+		return
+	}
+
+	if r.URL.Path != PathAccess {
+		writeStatus(w, &apierrors.StatusError{ErrStatus: metav1.Status{
+			Status:  metav1.StatusFailure,
+			Code:    http.StatusNotFound,
+			Reason:  metav1.StatusReasonNotFound,
+			Message: "no such management route: " + r.URL.Path,
+		}})
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		writeStatus(w, apierrors.NewMethodNotSupported(tenancyv1alpha1.Resource(""), r.Method))
+		return
+	}
+	writeJSON(w, http.StatusOK, Access{User: found.Name})
+}
+
+func writeStatus(w http.ResponseWriter, err *apierrors.StatusError) {
+	status := err.Status()
+	status.TypeMeta = metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}
+	writeJSON(w, int(status.Code), status)
+}
+
+func writeJSON(w http.ResponseWriter, code int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// The scope checks: a resource asked for at a scope it does not exist at is a
+// bad request that says where it is.
+
+func requireNoScope(req *resource.Request, gr schema.GroupResource) error {
+	if req.Scope.Org != "" {
+		return apierrors.NewBadRequest(gr.Resource + " are not addressed through an organization; use " + PathPrefix + "/apis/...")
+	}
+	return nil
+}
+
+func requireOrgScope(req *resource.Request, gr schema.GroupResource) error {
+	if req.Scope.Org == "" || req.Scope.Workspace != "" {
+		return apierrors.NewBadRequest(gr.Resource + " belong to an organization; use " + PathPrefix + "/clusters/<organization>/apis/...")
+	}
+	return nil
+}

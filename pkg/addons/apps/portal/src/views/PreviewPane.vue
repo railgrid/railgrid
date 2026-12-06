@@ -5,11 +5,13 @@
 // status, a restart, and its logs (development-status, restart-development,
 // development-logs).
 //
-// Not here from v1: annotating the preview. It ran a postMessage bridge into
-// the app and handed the notes to the assistant composer; neither the bridge
-// nor attachments are served in v2, so the toolbar shows it unavailable.
+// Annotating the preview is v1's: the template's dev server injects the
+// preview bridge into the app, which answers only the console's origin; the
+// person picks an element, writes a note, and the annotation waits in the
+// assistant composer (../annotations.ts) with the picture of the element the
+// add-on takes (annotation-capture), for their next message.
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { AppWindow, ChevronRight, Loader2, RotateCcw, ScrollText, Square } from 'lucide-vue-next'
+import { AppWindow, ChevronRight, Loader2, MousePointerClick, RotateCcw, ScrollText, Square } from 'lucide-vue-next'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { api, type DevelopmentPreviewAuthorization } from '../api'
@@ -18,6 +20,11 @@ import { errorText } from '../format'
 import { developmentPreviewDisplayPhase } from '../previewState'
 import { appendLogText, developmentStatusSummary, type LogBuffer, emptyLogBuffer } from '../development'
 import type { Project, ProjectSourceChange, RailgridContext } from '../types'
+import { PreviewBridgeController, type PreviewBridgeAnnotationSelection, type PreviewBridgeConnectionState } from '../previewBridge'
+import {
+  addAnnotation, annotationFromSelection, annotationKey, annotationLabel, captured, MAX_ANNOTATION_COMMENT, MAX_ANNOTATIONS,
+  projectAnnotations, setProjectAnnotations,
+} from '../annotations'
 
 const props = defineProps<{ ctx: RailgridContext; project: Project }>()
 const emit = defineEmits<{ refreshed: [project: Project] }>()
@@ -113,7 +120,90 @@ function handleFrameLoad() {
   frameVisible.value = true
   frameWaitExceeded.value = false
   window.clearTimeout(frameWaitTimer)
+  // Every document the frame loads is a new bridge to connect to.
+  annotationDraft.value = null
+  void bridge.connect(props.project.name)
 }
+
+// ---- annotating the preview -------------------------------------------------------
+
+const frameRef = ref<HTMLIFrameElement | null>(null)
+const bridgeState = ref<PreviewBridgeConnectionState>('disabled')
+const annotating = ref(false)
+const annotationDraft = ref<{ selection: PreviewBridgeAnnotationSelection; comment: string } | null>(null)
+const annotationError = ref<string | null>(null)
+const annotationInput = ref<HTMLTextAreaElement | null>(null)
+const annotationScope = computed(() => annotationKey(props.ctx.cluster, props.project.name))
+const pendingAnnotations = computed(() => projectAnnotations(annotationScope.value).drafts)
+const annotationAvailable = computed(() => bridgeState.value === 'connected' && !!previewURL.value)
+
+const bridge = new PreviewBridgeController({
+  getFrame: () => frameRef.value,
+  onState: (state) => {
+    bridgeState.value = state
+    if (state !== 'connected') annotating.value = false
+  },
+  onAnnotationMode: (active) => { annotating.value = active },
+  onAnnotation: (selection) => {
+    annotationError.value = null
+    annotationDraft.value = { selection, comment: '' }
+    void nextTick(() => annotationInput.value?.focus())
+  },
+})
+
+function toggleAnnotation() {
+  annotationError.value = null
+  if (annotating.value) {
+    bridge.stopAnnotationMode()
+    return
+  }
+  if (pendingAnnotations.value.length >= MAX_ANNOTATIONS) {
+    annotationError.value = `A message carries at most ${MAX_ANNOTATIONS} annotations. Send or remove some first.`
+    return
+  }
+  annotationDraft.value = null
+  if (!bridge.startAnnotationMode()) annotationError.value = 'The preview is not ready for annotation. Reload it and try again.'
+}
+
+function cancelAnnotation() {
+  annotationDraft.value = null
+}
+
+// saveAnnotation puts the annotation in the composer and has the add-on take
+// the element's picture; the annotation goes without one if it cannot.
+async function saveAnnotation() {
+  const draft = annotationDraft.value
+  const comment = draft?.comment.trim() ?? ''
+  if (!draft || !comment) return
+  const scope = annotationScope.value
+  const name = props.project.name
+  const annotation = annotationFromSelection(draft.selection, comment)
+  setProjectAnnotations(scope, addAnnotation(projectAnnotations(scope), annotation))
+  annotationDraft.value = null
+  bridge.stopAnnotationMode()
+  try {
+    const receipt = await api.captureAnnotation(props.ctx, name, {
+      pagePath: annotation.pagePath, viewport: annotation.viewport, target: { ...annotation.target },
+    })
+    setProjectAnnotations(scope, captured(projectAnnotations(scope), annotation.id, { attachmentID: receipt.id }))
+  } catch (e) {
+    setProjectAnnotations(scope, captured(projectAnnotations(scope), annotation.id, { error: errorText(e, 'The picture could not be taken.') }))
+  }
+}
+
+// The bridge numbers the pending annotations on the page.
+watch([pendingAnnotations, bridgeState], () => {
+  if (bridgeState.value !== 'connected') return
+  bridge.setAnnotationPins(pendingAnnotations.value.map((draft, index) => ({
+    id: draft.annotation.id,
+    number: index + 1,
+    documentID: draft.annotation.documentID,
+    pagePath: draft.annotation.pagePath,
+    boundingRect: draft.annotation.target.rect ?? { x: 0, y: 0, width: 0, height: 0 },
+    target: draft.annotation.target,
+    ...(draft.annotation.anchor ? { anchor: draft.annotation.anchor } : {}),
+  })))
+}, { deep: true })
 
 function retryPreview() {
   authRetryDelay = AUTH_RETRY_MS
@@ -266,6 +356,7 @@ watch(() => [props.project.name, props.project.uid, props.project.template] as c
 }, { immediate: true })
 
 onBeforeUnmount(() => {
+  bridge.destroy()
   unmounted = true
   clearAuthRetry()
   window.clearTimeout(frameWaitTimer)
@@ -278,13 +369,14 @@ onBeforeUnmount(() => {
     <DevelopmentPreviewToolbar
       provider="App Studio"
       :phase="phase"
-      :annotation-mode="false"
-      :annotation-available="false"
-      :annotation-disabled="true"
+      :annotation-mode="annotating"
+      :annotation-available="annotationAvailable"
+      :annotation-disabled="!annotationAvailable"
       :sync-busy="syncBusy"
       :sync-disabled="syncBusy || !project.template"
       :open-disabled="!previewURL"
       open-label="Open in browser"
+      @annotate="toggleAnnotation"
       @sync="syncPreview"
       @open-browser="openInBrowser"
     />
@@ -361,8 +453,16 @@ onBeforeUnmount(() => {
     <div v-else-if="syncStatus" class="shrink-0 border-b border-success/30 bg-success-subtle px-3 py-2 text-[12px] text-success" role="status" aria-live="polite" aria-atomic="true">
       {{ syncStatus }}
     </div>
+    <div v-if="annotationError" class="shrink-0 border-b border-danger/30 bg-danger-subtle px-3 py-2 text-[12px] text-danger" role="alert">
+      {{ annotationError }}
+    </div>
+    <div v-else-if="annotating" class="flex shrink-0 items-center gap-2 border-b border-accent/30 bg-accent/10 px-3 py-1.5 text-[12px] text-text-primary" role="status">
+      <MousePointerClick class="h-3.5 w-3.5 text-accent" :stroke-width="1.75" aria-hidden="true" />
+      Click an element in the preview to annotate it. Press Escape to stop.
+    </div>
     <div v-if="previewURL" class="relative min-h-[360px] flex-1 overflow-hidden bg-surface">
       <iframe
+        ref="frameRef"
         :key="frameKey"
         :src="previewURL"
         title="Development preview"
@@ -373,6 +473,33 @@ onBeforeUnmount(() => {
         :inert="!frameVisible"
         @load="handleFrameLoad"
       />
+      <form
+        v-if="annotationDraft"
+        class="absolute inset-x-3 bottom-3 z-10 grid gap-2 rounded-lg border border-border-default bg-surface-raised p-3 shadow-lg sm:left-auto sm:w-[360px]"
+        aria-label="Annotate element"
+        @submit.prevent="saveAnnotation"
+        @keydown.esc.prevent="cancelAnnotation"
+      >
+        <div class="flex min-w-0 items-center gap-1.5 text-[12px] text-text-secondary">
+          <MousePointerClick class="h-3.5 w-3.5 shrink-0 text-accent" :stroke-width="1.75" aria-hidden="true" />
+          <span class="truncate font-medium">{{ annotationLabel({ target: annotationDraft.selection.target, pagePath: annotationDraft.selection.pagePath }) }}</span>
+        </div>
+        <label for="preview-annotation-note" class="sr-only">What should change here?</label>
+        <textarea
+          id="preview-annotation-note"
+          ref="annotationInput"
+          v-model="annotationDraft.comment"
+          rows="3"
+          :maxlength="MAX_ANNOTATION_COMMENT"
+          class="k-input min-h-[72px] resize-y text-[16px] md:text-[13px]"
+          placeholder="What should change here?"
+          @keydown.enter.exact.prevent="saveAnnotation"
+        />
+        <div class="flex justify-end gap-2">
+          <button type="button" class="k-btn k-btn--ghost k-btn--sm" @click="cancelAnnotation">Cancel</button>
+          <button type="submit" class="k-btn k-btn--primary k-btn--sm" :disabled="!annotationDraft.comment.trim()">Add to message</button>
+        </div>
+      </form>
       <div v-if="!frameVisible && frameWaitExceeded" class="absolute inset-0 flex items-center justify-center bg-surface p-6 text-center">
         <div class="max-w-sm">
           <div role="status" aria-atomic="true">

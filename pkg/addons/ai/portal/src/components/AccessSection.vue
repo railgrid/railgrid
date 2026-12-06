@@ -19,8 +19,8 @@ import { useRead } from '../useRead'
 
 const props = defineProps<{ resource: UseResource; name: string; label: string }>()
 
-const grants = useRead(() => api.listUseGrants(props.resource, props.name))
-const identities = useRead(() => api.listWorkloadIdentities().catch(() => []))
+const grants = useRead(() => api.listUseGrants(props.resource, props.name), undefined, ['clusterroles', 'clusterrolebindings'])
+const identities = useRead(() => api.listWorkloadIdentities().catch(() => []), undefined, ['workloadidentities'])
 const account = ref('')
 const busy = ref(false)
 const error = ref<string | null>(null)

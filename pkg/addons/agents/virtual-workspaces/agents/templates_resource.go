@@ -36,7 +36,7 @@ const ResourceAgentTemplates = "agent-templates"
 // templatesNote tells a reader how a template's slots are filled.
 const templatesNote = "Wiring values are object names in this workspace: a Model for model and harnessModel, a Channel for channel, " +
 	"a ToolConnection of the slot's connectionType for connection, a github ToolConnection for githubConnection; " +
-	"an edge slot takes \"LinuxServer/<name>\". A list parameter is one item per line."
+	"an edge slot takes \"LinuxServer/<name>\" or \"MacOSServer/<name>\". A list parameter is one item per line."
 
 // agentTemplatesResponse is what the catalog answers.
 type agentTemplatesResponse struct {

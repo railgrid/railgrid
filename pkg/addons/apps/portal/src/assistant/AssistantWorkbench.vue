@@ -26,16 +26,21 @@ import { isValidTimestamp } from '@portal/agentkit/timestamp'
 import { useTurnWorkDuration } from '@portal/agentkit/turn-work-duration'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
-import { addonPageHref, errorMessage, ProjectAPIRequestError } from '../api/client'
+import { addonPageHref, errorMessage, followAddonLink, ProjectAPIRequestError } from '../api/client'
 import { heldMessageDue, initialMessageStep, isNotReadyAnswer, MAX_HELD_REFUSALS, notReadyText, type ProjectReadiness } from '../projectReadiness'
 import ApprovalModePicker from './ApprovalModePicker.vue'
+import AssistantAnnotations from './AssistantAnnotations.vue'
+import { annotationKey, capturesPending, projectAnnotations, removeAnnotation, setProjectAnnotations, turnInput, type AnnotationState, type PreviewAnnotation } from '../annotations'
 import AssistantTrace from './AssistantTrace.vue'
 import AssistantMessageQueue from './AssistantMessageQueue.vue'
 import { agentKitReceipt, ATTACHMENT_LOADER, isAttachmentReceipt, receiptsOf } from './attachments'
 import ReviewRequest from './ReviewRequest.vue'
+import AssistantReply from './AssistantReply.vue'
+import { citedObjectsFromItems, indexCitedObjects, type RenderResourceCitationsOptions } from '@portal/agentkit/resourceCitations'
+import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalog'
 import { createAssistantClient, newClientID, type AssistantClient } from './client'
 import { followSession, type FollowStatus } from './follow'
-import { renderAssistantMarkdown, renderUserText } from './markdown'
+import { renderUserText } from './markdown'
 import {
   activePlan, activeTurn, applyTurn, canContinue, changedPaths, emptyState, latestTurn, mergeOptimistic, pendingRequests,
   pendingRequestView, project as projectState, settledOptimistic, workingLabel, type AssistantState, type OptimisticMessage,
@@ -272,6 +277,20 @@ function togglePin(id: string): void {
 // ---- the open session's journal ---------------------------------------------
 
 const assistant = shallowRef<AssistantState | null>(null)
+// Resource citations resolve against the objects this conversation's tool
+// calls read (their items' sources) and the add-ons' resource routes, which
+// the console hands over: rendering reads nothing.
+const routeCatalog = useResourceRouteCatalog(() => props.ctx)
+const resourceCitations = computed<RenderResourceCitationsOptions | undefined>(() => {
+  version.value
+  const ctx = props.ctx
+  if (!ctx) return undefined
+  return {
+    index: indexCitedObjects(assistant.value ? citedObjectsFromItems(assistant.value.items.values()) : []),
+    catalog: routeCatalog.value,
+    ctx,
+  }
+})
 const version = ref(0)
 const followStatus = ref<FollowStatus>('closed')
 const loadError = ref('')
@@ -611,6 +630,18 @@ const loadAttachment = (id: string, signal: AbortSignal): Promise<Blob> => {
 }
 provide(ATTACHMENT_LOADER, loadAttachment)
 
+// ---- preview annotations (v1's) ------------------------------------------------------
+//
+// The preview pane adds them (PreviewPane.vue); the next message carries
+// them, each with its element's picture among the message's attachments.
+
+const annotationScope = computed(() => annotationKey(props.ctx?.cluster, props.project))
+const annotations = computed<AnnotationState>(() => projectAnnotations(annotationScope.value))
+
+function setAnnotations(state: AnnotationState): void {
+  setProjectAnnotations(annotationScope.value, state)
+}
+
 const queue = ref<QueuedAssistantMessage[]>([])
 const queueingEnabled = ref(readQueueingEnabled())
 const steeringID = ref('')
@@ -652,7 +683,9 @@ function actor(): string {
 }
 
 async function sendMessage(intent: 'queue' | 'steer' = 'queue'): Promise<boolean> {
-  const content = prompt.value.trim()
+  const pendingAnnotations = annotations.value
+  // A message of annotations alone asks for them to be addressed.
+  const content = prompt.value.trim() || (pendingAnnotations.drafts.length ? 'Address my preview annotations.' : '')
   const api = client.value
   if (!api || !content || sending.value || !projectReady.value) return false
   composerError.value = ''
@@ -660,8 +693,16 @@ async function sendMessage(intent: 'queue' | 'steer' = 'queue'): Promise<boolean
     composerError.value = 'Wait for the attachments to finish uploading, or remove the ones that failed.'
     return false
   }
+  if (capturesPending(pendingAnnotations)) {
+    composerError.value = 'Wait for the annotation pictures to be taken, or remove those annotations.'
+    return false
+  }
   const files = composerAttachments()
   const running = activeTurnNow.value
+  if (running && pendingAnnotations.drafts.length) {
+    composerError.value = 'Annotations are sent with a new message. Wait for the current response to finish, or stop it, then send.'
+    return false
+  }
   if (running) {
     // A queued or steered message is text only, as in v1: the files wait
     // for the next message.
@@ -698,9 +739,14 @@ async function sendMessage(intent: 'queue' | 'steer' = 'queue'): Promise<boolean
   // The message takes the files: the composer must not delete them as drafts
   // when it empties. One the send fails to carry stays a draft on the
   // server, for the day drafts are kept.
+  if (pendingAnnotations.drafts.length && mode === 'review') {
+    composerError.value = 'A review looks at the workspace: send the annotations with an ordinary message.'
+    return false
+  }
   if (files.length) composerRef.value?.commitAttachments(files.map(file => file.id), attachmentDraftScope.value, props.project)
   clearComposer()
-  return startTurn(content, mode, skillNames, files, parts)
+  setAnnotations({ drafts: [] })
+  return startTurn(content, mode, skillNames, files, parts, pendingAnnotations)
 }
 
 async function ensureSession(api: AssistantClient): Promise<string> {
@@ -718,15 +764,19 @@ async function ensureSession(api: AssistantClient): Promise<string> {
 async function startTurn(
   content: string, mode: ResponseMode, skillNames: string[],
   files: readonly AgentKitAttachmentReceipt[] = [], parts: AgentKitComposerPart[] = [],
+  annotated: AnnotationState = { drafts: [] },
 ): Promise<boolean> {
   const api = client.value
   if (!api) return false
   sending.value = true
   const clientID = newClientID()
-  const ids = files.map(file => file.id)
+  const marked = turnInput(annotated)
+  const ids = [...new Set([...files.map(file => file.id), ...marked.attachments])]
+  const sentAnnotations: PreviewAnnotation[] = marked.annotations
   const optimisticMessage: OptimisticMessage = {
     id: `optimistic-${clientID}`, content, createdAt: new Date().toISOString(), actorID: actor(),
     ...(ids.length ? { attachments: ids } : {}),
+    ...(sentAnnotations.length ? { annotations: sentAnnotations } : {}),
   }
   try {
     const sessionID = await ensureSession(api)
@@ -738,6 +788,7 @@ async function startTurn(
         content, clientUserMessageID: clientID, collaborationMode: mode,
         ...(skillNames.length ? { skills: skillNames } : {}),
         ...(ids.length ? { attachments: ids } : {}),
+        ...(sentAnnotations.length ? { annotations: sentAnnotations } : {}),
       })
     optimistic.value = optimistic.value.map(m => m.id === optimisticMessage.id ? { ...m, turnID: turn.id } : m)
     if (assistant.value?.sessionID === sessionID) {
@@ -749,9 +800,11 @@ async function startTurn(
     optimistic.value = optimistic.value.filter(m => m.id !== optimisticMessage.id)
     if (!prompt.value) {
       // The files stay drafts: give the message back with them.
-      composerParts.value = ids.length ? parts : []
+      composerParts.value = files.length ? parts : []
       prompt.value = content
     }
+    // So do the annotations, unless new ones were made meanwhile.
+    if (annotated.drafts.length && !annotations.value.drafts.length) setAnnotations(annotated)
     // Not ready after all: the message waits in the composer, the refusal
     // is the readiness line, and the shell follows the Project again.
     if (isNotReadyAnswer(err)) {
@@ -1248,9 +1301,10 @@ onBeforeUnmount(closeFollow)
                     />
                   </div>
                 </template>
-                <template v-if="hasResponse(message) || message.error || canImplementPlan(message) || messageAttachments(message).length" #default>
+                <template v-if="hasResponse(message) || message.error || canImplementPlan(message) || messageAttachments(message).length || message.annotations?.length" #default>
                   <div v-if="message.role === 'user'">
                     <div v-if="hasResponse(message)" v-html="renderUserText(message.content)" />
+                    <AssistantAnnotations v-if="message.annotations?.length" class="mt-2" :annotations="message.annotations" />
                     <AIAttachmentReceipts
                       v-if="messageAttachments(message).length"
                       :class="hasResponse(message) ? 'mt-2' : ''"
@@ -1259,13 +1313,11 @@ onBeforeUnmount(closeFollow)
                     />
                   </div>
                   <div v-else>
-                    <div
+                    <AssistantReply
                       v-if="hasResponse(message)"
-                      class="k-ai-prose"
-                      :role="message.streaming ? 'status' : undefined"
-                      :aria-live="message.streaming ? 'polite' : undefined"
-                      aria-atomic="false"
-                      v-html="renderAssistantMarkdown(message.content)"
+                      :content="message.content"
+                      :streaming="message.streaming"
+                      :resource-citations="resourceCitations"
                     />
                     <div v-if="message.error" class="mt-3 rounded-lg border border-danger/30 bg-danger-subtle px-3 py-2 text-[12px] leading-5 text-danger" role="alert">
                       {{ message.error }}
@@ -1345,7 +1397,7 @@ onBeforeUnmount(closeFollow)
             <TriangleAlert v-if="readiness.state === 'blocked'" class="h-3.5 w-3.5 shrink-0 text-warning" :stroke-width="1.75" aria-hidden="true" />
             <Loader2 v-else class="k-spin h-3.5 w-3.5 shrink-0 text-accent" :stroke-width="1.75" aria-hidden="true" />
             <span class="min-w-0 flex-[1_1_12rem] break-words">{{ readiness.line }}<template v-if="heldInitial && readiness.state !== 'blocked'"> Your request is sent when it is ready.</template></span>
-            <a v-if="readiness.fix === 'models'" :href="modelsHref" class="font-medium text-accent underline underline-offset-2">{{ readiness.fixLabel }}</a>
+            <a v-if="readiness.fix === 'models'" :href="modelsHref" class="font-medium text-accent underline underline-offset-2" @click="followAddonLink(props.ctx, 'ai', 'models', $event)">{{ readiness.fixLabel }}</a>
             <button v-else-if="readiness.fix === 'settings'" type="button" class="app-studio-touch-target font-medium text-accent underline underline-offset-2" @click="emit('open-settings')">{{ readiness.fixLabel }}</button>
           </p>
           <AssistantMessageQueue
@@ -1360,6 +1412,12 @@ onBeforeUnmount(closeFollow)
           <div v-if="plan" class="mb-2 flex justify-end">
             <AIPlanDisclosure :plan="plan.plan" :turn-id="plan.turnID" aria-label="" />
           </div>
+          <AssistantAnnotations
+            v-if="annotations.drafts.length"
+            class="mb-2"
+            :drafts="annotations.drafts"
+            @remove="id => setAnnotations(removeAnnotation(annotations, id))"
+          />
           <AIComposer class="k-ai-composer--adaptive" :has-queued-messages="queue.length > 0" :disabled="!client || !projectReady">
             <template #editor>
               <AIConversationComposer

@@ -5,10 +5,10 @@
 // The tools and automation sections teleport into their workbench tabs.
 //
 // Gone from v1 with the v2 API: budgets, toolsets, tool families and
-// built-in capabilities, delegates, self-configuration, the run-output
-// setting, and model credentials (Models are the ai add-on's now). New: the
-// agent's identity (its ServiceAccount, and granting it what it uses) and
-// memory.
+// built-in capabilities, the run-output setting, and model credentials
+// (Models are the ai add-on's now). New: the agent's identity (its
+// ServiceAccount, and granting it what it uses) and memory. Delegates and
+// self-configuration are AgentDelegationConfig's.
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import ConditionsPanel from '@portal/portalkit/ConditionsPanel.vue'
@@ -19,10 +19,11 @@ import { toast } from '@portal/portalkit/toast'
 import AIWorkbenchPane from '@portal/agentkit/AIWorkbenchPane.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { Check, ChevronRight, Circle, ExternalLink, KeyRound, Plus, Send, Star, Trash2, X } from 'lucide-vue-next'
-import { aiPageHref, edgesPageHref, errorMessage, isForbidden, type AgentAccess, type ApiClient } from '../api'
+import { aiPageHref, edgesPageHref, errorMessage, followAddonLink, isForbidden, type AgentAccess, type ApiClient } from '../api'
 import { serviceAccountSubject, subjectLabel, useGrantName, type Grant, type UseResource } from '../access'
 import ConfigSaveFeedback, { type ConfigSaveStatus } from '../components/ConfigSaveFeedback.vue'
 import SecretHandoff from '../components/SecretHandoff.vue'
+import { MACOS_SERVER, edgeKey, edgeKeyOf, edgeLabel, edgeRefOf } from '../edges'
 import { mutate } from '../mutate'
 import type { Route } from '../routes'
 import type { AppStore } from '../store'
@@ -43,6 +44,7 @@ import {
 } from '../agent-config'
 import { useAgentDOMID, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 import AgentsWorkbenchSection from './AgentsWorkbenchSection.vue'
+import AgentDelegationConfig from '../components/AgentDelegationConfig.vue'
 import Automation from './Automation.vue'
 
 const domID = useAgentDOMID()
@@ -60,7 +62,7 @@ type BackendType = 'model' | 'harness'
 // use the harness's own tools, so no grant here applies to it.
 const BACKEND_MODES: { id: BackendType; label: string; blurb: string }[] = [
   { id: 'model', label: 'Model', blurb: 'Uses a chat model and the tools configured for this agent.' },
-  { id: 'harness', label: 'Coding harness', blurb: 'Runs Claude Code or Codex on a Linux machine with its own tools. Agent tool grants do not apply.' },
+  { id: 'harness', label: 'Coding harness', blurb: 'Runs Claude Code or Codex on a Linux machine or a Mac with its own tools. Agent tool grants do not apply.' },
 ]
 
 interface ChannelRow extends AgentChannelBinding { key: number }
@@ -151,13 +153,13 @@ const fallbackOptions = computed<FormSelectOption[]>(() => [
 ])
 const fallbackSummary = computed(() => fallbacks.value.length ? fallbacks.value.join(', ') : 'None')
 
-const selectedEdge = computed(() => edgeSlice.value.data.find(edge => edge.metadata.name === harnessEdge.value))
+const selectedEdge = computed(() => edgeSlice.value.data.find(edge => edgeKeyOf(edge) === harnessEdge.value))
 const edgeOptions = computed<FormSelectOption[]>(() => [
   { value: '', label: '— pick a machine —' },
-  ...(harnessEdge.value && edgeSlice.value.hasSnapshot && !selectedEdge.value ? [{ value: harnessEdge.value, label: `${harnessEdge.value} — not found`, disabled: true }] : []),
+  ...(harnessEdge.value && edgeSlice.value.hasSnapshot && !selectedEdge.value ? [{ value: harnessEdge.value, label: `${edgeLabel(harnessEdge.value)} — not found`, disabled: true }] : []),
   ...edgeSlice.value.data.map(edge => ({
-    value: edge.metadata.name,
-    label: `${edge.spec?.displayName || edge.metadata.name} (${edgeHarnessSummary(edge)})`,
+    value: edgeKeyOf(edge),
+    label: `${edge.spec?.displayName || edge.metadata.name}${edge.kind === MACOS_SERVER ? ', Mac' : ''} (${edgeHarnessSummary(edge)})`,
   })),
 ])
 const harnessCredentialOptions = computed<FormSelectOption[]>(() => [
@@ -192,7 +194,7 @@ const backendReadinessStale = computed(() => {
 })
 const backendSummary = computed(() => {
   if (backendType.value === 'harness') {
-    return harnessEdge.value ? `${selectedHarness.value || 'Coding harness'} on ${harnessEdge.value}` : 'Coding harness'
+    return harnessEdge.value ? `${selectedHarness.value || 'Coding harness'} on ${edgeLabel(harnessEdge.value)}` : 'Coding harness'
   }
   return 'Model'
 })
@@ -223,7 +225,7 @@ function snapshotBackend(a: Agent) {
   const h = a.spec.runtime?.harness
   return {
     type: (a.spec.runtime?.type === 'Harness' ? 'harness' : 'model') as BackendType,
-    edge: h?.edgeRef?.name || '',
+    edge: edgeKey(h?.edgeRef?.kind, h?.edgeRef?.name || ''),
     credential: h?.modelRef?.name || '',
     reasoningEffort: h?.reasoningEffort || '',
     workspace: (h?.workspace === 'ephemeral' ? 'ephemeral' : 'persistent') as 'persistent' | 'ephemeral',
@@ -427,7 +429,7 @@ function saveBackend(): void {
       type: 'Harness',
       model: null,
       harness: {
-        edgeRef: { kind: 'LinuxServer', name: harnessEdge.value },
+        edgeRef: edgeRefOf(harnessEdge.value),
         modelRef: { name: harnessCredential.value },
         reasoningEffort: effort || null,
         workspace: harnessWorkspace.value,
@@ -716,7 +718,8 @@ const conditionList = computed(() => orderedConditions(agent.value?.status?.cond
           <span :id="domID('agent-model-credential-label')" class="sr-only">Default model</span>
           <FormSelect v-model="modelRef" :options="credentialOptions" :invalid="missingModel" :labelledby="domID('agent-model-credential-label')" :describedby="missingModel ? domID('agent-model-unavailable') : undefined" />
         </label>
-        <a v-else class="k-btn k-btn--primary" :href="aiPageHref(api.ctx, 'create/model')">Add a model <ExternalLink :size="14" aria-hidden="true" /></a>
+        <a v-if="chatModelList.length" class="k-dashboard-action" :href="aiPageHref(api.ctx, 'models')" @click="followAddonLink(api.ctx, 'ai', 'models', $event)">Manage models in AI</a>
+        <a v-else class="k-btn k-btn--primary" :href="aiPageHref(api.ctx, 'create/model')" @click="followAddonLink(api.ctx, 'ai', 'create/model', $event)">Add a model <ExternalLink :size="14" aria-hidden="true" /></a>
       </template>
       <details v-if="modelSlice.hasSnapshot && modelSlice.errorStatus !== 403 && chatModelList.length" class="agents-setting-disclosure">
         <summary>
@@ -844,8 +847,8 @@ const conditionList = computed(() => orderedConditions(agent.value?.status?.cond
               <div class="agents-form-field">
                 <label :id="domID('agent-harness-edge-label')" :for="domID('agent-harness-edge-input')">Machine *</label>
                 <FormSelect :id="domID('agent-harness-edge-input')" v-model="harnessEdge" :options="edgeOptions" :required="true" :labelledby="domID('agent-harness-edge-label')" :invalid="Boolean(harnessError) && !harnessEdge" :describedby="domID('agent-harness-edge-hint')" />
-                <span :id="domID('agent-harness-edge-hint')" class="agents-hint" :class="{ 'agents-warn-inline': harnessWarning }">{{ harnessWarning || 'A Linux machine connected with the edges add-on; it reports which harnesses are ready.' }}</span>
-                <span v-if="edgeSlice.data.length === 0" class="agents-hint">No Linux machine in this workspace yet.
+                <span :id="domID('agent-harness-edge-hint')" class="agents-hint" :class="{ 'agents-warn-inline': harnessWarning }">{{ harnessWarning || 'A Linux machine or a Mac connected with the edges add-on; it reports which harnesses are ready.' }}</span>
+                <span v-if="edgeSlice.data.length === 0" class="agents-hint">No Linux machine or Mac in this workspace yet.
                   <a :href="edgesPageHref(api.ctx)" target="_blank" rel="noopener noreferrer" class="k-btn k-btn--ghost">Connect a machine (new tab)</a>
                   <button type="button" class="k-btn k-btn--ghost" :disabled="edgeSlice.loading" @click="store.refresh('edges')">{{ edgeSlice.loading ? 'Checking machines…' : 'Check again' }}</button>
                 </span>
@@ -1018,7 +1021,7 @@ const conditionList = computed(() => orderedConditions(agent.value?.status?.cond
                     </tr>
                   </tbody>
                 </table>
-                <p v-else class="agents-hint">No tool connections yet — add a GitHub, HTTP, MCP or web-search connection <a class="k-dashboard-action" :href="aiPageHref(api.ctx, 'tools')">in AI</a>.</p>
+                <p v-else class="agents-hint">No tool connections yet — add a GitHub, HTTP, MCP or web-search connection <a class="k-dashboard-action" :href="aiPageHref(api.ctx, 'tools')" @click="followAddonLink(api.ctx, 'ai', 'tools', $event)">in AI</a>.</p>
               </template>
             </fieldset>
           </AgentsWorkbenchSection>
@@ -1089,6 +1092,8 @@ const conditionList = computed(() => orderedConditions(agent.value?.status?.cond
         <Automation :store="store" :api="api" kind="trigger" :agent="name" :workbench="workbenchSections" :workbench-active="automationActive" @navigate="(route: Route, mode?: 'push' | 'replace') => emit('navigate', route, mode)" />
       </component>
     </Teleport>
+
+    <AgentDelegationConfig :store="store" :api="api" :name="name" />
 
     <AgentsWorkbenchSection class="agents-config-sec" :heading-id="domID('agent-status-heading')" title="Status" description="What the agent reconciler last reported.">
       <ConditionsPanel :conditions="conditionList" :generation="agent.metadata.generation" :observed-generation="agent.status?.observedGeneration" :show-title="false" empty-text="The agent has not been reconciled yet." />

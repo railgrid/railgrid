@@ -109,7 +109,8 @@ const (
 	// SlotConnection adds an ai.railgrid.ai ToolConnection of ConnectionType
 	// to both tool grants. Model runtime only.
 	SlotConnection = "connection"
-	// SlotEdge fills runtime.harness.edgeRef; the value is "LinuxServer/<name>".
+	// SlotEdge fills runtime.harness.edgeRef; the value is "LinuxServer/<name>"
+	// or "MacOSServer/<name>".
 	// Harness runtime only.
 	SlotEdge = "edge"
 	// SlotHarnessModel fills runtime.harness.modelRef with a Model of a
@@ -157,7 +158,8 @@ type Inputs struct {
 	DisplayName string `json:"displayName,omitempty"`
 	// Parameters are values by key. A list is one item per line.
 	Parameters map[string]string `json:"parameters,omitempty"`
-	// Wiring are object names by slot key. An edge is "LinuxServer/<name>".
+	// Wiring are object names by slot key. An edge is "LinuxServer/<name>" or
+	// "MacOSServer/<name>".
 	Wiring map[string]string `json:"wiring,omitempty"`
 }
 

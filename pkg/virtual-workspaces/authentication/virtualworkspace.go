@@ -19,7 +19,8 @@ limitations under the License.
 // signs in: the OIDC authorization-code flow against the configured identity
 // provider, or a static token. It hands out no credential of its own. The
 // result of a login is the OIDC ID token (or the static token itself), which
-// kcp authenticates natively on every later request.
+// kcp authenticates natively on every later request. It is also how a person
+// signed in to the console is signed in to a private app (apps.go).
 //
 // It is a handler-based virtual workspace open to anonymous callers: its
 // routes are what a person uses before they have a credential.
@@ -68,6 +69,9 @@ type Options struct {
 	// token-login rate limiter may believe. kcp itself is one.
 	TrustedProxies []netip.Prefix
 	DevMode        bool
+	// Apps signs people in to private apps (apps.go). Unset, there is no
+	// app access.
+	Apps *AppAccess
 }
 
 // Name is the virtual workspace's name in the root API server.
@@ -127,6 +131,10 @@ func (vw *VirtualWorkspace) NamedVirtualWorkspace() rootapiserver.NamedVirtualWo
 	if vw.tokenLoginEnabled() {
 		router.HandleFunc(PathTokenLogin, vw.tokenLogin.HandleTokenLoginRateLimited).Methods(http.MethodPost)
 		logger.Info("Static token login enabled")
+	}
+	if vw.opts.Apps != nil {
+		vw.opts.Apps.RegisterRoutes(router)
+		logger.Info("App access enabled")
 	}
 	return builder.Handler(Name, PathPrefix, router, builder.AllowAll)
 }

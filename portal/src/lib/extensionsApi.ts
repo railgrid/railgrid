@@ -28,7 +28,13 @@ export interface AddonSpec {
   docsURL?: string
   export?: { name?: string } | null
   // ui names the API whose "ui" resource holds the add-on's micro-frontend.
-  ui?: { group?: string; version?: string } | null
+  ui?: {
+    group?: string
+    version?: string
+    resourceRoutes?: { resource?: string; pathTemplate?: string }[] | null
+    // pages are the add-on's sections, as the navigation lists them.
+    pages?: { displayName?: string; path?: string }[] | null
+  } | null
   // requires names the add-ons a workspace must have bound to bind this one.
   requires?: { name?: string }[] | null
 }
@@ -52,6 +58,14 @@ export interface AddonRow {
   hasUI: boolean
   // requires is the names of the add-ons this one requires.
   requires: string[]
+  // api is the API the add-on's pages are served in, and resourceRoutes
+  // the pages there that show one object of a resource: where a resource
+  // citation in an assistant's reply links (addons/addonResourceRoutes.ts).
+  api: { group: string; version: string }
+  resourceRoutes: { resource: string; pathTemplate: string }[]
+  // pages are the add-on's sections the navigation lists below it: a name
+  // and a path below the add-on's own page.
+  pages: { displayName: string; path: string }[]
 }
 
 // ===== paths =====
@@ -138,8 +152,20 @@ export function addonRow(object: AddonObject): AddonRow {
     bound: object.metadata?.annotations?.[BOUND_ANNOTATION] === 'true',
     hasUI: !!object.spec?.ui?.group && !!object.spec?.ui?.version,
     requires: (object.spec?.requires ?? []).map(r => r.name ?? '').filter(Boolean),
+    api: { group: object.spec?.ui?.group ?? '', version: object.spec?.ui?.version ?? '' },
+    resourceRoutes: (object.spec?.ui?.resourceRoutes ?? [])
+      .map(route => ({ resource: route.resource ?? '', pathTemplate: route.pathTemplate ?? '' }))
+      .filter(route => !!route.resource),
+    pages: (object.spec?.ui?.pages ?? [])
+      .map(page => ({ displayName: (page.displayName ?? '').trim(), path: page.path ?? '' }))
+      .filter(page => !!page.displayName && PAGE_PATH.test(page.path)),
   }
 }
+
+// PAGE_PATH is a section's path: plain segments, so a link built from it
+// stays below the add-on's page. The API validates this too; the portal does
+// not rely on that for what it links to.
+const PAGE_PATH = /^[A-Za-z0-9_~-][A-Za-z0-9._~-]*(\/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*$/
 
 // logoSource is a logo safe to put in an <img>: an inline image of a type the
 // API accepts, or nothing. The API validates this too; the portal does not

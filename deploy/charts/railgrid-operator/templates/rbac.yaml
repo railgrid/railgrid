@@ -1,0 +1,88 @@
+{{- if .Values.rbac.create }}
+{{- $scope := include "railgrid-operator.scope" . }}
+{{- if eq $scope "cluster" }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "railgrid-operator.fullname" . }}
+  labels:
+    {{- include "railgrid-operator.labels" . | nindent 4 }}
+rules:
+{{ include "railgrid-operator.rules" . }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "railgrid-operator.fullname" . }}
+  labels:
+    {{- include "railgrid-operator.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "railgrid-operator.fullname" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "railgrid-operator.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- else }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "railgrid-operator.fullname" . }}
+  namespace: {{ include "railgrid-operator.watchNamespace" . }}
+  labels:
+    {{- include "railgrid-operator.labels" . | nindent 4 }}
+rules:
+{{ include "railgrid-operator.rules" . }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "railgrid-operator.fullname" . }}
+  namespace: {{ include "railgrid-operator.watchNamespace" . }}
+  labels:
+    {{- include "railgrid-operator.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "railgrid-operator.fullname" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "railgrid-operator.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- if .Values.leaderElection.enabled }}
+---
+# The leader election Lease, and the events the election records on it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "railgrid-operator.fullname" . }}-leader-election
+  namespace: {{ include "railgrid-operator.leaderElectionNamespace" . }}
+  labels:
+    {{- include "railgrid-operator.labels" . | nindent 4 }}
+rules:
+- apiGroups: ["coordination.k8s.io"]
+  resources: ["leases"]
+  verbs: ["get", "create", "update"]
+- apiGroups: ["", "events.k8s.io"]
+  resources: ["events"]
+  verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "railgrid-operator.fullname" . }}-leader-election
+  namespace: {{ include "railgrid-operator.leaderElectionNamespace" . }}
+  labels:
+    {{- include "railgrid-operator.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "railgrid-operator.fullname" . }}-leader-election
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "railgrid-operator.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- end }}

@@ -77,9 +77,23 @@ export interface AgentSpec {
   skills?: LocalRef[]
   tools?: { interactive?: ToolGrant; background?: ToolGrant }
   memory?: { enabled?: boolean; maxNotes?: number }
-  limits?: { maxToolTurns?: number; timeoutSeconds?: number }
+  limits?: { maxToolTurns?: number; timeoutSeconds?: number; maxSpawnsPerRun?: number; maxConcurrentSpawns?: number }
   channels?: AgentChannelBinding[]
   autonomy?: Autonomy | string
+  // The Agents this one may hand a task to (delegate, spawn and join).
+  delegates?: LocalRef[]
+  selfConfiguration?: AgentSelfConfiguration
+}
+
+export type SelfConfigScope = 'Prompt' | 'Triggers' | 'Memory'
+export type SelfConfigApproval = 'Always' | 'Unattended' | 'Never'
+
+// spec.selfConfiguration: what of itself the agent may change, and which
+// changes wait for a person.
+export interface AgentSelfConfiguration {
+  enabled?: boolean
+  scopes?: { name: SelfConfigScope }[]
+  approval?: SelfConfigApproval
 }
 
 export interface AgentStatus {
@@ -100,7 +114,63 @@ export interface RunSpec {
   idempotencyKey?: string
   inputPreview?: string
   harnessSettings?: { model?: string; reasoningEffort?: string }
-  repository?: { environmentID?: string; repositoryID: string; baseCommit: string; commitMessage?: string }
+  repository?: RunRepository
+  // The turn of another agent that handed this run over (trigger delegation).
+  parentRunRef?: RunParentRef
+}
+
+// RunParentRef is the turn that handed a delegated run over: name is its
+// Run, empty for a chat turn.
+export interface RunParentRef {
+  name?: string
+  agentRef: string
+  sessionID: string
+  turnID: string
+  callID: string
+}
+
+// A repository run's block (README, Repository runs): a code Repository at
+// an approved commit, where the result is published, and what files it
+// hands back.
+export interface RunRepository {
+  repositoryRef: string
+  baseCommit: string
+  environmentID?: string
+  commitMessage?: string
+  branch?: string
+  pullRequest?: { title: string; body?: string; base?: string; draft?: boolean }
+  artifacts?: { name: string; path: string; mediaType?: string }[]
+  verification?: { names?: string[]; commands?: string[] }
+  requiredToolchains?: string[]
+}
+
+// What a repository run produced (Run status.result).
+export interface RunResult {
+  baseCommit: string
+  commit?: string
+  tree?: string
+  noChanges?: boolean
+  resultDigest?: string
+  bundleDigest?: string
+  bundleSize?: number
+  snapshotRef?: string
+  branch?: string
+  pullRequest?: { number: number; url?: string; base?: string }
+}
+
+// The receipt of one file a repository run handed back: on the Run, and
+// what runs/{name}/artifacts lists.
+export interface RunArtifactReceipt {
+  name: string
+  digest: string
+  size: number
+  mediaType?: string
+  createdAt?: string
+}
+
+// One artifact, as runs/{name}/artifact answers: its bytes base64.
+export interface RunArtifactData extends RunArtifactReceipt {
+  data: string
 }
 
 export interface RunStatus {
@@ -119,7 +189,8 @@ export interface RunStatus {
     costBasis?: string
   }
   output?: string
-  result?: { baseCommit: string; commit?: string; noChanges?: boolean }
+  result?: RunResult
+  artifacts?: RunArtifactReceipt[]
   delivered?: boolean
   conditions?: Condition[]
 }
@@ -255,6 +326,10 @@ export type LinuxServer = KObject<
   { displayName?: string; harness?: { mode?: string } },
   { harnesses?: HarnessStatus[]; conditions?: Condition[] }
 >
+
+// EdgeServer is a machine a harness agent runs on: a LinuxServer or a
+// MacOSServer, which have the same shape. kind says which (edges.ts).
+export type EdgeServer = LinuxServer
 
 // ---- the add-on's own verbs (plain JSON, the v1 shapes) ---------------------
 
@@ -538,12 +613,37 @@ export interface ToolCall {
   durationMS?: number
   // pending until the call's item settles.
   pending: boolean
+  // The MCP App the call's tool names, as its item recorded it (mcp-apps/).
+  app?: ToolApp
+}
+
+// ToolApp is the app receipt of a tool item (ai/assistant/tools AppReceipt)
+// and the item it is on: what the mcp-app verb is asked about, and what its
+// answer is checked against.
+export interface ToolApp {
+  itemID: string
+  seq: number
+  connection: string
+  resourceUri: string
+  resultSha256: string
 }
 
 export type ChatTraceBlock =
   | { readonly id: string; readonly kind: 'commentary'; readonly content: string; readonly createdAt?: string }
   | { readonly id: string; readonly kind: 'tool'; readonly tool: ToolCall; readonly createdAt?: string }
   | { readonly id: string; readonly kind: 'permission'; readonly decision: 'approved' | 'denied'; readonly tool: string; readonly args: string }
+  | { readonly id: string; readonly kind: 'delegation'; readonly delegation: DelegatedCall; readonly tool: ToolCall; readonly createdAt?: string }
+
+// DelegatedCall is a delegate, spawn or join call as the chat shows it: who
+// was handed what, and the Runs it started or collected, by name.
+export interface DelegatedCall {
+  readonly tool: 'delegate' | 'spawn' | 'join'
+  readonly agent?: string
+  readonly task?: string
+  readonly runs: readonly { readonly name: string; readonly agent: string; readonly phase: string }[]
+  readonly pending: boolean
+  readonly error?: string
+}
 
 export interface ChatProgress {
   readonly stoppedByViewer?: boolean

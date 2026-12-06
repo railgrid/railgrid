@@ -66,3 +66,66 @@ test('the host sets the credentials, and the bundle cannot', async () => {
   await assert.rejects(() => fetch('/clusters/c1/api'), { name: 'AbortError' })
   assert.equal(sent.length, 1)
 })
+
+test('a watch is an ordinary request in the workspace, and nothing wider', () => {
+  const watch = '/clusters/c1/apis/ai.railgrid.ai/v1alpha1/skills?watch=1&resourceVersion=42&allowWatchBookmarks=true'
+  assert.equal(allowed(watch, 'ai'), true)
+  assert.equal(allowed('/clusters/c1/apis/ai.railgrid.ai/v1alpha1/skills?fieldSelector=metadata.name%3Dx&watch=1', 'ai'), true)
+  assert.equal(allowed('/clusters/c1/api/v1/namespaces/default/secrets?labelSelector=a%3Db&watch=1', 'ai'), true)
+  for (const url of [
+    '/clusters/c2/apis/ai.railgrid.ai/v1alpha1/skills?watch=1',
+    '/clusters/c1/../c2/apis/ai.railgrid.ai/v1alpha1/skills?watch=1',
+    '/services/extensions/clusters/o:w/apis/extensions.railgrid.ai/v1alpha1/addons?watch=1',
+    'https://elsewhere.example/clusters/c1/apis/ai.railgrid.ai/v1alpha1/skills?watch=1',
+  ]) {
+    assert.equal(allowed(url, 'ai'), false, url)
+  }
+})
+
+test('a streamed body comes back untouched, with the bearer, and the bundle can abort it', async () => {
+  const sent = []
+  const fetchImpl = async (url, init) => {
+    sent.push({ url, init })
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"type":"ADDED","object":{"metadata":{"name":"a"}}}\n'))
+        init.signal?.addEventListener('abort', () => controller.error(new DOMException('aborted', 'AbortError')))
+      },
+    })
+    return new Response(body)
+  }
+  const fetch = createAddonFetch({ addon: 'ai', cluster: 'c1', origin, fetchImpl, getToken: async () => 'host-token' })
+  const mine = new AbortController()
+  const response = await fetch('/clusters/c1/apis/ai.railgrid.ai/v1alpha1/skills?watch=1&resourceVersion=1', { signal: mine.signal })
+  assert.equal(sent[0].init.headers.get('Authorization'), 'Bearer host-token')
+  assert.equal(sent[0].url, `${origin}/clusters/c1/apis/ai.railgrid.ai/v1alpha1/skills?watch=1&resourceVersion=1`)
+  const reader = response.body.getReader()
+  const first = await reader.read()
+  assert.match(new TextDecoder().decode(first.value), /"ADDED"/)
+  mine.abort()
+  await assert.rejects(() => reader.read(), { name: 'AbortError' })
+})
+
+test('the context ending cuts the requests still open, a watch included', async () => {
+  const sent = []
+  const fetchImpl = async (url, init) => {
+    sent.push({ url, init })
+    const body = new ReadableStream({
+      start(controller) {
+        init.signal?.addEventListener('abort', () => controller.error(new DOMException('The workspace has changed', 'AbortError')))
+      },
+    })
+    return new Response(body)
+  }
+  const ended = new AbortController()
+  let current = true
+  const fetch = createAddonFetch({ addon: 'ai', cluster: 'c1', origin, fetchImpl, getToken: async () => null, isCurrent: () => current, ended: ended.signal })
+  const response = await fetch('/clusters/c1/apis/ai.railgrid.ai/v1alpha1/skills?watch=1')
+  assert.equal(sent[0].init.headers.has('Authorization'), false, 'no token, no header')
+  const reading = response.body.getReader().read()
+  current = false
+  ended.abort(new DOMException('The workspace has changed', 'AbortError'))
+  await assert.rejects(() => reading, { name: 'AbortError' })
+  await assert.rejects(() => fetch('/clusters/c1/api'), { name: 'AbortError' })
+  assert.equal(sent.length, 1)
+})

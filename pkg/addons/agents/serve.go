@@ -33,6 +33,8 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
 	"github.com/railgrid/railgrid/pkg/addons/agents/inbound"
 	"github.com/railgrid/railgrid/pkg/addons/agents/internal/inboundtoken"
+	"github.com/railgrid/railgrid/pkg/addons/agents/mcpapps"
+	"github.com/railgrid/railgrid/pkg/addons/agents/repository"
 	agentsscheme "github.com/railgrid/railgrid/pkg/addons/agents/scheme"
 	"github.com/railgrid/railgrid/pkg/addons/agents/store"
 	storememory "github.com/railgrid/railgrid/pkg/addons/agents/store/memory"
@@ -117,6 +119,15 @@ func runServe(ctx context.Context) error {
 		Turns:       turns,
 		Attachments: files,
 	}
+	// Repository runs: the clone source of each dispatch, and the result
+	// published through the code add-on, as the Agent; their artifacts are
+	// kept in the blob store.
+	agentConfigs, err := repository.WorkspaceConfigs(config)
+	if err != nil {
+		return err
+	}
+	repos := &repository.Results{Identities: hooks.Identities, Config: agentConfigs, Blobs: blobStore}
+	hooks.Repositories = repos
 	eng, err := newEngine(config, hooks, turns)
 	if err != nil {
 		return err
@@ -133,7 +144,7 @@ func runServe(ctx context.Context) error {
 	ready.Attach("workspaces", clusters)
 	controllers.Start(ctx, config, controllers.Options{
 		Store: own, Turns: turns, Engine: eng, PublicURL: publicURL, Key: key, Ready: ready,
-		Gateway: &discord.Gateway{Chat: receiver},
+		Gateway: &discord.Gateway{Chat: receiver}, Repositories: repos,
 	})
 
 	public := &http.Server{
@@ -148,6 +159,19 @@ func runServe(ctx context.Context) error {
 		}
 	}()
 
+	// A harness agent configures itself through the mcp resource
+	// (mcpserver/selfconfig.go), with its own token.
+	selfReview, _ := hooks.Identities.(engine.AccessReviewer)
+	selfConfigMCP := mcpserver.SelfConfigOptions{Clusters: clusters, Review: selfReview, Turns: turns}
+
+	// The MCP App HTML the operator reviewed, by exact digest: the add-on's
+	// own configuration, never a tenant's object. Empty shows no app.
+	appDigests, err := mcpapps.ParseApproved(os.Getenv(mcpapps.EnvApprovedDigests))
+	if err != nil {
+		return fmt.Errorf("%s: %w", mcpapps.EnvApprovedDigests, err)
+	}
+	log.Info("MCP App views", "reviewedConnections", len(appDigests))
+
 	// The add-on's server is a virtual-workspace root API server, like the
 	// hub's: what kcp forwards is authenticated and authorized there, in the
 	// workspace it is for, before a verb, the MCP endpoint or the
@@ -157,18 +181,21 @@ func runServe(ctx context.Context) error {
 		Addr: ":" + envOr("PORT", "8089"),
 		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
 			agentsvw.New(agentsvw.Options{
-				Reviewer:    virtualworkspace.NewReviewer(virtualworkspace.ReviewsFromClusters(clusters)),
-				Clusters:    clusters,
-				Store:       own,
-				Turns:       turns,
-				Engine:      eng,
-				PublicURL:   publicURL,
-				Key:         key,
-				Attachments: files,
-				OAuth:       signIn,
-				MCP:         mcpserver.NewHandler(callers),
-				UI:          portalFiles(),
-				Ready:       ready.Check,
+				Reviewer:      virtualworkspace.NewReviewer(virtualworkspace.ReviewsFromClusters(clusters)),
+				Clusters:      clusters,
+				Store:         own,
+				Turns:         turns,
+				Engine:        eng,
+				PublicURL:     publicURL,
+				Key:           key,
+				Attachments:   files,
+				OAuth:         signIn,
+				Repositories:  repos,
+				AppViews:      eng,
+				MCPAppDigests: appDigests,
+				MCP:           mcpserver.NewHandlerWithSelfConfig(callers, selfConfigMCP),
+				UI:            portalFiles(),
+				Ready:         ready.Check,
 			}).VirtualWorkspace(),
 		},
 		CertFile: os.Getenv("RAILGRID_AGENTS_TLS_CERT_FILE"),
@@ -196,6 +223,9 @@ func newEngine(config *rest.Config, hooks *engine.Hooks, turns assistantstore.St
 		Hooks: hooks,
 		Store: turns,
 		KCP:   config,
+		// Where a harness on an edge reaches kcp: its self-configuration
+		// tools are the add-on's mcp resource there.
+		HubExternalURL: os.Getenv("RAILGRID_HUB_EXTERNAL_URL"),
 		Runtimes: map[string]runtime.Runtime{
 			modelruntime.Name: modelruntime.New(modelruntime.Options{}),
 			harness.Name:      harness.New(harness.Options{}),

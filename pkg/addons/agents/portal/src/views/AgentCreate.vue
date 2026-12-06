@@ -9,6 +9,7 @@
 // wiring slots, and agent-template.ts instantiates it exactly as the Go
 // templates.Instantiate does. The Agent is created, then its Schedules, as
 // the person, with the kube client.
+import { MACOS_SERVER, edgeKeyOf, edgeRefOf, edgeWiring } from '../edges'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import { vFocusOnRecovery } from '../vue/noticeFocus'
@@ -87,13 +88,13 @@ const chatModelList = computed(() => { revision.value; return chatModels(props.s
 const harnessModelList = computed(() => { revision.value; return harnessModels(props.store) })
 const edgeSlice = computed(() => { revision.value; return props.store.edges })
 const hostEdges = computed(() => edgeSlice.value.data)
-const selectedEdge = computed(() => hostEdges.value.find(edge => edge.metadata.name === harnessEdge.value))
+const selectedEdge = computed(() => hostEdges.value.find(edge => edgeKeyOf(edge) === harnessEdge.value))
 const connectMachineHref = computed(() => edgesPageHref(props.api.ctx))
 const edgeOptions = computed<FormSelectOption[]>(() => [
   { value: '', label: '— pick a machine —' },
   ...hostEdges.value.map(edge => ({
-    value: edge.metadata.name,
-    label: `${edge.spec?.displayName || edge.metadata.name} (${edgeHarnessSummary(edge)})`,
+    value: edgeKeyOf(edge),
+    label: `${edge.spec?.displayName || edge.metadata.name}${edge.kind === MACOS_SERVER ? ', Mac' : ''} (${edgeHarnessSummary(edge)})`,
   })),
 ])
 const harnessCredentialOptions = computed<FormSelectOption[]>(() => [
@@ -415,7 +416,7 @@ async function submit(): Promise<void> {
     spec.runtime = {
       type: 'Harness',
       harness: {
-        edgeRef: { kind: 'LinuxServer', name: harnessEdge.value },
+        edgeRef: edgeRefOf(harnessEdge.value),
         modelRef: { name: harnessCredential.value },
         ...(reasoningEffort.value ? { reasoningEffort: reasoningEffort.value } : {}),
         workspace: harnessWorkspace.value,
@@ -452,7 +453,7 @@ async function submitTemplate(chosen: AgentTemplate, normalizedName: string): Pr
     switch (slot.slot) {
       case 'model': wiring[slot.key] = modelRef.value; break
       case 'channel': wiring[slot.key] = channel.value; break
-      case 'edge': wiring[slot.key] = harnessEdge.value ? `LinuxServer/${harnessEdge.value}` : ''; break
+      case 'edge': wiring[slot.key] = edgeWiring(harnessEdge.value); break
       case 'harnessModel': wiring[slot.key] = harnessCredential.value; break
       case 'githubConnection': wiring[slot.key] = harnessGitHubConnection.value; break
       case 'connection': wiring[slot.key] = slotWiring.value[slot.key] ?? ''; break
@@ -747,9 +748,9 @@ async function submitTemplate(chosen: AgentTemplate, normalizedName: string): Pr
                           :describedby="['agent-create-edge-hint', hostEdges.length === 0 ? 'agent-create-edge-empty' : '', errors.harnessEdge ? 'agent-create-edge-error' : '', edgeSlice.error ? 'agent-create-edge-stale' : ''].filter(Boolean).join(' ')"
                         />
                         <span v-if="errors.harnessEdge" id="agent-create-edge-error" class="agents-fielderr" role="alert">{{ errors.harnessEdge }}</span>
-                        <span id="agent-create-edge-hint" class="agents-hint" :class="{ 'agents-warn-inline': harnessWarning }">{{ harnessWarning || 'Runs on a Linux machine connected with the edges add-on.' }}</span>
+                        <span id="agent-create-edge-hint" class="agents-hint" :class="{ 'agents-warn-inline': harnessWarning }">{{ harnessWarning || 'Runs on a Linux machine or a Mac connected with the edges add-on.' }}</span>
                         <span v-if="hostEdges.length === 0" id="agent-create-edge-empty" class="agents-hint">
-                          Connect a Linux machine in Edges, then check again here. Keep this tab open to retain your agent draft.
+                          Connect a Linux machine or a Mac in Edges, then check again here. Keep this tab open to retain your agent draft.
                         </span>
                       </label>
                       <div v-if="hostEdges.length === 0" class="agents-form-actions">

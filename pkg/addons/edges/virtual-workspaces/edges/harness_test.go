@@ -86,8 +86,9 @@ func harnessServer(t *testing.T, agent *fakeAgent) *httptest.Server {
 	t.Helper()
 	agentServer := httptest.NewServer(agent)
 	t.Cleanup(agentServer.Close)
-	s := testServer(newFakeTenant(edgeObject(linuxServerResource, "LinuxServer", "box"), edgeObject(kubernetesClusterResource, "KubernetesCluster", "prod")))
+	s := testServer(newFakeTenant(edgeObject(linuxServerResource, "LinuxServer", "box"), edgeObject(macOSServerResource, "MacOSServer", "mac"), edgeObject(kubernetesClusterResource, "KubernetesCluster", "prod")))
 	s.conns.StoreDialer(tunnel.EdgeConnKey(linuxServerResource, testCluster, "box"), agentDialer{addr: agentServer.Listener.Addr().String()})
+	s.conns.StoreDialer(tunnel.EdgeConnKey(macOSServerResource, testCluster, "mac"), agentDialer{addr: agentServer.Listener.Addr().String()})
 	server := httptest.NewServer(s.Handler())
 	t.Cleanup(server.Close)
 	return server
@@ -140,6 +141,27 @@ func TestHarnessVerbForwardsToTheRunner(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("a harness that is not running = %d, want the agent's 503", resp.StatusCode)
+	}
+}
+
+// A Mac's harness is reached the same way, on macosservers.
+func TestHarnessVerbOnAMac(t *testing.T) {
+	agent := &fakeAgent{}
+	server := harnessServer(t, agent)
+
+	req, _ := http.NewRequest(http.MethodGet, server.URL+verbPath(macOSServerResource, "mac", VerbHarness, "claude/runner/v1/capabilities"), nil)
+	req.Header.Set("Authorization", "Bearer "+testUser)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "runner/v1") {
+		t.Fatalf("capabilities through a Mac's verb = %d %s", resp.StatusCode, body)
+	}
+	if seen := agent.last(); seen == nil || seen.URL.Path != "/harness/claude/runner/v1/capabilities" {
+		t.Fatalf("the Mac's agent saw %v", seen)
 	}
 }
 

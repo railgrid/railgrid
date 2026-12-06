@@ -2,6 +2,7 @@ import { isNavigationFailure, NavigationFailureType, type Router, type RouteLoca
 import { useAuthStore } from '@/stores/auth'
 import { useTenantStore } from '@/stores/tenant'
 import { useRouteContextStore } from '@/stores/routeContext'
+import { useManagementStore } from '@/stores/management'
 import { parsePortalScope, scopedPath } from '@/portalkit/navigation'
 import { preferredWorkspace } from './workspaceEntry'
 import { rememberPortalNext } from '@/auth/portalNext'
@@ -76,8 +77,13 @@ export function installContextGuard(router: Router): void {
     const context = useRouteContextStore()
     context.destination = to.fullPath
     const scope = parsePortalScope(to.path)
-    if (to.meta.public || !scope || context.state !== 'ready' ||
-      scope.orgUUID !== context.target?.orgUUID || scope.workspaceUUID !== context.target?.workspaceUUID) {
+    // Moving between management sections has no tenant scope to resolve.
+    // Raising the loading gate would unmount the management shell on every
+    // section change; keep it mounted. The checks below still run.
+    const retainManagementView = to.meta.management && router.currentRoute.value.meta.management
+      && context.state !== 'loading'
+    if (!retainManagementView && (to.meta.public || !scope || context.state !== 'ready' ||
+      scope.orgUUID !== context.target?.orgUUID || scope.workspaceUUID !== context.target?.workspaceUUID)) {
       context.invalidate()
       if (!to.meta.public) context.state = 'loading'
     }
@@ -97,6 +103,14 @@ export function installContextGuard(router: Router): void {
         rememberPortalNext(to.fullPath)
         return { name: 'login', query: { returnTo: to.fullPath } }
       }
+    }
+    // Management routes: confirm access before the shell mounts. Anyone else
+    // is sent to landing, so the area never renders or fetches for them.
+    if (to.meta.management) {
+      const management = useManagementStore()
+      const ok = management.isManager === null ? await management.checkAccess() : management.isManager
+      if (!current()) return false
+      if (!ok) return { name: 'landing' }
     }
     if (to.name === 'landing') {
       context.invalidate()

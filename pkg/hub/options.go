@@ -73,6 +73,11 @@ type Options struct {
 	ExternalURL      string
 	DevMode          bool
 	StaticAuthTokens []string
+	// ManagementUsers are the platform managers: the only callers the
+	// management virtual workspace admits. An entry names one person by
+	// their User's name, email or kcp identity (spec.rbacIdentity). Empty
+	// means nobody is a manager.
+	ManagementUsers []string
 
 	// TrustedProxyCIDRs lists the address ranges of the reverse proxies that
 	// front this hub: kcp (or its front-proxy), which every request arrives
@@ -119,6 +124,23 @@ type Options struct {
 	// publish. For a single-shard embedded setup it wants the same value as
 	// KCPShardExternalURL.
 	KCPShardVirtualWorkspaceURL string
+	// KCPAdminKubeconfigSecret names a Secret, [<namespace>/]<name>, of the
+	// cluster the hub runs in as a pod. On every start the hub writes
+	// embedded kcp's admin kubeconfig to its "kubeconfig" key, for whatever
+	// installs add-ons from another pod: kcp keeps that kubeconfig only on
+	// the hub's own volume. The Secret must exist; the pod's service account
+	// needs get and update on it. Empty publishes nothing.
+	KCPAdminKubeconfigSecret string
+	// KCPAdminKubeconfigServer is the server the published kubeconfig names:
+	// the address other pods reach kcp at. Required with
+	// KCPAdminKubeconfigSecret, because the address kcp writes into its own
+	// admin kubeconfig is one of this pod only.
+	KCPAdminKubeconfigServer string
+	// KCPAdminKubeconfigCAFile is a PEM CA bundle the published kubeconfig
+	// trusts, the one that signed KCPTLSCertFile. Empty keeps what kcp wrote,
+	// which is its serving certificate itself and so stops matching when that
+	// is issued again.
+	KCPAdminKubeconfigCAFile string
 }
 
 // NewOptions returns default Options.

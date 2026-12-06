@@ -161,6 +161,15 @@ export function setAPIContext(context: APIReadContext): void {
   apiContextGeneration += 1
 }
 
+// watchSource is what a page watches to know when to read again: the
+// workspace's collections of kinds, through the console's fetch
+// (@portal/portalkit/watchRefresh), or null before the console said.
+export function watchSource(kinds: CodeResourceKind[]): { fetch: ProviderFetch; targets: Array<{ cluster: string; ref: KubeResourceRef }> } | null {
+  if (!hostFetch || !clusterName) return null
+  const cluster = clusterName
+  return { fetch: hostFetch, targets: kinds.map(kind => ({ cluster, ref: CODE_RESOURCES[kind] })) }
+}
+
 interface KCPMetadata {
   name: string
   uid: string

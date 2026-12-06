@@ -22,3 +22,11 @@ spec:
   ui:
     group: edges.railgrid.ai
     version: v1alpha1
+    # Where its pages show one object of a resource of this API: an
+    # object an assistant cites in a reply links there. A route without a
+    # pathTemplate is <resource>/{name}.
+    resourceRoutes:
+    - resource: kubernetesclusters
+      pathTemplate: "kubernetes/{name}"
+    - resource: linuxservers
+      pathTemplate: "server/{name}"

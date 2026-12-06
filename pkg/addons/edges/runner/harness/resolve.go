@@ -51,6 +51,8 @@ var WellKnownBinDirs = []string{
 	"~/.asdf/shims",
 	"~/.nvm/current/bin",
 	"~/node_modules/.bin",
+	// The Codex app for macOS carries the codex CLI, app-server included.
+	"/Applications/Codex.app/Contents/Resources",
 }
 
 // ResolveBinary returns the path the harness should execute for name.

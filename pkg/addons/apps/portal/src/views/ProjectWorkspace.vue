@@ -6,7 +6,7 @@
 // and the open tab's panel. Hidden, the workbench gives the conversation the
 // whole width; on a narrow screen one pane shows at a time.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
-import { AppWindow, ArrowLeft, Code2, GitBranch, GripVertical, History, LayoutGrid, Loader2, PanelRight, Rocket, Settings2, Sparkles } from 'lucide-vue-next'
+import { AppWindow, ArrowLeft, Code2, GitBranch, GripVertical, History, LayoutGrid, Link2, Loader2, PanelRight, Rocket, Settings2, Sparkles, Users } from 'lucide-vue-next'
 import AIConversationIdentity from '@portal/agentkit/AIConversationIdentity.vue'
 import AIPaneDivider from '@portal/agentkit/AIPaneDivider.vue'
 import AIWorkbenchLauncher from '@portal/agentkit/AIWorkbenchLauncher.vue'
@@ -16,6 +16,8 @@ import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import ResourceBackLink from '@portal/portalkit/ResourceBackLink.vue'
 import { api, isProjectAPINotFoundError, type ProjectCR } from '../api'
+import { projectsWatch } from '../api/client'
+import { watchCollection } from '@portal/portalkit/watch'
 import AssistantWorkbench from '../assistant/AssistantWorkbench.vue'
 import CodeExplorer from '../CodeExplorer.vue'
 import SkillsWorkbench from '../SkillsWorkbench.vue'
@@ -53,9 +55,21 @@ import {
 } from '../workbench'
 import type { Project, ProjectAssistantSkill, ProjectAssistantSkillsResponse, RailgridContext } from '../types'
 import HistoryPane from './HistoryPane.vue'
+import IntegrationsPane from './IntegrationsPane.vue'
+import ProvidersPane from './ProvidersPane.vue'
 import PreviewPane from './PreviewPane.vue'
 import ProjectSettingsPane from './ProjectSettingsPane.vue'
 import PublishingPane from './PublishingPane.vue'
+import ProjectShare from '../ProjectShare.vue'
+
+// The Share dialog (ProjectShare): who can open production and the preview.
+const shareOpen = ref(false)
+const shareButtonRef = ref<HTMLButtonElement | null>(null)
+function openShare() { shareOpen.value = true }
+function closeShare() {
+  shareOpen.value = false
+  void nextTick(() => shareButtonRef.value?.focus())
+}
 
 // initialMessage is the request the project was just created from: the
 // assistant sends it as the first turn (AssistantWorkbench).
@@ -109,10 +123,11 @@ function applyProject(next: Project) {
 
 // ---- readiness: nobody types to the assistant until the Project is Ready -------
 //
-// The Project object carries the conditions (projectReadiness.ts). While it
-// is not Ready it is read on a short backoff (the kube client has no watch
-// through the host fetch), and not at all once it is; the 15s poll above
-// keeps it current after that. A turn refused as not ready re-arms it.
+// The Project object carries the conditions (projectReadiness.ts). It is
+// followed by watch (followProject): each version the controller writes
+// arrives as it is written, and reads the project's view again. Only while
+// that watch is failing is it read on a short backoff until Ready, and the
+// view on the 15s poll above. A turn refused as not ready re-arms it.
 
 const readinessRefusal = ref<Refusal | null>(null)
 const readiness = computed(() => applyRefusal(projectReadiness(projectObject.value), readinessRefusal.value, projectObject.value?.metadata?.resourceVersion))
@@ -120,6 +135,50 @@ const assignedModel = computed(() => projectModel(projectObject.value))
 let readinessTimer: number | undefined
 let readinessAttempt = 0
 let readinessSerial = 0
+let projectWatchHealthy = false
+let stopProjectWatch: (() => void) | null = null
+let viewReloadTimer: number | undefined
+let refusalTimer: number | undefined
+
+// followProject watches the Project: its object goes straight to
+// projectObject (readiness), and a change reads the view again, shortly.
+function followProject() {
+  stopProjectWatch?.()
+  stopProjectWatch = null
+  projectWatchHealthy = false
+  const source = projectsWatch(props.ctx, props.name)
+  if (!source) return
+  const owner = contextFingerprint(props.ctx)
+  const name = props.name
+  const current = () => !unmounted && owner === contextFingerprint(props.ctx) && name === props.name
+  const take = (items: Array<{ metadata: { name: string } }>) => {
+    const object = items.find(item => item.metadata.name === name) as unknown as ProjectCR | undefined
+    if (!object || !current()) return
+    if (!projectObject.value?.metadata?.uid || !object.metadata?.uid || projectObject.value.metadata.uid === object.metadata.uid) projectObject.value = object
+    const refusal = readinessRefusal.value
+    if (refusal && !refusalHolds(refusal, object.metadata?.resourceVersion, Date.now())) readinessRefusal.value = null
+  }
+  let first = true
+  projectWatchHealthy = true
+  stopProjectWatch = watchCollection(source.fetch, source.targets[0], {
+    onSync: items => {
+      take(items)
+      if (first) { first = false; return }
+      scheduleViewReload()
+    },
+    onEvent: (_event, items) => { take(items); scheduleViewReload() },
+    onError: failure => {
+      projectWatchHealthy = !failure
+      if (failure) followReadiness()
+      else { clearReadinessTimer(); scheduleViewReload() }
+    },
+  })
+}
+
+function scheduleViewReload() {
+  if (viewReloadTimer !== undefined || unmounted) return
+  viewReloadTimer = window.setTimeout(() => { viewReloadTimer = undefined; void load({ quiet: true }) }, 250)
+}
 
 function clearReadinessTimer() {
   window.clearTimeout(readinessTimer)
@@ -128,7 +187,7 @@ function clearReadinessTimer() {
 
 function scheduleReadinessRead() {
   clearReadinessTimer()
-  if (unmounted || readiness.value.ready) return
+  if (unmounted || readiness.value.ready || projectWatchHealthy) return
   readinessTimer = window.setTimeout(() => { readinessTimer = undefined; void readProjectObject() }, readinessPollDelay(readinessAttempt++))
 }
 
@@ -167,6 +226,9 @@ function onProjectObjectUpdated(object: ProjectCR) {
 function onAssistantNotReady(message: string) {
   readinessRefusal.value = { message, resourceVersion: projectObject.value?.metadata?.resourceVersion ?? '', until: Date.now() + 10_000 }
   followReadiness()
+  // A refusal runs out with time, which no watch event would notice.
+  window.clearTimeout(refusalTimer)
+  refusalTimer = window.setTimeout(() => { refusalTimer = undefined; void readProjectObject() }, 10_050)
 }
 
 watch(() => readiness.value.ready, (ready) => {
@@ -194,7 +256,8 @@ const codeExplorerRefreshRevision = ref(0)
 const activeWorkbenchTab = computed(() => workbench.value.tabs.find((tab) => tab.id === workbench.value.activeTabID) ?? null)
 
 const TAB_ICONS: Record<WorkbenchBuiltInTab, Component> = {
-  preview: AppWindow, code: Code2, publishing: Rocket, history: History, settings: Settings2, skills: Sparkles, launcher: LayoutGrid,
+  preview: AppWindow, code: Code2, publishing: Rocket, history: History, settings: Settings2, skills: Sparkles,
+  providers: PanelRight, integrations: Link2, launcher: LayoutGrid,
 }
 
 function workbenchTabPanelID(tab: WorkbenchTabDescriptor): string {
@@ -234,8 +297,9 @@ const LAUNCHER_GROUPS: Partial<Record<WorkbenchBuiltInTab, string>> = {
   preview: 'Build and review', code: 'Build and review',
   publishing: 'Deploy and recover', history: 'Deploy and recover',
   settings: 'Configure project', skills: 'Configure project',
+  providers: 'Configure project', integrations: 'Configure project',
 }
-const launcherSuggestedItems = computed<AIWorkbenchLauncherItemView[]>(() => (['preview', 'code', 'publishing', 'history', 'skills', 'settings'] as WorkbenchBuiltInTab[])
+const launcherSuggestedItems = computed<AIWorkbenchLauncherItemView[]>(() => (['preview', 'code', 'publishing', 'history', 'skills', 'settings', 'providers', 'integrations'] as WorkbenchBuiltInTab[])
   .filter((kind) => !workbench.value.tabs.some((tab) => tab.kind === kind))
   .map((kind) => {
     const tab = canonicalWorkbenchBuiltInTab(kind)
@@ -461,11 +525,12 @@ watch(() => [props.name, contextFingerprint(props.ctx)] as const, () => {
   replaced.value = false
   assistantSkillsHasSnapshot.value = false
   restoreWorkbench()
+  followProject()
   void load()
 }, { immediate: true })
 
 onMounted(() => {
-  pollTimer = window.setInterval(() => { if (document.visibilityState === 'visible') void load({ quiet: true }) }, PROJECT_POLL_MS)
+  pollTimer = window.setInterval(() => { if (document.visibilityState === 'visible' && !projectWatchHealthy) void load({ quiet: true }) }, PROJECT_POLL_MS)
   syncSplitRegion()
   if (typeof ResizeObserver !== 'undefined' && splitRegionRef.value) {
     splitObserver = new ResizeObserver(syncSplitRegion)
@@ -477,6 +542,10 @@ onBeforeUnmount(() => {
   unmounted = true
   window.clearInterval(pollTimer)
   clearReadinessTimer()
+  stopProjectWatch?.()
+  stopProjectWatch = null
+  window.clearTimeout(viewReloadTimer)
+  window.clearTimeout(refusalTimer)
   splitObserver?.disconnect()
   stopResize()
 })
@@ -557,6 +626,19 @@ const backHref = computed(() => `${(props.ctx.basePath ?? '').replace(/\/+$/, ''
             @click="toggleWorkbenchPane"
           >
             <PanelRight class="h-4 w-4" :stroke-width="1.75" aria-hidden="true" />
+          </button>
+          <button
+            ref="shareButtonRef"
+            type="button"
+            class="k-btn k-btn--primary k-btn--sm app-studio-touch-target"
+            title="Share project"
+            aria-label="Share project"
+            data-app-studio-share
+            :disabled="!project"
+            @click="openShare"
+          >
+            <Users class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
+            <span class="app-studio-titlebar-share__label">Share</span>
           </button>
         </header>
         <div v-if="error && !project" class="m-3 rounded-lg border border-danger/30 bg-danger-subtle p-4 text-[12px] text-danger" role="alert">
@@ -721,7 +803,7 @@ const backHref = computed(() => `${(props.ctx.basePath ?? '').replace(/\/+$/, ''
               :id="workbenchTabPanelID(activeWorkbenchTab)"
               :aria-labelledby="workbenchTabControlID(activeWorkbenchTab)"
             >
-              <PublishingPane :ctx="ctx" :project="project" @open-settings="openTab('settings')" @open-tab="openTab($event as WorkbenchBuiltInTab)" />
+              <PublishingPane :ctx="ctx" :project="project" @open-settings="openTab('settings')" @open-tab="openTab($event as WorkbenchBuiltInTab)" @open-share="openShare" />
             </div>
             <div
               v-else-if="activeWorkbenchTab.kind === 'history'"
@@ -731,6 +813,24 @@ const backHref = computed(() => `${(props.ctx.basePath ?? '').replace(/\/+$/, ''
               :aria-labelledby="workbenchTabControlID(activeWorkbenchTab)"
             >
               <HistoryPane :ctx="ctx" :project="project" @refreshed="applyProject" @open-settings="openTab('settings')" @restored="codeExplorerRefreshRevision += 1" />
+            </div>
+            <div
+              v-else-if="activeWorkbenchTab.kind === 'providers'"
+              class="k-ai-workbench-canvas min-h-0 flex-1 overflow-auto"
+              role="tabpanel"
+              :id="workbenchTabPanelID(activeWorkbenchTab)"
+              :aria-labelledby="workbenchTabControlID(activeWorkbenchTab)"
+            >
+              <ProvidersPane :ctx="ctx" :project-name="project.name" />
+            </div>
+            <div
+              v-else-if="activeWorkbenchTab.kind === 'integrations'"
+              class="k-ai-workbench-canvas min-h-0 flex-1 overflow-auto"
+              role="tabpanel"
+              :id="workbenchTabPanelID(activeWorkbenchTab)"
+              :aria-labelledby="workbenchTabControlID(activeWorkbenchTab)"
+            >
+              <IntegrationsPane :ctx="ctx" :project-name="project.name" />
             </div>
             <div
               v-else-if="activeWorkbenchTab.kind === 'settings'"
@@ -746,6 +846,7 @@ const backHref = computed(() => `${(props.ctx.basePath ?? '').replace(/\/+$/, ''
         </section>
       </Transition>
     </div>
+    <ProjectShare v-if="project" :ctx="ctx" :project="project" :open="shareOpen" @close="closeShare" @open-publishing="closeShare(); openTab('publishing')" />
   </div>
 </template>
 
@@ -763,7 +864,7 @@ const backHref = computed(() => `${(props.ctx.basePath ?? '').replace(/\/+$/, ''
 
 @media (hover: none), (any-pointer: coarse) {
   [data-app-studio-titlebar] { gap: 4px; }
-  [data-app-studio-titlebar] > [aria-hidden="true"], .app-studio-titlebar-git { display: none; }
+  [data-app-studio-titlebar] > [aria-hidden="true"], .app-studio-titlebar-git, .app-studio-titlebar-share__label { display: none; }
 }
 
 .workbench-pane-enter-active,

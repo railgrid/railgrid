@@ -17,7 +17,7 @@ limitations under the License.
 // Package edges serves the verbs of the edges API: what you do to an edge
 // through the tunnel its agent holds open.
 //
-// A verb (kubernetesclusters/k8s, linuxservers/ssh, linuxservers/harness,
+// A verb (kubernetesclusters/k8s, linuxservers/ssh, macosservers/harness,
 // ...) is a custom subresource of the add-on's APIExport. A caller addresses
 // it in kcp like any other kube path,
 //

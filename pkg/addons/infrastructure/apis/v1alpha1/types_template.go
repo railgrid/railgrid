@@ -279,7 +279,7 @@ const (
 	// tenant-facing per-template CRDs/APIResourceSchemas, while App Studio owns
 	// their values and the dev overlay supplies empty defaults when no action
 	// grant is present. Templates MUST NOT declare these fields in spec.schema.
-	RailgridActionsExchangeURLField = "railgridActionsExchangeURL"
+	// None is a credential: the token arrives through ActionsCredentialVerb.
 	RailgridActionsBaseURLField     = "railgridActionsBaseURL"
 	RailgridActionsTenantPathField  = "railgridActionsTenantPath"
 	RailgridActionsOrgField         = "railgridActionsOrg"

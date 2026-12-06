@@ -1,10 +1,10 @@
 // The project workbench's tabs: v1's workbench.ts, for the tabs v2 serves.
 // v1 also had Review requests (the assistant's approvals, which the
-// assistant workbench shows in its own pane), Providers and Integrations (no
-// `integrations` verb in v2), and provider-tool tabs (the v2 console mounts no
-// other add-on inside this one).
+// assistant workbench shows in its own pane) and provider-tool tabs (the v2
+// console mounts no other add-on inside this one: the Providers tab opens
+// an add-on's page in the console instead).
 
-export type WorkbenchBuiltInTab = 'preview' | 'code' | 'publishing' | 'history' | 'settings' | 'skills' | 'launcher'
+export type WorkbenchBuiltInTab = 'preview' | 'code' | 'publishing' | 'history' | 'settings' | 'skills' | 'providers' | 'integrations' | 'launcher'
 
 export interface WorkbenchTabDescriptor {
   id: string
@@ -28,6 +28,8 @@ const builtInTabs: Record<WorkbenchBuiltInTab, WorkbenchTabDescriptor> = {
   history: { id: 'history', kind: 'history', title: 'History', subtitle: 'Restore project files from an earlier Git commit', closeable: true },
   settings: { id: 'settings', kind: 'settings', title: 'Project Settings', subtitle: 'Manage project details, identity and preview access', closeable: true },
   skills: { id: 'skills', kind: 'skills', title: 'Skills', subtitle: 'Browse and manage assistant skills', closeable: true },
+  providers: { id: 'providers', kind: 'providers', title: 'Providers', subtitle: "Open the workspace's add-ons", closeable: true },
+  integrations: { id: 'integrations', kind: 'integrations', title: 'Integrations', subtitle: 'Manage what this project can access', closeable: true },
   launcher: { id: 'launcher', kind: 'launcher', title: 'New tab', closeable: true },
 }
 

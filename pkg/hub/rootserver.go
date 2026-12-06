@@ -95,11 +95,7 @@ func (s *Server) runRootAPIServer(ctx context.Context, kcpConfig *rest.Config, v
 	if err != nil {
 		return err
 	}
-	// The console's dev server keeps a WebSocket open for hot reload.
-	watches := genericfilters.BasicLongRunningRequestCheck(sets.NewString("watch"), sets.NewString())
-	recommended.LongRunningFunc = func(r *http.Request, info *genericapirequest.RequestInfo) bool {
-		return watches(r, info) || (builder.HasPathPrefix(r.URL.Path, portal.PathPrefix) && r.Header.Get("Upgrade") != "")
-	}
+	recommended.LongRunningFunc = longRunning
 
 	config, err := rootapiserver.NewConfig(recommended)
 	if err != nil {
@@ -118,10 +114,27 @@ func (s *Server) runRootAPIServer(ctx context.Context, kcpConfig *rest.Config, v
 	if err != nil {
 		return fmt.Errorf("creating the virtual workspace root API server: %w", err)
 	}
-	// The MCP virtual workspace hands the caller's bearer on to kcp; the
-	// chain's authentication filter would have removed it.
-	server.GenericAPIServer.Handler.FullHandlerChain = mcp.WithBearer(server.GenericAPIServer.Handler.FullHandlerChain)
+	// The MCP virtual workspace hands the caller's bearer on to kcp, and app
+	// access reviews it itself; the chain's authentication filter would have
+	// removed it. The app sign-in routes the access gate finds on the hub's
+	// origin are the authentication virtual workspace's.
+	server.GenericAPIServer.Handler.FullHandlerChain = authentication.WithRootAppPaths(mcp.WithBearer(authentication.WithBearer(server.GenericAPIServer.Handler.FullHandlerChain)))
 	return server.GenericAPIServer.PrepareRun().RunWithContext(ctx)
+}
+
+// watchRequests is the stock check: a watch is long-running.
+var watchRequests = genericfilters.BasicLongRunningRequestCheck(sets.NewString("watch"), sets.NewString())
+
+// longRunning decides which requests requestTimeout does not bound, route by
+// route: a watch; a WebSocket the console's dev server keeps open for hot
+// reload; and a workspace's MCP endpoint, whose tool calls stream their
+// answer for as long as the add-on serving them takes and whose GET a client
+// holds open for notifications. Everything else under /services keeps the
+// deadline.
+func longRunning(r *http.Request, info *genericapirequest.RequestInfo) bool {
+	return watchRequests(r, info) ||
+		(builder.HasPathPrefix(r.URL.Path, portal.PathPrefix) && r.Header.Get("Upgrade") != "") ||
+		mcp.IsEndpoint(r.URL.Path)
 }
 
 // secureServingOptions turns Options.ListenAddr and the serving certificate

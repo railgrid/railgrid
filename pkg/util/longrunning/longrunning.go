@@ -59,11 +59,24 @@ func WithForwardedVerbs(base apirequest.LongRunningRequestCheck) apirequest.Long
 	}
 }
 
+// streamingEndpoints are the top-level virtual resources an add-on serves
+// without an object name, which kcp forwards like a verb and whose answer
+// may stream: "mcp" (POST /apis/<group>/<version>/mcp) is an MCP server,
+// which answers a tool call with server-sent events for as long as the call
+// runs. kcp's RequestInfo reads such a path as a collection with no name,
+// so it cannot be told from a CustomResourceDefinition's list but by name;
+// "ui" is not here because its files are named objects that do not stream.
+var streamingEndpoints = map[string]bool{"mcp": true}
+
 // IsForwardedVerb reports whether a request names a custom subresource of a
-// resource in a non-built-in API group.
+// resource in a non-built-in API group, or one of the add-ons' nameless
+// streaming endpoints (mcp) in such a group.
 func IsForwardedVerb(info *apirequest.RequestInfo) bool {
-	if info == nil || !info.IsResourceRequest || info.Name == "" {
+	if info == nil || !info.IsResourceRequest {
 		return false
+	}
+	if info.Name == "" {
+		return info.Namespace == "" && info.Subresource == "" && streamingEndpoints[info.Resource] && !builtinGroup(info.APIGroup)
 	}
 	switch info.Subresource {
 	case "", "status", "scale":

@@ -129,7 +129,6 @@ func TestReservedPropertiesRejected(t *testing.T) {
 
 func TestProviderActionsFieldsInjectedForDevelopmentOnly(t *testing.T) {
 	fields := []string{
-		infrav1alpha1.RailgridActionsExchangeURLField,
 		infrav1alpha1.RailgridActionsBaseURLField,
 		infrav1alpha1.RailgridActionsTenantPathField,
 		infrav1alpha1.RailgridActionsOrgField,

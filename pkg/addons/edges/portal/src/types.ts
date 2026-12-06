@@ -1,17 +1,42 @@
+import type { Component } from 'vue'
+import { Boxes, Laptop, Server } from 'lucide-vue-next'
 import type { AddonContext } from '@portal/addons/addonContext'
 
 // EdgesContext is what the console tells the element (its `railgridContext`).
 export type EdgesContext = AddonContext
 
-// EdgeKind is one of the two kinds of edge, as the UI names it in its
-// addresses ("kubernetes/<name>", "server/<name>") and as the agent's --kind.
-export type EdgeKind = 'kubernetes' | 'server'
+// EdgeKind is one of the kinds of edge, as the UI names it in its addresses
+// ("kubernetes/<name>", "server/<name>", "mac/<name>").
+export type EdgeKind = 'kubernetes' | 'server' | 'mac'
 
 // label is the short name ("Kubernetes edge"); target is what an agent runs
 // on, as a sentence names it.
 export const KINDS: Record<EdgeKind, { resource: string; kind: string; label: string; target: string }> = {
   kubernetes: { resource: 'kubernetesclusters', kind: 'KubernetesCluster', label: 'Kubernetes', target: 'Kubernetes cluster' },
   server: { resource: 'linuxservers', kind: 'LinuxServer', label: 'Linux', target: 'Linux host' },
+  mac: { resource: 'macosservers', kind: 'MacOSServer', label: 'macOS', target: 'Mac' },
+}
+
+// KIND_ICONS is the icon each kind is shown with.
+export const KIND_ICONS: Record<EdgeKind, Component> = { kubernetes: Boxes, server: Server, mac: Laptop }
+
+export function isEdgeKind(value: string): value is EdgeKind {
+  return Object.prototype.hasOwnProperty.call(KINDS, value)
+}
+
+// isServer says the kind is a machine: a Linux host or a Mac, reached over
+// SSH and offering coding harnesses.
+export function isServer(kind: EdgeKind): boolean {
+  return kind === 'server' || kind === 'mac'
+}
+
+// offersSSH says a shell can be opened on the edge: a Linux host always, a
+// Mac once its agent reported that Remote Login (sshd) answers.
+export function offersSSH(edge: Pick<Edge, 'kind' | 'object'>): boolean {
+  if (edge.kind === 'server') return true
+  if (edge.kind !== 'mac') return false
+  const status = edge.object.status
+  return !!(edge.object.spec?.sshHostKey || status?.sshHostKey || status?.sshCredentials)
 }
 
 export interface Condition {
@@ -22,7 +47,8 @@ export interface Condition {
   lastTransitionTime?: string
 }
 
-// EdgeObject is a KubernetesCluster or a LinuxServer as kcp serves it.
+// EdgeObject is a KubernetesCluster, a LinuxServer or a MacOSServer as kcp
+// serves it.
 export interface EdgeObject {
   apiVersion?: string
   kind?: string
@@ -60,7 +86,8 @@ export interface EdgeObject {
   }
 }
 
-// HarnessStatus is one coding harness as a server's agent reports it.
+// HarnessStatus is one coding harness as a Linux host's or a Mac's agent
+// reports it.
 export interface HarnessStatus {
   name: string
   detected: boolean
@@ -74,7 +101,7 @@ export interface HarnessStatus {
 export interface Edge {
   kind: EdgeKind
   name: string
-  // key is unique across both kinds: "<kind>/<name>", also its address.
+  // key is unique across the kinds: "<kind>/<name>", also its address.
   key: string
   uid: string
   phase: string

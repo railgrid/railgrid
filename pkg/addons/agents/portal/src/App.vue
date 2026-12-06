@@ -24,6 +24,7 @@ import Automation from './views/Automation.vue'
 import Channels from './views/Channels.vue'
 import RunDetail from './views/RunDetail.vue'
 import Webhooks from './views/Webhooks.vue'
+import AgentOverlay from './views/AgentOverlay.vue'
 
 const props = defineProps<{ ctx: RailgridContext | null; host?: HTMLElement }>()
 
@@ -63,8 +64,8 @@ watch(() => props.ctx, ctx => { ctxRef.value = ctx })
 
 provideAgentsRuntime({ store, api, ctx: ctxRef, route, authorityEpoch, host: hostRef })
 
-// What each page reads, reloaded whenever it is entered and on a poll while
-// it is open (there is no workspace event stream to push changes).
+// What each page reads, read whenever it is entered and then followed by
+// watch while it is open (store.follow).
 function slicesFor(r: Route): SliceKey[] {
   switch (r.kind) {
     case 'menu':
@@ -89,21 +90,37 @@ function slicesFor(r: Route): SliceKey[] {
   }
 }
 
+// The inbox is each agent's verb, not an object, so it alone is read on a
+// slow timer; so is everything while a watch is failing.
 const POLL_MS = 30_000
 let poll: ReturnType<typeof setInterval> | null = null
+let unfollow: (() => void) | null = null
+let watchFailing = false
+function stopFollowing() {
+  if (poll) clearInterval(poll)
+  poll = null
+  unfollow?.()
+  unfollow = null
+}
 watch(
   () => [authorityEpoch.value, pathFor(route.value)] as const,
   () => {
+    stopFollowing()
     if (!contextUsable.value || !store.value) return
-    void store.value.refreshAll(slicesFor(route.value))
-    if (poll) clearInterval(poll)
+    const current = store.value
+    const keys = slicesFor(route.value)
+    void current.refreshAll(keys)
+    watchFailing = false
+    unfollow = current.follow(keys, failing => { watchFailing = failing })
     poll = setInterval(() => {
-      if (document.visibilityState === 'visible') void store.value.refreshAll(slicesFor(route.value))
+      if (document.visibilityState !== 'visible') return
+      if (watchFailing) void current.refreshAll(keys)
+      else if (keys.includes('inbox')) void current.refresh('inbox')
     }, POLL_MS)
   },
   { immediate: true },
 )
-onBeforeUnmount(() => { if (poll) clearInterval(poll) })
+onBeforeUnmount(stopFollowing)
 
 function go(next: Route, mode: 'push' | 'replace' = 'push') {
   props.ctx?.navigate(pathFor(next), mode === 'replace' ? { replace: true } : undefined)
@@ -137,8 +154,10 @@ function href(r: Route): string {
 function selectMenu(id: string) {
   if (id === 'setup') return go({ kind: 'menu', menu: 'channels' })
   if (id.startsWith('ai:')) {
-    // Another add-on's page: the console has no navigate for it, so the
-    // browser goes there.
+    // Another add-on's page: the console's router goes there (an older host
+    // has no navigateTo, and the browser does).
+    const path = id.slice('ai:'.length)
+    if (props.ctx?.navigateTo?.({ addon: 'ai', path })) return
     const tab = setupTabs.value.find(t => t.id === id)
     if (tab?.href) window.location.assign(tab.href)
     return
@@ -172,6 +191,8 @@ const routeSurfaceKey = computed(() => {
   <div v-else-if="!contextUsable" class="k-card agents-empty">
     <p class="muted" role="status">Select an organization and workspace to use your agents.</p>
   </div>
+  <!-- Mounted as the console's Agents overlay: one agent's chat, no pages. -->
+  <AgentOverlay v-else-if="ctx.overlay" :key="authorityEpoch" :store="store" :api="api" :ctx="ctx" />
   <div v-else class="agents-app" :class="{ 'agents-app--workspace': !!workspaceRoute }">
     <div v-if="route.kind === 'menu'" class="agents-nav-wrap">
       <Tabs class="agents-nav" :tabs="tabs" :active="setupActive ? 'setup' : active" aria-label="Agents sections" @select="selectMenu" />

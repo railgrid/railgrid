@@ -1,0 +1,358 @@
+# railgrid-operator
+
+The Helm chart of the Railgrid operator. The operator installs and runs
+Railgrid on the cluster it is deployed to, from three kinds of
+`operator.railgrid.ai/v1alpha1`: `Platform`, `PlatformAddon` and
+`RuntimeCluster`. What each controller does is in
+[`pkg/operator/README.md`](../../../pkg/operator/README.md).
+
+The chart installs the operator and its CustomResourceDefinitions and nothing
+else. Railgrid itself starts when you create a `Platform`.
+
+```sh
+helm install railgrid-operator deploy/charts/railgrid-operator \
+  --namespace railgrid-system --create-namespace
+```
+
+## Prerequisites
+
+Kubernetes 1.29 or later. The rest depends on what the `Platform` asks for:
+
+| The Platform has | The cluster needs |
+|---|---|
+| `spec.kcp.embedded`, managed Dex, managed Postgres (the defaults) | A default StorageClass (or `storageClassName` in the spec) for two volumes: kcp's data and Postgres'. Nothing else from this table's other rows, apart from the Gateway below. |
+| `spec.gateway.manageRoutes: true` (the default) | Gateway API with `HTTPRoute` (v1) and `BackendTLSPolicy` (v1, or v1alpha3 on an older release), a Gateway controller that implements both, and a `Gateway` you created: the operator installs neither. See [The Gateway](#the-gateway) below for what the Gateway and the cluster's DNS have to do. |
+| `spec.gateway.manageRoutes: false` | No Gateway API. You route to the Services named in `status.services` yourself. |
+| `spec.kcp.operator` | [kcp-operator](https://github.com/kcp-dev/kcp-operator) and cert-manager, both installed and running, and an etcd the spec points at: the operator runs none. |
+| `spec.kcp.external` | A kcp you run. The operator publishes the proxy mappings that kcp must load in ConfigMap `<platform>-kcp-hub-mappings`; applying them, and making that kcp trust the platform's issuer, is yours to do. |
+| `spec.database.external` | A Postgres and a Secret with an admin `postgres://` URL. |
+| `spec.identity.oidc` | An OIDC issuer with a public client for the platform. |
+
+The operator adds its watches on Gateway API and kcp-operator kinds when it
+starts, and only for kinds the cluster serves at that moment. Installed later,
+they are still used (a Platform waiting on kcp-operator is looked at again
+every 30 seconds), but a route or kcp-operator object that is changed or
+deleted is not noticed until something else reconciles the Platform. After
+installing either on a cluster where the operator already runs, restart it:
+
+```sh
+kubectl -n railgrid-system rollout restart deploy/railgrid-operator
+```
+
+### The Gateway
+
+The operator was run end to end with Gateway API v1.5.1 (the standard
+channel) and Envoy Gateway v1.8.3; `make e2e-operator` repeats that run on a
+kind cluster (`hack/dev/operator-e2e.sh`). Whatever the controller, four
+things have to hold, and the operator checks none of them for you:
+
+1. **A listener that terminates TLS for the host of `spec.externalURL`** and
+   admits routes from the Platform's namespace (`allowedRoutes`). The operator
+   attaches two HTTPRoutes to it: `/dex` to the managed Dex over plain HTTP,
+   and everything else to kcp over TLS, with a `BackendTLSPolicy` that names
+   the operator's internal CA (ConfigMap `<platform>-internal-ca-bundle`). A
+   controller without `BackendTLSPolicy` cannot publish kcp.
+2. **The public URL answers from inside the cluster, under the same host and
+   the same port.** The hub and kcp fetch the issuer's discovery document and
+   keys from `spec.externalURL` + `/dex`, because that is the issuer the
+   tokens name; nothing else is accepted. So from a pod, the host of
+   `spec.externalURL` has to resolve to the Gateway, and the Gateway has to
+   listen there on the port the URL carries.
+   - With a load balancer address that pods can reach and a listener on 443,
+     this holds by itself.
+   - Where the public name resolves to something pods cannot reach (a NAT
+     address, a tunnel, `127.0.0.1` on a development machine), make the
+     cluster's DNS answer the name with the Gateway's Service. With CoreDNS
+     that is one line in the `Corefile` of ConfigMap `kube-system/coredns`,
+     inside the `.:53 { ... }` block:
+
+     ```
+     rewrite name exact console.example.com <gateway service>.<namespace>.svc.cluster.local
+     ```
+
+   - Where the public port is not the listener's (a port mapping in front of
+     the cluster, a NodePort), the URL's port does not exist on the Gateway's
+     Service and the hub does not start. Make the listener's port the public
+     one: on kind, `hack/dev/operator-e2e.sh` uses one number (31443) as the
+     host port, the node port, the listener port and the port of
+     `spec.externalURL`.
+
+   A hub that cannot reach the issuer exits and is restarted until it can;
+   `HubReady` stays `False` with reason `HubNotAvailable`, and the hub's log
+   names the URL it could not fetch.
+3. **A certificate the callers trust.** When the listener's certificate is
+   not publicly trusted, put the CA bundle (PEM) in a Secret of the
+   Platform's namespace and name it in `spec.gateway.caSecretRef`:
+
+   ```sh
+   kubectl -n railgrid create secret generic gateway-ca --from-file=ca.crt=./ca.crt
+   ```
+
+   The hub and kcp verify the issuer at the public URL against it, and the
+   edges add-on hands it to the edge agents it enrolls.
+4. **No request timeout on kcp's route.** The operator sets
+   `timeouts.request` and `timeouts.backendRequest` to `0s` on the route to
+   kcp, for watches, `exec` and tunnels; a controller that ignores
+   `HTTPRoute` timeouts needs its own setting for long-lived requests.
+
+### Images
+
+A Platform runs `<spec.imageRegistry>/railgrid-<component>:<spec.version>`
+for the hub (`railgrid-hub`), the managed Dex (`railgrid-dex`) and each add-on
+(`railgrid-edges`, `railgrid-code`, `railgrid-infrastructure`, `railgrid-ai`,
+`railgrid-apps`, `railgrid-agents`). `spec.images` overrides one component
+with a full image name. The managed Postgres runs `postgres:17` unless the
+spec says otherwise.
+
+`railgrid-dex` is not upstream Dex under another name: it is upstream Dex
+with the Railgrid sign-in pages (`hack/dex`), and the operator starts
+`/usr/local/bin/dex` in it as UID 1001. `make docker-build-dex-release`
+builds it under the name and tag the operator expects; `make
+docker-build-operator` builds the operator's own image.
+
+## Two ways to install it
+
+`scope` decides what the operator watches and what it is allowed to touch.
+
+- `scope: cluster` (default). Platforms in every namespace. The chart
+  creates a ClusterRole and a ClusterRoleBinding. The operator keeps a cache
+  of the Secrets, Services, ConfigMaps, Deployments, StatefulSets and Jobs of
+  the whole cluster, so it can read every Secret in it.
+- `scope: namespace`. Platforms of one namespace: the release's, or
+  `watchNamespace`. The chart creates a Role and a RoleBinding in that
+  namespace, passes `--watch-namespace`, and creates nothing cluster-scoped
+  except the CustomResourceDefinitions.
+
+```sh
+helm install railgrid-operator deploy/charts/railgrid-operator \
+  --namespace railgrid --create-namespace --set scope=namespace
+```
+
+In both the leader election Lease has a Role of its own in the release's
+namespace.
+
+A locked-down install can leave out the rules for what it does not use:
+`rbac.gatewayAPI=false` (every Platform has `manageRoutes: false`),
+`rbac.kcpOperator=false` and `rbac.certManager=false` (no Platform has
+`spec.kcp.operator`).
+
+## CustomResourceDefinitions
+
+The chart ships thirteen:
+
+- the three of `operator.railgrid.ai`, copied from `config/operator/crds`
+  (`make sync-operator-chart`; `make verify-operator-chart` fails when the
+  copy is stale);
+- the ten of `dex.coreos.com` the managed Dex keeps its signing keys, refresh
+  tokens and sign-ins in. Dex would create them itself, which takes a
+  cluster-wide permission its ServiceAccount is not given. Set
+  `crds.dex.install=false` on a cluster that already has them (Helm refuses
+  to adopt a CRD another release or Dex itself created) or where every
+  Platform uses `spec.identity.oidc`.
+
+They are templates, not files of a `crds/` directory. Helm installs what is
+in `crds/` once and never touches it again, so `helm upgrade` would leave an
+old schema under a new operator, and the API server silently drops the status
+fields an old schema does not know. As templates the CRDs are upgraded with
+the operator that needs them. The price of templates is that `helm uninstall`
+would delete them, and with a CRD every object of its kind; so each carries
+`helm.sh/resource-policy: keep` and stays in the cluster on uninstall
+(`crds.keep`). `--skip-crds` has no effect on this chart; use `crds.install`
+and `crds.dex.install`.
+
+## Values
+
+| Value | Default | |
+|---|---|---|
+| `image.registry` | `ghcr.io/railgrid` | |
+| `image.repository` | `railgrid-operator` | |
+| `image.tag` | `""` | Empty: the chart's `appVersion`. |
+| `image.pullPolicy` | `IfNotPresent` | |
+| `imagePullSecrets` | `[]` | |
+| `nameOverride`, `fullnameOverride` | `""` | |
+| `replicaCount` | `1` | More than one needs `leaderElection.enabled`. |
+| `scope` | `cluster` | `cluster` or `namespace`, see above. |
+| `watchNamespace` | `""` | With `scope: namespace`: the namespace watched. Empty: the release's. Another namespace must exist before the install. |
+| `leaderElection.enabled` | `true` | `--leader-elect`. |
+| `leaderElection.namespace` | `""` | Namespace of the Lease. Empty: the release's. |
+| `rbac.create` | `true` | `false`: no Role, ClusterRole or binding is created. |
+| `rbac.gatewayAPI` | `true` | Rules for `HTTPRoute` and `BackendTLSPolicy`. |
+| `rbac.kcpOperator` | `true` | Rules for kcp-operator's `RootShard`, `Shard`, `FrontProxy`, `Kubeconfig`. |
+| `rbac.certManager` | `true` | Rule for cert-manager's `Issuer`. |
+| `serviceAccount.create` | `true` | |
+| `serviceAccount.name` | `""` | Empty: the release's full name. |
+| `serviceAccount.annotations` | `{}` | |
+| `crds.install` | `true` | The three `operator.railgrid.ai` CRDs. |
+| `crds.dex.install` | `true` | The ten `dex.coreos.com` CRDs. |
+| `crds.keep` | `true` | Leave the CRDs in the cluster on `helm uninstall`. |
+| `metrics.enabled` | `true` | Prometheus `/metrics` over plain HTTP, and the pod's `prometheus.io/*` annotations. |
+| `metrics.port` | `9090` | |
+| `health.port` | `8081` | `/healthz` and `/readyz`. |
+| `logLevel` | `2` | klog `-v`. |
+| `extraArgs` | `[]` | Appended to the operator's arguments. |
+| `extraEnv` | `[]` | |
+| `resources` | 50m / 128Mi requests, 512Mi memory limit | With `scope: cluster` on a cluster with many Secrets, raise the memory. |
+| `podAnnotations`, `podLabels` | `{}` | |
+| `podSecurityContext` | non-root 65532, `RuntimeDefault` seccomp | The defaults meet the `restricted` Pod Security Standard. |
+| `securityContext` | no privilege escalation, read-only root, all capabilities dropped | |
+| `priorityClassName` | `""` | |
+| `nodeSelector`, `tolerations`, `affinity`, `topologySpreadConstraints` | empty | |
+
+## A minimal Platform
+
+Embedded kcp, the managed Dex and the managed Postgres: the Gateway is the
+one thing it needs from the cluster. `public` is a Gateway you created, with
+an HTTPS listener for `console.example.com` that pods reach under that name
+too ([The Gateway](#the-gateway)). A port other than 443 is part of the URL:
+`https://console.example.com:8443`.
+
+```yaml
+apiVersion: operator.railgrid.ai/v1alpha1
+kind: Platform
+metadata:
+  name: railgrid
+  namespace: railgrid
+spec:
+  version: v2.0.0
+  externalURL: https://console.example.com
+  kcp:
+    embedded: {}
+  gateway:
+    parentRef:
+      name: public
+      namespace: gateway-system
+    # Only when the Gateway's certificate is not publicly trusted:
+    # caSecretRef:
+    #   name: gateway-ca
+    #   key: ca.crt
+```
+
+```sh
+kubectl -n railgrid get platform railgrid
+kubectl -n railgrid get platform railgrid -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
+```
+
+### Signing in
+
+With no connector in `spec.identity.dex`, Dex has one local user,
+`admin@railgrid.local`, who is also the platform's manager unless
+`spec.hub.managementUsers` names others. Its password is generated once and kept in the Secret `<platform>-dex-admin` under `password`:
+
+```sh
+kubectl -n railgrid get secret railgrid-dex-admin -o jsonpath='{.data.password}' | base64 -d
+```
+
+To change the password, edit that key; the operator rehashes it and restarts
+Dex. Configuring a connector turns the local user off.
+
+### An add-on and its runtime cluster
+
+A `PlatformAddon` is named after the add-on it runs. The infrastructure
+add-on runs tenant workloads through kro on a `RuntimeCluster`, which may be
+this cluster or another one.
+
+The kubeconfig must carry its credentials inline: a token or
+`client-certificate-data`, and `certificate-authority-data`. One that names
+files or runs a command (`exec`) is refused.
+`kubectl config view --minify --flatten` produces the inline form.
+
+```sh
+kubectl -n railgrid create secret generic apps-cluster \
+  --from-file=kubeconfig=./apps-cluster.kubeconfig
+```
+
+```yaml
+apiVersion: operator.railgrid.ai/v1alpha1
+kind: RuntimeCluster
+metadata:
+  name: apps
+  namespace: railgrid
+spec:
+  kubeconfigSecretRef:
+    name: apps-cluster
+    key: kubeconfig
+  # kro.managed defaults to true: the operator installs kro v0.9.3 there.
+  gateway:
+    # A Gateway on the runtime cluster, yours, that serves *.apps.example.com.
+    name: apps
+    namespace: gateway-system
+    appBaseDomain: apps.example.com
+---
+apiVersion: operator.railgrid.ai/v1alpha1
+kind: PlatformAddon
+metadata:
+  name: infrastructure
+  namespace: railgrid
+spec:
+  platformRef:
+    name: railgrid
+  runtimeClusterRef:
+    name: apps
+```
+
+Add-ons that build on others wait for them: `apps` needs `ai`,
+`infrastructure` and `code`; `agents` needs `ai` and `edges`. Create a
+`PlatformAddon` for each; the order you create them in does not matter.
+
+## What is not deleted
+
+`helm uninstall` removes the operator and leaves the CRDs (`crds.keep`), and
+therefore every Platform and what it runs. Nothing reconciles them until an
+operator is installed again.
+
+Deleting a `Platform` deletes what it owns: the workloads, Services, routes,
+generated Secrets and, with `spec.kcp.operator`, the kcp-operator objects.
+It does not delete:
+
+- **Volume claims.** `data-<platform>-hub-0` (embedded kcp: every
+  organization, workspace and object of the platform),
+  `data-<platform>-postgres-0` (the managed Postgres) and an add-on's
+  `<platform>-addon-<name>-data`. A Platform created again under the same
+  name picks the volumes up, and the managed Postgres then needs the old
+  `<platform>-postgres-admin` Secret back, or its claim deleted.
+- **Dex's objects** of `dex.coreos.com` in the namespace (signing keys,
+  refresh tokens).
+- **Anything in kcp.** Deleting a `PlatformAddon` removes its Deployment,
+  Service, route, Jobs and Secrets, and leaves its kcp workspace, its
+  APIExport and everything tenants created with it, their bindings included
+  (`deletionPolicy: Retain` is the only policy). The hub no longer lists the
+  add-on, and is restarted for that, as it is when one is added. An external
+  kcp and the etcd of a `spec.kcp.operator` kcp are untouched.
+- **Databases.** An add-on's database and role on the Platform's Postgres
+  stay when the `PlatformAddon` is deleted. One created again under the same
+  name gets a new password and finds its tables.
+- **kro and the workloads on a runtime cluster.** Deleting a
+  `RuntimeCluster` changes nothing on that cluster: kro is not uninstalled,
+  managed or not, because removing its CRDs would delete the tenants'
+  instances.
+
+## Known limitations
+
+- **The managed Postgres is one replica on one volume.** It is not highly
+  available, not replicated and nothing backs it up. Use
+  `spec.database.external` for anything that matters.
+- **Embedded kcp is one pod.** `spec.hub.replicas` must be 1 with
+  `spec.kcp.embedded`; kcp and its etcd share the hub's volume. Whatever
+  restarts the hub restarts kcp: creating or deleting a `PlatformAddon`, a
+  changed certificate or CA bundle, a change to `spec.hub`. The platform
+  does not answer for the twenty seconds or so that takes; the add-ons'
+  servers reconnect by themselves.
+- **The managed Dex is one replica.**
+- **Kubeconfigs must carry inline credentials.** This holds for
+  `RuntimeCluster.spec.kubeconfigSecretRef` and
+  `spec.kcp.external.kubeconfigSecretRef`: no file references, no `exec`.
+- **The `spec.kcp` mode cannot be changed.** Going from one of `embedded`,
+  `operator`, `external` to another is refused with reason `ModeChanged`:
+  nothing would move the data.
+- **Volume sizes and storage classes are read once.** A later change to
+  `storage` or `storageClassName` is reported in the condition's message and
+  not applied.
+- **kro is pinned.** A managed runtime cluster gets kro v0.9.3, the release
+  this operator carries; `spec.kro.version` may name that version and no
+  other. For another one, install kro yourself and set
+  `spec.kro.managed: false`.
+- **Switching sign-in or database mode leaves the old one behind.** From the
+  managed Dex to `spec.identity.oidc` the Dex workload is removed and its
+  Secrets and stored objects stay; from the managed to an external database
+  the managed Postgres keeps running, with its data, until you delete it.
+  The condition's message lists what is left.

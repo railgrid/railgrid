@@ -31,7 +31,7 @@ import (
 const agentHarnessPath = "/harness/"
 
 // serveHarness forwards a request to the runner of one coding harness on a
-// Linux server, through the edge's tunnel. tail is the route's remainder after
+// server, a LinuxServer or a MacOSServer, through the edge's tunnel. tail is the route's remainder after
 // the harness verb: {harness}/{the runner's own path}, e.g.
 // "claude/runner/v1/capabilities"; the query travels unchanged.
 //

@@ -1,0 +1,249 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package platform
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/operator/resources"
+)
+
+const (
+	// ReasonBlocked is the reason of the condition of a sub-reconciler
+	// that did not run because an earlier one is not ready.
+	ReasonBlocked = "Blocked"
+
+	// ReasonReconcileError is the reason of the condition of a
+	// sub-reconciler that returned an error.
+	ReasonReconcileError = "ReconcileError"
+
+	// ReasonContractViolation is the reason of the condition of a
+	// sub-reconciler that reported Ready without the status the ones after
+	// it read. It is a bug in that sub-reconciler.
+	ReasonContractViolation = "ContractViolation"
+)
+
+// step is one sub-reconciler with the condition it owns.
+type step struct {
+	condition string
+	sub       SubReconciler
+	// complete says what a Ready sub-reconciler left out of the status the
+	// later ones read; empty when nothing.
+	complete func(*operatorv1alpha1.PlatformStatus) string
+}
+
+// Reconciler is the Platform controller.
+type Reconciler struct {
+	client client.Client
+	steps  []step
+}
+
+// NewReconciler returns the Platform controller over the given
+// sub-reconcilers.
+func NewReconciler(c client.Client, subs SubReconcilers) *Reconciler {
+	return &Reconciler{client: c, steps: []step{
+		{operatorv1alpha1.PlatformConditionIdentityReady, subs.Identity, identityComplete},
+		{operatorv1alpha1.PlatformConditionKCPReady, subs.KCP, kcpComplete},
+		{operatorv1alpha1.PlatformConditionDatabaseReady, subs.Database, databaseComplete},
+		{operatorv1alpha1.PlatformConditionHubReady, subs.Hub, hubComplete},
+	}}
+}
+
+// SetupWithManager registers the Platform controller with mgr.
+func SetupWithManager(mgr ctrl.Manager, subs SubReconcilers) error {
+	r := NewReconciler(mgr.GetClient(), subs)
+
+	b := ctrl.NewControllerManagedBy(mgr).
+		Named("platform").
+		For(&operatorv1alpha1.Platform{}).
+		Owns(&appsv1.Deployment{}).
+		Owns(&appsv1.StatefulSet{}).
+		Owns(&corev1.Service{}).
+		Owns(&corev1.ConfigMap{}).
+		Owns(&batchv1.Job{}).
+		// Secrets are matched by namespace, not by owner: spec refers to
+		// Secrets the administrator wrote (a kubeconfig, a database URL, a
+		// CA), and a change to one of those has to reconcile as well.
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.platformsInNamespace))
+
+	for _, s := range r.steps {
+		if err := s.sub.Setup(mgr, b); err != nil {
+			return fmt.Errorf("setting up the %s sub-reconciler: %w", s.condition, err)
+		}
+	}
+	return b.Complete(r)
+}
+
+// platformsInNamespace maps an object to every Platform in its namespace.
+func (r *Reconciler) platformsInNamespace(ctx context.Context, obj client.Object) []reconcile.Request {
+	var platforms operatorv1alpha1.PlatformList
+	if err := r.client.List(ctx, &platforms, client.InNamespace(obj.GetNamespace())); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "Listing Platforms failed", "namespace", obj.GetNamespace())
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(platforms.Items))
+	for i := range platforms.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{
+			Namespace: platforms.Items[i].Namespace, Name: platforms.Items[i].Name,
+		}})
+	}
+	return requests
+}
+
+// Reconcile runs the sub-reconcilers over one Platform and writes its status
+// once.
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var platform operatorv1alpha1.Platform
+	if err := r.client.Get(ctx, req.NamespacedName, &platform); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	// Everything the operator created is owned by the Platform and goes
+	// with it; there is nothing to do for one that is being deleted.
+	if !platform.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, nil
+	}
+
+	original := platform.DeepCopy()
+	requeueAfter, runErr := r.run(ctx, &platform)
+
+	var patchErr error
+	if !equality.Semantic.DeepEqual(original.Status, platform.Status) {
+		// Only status is sent: a sub-reconciler that changed spec or
+		// metadata in memory, against the contract, changes nothing.
+		status := platform.Status
+		platform = *original.DeepCopy()
+		platform.Status = status
+		patchErr = r.client.Status().Patch(ctx, &platform, client.MergeFrom(original))
+	}
+	if err := errors.Join(runErr, patchErr); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: requeueAfter}, nil
+}
+
+// run calls the sub-reconcilers in order until one is not ready, and sets
+// every condition, observedGeneration and version on platform.Status. It
+// returns the shortest requeue asked for and the error of the sub-reconciler
+// that failed, if one did.
+func (r *Reconciler) run(ctx context.Context, platform *operatorv1alpha1.Platform) (time.Duration, error) {
+	var (
+		generation   = platform.Generation
+		conditions   = &platform.Status.Conditions
+		requeueAfter time.Duration
+		runErr       error
+		blockedBy    string
+		all          = make([]string, 0, len(r.steps))
+	)
+
+	for _, s := range r.steps {
+		all = append(all, s.condition)
+
+		if blockedBy != "" {
+			resources.SetCondition(conditions, generation, s.condition, metav1.ConditionUnknown, ReasonBlocked,
+				fmt.Sprintf("Waiting for %s", blockedBy))
+			continue
+		}
+
+		result, err := s.sub.Reconcile(ctx, platform)
+		if err == nil && result.Ready {
+			if missing := s.complete(&platform.Status); missing != "" {
+				err = fmt.Errorf("the sub-reconciler of %s reported Ready without setting %s", s.condition, missing)
+				result = NotReady(ReasonContractViolation, "")
+			}
+		}
+		if result.RequeueAfter > 0 && (requeueAfter == 0 || result.RequeueAfter < requeueAfter) {
+			requeueAfter = result.RequeueAfter
+		}
+
+		switch {
+		case err != nil:
+			reason := result.Reason
+			if reason == "" || result.Ready {
+				reason = ReasonReconcileError
+			}
+			resources.SetCondition(conditions, generation, s.condition, metav1.ConditionFalse, reason, err.Error())
+			runErr = fmt.Errorf("%s: %w", s.condition, err)
+			blockedBy = s.condition
+		case !result.Ready:
+			resources.SetCondition(conditions, generation, s.condition, metav1.ConditionFalse, result.Reason, result.Message)
+			blockedBy = s.condition
+		default:
+			resources.SetCondition(conditions, generation, s.condition, metav1.ConditionTrue, result.Reason, result.Message)
+		}
+	}
+
+	platform.Status.ObservedGeneration = generation
+	if resources.SetReady(conditions, generation, all...) {
+		platform.Status.Version = platform.Spec.Version
+	}
+	return requeueAfter, runErr
+}
+
+func identityComplete(status *operatorv1alpha1.PlatformStatus) string {
+	switch {
+	case status.Identity == nil:
+		return "status.identity"
+	case status.Identity.IssuerURL == "":
+		return "status.identity.issuerURL"
+	case status.Identity.ClientID == "":
+		return "status.identity.clientID"
+	}
+	return ""
+}
+
+func kcpComplete(status *operatorv1alpha1.PlatformStatus) string {
+	switch {
+	case status.KCP == nil:
+		return "status.kcp"
+	case status.KCP.InternalURL == "":
+		return "status.kcp.internalURL"
+	case status.KCP.ExternalURL == "":
+		return "status.kcp.externalURL"
+	case status.KCP.AdminKubeconfigSecretRef == nil:
+		return "status.kcp.adminKubeconfigSecretRef"
+	}
+	return ""
+}
+
+func databaseComplete(status *operatorv1alpha1.PlatformStatus) string {
+	if status.Database == nil || status.Database.AdminSecretRef == nil {
+		return "status.database.adminSecretRef"
+	}
+	return ""
+}
+
+func hubComplete(status *operatorv1alpha1.PlatformStatus) string {
+	if status.Services == nil || status.Services.Hub == nil {
+		return "status.services.hub"
+	}
+	return ""
+}

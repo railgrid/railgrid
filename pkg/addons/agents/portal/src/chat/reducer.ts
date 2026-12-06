@@ -17,7 +17,7 @@
 // any point and the result tested.
 
 import type {
-  AgentQuestion, ChatMessage, ChatProgress, ChatTraceBlock, Item, PendingApproval, Request, Session, SessionEvent, ToolCall, Turn,
+  AgentQuestion, ChatMessage, ChatProgress, ChatTraceBlock, DelegatedCall, Item, PendingApproval, Request, Session, SessionEvent, ToolCall, Turn,
   TurnStatus, Usage,
 } from '../types'
 import type { AITurnProgressStatus } from '@portal/agentkit/conversation'
@@ -219,7 +219,45 @@ function toolOf(item: Item): ToolCall {
     result: item.status === 'in_progress' ? undefined : item.content ?? '',
     error: failed ? (item.content || true) : undefined,
     pending: item.status === 'in_progress',
+    ...appOf(item, data, failed),
   }
+}
+
+// appOf is the MCP App receipt of a settled, successful tool item
+// (ai/assistant/tools AppReceipt): which view the mcp-app verb may be asked
+// for. It grants nothing; the add-on checks everything again.
+function appOf(item: Item, data: Record<string, unknown>, failed: boolean): { app?: ToolCall['app'] } {
+  const app = record(data.app)
+  if (failed || item.status !== 'completed' || !item.seq) return {}
+  const { connection, resourceUri, resultSha256 } = app
+  if (typeof connection !== 'string' || typeof resourceUri !== 'string' || typeof resultSha256 !== 'string' || !connection || !resourceUri) return {}
+  return { app: { itemID: item.id, seq: item.seq, connection, resourceUri, resultSha256 } }
+}
+
+const delegationTools = new Set(['delegate', 'spawn', 'join'])
+
+// delegationOf is a delegate, spawn or join call as a delegated-call row:
+// the agent and task it was asked for, and the Runs its result names. The
+// add-on opens every Run's part of the result with
+// "run <name> (agent <agent>): <phase>" (engine/delegation.go).
+export function delegationOf(tool: ToolCall): DelegatedCall | null {
+  if (!delegationTools.has(tool.name)) return null
+  let args: Record<string, unknown> = {}
+  try { args = record(JSON.parse(tool.args || '{}')) } catch { /* the model's arguments as they came */ }
+  const runs: { name: string; agent: string; phase: string }[] = []
+  const pattern = /^run (\S+) \(agent (\S+)\): (\w+)/gm
+  for (const match of (tool.result ?? '').matchAll(pattern)) {
+    if (!runs.some(run => run.name === match[1])) runs.push({ name: match[1], agent: match[2], phase: match[3] })
+  }
+  const call: DelegatedCall = {
+    tool: tool.name as DelegatedCall['tool'],
+    runs,
+    pending: tool.pending,
+    ...(typeof args.agent === 'string' && args.agent ? { agent: args.agent } : {}),
+    ...(typeof args.task === 'string' && args.task ? { task: args.task } : {}),
+    ...(tool.error ? { error: typeof tool.error === 'string' ? tool.error : 'The call failed.' } : {}),
+  }
+  return call
 }
 
 // The request an approval/input item is about, as the state knows it now.
@@ -349,7 +387,9 @@ function projectTurn(state: ChatState, turnID: string, items: Item[], opts: Proj
         settleMessages(segment)
         const tool = toolOf(item)
         segment.tools.push(tool)
-        segment.trace.push({ id: item.id, kind: 'tool', tool, createdAt: item.createdAt })
+        const delegation = delegationOf(tool)
+        if (delegation) segment.trace.push({ id: item.id, kind: 'delegation', delegation, tool, createdAt: item.createdAt })
+        else segment.trace.push({ id: item.id, kind: 'tool', tool, createdAt: item.createdAt })
         break
       }
       case 'notice':

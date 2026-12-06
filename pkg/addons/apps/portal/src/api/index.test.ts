@@ -45,6 +45,24 @@ describe('the creation stream reducer', () => {
     expect(state.statuses).toEqual([])
   })
 
+  it('reports the planning step of a request without a template first', () => {
+    let state = reduceCreateStream(createStreamInitialState(), 'status', '{"message":"Planning project"}')
+    expect(state.lastStatus).toBe('Planning project')
+    state = reduceCreateStream(state, 'status', '{"message":"Preparing project"}')
+    state = reduceCreateStream(state, 'created', '{"name":"feedback-tracker","displayName":"Feedback Tracker"}')
+    expect(state.statuses).toEqual(['Planning project', 'Preparing project'])
+    expect(state.created?.displayName).toBe('Feedback Tracker')
+  })
+
+  it('stops at a planning failure with its reason', () => {
+    let state = reduceCreateStream(createStreamInitialState(), 'status', '{"message":"Planning project"}')
+    state = reduceCreateStream(state, 'error', '{"message":"Project planning needs a Model, and this workspace has none Ready."}')
+    state = reduceCreateStream(state, 'status', '{"message":"Preparing project"}')
+    expect(state.statuses).toEqual(['Planning project'])
+    expect(state.failure).toMatch(/needs a Model/)
+    expect(state.created).toBeNull()
+  })
+
   it('refuses a created event that is not a project', () => {
     expect(reduceCreateStream(createStreamInitialState(), 'created', '{"nope":1}').failure).toMatch(/invalid project/)
   })
@@ -149,5 +167,25 @@ describe('the creation stream', () => {
     expect(steps).toEqual(['one', 'two'])
     const post = calls.find((call) => call.url.endsWith('create-project-stream'))
     expect(JSON.parse(String(post?.init?.body))).toEqual({ input: { prompt: 'x', templateName: 't' } })
+  })
+})
+
+describe('planning a project', () => {
+  it('posts the request to the Studio plan verb and answers the plan', async () => {
+    const plan = { displayName: 'Feedback Tracker', repositoryName: 'feedback-tracker', template: 'web', availableTemplates: [] }
+    const { ctx, calls } = recordingCtx((url) => url.endsWith('/studios/studio')
+      ? new Response('{}', { status: 200 })
+      : new Response(envelope('plan', { result: plan }), { status: 200 }))
+    await expect(api.planProject(ctx, { prompt: 'a feedback tracker' })).resolves.toEqual(plan)
+    const post = calls.find((call) => call.url.endsWith('/studios/studio/plan'))
+    expect(post?.init?.method).toBe('POST')
+    expect(JSON.parse(String(post?.init?.body))).toEqual({ input: { prompt: 'a feedback tracker' } })
+  })
+
+  it('throws the reason a plan was refused', async () => {
+    const { ctx } = recordingCtx((url) => url.endsWith('/studios/studio')
+      ? new Response('{}', { status: 200 })
+      : new Response(envelope('plan', { error: { code: 'Conflict', message: 'Project planning needs a Model, and this workspace has none Ready.' } }), { status: 409 }))
+    await expect(api.planProject(ctx, { prompt: 'x' })).rejects.toThrow(/needs a Model/)
   })
 })

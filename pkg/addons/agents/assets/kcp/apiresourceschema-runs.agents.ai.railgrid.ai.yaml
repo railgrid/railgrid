@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261205-7f985ee35.runs.agents.ai.railgrid.ai
+  name: v261205-7f985ee35d1.runs.agents.ai.railgrid.ai
 spec:
   group: agents.ai.railgrid.ai
   names:
@@ -123,35 +123,171 @@ spec:
                 payload, is kept by the add-on and becomes the turn's first message.
               maxLength: 2048
               type: string
+            parentRunRef:
+              description: |-
+                ParentRunRef is the turn of another agent that handed this run over
+                (trigger delegation): its answer goes back there, and it is cancelled
+                when that turn ends.
+              properties:
+                agentRef:
+                  description: AgentRef is the Agent that handed the run over.
+                  maxLength: 253
+                  minLength: 1
+                  type: string
+                callID:
+                  description: |-
+                    CallID is the parent's tool call that started the run: the same call
+                    asked again (a parent turn resumed after a crash) finds this Run
+                    rather than starting another.
+                  maxLength: 253
+                  type: string
+                name:
+                  description: |-
+                    Name is the parent's Run. Empty when the parent was a chat turn,
+                    which has none.
+                  maxLength: 253
+                  type: string
+                sessionID:
+                  description: SessionID and TurnID locate the parent's turn in the
+                    assistant store.
+                  maxLength: 253
+                  type: string
+                turnID:
+                  maxLength: 253
+                  type: string
+              required:
+              - agentRef
+              - callID
+              - sessionID
+              - turnID
+              type: object
             repository:
               description: |-
                 Repository makes the run a repository attempt on a harness agent: a
                 fresh clone of an approved commit instead of the agent's workspace.
               properties:
+                artifacts:
+                  description: |-
+                    Artifacts are files under artifacts/ in the worktree the runner
+                    collects when the attempt completes. A missing file is left out.
+                  items:
+                    description: |-
+                      RunArtifactSpec is one file a repository run hands back besides its
+                      commit.
+                    properties:
+                      mediaType:
+                        description: MediaType is what the file is; empty is what
+                          the runner says.
+                        maxLength: 127
+                        type: string
+                      name:
+                        description: |-
+                          Name is the artifact's name: a runner identifier, not one of the
+                          names the runner and the add-on keep for themselves (git-result.json,
+                          git-result.bundle, screenshots.json).
+                        pattern: ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$
+                        type: string
+                      path:
+                        description: Path is the file, relative to the worktree, under
+                          artifacts/.
+                        maxLength: 1024
+                        minLength: 11
+                        type: string
+                    required:
+                    - name
+                    - path
+                    type: object
+                  maxItems: 8
+                  type: array
+                  x-kubernetes-list-map-keys:
+                  - name
+                  x-kubernetes-list-type: map
                 baseCommit:
                   description: BaseCommit is the approved commit the attempt starts
                     from.
                   pattern: ^[a-f0-9]{40}$
                   type: string
+                branch:
+                  description: |-
+                    Branch is where the snapshot commit is published. It must not exist
+                    yet, or already be at that commit. Empty is agents/<run>.
+                  maxLength: 255
+                  type: string
                 commitMessage:
                   description: |-
-                    CommitMessage is the subject of the exported commit; empty is the
-                    runner's.
+                    CommitMessage is the subject of the snapshot commit: one line. Empty is
+                    the runner's canonical one.
                   maxLength: 200
                   type: string
                 environmentID:
-                  description: EnvironmentID identifies an opt-in reusable development
-                    checkout.
+                  description: |-
+                    EnvironmentID identifies an opt-in reusable development checkout on
+                    the runner.
                   maxLength: 128
+                  pattern: ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$
                   type: string
-                repositoryID:
-                  description: RepositoryID is the repository's id on the runner.
-                  maxLength: 128
+                pullRequest:
+                  description: PullRequest proposes the published branch as a pull
+                    request.
+                  properties:
+                    base:
+                      description: |-
+                        Base is the branch it merges into. Empty is the Repository's default
+                        branch.
+                      maxLength: 255
+                      type: string
+                    body:
+                      description: Body is its description.
+                      maxLength: 16384
+                      type: string
+                    draft:
+                      description: Draft opens it as a draft.
+                      type: boolean
+                    title:
+                      description: Title is the pull request's title.
+                      maxLength: 256
+                      minLength: 1
+                      type: string
+                  required:
+                  - title
+                  type: object
+                repositoryRef:
+                  description: |-
+                    RepositoryRef names the code.railgrid.ai Repository, in the Run's
+                    workspace.
+                  maxLength: 253
                   minLength: 1
                   type: string
+                requiredToolchains:
+                  description: |-
+                    RequiredToolchains are what the runner must offer to take the attempt
+                    (go, node, ...).
+                  items:
+                    maxLength: 128
+                    type: string
+                  maxItems: 32
+                  type: array
+                verification:
+                  description: |-
+                    Verification names the checks the runner reports, and the commands it
+                    runs, before the result is exported.
+                  properties:
+                    commands:
+                      items:
+                        maxLength: 4096
+                        type: string
+                      maxItems: 32
+                      type: array
+                    names:
+                      items:
+                        maxLength: 128
+                        type: string
+                      maxItems: 32
+                      type: array
+                  type: object
               required:
               - baseCommit
-              - repositoryID
+              - repositoryRef
               type: object
             sessionID:
               description: |-
@@ -162,7 +298,7 @@ spec:
             trigger:
               description: |-
                 Trigger is what started the run: schedule, heartbeat, wakeup, event,
-                api or channel.
+                api, channel or delegation.
               enum:
               - schedule
               - heartbeat
@@ -170,6 +306,7 @@ spec:
               - event
               - api
               - channel
+              - delegation
               type: string
           required:
           - agentRef
@@ -181,6 +318,47 @@ spec:
         status:
           description: RunStatus is what happened.
           properties:
+            artifacts:
+              description: |-
+                Artifacts are the files a repository run handed back, kept by the
+                add-on: their receipts, verified when they were fetched from the
+                runner and again whenever they are read (runs/{name}/artifact).
+              items:
+                description: RunArtifact is the receipt of one file a repository run
+                  handed back.
+                properties:
+                  createdAt:
+                    description: CreatedAt is when the add-on kept it.
+                    format: date-time
+                    type: string
+                  digest:
+                    description: Digest is the sha256 (hex) of its bytes.
+                    pattern: ^[a-f0-9]{64}$
+                    type: string
+                  mediaType:
+                    description: MediaType is what the runner said it is.
+                    maxLength: 127
+                    type: string
+                  name:
+                    description: |-
+                      Name is the artifact's name: git-result.json, git-result.bundle,
+                      screenshots.json, or one the run declared.
+                    maxLength: 128
+                    type: string
+                  size:
+                    description: Size is its length in bytes.
+                    format: int64
+                    type: integer
+                required:
+                - digest
+                - name
+                - size
+                type: object
+              maxItems: 16
+              type: array
+              x-kubernetes-list-map-keys:
+              - name
+              x-kubernetes-list-type: map
             conditions:
               description: Conditions follows the standard Kubernetes conditions pattern.
               items:
@@ -264,22 +442,71 @@ spec:
                 Aborted.
               type: string
             result:
-              description: Result is a repository run's Git result.
+              description: |-
+                Result is a repository run's Git result, verified against the attempt
+                and the base it was asked for, and where it was published.
               properties:
                 baseCommit:
                   description: BaseCommit is the approved base the attempt ran against.
                   pattern: ^[a-f0-9]{40}$
                   type: string
+                branch:
+                  description: Branch is where Commit was published, once it was.
+                  maxLength: 255
+                  type: string
+                bundleDigest:
+                  description: |-
+                    BundleDigest and BundleSize are the git-result.bundle's sha256 (hex)
+                    and length; absent when NoChanges.
+                  pattern: ^[a-f0-9]{64}$
+                  type: string
+                bundleSize:
+                  format: int64
+                  type: integer
                 commit:
                   description: Commit is the exported commit; absent when NoChanges.
                   pattern: ^[a-f0-9]{40}$
                   type: string
                 noChanges:
-                  description: NoChanges reports that the worktree still matched the
-                    base.
+                  description: |-
+                    NoChanges reports that the worktree still matched the base: there is
+                    no commit, no bundle and nothing published.
                   type: boolean
+                pullRequest:
+                  description: PullRequest is the pull request proposing Branch, once
+                    it is open.
+                  properties:
+                    base:
+                      description: Base is the branch it merges into.
+                      maxLength: 255
+                      type: string
+                    number:
+                      minimum: 1
+                      type: integer
+                    url:
+                      description: URL is where the forge shows it.
+                      maxLength: 2048
+                      type: string
+                  required:
+                  - number
+                  type: object
+                resultDigest:
+                  description: ResultDigest is the sha256 (hex) of the runner's git-result.json.
+                  pattern: ^[a-f0-9]{64}$
+                  type: string
+                snapshotRef:
+                  description: |-
+                    SnapshotRef is the code add-on's handle on the staged bundle
+                    (repositories/stage-snapshot).
+                  pattern: ^[a-f0-9]{64}$
+                  type: string
+                tree:
+                  description: Tree is the snapshot commit's tree; absent when NoChanges.
+                  pattern: ^[a-f0-9]{40}$
+                  type: string
               required:
               - baseCommit
+              - resultDigest
               type: object
             startedAt:
               description: StartedAt is when the turn started, not when the run was

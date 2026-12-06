@@ -14,9 +14,9 @@
 // can be attached before the first message creates it.
 //
 // Not carried over from v1, because the v2 engine has no such thing:
-// artifacts and MCP apps, resource citations, the dashboard overlay and page
-// context, the per-conversation model and reasoning picker (a turn runs on
-// the Agent's model: engine/hooks.go), skill and resource commands in the
+// artifacts and MCP apps, the dashboard overlay and page context, the
+// per-conversation model and reasoning picker (a turn runs on the Agent's
+// model: engine/hooks.go), skill and resource commands in the
 // composer (the turn verb takes no skills: an Agent's skills are its
 // configuration, engine/plan.go, so the composer lists them read-only).
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
@@ -39,7 +39,7 @@ import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
-import { aiPageHref, ApiError, isForbidden, isNotFound, type ApiClient } from '../api'
+import { aiPageHref, ApiError, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
 import { followSession, type FollowStatus } from '../chat/follow'
 import { activeTurn, applyItems, applyRequests, applyTurn, emptyChatState, latestTurn, project, type ChatState } from '../chat/reducer'
@@ -57,10 +57,16 @@ import type { AppStore } from '../store'
 import { pendingIsQuestion, sessionLabel, type ChatMessage, type InputCapabilities, type QuestionReply, type Session } from '../types'
 import { useAgentDOMID, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 import ChatMessageView from './ChatMessage.vue'
+import type { VerifiedMcpAppView } from '../mcp-apps/attended'
+import type { ToolApp } from '../types'
+import { citedObjectsFromItems, indexCitedObjects, type RenderResourceCitationsOptions } from '@portal/agentkit/resourceCitations'
+import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalog'
 
 // readiness is the Agent's, as the page follows it (vue/agentReadiness.ts):
 // the composer waits for it. not-ready: a turn was refused as not ready.
-const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; compact?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness }>()
+// pageContext, in the console's Agents overlay, is what the person is looking
+// at, appended to a new message when it is sent (@portal/addons/pageContext).
+const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; compact?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string }>()
 const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': []; 'not-ready': [message: string] }>()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -192,6 +198,18 @@ const projected = computed<ChatMessage[]>(() => {
   return chat.value ? project(chat.value, { runIDs: runIDs.value }) : []
 })
 const messages = computed<ChatMessage[]>(() => mergeOptimistic(projected.value, optimistic.value))
+// Resource citations resolve against the objects this conversation's tool
+// calls read (their items' sources) and the add-ons' resource routes, which
+// the console hands over: rendering reads nothing.
+const routeCatalog = useResourceRouteCatalog(() => props.api.ctx)
+const resourceCitations = computed<RenderResourceCitationsOptions>(() => {
+  chatVersion.value
+  return {
+    index: indexCitedObjects(chat.value ? citedObjectsFromItems(chat.value.items.values()) : []),
+    catalog: routeCatalog.value,
+    ctx: props.api.ctx,
+  }
+})
 watch(projected, value => {
   if (optimistic.value.length) optimistic.value = settledOptimistic(value, optimistic.value)
 })
@@ -530,6 +548,10 @@ watch([() => props.api, () => props.name], () => {
 })
 watch(draftScope, scope => { void loadAttachments(scope) }, { immediate: true })
 
+// loadMcpApp opens a tool call's MCP App result view in this session.
+function loadMcpApp(app: ToolApp, signal: AbortSignal): Promise<VerifiedMcpAppView> {
+  return props.api.mcpAppView(props.name, sessionID.value, app, signal)
+}
 function loadChatAttachment(receipt: AgentKitAttachmentReceipt, signal: AbortSignal): Promise<Blob> {
   return props.api.attachmentBytes(props.name, draftScope.value, receipt.id, signal)
 }
@@ -587,7 +609,10 @@ async function send(): Promise<void> {
   const name = props.name
   const requestID = newRequestID()
   const ids = files.map(receipt => receipt.id)
-  const pending: OptimisticMessage = { id: `u-${requestID}`, content, createdAt: new Date().toISOString(), actorID: user.value?.email || user.value?.id, attachments: ids }
+  // The page context goes with the message, read now; the chat shows it as
+  // a chip, not as text.
+  const outgoing = content + (props.pageContext?.() ?? '')
+  const pending: OptimisticMessage = { id: `u-${requestID}`, content: outgoing, createdAt: new Date().toISOString(), actorID: user.value?.email || user.value?.id, attachments: ids }
   const scope = draftScope.value
   const owner = composerOwnerKey.value
   const draftAtSend = currentDraftKey.value
@@ -616,7 +641,7 @@ async function send(): Promise<void> {
     }
     optimistic.value = [...optimistic.value, pending]
     scrollToBottom()
-    const started = await authority.api.turn(name, { sessionID: session, content, clientRequestID: requestID, ...(ids.length ? { attachments: ids } : {}) })
+    const started = await authority.api.turn(name, { sessionID: session, content: outgoing, clientRequestID: requestID, ...(ids.length ? { attachments: ids } : {}) })
     // The turn took the files: they are the session's now, not the
     // composer's to delete.
     requestComposer?.commitAttachments(ids, scope, owner)
@@ -850,6 +875,23 @@ watch([() => props.api, () => props.name], () => {
   void loadSessions()
 }, { immediate: true })
 
+// ---- handoff: a message left for this chat elsewhere in the console -------------
+//
+// The workspace home's Agents composer leaves its message for this agent
+// (ctx.takeChatHandoff, taken once) and opens this page: it starts a new chat
+// and is sent as soon as the Agent can answer, as if typed here.
+let handoff = props.threadId ? undefined : props.api.ctx.takeChatHandoff?.(props.name)
+if (handoff) {
+  firstSelection = false
+  sessionID.value = ''
+  draft.value = handoff
+}
+watch([agentReady, sessionInputReady, sending], ([ready, input, busy]) => {
+  if (!handoff || !ready || !input || busy) return
+  handoff = undefined
+  void send()
+}, { immediate: true })
+
 onMounted(() => {
   window.addEventListener('resize', syncMobileRailViewport)
   if (typeof ResizeObserver !== 'undefined' && log.value) {
@@ -998,6 +1040,9 @@ onBeforeUnmount(() => {
                     :attachment-receipts="messageReceipts(message)"
                     :foreign-attachments="foreignAttachments(message)"
                     :load-attachment="loadChatAttachment"
+                    :resource-citations="resourceCitations"
+                    :load-mcp-app="loadMcpApp"
+                    :app-theme="api.ctx.theme"
                     @approval="resolveApproval($event.inboxID, $event.decision, $event.response)"
                     @view-run="emit('navigate', { kind: 'agent', name, tab: 'runs', runID: $event })"
                     @recovery="navigateForFailure"
@@ -1102,7 +1147,7 @@ onBeforeUnmount(() => {
                 <TriangleAlert v-if="readiness.state === 'blocked'" :size="14" :stroke-width="1.75" aria-hidden="true" />
                 <Loader2 v-else class="k-spin" :size="14" :stroke-width="1.75" aria-hidden="true" />
                 <span>{{ readiness.line }}</span>
-                <a v-if="readiness.fix === 'models'" class="k-btn k-btn--text k-btn--sm" :href="modelsHref">{{ readiness.fixLabel }}</a>
+                <a v-if="readiness.fix === 'models'" class="k-btn k-btn--text k-btn--sm" :href="modelsHref" @click="followAddonLink(api.ctx, 'ai', 'models', $event)">{{ readiness.fixLabel }}</a>
                 <button v-else-if="readiness.fix === 'config'" type="button" class="k-btn k-btn--text k-btn--sm" @click="openConfig">{{ readiness.fixLabel }}</button>
               </p>
               <p v-if="steerUnsupported" class="agents-composer-warning" role="status">

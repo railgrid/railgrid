@@ -117,21 +117,12 @@ func TestRules(t *testing.T) {
 // KubernetesCluster named "build" share a workspace, and neither agent may
 // reach the other's object.
 func TestAgentIdentityRulesAreDisjointAcrossKinds(t *testing.T) {
-	linux := Rules(edgesv1alpha1.LinuxServerGVR, testEdgeName)
-	kube := Rules(edgesv1alpha1.KubernetesClusterGVR, testEdgeName)
-
-	kubeResources := map[string]bool{}
-	for _, rule := range kube {
-		for _, resource := range rule.Resources {
-			if strings.Contains(resource, "/") && strings.HasPrefix(resource, "kubernetesclusters/") {
-				kubeResources[resource] = true
-			}
-		}
-	}
-	for _, rule := range linux {
-		for _, resource := range rule.Resources {
-			if kubeResources[resource] {
-				t.Errorf("LinuxServer identity carries the KubernetesCluster coordinate %q", resource)
+	for _, kind := range edgesv1alpha1.Connectables {
+		for _, rule := range Rules(kind.GVR, testEdgeName) {
+			for _, resource := range rule.Resources {
+				if resource != kind.GVR.Resource && !strings.HasPrefix(resource, kind.GVR.Resource+"/") {
+					t.Errorf("%s identity carries %q, a coordinate of another kind", kind.Kind, resource)
+				}
 			}
 		}
 	}

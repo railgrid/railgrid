@@ -55,7 +55,14 @@ const (
 const (
 	ResourceKubernetesClusters = "kubernetesclusters"
 	ResourceLinuxServers       = "linuxservers"
+	ResourceMacOSServers       = "macosservers"
 )
+
+// IsServer reports whether resource is a machine's kind: a Linux server or a
+// Mac, reached over SSH and offering coding harnesses.
+func IsServer(resource string) bool {
+	return resource == ResourceLinuxServers || resource == ResourceMacOSServers
+}
 
 // VerbPath is a verb on one edge, relative to kcp:
 // /clusters/{cluster}/apis/edges.railgrid.ai/v1alpha1/{resource}/{name}/{verb}.

@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package harness is the runtime that runs a turn on a coding harness,
-// Claude Code or Codex, on a LinuxServer edge: it dispatches the turn to the
+// Claude Code or Codex, on a server edge (a LinuxServer or a MacOSServer): it dispatches the turn to the
 // edge's runner through the edges harness verb and follows it with the
 // runner's dispatch package, which holds the protocol's rules.
 //
@@ -99,8 +99,8 @@ const (
 type Config struct {
 	// REST reaches the edge's workspace as the caller: exactly
 	// https://<kcp>/clusters/<cluster>, with a bearer of an identity that
-	// may get the LinuxServer and get, create and update
-	// linuxservers/harness. See client.New.
+	// may get the edge and get, create and update harness on it
+	// (linuxservers/harness, macosservers/harness). See client.New.
 	REST *rest.Config
 	// Edge is the runner. Harness is "claude" or "codex", and defaults to the
 	// one the Model's credential is for.
@@ -124,6 +124,9 @@ type Config struct {
 	// Repository makes the turn a repository attempt; nil is a
 	// conversational turn in a workspace.
 	Repository *Repository
+	// InputFiles are staged on the runner before a conversational turn
+	// starts (inputs.go). Dispatch data, like the credential.
+	InputFiles []InputFile
 }
 
 // Repository makes a turn a repository attempt: a fresh clone of an
@@ -160,6 +163,12 @@ type Result struct {
 	BaseCommit   string            `json:"baseCommit"`
 	Artifacts    []runner.Artifact `json:"artifacts,omitempty"`
 	Final        string            `json:"final,omitempty"`
+	// EdgeKind, Edge, Harness and RunnerID are the runner that holds the
+	// attempt and its artifacts (client.EdgeRef, in the turn's cluster).
+	EdgeKind string `json:"edgeKind,omitempty"`
+	Edge     string `json:"edge,omitempty"`
+	Harness  string `json:"harness,omitempty"`
+	RunnerID string `json:"runnerID,omitempty"`
 }
 
 // Options tunes the runtime. Zero is the default.
@@ -185,16 +194,7 @@ var _ runtime.Runtime = (*Runtime)(nil)
 // New is a Runtime.
 func New(opts Options) *Runtime {
 	if opts.NewRunner == nil {
-		opts.NewRunner = func(cfg Config) (dispatch.Runner, error) {
-			if cfg.REST == nil {
-				return nil, errors.New("a harness turn needs a credential for the edge's workspace")
-			}
-			c, err := client.New(cfg.REST, cfg.Edge)
-			if err != nil {
-				return nil, err
-			}
-			return dispatch.Wrap(c), nil
-		}
+		opts.NewRunner = func(cfg Config) (dispatch.Runner, error) { return NewRemote(cfg) }
 	}
 	if opts.CancelTimeout <= 0 {
 		opts.CancelTimeout = 2 * time.Minute
@@ -337,9 +337,14 @@ func (r *Runtime) prepare(ctx context.Context, turn runtime.Turn, in runtime.Inp
 	}, nil
 }
 
-// address is the runner's non-secret coordinate.
+// address is the runner's non-secret coordinate. A Mac's names its kind, so a
+// Linux server and a Mac of one name are two runners.
 func address(e client.EdgeRef) string {
-	a := e.Cluster + "/" + e.Edge + "/" + e.Harness
+	edge := e.Edge
+	if e.Kind != "" && e.Kind != client.KindLinuxServer {
+		edge = e.Kind + "/" + edge
+	}
+	a := e.Cluster + "/" + edge + "/" + e.Harness
 	if e.RunnerID != "" {
 		a += "/" + e.RunnerID
 	}
@@ -403,6 +408,9 @@ func (t *run) start(ctx context.Context, in runtime.Input) (runtime.Outcome, err
 	req, err := t.startRequest(in)
 	if err != nil {
 		return runtime.Outcome{Status: runtime.StatusFailed}, err
+	}
+	if err := t.preflight(ctx, &req); err != nil {
+		return runtime.Outcome{Status: t.statusFor(ctx)}, err
 	}
 	receipt, err := t.runner.Start(ctx, req)
 	if err != nil {
@@ -632,6 +640,7 @@ func (t *run) finish(ctx context.Context, out dispatch.Outcome, err error, obs *
 			TaskID: out.Position.TaskID, AttemptID: out.Position.AttemptID, Epoch: out.Position.Epoch,
 			RepositoryID: repo.RepositoryID, BaseCommit: repo.BaseCommit,
 			Artifacts: out.Receipt.Artifacts, Final: final,
+			EdgeKind: t.cfg.Edge.Kind, Edge: t.cfg.Edge.Edge, Harness: t.cfg.Edge.Harness, RunnerID: t.cfg.Edge.RunnerID,
 		})
 		if err != nil {
 			return runtime.Outcome{Status: runtime.StatusFailed, Usage: usage}, err

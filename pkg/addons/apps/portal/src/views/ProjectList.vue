@@ -14,7 +14,8 @@ import { confirmDialog } from '@portal/portalkit/confirm'
 import { readLayoutPreference, writeLayoutPreference, type LayoutMode } from '@portal/portalkit/layoutPreference'
 import { toast } from '@portal/portalkit/toast'
 import { api } from '../api'
-import { addonPageHref } from '../api/client'
+import { addonPageHref, followAddonLink, projectsWatch } from '../api/client'
+import { useWatchRefresh } from '@portal/portalkit/useWatch'
 import { contextFingerprint, errorText, formatRelativeTime, isMissingCodeConnectionError } from '../format'
 import { createProjectDeletionController, sameProjectIdentity } from '../projectDeletion'
 import { hydrateProjectThumbnailGallery } from '../projectThumbnailViews'
@@ -246,8 +247,15 @@ watch(() => fingerprint(), () => {
   void load()
 }, { immediate: true })
 
+// The list follows the workspace's Projects by watch: a project created,
+// changed or deleted reads it again. Only while that watch is failing does it
+// poll.
+let listWatchFailing = false
+useWatchRefresh(() => projectsWatch(props.ctx), () => void load({ quiet: true }), {
+  onError: failing => { listWatchFailing = failing },
+})
 pollTimer = window.setInterval(() => {
-  if (document.visibilityState === 'visible') void load({ quiet: true })
+  if (document.visibilityState === 'visible' && (listWatchFailing || !!error.value)) void load({ quiet: true })
 }, LIST_POLL_MS)
 
 onBeforeUnmount(() => {
@@ -317,7 +325,7 @@ onBeforeUnmount(() => {
       <div v-if="error && !projectDeletionError" class="mb-4 flex max-w-[720px] flex-wrap items-center gap-3 rounded-lg border border-danger/30 bg-danger-subtle p-3 text-[12px] text-danger" role="alert" aria-live="assertive" aria-atomic="true">
         <template v-if="isMissingCodeConnectionError(error)">
           You need to
-          <a :href="CODE_CONNECTIONS_URL" class="app-studio-touch-target font-medium underline underline-offset-2 hover:text-danger/80">connect to a Git account</a>
+          <a :href="CODE_CONNECTIONS_URL" class="app-studio-touch-target font-medium underline underline-offset-2 hover:text-danger/80" @click="followAddonLink(props.ctx, 'code', 'connections', $event)">connect to a Git account</a>
           before you can continue.
         </template>
         <template v-else>{{ error }}</template>

@@ -234,6 +234,8 @@ func TestUnservedVerbIsRefused(t *testing.T) {
 		verbPath(linuxServerResource, "edge-1", ResourceMCP, ""),
 		verbPath(linuxServerResource, "edge-1", VerbProxy, ""),
 		verbPath("services", "svc-1", VerbProxy, ""),
+		// A Mac has no Kubernetes API.
+		verbPath(macOSServerResource, "edge-1", VerbK8s, ""),
 	} {
 		t.Run(path, func(t *testing.T) {
 			tenant := newFakeTenant(edgeObject(linuxServerResource, "LinuxServer", "edge-1"))
@@ -346,6 +348,7 @@ func TestStatusPath(t *testing.T) {
 	for _, tc := range []struct{ resource, cluster, name, want string }{
 		{kubernetesClusterResource, "11tcw27t4rdtnacy", "dev-edge-kube-1", base + "/kubernetesclusters/dev-edge-kube-1/k8s"},
 		{linuxServerResource, "11tcw27t4rdtnacy", "dev-edge-srv-1", base + "/linuxservers/dev-edge-srv-1/ssh"},
+		{macOSServerResource, "11tcw27t4rdtnacy", "dev-mac-1", base + "/macosservers/dev-mac-1/ssh"},
 		// A workspace path is not a cluster, and yields no path.
 		{linuxServerResource, "root:railgrid:tenants:acme", "dev-edge-srv-1", ""},
 	} {

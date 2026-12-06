@@ -9,6 +9,8 @@ import { api } from './api'
 vi.mock('./api', () => ({
   api: { listInstancesPage: vi.fn(), listTemplates: vi.fn(), listInstances: vi.fn(), listInstanceIdentities: vi.fn() },
   isContextChangedError: vi.fn(() => false),
+  // No workspace to watch: the pages fall back to their timer.
+  watchSource: vi.fn(() => null),
 }))
 
 async function flush() {

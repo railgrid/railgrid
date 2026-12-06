@@ -1,0 +1,16 @@
+{{- /*
+The CustomResourceDefinitions of operator.railgrid.ai, byte for byte the
+generated ones: files/crds is a copy of config/operator/crds that
+`make sync-operator-chart` writes and `make verify-operator-chart` checks.
+They are read as files, not parsed as templates, and the only change made to
+them here is the annotation that has `helm uninstall` leave them in place.
+*/ -}}
+{{- if .Values.crds.install }}
+{{- range $path, $_ := .Files.Glob "files/crds/*.yaml" }}
+{{- $crd := $.Files.Get $path }}
+{{- if $.Values.crds.keep }}
+{{- $crd = regexReplaceAll "(?m)^  annotations:\n" $crd "  annotations:\n    helm.sh/resource-policy: keep\n" }}
+{{- end }}
+{{ $crd | trim }}
+{{ end }}
+{{- end }}

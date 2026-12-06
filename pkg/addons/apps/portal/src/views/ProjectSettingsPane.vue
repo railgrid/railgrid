@@ -4,9 +4,7 @@
 // project), with what the v2 Project carries besides: its memory (goals,
 // requirements, constraints), its environments, its model (spec.model, or
 // Automatic), and its identity (the ServiceAccount the add-on gives it and
-// grants the use of that model).
-//
-// Not here from v1: Railgrid Auth (`authentication` is not served).
+// grants the use of that model), and Railgrid Auth (ProjectAuthentication).
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Check, ChevronRight, Cpu, Globe, KeyRound, LayoutTemplate, Loader2, Lock, Trash2 } from 'lucide-vue-next'
 import AIWorkbenchPane from '@portal/agentkit/AIWorkbenchPane.vue'
@@ -17,8 +15,9 @@ import ResourceDeleteFailure from '@portal/portalkit/ResourceDeleteFailure.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { api, type ModelCR, type ProjectCR } from '../api'
-import { addonPageHref } from '../api/client'
+import { addonPageHref, followAddonLink } from '../api/client'
 import GitConnectionSettings from '../GitConnectionSettings.vue'
+import ProjectAuthentication from '../ProjectAuthentication.vue'
 import { errorText } from '../format'
 import { memoryFromDrafts, memoryToDrafts, type MemoryDrafts } from '../memory'
 import { modelLabel, modelReady } from '../models'
@@ -347,16 +346,18 @@ onBeforeUnmount(() => {
         </span>
       </label>
       <p id="project-model-hint" class="text-[12px] leading-5 text-text-muted">Automatic uses the Studio’s default model, else the workspace’s default, else the first ready model.</p>
-      <p v-if="!modelChoicesLoading && !modelChoices.length && !modelChoicesError" class="text-[12px] text-text-muted">No models in this workspace. <a :href="addonPageHref(ctx, 'ai', 'models')" class="text-accent underline underline-offset-2">Add one with the AI add-on</a>.</p>
+      <p v-if="!modelChoicesLoading && !modelChoices.length && !modelChoicesError" class="text-[12px] text-text-muted">No models in this workspace. <a :href="addonPageHref(ctx, 'ai', 'models')" class="text-accent underline underline-offset-2" @click="followAddonLink(ctx, 'ai', 'models', $event)">Add one with the AI add-on</a>.</p>
       <p v-if="modelAssignedCondition && modelAssignedCondition.status === 'False'" class="rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2 text-[12px] text-text-primary" role="status">
         {{ modelAssignedCondition.message || 'No model can be assigned to the project.' }}
-        <a :href="addonPageHref(ctx, 'ai', 'models')" class="ml-1 text-accent underline underline-offset-2">Open models</a>
+        <a :href="addonPageHref(ctx, 'ai', 'models')" class="ml-1 text-accent underline underline-offset-2" @click="followAddonLink(ctx, 'ai', 'models', $event)">Open models</a>
       </p>
       <p v-if="modelChoicesError" class="rounded-lg border border-danger/30 bg-danger-subtle px-3 py-2 text-[12px] text-danger" role="alert">{{ modelChoicesError }}</p>
       <InlineNotification v-if="modelError || modelStatus" :tone="modelError ? 'error' : 'success'" :message="modelError || modelStatus || ''" />
     </AIWorkbenchSection>
 
     <GitConnectionSettings :key="project.name" v-model:open="gitOpen" :ctx="ctx" :project="project" @connected="onGitConnected" />
+
+    <ProjectAuthentication :key="project.uid || project.name" :ctx="ctx" :project="project" />
 
     <AIWorkbenchSection title="Development" description="Configure the development runtime and who can access its preview." aria-label="Development settings">
       <AIWorkbenchSection title="Runtime template" heading-id="development-template-heading" disclosure :summary="selectedTemplate?.displayName || project.template || 'Not selected'">

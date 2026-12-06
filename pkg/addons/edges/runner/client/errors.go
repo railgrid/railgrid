@@ -54,7 +54,7 @@ func (e *HTTPError) Error() string {
 		// The credential is the caller's own in the workspace, and the grant
 		// is on the edge's harness verb, so these two statuses have one cause
 		// worth naming rather than a body worth reading.
-		return fmt.Sprintf("runner access denied (HTTP %d); refresh the tenant credential or its grant on linuxservers/harness: %s", e.StatusCode, body)
+		return fmt.Sprintf("runner access denied (HTTP %d); refresh the tenant credential or its grant on the edge's harness verb: %s", e.StatusCode, body)
 	}
 	return fmt.Sprintf("runner HTTP %d: %s", e.StatusCode, body)
 }

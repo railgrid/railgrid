@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -177,6 +178,10 @@ func (mirroredRuntime) ControlToken(context.Context, string, string) (string, er
 }
 
 func (mirroredRuntime) RecordActivity(context.Context, *unstructured.Unstructured) error { return nil }
+
+func (mirroredRuntime) PutSecret(context.Context, *corev1.Secret) error { return nil }
+
+func (mirroredRuntime) DeleteSecret(context.Context, string, string) error { return nil }
 
 type mirroredExecutor struct{}
 

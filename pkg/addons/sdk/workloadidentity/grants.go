@@ -41,7 +41,9 @@ type Grant struct {
 	Verbs    []string
 	Names    []string
 	// Every grants Verbs on every object of Resource: a rule without
-	// resourceNames. Only FindAddons does.
+	// resourceNames. For what has no name: FindAddons, and an add-on's own
+	// workspace resource (the agents add-on's mcp, for a harness agent that
+	// configures itself through it).
 	Every bool
 }
 

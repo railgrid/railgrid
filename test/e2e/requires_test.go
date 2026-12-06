@@ -157,6 +157,10 @@ func TestRequiredAddon(t *testing.T) {
 		if strings.HasSuffix(r.URL.Path, "/polish") {
 			polished.Add(1)
 		}
+		if r.URL.Query().Has("ticks") {
+			streamTicks(w)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"result":{"polished":true}}`))
 	}))
@@ -301,6 +305,19 @@ func TestRequiredAddon(t *testing.T) {
 		body, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		return resp.StatusCode == http.StatusOK && polished.Load() > 0, fmt.Errorf("polish answered %d: %s", resp.StatusCode, body)
+	})
+	// The same call answered with a stream held past kcp's request timeout:
+	// it passes the deadline of kcp's virtual-workspace server, which serves
+	// the export Machines calls through, and then the shard's.
+	t.Run("long-lived", func(t *testing.T) {
+		if testing.Short() {
+			t.Skipf("holds a stream open for %s", longLived)
+		}
+		streaming := *httpClient
+		streaming.Timeout = 0
+		if err := longStreamedVerb(ctx, &streaming, polish+"?ticks=1"); err != nil {
+			t.Error(err)
+		}
 	})
 
 	// Parts stays while Machines needs it.

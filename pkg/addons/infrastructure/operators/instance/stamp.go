@@ -140,8 +140,8 @@ func accessCondition(traits templateTraits, inst *unstructured.Unstructured, pri
 	}
 	if !privateAccess {
 		return &conditionSpec{condType: infrav1alpha1.ConditionInstanceAccessReady, status: metav1.ConditionFalse,
-			reason: infrav1alpha1.ReasonPrivateAccessUnavailable,
-			message: "access is private, which needs the platform's sign-in, and this installation has none configured for the access gate (RAILGRID_ACCESS_HUB_URL): the app's URL answers no one. Set access to public to open it on its URL, or reach it over the platform data plane (the instances/proxy verb)"}
+			reason:  infrav1alpha1.ReasonPrivateAccessUnavailable,
+			message: "access is private, which needs the platform's sign-in, and this installation has none configured for the access gate (RAILGRID_ACCESS_HUB_PUBLIC_URL): the app's URL answers no one. Set access to public to open it on its URL, or reach it over the platform data plane (the instances/proxy verb)"}
 	}
 	return &conditionSpec{condType: infrav1alpha1.ConditionInstanceAccessReady, status: metav1.ConditionTrue,
 		reason: infrav1alpha1.ReasonAccessPrivate, message: "the access gate signs a browser in through the platform"}

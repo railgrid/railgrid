@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import { suggestProjectName } from './createProject'
 import { appendLogText, developmentStatusSummary, emptyLogBuffer } from './development'
 import { memoryFromDrafts, memoryToDrafts } from './memory'
 import { parseRoute, pathFor } from './routes'
@@ -24,13 +23,6 @@ describe('routes', () => {
     expect(parseRoute('~projects/shop')).toEqual({ kind: 'project', name: 'shop' })
     expect(parseRoute('~models')).toEqual({ kind: 'studio-settings' })
     expect(parseRoute('shop/unknown')).toEqual({ kind: 'project', name: 'shop' })
-  })
-})
-
-describe('suggestProjectName', () => {
-  it('takes the meaningful words', () => {
-    expect(suggestProjectName('Create a feedback tracker that collects requests')).toBe('Feedback Tracker Collects Requests')
-    expect(suggestProjectName('   ')).toBe('New project')
   })
 })
 
@@ -59,7 +51,8 @@ describe('the workbench', () => {
     expect(state.tabs.map((tab) => tab.id)).toEqual(['preview', 'launcher'])
     const restored = parseWorkbenchState(serializeWorkbenchState(openWorkbenchBuiltInTab(state, 'skills')))
     expect(restored?.activeTabID).toBe('skills')
-    expect(parseWorkbenchState('{"tabs":["review","providers"]}')).toBeNull()
+    expect(parseWorkbenchState('{"tabs":["review","provider"]}')).toBeNull()
+    expect(openWorkbenchBuiltInTab(state, 'integrations').activeTabID).toBe('integrations')
   })
 })
 

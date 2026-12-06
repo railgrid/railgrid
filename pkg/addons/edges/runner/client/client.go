@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package client reaches one railgrid runner through the harness verb of the
-// LinuxServer edge it runs on, speaking the typed runner/v1 protocol in
+// server edge it runs on, a LinuxServer or a MacOSServer, speaking the typed runner/v1 protocol in
 // package runner.
 //
 // It exists once, next to the protocol types, because every add-on that
@@ -90,13 +90,16 @@ var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 // EdgeRef addresses one enrolled runner.
 //
 // The coordinates are operator-owned enrollment, never task input: the tenant
-// cluster, the LinuxServer edge the runner runs on, the harness it serves, and
-// the runner identity that must answer at the far end. All are checked before
-// any operation is sent.
+// cluster, the server edge the runner runs on, the harness it serves, and the
+// runner identity that must answer at the far end. All are checked before any
+// operation is sent.
 type EdgeRef struct {
 	// Cluster is the tenant logical cluster the edge lives in.
 	Cluster string
-	// Edge is the name of the LinuxServer.
+	// Kind is the edge's kind: KindLinuxServer, which an empty Kind means,
+	// or KindMacOSServer.
+	Kind string
+	// Edge is the name of the server.
 	Edge string
 	// Harness is the harness whose runner is reached: "claude" or "codex".
 	Harness string
@@ -189,6 +192,9 @@ func New(cfg *rest.Config, ref EdgeRef, opts ...Option) (*Client, error) {
 		if !identifier.MatchString(value) {
 			return nil, errors.New("runner client: enrollment requires valid cluster, edge, and harness identities")
 		}
+	}
+	if _, ok := resourceOf(ref.Kind); !ok {
+		return nil, fmt.Errorf("runner client: an edge of kind %q runs no harness; want %s or %s", ref.Kind, KindLinuxServer, KindMacOSServer)
 	}
 	u, err := url.Parse(cfg.Host)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.RawPath != "" || u.Path != "/clusters/"+ref.Cluster {

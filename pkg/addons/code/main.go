@@ -57,7 +57,7 @@ func main() {
 	case "serve":
 		err = runServe(ctx)
 	default:
-		err = fmt.Errorf("unknown subcommand\nusage: code init --url URL [--write-kubeconfig FILE] | code serve")
+		err = fmt.Errorf("unknown subcommand\nusage: code init --url URL [--write-kubeconfig FILE] [--write-kubeconfig-secret [NAMESPACE/]NAME] | code serve")
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", command, err)

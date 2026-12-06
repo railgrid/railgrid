@@ -374,7 +374,6 @@ func TestDevOverlayGatesProdWorkloadsAndAddsDevVariants(t *testing.T) {
 	// synthesized dev workload, so omitted action context must be materialized
 	// as an empty string instead of making kro fail on a missing schema key.
 	for _, field := range []string{
-		"railgridActionsExchangeURL",
 		"railgridActionsBaseURL",
 		"railgridActionsTenantPath",
 		"railgridActionsOrg",
@@ -389,6 +388,10 @@ func TestDevOverlayGatesProdWorkloadsAndAddsDevVariants(t *testing.T) {
 		if err != nil || !found || value != devActionsSchemaFieldMarker {
 			t.Errorf("RGD schema %s = %q (found=%t err=%v), want %q", field, value, found, err, devActionsSchemaFieldMarker)
 		}
+	}
+	// There is no token exchange, so nothing to point one at.
+	if _, found, _ := unstructured.NestedString(rgd.Object, "spec", "schema", "spec", "railgridActionsExchangeURL"); found {
+		t.Error("RGD schema still declares railgridActionsExchangeURL")
 	}
 }
 
@@ -608,8 +611,8 @@ func TestDevOverlayEmptyCABundleKeepsSystemTrustAndRequiredObject(t *testing.T) 
 	if got, ok := testEnvValue(app, "NODE_EXTRA_CA_CERTS"); !ok || got != wantEmpty {
 		t.Errorf("app NODE_EXTRA_CA_CERTS = %q (present=%t), want conditional empty/default trust expression %q", got, ok, wantEmpty)
 	}
-	if got, ok := testEnvValue(coordinator, "RAILGRID_ACTIONS_CA_FILE"); !ok || got != wantEmpty {
-		t.Errorf("coordinator RAILGRID_ACTIONS_CA_FILE = %q (present=%t), want conditional empty/default trust expression %q", got, ok, wantEmpty)
+	if _, ok := testEnvValue(coordinator, "RAILGRID_ACTIONS_CA_FILE"); ok {
+		t.Error("coordinator has Provider Actions trust env; it makes no actions call")
 	}
 
 	caResource := byID["backendDevCABundle"]
@@ -694,18 +697,24 @@ func TestDevOverlayThreeContainerDeploymentShape(t *testing.T) {
 	if hasTestEnv(app, "RAILGRID_DEV_CONTROL_TOKEN") {
 		t.Error("control token is present on app")
 	}
-	if !hasTestEnv(coordinator, "RAILGRID_ACTIONS_EXCHANGE_URL") || !hasTestEnv(coordinator, "RAILGRID_ACTIONS_BOOTSTRAP_TOKEN_FILE") {
-		t.Error("coordinator lacks the Provider Actions exchange contract")
-	}
-	if hasTestEnv(app, "RAILGRID_ACTIONS_EXCHANGE_URL") || hasTestEnv(app, "RAILGRID_ACTIONS_BOOTSTRAP_TOKEN_FILE") {
-		t.Error("app received the coordinator-only Provider Actions exchange/bootstrap configuration")
-	}
-	for _, c := range []map[string]any{coordinator, app} {
-		for _, envName := range []string{"RAILGRID_ACTIONS_TOKEN_FILE", "RAILGRID_ACTIONS_BASE_URL", "RAILGRID_PROJECT", "RAILGRID_ACTIONS_ENVIRONMENT", "RAILGRID_ACTIONS_INSTANCE"} {
-			if !hasTestEnv(c, envName) {
-				t.Errorf("%s lacks Provider Actions env %s", c["name"], envName)
+	// The token is the app's alone, and nothing exchanges for it.
+	for _, c := range []map[string]any{coordinator, app, executor} {
+		for _, envName := range []string{"RAILGRID_ACTIONS_EXCHANGE_URL", "RAILGRID_ACTIONS_BOOTSTRAP_TOKEN_FILE"} {
+			if hasTestEnv(c, envName) {
+				t.Errorf("%s has the retired exchange env %s", c["name"], envName)
 			}
 		}
+	}
+	for _, envName := range []string{"RAILGRID_ACTIONS_TOKEN_FILE", "RAILGRID_ACTIONS_BASE_URL", "RAILGRID_PROJECT", "RAILGRID_ACTIONS_ENVIRONMENT", "RAILGRID_ACTIONS_INSTANCE"} {
+		if !hasTestEnv(app, envName) {
+			t.Errorf("app lacks Provider Actions env %s", envName)
+		}
+		if hasTestEnv(coordinator, envName) || hasTestEnv(executor, envName) {
+			t.Errorf("a platform container has Provider Actions env %s", envName)
+		}
+	}
+	if got, _ := testEnvValue(app, "RAILGRID_ACTIONS_TOKEN_FILE"); got != "/var/run/secrets/railgrid/actions/token" {
+		t.Errorf("app RAILGRID_ACTIONS_TOKEN_FILE = %q", got)
 	}
 	for _, c := range []map[string]any{coordinator, app} {
 		if hasTestEnv(c, "SSL_CERT_FILE") {
@@ -795,11 +804,11 @@ func TestDevOverlayThreeContainerDeploymentShape(t *testing.T) {
 	if _, ok := findMount(app, devPlatformStateDir); ok {
 		t.Error("app mounts platform state")
 	}
-	for _, c := range []map[string]any{coordinator, app} {
-		mount := testMount(t, c, "/etc/railgrid/actions-ca")
-		if mount["name"] != devActionsCABundleVolumeName || mount["readOnly"] != true {
-			t.Errorf("%s CA mount = %v", c["name"], mount)
-		}
+	if mount := testMount(t, app, "/etc/railgrid/actions-ca"); mount["name"] != devActionsCABundleVolumeName || mount["readOnly"] != true {
+		t.Errorf("app CA mount = %v", mount)
+	}
+	if _, ok := findMount(coordinator, "/etc/railgrid/actions-ca"); ok {
+		t.Error("coordinator mounts the actions CA; it makes no actions call")
 	}
 	coordSA := testMount(t, coordinator, devServiceAccountDir)
 	execSA := testMount(t, executor, devServiceAccountDir)
@@ -809,20 +818,19 @@ func TestDevOverlayThreeContainerDeploymentShape(t *testing.T) {
 	if _, ok := findMount(app, devServiceAccountDir); ok {
 		t.Error("app service-account mount was masked")
 	}
-	bootstrapMount := testMount(t, coordinator, devActionsBootstrapDir)
-	if bootstrapMount["name"] != devActionsBootstrapVolumeName || bootstrapMount["readOnly"] != true {
-		t.Errorf("coordinator bootstrap mount = %v", bootstrapMount)
-	}
-	if _, ok := findMount(app, devActionsBootstrapDir); ok {
-		t.Error("app mounted the coordinator-only bootstrap projection")
-	}
-	coordinatorActionsMount := testMount(t, coordinator, devActionsDir)
+	// The app mounts the token's directory whole: a subPath mount is never
+	// refreshed, and a refreshed token must reach the running app.
 	appActionsMount := testMount(t, app, devActionsDir)
-	if coordinatorActionsMount["name"] != devActionsTokenVolumeName || coordinatorActionsMount["readOnly"] == true {
-		t.Errorf("coordinator actions token mount = %v", coordinatorActionsMount)
-	}
 	if appActionsMount["name"] != devActionsTokenVolumeName || appActionsMount["readOnly"] != true {
 		t.Errorf("app actions token mount = %v", appActionsMount)
+	}
+	if _, ok := appActionsMount["subPath"]; ok {
+		t.Errorf("app actions token mount uses subPath, which the kubelet never refreshes: %v", appActionsMount)
+	}
+	for _, c := range []map[string]any{coordinator, executor} {
+		if _, ok := findMount(c, devActionsDir); ok {
+			t.Errorf("%s mounts the actions token", c["name"])
+		}
 	}
 	for _, container := range []map[string]any{coordinator, app, executor} {
 		if _, ok := findMount(container, "/node_modules"); ok {
@@ -830,26 +838,27 @@ func TestDevOverlayThreeContainerDeploymentShape(t *testing.T) {
 		}
 	}
 	volumes, _ := podSpec["volumes"].([]any)
-	var projected bool
+	var tokenVolume map[string]any
 	for _, raw := range volumes {
 		volume, _ := raw.(map[string]any)
-		if volume["name"] != devActionsBootstrapVolumeName {
-			continue
+		if _, isProjected := volume["projected"]; isProjected {
+			t.Errorf("development pod has a projected volume %v; no ServiceAccount token is projected for actions", volume["name"])
 		}
-		projected = true
-		projection, _ := volume["projected"].(map[string]any)
-		sources, _ := projection["sources"].([]any)
-		if len(sources) != 1 {
-			t.Fatalf("actions bootstrap sources = %v", sources)
-		}
-		tokenSource, _ := sources[0].(map[string]any)
-		tokenSpec, _ := tokenSource["serviceAccountToken"].(map[string]any)
-		if tokenSpec["audience"] != devActionsBootstrapAudience || numberValue(tokenSpec["expirationSeconds"]) != devActionsTokenExpiration {
-			t.Errorf("projected actions token = %v", tokenSpec)
+		if volume["name"] == devActionsTokenVolumeName {
+			tokenVolume = volume
 		}
 	}
-	if !projected {
-		t.Fatal("actions bootstrap projected volume missing")
+	if tokenVolume == nil {
+		t.Fatal("actions token volume missing")
+	}
+	// The actions-credential verb's Secret, by the name it writes, optional
+	// until a token is handed over.
+	secret, _ := tokenVolume["secret"].(map[string]any)
+	if secret["secretName"] != "${schema.metadata.name}-actions-credential" || secret["optional"] != true || numberValue(secret["defaultMode"]) != 0o440 {
+		t.Errorf("actions token volume = %v, want the optional actions-credential Secret, mode 0440", tokenVolume)
+	}
+	if _, ok := secret["items"]; ok {
+		t.Errorf("actions token volume picks items; the whole Secret is the token: %v", secret)
 	}
 	caConfigMap := byID["backendDevCABundle"]["template"].(map[string]any)
 	if caConfigMap["kind"] != "ConfigMap" {
@@ -1045,11 +1054,8 @@ func TestDevOverlayCodingOnlyDisablesProviderActionsAndAutomaticSAToken(t *testi
 		if _, ok := container["resources"]; !ok {
 			t.Errorf("coding-only container %q has no resource ceiling", container["name"])
 		}
-		if hasTestEnv(container, "RAILGRID_ACTIONS_BOOTSTRAP_TOKEN_FILE") || hasTestEnv(container, "RAILGRID_ACTIONS_TOKEN_FILE") {
+		if hasTestEnv(container, "RAILGRID_ACTIONS_TOKEN_FILE") {
 			t.Errorf("coding-only container %q received Provider Actions environment", container["name"])
-		}
-		if _, ok := findMount(container, devActionsBootstrapDir); ok {
-			t.Errorf("coding-only container %q mounted bootstrap SA token", container["name"])
 		}
 		if _, ok := findMount(container, devActionsDir); ok {
 			t.Errorf("coding-only container %q mounted action token", container["name"])

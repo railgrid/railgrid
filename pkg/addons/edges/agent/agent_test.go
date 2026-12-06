@@ -18,10 +18,12 @@ package agent
 
 import (
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -56,7 +58,7 @@ func TestOptions(t *testing.T) {
 	for name, bad := range map[string]agentapi.Credential{
 		"no token":     {HubURL: "https://kcp", ClusterID: "c1", Resource: agentapi.ResourceLinuxServers, Name: "box"},
 		"not a URL":    {Token: "t", HubURL: "kcp.example", ClusterID: "c1", Resource: agentapi.ResourceLinuxServers, Name: "box"},
-		"unknown kind": {Token: "t", HubURL: "https://kcp", ClusterID: "c1", Resource: "macosservers", Name: "box"},
+		"unknown kind": {Token: "t", HubURL: "https://kcp", ClusterID: "c1", Resource: "services", Name: "box"},
 		"no cluster":   {Token: "t", HubURL: "https://kcp", Resource: agentapi.ResourceLinuxServers, Name: "box"},
 		"no edge name": {Token: "t", HubURL: "https://kcp", ClusterID: "c1", Resource: agentapi.ResourceLinuxServers},
 	} {
@@ -67,6 +69,64 @@ func TestOptions(t *testing.T) {
 	}
 	if _, err := (&Options{}).complete(); err == nil {
 		t.Error("no credential: accepted")
+	}
+
+	// A Mac is a server like a Linux one: sshd (Remote Login) on 22.
+	mac := Options{
+		Credential: encoded(t, agentapi.Credential{Token: "t", HubURL: "https://kcp.example", ClusterID: "c1", Resource: agentapi.ResourceMacOSServers, Name: "mac"}),
+		StateDir:   t.TempDir(),
+	}
+	if credential, err := mac.complete(); err != nil || credential.Resource != agentapi.ResourceMacOSServers || mac.SSHPort != 22 {
+		t.Fatalf("a Mac's credential completed as %+v, %+v: %v", credential, mac, err)
+	}
+}
+
+// A Mac whose Remote Login is off is a harness edge only: its agent hands no
+// SSH credentials over, and so writes no key into authorized_keys. A Linux
+// server's agent always does; a Kubernetes cluster's never.
+func TestOffersSSH(t *testing.T) {
+	// A port nothing listens on.
+	listener := httptest.NewServer(http.NotFoundHandler())
+	port := listener.Listener.Addr().(*net.TCPAddr).Port
+	listener.Close()
+
+	for _, tc := range []struct {
+		resource string
+		want     bool
+	}{
+		{agentapi.ResourceLinuxServers, true},
+		{agentapi.ResourceMacOSServers, false},
+		{agentapi.ResourceKubernetesClusters, false},
+	} {
+		a := &agent{opts: Options{SSHPort: port}, log: klog.Background()}
+		credential := agentapi.Credential{Resource: tc.resource, SSHCredentialsPath: "/somewhere"}
+		if got := a.offersSSH(credential); got != tc.want {
+			t.Errorf("%s with nothing on its SSH port offers SSH: %v, want %v", tc.resource, got, tc.want)
+		}
+	}
+	a := &agent{opts: Options{SSHPort: port}, log: klog.Background()}
+	if a.offersSSH(agentapi.Credential{Resource: agentapi.ResourceLinuxServers}) {
+		t.Error("a credential with nowhere to hand SSH credentials to offers SSH")
+	}
+}
+
+// Only a Mac's agent reports its machine's OS and architecture, and only on a
+// Mac.
+func TestHostLabels(t *testing.T) {
+	for _, resource := range []string{agentapi.ResourceLinuxServers, agentapi.ResourceKubernetesClusters} {
+		if labels := hostLabels(resource); labels != nil {
+			t.Errorf("%s reports host labels %v", resource, labels)
+		}
+	}
+	labels := hostLabels(agentapi.ResourceMacOSServers)
+	if runtime.GOOS != "darwin" {
+		if labels != nil {
+			t.Fatalf("an agent on %s reports a Mac's labels %v", runtime.GOOS, labels)
+		}
+		return
+	}
+	if labels["kubernetes.io/os"] != "darwin" || labels["kubernetes.io/arch"] != runtime.GOARCH {
+		t.Fatalf("a Mac's labels = %v", labels)
 	}
 }
 

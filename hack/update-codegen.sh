@@ -45,6 +45,14 @@ rm -f "${REPO_ROOT}/config/crds/tenants.railgrid.ai_tokens.yaml"
 # APIBinding in the workspace.
 rm -f "${REPO_ROOT}/config/crds/extensions.railgrid.ai_addonbindings.yaml"
 
+# The operator's kinds (apis/operator) are CRDs of the hosting cluster, which
+# its chart installs. They are moved out before apigen reads config/crds: they
+# are never served through kcp, so they must not become APIResourceSchemas or
+# enter an APIExport.
+rm -rf "${REPO_ROOT}/config/operator/crds"
+mkdir -p "${REPO_ROOT}/config/operator/crds"
+mv "${REPO_ROOT}"/config/crds/operator.railgrid.ai_*.yaml "${REPO_ROOT}/config/operator/crds/"
+
 # 3. kcp APIResourceSchemas and APIExports from the CRDs. Goes through
 #    hack/apigen.sh, not apigen directly: a changed schema must get a NEW name
 #    because APIResourceSchemas are immutable in kcp (see that script's header).

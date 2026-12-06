@@ -88,6 +88,12 @@ func runServe(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// A browser sign-in to a private app is the hub's, asked for as the
+	// add-on on kcp's address, where the hub is mounted.
+	handoffs, err := infravw.NewHubHandoffs(config)
+	if err != nil {
+		return err
+	}
 
 	// The add-on's server is a virtual-workspace root API server: what kcp
 	// forwards is authenticated and authorized there, in the workspace it is
@@ -102,6 +108,7 @@ func runServe(ctx context.Context) error {
 				Templates:  infravw.NewTemplates(catalog),
 				Runtime:    runtime,
 				Executor:   executor,
+				Handoffs:   handoffs,
 				MCP:        mcpserver.NewHandler(mcpserver.Deps{Tenant: callers, Verbs: callers}),
 				UI:         portalFiles(),
 				Ready:      ready.Check,

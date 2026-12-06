@@ -2,13 +2,13 @@
   One edge: where it stands, how to reach it, and what it reports.
 
   Reaching it is the console's to do, as the signed-in user: the terminal for
-  a Linux host and the kubeconfig for a Kubernetes cluster are both asked of
+  a Linux host or a Mac and the kubeconfig for a Kubernetes cluster are both asked of
   the console (ctx.openTerminal, ctx.downloadKubeconfig), pointed at a verb of
   this edge. The page never holds the user's token.
 -->
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from 'vue'
-import { Boxes, Cable, ChevronDown, ChevronUp, Cloud, Cpu, Download, Globe2, Loader2, RefreshCw, Server, TerminalSquare } from 'lucide-vue-next'
+import { Cable, ChevronDown, ChevronUp, Cloud, Cpu, Download, Globe2, Loader2, RefreshCw, TerminalSquare } from 'lucide-vue-next'
 import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import ConditionsPanel from '@portal/portalkit/ConditionsPanel.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
@@ -21,17 +21,17 @@ import ResourceStatCards, { type ResourceStatCard } from '@portal/portalkit/Reso
 import ResourceTimestamp from '@portal/portalkit/ResourceTimestamp.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { toast } from '@portal/portalkit/toast'
-import { deleteEdge, getEdge, isStale } from './api'
+import { deleteEdge, edgeWatch, getEdge, isStale } from './api'
 import { MASKED, agentCommand, agentCredential, verbPath } from './config'
 import { href } from './links'
 import Snippet from './Snippet.vue'
-import { EDGE_DELETE_MESSAGE, KINDS, edgeStatus, statusTone, type EdgeKind, type EdgesContext, type HarnessStatus } from './types'
+import { EDGE_DELETE_MESSAGE, KINDS, KIND_ICONS, edgeStatus, isServer, offersSSH, statusTone, type EdgeKind, type EdgesContext, type HarnessStatus } from './types'
 import { usePolled } from './useEdges'
 import { toYaml } from './yaml'
 
 const props = defineProps<{ ctx: EdgesContext; kind: EdgeKind; name: string }>()
 
-const read = usePolled(() => getEdge(props.ctx, props.kind, props.name), edge => !!edge && edge.connected && !edge.deleting)
+const read = usePolled(() => getEdge(props.ctx, props.kind, props.name), edge => !!edge && edge.connected && !edge.deleting, () => edgeWatch(props.ctx, props.kind, props.name))
 const edge = computed(() => read.value.value ?? null)
 const gone = computed(() => read.loaded.value && edge.value === null)
 const info = computed(() => KINDS[props.kind])
@@ -71,6 +71,9 @@ const actions = computed<ActionMenuItem[]>(() => [{
 }])
 
 // ─── Reaching the edge ───────────────────────────────────────────────
+// shell says a terminal can be opened: a connected Linux host, or a
+// connected Mac whose Remote Login is on.
+const shell = computed(() => !!edge.value?.connected && offersSSH(edge.value))
 function openTerminal() {
   props.ctx.openTerminal({ path: verbPath(info.value.resource, props.name, 'ssh'), title: props.name })
 }
@@ -117,7 +120,7 @@ const joinCopied = computed(() => agentCommand(credential.value))
 const stats = computed<ResourceStatCard[]>(() => [
   { id: 'connection', label: 'Connection', value: status.value, icon: Cable, tone: tone.value === 'muted' ? 'default' : tone.value },
   { id: 'addon', label: 'Add-on', value: 'Edges', icon: Cloud },
-  { id: 'type', label: 'Type', value: info.value.label, icon: props.kind === 'server' ? Server : Boxes },
+  { id: 'type', label: 'Type', value: info.value.label, icon: KIND_ICONS[props.kind] },
   { id: 'hostname', label: 'Hostname', value: edge.value?.hostname || '—', icon: Globe2, mono: true },
   { id: 'agent', label: 'Agent version', value: edge.value?.agentVersion || '—', icon: Cpu, mono: true },
 ])
@@ -133,7 +136,7 @@ function harnesses(statuses: HarnessStatus[] | undefined): string {
 const configuration = computed(() => {
   const object = edge.value?.object
   if (!object) return []
-  if (props.kind === 'server') {
+  if (isServer(props.kind)) {
     return [
       { label: 'SSH port', value: object.spec?.sshPort ?? 22, mono: true },
       { label: 'SSH user mapping', value: object.spec?.sshUserMapping || 'inherited', mono: false },
@@ -175,8 +178,7 @@ const yaml = computed(() => {
 
     <div class="edge-detail__resource">
       <div class="edge-detail__provider-mark" role="img" :aria-label="`${info.label} icon`">
-        <Server v-if="kind === 'server'" :size="20" :stroke-width="1.75" aria-hidden="true" />
-        <Boxes v-else :size="20" :stroke-width="1.75" aria-hidden="true" />
+        <component :is="KIND_ICONS[kind]" :size="20" :stroke-width="1.75" aria-hidden="true" />
       </div>
 
       <ResourcePage
@@ -203,7 +205,7 @@ const yaml = computed(() => {
 
         <template #actions>
           <div class="edge-detail__actions" role="group" aria-label="Edge actions">
-            <button v-if="kind === 'server' && edge?.connected" class="k-btn k-btn--primary" type="button" :disabled="deleting" @click="openTerminal">
+            <button v-if="shell" class="k-btn k-btn--primary" type="button" :disabled="deleting" @click="openTerminal">
               <TerminalSquare :size="14" aria-hidden="true" /> Open terminal
             </button>
             <button
@@ -298,8 +300,8 @@ const yaml = computed(() => {
                   </div>
                 </details>
 
-                <!-- Linux: a shell in the browser. -->
-                <details v-if="kind === 'server' && edge.connected" class="k-resource-technical" open>
+                <!-- A Linux host, or a Mac with Remote Login on: a shell in the browser. -->
+                <details v-if="shell" class="k-resource-technical" open>
                   <summary class="k-resource-technical__summary">
                     <span class="k-resource-technical__summary-copy">
                       <span class="k-resource-technical__summary-label">SSH access</span>

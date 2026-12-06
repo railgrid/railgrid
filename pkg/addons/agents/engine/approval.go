@@ -33,6 +33,9 @@ var exempt = map[string]bool{
 	tools.AskUserName: true, "read_skill_resource": true,
 	memorySave: true, memoryList: true, memoryForget: true,
 	attachments.ReadToolName: true,
+	// join only waits for tasks already handed over, and the reads of the
+	// agent's own configuration change nothing.
+	JoinToolName: true, SelfConfigGetTool: true,
 }
 
 // Approver is an Agent's approval posture over its turn's tools:

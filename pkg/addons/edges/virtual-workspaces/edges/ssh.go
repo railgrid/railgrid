@@ -88,8 +88,8 @@ func (p *Server) serveSSH(ctx context.Context, w http.ResponseWriter, r *http.Re
 }, callerIdentity string) {
 	logger := klog.FromContext(ctx)
 
-	// Parse cluster and edge name from the key (format: "edges/{cluster}/{name}")
-	_, cluster, edgeName, _ := tunnel.ParseEdgeConnKey(key)
+	// Parse the kind, cluster and edge name from the key (format: "{resource}/{cluster}/{name}")
+	resource, cluster, edgeName, _ := tunnel.ParseEdgeConnKey(key)
 
 	// Optional non-interactive exec mode (e.g. `railgrid ssh <name> -- <cmd>`).
 	remoteCmd := r.URL.Query().Get("cmd")
@@ -125,7 +125,7 @@ func (p *Server) serveSSH(ctx context.Context, w http.ResponseWriter, r *http.Re
 	}()
 
 	// Fetch SSH credentials from Edge status, applying the configured user mapping.
-	creds, err := p.sshCredentialsFor(ctx, cluster, edgeName, callerIdentity, logger)
+	creds, err := p.sshCredentialsFor(ctx, resource, cluster, edgeName, callerIdentity, logger)
 	if err != nil {
 		logger.Error(err, "failed to fetch SSH credentials", "key", key)
 		// Continue with nil credentials: auth falls back to an empty password and
@@ -204,7 +204,7 @@ func (p *Server) serveSSH(ctx context.Context, w http.ResponseWriter, r *http.Re
 	// enforces it. Best-effort — a failed write only means the next session
 	// trusts on first use again.
 	if learnedKey != "" {
-		if rerr := p.updateLinuxServerStatus(ctx, cluster, edgeName, func(status *edgesv1alpha1.LinuxServerStatus) {
+		if rerr := p.updateServerStatus(ctx, resource, cluster, edgeName, func(status *edgesv1alpha1.LinuxServerStatus) {
 			// Kept if one was recorded in the meantime: a recorded key is
 			// never replaced.
 			if status.SSHHostKey == "" {
@@ -252,27 +252,32 @@ func allowedOriginsFor(hubExternalURL string) []url.URL {
 	return []url.URL{*u}
 }
 
-// sshCredentialsFor is what an SSH session to a LinuxServer authenticates
-// with and verifies the server against, per spec.sshUserMapping. caller is
-// who asked, which "identity" mapping makes the SSH user.
-func (p *Server) sshCredentialsFor(ctx context.Context, cluster, name, caller string, logger klog.Logger) (*utilssh.Credentials, error) {
+// sshCredentialsFor is what an SSH session to a server (a LinuxServer or a
+// MacOSServer, by resource) authenticates with and verifies the server
+// against, per spec.sshUserMapping. caller is who asked, which "identity"
+// mapping makes the SSH user.
+func (p *Server) sshCredentialsFor(ctx context.Context, resource, cluster, name, caller string, logger klog.Logger) (*utilssh.Credentials, error) {
 	reader, _, err := p.workspace(ctx, cluster)
 	if err != nil {
 		return nil, err
 	}
-	server := &edgesv1alpha1.LinuxServer{}
-	if err := reader.Get(ctx, client.ObjectKey{Name: name}, server); err != nil {
-		return nil, fmt.Errorf("fetching linuxserver %s: %w", name, err)
+	object, ok := edgesv1alpha1.NewServer(resource)
+	if !ok {
+		return nil, fmt.Errorf("%s is no kind of server", resource)
 	}
+	if err := reader.Get(ctx, client.ObjectKey{Name: name}, object); err != nil {
+		return nil, fmt.Errorf("fetching %s %s: %w", resource, name, err)
+	}
+	server := serverView{name: name, resource: resource, spec: object.ServerSpec(), status: object.ServerStatus()}
 
 	var creds *utilssh.Credentials
-	switch server.Spec.SSHUserMapping {
+	switch server.spec.SSHUserMapping {
 	case edgesv1alpha1.SSHUserMappingProvided:
 		// Everything from spec.sshCredentialsRef.
-		if server.Spec.SSHCredentialsRef == nil {
-			return nil, fmt.Errorf("sshUserMapping=provided but spec.sshCredentialsRef is not set for linuxserver %s", name)
+		if server.spec.SSHCredentialsRef == nil {
+			return nil, fmt.Errorf("sshUserMapping=provided but spec.sshCredentialsRef is not set for %s %s", resource, name)
 		}
-		if creds, err = readSSHCredsFromSecret(ctx, reader, server.Spec.SSHCredentialsRef, "", logger); err != nil {
+		if creds, err = readSSHCredsFromSecret(ctx, reader, server.spec.SSHCredentialsRef, "", logger); err != nil {
 			return nil, err
 		}
 
@@ -280,9 +285,9 @@ func (p *Server) sshCredentialsFor(ctx context.Context, cluster, name, caller st
 		// The user is the caller; the key comes from spec.sshCredentialsRef,
 		// else from what the agent reported.
 		if caller == "" {
-			return nil, fmt.Errorf("sshUserMapping=identity but the caller is unknown for linuxserver %s", name)
+			return nil, fmt.Errorf("sshUserMapping=identity but the caller is unknown for %s %s", resource, name)
 		}
-		if ref := server.Spec.SSHCredentialsRef; ref != nil {
+		if ref := server.spec.SSHCredentialsRef; ref != nil {
 			creds, err = readSSHCredsFromSecret(ctx, reader, ref, caller, logger)
 		} else {
 			creds, err = readStatusSSHCreds(ctx, reader, server, logger)
@@ -291,7 +296,7 @@ func (p *Server) sshCredentialsFor(ctx context.Context, cluster, name, caller st
 			return nil, err
 		}
 		if creds == nil {
-			return nil, fmt.Errorf("sshUserMapping=identity: no credentials for linuxserver %s (set spec.sshCredentialsRef, or have the agent report them)", name)
+			return nil, fmt.Errorf("sshUserMapping=identity: no credentials for %s %s (set spec.sshCredentialsRef, or have the agent report them)", resource, name)
 		}
 		creds.Username = caller
 
@@ -307,20 +312,28 @@ func (p *Server) sshCredentialsFor(ctx context.Context, cluster, name, caller st
 			creds = &utilssh.Credentials{}
 		}
 	}
-	creds.HostKey, creds.HostKeyPolicy = sshHostKeyFor(server)
+	creds.HostKey, creds.HostKeyPolicy = sshHostKeyFor(server.spec, server.status)
 	return creds, nil
+}
+
+// serverView is one server as the SSH verbs read it: its spec and status,
+// whichever kind it is.
+type serverView struct {
+	name, resource string
+	spec           *edgesv1alpha1.LinuxServerSpec
+	status         *edgesv1alpha1.LinuxServerStatus
 }
 
 // sshHostKeyFor picks the host key an SSH session is verified against and the
 // policy that applies when there is none: the operator's pin (spec.sshHostKey)
 // wins over the key the agent reported (status.sshHostKey), and the policy
 // defaults to strict.
-func sshHostKeyFor(server *edgesv1alpha1.LinuxServer) (hostKey string, policy edgesv1alpha1.SSHHostKeyPolicy) {
-	hostKey = strings.TrimSpace(server.Spec.SSHHostKey)
+func sshHostKeyFor(spec *edgesv1alpha1.LinuxServerSpec, status *edgesv1alpha1.LinuxServerStatus) (hostKey string, policy edgesv1alpha1.SSHHostKeyPolicy) {
+	hostKey = strings.TrimSpace(spec.SSHHostKey)
 	if hostKey == "" {
-		hostKey = strings.TrimSpace(server.Status.SSHHostKey)
+		hostKey = strings.TrimSpace(status.SSHHostKey)
 	}
-	policy = server.Spec.SSHHostKeyPolicy
+	policy = spec.SSHHostKeyPolicy
 	if policy == "" {
 		policy = edgesv1alpha1.SSHHostKeyPolicyStrict
 	}
@@ -329,8 +342,8 @@ func sshHostKeyFor(server *edgesv1alpha1.LinuxServer) (hostKey string, policy ed
 
 // readStatusSSHCreds reads the credentials status.sshCredentials points at,
 // or nil when the agent reported none.
-func readStatusSSHCreds(ctx context.Context, reader client.Reader, server *edgesv1alpha1.LinuxServer, logger klog.Logger) (*utilssh.Credentials, error) {
-	reported := server.Status.SSHCredentials
+func readStatusSSHCreds(ctx context.Context, reader client.Reader, server serverView, logger klog.Logger) (*utilssh.Credentials, error) {
+	reported := server.status.SSHCredentials
 	if reported == nil {
 		return nil, nil
 	}
@@ -349,7 +362,7 @@ func readStatusSSHCreds(ctx context.Context, reader client.Reader, server *edges
 		}
 		creds.PrivateKey = secret.Data["privateKey"]
 	}
-	logger.V(4).Info("SSH credentials from status", "edge", server.Name, "user", creds.Username,
+	logger.V(4).Info("SSH credentials from status", "edge", server.name, "resource", server.resource, "user", creds.Username,
 		"hasPassword", creds.Password != "", "hasPrivateKey", len(creds.PrivateKey) > 0)
 	return creds, nil
 }
@@ -380,21 +393,24 @@ func readSecret(ctx context.Context, reader client.Reader, ref *corev1.SecretRef
 	return secret, nil
 }
 
-// updateLinuxServerStatus changes the status of one LinuxServer, again if
-// someone else wrote it in between.
-func (p *Server) updateLinuxServerStatus(ctx context.Context, cluster, name string, change func(*edgesv1alpha1.LinuxServerStatus)) error {
+// updateServerStatus changes the status of one server, a LinuxServer or a
+// MacOSServer by resource, again if someone else wrote it in between.
+func (p *Server) updateServerStatus(ctx context.Context, resource, cluster, name string, change func(*edgesv1alpha1.LinuxServerStatus)) error {
 	reader, workspace, err := p.workspace(ctx, cluster)
 	if err != nil {
 		return err
 	}
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		server := &edgesv1alpha1.LinuxServer{}
+		server, ok := edgesv1alpha1.NewServer(resource)
+		if !ok {
+			return fmt.Errorf("%s is no kind of server", resource)
+		}
 		if err := reader.Get(ctx, client.ObjectKey{Name: name}, server); err != nil {
 			return err
 		}
-		before := server.Status.DeepCopy()
-		change(&server.Status)
-		if equality.Semantic.DeepEqual(before, &server.Status) {
+		before := server.ServerStatus().DeepCopy()
+		change(server.ServerStatus())
+		if equality.Semantic.DeepEqual(before, server.ServerStatus()) {
 			return nil
 		}
 		return workspace.Status().Update(ctx, server)

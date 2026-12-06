@@ -2,7 +2,8 @@
 import ResourceDeleteFailure from '@portal/portalkit/ResourceDeleteFailure.vue'
 import { ArrowRight, Link2 } from 'lucide-vue-next'
 import { computed, nextTick, onActivated, onMounted, onUnmounted, ref } from 'vue'
-import { api } from '../api'
+import { api, watchSource } from '../api'
+import { createWatchedRefreshTimer } from '@portal/portalkit/watchRefresh'
 import { codeFirstRunModel } from '../journey'
 import type { Connection, ErrorResponse } from '../types'
 import FirstRunGuide from '@portal/portalkit/FirstRunGuide.vue'
@@ -16,7 +17,6 @@ import { addonHref } from '../links'
 import {
   FAST_REFRESH_MS,
   STABLE_REFRESH_MS,
-  createAdaptiveRefreshTimer,
   createLatestRefreshController,
   createOperationLocks,
   operationKey,
@@ -68,7 +68,7 @@ const firstRun = computed(() => codeFirstRunModel('connection', false, oauthEnab
 let mounted = false
 let refresh!: LatestRefreshController
 const refreshMode = ref<ResourceRefreshMode>('foreground')
-const poller = createAdaptiveRefreshTimer(() => load('background'), () => {
+const poller = createWatchedRefreshTimer(() => load('background'), () => {
   if (!loaded.value || error.value) return FAST_REFRESH_MS
   const pending = connections.value.some(connection => (
     !!connection.deletionTimestamp || !connection.validated || (
@@ -77,7 +77,7 @@ const poller = createAdaptiveRefreshTimer(() => load('background'), () => {
     )
   ))
   return pending ? FAST_REFRESH_MS : STABLE_REFRESH_MS
-})
+}, () => watchSource(['Connection']), { failed: () => !!error.value })
 
 function errMessage(e: unknown): string {
   const err = e as ErrorResponse

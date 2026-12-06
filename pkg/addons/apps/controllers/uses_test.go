@@ -18,6 +18,9 @@ package controllers
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -66,7 +69,8 @@ func TestProjectUses(t *testing.T) {
 		t.Fatal(err)
 	}
 	findAddons := rbacv1.PolicyRule{APIGroups: []string{"apis.kcp.io"}, Resources: []string{"apibindings"}, Verbs: []string{"get", "list"}}
-	want := []rbacv1.PolicyRule{{APIGroups: []string{"ai.railgrid.ai"}, Resources: []string{"models"}, ResourceNames: []string{"gpt-6-sol", "house"}, Verbs: []string{"use"}}, findAddons}
+	readCatalog := rbacv1.PolicyRule{APIGroups: []string{"rbac.authorization.k8s.io"}, Resources: []string{"clusterroles"}, ResourceNames: []string{"railgrid:workspace-tools"}, Verbs: []string{"get"}}
+	want := []rbacv1.PolicyRule{{APIGroups: []string{"ai.railgrid.ai"}, Resources: []string{"models"}, ResourceNames: []string{"gpt-6-sol", "house"}, Verbs: []string{"use"}}, findAddons, readCatalog}
 	if got := workloadidentity.Rules(grants); !equality.Semantic.DeepEqual(got, want) {
 		t.Errorf("rules = %+v, want %+v", got, want)
 	}
@@ -78,8 +82,58 @@ func TestProjectUses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := workloadidentity.Rules(grants); !equality.Semantic.DeepEqual(got, []rbacv1.PolicyRule{findAddons}) {
-		t.Errorf("rules = %+v, want only finding the add-ons", got)
+	if got := workloadidentity.Rules(grants); !equality.Semantic.DeepEqual(got, []rbacv1.PolicyRule{findAddons, readCatalog}) {
+		t.Errorf("rules = %+v, want only finding the add-ons and their verbs", got)
+	}
+}
+
+// An action a person approved on an integration is a rule of the role:
+// create on "<resource>/<verb>" of that object, by name. A revoked action,
+// one of another version, and one without its approval record are not; and
+// with an action in force the project may call its own integration-actions.
+func TestProjectUsesIntegrations(t *testing.T) {
+	approved := func(name, version string) appsv1alpha1.ProjectProviderActionSpec {
+		at := metav1.Now()
+		return appsv1alpha1.ProjectProviderActionSpec{Name: name, Version: version, SchemaDigest: "sha256:" + strings.Repeat("a", 64), GrantedBy: "alice", GrantedAt: &at}
+	}
+	revoked := approved("restart", "v1alpha1")
+	revoked.Revoked = true
+	unrecorded := approved("log", "v1alpha1")
+	unrecorded.GrantedBy = ""
+	project := &appsv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "todo", UID: "p-1"},
+		Spec: appsv1alpha1.ProjectSpec{Environments: []appsv1alpha1.ProjectEnvironmentSpec{{
+			Name: "development",
+			Bindings: []appsv1alpha1.ProjectProviderBindingSpec{{
+				Name: "db", Provider: "infrastructure", Kind: appsv1alpha1.ProjectBindingKindProviderReference,
+				ResourceRef: &appsv1alpha1.ProjectProviderResourceReference{Name: "orders-db", APIVersion: "infrastructure.railgrid.ai/v1alpha1", Kind: "Instance", Resource: "instances"},
+				AllowedActions: []appsv1alpha1.ProjectProviderActionSpec{
+					approved("runtime-status", "v1alpha1"), approved("env", "v1alpha1"), approved("exec", "v2"), revoked, unrecorded,
+				},
+			}},
+		}}},
+	}
+	c := fake.NewClientBuilder().WithScheme(appsscheme.NewScheme()).WithObjects(project).Build()
+	grants, err := ProjectUses(context.Background(), c, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := workloadidentity.Rules(grants)
+	var got []string
+	for _, rule := range rules {
+		got = append(got, fmt.Sprintf("%s %s %v %v", rule.APIGroups[0], rule.Resources[0], rule.ResourceNames, rule.Verbs))
+	}
+	want := []string{
+		"apis.kcp.io apibindings [] [get list]",
+		"apps.ai.railgrid.ai projects [todo] [get]",
+		"apps.ai.railgrid.ai projects/integration-actions [todo] [create]",
+		"infrastructure.railgrid.ai instances/env [orders-db] [create]",
+		"infrastructure.railgrid.ai instances [orders-db] [get]",
+		"infrastructure.railgrid.ai instances/runtime-status [orders-db] [create]",
+		"rbac.authorization.k8s.io clusterroles [railgrid:workspace-tools] [get]",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("rules =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 

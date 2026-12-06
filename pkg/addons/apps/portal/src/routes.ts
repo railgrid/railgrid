@@ -8,7 +8,8 @@
 //                              add-on's now, linked from there
 //   '<project>'                the project workspace (chat + workbench)
 //   '<project>/<tab>'          ... with one workbench tab open: preview, code,
-//                              publishing, history, skills, settings
+//                              publishing, history, skills, settings,
+//                              providers, integrations
 //   '~projects/<project>'      the resource route of a Project (v1's
 //                              spec.serving.ui.resourceRoutes), the workspace
 
@@ -16,7 +17,7 @@ export const CREATE_PROJECT_ROUTE = '~new'
 export const STUDIO_SETTINGS_ROUTE = '~settings'
 export const RESOURCE_PROJECTS_ROUTE = '~projects'
 
-export const WORKBENCH_TABS = ['preview', 'code', 'publishing', 'history', 'skills', 'settings'] as const
+export const WORKBENCH_TABS = ['preview', 'code', 'publishing', 'history', 'skills', 'settings', 'providers', 'integrations'] as const
 export type WorkbenchRouteTab = typeof WORKBENCH_TABS[number]
 
 export type Route =

@@ -55,6 +55,7 @@ import (
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
@@ -82,6 +83,17 @@ type Reconciler struct {
 	Engine engine.Engine
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
+	// Repositories settles repository runs, and deletes what a deleted
+	// Run kept; nil fails a repository run's result.
+	Repositories Repositories
+}
+
+// Repositories is what a repository run needs of the reconciler: its result
+// settled, and its artifacts forgotten with it
+// (pkg/addons/agents/repository.Results).
+type Repositories interface {
+	engine.Repositories
+	Forget(ctx context.Context, cluster string, run *agentsv1alpha1.Run) error
 }
 
 // SetupWithManager wires the reconciler.
@@ -104,7 +116,11 @@ func (r *Reconciler) now() time.Time {
 }
 
 func (r *Reconciler) projector() *engine.Projector {
-	return &engine.Projector{Own: r.Store, Turns: r.Turns}
+	p := &engine.Projector{Own: r.Store, Turns: r.Turns}
+	if r.Repositories != nil {
+		p.Repositories = r.Repositories
+	}
+	return p
 }
 
 // Reconcile handles one Run.
@@ -120,7 +136,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !run.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.forget(ctx, c, cluster, &run)
 	}
 	if agentsv1alpha1.RunFinished(run.Status.Phase) {
 		if run.Status.Turn != nil && !run.Status.Delivered && run.Spec.Delivery != nil && run.Spec.Delivery.Kind != "" {
@@ -140,6 +156,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			fmt.Sprintf("agent %q is not there", run.Spec.AgentRef))
 	}
 	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	// A delegated run whose parent turn was interrupted or failed goes with
+	// it: the engine's end of that turn cancels it, and this catches up on
+	// one nobody heard (a restart).
+	if stopped, err := r.parentEnded(ctx, c, cluster, &run); stopped || err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -353,4 +376,18 @@ func hasOwner(run *agentsv1alpha1.Run) bool {
 		}
 	}
 	return false
+}
+
+// forget deletes the artifacts a deleted Run kept, then lets it go.
+func (r *Reconciler) forget(ctx context.Context, c client.Client, cluster string, run *agentsv1alpha1.Run) error {
+	if !controllerutil.ContainsFinalizer(run, agentsv1alpha1.RunArtifactsFinalizer) {
+		return nil
+	}
+	if r.Repositories != nil {
+		if err := r.Repositories.Forget(ctx, cluster, run); err != nil {
+			return err
+		}
+	}
+	controllerutil.RemoveFinalizer(run, agentsv1alpha1.RunArtifactsFinalizer)
+	return client.IgnoreNotFound(c.Update(ctx, run))
 }

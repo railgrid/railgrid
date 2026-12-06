@@ -1,0 +1,226 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package addon
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/operator/catalog"
+)
+
+// Reasons of a RequirementsReady condition that is not True.
+const (
+	// ReasonUnknownAddon: the catalog has no add-on of this name and
+	// spec.custom is not set.
+	ReasonUnknownAddon = "UnknownAddon"
+	// ReasonPlatformNotFound: spec.platformRef names no Platform.
+	ReasonPlatformNotFound = "PlatformNotFound"
+	// ReasonPlatformNotReady: the Platform is not Ready, so kcp may not be
+	// running.
+	ReasonPlatformNotReady = "PlatformNotReady"
+	// ReasonRequiredAddonsNotAvailable: an add-on this one requires is not
+	// installed for the Platform, or not Available yet.
+	ReasonRequiredAddonsNotAvailable = "RequiredAddonsNotAvailable"
+	// ReasonRuntimeClusterNotFound and ReasonRuntimeClusterNotReady: the
+	// RuntimeCluster the add-on deploys to.
+	ReasonRuntimeClusterNotFound = "RuntimeClusterNotFound"
+	ReasonRuntimeClusterNotReady = "RuntimeClusterNotReady"
+	// ReasonWorkspaceNotReady: kcp does not have the add-on's workspace
+	// yet. The hub creates it.
+	ReasonWorkspaceNotReady = "WorkspaceNotReady"
+)
+
+// workspacePoll is how often kcp is asked for a workspace that is not there
+// yet. kcp is not watched: this is the controller's one poll.
+const workspacePoll = 10 * time.Second
+
+// reconcileRequirements resolves what the add-on is installed into and sets
+// RequirementsReady: the catalog's entry, the Platform (Ready), the add-ons
+// this one requires (Available), its RuntimeCluster (Ready) and its kcp
+// workspace. workspacePending says the workspace is the only thing missing.
+func (r *Reconciler) reconcileRequirements(ctx context.Context, p *pass) (s step, workspacePending bool, err error) {
+	const condition = operatorv1alpha1.PlatformAddonConditionRequirementsReady
+	addon := p.addon
+
+	entry, known := entryFor(addon)
+	if !known {
+		return p.unsatisfied(condition, ReasonUnknownAddon, fmt.Sprintf(
+			"The operator knows no add-on %q: its catalog has %s. An add-on of your own needs spec.custom and spec.image",
+			addon.Name, strings.Join(catalog.Names(), ", "))), false, nil
+	}
+	p.entry = entry
+
+	platform := &operatorv1alpha1.Platform{}
+	err = r.client.Get(ctx, client.ObjectKey{Namespace: addon.Namespace, Name: addon.Spec.PlatformRef.Name}, platform)
+	if apierrors.IsNotFound(err) {
+		return p.unsatisfied(condition, ReasonPlatformNotFound, fmt.Sprintf(
+			"Platform %s does not exist in namespace %s", addon.Spec.PlatformRef.Name, addon.Namespace)), false, nil
+	}
+	if err != nil {
+		return step{}, false, err
+	}
+	p.platform = platform
+	// kcp is only guaranteed to run once the whole Platform is Ready: with
+	// embedded kcp its admin kubeconfig exists before the hub that is kcp.
+	if message, ready := readyAtGeneration(platform.Status.Conditions, platform.Generation); !ready {
+		return p.unsatisfied(condition, ReasonPlatformNotReady, fmt.Sprintf("Platform %s is not Ready: %s", platform.Name, message)), false, nil
+	}
+	if platform.Status.KCP == nil || platform.Status.KCP.AdminKubeconfigSecretRef == nil {
+		return p.unsatisfied(condition, ReasonPlatformNotReady, fmt.Sprintf("Platform %s reports no admin kubeconfig for kcp", platform.Name)), false, nil
+	}
+
+	if missing, err := r.missingRequirements(ctx, p); err != nil {
+		return step{}, false, err
+	} else if len(missing) > 0 {
+		return p.unsatisfied(condition, ReasonRequiredAddonsNotAvailable, fmt.Sprintf(
+			"The %s add-on requires %s: %s", addon.Name, strings.Join(entry.Requires, ", "), strings.Join(missing, "; "))), false, nil
+	}
+
+	if blocked, err := r.resolveRuntimeCluster(ctx, p); err != nil || blocked != nil {
+		return ptrStep(blocked), false, err
+	}
+
+	ref := platform.Status.KCP.AdminKubeconfigSecretRef
+	secret := &corev1.Secret{}
+	err = r.client.Get(ctx, client.ObjectKey{Namespace: addon.Namespace, Name: ref.Name}, secret)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return step{}, false, err
+	}
+	p.adminKubeconfig = secret.Data[ref.Key]
+	if len(p.adminKubeconfig) == 0 {
+		return p.unsatisfied(condition, ReasonPlatformNotReady, fmt.Sprintf(
+			"Secret %s has no kcp admin kubeconfig under %q yet", ref.Name, ref.Key)), false, nil
+	}
+
+	// An add-on that was initialized had its workspace, and nothing here
+	// removes one (deletionPolicy Retain): kcp is asked until the first
+	// init succeeded and not on every pass after it. A workspace that is
+	// lost later fails the next init Job, which says so.
+	if addon.Status.InitHash == "" {
+		ready, message, err := r.kcp.WorkspaceReady(ctx, p.adminKubeconfig, entry.Workspace())
+		if err != nil {
+			// kcp not answering is not an error of this cluster's API:
+			// it is asked again, at the poll's pace.
+			ready, message = false, fmt.Sprintf("kcp did not answer for workspace %s: %v", entry.Workspace(), err)
+		}
+		if !ready {
+			s = p.unsatisfied(condition, ReasonWorkspaceNotReady, message)
+			s.after = workspacePoll
+			return s, true, nil
+		}
+	}
+	return p.satisfied(condition, "", ""), false, nil
+}
+
+func ptrStep(s *step) step {
+	if s == nil {
+		return step{}
+	}
+	return *s
+}
+
+// readyAtGeneration reports whether conditions hold a Ready condition that
+// is True for generation, and what it says when not.
+func readyAtGeneration(conditions []metav1.Condition, generation int64) (message string, ready bool) {
+	condition := meta.FindStatusCondition(conditions, operatorv1alpha1.ConditionReady)
+	switch {
+	case condition == nil:
+		return "it has not been reconciled yet", false
+	case condition.ObservedGeneration != generation:
+		return "its current spec has not been reconciled yet", false
+	case condition.Status != metav1.ConditionTrue:
+		return fmt.Sprintf("%s: %s", condition.Reason, condition.Message), false
+	}
+	return "", true
+}
+
+// missingRequirements says, for each add-on the entry requires, what keeps it
+// from being counted on: it is not installed for this Platform, or its
+// server is not Available.
+func (r *Reconciler) missingRequirements(ctx context.Context, p *pass) ([]string, error) {
+	if len(p.entry.Requires) == 0 {
+		return nil, nil
+	}
+	var addons operatorv1alpha1.PlatformAddonList
+	if err := r.client.List(ctx, &addons, client.InNamespace(p.addon.Namespace)); err != nil {
+		return nil, err
+	}
+	var missing []string
+	for _, name := range p.entry.Requires {
+		var found *operatorv1alpha1.PlatformAddon
+		for i := range addons.Items {
+			if addons.Items[i].Name == name && addons.Items[i].Spec.PlatformRef.Name == p.addon.Spec.PlatformRef.Name {
+				found = &addons.Items[i]
+			}
+		}
+		switch {
+		case found == nil:
+			missing = append(missing, fmt.Sprintf("there is no PlatformAddon %s for Platform %s", name, p.addon.Spec.PlatformRef.Name))
+		case !found.DeletionTimestamp.IsZero():
+			missing = append(missing, fmt.Sprintf("PlatformAddon %s is being deleted", name))
+		case !meta.IsStatusConditionTrue(found.Status.Conditions, operatorv1alpha1.PlatformAddonConditionAvailable):
+			missing = append(missing, fmt.Sprintf("PlatformAddon %s is not Available yet", name))
+		}
+	}
+	return missing, nil
+}
+
+// resolveRuntimeCluster finds the RuntimeCluster of an add-on that runs on
+// one. It returns a step when the pass stops here.
+func (r *Reconciler) resolveRuntimeCluster(ctx context.Context, p *pass) (*step, error) {
+	const condition = operatorv1alpha1.PlatformAddonConditionRequirementsReady
+	ref := p.addon.Spec.RuntimeClusterRef
+	if !p.entry.RuntimeCluster {
+		if ref != nil {
+			s := p.unsatisfied(condition, ReasonInvalidSpec, fmt.Sprintf(
+				"The %s add-on runs on no runtime cluster: remove spec.runtimeClusterRef", p.addon.Name))
+			return &s, nil
+		}
+		return nil, nil
+	}
+	if ref == nil {
+		s := p.unsatisfied(condition, ReasonRuntimeClusterNotFound, fmt.Sprintf(
+			"The %s add-on runs its workloads on a RuntimeCluster: set spec.runtimeClusterRef", p.addon.Name))
+		return &s, nil
+	}
+	cluster := &operatorv1alpha1.RuntimeCluster{}
+	err := r.client.Get(ctx, client.ObjectKey{Namespace: p.addon.Namespace, Name: ref.Name}, cluster)
+	if apierrors.IsNotFound(err) {
+		s := p.unsatisfied(condition, ReasonRuntimeClusterNotFound, fmt.Sprintf(
+			"RuntimeCluster %s does not exist in namespace %s", ref.Name, p.addon.Namespace))
+		return &s, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if message, ready := readyAtGeneration(cluster.Status.Conditions, cluster.Generation); !ready {
+		s := p.unsatisfied(condition, ReasonRuntimeClusterNotReady, fmt.Sprintf("RuntimeCluster %s is not Ready: %s", cluster.Name, message))
+		return &s, nil
+	}
+	p.runtime = cluster
+	return nil, nil
+}

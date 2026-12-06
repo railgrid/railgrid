@@ -36,6 +36,7 @@ function fixture() {
     'vue-router': { useRoute: () => ({ fullPath: '/org-a/ws/', path: '/org-a/ws/' }) },
     'lucide-vue-next': {},
     '@/stores/auth': { useAuthStore: () => auth },
+    '@/stores/management': { useManagementStore: () => ({ isManager: false, checkAccess() {} }) },
     '@/stores/tenant': { useTenantStore: () => tenant },
     '@/stores/theme': { useThemeStore: () => ({ mode: 'light' }) },
     '@/portalkit/InlineNotification.vue': { default: {} },

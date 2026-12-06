@@ -77,6 +77,8 @@ type Options struct {
 	// (package discord); nil opens none. They are the leader's, and close
 	// when its term ends.
 	Gateway *discord.Gateway
+	// Repositories settles repository runs; nil fails their results.
+	Repositories runcontroller.Repositories
 }
 
 // Start runs the reconcilers under leader election, until ctx ends. The
@@ -148,7 +150,7 @@ func Setup(mgr mcmanager.Manager, opts Options) error {
 		"webhook":  (&webhook.Reconciler{Store: opts.Store, PublicURL: opts.PublicURL, Key: opts.Key}).SetupWithManager,
 		"trigger":  (&trigger.Reconciler{}).SetupWithManager,
 		"channel":  (&channel.Reconciler{PublicURL: opts.PublicURL, Key: opts.Key, Gateway: gatewayOf(opts)}).SetupWithManager,
-		"run":      (&runcontroller.Reconciler{Store: opts.Store, Turns: opts.Turns, Engine: opts.Engine}).SetupWithManager,
+		"run":      (&runcontroller.Reconciler{Store: opts.Store, Turns: opts.Turns, Engine: opts.Engine, Repositories: opts.Repositories}).SetupWithManager,
 	} {
 		if err := setup(mgr); err != nil {
 			return fmt.Errorf("%s controller: %w", name, err)

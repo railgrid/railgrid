@@ -49,6 +49,8 @@ const ResourceMCP = "mcp"
 // dataPlane contract.
 var served = map[string][]string{
 	infrav1alpha1.InstancesResource: {
+		AccessVerb,
+		infrav1alpha1.ActionsCredentialVerb,
 		"env",
 		"exec",
 		infrav1alpha1.ImagePullCredentialVerb,
@@ -101,6 +103,9 @@ type Options struct {
 	Runtime Runtime
 	// Executor runs exec sessions on the runtime. Unset, exec answers 503.
 	Executor Executor
+	// Handoffs asks the hub for a browser sign-in to a private app. Unset,
+	// the access verb cannot open one.
+	Handoffs Handoffs
 	// MCP answers the workspace's mcp resource.
 	MCP http.Handler
 	// UI is the micro-frontend, served as the workspace's ui resource.
@@ -117,6 +122,7 @@ type Server struct {
 	templates  Templates
 	runtime    Runtime
 	executor   Executor
+	handoffs   Handoffs
 }
 
 // New builds the server.
@@ -127,6 +133,7 @@ func New(opts Options) *Server {
 		templates:  opts.Templates,
 		runtime:    opts.Runtime,
 		executor:   opts.Executor,
+		handoffs:   opts.Handoffs,
 	}
 	if opts.Reviewer != nil {
 		s.reviewer = opts.Reviewer

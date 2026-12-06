@@ -103,6 +103,8 @@ type Projector struct {
 	MaxAttempts int
 	// Sleep waits between callback attempts; nil is a timer.
 	Sleep func(context.Context, time.Duration) error
+	// Repositories settles a repository run's result; nil fails one.
+	Repositories Repositories
 }
 
 // ProjectRun brings the Run named name to what turn says. A finished run's
@@ -121,6 +123,16 @@ func (p *Projector) ProjectRun(ctx context.Context, c client.Client, name string
 	nothingRan := turn.Status == assistant.TurnFailed && p.nothingRan(ctx, turn)
 
 	var run agentsv1alpha1.Run
+	// A repository run's completed turn is not its end: its result is
+	// published first, which takes calls nobody should hold a conflict
+	// retry around.
+	var repo settlement
+	if turn.Status == assistant.TurnCompleted {
+		if err := c.Get(ctx, types.NamespacedName{Name: name}, &run); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		repo = p.settleRepository(ctx, c, &run, turn)
+	}
 	scheduled := false
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := c.Get(ctx, types.NamespacedName{Name: name}, &run); err != nil {
@@ -138,11 +150,11 @@ func (p *Projector) ProjectRun(ctx context.Context, c client.Client, name string
 			return c.Status().Update(ctx, &run)
 		}
 		scheduled = false
-		changed := Project(&run, turn)
-		if settle(&run, turn, verdict, verdictErr, nothingRan && unattended, attempt) {
-			changed = true
-		}
-		if !changed {
+		before := run.Status.DeepCopy()
+		Project(&run, turn)
+		settle(&run, turn, verdict, verdictErr, nothingRan && unattended, attempt)
+		repo.apply(&run)
+		if equalStatus(before, &run.Status) {
 			return nil
 		}
 		return c.Status().Update(ctx, &run)
@@ -152,6 +164,10 @@ func (p *Projector) ProjectRun(ctx context.Context, c client.Client, name string
 	}
 	if err != nil {
 		return fmt.Errorf("projecting turn %s onto run %s: %w", turn.ID, name, err)
+	}
+	if repo.err != nil {
+		// Asked again: by the Run reconciler, with its backoff.
+		return fmt.Errorf("publishing run %s's result: %w", name, repo.err)
 	}
 	if scheduled || !agentsv1alpha1.RunFinished(run.Status.Phase) {
 		return nil

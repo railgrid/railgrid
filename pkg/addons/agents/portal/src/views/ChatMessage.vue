@@ -4,16 +4,22 @@
 // approval decisions) is the progress disclosure above the answer; a pending
 // approval or question is answered inline unless the composer dock shows it.
 // A person's message shows the files it carried (v1's attachment receipts,
-// with a download). v1's page context, resource citations, inline MCP apps
+// with a download). A reply's resource citations link to the add-on page of
+// the object a tool read (@portal/agentkit/resourceCitations), with its
+// references listed under the message. v1's page context, inline MCP apps
 // and charts are gone: the v2 engine records none of them.
 import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue'
-import { Download } from 'lucide-vue-next'
+import { Download, MapPin } from 'lucide-vue-next'
 import AIAttachmentReceipts from '@portal/agentkit/AIAttachmentReceipts.vue'
 import AIConversationTurn from '@portal/agentkit/AIConversationTurn.vue'
 import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
 import AITimestamp from '@portal/agentkit/AITimestamp.vue'
 import AITranscriptActivity from '@portal/agentkit/AITranscriptActivity.vue'
 import AITurnProgress from '@portal/agentkit/AITurnProgress.vue'
+import DelegatedCallRow from '../components/DelegatedCallRow.vue'
+import McpAppView from '../components/McpAppView.vue'
+import type { VerifiedMcpAppView } from '../mcp-apps/attended'
+import type { ToolApp } from '../types'
 import type { AIActivityRow } from '@portal/agentkit/activity'
 import { aiTurnProgressLabel, formatAIWorkedDuration, type AITurnProgressStatus } from '@portal/agentkit/conversation'
 import { isValidTimestamp } from '@portal/agentkit/timestamp'
@@ -27,7 +33,11 @@ import { runFailurePresentation, sanitizeTechnicalDiagnostic, type FailureRecove
 import { questionPresentation, skippedQuestionResponse } from '../question-presentation'
 import { toolCommand, toolCommandActivity, toolOutcome, toolOutcomeLabel } from '../toolExecution'
 import { fmtDuration, fmtTokens, fmtUSD, pendingIsQuestion, type ChatMessage, type ChatTraceBlock, type QuestionAnswers, type QuestionReply, type ToolCall } from '../types'
-import { attachCodeCopy, renderAssistantMarkdown, sanitizedMarkdown } from '../vue/chat'
+import { attachCodeCopy, renderAssistantReply, sanitizedMarkdown } from '../vue/chat'
+import AIResourceReferences from '@portal/agentkit/AIResourceReferences.vue'
+import type { CitedResource, RenderResourceCitationsOptions } from '@portal/agentkit/resourceCitations'
+import { followAddonTarget } from '@portal/addons/addonLinks'
+import { splitPageContext } from '@portal/addons/pageContext'
 
 const props = withDefaults(defineProps<{
   message: ChatMessage
@@ -43,7 +53,13 @@ const props = withDefaults(defineProps<{
   /** How many of its files someone else uploaded: only their uploader may read them. */
   foreignAttachments?: number
   loadAttachment?: (receipt: AgentKitAttachmentReceipt, signal: AbortSignal) => Promise<Blob>
-}>(), { announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined })
+  /** Evidence and routes for resource citations; absent disables them. */
+  resourceCitations?: RenderResourceCitationsOptions
+  /** Opens a tool call's MCP App result view; absent shows none. */
+  loadMcpApp?: (app: ToolApp, signal: AbortSignal) => Promise<VerifiedMcpAppView>
+  /** The console's resolved theme, for an app view. */
+  appTheme?: 'light' | 'dark'
+}>(), { appTheme: 'light', announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined })
 const emit = defineEmits<{
   approval: [detail: { inboxID: string; decision: 'approve' | 'deny' | 'answer'; response?: QuestionReply }]
   'view-run': [runID: string]
@@ -102,14 +118,34 @@ const questionReplies = computed(() => {
   }]
 })
 const skippedReplies = computed(() => questionReplies.value.filter(reply => reply.answer === null).length)
-const userText = computed(() => props.message.role === 'user' ? props.message.content : '')
+// A message sent from the console's Agents overlay ends with the page it was
+// sent from (@portal/addons/pageContext): shown as a chip, not as text.
+const userParts = computed(() => props.message.role === 'user' ? splitPageContext(props.message.content) : { text: '' })
+const userText = computed(() => userParts.value.text)
+const userPageContext = computed(() => userParts.value.context)
 const userHasBubbleContent = computed(() => Boolean(userText.value.trim()))
 
 const root = ref<HTMLElement | null>(null)
 const expanded = ref(new Set<string>())
 const progressChoice = ref<boolean>()
 const progressExpanded = computed(() => progressChoice.value ?? (progressIsActive(progressStatus.value) || stoppedTurn.value))
-const assistantHTML = computed(() => props.message.role === 'assistant' ? renderAssistantMarkdown(props.message.content) : '')
+const renderedAssistant = computed(() => props.message.role === 'assistant'
+  ? renderAssistantReply(props.message.content, props.resourceCitations)
+  : { html: '', references: [] as CitedResource[] })
+const assistantHTML = computed(() => renderedAssistant.value.html)
+const citedResources = computed(() => renderedAssistant.value.references)
+
+// A citation opens the add-on page that shows the object, through the
+// console's router; a modified click is the browser's (a new tab).
+function openCitation(reference: CitedResource, event: MouseEvent): void {
+  followAddonTarget(props.resourceCitations?.ctx, reference.target, event)
+}
+function onBodyClick(event: MouseEvent): void {
+  if (!(event.target instanceof Element)) return
+  const link = event.target.closest<HTMLAnchorElement>('a[data-railgrid-citation]')
+  const reference = link && citedResources.value.find(item => item.ref === link.dataset.railgridCitation)
+  if (reference) openCitation(reference, event)
+}
 
 // An interrupted turn is a neutral outcome: someone stopped it.
 const stoppedTurn = computed(() => props.message.role === 'assistant' && props.message.progress?.status === 'interrupted' && !props.message.error)
@@ -190,6 +226,7 @@ type TracePresentation =
   | { kind: 'commentary'; id: string; content: string }
   | { kind: 'tools'; id: string; tools: ToolCall[] }
   | Extract<ChatTraceBlock, { kind: 'permission' }>
+  | Extract<ChatTraceBlock, { kind: 'delegation' }>
 
 const traceBlocks = computed<TracePresentation[]>(() => {
   const result: TracePresentation[] = []
@@ -199,6 +236,10 @@ const traceBlocks = computed<TracePresentation[]>(() => {
       continue
     }
     if (block.kind === 'permission') {
+      result.push(block)
+      continue
+    }
+    if (block.kind === 'delegation') {
       result.push(block)
       continue
     }
@@ -265,6 +306,12 @@ const toolsByID = computed(() => {
   for (const tool of fallbackTools.value) result.set(tool.id, tool)
   return result
 })
+
+// The settled, successful calls whose tool names an MCP App: each shows its
+// view under the message, once the add-on hands over a reviewed one.
+const appTools = computed(() => props.loadMcpApp
+  ? [...toolsByID.value.values()].filter(tool => tool.app && !tool.pending && !tool.error)
+  : [])
 
 function displayTool(tool: ToolCall): ToolCall {
   if (tool.pending && ['failed', 'interrupted', 'completed', 'aborted'].includes(props.message.progress?.status || '')) {
@@ -393,6 +440,7 @@ onBeforeUnmount(() => { mounted = false })
                 class="agents-body agents-trace-commentary k-ai-prose"
                 v-html="sanitizedMarkdown(block.content)"
               ></div>
+              <DelegatedCallRow v-else-if="block.kind === 'delegation'" :call="block.delegation" @view-run="emit('view-run', $event)" />
               <details v-else-if="block.kind === 'permission'" class="agents-approval-done">
                 <summary>{{ block.decision === 'approved' ? 'Permission approved' : 'Permission denied' }}</summary>
                 <ApprovalDisclosure :tool="block.tool" :args="block.args" details-only />
@@ -432,6 +480,7 @@ onBeforeUnmount(() => { mounted = false })
       <div
         v-if="message.role === 'assistant' && assistantHTML"
         class="agents-body k-ai-prose"
+        @click="onBodyClick"
         v-html="assistantHTML"
       ></div>
       <div v-else-if="message.role === 'user' && message.questionPrompt !== undefined" class="agents-user-content">
@@ -447,7 +496,20 @@ onBeforeUnmount(() => { mounted = false })
       </div>
       <div v-else-if="message.role === 'user' && userHasBubbleContent" class="agents-user-content">
         <div class="agents-body">{{ userText }}</div>
+        <p v-if="userPageContext" class="agents-page-context" :title="`Sent from ${userPageContext.path} in ${userPageContext.workspace}`">
+          <MapPin :size="12" aria-hidden="true" />
+          <span>From {{ userPageContext.addon ? `${userPageContext.addon} · ` : '' }}{{ userPageContext.label }}</span>
+        </p>
       </div>
+
+      <McpAppView
+        v-for="tool in appTools"
+        :key="`${tool.app!.itemID}:${tool.app!.seq}`"
+        :app="tool.app!"
+        :title="formatToolLabel(tool.name)"
+        :theme="appTheme"
+        :load="loadMcpApp!"
+      />
 
       <template v-if="message.approval" #interrupt>
         <AgentQuestionCard
@@ -473,7 +535,8 @@ onBeforeUnmount(() => { mounted = false })
         />
       </template>
 
-      <template v-if="message.role === 'user' || (message.runID && showRunLink) || message.usage || isValidTimestamp(messageCreatedAt)" #after>
+      <template v-if="message.role === 'user' || (message.runID && showRunLink) || message.usage || citedResources.length || isValidTimestamp(messageCreatedAt)" #after>
+        <AIResourceReferences v-if="citedResources.length" :references="citedResources" @navigate="openCitation" />
         <div v-if="message.runID && showRunLink && !(progressVisible && progressIsActive(progressStatus))" class="k-ai-message-metadata agents-message-footer">
           <button :id="`agents-view-run-${message.id}`" class="k-ai-message-metadata__button k-ai-message-hover-action agents-message-run-link" type="button" @click="emit('view-run', message.runID!)">View run</button>
         </div>

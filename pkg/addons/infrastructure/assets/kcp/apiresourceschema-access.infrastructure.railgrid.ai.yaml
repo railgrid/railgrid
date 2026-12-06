@@ -1,0 +1,50 @@
+apiVersion: apis.kcp.io/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: v261205-0eef8fd59.access.infrastructure.railgrid.ai
+spec:
+  group: infrastructure.railgrid.ai
+  names:
+    kind: AccessRequest
+    listKind: AccessRequestList
+    plural: access
+    singular: accessrequest
+  scope: Cluster
+  versions:
+  - name: v1alpha1
+    schema:
+      description: |-
+        AccessRequest is the payload of the "access" custom subresource on
+        instances: who may open a private app. A person may when kcp lets them get
+        it (the hub asks, when it signs them in to the app); a caller allowed to
+        call it gets a one-use URL that signs a browser in to the app.
+      properties:
+        apiVersion:
+          description: |-
+            APIVersion defines the versioned schema of this representation of an object.
+            Servers should convert recognized schemas to the latest internal value, and
+            may reject unrecognized values.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+          type: string
+        input:
+          description: Input is the request body's "input" member.
+          type: object
+          x-kubernetes-preserve-unknown-fields: true
+        kind:
+          description: |-
+            Kind is a string value representing the REST resource this object represents.
+            Servers may infer this from the endpoint the client submits requests to.
+            Cannot be updated.
+            In CamelCase.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+          type: string
+        metadata:
+          type: object
+        result:
+          description: Result is the response's "result" member.
+          type: object
+          x-kubernetes-preserve-unknown-fields: true
+      type: object
+    served: true
+    storage: true
+    subresources: {}

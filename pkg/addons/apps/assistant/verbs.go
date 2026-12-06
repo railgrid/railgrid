@@ -78,6 +78,7 @@ func (a *Assistant) Table() verbs.Table {
 	projects[sharedverbs.EditSession] = verbs.Post(a.editSessionShared)
 	projects[sharedverbs.DiscardSession] = verbs.Post(a.discardSessionShared)
 	projects[AttachmentsVerb] = a.attachmentsRoute()
+	projects[AnnotationCaptureVerb] = verbs.Post(a.annotationCapture)
 	return verbs.Table{
 		verbs.ProjectsResource: projects,
 		verbs.SessionsResource: {
@@ -372,6 +373,9 @@ type turnRequest struct {
 	// Attachments are the caller's uploads (the attachments verb) the
 	// message carries, by id.
 	Attachments []string `json:"attachments,omitempty"`
+	// Annotations are the preview annotations the message carries
+	// (annotations.go).
+	Annotations []annotation `json:"annotations,omitempty"`
 }
 
 // checkSkills is the skills a message picks, checked against the project's
@@ -392,11 +396,11 @@ func (a *Assistant) checkSkills(ctx context.Context, s session, requested []stri
 	return pickedSkills(snapshot, requested)
 }
 
-func dataOf(skills []string) json.RawMessage {
-	if len(skills) == 0 {
+func dataOf(skills []string, annotations ...annotation) json.RawMessage {
+	if len(skills) == 0 && len(annotations) == 0 {
 		return nil
 	}
-	data, _ := json.Marshal(turnData{Skills: skills})
+	data, _ := json.Marshal(turnData{Skills: skills, Annotations: annotations})
 	return data
 }
 
@@ -412,8 +416,12 @@ func (a *Assistant) turn(w http.ResponseWriter, r *http.Request, call verbs.Call
 		if err != nil {
 			return nil, err
 		}
+		annotations, err := normalizeAnnotations(in.Annotations, in.Attachments)
+		if err != nil {
+			return nil, err
+		}
 		turn, err := a.engine.StartTurn(ctx, s.scope, s.viewer, s.id, assistantengine.TurnRequest{
-			Content: in.Content, Data: dataOf(picked), ClientRequestID: in.ClientUserMessageID,
+			Content: in.Content, Data: dataOf(picked, annotations...), ClientRequestID: in.ClientUserMessageID,
 			Mode: string(modeOf(in.CollaborationMode)), Attachments: in.Attachments,
 		})
 		if err != nil {

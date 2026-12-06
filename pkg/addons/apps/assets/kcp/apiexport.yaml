@@ -159,6 +159,11 @@ spec:
     resource: instances/proxy
     verbs:
     - '*'
+  # A one-use sign-in to a private preview, for the Studio's browser.
+  - group: infrastructure.railgrid.ai
+    resource: instances/access
+    verbs:
+    - '*'
   - group: infrastructure.railgrid.ai
     resource: instances/env
     verbs:
@@ -177,6 +182,12 @@ spec:
     - '*'
   - group: infrastructure.railgrid.ai
     resource: instances/image-pull-credential
+    verbs:
+    - '*'
+  # The project's token, handed to its development sandbox while an action
+  # is in force (controllers/project/actionstoken.go).
+  - group: infrastructure.railgrid.ai
+    resource: instances/actions-credential
     verbs:
     - '*'
   - group: infrastructure.railgrid.ai
@@ -323,6 +334,52 @@ spec:
           apiGroup: apps.ai.railgrid.ai
           kind: EndpointSlice
           name: apps
+  # Sharing, publishing and Railgrid Auth (virtual-workspaces/apps/sharing).
+  - group: apps.ai.railgrid.ai
+    name: projects/publishing
+    schema: v261205-0eef8fd59.publishing.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/publishing-grants
+    schema: v261205-0eef8fd59.publishing-grants.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/preview-grants
+    schema: v261205-0eef8fd59.preview-grants.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/authentication
+    schema: v261205-0eef8fd59.authentication.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/authentication-grants
+    schema: v261205-0eef8fd59.authentication-grants.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
   # Releases and their promotion to production (virtual-workspaces/apps/release).
   - group: apps.ai.railgrid.ai
     name: projects/promote
@@ -392,6 +449,15 @@ spec:
   - group: apps.ai.railgrid.ai
     name: studios/import-repositories
     schema: v261205-7f985ee35.import-repositories.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: studios/plan
+    schema: v261205-7f985ee35f1.plan.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -685,6 +751,15 @@ spec:
           kind: EndpointSlice
           name: apps
   - group: apps.ai.railgrid.ai
+    name: projects/annotation-capture
+    schema: v261205-0eef8fd59.annotation-capture.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
     name: projects/attachments
     schema: v261205-7f985ee35.attachments.apps.ai.railgrid.ai
     storage:
@@ -813,6 +888,26 @@ spec:
   - group: apps.ai.railgrid.ai
     name: sessions/approval-mode
     schema: v261205-7f985ee35.approval-mode.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  # A project's integrations with the objects of other add-ons, and calling
+  # their approved actions as the project (virtual-workspaces/apps/integrations).
+  - group: apps.ai.railgrid.ai
+    name: projects/integrations
+    schema: v261205-0eef8fd59.integrations.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
+  - group: apps.ai.railgrid.ai
+    name: projects/integration-actions
+    schema: v261205-0eef8fd59.integration-actions.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:

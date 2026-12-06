@@ -25,8 +25,8 @@ import { useRead } from '../useRead'
 const props = defineProps<{ provider?: string; model?: string }>()
 const emit = defineEmits<{ cancel: []; saved: [name: string]; navigate: [subPath: string] }>()
 
-const providers = useRead(() => api.listProviders())
-const models = useRead(() => api.listModels())
+const providers = useRead(() => api.listProviders(), undefined, ['modelproviders'])
+const models = useRead(() => api.listModels(), undefined, ['models'])
 const selected = ref(props.provider ?? '')
 const model = ref(props.model ?? '')
 const settings = ref<ModelSettingsDraft>(emptyDraft(props.model ?? ''))

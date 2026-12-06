@@ -5,7 +5,7 @@
 // are ai.railgrid.ai Models, told apart by their provider's type.
 
 import type { AppStore } from './store'
-import { condition, type Agent, type Condition, type HarnessStatus, type LinuxServer, type Model } from './types'
+import { condition, type Agent, type Condition, type EdgeServer, type HarnessStatus, type Model } from './types'
 
 export const MODEL_PROVIDER_CLAUDE_CODE = 'claude-code'
 export const MODEL_PROVIDER_CODEX = 'codex'
@@ -51,19 +51,19 @@ export function harnessLabel(providerType: string | undefined): string {
 }
 
 // harnessName is the name the edge reports the harness under
-// (LinuxServer status.harnesses[].name).
+// (status.harnesses[].name of a LinuxServer or a MacOSServer).
 export function harnessName(providerType: string | undefined): string {
   if (providerType === MODEL_PROVIDER_CLAUDE_CODE) return 'claude'
   if (providerType === MODEL_PROVIDER_CODEX) return 'codex'
   return ''
 }
 
-export function edgeHarness(edge: LinuxServer | undefined, name: string): HarnessStatus | undefined {
+export function edgeHarness(edge: EdgeServer | undefined, name: string): HarnessStatus | undefined {
   return edge?.status?.harnesses?.find(h => h.name === name)
 }
 
 // edgeHarnessSummary is what an edge offers, for its option label.
-export function edgeHarnessSummary(edge: LinuxServer): string {
+export function edgeHarnessSummary(edge: EdgeServer): string {
   const harnesses = edge.status?.harnesses ?? []
   if (!harnesses.length) return 'no harness reported'
   return harnesses.map(h => `${h.name} ${h.ready ? 'ready' : h.enabled ? 'not ready' : h.detected ? 'off' : 'not installed'}`).join(', ')
@@ -71,7 +71,7 @@ export function edgeHarnessSummary(edge: LinuxServer): string {
 
 // harnessProblem says why the chosen harness cannot run on the chosen edge,
 // or '' when it can (or there is nothing to judge yet).
-export function harnessProblem(edge: LinuxServer | undefined, providerType: string): string {
+export function harnessProblem(edge: EdgeServer | undefined, providerType: string): string {
   const name = harnessName(providerType)
   if (!edge || !name) return ''
   const status = edgeHarness(edge, name)

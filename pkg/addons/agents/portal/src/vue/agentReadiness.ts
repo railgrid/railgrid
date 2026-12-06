@@ -1,11 +1,13 @@
-// Follows one Agent until it is ready to talk to (readiness.ts). The kube
-// client has no watch through the host fetch, so this reads the Agent on a
-// short backoff while it is not ready and stops once it is; the shell's 30s
-// poll keeps it current after that. What it reads goes into the store, so
-// every page that shows the Agent sees the same object.
+// Follows one Agent until it is ready to talk to (readiness.ts), and after:
+// a watch on the Agent (fieldSelector metadata.name, @portal/portalkit/watch)
+// delivers each new version of it as the controller writes its conditions.
+// What arrives goes into the store, so every page that shows the Agent sees
+// the same object. While the watch is failing it reads the Agent on a short
+// backoff instead, until it is ready.
 
 import { computed, onBeforeUnmount, ref, watch, type ComputedRef, type Ref } from 'vue'
-import type { ApiClient } from '../api'
+import { watchCollection } from '@portal/portalkit/watch'
+import { R, type ApiClient } from '../api'
 import { agentReadiness, applyRefusal, readinessPollDelay, refusalHolds, type AgentReadiness, type Refusal } from '../readiness'
 import type { AppStore } from '../store'
 import type { Agent } from '../types'
@@ -16,7 +18,7 @@ export interface AgentReadinessFollow {
   settled: Ref<boolean>
   // rearm is for a turn the server refused as not ready although the page
   // thought it was: the refusal is shown in place of the composer's line,
-  // and the Agent is followed again until a read says it is ready.
+  // until a newer version of the Agent arrives or the refusal runs out.
   rearm: (message: string) => void
 }
 
@@ -34,6 +36,8 @@ function upsert(store: AppStore, agent: Agent): void {
   store.agents.data = [...list, agent].sort((a, b) => a.metadata.name.localeCompare(b.metadata.name))
 }
 
+const REFUSAL_MS = 10_000
+
 export function useAgentReadiness(getStore: () => AppStore, getApi: () => ApiClient, getName: () => string): AgentReadinessFollow {
   const refusal = ref<Refusal | null>(null)
   const settled = ref(false)
@@ -43,18 +47,28 @@ export function useAgentReadiness(getStore: () => AppStore, getApi: () => ApiCli
   })
 
   let timer: ReturnType<typeof setTimeout> | null = null
+  let refusalTimer: ReturnType<typeof setTimeout> | null = null
   let attempt = 0
   let serial = 0
   let stopped = false
+  let failing = false
+  let unwatch: (() => void) | null = null
 
   function clear(): void {
     if (timer) clearTimeout(timer)
     timer = null
   }
 
+  // took is one version of the Agent, from the watch or a read.
+  function took(store: AppStore, agent: Agent): void {
+    upsert(store, agent)
+    if (refusal.value && !refusalHolds(refusal.value, agent.metadata.resourceVersion, Date.now())) refusal.value = null
+  }
+
+  // schedule is the fallback while the watch is failing.
   function schedule(): void {
     clear()
-    if (stopped || readiness.value.ready) return
+    if (stopped || !failing || readiness.value.ready) return
     timer = setTimeout(() => { timer = null; void read() }, readinessPollDelay(attempt++))
   }
 
@@ -65,11 +79,10 @@ export function useAgentReadiness(getStore: () => AppStore, getApi: () => ApiCli
     try {
       const agent = await getApi().getAgent(name)
       if (run !== serial || stopped || name !== getName() || store !== getStore()) return
-      upsert(store, agent)
-      if (refusal.value && !refusalHolds(refusal.value, agent.metadata.resourceVersion, Date.now())) refusal.value = null
+      took(store, agent)
     } catch {
-      // Not there yet (a create racing its first read) or a blip: the next
-      // read tries again.
+      // Not there yet (a create racing its first read) or a blip: the watch,
+      // or the next read, has it.
       if (run !== serial || stopped) return
     }
     settled.value = true
@@ -79,23 +92,58 @@ export function useAgentReadiness(getStore: () => AppStore, getApi: () => ApiCli
   function start(): void {
     attempt = 0
     clear()
-    if (!stopped) void read()
+    unwatch?.()
+    unwatch = null
+    failing = false
+    if (stopped) return
+    const store = getStore()
+    const api = getApi()
+    const name = getName()
+    if (!store || !api || !name) return
+    unwatch = watchCollection(api.ctx.fetch, {
+      cluster: api.ctx.cluster,
+      ref: R.agents,
+      fieldSelector: `metadata.name=${name}`,
+    }, {
+      onSync: items => {
+        if (stopped || store !== getStore()) return
+        const agent = items.find(item => item.metadata.name === name) as unknown as Agent | undefined
+        if (agent) took(store, agent)
+        settled.value = true
+      },
+      onEvent: (event, items) => {
+        if (stopped || store !== getStore() || event.type === 'DELETED') return
+        const agent = items.find(item => item.metadata.name === name) as unknown as Agent | undefined
+        if (agent) took(store, agent)
+      },
+      onError: error => {
+        failing = !!error
+        attempt = 0
+        if (failing) void read()
+        else clear()
+      },
+    })
   }
 
   function rearm(message: string): void {
     const agent = getStore().agent(getName())
-    refusal.value = { message, resourceVersion: agent?.metadata.resourceVersion ?? '', until: Date.now() + 10_000 }
-    start()
+    refusal.value = { message, resourceVersion: agent?.metadata.resourceVersion ?? '', until: Date.now() + REFUSAL_MS }
+    // A refusal runs out with time, which nothing else would notice.
+    if (refusalTimer) clearTimeout(refusalTimer)
+    refusalTimer = setTimeout(() => {
+      refusalTimer = null
+      if (refusal.value && !refusalHolds(refusal.value, getStore().agent(getName())?.metadata.resourceVersion, Date.now())) refusal.value = null
+    }, REFUSAL_MS + 50)
+    void read()
   }
 
   watch([getStore, getApi, getName], () => { refusal.value = null; settled.value = false; start() }, { immediate: true })
-  watch(() => readiness.value.ready, ready => {
-    if (ready) clear()
-    else if (!timer) start()
-  })
   onBeforeUnmount(() => {
     stopped = true
     clear()
+    if (refusalTimer) clearTimeout(refusalTimer)
+    unwatch?.()
+    unwatch = null
   })
 
   return { readiness, settled, rearm }

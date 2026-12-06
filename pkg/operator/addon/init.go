@@ -1,0 +1,296 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package addon
+
+import (
+	"context"
+	"fmt"
+	"path"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/operator/catalog"
+	"github.com/railgrid/railgrid/pkg/operator/resources"
+)
+
+// Reasons of the Initialized condition.
+const (
+	// ReasonInitialized: the init Job succeeded for the current inputs.
+	ReasonInitialized = "Initialized"
+	// ReasonAdminKubeconfigInvalid: kcp's admin kubeconfig cannot be
+	// addressed at the add-on's workspace.
+	ReasonAdminKubeconfigInvalid = "AdminKubeconfigInvalid"
+	// ReasonInitRunning and ReasonInitFailed: the init Job.
+	ReasonInitRunning = "InitRunning"
+	ReasonInitFailed  = "InitFailed"
+	// ReasonKubeconfigNotWritten: the init Job succeeded and the server's
+	// kubeconfig Secret is empty all the same; init is run again.
+	ReasonKubeconfigNotWritten = "KubeconfigNotWritten"
+)
+
+const (
+	// addonUID is the user of the add-on images (distroless nonroot). It is
+	// set as a number so that the kubelet can tell it is not root.
+	addonUID = 65532
+
+	// adminKubeconfigDir is where the init Job mounts kcp's admin
+	// kubeconfig for the add-on's workspace.
+	adminKubeconfigDir = "/etc/railgrid/admin"
+	// kubeconfigFile is the file a kubeconfig Secret's key is mounted as.
+	kubeconfigFile = "kubeconfig"
+)
+
+// serviceURL is where kcp reaches the add-on's server: spec.url when the
+// administrator gives the add-on an address of its own, for a kcp outside the
+// cluster, and otherwise its Service, by the name every pod of the cluster
+// resolves. Add-ons serve plain HTTP inside the cluster.
+func serviceURL(addon *operatorv1alpha1.PlatformAddon, entry catalog.Entry) string {
+	if addon.Spec.URL != "" {
+		return addon.Spec.URL
+	}
+	return fmt.Sprintf("http://%s.%s.svc:%d", resources.AddonServiceName(addon), addon.Namespace, entry.Port)
+}
+
+// reconcileInit runs the add-on's init for the current inputs and sets
+// Initialized. init installs the add-on into its kcp workspace as kcp's
+// admin, registers the Service's URL there and writes the kubeconfig the
+// server runs with into a Secret of this namespace.
+//
+// The Job is keyed by a hash of everything init reads. While the hash is
+// status.initHash and the kubeconfig is there, nothing runs. A changed hash
+// runs a new Job, and until that succeeds the step is not satisfied, which
+// keeps the server's Deployment as it is.
+func (r *Reconciler) reconcileInit(ctx context.Context, p *pass) (step, error) {
+	const condition = operatorv1alpha1.PlatformAddonConditionInitialized
+	addon, entry := p.addon, p.entry
+
+	adminKubeconfig, server, ca, err := workspaceKubeconfig(p.adminKubeconfig, entry.Workspace())
+	if err != nil {
+		return p.unsatisfied(condition, ReasonAdminKubeconfigInvalid, err.Error()), nil
+	}
+
+	kubeconfigSecret := resources.AddonKubeconfigSecretName(addon)
+	image := resources.AddonImage(p.platform, addon)
+	input := catalog.InitInput{
+		AdminKubeconfigPath:   path.Join(adminKubeconfigDir, kubeconfigFile),
+		URL:                   serviceURL(addon, entry),
+		WriteKubeconfigSecret: addon.Namespace + "/" + kubeconfigSecret,
+		ExtraEnv:              addon.Spec.Env,
+	}
+	if addon.Spec.Config != nil {
+		input.Config = addon.Spec.Config.Raw
+	}
+	args, err := entry.InitArgs(input)
+	if err != nil {
+		return p.unsatisfied(condition, ReasonInvalidSpec, err.Error()), nil
+	}
+	env, err := entry.InitEnv(input)
+	if err != nil {
+		return p.unsatisfied(condition, ReasonInvalidSpec, err.Error()), nil
+	}
+
+	// Of the admin kubeconfig, the server and the CA are what init copies
+	// into the kubeconfig it writes; a rotated admin credential alone
+	// changes nothing init leaves behind.
+	hash, err := hashOf(map[string]any{
+		"image":     image,
+		"args":      args,
+		"env":       env,
+		"workspace": entry.Workspace(),
+		"server":    server,
+		"ca":        ca,
+	})
+	if err != nil {
+		return step{}, err
+	}
+
+	if err := r.applyInitPrerequisites(ctx, addon, adminKubeconfig); err != nil {
+		return step{}, err
+	}
+
+	// Read from the API server: the Job's pod writes this Secret, and the
+	// cache may not have seen it yet when the Job is seen complete.
+	written := &corev1.Secret{}
+	if err := r.apiReader.Get(ctx, client.ObjectKey{Namespace: addon.Namespace, Name: kubeconfigSecret}, written); err != nil {
+		return step{}, err
+	}
+	hasKubeconfig := len(written.Data[resources.KubeconfigKey]) > 0
+
+	initialized := func() step {
+		addon.Status.InitHash = hash
+		addon.Status.URL = input.URL
+		addon.Status.KubeconfigSecretRef = &operatorv1alpha1.SecretKeyReference{Name: kubeconfigSecret, Key: resources.KubeconfigKey}
+		return p.satisfied(condition, ReasonInitialized, fmt.Sprintf("init ran for the current inputs (%s)", hash[:10]))
+	}
+
+	job := initJob(addon, hash, image, args, env)
+	if addon.Status.InitHash == hash && hasKubeconfig {
+		// The record of this init is in status; its Job may be gone.
+		if err := r.deleteSupersededJobs(ctx, addon, componentInit, job.Name); err != nil {
+			return step{}, err
+		}
+		return initialized(), nil
+	}
+
+	outcome, err := r.runJob(ctx, addon, componentInit, job, true)
+	if err != nil {
+		return step{}, err
+	}
+	rerun := ""
+	if addon.Status.InitHash != "" && addon.Status.InitHash != hash {
+		rerun = ". The server keeps running as it was initialized until init has run for the changed inputs"
+	}
+	switch outcome.phase {
+	case jobSucceeded:
+		if !hasKubeconfig {
+			// Someone emptied or replaced the Secret after init wrote
+			// it. init is idempotent: it is run again.
+			if err := r.deleteJob(ctx, job); err != nil {
+				return step{}, err
+			}
+			return p.unsatisfied(condition, ReasonKubeconfigNotWritten, fmt.Sprintf(
+				"Job %s succeeded but Secret %s has no kubeconfig; init is run again", job.Name, kubeconfigSecret)), nil
+		}
+		return initialized(), nil
+	case jobFailed:
+		s := p.unsatisfied(condition, ReasonInitFailed, outcome.message+rerun)
+		s.after = outcome.after
+		return s, nil
+	default:
+		return p.unsatisfied(condition, ReasonInitRunning, outcome.message+rerun), nil
+	}
+}
+
+// applyInitPrerequisites keeps what the init Job's pod needs before it
+// starts: kcp's admin kubeconfig for the add-on's workspace, the Secret init
+// writes the server's kubeconfig into, and an identity that may write that
+// one Secret and nothing else. The Secret is made here, empty, so that the
+// identity needs no permission to create Secrets.
+func (r *Reconciler) applyInitPrerequisites(ctx context.Context, addon *operatorv1alpha1.PlatformAddon, adminKubeconfig []byte) error {
+	labels := resources.AddonLabels(addon)
+	identityLabels := jobLabels(addon, componentInit)
+
+	admin := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: addon.Namespace, Name: resources.AddonAdminKubeconfigSecretName(addon)}}
+	if _, err := resources.Apply(ctx, r.client, r.scheme, addon, admin, func() error {
+		admin.Labels = resources.MergeLabels(admin.Labels, identityLabels)
+		admin.Type = corev1.SecretTypeOpaque
+		admin.Data = map[string][]byte{resources.KubeconfigKey: adminKubeconfig}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("admin kubeconfig Secret: %w", err)
+	}
+
+	// Its data is init's: the mutation sets labels and nothing else.
+	kubeconfig := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: addon.Namespace, Name: resources.AddonKubeconfigSecretName(addon)}}
+	if _, err := resources.Apply(ctx, r.client, r.scheme, addon, kubeconfig, func() error {
+		kubeconfig.Labels = resources.MergeLabels(kubeconfig.Labels, labels)
+		if kubeconfig.Type == "" {
+			kubeconfig.Type = corev1.SecretTypeOpaque
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("server kubeconfig Secret: %w", err)
+	}
+
+	// The three share a name (resources.AddonInitServiceAccountName and
+	// resources.AddonInitRoleName are the same string).
+	name := resources.AddonInitRoleName(addon)
+	account := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: addon.Namespace, Name: resources.AddonInitServiceAccountName(addon)}}
+	if _, err := resources.Apply(ctx, r.client, r.scheme, addon, account, func() error {
+		account.Labels = resources.MergeLabels(account.Labels, identityLabels)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("init ServiceAccount: %w", err)
+	}
+	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: addon.Namespace, Name: name}}
+	if _, err := resources.Apply(ctx, r.client, r.scheme, addon, role, func() error {
+		role.Labels = resources.MergeLabels(role.Labels, identityLabels)
+		role.Rules = []rbacv1.PolicyRule{{
+			APIGroups:     []string{""},
+			Resources:     []string{"secrets"},
+			ResourceNames: []string{kubeconfig.Name},
+			Verbs:         []string{"get", "update"},
+		}}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("init Role: %w", err)
+	}
+	binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: addon.Namespace, Name: name}}
+	if _, err := resources.Apply(ctx, r.client, r.scheme, addon, binding, func() error {
+		binding.Labels = resources.MergeLabels(binding.Labels, identityLabels)
+		binding.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name}
+		binding.Subjects = []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: account.Name, Namespace: addon.Namespace}}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("init RoleBinding: %w", err)
+	}
+	return nil
+}
+
+// initJob is the Job that runs the add-on's init for the inputs that hash to
+// hash. Its pod is the only one that mounts kcp's admin kubeconfig, and the
+// only one with a token for this cluster: init writes the server's
+// kubeconfig Secret with it.
+func initJob(addon *operatorv1alpha1.PlatformAddon, hash, image string, args []string, env []corev1.EnvVar) *batchv1.Job {
+	const adminVolume = "admin-kubeconfig"
+	labels := jobLabels(addon, componentInit)
+	return &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: addon.Namespace,
+			Name:      resources.AddonInitJobName(addon, hash),
+			Labels:    labels,
+		},
+		Spec: batchv1.JobSpec{
+			BackoffLimit: ptr.To[int32](jobBackoffLimit),
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				Spec: corev1.PodSpec{
+					RestartPolicy:                corev1.RestartPolicyNever,
+					ServiceAccountName:           resources.AddonInitServiceAccountName(addon),
+					AutomountServiceAccountToken: ptr.To(true),
+					SecurityContext:              restrictedPodSecurityContext(addonUID),
+					Containers: []corev1.Container{{
+						Name:            "init",
+						Image:           image,
+						Args:            args,
+						Env:             env,
+						SecurityContext: restrictedContainerSecurityContext(),
+						VolumeMounts: []corev1.VolumeMount{{
+							Name: adminVolume, MountPath: adminKubeconfigDir, ReadOnly: true,
+						}},
+						// init writes no termination message: the end
+						// of its log is what says why it failed.
+						TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+					}},
+					Volumes: []corev1.Volume{{
+						Name: adminVolume,
+						VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+							SecretName: resources.AddonAdminKubeconfigSecretName(addon),
+							Items:      []corev1.KeyToPath{{Key: resources.KubeconfigKey, Path: kubeconfigFile}},
+						}},
+					}},
+				},
+			},
+		},
+	}
+}

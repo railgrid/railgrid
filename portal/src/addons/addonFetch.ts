@@ -22,6 +22,9 @@ export interface AddonFetchOptions {
   getToken: () => Promise<string | null>
   // isCurrent turns false once the host has replaced the context.
   isCurrent?: () => boolean
+  // ended aborts with the context: every request still open then (a watch,
+  // a streamed body) is cut, not only the ones that start afterwards.
+  ended?: AbortSignal
   origin?: string
   fetchImpl?: typeof fetch
 }
@@ -65,6 +68,25 @@ export function isAddonFetchAllowed(url: URL, origin: string, addon: string, clu
   return pathname !== null && addonFetchPrefixes(addon, cluster).some(prefix => pathname.startsWith(prefix))
 }
 
+// joinSignals is one signal that aborts when any of signals does. It is
+// AbortSignal.any where the browser has it (which lets go of a finished
+// request's signal); elsewhere, listeners that live as long as the context.
+function joinSignals(signals: (AbortSignal | null | undefined)[]): AbortSignal | undefined {
+  const present = signals.filter((signal): signal is AbortSignal => !!signal)
+  if (present.length <= 1) return present[0]
+  const any = (AbortSignal as unknown as { any?: (signals: AbortSignal[]) => AbortSignal }).any
+  if (typeof any === 'function') return any.call(AbortSignal, present)
+  const controller = new AbortController()
+  for (const signal of present) {
+    if (signal.aborted) {
+      controller.abort(signal.reason)
+      break
+    }
+    signal.addEventListener('abort', () => { if (!controller.signal.aborted) controller.abort(signal.reason) }, { once: true })
+  }
+  return controller.signal
+}
+
 function requestURL(input: RequestInfo | URL, origin: string): URL {
   if (typeof Request !== 'undefined' && input instanceof Request) return new URL(input.url, origin)
   if (input instanceof URL) return new URL(input.href, origin)
@@ -92,8 +114,10 @@ export function createAddonFetch(options: AddonFetchOptions): AddonFetch {
     if (token) headers.set('Authorization', `Bearer ${token}`)
     else headers.delete('Authorization')
     // The host's headers and credentials mode go last: they are not the
-    // bundle's to set.
-    const next: RequestInit = { ...init, credentials: 'same-origin', headers }
+    // bundle's to set. The context's end aborts the request with the bundle's
+    // own signal.
+    const signal = joinSignals([init?.signal ?? (isRequest ? (input as Request).signal : undefined), options.ended])
+    const next: RequestInit = { ...init, credentials: 'same-origin', headers, ...(signal ? { signal } : {}) }
     const response = isRequest ? await fetchImpl(new Request(input as Request, next)) : await fetchImpl(url.toString(), next)
     assertCurrent()
     return response

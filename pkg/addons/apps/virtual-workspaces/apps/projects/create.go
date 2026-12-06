@@ -215,10 +215,41 @@ func (s *Server) create(ctx context.Context, call verbs.Call, req createProjectR
 			req.DisplayName = plan.Name
 		}
 	}
+	repoBase := slugify(req.DisplayName)
+	// A prompt with no Template is planned as the plan verb would: a model
+	// names the project and picks its Template. A caller that sent both a
+	// name and a Template (the wizard, after plan) is not planned again.
+	if req.Prompt != "" && requireTemplate && selected == nil {
+		if err := status.emit("Planning project"); err != nil {
+			return nil, err
+		}
+		templates, err := creationTemplates(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+		if len(templates) == 0 {
+			return nil, verbs.BadRequest("%s", noPreviewTemplatesMessage)
+		}
+		planned, err := s.inferPlan(ctx, call, req.Prompt, templates)
+		if err != nil {
+			return nil, err
+		}
+		if req.DisplayName == "" {
+			req.DisplayName, repoBase = planned.DisplayName, planned.RepositoryName
+		}
+		if planned.TemplateName == "" {
+			return nil, verbs.BadRequest("Project planning did not select a usable development template. Retry or choose a template explicitly to create an app with a runtime and preview.")
+		}
+		t, err := resolveCreateTemplate(ctx, c, planned.TemplateName)
+		if err != nil {
+			return nil, err
+		}
+		selected = &t
+	}
 	if req.DisplayName == "" && req.Prompt != "" {
 		req.DisplayName = promptDisplayName(req.Prompt)
+		repoBase = slugify(req.DisplayName)
 	}
-	repoBase := slugify(req.DisplayName)
 	if req.Name != "" {
 		// The caller's name is the project's identity: the repository
 		// follows it, and a taken one is refused rather than suffixed.
@@ -229,15 +260,6 @@ func (s *Server) create(ctx context.Context, call verbs.Call, req createProjectR
 	}
 	if requireTemplate {
 		if selected == nil {
-			// Inferring a Template from the prompt takes a model, which
-			// creation does not have: the caller picks one.
-			templates, err := creationTemplates(ctx, c)
-			if err != nil {
-				return nil, err
-			}
-			if len(templates) == 0 {
-				return nil, verbs.BadRequest("%s", noPreviewTemplatesMessage)
-			}
 			return nil, verbs.BadRequest("Choose a development template (templateName) to create an app with a runtime and preview.")
 		}
 		if err := validatePreviewTemplate(*selected); err != nil {

@@ -1,0 +1,17 @@
+apiVersion: v2
+name: railgrid-operator
+description: The Railgrid operator. It installs and runs Railgrid (kcp, the hub, sign-in, a database and the add-ons) from Platform, PlatformAddon and RuntimeCluster objects.
+type: application
+# The chart's own version. A release sets both with
+# `helm package --version <v> --app-version <v>`.
+version: 0.1.0
+# The operator image's tag when image.tag is empty.
+appVersion: "dev"
+kubeVersion: ">=1.29.0-0"
+home: https://github.com/railgrid/railgrid
+sources:
+  - https://github.com/railgrid/railgrid
+keywords:
+  - railgrid
+  - kcp
+  - operator

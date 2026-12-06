@@ -7,7 +7,7 @@ core add-on (`--core-addons=agents`): one installation, in
 
 It **requires** `ai` and `edges` (`spec.requires` in `assets/addon.yaml`): an
 Agent runs on the ai add-on's Models, Skills and ToolConnections, and a
-harness Agent on an edges LinuxServer. A workspace binds agents only where
+harness Agent on an edges LinuxServer or MacOSServer. A workspace binds agents only where
 both are bound, and `init` binds them in the add-on's own workspace, which is
 where the claims on their kinds learn their exports' identities.
 
@@ -79,8 +79,9 @@ nothing else:
   `background`, `fallbacks`, `runtime.harness.modelRef`);
 - `use` on every ToolConnection it names (`tools.interactive` and
   `tools.background` connections, `runtime.harness.githubConnectionRef`);
-- for a harness Agent, `get` on its LinuxServer and `get`, `create`,
-  `update` on `linuxservers/harness` of it;
+- for a harness Agent, `get` on its LinuxServer or MacOSServer and `get`,
+  `create`, `update` on `harness` of it (`linuxservers/harness`,
+  `macosservers/harness`);
 - `get`, `list` on `apis.kcp.io` `apibindings`, so a turn can find the
   add-ons bound in the workspace: the one rule without names
   (`workloadidentity.FindAddons`). Using an add-on's tools (its `mcp`
@@ -126,9 +127,12 @@ are plain JSON (an error is a `Status`), the shapes the v1 console spoke:
 | `GET agents/{name}/skill-catalog` | | `{skills: [{id, name, description, scope, packagePath, packageName, enabled, editable, version, digest, contentDigest, resources}], catalogDigest, warnings?, inputCapabilities}`: the workspace's Skills, enabled where the agent names them. The caller needs `list` on `ai.railgrid.ai` skills |
 | `GET agents/{name}/skill-detail?skillID=[&resource=&offset=&limit=]` | | the skill whole, `{...skill, resources[].content, instructions}`, or a range of one resource, `{path, content, size, nextOffset?, truncated}`; also `get` on that Skill |
 | `GET agents/{name}/inbox[?state=pending\|resolved\|canceled\|all]` | | `{items: [{id, agentName, runID, sessionID, turnID, kind: approval\|question, state, prompt, payload, response, ...}]}`, from the assistant store. Answering one is the engine's `respond` verb |
+| `POST agents/{name}/mcp-app` | `{sessionID, itemID, seq}` | `{connection, resourceUri, mimeType, html, sha256, result, resultDigest, input?, inputDigest?}`: a tool call's reviewed MCP App, read again now; each refusal its own reason. See [MCP App views](#mcp-app-views) |
 | `POST runs/{name}/cancel` | | `{runId, phase, cancelRequested}`: a started turn is interrupted through the engine (at once when it waits on a person) and the Run ends Aborted; a run with none, or one waiting for its next attempt, is Aborted |
 | `GET runs/{name}/trace[?after=&limit=]` | | `{runId, sessionID, turnID, turn, items, events, next}`: the turn, its transcript items, its journal |
 | `GET runs/{name}/wait[?timeoutSeconds=]` | | the Run, once it ended or waits on a person, or as it is after the timeout (default 60s, at most 300) |
+| `GET runs/{name}/artifacts` | | `{items: [{name, digest, size, mediaType, createdAt}]}`: the receipts of what a [repository run](#repository-runs) handed back |
+| `POST runs/{name}/artifact` | `{name}` | `{name, digest, size, mediaType, data}`: one of them, `data` base64; 404 for a name it did not keep |
 | `POST schedules/{name}/run` | | `{runId}`: fire it now |
 | `POST schedules/{name}/enable`, `triggers/{name}/enable` | `{enabled}` | `{name, enabled}`: sets `spec.suspend` |
 | `POST triggers/{name}/run` | `{deliveryID?}` | fire now (`{runId}`), or replay a recorded delivery through this trigger alone (`{deliveryID, status, reason, runID}`) |
@@ -210,18 +214,19 @@ Agent as it is then:
 
 A `Harness` Agent's turn runs on the assistant's harness runtime
 (`pkg/addons/ai/assistant/runtime/harness`): Claude Code or Codex on the
-LinuxServer `runtime.harness.edgeRef` names, logged in with
+LinuxServer or MacOSServer `runtime.harness.edgeRef` names, logged in with
 `runtime.harness.modelRef` (a Model of a `claude-code` or `codex`
 provider), with `reasoningEffort` (a Run's `harnessSettings` override it),
 `workspace`, and the `githubConnectionRef`'s token as `GH_TOKEN` and
 `GITHUB_TOKEN`. The turn reaches the edge as the Agent, with a token of its
-ServiceAccount, which the add-on grants `get` on the LinuxServer and `get`,
-`create`, `update` on `linuxservers/harness` of it. The harness brings its own tools, so
+ServiceAccount, which the add-on grants `get` on the edge and `get`,
+`create`, `update` on its `harness` verb. The harness brings its own tools, so
 none of the above are offered and `requireApproval`/`autonomy` do not
 apply: its permission prompts park the turn as approvals, answered with
 `respond`. `BackendReady` is False (`HarnessNotReady`) while the
-LinuxServer's `status.harnesses` does not report that harness ready. A
-repository run (`repository` on the `run` verb) is refused for now. Known
+edge's `status.harnesses` does not report that harness ready. A run can
+also work on a code Repository instead of the agent's workspace: see
+[Repository runs](#repository-runs). Known
 gaps of the runtime: interrupting a parked harness turn does not reach the
 edge, and `steer` messages are dropped on harness turns.
 
@@ -270,7 +275,7 @@ slots fill exactly one field each:
 | `model` | `runtime.model.modelRef`: a Model (Model runtime) |
 | `channel` | `channels`: one `primary` role on a Channel |
 | `connection` | both tool grants' `connections`: a ToolConnection of `connectionType` |
-| `edge` | `runtime.harness.edgeRef`: `LinuxServer/<name>` (Harness runtime) |
+| `edge` | `runtime.harness.edgeRef`: `LinuxServer/<name>` or `MacOSServer/<name>` (Harness runtime) |
 | `harnessModel` | `runtime.harness.modelRef`: a claude-code or codex Model |
 | `githubConnection` | `runtime.harness.githubConnectionRef`: a github ToolConnection |
 
@@ -332,6 +337,164 @@ recovery started the clock again: its `Working` condition's
 limit (and 30s) the reconciler interrupts the turn and the run fails
 (`DeadlineExceeded`). Time spent waiting on a person counts for neither.
 
+## Repository runs
+
+A Harness agent's run can work on a code add-on `Repository` of the
+workspace instead of the agent's workspace on the edge: the `run` verb's
+`repository` (the Run's `spec.repository`, immutable like the rest):
+
+```yaml
+repository:
+  repositoryRef: app                  # a code.railgrid.ai Repository
+  baseCommit: 0123...cdef             # 40 hex: what the attempt starts from
+  commitMessage: Fix the flaky test   # optional: one line; the runner's own otherwise
+  branch: fix/flaky                   # optional: where the result goes; agents/<run> otherwise
+  pullRequest: {title: Fix the flaky test, body: ..., base: main, draft: false}   # optional
+  artifacts:                          # optional, at most 8: files to hand back
+  - {name: report, path: artifacts/report.md, mediaType: text/markdown}
+  verification: {names: [...], commands: [...]}   # optional: what the runner checks first
+  requiredToolchains: [go]            # optional
+  environmentID: dev                  # optional: a reusable checkout on the runner
+```
+
+It runs unattended: no session (`sessionId` must be empty), no
+`resultSchema`, and the harness's own permission mode decides (a question it
+asks still parks the run). For every start and every resume of the turn the
+add-on asks the code add-on for a short-lived, read-only clone token of the
+Repository (`repositories/mint-clone-token`) and hands it to the runner with
+the dispatch; it is never stored, on the Run or anywhere else. The runner
+clones the base commit afresh and, when the harness is done, exports what it
+changed as one snapshot commit: a git bundle described by `git-result.json`,
+and the declared files from `artifacts/`, and `artifacts/screenshots/*.png`
+as `screenshots.json`.
+
+When the turn completes the Run stays `Running` while its result is
+published (`ResultPublished` False, `Publishing`, saying what failed last,
+which is tried again with the Run reconciler's backoff):
+
+1. the attempt's artifacts are fetched from the runner through the edges
+   harness verb, each held to the receipt's length and digest, and
+   `git-result.json` to this attempt (task, attempt, epoch), the Run's
+   `baseCommit`, and the bundle's digest. A result that is not one fails
+   the run (`Unusable`, the message starting `git result unusable:`);
+2. they are kept in the blob store, the Run holding the finalizer
+   `agents.ai.railgrid.ai/run-artifacts` until they are deleted with it, and
+   their receipts go on `status.artifacts`;
+3. the bundle is staged with the code add-on (`repositories/stage-snapshot`)
+   and published to the branch (`repositories/publish-snapshot`), which must
+   not exist yet, or already be at the commit: a publish repeated after a
+   lost answer, or by another replica, finds it there;
+4. with `pullRequest`, a pull request from the branch is looked for
+   (`find-pull-request`) and opened when there is none
+   (`create-pull-request`), into `base` or the Repository's default branch.
+
+Each fact is written on `status.result` as it is established (`baseCommit`,
+`commit`, `tree`, `noChanges`, `resultDigest`, `bundleDigest`,
+`bundleSize`, `snapshotRef`, `branch`, `pullRequest`), so whoever settles
+the run next (the engine's end of the turn, the reconciler, another replica)
+starts from there and nothing is published twice. The run then Succeeds
+(`ResultPublished` True: `Published`, or `NoChanges` when the worktree still
+matched the base, and nothing is published).
+
+All of it is done **as the Agent**, with a token of its ServiceAccount: the
+Repository's grant is a person's, not one the add-on derives. What the Run
+names is not what the Agent names, and widening the Agent's reconciled role
+for every Repository a Run names would let anyone who may start a run widen
+the agent, and would churn its `PermissionsReady` with every run. So grant
+it, with your own credentials, on the Repository and its Connection:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: agent-coder-app}
+rules:
+- apiGroups: [code.railgrid.ai]
+  resources: [repositories]
+  resourceNames: [app]
+  verbs: [get]
+- apiGroups: [code.railgrid.ai]
+  resources: [connections]
+  resourceNames: [github]            # the Repository's spec.connectionRef
+  verbs: [get]
+- apiGroups: [code.railgrid.ai]
+  resources: [repositories/mint-clone-token, repositories/stage-snapshot, repositories/branch-head,
+              repositories/publish-snapshot, repositories/find-pull-request, repositories/create-pull-request]
+  resourceNames: [app]
+  verbs: [create]
+```
+
+bound to the agent's `status.serviceAccount`. The `run` verb refuses a
+repository run with 409 when the agent cannot read the Repository and its
+Connection, and with 403 when the caller may not `get` the Repository.
+
+`runs/{name}/artifacts` lists the receipts and `runs/{name}/artifact` reads
+one, base64 in JSON, from what the add-on kept and only after its bytes
+hash to the receipt again; never from the runner, and never as itself, so
+nothing a harness wrote is rendered on the add-on's origin. Both are
+authorized like the other run verbs (`runs/artifacts`, `runs/artifact`).
+The console's run page shows the result and the artifacts, previews text,
+JSON and PNG/JPEG/WebP images (screenshots too) only after it has hashed
+what it decoded to the receipt, and downloads any of them.
+
+## Delegation
+
+An Agent hands a task to another one its `spec.delegates` names with the
+tools `delegate` (hand it over and wait for the answer), `spawn` (hand it
+over and carry on) and `join` (wait for spawned tasks and read their
+answers). A task handed over is a Run of the delegate, trigger
+`delegation`, whose `spec.parentRunRef` names the parent's agent, turn and
+tool call (and its Run, when the parent was one), labelled
+`agents.ai.railgrid.ai/parent-turn` and `.../parent-run`. It runs like any
+Run: as the delegate's own identity, on its background Model and grant,
+its approvals in the delegate's inbox. What the parent's identity holds is
+`create` on `agents/run` of each delegate, by name, and the add-on asks kcp
+exactly that before it creates the Run.
+
+- The child's Run name is derived from the parent's turn and call, so a
+  parent resumed after its worker died finds the Run it started.
+- A child waiting on a person parks; the parent waits (up to the join
+  timeout, 300s, then says so and may join later).
+- A parent turn that is interrupted or fails cancels its unfinished
+  children; one that completes leaves them to finish.
+- A chain is at most two delegations deep and never revisits an agent.
+- `spec.limits.maxSpawnsPerRun` (default 10, at most 20) bounds the tasks
+  one turn hands over, `maxConcurrentSpawns` (default 4, at most 8) how
+  many work at once; a spawn past either is refused.
+- `DelegatesResolved` on the Agent says whether every delegate is there
+  and Ready; it is not part of Ready.
+
+## Self-configuration
+
+With `spec.selfConfiguration.enabled`, an Agent changes, within its
+`scopes` (`Prompt`, `Triggers` (its Triggers and Schedules), `Memory`;
+none listed is all), its own prompt and description, the Triggers and
+Schedules whose agentRef is itself, and its memory settings, with v1's
+tools (`self_config_get`, `self_prompt_update`, `self_memory_update`,
+`webhooks_list`, `triggers_list`, `trigger_create|update|delete`,
+`schedules_list`, `schedule_create|update|delete`). `approval` (`Always`,
+`Unattended`, the default, or `Never`) adds an approval to the changing
+tools on top of autonomy, never takes one away.
+
+The add-on writes the change as itself, after asking kcp whether the
+agent's identity holds the scope's verb (`prompt`, `triggers`, `memory`)
+on `agents/self-configuration` of its own Agent, which the add-on grants
+from the spec. The identity is never given `update` on its Agent nor
+`create` on Triggers: RBAC cannot say which fields a token may write, nor
+scope a create by name, and a harness on an edge holds that token. A
+Trigger or Schedule the agent creates is owned by its Agent and annotated
+`agents.ai.railgrid.ai/created-by-agent`. Each change is in the turn's
+tool-call ledger; the object changed carries
+`agents.ai.railgrid.ai/self-configured-by` (the turn), and the Agent's
+`SelfConfigured` condition says the last change and its turn.
+
+A harness agent reaches the same tools as an MCP server named `agent`:
+the add-on's `mcp` resource through kcp at `RAILGRID_HUB_EXTERNAL_URL`,
+with the agent's own token, its URL naming the turn. The identity holds
+`create` and `list` on that resource only when it is a self-configuring
+harness agent. A gated change applies only when a person approved that
+exact call (the harness's permission prompt for the tool, with those
+arguments) in that turn.
+
 ## Attachments
 
 A file attached to a chat is uploaded with the `attachments` verb (25 MiB at
@@ -350,6 +513,42 @@ attached, and nothing more. A harness agent takes no files yet (the list's
 `inputCapabilities` says so). Every replica collects, every ten minutes,
 what expired or lost its session, receipt first, then bytes
 (`DeleteExpiredAttachments`).
+
+## MCP App views
+
+A tool of an `mcp` ToolConnection may name an MCP App (`_meta.ui.resourceUri`,
+a `ui://` HTML resource of type `text/html;profile=mcp-app`). A call of it keeps
+an app receipt on its tool item: the connection, the resource, and the size and
+SHA-256 of the result the model got. Never the HTML. The chat shows a view under
+such a call only when the add-on's operator reviewed that app:
+`AGENTS_MCP_APP_APPROVED_DIGESTS` is a JSON object from ToolConnection name to
+the lowercase SHA-256 of each reviewed HTML (`{"reports":["9f86d0..."]}`; empty,
+the default, shows none). It is the add-on's configuration and never a
+tenant's object.
+
+The `mcp-app` verb takes one tool item of a session the caller can see. It
+refuses a connection with no reviewed app before asking the server anything.
+It then reads the resource again, now, as the agent's identity (only while the
+agent names the connection and may `use` it, and only while a tool of the
+server still names the resource). It hands the HTML out only when its exact
+SHA-256 is a reviewed digest of that connection, together with the result
+(re-hashed against the receipt) and the recorded arguments without
+credential-like keys, each with its digest. Each refusal is its own reason:
+`NotFound`, `NoAppView`, `ConnectionNotOnAgent`, `AppNotReviewed`,
+`ResultChanged`, `ConnectionUnavailable`, `AppNotAdvertised`, `AppInvalid`,
+`AppUnavailable`, `AppDigestNotApproved`.
+
+The console checks every digest again over the exact UTF-8 strings before it
+shows anything. It frames the app two levels deep: the hub's proxy document
+(`/services/portal/mcp-app-sandbox.html`, served by the hub with its own
+policy) and the app as `srcdoc` inside it. Both frames are
+`sandbox="allow-scripts"` only, so both are opaque origins. The bridge is
+read-only: the app gets its HTML, the arguments, the result, the theme and its
+container size, may ask for a height (clamped to 96–1600 px) and may ping. Every
+other request (tools, resources, prompts, sampling, links, downloads, messages,
+model context, display modes) is refused. A scripted app can still navigate its
+own frame, so only reviewed apps are shown, and an app, its arguments and its
+results must hold no secret: the key-name filter is limited.
 
 ## The public listener
 
@@ -436,7 +635,8 @@ session each chat continues; the assistant store holds sessions, turns,
 transcripts and approvals. Without it both are in memory: one replica that
 forgets on restart.
 
-Attachments' bytes are in the blob store, `AGENTS_BLOB_STORE`: `file` (the
+Attachments' bytes, and what repository runs hand back, are in the blob
+store, `AGENTS_BLOB_STORE`: `file` (the
 default) keeps them under `AGENTS_BLOB_DIR` (default a directory of the
 system's temporary one), for one replica; `s3` in a bucket every replica
 reaches, configured as the code add-on's store is (`AGENTS_S3_ENDPOINT`,
@@ -473,11 +673,24 @@ reaches, configured as the code add-on's store is (`AGENTS_S3_ENDPOINT`,
 | `make run-agents` | serve on :8089 (what kcp forwards) and :8093 (the public listener), on the dev Postgres |
 | `make docker-build-agents` | the image (`deploy/Dockerfile.agents`) |
 
+Run as a Kubernetes Job, `init` cannot leave a file for the server:
+`--write-kubeconfig-secret [<namespace>/]<name>` writes the same kubeconfig
+to a Secret of the cluster the Job runs in, under the key `kubeconfig`, for
+the server's Deployment to mount (`RAILGRID_PROVIDER_KUBECONFIG`). The
+namespace defaults to the pod's own. `init` writes it with the pod's service
+account, which needs `get`, `create` and `update` on Secrets in that
+namespace; it still installs with `RAILGRID_PROVIDER_KUBECONFIG`, kcp's
+admin. A Secret that exists keeps its labels, annotations, owner references
+and other keys. Both flags may be given. The kubeconfig carries the server
+address of the kubeconfig `init` ran with, so that address must be one the
+server's pod reaches too.
+
 | Variable | |
 |---|---|
 | `RAILGRID_PROVIDER_KUBECONFIG` | the server's kubeconfig, which `init --write-kubeconfig` wrote |
 | `PORT` | what kcp forwards to (8089) |
 | `AGENTS_DATABASE_URL` | Postgres; empty keeps everything in memory |
 | `AGENTS_PUBLIC_ADDR`, `AGENTS_PUBLIC_URL` | the public listener, and the address it is reached at from outside |
+| `AGENTS_MCP_APP_APPROVED_DIGESTS` | the MCP App HTML an operator reviewed, by ToolConnection and SHA-256 ([MCP App views](#mcp-app-views)); empty shows none |
 | `AGENTS_INBOUND_KEY` | the key of the public URLs' tokens; default derived from the kubeconfig |
 | `RAILGRID_AGENTS_TLS_CERT_FILE`, `_KEY_FILE` | TLS for what kcp forwards |

@@ -46,7 +46,7 @@ const (
 	sshCredentialsNamespace = "railgrid-system"
 )
 
-// serveSSHCredentials handles the ssh-credentials verb: a LinuxServer's agent
+// serveSSHCredentials handles the ssh-credentials verb: a server's agent
 // handing over the SSH credentials the ssh verb will later reach it with.
 //
 // The agent does not write them itself: that would take access to Secrets,
@@ -81,13 +81,13 @@ func (p *Server) serveSSHCredentials(w http.ResponseWriter, r *http.Request, req
 	var credentials *edgesv1alpha1.SSHCredentials
 	if body.Password != "" || len(body.PrivateKey) > 0 {
 		var err error
-		if credentials, err = p.storeSSHCredentials(ctx, req.Cluster, req.Name, body); err != nil {
+		if credentials, err = p.storeSSHCredentials(ctx, req.Resource, req.Cluster, req.Name, body); err != nil {
 			p.logger.Error(err, "ssh-credentials: storing the secret", "cluster", req.Cluster, "edge", req.Name)
 			http.Error(w, "could not store the credentials", http.StatusServiceUnavailable)
 			return
 		}
 	}
-	err := p.updateLinuxServerStatus(ctx, req.Cluster, req.Name, func(status *edgesv1alpha1.LinuxServerStatus) {
+	err := p.updateServerStatus(ctx, req.Resource, req.Cluster, req.Name, func(status *edgesv1alpha1.LinuxServerStatus) {
 		if credentials != nil {
 			status.SSHCredentials = credentials
 		}
@@ -105,7 +105,7 @@ func (p *Server) serveSSHCredentials(w http.ResponseWriter, r *http.Request, req
 
 // storeSSHCredentials writes the Secret holding one server's SSH credentials
 // and returns the reference to it that goes into the server's status.
-func (p *Server) storeSSHCredentials(ctx context.Context, cluster, name string, body agentapi.SSHCredentials) (*edgesv1alpha1.SSHCredentials, error) {
+func (p *Server) storeSSHCredentials(ctx context.Context, resource, cluster, name string, body agentapi.SSHCredentials) (*edgesv1alpha1.SSHCredentials, error) {
 	reader, workspace, err := p.workspace(ctx, cluster)
 	if err != nil {
 		return nil, err
@@ -121,7 +121,7 @@ func (p *Server) storeSSHCredentials(ctx context.Context, cluster, name string, 
 
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      name + "-ssh-credentials",
+			Name:      sshCredentialsSecretName(resource, name),
 			Namespace: sshCredentialsNamespace,
 			// The owner label keeps this Secret inside the add-on's `secrets`
 			// claim. Without it the add-on writes a credential it can no
@@ -158,6 +158,16 @@ func (p *Server) storeSSHCredentials(ctx context.Context, cluster, name string, 
 	}
 	p.logger.Info("SSH credentials stored for edge", "cluster", cluster, "edge", name, "user", body.Username)
 	return credentials, nil
+}
+
+// sshCredentialsSecretName is the Secret one server's SSH credentials are
+// kept in. A LinuxServer and a MacOSServer may share a name, so a Mac's names
+// its kind.
+func sshCredentialsSecretName(resource, name string) string {
+	if resource == macOSServerResource {
+		return name + "-macos-ssh-credentials"
+	}
+	return name + "-ssh-credentials"
 }
 
 // applyReportedSSHHostKey records the sshd host key an agent reports the first

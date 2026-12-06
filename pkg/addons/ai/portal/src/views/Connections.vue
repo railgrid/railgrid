@@ -34,7 +34,7 @@ const emit = defineEmits<{ navigate: [subPath: string, replace?: boolean] }>()
 const NAME = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/
 const GLYPHS: Record<string, LucideIcon> = { github: Plug, mcp: Wrench, websearch: Search, http: Globe }
 
-const connections = useRead(() => api.listToolConnections(), list => list.some(c => c.ready === undefined))
+const connections = useRead(() => api.listToolConnections(), list => list.some(c => c.ready === undefined), ['toolconnections'])
 const deleting = ref<string | null>(null)
 const actionError = ref<string | null>(null)
 
@@ -142,7 +142,7 @@ function cancelCreate() {
 }
 
 // ---- detail ---------------------------------------------------------------
-const detail = useRead(() => props.view === 'detail' && props.name ? api.getToolConnection(props.name) : Promise.resolve(null), c => !!c && c.ready === undefined)
+const detail = useRead(() => props.view === 'detail' && props.name ? api.getToolConnection(props.name) : Promise.resolve(null), c => !!c && c.ready === undefined, props.view === 'detail' ? ['toolconnections'] : [])
 const current = computed(() => detail.value.value)
 const notFound = computed(() => !!detail.error.value && /not found/i.test(detail.error.value))
 const editValues = ref({ displayName: '', url: '', token: '' })

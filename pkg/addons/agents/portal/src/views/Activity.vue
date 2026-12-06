@@ -7,7 +7,8 @@
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowLeft, ChevronRight, CircleHelp, Inbox, MessageSquare, RefreshCw, ShieldCheck, X } from 'lucide-vue-next'
-import { ApiError, type ApiClient } from '../api'
+import { ApiError, R, RUN_AGENT_LABEL, type ApiClient } from '../api'
+import { watchChanges } from '@portal/portalkit/watch'
 import type { AppStore } from '../store'
 import { fmtDuration, fmtTokens, fmtUSD, type InboxItem, type QuestionReply, type RunPhase } from '../types'
 import ResourcePage from '@portal/portalkit/ResourcePage.vue'
@@ -73,11 +74,31 @@ const tablePage = ref(1)
 const tablePageSize = ref(PAGE)
 const tableQuery = ref('')
 const tableFilters = ref<TableFilterState>({ agent: '', class: '', phase: '', range: '' })
-// v1 refreshed on its event stream; v2 has none for runs, so a page that is
-// open polls while something is still running.
+// The runs are followed by watch (followRuns): a Run created or changing
+// phase reads the list again. Only while that watch is failing, or after a
+// read failed, does the page poll: often while something is still running.
 const LIVE_POLL_MS = 5_000
 const IDLE_POLL_MS = 30_000
 let pollTimer = 0
+let stopRunsWatch: (() => void) | null = null
+let runsWatchFailing = false
+
+function followRuns(): void {
+  stopRunsWatch?.()
+  runsWatchFailing = false
+  const api = props.api
+  stopRunsWatch = watchChanges(api.ctx.fetch, [{
+    cluster: api.ctx.cluster,
+    ref: R.runs,
+    ...(props.agent ? { labelSelector: `${RUN_AGENT_LABEL}=${props.agent}` } : {}),
+  }], () => void reload('background'), {
+    onError: failing => {
+      runsWatchFailing = failing
+      if (failing) schedulePoll()
+      else void reload('background')
+    },
+  })
+}
 let requestGeneration = 0
 let backgroundRefreshQueued = false
 
@@ -256,6 +277,8 @@ function ranOnHarness(row: Record<string, unknown>): boolean {
 
 function schedulePoll(): void {
   if (pollTimer) window.clearTimeout(pollTimer)
+  pollTimer = 0
+  if (stopRunsWatch && !runsWatchFailing && !error.value) return
   const live = runs.value.some(run => run.phase === 'Pending' || run.phase === 'Running' || run.phase === 'PendingApproval')
   pollTimer = window.setTimeout(() => {
     pollTimer = 0
@@ -407,6 +430,7 @@ function openSession(row: Record<string, unknown>): void {
 onMounted(() => {
   rangeClock = window.setInterval(() => { now.value = Date.now() }, 30_000)
   void props.store.ensure(['agents', 'inbox'])
+  followRuns()
   void reload('foreground')
 })
 watch(() => [props.store, props.api, props.agent] as const, () => {
@@ -428,11 +452,14 @@ watch(() => [props.store, props.api, props.agent] as const, () => {
   refreshingInbox.value = false
   resolvingInbox.value = new Map()
   bulkDismiss.value = null
+  followRuns()
   void reload('foreground')
 }, { flush: 'post' })
 onBeforeUnmount(() => {
   window.clearInterval(rangeClock)
   if (pollTimer) window.clearTimeout(pollTimer)
+  stopRunsWatch?.()
+  stopRunsWatch = null
   requestGeneration += 1
 })
 </script>

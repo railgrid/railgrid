@@ -4,6 +4,7 @@
 // is a POST on the same path grammar.
 
 import { createKubeClient, isKubeError, isKubeNotFound, type KubeClient, type KubeObject, type KubeResourceRef, type ProviderFetch } from '@portal/portalkit/kube'
+import type { WatchTarget } from '@portal/portalkit/watch'
 import { grantsFor, useGrantName, useRole, withSubject, withoutSubject, USE_GRANT_LABEL, type ClusterRole, type ClusterRoleBinding, type Grant, type Subject, type UseResource } from './access'
 import type { ConditionInfo, Model, ModelPrice, ModelProvider, ModelWire, ProbeResult, ProviderType, Readiness, Skill, SkillResource, ToolConnection, ToolConnectionType } from './types'
 
@@ -36,6 +37,28 @@ let base: string | null = null
 export function setContext(fetch: ProviderFetch | undefined, cluster: string | undefined): void {
   client = fetch && cluster ? createKubeClient({ fetch, cluster, fieldManager: 'addon-ai' }) : null
   verbFetch = fetch && cluster ? fetch : null
+}
+
+// WatchedKind is a collection a page can follow by watch (useRead).
+export type WatchedKind = 'modelproviders' | 'models' | 'skills' | 'toolconnections' | 'clusterroles' | 'clusterrolebindings' | 'workloadidentities'
+
+// watchSource is what useRead watches for kinds: the console's fetch and the
+// workspace's collections, the same ones the reads list.
+export function watchSource(kinds: WatchedKind[]): { fetch: ProviderFetch; targets: WatchTarget[] } | null {
+  if (!verbFetch || !client) return null
+  const cluster = client.cluster
+  const target = (kind: WatchedKind): WatchTarget => {
+    switch (kind) {
+      case 'modelproviders': return { cluster, ref: PROVIDERS }
+      case 'models': return { cluster, ref: MODELS }
+      case 'skills': return { cluster, ref: SKILLS }
+      case 'toolconnections': return { cluster, ref: TOOL_CONNECTIONS }
+      case 'clusterroles': return { cluster, ref: CLUSTER_ROLES }
+      case 'clusterrolebindings': return { cluster, ref: CLUSTER_ROLE_BINDINGS }
+      case 'workloadidentities': return { cluster, ref: SERVICE_ACCOUNTS, namespace: SECRET_NAMESPACE, labelSelector: OWNER_LABEL }
+    }
+  }
+  return { fetch: verbFetch, targets: kinds.map(target) }
 }
 
 // setBasePath remembers the console's page for this add-on (ctx.basePath).

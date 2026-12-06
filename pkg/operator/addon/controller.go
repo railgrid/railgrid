@@ -1,0 +1,381 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package addon is the PlatformAddon controller: it runs an add-on for a
+// Platform. Once the Platform is Ready it provisions the add-on's database,
+// runs the add-on's init as a Job keyed by a hash of its inputs, and runs the
+// add-on's server as a Deployment behind a Service, with the kubeconfig init
+// wrote.
+//
+// A pass works through four steps in order, each setting one condition, and
+// stops at the first that is not satisfied:
+//
+//   - RequirementsReady (requirements.go): the catalog's entry, the Platform
+//     (Ready), the add-ons this one requires (Available), its RuntimeCluster
+//     (Ready) and its kcp workspace, which the hub creates and kcp.go asks
+//     for. The database step runs while only the workspace is missing.
+//   - DatabaseReady (database.go): spec.databaseSecretRef, or a role and a
+//     database of the add-on's own on the Platform's Postgres.
+//   - Initialized (init.go): the init Job. status.initHash records the inputs
+//     of the last one that succeeded.
+//   - Available (serve.go, route.go): the Service, the Deployment, a volume
+//     claim for an add-on with durable files and, for a public listener, an
+//     HTTPRoute.
+//
+// Nothing is kept in memory between passes: what a step needs to know later
+// is in status or in an object it created. The one poll is for the kcp
+// workspace; a failed Job is run again after jobRetryInterval.
+//
+// It reads the Platform's status (see package platform for what each part
+// means) and never writes to the Platform. Everything it creates is in the
+// PlatformAddon's namespace and owned by the PlatformAddon, under the names
+// package resources gives. The one exception is the volume claim of an
+// add-on's durable files, which is not owned and outlives the PlatformAddon,
+// as the add-on's kcp workspace does.
+//
+// # Where the add-on reaches kcp
+//
+// The add-on's init runs with kcp's admin kubeconfig, from the Secret
+// status.kcp.adminKubeconfigSecretRef of the Platform names, with its server
+// rewritten to the add-on's workspace. The kubeconfig init writes for the
+// server carries that same server and CA with a token of a ServiceAccount of
+// the workspace. So whatever address the Platform's admin kubeconfig names
+// is the address the add-on's pods use, in every mode of spec.kcp: the hub's
+// Service with embedded kcp, kcp-operator's front proxy Service, which
+// accepts ServiceAccount tokens and serves a certificate for that name, and
+// the administrator's own address with an external kcp.
+package addon
+
+import (
+	"context"
+	"slices"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/operator/catalog"
+	"github.com/railgrid/railgrid/pkg/operator/resources"
+)
+
+// conditionTypes are the conditions Ready aggregates, in the order the
+// controller works through them.
+var conditionTypes = []string{
+	operatorv1alpha1.PlatformAddonConditionRequirementsReady,
+	operatorv1alpha1.PlatformAddonConditionDatabaseReady,
+	operatorv1alpha1.PlatformAddonConditionInitialized,
+	operatorv1alpha1.PlatformAddonConditionAvailable,
+}
+
+const (
+	// ReasonWaiting is the reason of a condition whose step did not run
+	// because an earlier one is not satisfied.
+	ReasonWaiting = "Waiting"
+
+	// ReasonReconcileError is the reason of the condition of a step that
+	// failed on the hosting cluster's API; the pass is retried.
+	ReasonReconcileError = "ReconcileError"
+
+	// ReasonInvalidSpec is the reason of a condition whose step the spec
+	// does not allow: a config key the add-on does not have, a variable
+	// the operator owns in spec.env, a field the add-on has no use for.
+	ReasonInvalidSpec = "InvalidSpec"
+)
+
+// Reconciler is the PlatformAddon controller.
+type Reconciler struct {
+	client    client.Client
+	apiReader client.Reader
+	scheme    *runtime.Scheme
+
+	// kcp answers whether an add-on's workspace is there.
+	kcp WorkspaceChecker
+	// now is the clock a failed Job's retry is timed with.
+	now func() time.Time
+}
+
+// NewReconciler returns the PlatformAddon controller. apiReader reads from
+// the API server directly, for the reads that must not be stale: the
+// kubeconfig Secret a Job has just written, and the pods of a failed Job,
+// which the controller does not watch.
+func NewReconciler(c client.Client, apiReader client.Reader, scheme *runtime.Scheme) *Reconciler {
+	return &Reconciler{client: c, apiReader: apiReader, scheme: scheme, kcp: kcpWorkspaces{}, now: time.Now}
+}
+
+// WithWorkspaceChecker replaces how the controller asks kcp for an add-on's
+// workspace, and returns the controller. The operator never calls it: it is
+// for a test that runs the controller without a kcp.
+func (r *Reconciler) WithWorkspaceChecker(kcp WorkspaceChecker) *Reconciler {
+	r.kcp = kcp
+	return r
+}
+
+// SetupWithManager registers the PlatformAddon controller with mgr.
+//
+// The Deployment, the Service and the Jobs are watched as owned objects, and
+// so is the HTTPRoute of a public listener where the cluster serves the
+// kind. Every Secret of the namespace reconciles its add-ons. The init Job's
+// ServiceAccount, Role and RoleBinding get no watch: they are applied on
+// every pass that reaches init. The volume claim is not owned and only ever
+// created.
+func SetupWithManager(mgr ctrl.Manager) error {
+	r := NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetScheme())
+	b := ctrl.NewControllerManagedBy(mgr).
+		Named("platformaddon").
+		For(&operatorv1alpha1.PlatformAddon{}).
+		Owns(&appsv1.Deployment{}).
+		Owns(&corev1.Service{}).
+		Owns(&batchv1.Job{}).
+		// An add-on waits for the add-ons it requires to be Available: one
+		// of them changing reconciles the ones that require it.
+		Watches(&operatorv1alpha1.PlatformAddon{}, handler.EnqueueRequestsFromMapFunc(r.dependents)).
+		// An add-on waits for its Platform and its RuntimeCluster to be
+		// Ready, and reads Secrets it does not own (spec.databaseSecretRef,
+		// the Platform's). A change to any of them reconciles the add-ons
+		// of the namespace.
+		Watches(&operatorv1alpha1.Platform{}, handler.EnqueueRequestsFromMapFunc(r.addonsInNamespace)).
+		Watches(&operatorv1alpha1.RuntimeCluster{}, handler.EnqueueRequestsFromMapFunc(r.addonsInNamespace)).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.addonsInNamespace))
+
+	// A watch on a kind the cluster does not serve fails the manager, and
+	// Gateway API is the administrator's to install.
+	if route, _ := resources.GatewayKindsServed(mgr.GetRESTMapper()); route {
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(resources.HTTPRouteGVK)
+		b = b.Owns(obj)
+	}
+	return b.Complete(r)
+}
+
+// addonsInNamespace maps an object to every PlatformAddon in its namespace.
+func (r *Reconciler) addonsInNamespace(ctx context.Context, obj client.Object) []reconcile.Request {
+	var addons operatorv1alpha1.PlatformAddonList
+	if err := r.client.List(ctx, &addons, client.InNamespace(obj.GetNamespace())); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "Listing PlatformAddons failed", "namespace", obj.GetNamespace())
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(addons.Items))
+	for i := range addons.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{
+			Namespace: addons.Items[i].Namespace, Name: addons.Items[i].Name,
+		}})
+	}
+	return requests
+}
+
+// dependents maps a PlatformAddon to the add-ons of the same Platform that
+// require it.
+func (r *Reconciler) dependents(ctx context.Context, obj client.Object) []reconcile.Request {
+	changed, ok := obj.(*operatorv1alpha1.PlatformAddon)
+	if !ok {
+		return nil
+	}
+	var addons operatorv1alpha1.PlatformAddonList
+	if err := r.client.List(ctx, &addons, client.InNamespace(changed.Namespace)); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "Listing PlatformAddons failed", "namespace", changed.Namespace)
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range addons.Items {
+		other := &addons.Items[i]
+		if other.Name == changed.Name || other.Spec.PlatformRef.Name != changed.Spec.PlatformRef.Name {
+			continue
+		}
+		if entry, known := entryFor(other); known && slices.Contains(entry.Requires, changed.Name) {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(other)})
+		}
+	}
+	return requests
+}
+
+// entryFor is what the operator knows about the add-on: the catalog's entry
+// of its name, or the one catalog.Custom makes of spec.custom.
+func entryFor(addon *operatorv1alpha1.PlatformAddon) (catalog.Entry, bool) {
+	custom := addon.Spec.Custom
+	if custom == nil {
+		return catalog.Get(addon.Name)
+	}
+	input := catalog.CustomInput{Port: custom.Port, Database: custom.Database, DatabaseEnv: custom.DatabaseEnv}
+	for _, requirement := range custom.Requires {
+		input.Requires = append(input.Requires, requirement.Name)
+	}
+	return catalog.Custom(addon.Name, input), true
+}
+
+// Reconcile brings one add-on to what its spec asks for and writes its status
+// once.
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var addon operatorv1alpha1.PlatformAddon
+	if err := r.client.Get(ctx, req.NamespacedName, &addon); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	// With deletionPolicy Retain, the only one, the add-on's kcp workspace
+	// stays; what the operator created on the hosting cluster is owned by
+	// the PlatformAddon and goes with it.
+	if !addon.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, nil
+	}
+
+	original := addon.DeepCopy()
+	result, reconcileErr := r.reconcile(ctx, &addon)
+
+	addon.Status.ObservedGeneration = addon.Generation
+	resources.SetReady(&addon.Status.Conditions, addon.Generation, conditionTypes...)
+	if !equality.Semantic.DeepEqual(original.Status, addon.Status) {
+		if err := r.client.Status().Patch(ctx, &addon, client.MergeFrom(original)); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	return result, reconcileErr
+}
+
+// pass is one reconciliation of one add-on: what the steps resolved so far.
+// Nothing of it outlives the pass.
+type pass struct {
+	addon *operatorv1alpha1.PlatformAddon
+	// entry and platform are set by the requirements step, runtime too for
+	// the add-on that runs on a RuntimeCluster.
+	entry    catalog.Entry
+	platform *operatorv1alpha1.Platform
+	runtime  *operatorv1alpha1.RuntimeCluster
+	// adminKubeconfig is kcp's admin kubeconfig, as the Platform has it.
+	adminKubeconfig []byte
+	// database is the Secret key with the add-on's database URL, nil for an
+	// add-on without one. Set by the database step.
+	database *corev1.SecretKeySelector
+}
+
+// step is how one step of a pass ended. after, when set, asks for another
+// pass that long from now: a poll of kcp, or the retry of a failed Job.
+type step struct {
+	ready bool
+	after time.Duration
+}
+
+func (p *pass) set(conditionType string, status metav1.ConditionStatus, reason, message string) {
+	resources.SetCondition(&p.addon.Status.Conditions, p.addon.Generation, conditionType, status, reason, message)
+}
+
+// satisfied sets the step's condition True.
+func (p *pass) satisfied(conditionType, reason, message string) step {
+	p.set(conditionType, metav1.ConditionTrue, reason, message)
+	return step{ready: true}
+}
+
+// unsatisfied sets the step's condition False.
+func (p *pass) unsatisfied(conditionType, reason, message string) step {
+	p.set(conditionType, metav1.ConditionFalse, reason, message)
+	return step{}
+}
+
+// reconcile works through the steps in order and stops at the first that is
+// not satisfied. Each step sets its own condition on addon.Status in memory;
+// the conditions of the steps that did not run say what they wait for.
+func (r *Reconciler) reconcile(ctx context.Context, addon *operatorv1alpha1.PlatformAddon) (ctrl.Result, error) {
+	const (
+		requirementsReady = operatorv1alpha1.PlatformAddonConditionRequirementsReady
+		databaseReady     = operatorv1alpha1.PlatformAddonConditionDatabaseReady
+		initialized       = operatorv1alpha1.PlatformAddonConditionInitialized
+		available         = operatorv1alpha1.PlatformAddonConditionAvailable
+	)
+	p := &pass{addon: addon}
+
+	requirements, workspacePending, err := r.reconcileRequirements(ctx, p)
+	if err != nil {
+		return r.failed(ctx, p, err, requirementsReady, databaseReady, initialized, available)
+	}
+	if !requirements.ready && !workspacePending {
+		r.waiting(ctx, p, requirementsReady, databaseReady, initialized, available)
+		return result(requirements), nil
+	}
+
+	// The database does not need the workspace, and the hub takes a restart
+	// to create that: the two are waited for together.
+	database, err := r.reconcileDatabase(ctx, p)
+	if err != nil {
+		return r.failed(ctx, p, err, databaseReady, initialized, available)
+	}
+	if !requirements.ready {
+		r.waiting(ctx, p, requirementsReady, initialized, available)
+		return result(requirements, database), nil
+	}
+	if !database.ready {
+		r.waiting(ctx, p, databaseReady, initialized, available)
+		return result(database), nil
+	}
+
+	init, err := r.reconcileInit(ctx, p)
+	if err != nil {
+		return r.failed(ctx, p, err, initialized, available)
+	}
+	if !init.ready {
+		r.waiting(ctx, p, initialized, available)
+		return result(init), nil
+	}
+
+	server, err := r.reconcileServer(ctx, p)
+	if err != nil {
+		return r.failed(ctx, p, err, available)
+	}
+	return result(server), nil
+}
+
+// result is the controller's result of a pass that ended in steps: the
+// soonest pass any of them asks for.
+func result(steps ...step) ctrl.Result {
+	var after time.Duration
+	for _, s := range steps {
+		if s.after > 0 && (after == 0 || s.after < after) {
+			after = s.after
+		}
+	}
+	return ctrl.Result{RequeueAfter: after}
+}
+
+// failed reports err, an error of the hosting cluster's API, on the
+// condition of the step it happened in, and has the steps after it wait.
+func (r *Reconciler) failed(ctx context.Context, p *pass, err error, failed string, rest ...string) (ctrl.Result, error) {
+	p.set(failed, metav1.ConditionFalse, ReasonReconcileError, err.Error())
+	r.waiting(ctx, p, failed, rest...)
+	return ctrl.Result{}, err
+}
+
+// waiting marks the steps that did not run because the step blocked is not
+// satisfied. A step that did not run knows nothing, so its condition is
+// Unknown, except Available: the server that is already running keeps
+// running while its add-on waits, and the condition keeps saying whether it
+// does.
+func (r *Reconciler) waiting(ctx context.Context, p *pass, blocked string, rest ...string) {
+	message := "Waiting for " + blocked
+	for _, conditionType := range rest {
+		if conditionType == operatorv1alpha1.PlatformAddonConditionAvailable {
+			r.observeServer(ctx, p, message)
+			continue
+		}
+		p.set(conditionType, metav1.ConditionUnknown, ReasonWaiting, message)
+	}
+}

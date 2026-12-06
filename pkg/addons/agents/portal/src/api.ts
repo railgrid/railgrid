@@ -12,15 +12,19 @@
 //     {"input": …} answered with an envelope, and `events`, a GET that streams
 //     the session's journal as server-sent events.
 
+import { EDGE_RESOURCES, LINUX_SERVER, MACOS_SERVER, edgeRefOf, isEdgeKind } from './edges'
 import { createKubeClient, isKubeNotFound, kubeResourcePath, type KubeClient, type KubeResourceRef } from '@portal/portalkit/kube'
+import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
 import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
 import type { AgentTemplate } from './agent-template'
 import type {
-  Agent, AgentSkillCatalog, AgentSkillDetail, AttachmentList, Channel, InboxItem, Item, LinuxServer, Model, ModelProvider,
-  Request, Run, RunTrace, RunVerbResult, Schedule, Session, SessionEvent, Skill, SkillResourceRange, ToolConnection, Trigger,
+  Agent, AgentSkillCatalog, AgentSkillDetail, AttachmentList, Channel, EdgeServer, InboxItem, Item, LinuxServer, Model, ModelProvider,
+  Request, Run, RunArtifactData, RunArtifactReceipt, RunRepository, RunTrace, RunVerbResult, Schedule, Session, SessionEvent, Skill, SkillResourceRange, ToolConnection, Trigger,
   TriggerFilterVerdict, Turn, Webhook, WebhookDelivery, WebhookDeliveryPage, WebhookRunResult, RailgridContext,
 } from './types'
 import { readSSE } from './chat/sse'
+import { fetchMcpAppView } from './mcp-apps/attended'
+import type { ToolApp } from './types'
 import { agentModels, agentToolConnections } from './agent-config'
 import {
   grantsFor, sameSubject, serviceAccountSubject, useGrantName, useRole, withSubject, withoutSubject, OWNER_LABEL, USE_GRANT_LABEL,
@@ -46,6 +50,7 @@ export const R = {
   toolconnections: ref(AI_GROUP, 'v1alpha1', 'toolconnections'),
   skills: ref(AI_GROUP, 'v1alpha1', 'skills'),
   linuxservers: ref(EDGES_GROUP, 'v1alpha1', 'linuxservers'),
+  macosservers: ref(EDGES_GROUP, 'v1alpha1', 'macosservers'),
   secrets: { group: '', version: 'v1', resource: 'secrets' } as KubeResourceRef,
   clusterroles: ref('rbac.authorization.k8s.io', 'v1', 'clusterroles'),
   clusterrolebindings: ref('rbac.authorization.k8s.io', 'v1', 'clusterrolebindings'),
@@ -127,6 +132,9 @@ export interface RunAgentInput {
   wait?: number
   callback?: { url: string; secret?: string }
   resultSchema?: unknown
+  // repository makes it a repository run of a harness agent (README,
+  // Repository runs).
+  repository?: RunRepository
 }
 
 export interface ListRunsOptions {
@@ -139,7 +147,8 @@ export interface ListRunsOptions {
 export interface AccessGrant {
   models: string[]
   toolConnections: string[]
-  // edge is the LinuxServer a harness agent runs on: get on it and
+  // edge is the machine a harness agent runs on, as edges.ts keys it (a
+  // LinuxServer's name, or "MacOSServer/<name>"): get on it and
   // get/create/update on its harness verb.
   edge?: string
   // workspaceTools binds railgrid:workspace-tools, the hub-kept role that
@@ -250,6 +259,15 @@ export class ApiClient {
   listToolConnections = () => this.kube.listAll(R.toolconnections) as unknown as Promise<ToolConnection[]>
   listSkills = () => this.kube.listAll(R.skills) as unknown as Promise<Skill[]>
   listLinuxServers = () => this.kube.listAll(R.linuxservers) as unknown as Promise<LinuxServer[]>
+  // listEdgeServers is every machine a harness agent can run on, each with
+  // its kind: the LinuxServers and the MacOSServers.
+  listEdgeServers = async (): Promise<EdgeServer[]> => {
+    const [linux, mac] = await Promise.all([
+      this.kube.listAll(R.linuxservers) as unknown as Promise<EdgeServer[]>,
+      this.kube.listAll(R.macosservers) as unknown as Promise<EdgeServer[]>,
+    ])
+    return [...linux.map(edge => ({ ...edge, kind: LINUX_SERVER })), ...mac.map(edge => ({ ...edge, kind: MACOS_SERVER }))]
+  }
 
   // ---- the add-on's own verbs (plain JSON) ------------------------------------
 
@@ -343,6 +361,15 @@ export class ApiClient {
     return out.items ?? []
   }
 
+  // What a repository run handed back: the receipts, and one file (base64).
+  runArtifacts = async (name: string): Promise<RunArtifactReceipt[]> =>
+    (await this.verb<{ items?: RunArtifactReceipt[] }>('runs', name, 'artifacts')).items ?? []
+  runArtifact = (name: string, artifact: string) =>
+    this.verb<RunArtifactData>('runs', name, 'artifact', { method: 'POST', body: { name: artifact } })
+  // mcpAppView is a tool call's MCP App result view (agents/{name}/mcp-app),
+  // its digests checked again here before anything of it is shown.
+  mcpAppView = (agent: string, sessionID: string, app: ToolApp, signal?: AbortSignal) =>
+    fetchMcpAppView(this.ctx.fetch, this.kube.verbPath(R.agents, agent, 'mcp-app'), { sessionID, itemID: app.itemID, seq: app.seq }, app, signal)
   cancelRun = (name: string) => this.verb<{ runId: string; phase: string; cancelRequested?: boolean }>('runs', name, 'cancel', { method: 'POST', body: {} })
   runTrace = (name: string, opts: { after?: number; limit?: number } = {}) =>
     this.verb<RunTrace>('runs', name, 'trace', { query: { after: opts.after || undefined, limit: opts.limit } })
@@ -461,10 +488,12 @@ export class ApiClient {
     const bound = (name: string) => !!subject && bindings.some(binding => binding.metadata.name === name && (binding.subjects ?? []).some(item => sameSubject(item, subject)))
     // The add-on's own role for the agent (labelled railgrid.ai/owner) grants
     // its machine too: shown as managed, never revoked.
-    const edgeName = agent.spec.runtime?.type === 'Harness' ? agent.spec.runtime.harness?.edgeRef?.name || '' : ''
+    const edgeRef = agent.spec.runtime?.type === 'Harness' ? agent.spec.runtime.harness?.edgeRef : undefined
+    const edgeName = edgeRef?.name || ''
+    const edgeResource = EDGE_RESOURCES[isEdgeKind(edgeRef?.kind) ? edgeRef.kind : LINUX_SERVER]
     const ownedEdgeRoles = new Map(roles
       .filter(role => role.metadata.labels?.[OWNER_LABEL] && (role.rules ?? []).some(rule =>
-        rule.apiGroups?.includes(EDGES_GROUP) && rule.resources?.includes('linuxservers') && (!rule.resourceNames?.length || rule.resourceNames.includes(edgeName))))
+        rule.apiGroups?.includes(EDGES_GROUP) && rule.resources?.includes(edgeResource) && (!rule.resourceNames?.length || rule.resourceNames.includes(edgeName))))
       .map(role => [role.metadata.name, role.metadata.labels![OWNER_LABEL]]))
     const edgeManagedBy = !subject || !edgeName ? '' : bindings.find(binding => binding.roleRef.kind === 'ClusterRole' && ownedEdgeRoles.has(binding.roleRef.name) &&
       binding.metadata.labels?.[OWNER_LABEL] === ownedEdgeRoles.get(binding.roleRef.name) && (binding.subjects ?? []).some(item => sameSubject(item, subject)))?.metadata.labels?.[OWNER_LABEL] ?? ''
@@ -541,13 +570,14 @@ export class ApiClient {
       : undefined
     const labels = { [RUN_AGENT_LABEL]: agent.metadata.name.slice(0, 63) }
     if (grant.edge) {
+      const edge = edgeRefOf(grant.edge)
       const name = agentEdgeGrantName(agent.metadata.name)
       await this.kube.apply(R.clusterroles, {
         apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'ClusterRole',
         metadata: { name, labels, ownerReferences: owner },
         rules: [
-          { apiGroups: [EDGES_GROUP], resources: ['linuxservers'], verbs: ['get'], resourceNames: [grant.edge] },
-          { apiGroups: [EDGES_GROUP], resources: ['linuxservers/harness'], verbs: ['get', 'create', 'update'], resourceNames: [grant.edge] },
+          { apiGroups: [EDGES_GROUP], resources: [EDGE_RESOURCES[edge.kind]], verbs: ['get'], resourceNames: [edge.name] },
+          { apiGroups: [EDGES_GROUP], resources: [`${EDGE_RESOURCES[edge.kind]}/harness`], verbs: ['get', 'create', 'update'], resourceNames: [edge.name] },
         ],
       } as never, { force: true })
       await this.kube.apply(R.clusterrolebindings, {
@@ -587,20 +617,21 @@ function runTime(run: Run): string {
 }
 
 // aiPageHref is the console address of one of the ai add-on's pages (its
-// models, skills, tools), next to this add-on's own page. The console hands
-// an add-on no way to navigate to another one, so it is an ordinary link.
+// models, skills, tools), as the console resolves it (ctx.hrefFor: the add-on
+// catalog when the workspace has not bound ai). A plain click on it goes
+// through the console's router (followAddonLink).
 export function aiPageHref(ctx: RailgridContext | null | undefined, subPath = ''): string {
-  const base = (ctx?.basePath ?? '').replace(/\/+$/, '')
-  const root = base.replace(/\/addons\/[^/]+$/, '/addons/ai')
-  const sub = subPath.replace(/^\/+/, '')
-  return sub ? `${root}/${sub}` : root
+  return addonTargetHref(ctx, { addon: 'ai', path: subPath.replace(/^\/+/, '') }) ?? ''
 }
 
 export function edgesPageHref(ctx: RailgridContext | null | undefined, subPath = ''): string {
-  const base = (ctx?.basePath ?? '').replace(/\/+$/, '')
-  const root = base.replace(/\/addons\/[^/]+$/, '/addons/edges')
-  const sub = subPath.replace(/^\/+/, '')
-  return sub ? `${root}/${sub}` : root
+  return addonTargetHref(ctx, { addon: 'edges', path: subPath.replace(/^\/+/, '') }) ?? ''
+}
+
+// followAddonLink takes over a plain click on a link to another add-on's
+// page, so the console goes there without reloading.
+export function followAddonLink(ctx: RailgridContext | null | undefined, addon: string, subPath: string, event: MouseEvent): void {
+  followAddonTarget(ctx, { addon, path: subPath.replace(/^\/+/, '') }, event)
 }
 
 // The detail address of a channel credential's Secret: one per Channel.

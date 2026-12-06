@@ -53,9 +53,23 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/sdk/workloadidentity"
 )
 
-// LinuxServerGVK is the edges kind a harness runs on. It is read
-// unstructured: the add-on only asks whether one is there.
-var LinuxServerGVK = schema.GroupVersionKind{Group: "edges.railgrid.ai", Version: "v1alpha1", Kind: "LinuxServer"}
+// LinuxServerGVK and MacOSServerGVK are the edges kinds a harness runs on.
+// They are read unstructured: the add-on only asks whether one is there and
+// what its agent reports.
+var (
+	LinuxServerGVK = schema.GroupVersionKind{Group: "edges.railgrid.ai", Version: "v1alpha1", Kind: "LinuxServer"}
+	MacOSServerGVK = schema.GroupVersionKind{Group: "edges.railgrid.ai", Version: "v1alpha1", Kind: "MacOSServer"}
+)
+
+// harnessEdges are the edges kinds a harness runs on, by kind, with their
+// resources.
+var harnessEdges = map[string]struct {
+	gvk      schema.GroupVersionKind
+	resource string
+}{
+	LinuxServerGVK.Kind: {LinuxServerGVK, "linuxservers"},
+	MacOSServerGVK.Kind: {MacOSServerGVK, "macosservers"},
+}
 
 var (
 	modelsResource          = aiv1alpha1.SchemeGroupVersion.WithResource("models").GroupResource()
@@ -85,6 +99,8 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	r.Manager = mgr
 	linuxServer := &unstructured.Unstructured{}
 	linuxServer.SetGroupVersionKind(LinuxServerGVK)
+	macOSServer := &unstructured.Unstructured{}
+	macOSServer.SetGroupVersionKind(MacOSServerGVK)
 	ownerOf := mchandler.EnqueueRequestsFromMapFunc(workloadidentity.OwnerOf(agentsv1alpha1.SchemeGroupVersion.WithKind("Agent")))
 	return mcbuilder.ControllerManagedBy(mgr).
 		Named("agents-agent").
@@ -96,8 +112,12 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		Watches(&aiv1alpha1.Skill{}, shared.AgentsNaming(skills)).
 		Watches(&agentsv1alpha1.Channel{}, shared.AgentsNaming(channels)).
 		Watches(linuxServer, shared.AgentsNaming(edges)).
+		Watches(macOSServer, shared.AgentsNaming(edges)).
 		// Another Agent taking or releasing a Channel moves the conflict.
 		Watches(&agentsv1alpha1.Agent{}, otherAgentsOnChannels).
+		// A delegate coming, going or changing readiness moves
+		// DelegatesResolved of the Agents that name it.
+		Watches(&agentsv1alpha1.Agent{}, shared.AgentsNaming(func(s *agentsv1alpha1.AgentSpec) []string { return s.DelegateNames() })).
 		Complete(r)
 }
 
@@ -224,6 +244,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		ready = shared.Fail(agentsv1alpha1.ReasonNotReady, "not "+strings.Join(notReady, ", "))
 	}
 	shared.SetCondition(&status.Conditions, gen, agentsv1alpha1.ConditionReady, agentsv1alpha1.ReasonReady, ready.Reason, ready.Message)
+	// Not part of Ready: an agent whose delegate is away still runs.
+	if err := setDelegatesResolved(ctx, c, &agent, status); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	result := ctrl.Result{}
 	if authorizerLags {
@@ -405,8 +429,12 @@ func backendReady(ctx context.Context, c client.Client, spec *agentsv1alpha1.Age
 	if h == nil {
 		return shared.OK("the agent runs on its Model"), nil
 	}
+	kind, ok := harnessEdges[h.EdgeRef.Kind]
+	if !ok {
+		return shared.Fail(agentsv1alpha1.ReasonNotFound, fmt.Sprintf("a harness runs on a LinuxServer or a MacOSServer, not a %s", h.EdgeRef.Kind)), nil
+	}
 	edge := &unstructured.Unstructured{}
-	edge.SetGroupVersionKind(LinuxServerGVK)
+	edge.SetGroupVersionKind(kind.gvk)
 	err := c.Get(ctx, types.NamespacedName{Name: h.EdgeRef.Name}, edge)
 	if apierrors.IsNotFound(err) {
 		return shared.Fail(agentsv1alpha1.ReasonNotFound, fmt.Sprintf("%s %q is not there", h.EdgeRef.Kind, h.EdgeRef.Name)), nil

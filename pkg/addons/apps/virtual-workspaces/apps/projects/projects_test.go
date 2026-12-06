@@ -369,7 +369,6 @@ func TestCreateProjectStream(t *testing.T) {
 func TestCreateProjectRefusals(t *testing.T) {
 	f := newFixture(t, previewTemplate("web", nil), previewTemplate("sandbox", map[string]string{platformOwnedLabel: "true"}))
 	for name, req := range map[string]map[string]any{
-		"an app idea without a template": {"prompt": "a todo app"},
 		"a platform template":            {"displayName": "x", "templateName": "sandbox"},
 		"a missing template":             {"displayName": "x", "templateName": "nope"},
 		"no name at all":                 {"repositoryMode": "none"},
@@ -798,7 +797,7 @@ func TestPromptDefersImplementation(t *testing.T) {
 
 func TestVerbs(t *testing.T) {
 	got := Verbs()
-	if want := []string{"create-project", "create-project-stream", "create-readiness", "development-templates", "import-repositories"}; !slices.Equal(got[verbs.StudiosResource], want) {
+	if want := []string{"create-project", "create-project-stream", "create-readiness", "development-templates", "import-repositories", "plan"}; !slices.Equal(got[verbs.StudiosResource], want) {
 		t.Errorf("studio verbs %v", got[verbs.StudiosResource])
 	}
 	if len(got[verbs.ProjectsResource]) != 11 {

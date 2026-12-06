@@ -9,11 +9,12 @@
 //   - files-upload is JSON with each file base64, not multipart;
 //   - files-content's PUT body is {"content","encoding"}, its preconditions
 //     still If-Match / If-None-Match;
-//   - create-project needs a templateName: prompt-only creation (`plan`,
-//     template inference) is not served;
-//   - the verbs v2 does not serve are not here: authentication, preview
-//     grants, publishing, integrations, attachments, plan, model discovery and
-//     test, spend. Model settings are the ai add-on's pages.
+//   - `plan` runs on the Studio's model (the workspace's default when the
+//     Studio names none), and the caller must hold use on it;
+//   - sharing, publishing and Railgrid Auth are sharing.ts's, which writes
+//     the grants as the person signed in; integrations are integrations.ts's.
+//     Not here: attachments, model discovery and test, spend. Model settings
+//     are the ai add-on's pages.
 
 import { isKubeNotFound, type KubeObject } from '@portal/portalkit/kube'
 import type {
@@ -31,6 +32,7 @@ import type {
   ProjectFileList,
   ProjectFileWriteResult,
   ProjectMemory,
+  ProjectPlan,
   ProjectPreviewAccess,
   ProjectPromoteResult,
   ProjectPromotionReadiness,
@@ -470,6 +472,13 @@ export const api = {
     return body?.repositories ?? []
   },
 
+  // planProject is what a project would be, planned from a request by a
+  // model (a proposed name, the recommended template, whether starter code is
+  // attached), created from nothing: the wizard's confirm step.
+  async planProject(ctx: RailgridContext | null, body: { prompt?: string; templateName?: string }): Promise<ProjectPlan> {
+    return studioVerb<ProjectPlan>(ctx, 'plan', { method: 'POST', input: body })
+  },
+
   async createProject(ctx: RailgridContext | null, body: ProjectCreateBody): Promise<Project> {
     return studioVerb<Project>(ctx, 'create-project', { method: 'POST', input: body })
   },
@@ -492,6 +501,13 @@ export const api = {
     if (state.failure) throw new Error(state.failure)
     if (!state.created) throw new Error('project creation stream ended without a project')
     return state.created
+  },
+
+  // captureAnnotation takes the picture of an annotated preview element in
+  // the Studio's browser, kept as the caller's draft image attachment: the
+  // annotation's attachmentID on the next message.
+  async captureAnnotation(ctx: RailgridContext | null, name: string, input: { pagePath: string; viewport: { width: number; height: number }; target: Record<string, unknown> }): Promise<{ id: string; filename: string; contentType: string }> {
+    return projectVerb(ctx, name, 'annotation-capture', { method: 'POST', input, timeoutMS: 60_000 })
   },
 
   async connectProjectRepository(ctx: RailgridContext | null, project: string, connectionRef: string, retry?: { retryRepositoryRef: string; projectUID: string }): Promise<Project> {

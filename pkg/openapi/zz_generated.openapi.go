@@ -37,7 +37,9 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonBindingStatus":     schema_railgrid_apis_extensions_v1alpha1_AddonBindingStatus(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonExport":            schema_railgrid_apis_extensions_v1alpha1_AddonExport(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonList":              schema_railgrid_apis_extensions_v1alpha1_AddonList(ref),
+		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonPage":              schema_railgrid_apis_extensions_v1alpha1_AddonPage(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonRequirement":       schema_railgrid_apis_extensions_v1alpha1_AddonRequirement(ref),
+		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonResourceRoute":     schema_railgrid_apis_extensions_v1alpha1_AddonResourceRoute(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonSpec":              schema_railgrid_apis_extensions_v1alpha1_AddonSpec(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonUI":                schema_railgrid_apis_extensions_v1alpha1_AddonUI(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.Request":                schema_railgrid_apis_extensions_v1alpha1_Request(ref),
@@ -358,6 +360,36 @@ func schema_railgrid_apis_extensions_v1alpha1_AddonList(ref common.ReferenceCall
 	}
 }
 
+func schema_railgrid_apis_extensions_v1alpha1_AddonPage(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddonPage is one section of an add-on's pages, as the portal's navigation names it.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"displayName": {
+						SchemaProps: spec.SchemaProps{
+							Description: "DisplayName is the section's name in the navigation.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"path": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Path is the section's page below the add-on's own: \"models\". Every page whose path starts with it belongs to the section.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"displayName", "path"},
+			},
+		},
+	}
+}
+
 func schema_railgrid_apis_extensions_v1alpha1_AddonRequirement(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -375,6 +407,35 @@ func schema_railgrid_apis_extensions_v1alpha1_AddonRequirement(ref common.Refere
 					},
 				},
 				Required: []string{"name"},
+			},
+		},
+	}
+}
+
+func schema_railgrid_apis_extensions_v1alpha1_AddonResourceRoute(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddonResourceRoute is the page of one cluster-scoped resource of the export, in the UI's Group and Version.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"resource": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Resource is the resource's plural name, as in its URL.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"pathTemplate": {
+						SchemaProps: spec.SchemaProps{
+							Description: "PathTemplate is the page below the add-on's own, with {name} standing for the object's name: \"agents/{name}/config\". Unset, it is \"<resource>/{name}\".",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"resource"},
 			},
 		},
 	}
@@ -481,10 +542,54 @@ func schema_railgrid_apis_extensions_v1alpha1_AddonUI(ref common.ReferenceCallba
 							Format:      "",
 						},
 					},
+					"resourceRoutes": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"resource",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "ResourceRoutes say which of the add-on's pages shows one object of a resource, so the portal can link an object an assistant names in a reply (a resource citation) to the page that shows it.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref("github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonResourceRoute"),
+									},
+								},
+							},
+						},
+					},
+					"pages": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"path",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Pages are the add-on's sections: the pages a person goes to by name (its models, its repositories). The portal's navigation lists them below the add-on, in this order. Unset, the navigation shows the add-on alone, which opens its first page.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref("github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonPage"),
+									},
+								},
+							},
+						},
+					},
 				},
 				Required: []string{"group", "version"},
 			},
 		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonPage", "github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonResourceRoute"},
 	}
 }
 

@@ -67,6 +67,7 @@ func main() {
 	cmd.Flags().StringSliceVar(&opts.CoreAddons, "core-addons", nil, "Names of the core add-ons (comma-separated or repeated): add-ons the platform runs once for every organization. The hub creates a workspace for each at root:railgrid:system:addons:<name> and offers it in every workspace's catalog once the add-on's own init has published its API there")
 	cmd.Flags().BoolVar(&opts.DevMode, "dev-mode", false, "Enable dev mode (skip TLS verification for OIDC)")
 	cmd.Flags().StringSliceVar(&opts.StaticAuthTokens, "static-auth-token", nil, "Static bearer tokens for access (can be specified multiple times)")
+	cmd.Flags().StringSliceVar(&opts.ManagementUsers, "management-users", nil, "Platform managers (comma-separated or repeated): the only callers admitted to the management virtual workspace (/services/management). An entry names one person by their User's name, email or kcp identity (User.spec.rbacIdentity, e.g. railgrid:<email>, or railgrid:static:<uid> for a static token), compared case-insensitively. Empty (default): nobody is a manager.")
 	cmd.Flags().StringSliceVar(&opts.TrustedProxyCIDRs, "trusted-proxy-cidrs", nil, "CIDRs of the reverse proxies requests reach the hub through (comma-separated or repeated): kcp or its front-proxy, and whatever fronts that. Only a connection from inside these ranges has its X-Forwarded-For believed when the hub keys its pre-auth rate limits on the client address; unset, every client is throttled as kcp's one address. Loopback is trusted automatically with --embedded-kcp. Never include ranges clients connect from.")
 
 	cmd.Flags().Int32Var(&opts.DefaultOrgsPerUser, "default-orgs-per-user", opts.DefaultOrgsPerUser,
@@ -86,6 +87,9 @@ func main() {
 	cmd.Flags().StringVar(&opts.KCPBatteriesInclude, "kcp-batteries-include", opts.KCPBatteriesInclude, "Comma-separated list of kcp batteries to include")
 	cmd.Flags().StringVar(&opts.KCPTLSCertFile, "kcp-tls-cert-file", "", "TLS certificate file for embedded kcp API server")
 	cmd.Flags().StringVar(&opts.KCPTLSKeyFile, "kcp-tls-key-file", "", "TLS key file for embedded kcp API server")
+	cmd.Flags().StringVar(&opts.KCPAdminKubeconfigSecret, "kcp-admin-kubeconfig-secret", "", "Secret, [<namespace>/]<name>, of the cluster the hub runs in as a pod that embedded kcp's admin kubeconfig is written to on every start, under the key \"kubeconfig\" (the namespace defaults to the pod's own). The Secret must exist and the pod's service account needs get and update on it. Needs --kcp-admin-kubeconfig-server")
+	cmd.Flags().StringVar(&opts.KCPAdminKubeconfigServer, "kcp-admin-kubeconfig-server", "", "Server the kubeconfig in --kcp-admin-kubeconfig-secret names: the https URL other pods reach embedded kcp at, e.g. https://<service>.<namespace>.svc:6443")
+	cmd.Flags().StringVar(&opts.KCPAdminKubeconfigCAFile, "kcp-admin-kubeconfig-ca-file", "", "PEM CA bundle the kubeconfig in --kcp-admin-kubeconfig-secret trusts: the CA that signed --kcp-tls-cert-file (default: what kcp's own admin kubeconfig trusts, its serving certificate)")
 
 	cmd.AddCommand(&cobra.Command{
 		Use:   "mappings",

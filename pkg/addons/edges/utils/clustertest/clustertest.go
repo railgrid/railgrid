@@ -65,7 +65,7 @@ func New(name string, reviews Reviews, objects ...client.Object) *Workspace {
 	c := fake.NewClientBuilder().
 		WithScheme(edgescheme.NewScheme()).
 		WithObjects(objects...).
-		WithStatusSubresource(&edgesv1alpha1.LinuxServer{}, &edgesv1alpha1.KubernetesCluster{}).
+		WithStatusSubresource(&edgesv1alpha1.LinuxServer{}, &edgesv1alpha1.MacOSServer{}, &edgesv1alpha1.KubernetesCluster{}).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, object client.Object, opts ...client.CreateOption) error {
 				switch review := object.(type) {

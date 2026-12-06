@@ -6,10 +6,11 @@
 -->
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
-import { ArrowLeft, ArrowRight, Boxes, Loader2, PartyPopper, Server } from 'lucide-vue-next'
+import { ArrowLeft, ArrowRight, Boxes, Laptop, Loader2, PartyPopper, Server } from 'lucide-vue-next'
 import CreateGuidance from '@portal/portalkit/CreateGuidance.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
-import { createEdge, getEdge } from './api'
+import { watchChanges } from '@portal/portalkit/watch'
+import { createEdge, edgeWatch, getEdge } from './api'
 import { MASKED, agentCommand, agentCredential } from './config'
 import Snippet from './Snippet.vue'
 import { KINDS, type EdgeKind, type EdgesContext } from './types'
@@ -31,12 +32,14 @@ const elapsed = ref(0)
 
 let poll: ReturnType<typeof setInterval> | undefined
 let clock: ReturnType<typeof setInterval> | undefined
+let stopWatch: (() => void) | undefined
 let active = true
 
 function stop() {
   clearInterval(poll)
   clearInterval(clock)
-  poll = clock = undefined
+  stopWatch?.()
+  poll = clock = stopWatch = undefined
 }
 onUnmounted(() => {
   active = false
@@ -97,29 +100,41 @@ function watchEdge() {
       tokenError.value = 'The edge has no agent credential yet. The add-on may be busy or down; this page keeps trying.'
     }
   }, 1000)
+  // The credential is a verb's answer, not an object: asked for until issued.
   poll = setInterval(async () => {
-    if (!active || step.value !== 2) return
+    if (!active || step.value !== 2 || credential.value) return
     try {
-      if (!credential.value) {
-        const issued = await agentCredential(props.ctx, KINDS[edgeKind].resource, edgeName)
-        if (!active || step.value !== 2) return
-        if (issued) {
-          credential.value = issued
-          tokenError.value = ''
-        }
-      }
-      const edge = await getEdge(props.ctx, edgeKind, edgeName)
-      if (!active || step.value !== 2 || !edge) return
-      if (edge.connected) {
-        agentVersion.value = edge.agentVersion
-        stop()
-        credential.value = ''
-        step.value = 3
+      const issued = await agentCredential(props.ctx, KINDS[edgeKind].resource, edgeName)
+      if (!active || step.value !== 2) return
+      if (issued) {
+        credential.value = issued
+        tokenError.value = ''
+        clearInterval(poll)
+        poll = undefined
       }
     } catch {
       // Passing; the next poll asks again.
     }
   }, 2500)
+  // The agent connecting is the edge's status: it arrives by watch.
+  const source = edgeWatch(props.ctx, edgeKind, edgeName)
+  stopWatch = watchChanges(source.fetch, source.targets, () => void checkConnected(edgeKind, edgeName), { debounceMs: 100 })
+  void checkConnected(edgeKind, edgeName)
+}
+
+async function checkConnected(edgeKind: EdgeKind, edgeName: string) {
+  try {
+    const edge = await getEdge(props.ctx, edgeKind, edgeName)
+    if (!active || step.value !== 2 || !edge) return
+    if (edge.connected) {
+      agentVersion.value = edge.agentVersion
+      stop()
+      credential.value = ''
+      step.value = 3
+    }
+  } catch {
+    // Passing; the next change asks again.
+  }
 }
 
 function leave(event: 'cancel' | 'created') {
@@ -142,7 +157,7 @@ function duration(seconds: number) {
     </button>
     <header class="k-create-header">
       <h1 class="k-create-title">Connect an edge</h1>
-      <p class="k-create-description">A Kubernetes cluster or a Linux host that you want to manage from this workspace.</p>
+      <p class="k-create-description">A Kubernetes cluster, a Linux host or a Mac that you want to manage from this workspace.</p>
     </header>
 
     <ol class="wiz-steps k-wizard-steps" aria-label="Edge connection progress">
@@ -183,13 +198,19 @@ function duration(seconds: number) {
               <input id="edge-type-server" v-model="kind" class="type-radio" name="edge-type" type="radio" value="server" :disabled="saving" />
               <Server :size="15" aria-hidden="true" /> <span><b>Linux</b><small>Bare-metal or VM, reached over SSH</small></span>
             </label>
+            <label class="type" :class="{ sel: kind === 'mac' }" for="edge-type-mac">
+              <input id="edge-type-mac" v-model="kind" class="type-radio" name="edge-type" type="radio" value="mac" :disabled="saving" />
+              <Laptop :size="15" aria-hidden="true" /> <span><b>macOS</b><small>A Mac running coding harnesses</small></span>
+            </label>
           </fieldset>
         </div>
         <CreateGuidance
           title="Before you create"
           :description="kind === 'kubernetes'
             ? 'You will need access to the cluster, and a place in or next to it to run the Railgrid agent.'
-            : 'You will need access to this host to run the Railgrid agent on it.'"
+            : kind === 'mac'
+              ? 'You will need a terminal on this Mac, as the user whose Claude Code or Codex it should offer. A shell in the browser also needs Remote Login on.'
+              : 'You will need access to this host to run the Railgrid agent on it.'"
         />
       </div>
       <div class="k-create-actions">
@@ -207,6 +228,10 @@ function duration(seconds: number) {
       <div class="wiz-card">
         <h3 id="edge-wizard-step-heading" tabindex="-1">Install the agent on your {{ KINDS[kind].target }}</h3>
         <p class="muted">Run the command below on the target. This updates automatically when <b>{{ trimmed }}</b> connects.</p>
+        <p v-if="kind === 'mac'" class="muted">
+          On a Mac, run it in a terminal as yourself, not with sudo, with the darwin build of <code>railgrid-agent</code>: its
+          coding harnesses run as the user the agent runs as. It keeps running while the terminal is open.
+        </p>
 
         <InlineNotification v-if="tokenError" tone="warning" announce="assertive" :message="tokenError" />
         <div v-else-if="!credential" class="muted row"><Loader2 :size="14" class="k-spin" aria-hidden="true" /> Preparing the agent credential…</div>

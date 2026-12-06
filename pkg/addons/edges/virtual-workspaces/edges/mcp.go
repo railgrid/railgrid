@@ -104,7 +104,7 @@ func (p *Server) serveMCP(w http.ResponseWriter, r *http.Request, cluster string
 // mcpInstructions seeds a client with what this endpoint is.
 func mcpInstructions(targets []string) string {
 	var b strings.Builder
-	b.WriteString("This is the edges add-on of one railgrid workspace: the Kubernetes clusters and Linux servers connected to it through their agents. " +
+	b.WriteString("This is the edges add-on of one railgrid workspace: the Kubernetes clusters, Linux servers and Macs connected to it through their agents. " +
 		"list_edges shows them, with whether each is connected; get_edge_status reads one. ")
 	switch len(targets) {
 	case 0:
@@ -199,6 +199,14 @@ func (v *workspaceView) list(ctx context.Context, kind edgesv1alpha1.Connectable
 		for i := range list.Items {
 			out = append(out, &list.Items[i])
 		}
+	case macOSServerResource:
+		list := &edgesv1alpha1.MacOSServerList{}
+		if err := v.reader.List(ctx, list); err != nil {
+			return nil, err
+		}
+		for i := range list.Items {
+			out = append(out, &list.Items[i])
+		}
 	default:
 		return nil, fmt.Errorf("%s is not an edge kind", kind.GVR.Resource)
 	}
@@ -213,7 +221,7 @@ func (v *workspaceView) registerListEdges(srv *mcp.Server) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_edges",
 		Title:       "List edges",
-		Description: "List the Kubernetes cluster and Linux server edges of this workspace that you may see, with whether each one's agent is connected.",
+		Description: "List the Kubernetes cluster, Linux server and Mac edges of this workspace that you may see, with whether each one's agent is connected.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, listEdgesOutput, error) {
 		edges, err := v.edges(ctx)
@@ -239,7 +247,7 @@ func (v *workspaceView) registerEdgeStatus(srv *mcp.Server) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_edge_status",
 		Title:       "Get edge status",
-		Description: "Read the connection state, agent version and last heartbeat of one edge by name. A name shared by a Kubernetes cluster and a Linux server returns both.",
+		Description: "Read the connection state, agent version and last heartbeat of one edge by name. A name shared by edges of different kinds returns each.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in edgeStatusInput) (*mcp.CallToolResult, edgeStatusOutput, error) {
 		if in.Name == "" {

@@ -2,7 +2,8 @@
 import { createResourcePageReader } from '@portal/portalkit/refresh'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { CornerDownRight, ExternalLink } from 'lucide-vue-next'
-import { api } from '../api'
+import { api, watchSource } from '../api'
+import { createWatchedRefreshTimer } from '@portal/portalkit/watchRefresh'
 import type { ErrorResponse, PackageRow } from '../types'
 import ResourceTable from '@portal/portalkit/ResourceTable.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
@@ -11,7 +12,6 @@ import { isCompleteFirstCursorPage, type ResourceTableChange } from '@portal/por
 import {
   FAST_REFRESH_MS,
   STABLE_REFRESH_MS,
-  createAdaptiveRefreshTimer,
   createLatestRefreshController,
   type LatestRefreshController,
   type ResourceRefreshMode,
@@ -90,11 +90,11 @@ const rows = computed<Array<Record<string, unknown>>>(() => {
 let refresh!: LatestRefreshController
 let forcePackageFullRead = false
 const refreshMode = ref<ResourceRefreshMode>('foreground')
-const poller = createAdaptiveRefreshTimer(() => load('background'), () => {
+const poller = createWatchedRefreshTimer(() => load('background'), () => {
   if (!loaded.value || error.value) return FAST_REFRESH_MS
   const pending = rows.value.some(row => row.status === 'pending' || row.status === 'Deleting')
   return pending ? FAST_REFRESH_MS : STABLE_REFRESH_MS
-})
+}, () => watchSource(['Package']), { failed: () => !!error.value })
 
 function errMessage(e: unknown): string {
   const err = e as ErrorResponse

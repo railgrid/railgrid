@@ -1,10 +1,26 @@
-// The edges API, as the page reaches it: the KubernetesCluster and
-// LinuxServer objects of the workspace, in kcp, through the console's fetch.
+// The edges API, as the page reaches it: the KubernetesCluster, LinuxServer
+// and MacOSServer objects of the workspace, in kcp, through the console's fetch.
 // kcp authorizes every call as the signed-in user.
 
+import type { WatchTarget } from '@portal/portalkit/watch'
 import { KINDS, edgeFrom, type Edge, type EdgeKind, type EdgeObject, type EdgesContext } from './types'
 
 const API = 'apis/edges.railgrid.ai/v1alpha1'
+
+// edgeWatch is what to watch to know when listEdges (no kind) or getEdge
+// (kind and name) would read something new: the same collections, by watch
+// (@portal/portalkit/watch).
+export function edgeWatch(ctx: EdgesContext, kind?: EdgeKind, name?: string): { fetch: EdgesContext['fetch']; targets: WatchTarget[] } {
+  const kinds = kind ? [kind] : (Object.keys(KINDS) as EdgeKind[])
+  return {
+    fetch: ctx.fetch,
+    targets: kinds.map(each => ({
+      cluster: ctx.cluster,
+      ref: { group: 'edges.railgrid.ai', version: 'v1alpha1', resource: KINDS[each].resource },
+      ...(name ? { fieldSelector: `metadata.name=${name}` } : {}),
+    })),
+  }
+}
 
 export class APIError extends Error {
   constructor(message: string, readonly status: number, readonly reason: string) {
@@ -39,7 +55,7 @@ async function listKind(ctx: EdgesContext, kind: EdgeKind): Promise<Edge[]> {
   return (list.items ?? []).map(object => edgeFrom(kind, object))
 }
 
-// listEdges is every edge of the workspace, of both kinds, by name.
+// listEdges is every edge of the workspace, of every kind, by name.
 export async function listEdges(ctx: EdgesContext): Promise<Edge[]> {
   const lists = await Promise.all((Object.keys(KINDS) as EdgeKind[]).map(kind => listKind(ctx, kind)))
   return lists.flat().sort((a, b) => a.name.localeCompare(b.name) || a.kind.localeCompare(b.kind))

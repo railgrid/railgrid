@@ -21,8 +21,8 @@ import { useRead } from '../useRead'
 
 const emit = defineEmits<{ navigate: [subPath: string] }>()
 
-const providers = useRead(() => api.listProviders(), list => list.some(p => p.ready === undefined))
-const models = useRead(() => api.listModels())
+const providers = useRead(() => api.listProviders(), list => list.some(p => p.ready === undefined), ['modelproviders'])
+const models = useRead(() => api.listModels(), undefined, ['models'])
 const deleting = ref<string | null>(null)
 const actionError = ref<string | null>(null)
 

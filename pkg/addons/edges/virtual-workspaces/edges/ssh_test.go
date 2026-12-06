@@ -28,6 +28,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
 	utilssh "github.com/railgrid/railgrid/pkg/addons/edges/utils/ssh"
@@ -101,22 +103,42 @@ func TestApplyReportedSSHHostKeyIsWriteOnce(t *testing.T) {
 }
 
 func TestSSHHostKeyForPrefersSpecPin(t *testing.T) {
-	edge := &edgesv1alpha1.LinuxServer{}
-	edge.Status.SSHHostKey = "ssh-ed25519 AAAAstatus"
+	for _, resource := range []string{linuxServerResource, macOSServerResource} {
+		t.Run(resource, func(t *testing.T) {
+			edge, _ := edgesv1alpha1.NewServer(resource)
+			spec, status := edge.ServerSpec(), edge.ServerStatus()
+			status.SSHHostKey = "ssh-ed25519 AAAAstatus"
 
-	key, policy := sshHostKeyFor(edge)
-	if key != "ssh-ed25519 AAAAstatus" || policy != edgesv1alpha1.SSHHostKeyPolicyStrict {
-		t.Fatalf("status key / default policy = %q / %q", key, policy)
-	}
+			key, policy := sshHostKeyFor(spec, status)
+			if key != "ssh-ed25519 AAAAstatus" || policy != edgesv1alpha1.SSHHostKeyPolicyStrict {
+				t.Fatalf("status key / default policy = %q / %q", key, policy)
+			}
 
-	edge.Spec.SSHHostKey = " ssh-ed25519 AAAApinned \n"
-	edge.Spec.SSHHostKeyPolicy = edgesv1alpha1.SSHHostKeyPolicyTOFU
-	key, policy = sshHostKeyFor(edge)
-	if key != "ssh-ed25519 AAAApinned" {
-		t.Fatalf("spec pin did not win over status: %q", key)
+			spec.SSHHostKey = " ssh-ed25519 AAAApinned \n"
+			spec.SSHHostKeyPolicy = edgesv1alpha1.SSHHostKeyPolicyTOFU
+			key, policy = sshHostKeyFor(spec, status)
+			if key != "ssh-ed25519 AAAApinned" {
+				t.Fatalf("spec pin did not win over status: %q", key)
+			}
+			if policy != edgesv1alpha1.SSHHostKeyPolicyTOFU {
+				t.Fatalf("policy = %q, want tofu", policy)
+			}
+		})
 	}
-	if policy != edgesv1alpha1.SSHHostKeyPolicyTOFU {
-		t.Fatalf("policy = %q, want tofu", policy)
+}
+
+// The views a MacOSServer gives of itself are the object: what is written
+// through them is in the object.
+func TestMacOSServerViewsAreTheObject(t *testing.T) {
+	mac := &edgesv1alpha1.MacOSServer{}
+	mac.ServerSpec().SSHPort = 2022
+	mac.ServerStatus().SSHHostKey = "ssh-ed25519 AAAAmac"
+	mac.ServerStatus().Harnesses = []edgesv1alpha1.HarnessStatus{{Name: edgesv1alpha1.HarnessClaude, Ready: true}}
+	if mac.Spec.SSHPort != 2022 || mac.Status.SSHHostKey != "ssh-ed25519 AAAAmac" || len(mac.Status.Harnesses) != 1 {
+		t.Fatalf("writes through the views did not reach the object: %+v", mac)
+	}
+	if got := sshCredentialsSecretName(macOSServerResource, "box"); got == sshCredentialsSecretName(linuxServerResource, "box") {
+		t.Fatalf("a Mac and a Linux server of one name share the SSH credentials Secret %q", got)
 	}
 }
 
@@ -276,4 +298,49 @@ func testHostKey(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return strings.TrimSpace(string(gossh.MarshalAuthorizedKey(key)))
+}
+
+// A Mac's agent hands its SSH credentials over like a Linux server's: they go
+// into a Secret of the Mac's own, which does not collide with a Linux server
+// of the same name, and onto the MacOSServer's status with the host key.
+func TestSSHCredentialsOnAMac(t *testing.T) {
+	hostKey := testHostKey(t)
+	tenant := newFakeTenant(edgeObject(linuxServerResource, "LinuxServer", "box"), edgeObject(macOSServerResource, "MacOSServer", "box"))
+	s := testServer(tenant)
+	body := `{"username":"me","password":"pw","hostKey":"` + hostKey + `"}`
+	r := httptest.NewRequest(http.MethodPost, verbPath(macOSServerResource, "box", VerbSSHCredentials, ""), strings.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+testUser)
+	r.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, r)
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("ssh-credentials on a Mac = %d %s", rr.Code, rr.Body.String())
+	}
+
+	mac := &edgesv1alpha1.MacOSServer{}
+	if err := tenant.Client.Get(t.Context(), client.ObjectKey{Name: "box"}, mac); err != nil {
+		t.Fatal(err)
+	}
+	if mac.Status.SSHHostKey != hostKey || mac.Status.SSHCredentials == nil || mac.Status.SSHCredentials.Username != "me" {
+		t.Fatalf("the Mac's status after ssh-credentials: %+v", mac.Status)
+	}
+	ref := mac.Status.SSHCredentials.PasswordSecretRef
+	if ref == nil || ref.Name != sshCredentialsSecretName(macOSServerResource, "box") {
+		t.Fatalf("the Mac's password is in %+v", ref)
+	}
+	linux := &edgesv1alpha1.LinuxServer{}
+	if err := tenant.Client.Get(t.Context(), client.ObjectKey{Name: "box"}, linux); err != nil {
+		t.Fatal(err)
+	}
+	if linux.Status.SSHCredentials != nil || linux.Status.SSHHostKey != "" {
+		t.Fatalf("the Linux server of the same name was written: %+v", linux.Status)
+	}
+
+	creds, err := s.sshCredentialsFor(t.Context(), macOSServerResource, testCluster, "box", testUser, klog.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if creds.Username != "me" || creds.Password != "pw" || creds.HostKey != hostKey || creds.HostKeyPolicy != edgesv1alpha1.SSHHostKeyPolicyStrict {
+		t.Fatalf("an SSH session to the Mac would use %+v", creds)
+	}
 }

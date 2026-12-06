@@ -67,6 +67,18 @@ Ready bindings, so it reviews callers of its own workspace directly
    or `INFRASTRUCTURE_SKIP_SEED_TEMPLATES=true` to skip), brings the `Addon` to
    `assets/addon.yaml`, and creates the ServiceAccount the server runs as.
 
+   Run as a Kubernetes Job, `init` cannot leave a file for the server:
+   `--write-kubeconfig-secret [<namespace>/]<name>` writes the same kubeconfig
+   to a Secret of the cluster the Job runs in, under the key `kubeconfig`, for
+   the server's Deployment to mount (`RAILGRID_PROVIDER_KUBECONFIG`). The
+   namespace defaults to the pod's own. `init` writes it with the pod's service
+   account, which needs `get`, `create` and `update` on Secrets in that
+   namespace; it still installs with `RAILGRID_PROVIDER_KUBECONFIG`, kcp's
+   admin. A Secret that exists keeps its labels, annotations, owner references
+   and other keys. Both flags may be given. The kubeconfig carries the server
+   address of the kubeconfig `init` ran with, so that address must be one the
+   server's pod reaches too.
+
 3. Run the server: `make run-infrastructure`, with
    `INFRASTRUCTURE_KRO_KUBECONFIG=<kubeconfig>` for a kro runtime cluster.
 
@@ -85,8 +97,9 @@ localhost:10443, so an Instance's app answers on
 ## Verbs
 
 Every verb is a kcp custom subresource on `instances`, forwarded to the
-server: `env`, `exec`, `image-pull-credential`, `log`, `process`, `proxy`,
-`restart`, `runtime-status`, `sync`, `workspace`, addressed as
+server: `access`, `actions-credential`, `env`, `exec`, `image-pull-credential`,
+`log`, `process`, `proxy`, `restart`, `runtime-status`, `sync`, `workspace`,
+addressed as
 
 ```
 /clusters/<cluster>/apis/infrastructure.railgrid.ai/v1alpha1/instances/<name>/<verb>[/<tail>][?component=<c>]
@@ -98,7 +111,20 @@ Instance as the add-on, resolves the verb against its Template's contract, and
 forwards it to the runtime cluster with the runtime's credential. Nothing that
 names the caller reaches the runtime. `image-pull-credential` also needs
 `update` on the Instance; it writes the Secret under the add-on's owner label.
-Without a runtime cluster every verb answers 503.
+`actions-credential` needs `update` too. It takes the short-lived token the
+Instance's application calls its actions with, `{token, expiresAt}` (at most
+16 KiB, printable ASCII, expiring in the future), and keeps it as the Secret
+`<instance>-actions-credential` in the Instance's runtime namespace; `{}`
+deletes it, and so does deleting the Instance. The development overlay mounts
+that Secret, optional and whole (no `subPath`), at
+`/var/run/secrets/railgrid/actions/token`, which `RAILGRID_ACTIONS_TOKEN_FILE`
+names, in the app container only: a new token replaces the Secret in one write
+and the kubelet swaps the file in place within its sync period (about a
+minute), so the app reads it without a restart. The token is never logged,
+answered, or quoted in an error. Production workloads get no token.
+`access` answers a URL that opens the app: its own when it is public, a
+one-use sign-in when it is private (see "Private apps"). Without a runtime
+cluster every verb answers 503.
 
 `virtual-workspaces/infrastructure/infrastructure.go` holds the table;
 `verbs_test.go` keeps it equal to the export.
@@ -121,8 +147,112 @@ as the caller, with the bearer kcp forwarded.
 | `RAILGRID_INFRASTRUCTURE_TLS_CERT_FILE`, `RAILGRID_INFRASTRUCTURE_TLS_KEY_FILE` | serve TLS instead of plain HTTP |
 | `RAILGRID_METRICS_LISTEN` | Prometheus listener |
 | `RAILGRID_APP_BASE_DOMAIN`, `RAILGRID_GATEWAY_NAME`, `RAILGRID_GATEWAY_NAMESPACE`, `RAILGRID_APP_PUBLIC_PORT` | exposing an Instance's app through the runtime's Gateway |
+| `RAILGRID_ACCESS_HUB_PUBLIC_URL` | the hub's public origin (kcp's address), where a private app's gate sends a browser to sign in; unset (and no `RAILGRID_ACCESS_HUB_URL`), no Instance can be private |
+| `RAILGRID_ACCESS_HUB_URL` | the hub's origin as the gate reaches it from the runtime cluster, when that is another; defaults to the public one |
+| `RAILGRID_ACCESS_HUB_INSECURE` | `true`: the gate does not verify the hub's certificate (a self-signed dev hub only) |
+| `RAILGRID_ACCESS_PROXY_IMAGE` | the gate's image (`ghcr.io/railgrid/railgrid-access-proxy:latest`; pin a digest) |
 | `RAILGRID_TENANT_NETWORK_POLICY_ENABLED` and its companions | ingress isolation of each tenant's runtime namespace |
 | `RAILGRID_CODING_SANDBOX_ENABLED`, `RAILGRID_DEV_IMAGE_UNIVERSAL`, `RAILGRID_DEV_AGENT_IMAGE` | the universal coding sandbox Template (off by default; images pinned by digest) |
+
+## Private apps
+
+An Instance whose Template has the `access` input is served behind the
+platform's access gate (`railgrid-access-proxy`, the v1 image, unchanged): the
+HTTPRoute always points at it, and with `access: private` it lets in only a
+browser it has signed in. It speaks v1's protocol; what changed is the hub
+side, which lives in the hub's authentication virtual workspace
+(`pkg/virtual-workspaces/authentication/apps.go`), and who may see an app,
+which is kcp RBAC and nothing else.
+
+1. A browser without a gate session is sent to
+   `<hub>/auth/apps/authorize` with the Instance
+   (cluster, `infrastructure.railgrid.ai`, `instances`, name), the gate's
+   callback on the app's host and a state nonce the gate also keeps in a
+   short cookie bound to that state.
+2. The hub has no session of its own: the person's is the console's (a
+   bearer in its page). So it sends the browser to the console's
+   `/services/portal/app-access`, which signs the person in first if need be
+   (Dex or a static token, back to the same page) and then posts the request
+   with their bearer to `/services/authentication/apps/grant`.
+3. The hub reviews the bearer (TokenReview) and asks kcp, in the Instance's
+   workspace, whether that person may `get` `instances/access` of it
+   (SubjectAccessReview). Workspace members may: the hub's role for the
+   add-ons a workspace bound grants every resource the export lists. Anyone
+   else needs a binding someone in the workspace wrote. No is a 403 page that
+   says who is signed in, never another round of sign-in.
+4. Yes, and only if the callback's host is the host the Instance is served on
+   (`spec.values.expose.fqdn`), the browser is sent back to the callback with
+   a one-use code (two minutes). Any other callback, a query or fragment on
+   it, plain http, or an Instance with no app is refused: the hub never
+   redirects anywhere but an app's own callback.
+5. The gate checks the state against its cookie, spends the code
+   server-to-server at `<hub>/auth/apps/exchange`
+   (bound to the Instance and the host: a code minted for another app or host,
+   expired or replayed is 410 and the gate signs the browser in again) and
+   sets its own `__Host-railgrid-app-session` cookie for the 15 minutes the
+   hub grants, which is how long a revoked binding still lets someone in.
+
+There is no signed assertion and no key to distribute: the code is opaque and
+one-use, and the gate learns who signed in from the hub over its own
+connection. The gate holds no credential. Codes live in the hub's memory, so a
+hub with more than one replica needs them shared.
+
+A browser that is not a person's (App Studio's shared browser looking at a
+private preview, the thumbnail of a project card) cannot sign in. Its caller
+calls the `access` verb instead: kcp let it (a member, or an add-on that
+claims `instances/access`, as App Studio does), so the add-on asks the hub,
+as itself, for a one-use handoff (`/services/authentication/apps/handoff`,
+which only this add-on's workspace may call). The browser opening it holds a
+short hub cookie for that one app, which step 2 honours in place of the
+console's session; the URL is spent once and lasts a minute.
+
+`RAILGRID_ACCESS_HUB_PUBLIC_URL` is where the browser goes and
+`RAILGRID_ACCESS_HUB_URL` where the gate reaches the hub (Tilt: the console,
+and `host.docker.internal:6443` from the kind cluster). Both are origins: the
+gate appends `/auth/apps/...` itself, and kcp forwards that prefix to the
+hub, which serves it as its authentication virtual workspace's
+(`/services/authentication/auth/apps/...` is the same route). Sharing an app
+with someone outside the workspace is a binding granting `get` on
+`instances/access` for it, written by a member with their own credentials;
+the add-on writes no RBAC for it (the apps README, "Sharing, publishing and
+Railgrid Auth").
+
+### Railgrid Auth
+
+A Template that declares `railgridAuth` (application) wires the gate's
+Railgrid Auth mode: with the Instance's `railgridAuth` input on, the gate
+serves `/__railgrid/auth/login`, `/logout`, `/session` and the identity
+callback on the app's origin, keeps a hub-signed assertion in its own
+`__Host-railgrid-app-auth` cookie, and hands it to the app's `/api` as
+`X-Railgrid-App-Identity` (stripping any a browser sent). The hub side is
+`pkg/virtual-workspaces/authentication/apps_identity.go`:
+
+- `<hub>/auth/apps/identity/authorize`: the gate's redirect, with the
+  Instance, the app's identity (`app_id`, `<project uid>/<environment>`), its
+  callback and a PKCE challenge. The browser goes on to the console's page,
+  which posts it to `/services/authentication/apps/grant` with the person's
+  bearer, as for the gate's own sign-in. The hub asks kcp whether the person
+  may get the Instance's `access` subresource, and, for any environment but
+  production, the Instance itself (members only); it requires a Railgrid
+  account, `app_id` equal to the Instance's `railgridAuthAppID`, and the
+  callback on the Instance's host. It mints a one-use code (two minutes).
+- `<hub>/auth/apps/identity/exchange`: the gate redeems the code with its
+  PKCE verifier. Everything is asked again; the answer is an EdDSA JWT for
+  fifteen minutes: `iss` `<hub origin>/auth/apps/identity`, `aud` and
+  `railgrid_app_id` the app's identity, `railgrid_environment`,
+  `railgrid_instance_uid` (the UID this add-on stamps), `name` (the
+  account's display name) and an opaque `sub`, an HMAC of the account and
+  the app, so two apps cannot tell they share a person.
+- `<hub>/auth/apps/identity/jwks`: the public keys, the signing key first.
+
+The keys are the hub's, in the Secret `railgrid-hub/railgrid-app-identity-keys`
+of `root:railgrid:system:controllers`, created on first use and shared by
+every replica (rotation: `KCPIdentityKeys` in `apps_identity_kcp.go`). The
+issuer is the hub's external URL's origin, which must be what
+`RAILGRID_ACCESS_HUB_PUBLIC_URL` says: the gate and the app's SDK compare
+them exactly. The app's API pod fetches the JWKS at the issuer, so it must
+reach the hub's public address. The identity codes, like the gate's, are in
+the hub's memory.
 
 ## What it does in a workspace that binds it
 
@@ -143,8 +273,6 @@ two schema changes.
 Left in the v1 provider until there is something to run them against:
 
 - The operator mode, the `InfrastructureProvider` kind, and the Helm chart.
-- Publishing an app behind the access proxy, which needs hub endpoints v2 does
-  not have.
 - The dev agent image and the App Studio coding-sandbox flow.
 - Metering, the dashboard tile, and cross-provider callers of the verbs (the
   verbs authorize the caller only, there is no claim-based path).

@@ -55,6 +55,16 @@ const fakeClaudeScript = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"
 // its edge in kcp, finds the installed CLI on its PATH, runs a runner for it,
 // and serves that runner through the tunnel's harness route.
 func TestServerAgentRunsAndServesItsHarness(t *testing.T) {
+	serverAgentRunsAndServesItsHarness(t, agentapi.ResourceLinuxServers, "LinuxServer")
+}
+
+// A Mac's agent does the same, with its edge a MacOSServer. On a Mac, this
+// runs the runner as a darwin child of the agent, as railgrid-agent does.
+func TestMacAgentRunsAndServesItsHarness(t *testing.T) {
+	serverAgentRunsAndServesItsHarness(t, agentapi.ResourceMacOSServers, "MacOSServer")
+}
+
+func serverAgentRunsAndServesItsHarness(t *testing.T, resource, kind string) {
 	if os.Geteuid() == 0 {
 		t.Skip("a root agent runs its runners as another account")
 	}
@@ -67,7 +77,7 @@ func TestServerAgentRunsAndServesItsHarness(t *testing.T) {
 	// kcp, with the edge asking for claude only.
 	watched := make(chan struct{}, 1)
 	kcp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer edge-token" || r.URL.Path != "/clusters/c1/apis/edges.railgrid.ai/v1alpha1/linuxservers" {
+		if r.Header.Get("Authorization") != "Bearer edge-token" || r.URL.Path != "/clusters/c1/apis/edges.railgrid.ai/v1alpha1/"+resource {
 			http.Error(w, "no", http.StatusForbidden)
 			return
 		}
@@ -75,10 +85,10 @@ func TestServerAgentRunsAndServesItsHarness(t *testing.T) {
 			http.Error(w, "the agent lists more than its own edge", http.StatusBadRequest)
 			return
 		}
-		const edge = `{"apiVersion":"edges.railgrid.ai/v1alpha1","kind":"LinuxServer","metadata":{"name":"box","resourceVersion":"1"},"spec":{"harness":{"mode":"explicit","enabled":["claude"]}}}`
+		edge := `{"apiVersion":"edges.railgrid.ai/v1alpha1","kind":"` + kind + `","metadata":{"name":"box","resourceVersion":"1"},"spec":{"harness":{"mode":"explicit","enabled":["claude"]}}}`
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Query().Get("watch") != "true" {
-			_, _ = io.WriteString(w, `{"apiVersion":"edges.railgrid.ai/v1alpha1","kind":"LinuxServerList","metadata":{"resourceVersion":"1"},"items":[`+edge+`]}`)
+			_, _ = io.WriteString(w, `{"apiVersion":"edges.railgrid.ai/v1alpha1","kind":"`+kind+`List","metadata":{"resourceVersion":"1"},"items":[`+edge+`]}`)
 			return
 		}
 		select {
@@ -88,7 +98,7 @@ func TestServerAgentRunsAndServesItsHarness(t *testing.T) {
 		// A watch that starts with the list, as client-go asks for one.
 		if r.URL.Query().Get("sendInitialEvents") == "true" {
 			_, _ = io.WriteString(w, `{"type":"ADDED","object":`+edge+`}`+"\n")
-			_, _ = io.WriteString(w, `{"type":"BOOKMARK","object":{"apiVersion":"edges.railgrid.ai/v1alpha1","kind":"LinuxServer","metadata":{"resourceVersion":"1","annotations":{"k8s.io/initial-events-end":"true"}}}}`+"\n")
+			_, _ = io.WriteString(w, `{"type":"BOOKMARK","object":{"apiVersion":"edges.railgrid.ai/v1alpha1","kind":"`+kind+`","metadata":{"resourceVersion":"1","annotations":{"k8s.io/initial-events-end":"true"}}}}`+"\n")
 		}
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
@@ -98,7 +108,7 @@ func TestServerAgentRunsAndServesItsHarness(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &agent{
 		opts:       Options{StateDir: t.TempDir(), Harness: "none"},
-		credential: agentapi.Credential{Token: "edge-token", HubURL: kcp.URL, ClusterID: "c1", Resource: agentapi.ResourceLinuxServers, Name: "box"},
+		credential: agentapi.Credential{Token: "edge-token", HubURL: kcp.URL, ClusterID: "c1", Resource: resource, Name: "box"},
 		log:        klog.Background(),
 	}
 	manager := a.startHarness(ctx)

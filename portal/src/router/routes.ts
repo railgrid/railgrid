@@ -1,5 +1,13 @@
 import { ORGANIZATION_ROUTE, WORKSPACE_ROUTE } from '@/portalkit/navigation'
 import type { RouteLocationGeneric } from 'vue-router'
+import { managementSections } from '@/pages/management/managementSections'
+
+// The management sections that have a page; the rest show the placeholder.
+const managementPages: Record<string, () => Promise<unknown>> = {
+  addons: () => import('@/pages/management/ManagementAddonsPage.vue'),
+  organizations: () => import('@/pages/management/ManagementOrganizationsPage.vue'),
+  users: () => import('@/pages/management/ManagementUsersPage.vue'),
+}
 
 export const routes = [
   {
@@ -19,6 +27,13 @@ export const routes = [
     name: 'auth-callback',
     component: () => import('@/pages/AuthCallback.vue'),
     meta: { public: true },
+  },
+  {
+    // A private app's sign-in: the hub sends the browser here, where the
+    // person's session is (the guard signs them in first).
+    path: '/app-access',
+    name: 'app-access',
+    component: () => import('@/pages/AppAccessPage.vue'),
   },
   {
     path: WORKSPACE_ROUTE,
@@ -86,6 +101,22 @@ export const routes = [
     path: '/organizations/new',
     name: 'organization-create',
     component: () => import('@/pages/OrganizationCreatePage.vue'),
+  },
+  {
+    // Platform management. It has no tenant scope: its own shell replaces the
+    // workspace navigation, and the context guard admits platform managers only.
+    path: '/management',
+    component: () => import('@/pages/management/ManagementPage.vue'),
+    meta: { management: true },
+    children: [
+      { path: '', name: 'management', redirect: '/management/addons' },
+      ...managementSections.map(section => ({
+        path: section.path,
+        name: `management-${section.path}`,
+        component: managementPages[section.path] ?? (() => import('@/pages/management/ManagementPlaceholder.vue')),
+        meta: { management: true, managementSection: section },
+      })),
+    ],
   },
   {
     path: '/:pathMatch(.*)*',

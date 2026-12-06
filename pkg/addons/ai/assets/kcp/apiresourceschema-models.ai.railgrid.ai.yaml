@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261205-7f985ee35.models.ai.railgrid.ai
+  name: v261205-7f985ee35f1.models.ai.railgrid.ai
 spec:
   group: ai.railgrid.ai
   names:
@@ -123,12 +123,14 @@ spec:
             wire:
               description: |-
                 Wire is how the model is called: chat (Chat Completions, or the
-                provider's native messages API) or responses (OpenAI's Responses API).
-                Empty is the provider type's: responses for openai, chat for the rest.
-                Meaningless for a coding-harness credential.
+                provider's OpenAI-compatible endpoint), responses (OpenAI's Responses
+                API) or messages (Anthropic's native Messages API). Empty is the
+                provider type's: responses for openai, messages for anthropic, chat for
+                the rest. Meaningless for a coding-harness credential.
               enum:
               - chat
               - responses
+              - messages
               type: string
           required:
           - model

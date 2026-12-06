@@ -1,0 +1,459 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package hub is the Platform sub-reconciler for the hub: its serving
+// certificate, its Service and its workload. It owns the HubReady condition
+// and status.services.hub; the contract it implements is in the documentation
+// of package platform.
+//
+// It runs last and reads what the others resolved: the issuer in
+// status.identity, with its CA, the issuers it links users from and the
+// managed Dex's local user, and kcp's address and admin kubeconfig in
+// status.kcp. The
+// workload it writes is a function of the Platform, the Secrets it mounts and
+// the PlatformAddons that name the Platform, and of nothing else: the same
+// inputs give the same pod, and a changed one rolls it.
+//
+// # With a kcp of its own (spec.kcp.operator, spec.kcp.external)
+//
+// The hub is a Deployment of spec.hub.replicas pods. It is given kcp's admin
+// kubeconfig from the Secret status.kcp.adminKubeconfigSecretRef names and
+// talks to nothing in the hosting cluster, so its pods get no service account
+// token. kcp reaches it at resources.HubBackendURL, which is also what the
+// kcp sub-reconciler puts into kcp's proxy mappings: the hub's Service, or
+// spec.kcp.external.hubURL for a kcp outside the cluster. The serving
+// certificate, signed by the internal authority, is for the Service's names
+// and for the host of that URL.
+//
+// # With embedded kcp (spec.kcp.embedded)
+//
+// The hub process is kcp. It is a StatefulSet of ONE pod with kcp's data,
+// its etcd included, on one volume claim, data-<statefulset>-0. The claim is
+// not owned by the Platform and stays when the StatefulSet or the Platform
+// is deleted: it holds every organization, workspace and object of the
+// platform. A StatefulSet's volume claim cannot be changed, so
+// spec.kcp.embedded.storage and storageClassName are read when the
+// StatefulSet is created and a later change is reported in the condition's
+// message instead of applied.
+//
+// kcp serves on 6443 of the same Service, on every interface, with a
+// certificate of its own from the internal authority: for the Service's
+// names and for the host of spec.externalURL. It forwards the hub's paths to
+// the hub over loopback, with mappings the hub writes itself.
+//
+// kcp publishes two addresses, and they are not the same one here:
+//
+//   - The virtual workspace URL is in every APIExportEndpointSlice, which is
+//     where an add-on's server finds its API. Add-ons are pods of this
+//     cluster and trust the internal authority, so it is
+//     status.kcp.internalURL, the Service. The public address would send
+//     them out through the gateway to a certificate they do not trust.
+//   - The shard's external URL is what kcp writes into Workspace objects as
+//     the address of a workspace, which is what a person's kubectl follows.
+//     It is spec.externalURL.
+//
+// kcp keeps its admin kubeconfig on the pod's volume, naming an address of
+// the pod and trusting kcp's serving certificate itself, with a token kcp
+// makes anew on every start. The hub publishes it instead
+// (--kcp-admin-kubeconfig-secret): on every start it writes the kubeconfig,
+// with status.kcp.internalURL as its server and the internal authority as
+// its CA, into the Secret the kcp sub-reconciler created empty. That is the
+// one thing the hub does in the hosting cluster, so its pod runs as a
+// ServiceAccount of its own that may get and update that one Secret. The
+// hub is not Ready before the Secret holds a kubeconfig for that address.
+//
+// # Platform managers
+//
+// The hub admits to its management API the users --management-users names:
+// spec.hub.managementUsers. When the spec names none and the managed Dex has
+// its local user (status.identity.localUserEmail), that user is the one
+// manager, so that a Platform installed with nothing but defaults has
+// somebody who can manage it. Configuring a connector takes that user away,
+// and with it the default: the spec then names the managers.
+//
+// # Core add-ons
+//
+// The hub keeps a kcp workspace for every add-on it is told about
+// (--core-addons), and an add-on's init needs that workspace. The names are
+// those of the PlatformAddons whose spec.platformRef is this Platform, so
+// creating or deleting one restarts the hub.
+//
+// # What it does not do
+//
+// It creates no route: the platform's public address is kcp's, and the kcp
+// sub-reconciler publishes that, with embedded kcp on this package's Service
+// (status.services.frontProxy). It does not move a Platform from one
+// spec.kcp mode to another either: the kcp sub-reconciler refuses that
+// before this one runs, so the workload of the other kind is never there.
+package hub
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"net/url"
+	"sort"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/clientcmd"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/operator/platform"
+	"github.com/railgrid/railgrid/pkg/operator/resources"
+)
+
+// Reasons of the HubReady condition when it is not True.
+const (
+	// ReasonKCPKubeconfigNotFound: the Secret status.kcp names has no
+	// kubeconfig under its key, so a hub with a kcp of its own cannot be
+	// started.
+	ReasonKCPKubeconfigNotFound = "KCPKubeconfigNotFound"
+
+	// ReasonIdentityCANotFound: the Secret status.identity names has no CA
+	// bundle under its key.
+	ReasonIdentityCANotFound = "IdentityCANotFound"
+
+	// ReasonHubNotAvailable: the hub's workload is not rolled out, or its
+	// pods do not answer their readiness probe yet.
+	ReasonHubNotAvailable = "HubNotAvailable"
+
+	// ReasonAdminKubeconfigNotPublished: the hub runs embedded kcp and has
+	// not written kcp's admin kubeconfig into its Secret.
+	ReasonAdminKubeconfigNotPublished = "AdminKubeconfigNotPublished"
+)
+
+// reconciler is the hub sub-reconciler.
+type reconciler struct {
+	deps platform.Dependencies
+}
+
+// New returns the hub sub-reconciler.
+func New(deps platform.Dependencies) platform.SubReconciler {
+	return &reconciler{deps: deps}
+}
+
+// Setup has a PlatformAddon reconcile the Platform it names: the hub's
+// --core-addons is the list of them. Only a PlatformAddon that appears,
+// goes, or has its spec changed matters; its status does not.
+func (r *reconciler) Setup(mgr ctrl.Manager, b *builder.Builder) error {
+	b.Watches(&operatorv1alpha1.PlatformAddon{},
+		handler.EnqueueRequestsFromMapFunc(platformOfAddon),
+		builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+	return nil
+}
+
+// platformOfAddon maps a PlatformAddon to the Platform it runs for.
+func platformOfAddon(_ context.Context, obj client.Object) []reconcile.Request {
+	addon, ok := obj.(*operatorv1alpha1.PlatformAddon)
+	if !ok || addon.Spec.PlatformRef.Name == "" {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{
+		Namespace: addon.Namespace, Name: addon.Spec.PlatformRef.Name,
+	}}}
+}
+
+// inputs is everything the hub's workload is made from besides the Platform
+// itself.
+type inputs struct {
+	// embedded is whether the hub runs kcp in-process.
+	embedded bool
+	// hubCertHash and kcpCertHash change when the serving certificates are
+	// issued again. kcpCertHash is empty unless embedded.
+	hubCertHash string
+	kcpCertHash string
+	// kcpKubeconfig is the key kcp's admin kubeconfig is mounted from and
+	// kcpKubeconfigHash the hash of its value. Both are unset when
+	// embedded: there the hub writes that Secret, it does not read it.
+	kcpKubeconfig     *operatorv1alpha1.SecretKeyReference
+	kcpKubeconfigHash string
+	// identityCA is the key the issuer's CA bundle is mounted from, and
+	// identityCAHash the hash of its value. Unset, the issuer is verified
+	// against the system roots.
+	identityCA     *operatorv1alpha1.SecretKeyReference
+	identityCAHash string
+	// coreAddons are the names of the Platform's add-ons, sorted.
+	coreAddons []string
+}
+
+// Reconcile brings the hub to what the Platform asks for and names its
+// Service in status.services.hub.
+func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform) (platform.Result, error) {
+	// What is not in place is not handed on.
+	if p.Status.Services != nil {
+		p.Status.Services.Hub = nil
+	}
+	if p.Status.Identity == nil || p.Status.KCP == nil {
+		return platform.Result{}, fmt.Errorf("the hub sub-reconciler ran without status.identity and status.kcp, which the ones before it set")
+	}
+
+	in := inputs{embedded: p.Spec.KCP.Embedded != nil}
+	if in.embedded {
+		// The published admin kubeconfig, the endpoints kcp advertises and
+		// kcp's certificate all have to name the same address, and this
+		// package is the one that serves it.
+		if want := resources.EmbeddedKCPURL(p); p.Status.KCP.InternalURL != want {
+			return platform.Result{}, fmt.Errorf("status.kcp.internalURL is %q; embedded kcp is served at %q, the hub's Service", p.Status.KCP.InternalURL, want)
+		}
+	}
+
+	pki := resources.PKI{Client: r.deps.Client, APIReader: r.deps.APIReader, Scheme: r.deps.Scheme}
+	serviceNames := resources.ServiceDNSNames(resources.HubServiceName(p), p.Namespace)
+	hubRequest := resources.ServingCertRequest{
+		SecretName: resources.HubServingCertSecretName(p),
+		Component:  resources.ComponentHub,
+		DNSNames:   serviceNames,
+	}
+	// An external kcp that reaches the hub at an address of the
+	// administrator's verifies the certificate by that name.
+	if host := resources.HubBackendHost(p); host != "" && !in.embedded {
+		if ip := net.ParseIP(host); ip != nil {
+			hubRequest.IPs = []net.IP{ip}
+		} else {
+			hubRequest.DNSNames = append(append([]string{}, serviceNames...), host)
+		}
+	}
+	hubCert, err := pki.EnsureServingCert(ctx, p, hubRequest)
+	if err != nil {
+		return platform.Result{}, err
+	}
+	in.hubCertHash = hubCert.Hash
+	renewAt := hubCert.RenewAt
+
+	if in.embedded {
+		request := resources.ServingCertRequest{
+			SecretName: resources.KCPServingCertSecretName(p),
+			Component:  resources.ComponentKCP,
+			DNSNames:   serviceNames,
+		}
+		// The public name is on the certificate as well: whatever publishes
+		// kcp may verify it by the name people use.
+		host, err := externalHost(p)
+		if err != nil {
+			return platform.Result{}, err
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			request.IPs = []net.IP{ip}
+		} else {
+			request.DNSNames = append(append([]string{}, serviceNames...), host)
+		}
+		kcpCert, err := pki.EnsureServingCert(ctx, p, request)
+		if err != nil {
+			return platform.Result{}, err
+		}
+		in.kcpCertHash = kcpCert.Hash
+		if kcpCert.RenewAt.Before(renewAt) {
+			renewAt = kcpCert.RenewAt
+		}
+	} else {
+		ref := p.Status.KCP.AdminKubeconfigSecretRef
+		if ref == nil {
+			return platform.Result{}, fmt.Errorf("status.kcp.adminKubeconfigSecretRef is not set")
+		}
+		hash, err := r.secretKeyHash(ctx, p, *ref)
+		if err != nil {
+			return platform.Result{}, err
+		}
+		if hash == "" {
+			return platform.NotReady(ReasonKCPKubeconfigNotFound, fmt.Sprintf(
+				"Secret %s/%s has no value under key %q yet: kcp's admin kubeconfig, which the hub is started with", p.Namespace, ref.Name, ref.Key)), nil
+		}
+		in.kcpKubeconfig, in.kcpKubeconfigHash = ref, hash
+	}
+
+	if ref := p.Status.Identity.CASecretRef; ref != nil {
+		hash, err := r.secretKeyHash(ctx, p, *ref)
+		if err != nil {
+			return platform.Result{}, err
+		}
+		if hash == "" {
+			return platform.NotReady(ReasonIdentityCANotFound, fmt.Sprintf(
+				"Secret %s/%s has no value under key %q: the CA bundle the identity provider is verified against", p.Namespace, ref.Name, ref.Key)), nil
+		}
+		in.identityCA, in.identityCAHash = ref, hash
+	}
+
+	if in.coreAddons, err = r.coreAddons(ctx, p); err != nil {
+		return platform.Result{}, err
+	}
+
+	if in.embedded {
+		if err := r.applyIdentity(ctx, p); err != nil {
+			return platform.Result{}, err
+		}
+	}
+	if err := r.applyService(ctx, p, in); err != nil {
+		return platform.Result{}, err
+	}
+	if p.Status.Services == nil {
+		p.Status.Services = &operatorv1alpha1.PlatformServicesStatus{}
+	}
+	p.Status.Services.Hub = &operatorv1alpha1.ServiceReference{Name: resources.HubServiceName(p), Port: hubPort}
+
+	var (
+		waiting string
+		message string
+	)
+	if in.embedded {
+		sts, err := r.applyStatefulSet(ctx, p, in)
+		if err != nil {
+			return platform.Result{}, err
+		}
+		waiting, message = statefulSetWaiting(sts), volumeDrift(p, sts)
+	} else {
+		deployment, err := r.applyDeployment(ctx, p, in)
+		if err != nil {
+			return platform.Result{}, err
+		}
+		waiting = deploymentWaiting(deployment)
+	}
+	if waiting != "" {
+		return platform.NotReady(ReasonHubNotAvailable, waiting), nil
+	}
+
+	if in.embedded {
+		missing, err := r.adminKubeconfigMissing(ctx, p)
+		if err != nil {
+			return platform.Result{}, err
+		}
+		if missing != "" {
+			return platform.NotReady(ReasonAdminKubeconfigNotPublished, missing), nil
+		}
+	}
+
+	ready := platform.Ready()
+	ready.Message = message
+	// A certificate is issued again by the first pass after it is due, and
+	// nothing in the cluster changes at that moment to cause one.
+	return ready.After(max(time.Until(renewAt), time.Minute)), nil
+}
+
+// externalHost is the host of spec.externalURL, without its port.
+func externalHost(p *operatorv1alpha1.Platform) (string, error) {
+	u, err := url.Parse(p.Spec.ExternalURL)
+	if err != nil || u.Hostname() == "" {
+		return "", fmt.Errorf("spec.externalURL %q has no host", p.Spec.ExternalURL)
+	}
+	return u.Hostname(), nil
+}
+
+// secretKeyHash is the hash of one key of a Secret in the Platform's
+// namespace; empty when the Secret or the key is not there or holds nothing.
+func (r *reconciler) secretKeyHash(ctx context.Context, p *operatorv1alpha1.Platform, ref operatorv1alpha1.SecretKeyReference) (string, error) {
+	var secret corev1.Secret
+	if err := r.deps.Client.Get(ctx, types.NamespacedName{Namespace: p.Namespace, Name: ref.Name}, &secret); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("reading Secret %s/%s: %w", p.Namespace, ref.Name, err)
+	}
+	value := secret.Data[ref.Key]
+	if len(value) == 0 {
+		return "", nil
+	}
+	sum := sha256.Sum256(value)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// coreAddons are the names of the PlatformAddons that name the Platform,
+// sorted.
+func (r *reconciler) coreAddons(ctx context.Context, p *operatorv1alpha1.Platform) ([]string, error) {
+	var addons operatorv1alpha1.PlatformAddonList
+	if err := r.deps.Client.List(ctx, &addons, client.InNamespace(p.Namespace)); err != nil {
+		return nil, fmt.Errorf("listing PlatformAddons in namespace %s: %w", p.Namespace, err)
+	}
+	var names []string
+	for i := range addons.Items {
+		if addons.Items[i].Spec.PlatformRef.Name == p.Name {
+			names = append(names, addons.Items[i].Name)
+		}
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// deploymentWaiting says what a Deployment's rollout is waiting for; empty
+// when every replica runs the current template and is available.
+func deploymentWaiting(d *appsv1.Deployment) string {
+	name := d.Namespace + "/" + d.Name
+	want := int32(1)
+	if d.Spec.Replicas != nil {
+		want = *d.Spec.Replicas
+	}
+	switch {
+	case d.Status.ObservedGeneration < d.Generation:
+		return fmt.Sprintf("Deployment %s has not been observed at its current generation yet", name)
+	case d.Status.UpdatedReplicas < want:
+		return fmt.Sprintf("Deployment %s is rolling out: %d of %d replicas run the current template", name, d.Status.UpdatedReplicas, want)
+	case d.Status.Replicas > d.Status.UpdatedReplicas:
+		return fmt.Sprintf("Deployment %s is rolling out: %d replicas of an earlier template are still there", name, d.Status.Replicas-d.Status.UpdatedReplicas)
+	case d.Status.AvailableReplicas < want:
+		return fmt.Sprintf("Deployment %s has %d of %d replicas available", name, d.Status.AvailableReplicas, want)
+	}
+	return ""
+}
+
+// statefulSetWaiting says what the StatefulSet's one replica is waiting
+// for; empty when it runs the current template and is ready.
+func statefulSetWaiting(sts *appsv1.StatefulSet) string {
+	name := sts.Namespace + "/" + sts.Name
+	switch {
+	case sts.Status.ObservedGeneration < sts.Generation:
+		return fmt.Sprintf("StatefulSet %s has not been observed at its current generation yet", name)
+	case sts.Status.UpdatedReplicas < 1:
+		return fmt.Sprintf("StatefulSet %s is rolling out: its replica does not run the current template yet", name)
+	case sts.Status.ReadyReplicas < 1:
+		return fmt.Sprintf("StatefulSet %s has no ready replica yet: kcp is starting", name)
+	}
+	return ""
+}
+
+// adminKubeconfigMissing says why kcp's admin kubeconfig Secret does not hold
+// what the hub publishes into it; empty when it does.
+func (r *reconciler) adminKubeconfigMissing(ctx context.Context, p *operatorv1alpha1.Platform) (string, error) {
+	key := types.NamespacedName{Namespace: p.Namespace, Name: resources.KCPAdminKubeconfigSecretName(p)}
+	var secret corev1.Secret
+	if err := r.deps.Client.Get(ctx, key, &secret); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Sprintf("Secret %s, which the hub writes kcp's admin kubeconfig into, does not exist", key), nil
+		}
+		return "", fmt.Errorf("reading Secret %s: %w", key, err)
+	}
+	data := secret.Data[resources.KubeconfigKey]
+	if len(data) == 0 {
+		return fmt.Sprintf("The hub has not written kcp's admin kubeconfig into key %q of Secret %s yet", resources.KubeconfigKey, key), nil
+	}
+	config, err := clientcmd.RESTConfigFromKubeConfig(data)
+	if err != nil {
+		return fmt.Sprintf("Key %q of Secret %s does not hold a kubeconfig: the hub writes it when it starts", resources.KubeconfigKey, key), nil
+	}
+	if config.Host != p.Status.KCP.InternalURL {
+		return fmt.Sprintf("The kubeconfig in Secret %s is for another address than %s: the hub writes it again when it starts", key, p.Status.KCP.InternalURL), nil
+	}
+	return "", nil
+}

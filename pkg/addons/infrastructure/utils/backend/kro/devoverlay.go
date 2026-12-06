@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
+	runtimekro "github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/kro"
 )
 
 // Dev-overlay synthesis (docs/app-studio-template-sandboxes.md §1, §6.1).
@@ -78,16 +79,18 @@ const (
 	devWorkspaceSize     = "1Gi"
 	devPlatformStateSize = "1Gi"
 
-	// Provider Actions uses a short-lived projected service-account token for
-	// the coordinator-to-hub exchange. The app sees only the atomically
-	// refreshed token file, never this bootstrap projection.
-	devActionsBootstrapVolumeName = "railgrid-actions-bootstrap"
-	devActionsTokenVolumeName     = "railgrid-actions-token"
-	devActionsBootstrapDir        = "/var/run/secrets/railgrid/actions-bootstrap"
-	devActionsDir                 = "/var/run/secrets/railgrid/actions"
-	devActionsBootstrapAudience   = "railgrid-provider-actions-bootstrap"
-	devActionsTokenExpiration     = int64(600)
-	devActionsTokenFile           = devActionsDir + "/token"
+	// Provider Actions: the app's token is the instance's actions-credential
+	// Secret on this cluster (the actions-credential verb writes it), mounted
+	// as a whole volume — never with subPath, which the kubelet does not
+	// refresh — so a new token replaces the file in place. The Secret is
+	// optional: until a token is handed over, and after it is cleared, the
+	// directory is empty.
+	devActionsTokenVolumeName = "railgrid-actions-token"
+	devActionsDir             = "/var/run/secrets/railgrid/actions"
+	devActionsTokenFile       = devActionsDir + "/" + runtimekro.ActionsCredentialKey
+	// devActionsTokenFileMode lets the pod's fsGroup read the token and no
+	// one write it.
+	devActionsTokenFileMode = int64(0o440)
 	// The public CA bundle is optional. The ConfigMap is included only when
 	// App Studio supplied non-empty action trust material; the pod volume and
 	// trust environment remain harmless when that ConfigMap is absent.
@@ -122,12 +125,11 @@ func applyDevOverlay(tmpl *infrav1alpha1.Template, simpleSpec map[string]any, re
 		infrav1alpha1.RailgridModeProduction+","+infrav1alpha1.RailgridModeDevelopment, infrav1alpha1.RailgridModeProduction)
 	// These fields are reserved platform inputs for the development Provider
 	// Actions contract. App Studio supplies the trusted values on the binding;
-	// the overlay projects them into coordinator/app environment without
-	// exposing the bootstrap service-account token to the app. The CA bundle is
-	// public trust material and defaults empty, so it never replaces system
-	// roots for actionless or production-mode instances.
+	// the overlay projects them into the app's environment. None is a
+	// credential: the token arrives through the actions-credential verb. The
+	// CA bundle is public trust material and defaults empty, so it never
+	// replaces system roots for actionless or production-mode instances.
 	for _, field := range []string{
-		infrav1alpha1.RailgridActionsExchangeURLField,
 		infrav1alpha1.RailgridActionsBaseURLField,
 		infrav1alpha1.RailgridActionsTenantPathField,
 		infrav1alpha1.RailgridActionsOrgField,
@@ -511,22 +513,17 @@ func synthesizeDevDeployment(name string, comp infrav1alpha1.TemplateDevelopment
 			}},
 		},
 	}
-	actionsBootstrapVolume := map[string]any{
-		"name": devActionsBootstrapVolumeName,
-		"projected": map[string]any{
-			"sources": []any{
-				map[string]any{"serviceAccountToken": map[string]any{
-					"path":              "token",
-					"expirationSeconds": devActionsTokenExpiration,
-					"audience":          devActionsBootstrapAudience,
-				}},
-			},
+	actionsTokenVolume := map[string]any{
+		"name": devActionsTokenVolumeName,
+		"secret": map[string]any{
+			"secretName":  "${schema.metadata.name}" + runtimekro.ActionsCredentialSuffix,
+			"optional":    true,
+			"defaultMode": devActionsTokenFileMode,
 		},
 	}
-	actionsTokenVolume := map[string]any{"name": devActionsTokenVolumeName, "emptyDir": map[string]any{"medium": "Memory"}}
 	extraVolumes = append(extraVolumes, stateVolume, noServiceAccountVolume, caBundleVolume)
 	if providerActions {
-		extraVolumes = append(extraVolumes, actionsBootstrapVolume, actionsTokenVolume)
+		extraVolumes = append(extraVolumes, actionsTokenVolume)
 	}
 	// Coding-only pods receive no automatic or inherited ServiceAccount token.
 	// Keep the legacy Provider Actions posture byte-for-byte when enabled: its
@@ -551,24 +548,20 @@ func synthesizeDevDeployment(name string, comp infrav1alpha1.TemplateDevelopment
 			map[string]any{"name": "control", "containerPort": int64(devAgentPort)},
 			map[string]any{"name": "exec", "containerPort": int64(devExecPort)},
 		},
-		"env":       devCoordinatorEnv(comp, workingDir, providerActions),
+		// The coordinator has no part in Provider Actions: the token reaches
+		// the app from the actions-credential Secret, not from an exchange
+		// the coordinator runs.
+		"env":       devCoordinatorEnv(comp, workingDir),
 		"resources": devCoordinatorResources(),
 		"volumeMounts": []any{
 			workspaceForSidecar,
 			map[string]any{"name": "railgrid-dev-platform-state", "mountPath": devPlatformStateDir},
 			map[string]any{"name": "railgrid-dev-coordinator-tmp", "mountPath": "/tmp"},
 			map[string]any{"name": "railgrid-dev-no-serviceaccount", "mountPath": devServiceAccountDir, "readOnly": true},
-			map[string]any{"name": devActionsCABundleVolumeName, "mountPath": "/etc/railgrid/actions-ca", "readOnly": true},
 		},
 		"livenessProbe":   devHTTPProbePath(devAgentPort, 0, "/healthz"),
 		"readinessProbe":  devHTTPProbePath(devAgentPort, 0, "/readyz"),
 		"securityContext": devContainerSecurityContext(true),
-	}
-	if providerActions {
-		coordinator["volumeMounts"] = append(coordinator["volumeMounts"].([]any),
-			map[string]any{"name": devActionsBootstrapVolumeName, "mountPath": devActionsBootstrapDir, "readOnly": true},
-			map[string]any{"name": devActionsTokenVolumeName, "mountPath": devActionsDir},
-		)
 	}
 	extraVolumes = append(extraVolumes, map[string]any{"name": "railgrid-dev-coordinator-tmp", "emptyDir": map[string]any{}})
 
@@ -604,10 +597,9 @@ func synthesizeDevDeployment(name string, comp infrav1alpha1.TemplateDevelopment
 		"readinessProbe":  devExecProbe(devExecutorAddress, 1),
 		"securityContext": devContainerSecurityContext(true),
 	}
-	// The app gets only the refreshed token and non-secret action context. It
-	// deliberately has no bootstrap volume, exchange URL, or service-account
-	// token mount.
-	for _, reservedPath := range []string{devActionsDir, devActionsBootstrapDir, "/etc/railgrid/actions-ca"} {
+	// The app gets the token file and non-secret action context, and is the
+	// only container that does.
+	for _, reservedPath := range []string{devActionsDir, "/etc/railgrid/actions-ca"} {
 		if hasMountPath(mounts, reservedPath, false) {
 			return nil, nil, false, fmt.Errorf("production workload already mounts reserved Provider Actions path %q", reservedPath)
 		}
@@ -620,29 +612,6 @@ func synthesizeDevDeployment(name string, comp infrav1alpha1.TemplateDevelopment
 			"name": devActionsCABundleVolumeName, "mountPath": "/etc/railgrid/actions-ca", "readOnly": true,
 		})
 	}
-	// These annotations let the attestor bind the reviewed projected token to
-	// the exact tenant/project instance that requested the exchange. They are
-	// non-secret CEL-resolved identity context and are checked in addition to
-	// the pod-bound TokenReview identity.
-	podTemplateMetadata, _, _ := nestedMap(tmplCopy, "spec", "template", "metadata")
-	if podTemplateMetadata == nil {
-		podTemplateMetadata = map[string]any{}
-		tmplSpec, _, _ := nestedMap(tmplCopy, "spec")
-		tmplTemplate, _, _ := nestedMap(tmplSpec, "template")
-		tmplTemplate["metadata"] = podTemplateMetadata
-	}
-	annotations, _ := podTemplateMetadata["annotations"].(map[string]any)
-	if annotations == nil {
-		annotations = map[string]any{}
-	}
-	if providerActions {
-		annotations["railgrid.ai/actions-tenant"] = "${schema.spec." + infrav1alpha1.RailgridActionsTenantPathField + "}"
-		annotations["railgrid.ai/actions-project"] = "${schema.spec." + infrav1alpha1.RailgridActionsProjectField + "}"
-		annotations["railgrid.ai/actions-project-uid"] = "${schema.spec." + infrav1alpha1.RailgridActionsProjectUIDField + "}"
-		annotations["railgrid.ai/actions-environment"] = "${schema.spec." + infrav1alpha1.RailgridActionsEnvironmentField + "}"
-		annotations["railgrid.ai/actions-instance"] = "${schema.spec." + infrav1alpha1.RailgridActionsInstanceField + "}"
-	}
-	podTemplateMetadata["annotations"] = annotations
 	extraVolumes = append(extraVolumes, map[string]any{"name": "railgrid-dev-exec-tmp", "emptyDir": map[string]any{}})
 	podSpec["containers"] = []any{coordinator, app, executor}
 
@@ -764,7 +733,7 @@ func devExecutorResources() map[string]any {
 	}
 }
 
-func devCoordinatorEnv(comp infrav1alpha1.TemplateDevelopmentComponent, workingDir string, providerActions bool) []any {
+func devCoordinatorEnv(comp infrav1alpha1.TemplateDevelopmentComponent, workingDir string) []any {
 	env := []any{
 		map[string]any{"name": "RAILGRID_DEV_WORKDIR", "value": workingDir},
 		map[string]any{"name": "RAILGRID_DEV_STATE_DIR", "value": devPlatformStateDir},
@@ -780,10 +749,6 @@ func devCoordinatorEnv(comp infrav1alpha1.TemplateDevelopmentComponent, workingD
 			env = append(env, map[string]any{"name": "RAILGRID_DEV_RELOAD_RULES", "value": string(rules)})
 		}
 	}
-	if providerActions {
-		env = append(env, devActionsEnv(true)...)
-		env = append(env, devActionsTrustEnv(true)...)
-	}
 	return append(env, map[string]any{
 		"name": "RAILGRID_DEV_CONTROL_TOKEN",
 		"valueFrom": map[string]any{
@@ -792,22 +757,20 @@ func devCoordinatorEnv(comp infrav1alpha1.TemplateDevelopmentComponent, workingD
 	})
 }
 
-// devActionsTrustEnv points Provider Actions TLS clients at the optional,
-// public CA bundle. A CEL expression yields an empty value when App Studio
-// omitted the bundle. The coordinator loads RAILGRID_ACTIONS_CA_FILE into a pool
-// that starts with system roots; Node treats NODE_EXTRA_CA_CERTS as additive.
-// Do not set SSL_CERT_FILE here: on some images it replaces, rather than
+// devActionsTrustEnv points the app's Provider Actions TLS client at the
+// optional, public CA bundle. A CEL expression yields an empty value when App
+// Studio omitted the bundle. Node treats NODE_EXTRA_CA_CERTS as additive. Do
+// not set SSL_CERT_FILE here: on some images it replaces, rather than
 // augments, the system trust store.
-func devActionsTrustEnv(coordinator bool) []any {
+func devActionsTrustEnv() []any {
 	path := `${schema.spec.railgridActionsCABundle != "" ? "` + devActionsCABundlePath + `" : ""}`
-	if coordinator {
-		return []any{map[string]any{"name": "RAILGRID_ACTIONS_CA_FILE", "value": path}}
-	}
 	return []any{map[string]any{"name": "NODE_EXTRA_CA_CERTS", "value": path}}
 }
 
-func devActionsEnv(includeExchange bool) []any {
-	env := []any{
+// devActionsEnv is what the app's Actions SDK reads: the token file, the
+// address and the project context.
+func devActionsEnv() []any {
+	return []any{
 		map[string]any{"name": "RAILGRID_ACTIONS_TOKEN_FILE", "value": devActionsTokenFile},
 		map[string]any{"name": "RAILGRID_ACTIONS_BASE_URL", "value": "${schema.spec." + infrav1alpha1.RailgridActionsBaseURLField + "}"},
 		map[string]any{"name": "RAILGRID_PROJECT", "value": "${schema.spec." + infrav1alpha1.RailgridActionsProjectField + "}"},
@@ -818,13 +781,6 @@ func devActionsEnv(includeExchange bool) []any {
 		map[string]any{"name": "RAILGRID_ACTIONS_ORG", "value": "${schema.spec." + infrav1alpha1.RailgridActionsOrgField + "}"},
 		map[string]any{"name": "RAILGRID_ACTIONS_WORKSPACE", "value": "${schema.spec." + infrav1alpha1.RailgridActionsWorkspaceField + "}"},
 	}
-	if includeExchange {
-		env = append(env,
-			map[string]any{"name": "RAILGRID_ACTIONS_BOOTSTRAP_TOKEN_FILE", "value": devActionsBootstrapDir + "/token"},
-			map[string]any{"name": "RAILGRID_ACTIONS_EXCHANGE_URL", "value": "${schema.spec." + infrav1alpha1.RailgridActionsExchangeURLField + "}"},
-		)
-	}
-	return env
 }
 
 // devHTTPProbePath builds an HTTP probe against one of the agent's immediate
@@ -915,14 +871,14 @@ func hasMountPath(mounts []any, path string, matchExpressions bool) bool {
 }
 
 // appendDevRuntimeEnv preserves the production container's environment and
-// adds only the runtime-supervisor contract. Platform credentials are removed
-// from a copied production container so an old overlay cannot leak them into
-// the app process; the coordinator is the sole token consumer.
+// adds only the runtime-supervisor contract and, with Provider Actions, the
+// actions context. The control token is removed from a copied production
+// container so an old overlay cannot leak it into the app process.
 func appendDevRuntimeEnv(container map[string]any, comp infrav1alpha1.TemplateDevelopmentComponent, workingDir, port string, providerActions bool) []any {
 	var env []any
 	if providerActions {
-		env = append(env, devActionsEnv(false)...)
-		env = append(env, devActionsTrustEnv(false)...)
+		env = append(env, devActionsEnv()...)
+		env = append(env, devActionsTrustEnv()...)
 	}
 	env = append(env, []any{
 		map[string]any{"name": "RAILGRID_DEV_WORKDIR", "value": workingDir},
@@ -955,11 +911,8 @@ func appendDevRuntimeEnv(container map[string]any, comp infrav1alpha1.TemplateDe
 	// user/application environment entries, including secretKeyRef values and
 	// envFrom on the app container.
 	reserved := map[string]bool{
-		"RAILGRID_DEV_CONTROL_TOKEN":            true,
-		"RAILGRID_ACTIONS_EXCHANGE_URL":         true,
-		"RAILGRID_ACTIONS_BOOTSTRAP_TOKEN_FILE": true,
-		"RAILGRID_ACTIONS_CA_FILE":              true,
-		"NODE_EXTRA_CA_CERTS":                   true,
+		"RAILGRID_DEV_CONTROL_TOKEN": true,
+		"NODE_EXTRA_CA_CERTS":        true,
 	}
 	for _, raw := range env {
 		entry, _ := raw.(map[string]any)

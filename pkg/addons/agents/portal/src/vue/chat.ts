@@ -1,14 +1,22 @@
 // Markdown for model output, behind one sanitizer, and the copy control on
 // its code blocks (v1's vue/chat.ts). v1's transcript rebuild and its tool
-// and resource citations are gone: the v2 engine's journal is projected by
-// chat/reducer.ts, and the engine records no citation evidence.
+// citations are gone: the v2 engine's journal is projected by
+// chat/reducer.ts. Resource citations are v1's: the engine records the
+// objects a tool read on its item, and a reply's [name](#resource=o_…) links
+// resolve against them (@portal/agentkit/resourceCitations).
 
 import DOMPurify from 'dompurify'
 import { Marked } from 'marked'
+import {
+  renderResourceCitations, stripForgedResourceCitationAttributes,
+  type RenderedResourceCitations, type RenderResourceCitationsOptions,
+} from '@portal/agentkit/resourceCitations'
 
 const markdown = new Marked({ gfm: true, breaks: true })
 
 DOMPurify.addHook('afterSanitizeAttributes', node => {
+  // Only rendering may mark a link as a resolved citation, never the model.
+  if (node instanceof Element) stripForgedResourceCitationAttributes(node)
   if (node instanceof HTMLAnchorElement && node.hasAttribute('href')) {
     node.setAttribute('target', '_blank')
     node.setAttribute('rel', 'noopener noreferrer')
@@ -71,4 +79,12 @@ export function attachCodeCopy(root: ParentNode): void {
 // renderAssistantMarkdown renders an assistant reply.
 export function renderAssistantMarkdown(source: string): string {
   return sanitizedMarkdown(source)
+}
+
+// renderAssistantReply renders an assistant reply and resolves its resource
+// citations against the conversation's evidence: a reference that does not
+// resolve is left as its text. Without options there are no citations.
+export function renderAssistantReply(source: string, resources?: RenderResourceCitationsOptions): RenderedResourceCitations {
+  const html = sanitizedMarkdown(source)
+  return resources ? renderResourceCitations(html, resources) : { html, references: [] }
 }

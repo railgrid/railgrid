@@ -15,7 +15,7 @@ other add-ons and uses them through their APIs, as itself:
 
 | Add-on | What apps uses |
 |--------|----------------|
-| `infrastructure` | `templates` (read), `instances` (created, converged, deleted), the verbs on them (`log`, `sync`, `restart`, `proxy`, `env`, `process`, `exec`, `workspace`, `image-pull-credential`, `runtime-status`) |
+| `infrastructure` | `templates` (read), `instances` (created, converged, deleted), the verbs on them (`log`, `sync`, `restart`, `proxy`, `env`, `process`, `exec`, `workspace`, `image-pull-credential`, `actions-credential`, `runtime-status`) |
 | `code` | `repositories` (created, released), `repositorycommits`, `packages`, `connections` (read), `repositorybuildstatuses` (a request: created, read back, deleted), the verbs `repositories/{commit,stage-commit-bundle,checkout}` and `connections/mint-registry-token` |
 | `ai` | `models` (read), and `skills`: read for a project's catalog, created, updated and deleted for a caller kcp allows to |
 
@@ -27,14 +27,17 @@ other add-ons and uses them through their APIs, as itself:
 | `apis/v1alpha1/` | the API: `Project`, `Session`, `Studio`, and `EndpointSlice` |
 | `portal/` | the micro-frontend (App Studio's pages), one `main.js` defining `<railgrid-addon-apps>`, embedded (`assets.go`) and served as the export's `ui` resource; `make build-apps-portal` builds it |
 | `assets/` | what `init` installs, embedded in the binary: the APIExport and the `Addon` (hand-written), the APIResourceSchemas and the `EndpointSlice` CRD (generated) |
-| `controllers/` | the reconcilers under one lease: `project/` (Instances, Repository, pull credentials, teardown), `studio/` (shared services, default model), and every Project's workload identity (`sdk/workloadidentity`) |
+| `controllers/` | the reconcilers under one lease: `project/` (Instances, Repository, pull credentials, the actions token, teardown), `studio/` (shared services, default model), and every Project's workload identity (`sdk/workloadidentity`) |
 | `virtual-workspaces/apps/` | the server's one virtual workspace: every part's verb table, merged, and dispatch |
 | `virtual-workspaces/apps/verbs/` | what every verb is served through: the table, the workspace a verb acts in as the add-on, and the wire |
 | `virtual-workspaces/apps/development/` | the development sandbox and preview: `sync-development`, `restart-development`, `development-logs`, `development-status`, `authorize-development-preview`, `preview` |
 | `virtual-workspaces/apps/release/` | releases and promotion: `releases`, `promotion`, `promote` |
-| `virtual-workspaces/apps/projects/` | creating projects and keeping their source: on studios `create-project`, `create-project-stream`, `create-readiness`, `development-templates`, `import-repositories`; on projects `view`, `checkpoints`, `set-template`, `set-repository`, `scaffold`, `files`, `files-content`, `files-raw`, `files-upload`, `hydrate-workspace`, `restore-workspace` |
+| `virtual-workspaces/apps/sharing/` | who may open a project's apps, and Railgrid Auth: `publishing`, `publishing-grants`, `preview-grants`, `authentication`, `authentication-grants` |
+| `virtual-workspaces/apps/projects/` | creating projects and keeping their source: on studios `create-project`, `create-project-stream`, `create-readiness`, `development-templates`, `import-repositories`, `plan`; on projects `view`, `checkpoints`, `set-template`, `set-repository`, `scaffold`, `files`, `files-content`, `files-raw`, `files-upload`, `hydrate-workspace`, `restore-workspace` |
 | `virtual-workspaces/apps/thumbnail/` | a project's thumbnail: `thumbnail`, and keeping the one `view` reports current |
 | `virtual-workspaces/apps/skills/` | a project's skill catalog: `skills`, `skill-detail`, `skills-create`, `skills-import`, `skills-activation`, `skill-export/{name}`, `skill/{name}` |
+| `virtual-workspaces/apps/integrations/` | a project's integrations with other add-ons' objects: `integrations`, `integrations/{alias}`, `integration-actions/{alias}`, and the assistant's integration tools |
+| `utils/integrations/` | what integrations mean: approvals, the role rules they make, the action catalog, reaching kcp as the project |
 | `builtinskills/` | the skills the add-on bundles, embedded |
 | `assistant/` | the project assistant on the shared engine (`pkg/addons/ai/assistant`, adk runtime): its verbs, turn plan, file and runtime tools; `workflow/`, `preview/`, `webtools/`, `actionfeed/` are its other parts |
 | `workspace/` | the projects' working copies: files on this replica's volume (`APPS_WORKSPACE_ROOT`), their ledger on each Project's `status.workspace` (`utils/projectledger`) |
@@ -80,7 +83,17 @@ per project, waiting for a sandbox that is still being provisioned.
 The development sandbox is driven through infrastructure's verbs on the
 project's development Instance: `sync`, `restart`, `log` and `process` answer
 with what the sandbox answered, so they are called with `sdk/verbcall.Do`
-rather than `Call`.
+rather than `Call`. Through a kcp that cuts a request off at its deadline
+(504), a sync and a command are asked for again under the same revision or
+key until they end. The preview tools' check that the preview serves the
+working copy waits for the syncs changes scheduled, and when the preview is
+still behind it says how the last one failed. A preview whose Instance
+reports `AccessReady=False` (private access without the platform sign-in)
+says so instead of waiting on the edge. A private preview is opened by a
+person through the platform's sign-in, in the console's frame as anywhere;
+the Studio's browser (the preview tools, a card's thumbnail) is signed in to
+it by a one-use URL from infrastructure's `access` verb, which the export
+claims (see the infrastructure README, "Private apps").
 
 ## The working copy and its commits
 
@@ -168,6 +181,25 @@ replica, or `s3`, configured as `APPS_S3_*` (the agents add-on's
 `AGENTS_*`, the same names). A deleted project's sessions and attachments go
 with it (`controllers/project/teardown.go`).
 
+A person can annotate the development preview: the preview bridge the
+template's dev server loads reports the element they point at, and the
+annotation (the element, its page, their note) goes with their next message
+as `turn`'s `annotations`, kept on the message's data. Its picture is taken by
+the Studio's browser (`annotation-capture` on projects: the same page at the
+same viewport, cut to the element) and is one of the message's image
+attachments, named by the annotation's `attachmentID`. The model is shown the
+picture with the message and told of each annotation in the turn's
+instructions: the note as the person's request, the element's facts as
+untrusted data (`assistant/annotations.go`).
+
+A project can be created from a prompt alone: `plan` on studios asks a model
+for a name and the Template of the workspace's catalog that fits, creating
+nothing (the wizard's review), and `create-project` without a `templateName`
+plans the same way, streamed as its first step ("Planning project"). The
+model is the Studio's `defaultModel`, else the workspace's default, else its
+oldest Ready one; the caller must hold `use` on it, and the add-on calls it
+with the key it resolves (`virtual-workspaces/apps/projects/plan.go`).
+
 A refused write of a working copy carries App Studio's conflict detail in
 the error envelope: `error.details.conflict` `{code, path, changedFiles}`,
 the workspace's code (`target_exists`, `stale_source`, `target_not_found`,
@@ -222,6 +254,141 @@ carries `railgrid.ai/owner: ai`. The export claims `modelproviders`, and
 its one `secrets` claim selects `railgrid.ai/owner In (apps, ai)`: the
 add-on's own Secrets and the assistant credentials, and no others.
 
+## Integrations
+
+An integration is a binding of a project's environment to another add-on's
+object: a `providerReference` (an object that exists already; attached and
+detached by the verbs), or a `providerResource` the project owns whose
+actions someone approved. Its `allowedActions` are verbs of that add-on on
+the object, each an action `<verb>/<api version>` ("env/v1alpha1") that a
+person reviewed and approved: the record names the contract they reviewed
+(`schemaDigest`), who approved it and when, and who revoked it and when.
+
+**The role.** Every action in force is a rule of the Project's role
+([Identity](#identity)): `create` on `<resource>/<verb>` of that object, by
+name, and `get` on that object, which the serving add-on's server checks
+before it serves a verb (`utils/integrations.Grants`, `controllers/uses.go`).
+With one in force
+the ServiceAccount may also `get` its Project and call its own
+`integration-actions`. Revoking or detaching takes the rule out. Every
+Project's ServiceAccount may also `get` the workspace's
+`railgrid:workspace-tools` ClusterRole, which the catalog is read from. An
+approval goes through the verbs only when kcp lets the person approving call
+that verb on that object themselves (a SubjectAccessReview as them), so the
+project never gets what its people do not have; a Project edited by hand is
+granted what it names, like a Model a Session picks.
+
+**The catalog** is discovery, read as the Project's ServiceAccount and
+reused for 30 seconds per workspace: the workspace's add-on bindings
+(`workloadidentity.FindAddons`), the `<resource>/<verb>` rules of the
+hub-kept `railgrid:workspace-tools` role (the one record in a workspace of
+the verbs its add-ons serve), and API discovery for their versions and
+kinds. The add-ons' APIExports and verb Request schemas live in their own
+workspaces, which neither the add-on's identity, a Project's, nor a
+workspace member can read; so an action's contract is its address and the
+verb envelope (`{"input": …}` in, `{"result": …}` out) and its digest is of
+that (`utils/integrations.NewAction`). apps' own verbs are left out.
+
+**Automatic integrations.** `GET integrations` offers, as `available`, the
+objects of the catalog's resources that the add-on's export reaches (it
+lists them as itself), that kcp lets the caller read, with the actions kcp
+lets the caller call on each; the console lists the other resources' objects
+as the person (`listed` says which the add-on did). Nothing is attached or
+approved without a person: v1's server-granted automatic actions are gone.
+
+**The verbs** (on projects):
+
+| Verb | |
+|------|--|
+| `GET integrations` | `{items, available, discovery, providers, listed, runtime}`: App Studio's integrations, candidates and discovery status, the catalog as App Studio's provider entries, and the application's actions address and token |
+| `POST integrations` | `{environment?, alias, provider, kind?, resourceRef, allowedActions?, consentAccepted}`: attach (201); the caller must be able to read the object |
+| `PATCH integrations/{alias}` | `{allowedActions, consentAccepted}`: the whole declaration; new or changed actions are approvals, revocations need no catalog |
+| `DELETE integrations/{alias}` | detach a `providerReference` (204) |
+| `POST integration-actions/{alias}` | `{action, actionVersion?, input}` (sent as `{"input": input}`) or `{action, body}` (sent as it is, for agents' and infrastructure's runtime verbs, which take their request whole): call an approved action as the Project, with a token of its ServiceAccount; the answer's `result` is the action's |
+
+A call is refused before anything is sent when the action is not approved,
+revoked, of another version than the object's, or changed since it was
+reviewed; when the caller is a person kcp would not let call it themselves;
+and when the caller is another Project's ServiceAccount. kcp decides the
+call itself on the Project's role.
+
+**The application.** While an action is in force the reconciler mints a
+token of the Project's ServiceAccount and hands it to infrastructure's
+`actions-credential` verb on the development sandbox's Instance, as itself,
+the way a production Instance's pull credential is handed to
+`image-pull-credential`. infrastructure keeps it beside the workload and the
+development overlay mounts it at `RAILGRID_ACTIONS_TOKEN_FILE`; a new token
+replaces the file in place, so the app reads it without a restart. The add-on
+keeps no copy. The Instance records only until when the token handed over is
+good (the annotation `apps.ai.railgrid.ai/actions-token-expires-at`): that is
+the one clock, and a new token is handed over when half of it is left (five
+minutes of a ten-minute token). When the last action is revoked the token is
+cleared through the same verb, which deletes it, and the record goes.
+
+The sandbox is also told App Studio's actions context (`railgridActionsBaseURL`,
+`…Project`, `…ProjectUID`, `…Environment`, `…Instance`;
+`utils/bindings.WithActions`), which infrastructure's development overlay
+turns into the application's environment: `RAILGRID_ACTIONS_BASE_URL` is the
+project's `integration-actions` at `RAILGRID_ACTIONS_EXTERNAL_URL`, where
+sandboxes reach kcp (unset, none). With it goes `railgridActionsCABundle`, the
+CA the add-on trusts kcp with (its kubeconfig's), which the app adds to the
+system roots (`NODE_EXTRA_CA_CERTS`): kcp's dev certificate is self-signed. In
+the dev loop `RAILGRID_ACTIONS_EXTERNAL_URL` is the console's address
+(`APPS_ACTIONS_EXTERNAL_URL`), which the kro kind cluster resolves to the host
+(`dev-kro-up`, `hack/dev/coredns.sh --alias`). `GET integrations` reports the
+address, and whether a token that has not expired reached the sandbox. The
+assistant's tools and the `integration-actions` verb mint their own.
+
+**The assistant** gets `list_integrations`, `attach_integration` (no
+action approved by it) and `call_integration_action`, acting for the person
+whose session it is, and the project's integrations in its prompt.
+
+## Sharing, publishing and Railgrid Auth
+
+Who may open a project's apps is kcp RBAC, asked by the access gate in
+front of each Instance (the infrastructure README, "Private apps"): get on
+the Instance's `access` subresource. The workspace's members hold it. The
+Project says what each channel is, and the reconciler lays it onto the
+Instance's `access` input: `spec.sharing.preview.mode` onto the development
+sandbox (private or public), `spec.sharing.publishing.mode` onto production
+(public is public; shared and private are private at the gate, and differ in
+whether the app reads as published). A project that never chose keeps what
+its promotion wrote, private for a first one.
+
+Sharing with someone else is a **grant**, which the add-on never writes. It
+is a ClusterRole allowing get on `instances/access` of that one Instance
+(`apps-access-<instance>`) and a ClusterRoleBinding of it to the person
+(`apps-access-<instance>-<hash>`), labelled `railgrid.ai/owner: apps` and
+`apps.ai.railgrid.ai/app-access: <instance>`, owned by the Instance so they
+go with it. The console writes them as the person sharing, so kcp's
+escalation check stands between a member and anything they do not hold
+themselves; the grant verbs only list the grants (the label is what the
+export's claim on clusterrolebindings selects) and, on a POST, answer the
+objects to write. Revoking is deleting the binding. A person is named as kcp
+names them: someone who signs in with an email is `railgrid:<email>`, the
+platform's OIDC username prefix, so the verbs take an email.
+
+**The verbs** (on projects; App Studio's shapes):
+
+| Verb | |
+|------|-|
+| `GET publishing` | `{published, publication: {name, uid, mode, host, url, ready, phase, error, target}, grants, policy}`; `error` is the gate's `AccessReady=False` |
+| `POST publishing` | `{mode}`: `public`, or `restricted` (also `members`, `shared`, `private`); empty keeps it. Needs a promoted production |
+| `DELETE publishing` | unpublish: policy private; the grants stay and are answered, for the console to offer removing |
+| `GET publishing-grants`, `preview-grants` | `{items: [{name, uid, user, email, publication, revoked, phase}]}` |
+| `POST publishing-grants`, `preview-grants` | `{user}` (an email, or `railgrid:<email>`): `{items, grant, write: {clusterRole, clusterRoleBinding}, exists}`. The channel must be private; `system:` identities are refused |
+| `GET`, `POST authentication` | `{enabled}`: Railgrid Auth on or off; `{enabled, supported, supportReason, supportMessage, environments: [{environment, instance, runtimeExists, configured, runtimeReady, reason, message}], appId, message}`. On needs a Template with a proven `railgrid-auth` v1 capability |
+| `GET`, `POST authentication-grants` | production's grants; POST takes `{user, appId}` with `appId` `<project uid>/production`, and Railgrid Auth on |
+
+**Railgrid Auth** is the app's own sign-in of its users through its gate,
+which forwards a hub-signed assertion to the app's `/api`
+(`pkg/virtual-workspaces/authentication/apps_identity.go`). A person may sign
+in to production when they may open it (members, and grants), and to the
+development preview when they are a member: the hub asks for get on the
+Instance itself, which a grant does not give. The assistant's
+`get_project_authentication` and `configure_project_authentication` are the
+verb's, and the bundled `railgrid-auth` skill tells an app what to expect.
+
 ## Install
 
 1. Start the hub with `--core-addons=...,ai,infrastructure,code,apps`. It
@@ -237,6 +404,18 @@ add-on's own Secrets and the assistant credentials, and no others.
    The dev loop does both (`make apps-dev-init`, the Tiltfile's `apps-init`
    and `apps`), after the three it requires.
 
+   Run as a Kubernetes Job, `init` cannot leave a file for the server:
+   `--write-kubeconfig-secret [<namespace>/]<name>` writes the same kubeconfig
+   to a Secret of the cluster the Job runs in, under the key `kubeconfig`, for
+   the server's Deployment to mount (`RAILGRID_PROVIDER_KUBECONFIG`). The
+   namespace defaults to the pod's own. `init` writes it with the pod's service
+   account, which needs `get`, `create` and `update` on Secrets in that
+   namespace; it still installs with `RAILGRID_PROVIDER_KUBECONFIG`, kcp's
+   admin. A Secret that exists keeps its labels, annotations, owner references
+   and other keys. Both flags may be given. The kubeconfig carries the server
+   address of the kubeconfig `init` ran with, so that address must be one the
+   server's pod reaches too.
+
 The server listens on `PORT` (8087), and on `RAILGRID_METRICS_LISTEN` for
 metrics.
 
@@ -245,15 +424,10 @@ metrics.
 This is the first round of the port of App Studio. It has the API, the
 wiring, the reconcilers and the identity. Still to come:
 
-- **The verbs**: sharing and publishing (`preview-grants`, `authentication`,
-  `publishing`) and integrations. The export has no verb entry until each is
-  served (`verbs_test.go` keeps them equal).
+- **The actions token in the running application**: infrastructure has no
+  verb that takes it into an Instance ([Integrations](#integrations)).
 - **The assistant's remainder**: `verify_development_runtime`,
   `set_runtime_env`, deferred (tool_search) add-on tools, stored
-  screenshots and attachments, a private preview's sign-in handoff for the
-  browser, model-written session titles, and the project teardown purging
+  screenshots and attachments, model-written session titles, and the project teardown purging
   the assistant's records (`controllers/project/teardown.go`).
-- **Planning from a prompt**: creating an app from an idea without a
-  Template takes a model to choose one (`plan`, and `create-project`'s
-  inference); `create-project` asks for `templateName` instead.
 - **Replicas**: a working copy pinned to the replica that has it.

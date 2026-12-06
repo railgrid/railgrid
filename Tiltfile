@@ -90,10 +90,11 @@ local_resource(
 # To add one: an entry here, its name in CORE_ADDONS, and `<name>-dev-init`
 # and `run-<name>` in the Makefile.
 #
-# Edges also has two edges to try it with, under "edges". They start when you
+# Edges also has edges to try it with, under "edges". They start when you
 # click them: each creates its edge in the dev user's workspace as the dev
 # user would in the portal, starts something to connect (a kind cluster, an
-# sshd in a container) and runs a real agent for it on this machine.
+# sshd in a container; edge-macos connects this Mac itself) and runs a real
+# agent for it on this machine.
 ADDONS = {
     'edges': {
         # The micro-frontend is built from the console's UI kit too. What
@@ -120,6 +121,12 @@ ADDONS = {
             'INFRASTRUCTURE_GATEWAY_NAME=railgrid-apps',
             'INFRASTRUCTURE_GATEWAY_NAMESPACE=envoy-gateway-system',
             'INFRASTRUCTURE_APP_PUBLIC_PORT=10443',
+            # A private app's gate signs a browser in at the console; from
+            # the kind cluster it reaches kcp, where the hub is mounted, on
+            # the host, whose certificate is the dev one.
+            'INFRASTRUCTURE_ACCESS_HUB_PUBLIC_URL=https://console.127.0.0.1.sslip.io:6443',
+            'INFRASTRUCTURE_ACCESS_HUB_URL=https://host.docker.internal:6443',
+            'INFRASTRUCTURE_ACCESS_HUB_INSECURE=true',
         ]),
         'resource_deps': [] if no_kro else ['kro'],
     },
@@ -203,7 +210,7 @@ for name in addons:
 
 # --- Edges ---
 if 'edges' in addons:
-    for edge in ['kubernetes', 'server']:
+    for edge in ['kubernetes', 'server', 'macos']:
         local_resource(
             'edge-' + edge,
             cmd = 'make dev-edge-create EDGE=' + edge,

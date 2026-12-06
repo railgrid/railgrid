@@ -99,6 +99,19 @@ type Reconciler struct {
 	// deleted project incarnation (assistant.PurgeProject): its sessions'
 	// transcripts and its attachments. Nil deletes none.
 	Conversations func(ctx context.Context, cluster, name, uid string) error
+	// Tokens mints the actions token a project with an approved action
+	// hands its development sandbox (actionstoken.go). Nil hands none.
+	Tokens Minter
+	// ActionsExternalURL is where the application reaches kcp
+	// (RAILGRID_ACTIONS_EXTERNAL_URL): its actions' address is told the
+	// development sandbox. Empty tells none.
+	ActionsExternalURL string
+	// ActionsCABundle is the PEM bundle the application trusts kcp's
+	// certificate with at that address (integrations.CABundle); empty adds
+	// none to the system roots.
+	ActionsCABundle string
+	// Now is the clock the token is renewed by; nil is time.Now.
+	Now func() time.Time
 
 	clusters virtualworkspace.Clusters
 
@@ -222,10 +235,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	retry := false
 	var refreshIn time.Duration
 	live := make([]appsv1alpha1.ProjectEnvironmentStatus, 0, len(bound))
+	actions := r.actionsOverlay(string(req.ClusterName), &p)
+	token := &projectToken{minter: r.Tokens, cluster: string(req.ClusterName), project: &p}
 	for _, env := range bound {
 		statuses := make([]appsv1alpha1.ProjectProviderBindingStatus, 0, len(env.bindings))
 		for _, binding := range env.bindings {
 			effective, err := effectiveBinding(&p, env.spec.Name, binding)
+			if err == nil {
+				effective, err = bindings.WithActions(&p, env.spec.Name, effective, actions)
+			}
 			if err != nil {
 				statuses = append(statuses, bindings.InvalidStatus(binding, err))
 				continue
@@ -256,6 +274,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			retry = retry || pull.retry
 			if pull.refreshIn > 0 && (refreshIn == 0 || pull.refreshIn < refreshIn) {
 				refreshIn = pull.refreshIn
+			}
+			// The actions token, into the development sandbox, on its own
+			// clock (actionstoken.go).
+			handed := r.ensureActionsToken(ctx, cl, token, actions != nil && bindings.IsDevelopment(env.spec.Name, binding), obj)
+			if handed.problem != "" {
+				log.Info("Actions token not handed over", "binding", binding.Name, "problem", handed.problem)
+			}
+			retry = retry || handed.retry
+			if handed.refreshIn > 0 && (refreshIn == 0 || handed.refreshIn < refreshIn) {
+				refreshIn = handed.refreshIn
 			}
 			statuses = append(statuses, status)
 		}
@@ -340,12 +368,18 @@ func repositoryReady(repo *unstructured.Unstructured) bool {
 var errRetry = errors.New("some of the project's objects did not converge; retrying")
 
 // effectiveBinding is a binding as its object is asked for: the development
-// sandbox's carries the preview policy, and the add-on's own bindings carry
-// the project's sign-in settings.
+// sandbox's carries the preview policy, production's the publishing policy
+// once one is set, and the add-on's own bindings carry the project's sign-in
+// settings. A Template without the access input drops it (ensureInstance).
 func effectiveBinding(p *appsv1alpha1.Project, environment string, binding appsv1alpha1.ProjectProviderBindingSpec) (appsv1alpha1.ProjectProviderBindingSpec, error) {
 	var err error
 	if bindings.IsDevelopment(environment, binding) {
 		if binding, err = bindings.WithAccess(binding, bindings.PreviewAccess(p)); err != nil {
+			return binding, err
+		}
+	}
+	if access, ok := bindings.PublishingAccess(p); ok && bindings.IsProduction(environment, binding) {
+		if binding, err = bindings.WithAccess(binding, access); err != nil {
 			return binding, err
 		}
 	}
@@ -385,6 +419,7 @@ func ensureInstance(ctx context.Context, c client.Client, p *appsv1alpha1.Projec
 		observed, _, _ := unstructured.NestedMap(got.Object, "spec", "values")
 		desired, _, _ := unstructured.NestedMap(want.Object, "spec", "values")
 		bindings.DropUnsupportedAccess(observed, desired)
+		bindings.ClearStaleActions(observed, desired)
 		template, _, _ := unstructured.NestedString(got.Object, "spec", "template")
 		if template == "" {
 			template, _, _ = unstructured.NestedString(want.Object, "spec", "template")

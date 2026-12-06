@@ -4,16 +4,20 @@
 // (NewProjectWizard: name, Git, the development template) and the streamed
 // creation (create-project-stream), which then opens the project.
 //
+// The review is v1's: the `plan` verb's model proposes the name and the
+// template, which the person can change. Creation without a template (the
+// plan allowed none, or a caller sent only the request) is planned again by
+// create-project-stream, which reports it as its first step.
+//
 // Differences from v1, from the v2 API: a request starts from text only (no
-// attachments); the review picks the template rather than a model proposing
-// it (no `plan`); the model a project's assistant uses is the Studio's
-// default (Settings), so there is no model picker here.
+// attachments); the model a project's assistant uses is the Studio's default
+// (Settings), so there is no model picker here.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
 import { ArrowLeft, ArrowRight, BarChart3, Braces, Check, ClipboardList, GitBranch, Loader2 } from 'lucide-vue-next'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { api } from '../api'
-import { addonPageHref } from '../api/client'
+import { addonPageHref, followAddonLink } from '../api/client'
 import NewProjectWizard from '../NewProjectWizard.vue'
 import ProjectPromptComposer from '../ProjectPromptComposer.vue'
 import { gitConnectionReady, type ProjectCreateReadiness } from '../createReadiness'
@@ -121,10 +125,6 @@ async function onWizardSetupRetry() {
 
 async function onWizardCreate(payload: { prompt: string; templateName?: string; displayName?: string }) {
   if (creating.value) return
-  if (!payload.templateName) {
-    creationError.value = 'Choose a development template before creating the project.'
-    return
-  }
   creating.value = true
   creationError.value = ''
   creationSteps.value = []
@@ -429,7 +429,7 @@ onBeforeUnmount(() => {
             </div>
           </section>
           <div v-if="creationError && isMissingCodeConnectionError(creationError)" class="rounded-lg border border-danger/30 bg-danger-subtle p-3 text-[12px] text-danger" role="alert">
-            You need to <a :href="CODE_CONNECTIONS_URL" class="font-medium underline underline-offset-2">connect to a Git account</a> before you can continue.
+            You need to <a :href="CODE_CONNECTIONS_URL" class="font-medium underline underline-offset-2" @click="followAddonLink(props.ctx, 'code', 'connections', $event)">connect to a Git account</a> before you can continue.
           </div>
         </form>
       </section>

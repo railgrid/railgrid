@@ -51,8 +51,10 @@ describe('instantiateTemplate', () => {
         'wiring "githubConnection" (githubConnection) is required',
       ])
     }
-    expect(() => instantiateTemplate(reviewer, { name: 'cr', parameters: { repositories: 'a/b' }, wiring: { edge: 'MacOSServer/m', harnessModel: 'c', githubConnection: 'g' } }))
-      .toThrow(/a harness runs on a LinuxServer/)
+    expect(() => instantiateTemplate(reviewer, { name: 'cr', parameters: { repositories: 'a/b' }, wiring: { edge: 'KubernetesCluster/k', harnessModel: 'c', githubConnection: 'g' } }))
+      .toThrow(/a harness runs on a LinuxServer or a MacOSServer/)
+    const onAMac = instantiateTemplate(reviewer, { name: 'cr', parameters: { repositories: 'a/b' }, wiring: { edge: 'MacOSServer/m', harnessModel: 'c', githubConnection: 'g' } })
+    expect((onAMac.agent.spec.runtime as { harness?: { edgeRef?: unknown } }).harness?.edgeRef).toEqual({ kind: 'MacOSServer', name: 'm' })
     expect(() => instantiateTemplate(reviewer, { name: 'Bad Name' })).toThrow(/lowercase/)
   })
 

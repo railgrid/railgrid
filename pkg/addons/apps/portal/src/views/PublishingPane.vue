@@ -2,10 +2,10 @@
 // The workbench's Publishing tab: v1's production pane (the release
 // pipeline, the release ready to deploy and its review, the deployment
 // configuration form, technical details) on promotion, releases and
-// promote. v1's sharing half (Share dialog, publishing, preview grants) is
-// not served in v2; the pane says so where v1 offered it.
+// promote. Who can open production is the Share dialog's (ProjectShare),
+// which the pane opens.
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { AppWindow, Check, ExternalLink, Link2, Loader2, Lock, RefreshCw, Settings2 } from 'lucide-vue-next'
+import { AppWindow, Check, ExternalLink, Link2, Loader2, Lock, RefreshCw, Settings2, Users } from 'lucide-vue-next'
 import AIWorkbenchPane from '@portal/agentkit/AIWorkbenchPane.vue'
 import AIWorkbenchSection from '@portal/agentkit/AIWorkbenchSection.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
@@ -36,7 +36,7 @@ import { newestDeployableRelease, releaseHasPromotionEvidence } from '../release
 import type { Project, ProjectPromotionReadiness, ProjectRelease, RailgridContext } from '../types'
 
 const props = defineProps<{ ctx: RailgridContext; project: Project }>()
-const emit = defineEmits<{ 'open-settings': []; 'open-tab': [tab: string] }>()
+const emit = defineEmits<{ 'open-settings': []; 'open-tab': [tab: string]; 'open-share': [] }>()
 const checkpointsKey = ref(0)
 
 function remediate(checkpoint: { key: string; remediation?: { tool?: string } }) {
@@ -428,7 +428,7 @@ void lastTarget
               </div>
               <div class="py-3">
                 <dt class="flex items-center gap-2 text-[12px] font-medium text-text-primary"><Lock class="h-3.5 w-3.5 text-text-muted" :stroke-width="1.75" aria-hidden="true" />Access</dt>
-                <dd class="mt-1 text-[12px] leading-4 text-text-secondary">Production's access follows its template. Sharing from App Studio is not available in this release.</dd>
+                <dd class="mt-1 text-[12px] leading-4 text-text-secondary">A first deployment opens to workspace members only. <button type="button" class="k-btn k-btn--text p-0 text-[12px] font-medium" @click="emit('open-share')">Manage sharing</button> to choose who else can open it.</dd>
               </div>
               <div class="py-3 pb-0">
                 <dt class="flex items-center gap-2 text-[12px] font-medium text-text-primary"><AppWindow class="h-3.5 w-3.5 text-text-muted" :stroke-width="1.75" aria-hidden="true" />Development</dt>
@@ -460,7 +460,7 @@ void lastTarget
           <dl class="publishing-review-facts grid gap-x-5 gap-y-3 border-y border-border-subtle py-3">
             <div class="min-w-0"><dt class="text-[11px] font-semibold text-text-secondary">Release</dt><dd :title="productionDeployReviewRelease.commitSHA" class="mt-1 font-mono text-[12px] font-medium text-text-primary">{{ productionDeployReviewSHA }}</dd></div>
             <div class="min-w-0"><dt class="text-[11px] font-semibold text-text-secondary">Runtime</dt><dd class="mt-1 text-[12px] font-medium text-text-primary">{{ productionSettingsSummary }}</dd></div>
-            <div class="min-w-0"><dt class="text-[11px] font-semibold text-text-secondary">Access</dt><dd class="mt-1 text-[12px] font-medium text-text-primary">{{ productionBinding ? 'Policy unchanged' : 'As the template sets it' }}</dd></div>
+            <div class="min-w-0"><dt class="text-[11px] font-semibold text-text-secondary">Access</dt><dd class="mt-1 text-[12px] font-medium text-text-primary">{{ productionBinding ? 'Sharing unchanged' : 'Workspace members only' }}</dd></div>
           </dl>
           <p v-if="!canPromoteRelease(productionDeployReviewRelease) && currentBuildActionDisabledReason" class="text-[12px] leading-5 text-text-secondary" role="status">{{ currentBuildActionDisabledReason }}</p>
           <div class="flex flex-wrap justify-end gap-2">
@@ -477,6 +477,7 @@ void lastTarget
             <a :href="productionURL" target="_blank" rel="noopener noreferrer" class="app-studio-touch-target inline-flex min-w-0 items-center truncate font-mono text-[13px] font-medium text-accent hover:underline">{{ productionURL }}</a>
           </div>
           <div class="flex flex-wrap justify-end gap-2">
+            <button type="button" class="k-btn k-btn--ghost" @click="emit('open-share')"><Users class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />Manage sharing</button>
             <a :href="productionURL" target="_blank" rel="noopener noreferrer" class="k-btn k-btn--ghost no-underline"><ExternalLink class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />Open app</a>
           </div>
         </div>

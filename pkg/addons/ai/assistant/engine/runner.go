@@ -211,6 +211,11 @@ type runner struct {
 	sinkErr   error
 	// next is a decision that arrived while this runner was parking.
 	next *runtime.Decision
+	// receipts are what the turn's calls recorded (tools.Record), taken
+	// when a call settles; prior is the receipt a resumed call's item
+	// already holds, for a call the ledger replays without running it.
+	receipts *tools.Receipts
+	prior    map[string]tools.Receipt
 }
 
 // stream is an item whose text is arriving.
@@ -225,10 +230,13 @@ var _ runtime.Sink = (*runner)(nil)
 
 func (e *Engine) newRunner(session assistant.Session, turn assistant.Turn) *runner {
 	ctx, cancel := context.WithCancelCause(e.base)
+	receipts := tools.NewReceipts()
+	ctx = tools.WithReceipts(ctx, receipts)
 	ck, _ := readCheckpoint(turn.Checkpoint)
 	ck.Scope = session.Scope
 	return &runner{
 		e: e, cluster: turn.Cluster, turnID: turn.ID, session: session, turn: turn, ck: ck, ctx: ctx, cancel: cancel,
+		receipts: receipts, prior: map[string]tools.Receipt{},
 		resuming: !turn.StartedAt.IsZero(),
 		rtTurn:   runtime.Turn{Scope: session.Scope, SessionID: session.ID, TurnID: turn.ID, Actor: turn.Actor},
 	}
@@ -625,11 +633,23 @@ func (r *runner) Compacted(ctx context.Context, summary string, retained []strin
 func toolItemID(turnID, callID string) string { return "t-" + turnID + "-" + callID }
 
 func (r *runner) ToolStart(ctx context.Context, call runtime.ToolCall) error {
-	_, err := r.item(ctx, assistant.Item{
+	saved, err := r.item(ctx, assistant.Item{
 		ID: toolItemID(r.turnID, call.ID), Type: assistant.ItemToolCall, Status: assistant.ItemInProgress,
 		Data: mustJSON(toolData{CallID: call.ID, Name: call.Name, Arguments: call.Arguments}),
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	// A resumed turn re-appends the item and gets back the one it stored,
+	// settled the first time with the call's receipt. The ledger replays
+	// such a call without running it, so nothing records the receipt again.
+	var stored toolData
+	if saved.Status != assistant.ItemInProgress && json.Unmarshal(saved.Data, &stored) == nil && !stored.Error {
+		r.mu.Lock()
+		r.prior[call.ID] = stored.Receipt
+		r.mu.Unlock()
+	}
+	return nil
 }
 
 func (r *runner) ToolEnd(ctx context.Context, res runtime.ToolResult) error {
@@ -637,9 +657,19 @@ func (r *runner) ToolEnd(ctx context.Context, res runtime.ToolResult) error {
 	if res.Error {
 		status = assistant.ItemFailed
 	}
+	receipt, ran := r.receipts.Take(res.Call.ID)
+	r.mu.Lock()
+	if !ran {
+		receipt = r.prior[res.Call.ID]
+	}
+	delete(r.prior, res.Call.ID)
+	r.mu.Unlock()
+	if res.Error {
+		receipt = tools.Receipt{}
+	}
 	return r.settle(ctx, assistant.Item{
 		ID: toolItemID(r.turnID, res.Call.ID), Status: status, Content: res.Result,
-		Data: mustJSON(toolData{CallID: res.Call.ID, Name: res.Call.Name, Arguments: res.Call.Arguments, Error: res.Error}),
+		Data: mustJSON(toolData{CallID: res.Call.ID, Name: res.Call.Name, Arguments: res.Call.Arguments, Error: res.Error, Receipt: receipt}),
 	})
 }
 

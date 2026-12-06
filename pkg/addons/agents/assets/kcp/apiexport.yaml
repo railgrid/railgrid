@@ -115,9 +115,15 @@ spec:
     - get
     - list
     - watch
-  # The machine a harness Agent runs on.
+  # The machine a harness Agent runs on: a Linux server or a Mac.
   - group: edges.railgrid.ai
     resource: linuxservers
+    verbs:
+    - get
+    - list
+    - watch
+  - group: edges.railgrid.ai
+    resource: macosservers
     verbs:
     - get
     - list
@@ -125,7 +131,7 @@ spec:
   resources:
   - group: agents.ai.railgrid.ai
     name: agents
-    schema: v261205-7f985ee35.agents.agents.ai.railgrid.ai
+    schema: v261205-7f985ee35e91.agents.agents.ai.railgrid.ai
     storage:
       crd: {}
   - group: agents.ai.railgrid.ai
@@ -135,7 +141,7 @@ spec:
       crd: {}
   - group: agents.ai.railgrid.ai
     name: runs
-    schema: v261205-7f985ee35.runs.agents.ai.railgrid.ai
+    schema: v261205-7f985ee35d1.runs.agents.ai.railgrid.ai
     storage:
       crd: {}
   - group: agents.ai.railgrid.ai
@@ -195,6 +201,16 @@ spec:
   - group: agents.ai.railgrid.ai
     name: agents/skill-detail
     schema: v261205-7f985ee35.skill-detail.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  # An attended MCP App result view: a tool call's reviewed app, read again.
+  - group: agents.ai.railgrid.ai
+    name: agents/mcp-app
+    schema: v261205-0eef8fd59.mcp-app.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -334,6 +350,25 @@ spec:
   - group: agents.ai.railgrid.ai
     name: runs/wait
     schema: v261205-7f985ee35.wait.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  # What a repository run handed back: the receipts, and one file.
+  - group: agents.ai.railgrid.ai
+    name: runs/artifacts
+    schema: v261205-7f985ee35d1.artifacts.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: runs/artifact
+    schema: v261205-7f985ee35d1.artifact.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:

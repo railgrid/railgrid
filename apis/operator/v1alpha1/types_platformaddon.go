@@ -1,0 +1,291 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+import (
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+)
+
+const (
+	// PlatformAddonConditionRequirementsReady reports whether everything
+	// the add-on is installed into exists: its Platform is Ready, kcp has
+	// the add-on's workspace, and the RuntimeCluster it names is Ready.
+	PlatformAddonConditionRequirementsReady = "RequirementsReady"
+
+	// PlatformAddonConditionDatabaseReady reports whether the add-on's
+	// database URL is available. It is True for an add-on that uses none.
+	PlatformAddonConditionDatabaseReady = "DatabaseReady"
+
+	// PlatformAddonConditionInitialized reports whether the add-on's init
+	// Job succeeded for the current status.initHash inputs.
+	PlatformAddonConditionInitialized = "Initialized"
+
+	// PlatformAddonConditionAvailable reports whether the add-on's server
+	// is rolled out.
+	PlatformAddonConditionAvailable = "Available"
+
+	// DeletionPolicyRetain leaves the add-on's kcp workspace, and with it
+	// every tenant object of the add-on's API, when the PlatformAddon is
+	// deleted.
+	DeletionPolicyRetain DeletionPolicy = "Retain"
+)
+
+// DeletionPolicy says what happens to an add-on's kcp workspace when its
+// PlatformAddon is deleted.
+//
+// +kubebuilder:validation:Enum=Retain
+type DeletionPolicy string
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:scope=Namespaced,categories=railgrid
+// +kubebuilder:printcolumn:name="Platform",type="string",JSONPath=".spec.platformRef.name"
+// +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status"
+// +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason",priority=1
+// +kubebuilder:printcolumn:name="URL",type="string",JSONPath=".status.url",priority=1
+// +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// PlatformAddon is one add-on running for a Platform. Its name is the
+// add-on's name, which is also the name of its kcp workspace under
+// root:railgrid:system:addons. It must be an add-on the operator's catalog
+// knows unless spec.custom is set.
+//
+// The operator runs the add-on's init as a Job, then its server as a
+// Deployment, both in the Platform's namespace.
+//
+// +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 40",message="metadata.name must be at most 40 characters: it is part of the names of the objects the operator creates"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.custom) || !has(self.spec.custom.requires) || !self.spec.custom.requires.exists(r, r.name == self.metadata.name)",message="spec.custom.requires must not name the add-on itself"
+type PlatformAddon struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   PlatformAddonSpec   `json:"spec,omitempty"`
+	Status PlatformAddonStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// PlatformAddonList is a list of PlatformAddons.
+type PlatformAddonList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []PlatformAddon `json:"items"`
+}
+
+// PlatformAddonSpec is the add-on an administrator asks for.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.custom) || has(self.image)",message="image is required with custom: the operator knows no image for an add-on outside its catalog"
+type PlatformAddonSpec struct {
+	// PlatformRef names the Platform, in the same namespace, the add-on
+	// runs for.
+	//
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="platformRef is immutable"
+	PlatformRef LocalObjectReference `json:"platformRef"`
+
+	// Image overrides the add-on's image with a full image reference.
+	// Unset, it is the Platform's image for the add-on.
+	//
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=512
+	Image string `json:"image,omitempty"`
+
+	// Replicas is how many server pods run.
+	//
+	// +optional
+	// +kubebuilder:default=1
+	// +kubebuilder:validation:Minimum=0
+	Replicas *int32 `json:"replicas,omitempty"`
+
+	// Resources are the server container's resource requirements.
+	//
+	// +optional
+	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// Env is appended to the environment the operator gives the add-on's
+	// init and server, so an entry here wins over the operator's.
+	//
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=128
+	Env []corev1.EnvVar `json:"env,omitempty"`
+
+	// RuntimeClusterRef names the RuntimeCluster, in the same namespace,
+	// the add-on deploys workloads to. The infrastructure add-on needs it.
+	//
+	// +optional
+	RuntimeClusterRef *LocalObjectReference `json:"runtimeClusterRef,omitempty"`
+
+	// DatabaseSecretRef holds a postgres:// URL the add-on uses as its
+	// database. Unset, the operator provisions a database for an add-on
+	// that needs one in the Platform's Postgres.
+	//
+	// +optional
+	DatabaseSecretRef *SecretKeyReference `json:"databaseSecretRef,omitempty"`
+
+	// Storage is the volume the add-on keeps its durable files on: the ones
+	// that must outlive its pods. Only an add-on that has such files takes
+	// it (apps, agents), and the volume is used only while the add-on runs a
+	// single replica: more replicas keep their files in an object store. A
+	// volume claim cannot be changed, so a change here after the claim
+	// exists is reported and not applied. Unset, the volume is 10Gi of the
+	// cluster's default storage class.
+	//
+	// +optional
+	Storage *AddonStorage `json:"storage,omitempty"`
+
+	// URL overrides the address the add-on's init registers with kcp: where
+	// kcp forwards the add-on's verbs. Unset, it is the add-on's Service,
+	// which a kcp inside the cluster reaches. A kcp outside the cluster
+	// needs an address of its own here; whoever sets it routes it to the
+	// add-on's Service.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^https?://[^/?#]+$`
+	URL string `json:"url,omitempty"`
+
+	// Config is the add-on's own configuration. Its fields are specific to
+	// the add-on; the operator's catalog maps them to the add-on's
+	// environment.
+	//
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	// +kubebuilder:validation:Type=object
+	Config *runtime.RawExtension `json:"config,omitempty"`
+
+	// Custom marks an add-on the operator's catalog does not know and says
+	// what the catalog would have: the operator runs spec.image with the
+	// same init and serve contract as a first-party add-on.
+	//
+	// +optional
+	Custom *CustomAddon `json:"custom,omitempty"`
+
+	// DeletionPolicy says what happens to the add-on's kcp workspace when
+	// the PlatformAddon is deleted. Retain, the only policy, leaves it.
+	//
+	// +optional
+	// +kubebuilder:default=Retain
+	DeletionPolicy DeletionPolicy `json:"deletionPolicy,omitempty"`
+}
+
+// AddonStorage is the volume of an add-on's durable files.
+type AddonStorage struct {
+	// Size is the size of the volume.
+	//
+	// +optional
+	// +kubebuilder:default="10Gi"
+	Size resource.Quantity `json:"size,omitempty"`
+
+	// StorageClassName is the volume's storage class. Unset, the cluster's
+	// default is used.
+	//
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	StorageClassName *string `json:"storageClassName,omitempty"`
+}
+
+// AddonRequirement names an add-on another one builds on.
+type AddonRequirement struct {
+	// Name is the required add-on's name: that of its PlatformAddon.
+	//
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=40
+	Name string `json:"name"`
+}
+
+// CustomAddon describes an add-on outside the operator's catalog.
+type CustomAddon struct {
+	// Port is the port the add-on's server listens on.
+	//
+	// +optional
+	// +kubebuilder:default=8080
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	Port int32 `json:"port,omitempty"`
+
+	// Database says the add-on keeps its state in a Postgres database: the
+	// operator provisions one for it, or takes spec.databaseSecretRef, and
+	// passes its URL in the variable DatabaseEnv names.
+	//
+	// +optional
+	Database bool `json:"database,omitempty"`
+
+	// DatabaseEnv is the environment variable the database URL is passed
+	// to the add-on's server in. It is used only with Database.
+	//
+	// +optional
+	// +kubebuilder:default=DATABASE_URL
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[A-Za-z_][A-Za-z0-9_]*$`
+	DatabaseEnv string `json:"databaseEnv,omitempty"`
+
+	// Requires names the add-ons this one builds on. Each must be installed
+	// for the same Platform, and the add-on waits for them to be Available
+	// before its own init runs.
+	//
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	Requires []AddonRequirement `json:"requires,omitempty"`
+}
+
+// PlatformAddonStatus is what the operator observed.
+type PlatformAddonStatus struct {
+	// ObservedGeneration is the generation the conditions describe.
+	//
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Conditions are RequirementsReady, DatabaseReady, Initialized,
+	// Available and their aggregate, Ready.
+	//
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	// +patchStrategy=merge
+	// +patchMergeKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type"`
+
+	// InitHash is the hash of the image and the init-relevant spec the last
+	// successful init Job ran with. A different hash runs init again.
+	//
+	// +optional
+	InitHash string `json:"initHash,omitempty"`
+
+	// KubeconfigSecretRef holds the kubeconfig init wrote: the identity the
+	// add-on's server runs as.
+	//
+	// +optional
+	KubeconfigSecretRef *SecretKeyReference `json:"kubeconfigSecretRef,omitempty"`
+
+	// URL is the address init registered with kcp for the add-on's server:
+	// its Service, or spec.url.
+	//
+	// +optional
+	URL string `json:"url,omitempty"`
+}

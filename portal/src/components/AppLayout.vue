@@ -14,8 +14,9 @@ import { useDelayedLoading } from '@/portalkit/useDelayedLoading'
 import AccountAccessMenu from '@/components/AccountAccessMenu.vue'
 import WorkspaceSwitcher from '@/components/WorkspaceSwitcher.vue'
 import FirstWorkspaceWizard from '@/components/FirstWorkspaceWizard.vue'
-import { Blocks, Hexagon, Home, GripHorizontal, GripVertical, PanelLeftClose, PanelLeftOpen, Loader2, Search, X, Command } from 'lucide-vue-next'
-import { isActiveRoute, type NavItem } from '@/lib/shellNavigation'
+import NavIcon from '@/components/NavIcon.vue'
+import { ChevronRight, Hexagon, Home, GripHorizontal, GripVertical, PanelLeftClose, PanelLeftOpen, Loader2, Search, X, Command } from 'lucide-vue-next'
+import { activeChild, addonNavGroups, filterNavGroups, isActiveRoute, type NavItem } from '@/lib/shellNavigation'
 
 const { scopePath, routePath } = useScopedNavigation()
 
@@ -161,10 +162,12 @@ watch(
   },
   { immediate: true },
 )
-const staticNavItems = computed<NavItem[]>(() => [
-  { label: 'Home', to: scopePath('/'), icon: Home, exact: true },
-  ...addonsStore.withPages.map(addon => ({ label: addon.displayName, to: scopePath(`/addons/${addon.name}`), icon: Blocks })),
-])
+const homeItem = computed<NavItem>(() => ({ label: 'Home', to: scopePath('/'), icon: Home, exact: true }))
+// The add-ons, grouped: the ones a person works in, then the ones those are
+// built on (lib/shellNavigation.ts). The sidebar lists each one's sections
+// below it; the horizontal and floating docks have room for the add-ons only.
+const addonGroups = computed(() => addonNavGroups(addonsStore.withPages, scopePath))
+const staticNavItems = computed<NavItem[]>(() => [homeItem.value, ...addonGroups.value.flatMap(group => group.items)])
 
 // Bind the browser route to the pure shell-navigation predicates. Keeping
 // this adapter local makes the template concise while the matching rules can
@@ -395,11 +398,25 @@ const activeNavFilterQuery = computed(() =>
   normalizeNavFilterQuery(navFilterQuery.value, effectiveSidebarExpanded.value),
 )
 
-const filteredStaticNavItems = computed(() => {
-  const q = activeNavFilterQuery.value
-  if (!q) return staticNavItems.value
-  return staticNavItems.value.filter((item) => item.label.toLowerCase().includes(q))
-})
+const showHomeItem = computed(() => !activeNavFilterQuery.value || homeItem.value.label.toLowerCase().includes(activeNavFilterQuery.value))
+const filteredAddonGroups = computed(() => filterNavGroups(addonGroups.value, activeNavFilterQuery.value))
+
+// An add-on's sections show while a person is in it, and while a search
+// matches them. The chevron overrides that for as long as the page is open.
+const sectionOverrides = ref<Record<string, boolean>>({})
+function sectionsOpen(item: NavItem): boolean {
+  if (!item.children?.length || !effectiveSidebarExpanded.value) return false
+  if (activeNavFilterQuery.value) return true
+  return sectionOverrides.value[item.to] ?? isActive(item.to)
+}
+function toggleSections(item: NavItem) {
+  sectionOverrides.value = { ...sectionOverrides.value, [item.to]: !sectionsOpen(item) }
+}
+// An add-on's own row is the current page unless one of its sections, shown
+// below it, is.
+function inShownSection(item: NavItem): boolean {
+  return sectionsOpen(item) && !!activeChild(route.path, item)
+}
 
 interface ContextStatus {
   label: string
@@ -592,23 +609,73 @@ const contextStatus = computed<ContextStatus>(() => {
         :class="{ '[scrollbar-width:none]': !effectiveSidebarExpanded }"
       >
       <router-link
-        v-for="item in filteredStaticNavItems"
-        :key="item.to"
-        :to="item.to"
+        v-if="showHomeItem"
+        :to="homeItem.to"
         class="shell-nav-link flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"
-        :class="isActive(item.to, item.exact) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
-        :title="effectiveSidebarExpanded ? undefined : item.label"
-        :aria-label="effectiveSidebarExpanded ? undefined : item.label"
-        :aria-current="isActive(item.to, item.exact) ? 'page' : undefined"
+        :class="isActive(homeItem.to, true) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
+        :title="effectiveSidebarExpanded ? undefined : homeItem.label"
+        :aria-label="effectiveSidebarExpanded ? undefined : homeItem.label"
+        :aria-current="isActive(homeItem.to, true) ? 'page' : undefined"
       >
         <span class="flex h-8 w-10 shrink-0 items-center justify-center">
-          <component :is="item.icon" class="h-4 w-4 flex-shrink-0" :stroke-width="1.75" />
+          <NavIcon :item="homeItem" class="h-4 w-4" />
         </span>
-        <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ item.label }}</span>
+        <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ homeItem.label }}</span>
       </router-link>
 
+      <!-- The add-ons: the ones a person works in, a divider, the ones those
+           are built on. Each lists its sections below it while it is open. -->
+      <template v-for="(group, groupIndex) in filteredAddonGroups" :key="group.key">
+        <div v-if="groupIndex > 0" class="mx-2 my-1.5 h-px shrink-0 bg-border-default/60" role="separator" />
+        <template v-for="item in group.items" :key="item.to">
+          <div
+            class="shell-nav-row flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"
+            :class="isActive(item.to) && !inShownSection(item)
+              ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]'
+              : isActive(item.to)
+                ? 'text-text-primary'
+                : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
+          >
+            <router-link
+              :to="item.to"
+              class="shell-nav-link flex h-8 min-w-0 flex-1 items-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              :title="effectiveSidebarExpanded ? undefined : item.label"
+              :aria-label="effectiveSidebarExpanded ? undefined : item.label"
+              :aria-current="isActive(item.to) && !inShownSection(item) ? 'page' : undefined"
+            >
+              <span class="flex h-8 w-10 shrink-0 items-center justify-center">
+                <NavIcon :item="item" class="h-4 w-4" />
+              </span>
+              <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ item.label }}</span>
+            </router-link>
+            <button
+              v-if="item.children?.length && effectiveSidebarExpanded && !activeNavFilterQuery"
+              type="button"
+              class="shell-nav-sections-toggle mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border-0 bg-transparent p-0 text-text-secondary/80 transition-colors hover:bg-surface-overlay hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              :aria-label="sectionsOpen(item) ? `Hide ${item.label} sections` : `Show ${item.label} sections`"
+              :aria-expanded="sectionsOpen(item)"
+              @click="toggleSections(item)"
+            >
+              <ChevronRight class="h-3 w-3 transition-transform duration-150 motion-reduce:transition-none" :class="sectionsOpen(item) ? 'rotate-90' : ''" :stroke-width="2" aria-hidden="true" />
+            </button>
+          </div>
+          <div v-if="sectionsOpen(item)" role="group" :aria-label="`${item.label} sections`" class="shell-nav-sections mb-0.5 ml-[19px] flex shrink-0 flex-col border-l border-border-default/70 pl-[13px]">
+            <router-link
+              v-for="child in item.children"
+              :key="child.to"
+              :to="child.to"
+              class="shell-nav-link flex h-7 shrink-0 items-center rounded-md px-2 text-xs transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              :class="isActive(child.to) ? 'bg-accent-subtle font-medium text-accent' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
+              :aria-current="isActive(child.to) ? 'page' : undefined"
+            >
+              <span class="min-w-0 truncate">{{ child.label }}</span>
+            </router-link>
+          </div>
+        </template>
+      </template>
+
       <div
-        v-if="effectiveSidebarExpanded && navFilterQuery.trim() && !filteredStaticNavItems.length"
+        v-if="effectiveSidebarExpanded && navFilterQuery.trim() && !showHomeItem && !filteredAddonGroups.length"
         class="px-3 py-4 text-xs text-text-secondary"
         role="status"
       >
@@ -733,7 +800,7 @@ const contextStatus = computed<ContextStatus>(() => {
           :aria-label="item.label"
           :aria-current="isActive(item.to, item.exact) ? 'page' : undefined"
         >
-          <component :is="item.icon" class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" aria-hidden="true" />
+          <NavIcon :item="item" class="h-3.5 w-3.5" />
           <span>{{ item.label }}</span>
         </router-link>
       </div>
@@ -869,7 +936,7 @@ const contextStatus = computed<ContextStatus>(() => {
             :aria-label="item.label"
             :aria-current="isActive(item.to, item.exact) ? 'page' : undefined"
           >
-            <component :is="item.icon" class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" aria-hidden="true" />
+            <NavIcon :item="item" class="h-3.5 w-3.5" />
             <span>{{ item.label }}</span>
           </router-link>
         </div>
@@ -963,6 +1030,8 @@ const contextStatus = computed<ContextStatus>(() => {
   .shell-sidebar-toggle,
   .shell-brand-link,
   .shell-nav-link,
+  .shell-nav-row,
+  .shell-nav-sections-toggle,
   .shell-quick-search-clear {
     min-height: 44px;
     min-width: 44px;

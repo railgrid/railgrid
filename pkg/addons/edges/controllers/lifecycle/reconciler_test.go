@@ -62,7 +62,7 @@ func newLifecycleClient(t *testing.T, objs ...client.Object) client.Client {
 	return fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithObjects(objs...).
-		WithStatusSubresource(&edgesv1alpha1.LinuxServer{}).
+		WithStatusSubresource(&edgesv1alpha1.LinuxServer{}, &edgesv1alpha1.MacOSServer{}).
 		Build()
 }
 
@@ -284,5 +284,50 @@ func TestConnectivityPatchCarriesOnlyChangedOwnedFields(t *testing.T) {
 	got := string(connectivityPatch(current, &desired))
 	if got != `{"status":{"connected":false,"phase":"Disconnected"}}` {
 		t.Fatalf("patch = %s", got)
+	}
+}
+
+// A Mac is connected by its own lease, and the agent's harness report on it
+// survives the lifecycle's write.
+func TestMacOSServerConnectsOnItsOwnLease(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	renew := now.Add(-5 * time.Second)
+	key := tunnel.EdgeConnKey(edgesv1alpha1.MacOSServerResource, testCluster, testEdge)
+	reg := &fakeRegistry{obs: map[string]tunnel.TunnelObservation{key: heldAt(renew, "10.0.0.7:8090")}}
+	mac := &edgesv1alpha1.MacOSServer{ObjectMeta: metav1.ObjectMeta{Name: testEdge}}
+	mac.Status.Harnesses = []edgesv1alpha1.HarnessStatus{{Name: edgesv1alpha1.HarnessClaude, Detected: true, Enabled: true, Ready: true}}
+	c := newLifecycleClient(t, mac, linuxServer())
+	r := &Reconciler{
+		registry: reg,
+		newObj:   func() edgesv1alpha1.Connectable { return &edgesv1alpha1.MacOSServer{} },
+		resource: edgesv1alpha1.MacOSServerResource,
+		now:      func() time.Time { return now },
+	}
+
+	current := &edgesv1alpha1.MacOSServer{}
+	if err := c.Get(context.Background(), client.ObjectKey{Name: testEdge}, current); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.reconcileEdge(context.Background(), c, current, testCluster); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	got := &edgesv1alpha1.MacOSServer{}
+	if err := c.Get(context.Background(), client.ObjectKey{Name: testEdge}, got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Status.Connected || got.Status.Phase != edgesv1alpha1.ConnectionPhaseReady {
+		t.Fatalf("Mac status = connected:%v phase:%q, want connected Ready", got.Status.Connected, got.Status.Phase)
+	}
+	if len(got.Status.Harnesses) != 1 || !got.Status.Harnesses[0].Ready {
+		t.Fatalf("the agent's harness report was lost: %+v", got.Status.Harnesses)
+	}
+	if linux := getLinuxServer(t, c); linux.Status.Connected {
+		t.Fatal("the Mac's lease connected the Linux server of the same name")
+	}
+	if reqs := r.mapLease(context.Background(), &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{
+		Name: tunnel.TunnelLeaseName(key), Namespace: tunnel.RegistryNamespace,
+		Annotations: map[string]string{tunnel.TunnelLeaseKeyAnnotation: tunnel.EdgeConnKey(edgesv1alpha1.LinuxServerResource, testCluster, testEdge)},
+	}}); len(reqs) != 0 {
+		t.Fatalf("a Linux server's lease mapped to the Mac: %+v", reqs)
 	}
 }

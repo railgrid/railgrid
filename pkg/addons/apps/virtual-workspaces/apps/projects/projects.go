@@ -19,7 +19,7 @@ limitations under the License.
 // copy and the files in it.
 //
 //	studios/{studio}    create-project, create-project-stream, create-readiness,
-//	                    development-templates, import-repositories
+//	                    development-templates, import-repositories, plan
 //	projects/{project}  view, checkpoints, set-template, set-repository,
 //	                    scaffold, files, files-content, files-raw,
 //	                    files-upload, hydrate-workspace, restore-workspace
@@ -38,6 +38,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/scaffold"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/codecommit"
@@ -64,6 +65,14 @@ type Options struct {
 	// Thumbnails reports a project's thumbnail in its view, and keeps it
 	// current. Nil reports none.
 	Thumbnails *thumbnail.Server
+	// Reviewer checks that the caller may use the Model a plan is asked
+	// of. Nil plans nothing from a prompt.
+	Reviewer Reviewer
+	// ModelReader reads the workspace's Models, their providers and Secrets
+	// as the add-on; nil reads them on the workspace's client config.
+	ModelReader func(ctx context.Context, call verbs.Call) (client.Reader, error)
+	// PlanModel builds the client a plan is asked of; nil is model.New.
+	PlanModel func(resolve.Settings) (PlanModel, error)
 }
 
 // Server answers the verbs.
@@ -96,6 +105,7 @@ func (s *Server) Table() verbs.Table {
 			"create-readiness":      verbs.Get(s.createReadiness),
 			"development-templates": verbs.Get(s.developmentTemplates),
 			"import-repositories":   verbs.Get(s.importRepositories),
+			"plan":                  verbs.Post(s.plan),
 		},
 		verbs.ProjectsResource: {
 			"view":           verbs.Get(s.view),

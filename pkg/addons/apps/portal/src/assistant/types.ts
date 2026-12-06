@@ -3,6 +3,7 @@
 // add-on adds to tool items (pkg/addons/apps/assistant/actionfeed), and the
 // view model the ported App Studio renderers draw.
 
+import type { PreviewAnnotation } from '../annotations'
 import type { AITurnProgressStatus } from '@portal/agentkit/conversation'
 import type { AddonContext } from '@portal/addons/addonContext'
 
@@ -300,6 +301,8 @@ export interface ViewMessage {
   optimistic?: boolean
   // user: the uploads the message carried, by id.
   attachments?: string[]
+  // user: the preview annotations the message carried (../annotations.ts).
+  annotations?: PreviewAnnotation[]
   // assistant
   status?: AITurnProgressStatus
   streaming?: boolean

@@ -1,10 +1,10 @@
 # Edges add-on
 
-Connects Kubernetes clusters and Linux servers to a workspace as **edges**. An
-agent on the edge dials out to this add-on and holds a reverse tunnel open;
-`kubectl`, SSH and the kube MCP tools reach the edge through it, and so do
-the coding harnesses (Claude Code, Codex) a Linux server runs for other
-add-ons.
+Connects Kubernetes clusters, Linux servers and Macs to a workspace as
+**edges**. An agent on the edge dials out to this add-on and holds a reverse
+tunnel open; `kubectl`, SSH and the kube MCP tools reach the edge through it,
+and so do the coding harnesses (Claude Code, Codex) a Linux server or a Mac
+runs for other add-ons.
 
 It is an ordinary add-on: it lives in an add-on workspace, publishes one
 APIExport there, and reaches the workspaces that bind it only through kcp. The
@@ -17,10 +17,10 @@ The code is laid out by what each part is to kcp.
 | Path | What |
 |------|------|
 | `main.go`, `init.go`, `serve.go` | the binary: `init` installs the add-on, `serve` runs it |
-| `apis/v1alpha1/` | the API: `KubernetesCluster`, `LinuxServer`, the verbs' request kinds, and `EndpointSlice` |
+| `apis/v1alpha1/` | the API: `KubernetesCluster`, `LinuxServer`, `MacOSServer`, the verbs' request kinds, and `EndpointSlice` |
 | `assets/` | what `init` installs, embedded in the binary: the APIExport and the `Addon` (hand-written), the APIResourceSchemas and the `EndpointSlice` CRD (generated) |
 | `controllers/` | the reconcilers, one package each: `identity` (the ServiceAccount an edge's agent authenticates with), `lifecycle` (connectivity status); and the multicluster manager everything reaches workspaces through |
-| `virtual-workspaces/edges/` | what kcp forwards, one virtual workspace of the add-on's server: the verbs `k8s`, `proxy` and `agent-credential` on both kinds, `ssh`, `ssh-credentials` and `harness` on a LinuxServer, and the workspace's `mcp` resource, the MCP endpoint with every edge's tools |
+| `virtual-workspaces/edges/` | what kcp forwards, one virtual workspace of the add-on's server: the verbs `proxy` and `agent-credential` on every kind, `k8s` on a KubernetesCluster and a LinuxServer, `ssh`, `ssh-credentials` and `harness` on a LinuxServer and a MacOSServer, and the workspace's `mcp` resource, the MCP endpoint with every edge's tools |
 | `agents/` | the agent's two verbs: `agent-credential`, which hands a person the edge's credential, and `proxy`, the tunnel the agent holds open and the connections it opens back |
 | `agent/`, `cmd/agent/` | the agent: what runs on an edge, dials its edge's `proxy` verb through kcp and holds the tunnel open. Its own binary, `railgrid-agent`. On a server it also supervises the harness runners (`agent/harnessplane`, `agent/supervisor`) |
 | `runner/` | the coding-harness runner: `runner` is the runner/v1 protocol, `runner/server` the runner itself, `runner/harness` the Claude Code and Codex adapters, `runner/runnercli` its launch (`railgrid-agent runner`); `runner/client` and `runner/dispatch` are what a consumer add-on drives one with |
@@ -63,6 +63,18 @@ organization bind the same APIExport.
    writing its kubeconfig. To change how the add-on is presented, edit that
    file and run `init` again.
 
+   Run as a Kubernetes Job, `init` cannot leave a file for the server:
+   `--write-kubeconfig-secret [<namespace>/]<name>` writes the same kubeconfig
+   to a Secret of the cluster the Job runs in, under the key `kubeconfig`, for
+   the server's Deployment to mount (`RAILGRID_PROVIDER_KUBECONFIG`). The
+   namespace defaults to the pod's own. `init` writes it with the pod's service
+   account, which needs `get`, `create` and `update` on Secrets in that
+   namespace; it still installs with `RAILGRID_PROVIDER_KUBECONFIG`, kcp's
+   admin. A Secret that exists keeps its labels, annotations, owner references
+   and other keys. Both flags may be given. The kubeconfig carries the server
+   address of the kubeconfig `init` ran with, so that address must be one the
+   server's pod reaches too.
+
 3. Run the server with that kubeconfig:
 
    ```sh
@@ -94,7 +106,7 @@ to a single `main.js` defining the custom element `<railgrid-addon-edges>`.
   of the address, the theme, and a `fetch` that acts as the signed-in user but
   reaches only that workspace in kcp and the bundle's own files.
 
-The pages read and write the workspace's `KubernetesCluster` and `LinuxServer`
+The pages read and write the workspace's `KubernetesCluster`, `LinuxServer` and `MacOSServer`
 objects in kcp, like `kubectl` does; the server has no API of its own for them.
 They are the pages of the earlier edges provider, less what is not here yet:
 the collection, a three-step connect wizard that ends in the command starting
@@ -107,7 +119,8 @@ so the page asks it and never holds a token:
   pointed at the edge's `k8s` verb. It signs in as the workspace's does;
   `kubectl --kubeconfig <edge>.kubeconfig get nodes` then goes through the
   tunnel.
-- **Open terminal** (`ctx.openTerminal`): a shell on a Linux host, over the
+- **Open terminal** (`ctx.openTerminal`): a shell on a Linux host, or on a Mac
+  whose agent reported Remote Login on, over the
   edge's `ssh` verb, in the console's terminal dock, where it stays open while
   the user moves around.
 
@@ -152,7 +165,20 @@ railgrid-agent --credential <the edge's agent credential>
   `authorized_keys` of the user it runs as. It also reports sshd's host key,
   which sessions are then verified against.
 - It reports its version on the edge (`status.agentVersion`).
-- **A Linux server's harnesses**: see [Coding harnesses](#coding-harnesses).
+- **A Mac** is a server too, and its agent is the same binary built for
+  darwin (`GOOS=darwin go build ./pkg/addons/edges/cmd/agent`). The credential
+  says the edge is a `MacOSServer`; there is no flag for it. The agent runs
+  as the user whose harnesses it offers, in a terminal or under the user's own
+  launchd job, never with `sudo`: its harness runners are its own children,
+  as that user, with their state under `--state-dir`. SSH is the Mac's Remote
+  Login: when something answers on `--ssh-port` as the tunnel connects, the
+  agent hands SSH credentials over as a Linux server's does (with neither
+  `--ssh-password` nor `--ssh-private-key`, a key it authorizes in the user's
+  `~/.ssh/authorized_keys`); with Remote Login off it touches nothing SSH and
+  the Mac is an edge for its harnesses alone. It also reports the machine in
+  `status.labels` (`kubernetes.io/os`, `kubernetes.io/arch`). A root agent on a
+  Mac must be named an existing account with `--runner-user`; it creates none.
+- **A server's harnesses**, Linux or Mac: see [Coding harnesses](#coding-harnesses).
 
 Every flag has a `RAILGRID_AGENT_*` environment variable. `--state-dir`
 (default `~/.railgrid`) holds the SSH key a server agent generates, the last
@@ -168,6 +194,7 @@ agent for it on this machine:
 |---|---|---|
 | `edge-kubernetes` | `KubernetesCluster` `dev-kubernetes` | a kind cluster, `railgrid-edge` |
 | `edge-server` | `LinuxServer` `dev-server` | an sshd in a container, on `127.0.0.1:2222` (`railgrid` / `password`) |
+| `edge-macos` | `MacOSServer` `dev-macos` | this Mac itself, its agent running as you: its harnesses, and its Remote Login if on |
 
 `dev-server`'s agent runs on this machine, so with the default `spec.harness`
 it offers the coding harnesses installed here (`claude`, `codex`), keeping
@@ -184,7 +211,7 @@ kubectl --server "$DEV_URL/clusters/<cluster>/apis/edges.railgrid.ai/v1alpha1/ku
 
 ## Coding harnesses
 
-A Linux server can run coding harnesses, Claude Code and Codex, for other
+A Linux server or a Mac can run coding harnesses, Claude Code and Codex, for other
 add-ons: an agent's turn is dispatched to a **runner** on the machine, which
 launches the CLI in a workspace directory, streams its events back, parks on
 permission prompts and questions, and reports usage and the result. The
@@ -224,9 +251,10 @@ condition.
 
 ```
 /clusters/{cluster}/apis/edges.railgrid.ai/v1alpha1/linuxservers/{edge}/harness/{harness}/runner/v1/...
+/clusters/{cluster}/apis/edges.railgrid.ai/v1alpha1/macosservers/{edge}/harness/{harness}/runner/v1/...
 ```
 
-kcp authorizes it on `linuxservers/harness` (a GET as `get`, a POST as
+kcp authorizes it on `linuxservers/harness` or `macosservers/harness` (a GET as `get`, a POST as
 `create`, a PUT as `update`), and the add-on checks the caller may `get` the
 edge, as for every verb. The add-on forwards it with nothing of the caller's,
 the caller's bearer included; the agent adds the runner's own bearer. Event
@@ -248,7 +276,8 @@ import (
 // cfg is a credential in the edge's workspace, addressed at exactly
 // https://<kcp>/clusters/<cluster>: a bearer (or bearer file, or a
 // WrapTransport adding one) of an identity that may get the LinuxServer and
-// get, create and update linuxservers/harness on it. No client certificate,
+// get, create and update linuxservers/harness on it (for a Mac, EdgeRef.Kind
+// client.KindMacOSServer: the MacOSServer and macosservers/harness). No client certificate,
 // impersonation, exec plugin or proxy; unverified TLS only with
 // client.AllowInsecureTLS().
 c, err := client.New(cfg, client.EdgeRef{Cluster: cluster, Edge: "build-1", Harness: "claude"})
@@ -282,6 +311,8 @@ returns and rejoins from it (`Rejoin`, `RejoinSnapshot`, `ResumeSnapshot`).
 railgrid edges                    # the edges of the current workspace
 railgrid ssh build-1              # a shell on a Linux edge
 railgrid ssh build-1 -- uname -a  # or one command; stdin is forwarded when piped
+railgrid ssh mini                 # a shell on a Mac (Remote Login on)
+railgrid ssh mac/mini             # the Mac, where a Linux server is called mini too
 railgrid use prod-eu-1            # point kubectl into a Kubernetes edge
 kubectl get nodes                 # ...the cluster behind it
 railgrid use --workspace          # and back to the workspace
@@ -386,4 +417,3 @@ at a time:
 - **Service connectors**: `Service`, its discovery and validation, the app
   catalog and the service proxy and MCP verbs.
 - **Workloads**: `Workload`, `Placement`, scheduling and Helm rendering.
-- **MacOSServer**, which was only reachable through service connectors.

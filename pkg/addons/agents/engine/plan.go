@@ -115,6 +115,18 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 			add(src)
 		}
 	}
+	// Delegation and self-configuration (delegation.go, selfconfig.go).
+	extra, err := a.agentTools(ctx, tp, tc.Turn)
+	if err != nil {
+		return assistantengine.Plan{}, err
+	}
+	plan.System = append(plan.System, extra.system...)
+	for _, src := range extra.sources {
+		add(src)
+	}
+	if extra.approver != nil {
+		plan.Approver = extra.approver(plan.Approver)
+	}
 	return plan, nil
 }
 

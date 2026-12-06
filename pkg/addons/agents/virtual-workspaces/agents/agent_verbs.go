@@ -146,6 +146,13 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 			return
 		}
 	}
+	if in.Repository != nil {
+		repo, ok := s.admitRepository(w, r, c, &agent, in.Repository)
+		if !ok {
+			return
+		}
+		in.Repository = repo
+	}
 	run, created, err := runs.Create(r.Context(), c.client, s.opts.Store, c.Cluster, runs.Request{
 		Agent:           &agent,
 		Trigger:         agentsv1alpha1.RunTriggerAPI,

@@ -26,10 +26,6 @@ ARG GO_BUILD_GODEBUG
 WORKDIR /workspace
 COPY --chmod=0755 hack/go-retry.sh /usr/local/bin/go-retry
 COPY go.mod go.sum ./
-# The provider-sdk is a monorepo submodule pulled in via a local
-# `replace => ./provider-sdk`; go mod download reads its go.mod to resolve
-# the replacement, so it must be present before the download step.
-COPY provider-sdk/go.mod provider-sdk/go.sum provider-sdk/
 RUN --mount=type=cache,target=/go/pkg/mod go-retry go mod download
 
 COPY . .

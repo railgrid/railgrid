@@ -19,14 +19,17 @@ limitations under the License.
 // point kubectl into.
 //
 // Like the add-on's pages in the console, it has no API of its own to call:
-// it reads the workspace's KubernetesCluster and LinuxServer objects in kcp,
+// it reads the workspace's KubernetesCluster, LinuxServer and MacOSServer
+// objects in kcp,
 // and reaches an edge through the verbs on them, as the signed-in user.
 package cli
 
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
+	"strings"
 
 	"github.com/spf13/cobra"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -53,13 +56,60 @@ type kind struct {
 	resource string
 	// label is what a listing calls it.
 	label string
+	// qualifiers are what "<qualifier>/<name>" may name an edge of it by,
+	// where a name alone is not enough.
+	qualifiers []string
 }
 
 var (
-	kubernetes = kind{resource: agentapi.ResourceKubernetesClusters, label: "Kubernetes"}
-	server     = kind{resource: agentapi.ResourceLinuxServers, label: "Linux"}
-	kinds      = []kind{kubernetes, server}
+	kubernetes = kind{resource: agentapi.ResourceKubernetesClusters, label: "Kubernetes", qualifiers: []string{"kubernetes"}}
+	server     = kind{resource: agentapi.ResourceLinuxServers, label: "Linux", qualifiers: []string{"linux", "server"}}
+	mac        = kind{resource: agentapi.ResourceMacOSServers, label: "macOS", qualifiers: []string{"mac", "macos"}}
+	kinds      = []kind{kubernetes, server, mac}
+	// servers are the kinds a shell can be opened on.
+	servers = []kind{server, mac}
 )
+
+// serverNamed is the server ref names: "<name>", or "<qualifier>/<name>"
+// (linux/build-1, mac/mini). A name alone is the one server of that name; a
+// Linux server and a Mac of one name need the qualifier.
+func serverNamed(ctx context.Context, ws *railgridcli.Workspace, ref string) (kind, string, error) {
+	if qualifier, name, ok := strings.Cut(ref, "/"); ok {
+		for _, k := range servers {
+			if slices.Contains(k.qualifiers, qualifier) {
+				return k, name, nil
+			}
+		}
+		return kind{}, "", fmt.Errorf("%q: say linux/<name> or mac/<name>", ref)
+	}
+	config, err := ws.Config()
+	if err != nil {
+		return kind{}, "", err
+	}
+	client, err := dynamic.NewForConfig(config)
+	if err != nil {
+		return kind{}, "", err
+	}
+	var found []kind
+	for _, k := range servers {
+		_, err := client.Resource(schema.GroupVersionResource{Group: group, Version: version, Resource: k.resource}).Get(ctx, ref, metav1.GetOptions{})
+		switch {
+		case err == nil:
+			found = append(found, k)
+		case apierrors.IsNotFound(err) || apierrors.IsForbidden(err) || meta.IsNoMatchError(err):
+		default:
+			return kind{}, "", fmt.Errorf("reading edge %q: %w", ref, err)
+		}
+	}
+	switch len(found) {
+	case 0:
+		// The session says why: no such edge, or none this caller may reach.
+		return server, ref, nil
+	case 1:
+		return found[0], ref, nil
+	}
+	return kind{}, "", fmt.Errorf("a Linux server and a Mac are both called %q: say linux/%s or mac/%s", ref, ref, ref)
+}
 
 // edge is an edge of the workspace, as the commands show it.
 type edge struct {

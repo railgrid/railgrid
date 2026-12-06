@@ -176,9 +176,14 @@ func accessGateTokens() map[string]string {
 	if image == "" {
 		image = DefaultAccessProxyImage
 	}
+	// The gate reaches the hub where the browser does unless the runtime
+	// cluster has its own way there (RAILGRID_ACCESS_HUB_URL).
 	hubURL := strings.TrimSpace(os.Getenv("RAILGRID_ACCESS_HUB_URL"))
 	if hubURL == "" {
 		hubURL = strings.TrimSpace(os.Getenv("RAILGRID_HUB_URL"))
+	}
+	if hubURL == "" {
+		hubURL = strings.TrimSpace(os.Getenv("RAILGRID_ACCESS_HUB_PUBLIC_URL"))
 	}
 	hubURL = canonicalHubURL(hubURL)
 	hubPublicURL := strings.TrimSpace(os.Getenv("RAILGRID_ACCESS_HUB_PUBLIC_URL"))
@@ -202,8 +207,9 @@ func accessGateTokens() map[string]string {
 }
 
 // PrivateAccessConfigured reports whether the access gate this backend
-// renders can serve private access: it needs a hub URL to sign a browser in
-// at (RAILGRID_ACCESS_HUB_URL, else RAILGRID_HUB_URL), and exits without one.
+// renders can serve private access: it needs a hub to sign a browser in at
+// (RAILGRID_ACCESS_HUB_PUBLIC_URL, RAILGRID_ACCESS_HUB_URL), and exits without
+// one.
 func PrivateAccessConfigured() bool {
 	return accessGateTokens()[hubURLToken] != ""
 }

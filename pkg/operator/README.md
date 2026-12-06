@@ -1,0 +1,149 @@
+# The operator
+
+`railgrid-operator` (`cmd/railgrid-operator`) installs and runs Railgrid on a
+Kubernetes cluster. It automates what the `Tiltfile` and the Makefile's
+`run-*` and `*-dev-init` targets do by hand: sign-in, kcp, a database, the
+hub, and each add-on's `init` and `serve`.
+
+It is a plain controller-runtime manager on the hosting cluster. It is not a
+kcp add-on and does not use multicluster-runtime: it watches one cluster, the
+one it runs on.
+
+To install it, see the chart:
+[`deploy/charts/railgrid-operator/README.md`](../../deploy/charts/railgrid-operator/README.md).
+That README has the prerequisites, a minimal `Platform`, what is left behind
+on deletion and the known limitations.
+
+## The three kinds
+
+All are namespaced, in `operator.railgrid.ai/v1alpha1` (`apis/operator/v1alpha1`,
+CRDs in `config/operator/crds`). Everything the operator creates is in the
+namespace of the object it is for, and owned by it.
+
+| Kind | What it is |
+|---|---|
+| `Platform` | One installation of Railgrid: where kcp comes from (`spec.kcp`: `embedded`, `operator` or `external`), how users sign in (`spec.identity`: the managed `dex` or an external `oidc` issuer), where add-ons get databases (`spec.database`: `managed` or `external`), the Gateway it is published through (`spec.gateway`), and the hub. |
+| `PlatformAddon` | One add-on of a Platform, named after the add-on: `edges`, `code`, `infrastructure`, `ai`, `apps`, `agents`, or any name with `spec.custom`. |
+| `RuntimeCluster` | A Kubernetes cluster, often another one, where the infrastructure add-on runs tenant workloads through kro. |
+
+The images are `<spec.imageRegistry>/railgrid-<component>:<spec.version>`
+unless `spec.images` (or an add-on's `spec.image`) says otherwise
+(`resources/images.go`).
+
+## Platform
+
+The controller (`platform/`) does no work of its own. Each pass it runs four
+sub-reconcilers in a fixed order and patches the Platform's status once. A
+sub-reconciler owns one condition and one part of status, and runs only when
+every one before it was ready in the same pass; the ones after a not-ready
+one get `Unknown` with reason `Blocked`.
+
+| Order | Package | Condition | Writes | Creates |
+|---|---|---|---|---|
+| 1 | `platform/identity` | `IdentityReady` | `status.identity`, `status.services.dex` | The managed Dex: Deployment, Service, ServiceAccount, Role, RoleBinding, three Secrets, an HTTPRoute for `/dex`. With `oidc`, nothing: the spec is checked and copied to status. |
+| 2 | `platform/kcp` | `KCPReady` | `status.kcp`, `status.services.frontProxy` | The admin kubeconfig Secret, in every mode. `operator`: kcp-operator's RootShard, Shards, FrontProxy and Kubeconfig, and a self-signed cert-manager Issuer when the spec names none. `external`: a ConfigMap with the proxy mappings for the administrator to apply. Unless kcp is external or routes are not managed: the HTTPRoute and BackendTLSPolicy for `spec.externalURL`. |
+| 3 | `platform/database` | `DatabaseReady` | `status.database` | The managed Postgres: a one-replica StatefulSet, a Service and the admin Secret. With `external`, nothing. |
+| 4 | `platform/hub` | `HubReady` | `status.services.hub` | The hub's serving certificate, Service and workload: a Deployment, or with embedded kcp a one-pod StatefulSet that is kcp as well, with a ServiceAccount that may write the admin kubeconfig Secret. |
+
+`Ready` is True when all four are. A sub-reconciler's condition means "the
+next one can start", which is not always "its component answers": with
+embedded kcp the hub process is kcp and the hub comes last, so `KCPReady` is
+True before kcp runs. Whatever needs a live kcp waits for `Ready`.
+
+The Platform is reconciled when it changes, when a Deployment, StatefulSet,
+Service, ConfigMap or Job it owns changes, when any Secret of its namespace
+changes, and when one of its routes or kcp-operator objects changes (where
+the cluster served those kinds when the operator started).
+
+The package documentation of each sub-reconciler is the reference for its
+mode changes, its names and what it leaves behind.
+
+## PlatformAddon
+
+A pass of the controller (`addon/`) works through four steps in order, each
+setting one condition, and stops at the first that is not satisfied. `Ready`
+is True when all four are.
+
+| Condition | What it waits for or does |
+|---|---|
+| `RequirementsReady` | The catalog knows the add-on (or `spec.custom` is set); the Platform is `Ready`; every add-on this one requires has a PlatformAddon for the same Platform that is `Available`; its RuntimeCluster, for an add-on that runs on one, is `Ready`; its kcp workspace exists. |
+| `DatabaseReady` | `spec.databaseSecretRef`, or a role and a database of the add-on's own, created on the Platform's Postgres by a Job. An add-on without a database passes. |
+| `Initialized` | The add-on's `init`, run as a Job with kcp's admin kubeconfig. The Job is named after a hash of its inputs, recorded in `status.initHash` when it succeeds: a changed image or spec runs it again, a restart of the operator does not. A failed Job is run again after five minutes. |
+| `Available` | The add-on's `serve`: a Deployment behind a Service, with the kubeconfig `init` wrote, a volume claim for an add-on with durable files, and an HTTPRoute for one with a public listener. |
+
+### How add-ons are sequenced
+
+There is no ordered list. Each PlatformAddon waits on its own requirements,
+so a set of them created together comes up in dependency order:
+
+- What an add-on requires is read from the Addon manifest it ships
+  (`pkg/addons/<name>/assets/addon.yaml`), not written in the operator.
+  Today `apps` requires `ai`, `infrastructure` and `code`, and `agents`
+  requires `ai` and `edges`.
+- A PlatformAddon is reconciled again when another PlatformAddon, the
+  Platform or a RuntimeCluster of its namespace changes, so it moves on as
+  soon as what it waits for is `Available`.
+- The add-on's kcp workspace (`root:railgrid:system:addons:<name>`) is
+  created by the hub, which is told the add-ons to keep workspaces for
+  (`--core-addons`). The hub sub-reconciler passes the names of the
+  PlatformAddons that reference the Platform, so creating or deleting a
+  PlatformAddon restarts the hub. The add-on controller polls kcp for the
+  workspace; that is its one poll.
+
+`catalog/` holds what the operator knows about each first-party add-on: its
+port and listeners, whether it has a database or durable files or runs on a
+RuntimeCluster, and every flag and environment variable of its `init` and
+`serve`. `catalog_test.go` checks those names against the add-ons' source.
+
+## RuntimeCluster
+
+The cluster is outside the hosting cluster and cannot be watched, so the
+controller (`runtimecluster/`) polls it: every five minutes while all is
+well, sooner while kro rolls out, with a growing delay while something fails.
+`Ready` is True when the conditions below are.
+
+| Condition | |
+|---|---|
+| `Reachable` | A client built from the kubeconfig in `spec.kubeconfigSecretRef` got the cluster's version. |
+| `KroReady` | With `spec.kro.managed` (the default), the kro release the operator carries (`KroVersion`, v0.9.3) is applied and its controller and CRD are up. Without it, a kro that is already there was found. `status.kroVersion` is what runs. |
+| `GatewayReady` | With `spec.gateway` set, the Gateway it names exists. Nothing of the Gateway API is installed there. |
+
+## Running it
+
+`operator.go` has the flags: `--watch-namespace` (one namespace instead of
+all), `--leader-elect` (on by default; every controller writes),
+`--leader-election-namespace`, `--metrics-listen-addr` (`:9090`) and
+`--health-listen-addr` (`:8081`, `/healthz` and `/readyz`).
+
+ServiceAccounts, Roles, RoleBindings and volume claims are read from the API
+server, not from a cache (`UncachedKinds`), so the operator needs `get` on
+them and no `list` or `watch`. Gateway API and kcp-operator kinds are handled
+as unstructured objects, and watched only when the cluster serves them at
+startup.
+
+```sh
+make build-operator            # bin/railgrid-operator
+make docker-build-operator     # ghcr.io/railgrid/railgrid-operator:$(VERSION)
+make docker-build-dex-release  # ghcr.io/railgrid/railgrid-dex:$(VERSION), the managed Dex's image
+make sync-operator-chart       # after `make codegen` changed config/operator/crds
+make verify-operator-chart
+```
+
+Outside a cluster, against the current kubeconfig context, with the CRDs of
+`config/operator/crds` applied:
+
+```sh
+bin/railgrid-operator --leader-elect=false --watch-namespace=railgrid
+```
+
+The controllers are unit-tested with controller-runtime's fake client.
+
+On a real cluster, `make e2e-operator` runs the whole installation on a kind
+cluster of its own (`railgrid-operator-e2e`): Gateway API and Envoy Gateway,
+the chart, a Platform with embedded kcp, the edges add-on, and a sign-in
+through the public URL that ends with kcp serving the add-on's pages.
+`hack/dev/operator-e2e.sh` has the single steps (`cluster`, `images`,
+`install`, `platform`, `addon <name>...`, `check`), and `make
+e2e-operator-down` deletes the cluster. It is a script and not part of
+`test/e2e`: that suite starts the hub binary on local ports and needs no
+Docker, where this needs kind, helm and the images.

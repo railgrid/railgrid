@@ -276,7 +276,7 @@ func (p *TokenLogin) ensureStaticTokenUserOnce(ctx context.Context, id identity.
 	//
 	// Nothing human-facing is derived from the token text: the email and
 	// display name are readable by every fellow org member, so they carry only
-	// the RBAC identity (a hash), which --admin-users can also match on.
+	// the RBAC identity (a hash), which --management-users can also match on.
 	user := &tenancyv1alpha1.User{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: id.UserName,

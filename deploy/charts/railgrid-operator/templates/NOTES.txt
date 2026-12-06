@@ -1,0 +1,14 @@
+railgrid-operator {{ default .Chart.AppVersion .Values.image.tag }} is installed in namespace {{ .Release.Namespace }}.
+{{- if eq (include "railgrid-operator.scope" .) "namespace" }}
+It reconciles the Platforms, PlatformAddons and RuntimeClusters of namespace {{ include "railgrid-operator.watchNamespace" . }}.
+{{- else }}
+It reconciles the Platforms, PlatformAddons and RuntimeClusters of every namespace.
+{{- end }}
+
+Nothing runs until a Platform exists. The chart's README has a minimal one:
+
+  kubectl get platforms,platformaddons,runtimeclusters -A
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "railgrid-operator.fullname" . }}
+
+With the managed Dex and no connector, the Platform's IdentityReady condition
+names the Secret that holds the local user's password.

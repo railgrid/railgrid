@@ -85,6 +85,17 @@ export function setHostFetch(fetchImpl?: ProviderFetch | null) {
   }
   hostFetch = next
 }
+// watchSource is what a page watches to know when to read again: the
+// workspace's Instances (one, by name, or all), through the console's fetch
+// (@portal/portalkit/watchRefresh), or null before the console said.
+export function watchSource(name?: string): { fetch: ProviderFetch; targets: Array<{ cluster: string; ref: KubeResourceRef; fieldSelector?: string }> } | null {
+  if (!hostFetch || !clusterName) return null
+  return {
+    fetch: hostFetch,
+    targets: [{ cluster: clusterName, ref: INSTANCES, ...(name ? { fieldSelector: `metadata.name=${name}` } : {}) }],
+  }
+}
+
 function hubFetch(): ProviderFetch {
   if (!hostFetch) {
     throw <ErrorResponse>{ reason: 'TenantMissing', message: 'the console has not handed this page a connection yet' }

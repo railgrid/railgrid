@@ -283,6 +283,14 @@ const InstancesResource = "instances"
 // name for spec.imagePullSecretRef.
 const ImagePullCredentialVerb = "image-pull-credential"
 
+// ActionsCredentialVerb is the custom subresource on instances through which
+// another provider gives a running Instance the short-lived token its
+// application calls actions with (instances/{name}/actions-credential). This
+// provider stores it beside the workload on the runtime cluster, where the
+// development overlay mounts it at RAILGRID_ACTIONS_TOKEN_FILE, and removes
+// it when the caller clears it.
+const ActionsCredentialVerb = "actions-credential"
+
 // CredentialsNamespace is the namespace in the tenant workspace that holds
 // the Secrets spec.imagePullSecretRef and spec.oidcBridgeSecretRef name.
 const CredentialsNamespace = "default"

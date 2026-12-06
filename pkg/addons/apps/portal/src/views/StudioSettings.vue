@@ -11,7 +11,8 @@ import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { api, type ModelCR, type StudioCR, type StudioService } from '../api'
-import { addonPageHref } from '../api/client'
+import { addonPageHref, collectionsWatch, followAddonLink } from '../api/client'
+import { useWatchRefresh } from '@portal/portalkit/useWatch'
 import { contextFingerprint, errorText } from '../format'
 import { modelLabel, modelReady } from '../models'
 import { studioDraftFromSpec, studioSpecFromDraft, type StudioDraft, STUDIO_SIZES } from '../studio'
@@ -104,7 +105,13 @@ watch(() => contextFingerprint(props.ctx), () => {
   void load()
 }, { immediate: true })
 
-pollTimer = window.setInterval(() => { if (document.visibilityState === 'visible') void load({ quiet: true }) }, 20_000)
+// The Studio and the models are followed by watch; only while that watch is
+// failing, or a read failed, are they read on the timer.
+let watchFailing = false
+useWatchRefresh(() => collectionsWatch(props.ctx, ['studios', 'models']), () => void load({ quiet: true }), {
+  onError: failing => { watchFailing = failing },
+})
+pollTimer = window.setInterval(() => { if (document.visibilityState === 'visible' && (watchFailing || !!modelsError.value)) void load({ quiet: true }) }, 20_000)
 onBeforeUnmount(() => {
   unmounted = true
   window.clearInterval(pollTimer)
@@ -145,7 +152,7 @@ onBeforeUnmount(() => {
           <p v-if="modelsError" class="text-[12px] text-danger" role="alert">{{ modelsError }}</p>
           <p v-else-if="!models.length" class="text-[12px] text-text-secondary">No models in this workspace yet.</p>
           <p v-if="defaultModelMissing" class="text-[12px] text-warning" role="status">The Studio names a model that is not in this workspace.</p>
-          <a :href="modelsHref" class="k-btn k-btn--ghost w-fit no-underline">Manage models in the AI add-on <ExternalLink class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" /></a>
+          <a :href="modelsHref" class="k-btn k-btn--ghost w-fit no-underline" @click="followAddonLink(props.ctx, 'ai', 'models', $event)">Manage models in the AI add-on <ExternalLink class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" /></a>
         </AIWorkbenchSection>
 
         <AIWorkbenchSection

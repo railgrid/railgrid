@@ -99,9 +99,9 @@ type RunSpec struct {
 	AgentRef string `json:"agentRef"`
 
 	// Trigger is what started the run: schedule, heartbeat, wakeup, event,
-	// api or channel.
+	// api, channel or delegation.
 	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:Enum=schedule;heartbeat;wakeup;event;api;channel
+	// +kubebuilder:validation:Enum=schedule;heartbeat;wakeup;event;api;channel;delegation
 	Trigger string `json:"trigger"`
 
 	// SessionID is the assistant session the turn continues. Empty starts a
@@ -136,6 +136,12 @@ type RunSpec struct {
 	// fresh clone of an approved commit instead of the agent's workspace.
 	// +optional
 	Repository *RunRepository `json:"repository,omitempty"`
+
+	// ParentRunRef is the turn of another agent that handed this run over
+	// (trigger delegation): its answer goes back there, and it is cancelled
+	// when that turn ends.
+	// +optional
+	ParentRunRef *RunParentRef `json:"parentRunRef,omitempty"`
 }
 
 // RunHarnessSettings records choices resolved before execution.
@@ -148,24 +154,109 @@ type RunHarnessSettings struct {
 	ReasoningEffort string `json:"reasoningEffort,omitempty"`
 }
 
-// RunRepository is what a repository run runs against.
+// RunRepository is what a repository run runs against: a code.railgrid.ai
+// Repository of the workspace, at an approved commit. The runner clones it
+// with a short-lived read-only token minted for every start, and the work
+// comes back as one snapshot commit on top of BaseCommit, which is
+// published to Branch (and proposed as a pull request when PullRequest
+// says so). The Agent's ServiceAccount does all of it: it needs, on the
+// Repository, what README "Repository runs" lists.
 type RunRepository struct {
-	// EnvironmentID identifies an opt-in reusable development checkout.
-	// +optional
-	// +kubebuilder:validation:MaxLength=128
-	EnvironmentID string `json:"environmentID,omitempty"`
-	// RepositoryID is the repository's id on the runner.
+	// RepositoryRef names the code.railgrid.ai Repository, in the Run's
+	// workspace.
 	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=128
-	RepositoryID string `json:"repositoryID"`
+	// +kubebuilder:validation:MaxLength=253
+	RepositoryRef string `json:"repositoryRef"`
 	// BaseCommit is the approved commit the attempt starts from.
 	// +kubebuilder:validation:Pattern=`^[a-f0-9]{40}$`
 	BaseCommit string `json:"baseCommit"`
-	// CommitMessage is the subject of the exported commit; empty is the
-	// runner's.
+	// EnvironmentID identifies an opt-in reusable development checkout on
+	// the runner.
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`
+	EnvironmentID string `json:"environmentID,omitempty"`
+	// CommitMessage is the subject of the snapshot commit: one line. Empty is
+	// the runner's canonical one.
 	// +optional
 	// +kubebuilder:validation:MaxLength=200
 	CommitMessage string `json:"commitMessage,omitempty"`
+	// Branch is where the snapshot commit is published. It must not exist
+	// yet, or already be at that commit. Empty is agents/<run>.
+	// +optional
+	// +kubebuilder:validation:MaxLength=255
+	Branch string `json:"branch,omitempty"`
+	// PullRequest proposes the published branch as a pull request.
+	// +optional
+	PullRequest *RunPullRequestSpec `json:"pullRequest,omitempty"`
+	// Artifacts are files under artifacts/ in the worktree the runner
+	// collects when the attempt completes. A missing file is left out.
+	// +optional
+	// +kubebuilder:validation:MaxItems=8
+	// +listType=map
+	// +listMapKey=name
+	Artifacts []RunArtifactSpec `json:"artifacts,omitempty"`
+	// Verification names the checks the runner reports, and the commands it
+	// runs, before the result is exported.
+	// +optional
+	Verification *RunVerification `json:"verification,omitempty"`
+	// RequiredToolchains are what the runner must offer to take the attempt
+	// (go, node, ...).
+	// +optional
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MaxLength=128
+	RequiredToolchains []string `json:"requiredToolchains,omitempty"`
+}
+
+// RunPullRequestSpec is the pull request a repository run opens from its
+// branch.
+type RunPullRequestSpec struct {
+	// Title is the pull request's title.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	Title string `json:"title"`
+	// Body is its description.
+	// +optional
+	// +kubebuilder:validation:MaxLength=16384
+	Body string `json:"body,omitempty"`
+	// Base is the branch it merges into. Empty is the Repository's default
+	// branch.
+	// +optional
+	// +kubebuilder:validation:MaxLength=255
+	Base string `json:"base,omitempty"`
+	// Draft opens it as a draft.
+	// +optional
+	Draft bool `json:"draft,omitempty"`
+}
+
+// RunArtifactSpec is one file a repository run hands back besides its
+// commit.
+type RunArtifactSpec struct {
+	// Name is the artifact's name: a runner identifier, not one of the
+	// names the runner and the add-on keep for themselves (git-result.json,
+	// git-result.bundle, screenshots.json).
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`
+	Name string `json:"name"`
+	// Path is the file, relative to the worktree, under artifacts/.
+	// +kubebuilder:validation:MinLength=11
+	// +kubebuilder:validation:MaxLength=1024
+	Path string `json:"path"`
+	// MediaType is what the file is; empty is what the runner says.
+	// +optional
+	// +kubebuilder:validation:MaxLength=127
+	MediaType string `json:"mediaType,omitempty"`
+}
+
+// RunVerification is what the runner checks before it exports a result.
+type RunVerification struct {
+	// +optional
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MaxLength=128
+	Names []string `json:"names,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MaxLength=4096
+	Commands []string `json:"commands,omitempty"`
 }
 
 // RunDelivery is where a run's answer goes.
@@ -220,9 +311,18 @@ type RunStatus struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=4096
 	Output string `json:"output,omitempty"`
-	// Result is a repository run's Git result.
+	// Result is a repository run's Git result, verified against the attempt
+	// and the base it was asked for, and where it was published.
 	// +optional
 	Result *RunResult `json:"result,omitempty"`
+	// Artifacts are the files a repository run handed back, kept by the
+	// add-on: their receipts, verified when they were fetched from the
+	// runner and again whenever they are read (runs/{name}/artifact).
+	// +optional
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=map
+	// +listMapKey=name
+	Artifacts []RunArtifact `json:"artifacts,omitempty"`
 	// Delivered records that the answer was posted to its channel, so a
 	// projection repeated after a restart does not post it twice.
 	// +optional
@@ -270,7 +370,8 @@ type RunUsage struct {
 	CostBasis string `json:"costBasis,omitempty"`
 }
 
-// RunResult is what a repository run produced.
+// RunResult is what a repository run produced: the snapshot commit on top of
+// the approved base, or that nothing changed, and where it went.
 type RunResult struct {
 	// BaseCommit is the approved base the attempt ran against.
 	// +kubebuilder:validation:Pattern=`^[a-f0-9]{40}$`
@@ -279,9 +380,70 @@ type RunResult struct {
 	// +optional
 	// +kubebuilder:validation:Pattern=`^[a-f0-9]{40}$`
 	Commit string `json:"commit,omitempty"`
-	// NoChanges reports that the worktree still matched the base.
+	// Tree is the snapshot commit's tree; absent when NoChanges.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[a-f0-9]{40}$`
+	Tree string `json:"tree,omitempty"`
+	// NoChanges reports that the worktree still matched the base: there is
+	// no commit, no bundle and nothing published.
 	// +optional
 	NoChanges bool `json:"noChanges,omitempty"`
+	// ResultDigest is the sha256 (hex) of the runner's git-result.json.
+	// +kubebuilder:validation:Pattern=`^[a-f0-9]{64}$`
+	ResultDigest string `json:"resultDigest"`
+	// BundleDigest and BundleSize are the git-result.bundle's sha256 (hex)
+	// and length; absent when NoChanges.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[a-f0-9]{64}$`
+	BundleDigest string `json:"bundleDigest,omitempty"`
+	// +optional
+	BundleSize int64 `json:"bundleSize,omitempty"`
+	// SnapshotRef is the code add-on's handle on the staged bundle
+	// (repositories/stage-snapshot).
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[a-f0-9]{64}$`
+	SnapshotRef string `json:"snapshotRef,omitempty"`
+	// Branch is where Commit was published, once it was.
+	// +optional
+	// +kubebuilder:validation:MaxLength=255
+	Branch string `json:"branch,omitempty"`
+	// PullRequest is the pull request proposing Branch, once it is open.
+	// +optional
+	PullRequest *RunPullRequest `json:"pullRequest,omitempty"`
+}
+
+// RunPullRequest is the pull request a repository run opened.
+type RunPullRequest struct {
+	// +kubebuilder:validation:Minimum=1
+	Number int `json:"number"`
+	// URL is where the forge shows it.
+	// +optional
+	// +kubebuilder:validation:MaxLength=2048
+	URL string `json:"url,omitempty"`
+	// Base is the branch it merges into.
+	// +optional
+	// +kubebuilder:validation:MaxLength=255
+	Base string `json:"base,omitempty"`
+}
+
+// RunArtifact is the receipt of one file a repository run handed back.
+type RunArtifact struct {
+	// Name is the artifact's name: git-result.json, git-result.bundle,
+	// screenshots.json, or one the run declared.
+	// +kubebuilder:validation:MaxLength=128
+	Name string `json:"name"`
+	// MediaType is what the runner said it is.
+	// +optional
+	// +kubebuilder:validation:MaxLength=127
+	MediaType string `json:"mediaType,omitempty"`
+	// Digest is the sha256 (hex) of its bytes.
+	// +kubebuilder:validation:Pattern=`^[a-f0-9]{64}$`
+	Digest string `json:"digest"`
+	// Size is its length in bytes.
+	Size int64 `json:"size"`
+	// CreatedAt is when the add-on kept it.
+	// +optional
+	CreatedAt *metav1.Time `json:"createdAt,omitempty"`
 }
 
 // +kubebuilder:object:root=true

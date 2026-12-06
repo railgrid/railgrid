@@ -1,0 +1,33 @@
+# syntax=docker/dockerfile:1
+#
+# The operator: one binary that installs and runs Railgrid on the cluster it
+# is deployed to. What it embeds is in the Go tree (the add-ons' manifests and
+# the pinned kro release), so there is no portal stage and the image carries
+# nothing else.
+FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
+
+ARG TARGETARCH
+ARG TARGETOS=linux
+# GODEBUG for the go commands that fetch modules (CI: http2client=0);
+# hack/go-retry.sh applies it to those commands only and retries them.
+ARG GO_BUILD_GODEBUG
+
+WORKDIR /workspace
+COPY --chmod=0755 hack/go-retry.sh /usr/local/bin/go-retry
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go-retry go mod download
+
+COPY apis/ apis/
+COPY cmd/railgrid-operator/ cmd/railgrid-operator/
+COPY pkg/ pkg/
+
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go-retry go build \
+    -trimpath -ldflags="-s -w" -o /railgrid-operator ./cmd/railgrid-operator/
+
+FROM gcr.io/distroless/static:nonroot
+COPY --from=builder /railgrid-operator /railgrid-operator
+# 9090 is the Prometheus /metrics listener, 8081 /healthz and /readyz.
+EXPOSE 9090 8081
+USER nonroot:nonroot
+ENTRYPOINT ["/railgrid-operator"]

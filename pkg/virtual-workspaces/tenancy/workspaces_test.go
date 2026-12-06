@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
@@ -81,6 +82,40 @@ func TestWorkspacesSeenByRole(t *testing.T) {
 	wantCode(t, err, http.StatusBadRequest)
 	_, err = ws.List(as("alice", "o1:w1"), nil)
 	wantCode(t, err, http.StatusBadRequest)
+}
+
+// The platform's view of an organization's workspaces is what an organization
+// admin is served, without a role, and needs no membership at all.
+func TestOrganizationWorkspaces(t *testing.T) {
+	e := newEnv(t)
+	e.user("alice")
+	e.org("o1")
+	for _, w := range []string{"w1", "w2", "w3", "addon-1"} {
+		e.workspace("o1", w)
+	}
+	e.ops.workspaces["o1"]["w3"].Terminating = true
+	e.join("alice", "o1", "", admin)
+
+	list, err := e.mgr.OrganizationWorkspaces(t.Context(), "o1")
+	wantCode(t, err, 0)
+	served, err := e.mgr.workspaces().List(as("alice", "o1"), nil)
+	wantCode(t, err, 0)
+	want := served.(*tenancyv1alpha1.WorkspaceList)
+	if len(list.Items) != 3 || len(want.Items) != len(list.Items) {
+		t.Fatalf("got %d workspaces, an admin is served %d, want 3", len(list.Items), len(want.Items))
+	}
+	for i := range list.Items {
+		if _, ok := list.Items[i].Annotations[tenancyv1alpha1.CallerRoleAnnotation]; ok {
+			t.Errorf("%s carries a caller role", list.Items[i].Name)
+		}
+		delete(want.Items[i].Annotations, tenancyv1alpha1.CallerRoleAnnotation)
+		if !equality.Semantic.DeepEqual(list.Items[i], want.Items[i]) {
+			t.Errorf("workspace %d:\n got  %+v\n want %+v", i, list.Items[i], want.Items[i])
+		}
+	}
+
+	_, err = e.mgr.OrganizationWorkspaces(t.Context(), "missing")
+	wantCode(t, err, http.StatusNotFound)
 }
 
 // An organization's first workspace is shown, but not entered, until the

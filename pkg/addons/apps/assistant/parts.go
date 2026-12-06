@@ -127,9 +127,9 @@ func previewTarget(ctx context.Context, sandbox Sandbox, call verbs.Call, p *app
 		Private: got.DesiredAccess == bindings.AccessPrivate || got.ObservedAccess == bindings.AccessPrivate}, nil
 }
 
-// previewSource is the preview tools, on the Studio's browser. A private
-// preview cannot be opened yet: v2 has no sign-in handoff for the browser.
-// A screenshot is kept as an attachment of the turn, which the action row's
+// previewSource is the preview tools, on the Studio's browser, which a
+// private preview signs in through a one-use handoff (previewHandoff). A
+// screenshot is kept as an attachment of the turn, which the action row's
 // capture names; without attachment storage a result says
 // artifact_unavailable.
 func (t turnParts) previewSource() tools.Source {
@@ -146,6 +146,13 @@ func (t turnParts) previewSource() tools.Source {
 				return preview.Target{}, err
 			}
 			return previewTarget(ctx, t.sandbox, t.call, p)
+		},
+		Handoff: func(ctx context.Context, _ string) (string, error) {
+			p, err := t.project(ctx)
+			if err != nil {
+				return "", err
+			}
+			return previewHandoff(ctx, t.sandbox, t.call, p)
 		},
 		Current: func(ctx context.Context) error {
 			p, err := t.project(ctx)

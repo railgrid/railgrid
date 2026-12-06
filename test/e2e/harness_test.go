@@ -158,6 +158,9 @@ func harnessRunner(t *testing.T, owner, stranger *caller, cluster string, sshPor
 		t.Fatalf("the turn's events = %s", said.String())
 	}
 
+	// A repository attempt, as a repository run dispatches one.
+	repositoryAttempt(t, remote, bin)
+
 	// Nobody else reaches the runner.
 	other, err := client.New(stranger.config("/clusters/"+cluster), ref, client.AllowInsecureTLS())
 	if err != nil {

@@ -978,12 +978,6 @@ export interface ProjectPreviewAccess {
   url?: string
   converged: boolean
   supported: boolean
-  grants?: ProjectPublishingGrant[]
-}
-
-export interface ProjectPublishingMember {
-  user: string
-  role?: string
 }
 
 export interface ProjectPublishingTarget {
@@ -994,31 +988,39 @@ export interface ProjectPublishingTarget {
   uid: string
 }
 
+// ProjectPublishingPublication is production as published. mode is
+// 'private' while it is unpublished (open to the workspace's members alone).
 export interface ProjectPublishingPublication {
   name: string
   uid: string
-  mode: ProjectPublishingMode
+  mode: ProjectPublishingMode | 'private'
   host?: string
   url?: string
   ready: boolean
   phase?: string
+  // error is why the app cannot be served as asked: the gate's AccessReady=False.
   error?: string
   target: ProjectPublishingTarget
 }
 
+// ProjectPublishingGrant is one person an app is shared with: a
+// ClusterRoleBinding (its name) the console wrote. user is the person as kcp
+// names them (railgrid:<email>), email their email when kcp names them by it.
 export interface ProjectPublishingGrant {
   name: string
   uid?: string
   user: string
+  email?: string
   publication: string
-  publicationUID: string
   revoked: boolean
   phase?: string
-  reason?: string
 }
 
 export interface ProjectPublishing {
   published: boolean
   publication?: ProjectPublishingPublication
   grants?: ProjectPublishingGrant[]
+  // policy is spec.sharing.publishing.mode: private, shared, public, or
+  // empty when the project never chose.
+  policy?: 'private' | 'shared' | 'public' | ''
 }

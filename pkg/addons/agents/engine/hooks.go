@@ -77,6 +77,8 @@ type Hooks struct {
 	// Attachments are the files attached to chats: read into a turn's model
 	// requests, and read_chat_attachment. Nil runs turns without them.
 	Attachments *attachments.Service
+	// Repositories prepares and settles repository runs; nil refuses them.
+	Repositories Repositories
 }
 
 // TurnPlan is what one turn of an Agent runs with, built from its spec. The
@@ -282,7 +284,7 @@ func (h *Hooks) OnTurnStatus(ctx context.Context, turn assistant.Turn) error {
 
 // Projector is what projects a turn onto its Run with the hooks' stores.
 func (h *Hooks) Projector() *Projector {
-	return &Projector{Own: h.Store, Turns: h.Turns}
+	return &Projector{Own: h.Store, Turns: h.Turns, Repositories: h.Repositories}
 }
 
 // OnTurnEnd is OnTurnStatus for a turn that finished: its Run gets the

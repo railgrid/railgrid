@@ -34,6 +34,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -65,11 +66,15 @@ func (a *agent) report(ctx context.Context, credential agentapi.Credential) {
 		return
 	}
 	a.until(ctx, "report the agent's version", func(ctx context.Context) error {
-		patch, _ := json.Marshal(map[string]any{"status": map[string]any{"agentVersion": a.opts.Version}})
+		status := map[string]any{"agentVersion": a.opts.Version}
+		if labels := hostLabels(credential.Resource); labels != nil {
+			status["labels"] = labels
+		}
+		patch, _ := json.Marshal(map[string]any{"status": status})
 		path := fmt.Sprintf(apiPath, credential.ClusterID, credential.Resource, credential.Name) + "/status"
 		return a.call(ctx, client, credential, http.MethodPatch, path, "application/merge-patch+json", patch)
 	})
-	if credential.Resource == agentapi.ResourceLinuxServers && credential.SSHCredentialsPath != "" {
+	if a.offersSSH(credential) {
 		a.until(ctx, "hand over the server's SSH credentials", func(ctx context.Context) error {
 			body, err := a.sshCredentials()
 			if err != nil {
@@ -82,6 +87,34 @@ func (a *agent) report(ctx context.Context, credential agentapi.Credential) {
 	if a.harness != nil {
 		a.reportHarnesses(ctx, client, credential)
 	}
+}
+
+// offersSSH reports whether the agent hands its server's SSH credentials
+// over. A Linux server always does: it is reached over SSH. A Mac does only
+// when its Remote Login is on, that is, when something answers SSH on its
+// port; with it off the agent touches nothing SSH, and a Mac is an edge for
+// its harnesses alone. It is asked each time the tunnel connects.
+func (a *agent) offersSSH(credential agentapi.Credential) bool {
+	if credential.SSHCredentialsPath == "" || !agentapi.IsServer(credential.Resource) {
+		return false
+	}
+	if credential.Resource == agentapi.ResourceMacOSServers && sshHostKey(a.opts.SSHPort) == "" {
+		a.log.Info("No SSH: nothing answers SSH on this Mac (is Remote Login on?)", "port", a.opts.SSHPort)
+		return false
+	}
+	return true
+}
+
+// hostLabels are the facts about its machine a Mac's agent puts into the
+// edge's status.labels: the operating system and architecture, as Kubernetes
+// names them. Only a Mac's: a Kubernetes cluster's agent may run in a
+// container that says nothing about the cluster, and a Linux server's never
+// reported them.
+func hostLabels(resource string) map[string]string {
+	if resource != agentapi.ResourceMacOSServers || runtime.GOOS != "darwin" {
+		return nil
+	}
+	return map[string]string{"kubernetes.io/os": runtime.GOOS, "kubernetes.io/arch": runtime.GOARCH}
 }
 
 // harnessReportInterval is how often the agent compares what its harnesses
@@ -185,7 +218,8 @@ func harnessCondition(statuses []harnessplane.HarnessStatus) metav1.Condition {
 	return condition
 }
 
-// harnessReadyCondition mirrors v1alpha1.LinuxServerConditionHarnessReady.
+// harnessReadyCondition mirrors v1alpha1.LinuxServerConditionHarnessReady, the
+// condition both server kinds carry.
 const harnessReadyCondition = "HarnessReady"
 
 // until tries what until it succeeds or ctx ends, a little later each time.

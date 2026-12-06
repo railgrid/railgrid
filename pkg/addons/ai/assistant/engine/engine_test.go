@@ -36,6 +36,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/postgres/pgtest"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
 )
 
 // step is one scripted model response.
@@ -152,6 +153,9 @@ func newHarness(t *testing.T, policy Policy) *harness {
 	exec := func(name string) func(context.Context, json.RawMessage) (string, error) {
 		return func(ctx context.Context, args json.RawMessage) (string, error) {
 			h.runs[name].Add(1)
+			if name == "look" {
+				tools.Record(ctx, tools.Receipt{Sources: []mcpsources.Reference{lookedAt}})
+			}
 			if name == "slow" {
 				select {
 				case <-h.gate:

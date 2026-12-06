@@ -43,8 +43,10 @@ import (
 	appsassistant "github.com/railgrid/railgrid/pkg/addons/apps/assistant"
 	"github.com/railgrid/railgrid/pkg/addons/apps/store"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/development"
+	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/integrations"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/projects"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/release"
+	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/sharing"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/skills"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/thumbnail"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
@@ -82,6 +84,10 @@ func tables(opts Options) []verbs.Table {
 		projectOpts.AfterSourceChange = dev.ScheduleSync
 	}
 	projectOpts.Thumbnails = thumbnails
+	if opts.Reviewer != nil && projectOpts.Reviewer == nil {
+		// A plan asks whether the caller may use the Model it runs on.
+		projectOpts.Reviewer = opts.Reviewer
+	}
 	skillOpts := opts.Skills
 	skillOpts.Files = opts.Projects.Files
 	if opts.Reviewer != nil {
@@ -94,6 +100,12 @@ func tables(opts Options) []verbs.Table {
 		opts.Assistant.UseSandbox(dev)
 		assistantTable = opts.Assistant.Table()
 	}
+	// A project's integrations; the assistant's tools share the server, and
+	// with it the catalog it reads.
+	integrationsServer := opts.Integrations
+	if integrationsServer == nil {
+		integrationsServer = integrations.New(integrations.Options{})
+	}
 	return []verbs.Table{
 		dev.Table(),
 		release.Table(opts.Release),
@@ -101,6 +113,8 @@ func tables(opts Options) []verbs.Table {
 		thumbnails.Table(),
 		skills.New(skillOpts).Table(),
 		assistantTable,
+		integrationsServer.Table(),
+		sharing.Table(),
 	}
 }
 
@@ -157,6 +171,9 @@ type Options struct {
 	Context context.Context
 	// Assistant is the project assistant. Nil answers its verbs 503.
 	Assistant *appsassistant.Assistant
+	// Integrations serves a project's integrations. Nil answers what needs
+	// kcp or a review 503.
+	Integrations *integrations.Server
 	// UI is the micro-frontend, served as the workspace's ui resource.
 	UI fs.FS
 }

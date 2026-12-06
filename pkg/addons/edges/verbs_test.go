@@ -129,9 +129,12 @@ func TestRoutes(t *testing.T) {
 		// What kcp forwards, with nothing saying who asked: each reached
 		// the gate. The agent's tunnel and the micro-frontend are resources
 		// like the verbs.
-		api + "/linuxservers/edge-1/ssh":   http.StatusUnauthorized,
-		api + "/linuxservers/edge-1/proxy": http.StatusUnauthorized,
-		api + "/ui/main.js":                http.StatusUnauthorized,
+		api + "/linuxservers/edge-1/ssh":      http.StatusUnauthorized,
+		api + "/linuxservers/edge-1/proxy":    http.StatusUnauthorized,
+		api + "/macosservers/mac-1/ssh":       http.StatusUnauthorized,
+		api + "/macosservers/mac-1/harness/x": http.StatusUnauthorized,
+		api + "/macosservers/mac-1/proxy":     http.StatusUnauthorized,
+		api + "/ui/main.js":                   http.StatusUnauthorized,
 		// Nothing is served outside what kcp forwards.
 		"/agent/clusters/11tcw27t4rdtnacy/linuxservers/edge-1/proxy": http.StatusForbidden,
 		"/ui/main.js": http.StatusForbidden,

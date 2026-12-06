@@ -68,6 +68,11 @@ export default defineConfig(() => ({
         changeOrigin: true,
         secure: false,
       },
+      '/services/management': {
+        target: process.env.VITE_HUB_URL || 'https://localhost:6443',
+        changeOrigin: true,
+        secure: false,
+      },
       // Add-ons' micro-frontends: under the portal's path, served by the hub.
       '/services/portal/addons': {
         target: process.env.VITE_HUB_URL || 'https://localhost:6443',

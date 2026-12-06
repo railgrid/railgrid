@@ -95,6 +95,25 @@ func (h *Server) serveVerb(w http.ResponseWriter, r *http.Request) {
 		h.servePullCredential(w, r, provider, caller, req, instance)
 		return
 	}
+	// So is the actions credential: it is kept beside the workload, whatever
+	// the template, and is never forwarded to the workload's data plane.
+	if req.Verb == infrav1alpha1.ActionsCredentialVerb {
+		if req.Component != "" {
+			http.Error(w, "actions-credential addresses the whole instance, not a component", http.StatusBadRequest)
+			return
+		}
+		h.serveActionsCredential(w, r, caller, req, instance)
+		return
+	}
+	// Access is the platform's sign-in in front of the app, not a template's.
+	if req.Verb == AccessVerb {
+		if req.Component != "" {
+			http.Error(w, "access addresses the whole instance, not a component", http.StatusBadRequest)
+			return
+		}
+		h.serveAccess(w, r, caller, req, instance)
+		return
+	}
 
 	// 2. Resolve the data-plane contract of the instance's template. The
 	// template name comes from the instance the caller was just authorized

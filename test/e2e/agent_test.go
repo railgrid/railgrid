@@ -372,6 +372,8 @@ func edgeAgents(t *testing.T, owner, stranger *caller, cluster string) {
 
 	// A server with a coding harness, driven through its harness verb.
 	t.Run("harness", func(t *testing.T) { harnessRunner(t, owner, stranger, cluster, sshPort, common) })
+	// The same on a Mac.
+	t.Run("macos", func(t *testing.T) { macHarness(t, owner, stranger, cluster, sshPort, common) })
 
 	// Both edges' verbs, held open past kcp's request timeout.
 	t.Run("long-lived", func(t *testing.T) { longLivedVerbs(t, owner, cluster) })

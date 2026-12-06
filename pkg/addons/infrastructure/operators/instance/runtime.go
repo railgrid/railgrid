@@ -642,6 +642,9 @@ func (c *Controller) finalize(ctx context.Context, tenantClient client.Client, t
 	if err := c.cleanupRegistryPullSecret(ctx, tenant, inst.GetNamespace(), inst.GetName()); err != nil {
 		return ctrl.Result{}, fmt.Errorf("cleanup registry pull secret: %w", err)
 	}
+	if err := c.deleteActionsCredential(ctx, tenant, inst.GetNamespace(), inst.GetName()); err != nil {
+		return ctrl.Result{}, fmt.Errorf("cleanup actions credential: %w", err)
+	}
 
 	if err := removeInstanceFinalizer(ctx, tenantClient, client.ObjectKeyFromObject(inst)); err != nil {
 		return ctrl.Result{}, fmt.Errorf("removing finalizer: %w", err)

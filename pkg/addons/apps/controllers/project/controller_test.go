@@ -510,3 +510,57 @@ func TestProjectOfInstance(t *testing.T) {
 		t.Errorf("an unlabelled Instance woke %v", got)
 	}
 }
+
+// The policies are laid onto the Instances: the preview's onto the
+// development sandbox, publishing's onto production once one is set, and
+// Railgrid Auth onto both.
+func TestEffectiveBindingCarriesThePolicies(t *testing.T) {
+	p := &appsv1alpha1.Project{}
+	p.Name, p.UID = "shop", "uid"
+	bindingOf := func(name, values string) appsv1alpha1.ProjectProviderBindingSpec {
+		return appsv1alpha1.ProjectProviderBindingSpec{
+			Name: name, Provider: bindings.DevelopmentProvider, Kind: appsv1alpha1.ProjectBindingKindProviderResource,
+			ResourceRef: &appsv1alpha1.ProjectProviderResourceReference{Resource: "instances"},
+			Values:      runtime.RawExtension{Raw: []byte(values)},
+		}
+	}
+	access := func(b appsv1alpha1.ProjectProviderBindingSpec, err error) any {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		values, _ := bindings.Values(b)
+		return values[bindings.AccessField]
+	}
+	prod := bindingOf("prod", `{"access":"public"}`)
+	if got := access(effectiveBinding(p, "production", prod)); got != "public" {
+		t.Errorf("no publishing policy: production serves %v, want what promotion wrote", got)
+	}
+	for mode, want := range map[appsv1alpha1.ProjectSharingMode]string{
+		appsv1alpha1.ProjectSharingModePrivate: "private",
+		appsv1alpha1.ProjectSharingModeShared:  "private",
+		appsv1alpha1.ProjectSharingModePublic:  "public",
+	} {
+		p.Spec.Sharing.Publishing.Mode = mode
+		if got := access(effectiveBinding(p, "production", prod)); got != want {
+			t.Errorf("publishing %s: production serves %v, want %s", mode, got, want)
+		}
+		// The preview has its own policy.
+		if got := access(effectiveBinding(p, "development", bindingOf("dev", `{}`))); got != "private" {
+			t.Errorf("publishing %s changed the preview to %v", mode, got)
+		}
+	}
+	p.Spec.Sharing.Preview.Mode = appsv1alpha1.ProjectSharingModePublic
+	if got := access(effectiveBinding(p, "development", bindingOf("dev", `{}`))); got != "public" {
+		t.Errorf("a public preview serves %v", got)
+	}
+	p.Spec.Authentication.Enabled = true
+	on, err := effectiveBinding(p, "production", prod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, _ := bindings.Values(on)
+	if values[bindings.AuthEnabledField] != true || values[bindings.AuthAppIDField] != "uid/production" || values[bindings.AuthEnvironmentField] != "production" {
+		t.Errorf("Railgrid Auth on production: %v", values)
+	}
+}

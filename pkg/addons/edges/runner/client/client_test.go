@@ -190,6 +190,7 @@ func TestNewRequiresTheEnrolledClusterAndAnUnweakenedTransport(t *testing.T) {
 		{"traversal edge", func(_ *rest.Config, ref *EdgeRef) { ref.Edge = "../secrets" }},
 		{"traversal harness", func(_ *rest.Config, ref *EdgeRef) { ref.Harness = "../secrets" }},
 		{"no harness", func(_ *rest.Config, ref *EdgeRef) { ref.Harness = "" }},
+		{"a kind that runs no harness", func(_ *rest.Config, ref *EdgeRef) { ref.Kind = "KubernetesCluster" }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -216,6 +217,58 @@ func TestNewRequiresTheEnrolledClusterAndAnUnweakenedTransport(t *testing.T) {
 		if _, err := New(cfg, testRef()); err != nil {
 			t.Fatalf("New refused an accepted credential shape: %v", err)
 		}
+	}
+}
+
+// A runner is found on either kind of server: the edge is read, and the verb
+// reached, on the kind the reference names, a LinuxServer when it names none.
+func TestDiscoveryOnEitherKind(t *testing.T) {
+	for _, tc := range []struct{ kind, resource, object string }{
+		{"", "linuxservers", "LinuxServer"},
+		{KindLinuxServer, "linuxservers", "LinuxServer"},
+		{KindMacOSServer, "macosservers", "MacOSServer"},
+	} {
+		t.Run(tc.resource+"/"+tc.kind, func(t *testing.T) {
+			edgePath := "/clusters/" + testCluster + "/apis/edges.railgrid.ai/v1alpha1/" + tc.resource + "/" + testEdge
+			edge := edgeObject(testEdge, testHarness)
+			edge["kind"] = tc.object
+			var paths []string
+			var mu sync.Mutex
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				paths = append(paths, r.URL.Path)
+				mu.Unlock()
+				switch r.URL.Path {
+				case edgePath:
+					writeJSON(w, http.StatusOK, edge)
+				case edgePath + "/harness/" + testHarness + "/runner/v1/capabilities":
+					writeJSON(w, http.StatusOK, enrolledCapabilities())
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			ref := testRef()
+			ref.Kind = tc.kind
+			c, err := New(tenantConfig(server), ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			caps, err := c.Capabilities(t.Context())
+			if err != nil {
+				t.Fatalf("capabilities on a %s: %v (requests %v)", tc.object, err, paths)
+			}
+			if caps.RunnerID != testRunner {
+				t.Fatalf("capabilities = %+v", caps)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			for _, path := range paths {
+				if !strings.HasPrefix(path, edgePath) {
+					t.Errorf("a %s reference reached %s", tc.object, path)
+				}
+			}
+		})
 	}
 }
 

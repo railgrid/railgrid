@@ -32,11 +32,11 @@ func newEdgesCommand(session *railgridcli.Session) *cobra.Command {
 		Use:     "edges",
 		Aliases: []string{"edge"},
 		Short:   "List the edges of the current workspace",
-		Long: `List the Kubernetes clusters and Linux servers connected to the current
-workspace.
+		Long: `List the Kubernetes clusters, Linux servers and Macs connected to the
+current workspace.
 
   railgrid use <name>      point kubectl into a Kubernetes edge
-  railgrid ssh <name>      open a shell on a Linux edge`,
+  railgrid ssh <name>      open a shell on a Linux or Mac edge`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ws, err := session.Workspace()

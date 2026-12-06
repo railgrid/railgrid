@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/integrations"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/workloadidentity"
 )
 
@@ -54,11 +55,17 @@ func ProjectUses(ctx context.Context, c client.Reader, owner workloadidentity.Ow
 			models = append(models, s.Annotations[appsv1alpha1.SessionModelAnnotation])
 		}
 	}
-	return []workloadidentity.Grant{
+	grants := []workloadidentity.Grant{
 		{Group: "ai.railgrid.ai", Resource: "models", Verbs: []string{"use"}, Names: models},
 		// A turn offers the tools of the add-ons bound in the workspace.
 		workloadidentity.FindAddons,
-	}, nil
+		// The action catalog is read as the project: the verbs the bound
+		// add-ons serve are listed in the workspace's tools role.
+		integrations.ReadCatalog,
+	}
+	// The actions a person approved on the project's integrations, each on
+	// its object by name (utils/integrations.Grants).
+	return append(grants, integrations.Grants(project)...), nil
 }
 
 // sessionOf reports whether s is a conversation of this incarnation of p.

@@ -86,8 +86,11 @@ func addonPath(orgUUID, addon string) string {
 	if IsAddonWorkspace(addon) {
 		return workspacePath(orgUUID, addon)
 	}
-	return systemAddonsPath + ":" + addon
+	return CoreAddonPath(addon)
 }
+
+// CoreAddonPath returns the path of the workspace of the core add-on addon.
+func CoreAddonPath(addon string) string { return systemAddonsPath + ":" + addon }
 
 // workspaceParentPath returns the path of the workspace that holds the kcp
 // Workspace object of an organization's workspace: the organization for a

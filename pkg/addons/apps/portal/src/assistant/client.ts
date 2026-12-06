@@ -13,6 +13,7 @@
 //     (multipart in, an envelope with the receipt out) and their bytes.
 //   - the ai.railgrid.ai Models and the Studio's default, with the kube client.
 
+import type { PreviewAnnotation } from '../annotations'
 import {
   R, kubeClient, parseFailure, projectVerbPath, rawVerb, readSSE, requireFetch, sessionVerb, STUDIO_NAME, ProjectAPIRequestError, unwrapEnvelope,
 } from '../api/client'
@@ -61,7 +62,7 @@ export interface AssistantClient {
   items(sessionID: string, opts?: { after?: number; before?: number; limit?: number }): Promise<Item[]>
   events(sessionID: string, afterSequence: number, signal: AbortSignal, onOpen?: () => void): AsyncGenerator<SessionEvent>
   activeTurn(sessionID: string): Promise<TurnView>
-  turn(sessionID: string, input: { content: string; clientUserMessageID: string; collaborationMode?: 'default' | 'plan'; skills?: string[]; attachments?: string[] }): Promise<Turn>
+  turn(sessionID: string, input: { content: string; clientUserMessageID: string; collaborationMode?: 'default' | 'plan'; skills?: string[]; attachments?: string[]; annotations?: PreviewAnnotation[] }): Promise<Turn>
   review(sessionID: string, input: { instructions: string; clientUserMessageID: string; skills?: string[] }): Promise<Turn>
   steer(sessionID: string, input: { turnID?: string; content: string; clientUserMessageID: string }): Promise<Item>
   interrupt(sessionID: string, turnID?: string): Promise<Turn>

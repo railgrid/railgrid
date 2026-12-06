@@ -43,6 +43,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&KubernetesClusterList{},
 		&LinuxServer{},
 		&LinuxServerList{},
+		&MacOSServer{},
+		&MacOSServerList{},
 		&EndpointSlice{},
 		&EndpointSliceList{},
 	)

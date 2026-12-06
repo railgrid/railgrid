@@ -46,6 +46,7 @@ import (
 const (
 	kubernetesClusterResource = "kubernetesclusters"
 	linuxServerResource       = "linuxservers"
+	macOSServerResource       = "macosservers"
 )
 
 // The verbs the add-on serves. Each is also a "<resource>/<verb>" entry of the
@@ -65,8 +66,8 @@ const (
 	// which writes them into the workspace on the agent's behalf: an agent's
 	// own identity has no access to Secrets.
 	VerbSSHCredentials = "ssh-credentials"
-	// VerbHarness reaches the runner of one coding harness on a Linux
-	// server through its tunnel: .../harness/{harness}/{the runner's path}.
+	// VerbHarness reaches the runner of one coding harness on a server
+	// through its tunnel: .../harness/{harness}/{the runner's path}.
 	VerbHarness = "harness"
 )
 
@@ -80,9 +81,10 @@ const ResourceMCP = "mcp"
 // here. A pair that is not in it is a 404 before any gate runs, so a verb
 // nobody serves cannot be used to probe whether an object exists.
 //
-// ssh and ssh-credentials are on linuxservers alone: everything that says
-// how to reach a machine over SSH is part of a LinuxServer. So is harness: a
-// coding harness runs on a machine.
+// ssh and ssh-credentials are on the servers alone, linuxservers and
+// macosservers: everything that says how to reach a machine over SSH is part
+// of a server. So is harness: a coding harness runs on a machine. A Mac has
+// no k8s.
 //
 // There is no "ticket" verb. A browser cannot set Authorization on a WebSocket
 // upgrade, so it presents the bearer as the Kubernetes subprotocol
@@ -91,6 +93,7 @@ const ResourceMCP = "mcp"
 var served = map[string]map[string]bool{
 	kubernetesClusterResource: {VerbK8s: true, VerbProxy: true, VerbAgentCredential: true},
 	linuxServerResource:       {VerbK8s: true, VerbSSH: true, VerbSSHCredentials: true, VerbProxy: true, VerbAgentCredential: true, VerbHarness: true},
+	macOSServerResource:       {VerbSSH: true, VerbSSHCredentials: true, VerbProxy: true, VerbAgentCredential: true, VerbHarness: true},
 }
 
 // servedResources is the closed table of the workspace resources kcp forwards
@@ -145,10 +148,10 @@ func VerbPath(cluster, resource, name, verb string) string {
 }
 
 // StatusPath is the path an edge is reached at, relative to kcp: a
-// KubernetesCluster over "k8s", a LinuxServer over "ssh".
+// KubernetesCluster over "k8s", a server over "ssh".
 func StatusPath(resource, cluster, name string) string {
 	verb := VerbK8s
-	if resource == linuxServerResource {
+	if resource == linuxServerResource || resource == macOSServerResource {
 		verb = VerbSSH
 	}
 	return VerbPath(cluster, resource, name, verb)

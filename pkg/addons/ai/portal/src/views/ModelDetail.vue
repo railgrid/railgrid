@@ -25,9 +25,9 @@ import { useRead } from '../useRead'
 const props = defineProps<{ name: string }>()
 const emit = defineEmits<{ navigate: [subPath: string, replace?: boolean] }>()
 
-const read = useRead(() => api.getModel(props.name), m => m.ready === undefined)
-const models = useRead(() => api.listModels())
-const providers = useRead(() => api.listProviders())
+const read = useRead(() => api.getModel(props.name), m => m.ready === undefined, ['models'])
+const models = useRead(() => api.listModels(), undefined, ['models'])
+const providers = useRead(() => api.listProviders(), undefined, ['modelproviders'])
 const m = computed(() => read.value.value)
 const provider = computed(() => (providers.value.value ?? []).find(p => p.name === m.value?.provider))
 const notFound = computed(() => !!read.error.value && /not found/i.test(read.error.value))

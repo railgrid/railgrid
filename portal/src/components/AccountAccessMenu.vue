@@ -29,10 +29,12 @@ import {
   Pin,
   Plug,
   Settings,
+  ShieldAlert,
   Sun,
   UserRound,
 } from 'lucide-vue-next'
 import { useAuthStore } from '@/stores/auth'
+import { useManagementStore } from '@/stores/management'
 import { useTenantStore } from '@/stores/tenant'
 import { useThemeStore, type ThemeMode } from '@/stores/theme'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
@@ -58,6 +60,7 @@ const emit = defineEmits<{
 }>()
 
 const auth = useAuthStore()
+const management = useManagementStore()
 const tenant = useTenantStore()
 const theme = useThemeStore()
 const route = useRoute()
@@ -109,6 +112,11 @@ async function copyMemberId() {
 }
 
 watch(() => auth.token, () => { void auth.fetchSelf() }, { immediate: true })
+// Ask once per signed-in identity whether to offer the Management entry. The
+// store forgets its answer when the account changes, which re-runs this.
+watch(() => [!!auth.token, management.isManager] as const, ([signedIn, isManager]) => {
+  if (signedIn && isManager === null) void management.checkAccess()
+}, { immediate: true })
 
 const settingsActive = computed(() => routePath.value === '/settings' || routePath.value.startsWith('/settings/'))
 const mcpActive = computed(() => routePath.value === '/mcp' || routePath.value.startsWith('/mcp/'))
@@ -506,6 +514,16 @@ onBeforeUnmount(() => {
       >
         <Settings class="h-3.5 w-3.5 shrink-0 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />
         <span class="flex-1">Settings</span>
+        <ChevronDown class="h-3 w-3 -rotate-90 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />
+      </router-link>
+      <router-link
+        v-if="management.isManager === true"
+        to="/management"
+        class="account-menu-item k-menu-item"
+        @click="closeMenu(true)"
+      >
+        <ShieldAlert class="h-3.5 w-3.5 shrink-0 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />
+        <span class="flex-1">Management</span>
         <ChevronDown class="h-3 w-3 -rotate-90 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />
       </router-link>
       <button v-if="showUndock" type="button" class="account-menu-item k-menu-item" @click="emitAndClose('undock')">

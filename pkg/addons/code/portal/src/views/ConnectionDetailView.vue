@@ -3,7 +3,8 @@ import ResourceDeleteFailure from '@portal/portalkit/ResourceDeleteFailure.vue'
 import { addonHref } from '../links'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { GitBranch, KeyRound, Link2, Plug, RefreshCw, User } from 'lucide-vue-next'
-import { api } from '../api'
+import { api, watchSource } from '../api'
+import { createWatchedRefreshTimer } from '@portal/portalkit/watchRefresh'
 import type { ConnectionDetail, ErrorResponse } from '../types'
 import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import ConditionsPanel from '@portal/portalkit/ConditionsPanel.vue'
@@ -18,7 +19,6 @@ import { toast } from '@portal/portalkit/toast'
 import {
   FAST_REFRESH_MS,
   STABLE_REFRESH_MS,
-  createAdaptiveRefreshTimer,
   createLatestRefreshController,
   createOperationLocks,
   operationKey,
@@ -110,11 +110,11 @@ const connectionReadState = computed<boolean | null>(() => {
   if (error.value) return false
   return loading.value ? false : null
 })
-const poller = createAdaptiveRefreshTimer(() => load('background'), () => {
+const poller = createWatchedRefreshTimer(() => load('background'), () => {
   if (!loaded.value || !conn.value || error.value) return FAST_REFRESH_MS
   if (deleting.value || !conn.value.validated || !reconciled.value) return FAST_REFRESH_MS
   return STABLE_REFRESH_MS
-})
+}, () => watchSource(['Connection']), { failed: () => !!error.value })
 
 const connectionStatCards = computed<ResourceStatCard[]>(() => {
   const cards: ResourceStatCard[] = [

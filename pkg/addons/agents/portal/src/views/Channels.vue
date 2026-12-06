@@ -19,7 +19,7 @@ import ResourceDeleteFailure from '@portal/portalkit/ResourceDeleteFailure.vue'
 import { sameDeleteTarget, useTableDeletionFeedback } from '../vue/tableDeletion'
 import { AlertCircle, ArrowLeft, ArrowRight, ExternalLink, Link, Megaphone, Plug, Plus, Send, Shuffle, Trash2 } from 'lucide-vue-next'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { aiPageHref, channelSecretName, CREDENTIAL_LABEL, CREDENTIAL_NAMESPACE, isNotFound, R, type ApiClient } from '../api'
+import { aiPageHref, channelSecretName, followAddonLink, CREDENTIAL_LABEL, CREDENTIAL_NAMESPACE, isNotFound, R, type ApiClient } from '../api'
 import SecretHandoff from '../components/SecretHandoff.vue'
 import {
   CHAT_COMMANDS,
@@ -430,7 +430,7 @@ const busyRow = (item: Channel) => !!actionBusy.value || !!deletePendingName.val
         <h2 class="agents-conn-grouphead"><Megaphone :stroke-width="1.75" aria-hidden="true" /> Channels <span class="muted">— Where agents message you — notify + inbound chat.</span></h2>
         <div class="agents-conn-types"><button v-for="definition in CHANNEL_DEFS" :key="definition.id" class="k-btn k-btn--ghost agents-conn-tile" @click="selectType(definition)"><span class="agents-conn-glyph" aria-hidden="true"><Plug :stroke-width="1.75" aria-hidden="true" /></span><span class="agents-conn-name">{{ definition.label }}</span><span class="muted">{{ definition.desc }}</span></button></div>
       </div>
-      <p class="agents-hint">Tools agents call during a run — GitHub, MCP servers, web search, HTTP APIs — are tool connections of the AI add-on. <a class="k-dashboard-action" :href="toolConnectionsHref">Manage tool connections <ExternalLink :size="12" :stroke-width="1.75" aria-hidden="true" /></a></p>
+      <p class="agents-hint">Tools agents call during a run — GitHub, MCP servers, web search, HTTP APIs — are tool connections of the AI add-on. <a class="k-dashboard-action" :href="toolConnectionsHref" @click="followAddonLink(api.ctx, 'ai', 'tools', $event)">Manage tool connections <ExternalLink :size="12" :stroke-width="1.75" aria-hidden="true" /></a></p>
     </div></div></div></div>
   </div>
   <div v-else-if="createRoute && !createDef" class="k-create-page">
@@ -599,7 +599,7 @@ const busyRow = (item: Channel) => !!actionBusy.value || !!deletePendingName.val
           <template #agent="{ row }"><a v-if="row.agent" class="k-dashboard-action" :href="hashFor({ kind: 'agent', name: String(row.agent), tab: 'config' })" @click="followLink($event, () => openAgent(String(row.agent)))">{{ row.agent }}</a><StatusBadge v-else class="agents-badge" status="not bound to an agent" tone="muted" /></template>
           <template #actions="{ row }"><ResourceTableEditButton :label="`Edit channel ${asChannel(row).metadata.name}`" :disabled="busyRow(asChannel(row))" @click="openEdit(asChannel(row))" /><ResourceTableActionButton :icon="Send" tone="accent" :label="`Send a test message via ${asChannel(row).metadata.name}`" :busy-label="`Sending a test message via ${asChannel(row).metadata.name}…`" :busy="actionBusy === `test:${asChannel(row).metadata.name}`" :disabled="busyRow(asChannel(row))" @click="test(asChannel(row).metadata.name)" /><ResourceTableActionButton v-if="channelInbound(asChannel(row)).canEnable" :icon="Shuffle" :label="`Enable inbound chat for ${asChannel(row).metadata.name}`" :busy-label="`Enabling inbound chat for ${asChannel(row).metadata.name}…`" :busy="actionBusy === `inbound:${asChannel(row).metadata.name}`" :disabled="busyRow(asChannel(row))" @click="enableInbound(asChannel(row).metadata.name)" /><ResourceTableActionButton v-if="isOAuthChannel(asChannel(row))" :icon="Link" tone="accent" :label="`Connect OAuth for ${asChannel(row).metadata.name}`" :busy-label="`Connecting OAuth for ${asChannel(row).metadata.name}…`" :busy="actionBusy === `oauth:${asChannel(row).metadata.name}`" :disabled="busyRow(asChannel(row))" @click="oauth(asChannel(row).metadata.name)" /><ResourceTableDeleteButton :label="`Delete channel ${asChannel(row).metadata.name}`" :busy-label="`Deleting channel ${asChannel(row).metadata.name}…`" :busy="deletingName === asChannel(row).metadata.name || isDeleting(asChannel(row))" :disabled="!!actionBusy || (!!deletePendingName && deletePendingName !== asChannel(row).metadata.name) || !!deletingName" @click="remove(asChannel(row).metadata.name)" /></template>
         </ResourceTable>
-        <p class="agents-hint">Looking for GitHub, HTTP APIs, MCP or web search? Those are tool connections of the AI add-on. <a class="k-dashboard-action" :href="toolConnectionsHref">Manage tool connections <ExternalLink :size="12" :stroke-width="1.75" aria-hidden="true" /></a></p>
+        <p class="agents-hint">Looking for GitHub, HTTP APIs, MCP or web search? Those are tool connections of the AI add-on. <a class="k-dashboard-action" :href="toolConnectionsHref" @click="followAddonLink(api.ctx, 'ai', 'tools', $event)">Manage tool connections <ExternalLink :size="12" :stroke-width="1.75" aria-hidden="true" /></a></p>
       </div>
     </ResourcePage>
   </div>

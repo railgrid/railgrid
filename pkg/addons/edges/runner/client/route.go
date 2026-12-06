@@ -27,19 +27,38 @@ import (
 )
 
 // HarnessVerb is the edges verb a runner is reached through: a custom
-// subresource of a LinuxServer, which the add-on forwards through the edge's
-// tunnel to the runner of one harness. Everything after it is the runner's own
-// path:
+// subresource of a server, a LinuxServer or a MacOSServer, which the add-on
+// forwards through the edge's tunnel to the runner of one harness. Everything
+// after it is the runner's own path:
 //
-//	/clusters/{cluster}/apis/edges.railgrid.ai/v1alpha1/linuxservers/{edge}/harness/{harness}/runner/v1/...
+//	/clusters/{cluster}/apis/edges.railgrid.ai/v1alpha1/{linuxservers|macosservers}/{edge}/harness/{harness}/runner/v1/...
 //
-// kcp authorizes it on linuxservers/harness (a GET as get, a POST as create, a
+// kcp authorizes it on {resource}/harness (a GET as get, a POST as create, a
 // PUT as update); the add-on then checks the caller may get the edge.
 const HarnessVerb = "harness"
 
+// The kinds of edge a harness runs on.
+const (
+	KindLinuxServer = "LinuxServer"
+	KindMacOSServer = "MacOSServer"
+)
+
+// resourceOf is the resource of the server kind, LinuxServer when kind is
+// empty, or false for a kind that runs no harness.
+func resourceOf(kind string) (string, bool) {
+	switch kind {
+	case "", KindLinuxServer:
+		return agentapi.ResourceLinuxServers, true
+	case KindMacOSServer:
+		return agentapi.ResourceMacOSServers, true
+	}
+	return "", false
+}
+
 // objectPath is the ordinary kube read path of the edge itself.
 func objectPath(ref EdgeRef) string {
-	return strings.Join([]string{"", "clusters", ref.Cluster, "apis", agentapi.Group, agentapi.Version, agentapi.ResourceLinuxServers, ref.Edge}, "/")
+	resource, _ := resourceOf(ref.Kind)
+	return strings.Join([]string{"", "clusters", ref.Cluster, "apis", agentapi.Group, agentapi.Version, resource, ref.Edge}, "/")
 }
 
 // harnessPath is the coordinate of one harness's runner on the edge.

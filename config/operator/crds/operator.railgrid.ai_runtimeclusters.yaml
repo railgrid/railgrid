@@ -1,0 +1,219 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.16.5
+  name: runtimeclusters.operator.railgrid.ai
+spec:
+  group: operator.railgrid.ai
+  names:
+    categories:
+    - railgrid
+    kind: RuntimeCluster
+    listKind: RuntimeClusterList
+    plural: runtimeclusters
+    singular: runtimecluster
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.kroVersion
+      name: Kro
+      type: string
+    - jsonPath: .status.conditions[?(@.type=='Ready')].status
+      name: Ready
+      type: string
+    - jsonPath: .status.conditions[?(@.type=='Ready')].reason
+      name: Reason
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          RuntimeCluster is a Kubernetes cluster add-ons deploy workloads to: the
+          infrastructure add-on runs its templates there through kro. It may be the
+          hosting cluster itself or another one.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: RuntimeClusterSpec names the cluster and what the operator
+              keeps on it.
+            properties:
+              gateway:
+                description: |-
+                  Gateway is the cluster's own Gateway, the one that serves the
+                  applications deployed to it. It is brought by the administrator.
+                properties:
+                  appBaseDomain:
+                    description: |-
+                      AppBaseDomain is the domain applications are published under: each
+                      gets a host below it.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  name:
+                    description: Name is the Gateway's name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  namespace:
+                    description: Namespace is the Gateway's namespace on the cluster.
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                  publicPort:
+                    description: |-
+                      PublicPort is the port the Gateway is reached on from outside, when
+                      it is not 443. It becomes part of the applications' URLs.
+                    format: int32
+                    maximum: 65535
+                    minimum: 1
+                    type: integer
+                required:
+                - appBaseDomain
+                - name
+                - namespace
+                type: object
+              kro:
+                default:
+                  managed: true
+                description: Kro says who installs kro on the cluster. Unset, the
+                  operator does.
+                properties:
+                  managed:
+                    default: true
+                    description: |-
+                      Managed has the operator install kro and keep it at Version. False,
+                      kro is expected to be there already.
+                    type: boolean
+                  version:
+                    description: |-
+                      Version is the kro release to install. Unset, it is the one this
+                      operator release is pinned to.
+                    maxLength: 64
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: version is only used when managed is true
+                  rule: '!has(self.version) || !has(self.managed) || self.managed'
+              kubeconfigSecretRef:
+                description: |-
+                  KubeconfigSecretRef holds a kubeconfig for the cluster. It must be
+                  allowed to install kro when spec.kro.managed is true, and its server
+                  must be reachable from the hosting cluster's pods.
+                properties:
+                  key:
+                    description: Key is the key in the Secret's data.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  name:
+                    description: Name is the Secret's name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - key
+                - name
+                type: object
+            required:
+            - kubeconfigSecretRef
+            type: object
+          status:
+            description: RuntimeClusterStatus is what the operator observed.
+            properties:
+              conditions:
+                description: |-
+                  Conditions are Reachable, KroReady, GatewayReady while spec.gateway
+                  is set, and their aggregate, Ready.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              kroVersion:
+                description: KroVersion is the kro release found running on the cluster.
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the generation the conditions describe.
+                format: int64
+                type: integer
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

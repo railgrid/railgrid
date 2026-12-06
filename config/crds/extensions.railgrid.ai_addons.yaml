@@ -135,6 +135,75 @@ spec:
                     maxLength: 253
                     minLength: 1
                     type: string
+                  pages:
+                    description: |-
+                      Pages are the add-on's sections: the pages a person goes to by name
+                      (its models, its repositories). The portal's navigation lists them
+                      below the add-on, in this order. Unset, the navigation shows the
+                      add-on alone, which opens its first page.
+                    items:
+                      description: |-
+                        AddonPage is one section of an add-on's pages, as the portal's navigation
+                        names it.
+                      properties:
+                        displayName:
+                          description: DisplayName is the section's name in the navigation.
+                          maxLength: 40
+                          minLength: 1
+                          type: string
+                        path:
+                          description: |-
+                            Path is the section's page below the add-on's own: "models". Every
+                            page whose path starts with it belongs to the section.
+                          maxLength: 256
+                          minLength: 1
+                          pattern: ^[A-Za-z0-9_~-][A-Za-z0-9._~-]*(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*$
+                          type: string
+                      required:
+                      - displayName
+                      - path
+                      type: object
+                    maxItems: 12
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - path
+                    x-kubernetes-list-type: map
+                  resourceRoutes:
+                    description: |-
+                      ResourceRoutes say which of the add-on's pages shows one object of a
+                      resource, so the portal can link an object an assistant names in a
+                      reply (a resource citation) to the page that shows it.
+                    items:
+                      description: |-
+                        AddonResourceRoute is the page of one cluster-scoped resource of the
+                        export, in the UI's Group and Version.
+                      properties:
+                        pathTemplate:
+                          description: |-
+                            PathTemplate is the page below the add-on's own, with {name} standing
+                            for the object's name: "agents/{name}/config". Unset, it is
+                            "<resource>/{name}".
+                          maxLength: 256
+                          pattern: ^[A-Za-z0-9_~{}-][A-Za-z0-9._~{}-]*(/[A-Za-z0-9_~{}-][A-Za-z0-9._~{}-]*)*$
+                          type: string
+                          x-kubernetes-validations:
+                          - message: pathTemplate must contain {name}
+                            rule: self.contains('{name}')
+                        resource:
+                          description: Resource is the resource's plural name, as
+                            in its URL.
+                          maxLength: 63
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                      required:
+                      - resource
+                      type: object
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - resource
+                    x-kubernetes-list-type: map
                   version:
                     description: Version is the version of Group the export serves
                       "ui" in.

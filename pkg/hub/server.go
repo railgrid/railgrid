@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -48,6 +49,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/util/ratelimit"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/extensions"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/management"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/mcp"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/portal"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/tenancy"
@@ -90,6 +92,9 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	if len(s.opts.StaticAuthTokens) == 0 && s.opts.IDPIssuerURL == "" {
 		return fmt.Errorf("the hub needs an authentication method: set --idp-issuer-url or --static-auth-token")
+	}
+	if err := s.opts.validateAdminKubeconfigOptions(); err != nil {
+		return err
 	}
 	// Reverse proxies whose X-Forwarded-For the pre-auth rate limiters may
 	// believe. Empty means every request is keyed on its connection peer; a
@@ -185,6 +190,9 @@ func (s *Server) Run(ctx context.Context) error {
 				return fmt.Errorf("loading embedded kcp admin kubeconfig: %w", err)
 			}
 		}
+		if err := s.publishAdminKubeconfig(ctx, embeddedKCP.AdminKubeconfigPath()); err != nil {
+			return err
+		}
 	} else {
 		kcpConfig, err = clientcmd.BuildConfigFromFlags("", s.opts.ExternalKCPKubeconfig)
 		if err != nil {
@@ -215,6 +223,13 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	userClient := tenancyClientset.TenantsV1alpha1()
 
+	// Railgrid Auth's keys live in the hub's own workspace, shared by every
+	// replica.
+	identityKeys, err := authentication.NewKCPIdentityKeys(bootstrapper.ControllersConfig())
+	if err != nil {
+		return fmt.Errorf("creating the app identity key store: %w", err)
+	}
+
 	// Authentication virtual workspace: login.
 	authVW, err := authentication.New(ctx, authentication.Options{
 		ExternalURL: s.opts.ExternalURL,
@@ -228,6 +243,18 @@ func (s *Server) Run(ctx context.Context) error {
 		DisableTokenLogin: s.opts.DisableTokenLogin,
 		TrustedProxies:    trustedProxies,
 		DevMode:           s.opts.DevMode,
+		// A person signed in to the console signed in to a private app; the
+		// infrastructure add-on, which runs the apps, asks for its browser
+		// sign-ins.
+		Apps: authentication.NewAppAccess(authentication.AppAccessOptions{
+			KCP:           authentication.NewKCPApps(kcpConfig),
+			ExternalURL:   s.opts.ExternalURL,
+			HandoffIssuer: appHandoffIssuer(s.opts.CoreAddons),
+			// An app's own sign-in of its users (Railgrid Auth).
+			IdentityIssuer:   authentication.IdentityIssuer(s.opts.ExternalURL),
+			IdentityKeys:     identityKeys,
+			IdentityAccounts: authentication.TenancyIdentityAccounts(userClient),
+		}),
 	}, userClient)
 	if err != nil {
 		return fmt.Errorf("creating authentication virtual workspace: %w", err)
@@ -275,8 +302,12 @@ func (s *Server) Run(ctx context.Context) error {
 		authVW.NamedVirtualWorkspace(),
 		tenancy.NamedVirtualWorkspace(tenancyManager),
 		extensions.NamedVirtualWorkspace(extensionsManager),
-		mcpVW,
 	}
+	// Management virtual workspace: the platform-wide view, for the platform
+	// managers only.
+	virtualWorkspaces = append(virtualWorkspaces, management.NamedVirtualWorkspaces(
+		management.New(management.Options{Users: s.opts.ManagementUsers}, userClient, bootstrapper, tenancyManager))...)
+	virtualWorkspaces = append(virtualWorkspaces, mcpVW)
 	// Portal virtual workspace: the web console.
 	if console, err := portal.NamedVirtualWorkspace(portal.Options{DevURL: s.opts.PortalDevURL, FrameSources: s.opts.PortalFrameSources, AddonUI: bootstrapper.CoreAddonUI}); err != nil {
 		logger.Info("Portal not available", "reason", err.Error())
@@ -374,6 +405,16 @@ func (s *Server) Run(ctx context.Context) error {
 	case <-ctx.Done():
 	}
 	return nil
+}
+
+// appHandoffIssuer is the workspace of the add-on that runs private apps and
+// may ask for a browser sign-in to one: the infrastructure core add-on's,
+// when the hub runs it.
+func appHandoffIssuer(coreAddons []string) string {
+	if slices.Contains(coreAddons, "infrastructure") {
+		return kcp.CoreAddonPath("infrastructure")
+	}
+	return ""
 }
 
 // serveMetrics serves controller-runtime's Prometheus registry (reconcile,

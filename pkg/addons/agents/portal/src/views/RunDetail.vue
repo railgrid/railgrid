@@ -8,10 +8,13 @@
 import ResourceTimestamp from '@portal/portalkit/ResourceTimestamp.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue'
 import { ChevronDown, LoaderCircle, MessageSquare, RefreshCw, Wrench, X } from 'lucide-vue-next'
-import { ApiError, type ApiClient } from '../api'
+import { ApiError, R, type ApiClient } from '../api'
+import RunLineage from '../components/RunLineage.vue'
+import RunRepositoryResult from '../components/RunRepositoryResult.vue'
 import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
-import { createAdaptiveRefreshTimer, type ResourceRefreshMode } from '@portal/portalkit/refresh'
+import type { ResourceRefreshMode } from '@portal/portalkit/refresh'
+import { createWatchedRefreshTimer } from '@portal/portalkit/watchRefresh'
 import AIActivityFeed from '@portal/agentkit/AIActivityFeed.vue'
 import AITurnProgress from '@portal/agentkit/AITurnProgress.vue'
 import AgentToolDetails from '../components/AgentToolDetails.vue'
@@ -84,8 +87,12 @@ const pendingQuestion = computed(() => pending.value?.kind === 'question')
 const cancellingRuns = ref(new Set<string>())
 const now = ref(Date.now())
 // A run waiting on a person does not change until somebody answers, which
-// the wait verb answers at once: that one is read again on a slow clock.
-const livePoll = createAdaptiveRefreshTimer(() => { void load('background') }, () => 10_000)
+// the wait verb answers at once: that one follows the Run by watch, and
+// reads it again on a slow clock only while the watch is failing.
+const livePoll = createWatchedRefreshTimer(() => { void load('background') }, () => 10_000, () => ({
+  fetch: props.api.ctx.fetch,
+  targets: [{ cluster: props.api.ctx.cluster, ref: R.runs, fieldSelector: `metadata.name=${props.runId}` }],
+}))
 // The wait while the run works: it returns when the run ends or parks, or
 // after WAIT_SECONDS, and the page reads the run and its trace again.
 const WAIT_SECONDS = 15
@@ -623,6 +630,7 @@ onBeforeUnmount(() => {
               <div v-if="run.output || run.message" class="agents-body k-ai-prose" v-html="markdownHTML(run.output || sanitizeTechnicalDiagnostic(run.message))"></div>
               <p v-else class="agents-hint">{{ run.phase === 'Succeeded' ? 'This run completed without recorded output.' : 'No output recorded yet.' }}</p>
             </section>
+            <RunRepositoryResult v-if="run.object.spec.repository" :api="api" :run="run.object" />
             <section class="agents-run-activity" aria-labelledby="agents-run-steps-heading">
               <div class="agents-run-execution-heading">
                 <h2 id="agents-run-steps-heading" tabindex="-1">Execution</h2>
@@ -712,7 +720,7 @@ onBeforeUnmount(() => {
                   <div v-if="run.harnessSettings" class="agents-runmeta-cell"><span class="agents-runmeta-k">model</span><span class="agents-runmeta-v mono">{{ run.harnessSettings.model || 'Harness default' }}</span></div>
                   <div v-if="run.harnessSettings" class="agents-runmeta-cell"><span class="agents-runmeta-k">reasoning effort</span><span class="agents-runmeta-v mono">{{ run.harnessSettings.reasoningEffort || 'Harness default' }}</span></div>
                   <div v-if="ranOnHarness" class="agents-runmeta-cell"><span class="agents-runmeta-k">ran on</span><span class="agents-runmeta-v mono">harness</span></div>
-                  <div v-if="run.object.spec.repository" class="agents-runmeta-cell"><span class="agents-runmeta-k">repository</span><span class="agents-runmeta-v mono">{{ run.object.spec.repository.repositoryID }} @ {{ run.object.spec.repository.baseCommit.slice(0, 12) }}</span></div>
+                  <div v-if="run.object.spec.repository" class="agents-runmeta-cell"><span class="agents-runmeta-k">repository</span><span class="agents-runmeta-v mono">{{ run.object.spec.repository.repositoryRef }} @ {{ run.object.spec.repository.baseCommit.slice(0, 12) }}</span></div>
                   <div v-if="run.object.status?.result?.commit" class="agents-runmeta-cell"><span class="agents-runmeta-k">commit</span><span class="agents-runmeta-v mono">{{ run.object.status.result.commit.slice(0, 12) }}</span></div>
                   <div class="agents-runmeta-cell"><span class="agents-runmeta-k">started</span><span class="agents-runmeta-v"><ResourceTimestamp :value="run.startedAt || run.createdAt" label="Run started" /></span></div>
                   <div v-if="run.finishedAt" class="agents-runmeta-cell"><span class="agents-runmeta-k">finished</span><span class="agents-runmeta-v"><ResourceTimestamp :value="run.finishedAt" label="Run finished" /></span></div>
@@ -721,6 +729,7 @@ onBeforeUnmount(() => {
                   <div class="agents-runmeta-cell"><span class="agents-runmeta-k">usage</span><span class="agents-runmeta-v">{{ fmtTokens(run.inputTokens) }} in · {{ fmtTokens(run.outputTokens) }} out · {{ fmtUSD(run.usdMicros) }}</span></div>
                 </div>
               </section>
+              <RunLineage :api="api" :run="run.object" @navigate="emit('navigate', $event)" />
               <section v-if="checks.length" class="agents-run-inspector-section" aria-labelledby="agents-run-checks-heading">
                 <h2 id="agents-run-checks-heading" class="agents-runmeta-k agents-run-checks-heading">Checks</h2>
                 <div class="agents-runmeta">

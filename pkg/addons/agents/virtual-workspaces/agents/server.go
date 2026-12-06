@@ -47,6 +47,7 @@ import (
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/channels/oauth"
 	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
+	"github.com/railgrid/railgrid/pkg/addons/agents/mcpapps"
 	"github.com/railgrid/railgrid/pkg/addons/agents/store"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/attachments"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
@@ -85,11 +86,16 @@ var verbs = map[string]map[string]verb{
 		"attachments":   {methods: methodAny, tail: true, handler: (*Server).attachments},
 		"skill-catalog": {methods: methodGet, handler: (*Server).skillCatalog},
 		"skill-detail":  {methods: methodGet, handler: (*Server).skillDetail},
+		// An attended MCP App result view (mcp_app_verbs.go).
+		"mcp-app": {methods: methodPost, handler: (*Server).mcpApp},
 	},
 	"runs": {
 		"cancel": {methods: methodPost, handler: (*Server).cancelRun},
 		"trace":  {methods: methodGet, handler: (*Server).traceRun},
 		"wait":   {methods: methodGet, handler: (*Server).waitRun},
+		// What a repository run handed back (artifact_verbs.go).
+		"artifacts": {methods: methodGet, handler: (*Server).runArtifacts},
+		"artifact":  {methods: methodPost, handler: (*Server).runArtifact},
 	},
 	"schedules": {
 		"run":    {methods: methodPost, handler: (*Server).runSchedule},
@@ -150,6 +156,15 @@ type Options struct {
 	MCP http.Handler
 	// UI is the micro-frontend, served as the workspace's ui resource.
 	UI fs.FS
+	// Repositories admits repository runs and reads what they kept; nil
+	// refuses them.
+	Repositories Repositories
+	// AppViews reads a tool item and its MCP App for the mcp-app verb; nil
+	// answers it 501.
+	AppViews AppViews
+	// MCPAppDigests are the app HTML digests the operator reviewed, by
+	// ToolConnection; empty shows no app.
+	MCPAppDigests mcpapps.Approved
 	// Ready reports whether the add-on can serve.
 	Ready func() error
 	// Now is the clock; nil is time.Now.

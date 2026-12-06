@@ -1,13 +1,15 @@
 // The workspace's collections the pages share, each a Slice: {data, loading,
 // error}, so a failing list renders as an error rather than as "nothing yet".
-// v1's store also followed a provider-wide event stream; v2 has none for the
-// workspace, so the shell reloads what the current page reads on every
-// navigation and then on a 30s poll (what v1 fell back to while its stream
-// reconnected).
+// The shell reads what the current page reads on every navigation and then
+// follows each of those collections by watch (follow, @portal/portalkit/watch):
+// a change to one reads it again. The inbox is no collection (each agent's is
+// a verb), so it alone is read again on a slow timer.
 
 import { reactive } from 'vue'
-import type { ApiClient } from './api'
-import type { Agent, Channel, InboxItem, LinuxServer, Model, ModelProvider, Schedule, Skill, ToolConnection, Trigger, Webhook } from './types'
+import type { KubeResourceRef } from '@portal/portalkit/kube'
+import { watchChanges } from '@portal/portalkit/watch'
+import { R, type ApiClient } from './api'
+import type { Agent, Channel, EdgeServer, InboxItem, Model, ModelProvider, Schedule, Skill, ToolConnection, Trigger, Webhook } from './types'
 
 export interface Slice<T> {
   data: T
@@ -34,7 +36,7 @@ export interface Collections {
   modelProviders: ModelProvider[]
   toolConnections: ToolConnection[]
   skills: Skill[]
-  edges: LinuxServer[]
+  edges: EdgeServer[]
   inbox: InboxItem[]
 }
 
@@ -44,12 +46,29 @@ export type AppStore = { [K in SliceKey]: Slice<Collections[K]> } & {
   refresh(key: SliceKey): Promise<void>
   ensure(keys: readonly SliceKey[]): Promise<void>
   refreshAll(keys: readonly SliceKey[]): Promise<void>
+  // follow reads keys again whenever their collections change, until the
+  // returned stop. onFailing hears whether any of those watches is failing.
+  follow(keys: readonly SliceKey[], onFailing?: (failing: boolean) => void): () => void
   pendingInbox(): InboxItem[]
   agent(name: string): Agent | undefined
 }
 
 function byName<T extends { metadata: { name: string } }>(items: T[]): T[] {
   return [...items].sort((a, b) => a.metadata.name.localeCompare(b.metadata.name))
+}
+
+// WATCHED is the collections each slice lists; the inbox has none.
+export const WATCHED: Partial<Record<SliceKey, KubeResourceRef | KubeResourceRef[]>> = {
+  agents: R.agents,
+  schedules: R.schedules,
+  triggers: R.triggers,
+  webhooks: R.webhooks,
+  channels: R.channels,
+  models: R.models,
+  modelProviders: R.modelproviders,
+  toolConnections: R.toolconnections,
+  skills: R.skills,
+  edges: [R.linuxservers, R.macosservers],
 }
 
 export function createStore(api: ApiClient): AppStore {
@@ -63,7 +82,7 @@ export function createStore(api: ApiClient): AppStore {
     modelProviders: async () => byName(await api.listModelProviders()),
     toolConnections: async () => byName(await api.listToolConnections()),
     skills: async () => byName(await api.listSkills()),
-    edges: async () => byName(await api.listLinuxServers()),
+    edges: async () => byName(await api.listEdgeServers()),
     // There is no workspace-wide inbox: each agent's is its own verb.
     inbox: async () => {
       const agents = store.agents.hasSnapshot ? store.agents.data : await api.listAgents()
@@ -76,6 +95,22 @@ export function createStore(api: ApiClient): AppStore {
     },
   }
   const inflight = new Map<SliceKey, Promise<void>>()
+  // again is a change seen while that key's read was in flight: the read
+  // may have started before it, so one more follows.
+  const again = new Set<SliceKey>()
+
+  function refreshAfterChange(key: SliceKey): void {
+    if (!inflight.has(key)) {
+      void refresh(key)
+      return
+    }
+    if (again.has(key)) return
+    again.add(key)
+    void inflight.get(key)!.finally(() => {
+      again.delete(key)
+      void refresh(key)
+    })
+  }
 
   async function refresh(key: SliceKey): Promise<void> {
     const running = inflight.get(key)
@@ -111,7 +146,7 @@ export function createStore(api: ApiClient): AppStore {
     modelProviders: slice<ModelProvider[]>([]),
     toolConnections: slice<ToolConnection[]>([]),
     skills: slice<Skill[]>([]),
-    edges: slice<LinuxServer[]>([]),
+    edges: slice<EdgeServer[]>([]),
     inbox: slice<InboxItem[]>([]),
     refresh,
     async ensure(keys: readonly SliceKey[]) {
@@ -119,6 +154,26 @@ export function createStore(api: ApiClient): AppStore {
     },
     async refreshAll(keys: readonly SliceKey[]) {
       await Promise.all(keys.map(refresh))
+    },
+    follow(keys: readonly SliceKey[], onFailing?: (failing: boolean) => void): () => void {
+      const failing = new Set<SliceKey>()
+      const stops = keys.flatMap(key => {
+        const watched = WATCHED[key]
+        if (!watched) return []
+        const refs = Array.isArray(watched) ? watched : [watched]
+        // An agent added or removed changes whose inbox there is.
+        const changed = key === 'agents' && keys.includes('inbox')
+          ? () => { refreshAfterChange('agents'); refreshAfterChange('inbox') }
+          : () => refreshAfterChange(key)
+        const onError = (now: boolean) => {
+          const before = failing.size > 0
+          if (now) failing.add(key)
+          else failing.delete(key)
+          if (before !== failing.size > 0) onFailing?.(failing.size > 0)
+        }
+        return [watchChanges(api.ctx.fetch, refs.map(ref => ({ cluster: api.ctx.cluster, ref })), changed, { onError })]
+      })
+      return () => { for (const stop of stops) stop() }
     },
     pendingInbox(): InboxItem[] {
       return store.inbox.data.filter(item => item.state === 'pending')

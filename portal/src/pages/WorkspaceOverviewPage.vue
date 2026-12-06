@@ -4,13 +4,29 @@ import { Building2, Settings } from 'lucide-vue-next'
 import AddonCatalog from '@/components/AddonCatalog.vue'
 import AddonContract from '@/components/AddonContract.vue'
 import AppLayout from '@/components/AppLayout.vue'
+import DashboardAgentComposer from '@/components/DashboardAgentComposer.vue'
 import WorkspaceControlHeader from '@/components/WorkspaceControlHeader.vue'
 import CopyValue from '@/portalkit/CopyValue.vue'
+import InlineNotification from '@/portalkit/InlineNotification.vue'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
 import { useTenantStore } from '@/stores/tenant'
+import { useRoute, useRouter } from 'vue-router'
 
 const tenant = useTenantStore()
 const { scopePath } = useScopedNavigation()
+const route = useRoute()
+const router = useRouter()
+// missingAddon is the add-on another add-on's link pointed at when the
+// workspace has not bound it (addons/addonNavigation.ts).
+const missingAddon = computed(() => {
+  const value = route.query.addon
+  return typeof value === 'string' && /^[a-z0-9-]{1,63}$/.test(value) ? value : ''
+})
+function dismissMissingAddon() {
+  const query = { ...route.query }
+  delete query.addon
+  void router.replace({ query })
+}
 
 const workspace = computed(() => tenant.activeWorkspace)
 const isAddon = computed(() => workspace.value?.type === 'Addon')
@@ -54,6 +70,16 @@ const identifiers = computed(() => [
         </template>
       </WorkspaceControlHeader>
 
+      <InlineNotification
+        v-if="missingAddon && !isAddon"
+        tone="info"
+        :title="`The ${missingAddon} add-on is not bound in this workspace`"
+        message="The page you followed belongs to it. Bind it below to open its pages, or ask a workspace admin to."
+        dismissible
+        @dismiss="dismissMissingAddon"
+      />
+      <!-- The Agents composer, where the workspace has bound the agents add-on. -->
+      <DashboardAgentComposer v-if="workspace && !isAddon" />
       <template v-if="workspace && tenant.orgUUID">
         <AddonContract v-if="isAddon" :orgUUID="tenant.orgUUID" :workspace="workspace" />
         <AddonCatalog v-else-if="workspace.clusterName" :orgUUID="tenant.orgUUID" :workspaceUUID="workspace.uuid" />

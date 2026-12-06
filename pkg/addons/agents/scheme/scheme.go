@@ -17,8 +17,8 @@ limitations under the License.
 // Package scheme builds the runtime.Scheme the agents add-on's managers and
 // clients share: its own kinds, the ai.railgrid.ai kinds an Agent names,
 // core/v1 (Secrets, ServiceAccounts) and the kcp kinds the APIExport
-// provider watches. An edges LinuxServer is read unstructured: the add-on
-// only asks whether one is there.
+// provider watches. An edges LinuxServer or MacOSServer is read
+// unstructured: the add-on only asks whether one is there.
 package scheme
 
 import (

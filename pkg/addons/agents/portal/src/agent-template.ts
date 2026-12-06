@@ -68,7 +68,7 @@ export interface TemplateInputs {
   displayName?: string
   /** Values by parameter key; a list parameter is one item per line. */
   parameters?: Record<string, string>
-  /** Workspace object names by slot key; an edge slot is "LinuxServer/<name>". */
+  /** Workspace object names by slot key; an edge slot is "LinuxServer/<name>" or "MacOSServer/<name>". */
   wiring?: Record<string, string>
 }
 
@@ -219,8 +219,8 @@ export function instantiateTemplate(tmpl: AgentTemplate, inputs: TemplateInputs)
         const slash = v.indexOf('/')
         const kind = slash > 0 ? v.slice(0, slash) : ''
         const edgeName = slash > 0 ? v.slice(slash + 1) : ''
-        if (!kind || !edgeName) throw new TemplateInputError([`wiring "${w.key}" must be "LinuxServer/<name>", got "${v}"`])
-        if (kind !== 'LinuxServer') throw new TemplateInputError([`wiring "${w.key}" names edge kind "${kind}"; a harness runs on a LinuxServer`])
+        if (!kind || !edgeName) throw new TemplateInputError([`wiring "${w.key}" must be "LinuxServer/<name>" or "MacOSServer/<name>", got "${v}"`])
+        if (kind !== 'LinuxServer' && kind !== 'MacOSServer') throw new TemplateInputError([`wiring "${w.key}" names edge kind "${kind}"; a harness runs on a LinuxServer or a MacOSServer`])
         harness().edgeRef = { kind, name: edgeName }
         break
       }

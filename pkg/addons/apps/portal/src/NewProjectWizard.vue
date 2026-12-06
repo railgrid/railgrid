@@ -6,16 +6,13 @@ import { api } from './api'
 import { failureReason, track } from './telemetry'
 import type { CreateSetupItem } from './createReadiness'
 import ProjectPromptComposer from './ProjectPromptComposer.vue'
-import { suggestProjectName } from './createProject'
 
 // The wizard owns project preparation and confirmation only. Project creation
 // stays in the create page, which streams it.
 //
-// v1 prepared the review with the `plan` verb: a model proposed the name and
-// the template. v2 does not serve it, and create-project needs a
-// templateName, so the review is prepared here: the workspace's development
-// templates (development-templates), a name suggested from the request, and
-// the template the person picks (preselected when there is only one).
+// The review is prepared by the `plan` verb, as in v1: a model proposes the
+// name and the template from the request, and the workspace's development
+// templates come with it so the person can pick another.
 
 const props = defineProps<{
   ctx: RailgridContext | null
@@ -154,17 +151,13 @@ async function runPlan() {
   chosenTemplate.value = ''
 
   try {
-    const templates = await api.listDevelopmentTemplates(props.ctx)
-    const result: ProjectPlan = {
-      displayName: suggestProjectName(content),
-      repositoryName: '',
-      template: requiredTemplate || (templates.length === 1 ? templates[0].name : undefined),
-      availableTemplates: templates,
-      allowEmptyTemplate: false,
-    }
+    const result = await api.planProject(props.ctx, {
+      prompt: content,
+      ...(requiredTemplate ? { templateName: requiredTemplate } : {}),
+    })
     if (serial !== planRequestSerial) return
     if (props.authCompatibleOnly) {
-      const supportedChoices = result.availableTemplates.filter((template: DevelopmentTemplate) => isVerifiedAuthTemplate(template))
+      const supportedChoices = result.availableTemplates.filter(isVerifiedAuthTemplate)
       if (!supportedChoices.some((template) => template.name === requiredTemplate)) {
         error.value = 'That template is no longer verified for Railgrid Auth. Refresh the choices and select a current template.'
         compatibleTemplateChoice.value = ''
@@ -409,7 +402,7 @@ onMounted(async () => {
         <template v-if="step === 'prepare'">
           <p v-if="planning" role="status" aria-live="polite" aria-busy="true" class="flex items-center gap-2 text-[13px] text-text-secondary">
             <Loader2 class="h-4 w-4 animate-spin text-accent motion-reduce:animate-none" :stroke-width="1.75" />
-            Loading development templates…
+            Preparing project plan…
           </p>
           <div v-else-if="error" class="grid gap-2">
             <div role="alert" class="text-[13px] text-danger">

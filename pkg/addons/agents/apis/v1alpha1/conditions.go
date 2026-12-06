@@ -72,6 +72,16 @@ const (
 	// gave up trying.
 	ConditionCallbackDelivered = "CallbackDelivered"
 
+	// ConditionDelegatesResolved: every Agent in an Agent's spec.delegates is
+	// there and Ready. It is not part of Ready: an agent whose delegate is
+	// away still runs, and its delegate tool says so when called.
+	ConditionDelegatesResolved = "DelegatesResolved"
+	// ConditionSelfConfigured: the last change an Agent made to its own
+	// configuration (or its Triggers and Schedules), and by which turn. True
+	// once it has made one; the record of each call is the turn's tool-call
+	// ledger.
+	ConditionSelfConfigured = "SelfConfigured"
+
 	// ConditionGatewayConnected: a discord Channel with a bot token holds
 	// its Discord gateway connection open, which is how it receives. Set on
 	// discord Channels that receive only.
@@ -97,7 +107,7 @@ const (
 	// ReasonNotAHarnessCredential: a harness Agent's Model is not served by a
 	// claude-code or codex provider.
 	ReasonNotAHarnessCredential = "NotAHarnessCredential"
-	// ReasonHarnessNotReady: a harness Agent's LinuxServer does not report
+	// ReasonHarnessNotReady: a harness Agent's server does not report
 	// the harness its Model logs in to ready in status.harnesses.
 	ReasonHarnessNotReady = "HarnessNotReady"
 	// ReasonChannelConflict: a Channel another Agent already talks on.
@@ -136,4 +146,14 @@ const (
 	ReasonStartFailed = "StartFailed"
 	// ReasonAgentNotReady: the Run's Agent cannot run.
 	ReasonAgentNotReady = "AgentNotReady"
+	// ReasonDelegateNotReady: a delegate the Agent names is there but not
+	// Ready.
+	ReasonDelegateNotReady = "DelegateNotReady"
+	// ReasonSelfDelegate: an Agent names itself as its delegate.
+	ReasonSelfDelegate = "SelfDelegate"
+	// ReasonSelfConfigured: the agent changed its own configuration.
+	ReasonSelfConfigured = "Changed"
+	// ReasonParentEnded: a delegated Run stopped because the turn that
+	// handed it over ended.
+	ReasonParentEnded = "ParentEnded"
 )

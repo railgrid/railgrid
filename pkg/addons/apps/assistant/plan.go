@@ -43,6 +43,9 @@ type turnData struct {
 	// Skills are the qualified ids of the project's catalog the message
 	// picked (skills.go).
 	Skills []string `json:"skills,omitempty"`
+	// Annotations are the preview annotations the message carries
+	// (annotations.go).
+	Annotations []annotation `json:"annotations,omitempty"`
 }
 
 // prepare is the engine's PrepareTurn: the Project and its Studio as they
@@ -140,6 +143,7 @@ func (a *Assistant) prepare(ctx context.Context, tc assistantengine.TurnContext)
 		return assistantengine.Plan{}, fmt.Errorf("the project's skills: %w", err)
 	}
 	add(skillSource{snapshot: snapshot, picked: data.Skills})
+	add(annotationSource{annotations: data.Annotations})
 	// The other parts' tools, each reading the Project as it is when called.
 	call := verbs.Call{Request: virtualworkspace.Request{Cluster: scope.Cluster, Resource: verbs.ProjectsResource, Name: p.Name}, Workspace: ws}
 	current := func(ctx context.Context) (*appsv1alpha1.Project, error) {
@@ -157,6 +161,7 @@ func (a *Assistant) prepare(ctx context.Context, tc assistantengine.TurnContext)
 		return src
 	}
 	add(parts.workflowSource())
+	add(tools.Static(authenticationTools(call, current, mode.ReadOnly())...))
 	add(parts.searchSource())
 	add(tools.Web{Workspace: identity})
 	if parts.sandbox != nil {

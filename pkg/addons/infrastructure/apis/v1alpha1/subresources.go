@@ -57,6 +57,28 @@ type McpRequest struct {
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 }
 
+// AccessRequest is the payload of the "access" custom subresource on
+// instances: who may open a private app. A person may when kcp lets them get
+// it (the hub asks, when it signs them in to the app); a caller allowed to
+// call it gets a one-use URL that signs a browser in to the app.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=access,scope=Cluster
+type AccessRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// Input is the request body's "input" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response's "result" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
 // EnvRequest is the payload of the "env" custom subresource on instances.
 //
 // +kubebuilder:object:root=true
@@ -249,11 +271,35 @@ type ImagePullCredentialRequest struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
+// ActionsCredentialRequest is the payload of the "actions-credential" custom
+// subresource on instances. It is how a provider hands a running Instance
+// the short-lived token its application calls actions with, and takes it
+// away again.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=actions-credential,scope=Cluster
+type ActionsCredentialRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// Input is the request body's "input" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response's "result" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
 func init() {
 	SchemeBuilder.Register(func(scheme *runtime.Scheme) error {
 		scheme.AddKnownTypes(SchemeGroupVersion,
 			&UIRequest{},
 			&McpRequest{},
+			&AccessRequest{},
+			&ActionsCredentialRequest{},
 			&EnvRequest{},
 			&ExecRequest{},
 			&ImagePullCredentialRequest{},

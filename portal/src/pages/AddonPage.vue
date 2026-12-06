@@ -29,10 +29,13 @@ limitations under the License.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Loader2 } from 'lucide-vue-next'
-import type { AddonContext } from '@/addons/addonContext'
+import type { AddonContext, AddonTarget } from '@/addons/addonContext'
 import { createAddonFetch } from '@/addons/addonFetch'
+import { resolveAddonTarget } from '@/addons/addonNavigation'
 import { pointKubeconfigAt, withToken, workspaceSubPath } from '@/addons/addonKubeconfig'
 import { addonTag, loadAddonScript } from '@/addons/addonScript'
+import { resourceRouteCatalog } from '@/addons/addonResourceRoutes'
+import { chatHandoffKey, takeChatHandoff } from '@/addons/chatHandoff'
 import { authFetch } from '@/auth/session'
 import { loadAuth } from '@/auth/token'
 import AppLayout from '@/components/AppLayout.vue'
@@ -74,9 +77,14 @@ const failure = ref('')
 let element: AddonElement | null = null
 // epoch ends a context: its fetch refuses once the page has moved on.
 let epoch = 0
+// ended aborts with the epoch, cutting the context's requests still open (a
+// watch) as well as refusing new ones.
+let ended = new AbortController()
 
 function detach() {
   epoch++
+  ended.abort(new DOMException('The workspace has changed', 'AbortError'))
+  ended = new AbortController()
   if (element) {
     element.railgridContext = null
     element.remove()
@@ -102,8 +110,17 @@ async function downloadKubeconfig(org: string, workspaceUUID: string, clusterNam
   URL.revokeObjectURL(link.href)
 }
 
+// resolveTarget is where an add-on's hrefFor/navigateTo target leads, in this
+// workspace (addons/addonNavigation.ts), or null when refused.
+function resolveTarget(target: AddonTarget) {
+  const resolved = resolveAddonTarget(target, addonName => addons.withPages.some(row => row.name === addonName))
+  if (!resolved) return null
+  return { path: scopePath(resolved.path), query: resolved.query, hash: resolved.hash }
+}
+
 function context(current: number): AddonContext {
   const base = scopePath(`/addons/${name.value}`)
+  const signal = ended.signal
   const org = tenant.orgUUID ?? ''
   const workspaceUUID = workspace.value?.uuid ?? ''
   const clusterName = cluster.value
@@ -121,6 +138,7 @@ function context(current: number): AddonContext {
       cluster: cluster.value,
       getToken: () => auth.getValidToken(),
       isCurrent: () => current === epoch,
+      ended: signal,
     }),
     navigate: (to, options) => {
       if (current !== epoch) return
@@ -136,6 +154,22 @@ function context(current: number): AddonContext {
       if (current !== epoch) throw new DOMException('The workspace has changed', 'AbortError')
       await downloadKubeconfig(org, workspaceUUID, clusterName, target)
     },
+    hrefFor: target => {
+      if (current !== epoch) return null
+      const location = resolveTarget(target)
+      return location ? router.resolve(location).href : null
+    },
+    navigateTo: (target, options) => {
+      if (current !== epoch) return false
+      const location = resolveTarget(target)
+      if (!location) return false
+      void (options?.replace ? router.replace(location) : router.push(location))
+      return true
+    },
+    resourceRoutes: () => (current === epoch ? resourceRouteCatalog(addons.withPages) : []),
+    takeChatHandoff: agent => (current === epoch && name.value === 'agents'
+      ? takeChatHandoff(chatHandoffKey(clusterName, auth.user?.userId || auth.user?.email || '', agent))
+      : undefined),
   }
 }
 

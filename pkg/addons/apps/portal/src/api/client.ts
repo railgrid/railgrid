@@ -17,6 +17,8 @@
 // pages' api (src/api/index.ts) both build on it.
 
 import { createKubeClient, kubeVerbPath, type KubeClient, type KubeResourceRef } from '@portal/portalkit/kube'
+import type { WatchTarget } from '@portal/portalkit/watch'
+import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
 import type { RailgridContext } from '../types'
 
 export const GROUP = 'apps.ai.railgrid.ai'
@@ -393,17 +395,40 @@ export async function* readSSE(body: ReadableStream<Uint8Array>, signal?: AbortS
 // ---- console links ---------------------------------------------------------------
 
 // addonPageHref is the console address of another add-on's page (the ai
-// add-on's models, say), next to this add-on's own page. The console hands an
-// add-on no way to navigate to another one, so it is an ordinary link.
+// add-on's models, say), as the console resolves it (ctx.hrefFor: the add-on
+// catalog when the workspace has not bound that add-on). A plain click on it
+// goes through the console's router (followAddonLink).
 export function addonPageHref(ctx: RailgridContext | null | undefined, addon: string, subPath = ''): string {
-  const base = (ctx?.basePath ?? '').replace(/\/+$/, '')
-  const root = base.replace(/\/addons\/[^/]+$/, `/addons/${addon}`)
-  const sub = subPath.replace(/^\/+/, '')
-  return sub ? `${root}/${sub}` : root
+  return addonTargetHref(ctx, { addon, path: subPath.replace(/^\/+/, '') }) ?? ''
+}
+
+// followAddonLink takes over a plain click on a link to another add-on's
+// page (or, with no addon, the workspace's page), so the console goes there
+// without reloading. A link with target="_blank" is left to open its tab.
+export function followAddonLink(ctx: RailgridContext | null | undefined, addon: string | null, subPath: string, event: MouseEvent): void {
+  followAddonTarget(ctx, addon ? { addon, path: subPath.replace(/^\/+/, '') } : { console: 'home' }, event)
 }
 
 // workspaceHref is the console address of the workspace's own page, where
 // its add-ons are bound.
 export function workspaceHref(ctx: RailgridContext | null | undefined): string {
-  return (ctx?.basePath ?? '').replace(/\/+$/, '').replace(/\/addons\/[^/]+$/, '') || '/'
+  return addonTargetHref(ctx, { console: 'home' }) || '/'
+}
+
+// projectsWatch is what a page watches to know when to read projects again:
+// the workspace's Projects (one, by name, or all), by watch
+// (@portal/portalkit/watch), or null without a context.
+export function projectsWatch(ctx: RailgridContext | null | undefined, name?: string): { fetch: RailgridContext['fetch']; targets: WatchTarget[] } | null {
+  if (!ctx?.fetch || !ctx.cluster) return null
+  return {
+    fetch: ctx.fetch,
+    targets: [{ cluster: ctx.cluster, ref: R.projects, ...(name ? { fieldSelector: `metadata.name=${name}` } : {}) }],
+  }
+}
+
+// collectionsWatch is the same for whole collections of R's kinds.
+export function collectionsWatch(ctx: RailgridContext | null | undefined, resources: Array<keyof typeof R>): { fetch: RailgridContext['fetch']; targets: WatchTarget[] } | null {
+  if (!ctx?.fetch || !ctx.cluster) return null
+  const cluster = ctx.cluster
+  return { fetch: ctx.fetch, targets: resources.map(resource => ({ cluster, ref: R[resource] })) }
 }

@@ -59,6 +59,9 @@ func TestWithForwardedVerbs(t *testing.T) {
 		{http.MethodPost, "/apis/ai.railgrid.ai/v1alpha1/sessions/s1/chat", true},
 		{http.MethodGet, "/apis/edges.railgrid.ai/v1alpha1/kubernetesclusters/demo/k8s/api/v1/pods", true},
 		{http.MethodGet, "/apis/edges.railgrid.ai/v1alpha1/namespaces/n/things/a/run", true},
+		// An add-on's MCP server: a nameless endpoint, posted to or streamed from.
+		{http.MethodPost, "/apis/edges.railgrid.ai/v1alpha1/mcp", true},
+		{http.MethodGet, "/apis/agents.ai.railgrid.ai/v1alpha1/mcp", true},
 		// What the stock check already knows.
 		{http.MethodGet, "/apis/edges.railgrid.ai/v1alpha1/linuxservers?watch=true", true},
 		{http.MethodGet, "/api/v1/namespaces/n/pods/p/exec", true},
@@ -68,6 +71,11 @@ func TestWithForwardedVerbs(t *testing.T) {
 		{http.MethodGet, "/apis/edges.railgrid.ai/v1alpha1/linuxservers", false},
 		{http.MethodPut, "/apis/edges.railgrid.ai/v1alpha1/linuxservers/box/status", false},
 		{http.MethodPut, "/apis/edges.railgrid.ai/v1alpha1/things/a/scale", false},
+		{http.MethodGet, "/apis/edges.railgrid.ai/v1alpha1/ui", false},
+		{http.MethodGet, "/apis/edges.railgrid.ai/v1alpha1/namespaces/n/mcp", false},
+		// A built-in group has no add-on endpoints.
+		{http.MethodPost, "/apis/apps/v1/mcp", false},
+		{http.MethodPost, "/apis/tenancy.kcp.io/v1alpha1/mcp", false},
 		// kcp's own subresources keep theirs.
 		{http.MethodPut, "/api/v1/namespaces/n/finalize", false},
 		{http.MethodPost, "/api/v1/namespaces/n/serviceaccounts/sa/token", false},
@@ -123,6 +131,7 @@ func TestDeadlineOnForwardedVerbs(t *testing.T) {
 			for shape, stream := range map[string]func(*testing.T, string) []time.Duration{
 				"server-sent events": readEvents,
 				"upgrade":            readUpgrade,
+				"nameless mcp":       readMCP,
 			} {
 				t.Run(shape, func(t *testing.T) {
 					t.Parallel()
@@ -141,6 +150,78 @@ func TestDeadlineOnForwardedVerbs(t *testing.T) {
 			}
 		})
 	}
+}
+
+// vwPrefix is what kcp's virtual-workspace root server strips from a request
+// to the APIExport virtual workspace before it parses the request
+// (virtual-workspace-framework rootapiserver.getRootHandlerChain, and the
+// apiexport builder's digestUrl), leaving /apis/<group>/...
+const vwPrefix = "/services/apiexport/root:addons:infrastructure/infrastructure.railgrid.ai/clusters/2x8lc4bmzzzv1uqn"
+
+// TestDeadlineThroughVirtualWorkspace reproduces an add-on calling another
+// add-on's verb (sdk/verbcall): the call enters kcp's virtual-workspace root
+// server, whose handler chain has a deadline and a long-running check of its
+// own, and its custom-subresource storage proxies it on to the shard, whose
+// chain forwards it to the add-on. Exempting the verb on the shard alone
+// leaves the virtual workspace's deadline to cut it off.
+func TestDeadlineThroughVirtualWorkspace(t *testing.T) {
+	addon := httptest.NewServer(http.HandlerFunc(streamingAddon))
+	t.Cleanup(addon.Close)
+	shard := httptest.NewServer(kcpChain(t, addon.URL, WithForwardedVerbs(kubeDefault)))
+	t.Cleanup(shard.Close)
+
+	// The virtual-workspace server's own check: NewRecommendedConfig's.
+	vwDefault := genericfilters.BasicLongRunningRequestCheck(sets.NewString("watch"), sets.NewString())
+	for _, tc := range []struct {
+		name  string
+		check apirequest.LongRunningRequestCheck
+		cut   bool
+	}{
+		{"stock virtual workspace", vwDefault, true},
+		{"forwarded verbs on both", WithForwardedVerbs(vwDefault), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vw := httptest.NewServer(vwChain(t, shard.URL, tc.check))
+			t.Cleanup(vw.Close)
+			for shape, stream := range map[string]func(*testing.T, string) []time.Duration{
+				"server-sent events": readEvents,
+				"upgrade":            readUpgrade,
+			} {
+				t.Run(shape, func(t *testing.T) {
+					t.Parallel()
+					arrivals := stream(t, vw.URL+vwPrefix)
+					if tc.cut {
+						if len(arrivals) >= ticks {
+							t.Fatalf("got all %d ticks past a %s deadline, want the stream cut off", len(arrivals), requestTimeout)
+						}
+						return
+					}
+					if len(arrivals) != ticks {
+						t.Fatalf("got %d of %d ticks: the stream was cut off", len(arrivals), ticks)
+					}
+					assertIncremental(t, arrivals)
+				})
+			}
+		})
+	}
+}
+
+// vwChain stands in for kcp's virtual-workspace root server in front of the
+// APIExport virtual workspace's custom-subresource storage: the prefix is
+// stripped, the deadline filters run on what is left, and a reverse proxy
+// puts the request back on the shard.
+func vwChain(t *testing.T, shardURL string, check apirequest.LongRunningRequestCheck) http.Handler {
+	t.Helper()
+	chain := kcpChain(t, shardURL, check)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rest, ok := strings.CutPrefix(r.URL.Path, vwPrefix)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		r.URL.Path = rest
+		chain.ServeHTTP(w, r)
+	})
 }
 
 // kcpChain is the part of kcp's handler chain that decides deadlines, in
@@ -191,7 +272,17 @@ func streamingAddon(w http.ResponseWriter, r *http.Request) {
 // readEvents POSTs to a verb answering with server-sent events and returns
 // when, after the request, each tick arrived.
 func readEvents(t *testing.T, base string) []time.Duration {
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/apis/ai.railgrid.ai/v1alpha1/sessions/s1/chat", strings.NewReader("{}"))
+	return readEventsAt(t, base+"/apis/ai.railgrid.ai/v1alpha1/sessions/s1/chat")
+}
+
+// readMCP POSTs to an add-on's nameless mcp endpoint, which answers a tool
+// call with server-sent events.
+func readMCP(t *testing.T, base string) []time.Duration {
+	return readEventsAt(t, base+"/apis/edges.railgrid.ai/v1alpha1/mcp")
+}
+
+func readEventsAt(t *testing.T, target string) []time.Duration {
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, target, strings.NewReader("{}"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +311,7 @@ func readUpgrade(t *testing.T, base string) []time.Duration {
 	}
 	defer conn.Close() //nolint:errcheck
 	start := time.Now()
-	fmt.Fprintf(conn, "GET /apis/edges.railgrid.ai/v1alpha1/linuxservers/box/ssh HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: ticks\r\n\r\n", u.Host) //nolint:errcheck
+	fmt.Fprintf(conn, "GET %s/apis/edges.railgrid.ai/v1alpha1/linuxservers/box/ssh HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: ticks\r\n\r\n", u.Path, u.Host) //nolint:errcheck
 	reader := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(reader, nil)
 	if err != nil {

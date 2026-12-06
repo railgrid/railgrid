@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -78,6 +79,33 @@ func (r *restRuntime) ControlToken(ctx context.Context, namespace, name string) 
 		return "", fmt.Errorf("control secret %s/%s has no token", namespace, name)
 	}
 	return token, nil
+}
+
+// PutSecret creates secret on the runtime cluster, or replaces the one of its
+// name in one write, which a mounted Secret volume shows in place.
+func (r *restRuntime) PutSecret(ctx context.Context, secret *corev1.Secret) error {
+	secrets := r.client.CoreV1().Secrets(secret.Namespace)
+	existing, err := secrets.Get(ctx, secret.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		_, err = secrets.Create(ctx, secret, metav1.CreateOptions{})
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	secret.ResourceVersion = existing.ResourceVersion
+	_, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
+	return err
+}
+
+// DeleteSecret removes a Secret from the runtime cluster. One that is not
+// there is no error.
+func (r *restRuntime) DeleteSecret(ctx context.Context, namespace, name string) error {
+	err := r.client.CoreV1().Secrets(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 // RecordActivity updates the runtime object's provider-owned marker. The

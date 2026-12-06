@@ -52,6 +52,18 @@ organization bind the same APIExport.
    `assets/addon.yaml`, and creates the ServiceAccount the server runs as,
    writing its kubeconfig.
 
+   Run as a Kubernetes Job, `init` cannot leave a file for the server:
+   `--write-kubeconfig-secret [<namespace>/]<name>` writes the same kubeconfig
+   to a Secret of the cluster the Job runs in, under the key `kubeconfig`, for
+   the server's Deployment to mount (`RAILGRID_PROVIDER_KUBECONFIG`). The
+   namespace defaults to the pod's own. `init` writes it with the pod's service
+   account, which needs `get`, `create` and `update` on Secrets in that
+   namespace; it still installs with `RAILGRID_PROVIDER_KUBECONFIG`, kcp's
+   admin. A Secret that exists keeps its labels, annotations, owner references
+   and other keys. Both flags may be given. The kubeconfig carries the server
+   address of the kubeconfig `init` ran with, so that address must be one the
+   server's pod reaches too.
+
 3. Run the server with that kubeconfig:
 
    ```sh

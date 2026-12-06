@@ -28,7 +28,6 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/klog/v2"
 
@@ -55,9 +54,10 @@ var addonGVR = schema.GroupVersionResource{Group: "extensions.railgrid.ai", Vers
 type initOptions struct {
 	// url is where kcp reaches this add-on's server to forward a verb.
 	url string
-	// writeKubeconfig, when set, is where init writes the kubeconfig the
-	// server runs with, after creating the identity behind it.
-	writeKubeconfig string
+	// kubeconfig is where init leaves the kubeconfig the server runs with,
+	// after creating the identity behind it: a file, a Secret of the cluster
+	// init runs in as a pod, or both.
+	kubeconfig sdkinstall.KubeconfigTargets
 }
 
 func parseInitOptions(args []string) (initOptions, error) {
@@ -65,13 +65,15 @@ func parseInitOptions(args []string) (initOptions, error) {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.StringVar(&opts.url, "url", opts.url,
 		"address kcp reaches this add-on's server at, e.g. http://localhost:8085 (env RAILGRID_AI_URL)")
-	fs.StringVar(&opts.writeKubeconfig, "write-kubeconfig", "",
-		"create the server's identity in the add-on workspace and write its kubeconfig to this file")
+	opts.kubeconfig.AddFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return opts, err
 	}
 	if opts.url == "" {
 		return opts, fmt.Errorf("--url is required: kcp forwards every verb of this add-on there")
+	}
+	if err := opts.kubeconfig.Validate(); err != nil {
+		return opts, err
 	}
 	return opts, nil
 }
@@ -86,7 +88,8 @@ func parseInitOptions(args []string) (initOptions, error) {
 //   - the workspace's Addon, brought to assets/addon.yaml: how the add-on is
 //     presented and the export it names, which is what puts it into the
 //     catalog of every organization's workspaces;
-//   - with --write-kubeconfig, the identity the server runs as.
+//   - with --write-kubeconfig or --write-kubeconfig-secret, the identity
+//     the server runs as.
 //
 // The first run needs a kubeconfig that may write there: kcp's admin. Later
 // runs (an upgrade that ships new schemas) work with the server's own.
@@ -119,11 +122,15 @@ func runInit(ctx context.Context, opts initOptions) error {
 	}
 	log.Info("Addon points at the export; workspaces can bind it")
 
-	if opts.writeKubeconfig != "" {
-		if err := writeServeKubeconfig(ctx, config, opts.writeKubeconfig); err != nil {
+	if opts.kubeconfig.Requested() {
+		kubeconfig, err := serveKubeconfig(ctx, config)
+		if err != nil {
 			return fmt.Errorf("server identity: %w", err)
 		}
-		log.Info("server kubeconfig written", "path", opts.writeKubeconfig)
+		if err := opts.kubeconfig.Write(ctx, kubeconfig); err != nil {
+			return fmt.Errorf("server kubeconfig: %w", err)
+		}
+		log.Info("server kubeconfig written", "path", opts.kubeconfig.File, "secret", opts.kubeconfig.Secret)
 	}
 	return nil
 }
@@ -185,13 +192,13 @@ func publishAddon(ctx context.Context, config *rest.Config, url string) error {
 	return err
 }
 
-// writeServeKubeconfig creates the identity the server runs as and writes a
+// serveKubeconfig creates the identity the server runs as and returns a
 // kubeconfig for it: a ServiceAccount of the add-on workspace holding the
 // authors' role there, addressed at the same workspace as config.
-func writeServeKubeconfig(ctx context.Context, config *rest.Config, path string) error {
+func serveKubeconfig(ctx context.Context, config *rest.Config) (*clientcmdapi.Config, error) {
 	client, err := kubernetes.NewForConfig(config)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ignoreExists := func(err error) error {
 		if apierrors.IsAlreadyExists(err) {
@@ -204,7 +211,7 @@ func writeServeKubeconfig(ctx context.Context, config *rest.Config, path string)
 		ObjectMeta: metav1.ObjectMeta{Name: serveIdentity},
 	}, metav1.CreateOptions{})
 	if err := ignoreExists(err); err != nil {
-		return fmt.Errorf("ServiceAccount: %w", err)
+		return nil, fmt.Errorf("ServiceAccount: %w", err)
 	}
 	_, err = client.RbacV1().ClusterRoleBindings().Create(ctx, &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: serveIdentity},
@@ -212,7 +219,7 @@ func writeServeKubeconfig(ctx context.Context, config *rest.Config, path string)
 		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: serveIdentity, Namespace: namespace}},
 	}, metav1.CreateOptions{})
 	if err := ignoreExists(err); err != nil {
-		return fmt.Errorf("ClusterRoleBinding: %w", err)
+		return nil, fmt.Errorf("ClusterRoleBinding: %w", err)
 	}
 	_, err = client.CoreV1().Secrets(namespace).Create(ctx, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -222,7 +229,7 @@ func writeServeKubeconfig(ctx context.Context, config *rest.Config, path string)
 		Type: corev1.SecretTypeServiceAccountToken,
 	}, metav1.CreateOptions{})
 	if err := ignoreExists(err); err != nil {
-		return fmt.Errorf("token Secret: %w", err)
+		return nil, fmt.Errorf("token Secret: %w", err)
 	}
 
 	var token []byte
@@ -234,20 +241,8 @@ func writeServeKubeconfig(ctx context.Context, config *rest.Config, path string)
 		token = secret.Data[corev1.ServiceAccountTokenKey]
 		return len(token) > 0, nil
 	}); err != nil {
-		return fmt.Errorf("waiting for kcp to issue the token: %w", err)
+		return nil, fmt.Errorf("waiting for kcp to issue the token: %w", err)
 	}
 
-	if err := rest.LoadTLSFiles(config); err != nil {
-		return err
-	}
-	kubeconfig := clientcmdapi.NewConfig()
-	kubeconfig.Clusters[serveIdentity] = &clientcmdapi.Cluster{
-		Server:                   config.Host,
-		CertificateAuthorityData: config.CAData,
-		InsecureSkipTLSVerify:    config.Insecure,
-	}
-	kubeconfig.AuthInfos[serveIdentity] = &clientcmdapi.AuthInfo{Token: string(token)}
-	kubeconfig.Contexts[serveIdentity] = &clientcmdapi.Context{Cluster: serveIdentity, AuthInfo: serveIdentity}
-	kubeconfig.CurrentContext = serveIdentity
-	return clientcmd.WriteToFile(*kubeconfig, path)
+	return sdkinstall.ServiceAccountKubeconfig(config, serveIdentity, token)
 }

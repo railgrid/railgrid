@@ -34,8 +34,8 @@ func TestNewStaticTokenIsStable(t *testing.T) {
 	}
 }
 
-// Tokens sharing a prefix must not collapse to one user: --admin-users
-// matches on the RBAC identity, so a collision would share admin.
+// Tokens sharing a prefix must not collapse to one user: --management-users
+// matches on the RBAC identity, so a collision would share management.
 func TestNewStaticTokenDistinguishesSharedPrefixes(t *testing.T) {
 	if a, b := NewStaticToken("dev-token"), NewStaticToken("dev-token2"); a.RBACIdentity == b.RBACIdentity {
 		t.Fatalf("dev-token and dev-token2 share RBAC identity %q", a.RBACIdentity)
