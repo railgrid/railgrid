@@ -51,7 +51,7 @@ const enforceLabel: Record<string, string> = { Hard: 'Hard limit', Soft: 'Soft l
       <h3 class="k-eyebrow mb-2">What the plan allows</h3>
       <div v-if="limits.length" class="plan-limits-scroll">
         <table class="plan-limits">
-          <colgroup><col style="width: 36%"><col style="width: 16%"><col style="width: 33%"><col style="width: 15%"></colgroup>
+          <colgroup><col style="width: 34%"><col style="width: 18%"><col style="width: 33%"><col style="width: 15%"></colgroup>
           <thead>
             <tr>
               <th scope="col">Counted</th>
@@ -104,12 +104,13 @@ const enforceLabel: Record<string, string> = { Hard: 'Hard limit', Soft: 'Soft l
 .plan-facts dd { margin: 4px 0 0; min-width: 0; overflow-wrap: anywhere; }
 .plan-limits-scroll { overflow-x: auto; }
 .plan-limits { width: 100%; max-width: 72rem; min-width: 40rem; table-layout: fixed; border-collapse: collapse; font-size: 12px; white-space: normal; }
-.plan-limits th, .plan-limits td { padding: 9px 16px 9px 0; text-align: start; vertical-align: top; font-weight: 400; }
+/* The host table keeps its cells on one line; these hold sentences. */
+.plan-limits th, .plan-limits td { padding: 9px 16px 9px 0; text-align: start; vertical-align: top; font-weight: 400; white-space: normal; overflow-wrap: anywhere; }
 /* A row header is prose, not the host table's uppercase column heading. */
 .plan-limits tbody th { font-family: inherit; font-size: inherit; letter-spacing: normal; text-transform: none; color: inherit; }
 .plan-limits thead th { padding-top: 0; font-size: 11px; color: var(--color-text-muted); border-bottom: 1px solid var(--color-border-subtle); }
 .plan-limits tbody tr + tr { border-top: 1px solid var(--color-border-subtle); }
-.plan-limits .plan-limits__num { text-align: end; white-space: nowrap; padding-right: 32px; color: var(--color-text-primary); }
+.plan-limits .plan-limits__num { text-align: end; overflow-wrap: normal; padding-right: 32px; color: var(--color-text-primary); }
 .plan-limits thead .plan-limits__num { color: var(--color-text-muted); }
 .plan-limits__note { display: block; overflow-wrap: anywhere; margin-top: 3px; color: var(--color-text-secondary); line-height: 1.5; }
 .plan-limits__id { display: block; margin-top: 2px; font-family: var(--font-mono); font-size: 11px; color: var(--color-text-muted); }
