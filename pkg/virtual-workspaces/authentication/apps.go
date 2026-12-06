@@ -46,15 +46,19 @@ package authentication
 // opening it gets a short cookie for that one app, which authorize honours
 // instead of the console's session.
 //
-// Codes and handoff sessions are kept in this process: a hub with more than
-// one replica needs them shared.
+// Handoff sessions travel sealed in their cookie (sealSession), so every
+// replica opens them. The one-use codes (sign-in, handoff and Railgrid Auth)
+// are still kept in this process: with more than one replica a code is spent
+// only at the replica that minted it, and a restart drops them.
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"html/template"
@@ -173,7 +177,6 @@ type AppAccess struct {
 	mu            sync.Mutex
 	codes         map[string]appCode      // one-use codes, by code
 	handoffs      map[string]appHandoff   // one-use handoff codes, by code
-	sessions      map[string]appHandoff   // handoff sessions, by the cookie's hash
 	identityCodes map[string]identityCode // one-use Railgrid Auth codes, by code
 
 	keysMu    sync.Mutex
@@ -218,7 +221,6 @@ func NewAppAccess(opts AppAccessOptions) *AppAccess {
 		opts:          opts,
 		codes:         map[string]appCode{},
 		handoffs:      map[string]appHandoff{},
-		sessions:      map[string]appHandoff{},
 		identityCodes: map[string]identityCode{},
 	}
 }
@@ -568,16 +570,12 @@ func (a *AppAccess) handleHandoffOpen(w http.ResponseWriter, r *http.Request) {
 		renderAppError(w, http.StatusGone, "Sign-in link expired", "This one-use sign-in link was used already or has expired.")
 		return
 	}
-	value, err := a.random()
+	handoff.expires = a.opts.Now().Add(sessionTTL)
+	value, err := a.sealSession(r.Context(), handoff)
 	if err != nil {
 		renderAppError(w, http.StatusInternalServerError, "App sign-in failed", "The sign-in could not be completed.")
 		return
 	}
-	handoff.expires = a.opts.Now().Add(sessionTTL)
-	a.mu.Lock()
-	a.sweepLocked()
-	a.sessions[digest(value)] = handoff
-	a.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{
 		Name: handoffCookie, Value: value, Path: PathPrefix + "/auth/apps/",
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: int(sessionTTL / time.Second),
@@ -591,13 +589,90 @@ func (a *AppAccess) handoffSession(r *http.Request, ref appRef) (appHandoff, boo
 	if err != nil || cookie.Value == "" {
 		return appHandoff{}, false
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	session, ok := a.sessions[digest(cookie.Value)]
-	if !ok || session.ref != ref || !a.opts.Now().Before(session.expires) {
+	session, err := a.openSession(r.Context(), cookie.Value)
+	if err != nil || session.ref != ref || !a.opts.Now().Before(session.expires) {
 		return appHandoff{}, false
 	}
 	return session, true
+}
+
+// A handoff session is not kept by the hub: the cookie carries it, sealed
+// (AES-256-GCM) under a key derived from the Railgrid Auth keys every
+// replica reads from the one Secret, so any replica opens what another
+// sealed, and a restart loses none. It is not one-use (a session never was):
+// within its sessionTTL it signs the browser in to the one app it names.
+// Rotating the subject key ends every session.
+
+// sealedSession is what the cookie carries.
+type sealedSession struct {
+	Cluster  string `json:"c"`
+	Group    string `json:"g"`
+	Resource string `json:"r"`
+	Name     string `json:"n"`
+	User     string `json:"u"`
+	Expires  int64  `json:"e"`
+}
+
+const sessionSealContext = "railgrid-app-handoff-session-v1"
+
+func (a *AppAccess) sessionAEAD(ctx context.Context) (cipher.AEAD, error) {
+	if a.opts.IdentityKeys == nil {
+		return nil, errors.New("handoff sessions need the app identity keys")
+	}
+	keys, err := a.identityKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	mac := hmac.New(sha256.New, keys.Subject)
+	mac.Write([]byte(sessionSealContext))
+	block, err := aes.NewCipher(mac.Sum(nil))
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+func (a *AppAccess) sealSession(ctx context.Context, session appHandoff) (string, error) {
+	aead, err := a.sessionAEAD(ctx)
+	if err != nil {
+		return "", err
+	}
+	plain, err := json.Marshal(sealedSession{
+		Cluster: session.ref.Cluster, Group: session.ref.Group, Resource: session.ref.Resource, Name: session.ref.Name,
+		User: session.user, Expires: session.expires.Unix(),
+	})
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := io.ReadFull(a.opts.Random, nonce); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(aead.Seal(nonce, nonce, plain, []byte(sessionSealContext))), nil
+}
+
+func (a *AppAccess) openSession(ctx context.Context, value string) (appHandoff, error) {
+	aead, err := a.sessionAEAD(ctx)
+	if err != nil {
+		return appHandoff{}, err
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil || len(raw) < aead.NonceSize() {
+		return appHandoff{}, errors.New("not a session")
+	}
+	plain, err := aead.Open(nil, raw[:aead.NonceSize()], raw[aead.NonceSize():], []byte(sessionSealContext))
+	if err != nil {
+		return appHandoff{}, err
+	}
+	var sealed sealedSession
+	if err := json.Unmarshal(plain, &sealed); err != nil {
+		return appHandoff{}, err
+	}
+	return appHandoff{
+		ref:     appRef{Cluster: sealed.Cluster, Group: sealed.Group, Resource: sealed.Resource, Name: sealed.Name},
+		user:    sealed.User,
+		expires: time.Unix(sealed.Expires, 0),
+	}, nil
 }
 
 // authenticate is who token is; nil without one, or one kcp does not know.
@@ -645,11 +720,6 @@ func (a *AppAccess) sweepLocked() {
 			delete(a.handoffs, k)
 		}
 	}
-	for k, v := range a.sessions {
-		if !now.Before(v.expires) {
-			delete(a.sessions, k)
-		}
-	}
 	for k, v := range a.identityCodes {
 		if !now.Before(v.expires) {
 			delete(a.identityCodes, k)
@@ -664,14 +734,6 @@ func (a *AppAccess) sweepLocked() {
 	if len(a.handoffs) >= maxEntries {
 		a.handoffs = map[string]appHandoff{}
 	}
-	if len(a.sessions) >= maxEntries {
-		a.sessions = map[string]appHandoff{}
-	}
-}
-
-func digest(value string) string {
-	sum := sha256.Sum256([]byte(value))
-	return hex.EncodeToString(sum[:])
 }
 
 func noStore(w http.ResponseWriter) {

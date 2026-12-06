@@ -26,12 +26,13 @@ import (
 
 	gossh "golang.org/x/crypto/ssh"
 
-	"k8s.io/apimachinery/pkg/api/meta"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/edges/controllers/sshcredentials"
 	utilssh "github.com/railgrid/railgrid/pkg/addons/edges/utils/ssh"
 )
 
@@ -62,43 +63,6 @@ func TestSelectSubprotocol(t *testing.T) {
 				t.Fatalf("selectSubprotocol(%q) = %q, want %q", strings.Join(tc.offered, " | "), got, tc.want)
 			}
 		})
-	}
-}
-
-// An agent's report of its host key is recorded once. A later, different
-// report is not: it raises a condition naming both fingerprints. The same key
-// again keeps the record and clears the condition.
-func TestApplyReportedSSHHostKeyIsWriteOnce(t *testing.T) {
-	first, second := testHostKey(t), testHostKey(t)
-	const changed = edgesv1alpha1.ConnectionConditionSSHHostKeyChanged
-
-	status := &edgesv1alpha1.LinuxServerStatus{}
-	applyReportedSSHHostKey(status, first)
-	if status.SSHHostKey != first || meta.FindStatusCondition(status.Conditions, changed) != nil {
-		t.Fatalf("after the first report: key %q, conditions %v", status.SSHHostKey, status.Conditions)
-	}
-
-	applyReportedSSHHostKey(status, second)
-	if status.SSHHostKey != first {
-		t.Fatalf("the recorded key was replaced by a later report: %q", status.SSHHostKey)
-	}
-	condition := meta.FindStatusCondition(status.Conditions, changed)
-	if condition == nil || condition.Status != metav1.ConditionTrue || condition.Reason != "FingerprintMismatch" {
-		t.Fatalf("condition after a mismatch = %+v, want True/FingerprintMismatch", condition)
-	}
-	for _, fingerprint := range []string{utilssh.HostKeyFingerprint(first), utilssh.HostKeyFingerprint(second)} {
-		if !strings.Contains(condition.Message, fingerprint) {
-			t.Fatalf("condition message %q lacks fingerprint %s", condition.Message, fingerprint)
-		}
-	}
-
-	// With a comment appended, as sshd tooling emits.
-	applyReportedSSHHostKey(status, first+" host@example")
-	if status.SSHHostKey != first {
-		t.Fatalf("the recorded key changed on a matching report: %q", status.SSHHostKey)
-	}
-	if condition = meta.FindStatusCondition(status.Conditions, changed); condition == nil || condition.Status != metav1.ConditionFalse {
-		t.Fatalf("condition after a matching report = %+v, want False", condition)
 	}
 }
 
@@ -136,9 +100,6 @@ func TestMacOSServerViewsAreTheObject(t *testing.T) {
 	mac.ServerStatus().Harnesses = []edgesv1alpha1.HarnessStatus{{Name: edgesv1alpha1.HarnessClaude, Ready: true}}
 	if mac.Spec.SSHPort != 2022 || mac.Status.SSHHostKey != "ssh-ed25519 AAAAmac" || len(mac.Status.Harnesses) != 1 {
 		t.Fatalf("writes through the views did not reach the object: %+v", mac)
-	}
-	if got := sshCredentialsSecretName(macOSServerResource, "box"); got == sshCredentialsSecretName(linuxServerResource, "box") {
-		t.Fatalf("a Mac and a Linux server of one name share the SSH credentials Secret %q", got)
 	}
 }
 
@@ -300,12 +261,14 @@ func testHostKey(t *testing.T) string {
 	return strings.TrimSpace(string(gossh.MarshalAuthorizedKey(key)))
 }
 
-// A Mac's agent hands its SSH credentials over like a Linux server's: they go
-// into a Secret of the Mac's own, which does not collide with a Linux server
-// of the same name, and onto the MacOSServer's status with the host key.
+// A Mac's agent hands its SSH credentials over like a Linux server's: the
+// verb writes them into a Secret of the Mac's own, owned by it, which does not
+// collide with a Linux server of the same name. What a session then uses is
+// what the SSH credentials reconciler derives from that Secret.
 func TestSSHCredentialsOnAMac(t *testing.T) {
 	hostKey := testHostKey(t)
-	tenant := newFakeTenant(edgeObject(linuxServerResource, "LinuxServer", "box"), edgeObject(macOSServerResource, "MacOSServer", "box"))
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sshcredentials.Namespace}}
+	tenant := newFakeTenant(edgeObject(linuxServerResource, "LinuxServer", "box"), edgeObject(macOSServerResource, "MacOSServer", "box"), namespace)
 	s := testServer(tenant)
 	body := `{"username":"me","password":"pw","hostKey":"` + hostKey + `"}`
 	r := httptest.NewRequest(http.MethodPost, verbPath(macOSServerResource, "box", VerbSSHCredentials, ""), strings.NewReader(body))
@@ -317,30 +280,61 @@ func TestSSHCredentialsOnAMac(t *testing.T) {
 		t.Fatalf("ssh-credentials on a Mac = %d %s", rr.Code, rr.Body.String())
 	}
 
+	// The verb wrote the Secret and nothing else.
 	mac := &edgesv1alpha1.MacOSServer{}
 	if err := tenant.Client.Get(t.Context(), client.ObjectKey{Name: "box"}, mac); err != nil {
 		t.Fatal(err)
 	}
-	if mac.Status.SSHHostKey != hostKey || mac.Status.SSHCredentials == nil || mac.Status.SSHCredentials.Username != "me" {
-		t.Fatalf("the Mac's status after ssh-credentials: %+v", mac.Status)
+	if mac.Status.SSHCredentials != nil || mac.Status.SSHHostKey != "" {
+		t.Fatalf("the verb wrote the Mac's status: %+v", mac.Status)
 	}
-	ref := mac.Status.SSHCredentials.PasswordSecretRef
-	if ref == nil || ref.Name != sshCredentialsSecretName(macOSServerResource, "box") {
-		t.Fatalf("the Mac's password is in %+v", ref)
+	secret := &corev1.Secret{}
+	name := sshcredentials.SecretName(edgesv1alpha1.MacOSServerGVR, "box", testUID("box"))
+	if err := tenant.Client.Get(t.Context(), client.ObjectKey{Namespace: sshcredentials.Namespace, Name: name}, secret); err != nil {
+		t.Fatalf("no SSH credentials Secret: %v", err)
 	}
-	linux := &edgesv1alpha1.LinuxServer{}
-	if err := tenant.Client.Get(t.Context(), client.ObjectKey{Name: "box"}, linux); err != nil {
-		t.Fatal(err)
+	if owner := metav1.GetControllerOf(secret); owner == nil || owner.Kind != "MacOSServer" || owner.UID != testUID("box") {
+		t.Fatalf("the Secret is owned by %+v", secret.OwnerReferences)
 	}
-	if linux.Status.SSHCredentials != nil || linux.Status.SSHHostKey != "" {
-		t.Fatalf("the Linux server of the same name was written: %+v", linux.Status)
+	if string(secret.Data[sshcredentials.UsernameKey]) != "me" || string(secret.Data[sshcredentials.HostKeyKey]) != hostKey {
+		t.Fatalf("the Secret holds %v", secret.Data)
 	}
 
+	// What the reconciler derives, a session uses.
+	sshcredentials.Derive(mac.ServerStatus(), secret)
+	if err := tenant.Client.Status().Update(t.Context(), mac); err != nil {
+		t.Fatal(err)
+	}
 	creds, err := s.sshCredentialsFor(t.Context(), macOSServerResource, testCluster, "box", testUser, klog.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if creds.Username != "me" || creds.Password != "pw" || creds.HostKey != hostKey || creds.HostKeyPolicy != edgesv1alpha1.SSHHostKeyPolicyStrict {
 		t.Fatalf("an SSH session to the Mac would use %+v", creds)
+	}
+	linux := &edgesv1alpha1.LinuxServer{}
+	if err := tenant.Client.Get(t.Context(), client.ObjectKey{Name: "box"}, linux); err != nil {
+		t.Fatal(err)
+	}
+	if other := sshcredentials.SecretName(edgesv1alpha1.LinuxServerGVR, "box", testUID("box")); other == name {
+		t.Fatalf("a Mac and a Linux server of one name share the SSH credentials Secret %q", name)
+	}
+}
+
+// Until the reconciler has made the namespace, the verb answers 503 and the
+// agent tries again; it does not make the namespace itself.
+func TestSSHCredentialsWaitForTheNamespace(t *testing.T) {
+	tenant := newFakeTenant(edgeObject(linuxServerResource, "LinuxServer", "box"))
+	s := testServer(tenant)
+	r := httptest.NewRequest(http.MethodPost, verbPath(linuxServerResource, "box", VerbSSHCredentials, ""), strings.NewReader(`{"username":"me","password":"pw"}`))
+	r.Header.Set("Authorization", "Bearer "+testUser)
+	r.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, r)
+	if rr.Code != http.StatusServiceUnavailable || rr.Header().Get("Retry-After") == "" {
+		t.Fatalf("ssh-credentials with no namespace = %d %s", rr.Code, rr.Body.String())
+	}
+	if err := tenant.Client.Get(t.Context(), client.ObjectKey{Name: sshcredentials.Namespace}, &corev1.Namespace{}); err == nil {
+		t.Fatal("the verb made the namespace")
 	}
 }

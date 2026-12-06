@@ -242,6 +242,16 @@ func TestPurgeProject(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The purge is the deleting Project's teardown: its Sessions get no
+	// conversation created again meanwhile.
+	p := f.project()
+	p.Finalizers = []string{appsv1alpha1.ProjectFinalizer}
+	if err := f.client.Update(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.Delete(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
 	purge := PurgeProject(f.store, f.uploads)
 	if err := purge(context.Background(), testCluster, projectName, projectUID); err != nil {
 		t.Fatal(err)

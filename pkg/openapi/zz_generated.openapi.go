@@ -51,6 +51,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		"github.com/railgrid/railgrid/apis/management/v1alpha1.SeedExportReference":    schema_railgrid_apis_management_v1alpha1_SeedExportReference(ref),
 		"github.com/railgrid/railgrid/apis/management/v1alpha1.SeedObject":             schema_railgrid_apis_management_v1alpha1_SeedObject(ref),
 		"github.com/railgrid/railgrid/apis/management/v1alpha1.SeedPermissionClaim":    schema_railgrid_apis_management_v1alpha1_SeedPermissionClaim(ref),
+		"github.com/railgrid/railgrid/apis/management/v1alpha1.SeedResource":           schema_railgrid_apis_management_v1alpha1_SeedResource(ref),
 		"github.com/railgrid/railgrid/apis/management/v1alpha1.SystemWorkspace":        schema_railgrid_apis_management_v1alpha1_SystemWorkspace(ref),
 		"github.com/railgrid/railgrid/apis/management/v1alpha1.SystemWorkspaceList":    schema_railgrid_apis_management_v1alpha1_SystemWorkspaceList(ref),
 		"github.com/railgrid/railgrid/apis/management/v1alpha1.SystemWorkspaceSpec":    schema_railgrid_apis_management_v1alpha1_SystemWorkspaceSpec(ref),
@@ -610,7 +611,7 @@ func schema_railgrid_apis_extensions_v1alpha1_Request(ref common.ReferenceCallba
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "Request asks for an add-on workspace in an organization. It is stored in the organization's workspace and is the handle on the add-on workspace: creating one provisions the workspace, deleting it removes the workspace.\n\nmetadata.name is assigned by the hub and is also the name of the add-on workspace and of the Addon inside it.",
+				Description: "Request asks for an add-on workspace in an organization. It is never stored: the extensions virtual workspace serves the add-on workspace's stored tenancy Workspace (of type Addon) as its Request. Creating one stores that Workspace, and the hub provisions the add-on workspace and its Addon; deleting one removes them.\n\nmetadata.name is assigned by the hub and is also the name of the add-on workspace and of the Addon inside it.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -992,6 +993,43 @@ func schema_railgrid_apis_management_v1alpha1_SeedPermissionClaim(ref common.Ref
 	}
 }
 
+func schema_railgrid_apis_management_v1alpha1_SeedResource(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "SeedResource is a resource a seed's objects are of.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"group": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Group of the resource; empty for the core group.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"version": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Version of the resource.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"resource": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Resource is the plural resource name.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"version", "resource"},
+			},
+		},
+	}
+}
+
 func schema_railgrid_apis_management_v1alpha1_SystemWorkspace(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1174,7 +1212,7 @@ func schema_railgrid_apis_management_v1alpha1_WorkspaceSeed(ref common.Reference
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "WorkspaceSeed declares what every team workspace gets without anyone binding it: APIExports the hub binds into the workspace and objects it creates there. It is how a platform service that is not an add-on (it is in no catalog and nobody binds it) reaches every workspace.\n\nThe hub applies every accepted seed to every team workspace: to a new one when it is created, to existing ones when the seed is created or changed, and again whenever the workspace binds or unbinds an add-on. Bindings are created with the hub's own credential, with exactly the permission claims the seed lists accepted. Objects are server-side applied under the field manager \"railgrid-workspace-seed\", with force: the seed wins over whoever else wrote the fields it sets, and an object a member deleted is created again on the next of those occasions. The hub does not watch the objects.\n\nNothing a seed created is removed when the seed changes or is deleted: deleting an APIBinding deletes the workspace's objects of that API, so removal is an operator's decision, taken per workspace.\n\nWhoever may write a WorkspaceSeed decides what runs in every team workspace and with which permission claims accepted; it is platform management.",
+				Description: "WorkspaceSeed declares what every team workspace gets without anyone binding it: APIExports the hub binds into the workspace and objects it creates there. It is how a platform service that is not an add-on (it is in no catalog and nobody binds it) reaches every workspace.\n\nThe hub applies every accepted seed to every team workspace: to a new one as soon as it is there, to existing ones when the seed is created or changed, and again whenever an APIBinding of the workspace changes. Bindings are created with the hub's own credential, with exactly the permission claims the seed lists accepted. Objects are server-side applied under the field manager \"railgrid-workspace-seed\", with force, and carry WorkspaceSeedLabel: the seed wins over whoever else wrote the fields it sets, and an object a member deleted is created again on the next of those occasions. The hub does not watch the objects.\n\nWhat a seed created follows the seed: a binding or an object taken out of the spec is removed from every team workspace, and deleting the seed removes all of it before the seed goes (WorkspaceSeedFinalizer). Removing a binding deletes the workspace's objects of that API with it. A seed whose spec is invalid is neither applied nor pruned: a mistake does not delete anything.\n\nWhoever may write a WorkspaceSeed decides what runs in every team workspace and with which permission claims accepted; it is platform management.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -1347,6 +1385,24 @@ func schema_railgrid_apis_management_v1alpha1_WorkspaceSeedStatus(ref common.Ref
 							Format:      "int32",
 						},
 					},
+					"resources": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Resources are the resources the seed's objects are of, now and in every earlier generation: where the hub looks for the objects it labelled with the seed, to remove the ones the spec no longer names, and all of them when the seed is deleted. The hub records a resource here before it applies an object of it anywhere.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref("github.com/railgrid/railgrid/apis/management/v1alpha1.SeedResource"),
+									},
+								},
+							},
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -1372,7 +1428,7 @@ func schema_railgrid_apis_management_v1alpha1_WorkspaceSeedStatus(ref common.Ref
 			},
 		},
 		Dependencies: []string{
-			v1.Condition{}.OpenAPIModelName()},
+			"github.com/railgrid/railgrid/apis/management/v1alpha1.SeedResource", v1.Condition{}.OpenAPIModelName()},
 	}
 }
 
@@ -1504,7 +1560,7 @@ func schema_railgrid_apis_tenancy_v1alpha1_Membership(ref common.ReferenceCallba
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "Membership grants a User access to an Organization workspace (scope=\"org\") or to a child Workspace within an Organization (scope=\"workspace\"). The Membership CR lives in the workspace it grants access to, so deleting that workspace cascades the Membership for free. See docs/organizations.md §Memberships.\n\nmetadata.name should be deterministic so the Membership controller can detect duplicates idempotently. Convention: \"{user-name}\" for scope=org Memberships (one per user per Org), and likewise for scope=workspace (one per user per Workspace).",
+				Description: "Membership grants a User access to an Organization (scope=\"org\") or to one Workspace of it (scope=\"workspace\"). It is the record of that access: every Membership is stored in root:railgrid:system:tenants, next to the User and the Organization, and the hub derives everything else from it: the member's UserMembershipIndex rows and their kcp role bindings in the Organization's workspaces. Removing a Membership removes that access.\n\nmetadata.name is MembershipName(spec.organization, spec.workspace, spec.user), so one person holds at most one Membership per Organization and per Workspace. An org-scope Membership is owned by its Organization and a workspace-scope one by its Workspace, and goes with it.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -1677,15 +1733,29 @@ func schema_railgrid_apis_tenancy_v1alpha1_MembershipSpec(ref common.ReferenceCa
 				Properties: map[string]spec.Schema{
 					"user": {
 						SchemaProps: spec.SchemaProps{
-							Description: "User is the metadata.name of the User this Membership applies to. Users are cluster-scoped at root:railgrid:users, so a bare name (not an ObjectReference) is sufficient.",
+							Description: "User is the metadata.name of the User this Membership applies to. Users are cluster-scoped next to the Membership, so a bare name (not an ObjectReference) is sufficient. An invited person's User may not exist yet: see InviteEmailAnnotation.",
 							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"organization": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Organization is the metadata.name of the Organization this Membership belongs to.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"workspace": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Workspace is the metadata.name of the Workspace a scope=workspace Membership grants access to. Empty for scope=org.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"scope": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Scope reports whether this Membership grants access to the Org workspace itself (org) or to a child Workspace (workspace). The workspace this Membership LIVES IN is the source of truth for what it grants access to; Scope is informational so observers can read it without traversing the workspace path.",
+							Description: "Scope reports whether this Membership grants access to the Org itself (org) or to one of its Workspaces (workspace, naming it in spec.workspace).",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -1725,7 +1795,7 @@ func schema_railgrid_apis_tenancy_v1alpha1_MembershipStatus(ref common.Reference
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Conditions describe the current state of this Membership. The Membership controller sets Ready=True once the User's UserMembershipIndex entry reflects this Membership; observers can wait on Ready before considering the access granted from the index's point of view.",
+							Description: "Conditions describe the current state of this Membership.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -2552,7 +2622,7 @@ func schema_railgrid_apis_tenancy_v1alpha1_Workspace(ref common.ReferenceCallbac
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "Workspace is a workspace inside an Organization, as tenants see it through the tenancy virtual workspace. It is never stored: the hub maps it onto the kcp Workspace underneath, so kcp's own schema stays out of the tenant-facing API. metadata.name is the workspace UUID.",
+				Description: "Workspace is a workspace inside an Organization. It is stored in root:railgrid:system:tenants, owned by its Organization, and is the record of the kcp Workspace the hub keeps for it at root:railgrid:tenants:{organization}:{name} (an add-on workspace under the Organization's add-ons workspace): creating one provisions that workspace, deleting one removes it. metadata.name is the workspace UUID, or for an add-on workspace \"addon-\" and a UUID.\n\nThe tenancy virtual workspace serves it to tenants per Organization, and the extensions virtual workspace serves an add-on workspace as a Request.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -2665,6 +2735,20 @@ func schema_railgrid_apis_tenancy_v1alpha1_WorkspaceSpec(ref common.ReferenceCal
 							Format:      "",
 						},
 					},
+					"organization": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Organization is the metadata.name of the Organization the workspace belongs to. Set by the hub.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"creator": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Creator is the metadata.name of the User who asked for the workspace. The hub makes them its admin once. Set by the hub.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 				},
 				Required: []string{"displayName"},
 			},
@@ -2681,7 +2765,14 @@ func schema_railgrid_apis_tenancy_v1alpha1_WorkspaceStatus(ref common.ReferenceC
 				Properties: map[string]spec.Schema{
 					"phase": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Phase is Provisioning, Ready or Terminating.",
+							Description: "Phase is Provisioning, Ready or Failed. A workspace being deleted is not served.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"message": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Message says why a workspace Failed, or what provisioning waits on.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -2693,9 +2784,32 @@ func schema_railgrid_apis_tenancy_v1alpha1_WorkspaceStatus(ref common.ReferenceC
 							Format:      "",
 						},
 					},
+					"conditions": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"type",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Conditions describe the current state.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1.Condition{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
 				},
 			},
 		},
+		Dependencies: []string{
+			v1.Condition{}.OpenAPIModelName()},
 	}
 }
 

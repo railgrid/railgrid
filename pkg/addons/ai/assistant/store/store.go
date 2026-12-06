@@ -120,6 +120,15 @@ type Store interface {
 	// RequestCancel sets the turn's durable cancel flag. It leaves the
 	// revision alone and is a no-op on a finished turn.
 	RequestCancel(ctx context.Context, cluster, turnID string) (assistant.Turn, error)
+	// WatchTurns returns a channel that receives a TurnChange whenever a
+	// turn is created or its status changes, written by any process that
+	// shares the store: what a reconciler that mirrors turns into objects
+	// is woken by. A change with Resync set says changes may have been
+	// missed (the store lost its notifications for a while, or the reader
+	// fell behind): the reader re-reads everything it mirrors. cancel
+	// releases the subscription and closes the channel; it may be called
+	// more than once.
+	WatchTurns(ctx context.Context) (changes <-chan TurnChange, cancel func(), err error)
 
 	// Items: the transcript the model sees.
 
@@ -202,6 +211,19 @@ type Store interface {
 
 	// Close releases the store's connections and watchers.
 	Close() error
+}
+
+// TurnChange says a turn was created or changed status. It carries the
+// coordinates a reader maps the turn to its own object by, not the turn:
+// the reader reads the turn when it handles the change.
+type TurnChange struct {
+	Cluster         string
+	TurnID          string
+	SessionID       string
+	ClientRequestID string
+	Status          assistant.TurnStatus
+	// Resync replaces a change: some were missed, re-read everything.
+	Resync bool
 }
 
 // ListSessionsOptions pages ListSessions. Archived lists the archived

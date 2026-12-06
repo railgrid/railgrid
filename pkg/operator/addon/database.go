@@ -275,7 +275,17 @@ func (r *Reconciler) ensureDatabaseSecret(ctx context.Context, addon *operatorv1
 	}
 
 	password := string(secret.Data[databasePasswordKey])
+	// A Secret of that name that was there before the add-on, and that no
+	// other controller holds, is adopted, so that it goes with the add-on
+	// like one this controller made. One another controller holds (an
+	// external-secrets operator's) stays that controller's.
 	changed := false
+	if metav1.GetControllerOf(secret) == nil {
+		if err := resources.SetOwner(addon, secret, r.scheme); err != nil {
+			return "", err
+		}
+		changed = true
+	}
 	if password == "" {
 		// A Secret without the password is not one this controller left:
 		// it is completed, and the Job sets the role's password to match.

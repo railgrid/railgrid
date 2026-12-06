@@ -87,71 +87,89 @@ func oauthConn() *api.Connection {
 	return &api.Connection{Spec: api.ConnectionSpec{Type: api.CredentialTypeOAuth, SecretRef: api.LocalSecretReference{Name: "github-token", Key: "token"}}}
 }
 
-func TestResolveStoredRefreshesExpiringOAuthToken(t *testing.T) {
-	var calls atomic.Int32
-	resolver := CredentialResolver{OAuth: &OAuthRefresher{Config: tokenServer(t, &calls, false), Now: func() time.Time { return refreshNow }}}
-	store := &memoryStore{data: expiringData("access-1", "refresh-1", refreshNow.Add(2*time.Minute))}
-	data, _, _ := store.Load(context.Background())
+func refresherFor(t *testing.T, calls *atomic.Int32, reject bool) *OAuthRefresher {
+	return &OAuthRefresher{Config: tokenServer(t, calls, reject), Now: func() time.Time { return refreshNow }}
+}
 
-	cred, err := resolver.ResolveStored(context.Background(), oauthConn(), "c/default/github-token", data, store)
+func TestRefreshRotatesAndStoresExpiringToken(t *testing.T) {
+	var calls atomic.Int32
+	refresher := refresherFor(t, &calls, false)
+	store := &memoryStore{data: expiringData("access-1", "refresh-1", refreshNow.Add(2*time.Minute))}
+
+	if due, err := refresher.Due(store.data); err != nil || !due {
+		t.Fatalf("Due = %v, %v; want a token inside the skew to be due", due, err)
+	}
+	data, err := refresher.Refresh(context.Background(), "cluster/default/github-token", "token", store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cred.Token != "access-2" || calls.Load() != 1 || store.saves != 1 {
-		t.Fatalf("token %q after %d refreshes and %d saves, want access-2 after 1 and 1", cred.Token, calls.Load(), store.saves)
+	if string(data["token"]) != "access-2" || calls.Load() != 1 || store.saves != 1 {
+		t.Fatalf("token %q after %d refreshes and %d saves, want access-2 after 1 and 1", data["token"], calls.Load(), store.saves)
 	}
 	if got := string(store.data[OAuthRefreshTokenKey]); got != "refresh-2" {
 		t.Fatalf("stored refresh token %q, want the rotated refresh-2", got)
 	}
-	if expiry, err := time.Parse(time.RFC3339, string(store.data[OAuthExpiryKey])); err != nil || expiry.Before(time.Now().Add(7*time.Hour)) {
+	if expiry, ok, err := StoredExpiry(store.data); err != nil || !ok || expiry.Before(time.Now().Add(7*time.Hour)) {
 		t.Fatalf("stored expiry %q (%v), want about 8h ahead", store.data[OAuthExpiryKey], err)
 	}
 }
 
-func TestResolveStoredLeavesOtherCredentialsAlone(t *testing.T) {
+func TestRefreshLeavesOtherCredentialsAlone(t *testing.T) {
 	var calls atomic.Int32
-	resolver := CredentialResolver{OAuth: &OAuthRefresher{Config: tokenServer(t, &calls, false), Now: func() time.Time { return refreshNow }}}
+	refresher := refresherFor(t, &calls, false)
 	expired := refreshNow.Add(-time.Hour)
 	enterprise := oauthConn()
 	enterprise.Spec.BaseURL = "https://github.example.com/api/v3"
 	pat := oauthConn()
 	pat.Spec.Type = api.CredentialTypePAT
-	for name, tc := range map[string]struct {
-		conn *api.Connection
-		data map[string][]byte
-	}{
-		"non-expiring oauth": {oauthConn(), map[string][]byte{"token": []byte("access-1"), OAuthRefreshTokenKey: {}, OAuthExpiryKey: {}}},
-		"valid oauth":        {oauthConn(), expiringData("access-1", "refresh-1", refreshNow.Add(time.Hour))},
-		"enterprise oauth":   {enterprise, expiringData("access-1", "refresh-1", expired)},
-		"pat":                {pat, expiringData("access-1", "refresh-1", expired)},
+	if !refresher.Refreshable(oauthConn()) || refresher.Refreshable(enterprise) || refresher.Refreshable(pat) {
+		t.Fatal("only a github.com OAuth connection is refreshable")
+	}
+	if (*OAuthRefresher)(nil).Refreshable(oauthConn()) {
+		t.Fatal("no refresher refreshes nothing")
+	}
+	for name, data := range map[string]map[string][]byte{
+		"non-expiring": {"token": []byte("access-1"), OAuthRefreshTokenKey: {}, OAuthExpiryKey: {}},
+		"valid":        expiringData("access-1", "refresh-1", refreshNow.Add(time.Hour)),
 	} {
-		store := &memoryStore{data: tc.data}
-		cred, err := resolver.ResolveStored(context.Background(), tc.conn, name, maps.Clone(tc.data), store)
-		if err != nil || cred.Token != "access-1" {
-			t.Errorf("%s: token %q, err %v; want the stored token", name, cred.Token, err)
+		if due, err := refresher.Due(data); err != nil || due {
+			t.Errorf("%s: Due = %v, %v; want not due", name, due, err)
 		}
+	}
+	// A refresh of a token that is no longer due does not spend it.
+	store := &memoryStore{data: expiringData("access-1", "refresh-1", refreshNow.Add(time.Hour))}
+	if data, err := refresher.Refresh(context.Background(), "cluster/default/github-token", "token", store); err != nil || string(data["token"]) != "access-1" {
+		t.Fatalf("token %q, err %v; want the stored token", data["token"], err)
 	}
 	if calls.Load() != 0 {
 		t.Fatalf("%d refresh requests, want none", calls.Load())
 	}
-	// Without an OAuth App the resolver serves stored tokens unchanged.
-	store := &memoryStore{data: expiringData("access-1", "refresh-1", expired)}
-	if cred, err := (CredentialResolver{}).ResolveStored(context.Background(), oauthConn(), "x", maps.Clone(store.data), store); err != nil || cred.Token != "access-1" {
-		t.Fatalf("resolver without OAuth: token %q, err %v", cred.Token, err)
+	_ = expired
+}
+
+// Reading never refreshes: a stored token past its expiry is refused.
+func TestResolveRefusesExpiredToken(t *testing.T) {
+	resolver := CredentialResolver{Now: func() time.Time { return refreshNow }}
+	if _, err := resolver.Resolve(context.Background(), oauthConn(), expiringData("access-1", "refresh-1", refreshNow.Add(-time.Minute))); !errors.Is(err, ErrOAuthTokenExpired) {
+		t.Fatalf("expired token: %v, want ErrOAuthTokenExpired", err)
+	}
+	cred, err := resolver.Resolve(context.Background(), oauthConn(), expiringData("access-1", "refresh-1", refreshNow.Add(time.Minute)))
+	if err != nil || cred.Token != "access-1" {
+		t.Fatalf("valid token %q, err %v", cred.Token, err)
 	}
 }
 
-func TestResolveStoredRejectedRefresh(t *testing.T) {
+func TestRefreshRejected(t *testing.T) {
 	var calls atomic.Int32
-	resolver := CredentialResolver{OAuth: &OAuthRefresher{Config: tokenServer(t, &calls, true), Now: func() time.Time { return refreshNow }}}
+	refresher := refresherFor(t, &calls, true)
 	stale := expiringData("access-1", "refresh-1", refreshNow.Add(-time.Hour))
 
 	store := &memoryStore{data: maps.Clone(stale)}
-	if _, err := resolver.ResolveStored(context.Background(), oauthConn(), "a", maps.Clone(stale), store); !errors.Is(err, ErrOAuthReconnectRequired) {
+	if _, err := refresher.Refresh(context.Background(), "cluster/default/github-token", "token", store); !errors.Is(err, ErrOAuthReconnectRequired) {
 		t.Fatalf("rejected refresh: %v, want ErrOAuthReconnectRequired", err)
 	}
 
-	// Another replica spent the refresh token first and stored its result.
+	// A reconnect stored a new pair while the old refresh token was spent.
 	loads := 0
 	store = &memoryStore{data: maps.Clone(stale), onLoad: func(m *memoryStore) {
 		if loads++; loads == 2 {
@@ -159,41 +177,42 @@ func TestResolveStoredRejectedRefresh(t *testing.T) {
 			m.version++
 		}
 	}}
-	cred, err := resolver.ResolveStored(context.Background(), oauthConn(), "b", maps.Clone(stale), store)
-	if err != nil || cred.Token != "access-3" {
-		t.Fatalf("concurrent refresh: token %q, err %v; want the other replica's access-3", cred.Token, err)
+	data, err := refresher.Refresh(context.Background(), "cluster/default/github-token", "token", store)
+	if err != nil || string(data["token"]) != "access-3" {
+		t.Fatalf("token %q, err %v; want the reconnected access-3", data["token"], err)
 	}
 }
 
-func TestResolveStoredServesRefreshedTokenWhenSaveFails(t *testing.T) {
+// The spent refresh token makes the new pair the only valid one: a failed
+// write is retried, and reported when it keeps failing.
+func TestRefreshRetriesTheWriteOfTheRotatedPair(t *testing.T) {
 	var calls atomic.Int32
-	resolver := CredentialResolver{OAuth: &OAuthRefresher{Config: tokenServer(t, &calls, false), Now: func() time.Time { return refreshNow }}}
+	refresher := refresherFor(t, &calls, false)
 	stale := expiringData("access-1", "refresh-1", refreshNow.Add(-time.Hour))
+
 	store := &memoryStore{data: maps.Clone(stale), failSave: errors.New("forbidden")}
-	cred, err := resolver.ResolveStored(context.Background(), oauthConn(), "c", maps.Clone(stale), store)
-	if err != nil || cred.Token != "access-2" {
-		t.Fatalf("token %q, err %v; want the refreshed access-2 despite the failed save", cred.Token, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+	defer cancel()
+	if _, err := refresher.Refresh(ctx, "cluster/default/github-token", "token", store); err == nil {
+		t.Fatal("a pair that could not be stored was reported as renewed")
 	}
-}
+	// The pair is kept, not spent again: once the Secret takes writes, the
+	// next refresh stores it without asking GitHub.
+	store.failSave = nil
+	data, err := refresher.Refresh(context.Background(), "cluster/default/github-token", "token", store)
+	if err != nil || string(data["token"]) != "access-2" || string(store.data["token"]) != "access-2" || calls.Load() != 1 {
+		t.Fatalf("token %q (stored %q), err %v after %d refreshes; want the kept access-2 stored without a second refresh", data["token"], store.data["token"], err, calls.Load())
+	}
 
-func TestResolveStoredRefreshesOncePerSecret(t *testing.T) {
-	var calls atomic.Int32
-	resolver := CredentialResolver{OAuth: &OAuthRefresher{Config: tokenServer(t, &calls, false), Now: func() time.Time { return refreshNow }}}
-	stale := expiringData("access-1", "refresh-1", refreshNow.Add(-time.Hour))
-	store := &memoryStore{data: maps.Clone(stale)}
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			cred, err := resolver.ResolveStored(context.Background(), oauthConn(), "same", maps.Clone(stale), store)
-			if err != nil || cred.Token != "access-2" {
-				t.Errorf("token %q, err %v", cred.Token, err)
-			}
-		}()
+	// A conflict (someone else touched the Secret) re-reads and writes again.
+	store = &memoryStore{data: maps.Clone(stale)}
+	store.onLoad = func(m *memoryStore) {
+		if m.saves == 0 && m.version == 0 {
+			m.version = 1
+		}
 	}
-	wg.Wait()
-	if calls.Load() != 1 {
-		t.Fatalf("%d refresh requests for one Secret, want 1", calls.Load())
+	data, err = refresher.Refresh(context.Background(), "cluster/default/other", "token", store)
+	if err != nil || string(data["token"]) != "access-2" || string(store.data["token"]) != "access-2" {
+		t.Fatalf("token %q (stored %q), err %v; want access-2 stored", data["token"], store.data["token"], err)
 	}
 }

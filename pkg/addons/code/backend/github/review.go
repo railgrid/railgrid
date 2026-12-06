@@ -90,7 +90,7 @@ func (b *Backend) SubmitReview(ctx context.Context, conn *api.Connection, cred b
 	if err != nil {
 		return nil, err
 	}
-	if pr.Commit != in.ExpectedHead || pr.State != "open" || pr.Merged || !strings.EqualFold(pr.HeadRepository, pr.Repository) {
+	if !strings.EqualFold(pr.HeadRepository, pr.Repository) {
 		return nil, backend.ErrRepositoryIdentityConflict
 	}
 	c, err := b.collaborationClient(ctx, conn, cred, repo)
@@ -115,6 +115,11 @@ func (b *Backend) SubmitReview(ctx context.Context, conn *api.Connection, cred b
 			return nil, err
 		}
 		return &backend.ReviewResult{Review: *existing, Unanchored: unanchored}, nil
+	}
+	// A review already posted is recovered above whatever the pull request
+	// looks like now; only a new one needs it open at the expected head.
+	if pr.Commit != in.ExpectedHead || pr.State != "open" || pr.Merged {
+		return nil, backend.ErrRepositoryIdentityConflict
 	}
 	if in.RecoverOnly {
 		return nil, errors.New("review outcome is unconfirmed; marker not yet observable")

@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"reflect"
+	"strings"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -30,9 +31,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/util/retry"
-	"k8s.io/klog/v2"
-
-	managementv1alpha1 "github.com/railgrid/railgrid/apis/management/v1alpha1"
 )
 
 // TenantAdminRoleName is the bounded data-administration ClusterRole the hub
@@ -169,50 +167,12 @@ func (b *Bootstrapper) workspaceAdminRules(ctx context.Context, orgUUID, wsUUID 
 	return append(append(tenantAdminRules(), bound...), seeded...), nil
 }
 
-// syncWorkspaceAdminRole brings the tenant-admin role of a workspace to
-// workspaceAdminRules, and a team workspace's tools role (see tokens.go) and
-// the accepted claims of its add-on bindings (syncAddonClaims) along with
-// it: all follow the add-ons the workspace has bound. Idempotent.
-//
-// The WorkspaceSeeds are applied on the way, since an object of a seed may be
-// waiting for the add-on that was just bound. A seed that is not all there
-// yet does not fail the sync, which a member's bind is waiting on: it is
-// logged, and SyncAllWorkspaceRoles reports it to whoever retries.
-func (b *Bootstrapper) syncWorkspaceAdminRole(ctx context.Context, orgUUID, wsUUID string) error {
-	seedErr, err := b.syncWorkspace(ctx, orgUUID, wsUUID, nil)
-	if seedErr != nil {
-		klog.FromContext(ctx).Error(seedErr, "Seeding the workspace is not complete", "organization", orgUUID, "workspace", wsUUID)
-	}
-	return err
-}
-
-// seedWorkspaceNow applies the accepted WorkspaceSeeds to one team workspace.
-func (b *Bootstrapper) seedWorkspaceNow(ctx context.Context, orgUUID, wsUUID string) error {
-	if IsAddonWorkspace(wsUUID) {
-		return nil
-	}
-	seeds, err := b.acceptedSeeds(ctx)
-	if err != nil {
-		return err
-	}
-	return b.seedWorkspace(ctx, orgUUID, wsUUID, seeds)
-}
-
-// syncWorkspace is syncWorkspaceAdminRole with the seeds to apply; nil reads
-// them. What a seed still lacks is returned apart from what failed.
-func (b *Bootstrapper) syncWorkspace(ctx context.Context, orgUUID, wsUUID string, seeds []managementv1alpha1.WorkspaceSeed) (seedErr, err error) {
-	if !IsAddonWorkspace(wsUUID) {
-		if seeds == nil {
-			if seeds, seedErr = b.acceptedSeeds(ctx); seedErr == nil {
-				seedErr = b.seedWorkspace(ctx, orgUUID, wsUUID, seeds)
-			}
-		} else {
-			seedErr = b.seedWorkspace(ctx, orgUUID, wsUUID, seeds)
-		}
-	}
-	return seedErr, b.syncWorkspaceRoles(ctx, orgUUID, wsUUID)
-}
-
+// syncWorkspaceRoles brings the tenant-admin role of a workspace to
+// workspaceAdminRules and, in a team workspace, the accepted claims of its
+// add-on bindings (syncAddonClaims), the add-on callers' role and binding
+// (syncAddonCallers) and the tools role (see tokens.go) along with it: all
+// follow the add-ons the workspace has bound. Idempotent; ReconcileWorkspace
+// runs it.
 func (b *Bootstrapper) syncWorkspaceRoles(ctx context.Context, orgUUID, wsUUID string) error {
 	if !IsAddonWorkspace(wsUUID) {
 		// The add-ons' claims first: what they may do follows their exports
@@ -318,24 +278,52 @@ func userAdminCRB(rbacIdentity string) *unstructured.Unstructured {
 	}
 }
 
-// EnsureChildWorkspaceAdmin grants rbacIdentity the tenant-admin role in the
-// workspace wsUUID of organization orgUUID. Idempotent.
-func (b *Bootstrapper) EnsureChildWorkspaceAdmin(ctx context.Context, orgUUID, wsUUID, rbacIdentity string) error {
+// SyncChildWorkspaceAdmins brings the per-user tenant-admin bindings in the
+// workspace wsUUID of organization orgUUID to exactly rbacIdentities: each one
+// gets its binding, and every other per-user binding the hub made there is
+// removed. It is the membership projection's one write into a workspace:
+// whoever holds a binding no Membership justifies loses it here. It writes
+// bindings only: the railgrid:tenant-admin role they name is the hub's
+// per-workspace reconciler's (syncWorkspaceRoles). Idempotent.
+func (b *Bootstrapper) SyncChildWorkspaceAdmins(ctx context.Context, orgUUID, wsUUID string, rbacIdentities []string) error {
 	if orgUUID == "" || wsUUID == "" {
-		return fmt.Errorf("EnsureChildWorkspaceAdmin: orgUUID and wsUUID are required")
-	}
-	if rbacIdentity == "" {
-		return nil
-	}
-	rules, err := b.workspaceAdminRules(ctx, orgUUID, wsUUID)
-	if err != nil {
-		return err
+		return fmt.Errorf("SyncChildWorkspaceAdmins: orgUUID and wsUUID are required")
 	}
 	client, err := dynamic.NewForConfig(b.ChildWorkspaceConfig(orgUUID, wsUUID))
 	if err != nil {
 		return fmt.Errorf("creating tenant client for %s/%s: %w", orgUUID, wsUUID, err)
 	}
-	return ensureWorkspaceAdmin(ctx, client, rules, rbacIdentity)
+	return syncWorkspaceAdmins(ctx, client, rbacIdentities)
+}
+
+// syncWorkspaceAdmins is SyncChildWorkspaceAdmins against the workspace client
+// targets.
+func syncWorkspaceAdmins(ctx context.Context, client dynamic.Interface, rbacIdentities []string) error {
+	want := map[string]bool{}
+	for _, id := range rbacIdentities {
+		if id == "" {
+			continue
+		}
+		want[userAdminCRBName(id)] = true
+		if err := ensureWorkspaceAdmin(ctx, client, id); err != nil {
+			return err
+		}
+	}
+	bindings := client.Resource(clusterRoleBindingGVR)
+	list, err := bindings.List(ctx, metav1.ListOptions{LabelSelector: managedByLabel + "=hub"})
+	if err != nil {
+		return fmt.Errorf("listing tenant-admin ClusterRoleBindings: %w", err)
+	}
+	for i := range list.Items {
+		name := list.Items[i].GetName()
+		if !strings.HasPrefix(name, userAdminCRBPrefix) || want[name] {
+			continue
+		}
+		if err := bindings.Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("deleting tenant-admin ClusterRoleBinding %s: %w", name, err)
+		}
+	}
+	return nil
 }
 
 // RevokeChildWorkspaceAdmin removes rbacIdentity's tenant-admin grant in the
@@ -355,14 +343,11 @@ func (b *Bootstrapper) RevokeChildWorkspaceAdmin(ctx context.Context, orgUUID, w
 	return revokeWorkspaceAdmin(ctx, client, rbacIdentity)
 }
 
-// ensureWorkspaceAdmin brings the tenant-admin role in the workspace client
-// targets to rules and creates rbacIdentity's own ClusterRoleBinding to it. Grants are additive:
+// ensureWorkspaceAdmin creates rbacIdentity's own ClusterRoleBinding to the
+// tenant-admin role in the workspace client targets. Grants are additive:
 // each member holds their own binding, so granting one user never disturbs
 // another's access.
-func ensureWorkspaceAdmin(ctx context.Context, client dynamic.Interface, rules []rbacv1.PolicyRule, rbacIdentity string) error {
-	if err := ensureTenantAdminRole(ctx, client, rules); err != nil {
-		return err
-	}
+func ensureWorkspaceAdmin(ctx context.Context, client dynamic.Interface, rbacIdentity string) error {
 	want := userAdminCRB(rbacIdentity)
 	bindings := client.Resource(clusterRoleBindingGVR)
 	_, err := bindings.Create(ctx, want, metav1.CreateOptions{})

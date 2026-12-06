@@ -16,7 +16,7 @@
 // The add-on's server (sdk/virtualworkspace) has decided who the caller is
 // and that they may use the verb and see the Instance before anything here
 // runs. A verb then reads the Instance as the add-on, resolves itself against
-// the Template's dataPlane contract and is forwarded to the runtime cluster
+// the Template's verbs contract and is forwarded to the runtime cluster
 // with the runtime's credential (verbs.go). The mcp resource's tools act as
 // the caller, with their bearer.
 package infrastructure
@@ -46,7 +46,7 @@ const ResourceMCP = "mcp"
 // served is every verb the add-on answers, by resource. The APIExport has one
 // "<resource>/<verb>" entry for each (verbs_test.go at the add-on's root keeps
 // them equal); what a verb does on a given Instance is its Template's
-// dataPlane contract.
+// verbs contract.
 var served = map[string][]string{
 	infrav1alpha1.InstancesResource: {
 		AccessVerb,

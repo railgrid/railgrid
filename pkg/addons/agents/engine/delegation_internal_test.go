@@ -186,12 +186,44 @@ func TestAHarnessTurnGetsTheSelfConfigServer(t *testing.T) {
 // deleted; an empty argument is no argument.
 func TestAWaitOutlastsTheCache(t *testing.T) {
 	d, _ := newDelegation(t, nil)
-	d.poll = time.Millisecond
 	got, err := d.wait(context.Background(), []string{"not-yet"}, 20*time.Millisecond)
 	if err != nil || len(got) != 1 || got[0].Status.Phase != agentsv1alpha1.RunPhasePending {
 		t.Errorf("wait = %+v %v", got, err)
 	}
 	if has(map[string]any{"systemPrompt": "", "x": nil}, "systemPrompt") || has(map[string]any{"x": nil}, "x") || !has(map[string]any{"y": false}, "y") {
 		t.Error("has reads empty arguments as passed")
+	}
+}
+
+// A wait reads its Runs again when the watch says one changed, not on a
+// clock: a child that finishes ends the wait at once, long before its
+// timeout.
+func TestAWaitWakesOnAChange(t *testing.T) {
+	d, c := newDelegation(t, nil)
+	child := &agentsv1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "child"}, Spec: agentsv1alpha1.RunSpec{AgentRef: "b"}}
+	if err := c.Create(context.Background(), child); err != nil {
+		t.Fatal(err)
+	}
+	wake := make(chan struct{}, 1)
+	subscribed := make(chan struct{})
+	d.changes = func(context.Context) (<-chan struct{}, func(), error) {
+		close(subscribed)
+		return wake, func() {}, nil
+	}
+	go func() {
+		<-subscribed
+		child.Status.Phase = agentsv1alpha1.RunPhaseSucceeded
+		if err := c.Status().Update(context.Background(), child); err != nil {
+			t.Error(err)
+		}
+		wake <- struct{}{}
+	}()
+	start := time.Now()
+	got, err := d.wait(context.Background(), []string{"child"}, time.Minute)
+	if err != nil || len(got) != 1 || got[0].Status.Phase != agentsv1alpha1.RunPhaseSucceeded {
+		t.Fatalf("wait = %+v %v", got, err)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Errorf("the wait took %s: it was not woken by the change", time.Since(start))
 	}
 }

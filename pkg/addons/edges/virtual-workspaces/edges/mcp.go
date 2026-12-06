@@ -35,6 +35,7 @@ import (
 	_ "github.com/containers/kubernetes-mcp-server/pkg/toolsets/core"
 	_ "github.com/containers/kubernetes-mcp-server/pkg/toolsets/helm"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -125,6 +126,9 @@ type workspaceView struct {
 	caller    user.Info
 	reader    client.Reader
 	workspace client.Client
+	// targetUIDs is the UID of each kube target as kubeTargets read it: the
+	// incarnation whose tunnel the kube tools dial.
+	targetUIDs map[string]types.UID
 }
 
 // edgeSummary is what the inventory tools say about one edge.
@@ -280,8 +284,9 @@ func (v *workspaceView) kubeTargets(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	var targets []string
+	v.targetUIDs = map[string]types.UID{}
 	for _, edge := range items {
-		if edge.GetDeletionTimestamp() != nil || !v.server.conns.HasConnection(tunnel.EdgeConnKey(kubernetesClusterResource, v.cluster, edge.GetName())) {
+		if edge.GetDeletionTimestamp() != nil || !v.server.conns.HasConnection(tunnel.EdgeConnKey(kubernetesClusterResource, v.cluster, edge.GetName(), edge.GetUID())) {
 			continue
 		}
 		ok, err := v.server.mayUseVerb(ctx, v.cluster, v.caller, kind, edge.GetName(), VerbK8s)
@@ -290,6 +295,7 @@ func (v *workspaceView) kubeTargets(ctx context.Context) ([]string, error) {
 		}
 		if ok {
 			targets = append(targets, edge.GetName())
+			v.targetUIDs[edge.GetName()] = edge.GetUID()
 		}
 	}
 	slices.Sort(targets)
@@ -450,7 +456,7 @@ func (p *edgeProvider) GetDerivedKubernetes(ctx context.Context, name string) (*
 	if !ok {
 		return nil, fmt.Errorf("edge %q: not allowed", name)
 	}
-	dialer, found := p.view.server.conns.Load(tunnel.EdgeConnKey(kubernetesClusterResource, p.view.cluster, name))
+	dialer, found := p.view.server.conns.Load(tunnel.EdgeConnKey(kubernetesClusterResource, p.view.cluster, name, p.view.targetUIDs[name]))
 	if !found {
 		return nil, fmt.Errorf("edge %q has no open tunnel", name)
 	}

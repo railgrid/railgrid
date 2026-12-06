@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ProjectAPIRequestError } from './api/client'
 import {
   MAX_HELD_REFUSALS, applyRefusal, heldMessageDue, initialMessageStep, isNotReadyAnswer, notReadyText, projectModel,
-  projectReadiness, readinessPollDelay, refusalHolds, type ProjectCondition, type ProjectReadinessObject,
+  projectReadiness, projectSetup, readinessPollDelay, refusalHolds, type ProjectCondition, type ProjectReadinessObject,
 } from './projectReadiness'
 
 function project(conditions?: ProjectCondition[], extra: { generation?: number; specModel?: string; statusModel?: string } = {}): ProjectReadinessObject {
@@ -94,5 +94,26 @@ describe('the 409 refusal', () => {
   it('backs off its reads', () => {
     expect(readinessPollDelay(0)).toBe(1000)
     expect(readinessPollDelay(100)).toBe(15000)
+  })
+})
+
+describe('projectSetup', () => {
+  it('is quiet without a setup condition, or with them all True', () => {
+    expect(projectSetup(null)).toEqual({ state: 'ok', line: '' })
+    expect(projectSetup(project([T('SourceSeeded'), T('RepositoryClaimed'), T('DevelopmentSynced')]))).toEqual({ state: 'ok', line: '' })
+  })
+
+  it('says a seed is under way', () => {
+    expect(projectSetup(project([F('SourceSeeded', 'Seeding', 'Waiting for the repository to be ready')]))).toEqual({ state: 'waiting', condition: 'SourceSeeded', line: 'Waiting for the repository to be ready' })
+  })
+
+  it('shows a failure first, with its message', () => {
+    const verdict = projectSetup(project([F('SourceSeeded', 'Seeding'), F('RepositoryClaimed', 'ClaimedByAnotherProject', 'Repository "shop" already backs project "other"')]))
+    expect(verdict).toEqual({ state: 'failed', condition: 'RepositoryClaimed', line: 'Repository "shop" already backs project "other"' })
+    expect(projectSetup(project([F('DevelopmentSynced', 'SyncRefused', 'package.json is not valid JSON')])).state).toBe('failed')
+  })
+
+  it('ignores a condition about an older generation', () => {
+    expect(projectSetup(project([F('SourceSeeded', 'SeedFailed', 'x', 1)], { generation: 2 })).state).toBe('ok')
   })
 })

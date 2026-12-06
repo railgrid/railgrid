@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// The resolvers turn a Template's dataPlane contract and an Instance into the
+// The resolvers turn a Template's verbs contract and an Instance into the
 // runtime target a verb is forwarded to. The one invariant they enforce is
 // namespace confinement: every Service and Secret a verb resolves to lives in
 // the runtime namespace derived from the Instance's workspace. serveVerb first
@@ -39,7 +39,7 @@ import (
 // than a normal endpoint, so templates do not repeat the Service reference;
 // the required sync endpoint supplies the Service and token boundary, while
 // the upstream path is forced to /exec.
-func ResolveComponentExecTarget(contract *infrav1alpha1.TemplateDataPlane, instance *unstructured.Unstructured, component string) (ResolvedTarget, error) {
+func ResolveComponentExecTarget(contract *infrav1alpha1.TemplateVerbs, instance *unstructured.Unstructured, component string) (ResolvedTarget, error) {
 	target, err := resolveComponentSyncTarget(contract, instance, component)
 	if err != nil {
 		return ResolvedTarget{}, err
@@ -55,7 +55,7 @@ func ResolveComponentExecTarget(contract *infrav1alpha1.TemplateDataPlane, insta
 // and token boundary from the platform-required sync endpoint rather than
 // from an optional "process"/"status" verb, which not every template
 // declares; only the upstream path is replaced.
-func ResolveComponentStatusTarget(contract *infrav1alpha1.TemplateDataPlane, instance *unstructured.Unstructured, component string) (ResolvedTarget, error) {
+func ResolveComponentStatusTarget(contract *infrav1alpha1.TemplateVerbs, instance *unstructured.Unstructured, component string) (ResolvedTarget, error) {
 	target, err := resolveComponentSyncTarget(contract, instance, component)
 	if err != nil {
 		return ResolvedTarget{}, err
@@ -64,7 +64,7 @@ func ResolveComponentStatusTarget(contract *infrav1alpha1.TemplateDataPlane, ins
 	return target, nil
 }
 
-func resolveComponentSyncTarget(contract *infrav1alpha1.TemplateDataPlane, instance *unstructured.Unstructured, component string) (ResolvedTarget, error) {
+func resolveComponentSyncTarget(contract *infrav1alpha1.TemplateVerbs, instance *unstructured.Unstructured, component string) (ResolvedTarget, error) {
 	if contract == nil || instance == nil {
 		return ResolvedTarget{}, fmt.Errorf("template contract and instance are required")
 	}
@@ -123,7 +123,7 @@ type objectRef struct {
 // against the namespace independently derived by the provider from the request
 // workspace and instance namespace. It must run before any status-published
 // Service or Secret reference is used.
-func ValidateRuntimeNamespace(contract *infrav1alpha1.TemplateDataPlane, instance *unstructured.Unstructured, expected string) error {
+func ValidateRuntimeNamespace(contract *infrav1alpha1.TemplateVerbs, instance *unstructured.Unstructured, expected string) error {
 	if contract == nil || instance == nil {
 		return fmt.Errorf("template contract and instance are required")
 	}
@@ -148,7 +148,7 @@ func ValidateRuntimeNamespace(contract *infrav1alpha1.TemplateDataPlane, instanc
 // instance. It returns an error when the verb is unknown, the contract is
 // malformed, a required status ref is absent, or a resolved ref escapes the
 // runtime namespace.
-func Resolve(contract *infrav1alpha1.TemplateDataPlane, instance *unstructured.Unstructured, verb string) (ResolvedTarget, error) {
+func Resolve(contract *infrav1alpha1.TemplateVerbs, instance *unstructured.Unstructured, verb string) (ResolvedTarget, error) {
 	if contract == nil {
 		return ResolvedTarget{}, fmt.Errorf("template declares no data plane")
 	}
@@ -165,7 +165,7 @@ func Resolve(contract *infrav1alpha1.TemplateDataPlane, instance *unstructured.U
 // ResolveComponent resolves a component-scoped verb
 // (…/<name>/<verb>?component=<component>). Resolution and namespace confinement are
 // identical to instance-level verbs; only the endpoint lookup gains a level.
-func ResolveComponent(contract *infrav1alpha1.TemplateDataPlane, instance *unstructured.Unstructured, component, verb string) (ResolvedTarget, error) {
+func ResolveComponent(contract *infrav1alpha1.TemplateVerbs, instance *unstructured.Unstructured, component, verb string) (ResolvedTarget, error) {
 	if contract == nil {
 		return ResolvedTarget{}, fmt.Errorf("template declares no data plane")
 	}
@@ -185,7 +185,7 @@ func ResolveComponent(contract *infrav1alpha1.TemplateDataPlane, instance *unstr
 
 // resolveEndpoint resolves one endpoint declaration; verb names the endpoint
 // in errors (bare verb, or "component/verb").
-func resolveEndpoint(contract *infrav1alpha1.TemplateDataPlane, instance *unstructured.Unstructured, endpoint infrav1alpha1.TemplateDataPlaneEndpoint, verb string) (ResolvedTarget, error) {
+func resolveEndpoint(contract *infrav1alpha1.TemplateVerbs, instance *unstructured.Unstructured, endpoint infrav1alpha1.TemplateVerbsEndpoint, verb string) (ResolvedTarget, error) {
 	if endpoint.FromStatus {
 		return ResolvedTarget{FromStatus: true}, nil
 	}
@@ -227,10 +227,10 @@ func resolveEndpoint(contract *infrav1alpha1.TemplateDataPlane, instance *unstru
 }
 
 // ResolveServiceReference resolves a status-published Service reference and
-// enforces the TemplateDataPlane runtime namespace boundary. Publication and
+// enforces the TemplateVerbs runtime namespace boundary. Publication and
 // live data-plane proxying share this helper so neither can be redirected by a
 // forged status ref to another tenant namespace.
-func ResolveServiceReference(contract *infrav1alpha1.TemplateDataPlane, instance *unstructured.Unstructured, servicePath string) (namespace, name string, err error) {
+func ResolveServiceReference(contract *infrav1alpha1.TemplateVerbs, instance *unstructured.Unstructured, servicePath string) (namespace, name string, err error) {
 	if contract == nil {
 		return "", "", fmt.Errorf("data-plane contract is nil")
 	}
@@ -257,7 +257,7 @@ func ResolveServiceReference(contract *infrav1alpha1.TemplateDataPlane, instance
 // MethodAllowed reports whether method is permitted for the named
 // instance-level verb. An empty Methods list allows GET only (matching the
 // API doc). Unknown verbs are not allowed.
-func MethodAllowed(contract *infrav1alpha1.TemplateDataPlane, verb, method string) bool {
+func MethodAllowed(contract *infrav1alpha1.TemplateVerbs, verb, method string) bool {
 	if contract == nil {
 		return false
 	}
@@ -269,7 +269,7 @@ func MethodAllowed(contract *infrav1alpha1.TemplateDataPlane, verb, method strin
 }
 
 // ComponentMethodAllowed is MethodAllowed for a component-scoped verb.
-func ComponentMethodAllowed(contract *infrav1alpha1.TemplateDataPlane, component, verb, method string) bool {
+func ComponentMethodAllowed(contract *infrav1alpha1.TemplateVerbs, component, verb, method string) bool {
 	if contract == nil {
 		return false
 	}
@@ -284,7 +284,7 @@ func ComponentMethodAllowed(contract *infrav1alpha1.TemplateDataPlane, component
 	return endpointMethodAllowed(endpoint, method)
 }
 
-func endpointMethodAllowed(endpoint infrav1alpha1.TemplateDataPlaneEndpoint, method string) bool {
+func endpointMethodAllowed(endpoint infrav1alpha1.TemplateVerbsEndpoint, method string) bool {
 	method = strings.ToUpper(strings.TrimSpace(method))
 	if len(endpoint.Methods) == 0 {
 		return method == http.MethodGet

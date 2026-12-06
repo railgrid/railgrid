@@ -44,6 +44,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
@@ -85,8 +86,28 @@ const (
 	RefreshBefore = 15 * time.Minute
 )
 
+// sourceSecretSuffix ends the name of every source Secret.
+const sourceSecretSuffix = "-pull-credential"
+
 // SourceSecretName is apps' own Secret holding an Instance's credential.
-func SourceSecretName(instance string) string { return instance + "-pull-credential" }
+func SourceSecretName(instance string) string { return instance + sourceSecretSuffix }
+
+// OwnedBy reports whether secret carries an owner reference to the Project
+// incarnation uid.
+func OwnedBy(secret *unstructured.Unstructured, uid types.UID) bool {
+	if uid == "" {
+		return false
+	}
+	for _, ref := range secret.GetOwnerReferences() {
+		if ref.Kind == "Project" && ref.UID == uid {
+			return true
+		}
+	}
+	return false
+}
+
+// IsSourceSecretName reports whether name is a source Secret's.
+func IsSourceSecretName(name string) bool { return strings.HasSuffix(name, sourceSecretSuffix) }
 
 // Token is the mint verb's result.
 type Token struct {

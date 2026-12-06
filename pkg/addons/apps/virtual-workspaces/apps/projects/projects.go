@@ -35,6 +35,7 @@ package projects
 
 import (
 	"context"
+	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -58,10 +59,6 @@ type Options struct {
 	// Checkout reads a Repository's tree through the code add-on's checkout
 	// verb; nil calls it on the workspace's client config (utils/codecommit).
 	Checkout func(ctx context.Context, call verbs.Call, req codecommit.CheckoutRequest) (codecommit.Checkout, error)
-	// AfterSourceChange is told about every change to a project's working
-	// copy, after it is recorded: the development sandbox syncs it. Nil
-	// tells no one.
-	AfterSourceChange func(ctx context.Context, call verbs.Call, project *appsv1alpha1.Project)
 	// Thumbnails reports a project's thumbnail in its view, and keeps it
 	// current. Nil reports none.
 	Thumbnails *thumbnail.Server
@@ -78,6 +75,9 @@ type Options struct {
 // Server answers the verbs.
 type Server struct {
 	opts Options
+	// followTimeout and createWaitTimeout bound how long the create verbs
+	// follow the reconciler.
+	followTimeout, createWaitTimeout time.Duration
 }
 
 // New builds the server.
@@ -88,7 +88,7 @@ func New(opts Options) *Server {
 	if opts.Checkout == nil {
 		opts.Checkout = checkout
 	}
-	return &Server{opts: opts}
+	return &Server{opts: opts, followTimeout: seedFollowTimeout, createWaitTimeout: createWaitTimeout}
 }
 
 // Verbs is every verb this package serves, by resource.
@@ -144,13 +144,6 @@ func (s *Server) requireFiles() (*workspace.FileStore, *verbs.Error) {
 		return nil, unavailable("project workspace store is not configured")
 	}
 	return s.opts.Files, nil
-}
-
-// sourceChanged is the bookkeeping after a write to a project's working copy.
-func (s *Server) sourceChanged(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) {
-	if s.opts.AfterSourceChange != nil {
-		s.opts.AfterSourceChange(ctx, call, p)
-	}
 }
 
 // configs addresses one call's workspace for utils/codecommit.

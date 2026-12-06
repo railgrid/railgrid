@@ -108,6 +108,7 @@ func TestEnsureAPIExportEndpointSlice(t *testing.T) {
 		seed          []*unstructured.Unstructured
 		wantPath      string
 		wantDeletes   int
+		wantErr       string
 	}{
 		{
 			name:          "empty path resolves the platform workspace and writes it",
@@ -120,17 +121,9 @@ func TestEnsureAPIExportEndpointSlice(t *testing.T) {
 			wantPath:      orgPath,
 		},
 		{
-			name:        "explicit path is written as given without a lookup",
-			argPath:     "root:elsewhere",
-			wantPath:    "root:elsewhere",
-			wantDeletes: 0,
-		},
-		{
-			name:          "path-less slice from an older SDK is recreated with the path",
-			workspacePath: platformPath,
-			seed:          []*unstructured.Unstructured{existingSlice("")},
-			wantPath:      platformPath,
-			wantDeletes:   1,
+			name:     "explicit path is written as given without a lookup",
+			argPath:  "root:elsewhere",
+			wantPath: "root:elsewhere",
 		},
 		{
 			name:          "slice that already carries the resolved path is left alone",
@@ -139,18 +132,34 @@ func TestEnsureAPIExportEndpointSlice(t *testing.T) {
 			wantPath:      platformPath,
 		},
 		{
-			name:          "slice with a different path is recreated",
+			name:          "path-less slice is made again with the path",
+			workspacePath: platformPath,
+			seed:          []*unstructured.Unstructured{existingSlice("")},
+			wantPath:      platformPath,
+			wantDeletes:   1,
+		},
+		{
+			name:          "slice with a different path is reported, not replaced",
 			workspacePath: platformPath,
 			argPath:       "root:elsewhere",
 			seed:          []*unstructured.Unstructured{existingSlice(platformPath)},
-			wantPath:      "root:elsewhere",
-			wantDeletes:   1,
+			wantErr:       "cannot be changed",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cl := sliceClient(t, tc.workspacePath, tc.seed...)
 
-			if err := EnsureAPIExportEndpointSlice(context.Background(), cl, testSliceName, testExport, tc.argPath); err != nil {
+			err := EnsureAPIExportEndpointSlice(context.Background(), cl, testSliceName, testExport, tc.argPath, nil)
+			if got := sliceDeletes(cl); got != tc.wantDeletes {
+				t.Errorf("slice deletes = %d, want %d", got, tc.wantDeletes)
+			}
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want one saying %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatalf("EnsureAPIExportEndpointSlice: %v", err)
 			}
 
@@ -161,25 +170,24 @@ func TestEnsureAPIExportEndpointSlice(t *testing.T) {
 			if path != tc.wantPath {
 				t.Errorf("spec.export.path = %q, want %q", path, tc.wantPath)
 			}
-			if got := sliceDeletes(cl); got != tc.wantDeletes {
-				t.Errorf("slice deletes = %d, want %d", got, tc.wantDeletes)
-			}
 		})
 	}
 }
 
-// Running twice must not churn: the second run sees the path it wrote and
-// neither deletes nor recreates the slice, so providers do not lose their
-// virtual-workspace endpoints on every restart.
+// Running twice must not churn: the second run sees the slice it wrote and
+// writes nothing, so providers do not lose their virtual-workspace endpoints
+// on every restart.
 func TestEnsureAPIExportEndpointSliceIsIdempotent(t *testing.T) {
-	cl := sliceClient(t, "root:railgrid:providers:edges", existingSlice(""))
+	cl := sliceClient(t, "root:railgrid:providers:edges")
 	for i := range 2 {
-		if err := EnsureAPIExportEndpointSlice(context.Background(), cl, testSliceName, testExport, ""); err != nil {
+		if err := EnsureAPIExportEndpointSlice(context.Background(), cl, testSliceName, testExport, "", nil); err != nil {
 			t.Fatalf("run %d: %v", i+1, err)
 		}
 	}
-	if got := sliceDeletes(cl); got != 1 {
-		t.Errorf("slice deletes after two runs = %d, want 1 (the one-time migration)", got)
+	for _, a := range cl.Actions() {
+		if a.GetResource() == apiExportEndpointSliceGVR && a.GetVerb() != "get" && a.GetVerb() != "create" {
+			t.Errorf("a second run wrote the slice: %s", a.GetVerb())
+		}
 	}
 }
 
@@ -207,7 +215,7 @@ func TestEnsureAPIExportEndpointSliceNeedsResolvablePath(t *testing.T) {
 			}
 			cl := sliceClient(t, "", seed...)
 
-			err := EnsureAPIExportEndpointSlice(context.Background(), cl, testSliceName, testExport, "")
+			err := EnsureAPIExportEndpointSlice(context.Background(), cl, testSliceName, testExport, "", nil)
 			if err == nil {
 				t.Fatal("expected an error when the workspace path cannot be resolved")
 			}

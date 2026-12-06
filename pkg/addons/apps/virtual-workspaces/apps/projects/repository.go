@@ -190,57 +190,6 @@ func adoptRepository(ctx context.Context, c client.Client, ref string) (reposito
 	return repositoryPlan{Ref: ref, Name: strings.TrimSpace(name), ConnectionRef: strings.TrimSpace(connectionRef), Adopted: true}, nil
 }
 
-// claimRepository puts the project's claim on an adopted Repository.
-func claimRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Project, plan repositoryPlan) error {
-	repo, err := getObject(ctx, c, bindings.RepositoryGVK, plan.Ref)
-	if err != nil {
-		return codeRequestError("get Code repository", err)
-	}
-	if claimedBy := strings.TrimSpace(repo.GetLabels()[bindings.ProjectLabel]); claimedBy != "" && claimedBy != p.Name {
-		return verbs.BadRequest("Code repository %q already backs App Studio project %q", plan.Ref, claimedBy)
-	}
-	labels := repo.GetLabels()
-	if labels == nil {
-		labels = map[string]string{}
-	}
-	labels[bindings.ProjectLabel] = p.Name
-	repo.SetLabels(labels)
-	annotations := repo.GetAnnotations()
-	if annotations == nil {
-		annotations = map[string]string{}
-	}
-	annotations[bindings.RepositoryProjectUIDAnnotation] = string(p.UID)
-	annotations[bindings.RepositoryAdoptedAnnotation] = "true"
-	repo.SetAnnotations(annotations)
-	if err := c.Update(ctx, repo); err != nil {
-		return codeRequestError("claim Code repository", err)
-	}
-	return nil
-}
-
-// releaseRepository takes a project's claim off an adopted Repository.
-func releaseRepository(ctx context.Context, c client.Client, ref string) error {
-	repo, err := getObject(ctx, c, bindings.RepositoryGVK, ref)
-	if apierrors.IsNotFound(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	labels := repo.GetLabels()
-	delete(labels, bindings.ProjectLabel)
-	repo.SetLabels(labels)
-	annotations := repo.GetAnnotations()
-	delete(annotations, bindings.RepositoryProjectUIDAnnotation)
-	delete(annotations, bindings.RepositoryAdoptedAnnotation)
-	repo.SetAnnotations(annotations)
-	return c.Update(ctx, repo)
-}
-
-func repositoryAdopted(repo *unstructured.Unstructured) bool {
-	return repo != nil && strings.EqualFold(strings.TrimSpace(repo.GetAnnotations()[bindings.RepositoryAdoptedAnnotation]), "true")
-}
-
 // createReadinessView is create-readiness.
 type createReadinessView struct {
 	GitConnection gitConnectionReadiness `json:"gitConnection"`

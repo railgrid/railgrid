@@ -87,7 +87,8 @@ type managedTransactionEntry struct {
 // contents are staged in the workspace filesystem, existing targets are
 // renamed to same-filesystem backups, and any later failure restores entries
 // in reverse order under the same lock. A successful transaction advances the
-// durable source revision exactly once, even when it contains many files.
+// durable source revision exactly once, even when it contains many files, and
+// marks every path it changed uncommitted in that same ledger write.
 func (s *FileStore) ApplyManagedTransaction(ctx context.Context, scope Scope, changes []ManagedFileChange) ([]MutationResult, error) {
 	if s == nil {
 		return nil, errors.New("project workspace store is not configured")
@@ -154,12 +155,14 @@ func (s *FileStore) ApplyManagedTransaction(ctx context.Context, scope Scope, ch
 		return errors.Join(rollbackErr, s.failSourceMutation(ctx, scope, mutation, treeRestored))
 	}
 	changedPaths := make([]string, 0, len(entries))
-	var deleted []string
+	var written, deleted []string
 	for _, entry := range entries {
 		if entry.changed {
 			changedPaths = append(changedPaths, entry.clean)
 			if entry.change.Operation == ManagedFileDelete {
 				deleted = append(deleted, entry.clean)
+			} else {
+				written = append(written, entry.clean)
 			}
 		}
 	}
@@ -192,7 +195,9 @@ func (s *FileStore) ApplyManagedTransaction(ctx context.Context, scope Scope, ch
 			return nil, rollback(err)
 		}
 	}
-	if err := s.completeSourceMutation(ctx, scope, mutation, deleted...); err != nil {
+	// The written paths are marked uncommitted with the revision, in one
+	// ledger write.
+	if err := s.completeSourceMutationMarking(ctx, scope, mutation, written, deleted); err != nil {
 		return nil, rollback(err)
 	}
 

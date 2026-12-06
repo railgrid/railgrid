@@ -31,6 +31,8 @@ package commitexec
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"time"
@@ -131,13 +133,16 @@ func (req *Request) Validate() error {
 // dyn is whatever client the caller was authorized to act with: the caller's
 // own for the MCP tool, the provider's export client for an action whose two
 // gates have already passed. tenantScope is the workspace's logical-cluster
-// ID, which is both the staging scope and — barring a disagreement the
-// function repairs — the scope the RepositoryCommit controller reads under.
+// ID, the scope the bundle is staged under and the RepositoryCommit
+// controller reads it from.
 //
-// Legacy unkeyed requests clean up failed creations. Keyed requests retain
-// their immutable staged bundle on uncertain failures: a Create may have been
-// accepted even when its response was lost, and retry must recover that same
-// RepositoryCommit rather than destroy its source.
+// There is one path: stage the bundle, then create the RepositoryCommit under
+// a name derived from the request ID, which the API server arbitrates. A
+// request without an ID gets a fresh one, so it cannot be replayed, but it is
+// created the same way. A staged bundle is never deleted on a Create error:
+// the create may have been accepted with its response lost. A bundle no
+// commit names is reclaimed by the store's sweeper; one a commit names is
+// deleted by the RepositoryCommit controller, under the commit's finalizer.
 func Create(ctx context.Context, dyn dynamic.Interface, bundles commitbundle.Store, tenantScope string, req Request) (Result, error) {
 	if bundles == nil {
 		return Result{}, fmt.Errorf("commit bundle store is unavailable")
@@ -152,68 +157,45 @@ func Create(ctx context.Context, dyn dynamic.Interface, bundles commitbundle.Sto
 	if err := req.Validate(); err != nil {
 		return Result{}, err
 	}
-
-	if req.RequestID != "" {
-		return createKeyedCommit(ctx, dyn, bundles, tenantScope, req)
-	}
-
-	// A staged bundle is read back (digest-verified) into the same file list
-	// an inline request carries, so both sources meet here and everything
-	// below runs once.
-	files := req.Files
-	if req.Bundle != nil {
-		stored, err := bundles.Get(ctx, tenantScope, req.Bundle.Name, req.Bundle.Digest)
+	if req.RequestID == "" {
+		repo, err := getRepository(ctx, dyn, req.RepositoryRef)
 		if err != nil {
-			return Result{}, fmt.Errorf("read staged bundle %q: %w", req.Bundle.Name, err)
+			return Result{}, err
 		}
-		files = make([]commitbundle.File, 0, len(stored.Files))
-		for _, f := range stored.Files {
-			files = append(files, commitbundle.File{Path: f.Path, Content: f.Content, Encoding: f.Encoding, Delete: f.Delete})
+		if req.RepositoryUID != "" && req.RepositoryUID != string(repo.UID) {
+			return Result{}, fmt.Errorf("repository UID no longer matches the commit request")
 		}
-		if len(files) == 0 {
-			return Result{}, fmt.Errorf("staged bundle %q is empty", req.Bundle.Name)
+		req.RepositoryUID = string(repo.UID)
+		req.RequestID = newRequestID()
+		if req.Bundle == nil {
+			staged, err := bundles.PutIsolated(ctx, tenantScope, req.Files)
+			if err != nil {
+				return Result{}, err
+			}
+			req.Bundle = &commitbundle.BundleRef{Name: staged.Name, Digest: staged.Digest}
+			req.Files = nil
+			created, err := createKeyedCommit(ctx, dyn, bundles, tenantScope, req)
+			if err != nil {
+				return Result{}, err
+			}
+			created.Bundle = staged
+			return created, nil
+		} else if req.Bundle.Digest == "" {
+			stored, err := bundles.Get(ctx, tenantScope, req.Bundle.Name, "")
+			if err != nil {
+				return Result{}, fmt.Errorf("read staged bundle %q: %w", req.Bundle.Name, err)
+			}
+			req.Bundle.Digest = stored.Digest
 		}
 	}
+	return createKeyedCommit(ctx, dyn, bundles, tenantScope, req)
+}
 
-	repo, err := getRepository(ctx, dyn, req.RepositoryRef)
-	if err != nil {
-		return Result{}, err
-	}
-
-	bundle, err := bundles.Put(ctx, tenantScope, files)
-	if err != nil {
-		return Result{}, err
-	}
-	obj := commitObject(repo, bundle, req)
-	created, err := dyn.Resource(RepositoryCommitsGVR).Create(ctx, obj, metav1.CreateOptions{})
-	if err != nil {
-		_ = bundles.Delete(ctx, tenantScope, bundle.Name, bundle.Digest)
-		if apierrors.IsNotFound(err) {
-			return Result{}, fmt.Errorf("create RepositoryCommit: RepositoryCommit API is not available in this workspace; enable or re-register the Code provider so repositorycommits.code.railgrid.ai is published: %w", err)
-		}
-		return Result{}, fmt.Errorf("create RepositoryCommit: %w", err)
-	}
-	storageScope := bundleStorageScope(created)
-	if storageScope == "" {
-		_ = dyn.Resource(RepositoryCommitsGVR).Delete(ctx, created.GetName(), metav1.DeleteOptions{})
-		_ = bundles.Delete(ctx, tenantScope, bundle.Name, bundle.Digest)
-		return Result{}, fmt.Errorf("created RepositoryCommit %q did not include kcp.io/cluster", created.GetName())
-	}
-	if _, err := bundles.Put(ctx, storageScope, files); err != nil {
-		_ = dyn.Resource(RepositoryCommitsGVR).Delete(ctx, created.GetName(), metav1.DeleteOptions{})
-		_ = bundles.Delete(ctx, tenantScope, bundle.Name, bundle.Digest)
-		return Result{}, fmt.Errorf("store RepositoryCommit bundle: %w", err)
-	}
-	// Remove the staging copy only when it lives under a different scope
-	// than the controller will read. The RepositoryCommit controller reads
-	// the bundle under storageScope (the commit's kcp.io/cluster ID), and the
-	// staging scope is the request's cluster — the same logical-cluster ID —
-	// so the two normally agree and deleting here would remove the only copy,
-	// leaving the controller to fail with "bundle not found".
-	if tenantScope != storageScope {
-		_ = bundles.Delete(ctx, tenantScope, bundle.Name, bundle.Digest)
-	}
-	return Result{Name: created.GetName(), UID: string(created.GetUID()), Bundle: bundle}, nil
+// newRequestID is a request ID for a caller that named none.
+func newRequestID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
 // bundleStorageScope is the logical cluster the created RepositoryCommit
@@ -236,18 +218,12 @@ func commitObject(repo *codev1alpha1.Repository, bundle commitbundle.BundleRef, 
 		"name":   ObjectName(req.RepositoryRef, bundle.Digest, time.Now()),
 		"labels": labels,
 	}
-	if repo.UID != "" {
-		// []any, not []map[string]any: an unstructured object has to be
-		// deep-copyable JSON, and a typed slice is not.
-		metadata["ownerReferences"] = []any{map[string]any{
-			"apiVersion":         codev1alpha1.SchemeGroupVersion.String(),
-			"kind":               "Repository",
-			"name":               repo.Name,
-			"uid":                string(repo.UID),
-			"controller":         false,
-			"blockOwnerDeletion": false,
-		}}
+	if refs := OwnerReferences(repo); len(refs) > 0 {
+		metadata["ownerReferences"] = refs
 	}
+	// The controller deletes the source bundle and then this finalizer, so a
+	// commit deleted before it finished does not leave its bundle behind.
+	metadata["finalizers"] = []any{codev1alpha1.FinalizerRepositoryCommit}
 	spec := map[string]any{
 		"repositoryRef": req.RepositoryRef,
 		"source": map[string]any{
@@ -264,6 +240,25 @@ func commitObject(repo *codev1alpha1.Repository, bundle commitbundle.BundleRef, 
 		"kind":       "RepositoryCommit",
 		"metadata":   metadata,
 		"spec":       spec,
+	}}
+}
+
+// OwnerReferences is the reference a request against repo (a commit, a
+// checkout, a build-status read) carries to it, as unstructured metadata: the
+// request goes with the Repository. It is not a controller reference.
+func OwnerReferences(repo *codev1alpha1.Repository) []any {
+	if repo == nil || repo.UID == "" {
+		return nil
+	}
+	// []any, not []map[string]any: an unstructured object has to be
+	// deep-copyable JSON, and a typed slice is not.
+	return []any{map[string]any{
+		"apiVersion":         codev1alpha1.SchemeGroupVersion.String(),
+		"kind":               "Repository",
+		"name":               repo.Name,
+		"uid":                string(repo.UID),
+		"controller":         false,
+		"blockOwnerDeletion": false,
 	}}
 }
 

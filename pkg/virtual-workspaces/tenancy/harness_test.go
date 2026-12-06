@@ -23,10 +23,12 @@ import (
 	"sort"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kcp-dev/virtual-workspace-framework/framework"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/authentication/user"
@@ -46,158 +48,15 @@ const (
 	member = tenancyv1alpha1.MembershipRoleMember
 )
 
-// fakeOps is kcp as the resources see it: organization memberships, the
-// workspaces under an organization, and who holds a role binding in each.
+// fakeOps is kcp as the resources see it: only the Tokens inside a
+// workspace. Organizations, Workspaces and Memberships are stored objects.
 type fakeOps struct {
-	mu         sync.Mutex
-	members    map[string]map[string]string              // org → user → role
-	workspaces map[string]map[string]*kcp.ChildWorkspace // org → workspace
-	bindings   map[string]map[string]bool                // org/workspace → kcp identity
-	// deletedOrgs are the organizations whose own workspace was deleted;
-	// deleteOrgErr fails that delete.
-	deletedOrgs  []string
-	deleteOrgErr error
-	// ensureWorkspaceErr fails the creation of a workspace.
-	ensureWorkspaceErr error
+	mu sync.Mutex
 	// tokens are the workspaces' Tokens, by org/workspace then name.
 	tokens map[string]map[string]kcp.WorkspaceToken
 }
 
-func newFakeOps() *fakeOps {
-	return &fakeOps{
-		members:    map[string]map[string]string{},
-		workspaces: map[string]map[string]*kcp.ChildWorkspace{},
-		bindings:   map[string]map[string]bool{},
-	}
-}
-
-func (f *fakeOps) EnsureOrgMembership(_ context.Context, org, userName, role string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.members[org] == nil {
-		f.members[org] = map[string]string{}
-	}
-	f.members[org][userName] = role
-	return nil
-}
-
-func (f *fakeOps) GetOrgMembershipRole(_ context.Context, org, userName string) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	role, ok := f.members[org][userName]
-	if !ok {
-		return "", apierrors.NewNotFound(membershipsResource, userName)
-	}
-	return role, nil
-}
-
-func (f *fakeOps) PatchOrgMembershipRole(_ context.Context, org, userName, role string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if _, ok := f.members[org][userName]; !ok {
-		return apierrors.NewNotFound(membershipsResource, userName)
-	}
-	f.members[org][userName] = role
-	return nil
-}
-
-func (f *fakeOps) DeleteOrgMembership(_ context.Context, org, userName string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	delete(f.members[org], userName)
-	return nil
-}
-
-func (f *fakeOps) ListOrgMembershipRoles(_ context.Context, org string) (map[string]string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := map[string]string{}
-	for k, v := range f.members[org] {
-		out[k] = v
-	}
-	return out, nil
-}
-
-func (f *fakeOps) EnsureChildWorkspace(_ context.Context, org, ws string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.ensureWorkspaceErr != nil {
-		return f.ensureWorkspaceErr
-	}
-	if f.workspaces[org] == nil {
-		f.workspaces[org] = map[string]*kcp.ChildWorkspace{}
-	}
-	if f.workspaces[org][ws] == nil {
-		f.workspaces[org][ws] = &kcp.ChildWorkspace{Name: ws, UID: types.UID("uid-" + ws), ResourceVersion: "1", Ready: true, ClusterName: "cluster-" + ws}
-	}
-	return nil
-}
-
-func (f *fakeOps) ListChildWorkspaces(_ context.Context, org string) ([]string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []string
-	for name := range f.workspaces[org] {
-		out = append(out, name)
-	}
-	sort.Strings(out)
-	return out, nil
-}
-
-func (f *fakeOps) GetChildWorkspace(_ context.Context, org, ws string) (*kcp.ChildWorkspace, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	found := f.workspaces[org][ws]
-	if found == nil {
-		return nil, apierrors.NewNotFound(workspacesResource, ws)
-	}
-	out := *found
-	return &out, nil
-}
-
-func (f *fakeOps) SetWorkspaceDisplayName(_ context.Context, org, ws, displayName string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	found := f.workspaces[org][ws]
-	if found == nil {
-		return apierrors.NewNotFound(workspacesResource, ws)
-	}
-	found.DisplayName = displayName
-	return nil
-}
-
-func (f *fakeOps) DeleteChildWorkspace(_ context.Context, org, ws string) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	_, ok := f.workspaces[org][ws]
-	delete(f.workspaces[org], ws)
-	return ok, nil
-}
-
-func (f *fakeOps) DeleteOrgWorkspace(_ context.Context, org string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.deleteOrgErr != nil {
-		return f.deleteOrgErr
-	}
-	// kcp takes what is inside with it.
-	if _, ok := f.members[org]; ok || f.workspaces[org] != nil {
-		f.deletedOrgs = append(f.deletedOrgs, org)
-	}
-	delete(f.members, org)
-	delete(f.workspaces, org)
-	return nil
-}
-
-func (f *fakeOps) EnsureChildWorkspaceAdmin(_ context.Context, org, ws, rbacIdentity string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.bindings[org+"/"+ws] == nil {
-		f.bindings[org+"/"+ws] = map[string]bool{}
-	}
-	f.bindings[org+"/"+ws][rbacIdentity] = true
-	return nil
-}
+func newFakeOps() *fakeOps { return &fakeOps{} }
 
 // Tokens, by org/workspace then name.
 func (f *fakeOps) tokenKey(org, ws string) string { return org + "/" + ws }
@@ -248,30 +107,56 @@ func (f *fakeOps) DeleteWorkspaceToken(_ context.Context, org, ws, name string) 
 	return nil
 }
 
-func (f *fakeOps) RevokeChildWorkspaceAdmin(_ context.Context, org, ws, rbacIdentity string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	delete(f.bindings[org+"/"+ws], rbacIdentity)
-	return nil
-}
-
-func (f *fakeOps) bound(org, ws, userName string) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.bindings[org+"/"+ws][identityOf(userName)]
-}
-
 // env is a tenancy virtual workspace over fakes.
 type env struct {
 	t      *testing.T
 	mgr    *Manager
 	client *tenancyfake.Clientset
 	ops    *fakeOps
+	// noProjection stops the emulated index projection: the hub's
+	// controllers are not keeping up.
+	noProjection bool
+}
+
+// project writes user's index from their Memberships, on the tracker, as the
+// membership index controller would: a row per Membership, and a member row
+// for an organization reached only through one of its workspaces.
+func (e *env) project(user string) error {
+	tracker := e.client.Tracker()
+	list, err := tracker.List(tenancyv1alpha1.SchemeGroupVersion.WithResource("memberships"), tenancyv1alpha1.SchemeGroupVersion.WithKind("Membership"), "")
+	if err != nil {
+		return err
+	}
+	var entries []tenancyv1alpha1.MembershipIndexEntry
+	orgRow, implied := map[string]bool{}, map[string]bool{}
+	for _, m := range list.(*tenancyv1alpha1.MembershipList).Items {
+		if m.Spec.User != user {
+			continue
+		}
+		entries = append(entries, tenancyv1alpha1.MembershipIndexEntry{OrgUUID: m.Spec.Organization, WorkspaceUUID: m.Spec.Workspace, Role: m.Spec.Role, OrgDisplayName: "Org " + m.Spec.Organization})
+		if m.Spec.Workspace == "" {
+			orgRow[m.Spec.Organization] = true
+		} else {
+			implied[m.Spec.Organization] = true
+		}
+	}
+	for org := range implied {
+		if !orgRow[org] {
+			entries = append(entries, tenancyv1alpha1.MembershipIndexEntry{OrgUUID: org, Role: tenancyv1alpha1.MembershipRoleMember, OrgDisplayName: "Org " + org})
+		}
+	}
+	gvr := tenancyv1alpha1.SchemeGroupVersion.WithResource("usermembershipindices")
+	idx := &tenancyv1alpha1.UserMembershipIndex{ObjectMeta: metav1.ObjectMeta{Name: user}, Spec: tenancyv1alpha1.UserMembershipIndexSpec{Entries: entries}}
+	if _, err := tracker.Get(gvr, "", user); apierrors.IsNotFound(err) {
+		return tracker.Create(gvr, idx, "")
+	}
+	return tracker.Update(gvr, idx, "")
 }
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	client := tenancyfake.NewSimpleClientset()
+	e := &env{t: t}
 	// The bootstrap controller is not running here: an organization is
 	// created with the access it would have set up already in place.
 	client.PrependReactor("create", "organizations", func(action clienttesting.Action) (bool, runtime.Object, error) {
@@ -282,18 +167,73 @@ func newEnv(t *testing.T) *env {
 		}
 		return false, nil, nil
 	})
-	// The fake does not generate names.
-	generated := 0
-	client.PrependReactor("create", "users", func(action clienttesting.Action) (bool, runtime.Object, error) {
-		u := action.(clienttesting.CreateAction).GetObject().(*tenancyv1alpha1.User)
-		if u.Name == "" {
-			generated++
-			u.Name = fmt.Sprintf("%s%d", u.GenerateName, generated)
+	// The membership index projection, as far as these tests look at it:
+	// every Membership write is applied, then the member's index is made
+	// from their Memberships again. It works on the object tracker, never
+	// through the client it is a reactor of.
+	gvr := tenancyv1alpha1.SchemeGroupVersion.WithResource("memberships")
+	tracker := client.Tracker()
+	client.PrependReactor("*", "memberships", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		var users []string
+		var out runtime.Object
+		switch action.GetVerb() {
+		case "create":
+			a := action.(clienttesting.CreateAction)
+			m := a.GetObject().(*tenancyv1alpha1.Membership)
+			if err := tracker.Create(gvr, m, ""); err != nil {
+				return true, nil, err
+			}
+			users, out = []string{m.Spec.User}, m
+		case "update":
+			a := action.(clienttesting.UpdateAction)
+			m := a.GetObject().(*tenancyv1alpha1.Membership)
+			if err := tracker.Update(gvr, m, ""); err != nil {
+				return true, nil, err
+			}
+			users, out = []string{m.Spec.User}, m
+		case "delete":
+			a := action.(clienttesting.DeleteAction)
+			obj, err := tracker.Get(gvr, "", a.GetName())
+			if err != nil {
+				return true, nil, err
+			}
+			if err := tracker.Delete(gvr, "", a.GetName()); err != nil {
+				return true, nil, err
+			}
+			users = []string{obj.(*tenancyv1alpha1.Membership).Spec.User}
+		case "delete-collection":
+			selector := action.(clienttesting.DeleteCollectionAction).GetListRestrictions().Labels
+			list, err := tracker.List(gvr, tenancyv1alpha1.SchemeGroupVersion.WithKind("Membership"), "")
+			if err != nil {
+				return true, nil, err
+			}
+			for _, m := range list.(*tenancyv1alpha1.MembershipList).Items {
+				if selector.Matches(labels.Set(m.Labels)) {
+					if err := tracker.Delete(gvr, "", m.Name); err != nil {
+						return true, nil, err
+					}
+					users = append(users, m.Spec.User)
+				}
+			}
+		default:
+			return false, nil, nil
 		}
-		return false, nil, nil
+		for _, user := range users {
+			if e.noProjection {
+				break
+			}
+			if err := e.project(user); err != nil {
+				return true, nil, err
+			}
+		}
+		return true, out, nil
 	})
 	ops := newFakeOps()
-	return &env{t: t, mgr: NewManager(client.TenantsV1alpha1(), ops), client: client, ops: ops}
+	mgr := NewManager(client.TenantsV1alpha1(), ops)
+	// No controllers run here: a call waiting for them gives up at once.
+	mgr.awaitBudget = time.Millisecond
+	e.mgr, e.client, e.ops = mgr, client, ops
+	return e
 }
 
 // fakePlans is metering as the organization cap sees it: installed or not,
@@ -332,7 +272,7 @@ func (e *env) user(name string, mutate ...func(*tenancyv1alpha1.User)) {
 func (e *env) org(name string, mutate ...func(*tenancyv1alpha1.Organization)) {
 	e.t.Helper()
 	o := &tenancyv1alpha1.Organization{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: map[string]string{"kcp.io/cluster": "root-cluster"}},
+		ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-" + name), Annotations: map[string]string{"kcp.io/cluster": "root-cluster"}},
 		Spec:       tenancyv1alpha1.OrganizationSpec{DisplayName: "Org " + name, WorkspaceCreation: tenancyv1alpha1.WorkspaceCreationMembers},
 	}
 	for _, m := range mutate {
@@ -343,27 +283,92 @@ func (e *env) org(name string, mutate ...func(*tenancyv1alpha1.Organization)) {
 	}
 }
 
-// workspace creates a ready workspace in org.
-func (e *env) workspace(org, name string) {
+// workspace stores a Ready workspace of org, as the workspace controller
+// leaves it.
+func (e *env) workspace(org, name string, mutate ...func(*tenancyv1alpha1.Workspace)) {
 	e.t.Helper()
-	_ = e.ops.EnsureChildWorkspace(context.Background(), org, name)
-	_ = e.ops.SetWorkspaceDisplayName(context.Background(), org, name, "Workspace "+name)
+	ws := &tenancyv1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            name,
+			UID:             types.UID("uid-" + name),
+			ResourceVersion: "1",
+			Labels:          map[string]string{tenancyv1alpha1.MembershipOrganizationLabel: org},
+			OwnerReferences: []metav1.OwnerReference{{Kind: "Organization", Name: org, UID: types.UID("uid-" + org)}},
+		},
+		Spec:   tenancyv1alpha1.WorkspaceSpec{DisplayName: "Workspace " + name, Type: tenancyv1alpha1.WorkspaceTypeTeam, Organization: org},
+		Status: tenancyv1alpha1.WorkspaceStatus{Phase: tenancyv1alpha1.WorkspacePhaseReady, ClusterName: "cluster-" + name},
+	}
+	for _, m := range mutate {
+		m(ws)
+	}
+	if _, err := e.client.TenantsV1alpha1().Workspaces().Create(context.Background(), ws, metav1.CreateOptions{}); err != nil {
+		e.t.Fatalf("creating workspace %s: %v", name, err)
+	}
 }
 
-// join makes userName a member of org, or of workspace ws of it, the way the
-// resources themselves record it.
+// join makes userName a member of org, or of workspace ws of it: the stored
+// Membership, which the emulated projection indexes.
 func (e *env) join(userName, org, ws, role string) {
 	e.t.Helper()
 	ctx := context.Background()
-	entry := tenancyv1alpha1.MembershipIndexEntry{OrgUUID: org, WorkspaceUUID: ws, Role: role, OrgDisplayName: "Org " + org}
-	if ws == "" {
-		_ = e.ops.EnsureOrgMembership(ctx, org, userName, role)
-	} else {
-		_ = e.ops.EnsureChildWorkspaceAdmin(ctx, org, ws, identityOf(userName))
+	m := &tenancyv1alpha1.Membership{
+		ObjectMeta: metav1.ObjectMeta{Name: tenancyv1alpha1.MembershipName(org, ws, userName), Labels: tenancyv1alpha1.MembershipLabels(org, ws, userName)},
+		Spec:       tenancyv1alpha1.MembershipSpec{User: userName, Role: role, Organization: org, Workspace: ws, Scope: tenancyv1alpha1.MembershipScopeOrg},
 	}
-	if err := e.mgr.upsertUMIEntry(ctx, userName, entry); err != nil {
+	if ws != "" {
+		m.Spec.Scope = tenancyv1alpha1.MembershipScopeWorkspace
+	}
+	memberships := e.client.TenantsV1alpha1().Memberships()
+	_, err := memberships.Create(ctx, m, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		_, err = memberships.Update(ctx, m, metav1.UpdateOptions{})
+	}
+	if err != nil {
 		e.t.Fatalf("joining %s to %s/%s: %v", userName, org, ws, err)
 	}
+}
+
+// indexRow adds a row to userName's index, as the projection would.
+func (e *env) indexRow(userName string, row tenancyv1alpha1.MembershipIndexEntry) {
+	e.t.Helper()
+	indices := e.client.TenantsV1alpha1().UserMembershipIndices()
+	idx, err := indices.Get(context.Background(), userName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		_, err = indices.Create(context.Background(), &tenancyv1alpha1.UserMembershipIndex{
+			ObjectMeta: metav1.ObjectMeta{Name: userName},
+			Spec:       tenancyv1alpha1.UserMembershipIndexSpec{Entries: []tenancyv1alpha1.MembershipIndexEntry{row}},
+		}, metav1.CreateOptions{})
+	} else if err == nil {
+		kept := idx.Spec.Entries[:0]
+		for _, e := range idx.Spec.Entries {
+			if e.OrgUUID != row.OrgUUID || e.WorkspaceUUID != row.WorkspaceUUID {
+				kept = append(kept, e)
+			}
+		}
+		idx.Spec.Entries = append(kept, row)
+		_, err = indices.Update(context.Background(), idx, metav1.UpdateOptions{})
+	}
+	if err != nil {
+		e.t.Fatalf("indexing %s: %v", userName, err)
+	}
+}
+
+// memberships returns the stored Memberships as "org/workspace/user=role".
+func (e *env) memberships() []string {
+	e.t.Helper()
+	list, err := e.client.TenantsV1alpha1().Memberships().List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		e.t.Fatalf("listing memberships: %v", err)
+	}
+	var out []string
+	for _, m := range list.Items {
+		if m.Name != tenancyv1alpha1.MembershipName(m.Spec.Organization, m.Spec.Workspace, m.Spec.User) {
+			e.t.Errorf("membership %s is not named after what it says", m.Name)
+		}
+		out = append(out, m.Spec.Organization+"/"+m.Spec.Workspace+"/"+m.Spec.User+"="+m.Spec.Role)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // rows returns userName's index rows as "org/workspace=role".

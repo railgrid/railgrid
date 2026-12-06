@@ -28,6 +28,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -69,8 +70,8 @@ type fixture struct {
 	// checkouts are the checkout verb calls; checkout answers them.
 	checkouts []codecommit.CheckoutRequest
 	checkout  codecommit.Checkout
-	// changes counts the working-copy changes the server reported.
-	changes int
+	// server is the verbs' server, its follow timeout shortened.
+	server *Server
 }
 
 func (f *fixture) For(_ context.Context, cluster string) (verbs.Workspace, error) {
@@ -111,7 +112,7 @@ func newFixture(t *testing.T, objects ...client.Object) *fixture {
 		files: workspace.NewFileStore(t.TempDir()),
 	}
 	f.files.RequireContextLedger()
-	f.table = New(Options{
+	f.server = New(Options{
 		Files: f.files,
 		Fetch: func(context.Context, string, string) ([]workspace.File, error) {
 			return []workspace.File{
@@ -127,8 +128,9 @@ func newFixture(t *testing.T, objects ...client.Object) *fixture {
 			f.checkouts = append(f.checkouts, req)
 			return f.checkout, nil
 		},
-		AfterSourceChange: func(context.Context, verbs.Call, *appsv1alpha1.Project) { f.changes++ },
-	}).Table()
+	})
+	f.server.followTimeout, f.server.createWaitTimeout = 200*time.Millisecond, 200*time.Millisecond
+	f.table = f.server.Table()
 	return f
 }
 
@@ -307,7 +309,7 @@ func TestCreateProject(t *testing.T) {
 	result(t, f.call(http.MethodPost, "studios", "studio", "create-project", "",
 		input(map[string]any{"displayName": "Coffee Shop", "templateName": "web", "prompt": "a shop for coffee"}), nil), &view)
 
-	if view.Name != "coffee-shop" || view.Template != "web" || view.Phase != appsv1alpha1.ProjectPhaseReady || view.UID == "" {
+	if view.Name != "coffee-shop" || view.Template != "web" || view.UID == "" {
 		t.Errorf("view %+v", view)
 	}
 	p := f.project("coffee-shop")
@@ -335,11 +337,13 @@ func TestCreateProject(t *testing.T) {
 	if values["railgridMode"] != "development" || values[bindings.AccessField] != bindings.AccessPrivate {
 		t.Errorf("development values %v", values)
 	}
-	if got := f.uncommitted("coffee-shop"); !slices.Equal(got, []string{".github/workflows/build.yaml", "index.html"}) {
-		t.Errorf("uncommitted %v, want the scaffold without its README", got)
+	// The Project is the one write: its status and its working copy are the
+	// reconciler's (controllers/project/seed.go).
+	if p.Status.Phase != "" || p.Status.Workspace != nil {
+		t.Errorf("the verb wrote status %+v", p.Status)
 	}
-	if view.SourceRevision == 0 {
-		t.Errorf("the view carries no source revision")
+	if got := f.uncommitted("coffee-shop"); len(got) != 0 {
+		t.Errorf("uncommitted %v, want the working copy left to the reconciler", got)
 	}
 }
 
@@ -350,7 +354,7 @@ func TestCreateProjectStream(t *testing.T) {
 		t.Fatalf("answer %d %s", w.Code, w.Header().Get("Content-Type"))
 	}
 	body := w.Body.String()
-	for _, want := range []string{"event: status\ndata: {\"message\":\"Preparing project\"}", "Attaching scaffold to web", "event: created\ndata: {"} {
+	for _, want := range []string{"event: status\ndata: {\"message\":\"Preparing project\"}", "Creating project", "event: created\ndata: {"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("stream lacks %q:\n%s", want, body)
 		}
@@ -363,6 +367,38 @@ func TestCreateProjectStream(t *testing.T) {
 	w = f.call(http.MethodPost, "studios", "studio", "create-project-stream", "", input(map[string]any{"displayName": "Blog", "templateName": "missing"}), nil)
 	if !strings.Contains(w.Body.String(), "event: error") {
 		t.Errorf("a failed creation streams no error:\n%s", w.Body.String())
+	}
+}
+
+// The stream follows the reconciler on the Project: its conditions' messages
+// are the steps, and SourceSeeded ends it.
+func TestCreateProjectStreamFollowsTheReconciler(t *testing.T) {
+	f := newFixture(t, previewTemplate("web", nil))
+	f.server.followTimeout = 10 * time.Second
+	go func() {
+		// The reconciler, as far as the stream sees it.
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			p := &appsv1alpha1.Project{}
+			if err := f.client.Get(context.Background(), types.NamespacedName{Name: "cafe"}, p); err != nil {
+				continue
+			}
+			meta.SetStatusCondition(&p.Status.Conditions, metav1.Condition{
+				Type: appsv1alpha1.ProjectConditionSourceSeeded, Status: metav1.ConditionTrue, Reason: "Seeded",
+				Message: "Scaffold attached (2 files)", ObservedGeneration: p.Generation,
+			})
+			if f.client.Status().Update(context.Background(), p) == nil {
+				return
+			}
+		}
+	}()
+	started := time.Now()
+	w := f.call(http.MethodPost, "studios", "studio", "create-project-stream", "", input(map[string]any{"displayName": "Cafe", "templateName": "web"}), nil)
+	body := w.Body.String()
+	if !strings.Contains(body, "Scaffold attached (2 files)") || !strings.Contains(body, "event: created") {
+		t.Errorf("stream:\n%s", body)
+	}
+	if time.Since(started) > 8*time.Second {
+		t.Errorf("the stream did not end on SourceSeeded")
 	}
 }
 
@@ -402,23 +438,23 @@ func TestCreateProjectImportsARepository(t *testing.T) {
 	if p.Spec.Repository == nil || !p.Spec.Repository.Adopted {
 		t.Fatalf("binding %+v", p.Spec.Repository)
 	}
+	// The claim and the tree are the reconciler's: the verb wrote the
+	// Project only.
 	repo, err := getObject(context.Background(), f.client, bindings.RepositoryGVK, "legacy")
-	if err != nil || repo.GetLabels()[bindings.ProjectLabel] != "legacy" || !repositoryAdopted(repo) ||
-		repo.GetAnnotations()[bindings.RepositoryProjectUIDAnnotation] != string(p.UID) {
-		t.Errorf("the repository is not claimed: %v %v", repo.GetLabels(), repo.GetAnnotations())
+	if err != nil || repo.GetLabels()[bindings.ProjectLabel] != "" {
+		t.Errorf("the verb claimed the repository: %v %v", repo.GetLabels(), err)
 	}
-	if len(f.checkouts) != 1 || f.checkouts[0].RepositoryUID != "uid-legacy" {
-		t.Errorf("checkouts %+v", f.checkouts)
+	if len(f.checkouts) != 0 {
+		t.Errorf("the verb checked out %+v", f.checkouts)
 	}
-	data, err := f.files.ReadFileBytes(f.ledgerCtx(), workspace.Scope{Cluster: testCluster, ProjectName: "legacy", ProjectUID: string(p.UID)}, "logo.png", 1<<20)
-	if err != nil || len(data) != 5 {
-		t.Errorf("the binary did not land: %v %v", data, err)
-	}
-	// Only the build workflow the import lacked is uncommitted.
-	if got := f.uncommitted("legacy"); !slices.Equal(got, []string{".github/workflows/build.yaml"}) {
+	if got := f.uncommitted("legacy"); len(got) != 0 {
 		t.Errorf("uncommitted %v", got)
 	}
-	// Claimed now, it is no longer importable.
+	// Claimed (by the reconciler), it is no longer importable.
+	repo.SetLabels(map[string]string{bindings.ProjectLabel: "legacy"})
+	if err := f.client.Update(context.Background(), repo); err != nil {
+		t.Fatal(err)
+	}
 	if verr := failure(t, f.call(http.MethodPost, "studios", "studio", "create-project", "", input(map[string]any{"existingRepositoryRef": "legacy", "name": "again"}), nil)); verr.Status != http.StatusBadRequest {
 		t.Errorf("a claimed repository imported again: %+v", verr)
 	}
@@ -449,8 +485,10 @@ func TestSetTemplate(t *testing.T) {
 	if got := f.project(p.Name).Spec.Template; got == nil || got.Name != "other" {
 		t.Errorf("template %+v", got)
 	}
-	if err := f.client.Get(context.Background(), types.NamespacedName{Name: "shop-dev"}, instance); err == nil {
-		t.Errorf("the old template's Instance is still there")
+	// The Instance is the reconciler's to replace: the verb writes the
+	// Project only.
+	if err := f.client.Get(context.Background(), types.NamespacedName{Name: "shop-dev"}, instance); err != nil {
+		t.Errorf("the verb touched the Instance: %v", err)
 	}
 	if verr := failure(t, f.call(http.MethodPost, "projects", p.Name, "set-template", "", input(map[string]any{"template": "gone"}), nil)); verr.Status != http.StatusNotFound {
 		t.Errorf("a missing template: %+v", verr)
@@ -649,9 +687,6 @@ func TestFiles(t *testing.T) {
 	if got := f.uncommitted(p.Name); slices.Contains(got, "src/new.js") {
 		t.Errorf("uncommitted %v", got)
 	}
-	if f.changes == 0 {
-		t.Errorf("no change was reported")
-	}
 
 	for name, query := range map[string]string{"no path": "", "an escape": "path=../etc/passwd", "a reserved path": "path=.git/config"} {
 		if verr := failure(t, f.call(http.MethodGet, "projects", p.Name, "files-content", query, "", nil)); verr.Status != http.StatusBadRequest {
@@ -698,12 +733,16 @@ func TestScaffold(t *testing.T) {
 		t.Errorf("a template without a scaffold: %+v", verr)
 	}
 	result(t, f.call(http.MethodPost, "projects", p.Name, "set-template", "", input(map[string]any{"template": "web"}), nil), nil)
-	// set-template seeded the empty working copy; scaffold has nothing left
-	// to add.
+	// set-template wrote the Project only; scaffold seeds the empty working
+	// copy, and has nothing left to add after.
 	var out map[string]any
 	result(t, f.call(http.MethodPost, "projects", p.Name, "scaffold", "", "", nil), &out)
-	if out["seeded"] != float64(0) || out["template"] != "web" {
+	if out["seeded"] != float64(2) || out["template"] != "web" {
 		t.Errorf("scaffold %v", out)
+	}
+	result(t, f.call(http.MethodPost, "projects", p.Name, "scaffold", "", "", nil), &out)
+	if out["seeded"] != float64(0) {
+		t.Errorf("scaffold again %v", out)
 	}
 	if got := f.uncommitted(p.Name); !slices.Contains(got, "index.html") {
 		t.Errorf("uncommitted %v", got)

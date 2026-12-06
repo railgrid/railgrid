@@ -38,12 +38,17 @@ import (
 // (mcpserver/tools_checkout.go), which runs as the bearer it was handed. Both
 // run this one executor: create a RepositoryCheckout, let the checkout
 // controller read the tree through the git backend into a provider-owned
-// bundle, return the bundle's files inline, and reclaim both. What differs
-// between the callers is only WHO dyn acts as — the provider, through its
-// export virtual workspace, for the verb; the caller, for the tool.
+// bundle, and return the bundle's files inline. What differs between the
+// callers is only WHO dyn acts as — the provider, through its export virtual
+// workspace, for the verb; the caller, for the tool.
+//
+// The executor writes the request and nothing else. The RepositoryCheckout
+// belongs to its Repository (an ownerReference), and its controller deletes
+// it a short while after it settles; the checkout's finalizer deletes the
+// bundle with it. So a caller that dies mid-wait leaves nothing behind.
 
 // RepositoryCheckoutsGVR is the transient read-request kind the executor
-// creates and deletes.
+// creates.
 var RepositoryCheckoutsGVR = codev1alpha1.SchemeGroupVersion.WithResource("repositorycheckouts")
 
 // CheckoutTimeout bounds how long a checkout waits for the controller.
@@ -103,10 +108,9 @@ func (req *CheckoutRequest) Validate() error {
 }
 
 // Checkout reads the repository's tree as dyn, in dyn's cluster. The
-// RepositoryCheckout it creates is transient and deleted once the result is
-// collected (or the wait gives up), and the bundle the controller stored is
-// reclaimed after it is read: unlike a commit, a checkout records no durable
-// host-side effect and leaves no audit object behind.
+// RepositoryCheckout it creates is transient: its controller deletes it, and
+// the bundle with it, a short while after it settles. Unlike a commit, a
+// checkout records no durable host-side effect and leaves no audit object.
 //
 // The partial result is returned alongside ErrCheckoutTimeout and
 // ErrCheckoutFailed so a caller can name the request in its own message.
@@ -119,15 +123,17 @@ func Checkout(ctx context.Context, dyn dynamic.Interface, bundles commitbundle.S
 		return CheckoutResult{}, err
 	}
 	includeBinary := req.BinaryEncoding == commitbundle.EncodingBase64
-	if _, err := GetRepository(ctx, dyn, req.RepositoryRef); err != nil {
+	repo, err := GetRepository(ctx, dyn, req.RepositoryRef)
+	if err != nil {
 		return CheckoutResult{}, err
 	}
 
 	spec := map[string]any{"repositoryRef": req.RepositoryRef}
 	putIf(spec, "ref", strings.TrimSpace(req.Ref))
 	metadata := map[string]any{
-		"name":   CheckoutObjectName(req.RepositoryRef, time.Now()),
-		"labels": map[string]any{codev1alpha1.LabelRepository: req.RepositoryRef},
+		"name":            CheckoutObjectName(req.RepositoryRef, time.Now()),
+		"labels":          map[string]any{codev1alpha1.LabelRepository: req.RepositoryRef},
+		"ownerReferences": OwnerReferences(repo),
 	}
 	if includeBinary {
 		metadata["annotations"] = map[string]any{codev1alpha1.AnnotationCheckoutBinaryEncoding: commitbundle.EncodingBase64}
@@ -150,9 +156,6 @@ func Checkout(ctx context.Context, dyn dynamic.Interface, bundles commitbundle.S
 		Name:          created.GetName(),
 		Phase:         string(codev1alpha1.RepositoryCheckoutPhasePending),
 	}
-	defer func() {
-		_ = dyn.Resource(RepositoryCheckoutsGVR).Delete(context.WithoutCancel(ctx), created.GetName(), metav1.DeleteOptions{})
-	}()
 
 	waited, done, err := WaitForPhase(ctx, dyn, RepositoryCheckoutsGVR, "RepositoryCheckout", created.GetName(), CheckoutTimeout,
 		PhaseIn(string(codev1alpha1.RepositoryCheckoutPhaseSucceeded), string(codev1alpha1.RepositoryCheckoutPhaseFailed)))
@@ -178,7 +181,7 @@ func Checkout(ctx context.Context, dyn dynamic.Interface, bundles commitbundle.S
 	}
 
 	// The controller stored the bundle under the CR's cluster scope; read it
-	// back and reclaim it.
+	// back. The controller reclaims it with the request.
 	bundleScope := strings.TrimSpace(waited.GetAnnotations()["kcp.io/cluster"])
 	bundleName, _, _ := unstructured.NestedString(waited.Object, "status", "bundleRef", "name")
 	bundleDigest, _, _ := unstructured.NestedString(waited.Object, "status", "bundleRef", "digest")
@@ -189,7 +192,6 @@ func Checkout(ctx context.Context, dyn dynamic.Interface, bundles commitbundle.S
 	if err != nil {
 		return out, fmt.Errorf("read checkout bundle: %w", err)
 	}
-	defer func() { _ = bundles.Delete(context.WithoutCancel(ctx), bundleScope, bundleName, bundleDigest) }()
 
 	out.Files = make([]CheckoutFile, 0, len(bundle.Files))
 	for _, f := range bundle.Files {

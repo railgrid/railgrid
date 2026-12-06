@@ -38,6 +38,12 @@ const (
 	SecretKeySigningSecret = "signing_secret"
 )
 
+// ChannelFinalizer holds a Channel until what it left outside kcp is gone:
+// the chats' sessions and the telegram webhook registration, and an OAuth
+// grant revoked. The Channel reconciler adds it before it registers
+// anything.
+const ChannelFinalizer = "agents.ai.railgrid.ai/channel"
+
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=channels,singular=channel,scope=Cluster,shortName=chan
@@ -89,6 +95,17 @@ type ChannelSpec struct {
 	// port, from, username and subject.
 	// +optional
 	Config map[string]string `json:"config,omitempty"`
+
+	// Receive points a telegram bot's webhook at the channel's inbound URL,
+	// so what people write to the bot reaches the Agent: the Channel
+	// reconciler registers it with Telegram (status.inboundRegistered, the
+	// InboundRegistered condition), redoes it when the token or the URL
+	// changes, and unregisters it when this is unset or the Channel is
+	// deleted. The enable-inbound verb sets it. A slack channel receives at
+	// its inbound URL once a person pastes it into the Slack app, and a
+	// discord one over the gateway, so neither reads it.
+	// +optional
+	Receive bool `json:"receive,omitempty"`
 }
 
 // ChannelStatus is the observed channel state.
@@ -105,6 +122,13 @@ type ChannelStatus struct {
 	// AgentRef is the Agent that talks on this channel.
 	// +optional
 	AgentRef string `json:"agentRef,omitempty"`
+	// InboundRegistered is a fingerprint of the webhook registration the
+	// chat service holds for the channel (its URL, secret token and bot
+	// token, hashed): empty when none is. A spec, token or address that no
+	// longer matches it is registered again.
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	InboundRegistered string `json:"inboundRegistered,omitempty"`
 	// Conditions: Validated, CredentialResolved and Ready (see
 	// conditions.go).
 	// +optional

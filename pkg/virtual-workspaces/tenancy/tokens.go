@@ -46,11 +46,14 @@ const maxTokenDescription = 256
 //	create  a new one; the answer carries the bearer, this once
 //	delete  revoke one
 //
-// A Token is never stored here: it is a ServiceAccount of the workspace with
-// a token Secret and a binding to the workspace's tools role, which the hub
-// keeps in step with the add-ons bound there. A member could make the same
-// by hand with kubectl; this is the same thing with a name, a description
-// and the right role.
+// A Token is never stored here: it is a ServiceAccount of the workspace,
+// labelled as a Token. Creating one writes that ServiceAccount and nothing
+// else; the hub's reconcile of the workspace gives it a token Secret it owns
+// and binds it to the workspace's tools role, which the hub keeps in step
+// with the add-ons bound there, and create waits for the bearer. Deleting one
+// deletes the ServiceAccount, and the rest follows. A member could make the
+// same by hand with kubectl; this is the same thing with a name, a
+// description and the right role.
 func (m *Manager) tokens() *resource.Storage {
 	return m.newStorage(tokensResource, "token",
 		func() runtime.Object { return &tenancyv1alpha1.Token{} },

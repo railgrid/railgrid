@@ -113,7 +113,8 @@ func TestHandle(t *testing.T) {
 	if input, _, _ := g.Chat.Store.GetRunInput(ctx, fakes.Cluster, run.Name); input != "summarize" {
 		t.Errorf("input = %q, the mention stripped", input)
 	}
-	if conn.typing != 1 {
+	// The replay names the Run the first one created, and shows typing again.
+	if conn.typing != 2 {
 		t.Errorf("typing %d times", conn.typing)
 	}
 	// A command in a direct message is answered there.

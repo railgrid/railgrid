@@ -1,0 +1,316 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package development
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/cluster"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
+	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
+
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/controllers/project"
+	appsscheme "github.com/railgrid/railgrid/pkg/addons/apps/scheme"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
+	devsandbox "github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/development"
+)
+
+const testCluster = "ws1"
+
+type workspace struct{ client client.Client }
+
+func (w *workspace) GetCluster(_ context.Context, name multicluster.ClusterName) (cluster.Cluster, error) {
+	if name != testCluster {
+		return nil, fmt.Errorf("workspace %s has not bound the add-on", name)
+	}
+	return engaged{client: w.client}, nil
+}
+
+type engaged struct {
+	cluster.Cluster
+	client client.Client
+}
+
+func (e engaged) GetClient() client.Client { return e.client }
+func (e engaged) GetConfig() *rest.Config  { return &rest.Config{} }
+
+// syncer is the sandbox, as the reconciler reaches it.
+type syncer struct {
+	calls  int
+	answer devsandbox.Synced
+	err    error
+}
+
+func (s *syncer) Sync(_ context.Context, _ string, _ client.Client, _ *rest.Config, p *appsv1alpha1.Project) (devsandbox.Synced, error) {
+	s.calls++
+	out := s.answer
+	if out.Revision == 0 {
+		out.Revision = uint64(p.Status.Workspace.SourceRevision)
+	}
+	return out, s.err
+}
+
+func newProject(t *testing.T, revision int64) *appsv1alpha1.Project {
+	t.Helper()
+	raw, _ := json.Marshal(map[string]any{"railgridMode": "development"})
+	return &appsv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "shop", UID: "uid-1", Generation: 1},
+		Spec: appsv1alpha1.ProjectSpec{
+			DisplayName: "Shop",
+			Template:    &appsv1alpha1.ProjectTemplateSpec{Name: "application"},
+			Environments: []appsv1alpha1.ProjectEnvironmentSpec{{
+				Name: bindings.DevelopmentEnvironment,
+				Bindings: []appsv1alpha1.ProjectProviderBindingSpec{{
+					Name: bindings.DevelopmentBinding, Provider: bindings.DevelopmentProvider, Kind: appsv1alpha1.ProjectBindingKindProviderResource,
+					ResourceRef: &appsv1alpha1.ProjectProviderResourceReference{Name: "shop-dev", APIVersion: "infrastructure.railgrid.ai/v1alpha1", Kind: "Instance", Resource: "instances"},
+					Values:      runtime.RawExtension{Raw: raw},
+				}},
+			}},
+		},
+		Status: appsv1alpha1.ProjectStatus{Workspace: &appsv1alpha1.ProjectWorkspaceStatus{SourceRevision: revision}},
+	}
+}
+
+func template() *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "infrastructure.railgrid.ai/v1alpha1", "kind": "Template",
+		"metadata": map[string]any{"name": "application"},
+		"spec":     map[string]any{"development": map[string]any{"components": map[string]any{"web": map[string]any{"workspacePath": "web"}}}},
+	}}
+}
+
+func instance(uid string) *unstructured.Unstructured {
+	inst := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "infrastructure.railgrid.ai/v1alpha1", "kind": "Instance",
+		"metadata": map[string]any{"name": "shop-dev", "uid": uid, "labels": map[string]any{bindings.ProjectLabel: "shop"}},
+		"spec":     map[string]any{"template": "application"},
+	}}
+	return inst
+}
+
+func setup(t *testing.T, objects ...client.Object) (*workspace, *syncer, *Reconciler) {
+	t.Helper()
+	mapper := meta.NewDefaultRESTMapper(nil)
+	for _, gvk := range []schema.GroupVersionKind{project.InstanceGVK, project.InstanceGVK.GroupVersion().WithKind("Template"), appsv1alpha1.SchemeGroupVersion.WithKind("Project")} {
+		mapper.Add(gvk, meta.RESTScopeRoot)
+	}
+	w := &workspace{client: fake.NewClientBuilder().WithScheme(appsscheme.NewScheme()).WithRESTMapper(mapper).WithObjects(objects...).
+		WithStatusSubresource(&appsv1alpha1.Project{}).Build()}
+	s := &syncer{}
+	return w, s, &Reconciler{Syncer: s, clusters: w}
+}
+
+func (w *workspace) reconcile(t *testing.T, r *Reconciler) (reconcile.Result, error) {
+	t.Helper()
+	return r.Reconcile(t.Context(), mcreconcile.Request{ClusterName: testCluster, Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: "shop"}}})
+}
+
+func (w *workspace) project(t *testing.T) *appsv1alpha1.Project {
+	t.Helper()
+	p := &appsv1alpha1.Project{}
+	if err := w.client.Get(t.Context(), types.NamespacedName{Name: "shop"}, p); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// The ledger's revision is synced into the sandbox once, and what the sync
+// left behind (the revision, the sandbox's incarnation, the offsets) is the
+// Project's status.
+func TestReconcileSyncsTheRevision(t *testing.T) {
+	w, s, r := setup(t, newProject(t, 3), template(), instance("inst-1"))
+	s.answer = devsandbox.Synced{Instance: "shop-dev", InstanceUID: "inst-1", Offsets: map[string]uint64{"web": 2}}
+	if _, err := w.reconcile(t, r); err != nil {
+		t.Fatal(err)
+	}
+	dev := w.project(t).Status.Development
+	if dev == nil || dev.SyncedRevision != 3 || dev.InstanceUID != "inst-1" || len(dev.Components) != 1 || dev.Components[0].RevisionOffset != 2 {
+		t.Fatalf("status.development %+v", dev)
+	}
+	synced := meta.FindStatusCondition(w.project(t).Status.Conditions, appsv1alpha1.ProjectConditionDevelopmentSynced)
+	if synced == nil || synced.Status != metav1.ConditionTrue {
+		t.Errorf("DevelopmentSynced %+v", synced)
+	}
+	// Synced: nothing to do.
+	if _, err := w.reconcile(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if s.calls != 1 {
+		t.Errorf("%d syncs, want one", s.calls)
+	}
+	// A new incarnation of the sandbox is synced again.
+	inst := instance("inst-2")
+	if err := w.client.Delete(t.Context(), instance("inst-1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.client.Create(t.Context(), inst); err != nil {
+		t.Fatal(err)
+	}
+	s.answer.InstanceUID = "inst-2"
+	if _, err := w.reconcile(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if s.calls != 2 || w.project(t).Status.Development.InstanceUID != "inst-2" {
+		t.Errorf("%d syncs, development %+v", s.calls, w.project(t).Status.Development)
+	}
+}
+
+// A sandbox that is not there yet is waited for on its Instance's events.
+func TestReconcileWaitsForTheSandbox(t *testing.T) {
+	w, s, r := setup(t, newProject(t, 3), template())
+	result, err := w.reconcile(t, r)
+	if err != nil || result.RequeueAfter != 0 {
+		t.Fatalf("result %+v, %v", result, err)
+	}
+	if s.calls != 0 {
+		t.Errorf("synced a sandbox that is not there")
+	}
+	synced := meta.FindStatusCondition(w.project(t).Status.Conditions, appsv1alpha1.ProjectConditionDevelopmentSynced)
+	if synced == nil || synced.Reason != reasonProvisioning {
+		t.Errorf("DevelopmentSynced %+v", synced)
+	}
+}
+
+// A failed sync is recorded; a refusal waits for the next change, anything
+// else is retried.
+func TestReconcileRecordsAFailedSync(t *testing.T) {
+	w, s, r := setup(t, newProject(t, 3), template(), instance("inst-1"))
+	s.answer = devsandbox.Synced{Instance: "shop-dev", InstanceUID: "inst-1"}
+	s.err = errors.New("the agent crashed")
+	if _, err := w.reconcile(t, r); err == nil {
+		t.Fatal("a failed sync was not retried")
+	}
+	dev := w.project(t).Status.Development
+	if dev == nil || dev.LastSyncError == "" || dev.SyncedRevision != 0 {
+		t.Errorf("status.development %+v", dev)
+	}
+	// Then it lands: the error goes.
+	s.err = nil
+	if _, err := w.reconcile(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if dev := w.project(t).Status.Development; dev.LastSyncError != "" || dev.SyncedRevision != 3 {
+		t.Errorf("status.development %+v", dev)
+	}
+}
+
+// A project never written, or with no Template, has nothing to sync.
+func TestReconcileSkips(t *testing.T) {
+	w, s, r := setup(t, newProject(t, 0), template(), instance("inst-1"))
+	if _, err := w.reconcile(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if s.calls != 0 || w.project(t).Status.Development != nil {
+		t.Errorf("a working copy never written was synced")
+	}
+}
+
+func TestMergeOffsetsNeverLowers(t *testing.T) {
+	got := mergeOffsets([]appsv1alpha1.ProjectDevelopmentComponentStatus{{Name: "api", RevisionOffset: 5}}, map[string]uint64{"api": 2, "web": 1})
+	if len(got) != 2 || got[0].Name != "api" || got[0].RevisionOffset != 5 || got[1].RevisionOffset != 1 {
+		t.Errorf("merged %+v", got)
+	}
+}
+
+// A sync that failed before reaching the sandbox keeps the recorded offsets;
+// a refused revision is not sent again until the working copy changes or a
+// sync is asked for, and an asked-for sync is answered in status.
+func TestReconcileKeepsOffsetsAndRefusals(t *testing.T) {
+	p := newProject(t, 3)
+	p.Status.Development = &appsv1alpha1.ProjectDevelopmentStatus{Instance: "shop-dev", InstanceUID: "inst-1", SyncedRevision: 2,
+		Components: []appsv1alpha1.ProjectDevelopmentComponentStatus{{Name: "web", RevisionOffset: 4}}}
+	w, s, r := setup(t, p, template(), instance("inst-1"))
+	s.err = devsandbox.ErrRevisionChanged
+	if _, err := w.reconcile(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if dev := w.project(t).Status.Development; dev.InstanceUID != "inst-1" || len(dev.Components) != 1 || dev.Components[0].RevisionOffset != 4 {
+		t.Fatalf("an early failure reset status.development: %+v", dev)
+	}
+
+	s.err = fmt.Errorf("component web: %w", devsandbox.ErrRefused)
+	s.answer = devsandbox.Synced{Instance: "shop-dev", InstanceUID: "inst-1"}
+	if _, err := w.reconcile(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if dev := w.project(t).Status.Development; dev.RefusedRevision != 3 {
+		t.Fatalf("status.development %+v", dev)
+	}
+	calls := s.calls
+	if _, err := w.reconcile(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if s.calls != calls {
+		t.Fatal("a refused revision was sent again")
+	}
+
+	current := w.project(t)
+	current.Annotations = map[string]string{appsv1alpha1.ProjectSyncRequestAnnotation: "token-1"}
+	if err := w.client.Update(t.Context(), current); err != nil {
+		t.Fatal(err)
+	}
+	s.err = nil
+	if _, err := w.reconcile(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if dev := w.project(t).Status.Development; s.calls != calls+1 || dev.ObservedSyncRequest != "token-1" || dev.SyncedRevision != 3 || dev.RefusedRevision != 0 {
+		t.Errorf("%d syncs, status.development %+v", s.calls, dev)
+	}
+}
+
+// A project whose Template is not in the catalog can have no sandbox: it is
+// reported, and nothing is retried until it changes. A read that fails is
+// retried, not reported as no sandbox.
+func TestReconcileTellsNoSandboxFromAFailedRead(t *testing.T) {
+	w, s, r := setup(t, newProject(t, 3))
+	if _, err := w.reconcile(t, r); err != nil {
+		t.Fatal(err)
+	}
+	synced := meta.FindStatusCondition(w.project(t).Status.Conditions, appsv1alpha1.ProjectConditionDevelopmentSynced)
+	if synced == nil || synced.Reason != reasonNoSandbox || s.calls != 0 {
+		t.Errorf("DevelopmentSynced %+v", synced)
+	}
+
+	failing := &workspace{client: interceptor.NewClient(w.client.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if u, ok := obj.(*unstructured.Unstructured); ok && u.GetKind() == "Template" {
+				return errors.New("the export's virtual workspace is restarting")
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})}
+	r.clusters = failing
+	if _, err := failing.reconcile(t, r); err == nil {
+		t.Error("a failed read was not retried")
+	}
+}

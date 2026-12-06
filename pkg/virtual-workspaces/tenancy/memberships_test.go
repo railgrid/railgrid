@@ -64,7 +64,7 @@ func membershipEnv(t *testing.T) (*env, *resource.Storage) {
 }
 
 func TestMembershipsSeenByMembers(t *testing.T) {
-	_, ms := membershipEnv(t)
+	e, ms := membershipEnv(t)
 
 	equal(t, "organization, by a member", memberNames(t, ms, "bob", "o1"), []string{"alice=admin", "bob=member"})
 	equal(t, "workspace, by a member", memberNames(t, ms, "bob", "o1:w1"), []string{"bob=member"})
@@ -90,6 +90,11 @@ func TestMembershipsSeenByMembers(t *testing.T) {
 	}
 	_, err = ms.Get(as("bob", "o1"), "dave", nil)
 	wantCode(t, err, http.StatusNotFound)
+
+	// Someone in one of the organization's workspaces only is a member of
+	// the organization.
+	e.join("dave", "o1", "w2", member)
+	equal(t, "organization, with a workspace-only member", memberNames(t, ms, "alice", "o1"), []string{"alice=admin", "bob=member", "dave=member"})
 }
 
 func TestAddOrganizationMember(t *testing.T) {
@@ -106,16 +111,23 @@ func TestAddOrganizationMember(t *testing.T) {
 	_, err = ms.Create(as("alice", "o1"), newMembership("nobody@example.com", member), nil, nil)
 	wantCode(t, err, http.StatusNotFound)
 
-	// By email; the membership is named after the account.
+	// By email; the membership is named after the account. It is the one
+	// object written, owned by the organization.
 	obj, err := ms.Create(as("alice", "o1"), newMembership("Dave@Example.com", member), nil, nil)
 	wantCode(t, err, 0)
 	if got := obj.(*tenancyv1alpha1.Membership); got.Name != "dave" || got.Spec.Role != member {
 		t.Errorf("served: %+v", got)
 	}
-	equal(t, "dave's rows", e.rows("dave"), []string{"o1/=member"})
-	if e.ops.bound("o1", "w1", "dave") {
-		t.Error("an organization member was bound in a workspace they were not added to")
+	equal(t, "stored memberships", e.memberships(), []string{"o1//alice=admin", "o1//bob=member", "o1//dave=member", "o1/w1/bob=member", "o2//carol=admin"})
+	stored, err := e.client.TenantsV1alpha1().Memberships().Get(t.Context(), tenancyv1alpha1.MembershipName("o1", "", "dave"), metav1.GetOptions{})
+	wantCode(t, err, 0)
+	if refs := stored.OwnerReferences; len(refs) != 1 || refs[0].Kind != "Organization" || refs[0].UID != "uid-o1" {
+		t.Errorf("owner: %+v", refs)
 	}
+	if stored.Labels[tenancyv1alpha1.MembershipUserLabel] != "dave" || stored.Labels[tenancyv1alpha1.MembershipOrganizationLabel] != "o1" {
+		t.Errorf("labels: %v", stored.Labels)
+	}
+	equal(t, "dave's rows, once projected", e.rows("dave"), []string{"o1/=member"})
 
 	// Adding a member again changes nothing, whatever role is asked for.
 	obj, err = ms.Create(as("alice", "o1"), newMembership("dave", admin), nil, nil)
@@ -124,14 +136,20 @@ func TestAddOrganizationMember(t *testing.T) {
 		t.Errorf("re-adding changed the role to %s", got.Spec.Role)
 	}
 
-	// A new organization admin can enter every workspace of it.
-	_, err = ms.Create(as("alice", "o1"), newMembership("carol", admin), nil, nil)
+	// Not into an organization being deleted.
+	org, err := e.client.TenantsV1alpha1().Organizations().Get(t.Context(), "o2", metav1.GetOptions{})
 	wantCode(t, err, 0)
-	if !e.ops.bound("o1", "w1", "carol") || !e.ops.bound("o1", "w2", "carol") {
-		t.Error("the new organization admin is not bound in its workspaces")
-	}
+	now := metav1.Now()
+	org.DeletionTimestamp = &now
+	_, err = e.client.TenantsV1alpha1().Organizations().Update(t.Context(), org, metav1.UpdateOptions{})
+	wantCode(t, err, 0)
+	_, err = ms.Create(as("carol", "o2"), newMembership("dave", member), nil, nil)
+	wantCode(t, err, http.StatusNotFound)
 }
 
+// An invitation is the Membership alone: it names the pending account the
+// hub creates from it, so nothing is left behind when the write fails and
+// two invitations of one address name one account.
 func TestInviteByEmail(t *testing.T) {
 	e, ms := membershipEnv(t)
 	invite := []string{tenancyv1alpha1.InviteAnnotation, "true"}
@@ -142,12 +160,27 @@ func TestInviteByEmail(t *testing.T) {
 	obj, err := ms.Create(as("alice", "o1"), newMembership("New.Person@Example.com", member, invite...), nil, nil)
 	wantCode(t, err, 0)
 	got := obj.(*tenancyv1alpha1.Membership)
-	invited, err := e.client.TenantsV1alpha1().Users().Get(t.Context(), got.Name, metav1.GetOptions{})
-	wantCode(t, err, 0)
-	if invited.Spec.Email != "new.person@example.com" || invited.Spec.RBACIdentity != "railgrid:new.person@example.com" {
-		t.Errorf("invited account: %+v", invited.Spec)
+	if want := tenancyv1alpha1.InvitedUserName("new.person@example.com"); got.Name != want || got.Status.Email != "new.person@example.com" {
+		t.Errorf("served invitation: %s %+v, want named %s", got.Name, got.Status, want)
 	}
-	equal(t, "the invited account's rows", e.rows(got.Name), []string{"o1/=member"})
+	users, err := e.client.TenantsV1alpha1().Users().List(t.Context(), metav1.ListOptions{})
+	wantCode(t, err, 0)
+	if len(users.Items) != 4 {
+		t.Errorf("the invitation created an account in the request: %d users", len(users.Items))
+	}
+	stored, err := e.client.TenantsV1alpha1().Memberships().Get(t.Context(), tenancyv1alpha1.MembershipName("o1", "", got.Name), metav1.GetOptions{})
+	wantCode(t, err, 0)
+	if stored.Annotations[tenancyv1alpha1.InviteEmailAnnotation] != "new.person@example.com" {
+		t.Errorf("the invitation does not carry the address: %v", stored.Annotations)
+	}
+	// Invited again, in a workspace, under the same name.
+	obj, err = ms.Create(as("alice", "o1:w2"), newMembership("new.person@example.com", member, invite...), nil, nil)
+	wantCode(t, err, 0)
+	if obj.(*tenancyv1alpha1.Membership).Name != got.Name {
+		t.Errorf("a second invitation of one address named %s, want %s", obj.(*tenancyv1alpha1.Membership).Name, got.Name)
+	}
+	// Listed with the address while the account does not exist yet.
+	equal(t, "members with an invitation", memberNames(t, ms, "alice", "o1"), []string{"alice=admin", "bob=member", got.Name + "=member"})
 
 	// Inviting someone who has an account adds that account.
 	obj, err = ms.Create(as("alice", "o1"), newMembership("dave@example.com", member, invite...), nil, nil)
@@ -172,14 +205,25 @@ func TestAddWorkspaceMember(t *testing.T) {
 	if got := obj.(*tenancyv1alpha1.Membership); got.Spec.Scope != tenancyv1alpha1.MembershipScopeWorkspace || got.Spec.Role != admin {
 		t.Errorf("served: %+v", got.Spec)
 	}
-	// Someone new to the organization joins it as a member, so the
-	// workspace shows up for them.
-	equal(t, "dave's rows", e.rows("dave"), []string{"o1/=member", "o1/w2=admin"})
-	if !e.ops.bound("o1", "w2", "dave") || e.ops.bound("o1", "w1", "dave") {
-		t.Error("dave should be bound in w2 and only there")
+	// One Membership, owned by the workspace; being in the organization
+	// follows from it.
+	stored, err := e.client.TenantsV1alpha1().Memberships().Get(t.Context(), tenancyv1alpha1.MembershipName("o1", "w2", "dave"), metav1.GetOptions{})
+	wantCode(t, err, 0)
+	if refs := stored.OwnerReferences; len(refs) != 1 || refs[0].Kind != "Workspace" || refs[0].UID != "uid-w2" {
+		t.Errorf("owner: %+v", refs)
+	}
+	if stored.Labels[tenancyv1alpha1.MembershipWorkspaceLabel] != "w2" {
+		t.Errorf("labels: %v", stored.Labels)
+	}
+	if _, err := e.client.TenantsV1alpha1().Memberships().Get(t.Context(), tenancyv1alpha1.MembershipName("o1", "", "dave"), metav1.GetOptions{}); err == nil {
+		t.Error("adding to a workspace wrote an organization membership too")
 	}
 
 	_, err = ms.Create(as("alice", "o1:missing"), newMembership("dave", member), nil, nil)
+	wantCode(t, err, http.StatusNotFound)
+	// A workspace of another organization is not one of this one's.
+	e.workspace("o2", "w3")
+	_, err = ms.Create(as("alice", "o1:w3"), newMembership("dave", member), nil, nil)
 	wantCode(t, err, http.StatusNotFound)
 }
 
@@ -196,31 +240,26 @@ func TestChangeRole(t *testing.T) {
 	_, err = update(as("alice", "o1"), ms, "dave", to(admin))
 	wantCode(t, err, http.StatusNotFound)
 
-	// Promoted: bound in every workspace.
 	got, err := update(as("alice", "o1"), ms, "bob", to(admin))
 	wantCode(t, err, 0)
 	if got.Spec.Role != admin || got.Status.Email != "bob@example.com" {
 		t.Errorf("served: %+v", got)
 	}
-	equal(t, "bob's rows", e.rows("bob"), []string{"o1/=admin", "o1/w1=member"})
-	if !e.ops.bound("o1", "w1", "bob") || !e.ops.bound("o1", "w2", "bob") {
-		t.Error("the promoted admin is not bound in every workspace")
-	}
+	equal(t, "stored after the promotion", e.memberships(), []string{"o1//alice=admin", "o1//bob=admin", "o1/w1/bob=member", "o2//carol=admin"})
 
-	// Demoted: bound only where a workspace membership remains.
-	_, err = update(as("alice", "o1"), ms, "bob", to(member))
-	wantCode(t, err, 0)
-	equal(t, "bob's rows", e.rows("bob"), []string{"o1/=member", "o1/w1=member"})
-	if !e.ops.bound("o1", "w1", "bob") || e.ops.bound("o1", "w2", "bob") {
-		t.Error("the demoted admin should keep w1 and lose w2")
-	}
-
-	// A workspace role is the hub's own distinction.
+	// A workspace role is that workspace's Membership.
 	_, err = update(as("alice", "o1:w1"), ms, "bob", to(admin))
 	wantCode(t, err, 0)
-	equal(t, "bob's rows", e.rows("bob"), []string{"o1/=member", "o1/w1=admin"})
-	if role, _ := e.ops.GetOrgMembershipRole(t.Context(), "o1", "bob"); role != member {
-		t.Errorf("a workspace role change reached the organization membership: %s", role)
+	equal(t, "stored after the workspace change", e.memberships(), []string{"o1//alice=admin", "o1//bob=admin", "o1/w1/bob=admin", "o2//carol=admin"})
+
+	// A member through a workspace only becomes one in their own right.
+	e.join("dave", "o1", "w2", member)
+	_, err = update(as("alice", "o1"), ms, "dave", to(admin))
+	wantCode(t, err, 0)
+	stored, err := e.client.TenantsV1alpha1().Memberships().Get(t.Context(), tenancyv1alpha1.MembershipName("o1", "", "dave"), metav1.GetOptions{})
+	wantCode(t, err, 0)
+	if stored.Spec.Role != admin || len(stored.OwnerReferences) != 1 || stored.OwnerReferences[0].UID != "uid-o1" {
+		t.Errorf("dave's organization membership: %+v", stored)
 	}
 }
 
@@ -236,71 +275,27 @@ func TestRemoveMember(t *testing.T) {
 
 	// Out of one workspace.
 	wantCode(t, remove(as("alice", "o1:w2"), ms, "bob"), 0)
-	equal(t, "bob's rows", e.rows("bob"), []string{"o1/=member", "o1/w1=member", "o2/=member"})
-	if e.ops.bound("o1", "w2", "bob") || !e.ops.bound("o1", "w1", "bob") {
-		t.Error("bob should have lost w2 and kept w1")
-	}
+	equal(t, "stored after the workspace removal", e.memberships(), []string{"o1//alice=admin", "o1//bob=member", "o1//dave=member", "o1/w1/bob=member", "o2//bob=member", "o2//carol=admin"})
 
 	// Out of the organization: out of its workspaces too, and nowhere else.
 	wantCode(t, remove(as("alice", "o1"), ms, "bob"), 0)
-	equal(t, "bob's rows", e.rows("bob"), []string{"o2/=member"})
-	if e.ops.bound("o1", "w1", "bob") {
-		t.Error("bob is still bound in a workspace of the organization he was removed from")
-	}
-	if _, err := e.ops.GetOrgMembershipRole(t.Context(), "o1", "bob"); err == nil {
-		t.Error("bob's organization membership is still there")
-	}
+	equal(t, "stored after the organization removal", e.memberships(), []string{"o1//alice=admin", "o1//dave=member", "o2//bob=member", "o2//carol=admin"})
 
 	// Anyone may leave.
 	wantCode(t, remove(as("dave", "o1"), ms, "dave"), 0)
-	equal(t, "dave's rows", e.rows("dave"), nil)
+	equal(t, "stored after dave left", e.memberships(), []string{"o1//alice=admin", "o2//bob=member", "o2//carol=admin"})
 }
 
-// An organization admin who leaves one workspace's member list still
-// administers it.
-func TestOrganizationAdminKeepsWorkspaceAccess(t *testing.T) {
+// A change the hub has not applied by the time the call gives up is
+// answered as such: recorded, still being applied, not a success.
+func TestMembershipChangeTimesOutHonestly(t *testing.T) {
 	e, ms := membershipEnv(t)
-	e.join("alice", "o1", "w1", member)
-
-	wantCode(t, remove(as("alice", "o1:w1"), ms, "alice"), 0)
-	equal(t, "alice's rows", e.rows("alice"), []string{"o1/=admin"})
-	if !e.ops.bound("o1", "w1", "alice") {
-		t.Error("the organization admin lost access to a workspace")
-	}
-}
-
-// While an organization's first workspace is being set up, the bootstrap
-// controller owns its creator's access.
-func TestMembershipChangesWaitForInitialAccess(t *testing.T) {
-	e := newEnv(t)
-	e.user("alice")
-	e.user("bob")
-	e.org("o1", func(o *tenancyv1alpha1.Organization) {
-		o.Labels = map[string]string{tenancyv1alpha1.OrganizationCreatorLabel: "alice"}
-		o.Annotations[tenancyv1alpha1.OrganizationBootstrapAnnotation] = tenancyv1alpha1.OrganizationBootstrapVersion
-		o.Status.DefaultWorkspace = "w1"
-	})
-	e.workspace("o1", "w1")
-	e.workspace("o1", "w2")
-	e.join("alice", "o1", "", admin)
-	e.join("bob", "o1", "", admin)
-	ms := e.mgr.memberships()
-	demote := func(m *tenancyv1alpha1.Membership) { m.Spec.Role = member }
-
-	_, err := update(as("bob", "o1"), ms, "alice", demote)
-	wantCode(t, err, http.StatusConflict)
-	wantCode(t, remove(as("bob", "o1"), ms, "alice"), http.StatusConflict)
-	_, err = ms.Create(as("bob", "o1:w1"), newMembership("alice", member), nil, nil)
-	wantCode(t, err, http.StatusConflict)
-	// Other workspaces, and adding other people, are not the controller's.
-	_, err = ms.Create(as("alice", "o1:w2"), newMembership("bob", member), nil, nil)
-	wantCode(t, err, 0)
-
-	org, err := e.client.TenantsV1alpha1().Organizations().Get(t.Context(), "o1", metav1.GetOptions{})
-	wantCode(t, err, 0)
-	org.Status.Conditions = []metav1.Condition{{Type: tenancyv1alpha1.OrganizationConditionInitialWorkspaceAccessInitialized, Status: metav1.ConditionTrue}}
-	_, err = e.client.TenantsV1alpha1().Organizations().Update(t.Context(), org, metav1.UpdateOptions{})
-	wantCode(t, err, 0)
-	_, err = update(as("bob", "o1"), ms, "alice", demote)
-	wantCode(t, err, 0)
+	e.noProjection = true
+	wantCode(t, remove(as("alice", "o1"), ms, "bob"), http.StatusGatewayTimeout)
+	_, err := update(as("alice", "o1"), ms, "alice", func(m *tenancyv1alpha1.Membership) { m.Spec.Role = member })
+	wantCode(t, err, http.StatusGatewayTimeout)
+	_, err = ms.Create(as("alice", "o1"), newMembership("dave", member), nil, nil)
+	wantCode(t, err, http.StatusGatewayTimeout)
+	// The writes themselves are done.
+	equal(t, "stored", e.memberships(), []string{"o1//alice=member", "o1//dave=member", "o2//carol=admin"})
 }

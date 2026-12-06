@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { requestIdV7 } from '@/lib/requestId'
 import { useRouter } from 'vue-router'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
 // Shown when the active org has zero workspaces. Replaces the would-be
@@ -29,6 +30,10 @@ const error = ref<string | null>(null)
 // The organization's plan allows no more workspaces; an admin is offered the plans.
 const planLimitReached = ref(false)
 
+// One attempt's retry key: kept while the same name is tried again, so a
+// retry after a lost answer finds the workspace the first try made.
+let attempt: { name: string; requestId: string } | undefined
+
 const trimmed = computed(() => name.value.trim())
 const canSubmit = computed(() => trimmed.value.length > 0 && !busy.value && !!tenant.orgUUID)
 async function handleCreate() {
@@ -37,7 +42,9 @@ async function handleCreate() {
   error.value = null
   planLimitReached.value = false
   try {
-    const created = await tenant.createWorkspace(tenant.orgUUID, trimmed.value, { throwOnError: true })
+    if (attempt?.name !== trimmed.value) attempt = { name: trimmed.value, requestId: requestIdV7() }
+    const created = await tenant.createWorkspace(tenant.orgUUID, trimmed.value, { throwOnError: true, requestId: attempt.requestId })
+    if (created) attempt = undefined
     if (!created) {
       error.value = tenant.error ?? 'Failed to create workspace'
     } else {

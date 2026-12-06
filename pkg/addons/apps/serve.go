@@ -40,6 +40,7 @@ import (
 	appsvw "github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/development"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/projects"
+	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/thumbnail"
 	appsverbs "github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/metrics"
@@ -98,30 +99,21 @@ func runServe(ctx context.Context) error {
 	}
 	log.Info("Attachments", "store", where)
 	uploads := &attachments.Service{Turns: turns, Blobs: blobStore}
+	// Drafts (uploads no message has bound yet) expire by the clock, and are
+	// rows with no object in kcp to watch: every replica collects them. An
+	// attachment that loses its session is collected by the Session's and the
+	// Project's finalizers (controllers/session, controllers/project).
 	go uploads.Sweep(ctx, attachmentSweepInterval)
 
-	// Ready means this replica is watching every workspace that bound the
-	// export and, while it leads, that the reconcilers are too. A deleted
-	// project's conversations go with it.
-	ready := &vwhealth.Readiness{}
-	ready.Attach("workspaces", clusters)
-	actionsURL, actionsCA, err := actionsAddress(config)
-	if err != nil {
-		return err
-	}
-	controllers.Start(ctx, config, ready, controllers.Options{
-		Files: files, Store: appsStore, Conversations: appsassistant.PurgeProject(turns, uploads),
-		ActionsExternalURL: actionsURL, ActionsCABundle: actionsCA,
-	})
-
-	// The project assistant, on every replica: any of them runs the turns
-	// whose lease it holds, and recovers the ones whose worker died.
 	// A project's integrations with other add-ons' objects: its verbs and
 	// the assistant's tools, as the Project through kcp.
 	projectIntegrations, err := newIntegrations(clusters, config)
 	if err != nil {
 		return err
 	}
+
+	// The project assistant, on every replica: any of them runs the turns
+	// whose lease it holds, and recovers the ones whose worker died.
 
 	projectAssistant, err := appsassistant.New(appsassistant.Options{
 		Store:       turns,
@@ -138,7 +130,43 @@ func runServe(ctx context.Context) error {
 		return err
 	}
 	defer projectAssistant.Close()
+	// A turn whose worker died leaves only a lease in the store lapsing; that
+	// is no event anyone can watch, so every replica looks for lapsed leases
+	// on a clock and resumes those turns.
 	go projectAssistant.RunRecovery(ctx, assistantRecoveryInterval)
+
+	// The development sandbox as the reconcilers reach it: the working copy
+	// synced into it, and the thumbnails taken of its preview.
+	devOpts := development.Options{
+		SourceTree:                   development.FileStoreTree(files),
+		PreviewInsecureSkipTLSVerify: os.Getenv("RAILGRID_APPS_PREVIEW_INSECURE_SKIP_TLS_VERIFY") == "true",
+	}
+	thumbnails := thumbnail.New(thumbnail.Options{
+		Store: appsStore, Files: files,
+		// A project card's thumbnail is taken by the Studio's browser,
+		// signed in to a private preview through a one-use handoff.
+		Capture: preview.CaptureThumbnail(preview.ThumbnailOptions{
+			Preview: projectAssistant.ThumbnailPreview, Handoff: projectAssistant.ThumbnailHandoff,
+		}),
+		Serves: development.New(devOpts).PreviewServes,
+	})
+
+	// Ready means this replica is watching every workspace that bound the
+	// export and, while it leads, that the reconcilers are too. A deleted
+	// project's conversations go with it.
+	ready := &vwhealth.Readiness{}
+	ready.Attach("workspaces", clusters)
+	actionsURL, actionsCA, err := actionsAddress(config)
+	if err != nil {
+		return err
+	}
+	controllers.Start(ctx, config, ready, controllers.Options{
+		Files: files, Store: appsStore, Purge: appsassistant.PurgeProject(turns, uploads),
+		ActionsExternalURL: actionsURL, ActionsCABundle: actionsCA,
+		Development:   development.NewSyncer(devOpts.SourceTree),
+		Thumbnails:    thumbnails,
+		Conversations: projectAssistant.Conversations(),
+	})
 
 	// The add-on's server is a virtual-workspace root API server, like the
 	// hub's: what kcp forwards is authenticated and authorized there, in the
@@ -151,21 +179,12 @@ func runServe(ctx context.Context) error {
 				Reviewer: virtualworkspace.NewReviewer(virtualworkspace.ReviewsFromClusters(clusters)),
 				Ready:    ready.Check,
 				// Verbs act as the add-on in the workspace they address.
-				Workspaces: appsverbs.FromClusters(clusters, appsscheme.NewScheme()),
-				Projects:   projects.Options{Files: files},
-				Development: development.Options{
-					SourceTree:                   development.FileStoreTree(files),
-					PreviewInsecureSkipTLSVerify: os.Getenv("RAILGRID_APPS_PREVIEW_INSECURE_SKIP_TLS_VERIFY") == "true",
-				},
-				Store: appsStore,
-				// What the verbs leave running stops with the server.
-				Context:   ctx,
-				Assistant: projectAssistant,
-				// A project card's thumbnail is taken by the Studio's browser,
-				// signed in to a private preview through a one-use handoff.
-				CaptureThumbnail: preview.CaptureThumbnail(preview.ThumbnailOptions{
-					Preview: projectAssistant.ThumbnailPreview, Handoff: projectAssistant.ThumbnailHandoff,
-				}),
+				Workspaces:  appsverbs.FromClusters(clusters, appsscheme.NewScheme()),
+				Projects:    projects.Options{Files: files},
+				Development: devOpts,
+				Store:       appsStore,
+				Thumbnails:  thumbnails,
+				Assistant:   projectAssistant,
 				// A project's integrations with other add-ons' objects.
 				Integrations: projectIntegrations,
 				// The micro-frontend, the workspace's ui resource.

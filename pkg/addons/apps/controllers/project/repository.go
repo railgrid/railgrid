@@ -24,6 +24,8 @@ import (
 
 	"github.com/google/uuid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -33,51 +35,122 @@ import (
 )
 
 // ensureRepository creates the code Repository the project names, unless it
-// is there or the project adopted it, and checks that one that is there is
-// this project's.
+// is there or the project adopted it, claims an adopted one, and checks that
+// one that is there is this project's.
 //
 // An adopted Repository is never created on the project's behalf: it existed
-// before the project. None is ever deleted here, either: a Repository holds
-// the user's code, and only the project's deletion may ask for that
-// (teardown.go).
+// before the project. The project's claim on it (its label and UID
+// annotation) is put here, once the Repository is unclaimed; one another
+// project holds is reported, not taken. None is ever deleted here, either: a
+// Repository holds the user's code, and only the project's deletion may ask
+// for that (teardown.go).
 //
 // A Repository this project created whose name turned out to be taken on the
 // git host (the code add-on reports RepositoryIdentityConflict, and creates
 // only) is replaced by one under a new name, at most
 // MaxRepositoryNameAttempts times, and released.
-func ensureRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Project) error {
+//
+// What it finds is the RepositoryClaimed condition; an error is a call that
+// failed and is retried.
+func ensureRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Project) (claimResult, error) {
 	if err := releaseSupersededRepository(ctx, c, p); err != nil {
-		return err
+		return claimResult{}, err
 	}
 	b := p.Spec.Repository
 	if b == nil || strings.TrimSpace(b.RepositoryRef) == "" {
-		return nil
+		return claimResult{}, nil
 	}
 	got := &unstructured.Unstructured{}
 	got.SetGroupVersionKind(bindings.RepositoryGVK)
 	err := c.Get(ctx, types.NamespacedName{Name: b.RepositoryRef}, got)
 	if apierrors.IsNotFound(err) {
-		if b.Adopted || strings.TrimSpace(b.ConnectionRef) == "" {
-			return nil
+		if b.Adopted {
+			return unclaimed("RepositoryNotFound", fmt.Sprintf("Repository %q to import is not in this workspace", b.RepositoryRef)), nil
 		}
-		return createRepository(ctx, c, p)
+		if strings.TrimSpace(b.ConnectionRef) == "" {
+			return claimResult{}, nil
+		}
+		return claimResult{}, createRepository(ctx, c, p)
 	}
 	if err != nil {
-		return err
+		return claimResult{}, err
 	}
-	if got.GetLabels()[bindings.ProjectLabel] != p.Name {
-		return fmt.Errorf("repository %q is not claimed by project %q", b.RepositoryRef, p.Name)
+	owner := strings.TrimSpace(got.GetLabels()[bindings.ProjectLabel])
+	if b.Adopted && owner == "" && got.GetDeletionTimestamp() == nil {
+		if err := claim(ctx, c, p, got); err != nil {
+			return claimResult{}, fmt.Errorf("claiming Repository %q: %w", b.RepositoryRef, err)
+		}
+		owner = p.Name
+	}
+	if owner != p.Name {
+		return unclaimed("ClaimedByAnotherProject", fmt.Sprintf("Repository %q already backs project %q", b.RepositoryRef, owner)), nil
 	}
 	if uid := got.GetAnnotations()[bindings.RepositoryProjectUIDAnnotation]; uid != "" && uid != string(p.UID) {
-		return fmt.Errorf("repository %q belongs to an earlier project of this name", b.RepositoryRef)
+		return unclaimed("ClaimedByEarlierProject", fmt.Sprintf("Repository %q belongs to an earlier project of this name", b.RepositoryRef)), nil
 	}
 	if connection, _, _ := unstructured.NestedString(got.Object, "spec", "connectionRef"); b.ConnectionRef != "" && connection != b.ConnectionRef {
-		return fmt.Errorf("repository %q uses another connection", b.RepositoryRef)
+		return unclaimed("ConnectionMismatch", fmt.Sprintf("Repository %q uses another connection", b.RepositoryRef)), nil
 	}
 	if nameTaken(p, got) {
-		return replaceRepository(ctx, c, p)
+		return claimResult{}, replaceRepository(ctx, c, p)
 	}
-	return nil
+	if !b.Adopted {
+		return claimResult{}, nil
+	}
+	return claimResult{condition: &metav1.Condition{
+		Type: appsv1alpha1.ProjectConditionRepositoryClaimed, Status: metav1.ConditionTrue, Reason: "Claimed",
+		Message: fmt.Sprintf("Importing repository %s", b.RepositoryRef),
+	}}, nil
+}
+
+// claim puts this project incarnation's claim on an adopted Repository.
+func claim(ctx context.Context, c client.Client, p *appsv1alpha1.Project, repo *unstructured.Unstructured) error {
+	labels := repo.GetLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[bindings.ProjectLabel] = p.Name
+	repo.SetLabels(labels)
+	annotations := repo.GetAnnotations()
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	annotations[bindings.RepositoryProjectUIDAnnotation] = string(p.UID)
+	annotations[bindings.RepositoryAdoptedAnnotation] = "true"
+	repo.SetAnnotations(annotations)
+	// Under the version read: two projects claiming one Repository at once
+	// cannot both win.
+	return c.Update(ctx, repo)
+}
+
+// claimResult is what ensureRepository found of the project's claim.
+type claimResult struct {
+	// condition is RepositoryClaimed; nil for a project that imports
+	// nothing, whose condition is removed.
+	condition *metav1.Condition
+}
+
+// unclaimed is a claim the project does not hold, and why.
+func unclaimed(reason, message string) claimResult {
+	return claimResult{condition: &metav1.Condition{
+		Type: appsv1alpha1.ProjectConditionRepositoryClaimed, Status: metav1.ConditionFalse, Reason: reason, Message: message,
+	}}
+}
+
+// ok reports whether the Repository is the project's to commit to.
+func (r claimResult) ok() bool {
+	return r.condition == nil || r.condition.Status == metav1.ConditionTrue
+}
+
+// apply writes the condition into status.
+func (r claimResult) apply(status *appsv1alpha1.ProjectStatus, generation int64) {
+	if r.condition == nil {
+		apimeta.RemoveStatusCondition(&status.Conditions, appsv1alpha1.ProjectConditionRepositoryClaimed)
+		return
+	}
+	condition := *r.condition
+	condition.ObservedGeneration = generation
+	apimeta.SetStatusCondition(&status.Conditions, condition)
 }
 
 // createRepository creates the project's Repository, claimed for it.

@@ -52,7 +52,6 @@ import (
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -193,28 +192,38 @@ func (s *SelfConfig) stamp(m *metav1.ObjectMeta) {
 	m.Annotations[agentsv1alpha1.SelfConfiguredByAnnotation] = s.By
 }
 
-// record says the last change on the Agent's SelfConfigured condition.
+// SelfConfiguredRecord is SelfConfiguredAnnotation's value.
+type SelfConfiguredRecord struct {
+	At      time.Time `json:"at"`
+	Message string    `json:"message"`
+}
+
+// note is the record of a change, by this turn.
+func (s *SelfConfig) note(what string) string {
+	message := clip(what, 700)
+	if s.By != "" {
+		message = clip(what+", by turn "+s.By, 1024)
+	}
+	raw, _ := json.Marshal(SelfConfiguredRecord{At: s.now().UTC().Truncate(time.Second), Message: message})
+	return string(raw)
+}
+
+// record writes the last change on the Agent (SelfConfiguredAnnotation),
+// for a change of a Trigger or Schedule; a change of the Agent carries it in
+// the same write (updateSelf). It is metadata, not status: the Agent
+// reconciler is the one writer of the SelfConfigured condition.
 func (s *SelfConfig) record(ctx context.Context, what string) {
 	_ = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		agent, err := s.current(ctx)
 		if err != nil {
 			return nil
 		}
-		message := clip(what, 700)
-		if s.By != "" {
-			message = clip(what+", by turn "+s.By, 1024)
+		patch := client.MergeFrom(agent.DeepCopy())
+		if agent.Annotations == nil {
+			agent.Annotations = map[string]string{}
 		}
-		changed := apimeta.SetStatusCondition(&agent.Status.Conditions, metav1.Condition{
-			Type: agentsv1alpha1.ConditionSelfConfigured, Status: metav1.ConditionTrue, Reason: agentsv1alpha1.ReasonSelfConfigured,
-			Message: message, ObservedGeneration: agent.Generation, LastTransitionTime: metav1.NewTime(s.now().UTC().Truncate(time.Second)),
-		})
-		if c := apimeta.FindStatusCondition(agent.Status.Conditions, agentsv1alpha1.ConditionSelfConfigured); c != nil && !changed {
-			return nil
-		} else if c != nil {
-			// Every change is a transition worth its time, not only the first.
-			c.LastTransitionTime = metav1.NewTime(s.now().UTC().Truncate(time.Second))
-		}
-		return s.C.Status().Update(ctx, agent)
+		agent.Annotations[agentsv1alpha1.SelfConfiguredAnnotation] = s.note(what)
+		return s.C.Patch(ctx, agent, patch)
 	})
 }
 
@@ -234,11 +243,12 @@ func (s *SelfConfig) updateSelf(ctx context.Context, scope string, mutate func(*
 			return err
 		}
 		s.stamp(&agent.ObjectMeta)
+		if agent.Annotations == nil {
+			agent.Annotations = map[string]string{}
+		}
+		agent.Annotations[agentsv1alpha1.SelfConfiguredAnnotation] = s.note("changed its " + strings.Join(changed, ", "))
 		return s.C.Update(ctx, agent)
 	})
-	if err == nil && len(changed) > 0 {
-		s.record(ctx, "changed its "+strings.Join(changed, ", "))
-	}
 	return changed, err
 }
 

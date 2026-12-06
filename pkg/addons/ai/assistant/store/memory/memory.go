@@ -31,6 +31,7 @@ import (
 
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/feed"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/internal/storeutil"
 )
 
@@ -50,6 +51,7 @@ type Store struct {
 	attachments map[key]*assistant.Attachment
 
 	watchers storeutil.Broadcaster
+	turnFeed feed.Feed[store.TurnChange]
 }
 
 var _ store.Store = &Store{}
@@ -64,6 +66,7 @@ func New() *Store {
 		toolCalls:   map[callKey]*assistant.ToolCall{},
 		requests:    map[key]*assistant.Request{},
 		attachments: map[key]*assistant.Attachment{},
+		turnFeed:    feed.Feed[store.TurnChange]{Resync: store.TurnChange{Resync: true}},
 	}
 }
 
@@ -253,6 +256,7 @@ func (s *Store) CreateTurn(_ context.Context, turn assistant.Turn) (assistant.Tu
 	turn.StartedAt, turn.FinishedAt = storeutil.Truncate(turn.StartedAt), storeutil.Truncate(turn.FinishedAt)
 	saved := cloneTurn(turn)
 	s.turns[key{turn.Cluster, turn.ID}] = &saved
+	s.turnFeed.Publish(turnChange(saved))
 	return cloneTurn(saved), true, nil
 }
 
@@ -326,7 +330,11 @@ func (s *Store) UpdateTurn(_ context.Context, turn assistant.Turn) (assistant.Tu
 	if !next.Status.Active() {
 		next.LeaseOwner, next.LeaseUntil = "", time.Time{}
 	}
+	changed := current.Status != next.Status
 	*current = next
+	if changed {
+		s.turnFeed.Publish(turnChange(next))
+	}
 	return cloneTurn(next), nil
 }
 
@@ -426,6 +434,17 @@ func (s *Store) RequestCancel(_ context.Context, cluster, turnID string) (assist
 		turn.CancelRequested = true
 	}
 	return cloneTurn(*turn), nil
+}
+
+// WatchTurns subscribes to this process's turn changes: the in-memory
+// store has no other process to hear from.
+func (s *Store) WatchTurns(context.Context) (<-chan store.TurnChange, func(), error) {
+	ch, cancel := s.turnFeed.Subscribe()
+	return ch, cancel, nil
+}
+
+func turnChange(t assistant.Turn) store.TurnChange {
+	return store.TurnChange{Cluster: t.Cluster, TurnID: t.ID, SessionID: t.SessionID, ClientRequestID: t.ClientRequestID, Status: t.Status}
 }
 
 // Items.

@@ -59,17 +59,35 @@ const (
 
 // fakeKCP is the kcp the controller asks for workspaces.
 type fakeKCP struct {
-	ready   bool
+	ready bool
+	// gone, with ready false, is kcp saying the workspace is not there.
+	gone    bool
 	err     error
 	calls   int
 	asked   string
 	missing string
+
+	// unpublished are the workspaces Unpublish was called for, and
+	// unpublishErr what it returns.
+	unpublished  []string
+	unpublishErr error
 }
 
-func (f *fakeKCP) WorkspaceReady(_ context.Context, _ []byte, workspace string) (bool, string, error) {
+func (f *fakeKCP) Unpublish(_ context.Context, _ []byte, workspace string) error {
+	f.unpublished = append(f.unpublished, workspace)
+	return f.unpublishErr
+}
+
+func (f *fakeKCP) Workspace(_ context.Context, _ []byte, workspace string) (WorkspaceState, string, error) {
 	f.calls++
 	f.asked = workspace
-	return f.ready, f.missing, f.err
+	switch {
+	case f.ready:
+		return WorkspaceReady, f.missing, f.err
+	case f.gone:
+		return WorkspaceGone, f.missing, f.err
+	}
+	return WorkspaceNotReady, f.missing, f.err
 }
 
 // harness is a PlatformAddon controller on a fake client, with a Ready
@@ -150,8 +168,13 @@ func secret(name string, data map[string]string) *corev1.Secret {
 
 func testAddon(name string, mutate ...func(*operatorv1alpha1.PlatformAddon)) *operatorv1alpha1.PlatformAddon {
 	addon := &operatorv1alpha1.PlatformAddon{
-		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: name, Generation: 1, UID: apitypes.UID("uid-" + name)},
-		Spec:       operatorv1alpha1.PlatformAddonSpec{PlatformRef: operatorv1alpha1.LocalObjectReference{Name: testPlatform}},
+		// As the first pass leaves it: TestFinalizerIsAddedFirst starts
+		// from one without.
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: testNamespace, Name: name, Generation: 1, UID: apitypes.UID("uid-" + name),
+			Finalizers: []string{operatorv1alpha1.Finalizer},
+		},
+		Spec: operatorv1alpha1.PlatformAddonSpec{PlatformRef: operatorv1alpha1.LocalObjectReference{Name: testPlatform}},
 	}
 	for _, m := range mutate {
 		m(addon)
@@ -762,15 +785,18 @@ func TestInitSuccessDeploysTheServer(t *testing.T) {
 	h.wantCondition("edges", operatorv1alpha1.PlatformAddonConditionAvailable, metav1.ConditionTrue, ReasonAvailable)
 	h.wantCondition("edges", operatorv1alpha1.ConditionReady, metav1.ConditionTrue, resources.ReasonReady)
 
-	// A steady pass writes nothing, asks kcp nothing and keeps the Job.
+	// A steady pass writes nothing and keeps the Job. It asks kcp, which
+	// cannot be watched, and asks for the next pass that does.
 	asked := h.kcp.calls
 	h.writes = nil
-	h.reconcile("edges")
+	if result := h.reconcile("edges"); result.RequeueAfter != workspaceRecheck {
+		t.Fatalf("a steady pass asks for the recheck of kcp in %s, got %v", workspaceRecheck, result)
+	}
 	if len(h.writes) != 0 {
 		t.Fatalf("a pass with nothing to do wrote %v", h.writes)
 	}
-	if h.kcp.calls != asked {
-		t.Fatal("kcp was asked for the workspace of an add-on that is initialized")
+	if h.kcp.calls != asked+1 {
+		t.Fatal("kcp was not asked again for the workspace of an add-on that is initialized")
 	}
 
 	// A changed kubeconfig rolls the pods.

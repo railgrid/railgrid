@@ -49,7 +49,7 @@ import (
 // Once per template, an instance-wide control-token Secret + generator Job
 // (the sandbox-runner pattern) is added, and the RGD status is extended with
 // controlSecretRef + components.<name>.controlServiceRef so the declared
-// dataPlane components can resolve.
+// spec.verbs components can resolve.
 
 const (
 	// The first two ports are public and are part of the existing data-plane

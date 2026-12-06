@@ -21,12 +21,19 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
+
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 )
 
@@ -138,8 +145,8 @@ func TestSyncRoutesTheWorkingCopy(t *testing.T) {
 		return http.StatusOK, `{"phase":"Synced","sourceRevision":7}`
 	}
 
-	var got SyncResponse
-	result(t, e.do(http.MethodPost, "sync-development", "", nil), &got)
+	var got syncAnswer
+	result(t, e.syncNow(), &got)
 	sent := sentSyncs(t, e.runtime.recorded())
 	paths := func(s sentSync) []string {
 		var out []string
@@ -174,12 +181,12 @@ func TestSyncRoutesTheWorkingCopy(t *testing.T) {
 func TestSyncPreconditions(t *testing.T) {
 	wc := &tree{revision: 1, files: map[string]string{"api/main.go": "package main", "web/package.json": "{}"}}
 	e := newEnv(t, Options{SourceTree: wc}, project(t), template(), instance(map[string]any{}, nil))
-	if verr := failure(t, e.do(http.MethodPost, "sync-development", "", nil), http.StatusUnprocessableEntity); !strings.Contains(verr.Message, `component "api" has no go.mod`) {
+	if verr := failure(t, e.syncNow(), http.StatusUnprocessableEntity); !strings.Contains(verr.Message, `component "api" has no go.mod`) {
 		t.Errorf("error %q", verr.Message)
 	}
 
 	wc.files = map[string]string{"README.md": "# shop"}
-	if verr := failure(t, e.do(http.MethodPost, "sync-development", "", nil), http.StatusUnprocessableEntity); !strings.Contains(verr.Message, "api → api/, web → web/") {
+	if verr := failure(t, e.syncNow(), http.StatusUnprocessableEntity); !strings.Contains(verr.Message, "api → api/, web → web/") {
 		t.Errorf("error %q", verr.Message)
 	}
 	if calls := e.runtime.recorded(); len(calls) != 0 {
@@ -203,7 +210,7 @@ func TestSyncOutlivesARequest(t *testing.T) {
 		}
 		return http.StatusOK, `{"phase":"Synced","sourceRevision":5}`
 	}
-	result(t, e.do(http.MethodPost, "sync-development", "", nil), nil)
+	result(t, e.syncNow(), nil)
 	var webSyncs []string
 	for _, c := range e.runtime.recorded() {
 		if c.Verb == verbSync && c.Component == "web" {
@@ -232,17 +239,26 @@ func TestSyncRenumbersAfterARevisionConflict(t *testing.T) {
 		}
 		return http.StatusOK, `{"phase":"Synced"}`
 	}
-	result(t, e.do(http.MethodPost, "sync-development", "", nil), nil)
+	result(t, e.syncNow(), nil)
 	if sent := sentSyncs(t, e.runtime.recorded()); sent["api"].SourceRevision != 10 || sent["web"].SourceRevision != 3 {
 		t.Errorf("revisions api %d web %d, want 10 and 3", sent["api"].SourceRevision, sent["web"].SourceRevision)
 	}
 
-	// The offset stays: the next revision of the working copy is sent past
-	// the agent's.
+	// The offset is the development reconciler's to record
+	// (status.development); once it is, the next revision of the working
+	// copy is sent past the agent's.
+	p := &appsv1alpha1.Project{}
+	if err := e.client.Get(t.Context(), client.ObjectKey{Name: "shop"}, p); err != nil {
+		t.Fatal(err)
+	}
+	p.Status.Development = &appsv1alpha1.ProjectDevelopmentStatus{Components: []appsv1alpha1.ProjectDevelopmentComponentStatus{{Name: "api", RevisionOffset: 7}}}
+	if err := e.client.Update(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
 	wc.mu.Lock()
 	wc.revision = 4
 	wc.mu.Unlock()
-	result(t, e.do(http.MethodPost, "sync-development", "", nil), nil)
+	result(t, e.syncNow(), nil)
 	if sent := sentSyncs(t, e.runtime.recorded()); sent["api"].SourceRevision != 11 {
 		t.Errorf("api revision %d, want 11", sent["api"].SourceRevision)
 	}
@@ -266,8 +282,8 @@ func TestSyncBinaries(t *testing.T) {
 		}
 		return http.StatusOK, `{"phase":"Synced"}`
 	}
-	var got SyncResponse
-	result(t, e.do(http.MethodPost, "sync-development", "", nil), &got)
+	var got syncAnswer
+	result(t, e.syncNow(), &got)
 	sent := sentSyncs(t, e.runtime.recorded())
 	var logo *syncFile
 	for i, f := range sent["web"].Files {
@@ -305,7 +321,7 @@ func TestSyncPartial(t *testing.T) {
 		}
 		return http.StatusOK, `{"phase":"Synced"}`
 	}
-	if verr := failure(t, e.do(http.MethodPost, "sync-development", "", nil), http.StatusBadGateway); !strings.Contains(verr.Message, "components api accepted the workspace") {
+	if verr := failure(t, e.syncNow(), http.StatusBadGateway); !strings.Contains(verr.Message, "components api accepted the workspace") {
 		t.Errorf("error %q", verr.Message)
 	}
 	if len(wc.checkpoints) != 0 {
@@ -343,4 +359,38 @@ func sameSet(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// syncAnswer is what one sync answered: the target and each component's
+// answer.
+type syncAnswer struct {
+	Target Target          `json:"target"`
+	Result json.RawMessage `json:"result,omitempty"`
+}
+
+// syncNow runs one sync of the project shop, as the development reconciler's
+// Syncer does, and answers with it in the verbs' envelope.
+func (e *env) syncNow() *httptest.ResponseRecorder {
+	e.t.Helper()
+	call := verbs.Call{Request: virtualworkspace.Request{Cluster: testCluster, Resource: verbs.ProjectsResource, Name: "shop", Verb: "sync"}, Workspace: e.ws.ws}
+	r := httptest.NewRequest(http.MethodPost, "/sync", nil)
+	w := httptest.NewRecorder()
+	p, err := call.Project(r.Context())
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return w
+	}
+	target, err := resolveTarget(r.Context(), e.client, p)
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return w
+	}
+	s := newServer(e.opts)
+	result, _, err := s.sync(r.Context(), e.client, sandbox{config: e.ws.ws.Config}, scopeOf(testCluster, p), p, target, offsetsOf(p))
+	if err != nil {
+		verbs.WriteError(w, r, call, syncError(err))
+		return w
+	}
+	verbs.WriteResult(w, r, call, syncAnswer{Target: target, Result: result})
+	return w
 }

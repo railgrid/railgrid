@@ -674,7 +674,7 @@ METERING_DIR ?= ../contrib-metering
 METERING_BIN := $(abspath $(BINDIR))/metering
 METERING_ENV = METERING_BIN=$(METERING_BIN) KCP_DATA_DIR=$(KCP_DATA_DIR)
 
-.PHONY: build-metering metering-dev-config metering-dev-init run-metering
+.PHONY: build-metering metering-dev-config metering-dev-init run-metering metering-dev-stripe-listen
 build-metering: ## Build contrib-metering from its own checkout (METERING_DIR)
 	@test -f "$(METERING_DIR)/cmd/metering/main.go" || { echo "no contrib-metering checkout at $(METERING_DIR): set METERING_DIR"; exit 1; }
 	@mkdir -p $(BINDIR)
@@ -692,6 +692,9 @@ metering-dev-init: build-metering ## Dev loop: metering's workspace, its API, th
 
 run-metering: build-metering ## Run metering's controller, webhook and audit sink with the kubeconfig metering-dev-init wrote; its API is on localhost:8104
 	$(METERING_ENV) hack/dev/metering.sh run
+
+metering-dev-stripe-listen: ## Dev loop: forward the Stripe sandbox's events to the hub's webhook relay (needs the Stripe CLI and METERING_STRIPE_API_KEY; docs/billing.md)
+	KCP_DATA_DIR=$(KCP_DATA_DIR) hack/dev/metering.sh stripe-listen
 
 # --- The apps add-on (App Studio) ---
 #

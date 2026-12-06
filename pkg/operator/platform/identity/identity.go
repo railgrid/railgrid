@@ -186,7 +186,7 @@ func New(deps platform.Dependencies) platform.SubReconciler {
 // watches cover the Deployment, the Service and every Secret. The
 // ServiceAccount, Role and RoleBinding get no watch of their own: they are
 // applied on every pass, so one that was deleted is back with the next event
-// of anything that is watched.
+// of anything that is watched, or with the Platform controller's resync.
 func (r *reconciler) Setup(mgr ctrl.Manager, b *builder.Builder) error {
 	if route, _ := resources.GatewayKindsServed(mgr.GetRESTMapper()); route {
 		obj := &unstructured.Unstructured{}

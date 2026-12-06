@@ -207,15 +207,8 @@ func binarySource(ft *fileTools, rb *readBeforeWrite, uploads *turnAttachments) 
 		Attachment: attachment,
 		Put: func(ctx context.Context, opts workspace.PutOptions) (workspace.MutationResult, error) {
 			ctx = ft.ctx(ctx)
-			result, err := ft.files.PutFile(ctx, ft.scope, opts)
-			if err != nil || !result.Changed {
-				return result, err
-			}
-			if _, err := ft.files.AddUncommittedPaths(ctx, ft.scope, changedPaths(result)); err != nil {
-				return result, fmt.Errorf("%s was written, but recording it for the next commit failed: %w", result.Path, err)
-			}
-			ft.changed(ctx)
-			return result, nil
+			// The write marks the path uncommitted with its revision.
+			return ft.files.PutFile(ctx, ft.scope, opts)
 		},
 		ConfirmRead: func(ctx context.Context, path, expectedVersion string) (string, error) {
 			raw, _ := json.Marshal(map[string]string{"path": path})

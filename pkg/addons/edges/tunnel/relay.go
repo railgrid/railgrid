@@ -200,6 +200,8 @@ func (c *ConnManager) relayHandler() http.HandlerFunc {
 			http.Error(w, "tunnel dial failed: "+err.Error(), http.StatusBadGateway)
 			return
 		}
+		// Closed with the tunnel, like a stream opened on this replica.
+		down = c.streams.track(key, down)
 		hj, ok := w.(http.Hijacker)
 		if !ok {
 			_ = down.Close()

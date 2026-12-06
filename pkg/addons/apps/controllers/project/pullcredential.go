@@ -67,7 +67,8 @@ type pullCredentialResult struct {
 // ensurePullCredential gets a binding's pull credential onto its Instance.
 //
 // The binding's imagePullSecretRef names the add-on's own Secret, written at
-// promotion. infrastructure cannot read it, so its contents are handed to
+// promotion (where the caller's promote was authorized) and owned by the
+// Project; it is renewed here from its own record. infrastructure cannot read it, so its contents are handed to
 // infrastructure's image-pull-credential verb, which stores its own copy and
 // returns the name the Instance's spec.imagePullSecretRef carries. The
 // credential is minted again before it expires.
@@ -83,11 +84,19 @@ func ensurePullCredential(ctx context.Context, ws Workspace, p *appsv1alpha1.Pro
 	source := &unstructured.Unstructured{}
 	source.SetGroupVersionKind(secretGVK)
 	key := types.NamespacedName{Namespace: pullcredential.Namespace, Name: strings.TrimSpace(ref.Name)}
+	// Only the Secret promotion names for this Instance, and owned by this
+	// Project incarnation, is read, handed over and renewed.
+	if key.Name != pullcredential.SourceSecretName(inst.GetName()) {
+		return pullCredentialResult{problem: fmt.Sprintf("the pull credential must be Secret %s; promote again", pullcredential.SourceSecretName(inst.GetName()))}
+	}
 	if err := ws.GetClient().Get(ctx, key, source); err != nil {
 		if apierrors.IsNotFound(err) {
 			return pullCredentialResult{problem: fmt.Sprintf("there is no pull credential in Secret %s; promote again to renew it", key.Name)}
 		}
 		return pullCredentialResult{problem: "reading the pull credential: " + err.Error(), retry: true}
+	}
+	if !pullcredential.OwnedBy(source, p.UID) {
+		return pullCredentialResult{problem: fmt.Sprintf("Secret %s is not this project's pull credential; promote again", key.Name)}
 	}
 
 	expiresAt, expires := pullcredential.ExpiresAt(source)

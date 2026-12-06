@@ -18,12 +18,12 @@ package extensions
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"sort"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
@@ -76,14 +76,30 @@ func TestWhoMayAskForAnAddon(t *testing.T) {
 			}
 			_, err := e.mgr.requests().Create(as(tc.who, "o1"), asking("Widgets"), nil, nil)
 			wantCode(t, err, tc.code)
-			if tc.code != 0 && len(e.kcp.requests["o1"]) != 0 {
-				t.Fatalf("a refused request was stored: %v", e.kcp.requests["o1"])
+			if stored := storedWorkspaces(t, e); tc.code != 0 && len(stored) != 0 {
+				t.Fatalf("a refused request was stored: %v", stored)
 			}
 		})
 	}
 }
 
-func TestRequestProvisionsAnAddonWorkspace(t *testing.T) {
+// storedWorkspaces names the stored Workspaces.
+func storedWorkspaces(t *testing.T, e *env) []string {
+	t.Helper()
+	list, err := e.kcp.client.TenantsV1alpha1().Workspaces().List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, ws := range list.Items {
+		out = append(out, ws.Name)
+	}
+	return out
+}
+
+// A Request is the add-on workspace's stored Workspace: asking for one
+// writes that, and only that; the hub provisions it.
+func TestRequestStoresAnAddonWorkspace(t *testing.T) {
 	e := newEnv(t)
 	people(e)
 	requests := e.mgr.requests()
@@ -100,15 +116,18 @@ func TestRequestProvisionsAnAddonWorkspace(t *testing.T) {
 	if role := got.Annotations[tenancyv1alpha1.CallerRoleAnnotation]; role != admin {
 		t.Fatalf("the requester is served as %q, want admin", role)
 	}
-	if !e.kcp.workspaces["o1"][got.Name] {
-		t.Fatal("no add-on workspace was provisioned")
+	stored, err := e.kcp.client.TenantsV1alpha1().Workspaces().Get(context.Background(), got.Name, metav1.GetOptions{})
+	wantCode(t, err, 0)
+	if stored.Spec.Type != tenancyv1alpha1.WorkspaceTypeAddon || stored.Spec.Organization != "o1" || stored.Spec.Creator != "lead" ||
+		stored.Spec.DisplayName != "Widgets" || stored.Labels[tenancyv1alpha1.MembershipOrganizationLabel] != "o1" || len(stored.OwnerReferences) != 1 {
+		t.Fatalf("stored: %+v", stored)
 	}
-	addon := e.kcp.addons["o1/"+got.Name]
-	if addon == nil || addon.Spec.DisplayName != "Widgets" || addon.Spec.Export != nil {
-		t.Fatalf("the Addon is %+v, want a draft named after the request", addon)
+	if len(e.kcp.workspaces["o1"]) != 1 || e.kcp.addons["o1/"+got.Name] != nil {
+		t.Fatal("the request provisioned kcp itself; that is the controller's")
 	}
 
 	// Its author and the organization's admins see it; nobody else does.
+	e.kcp.join("lead", "o1", got.Name, admin)
 	for who, want := range map[string]int{"lead": 1, "owner": 1, "dev": 0} {
 		list, err := requests.List(as(who, "o1"), nil)
 		wantCode(t, err, 0)
@@ -122,28 +141,56 @@ func TestRequestProvisionsAnAddonWorkspace(t *testing.T) {
 	wantCode(t, err, http.StatusForbidden)
 	_, err = requests.List(as("owner", "o1:team"), nil)
 	wantCode(t, err, http.StatusBadRequest)
+	// A team workspace is no request.
+	_, err = requests.Get(as("owner", "o1"), "team", nil)
+	wantCode(t, err, http.StatusNotFound)
 }
 
+// A refused request says why and is not kept: its creator is no member of
+// its workspace yet, and could neither see nor delete it.
 func TestFailedRequestSaysWhy(t *testing.T) {
 	e := newEnv(t)
 	people(e)
-	e.kcp.provisionErr = errors.New("kcp is having a day")
+	e.kcp.refusal = "kcp is having a day"
 
-	_, err := e.mgr.requests().Create(as("owner", "o1"), asking("Widgets"), nil, nil)
+	_, err := e.mgr.requests().Create(as("lead", "o1"), asking("Widgets"), nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "having a day") {
 		t.Fatalf("got %v, want the provisioning error", err)
 	}
-	list, err := e.mgr.requests().List(as("owner", "o1"), nil)
+	if stored := storedWorkspaces(t, e); len(stored) != 0 {
+		t.Fatalf("the refused request was kept: %v", stored)
+	}
+
+	// The plan's limit is answered as such.
+	e.kcp.refusal = `admission webhook "enforce.metering.railgrid.ai" denied the request: metering: workspaces limit exceeded for account o1 (limit 3)`
+	_, err = e.mgr.requests().Create(as("owner", "o1"), asking("Widgets"), nil, nil)
+	wantCode(t, err, http.StatusConflict)
+}
+
+// With a request ID a retried request finds the one the first attempt
+// stored, never a second add-on workspace.
+func TestRequestRetry(t *testing.T) {
+	e := newEnv(t)
+	people(e)
+	id := uuid.Must(uuid.NewV7()).String()
+	in := func(displayName string) *extensionsv1alpha1.Request {
+		r := asking(displayName)
+		r.Annotations = map[string]string{tenancyv1alpha1.RequestIDAnnotation: id}
+		return r
+	}
+	first, err := e.mgr.requests().Create(as("lead", "o1"), in("Widgets"), nil, nil)
 	wantCode(t, err, 0)
-	items := list.(*extensionsv1alpha1.RequestList).Items
-	if len(items) != 1 || items[0].Status.Phase != extensionsv1alpha1.RequestPhaseFailed || !strings.Contains(items[0].Status.Message, "having a day") {
-		t.Fatalf("the failed request is served as %+v, want one Failed request saying why", items)
+	again, err := e.mgr.requests().Create(as("lead", "o1"), in("Widgets"), nil, nil)
+	wantCode(t, err, 0)
+	name := first.(*extensionsv1alpha1.Request).Name
+	if again.(*extensionsv1alpha1.Request).Name != name || !kcp.IsAddonWorkspace(name) {
+		t.Fatalf("names %q and %q", name, again.(*extensionsv1alpha1.Request).Name)
 	}
-	// It is deleted like any other.
-	wantCode(t, remove(as("owner", "o1"), e.mgr.requests(), items[0].Name), 0)
-	if len(e.kcp.requests["o1"]) != 0 {
-		t.Fatal("the failed request is still stored")
+	if stored := storedWorkspaces(t, e); len(stored) != 1 {
+		t.Fatalf("stored: %v", stored)
 	}
+	_, err = e.mgr.requests().Create(as("lead", "o1"), in("Gadgets"), nil, nil)
+	wantCode(t, err, http.StatusConflict)
 }
 
 func TestDeleteRequest(t *testing.T) {
@@ -158,20 +205,14 @@ func TestDeleteRequest(t *testing.T) {
 	// An add-on in use stays until its users let go of it.
 	_ = e.kcp.EnsureAddonBinding(context.Background(), "o1", "team", name, "widgets")
 	wantCode(t, remove(as("lead", "o1"), requests, name), http.StatusConflict)
-	if !e.kcp.workspaces["o1"][name] {
+	if len(storedWorkspaces(t, e)) != 1 {
 		t.Fatal("a refused delete removed the add-on workspace")
 	}
 
 	_ = e.kcp.DeleteAddonBinding(context.Background(), "o1", "team", name)
 	wantCode(t, remove(as("owner", "o1"), requests, name), 0)
-	if e.kcp.workspaces["o1"][name] || len(e.kcp.requests["o1"]) != 0 {
-		t.Fatalf("after the delete: workspace=%v requests=%v, want both gone", e.kcp.workspaces["o1"][name], e.kcp.requests["o1"])
-	}
-	idx, _ := e.kcp.client.TenantsV1alpha1().UserMembershipIndices().Get(context.Background(), "lead", metav1.GetOptions{})
-	for _, row := range idx.Spec.Entries {
-		if row.WorkspaceUUID == name {
-			t.Fatal("the author still holds a membership of the deleted add-on workspace")
-		}
+	if stored := storedWorkspaces(t, e); len(stored) != 0 {
+		t.Fatalf("after the delete: %v, want it gone", stored)
 	}
 	wantCode(t, remove(as("owner", "o1"), requests, name), http.StatusNotFound)
 }

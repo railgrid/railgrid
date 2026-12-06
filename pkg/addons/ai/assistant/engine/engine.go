@@ -296,6 +296,71 @@ func (e *Engine) DiscardSession(ctx context.Context, scope assistant.Scope, view
 	return e.cfg.Store.DeleteSession(ctx, scope, id)
 }
 
+// ErrTurnStopping is a purge that found a turn still running somewhere: it
+// was asked to stop, and the purge is to be tried again once it has.
+var ErrTurnStopping = errors.New("a turn of the session is stopping")
+
+// PurgeSession deletes a session whatever its state, as the system: what the
+// finalizer of the object the session belongs to calls. An active turn is
+// interrupted first; one that stops at once is finished and the session
+// deleted, one another engine runs is asked to stop and the call fails with
+// ErrTurnStopping, so the caller retries (with backoff) once it has. The
+// session's attachments lose it and are collected by the attachments'
+// sweep (attachments.Service.SweepOnce). A session that is gone is not an
+// error, so a finalizer that runs again is idempotent.
+func (e *Engine) PurgeSession(ctx context.Context, scope assistant.Scope, id string) error {
+	if _, err := e.cfg.Store.GetSession(ctx, scope, assistant.Viewer{System: true}, id); errors.Is(err, store.ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	active, err := e.cfg.Store.ActiveTurn(ctx, scope.Cluster, id)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+	case err != nil:
+		return err
+	default:
+		turn, err := e.interrupt(ctx, scope, id, active.ID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("stopping turn %s of session %s: %w", active.ID, id, err)
+		}
+		if err == nil && turn.Status.Active() {
+			return fmt.Errorf("turn %s of session %s: %w", active.ID, id, ErrTurnStopping)
+		}
+	}
+	if err := e.cfg.Store.DeleteSession(ctx, scope, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	return nil
+}
+
+// PurgeOwner is PurgeSession for every session of the scope, archived or
+// not: what an owner object's finalizer calls before it lets the object
+// go. Every session it can delete is deleted, then ErrTurnStopping (or the
+// first other error) says to call it again.
+func (e *Engine) PurgeOwner(ctx context.Context, scope assistant.Scope) error {
+	var errs []error
+	for _, archived := range []bool{false, true} {
+		cont := ""
+		for {
+			page, err := e.cfg.Store.ListSessions(ctx, scope, assistant.Viewer{System: true}, store.ListSessionsOptions{Archived: archived, Limit: store.MaxLimit, Continue: cont})
+			if err != nil {
+				return fmt.Errorf("listing the sessions of %s %s: %w", scope.OwnerKind, scope.Owner, err)
+			}
+			for _, s := range page.Sessions {
+				if err := e.PurgeSession(ctx, scope, s.ID); err != nil {
+					errs = append(errs, err)
+				}
+			}
+			if page.Continue == "" {
+				break
+			}
+			cont = page.Continue
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // Items pages the transcript of a session viewer can see.
 func (e *Engine) Items(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, id string, opts store.ListOptions) ([]assistant.Item, error) {
 	if _, err := e.cfg.Store.GetSession(ctx, scope, viewer, id); err != nil {
@@ -484,6 +549,11 @@ func (e *Engine) Interrupt(ctx context.Context, scope assistant.Scope, viewer as
 	if _, err := e.actable(ctx, scope, viewer, sessionID); err != nil {
 		return assistant.Turn{}, err
 	}
+	return e.interrupt(ctx, scope, sessionID, turnID)
+}
+
+// interrupt is Interrupt once the viewer may act in the session.
+func (e *Engine) interrupt(ctx context.Context, scope assistant.Scope, sessionID, turnID string) (assistant.Turn, error) {
 	if turnID == "" {
 		active, err := e.cfg.Store.ActiveTurn(ctx, scope.Cluster, sessionID)
 		if errors.Is(err, store.ErrNotFound) {

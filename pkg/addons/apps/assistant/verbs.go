@@ -38,12 +38,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/klog/v2"
 
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
@@ -178,10 +180,11 @@ func readInput(w http.ResponseWriter, r *http.Request) (map[string]any, *verbs.E
 	return body.Input, nil
 }
 
-// createSession is create-session: the Session object first, under the
-// session's id, then the engine's session; one that the engine refuses
-// takes its object with it. A session is private, and runs on the adk
-// runtime: a request for anything else is refused.
+// createSession is create-session: the Session object is the one write, its
+// intent (who, the title, the settings, the Model) in it; the Session
+// reconciler creates the engine's session from it (controllers/session), and
+// the answer is that session once it is there. A session is private, and
+// runs on the adk runtime: a request for anything else is refused.
 func (a *Assistant) createSession(w http.ResponseWriter, r *http.Request, call verbs.Call) {
 	in, verr := readInput(w, r)
 	if verr != nil {
@@ -196,13 +199,20 @@ func (a *Assistant) createSession(w http.ResponseWriter, r *http.Request, call v
 		verbs.WriteError(w, r, call, verbs.BadRequest("an App Studio session chooses no runtime"))
 		return
 	}
-	if settings, ok := in["settings"].(map[string]any); ok {
-		if mode, ok := settings["approvalMode"].(string); ok {
+	var settings json.RawMessage
+	if raw, ok := in["settings"]; ok && raw != nil {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			verbs.WriteError(w, r, call, verbs.BadRequest("settings must be an object"))
+			return
+		}
+		if mode, ok := m["approvalMode"].(string); ok {
 			if _, err := parseApprovalMode(mode); err != nil {
 				verbs.WriteError(w, r, call, verbs.BadRequest("%v", err))
 				return
 			}
 		}
+		settings, _ = json.Marshal(m)
 	}
 	id, _ := in["id"].(string)
 	if id == "" {
@@ -211,9 +221,6 @@ func (a *Assistant) createSession(w http.ResponseWriter, r *http.Request, call v
 		verbs.WriteError(w, r, call, verbs.BadRequest("%v", err))
 		return
 	}
-	in["id"] = id
-	delete(in, "visibility")
-	delete(in, "runtime")
 	p, err := call.Project(r.Context())
 	if err != nil {
 		verbs.WriteError(w, r, call, err)
@@ -225,7 +232,7 @@ func (a *Assistant) createSession(w http.ResponseWriter, r *http.Request, call v
 	}
 	title, _ := in["title"].(string)
 	model, _ := in["model"].(string)
-	if err := createSessionObject(r.Context(), call.Workspace.Client, p, id, call.Caller.GetName(), title, model); err != nil {
+	if err := createSessionObject(r.Context(), call.Workspace.Client, p, id, call.Caller.GetName(), title, model, settings); err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			verbs.WriteError(w, r, call, verbs.Errorf(http.StatusConflict, "Conflict", "session %q exists", id))
 			return
@@ -233,12 +240,23 @@ func (a *Assistant) createSession(w http.ResponseWriter, r *http.Request, call v
 		verbs.WriteError(w, r, call, err)
 		return
 	}
-	body, _ := json.Marshal(map[string]any{"input": in})
-	rec := a.sharedCall(r, body)
-	if rec.status != http.StatusOK {
-		_ = deleteSessionObject(context.WithoutCancel(r.Context()), call.Workspace.Client, id)
+	if err := awaitConversation(r.Context(), call.Workspace, id); err != nil {
+		// Nobody is told of this session: it is deleted again (its
+		// finalizer purges whatever the reconciler made of it meanwhile),
+		// so a retry does not leave an empty one behind.
+		if derr := deleteSessionObject(context.WithoutCancel(r.Context()), call.Workspace.Client, id); derr != nil {
+			klog.FromContext(r.Context()).Error(derr, "Deleting a session that was not ready in time", "session", id)
+		}
+		verbs.WriteError(w, r, call, verbs.Errorf(http.StatusServiceUnavailable, "ServiceUnavailable", "the session could not be started in time; try again"))
+		return
 	}
-	rec.replay(w)
+	viewer := assistant.Viewer{User: call.Caller.GetName(), Groups: call.Caller.GetGroups()}
+	created, err := a.engine.Session(r.Context(), scopeOf(call.Cluster, p), viewer, id)
+	if err != nil {
+		verbs.WriteError(w, r, call, engineError(err))
+		return
+	}
+	verbs.WriteResult(w, r, call, created)
 }
 
 // sessionIDOf is the sessionID of a shared verb's input.
@@ -276,23 +294,53 @@ func (a *Assistant) editSessionShared(w http.ResponseWriter, r *http.Request, ca
 	rec.replay(w)
 }
 
-// discardSessionShared is discard-session, which takes the Session object
-// with it.
+// discardSessionShared is discard-session: a session the caller may act in
+// and that has no turn in flight has its Session deleted, whose finalizer
+// purges the conversation (controllers/session).
 func (a *Assistant) discardSessionShared(w http.ResponseWriter, r *http.Request, call verbs.Call) {
 	in, verr := readInput(w, r)
 	if verr != nil {
 		verbs.WriteError(w, r, call, verr)
 		return
 	}
-	body, _ := json.Marshal(map[string]any{"input": in})
-	rec := a.sharedCall(r, body)
-	if rec.status == http.StatusOK {
-		if err := deleteSessionObject(r.Context(), call.Workspace.Client, sessionIDOf(in)); err != nil {
-			verbs.WriteError(w, r, call, err)
-			return
-		}
+	id := sessionIDOf(in)
+	if id == "" {
+		verbs.WriteError(w, r, call, verbs.BadRequest("sessionID is required"))
+		return
 	}
-	rec.replay(w)
+	p, err := call.Project(r.Context())
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	viewer := assistant.Viewer{User: call.Caller.GetName(), Groups: call.Caller.GetGroups()}
+	if err := a.discardable(r.Context(), scopeOf(call.Cluster, p), viewer, id); err != nil {
+		verbs.WriteError(w, r, call, engineError(err))
+		return
+	}
+	if err := deleteSessionObject(r.Context(), call.Workspace.Client, id); err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	verbs.WriteResult(w, r, call, map[string]any{"discarded": true})
+}
+
+// discardable is nil for a session viewer may act in that has no turn in
+// flight: what the engine's discard checks, before the Session is deleted.
+func (a *Assistant) discardable(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, id string) error {
+	session, err := a.engine.Session(ctx, scope, viewer, id)
+	if err != nil {
+		return err
+	}
+	if !viewer.System && viewer.User != session.CreatedBy {
+		return assistantengine.ErrForbidden
+	}
+	if _, err := a.opts.Store.ActiveTurn(ctx, scope.Cluster, id); err == nil {
+		return fmt.Errorf("session %s: %w", id, assistantstore.ErrTurnActive)
+	} else if !errors.Is(err, assistantstore.ErrNotFound) {
+		return err
+	}
+	return nil
 }
 
 // The aliases on sessions.
@@ -731,9 +779,10 @@ func (a *Assistant) edit(w http.ResponseWriter, r *http.Request, call verbs.Call
 
 func (a *Assistant) discard(w http.ResponseWriter, r *http.Request, call verbs.Call) {
 	post(a, w, r, call, func(ctx context.Context, s session, _ struct{}) (any, error) {
-		if err := a.engine.DiscardSession(ctx, s.scope, s.viewer, s.id); err != nil {
+		if err := a.discardable(ctx, s.scope, s.viewer, s.id); err != nil {
 			return nil, err
 		}
+		// The Session's finalizer purges the conversation.
 		if err := deleteSessionObject(ctx, s.call.Workspace.Client, s.id); err != nil {
 			return nil, err
 		}

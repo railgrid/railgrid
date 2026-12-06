@@ -277,7 +277,7 @@ func registerDevTools(srv *mcp.Server, deps Deps, ident identity) {
 		if maxBytes > devLogMaxBytes {
 			maxBytes = devLogMaxBytes
 		}
-		body, status, err := callDataPlane(ctx, deps.Verbs, ident, http.MethodGet, target.resource, in.Instance, component, "log", nil, nil)
+		body, status, err := callVerb(ctx, deps.Verbs, ident, http.MethodGet, target.resource, in.Instance, component, "log", nil, nil)
 		if err != nil {
 			return nil, devLogsOutput{}, err
 		}
@@ -309,7 +309,7 @@ func registerDevTools(srv *mcp.Server, deps Deps, ident identity) {
 		if err != nil {
 			return nil, devRestartOutput{}, err
 		}
-		body, status, err := callDataPlane(ctx, deps.Verbs, ident, http.MethodPost, target.resource, in.Instance, component, "restart", []byte(`{}`), nil)
+		body, status, err := callVerb(ctx, deps.Verbs, ident, http.MethodPost, target.resource, in.Instance, component, "restart", []byte(`{}`), nil)
 		if err != nil {
 			return nil, devRestartOutput{}, err
 		}
@@ -403,7 +403,7 @@ func pushDevSync(ctx context.Context, verbs VerbCaller, ident identity, target d
 		if err != nil {
 			return nil, fmt.Errorf("encode %s sync payload: %w", component, err)
 		}
-		body, status, err := callDataPlane(ctx, verbs, ident, http.MethodPost, target.resource, instance, component, "sync", payload, nil)
+		body, status, err := callVerb(ctx, verbs, ident, http.MethodPost, target.resource, instance, component, "sync", payload, nil)
 		if err != nil {
 			return nil, fmt.Errorf("component %s: %w", component, err)
 		}
@@ -529,7 +529,7 @@ func devComponentSupportsBase64(ctx context.Context, verbs VerbCaller, ident ide
 // readDevAgentStatus reads the component's dev-agent status through the
 // "process" data-plane verb; reason explains a false.
 func readDevAgentStatus(ctx context.Context, verbs VerbCaller, ident identity, resource, instance, component string) (devAgentStatus, string, bool) {
-	body, status, err := callDataPlane(ctx, verbs, ident, http.MethodGet, resource, instance, component, "process", nil, nil)
+	body, status, err := callVerb(ctx, verbs, ident, http.MethodGet, resource, instance, component, "process", nil, nil)
 	if err != nil {
 		return devAgentStatus{}, "status unavailable: " + err.Error(), false
 	}
@@ -575,7 +575,7 @@ func runDevExec(ctx context.Context, verbs VerbCaller, ident identity, resource,
 	if key := strings.TrimSpace(in.IdempotencyKey); key != "" {
 		headers = http.Header{"Idempotency-Key": []string{key}}
 	}
-	body, status, err := callDataPlane(ctx, verbs, ident, http.MethodPost, resource, instance, component, "exec", payload, headers)
+	body, status, err := callVerb(ctx, verbs, ident, http.MethodPost, resource, instance, component, "exec", payload, headers)
 	if err != nil {
 		return devExecOutput{}, err
 	}
@@ -595,7 +595,7 @@ func runDevExec(ctx context.Context, verbs VerbCaller, ident identity, resource,
 	return out, nil
 }
 
-// callDataPlane invokes one data-plane verb on an instance the one way a verb
+// callVerb invokes one data-plane verb on an instance the one way a verb
 // is reached: as a kcp custom subresource on the hub front door
 // (/clusters/{id}/apis/infrastructure.railgrid.ai/v1alpha1/{resource}/{name}/{verb}?component=…),
 // as the caller, with the bearer the hub's MCP aggregate forwarded. kcp
@@ -607,7 +607,7 @@ func runDevExec(ctx context.Context, verbs VerbCaller, ident identity, resource,
 //
 // The response body is read whole and bounded: every dev verb answers with a
 // small JSON object or a log buffer the caller trims further.
-func callDataPlane(ctx context.Context, verbs VerbCaller, ident identity, method, resource, name, component, verb string, payload []byte, extra http.Header) ([]byte, int, error) {
+func callVerb(ctx context.Context, verbs VerbCaller, ident identity, method, resource, name, component, verb string, payload []byte, extra http.Header) ([]byte, int, error) {
 	if verbs == nil {
 		return nil, 0, fmt.Errorf("the development data plane is not available on this add-on")
 	}

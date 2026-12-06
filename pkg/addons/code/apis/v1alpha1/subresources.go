@@ -70,25 +70,6 @@ type McpRequest struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
-// AddCommentRequest is the payload of the "add-comment" custom subresource on repositories.
-//
-// +kubebuilder:object:root=true
-// +kubebuilder:storageversion
-// +kubebuilder:resource:path=add-comment,scope=Cluster
-type AddCommentRequest struct {
-	metav1.TypeMeta   `json:",inline"`
-	metav1.ObjectMeta `json:"metadata,omitempty"`
-
-	// Input is the request body's "input" member.
-	// +optional
-	// +kubebuilder:pruning:PreserveUnknownFields
-	Input runtime.RawExtension `json:"input,omitempty"`
-	// Result is the response's "result" member.
-	// +optional
-	// +kubebuilder:pruning:PreserveUnknownFields
-	Result runtime.RawExtension `json:"result,omitempty"`
-}
-
 // BranchHeadRequest is the payload of the "branch-head" custom subresource on repositories.
 //
 // +kubebuilder:object:root=true
@@ -381,25 +362,6 @@ type UpsertCommentRequest struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
-// ReplyToReviewRequest is the payload of the "reply-to-review" custom subresource on repositories.
-//
-// +kubebuilder:object:root=true
-// +kubebuilder:storageversion
-// +kubebuilder:resource:path=reply-to-review,scope=Cluster
-type ReplyToReviewRequest struct {
-	metav1.TypeMeta   `json:",inline"`
-	metav1.ObjectMeta `json:"metadata,omitempty"`
-
-	// Input is the request body's "input" member.
-	// +optional
-	// +kubebuilder:pruning:PreserveUnknownFields
-	Input runtime.RawExtension `json:"input,omitempty"`
-	// Result is the response's "result" member.
-	// +optional
-	// +kubebuilder:pruning:PreserveUnknownFields
-	Result runtime.RawExtension `json:"result,omitempty"`
-}
-
 // StageCommitBundleRequest is the payload of the "stage-commit-bundle" custom subresource on repositories.
 //
 // +kubebuilder:object:root=true
@@ -438,31 +400,11 @@ type StageSnapshotRequest struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
-// UpdatePullRequestRequest is the payload of the "update-pull-request" custom subresource on repositories.
-//
-// +kubebuilder:object:root=true
-// +kubebuilder:storageversion
-// +kubebuilder:resource:path=update-pull-request,scope=Cluster
-type UpdatePullRequestRequest struct {
-	metav1.TypeMeta   `json:",inline"`
-	metav1.ObjectMeta `json:"metadata,omitempty"`
-
-	// Input is the request body's "input" member.
-	// +optional
-	// +kubebuilder:pruning:PreserveUnknownFields
-	Input runtime.RawExtension `json:"input,omitempty"`
-	// Result is the response's "result" member.
-	// +optional
-	// +kubebuilder:pruning:PreserveUnknownFields
-	Result runtime.RawExtension `json:"result,omitempty"`
-}
-
 func init() {
 	SchemeBuilder.Register(func(scheme *runtime.Scheme) error {
 		scheme.AddKnownTypes(SchemeGroupVersion,
 			&UIRequest{},
 			&McpRequest{},
-			&AddCommentRequest{},
 			&BranchHeadRequest{},
 			&BranchesRequest{},
 			&CommentsRequest{},
@@ -476,10 +418,8 @@ func init() {
 			&PublishSnapshotRequest{},
 			&PullRequestRequest{},
 			&ReadyRequest{},
-			&ReplyToReviewRequest{},
 			&StageCommitBundleRequest{},
 			&StageSnapshotRequest{},
-			&UpdatePullRequestRequest{},
 			&SubmitReviewRequest{},
 			&UpsertCommentRequest{},
 		)

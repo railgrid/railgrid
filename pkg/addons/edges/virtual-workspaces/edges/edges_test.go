@@ -34,6 +34,7 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
@@ -71,8 +72,12 @@ func edgeObject(resource, _ string, name string) client.Object {
 	kind, _ := edgesv1alpha1.ConnectableFor(resource)
 	edge := kind.New()
 	edge.SetName(name)
+	edge.SetUID(testUID(name))
 	return edge
 }
+
+// testUID is the UID of the test edge called name.
+func testUID(name string) types.UID { return types.UID("uid-" + name) }
 
 // kcpToken is no token: verbRequest makes such a request one kcp forwarded,
 // over its client certificate.
@@ -216,7 +221,7 @@ func TestEdgesProxyHandlerRefusesAForeignCluster(t *testing.T) {
 func TestK8sVerbForwardsTheTailToTheAgent(t *testing.T) {
 	s := testServer(newFakeTenant(edgeObject(kubernetesClusterResource, "KubernetesCluster", "prod")))
 	dialer := &okDialer{}
-	s.conns.StoreDialer(tunnel.EdgeConnKey(kubernetesClusterResource, testCluster, "prod"), dialer)
+	s.conns.StoreDialer(tunnel.EdgeConnKey(kubernetesClusterResource, testCluster, "prod", testUID("prod")), dialer)
 
 	req := verbRequest(t, http.MethodGet, verbPath(kubernetesClusterResource, "prod", VerbK8s, "api/v1/namespaces/k8s/pods")+"?limit=5", testUser)
 	req.Header.Set("X-Remote-User", testUser)

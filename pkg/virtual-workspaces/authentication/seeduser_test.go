@@ -54,16 +54,6 @@ func newSeedTestHandler(t *testing.T, linkIssuers []string, users ...*tenancyv1a
 func newSeedTestHandlerWithFake(t *testing.T, linkIssuers []string, users ...*tenancyv1alpha1.User) (*Handler, tenancyclient.TenantsV1alpha1Interface, *tenancyfake.Clientset) {
 	t.Helper()
 	dyn := tenancyfake.NewSimpleClientset()
-	// The object tracker rejects nameless objects; emulate generateName.
-	created := 0
-	dyn.PrependReactor("create", "users", func(action clienttesting.Action) (bool, runtime.Object, error) {
-		obj := action.(clienttesting.CreateAction).GetObject().(*tenancyv1alpha1.User)
-		if obj.GetName() == "" {
-			created++
-			obj.SetName(fmt.Sprintf("%s%d", obj.GetGenerateName(), created))
-		}
-		return false, nil, nil
-	})
 	client := dyn.TenantsV1alpha1()
 	for _, u := range users {
 		if _, err := client.Users().Create(context.Background(), u, metav1.CreateOptions{}); err != nil {
@@ -454,5 +444,75 @@ func TestSeedUserFirstLoginLastsUntilAPortalLoginCompletes(t *testing.T) {
 	}
 	if _, firstLogin, err = h.seedUser(ctx, alice(testIssuer, githubSub, true)); err != nil || firstLogin {
 		t.Fatalf("after a completed portal login: firstLogin=%v err=%v", firstLogin, err)
+	}
+}
+
+// Two first sign-ins of one identity at once both miss the lookup; the second
+// create collides on the name derived from the identity and lands on the
+// first one's User instead of making another account.
+func TestSeedUserConcurrentFirstSignInsMakeOneUser(t *testing.T) {
+	h, client, dyn := newSeedTestHandlerWithFake(t, nil)
+	first, _, err := h.seedUser(context.Background(), alice(testIssuer, githubSub, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The second sign-in lists before the first one's create lands.
+	dyn.PrependReactor("list", "users", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, &tenancyv1alpha1.UserList{}, nil
+	})
+	second, _, err := h.seedUser(context.Background(), alice(testIssuer, githubSub, true))
+	if err != nil {
+		t.Fatalf("the racing sign-in: %v", err)
+	}
+	if first != second {
+		t.Fatalf("two sign-ins of one identity got users %q and %q", first, second)
+	}
+	dyn.ReactionChain = dyn.ReactionChain[1:]
+	if n := userCount(t, client); n != 1 {
+		t.Fatalf("got %d users, want 1", n)
+	}
+}
+
+// An account whose deletion has not finished is not signed in to; the
+// identity starts a new one once it is gone.
+func TestSeedUserRefusesAnAccountBeingDeleted(t *testing.T) {
+	deleting := boundAlice()
+	now := metav1.Now()
+	deleting.DeletionTimestamp = &now
+	deleting.Finalizers = []string{tenancyv1alpha1.UserFinalizer}
+	h, _ := newSeedTestHandler(t, nil, deleting)
+	if _, _, err := h.seedUser(context.Background(), alice(testIssuer, githubSub, true)); err != errAccountBeingDeleted {
+		t.Fatalf("signing in to an account being deleted: got %v, want errAccountBeingDeleted", err)
+	}
+}
+
+// Two first sign-ins of an invited person: the first adopts the pending
+// account after the second looked the identity up and missed. The second
+// finds that account while looking for one to adopt, instead of making a
+// second account with the same identity.
+func TestSeedUserConcurrentFirstSignInsOfAnInviteeMakeOneUser(t *testing.T) {
+	subHash := identity.OIDCSubjectHash(testIssuer, githubSub)
+	adopted := &tenancyv1alpha1.User{
+		ObjectMeta: metav1.ObjectMeta{Name: invitedUserName, Labels: map[string]string{identity.LabelSubject: subHash}},
+		Spec:       tenancyv1alpha1.UserSpec{Email: aliceEmail, Name: "Alice", RBACIdentity: "railgrid:" + aliceEmail},
+	}
+	h, client, dyn := newSeedTestHandlerWithFake(t, nil, adopted)
+	// The lookup by identity ran before the first sign-in's adoption landed.
+	dyn.PrependReactor("list", "users", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		if action.(clienttesting.ListAction).GetListRestrictions().Labels.Empty() {
+			return false, nil, nil
+		}
+		return true, &tenancyv1alpha1.UserList{}, nil
+	})
+	got, _, err := h.seedUser(context.Background(), alice(testIssuer, githubSub, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != invitedUserName {
+		t.Fatalf("seedUser = %q, want the adopted invitee %q", got, invitedUserName)
+	}
+	dyn.ReactionChain = dyn.ReactionChain[1:]
+	if n := userCount(t, client); n != 1 {
+		t.Fatalf("got %d users, want 1", n)
 	}
 }

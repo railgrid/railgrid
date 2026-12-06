@@ -11,20 +11,28 @@ You may obtain a copy of the License at
 // Package repositorycheckout reconciles RepositoryCheckout requests by reading
 // a Repository's tree (text verbatim; binaries as base64 when requested)
 // through the git backend into a provider-owned source bundle — the
-// RepositoryCommit flow in reverse. The consumer (the checkout MCP tool) reads the bundle and deletes
-// it; contents never land in the CR.
+// RepositoryCommit flow in reverse. The consumer (the checkout verb or MCP
+// tool) reads the bundle; contents never land in the CR.
+//
+// A checkout is transient and this controller owns its end: it deletes a
+// settled checkout checkoutRetention after status.completedAt, and its
+// finalizer, added before the bundle is written, deletes the bundle.
 package repositorycheckout
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"reflect"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
@@ -40,6 +48,19 @@ type Reconciler struct {
 	Manager  mcmanager.Manager
 	Backends *backend.Registry
 	Bundles  commitbundle.Store
+	// Now is the clock; nil is time.Now.
+	Now func() time.Time
+}
+
+// checkoutRetention is how long a settled checkout, and its bundle, outlive
+// status.completedAt. Its consumer reads the result as soon as it settles.
+const checkoutRetention = 2 * time.Minute
+
+func (r *Reconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
 }
 
 // Checkout bounds, passed explicitly so every backend behaves consistently
@@ -104,8 +125,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		}
 		return ctrl.Result{}, err
 	}
-	if !checkout.DeletionTimestamp.IsZero() || isTerminal(checkout.Status.Phase) {
-		return ctrl.Result{}, nil
+	if !checkout.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, r.finalize(ctx, c, &checkout, string(req.ClusterName))
+	}
+	if isTerminal(checkout.Status.Phase) {
+		return r.expire(ctx, c, &checkout)
+	}
+	// The finalizer is persisted before a bundle can exist.
+	if controllerutil.AddFinalizer(&checkout, codev1alpha1.FinalizerRepositoryCheckout) {
+		if err := c.Update(ctx, &checkout); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	fail := func(message string) error { return r.fail(ctx, c, &checkout, message) }
 	if r.Bundles == nil {
@@ -163,7 +193,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	for _, f := range res.Files {
 		files = append(files, commitbundle.File{Path: f.Path, Content: f.Content, Encoding: f.Encoding})
 	}
-	bundle, err := r.Bundles.Put(ctx, bundleScope, files)
+	// The bundle's name is derived from this checkout's UID, so the
+	// finalizer can name it even if this pass dies before the status write;
+	// and it is this checkout's alone, not shared with an identical tree
+	// another checkout read.
+	bundle, err := r.Bundles.PutNamed(ctx, bundleScope, bundleName(&checkout), files)
 	if err != nil {
 		return ctrl.Result{}, fail(fmt.Sprintf("store checkout bundle: %v", err))
 	}
@@ -192,7 +226,39 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		return ctrl.Result{}, fmt.Errorf("update repositorycheckout %q status: %w", checkout.Name, err)
 	}
 	logger.V(3).Info("repository checkout succeeded", "repository", checkout.Spec.RepositoryRef, "commitSHA", res.CommitSHA, "files", len(bundle.Files))
+	return ctrl.Result{RequeueAfter: checkoutRetention}, nil
+}
+
+// expire deletes a settled checkout once its retention has passed, and
+// otherwise comes back when it will have.
+func (r *Reconciler) expire(ctx context.Context, c client.Client, checkout *codev1alpha1.RepositoryCheckout) (ctrl.Result, error) {
+	completed := checkout.CreationTimestamp.Time
+	if checkout.Status.CompletedAt != nil {
+		completed = checkout.Status.CompletedAt.Time
+	}
+	if left := completed.Add(checkoutRetention).Sub(r.now()); left > 0 {
+		return ctrl.Result{RequeueAfter: left}, nil
+	}
+	if err := c.Delete(ctx, checkout, client.Preconditions{UID: &checkout.UID}); err != nil && !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, fmt.Errorf("delete settled repositorycheckout %q: %w", checkout.Name, err)
+	}
 	return ctrl.Result{}, nil
+}
+
+// finalize deletes the checkout's bundle, then releases the finalizer.
+func (r *Reconciler) finalize(ctx context.Context, c client.Client, checkout *codev1alpha1.RepositoryCheckout, scope string) error {
+	if !controllerutil.ContainsFinalizer(checkout, codev1alpha1.FinalizerRepositoryCheckout) {
+		return nil
+	}
+	if r.Bundles == nil {
+		return fmt.Errorf("bundle store is unavailable to delete the bundle of repositorycheckout %q", checkout.Name)
+	}
+	// By the derived name, whether or not the status recorded it.
+	if err := r.Bundles.Delete(ctx, scope, bundleName(checkout), ""); err != nil {
+		return fmt.Errorf("delete the bundle of repositorycheckout %q: %w", checkout.Name, err)
+	}
+	controllerutil.RemoveFinalizer(checkout, codev1alpha1.FinalizerRepositoryCheckout)
+	return c.Update(ctx, checkout)
 }
 
 func (r *Reconciler) fail(ctx context.Context, c client.Client, checkout *codev1alpha1.RepositoryCheckout, message string) error {
@@ -224,6 +290,12 @@ func updateStatusIfChanged(ctx context.Context, c client.Client, checkout *codev
 		return fmt.Errorf("update repositorycheckout %q status: %w", checkout.Name, err)
 	}
 	return nil
+}
+
+// bundleName is the name of the checkout's bundle, derived from its UID.
+func bundleName(checkout *codev1alpha1.RepositoryCheckout) string {
+	sum := sha256.Sum256([]byte(checkout.UID))
+	return "checkout-" + hex.EncodeToString(sum[:16])
 }
 
 func isTerminal(phase codev1alpha1.RepositoryCheckoutPhase) bool {

@@ -90,7 +90,7 @@ func (f *checkoutFixture) checkoutsLeft(t *testing.T) int {
 // created AS THE PROVIDER (through the client the gate returned, not with
 // any caller credential), the controller's bundle comes back as files, and
 // both the CR and the bundle are reclaimed.
-func TestCheckoutVerbReturnsTreeAndReclaimsRequest(t *testing.T) {
+func TestCheckoutVerbReturnsTree(t *testing.T) {
 	f := newCheckoutFixture(t)
 	response, envelope := f.invoke(t, Checkout, map[string]any{"repositoryUID": "repo-uid", "ref": "main", "binaryEncoding": "base64"})
 	if response.Code != http.StatusOK || envelope.Error != nil {
@@ -126,8 +126,13 @@ func TestCheckoutVerbReturnsTreeAndReclaimsRequest(t *testing.T) {
 	if got := created.GetLabels()[api.LabelRepository]; got != "product" {
 		t.Fatalf("repository label = %q", got)
 	}
-	if n := f.checkoutsLeft(t); n != 0 {
-		t.Fatalf("%d RepositoryCheckouts left behind, want 0 (a checkout is transient)", n)
+	// The verb writes the request and nothing else: the request belongs to
+	// its Repository, and its controller deletes it once it has settled.
+	if refs := created.GetOwnerReferences(); len(refs) != 1 || refs[0].Kind != "Repository" || refs[0].UID != "repo-uid" {
+		t.Fatalf("ownerReferences = %+v, want the Repository", refs)
+	}
+	if n := f.checkoutsLeft(t); n != 1 {
+		t.Fatalf("%d RepositoryCheckouts, want the one request left to its controller", n)
 	}
 }
 
@@ -179,7 +184,7 @@ func TestCheckoutVerbRefusals(t *testing.T) {
 }
 
 // A checkout the controller settles as Failed carries the controller's Ready
-// message, the one detail the consumer can act on, and is still reclaimed.
+// message, the one detail the consumer can act on.
 func TestCheckoutVerbReportsControllerFailure(t *testing.T) {
 	f := newCheckoutFixture(t)
 	f.phase = string(api.RepositoryCheckoutPhaseFailed)
@@ -189,9 +194,6 @@ func TestCheckoutVerbReportsControllerFailure(t *testing.T) {
 	}
 	if !strings.Contains(envelope.Error.Message, "ref does not exist") {
 		t.Fatalf("error message = %q, want the controller's Ready message", envelope.Error.Message)
-	}
-	if n := f.checkoutsLeft(t); n != 0 {
-		t.Fatalf("%d RepositoryCheckouts left behind after a failure", n)
 	}
 }
 

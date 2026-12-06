@@ -22,9 +22,9 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -46,6 +46,47 @@ type restRuntime struct {
 	config        *rest.Config
 	client        kubernetes.Interface
 	dynamicClient dynamic.Interface
+	// activity rate-limits RecordActivity per runtime object.
+	activity activityLimiter
+}
+
+// activityInterval is how often one runtime object's activity marker is
+// written at most. The marker feeds idle timeouts measured in minutes, so a
+// verb burst (a status poll, a log tail, an exec poll loop) needs one write,
+// not one per request.
+const activityInterval = 30 * time.Second
+
+// activityLimiter remembers, per runtime object, when this replica last wrote
+// its activity marker. It only spares writes: the marker on the runtime object
+// is the record, and a restart or another replica merely writes it once more.
+type activityLimiter struct {
+	mu   sync.Mutex
+	last map[string]time.Time
+}
+
+// due reports whether key's marker should be written at now.
+func (l *activityLimiter) due(key string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	last, ok := l.last[key]
+	return !ok || now.Sub(last) >= activityInterval
+}
+
+// written records a successful write of key's marker at now, dropping
+// entries too old to suppress anything so the map stays bounded by the
+// objects touched within one interval.
+func (l *activityLimiter) written(key string, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.last == nil {
+		l.last = map[string]time.Time{}
+	}
+	for k, t := range l.last {
+		if now.Sub(t) >= activityInterval {
+			delete(l.last, k)
+		}
+	}
+	l.last[key] = now
 }
 
 // NewRuntime is the Runtime of the cluster config addresses.
@@ -81,38 +122,12 @@ func (r *restRuntime) ControlToken(ctx context.Context, namespace, name string) 
 	return token, nil
 }
 
-// PutSecret creates secret on the runtime cluster, or replaces the one of its
-// name in one write, which a mounted Secret volume shows in place.
-func (r *restRuntime) PutSecret(ctx context.Context, secret *corev1.Secret) error {
-	secrets := r.client.CoreV1().Secrets(secret.Namespace)
-	existing, err := secrets.Get(ctx, secret.Name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		_, err = secrets.Create(ctx, secret, metav1.CreateOptions{})
-		return err
-	}
-	if err != nil {
-		return err
-	}
-	secret.ResourceVersion = existing.ResourceVersion
-	_, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
-	return err
-}
-
-// DeleteSecret removes a Secret from the runtime cluster. One that is not
-// there is no error.
-func (r *restRuntime) DeleteSecret(ctx context.Context, namespace, name string) error {
-	err := r.client.CoreV1().Secrets(namespace).Delete(ctx, name, metav1.DeleteOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil
-	}
-	return err
-}
-
-// RecordActivity updates the runtime object's provider-owned marker. The
-// runtimeRef is copied into the tenant Instance status by the instance
-// controller, so this path remains addressable after a Template is retired.
-// The patch uses the runtime credential held by restRuntime; caller bearer
-// tokens never reach this cluster client.
+// RecordActivity updates the runtime object's provider-owned marker, at most
+// once per activityInterval per object. The runtimeRef is copied into the
+// tenant Instance status by the instance controller, so this path remains
+// addressable after a Template is retired. The patch uses the runtime
+// credential held by restRuntime; caller bearer tokens never reach this
+// cluster client.
 func (r *restRuntime) RecordActivity(ctx context.Context, instance *unstructured.Unstructured) error {
 	if r == nil || r.dynamicClient == nil {
 		return fmt.Errorf("runtime dynamic client is unavailable")
@@ -147,10 +162,15 @@ func (r *restRuntime) RecordActivity(ctx context.Context, instance *unstructured
 	if expected, _, _ := unstructured.NestedString(instance.Object, "status", "runtimeNamespace"); expected != "" && namespace != expected {
 		return fmt.Errorf("status.runtimeRef namespace %q does not match runtimeNamespace %q", namespace, expected)
 	}
+	now := time.Now()
+	key := gv.WithResource(resource).String() + "/" + namespace + "/" + name
+	if !r.activity.due(key, now) {
+		return nil
+	}
 	patch, err := json.Marshal(map[string]any{
 		"metadata": map[string]any{
 			"annotations": map[string]string{
-				infrav1alpha1.RailgridLastActivityAnnotation: time.Now().UTC().Format(time.RFC3339Nano),
+				infrav1alpha1.RailgridLastActivityAnnotation: now.UTC().Format(time.RFC3339Nano),
 			},
 		},
 	})
@@ -164,5 +184,6 @@ func (r *restRuntime) RecordActivity(ctx context.Context, instance *unstructured
 	if err := retry.OnError(retry.DefaultBackoff, apierrors.IsConflict, patchActivity); err != nil {
 		return fmt.Errorf("patch runtime activity marker %s/%s: %w", namespace, name, err)
 	}
+	r.activity.written(key, now)
 	return nil
 }

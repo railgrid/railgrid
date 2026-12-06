@@ -21,13 +21,16 @@ import (
 	"fmt"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/kcp-dev/virtual-workspace-framework/framework"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/authentication/user"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
+	clienttesting "k8s.io/client-go/testing"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
@@ -42,65 +45,25 @@ const (
 	member = tenancyv1alpha1.MembershipRoleMember
 )
 
-// fakeKCP is kcp as the resources see it: the Requests of each organization,
-// its workspaces, the Addon and APIExports of each add-on workspace, and the
-// add-ons each team workspace has bound. It is also the Workspaces the
-// tenancy virtual workspace provides.
+// fakeKCP is kcp as the resources see it: each organization's workspaces,
+// the Addon and APIExports of each add-on workspace, and the add-ons each
+// team workspace has bound.
 type fakeKCP struct {
 	t      *testing.T
 	client *railgridfake.Clientset
 
-	requests   map[string]map[string]*extensionsv1alpha1.Request // org → name
-	workspaces map[string]map[string]bool                        // org → workspace
-	addons     map[string]*extensionsv1alpha1.Addon              // org/addon
-	exports    map[string]map[string]bool                        // org/addon → export
-	bindings   map[string]map[string]string                      // org/workspace → addon → export
+	workspaces map[string]map[string]bool           // org → workspace
+	addons     map[string]*extensionsv1alpha1.Addon // org/addon
+	exports    map[string]map[string]bool           // org/addon → export
+	bindings   map[string]map[string]string         // org/workspace → addon → export
 
 	// core names the core add-ons. Their Addon and APIExports are kept under
 	// the organization "", being no organization's.
 	core []string
 
-	// provisionErr fails provisioning an add-on workspace.
-	provisionErr error
-}
-
-func (f *fakeKCP) CreateAddonRequest(_ context.Context, org string, request *extensionsv1alpha1.Request) (*extensionsv1alpha1.Request, error) {
-	if f.requests[org] == nil {
-		f.requests[org] = map[string]*extensionsv1alpha1.Request{}
-	}
-	stored := request.DeepCopy()
-	stored.UID, stored.ResourceVersion = types.UID("uid-"+request.Name), "1"
-	f.requests[org][request.Name] = stored
-	return stored.DeepCopy(), nil
-}
-
-func (f *fakeKCP) GetAddonRequest(_ context.Context, org, name string) (*extensionsv1alpha1.Request, error) {
-	if r := f.requests[org][name]; r != nil {
-		return r.DeepCopy(), nil
-	}
-	return nil, apierrors.NewNotFound(requestsResource, name)
-}
-
-func (f *fakeKCP) ListAddonRequests(_ context.Context, org string) ([]extensionsv1alpha1.Request, error) {
-	var out []extensionsv1alpha1.Request
-	for _, r := range f.requests[org] {
-		out = append(out, *r.DeepCopy())
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
-}
-
-func (f *fakeKCP) SetAddonRequestStatus(ctx context.Context, org, name string, status extensionsv1alpha1.RequestStatus) (*extensionsv1alpha1.Request, error) {
-	if _, err := f.GetAddonRequest(ctx, org, name); err != nil {
-		return nil, err
-	}
-	f.requests[org][name].Status = status
-	return f.requests[org][name].DeepCopy(), nil
-}
-
-func (f *fakeKCP) DeleteAddonRequest(_ context.Context, org, name string) error {
-	delete(f.requests[org], name)
-	return nil
+	// refusal is what the workspace controller records for a stored add-on
+	// Workspace kcp refuses; empty provisions it.
+	refusal string
 }
 
 func (f *fakeKCP) CoreAddons() []string { return f.core }
@@ -186,37 +149,6 @@ func (f *fakeKCP) GetChildWorkspace(_ context.Context, org, ws string) (*kcp.Chi
 	return &kcp.ChildWorkspace{Name: ws, Ready: true, ClusterName: "cluster-" + ws}, nil
 }
 
-func (f *fakeKCP) ProvisionWorkspace(_ context.Context, org *tenancyv1alpha1.Organization, creator, name, _ string) error {
-	if f.provisionErr != nil {
-		return f.provisionErr
-	}
-	f.workspace(org.Name, name)
-	f.join(creator, org.Name, name, admin)
-	return nil
-}
-
-func (f *fakeKCP) RemoveWorkspace(ctx context.Context, org, name string) error {
-	indices, err := f.client.TenantsV1alpha1().UserMembershipIndices().List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return err
-	}
-	for i := range indices.Items {
-		idx := &indices.Items[i]
-		kept := idx.Spec.Entries[:0]
-		for _, e := range idx.Spec.Entries {
-			if e.OrgUUID != org || e.WorkspaceUUID != name {
-				kept = append(kept, e)
-			}
-		}
-		idx.Spec.Entries = kept
-		if _, err := f.client.TenantsV1alpha1().UserMembershipIndices().Update(ctx, idx, metav1.UpdateOptions{}); err != nil {
-			return err
-		}
-	}
-	delete(f.workspaces[org], name)
-	return nil
-}
-
 // workspace creates a workspace of org.
 func (f *fakeKCP) workspace(org, name string) {
 	if f.workspaces[org] == nil {
@@ -273,13 +205,27 @@ func newEnv(t *testing.T) *env {
 	fake := &fakeKCP{
 		t:          t,
 		client:     client,
-		requests:   map[string]map[string]*extensionsv1alpha1.Request{},
 		workspaces: map[string]map[string]bool{},
 		addons:     map[string]*extensionsv1alpha1.Addon{},
 		exports:    map[string]map[string]bool{},
 		bindings:   map[string]map[string]string{},
 	}
-	return &env{t: t, mgr: NewManager(client.TenantsV1alpha1(), fake, fake), kcp: fake}
+	// The workspace controller, as far as the stored Workspace shows it.
+	client.PrependReactor("create", "workspaces", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		ws := action.(clienttesting.CreateAction).GetObject().(*tenancyv1alpha1.Workspace)
+		ws.UID, ws.ResourceVersion = types.UID("uid-"+ws.Name), "1"
+		if fake.refusal != "" {
+			ws.Status = tenancyv1alpha1.WorkspaceStatus{Phase: tenancyv1alpha1.WorkspacePhaseFailed, Message: fake.refusal}
+		} else {
+			ws.Status = tenancyv1alpha1.WorkspaceStatus{Phase: tenancyv1alpha1.WorkspacePhaseReady, ClusterName: "cluster-" + ws.Name}
+		}
+		return false, nil, nil
+	})
+	mgr := NewManager(client.TenantsV1alpha1(), fake)
+	// No controllers run here: a call waiting for them gives up at once and
+	// answers with what is stored.
+	mgr.awaitBudget = time.Millisecond
+	return &env{t: t, mgr: mgr, kcp: fake}
 }
 
 func identityOf(userName string) string { return "railgrid:" + userName + "@example.com" }
@@ -322,7 +268,12 @@ func (e *env) request(userName, org, displayName string) string {
 	if err != nil {
 		e.t.Fatalf("%s asking for add-on %q: %v", userName, displayName, err)
 	}
-	return obj.(*extensionsv1alpha1.Request).Name
+	name := obj.(*extensionsv1alpha1.Request).Name
+	// What the workspace controller and the projection make of it.
+	e.kcp.workspace(org, name)
+	_ = e.kcp.EnsureAddon(context.Background(), org, name, displayName)
+	e.kcp.join(userName, org, name, admin)
+	return name
 }
 
 // as is a request by userName at the given scope ("org" or "org:ws").

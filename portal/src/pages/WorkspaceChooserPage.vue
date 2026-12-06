@@ -10,6 +10,7 @@ import { organizationRow, organizationsURL } from '@/lib/tenancyApi'
 import { isWorkspaceUsable, useTenantStore, type OrgRow, type WorkspaceRow } from '@/stores/tenant'
 import { readOrganizationWorkspace } from '@/router/landingPreference'
 import { preferredWorkspace } from '@/router/workspaceEntry'
+import { requestIdV7 } from '@/lib/requestId'
 
 const tenant = useTenantStore()
 const auth = useAuthStore()
@@ -145,13 +146,19 @@ async function retry() {
   await nextTick()
   if (revision === generation && focused && !focused.isConnected && document.activeElement === document.body) heading.value?.focus()
 }
+// One attempt's retry key: kept while the same name is tried again, so a
+// retry after a lost answer finds the workspace the first try made.
+let attempt: { name: string; requestId: string } | undefined
 async function create() {
   if (!name.value.trim() || !canCreate.value || creating.value || loading.value || error.value || opening.value) return
   const revision = generation
   const target = orgID.value
   creating.value = true
   try {
-    const created = await tenant.createWorkspace(target, name.value.trim(), { selectCreated: false })
+    const trimmed = name.value.trim()
+    if (attempt?.name !== trimmed) attempt = { name: trimmed, requestId: requestIdV7() }
+    const created = await tenant.createWorkspace(target, trimmed, { selectCreated: false, requestId: attempt.requestId })
+    if (created) attempt = undefined
     if (revision !== generation) return
     if (!created) throw new Error('Unable to create the workspace. Try again.')
     createError.value = ''

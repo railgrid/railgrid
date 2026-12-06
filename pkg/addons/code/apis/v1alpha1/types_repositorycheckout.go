@@ -142,3 +142,9 @@ type RepositoryCheckoutStatus struct {
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
+
+// FinalizerRepositoryCheckout is added by the RepositoryCheckout controller
+// before it writes the checkout bundle, and removed once the bundle is
+// deleted. The controller deletes a terminal checkout a short while after
+// status.completedAt; the verb that asked for it has read the bundle by then.
+const FinalizerRepositoryCheckout = "repositorycheckouts.code.railgrid.ai/finalizer"

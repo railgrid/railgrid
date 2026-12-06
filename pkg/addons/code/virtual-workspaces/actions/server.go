@@ -82,11 +82,8 @@ var served = map[string]Limits{
 	"find-pull-request":   jsonAction(50),
 	"pull-request":        jsonAction(50),
 	"create-pull-request": jsonAction(50),
-	"update-pull-request": jsonAction(50),
 	"feedback":            jsonAction(2000),
 	"comments":            jsonAction(50),
-	"add-comment":         jsonAction(50),
-	"reply-to-review":     jsonAction(50),
 	"prepare-snapshot":    jsonAction(50),
 	"publish-snapshot":    jsonAction(50),
 	// commit takes the whole 1 MiB a verb takes inline: a small
@@ -174,6 +171,7 @@ var errorStatusFor = map[string]int{
 	"review_operation_conflict":    http.StatusConflict,
 	"operation_history_full":       http.StatusConflict,
 	"action_forbidden":             http.StatusForbidden,
+	"action_not_found":             http.StatusNotFound,
 	"identity_conflict":            http.StatusConflict,
 	"unsupported_provider":         http.StatusUnprocessableEntity,
 	"unsupported_action":           http.StatusUnprocessableEntity,
@@ -199,9 +197,12 @@ type Server struct {
 	Backends   *backend.Registry
 	// Bundles is this provider's own source-bundle store, which the commit
 	// verbs write into. A RepositoryCommit is only a pointer at it.
-	Bundles       commitbundle.Store
-	Credentials   tenant.CredentialResolver
-	Snapshots     snapshotstore.Store
+	Bundles     commitbundle.Store
+	Credentials tenant.CredentialResolver
+	Snapshots   snapshotstore.Store
+	// OperationWait bounds how long submit-review and upsert-comment wait for
+	// the PullRequest controller to settle their write; zero is the default.
+	OperationWait time.Duration
 	slots         chan struct{}
 	snapshotSlots chan struct{}
 }
@@ -217,17 +218,16 @@ func New(workspaces Workspaces, backends *backend.Registry) *Server {
 }
 
 type Input struct {
-	Repository      string               `json:"repository"`
-	RepositoryUID   string               `json:"repositoryUID"`
-	ConnectionUID   string               `json:"connectionUID"`
-	Branch          string               `json:"branch,omitempty"`
-	ExpectedHead    string               `json:"expectedHead,omitempty"`
-	Number          int                  `json:"number,omitempty"`
-	IdempotencyKey  string               `json:"idempotencyKey,omitempty"`
-	CommentKey      string               `json:"commentKey,omitempty"`
-	Comments        []backend.ReviewNote `json:"comments,omitempty"`
-	Page            int                  `json:"page,omitempty"`
-	ParentCommentID int64                `json:"parentCommentID,omitempty"`
+	Repository     string               `json:"repository"`
+	RepositoryUID  string               `json:"repositoryUID"`
+	ConnectionUID  string               `json:"connectionUID"`
+	Branch         string               `json:"branch,omitempty"`
+	ExpectedHead   string               `json:"expectedHead,omitempty"`
+	Number         int                  `json:"number,omitempty"`
+	IdempotencyKey string               `json:"idempotencyKey,omitempty"`
+	CommentKey     string               `json:"commentKey,omitempty"`
+	Comments       []backend.ReviewNote `json:"comments,omitempty"`
+	Page           int                  `json:"page,omitempty"`
 	backend.PullRequestInput
 	Snapshot  *backend.Snapshot `json:"snapshot,omitempty"`
 	BundleRef string            `json:"bundleRef,omitempty"`
@@ -437,16 +437,10 @@ func (s *Server) run(ctx context.Context, provider dynamic.Interface, identity u
 		output, err = collaboration.ReadPullRequest(ctx, conn, credential, repo, in.Number)
 	case "create-pull-request":
 		output, err = collaboration.CreatePullRequest(ctx, conn, credential, repo, in.PullRequestInput)
-	case "update-pull-request":
-		output, err = collaboration.UpdatePullRequest(ctx, conn, credential, repo, in.Number, in.PullRequestInput)
 	case "feedback":
 		output, err = collaboration.PullRequestFeedback(ctx, conn, credential, repo, in.Number, in.Commit)
 	case "comments":
 		output, err = collaboration.ListComments(ctx, conn, credential, repo, in.Number, in.Page)
-	case "add-comment":
-		output, err = collaboration.AddComment(ctx, conn, credential, repo, in.Number, in.Body)
-	case "reply-to-review":
-		output, err = collaboration.ReplyToReview(ctx, conn, credential, repo, in.Number, in.ParentCommentID, in.Body)
 	case "prepare-snapshot", "publish-snapshot":
 		publisher, ok := implementation.(backend.SnapshotPublisher)
 		if !ok || in.Snapshot != nil || in.BundleRef == "" {
@@ -506,7 +500,7 @@ func (s *Server) resolve(ctx context.Context, provider dynamic.Interface, visibl
 	if err != nil {
 		return nil, nil, backend.Credential{}, err
 	}
-	credential, err := s.Credentials.ResolveStored(ctx, binding.conn, binding.secretKey, binding.data, binding.store)
+	credential, err := s.Credentials.Resolve(ctx, binding.conn, binding.data)
 	if err != nil {
 		return nil, nil, backend.Credential{}, errors.New("repository action denied")
 	}
@@ -517,11 +511,9 @@ func (s *Server) resolve(ctx context.Context, provider dynamic.Interface, visibl
 // Secret's contents — everything an action needs to act on that repository as
 // the tenant, and nothing about where the Secret lives.
 type repositoryBinding struct {
-	conn      *api.Connection
-	repo      *api.Repository
-	secretKey string
-	data      map[string][]byte
-	store     tenant.SecretStore
+	conn *api.Connection
+	repo *api.Repository
+	data map[string][]byte
 }
 
 // pinRepositoryBinding is resolve() stopping one step short of a resolved
@@ -568,10 +560,9 @@ func (s *Server) pinRepositoryBinding(ctx context.Context, provider dynamic.Inte
 	if ns == "" {
 		ns = tenant.DefaultCredentialsNamespace()
 	}
-	store := &tenant.DynamicSecretStore{Client: provider, Namespace: ns, Name: conn.Spec.SecretRef.Name}
-	data, _, err := store.Load(ctx)
+	data, err := tenant.LoadSecretData(ctx, provider, ns, conn.Spec.SecretRef.Name)
 	if err != nil {
 		return fail()
 	}
-	return repositoryBinding{conn: &conn, repo: &repo, secretKey: tenant.CredentialSecretID(&conn, ns), data: data, store: store}, nil
+	return repositoryBinding{conn: &conn, repo: &repo, data: data}, nil
 }

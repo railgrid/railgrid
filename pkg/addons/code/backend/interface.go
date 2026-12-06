@@ -288,6 +288,10 @@ type GitBackend interface {
 	EnsureDeployKey(ctx context.Context, conn *codev1alpha1.Connection, cred Credential, repo *codev1alpha1.Repository, key *codev1alpha1.DeployKey, publicKey string) (DeployKeyResult, error)
 	// DeleteDeployKey removes the key identified by keyID. Idempotent.
 	DeleteDeployKey(ctx context.Context, conn *codev1alpha1.Connection, cred Credential, repo *codev1alpha1.Repository, keyID string) error
+	// FindDeployKey returns the id of the key registered on the repo with the
+	// given public key material, or "" when there is none. It recovers a key
+	// whose id was never recorded.
+	FindDeployKey(ctx context.Context, conn *codev1alpha1.Connection, cred Credential, repo *codev1alpha1.Repository, publicKey string) (string, error)
 
 	// EnsureCollaborator grants the user the requested permission. Idempotent.
 	EnsureCollaborator(ctx context.Context, conn *codev1alpha1.Connection, cred Credential, repo *codev1alpha1.Repository, collab *codev1alpha1.Collaborator) (CollaboratorResult, error)

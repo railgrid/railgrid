@@ -34,7 +34,26 @@ const (
 	// PlatformServiceConditionAvailable reports whether the service's
 	// workload is rolled out.
 	PlatformServiceConditionAvailable = "Available"
+
+	// ServiceDeletionPolicyRetain leaves the service's SystemWorkspace, and
+	// with it its kcp workspace and every API in it, when the
+	// PlatformService is deleted. The token of the SystemWorkspace's
+	// ServiceAccount stays valid too: the hub mints it, and only deleting
+	// the SystemWorkspace revokes it today.
+	ServiceDeletionPolicyRetain ServiceDeletionPolicy = "Retain"
+
+	// ServiceDeletionPolicyDelete deletes the SystemWorkspace the operator
+	// created for the service when the PlatformService is deleted; the hub
+	// then removes its kcp workspace. A SystemWorkspace a platform manager
+	// created and the operator only found is left.
+	ServiceDeletionPolicyDelete ServiceDeletionPolicy = "Delete"
 )
+
+// ServiceDeletionPolicy says what happens to a service's SystemWorkspace when
+// its PlatformService is deleted.
+//
+// +kubebuilder:validation:Enum=Retain;Delete
+type ServiceDeletionPolicy string
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
@@ -171,12 +190,15 @@ type PlatformServiceSpec struct {
 	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
 
 	// DeletionPolicy says what happens to the service's kcp workspace when
-	// the PlatformService is deleted. Retain, the only policy, leaves it: a
-	// platform manager deletes the SystemWorkspace when it is to go.
+	// the PlatformService is deleted. Retain, the default, leaves the
+	// SystemWorkspace, and with it the token of its ServiceAccount, valid: a
+	// platform manager deletes it when it is to go, since every team
+	// workspace a seed bound the service's API into loses that API with it. Delete has the operator delete the SystemWorkspace it created,
+	// and the PlatformService waits until it is gone.
 	//
 	// +optional
 	// +kubebuilder:default=Retain
-	DeletionPolicy DeletionPolicy `json:"deletionPolicy,omitempty"`
+	DeletionPolicy ServiceDeletionPolicy `json:"deletionPolicy,omitempty"`
 }
 
 // ServiceInit is what runs before a service's server.

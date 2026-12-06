@@ -122,7 +122,7 @@ func httpsRemote(raw string) (string, bool) {
 // A connection holding no token at all is not a failure: a public repository
 // clones anonymously, so the remote comes back with an empty Token and the
 // caller decides whether that is enough.
-func (r CredentialResolver) MintCloneToken(ctx context.Context, conn *api.Connection, repo *api.Repository, secretKey string, data map[string][]byte, store SecretStore) (CloneToken, error) {
+func (r CredentialResolver) MintCloneToken(ctx context.Context, conn *api.Connection, repo *api.Repository, data map[string][]byte) (CloneToken, error) {
 	remote, err := CloneRemoteFor(conn, repo)
 	if err != nil {
 		return CloneToken{}, err
@@ -145,28 +145,10 @@ func (r CredentialResolver) MintCloneToken(ctx context.Context, conn *api.Connec
 	if strings.TrimSpace(string(data[CredentialTokenKey(conn)])) == "" {
 		return CloneToken{RemoteURL: remote, Username: CloneUsername}, nil
 	}
-	fresh, err := r.refreshed(ctx, conn, secretKey, data, store)
+	credential, err := r.Resolve(ctx, conn, data)
 	if err != nil {
 		return CloneToken{}, err
 	}
-	credential, err := r.Resolve(ctx, conn, fresh)
-	if err != nil {
-		return CloneToken{}, err
-	}
-	return CloneToken{RemoteURL: remote, Username: CloneUsername, Token: credential.Token, ExpiresAt: storedExpiry(fresh)}, nil
-}
-
-// storedExpiry reads the expiry the OAuth flow writes next to an expiring user
-// token. Absent or unparseable means the credential does not expire on its own
-// as far as this provider knows, which is what a zero time says.
-func storedExpiry(data map[string][]byte) time.Time {
-	raw := strings.TrimSpace(string(data[OAuthExpiryKey]))
-	if raw == "" {
-		return time.Time{}
-	}
-	expiry, err := time.Parse(time.RFC3339, raw)
-	if err != nil {
-		return time.Time{}
-	}
-	return expiry
+	expiry, _, _ := StoredExpiry(data)
+	return CloneToken{RemoteURL: remote, Username: CloneUsername, Token: credential.Token, ExpiresAt: expiry}, nil
 }

@@ -32,6 +32,7 @@ type TenantsV1alpha1Interface interface {
 	OrganizationsGetter
 	UsersGetter
 	UserMembershipIndicesGetter
+	WorkspacesGetter
 }
 
 // TenantsV1alpha1Client is used to interact with features provided by the tenants.railgrid.ai group.
@@ -53,6 +54,10 @@ func (c *TenantsV1alpha1Client) Users() UserInterface {
 
 func (c *TenantsV1alpha1Client) UserMembershipIndices() UserMembershipIndexInterface {
 	return newUserMembershipIndices(c)
+}
+
+func (c *TenantsV1alpha1Client) Workspaces() WorkspaceInterface {
+	return newWorkspaces(c)
 }
 
 // NewForConfig creates a new TenantsV1alpha1Client for the given config.

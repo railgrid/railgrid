@@ -137,7 +137,7 @@ func (p *Server) Handler() http.Handler {
 			}
 			switch tail := req.Tail; {
 			case tail == "":
-				p.serveTunnel(w, r, kind, req)
+				p.serveTunnel(w, r, req, edge)
 			case tail == agentapi.PickupPath:
 				p.pickup.ServeHTTP(w, r)
 			case strings.HasPrefix(tail, agentapi.PickupPath+"/"):
@@ -179,29 +179,28 @@ func (p *Server) serveCredential(w http.ResponseWriter, r *http.Request, kind ed
 }
 
 // serveTunnel upgrades the agent's connection, wraps it in a revdial.Dialer
-// and keeps it in the ConnManager under "{resource}/{cluster}/{name}" until
+// and keeps it in the ConnManager under "{resource}/{cluster}/{name}/{uid}" until
 // it closes. A verb looks that dialer up to open connections back to the
 // agent.
-func (p *Server) serveTunnel(w http.ResponseWriter, r *http.Request, kind edgesv1alpha1.ConnectableKind, req virtualworkspace.Request) {
+//
+// Nothing is written to the edge here. Store claims the edge's registry
+// Lease, which carries the hostname the agent reported and is renewed while
+// the tunnel lives; the lifecycle reconciler derives the edge's status from
+// it (connected, phase, last heartbeat, Registered, hostname, URL).
+func (p *Server) serveTunnel(w http.ResponseWriter, r *http.Request, req virtualworkspace.Request, edge client.Object) {
 	wsConn, err := p.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		p.logger.Error(err, "failed to upgrade the agent's WebSocket connection", "cluster", req.Cluster, "name", req.Name)
 		return
 	}
-	key := tunnel.EdgeConnKey(req.Resource, req.Cluster, req.Name)
+	key := tunnel.EdgeConnKey(req.Resource, req.Cluster, req.Name, edge.GetUID())
 	conn := wsconnadapter.New(wsConn)
 	// The agent dials its pick-ups through kcp too, on its own proxy verb;
 	// with replica routing the path also names this replica, so a pick-up
 	// reaches the process holding the dialer whichever replica it lands on.
 	dialer := p.conns.NewDialer(conn, edgesvw.VerbPath(req.Cluster, req.Resource, req.Name, agentapi.Verb)+"/"+agentapi.PickupPath, req.Cluster, req.Resource, req.Name)
-	p.conns.Store(key, dialer)
+	p.conns.Store(key, dialer, agentHostnameFromHeader(r))
 	p.logger.Info("Edge agent tunnel established", "key", key)
-
-	// Connectivity (status.connected, phase, lastHeartbeatTime, Registered)
-	// is not written here: Store claimed the edge's registry Lease, renewed
-	// while the tunnel lives, and the lifecycle reconciler derives those from
-	// it. What only this endpoint sees is recorded: the hostname and the URL.
-	go p.recordConnect(context.Background(), kind, req.Cluster, req.Name, agentHostnameFromHeader(r))
 
 	// Until the tunnel closes; then the entry goes, so stale look-ups fail.
 	// The key is stable across reconnects: if the agent has dialled a

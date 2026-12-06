@@ -131,8 +131,10 @@ export function createOrganizationRequest(displayName: string, requestId?: strin
   return createRequest('Organization', { displayName }, requestId ? { [REQUEST_ID_ANNOTATION]: requestId } : undefined)
 }
 
-export function createWorkspaceRequest(displayName: string): RequestInit {
-  return createRequest('Workspace', { displayName })
+// createWorkspaceRequest never names the workspace: the hub picks the UUID.
+// requestId makes a retry of the same attempt return the same one.
+export function createWorkspaceRequest(displayName: string, requestId?: string): RequestInit {
+  return createRequest('Workspace', { displayName }, requestId ? { [REQUEST_ID_ANNOTATION]: requestId } : undefined)
 }
 
 // user is a User name, an email or an RBAC identity; the hub resolves it.

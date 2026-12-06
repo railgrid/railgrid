@@ -245,3 +245,41 @@ func TestWriteHarnesses(t *testing.T) {
 		t.Errorf("conditions = %v, want Registered kept and HarnessReady True", types)
 	}
 }
+
+// The agent writes only when the edge says something other than what it
+// reports: a read-back that matches is left alone, and a HarnessReady the
+// add-on set to Unknown (it saw no live tunnel) is put back.
+func TestWriteHarnessesRestoresWhatTheEdgeLost(t *testing.T) {
+	statuses := []harnessplane.HarnessStatus{{Name: "claude", Detected: true, Enabled: true, Ready: true}}
+	want := harnessCondition(statuses)
+	harnesses, _ := json.Marshal(statuses)
+	for name, tc := range map[string]struct {
+		status    string
+		wantWrite bool
+	}{
+		"in step": {status: string(want.Status), wantWrite: false},
+		"unknown": {status: "Unknown", wantWrite: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			puts := 0
+			kcp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodGet:
+					_, _ = io.WriteString(w, `{"metadata":{"name":"box","resourceVersion":"7"},"status":{"harnesses":`+string(harnesses)+
+						`,"conditions":[{"type":"HarnessReady","status":"`+tc.status+`","reason":"`+want.Reason+`","message":"`+want.Message+`","lastTransitionTime":"2026-01-01T00:00:00Z"}]}}`)
+				case http.MethodPut:
+					puts++
+				}
+			}))
+			defer kcp.Close()
+			credential := agentapi.Credential{Token: "edge-token", HubURL: kcp.URL, ClusterID: "c1", Resource: agentapi.ResourceLinuxServers, Name: "box"}
+			a := &agent{credential: credential, log: klog.Background()}
+			if err := a.writeHarnesses(t.Context(), kcp.Client(), credential, statuses); err != nil {
+				t.Fatal(err)
+			}
+			if got := puts > 0; got != tc.wantWrite {
+				t.Fatalf("wrote = %v, want %v", got, tc.wantWrite)
+			}
+		})
+	}
+}

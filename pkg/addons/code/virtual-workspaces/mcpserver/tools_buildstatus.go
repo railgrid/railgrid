@@ -188,15 +188,22 @@ func rebuildWorkflow(ctx context.Context, dyn dynamic.Interface, in rebuildInput
 	return nil, rebuildOutput{RepositoryRef: in.RepositoryRef, Dispatched: dispatched}, nil
 }
 
-// runBuildStatusRequest creates the transient CR, waits for a terminal phase,
-// returns the completed object, and reclaims the CR.
+// runBuildStatusRequest creates the transient CR, waits for a terminal phase
+// and returns the completed object. The request belongs to its Repository,
+// and its controller deletes it a short while after it settles, so a caller
+// that gives up leaves nothing behind.
 func runBuildStatusRequest(ctx context.Context, dyn dynamic.Interface, repositoryRef string, spec map[string]any) (*unstructured.Unstructured, error) {
+	repo, err := commitexec.GetRepository(ctx, dyn, repositoryRef)
+	if err != nil {
+		return nil, err
+	}
 	obj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": codev1alpha1.SchemeGroupVersion.String(),
 		"kind":       "RepositoryBuildStatus",
 		"metadata": map[string]any{
-			"name":   commitexec.CheckoutObjectName(repositoryRef, time.Now()),
-			"labels": map[string]any{codev1alpha1.LabelRepository: repositoryRef},
+			"name":            commitexec.CheckoutObjectName(repositoryRef, time.Now()),
+			"labels":          map[string]any{codev1alpha1.LabelRepository: repositoryRef},
+			"ownerReferences": commitexec.OwnerReferences(repo),
 		},
 		"spec": spec,
 	}}
@@ -207,10 +214,6 @@ func runBuildStatusRequest(ctx context.Context, dyn dynamic.Interface, repositor
 		}
 		return nil, fmt.Errorf("create RepositoryBuildStatus: %w", err)
 	}
-	defer func() {
-		_ = dyn.Resource(repositoryBuildStatusesGVR).Delete(context.WithoutCancel(ctx), created.GetName(), metav1.DeleteOptions{})
-	}()
-
 	waited, err := waitRepositoryBuildStatus(ctx, dyn, created.GetName(), 75*time.Second)
 	if err != nil {
 		return nil, err

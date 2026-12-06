@@ -17,8 +17,12 @@ limitations under the License.
 package development
 
 // What the other parts of the add-on ask of the development sandbox: a sync
-// after they changed a working copy, and whether the preview serves a
-// revision of it.
+// of the working copy, which the development reconciler runs on every change
+// of the Project's ledger revision and of its sandbox
+// (controllers/development), and whether the preview serves a revision of
+// it. Nothing here runs in the background or remembers anything: what a sync
+// left behind (the revision synced, the agents' revision offsets, the last
+// failure) is the Project's status.development.
 
 import (
 	"context"
@@ -27,31 +31,20 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
-	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/klog/v2"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
-	"github.com/railgrid/railgrid/pkg/addons/apps/utils/projectledger"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
-	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
 
 const (
-	// targetLookupTimeout bounds reading the Template a sync after a change
-	// goes to.
-	targetLookupTimeout = 30 * time.Second
-	// syncReadyTimeout is how long a sync after a change waits for the
-	// sandbox to be provisioned: the change that selected a Template lands
-	// before the reconciler has created the Instance, and its pod needs time
-	// to accept traffic.
-	syncReadyTimeout        = 5 * time.Minute
-	syncReadyInitialBackoff = time.Second
-	syncReadyMaxBackoff     = 15 * time.Second
-	// syncWaitTimeout bounds how long a preview check waits for the syncs
-	// changes scheduled: one component sync's bound.
+	// syncWaitTimeout bounds how long a preview check waits for the
+	// development reconciler to sync the revision asked about: one component
+	// sync's bound.
 	syncWaitTimeout = componentSyncTimeout
 )
 
@@ -61,36 +54,22 @@ type Server struct{ s *server }
 
 // New builds the development part.
 func New(opts Options) *Server {
-	if opts.Context == nil {
-		opts.Context = context.Background()
-	}
-	return &Server{s: &server{
+	return &Server{s: newServer(opts)}
+}
+
+func newServer(opts Options) *server {
+	return &server{
 		opts:          opts,
+		operations:    processOperations,
 		edge:          newEdgeProbe(opts.PreviewProbe, opts.PreviewInsecureSkipTLSVerify),
 		syncBinary:    newSyncBinaryCache(),
 		binaryNotices: map[string]bool{},
-		background: background{
-			tails:        map[string]chan struct{}{},
-			failed:       map[string]error{},
-			syncWait:     syncWaitTimeout,
-			readyTimeout: syncReadyTimeout,
-			readyBackoff: syncReadyInitialBackoff,
-			readyMax:     syncReadyMaxBackoff,
-		},
-	}}
+		syncWait:      syncWaitTimeout,
+	}
 }
 
 // Table is the development verbs on projects.
 func (d *Server) Table() verbs.Table { return d.s.table() }
-
-// ScheduleSync syncs p's working copy into its sandbox after a change to it,
-// in the background: the change is answered without waiting for the
-// sandbox. Syncs of one project run one after the other, in the order they
-// were asked for. A sandbox still being provisioned is waited for; any other
-// failure is logged, and the next change or sync-development retries it.
-func (d *Server) ScheduleSync(_ context.Context, call verbs.Call, p *appsv1alpha1.Project) {
-	d.s.scheduleSync(call, p)
-}
 
 // ErrPreviewBehind is what PreviewServes wraps when a component serves
 // another revision than the one asked about; its other errors are a status
@@ -101,12 +80,13 @@ var ErrPreviewBehind = errors.New("the development preview is behind the working
 // working copy at revision: nil when it does, an error saying which one does
 // not. A screenshot of the preview is only of revision when it does.
 //
-// A sync a change scheduled is waited for first (at most syncWaitTimeout):
-// a check made right after a write is about the sync that write started,
-// not the moment before it lands. When the preview is behind and that sync
-// failed, the error says how it failed.
+// The development reconciler's sync of revision is waited for first (at most
+// syncWaitTimeout), on the Project's status.development: a check made right
+// after a write is about the sync that write wakes, not the moment before it
+// lands. When the preview is behind and that sync failed, the error says how
+// it failed.
 func (d *Server) PreviewServes(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, revision uint64) error {
-	syncErr := d.s.waitForSyncs(ctx, call.Cluster, p)
+	p = d.s.waitForSync(ctx, call.Workspace, p, revision)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -116,11 +96,12 @@ func (d *Server) PreviewServes(ctx context.Context, call verbs.Call, p *appsv1al
 	}
 	behind := func(format string, args ...any) error {
 		err := fmt.Errorf(format, args...)
-		if syncErr != nil {
-			return fmt.Errorf("%w: %w; the development sync after the last change failed: %w", ErrPreviewBehind, err, syncErr)
+		if dev := p.Status.Development; dev != nil && dev.LastSyncError != "" {
+			return fmt.Errorf("%w: %w; the development sync after the last change failed: %s", ErrPreviewBehind, err, dev.LastSyncError)
 		}
 		return fmt.Errorf("%w: %w", ErrPreviewBehind, err)
 	}
+	offsets := offsetsOf(p)
 	rt := sandbox{config: call.Workspace.Config}
 	for _, component := range target.sortedComponents() {
 		at := ref{Name: target.ResourceName, Component: component}
@@ -137,127 +118,110 @@ func (d *Server) PreviewServes(ctx context.Context, call verbs.Call, p *appsv1al
 		if err := json.Unmarshal(body, &process); err != nil {
 			return fmt.Errorf("decode component %s process status: %w", component, err)
 		}
-		if want := d.s.revisions.mapped(call.Cluster, at, revision); process.SourceRevision != want {
+		if want := offsets.mapped(component, revision); process.SourceRevision != want {
 			return behind("component %s is serving workspace revision %d, want %d", component, process.SourceRevision, want)
 		}
 	}
 	return nil
 }
 
-// syncKey is one project incarnation's queue of syncs.
-func syncKey(cluster string, p *appsv1alpha1.Project) string {
-	return strings.Join([]string{cluster, p.Name, string(p.UID)}, "/")
+// waitForSync waits, at most syncWait and on the Project's events, until
+// its status says revision was synced or its sync failed, and returns the
+// Project as it then is.
+func (s *server) waitForSync(ctx context.Context, ws verbs.Workspace, p *appsv1alpha1.Project, revision uint64) *appsv1alpha1.Project {
+	settled := func(current *appsv1alpha1.Project) bool {
+		dev := current.Status.Development
+		return dev != nil && (uint64(dev.SyncedRevision) >= revision || dev.LastSyncError != "")
+	}
+	if settled(p) || s.syncWait <= 0 {
+		return p
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, s.syncWait)
+	defer cancel()
+	current := p.DeepCopy()
+	if err := verbs.Await(waitCtx, ws, current, func() bool { return settled(current) }); err != nil && current.UID != p.UID {
+		return p
+	}
+	return current
 }
 
-func (s *server) scheduleSync(call verbs.Call, p *appsv1alpha1.Project) {
-	if p == nil || p.DeletionTimestamp != nil || s.opts.SourceTree == nil {
-		return
-	}
-	project := p.DeepCopy()
-	key := syncKey(call.Cluster, project)
-	s.mu.Lock()
-	if s.opts.Context.Err() != nil {
-		s.mu.Unlock()
-		return
-	}
-	previous := s.tails[key]
-	done := make(chan struct{})
-	s.tails[key] = done
-	s.workers.Add(1)
-	s.mu.Unlock()
-	go func() {
-		defer s.workers.Done()
-		defer func() {
-			close(done)
-			s.mu.Lock()
-			if s.tails[key] == done {
-				delete(s.tails, key)
-			}
-			s.mu.Unlock()
-		}()
-		ctx := s.opts.Context
-		if previous != nil {
-			select {
-			case <-previous:
-			case <-ctx.Done():
-				return
-			}
-		}
-		err := s.syncAfterChange(ctx, call, project)
-		if err != nil && ctx.Err() == nil {
-			klog.FromContext(ctx).Info("Development sync after a change failed", "cluster", call.Cluster, "project", project.Name, "err", err.Error())
-		}
-		s.mu.Lock()
-		if err != nil {
-			s.failed[key] = err
-		} else {
-			delete(s.failed, key)
-		}
-		s.mu.Unlock()
-	}()
+// Syncer syncs a project's working copy into its development sandbox, for
+// the development reconciler.
+type Syncer struct{ s *server }
+
+// NewSyncer builds a Syncer reading the working copies tree holds.
+func NewSyncer(tree SourceTree) *Syncer {
+	return &Syncer{s: newServer(Options{SourceTree: tree})}
 }
 
-// waitForSyncs waits for the syncs scheduled for p so far, at most
-// syncWaitTimeout, and answers how the last one that ended failed (nil when
-// it succeeded or none ran).
-func (s *server) waitForSyncs(ctx context.Context, cluster string, p *appsv1alpha1.Project) error {
-	key := syncKey(cluster, p)
-	s.mu.Lock()
-	tail := s.tails[key]
-	s.mu.Unlock()
-	if tail != nil {
-		timer := time.NewTimer(s.syncWait)
-		select {
-		case <-tail:
-		case <-timer.C:
-		case <-ctx.Done():
-		}
-		timer.Stop()
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.failed[key]
+// Synced is what one sync did.
+type Synced struct {
+	// Revision is the working copy's source revision every component now
+	// runs.
+	Revision uint64
+	// Instance is the development Instance synced, and its incarnation.
+	Instance    string
+	InstanceUID string
+	// Offsets are the components' revision offsets after the sync.
+	Offsets map[string]uint64
 }
 
-// syncAfterChange syncs the working copy, retrying while the sandbox is
-// being provisioned.
-func (s *server) syncAfterChange(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) error {
-	// The request that scheduled this is over: the ledger is carried again.
-	ctx = workspace.ContextWithLedger(ctx, projectledger.FromControllerClient(call.Workspace.Client))
-	c := call.Workspace.Client
-	rt := sandbox{config: call.Workspace.Config}
-	deadline := time.Now().Add(s.readyTimeout)
-	backoff := s.readyBackoff
-	for {
-		lookup, cancel := context.WithTimeout(ctx, targetLookupTimeout)
-		target, err := resolveTarget(lookup, c, p)
-		cancel()
-		if err == nil {
-			_, err = s.sync(ctx, c, rt, scopeOf(call.Cluster, p), p, target)
+// TargetError is a project that can have no sandbox as it is (no Template,
+// one not in the catalog or with no development components): only a change
+// to it helps.
+type TargetError struct{ Err error }
+
+func (e *TargetError) Error() string { return e.Err.Error() }
+func (e *TargetError) Unwrap() error { return e.Err }
+
+// Sandbox is the development Instance of p, by name and incarnation, and
+// whether it is there. A read that failed is an error; a project that can
+// have no sandbox is a TargetError.
+func Sandbox(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project) (name, uid string, found bool, err error) {
+	if p.Spec.Template != nil && strings.TrimSpace(p.Spec.Template.Name) != "" {
+		// The Template is read first, so a read that failed is told from
+		// one that is not there.
+		if _, err := templateinfo.Read(ctx, reader, p.Spec.Template.Name); err != nil && !apierrors.IsNotFound(err) {
+			return "", "", false, err
 		}
-		if err == nil || !provisioning(err) {
-			return err
-		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return fmt.Errorf("the development environment was not ready within %s: %w", s.readyTimeout, err)
-		}
-		timer := time.NewTimer(min(backoff, remaining))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-		backoff = min(backoff*2, s.readyMax)
 	}
+	target, err := resolveTarget(ctx, reader, p)
+	if err != nil {
+		return "", "", false, &TargetError{Err: err}
+	}
+	inst, err := readInstance(ctx, reader, target)
+	if apierrors.IsNotFound(err) {
+		return target.ResourceName, "", false, nil
+	}
+	if err != nil {
+		return target.ResourceName, "", false, err
+	}
+	return target.ResourceName, string(inst.GetUID()), true, nil
 }
 
-// provisioning reports a sync that failed only because the sandbox is not up
+// Sync syncs p's working copy into its development sandbox, as the add-on,
+// in the workspace c and config address. ctx carries the working copy's
+// ledger. Offsets start from p's status.development.
+func (y *Syncer) Sync(ctx context.Context, cluster string, c client.Client, config *rest.Config, p *appsv1alpha1.Project) (Synced, error) {
+	target, err := resolveTarget(ctx, c, p)
+	if err != nil {
+		return Synced{}, err
+	}
+	inst, err := readInstance(ctx, c, target)
+	if err != nil {
+		return Synced{}, err
+	}
+	offsets := offsetsOf(p)
+	_, revision, err := y.s.sync(ctx, c, sandbox{config: config}, scopeOf(cluster, p), p, target, offsets)
+	out := Synced{Revision: revision, Instance: target.ResourceName, InstanceUID: string(inst.GetUID()), Offsets: map[string]uint64(offsets)}
+	return out, err
+}
+
+// Provisioning reports a sync that failed only because the sandbox is not up
 // yet: its Instance is not there or is being replaced, or a component does
 // not accept traffic yet. A sync that already reached a component, and every
-// refusal of what was sent, is not retried.
-func provisioning(err error) bool {
+// refusal of what was sent, is not.
+func Provisioning(err error) bool {
 	var partial *partialError
 	if errors.As(err, &partial) {
 		return false
@@ -282,15 +246,25 @@ func provisioning(err error) bool {
 	return false
 }
 
-// background is the state of the syncs a change schedules.
-type background struct {
-	tails map[string]chan struct{}
-	// failed is how the last sync of a project that ended failed; a sync
-	// that succeeds clears it.
-	failed  map[string]error
-	workers sync.WaitGroup
-	// syncWait bounds how long a preview check waits for scheduled syncs.
-	syncWait time.Duration
-	// The provisioning wait, replaced in tests.
-	readyTimeout, readyBackoff, readyMax time.Duration
+// Permanent reports a sync refused for what was sent or how the project is
+// laid out: only a change to the working copy or the Template helps, and the
+// next one wakes the reconciler.
+func Permanent(err error) bool {
+	return errors.Is(err, ErrRefused)
+}
+
+// ErrRefused is a sync refused for what was sent (Permanent).
+var ErrRefused = errors.New("the development sandbox refused the sync")
+
+// offsetsOf is p's components' revision offsets, from its status.
+func offsetsOf(p *appsv1alpha1.Project) revisions {
+	out := revisions{}
+	if p != nil && p.Status.Development != nil {
+		for _, c := range p.Status.Development.Components {
+			if c.RevisionOffset > 0 {
+				out[c.Name] = uint64(c.RevisionOffset)
+			}
+		}
+	}
+	return out
 }

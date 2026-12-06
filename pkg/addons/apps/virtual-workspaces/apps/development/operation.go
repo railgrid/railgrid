@@ -45,13 +45,21 @@ func scopeOf(cluster string, p *appsv1alpha1.Project) Scope {
 }
 
 // operations serializes the runtime operations (a sync, a restart) on one
-// project in this process, so two of them never interleave their writes to
-// the sandbox. It is process memory and only that: each replica serializes
-// what it serves.
+// project, so two of them never interleave their writes to the sandbox. There
+// is one, processOperations, shared by every part of the process that
+// reaches a sandbox: the development reconciler's Syncer, the restart verb
+// and the assistant's runtime tools. The sync itself is the reconciler's
+// only (sync-development asks it, and waits). It is a mutual exclusion, not
+// a record: the add-on runs as one replica (its working copies are one
+// volume, pkg/operator/catalog), and what a sync did is the Project's
+// status.development.
 type operations struct {
 	mu  sync.Mutex
 	ops map[Scope]*operation
 }
+
+// processOperations is the process's one operations.
+var processOperations = &operations{}
 
 type operation struct {
 	token      chan struct{}

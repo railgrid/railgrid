@@ -32,12 +32,15 @@ spec:
     - watch
     - create
     - update
+    - delete
   - defaultSelector:
       matchLabels:
         railgrid.ai/owner: edges
     resource: serviceaccounts
     verbs:
     - get
+    - list
+    - watch
     - create
   - defaultSelector:
       matchLabels:
@@ -46,6 +49,8 @@ spec:
     resource: clusterroles
     verbs:
     - get
+    - list
+    - watch
     - create
     - update
   - defaultSelector:
@@ -55,6 +60,8 @@ spec:
     resource: clusterrolebindings
     verbs:
     - get
+    - list
+    - watch
     - create
   - group: authentication.k8s.io
     resource: tokenreviews

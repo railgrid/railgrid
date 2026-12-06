@@ -18,14 +18,16 @@ limitations under the License.
 // (apis/management), stored in root:railgrid:system:management.
 //
 // A SystemWorkspace gets its workspace, the ServiceAccount that administers
-// it and a kubeconfig for that account; deleting it removes the workspace.
+// it and a kubeconfig for that account, in a Secret it owns and the
+// controller watches; deleting it removes the workspace.
 //
 // A WorkspaceSeed is checked, the answer written as its Accepted condition,
-// and then every team workspace is brought to the seeds as they are now. The
-// hub applies seeds wherever it syncs a workspace's roles
-// (pkg/hub/kcp.SyncAllWorkspaceRoles); this is the occasion a seed itself
-// gives. A workspace the seed is not all there in yet (a binding kcp has not
-// bound) fails the reconcile, which is how it is retried.
+// and the resources of its objects recorded (status.resources) before any
+// workspace applies one. Applying it is not done here: every team workspace
+// is reconciled on its own, on the seed's every change, by
+// pkg/hub/controllers/addonroles. A seed carries a finalizer, added before
+// any workspace applies it; deleting the seed removes what it created from
+// every workspace (SeedPruner) before the finalizer is released.
 package management
 
 import (
@@ -34,6 +36,7 @@ import (
 	"fmt"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -59,10 +62,15 @@ import (
 type Ops interface {
 	EnsureSystemWorkspace(ctx context.Context, name string) (cluster string, err error)
 	EnsureSystemWorkspaceToken(ctx context.Context, name string) (string, error)
-	WriteSystemWorkspaceKubeconfig(ctx context.Context, name string, kubeconfig []byte) (*managementv1alpha1.SecretKeyReference, error)
+	WriteSystemWorkspaceKubeconfig(ctx context.Context, sw *managementv1alpha1.SystemWorkspace, kubeconfig []byte) (*managementv1alpha1.SecretKeyReference, error)
 	DeleteSystemWorkspace(ctx context.Context, name string) (gone bool, err error)
 	KCPCAData() ([]byte, error)
-	SyncAllWorkspaceRoles(ctx context.Context) error
+}
+
+// SeedPruner removes what a WorkspaceSeed created from every workspace:
+// pkg/hub/controllers/addonroles.Controller, which knows the workspaces.
+type SeedPruner interface {
+	PruneSeed(ctx context.Context, seed *managementv1alpha1.WorkspaceSeed) error
 }
 
 // Options configures the controllers.
@@ -70,6 +78,9 @@ type Options struct {
 	// Kubeconfig is what the kubeconfig of a platform service is written
 	// from: kcp's public address, unless the SystemWorkspace overrides it.
 	Kubeconfig kubeconfig.Options
+	// Seeds removes a deleted WorkspaceSeed's objects and bindings from the
+	// workspaces. Required.
+	Seeds SeedPruner
 }
 
 // NewManager constructs a controller-runtime manager for
@@ -86,16 +97,29 @@ func NewManager(cfg *rest.Config, scheme *runtime.Scheme) (manager.Manager, erro
 
 // SetupWithManager registers both controllers with mgr.
 func SetupWithManager(mgr manager.Manager, ops Ops, opts Options) error {
+	if opts.Seeds == nil {
+		return fmt.Errorf("management controllers: Seeds is required")
+	}
+	// The kubeconfig Secret is owned by its SystemWorkspace: one that is
+	// edited or deleted is written again.
 	if err := builder.ControllerManagedBy(mgr).
 		Named("system-workspaces").
 		For(&managementv1alpha1.SystemWorkspace{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Owns(&corev1.Secret{}).
 		Complete(&systemWorkspaceReconciler{client: mgr.GetClient(), ops: ops, opts: opts}); err != nil {
 		return fmt.Errorf("setting up the SystemWorkspace controller: %w", err)
 	}
 	if err := builder.ControllerManagedBy(mgr).
 		Named("workspace-seeds").
-		For(&managementv1alpha1.WorkspaceSeed{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Complete(&workspaceSeedReconciler{client: mgr.GetClient(), ops: ops}); err != nil {
+		// A finalizer removed by hand is put back at once, not on the next
+		// spec change.
+		For(&managementv1alpha1.WorkspaceSeed{}, builder.WithPredicates(predicate.Or[client.Object](
+			predicate.GenerationChangedPredicate{},
+			predicate.NewPredicateFuncs(func(o client.Object) bool {
+				return o.GetDeletionTimestamp() == nil && !controllerutil.ContainsFinalizer(o, managementv1alpha1.WorkspaceSeedFinalizer)
+			}),
+		))).
+		Complete(&workspaceSeedReconciler{client: mgr.GetClient(), seeds: opts.Seeds}); err != nil {
 		return fmt.Errorf("setting up the WorkspaceSeed controller: %w", err)
 	}
 	return nil
@@ -199,7 +223,7 @@ func (r *systemWorkspaceReconciler) provision(ctx context.Context, sw *managemen
 	if err != nil {
 		return status, fmt.Errorf("writing the kubeconfig: %w", err)
 	}
-	ref, err := r.ops.WriteSystemWorkspaceKubeconfig(ctx, sw.Name, config)
+	ref, err := r.ops.WriteSystemWorkspaceKubeconfig(ctx, sw, config)
 	if err != nil {
 		return status, fmt.Errorf("storing the kubeconfig: %w", err)
 	}
@@ -209,16 +233,36 @@ func (r *systemWorkspaceReconciler) provision(ctx context.Context, sw *managemen
 
 type workspaceSeedReconciler struct {
 	client client.Client
-	ops    Ops
+	seeds  SeedPruner
 }
 
 func (r *workspaceSeedReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := klog.FromContext(ctx).WithValues("workspaceSeed", req.Name)
 	var seed managementv1alpha1.WorkspaceSeed
 	if err := r.client.Get(ctx, req.NamespacedName, &seed); err != nil {
-		// Deleted: nothing a seed created is removed.
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+
+	if seed.DeletionTimestamp != nil {
+		if !controllerutil.ContainsFinalizer(&seed, managementv1alpha1.WorkspaceSeedFinalizer) {
+			return ctrl.Result{}, nil
+		}
+		if err := r.seeds.PruneSeed(ctx, &seed); err != nil {
+			return ctrl.Result{}, fmt.Errorf("removing what the seed created: %w", err)
+		}
+		controllerutil.RemoveFinalizer(&seed, managementv1alpha1.WorkspaceSeedFinalizer)
+		logger.Info("Removed what the seed created from every workspace")
+		return ctrl.Result{}, r.client.Update(ctx, &seed)
+	}
+
+	// Before any workspace applies the seed: what it creates must be found
+	// again when it goes.
+	if controllerutil.AddFinalizer(&seed, managementv1alpha1.WorkspaceSeedFinalizer) {
+		if err := r.client.Update(ctx, &seed); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	condition := metav1.Condition{
 		Type: managementv1alpha1.ConditionAccepted, Status: metav1.ConditionTrue,
 		Reason: "Valid", Message: "The seed is applied to every team workspace.",
@@ -227,7 +271,17 @@ func (r *workspaceSeedReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	invalid := workspaceseeds.Validate(&seed.Spec)
 	if invalid != nil {
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, "Invalid", invalid.Error()
+	} else if conflict, err := r.conflict(ctx, &seed); err != nil {
+		return ctrl.Result{}, err
+	} else if conflict != nil {
+		// The older seed keeps what both declare (pkg/hub/kcp applyingSeeds).
+		invalid = conflict
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, "Conflict", conflict.Error()
 	}
+	// The resources are recorded together with the generation they are of:
+	// a workspace applies the seed only once the two agree
+	// (pkg/hub/kcp.SeedResources).
+	seed.Status.Resources = kcp.SeedResources(seed.Status.Resources, &seed.Spec)
 	seed.Status.ObservedGeneration = seed.Generation
 	seed.Status.Bindings = int32(len(seed.Spec.Bindings))
 	seed.Status.Objects = int32(len(seed.Spec.Objects))
@@ -240,12 +294,27 @@ func (r *workspaceSeedReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 	if invalid != nil {
 		logger.Info("WorkspaceSeed refused", "reason", invalid.Error())
-		return ctrl.Result{}, nil
 	}
-	if err := r.ops.SyncAllWorkspaceRoles(ctx); err != nil {
-		logger.Error(err, "Some team workspaces do not hold the seeds yet; retrying")
-		return ctrl.Result{}, err
-	}
-	logger.V(2).Info("Every team workspace holds the seed")
 	return ctrl.Result{}, nil
+}
+
+// conflict reports what seed declares that an older seed, not being
+// deleted, already does.
+func (r *workspaceSeedReconciler) conflict(ctx context.Context, seed *managementv1alpha1.WorkspaceSeed) (error, error) {
+	var list managementv1alpha1.WorkspaceSeedList
+	if err := r.client.List(ctx, &list); err != nil {
+		return nil, err
+	}
+	older := map[string]*managementv1alpha1.WorkspaceSeedSpec{}
+	for i := range list.Items {
+		other := &list.Items[i]
+		if other.Name == seed.Name || other.DeletionTimestamp != nil {
+			continue
+		}
+		if other.CreationTimestamp.Before(&seed.CreationTimestamp) ||
+			(other.CreationTimestamp.Equal(&seed.CreationTimestamp) && other.Name < seed.Name) {
+			older[other.Name] = &other.Spec
+		}
+	}
+	return workspaceseeds.Conflict(&seed.Spec, older), nil
 }

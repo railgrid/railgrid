@@ -44,6 +44,10 @@ func (c *FakeTenantsV1alpha1) UserMembershipIndices() v1alpha1.UserMembershipInd
 	return newFakeUserMembershipIndices(c)
 }
 
+func (c *FakeTenantsV1alpha1) Workspaces() v1alpha1.WorkspaceInterface {
+	return newFakeWorkspaces(c)
+}
+
 // RESTClient returns a RESTClient that is used to communicate
 // with API server by this client implementation.
 func (c *FakeTenantsV1alpha1) RESTClient() rest.Interface {

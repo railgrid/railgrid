@@ -648,14 +648,12 @@ func (b *Backend) EnsureDeployKey(ctx context.Context, conn *codev1alpha1.Connec
 
 	// Idempotency: a re-reconcile must not create a duplicate. GitHub rejects
 	// duplicate key material with a 422, so match an existing key first.
-	keys, resp, err := c.Repositories.ListKeys(ctx, org, repo.Spec.Name, &gogithub.ListOptions{PerPage: 100})
+	existing, err := findDeployKey(ctx, c, org, repo.Spec.Name, publicKey)
 	if err != nil {
-		return backend.DeployKeyResult{}, classify(resp, err)
+		return backend.DeployKeyResult{}, err
 	}
-	for _, k := range keys {
-		if sameKeyMaterial(k.GetKey(), publicKey) {
-			return backend.DeployKeyResult{KeyID: strconv.FormatInt(k.GetID(), 10)}, nil
-		}
+	if existing != "" {
+		return backend.DeployKeyResult{KeyID: existing}, nil
 	}
 
 	title := key.Spec.Title
@@ -671,6 +669,43 @@ func (b *Backend) EnsureDeployKey(ctx context.Context, conn *codev1alpha1.Connec
 		return backend.DeployKeyResult{}, classify(resp, err)
 	}
 	return backend.DeployKeyResult{KeyID: strconv.FormatInt(created.GetID(), 10)}, nil
+}
+
+// FindDeployKey returns the id of the deploy key with publicKey's material,
+// or "" when the repository has none, or is not there at all.
+func (b *Backend) FindDeployKey(ctx context.Context, conn *codev1alpha1.Connection, cred backend.Credential, repo *codev1alpha1.Repository, publicKey string) (string, error) {
+	c, err := b.client(ctx, cred, conn.Spec.BaseURL)
+	if err != nil {
+		return "", err
+	}
+	return findDeployKey(ctx, c, owner(conn, repo), repo.Spec.Name, publicKey)
+}
+
+// findDeployKey pages through the repository's deploy keys for one with
+// publicKey's material.
+func findDeployKey(ctx context.Context, c *gogithub.Client, org, name, publicKey string) (string, error) {
+	opts := &gogithub.ListOptions{PerPage: 100}
+	for page := 0; page < 20; page++ {
+		keys, resp, err := c.Repositories.ListKeys(ctx, org, name, opts)
+		if err != nil {
+			// A repository that is not there has no keys: the same answer
+			// DeleteDeployKey gives a missing key.
+			if resp != nil && resp.StatusCode == http.StatusNotFound {
+				return "", nil
+			}
+			return "", classify(resp, err)
+		}
+		for _, k := range keys {
+			if sameKeyMaterial(k.GetKey(), publicKey) {
+				return strconv.FormatInt(k.GetID(), 10), nil
+			}
+		}
+		if resp == nil || resp.NextPage == 0 {
+			return "", nil
+		}
+		opts.Page = resp.NextPage
+	}
+	return "", errors.New("github: deploy key listing exceeds pagination limit")
 }
 
 // DeleteDeployKey removes the key identified by keyID. Idempotent: an empty or

@@ -42,8 +42,8 @@ import (
 	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
 )
 
-// endTurn ends the run's current turn the way the engine would and projects
-// it, as the engine's hooks do.
+// endTurn ends the run's current turn the way the engine would, and
+// reconciles the Run, as the store's turn feed makes the controller do.
 func endTurn(t *testing.T, r *Reconciler, c client.Client, eng *fakeEngine, mutate func(*assistant.Turn)) *agentsv1alpha1.Run {
 	t.Helper()
 	ctx := context.Background()
@@ -61,14 +61,7 @@ func endTurn(t *testing.T, r *Reconciler, c client.Client, eng *fakeEngine, muta
 	if _, err := eng.turns.UpdateTurn(ctx, turn); err != nil {
 		t.Fatal(err)
 	}
-	turn, _ = eng.turns.GetTurn(ctx, fakes.Cluster, turn.ID)
-	if err := r.projector().ProjectRun(ctx, c, "helper-1", turn); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Get(ctx, client.ObjectKey{Name: "helper-1"}, run); err != nil {
-		t.Fatal(err)
-	}
-	return run
+	return reconcileRun(t, r, c, "helper-1")
 }
 
 func failed(turn *assistant.Turn) {
@@ -182,6 +175,7 @@ func TestAStructuredAnswerIsJudged(t *testing.T) {
 		if run.Status.Phase != tc.phase || cond == nil || cond.Reason != tc.reason {
 			t.Errorf("answer %q: phase %s, condition %+v", tc.answer, run.Status.Phase, cond)
 		}
+		reconcileRun(t, r, c, "helper-1") // the end is announced, and what was kept forgotten
 		if _, ok, _ := r.Store.GetRunOptions(context.Background(), fakes.Cluster, "helper-1"); ok {
 			t.Errorf("answer %q: the options outlived the run", tc.answer)
 		}
@@ -205,10 +199,14 @@ func TestACallbackIsToldOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcileRun(t, r, c, "helper-1")
-	run := endTurn(t, r, c, eng, func(turn *assistant.Turn) {
+	endTurn(t, r, c, eng, func(turn *assistant.Turn) {
 		turn.Status = assistant.TurnCompleted
 		turn.Result, _ = json.Marshal("all done")
 	})
+	if len(calls) != 0 {
+		t.Fatalf("%d callbacks before the run is announced", len(calls))
+	}
+	run := reconcileRun(t, r, c, "helper-1")
 	if len(calls) != 1 {
 		t.Fatalf("%d callbacks", len(calls))
 	}

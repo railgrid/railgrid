@@ -734,6 +734,7 @@ describe('connect', () => {
           kind: 'Connection',
           name: 'github-prod',
           uid: 'existing-connection-uid',
+          controller: true,
         }],
       },
       stringData: { token: 'replacement-token', refreshToken: 'replacement-refresh', expiry: '2026-09-17T15:00:00Z' },

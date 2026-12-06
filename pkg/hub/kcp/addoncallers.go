@@ -22,7 +22,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -58,30 +57,23 @@ func addonCallersRules() []rbacv1.PolicyRule {
 	}
 }
 
-// coreAddonClusters remembers the logical cluster of each core add-on's
-// workspace: it never changes.
-var coreAddonClusters sync.Map
-
 // coreAddonServer is the server of the core add-on name as kcp names it in
 // another workspace: the ServiceAccount its init makes, default/<name>, of
-// the add-on's logical cluster.
+// the add-on's logical cluster. The cluster is read every time: a core
+// add-on's workspace that is deleted and made again has another, and a
+// subject naming the old one would leave the add-on unable to act.
 func (b *Bootstrapper) coreAddonServer(ctx context.Context, name string) (string, error) {
-	cluster, ok := coreAddonClusters.Load(name)
-	if !ok {
-		parent, err := dynamic.NewForConfig(configForPath(b.config, systemAddonsPath))
-		if err != nil {
-			return "", err
-		}
-		ws, err := parent.Resource(workspaceGVR).Get(ctx, name, metav1.GetOptions{})
-		if err != nil {
-			return "", fmt.Errorf("the workspace of core add-on %s: %w", name, err)
-		}
-		id, _, _ := unstructured.NestedString(ws.Object, "spec", "cluster")
-		if id == "" {
-			return "", fmt.Errorf("the workspace of core add-on %s has no cluster yet", name)
-		}
-		coreAddonClusters.Store(name, id)
-		cluster = id
+	parent, err := dynamic.NewForConfig(configForPath(b.config, systemAddonsPath))
+	if err != nil {
+		return "", err
+	}
+	ws, err := parent.Resource(workspaceGVR).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("the workspace of core add-on %s: %w", name, err)
+	}
+	cluster, _, _ := unstructured.NestedString(ws.Object, "spec", "cluster")
+	if cluster == "" {
+		return "", fmt.Errorf("the workspace of core add-on %s has no cluster yet", name)
 	}
 	return fmt.Sprintf("system:kcp:serviceaccount:%s:default:%s", cluster, name), nil
 }
@@ -110,14 +102,24 @@ func (b *Bootstrapper) syncAddonCallers(ctx context.Context, orgUUID, wsUUID str
 		}
 		subjects = append(subjects, rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: server})
 	}
-	slices.SortFunc(subjects, func(a, c rbacv1.Subject) int { return strings.Compare(a.Name, c.Name) })
 	if err := ensureClusterRole(ctx, client, AddonCallersRoleName, addonCallersRules()); err != nil {
 		return err
 	}
+	return ensureClusterRoleBinding(ctx, client, AddonCallersRoleName, AddonCallersRoleName, subjects)
+}
+
+// ensureClusterRoleBinding brings the hub-managed ClusterRoleBinding name in
+// the workspace client targets to bind role to subjects, in name order.
+// Idempotent; no subjects leaves the binding there, binding nobody.
+func ensureClusterRoleBinding(ctx context.Context, client dynamic.Interface, name, role string, subjects []rbacv1.Subject) error {
+	subjects = slices.Clone(subjects)
+	slices.SortFunc(subjects, func(a, c rbacv1.Subject) int {
+		return strings.Compare(a.Namespace+"/"+a.Name, c.Namespace+"/"+c.Name)
+	})
 	desired, err := toUnstructured(&rbacv1.ClusterRoleBinding{
 		TypeMeta:   metav1.TypeMeta{APIVersion: rbacv1.SchemeGroupVersion.String(), Kind: "ClusterRoleBinding"},
-		ObjectMeta: metav1.ObjectMeta{Name: AddonCallersRoleName, Labels: map[string]string{managedByLabel: "hub"}},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: AddonCallersRoleName},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{managedByLabel: "hub"}},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role},
 		Subjects:   subjects,
 	})
 	if err != nil {
@@ -125,11 +127,11 @@ func (b *Bootstrapper) syncAddonCallers(ctx context.Context, orgUUID, wsUUID str
 	}
 	roleBindings := client.Resource(clusterRoleBindingGVR)
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		current, err := roleBindings.Get(ctx, AddonCallersRoleName, metav1.GetOptions{})
+		current, err := roleBindings.Get(ctx, name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			_, err = roleBindings.Create(ctx, desired, metav1.CreateOptions{})
 			if apierrors.IsAlreadyExists(err) {
-				return apierrors.NewConflict(clusterRoleBindingGVR.GroupResource(), AddonCallersRoleName, err)
+				return apierrors.NewConflict(clusterRoleBindingGVR.GroupResource(), name, err)
 			}
 			return err
 		}

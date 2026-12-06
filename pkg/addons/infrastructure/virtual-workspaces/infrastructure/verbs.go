@@ -95,14 +95,15 @@ func (h *Server) serveVerb(w http.ResponseWriter, r *http.Request) {
 		h.servePullCredential(w, r, provider, caller, req, instance)
 		return
 	}
-	// So is the actions credential: it is kept beside the workload, whatever
-	// the template, and is never forwarded to the workload's data plane.
+	// So is the actions credential: it is a tenant Secret the controller keeps
+	// beside the workload, whatever the template, and is never forwarded to
+	// the workload's data plane.
 	if req.Verb == infrav1alpha1.ActionsCredentialVerb {
 		if req.Component != "" {
 			http.Error(w, "actions-credential addresses the whole instance, not a component", http.StatusBadRequest)
 			return
 		}
-		h.serveActionsCredential(w, r, caller, req, instance)
+		h.serveActionsCredential(w, r, provider, caller, req, instance)
 		return
 	}
 	// Access is the platform's sign-in in front of the app, not a template's.
@@ -119,7 +120,7 @@ func (h *Server) serveVerb(w http.ResponseWriter, r *http.Request) {
 	// template name comes from the instance the caller was just authorized
 	// on — never from a request field.
 	templateName, _, _ := unstructured.NestedString(instance.Object, "spec", "template")
-	contract, err := h.templates.DataPlane(r.Context(), templateName)
+	contract, err := h.templates.Verbs(r.Context(), templateName)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
@@ -162,10 +163,7 @@ func (h *Server) serveVerb(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
-	if err := h.runtime.RecordActivity(r.Context(), instance); err != nil {
-		http.Error(w, "activity marker unavailable: "+err.Error(), http.StatusServiceUnavailable)
-		return
-	}
+	h.recordActivity(r.Context(), instance)
 
 	// 5a. A status verb is served straight from the instance status — no hop.
 	if target.FromStatus {
@@ -179,6 +177,17 @@ func (h *Server) serveVerb(w http.ResponseWriter, r *http.Request) {
 	// hop only needs the runtime Service. The tail is what the caller
 	// addressed beneath the verb (the proxy verb's upstream path).
 	serveProxy(w, r, h.runtime, target, req.Tail)
+}
+
+// recordActivity marks the Instance's runtime object as used, so an idle
+// sandbox is not reaped while someone works in it. It is a heartbeat, not the
+// caller's request: a marker that cannot be written is logged and the verb
+// is served anyway. The worst outcome of a missed marker is an idle timeout
+// measured from the previous one.
+func (h *Server) recordActivity(ctx context.Context, instance *unstructured.Unstructured) {
+	if err := h.runtime.RecordActivity(ctx, instance); err != nil {
+		klog.FromContext(ctx).WithName("infrastructure-verbs").Info("activity marker not written", "instance", instance.GetName(), "err", err)
+	}
 }
 
 // instance reads the Instance a verb addresses as the add-on, with the client
@@ -207,7 +216,7 @@ func verbQuery(r *http.Request) url.Values {
 	return q
 }
 
-func (h *Server) serveExec(w http.ResponseWriter, r *http.Request, caller user.Info, req verbRequest, templateName string, contract *infrav1alpha1.TemplateDataPlane, instance *unstructured.Unstructured) {
+func (h *Server) serveExec(w http.ResponseWriter, r *http.Request, caller user.Info, req verbRequest, templateName string, contract *infrav1alpha1.TemplateVerbs, instance *unstructured.Unstructured) {
 	if req.Component == "" {
 		http.Error(w, "exec is only available for a declared component", http.StatusNotFound)
 		return
@@ -285,10 +294,7 @@ func (h *Server) serveExec(w http.ResponseWriter, r *http.Request, caller user.I
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
-	if err := h.runtime.RecordActivity(r.Context(), instance); err != nil {
-		http.Error(w, "activity marker unavailable: "+err.Error(), http.StatusServiceUnavailable)
-		return
-	}
+	h.recordActivity(r.Context(), instance)
 	launches := reqBody.Action == ExecActionStart || reqBody.Action == ExecActionRun
 	if launches && reqBody.SourceRevision == 0 && reqBody.SourceDigest == "" {
 		// Default to the revision the component has applied. It is resolved

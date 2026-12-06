@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261204-8b028a7ed.connections.code.railgrid.ai
+  name: v261206-fa6ee3204.connections.code.railgrid.ai
 spec:
   group: code.railgrid.ai
   names:
@@ -41,7 +41,8 @@ spec:
         The credential itself never lives on the CR — spec.secretRef points at a
         Secret in the tenant workspace holding the token. The ConnectionController
         resolves that Secret, calls the git host to verify it, and records the
-        authenticated login + granted scopes in status.
+        authenticated login + granted scopes in status. It is also the one writer
+        that renews an expiring OAuth token in that Secret.
 
         Credential type is pluggable via spec.type so the PAT model shipped in v1
         can grow a GitHub App installation or OAuth flow later without changing any
@@ -190,6 +191,14 @@ spec:
               x-kubernetes-list-map-keys:
               - type
               x-kubernetes-list-type: map
+            credentialExpiresAt:
+              description: |-
+                CredentialExpiresAt is when the stored credential expires, for an
+                expiring "Connect with GitHub" token. The ConnectionController renews it
+                ahead of this time; nothing else does. Unset for a credential that does
+                not expire on its own.
+              format: date-time
+              type: string
             login:
               description: |-
                 Login is the authenticated account the credential resolved to

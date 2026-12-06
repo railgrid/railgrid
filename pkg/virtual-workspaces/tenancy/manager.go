@@ -18,59 +18,35 @@ package tenancy
 
 import (
 	"context"
-	"fmt"
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/wait"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/hub/kcp"
-	"github.com/railgrid/railgrid/pkg/util/identity"
 	"github.com/railgrid/railgrid/pkg/util/kubeconfig"
 	"github.com/railgrid/railgrid/pkg/util/ratelimit"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/tenancy/quota"
 )
 
-// WorkspaceOps is the slice of *kcp.Bootstrapper the resources
-// need to materialise / inspect / mutate workspaces and memberships.
-// Pulled out as an interface so unit tests can use
-// a fake without standing up embedded kcp.
+// WorkspaceOps is the slice of *kcp.Bootstrapper the resources need for what
+// lives inside a workspace rather than in the tenancy objects. Pulled out as
+// an interface so unit tests can use a fake without standing up kcp.
+//
+// Organizations, Workspaces and Memberships are not here: they are objects
+// the handlers store, and the hub's controllers make them so in kcp.
 //
 // Implemented by *pkg/hub/kcp.Bootstrapper.
 type WorkspaceOps interface {
-	// Organization memberships: Membership objects in the organization's
-	// workspace, named after the member's User.
-	EnsureOrgMembership(ctx context.Context, orgUUID, userName, role string) error
-	GetOrgMembershipRole(ctx context.Context, orgUUID, userName string) (string, error)
-	PatchOrgMembershipRole(ctx context.Context, orgUUID, userName, role string) error
-	DeleteOrgMembership(ctx context.Context, orgUUID, userName string) error
-	// ListOrgMembershipRoles returns User name → role for the organization.
-	ListOrgMembershipRoles(ctx context.Context, orgUUID string) (map[string]string, error)
-
-	// The kcp Workspaces under an organization.
-	EnsureChildWorkspace(ctx context.Context, orgUUID, wsUUID string) error
-	ListChildWorkspaces(ctx context.Context, orgUUID string) ([]string, error)
-	GetChildWorkspace(ctx context.Context, orgUUID, wsUUID string) (*kcp.ChildWorkspace, error)
-	SetWorkspaceDisplayName(ctx context.Context, orgUUID, wsUUID, displayName string) error
-	DeleteChildWorkspace(ctx context.Context, orgUUID, wsUUID string) (bool, error)
-	// DeleteOrgWorkspace deletes the organization's own kcp Workspace and,
-	// with it, everything inside. An already-missing workspace is done.
-	DeleteOrgWorkspace(ctx context.Context, orgUUID string) error
-
-	// EnsureChildWorkspaceAdmin gives rbacIdentity the tenant-admin role in
-	// the workspace; without it kcp refuses that identity there. Idempotent.
-	EnsureChildWorkspaceAdmin(ctx context.Context, orgUUID, wsUUID, rbacIdentity string) error
-	// RevokeChildWorkspaceAdmin takes it away again. Grants are per identity,
-	// so nobody else's access is touched. Idempotent.
-	RevokeChildWorkspaceAdmin(ctx context.Context, orgUUID, wsUUID, rbacIdentity string) error
-
 	// A team workspace's Tokens: ServiceAccounts with a long-lived token,
 	// bound to the workspace's tools role. CreateWorkspaceToken returns the
 	// bearer, which is never readable again.
@@ -109,12 +85,15 @@ type Manager struct {
 	userSearch *ratelimit.IPRateLimiter
 	// kubeconfig is how this hub's workspaces are reached from outside.
 	kubeconfig kubeconfig.Options
+	// awaitBudget is how long a call waits for the controllers to make what
+	// it stored so (AwaitBudget).
+	awaitBudget time.Duration
 }
 
 // NewManager builds a Manager. client must target the workspace holding the
 // User, Organization and UserMembershipIndex objects.
 func NewManager(client tenancyclient.TenantsV1alpha1Interface, bootstrapper WorkspaceOps) *Manager {
-	return &Manager{client: client, bootstrapper: bootstrapper, userSearch: newUserSearchLimiter()}
+	return &Manager{client: client, bootstrapper: bootstrapper, userSearch: newUserSearchLimiter(), awaitBudget: AwaitBudget}
 }
 
 // begin resolves the caller of a request.
@@ -186,126 +165,67 @@ func (k *keyedMutex) Lock(key string) func() {
 	return m.Unlock
 }
 
-// mutateUMI fetches the UMI for the user, applies mutator, writes
-// back. NotFound is treated as create-on-write (the User has no UMI
-// yet). Returns nil if mutator reports no change. Retries on
-// conflict — the bootstrap controller writes UMIs too, so a
-// get-modify-update race is expected.
-func (m *Manager) mutateUMI(ctx context.Context, userName string, mutator func(*tenancyv1alpha1.UserMembershipIndex) bool) error {
-	const maxAttempts = 5
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		idx, err := m.client.UserMembershipIndices().Get(ctx, userName, metav1.GetOptions{})
-		if err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("getting UMI %q: %w", userName, err)
-		}
-		// Create-vs-update is decided by the Get's NotFound, not by
-		// ResourceVersion emptiness: a real server always stamps RVs but the
-		// dynamicfake used in tests doesn't, and keying on RV there turns
-		// every update into a Create → AlreadyExists → retry loop that
-		// exhausts maxAttempts.
-		notFound := apierrors.IsNotFound(err)
-		if notFound {
-			idx = &tenancyv1alpha1.UserMembershipIndex{ObjectMeta: metav1.ObjectMeta{Name: userName}}
-		}
-		if !mutator(idx) {
-			return nil
-		}
-		if notFound {
-			if _, err := m.client.UserMembershipIndices().Create(ctx, idx, metav1.CreateOptions{}); err != nil {
-				if apierrors.IsAlreadyExists(err) {
-					continue
-				}
-				return fmt.Errorf("creating UMI %q: %w", userName, err)
-			}
-			return nil
-		}
-		if _, err := m.client.UserMembershipIndices().Update(ctx, idx, metav1.UpdateOptions{}); err != nil {
-			if apierrors.IsConflict(err) {
-				continue
-			}
-			return fmt.Errorf("updating UMI %q: %w", userName, err)
-		}
-		return nil
-	}
-	return fmt.Errorf("updating UMI %q: gave up after %d conflicts", userName, maxAttempts)
-}
+// AwaitBudget is how long a handler waits for the controllers to make what it
+// stored so.
+const AwaitBudget = 90 * time.Second
 
-// upsertUMIEntry adds or updates a (orgUUID, wsUUID) row in the user's
-// UMI. wsUUID="" means org-scope. The fields argument carries the
-// metadata the row should reflect.
-func (m *Manager) upsertUMIEntry(ctx context.Context, userName string, want tenancyv1alpha1.MembershipIndexEntry) error {
-	return m.mutateUMI(ctx, userName, func(idx *tenancyv1alpha1.UserMembershipIndex) bool {
-		for i := range idx.Spec.Entries {
-			e := &idx.Spec.Entries[i]
-			if e.OrgUUID == want.OrgUUID && e.WorkspaceUUID == want.WorkspaceUUID {
-				if e.Role == want.Role && e.OrgDisplayName == want.OrgDisplayName && e.WorkspaceDisplayName == want.WorkspaceDisplayName {
-					return false
-				}
-				e.Role = want.Role
-				if want.OrgDisplayName != "" {
-					e.OrgDisplayName = want.OrgDisplayName
-				}
-				if want.WorkspaceDisplayName != "" {
-					e.WorkspaceDisplayName = want.WorkspaceDisplayName
-				}
-				return true
-			}
+// awaitIndex waits until the index of user satisfies done: until the access a
+// handler just recorded is what the tenancy API authorizes by. It only reads;
+// a User without an index has no rows. When the budget runs out the change is
+// recorded but not yet in force, and the caller is told so: a 504 that says
+// it is still being applied, never a success.
+func (m *Manager) awaitIndex(ctx context.Context, user string, done func([]tenancyv1alpha1.MembershipIndexEntry) bool) error {
+	err := wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, m.awaitBudget, true, func(ctx context.Context) (bool, error) {
+		idx, err := m.client.UserMembershipIndices().Get(ctx, user, metav1.GetOptions{})
+		switch {
+		case apierrors.IsNotFound(err):
+			return done(nil), nil
+		case err != nil:
+			return false, nil
 		}
-		idx.Spec.Entries = append(idx.Spec.Entries, want)
-		return true
+		return done(idx.Spec.Entries), nil
 	})
+	if err != nil && ctx.Err() == nil && wait.Interrupted(err) {
+		return apierrors.NewTimeoutError("the membership change is recorded and still being applied; look again shortly", 5)
+	}
+	return err
 }
 
-// workspaceRoleOf returns the user's live workspace-scope role in (org, ws)
-// from their UMI, and whether they hold one.
-func (m *Manager) workspaceRoleOf(ctx context.Context, userName, orgUUID, wsUUID string) (string, bool) {
-	idx, err := m.client.UserMembershipIndices().Get(ctx, userName, metav1.GetOptions{})
-	if err != nil {
-		return "", false
-	}
-	for _, e := range idx.Spec.Entries {
-		if e.OrgUUID == orgUUID && e.WorkspaceUUID == wsUUID && e.Role != "" {
-			return e.Role, true
+// hasRow reports whether rows hold the row for (org, ws), with role when role
+// is not empty.
+func hasRow(rows []tenancyv1alpha1.MembershipIndexEntry, org, ws, role string) bool {
+	for _, e := range rows {
+		if e.OrgUUID == org && e.WorkspaceUUID == ws {
+			return role == "" || e.Role == role
 		}
 	}
-	return "", false
+	return false
 }
 
-// removeUMIEntry drops the (orgUUID, wsUUID) row from the user's UMI.
-// wsUUID="" matches the org-scope row.
-func (m *Manager) removeUMIEntry(ctx context.Context, userName, orgUUID, wsUUID string) error {
-	return m.mutateUMI(ctx, userName, func(idx *tenancyv1alpha1.UserMembershipIndex) bool {
-		next := idx.Spec.Entries[:0]
-		dropped := false
-		for _, e := range idx.Spec.Entries {
-			if e.OrgUUID == orgUUID && e.WorkspaceUUID == wsUUID {
-				dropped = true
-				continue
-			}
-			next = append(next, e)
+// AwaitWorkspace waits up to budget until the stored Workspace name
+// satisfies done, and returns it as last read. It only reads. The budget
+// running out is not an error once the Workspace was read: it is returned as
+// it stands. A context that ends is an error, and never a nil Workspace.
+func AwaitWorkspace(ctx context.Context, client tenancyclient.WorkspacesGetter, name string, budget time.Duration, done func(*tenancyv1alpha1.Workspace) bool) (*tenancyv1alpha1.Workspace, error) {
+	var last *tenancyv1alpha1.Workspace
+	err := wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, budget, true, func(ctx context.Context) (bool, error) {
+		ws, err := client.Workspaces().Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return false, err
 		}
-		if !dropped {
-			return false
-		}
-		idx.Spec.Entries = next
-		return true
+		last = ws
+		return done(ws), nil
 	})
-}
-
-// removeUMIOrganization drops every row naming orgUUID, the organization's
-// own and its workspaces', from the user's UMI.
-func (m *Manager) removeUMIOrganization(ctx context.Context, userName, orgUUID string) error {
-	return m.mutateUMI(ctx, userName, func(idx *tenancyv1alpha1.UserMembershipIndex) bool {
-		kept := idx.Spec.Entries[:0]
-		for _, e := range idx.Spec.Entries {
-			if e.OrgUUID != orgUUID {
-				kept = append(kept, e)
-			}
-		}
-		changed := len(kept) != len(idx.Spec.Entries)
-		idx.Spec.Entries = kept
-		return changed
-	})
+	switch {
+	case ctx.Err() != nil:
+		// The caller went away (or ran out of time) before anything was read.
+		return nil, ctx.Err()
+	case err != nil && !wait.Interrupted(err):
+		return nil, err
+	case last == nil:
+		return nil, apierrors.NewTimeoutError("the workspace is recorded and still being provisioned; look again shortly", 5)
+	}
+	return last, nil
 }
 
 // resolveUser maps a caller-supplied member identifier to the
@@ -313,9 +233,9 @@ func (m *Manager) removeUMIOrganization(ctx context.Context, userName, orgUUID s
 // (user-xxxxx), the user's email, their rbacIdentity, or their display
 // name — the portal "Add member" field invites an email or a UUID.
 //
-// This resolution is load-bearing: the Membership CR and the
+// This resolution is load-bearing: the Membership and the
 // UserMembershipIndex are both named after the User CR name (see
-// EnsureOrgMembership and mutateUMI). An email can't be a valid RFC1123
+// tenancyv1alpha1.MembershipName). An email can't be a valid RFC1123
 // object name, so writing it verbatim makes kcp reject the Create with
 // an Invalid error that surfaces to the portal as an opaque 400. By
 // resolving to user.Name first we always write a valid name, and a
@@ -385,43 +305,38 @@ func (m *Manager) userMetaByName(ctx context.Context) map[string]userMeta {
 // in the domain. The IdP remains the authority on the address at sign-in.
 var inviteEmailRE = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
 
-// resolveOrInviteUser is resolveUser plus opt-in invitation: when the
-// identifier matches no account, invite is set, and the identifier is an
-// email, it pre-provisions a pending User for that email. Pending means: no
-// issuer/sub label yet — the first OIDC sign-in whose verified email matches
-// adopts the account (see auth.Handler seedUser). The pending User already
-// carries the email-derived RBAC identity, so workspace RBAC written against
-// it is live the moment the person first signs in.
-func (m *Manager) resolveOrInviteUser(ctx context.Context, identifier string, invite bool) (*tenancyv1alpha1.User, error) {
+// memberRef is who a membership request names: an existing User, or the email
+// address of someone invited, whose pending User the hub creates.
+type memberRef struct {
+	Name string
+	// Invite is the invited address; empty for an existing User.
+	Invite string
+	Meta   userMeta
+}
+
+// resolveMember is resolveUser plus opt-in invitation: when the identifier
+// matches no account, invite is set, and the identifier is an email, the
+// member is the pending User InvitedUserName names. Nothing is created here:
+// the Membership records the invitation, and the hub creates the User from
+// it, so a request that fails leaves no account behind. The first OIDC sign-in
+// whose email matches adopts the account (whether the identity provider
+// verified that email is not checked); it carries the
+// email-derived kcp identity, so access granted before then is live at once.
+func (m *Manager) resolveMember(ctx context.Context, identifier string, invite bool) (memberRef, error) {
 	user, err := m.resolveUser(ctx, identifier)
-	if err == nil || !invite || !apierrors.IsNotFound(err) {
-		return user, err
+	if err == nil {
+		return memberRef{Name: user.Name, Meta: metaOf(user)}, nil
+	}
+	if !invite || !apierrors.IsNotFound(err) {
+		return memberRef{}, err
 	}
 	email := strings.ToLower(strings.TrimSpace(identifier))
 	if !inviteEmailRE.MatchString(email) {
-		return nil, apierrors.NewBadRequest("inviting a new user requires their email address")
+		return memberRef{}, apierrors.NewBadRequest("inviting a new user requires their email address")
 	}
-	displayName := email[:strings.Index(email, "@")]
-	pending := &tenancyv1alpha1.User{
-		ObjectMeta: metav1.ObjectMeta{
-			GenerateName: "user-",
-			Labels: map[string]string{
-				// Marks the account as awaiting first sign-in. Deliberately
-				// NOT the tenants.railgrid.ai/sub label: only the IdP
-				// callback may bind an issuer/subject to this account.
-				"tenants.railgrid.ai/invited": "true",
-			},
-		},
-		Spec: tenancyv1alpha1.UserSpec{
-			Email:        email,
-			Name:         displayName,
-			RBACIdentity: fmt.Sprintf("railgrid:%s", email),
-		},
-	}
-	identity.SetRBACIdentityLabel(pending)
-	created, createErr := m.client.Users().Create(ctx, pending, metav1.CreateOptions{})
-	if createErr != nil {
-		return nil, fmt.Errorf("creating invited user: %w", createErr)
-	}
-	return created, nil
+	return memberRef{
+		Name:   tenancyv1alpha1.InvitedUserName(email),
+		Invite: email,
+		Meta:   userMeta{RBACIdentity: "railgrid:" + email, Email: email, DisplayName: email[:strings.Index(email, "@")]},
+	}, nil
 }

@@ -23,7 +23,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -40,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/agents/internal/redact"
 	"github.com/railgrid/railgrid/pkg/addons/agents/internal/structured"
 	"github.com/railgrid/railgrid/pkg/addons/agents/store"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
@@ -72,18 +72,28 @@ func RetryBackoff(n int) time.Duration {
 	return min(backoff, retryMaxBackoff)
 }
 
-// Callbacks: a caller that neither waits nor polls names a URL to be told
-// when the run ends. Best-effort: tried a few times when the run ends, and
-// said on the Run (CallbackDelivered) either way; the Run is the reliable
-// record. The URL is the caller's configuration, so a private address is
-// allowed, link-local never.
+// Announcing a run's end: an unattended run's answer is posted to its
+// channel, and a caller that neither waits nor polls named a callback URL to
+// be told. Both are the Run reconciler's, once the run has ended (Announce):
+// one attempt per reconcile, the outcome said on the Run (Delivered,
+// CallbackDelivered), a failure tried again with the workqueue's backoff
+// until its give-up time since the run ended has passed, never a sleep in
+// a worker. The Run is the reliable record. A callback URL is the caller's
+// configuration, so a private address is allowed, link-local never.
 const (
-	callbackAttempts = 3
-	callbackBackoff  = 2 * time.Second
-	callbackTimeout  = 10 * time.Second
+	deliveryGiveUp  = time.Hour
+	callbackGiveUp  = 15 * time.Minute
+	callbackTimeout = 10 * time.Second
 	// CallbackSignatureHeader carries an HMAC-SHA256 of the body, keyed by
 	// the callback's secret.
 	CallbackSignatureHeader = "X-Railgrid-Signature"
+)
+
+// retryPace bounds the wait between two attempts of an announcement: half
+// the time since the run ended, within these.
+const (
+	minRetryPace = 5 * time.Second
+	maxRetryPace = 5 * time.Minute
 )
 
 // deadlineExceeded is what a run stopped at its time limit says.
@@ -91,7 +101,8 @@ const deadlineExceeded = "the run exceeded its time limit (the agent's spec.limi
 
 // Projector brings Runs to what their turns say: the phase and the
 // numbers, a retry for an attempt that did nothing, the verdict on a
-// structured answer, and at the end the channel post and the callback.
+// structured answer, and at the end the channel post and the callback. Only
+// the Run reconciler uses it: it is the one writer of a Run's status.
 type Projector struct {
 	// Own is the add-on's store: a run's options and input.
 	Own store.Store
@@ -101,16 +112,21 @@ type Projector struct {
 	Client *http.Client
 	// MaxAttempts is DefaultMaxAttempts when zero.
 	MaxAttempts int
-	// Sleep waits between callback attempts; nil is a timer.
-	Sleep func(context.Context, time.Duration) error
 	// Repositories settles a repository run's result; nil fails one.
 	Repositories Repositories
+	// Now is the clock; nil is time.Now.
+	Now func() time.Time
 }
 
-// ProjectRun brings the Run named name to what turn says. A finished run's
-// answer goes to its channel and its callback once, and what was kept for
-// it (input, options) is forgotten. The engine's hooks call it as the turn
-// changes; the Run reconciler again, to catch up on an end nobody heard.
+func (p *Projector) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now()
+}
+
+// ProjectRun brings the Run named name to what turn says. It writes status
+// only; a run that ended is announced by Announce.
 func (p *Projector) ProjectRun(ctx context.Context, c client.Client, name string, turn assistant.Turn) error {
 	var opts store.RunOptions
 	if !turn.Status.Active() && p.Own != nil {
@@ -133,7 +149,6 @@ func (p *Projector) ProjectRun(ctx context.Context, c client.Client, name string
 		}
 		repo = p.settleRepository(ctx, c, &run, turn)
 	}
-	scheduled := false
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := c.Get(ctx, types.NamespacedName{Name: name}, &run); err != nil {
 			return err
@@ -142,14 +157,12 @@ func (p *Projector) ProjectRun(ctx context.Context, c client.Client, name string
 			return nil
 		}
 		attempt, unattended := Attempt(turn), run.Spec.Delivery != nil && run.Spec.Delivery.Kind != ""
-		if nothingRan && unattended && attempt < p.maxAttempts() {
-			scheduled = true
+		if nothingRan && unattended && attempt < p.maxAttempts() && !CancelRequested(&run) {
 			if !scheduleRetry(&run, turn, attempt) {
 				return nil
 			}
 			return c.Status().Update(ctx, &run)
 		}
-		scheduled = false
 		before := run.Status.DeepCopy()
 		Project(&run, turn)
 		settle(&run, turn, verdict, verdictErr, nothingRan && unattended, attempt)
@@ -169,53 +182,173 @@ func (p *Projector) ProjectRun(ctx context.Context, c client.Client, name string
 		// Asked again: by the Run reconciler, with its backoff.
 		return fmt.Errorf("publishing run %s's result: %w", name, repo.err)
 	}
-	if scheduled || !agentsv1alpha1.RunFinished(run.Status.Phase) {
-		return nil
-	}
-	if !run.Status.Delivered && run.Spec.Delivery != nil && run.Spec.Delivery.Kind != "" {
-		if err := deliver(ctx, c, &run, Text(turn.Result)); err != nil {
-			// The answer is in the transcript either way; a channel that did not
-			// take it is said in the log and not retried, so it is not posted
-			// twice.
-			klog.FromContext(ctx).Error(err, "posting a run's answer to its channel", "run", run.Name, "cluster", turn.Cluster)
-		}
-		if err := p.markRun(ctx, c, name, func(r *agentsv1alpha1.Run) bool {
-			if r.Status.Delivered {
-				return false
-			}
-			r.Status.Delivered = true
-			return true
-		}); err != nil {
-			return err
-		}
-	}
-	if opts.Callback != nil && apimeta.FindStatusCondition(run.Status.Conditions, agentsv1alpha1.ConditionCallbackDelivered) == nil {
-		reason, message := agentsv1alpha1.ReasonDelivered, "POSTed to the callback"
-		if err := p.callback(ctx, &run, opts.Callback); err != nil {
-			reason, message = agentsv1alpha1.ReasonDeliveryFailed, err.Error()
-			klog.FromContext(ctx).Error(err, "telling a run's callback it ended", "run", run.Name, "cluster", turn.Cluster)
-		}
-		if err := p.markRun(ctx, c, name, func(r *agentsv1alpha1.Run) bool {
-			status := metav1.ConditionTrue
-			if reason != agentsv1alpha1.ReasonDelivered {
-				status = metav1.ConditionFalse
-			}
-			return apimeta.SetStatusCondition(&r.Status.Conditions, metav1.Condition{
-				Type: agentsv1alpha1.ConditionCallbackDelivered, Status: status, Reason: reason, Message: clip(message, 1024), ObservedGeneration: r.Generation,
-			})
-		}); err != nil {
-			return err
-		}
-	}
-	if p.Own != nil {
-		if err := p.Own.DeleteRunOptions(ctx, turn.Cluster, name); err != nil {
-			klog.FromContext(ctx).Error(err, "forgetting an ended run's options", "run", name)
-		}
-		if err := p.Own.DeleteRunInput(ctx, turn.Cluster, name); err != nil {
-			klog.FromContext(ctx).Error(err, "forgetting an ended run's input", "run", name)
-		}
-	}
 	return nil
+}
+
+// Announce tells whoever waits on a run that ended: its answer posted to its
+// channel (an unattended run with a turn), its callback POSTed. Each is sent
+// at most once: the attempt is claimed on the Run (reason Delivering)
+// against the version read, so a stale read conflicts instead of sending
+// again, then sent, then settled (Delivered, DeliveryRetrying,
+// DeliveryFailed). A claim found unsettled is an attempt that may have been
+// sent before its process died: it is given up on, never sent again; that
+// crash between sending and settling is the one window in which a person
+// is told nothing about a message they did get. status.delivered set by an
+// earlier version settles the post.
+//
+// A failed attempt is tried again after a pause that grows with the time
+// since the run ended (wait, the caller's RequeueAfter), until its give-up
+// time. Once both are settled the run's options and input are forgotten and
+// Announced is set: an announced run costs no store call again.
+func (p *Projector) Announce(ctx context.Context, c client.Client, cluster string, run *agentsv1alpha1.Run) (wait time.Duration, err error) {
+	if !agentsv1alpha1.RunFinished(run.Status.Phase) || apimeta.IsStatusConditionTrue(run.Status.Conditions, agentsv1alpha1.ConditionAnnounced) {
+		return 0, nil
+	}
+	ended := p.now()
+	if run.Status.FinishedAt != nil {
+		ended = run.Status.FinishedAt.Time
+	}
+	if run.Spec.Delivery != nil && run.Spec.Delivery.Kind != "" && run.Status.Turn != nil && !run.Status.Delivered {
+		w, err := p.attempt(ctx, c, run, agentsv1alpha1.ConditionDelivered, ended, deliveryGiveUp, "posted to its channel", func() error {
+			answer := run.Status.Output
+			if p.Turns != nil && cluster != "" {
+				if turn, err := p.Turns.GetTurn(ctx, cluster, run.Status.Turn.TurnID); err == nil {
+					answer = Text(turn.Result)
+				}
+			}
+			return deliver(ctx, c, run, answer)
+		})
+		if err != nil || w > 0 {
+			return w, err
+		}
+	}
+	if p.Own != nil && cluster != "" && !settled(run, agentsv1alpha1.ConditionCallbackDelivered) {
+		opts, _, err := p.Own.GetRunOptions(ctx, cluster, run.Name)
+		if err != nil {
+			return 0, fmt.Errorf("reading run %s's options: %w", run.Name, err)
+		}
+		if opts.Callback != nil {
+			w, err := p.attempt(ctx, c, run, agentsv1alpha1.ConditionCallbackDelivered, ended, callbackGiveUp, "POSTed to the callback", func() error {
+				return p.callback(ctx, run, opts.Callback)
+			})
+			if err != nil || w > 0 {
+				return w, err
+			}
+		}
+	}
+	if p.Own != nil && cluster != "" {
+		if err := p.Own.DeleteRunOptions(ctx, cluster, run.Name); err != nil {
+			return 0, fmt.Errorf("forgetting run %s's options: %w", run.Name, err)
+		}
+		if err := p.Own.DeleteRunInput(ctx, cluster, run.Name); err != nil {
+			return 0, fmt.Errorf("forgetting run %s's input: %w", run.Name, err)
+		}
+	}
+	return 0, p.markRun(ctx, c, run.Name, func(r *agentsv1alpha1.Run) bool {
+		return apimeta.SetStatusCondition(&r.Status.Conditions, metav1.Condition{
+			Type: agentsv1alpha1.ConditionAnnounced, Status: metav1.ConditionTrue, Reason: agentsv1alpha1.ReasonDelivered,
+			Message: "its end was told to whoever waits on it", ObservedGeneration: r.Generation,
+		})
+	})
+}
+
+// attempt sends one announcement (typ) at most once, as Announce says. It
+// returns a wait when the announcement is to be tried again, and run is
+// left at the version it wrote.
+func (p *Projector) attempt(ctx context.Context, c client.Client, run *agentsv1alpha1.Run, typ string, ended time.Time, giveUp time.Duration, done string, send func() error) (time.Duration, error) {
+	now := p.now()
+	cond := apimeta.FindStatusCondition(run.Status.Conditions, typ)
+	switch {
+	case cond != nil && (cond.Status == metav1.ConditionTrue || cond.Reason == agentsv1alpha1.ReasonDeliveryFailed):
+		return 0, nil
+	case cond != nil && cond.Reason == agentsv1alpha1.ReasonDelivering:
+		// Claimed and never settled: it may have been sent.
+		return 0, p.settle(ctx, c, run, metav1.Condition{Type: typ, Status: metav1.ConditionFalse, Reason: agentsv1alpha1.ReasonDeliveryFailed,
+			Message: "an earlier attempt may have been sent before it was recorded: not sent again"}, now, false)
+	case cond != nil && cond.Reason == agentsv1alpha1.ReasonDeliveryRetrying:
+		if next := cond.LastTransitionTime.Add(pace(now.Sub(ended))); now.Before(next) {
+			return next.Sub(now), nil
+		}
+	}
+	// The claim, against the version read: a stale read conflicts here and
+	// sends nothing.
+	apimeta.RemoveStatusCondition(&run.Status.Conditions, typ)
+	apimeta.SetStatusCondition(&run.Status.Conditions, metav1.Condition{Type: typ, Status: metav1.ConditionFalse, Reason: agentsv1alpha1.ReasonDelivering,
+		Message: "sending", ObservedGeneration: run.Generation, LastTransitionTime: metav1.NewTime(now)})
+	if err := c.Status().Update(ctx, run); err != nil {
+		return 0, fmt.Errorf("claiming %s of run %s: %w", typ, run.Name, err)
+	}
+	err := send()
+	result := outcome(typ, err, now.Sub(ended) >= giveUp, done, run.Generation)
+	if err != nil {
+		klog.FromContext(ctx).Error(err, "announcing a run's end", "run", run.Name, "what", typ, "reason", result.Reason)
+	}
+	if err := p.settle(ctx, c, run, result, now, typ == agentsv1alpha1.ConditionDelivered && err == nil); err != nil {
+		return 0, err
+	}
+	if result.Reason == agentsv1alpha1.ReasonDeliveryRetrying {
+		return pace(now.Sub(ended)), nil
+	}
+	return 0, nil
+}
+
+// settle writes an announcement's outcome, at time at, onto run (and
+// status.delivered for a post that went), retrying a conflict on the Run as
+// it is then.
+func (p *Projector) settle(ctx context.Context, c client.Client, run *agentsv1alpha1.Run, cond metav1.Condition, at time.Time, delivered bool) error {
+	cond.ObservedGeneration = run.Generation
+	cond.LastTransitionTime = metav1.NewTime(at)
+	apply := func(r *agentsv1alpha1.Run) {
+		apimeta.RemoveStatusCondition(&r.Status.Conditions, cond.Type)
+		apimeta.SetStatusCondition(&r.Status.Conditions, cond)
+		if delivered {
+			r.Status.Delivered = true
+		}
+	}
+	apply(run)
+	err := c.Status().Update(ctx, run)
+	if !apierrors.IsConflict(err) {
+		return client.IgnoreNotFound(err)
+	}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if err := c.Get(ctx, types.NamespacedName{Name: run.Name}, run); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		apply(run)
+		return c.Status().Update(ctx, run)
+	})
+}
+
+// pace is the wait before an announcement is tried again, since the run
+// ended.
+func pace(since time.Duration) time.Duration {
+	return min(max(since/2, minRetryPace), maxRetryPace)
+}
+
+// settled reports an announcement that is done or given up on.
+func settled(run *agentsv1alpha1.Run, typ string) bool {
+	c := apimeta.FindStatusCondition(run.Status.Conditions, typ)
+	return c != nil && (c.Status == metav1.ConditionTrue || c.Reason == agentsv1alpha1.ReasonDeliveryFailed)
+}
+
+// outcome is the condition an announcement attempt leaves.
+func outcome(typ string, err error, givenUp bool, done string, generation int64) metav1.Condition {
+	c := metav1.Condition{Type: typ, Status: metav1.ConditionTrue, Reason: agentsv1alpha1.ReasonDelivered, Message: done, ObservedGeneration: generation}
+	switch {
+	case err == nil:
+	case givenUp:
+		c.Status, c.Reason, c.Message = metav1.ConditionFalse, agentsv1alpha1.ReasonDeliveryFailed, clip("gave up: "+err.Error(), 1024)
+	default:
+		c.Status, c.Reason, c.Message = metav1.ConditionFalse, agentsv1alpha1.ReasonDeliveryRetrying, clip(err.Error(), 1024)
+	}
+	return c
+}
+
+// CancelRequested reports a Run somebody asked to stop
+// (RunCancelAnnotation).
+func CancelRequested(run *agentsv1alpha1.Run) bool {
+	_, ok := run.Annotations[agentsv1alpha1.RunCancelAnnotation]
+	return ok
 }
 
 func (p *Projector) maxAttempts() int {
@@ -322,6 +455,10 @@ func RetryScheduled(run *agentsv1alpha1.Run) bool {
 // on its last attempt says so.
 func settle(run *agentsv1alpha1.Run, turn assistant.Turn, verdict *structured.Verdict, verdictErr error, retriesSpent bool, attempt int) bool {
 	before := run.Status.DeepCopy()
+	if c := apimeta.FindStatusCondition(run.Status.Conditions, agentsv1alpha1.ConditionCancelRequested); c != nil && turn.Status == assistant.TurnInterrupted {
+		// Said by the reconciler, which checked who asked.
+		run.Status.Message = clip(c.Message, 2048)
+	}
 	if turn.Status == assistant.TurnInterrupted && apimeta.IsStatusConditionTrue(run.Status.Conditions, agentsv1alpha1.ConditionDeadlineExceeded) {
 		run.Status.Phase = agentsv1alpha1.RunPhaseFailed
 		run.Status.Message = deadlineExceeded
@@ -415,28 +552,7 @@ func (p *Projector) callback(ctx context.Context, run *agentsv1alpha1.Run, cb *s
 	if client == nil {
 		client = &http.Client{Transport: &http.Transport{DialContext: netguard.Dialer(callbackTimeout, true).DialContext}}
 	}
-	sleep := p.Sleep
-	if sleep == nil {
-		sleep = func(ctx context.Context, d time.Duration) error {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(d):
-				return nil
-			}
-		}
-	}
-	backoff := callbackBackoff
-	for attempt := 1; ; attempt++ {
-		err = postCallback(ctx, client, cb, body)
-		if err == nil || attempt == callbackAttempts {
-			return err
-		}
-		if serr := sleep(ctx, backoff); serr != nil {
-			return errors.Join(err, serr)
-		}
-		backoff *= 2
-	}
+	return postCallback(ctx, client, cb, body)
 }
 
 func postCallback(ctx context.Context, client *http.Client, cb *store.RunCallback, body []byte) error {
@@ -444,7 +560,7 @@ func postCallback(ctx context.Context, client *http.Client, cb *store.RunCallbac
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cb.URL, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return redact.Transport(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "railgrid-agents")
@@ -455,7 +571,7 @@ func postCallback(ctx context.Context, client *http.Client, cb *store.RunCallbac
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return redact.Transport(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {

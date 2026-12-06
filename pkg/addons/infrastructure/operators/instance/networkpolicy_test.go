@@ -30,7 +30,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic/fake"
 	clienttesting "k8s.io/client-go/testing"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/kro"
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/networkpolicy"
 )
@@ -174,7 +176,7 @@ func TestApplyTenantNetworkPolicyConvergesDriftKeepingForeignLabels(t *testing.T
 	drifted.Annotations = map[string]string{"note": "hand-edited"}
 	c, client := netpolTestController(enabledNetworkPolicy, mustUnstructuredPolicy(t, drifted))
 
-	if err := c.applyTenantNetworkPolicy(context.Background(), netpolNamespace, netpolTenant); err != nil {
+	if err := c.applyTenantNetworkPolicy(context.Background(), netpolNamespace, netpolTenant, "uid-1"); err != nil {
 		t.Fatalf("applyTenantNetworkPolicy() error = %v", err)
 	}
 	np, _ := getPolicy(t, client)
@@ -188,7 +190,7 @@ func TestApplyTenantNetworkPolicyConvergesDriftKeepingForeignLabels(t *testing.T
 
 	// Converged: a second pass writes nothing.
 	updates := countActions(client, "update", "networkpolicies")
-	if err := c.applyTenantNetworkPolicy(context.Background(), netpolNamespace, netpolTenant); err != nil {
+	if err := c.applyTenantNetworkPolicy(context.Background(), netpolNamespace, netpolTenant, "uid-1"); err != nil {
 		t.Fatalf("second applyTenantNetworkPolicy() error = %v", err)
 	}
 	if n := countActions(client, "update", "networkpolicies"); n != updates {
@@ -204,9 +206,6 @@ func TestApplyTenantNetworkPolicyErrorFailsTheReconcile(t *testing.T) {
 
 	if err := c.ensureNamespace(context.Background(), netpolNamespace, netpolTenant); !apierrors.IsForbidden(err) {
 		t.Fatalf("ensureNamespace() error = %v, want the Forbidden create", err)
-	}
-	if _, ok := c.networkPolicySynced.Load(netpolNamespace); ok {
-		t.Fatal("a failed apply was cached as converged")
 	}
 }
 
@@ -246,44 +245,146 @@ func TestRemoveTenantNetworkPolicyIgnoresErrors(t *testing.T) {
 	}
 }
 
-func TestEnsureTenantNetworkPolicyCachesPerNamespaceUID(t *testing.T) {
+// policyCache is the runtime cache as ensureTenantNetworkPolicy reads it: the
+// provider-owned policies the watch keeps current.
+type policyCache map[string]*unstructured.Unstructured
+
+func (p policyCache) Get(_ context.Context, key ctrlclient.ObjectKey, obj ctrlclient.Object, _ ...ctrlclient.GetOption) error {
+	cached, ok := p[key.String()]
+	if !ok {
+		return apierrors.NewNotFound(networkPolicyGVR.GroupResource(), key.Name)
+	}
+	cached.DeepCopyInto(obj.(*unstructured.Unstructured))
+	return nil
+}
+
+func (policyCache) List(context.Context, ctrlclient.ObjectList, ...ctrlclient.ListOption) error {
+	return nil
+}
+
+// A policy the cache shows converged costs no API call; one the cache does
+// not have, or shows drifted, is written through the API. What keeps the
+// cache current is the policy watch, not a resync timer.
+func TestEnsureTenantNetworkPolicyReadsTheWatchedCache(t *testing.T) {
 	ctx := context.Background()
+	key := netpolNamespace + "/" + networkpolicy.Name
+
 	c, client := netpolTestController(enabledNetworkPolicy)
-	deletePolicy := func() {
-		t.Helper()
-		if err := client.Resource(networkPolicyGVR).Namespace(netpolNamespace).Delete(ctx, networkpolicy.Name, metav1.DeleteOptions{}); err != nil {
+	cache := policyCache{}
+	c.policies = cache
+	if err := c.ensureTenantNetworkPolicy(ctx, netpolNamespace, netpolTenant, "uid-1"); err != nil {
+		t.Fatal(err)
+	}
+	if countActions(client, "create", "networkpolicies") != 1 {
+		t.Fatal("a policy missing from the cache was not created")
+	}
+	np, ok := getPolicy(t, client)
+	if !ok || np.Annotations[infrav1alpha1.RailgridInstanceClusterAnnotation] != netpolTenant {
+		t.Fatalf("policy annotations = %v, want the workspace the watch maps it back to", np.Annotations)
+	}
+
+	// The watch delivered it: converged, nothing is read or written.
+	cache[key] = mustUnstructuredPolicy(t, np)
+	before := len(client.Actions())
+	if err := c.ensureTenantNetworkPolicy(ctx, netpolNamespace, netpolTenant, "uid-1"); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(client.Actions()); n != before {
+		t.Fatalf("a converged policy cost %d API calls", n-before)
+	}
+
+	// Edited by hand: the event's reconcile rewrites it.
+	drifted := np.DeepCopy()
+	drifted.Spec.Ingress = nil
+	cache[key] = mustUnstructuredPolicy(t, drifted)
+	if err := client.Resource(networkPolicyGVR).Namespace(netpolNamespace).Delete(ctx, networkpolicy.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ensureTenantNetworkPolicy(ctx, netpolNamespace, netpolTenant, "uid-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := getPolicy(t, client); !ok {
+		t.Fatal("a drifted policy was not restored")
+	}
+}
+
+// Disabled, the provider-owned policy is removed once per namespace
+// instance; a recreated namespace is checked again.
+func TestRemoveTenantNetworkPolicyOncePerNamespaceUID(t *testing.T) {
+	ctx := context.Background()
+	c, client := netpolTestController(networkpolicy.Config{})
+	for range 2 {
+		if err := c.ensureTenantNetworkPolicy(ctx, netpolNamespace, netpolTenant, "uid-1"); err != nil {
 			t.Fatal(err)
 		}
 	}
-
-	if err := c.ensureTenantNetworkPolicy(ctx, netpolNamespace, netpolTenant, "uid-1"); err != nil {
-		t.Fatal(err)
+	if n := countActions(client, "get", "networkpolicies"); n != 1 {
+		t.Fatalf("policy read %d times for one namespace instance, want 1", n)
 	}
-	deletePolicy()
-
-	// Same namespace instance inside the resync window: skipped.
-	if err := c.ensureTenantNetworkPolicy(ctx, netpolNamespace, netpolTenant, "uid-1"); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := getPolicy(t, client); ok {
-		t.Fatal("cached namespace was re-read inside the resync window")
-	}
-
-	// The namespace was recreated: converged at once.
 	if err := c.ensureTenantNetworkPolicy(ctx, netpolNamespace, netpolTenant, "uid-2"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := getPolicy(t, client); !ok {
-		t.Fatal("recreated namespace did not get its policy")
+	if n := countActions(client, "get", "networkpolicies"); n != 2 {
+		t.Fatalf("recreated namespace not checked (%d reads)", n)
 	}
+}
 
-	// The resync window passed: a deleted policy is restored.
-	deletePolicy()
-	c.networkPolicySynced.Store(netpolNamespace, networkPolicySync{namespaceUID: "uid-2", at: time.Now().Add(-networkPolicyResync - time.Second)})
-	if err := c.ensureTenantNetworkPolicy(ctx, netpolNamespace, netpolTenant, "uid-2"); err != nil {
+// A policy event maps to the Instances of the workspace the policy isolates.
+func TestMapNetworkPolicyTargetsTheWorkspace(t *testing.T) {
+	c := testController()
+	c.index.set("ws-a", types.NamespacedName{Name: "one"}, "tmpl")
+	c.index.set("ws-a", types.NamespacedName{Name: "two"}, "tmpl")
+	c.index.set("ws-b", types.NamespacedName{Name: "three"}, "tmpl")
+	policy := &unstructured.Unstructured{}
+	policy.SetAnnotations(map[string]string{infrav1alpha1.RailgridInstanceClusterAnnotation: "ws-a"})
+	assertRequests(t, c.mapNetworkPolicy(context.Background(), policy), "cluster://ws-a/one", "cluster://ws-a/two")
+	assertRequests(t, c.mapNetworkPolicy(context.Background(), &unstructured.Unstructured{}))
+}
+
+// A cached policy converged for an earlier namespace of the same name is not
+// taken for the live one: the namespace UID it records must match.
+func TestEnsureTenantNetworkPolicyIgnoresACopyFromAnEarlierNamespace(t *testing.T) {
+	ctx := context.Background()
+	c, client := netpolTestController(enabledNetworkPolicy)
+	stale := c.desiredNetworkPolicy(netpolNamespace, netpolTenant, "uid-old")
+	c.policies = policyCache{netpolNamespace + "/" + networkpolicy.Name: mustUnstructuredPolicy(t, stale)}
+
+	if err := c.ensureTenantNetworkPolicy(ctx, netpolNamespace, netpolTenant, "uid-new"); err != nil {
 		t.Fatal(err)
 	}
+	np, ok := getPolicy(t, client)
+	if !ok || np.Annotations[networkPolicyNamespaceUIDAnnotation] != "uid-new" {
+		t.Fatalf("policy for the recreated namespace not written (present %t)", ok)
+	}
+}
+
+// blockingCache is a cache whose informer never syncs: a read waits for its
+// context.
+type blockingCache struct{ policyCache }
+
+func (blockingCache) Get(ctx context.Context, _ ctrlclient.ObjectKey, _ ctrlclient.Object, _ ...ctrlclient.GetOption) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// A cache that cannot answer does not hang the reconcile: the read is bounded
+// and the live API converges the policy.
+func TestEnsureTenantNetworkPolicyFallsBackWhenTheCacheHangs(t *testing.T) {
+	c, client := netpolTestController(enabledNetworkPolicy)
+	c.policies = blockingCache{}
+	done := make(chan error, 1)
+	go func() {
+		done <- c.ensureTenantNetworkPolicy(context.Background(), netpolNamespace, netpolTenant, "uid-1")
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(policyCacheReadTimeout + 5*time.Second):
+		t.Fatal("ensureTenantNetworkPolicy hung on a cache that never syncs")
+	}
 	if _, ok := getPolicy(t, client); !ok {
-		t.Fatal("policy was not restored after the resync window")
+		t.Fatal("the policy was not written through the live API")
 	}
 }

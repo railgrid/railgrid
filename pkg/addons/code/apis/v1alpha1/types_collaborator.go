@@ -65,7 +65,12 @@ const (
 	PermissionAdmin CollaboratorPermission = "admin"
 )
 
-// CollaboratorSpec is the desired state.
+// CollaboratorSpec is the desired state. The repository and the user are the
+// grant's identity on the host: changing either would grant again and leave
+// the old grant in place, so both are immutable. Delete and recreate the
+// Collaborator instead; the permission may change.
+// +kubebuilder:validation:XValidation:rule="self.repositoryRef == oldSelf.repositoryRef",message="repositoryRef is immutable"
+// +kubebuilder:validation:XValidation:rule="self.username == oldSelf.username",message="username is immutable"
 type CollaboratorSpec struct {
 	// RepositoryRef names the Repository (same workspace) this grant is on.
 	// +required

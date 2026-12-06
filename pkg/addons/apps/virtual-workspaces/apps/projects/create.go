@@ -16,10 +16,14 @@ limitations under the License.
 
 package projects
 
-// Creating a project: its name, its Template, its Repository (a new one, an
-// imported one or none), the Project itself, and the scaffold or the
-// imported tree in its working copy. The Instances and a new Repository are
-// the Project reconciler's to create; the response reports them pending.
+// Creating a project: its name, its Template and its Repository (a new one,
+// an imported one or none) are planned here, and the Project, with all of it
+// in its spec, is the one object written. Everything that follows is the
+// Project reconciler's: the claim on an imported Repository, a new
+// Repository, the Instances, and the scaffold or the imported tree in the
+// working copy (controllers/project/seed.go), each reported by a condition.
+// The streaming variant follows those conditions until the source is laid
+// down.
 
 import (
 	"context"
@@ -28,11 +32,12 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
@@ -131,6 +136,14 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request, call verb
 		verbs.WriteError(w, r, call, err)
 		return
 	}
+	// Answered once the reconciler laid down the source (or within a bound
+	// a request through kcp allows): a caller that writes right away does
+	// not beat the seed. The view's setup says where it stands.
+	ctx, cancel := context.WithTimeout(r.Context(), s.createWaitTimeout)
+	defer cancel()
+	if seeded := s.followSeed(ctx, call, created, nil); seeded != nil {
+		created = seeded
+	}
 	verbs.WriteResult(w, r, call, s.projectView(r.Context(), call, created))
 }
 
@@ -173,8 +186,64 @@ func (s *Server) createProjectStream(w http.ResponseWriter, r *http.Request, cal
 		send("error", map[string]string{"message": err.Error()})
 		return
 	}
-	send("created", s.projectView(r.Context(), call, created))
+	// The project exists; what the reconciler does with it is followed on
+	// the Project until its source is laid down. A caller that hangs up
+	// stops the following, never the creation.
+	ctx, cancel := context.WithTimeout(r.Context(), s.followTimeout)
+	defer cancel()
+	if seeded := s.followSeed(ctx, call, created, status); seeded != nil {
+		created = seeded
+	}
+	// The view's setup says whether the source is laid down, still under
+	// way (the stream stopped following) or failed.
+	view := s.projectView(r.Context(), call, created)
+	if view.Setup.State != setupOK && view.Setup.Line != "" {
+		send("status", map[string]string{"message": view.Setup.Line})
+	}
+	send("created", view)
 }
+
+// seedFollowTimeout bounds how long create-project-stream follows the
+// reconciler, and createWaitTimeout how long create-project waits for it (a
+// request through kcp is cut after a minute); the project is answered as it
+// is then.
+const (
+	seedFollowTimeout = 3 * time.Minute
+	createWaitTimeout = 45 * time.Second
+)
+
+// followSeed reports the reconciler's progress on a new Project, read off
+// its conditions on the Project's events, until SourceSeeded is reported for
+// it or ctx ends, and returns the Project as it then is (nil when it could
+// not be read).
+func (s *Server) followSeed(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, status statusFunc) *appsv1alpha1.Project {
+	reported := map[string]string{}
+	current := p.DeepCopy()
+	stopped := false
+	settled := func() bool {
+		for _, t := range []string{appsv1alpha1.ProjectConditionRepositoryClaimed, appsv1alpha1.ProjectConditionSourceSeeded} {
+			c := apimeta.FindStatusCondition(current.Status.Conditions, t)
+			if c == nil || c.Message == "" || reported[t] == c.Message {
+				continue
+			}
+			reported[t] = c.Message
+			if status.emit(c.Message) != nil {
+				stopped = true
+				return true
+			}
+		}
+		seeded := apimeta.FindStatusCondition(current.Status.Conditions, appsv1alpha1.ProjectConditionSourceSeeded)
+		return seeded != nil && seeded.ObservedGeneration >= p.Generation && seeded.Reason != seedPendingReason
+	}
+	if err := verbs.Await(ctx, call.Workspace, current, settled); err != nil && !stopped && current.UID != p.UID {
+		return nil
+	}
+	return current
+}
+
+// seedPendingReason is the SourceSeeded reason of a seed still under way
+// (controllers/project/seed.go).
+const seedPendingReason = "Seeding"
 
 // create creates the project req asks for.
 func (s *Server) create(ctx context.Context, call verbs.Call, req createProjectRequest, status statusFunc) (*appsv1alpha1.Project, error) {
@@ -279,7 +348,6 @@ func (s *Server) create(ctx context.Context, call verbs.Call, req createProjectR
 	} else if plan, err = optionalRepository(ctx, c, req, repoBase); err != nil {
 		return nil, err
 	}
-	now := metav1.Now()
 	p := &appsv1alpha1.Project{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: name,
@@ -297,77 +365,14 @@ func (s *Server) create(ctx context.Context, call verbs.Call, req createProjectR
 	if err := status.emit("Creating project"); err != nil {
 		return nil, err
 	}
+	// The one write. The reconciler claims an imported Repository, creates
+	// a new one, and seeds the working copy from the scaffold or the
+	// imported tree; a failure of any of them is a condition on the
+	// Project, retried, never a rollback.
 	if err := c.Create(ctx, p); err != nil {
 		return nil, err
 	}
-	switch {
-	case plan.Adopted:
-		// An import claims a Repository that exists, as the add-on, before
-		// anything else: the person sees at once whether it can be had.
-		if err := status.emit("Importing repository"); err != nil {
-			s.cleanupCreated(ctx, c, p)
-			return nil, err
-		}
-		if err := claimRepository(ctx, c, p, plan); err != nil {
-			s.cleanupCreated(ctx, c, p)
-			return nil, err
-		}
-	case plan.Ref != "":
-		// The reconciler creates a new Repository from the binding.
-		if err := status.emit("Creating repository"); err != nil {
-			s.cleanupCreated(ctx, c, p)
-			return nil, err
-		}
-	}
-	if !plan.Adopted && selected != nil {
-		s.seedOnCreate(ctx, call, p, *selected, status)
-	}
-	// Phase and update time now, so the answer is not a project the
-	// reconciler has never seen.
-	patch, err := json.Marshal(map[string]any{"status": map[string]any{"phase": appsv1alpha1.ProjectPhaseReady, "updatedAt": now}})
-	if err != nil {
-		s.cleanupCreated(ctx, c, p)
-		return nil, err
-	}
-	if err := c.Status().Patch(ctx, p, client.RawPatch("application/merge-patch+json", patch)); err != nil {
-		s.cleanupCreated(ctx, c, p)
-		return nil, err
-	}
-	if plan.Adopted {
-		// The imported tree, best effort: a failure leaves an empty project
-		// that hydrate-workspace loads again.
-		if err := status.emit("Importing repository files"); err != nil {
-			return p, nil
-		}
-		if _, err := s.hydrate(ctx, call, p, ""); err != nil {
-			klog.FromContext(ctx).V(1).Info("Imported repository not loaded", "project", p.Name, "err", err.Error())
-			_ = status.emit("Repository import incomplete — retry from project settings")
-		} else if selected != nil {
-			// An imported tree rarely has the Template's build workflow, and
-			// without it nothing builds an image: that one file is added.
-			if workflow, err := s.seedBuildWorkflow(ctx, call, p, *selected); err != nil {
-				klog.FromContext(ctx).V(1).Info("Build workflow not seeded", "project", p.Name, "err", err.Error())
-			} else if workflow != "" {
-				_ = status.emit("Added the template's build workflow " + workflow)
-			}
-		}
-	}
 	return p, nil
-}
-
-// cleanupCreated undoes a creation that failed half way: an imported
-// Repository this project claimed is released, and the Project deleted, its
-// finalizer tearing down whatever else it got.
-func (s *Server) cleanupCreated(ctx context.Context, c client.Client, p *appsv1alpha1.Project) {
-	if p.Spec.Repository != nil && p.Spec.Repository.Adopted {
-		if repo, err := getObject(ctx, c, bindings.RepositoryGVK, p.Spec.Repository.RepositoryRef); err == nil &&
-			strings.TrimSpace(repo.GetLabels()[bindings.ProjectLabel]) == p.Name && repositoryAdopted(repo) {
-			_ = releaseRepository(ctx, c, p.Spec.Repository.RepositoryRef)
-		}
-	}
-	if err := c.Delete(ctx, p); err != nil && !apierrors.IsNotFound(err) {
-		klog.FromContext(ctx).Error(err, "Deleting a project whose creation failed", "project", p.Name)
-	}
 }
 
 // defaultProjectSpec is a new project: private, with an empty memory and a

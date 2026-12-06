@@ -17,7 +17,8 @@ limitations under the License.
 // Package postgres is the agents store on Postgres, through lib/pq and
 // database/sql, the same way as the assistant store: one embedded schema
 // applied on Open under an advisory lock, so replicas starting together do
-// not race.
+// not race. Webhook deliveries are announced across replicas with
+// LISTEN/NOTIFY, as the assistant store's journal is.
 package postgres
 
 import (
@@ -28,12 +29,15 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
+	"k8s.io/klog/v2"
 
 	"github.com/railgrid/railgrid/pkg/addons/agents/store"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/feed"
 )
 
 //go:embed schema.sql
@@ -43,9 +47,20 @@ var schema string
 // assistant store's.
 const schemaLock = 7428091361029384757
 
+// DeliveriesNotifyChannel is the LISTEN/NOTIFY channel a recorded or
+// settled webhook delivery is announced on; the payload is a deliveryNotice.
+const DeliveriesNotifyChannel = "agents_webhook_deliveries"
+
 // Store is the Postgres store.
 type Store struct {
 	db *sql.DB
+	// dsn is kept for the LISTEN connection, which must not be pooled.
+	dsn string
+
+	notices    feed.Feed[store.WebhookDeliveryNotice]
+	listenOnce sync.Once
+	listener   *pq.Listener
+	closed     chan struct{}
 }
 
 var _ store.Store = &Store{}
@@ -71,7 +86,8 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, dsn: dsn, closed: make(chan struct{}),
+		notices: feed.Feed[store.WebhookDeliveryNotice]{Resync: store.WebhookDeliveryNotice{Resync: true}}}, nil
 }
 
 func applySchema(ctx context.Context, db *sql.DB) error {
@@ -89,8 +105,22 @@ func applySchema(ctx context.Context, db *sql.DB) error {
 	return tx.Commit()
 }
 
-// Close closes the pool.
-func (s *Store) Close() error { return s.db.Close() }
+// Close closes the listener and the pool.
+func (s *Store) Close() error {
+	select {
+	case <-s.closed:
+		return nil
+	default:
+	}
+	close(s.closed)
+	// Taking the once makes a Watch racing with Close either finish starting
+	// the listener before it is read here, or never start one.
+	s.listenOnce.Do(func() {})
+	if s.listener != nil {
+		_ = s.listener.Close()
+	}
+	return s.db.Close()
+}
 
 func invalid(what string) error { return fmt.Errorf("%w: %s required", store.ErrInvalid, what) }
 
@@ -144,16 +174,82 @@ func (s *Store) DeleteMemory(ctx context.Context, cluster, agentUID, id string) 
 	return nil
 }
 
-func (s *Store) RecordWebhookDelivery(ctx context.Context, cluster string, d store.WebhookDelivery, retain int) error {
+func (s *Store) DeleteMemories(ctx context.Context, cluster, agentUID string) error {
+	if cluster == "" || agentUID == "" {
+		return invalid("cluster and agent uid")
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM agents_memories WHERE cluster = $1 AND agent_uid = $2`, cluster, agentUID)
+	return err
+}
+
+// deliveryNotice is the payload of a DeliveriesNotifyChannel notification.
+type deliveryNotice struct {
+	Cluster     string `json:"c"`
+	WebhookName string `json:"n"`
+	WebhookUID  string `json:"u"`
+	ID          string `json:"i"`
+	Pending     bool   `json:"p,omitempty"`
+}
+
+// notify announces a delivery inside tx: Postgres delivers it on commit,
+// never before the row is readable.
+func notify(ctx context.Context, tx *sql.Tx, n deliveryNotice) error {
+	payload, err := json.Marshal(n)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, DeliveriesNotifyChannel, string(payload))
+	return err
+}
+
+func (s *Store) RecordWebhookDelivery(ctx context.Context, cluster string, d store.WebhookDelivery) error {
 	if cluster == "" || d.WebhookUID == "" || d.ID == "" {
 		return invalid("cluster, webhook uid and id")
-	}
-	if retain <= 0 {
-		return nil
 	}
 	headers, err := json.Marshal(d.Headers)
 	if err != nil {
 		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO agents_webhook_deliveries (cluster, webhook_uid, id, webhook_name, delivery_id, received_at, outcome, reason,
+			event_type, action, repository, content_type, headers, body, body_truncated, replay_of, replay_trigger, routes, pending)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, '', $8, $9, $10, $11, $12, $13, $14, $15, $16, '[]'::jsonb, true)`,
+		cluster, d.WebhookUID, d.ID, d.WebhookName, d.DeliveryID, d.ReceivedAt.UTC(), store.OutcomePending,
+		d.EventType, d.Action, d.Repository, d.ContentType, headers, d.Body, d.BodyTruncated, d.ReplayOf, d.ReplayTrigger); err != nil {
+		return fmt.Errorf("record delivery: %w", err)
+	}
+	if err := notify(ctx, tx, deliveryNotice{Cluster: cluster, WebhookName: d.WebhookName, WebhookUID: d.WebhookUID, ID: d.ID, Pending: true}); err != nil {
+		return fmt.Errorf("announce delivery: %w", err)
+	}
+	return tx.Commit()
+}
+
+func (s *Store) PendingWebhookDeliveries(ctx context.Context, cluster, webhookUID string, limit int) ([]store.WebhookDelivery, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+deliveryColumns+` FROM agents_webhook_deliveries
+		WHERE cluster = $1 AND webhook_uid = $2 AND pending ORDER BY seq LIMIT $3`, cluster, webhookUID, store.ClampLimit(limit))
+	if err != nil {
+		return nil, fmt.Errorf("list pending deliveries: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []store.WebhookDelivery{}
+	for rows.Next() {
+		d, err := scanDelivery(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SettleWebhookDelivery(ctx context.Context, cluster string, d store.WebhookDelivery, retain int) error {
+	if cluster == "" || d.WebhookUID == "" || d.ID == "" {
+		return invalid("cluster, webhook uid and id")
 	}
 	routes := d.Routes
 	if routes == nil {
@@ -168,32 +264,76 @@ func (s *Store) RecordWebhookDelivery(ctx context.Context, cluster string, d sto
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO agents_webhook_deliveries (cluster, webhook_uid, id, webhook_name, delivery_id, received_at, outcome, reason,
-			event_type, action, repository, content_type, headers, body, body_truncated, replay_of, routes)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
-		cluster, d.WebhookUID, d.ID, d.WebhookName, d.DeliveryID, d.ReceivedAt.UTC(), d.Outcome, d.Reason,
-		d.EventType, d.Action, d.Repository, d.ContentType, headers, d.Body, d.BodyTruncated, d.ReplayOf, routesJSON); err != nil {
-		return fmt.Errorf("record delivery: %w", err)
+	var name string
+	err = tx.QueryRowContext(ctx, `
+		UPDATE agents_webhook_deliveries SET outcome = $4, reason = $5, routes = $6, body = $7, pending = false
+		WHERE cluster = $1 AND webhook_uid = $2 AND id = $3
+		RETURNING webhook_name`, cluster, d.WebhookUID, d.ID, d.Outcome, d.Reason, routesJSON, d.Body).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return store.ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("settle delivery: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM agents_webhook_deliveries WHERE cluster = $1 AND webhook_uid = $2 AND seq < (
-			SELECT min(seq) FROM (SELECT seq FROM agents_webhook_deliveries
-				WHERE cluster = $1 AND webhook_uid = $2 ORDER BY seq DESC LIMIT $3) newest)`,
-		cluster, d.WebhookUID, retain); err != nil {
+		DELETE FROM agents_webhook_deliveries WHERE cluster = $1 AND webhook_uid = $2 AND NOT pending AND seq NOT IN (
+			SELECT seq FROM agents_webhook_deliveries
+			WHERE cluster = $1 AND webhook_uid = $2 AND NOT pending ORDER BY seq DESC LIMIT $3)`,
+		cluster, d.WebhookUID, max(retain, 0)); err != nil {
 		return fmt.Errorf("prune deliveries: %w", err)
+	}
+	if err := notify(ctx, tx, deliveryNotice{Cluster: cluster, WebhookName: name, WebhookUID: d.WebhookUID, ID: d.ID}); err != nil {
+		return fmt.Errorf("announce delivery: %w", err)
 	}
 	return tx.Commit()
 }
 
+// WatchWebhookDeliveries subscribes over one process-wide LISTEN connection,
+// opened on first use. lib/pq reconnects on its own; a reconnect is a Resync,
+// since what was announced while it was down is gone.
+func (s *Store) WatchWebhookDeliveries(context.Context) (<-chan store.WebhookDeliveryNotice, func(), error) {
+	s.listenOnce.Do(s.startListener)
+	ch, cancel := s.notices.Subscribe()
+	return ch, cancel, nil
+}
+
+func (s *Store) startListener() {
+	select {
+	case <-s.closed:
+		return
+	default:
+	}
+	logger := klog.Background().WithName("agents-store")
+	listener := pq.NewListener(s.dsn, 2*time.Second, time.Minute, func(event pq.ListenerEventType, err error) {
+		if err != nil {
+			logger.Error(err, "Delivery listener connection changed", "event", event)
+		}
+	})
+	if err := listener.Listen(DeliveriesNotifyChannel); err != nil {
+		logger.Error(err, "Delivery listener could not subscribe; it resyncs once it reconnects")
+	}
+	s.listener = listener
+	go func() {
+		for n := range listener.NotificationChannel() {
+			var notice deliveryNotice
+			if n == nil || json.Unmarshal([]byte(n.Extra), &notice) != nil {
+				s.notices.PublishResync()
+				continue
+			}
+			s.notices.Publish(store.WebhookDeliveryNotice{Cluster: notice.Cluster, WebhookName: notice.WebhookName,
+				WebhookUID: notice.WebhookUID, ID: notice.ID, Pending: notice.Pending})
+		}
+	}()
+}
+
 const deliveryColumns = `id, webhook_name, webhook_uid, delivery_id, received_at, outcome, reason, event_type, action,
-	repository, content_type, headers, body, body_truncated, replay_of, routes`
+	repository, content_type, headers, body, body_truncated, replay_of, routes, pending, replay_trigger`
 
 func scanDelivery(row interface{ Scan(...any) error }) (store.WebhookDelivery, error) {
 	var d store.WebhookDelivery
 	var headers, routes []byte
 	if err := row.Scan(&d.ID, &d.WebhookName, &d.WebhookUID, &d.DeliveryID, &d.ReceivedAt, &d.Outcome, &d.Reason,
-		&d.EventType, &d.Action, &d.Repository, &d.ContentType, &headers, &d.Body, &d.BodyTruncated, &d.ReplayOf, &routes); err != nil {
+		&d.EventType, &d.Action, &d.Repository, &d.ContentType, &headers, &d.Body, &d.BodyTruncated, &d.ReplayOf, &routes, &d.Pending, &d.ReplayTrigger); err != nil {
 		return d, err
 	}
 	if len(headers) > 0 && string(headers) != "null" {
@@ -339,15 +479,52 @@ func (s *Store) SetChannelSession(ctx context.Context, cluster, channel, chat, s
 	return err
 }
 
-func (s *Store) FirstInbound(ctx context.Context, cluster, channel, id string) (bool, error) {
-	if cluster == "" || channel == "" || id == "" {
-		return false, invalid("cluster, channel and id")
+func (s *Store) DeleteChannelSessions(ctx context.Context, cluster, channel string) error {
+	if cluster == "" || channel == "" {
+		return invalid("cluster and channel")
 	}
-	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO agents_channel_inbound (cluster, channel, id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, cluster, channel, id)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM agents_channel_sessions WHERE cluster = $1 AND channel = $2`, cluster, channel)
+	return err
+}
+
+func (s *Store) CommandHandled(ctx context.Context, cluster, channelUID, id string) (bool, error) {
+	if cluster == "" || channelUID == "" || id == "" {
+		return false, invalid("cluster, channel uid and id")
+	}
+	var one int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM agents_channel_inbound WHERE cluster = $1 AND channel = $2 AND id = $3`,
+		cluster, channelUID, id).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (s *Store) MarkCommandHandled(ctx context.Context, cluster, channelUID, id string) error {
+	if cluster == "" || channelUID == "" || id == "" {
+		return invalid("cluster, channel uid and id")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, err
+		return err
 	}
-	n, err := res.RowsAffected()
-	return n == 1, err
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO agents_channel_inbound (cluster, channel, id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, cluster, channelUID, id); err != nil {
+		return fmt.Errorf("mark command: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM agents_channel_inbound WHERE cluster = $1 AND received_at < now() - $2::float8 * interval '1 second'`,
+		cluster, store.CommandRetention.Seconds()); err != nil {
+		return fmt.Errorf("prune command marks: %w", err)
+	}
+	return tx.Commit()
+}
+
+func (s *Store) DeleteCommandMarks(ctx context.Context, cluster, channelUID string) error {
+	if cluster == "" || channelUID == "" {
+		return invalid("cluster and channel uid")
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM agents_channel_inbound WHERE cluster = $1 AND channel = $2`, cluster, channelUID)
+	return err
 }

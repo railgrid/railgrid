@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261205-7f985ee35a1.projects.apps.ai.railgrid.ai
+  name: v261206-fa6ee3204a.projects.apps.ai.railgrid.ai
 spec:
   group: apps.ai.railgrid.ai
   names:
@@ -336,6 +336,94 @@ spec:
         status:
           description: ProjectStatus is what the add-on observed.
           properties:
+            build:
+              description: |-
+                Build is the CI run of the project's current commit, as the code
+                add-on last reported it. It explains missing images; the images
+                decide whether a release is built.
+              properties:
+                commitSHA:
+                  description: CommitSHA is the commit the run was looked up for.
+                  maxLength: 64
+                  type: string
+                error:
+                  description: Error says why the run could not be read; empty when
+                    it was.
+                  maxLength: 1024
+                  type: string
+                failedLookups:
+                  description: |-
+                    FailedLookups counts the lookups of this commit that failed in a row,
+                    which back off the next one.
+                  format: int32
+                  minimum: 0
+                  type: integer
+                observedAt:
+                  description: ObservedAt is when the answer arrived.
+                  format: date-time
+                  type: string
+                request:
+                  description: Request is the RepositoryBuildStatus in flight, empty
+                    when none is.
+                  maxLength: 253
+                  type: string
+                requestedAt:
+                  description: |-
+                    RequestedAt is when the run of this commit was first asked for: a run
+                    the git host has not registered yet is asked about again until a bound
+                    after it.
+                  format: date-time
+                  type: string
+                run:
+                  description: Run is the answer; nil until one arrived.
+                  properties:
+                    conclusion:
+                      maxLength: 64
+                      type: string
+                    found:
+                      type: boolean
+                    headSHA:
+                      maxLength: 64
+                      type: string
+                    jobs:
+                      items:
+                        description: ProjectBuildRunJob is one job of a CI run.
+                        properties:
+                          conclusion:
+                            maxLength: 64
+                            type: string
+                          failureLog:
+                            description: FailureLog is the end of a failed job's log,
+                              bounded.
+                            maxLength: 16384
+                            type: string
+                          name:
+                            maxLength: 253
+                            type: string
+                          status:
+                            maxLength: 64
+                            type: string
+                        type: object
+                      maxItems: 64
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    runID:
+                      format: int64
+                      type: integer
+                    status:
+                      maxLength: 64
+                      type: string
+                    url:
+                      maxLength: 2048
+                      type: string
+                  required:
+                  - found
+                  type: object
+                workflow:
+                  description: Workflow is the workflow file the answer is of.
+                  maxLength: 253
+                  type: string
+              type: object
             conditions:
               description: |-
                 Conditions say whether the project's assistant can take a turn:
@@ -399,6 +487,81 @@ spec:
               x-kubernetes-list-map-keys:
               - type
               x-kubernetes-list-type: map
+            development:
+              description: |-
+                Development is the development sandbox's sync of the working copy, as
+                its reconciler last left it.
+              properties:
+                components:
+                  description: |-
+                    Components are the per-component offsets between the working copy's
+                    revision and the one its development agent numbers: an agent also
+                    stamps revisions on syncs from elsewhere. They only grow.
+                  items:
+                    description: |-
+                      ProjectDevelopmentComponentStatus is one development component's revision
+                      offset.
+                    properties:
+                      name:
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                      revisionOffset:
+                        description: |-
+                          RevisionOffset is added to the working copy's revision to number a
+                          sync for this component's agent.
+                        format: int64
+                        minimum: 0
+                        type: integer
+                    required:
+                    - name
+                    type: object
+                  maxItems: 64
+                  type: array
+                  x-kubernetes-list-map-keys:
+                  - name
+                  x-kubernetes-list-type: map
+                instance:
+                  description: Instance is the development Instance synced, by name.
+                  maxLength: 253
+                  type: string
+                instanceUID:
+                  description: 'InstanceUID is its incarnation: a replaced sandbox
+                    is synced again.'
+                  maxLength: 128
+                  type: string
+                lastSyncError:
+                  description: |-
+                    LastSyncError is why the last sync of the current revision failed;
+                    empty once one succeeded.
+                  maxLength: 2048
+                  type: string
+                lastSyncTime:
+                  description: LastSyncTime is when a sync last ended, either way.
+                  format: date-time
+                  type: string
+                observedSyncRequest:
+                  description: |-
+                    ObservedSyncRequest is the last sync request
+                    (ProjectSyncRequestAnnotation) a sync was run for.
+                  maxLength: 64
+                  type: string
+                refusedRevision:
+                  description: |-
+                    RefusedRevision is a revision the sandbox refused for what was sent:
+                    it is not sent again until the working copy changes or a sync is asked
+                    for.
+                  format: int64
+                  minimum: 0
+                  type: integer
+                syncedRevision:
+                  description: |-
+                    SyncedRevision is the working copy's source revision every
+                    development component was last synced to.
+                  format: int64
+                  minimum: 0
+                  type: integer
+              type: object
             environments:
               description: Environments is the observed state of each environment's
                 bindings.
@@ -450,6 +613,43 @@ spec:
             phase:
               description: Phase is Ready once the reconciler has observed the project.
               type: string
+            seed:
+              description: |-
+                Seed is what the reconciler laid into the working copy the project was
+                created with: a Template's scaffold, or an imported Repository's tree.
+              properties:
+                commitSHA:
+                  description: CommitSHA is the commit the import loaded.
+                  maxLength: 64
+                  type: string
+                importing:
+                  description: |-
+                    Importing is an import under way, recorded before the tree is written:
+                    a pass that finds the working copy written and this set knows the
+                    import landed, though its own record of it did not.
+                  properties:
+                    commitSHA:
+                      maxLength: 64
+                      type: string
+                    repositoryUID:
+                      maxLength: 128
+                      type: string
+                  required:
+                  - repositoryUID
+                  type: object
+                repositoryUID:
+                  description: |-
+                    RepositoryUID is the incarnation of the adopted Repository whose tree
+                    was imported.
+                  maxLength: 128
+                  type: string
+                template:
+                  description: |-
+                    Template is the Template whose scaffold (or, for an import, build
+                    workflow) was seeded, or found not to be needed.
+                  maxLength: 253
+                  type: string
+              type: object
             serviceAccount:
               description: |-
                 ServiceAccount is the project's workload identity: a ServiceAccount in
@@ -464,6 +664,32 @@ spec:
               required:
               - name
               - namespace
+              type: object
+            thumbnail:
+              description: |-
+                Thumbnail is set while the picture of the preview's revision cannot be
+                taken: the thumbnail reconciler retries a few times, backing off, and
+                then waits for the next revision.
+              properties:
+                attempts:
+                  description: Attempts is how many captures of it failed.
+                  format: int32
+                  minimum: 0
+                  type: integer
+                failedRevision:
+                  description: FailedRevision is the preview revision whose picture
+                    failed.
+                  format: int64
+                  minimum: 0
+                  type: integer
+                lastAttemptAt:
+                  description: LastAttemptAt is when it was last tried.
+                  format: date-time
+                  type: string
+                lastError:
+                  description: LastError says why the last one failed.
+                  maxLength: 1024
+                  type: string
               type: object
             updatedAt:
               description: |-

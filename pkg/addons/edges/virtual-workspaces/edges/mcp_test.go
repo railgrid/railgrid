@@ -53,7 +53,7 @@ func mcpRequest(t *testing.T, path, user string) *http.Request {
 // connectedCluster is a KubernetesCluster edge whose agent is connected.
 func connectedCluster(name string) client.Object {
 	return &edgesv1alpha1.KubernetesCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
+		ObjectMeta: metav1.ObjectMeta{Name: name, UID: testUID(name)},
 		Status: edgesv1alpha1.KubernetesClusterStatus{ConnectionStatus: edgesv1alpha1.ConnectionStatus{
 			Connected: true, Phase: edgesv1alpha1.ConnectionPhaseReady, AgentVersion: "v0.1.0",
 		}},
@@ -185,7 +185,7 @@ func TestMCPListsTheCallersEdges(t *testing.T) {
 // aimed at it, and the instructions name it.
 func TestMCPServesKubeToolsForConnectedClusters(t *testing.T) {
 	s := testServer(newFakeTenant(connectedCluster("prod"), connectedCluster("offline")))
-	s.conns.StoreDialer(tunnel.EdgeConnKey(kubernetesClusterResource, testCluster, "prod"), &okDialer{})
+	s.conns.StoreDialer(tunnel.EdgeConnKey(kubernetesClusterResource, testCluster, "prod", testUID("prod")), &okDialer{})
 	session := connect(t, s, testUser)
 
 	names := toolNames(t, session)
@@ -205,7 +205,7 @@ func TestMCPServesKubeToolsForConnectedClusters(t *testing.T) {
 func TestMCPShowsNothingTheCallerMayNotGet(t *testing.T) {
 	tenant := newFakeTenant(connectedCluster("prod"))
 	s := testServer(tenant)
-	s.conns.StoreDialer(tunnel.EdgeConnKey(kubernetesClusterResource, testCluster, "prod"), &okDialer{})
+	s.conns.StoreDialer(tunnel.EdgeConnKey(kubernetesClusterResource, testCluster, "prod", testUID("prod")), &okDialer{})
 	// A member whose only grant is the mcp resource itself.
 	const viewer = "viewer@railgrid.test"
 	tenant.AllowAlso(func(spec authorizationv1.SubjectAccessReviewSpec) bool {

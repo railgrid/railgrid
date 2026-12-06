@@ -69,7 +69,7 @@ func ValidateUniversalCodingSandboxTemplate(tmpl *Template) error {
 	if err := validateUniversalDevelopment(tmpl.Spec.Development); err != nil {
 		return err
 	}
-	if err := validateUniversalDataPlane(tmpl.Spec.DataPlane); err != nil {
+	if err := validateUniversalVerbs(tmpl.Spec.Verbs); err != nil {
 		return err
 	}
 	return validateUniversalBackend(tmpl.Spec.BackendConfig)
@@ -177,27 +177,27 @@ func validateUniversalDevelopment(development *TemplateDevelopment) error {
 	return nil
 }
 
-func validateUniversalDataPlane(dataPlane *TemplateDataPlane) error {
-	if dataPlane == nil {
+func validateUniversalVerbs(verbs *TemplateVerbs) error {
+	if verbs == nil {
 		return fmt.Errorf("universal coding sandbox requires a data-plane contract")
 	}
-	if dataPlane.RuntimeNamespacePath != universalRuntimeNamespace || dataPlane.TokenSecretPath != universalControlSecret {
+	if verbs.RuntimeNamespacePath != universalRuntimeNamespace || verbs.TokenSecretPath != universalControlSecret {
 		return fmt.Errorf("universal coding sandbox data plane must be confined to the runtime namespace and control secret status paths")
 	}
-	if len(dataPlane.Endpoints) != 1 {
+	if len(verbs.Endpoints) != 1 {
 		return fmt.Errorf("universal coding sandbox data plane must declare only the runtime-status endpoint")
 	}
-	if got, ok := dataPlane.Endpoints["runtime-status"]; !ok || !reflect.DeepEqual(got, TemplateDataPlaneEndpoint{FromStatus: true}) {
+	if got, ok := verbs.Endpoints["runtime-status"]; !ok || !reflect.DeepEqual(got, TemplateVerbsEndpoint{FromStatus: true}) {
 		return fmt.Errorf("universal coding sandbox runtime-status endpoint must be fromStatus-only")
 	}
-	if len(dataPlane.Components) != 1 {
+	if len(verbs.Components) != 1 {
 		return fmt.Errorf("universal coding sandbox data plane must declare only the workspace component")
 	}
-	workspace, ok := dataPlane.Components["workspace"]
+	workspace, ok := verbs.Components["workspace"]
 	if !ok || len(workspace.Endpoints) != 5 {
 		return fmt.Errorf("universal coding sandbox workspace data plane must declare exactly five bounded endpoints")
 	}
-	expected := map[string]TemplateDataPlaneEndpoint{
+	expected := map[string]TemplateVerbsEndpoint{
 		"workspace": {ServicePath: universalControlService, Port: "control", UpstreamPath: "/workspace", Methods: []string{"GET", "POST"}},
 		"sync":      {ServicePath: universalControlService, Port: "control", UpstreamPath: "/sync", Methods: []string{"POST"}},
 		"restart":   {ServicePath: universalControlService, Port: "control", UpstreamPath: "/restart", Methods: []string{"POST"}},

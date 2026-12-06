@@ -26,51 +26,62 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/klog/v2"
 )
 
+// The development overlay (utils/backend/kro/devoverlay.go
+// synthesizeControlToken) adds the same control-token resources to EVERY
+// template with a development block, not just the universal coding sandbox:
+// a "<instance>-dev-control" Secret, a "<instance>-dev-token" Job and its
+// pods, all labelled with devLabels(template). The universal sandbox keeps the
+// Job for the warm cache lifetime; the others give it a 600s TTL. Either way a
+// succeeded Job's pods (or the Job itself) have been observed outliving the
+// runtime CR without ownerReferences, so finalize removes exactly these
+// objects for whichever template the Instance ran. An Instance of a template
+// without a development block has none, and the lookups find nothing.
+
 const (
-	runSandboxTemplateName   = "universal-coding-sandbox"
-	runSandboxDevComponent   = "railgrid-dev"
-	runSandboxManagedBy      = "railgrid-infrastructure"
-	runSandboxJobNameLabel   = "job-name"
-	runSandboxNameLabel      = "app.kubernetes.io/name"
-	runSandboxComponentLabel = "app.kubernetes.io/component"
-	runSandboxManagedByLabel = "app.kubernetes.io/managed-by"
+	devTokenComponent      = "railgrid-dev"
+	devTokenManagedBy      = "railgrid-infrastructure"
+	devTokenJobNameLabel   = "job-name"
+	devTokenNameLabel      = "app.kubernetes.io/name"
+	devTokenComponentLabel = "app.kubernetes.io/component"
+	devTokenManagedByLabel = "app.kubernetes.io/managed-by"
 )
 
 var podsGVR = schema.GroupVersionResource{Version: "v1", Resource: "pods"}
 var jobsGVR = schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}
 var secretsGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 
-// cleanupRunSandboxTokenPods removes only the short-lived control-token Job's
-// pods for the platform-owned run-sandbox template. Jobs normally own their
-// pods, but succeeded token Jobs have been observed leaving pods without an
-// ownerReference after the runtime CR is deleted. The exact job-name plus
-// template/component/manager labels keep this cleanup from touching any
-// ordinary application or non-run template pod.
+// devTokenJobName and devTokenSecretName are the overlay's names for an
+// instance's control-token Job and Secret.
+func devTokenJobName(instanceName string) string    { return instanceName + "-dev-token" }
+func devTokenSecretName(instanceName string) string { return instanceName + "-dev-control" }
+
+// cleanupDevTokenPods removes only the control-token Job's pods of this
+// instance. The exact job-name plus template/component/manager labels keep
+// this cleanup from touching any ordinary application pod or another
+// template's.
 //
 // The boolean is false when matching pods were found and delete requests were
 // issued. Callers should requeue and call again before removing their finalizer
 // so the finalizer does not claim the runtime namespace is clean too early.
-func cleanupRunSandboxTokenPods(ctx context.Context, runtime dynamic.Interface, templateName, namespace, instanceName string) (bool, error) {
-	if templateName != runSandboxTemplateName {
-		return true, nil
-	}
+func cleanupDevTokenPods(ctx context.Context, runtime dynamic.Interface, templateName, namespace, instanceName string) (bool, error) {
 	if runtime == nil {
 		return false, fmt.Errorf("runtime client is unavailable")
 	}
-	if namespace == "" || instanceName == "" {
-		return false, fmt.Errorf("run-sandbox pod cleanup requires namespace and instance name")
+	if templateName == "" || namespace == "" || instanceName == "" {
+		return true, nil
 	}
 	selector := labels.Set{
-		runSandboxNameLabel:      runSandboxTemplateName,
-		runSandboxComponentLabel: runSandboxDevComponent,
-		runSandboxManagedByLabel: runSandboxManagedBy,
-		runSandboxJobNameLabel:   instanceName + "-dev-token",
+		devTokenNameLabel:      templateName,
+		devTokenComponentLabel: devTokenComponent,
+		devTokenManagedByLabel: devTokenManagedBy,
+		devTokenJobNameLabel:   devTokenJobName(instanceName),
 	}.AsSelector().String()
 	pods, err := runtime.Resource(podsGVR).Namespace(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
 	if err != nil {
-		return false, fmt.Errorf("list run-sandbox token pods in %s: %w", namespace, err)
+		return false, fmt.Errorf("list development token pods in %s: %w", namespace, err)
 	}
 	if len(pods.Items) == 0 {
 		return true, nil
@@ -81,68 +92,68 @@ func cleanupRunSandboxTokenPods(ctx context.Context, runtime dynamic.Interface, 
 			continue
 		}
 		if err := runtime.Resource(podsGVR).Namespace(namespace).Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-			return false, fmt.Errorf("delete run-sandbox token pod %s/%s: %w", namespace, name, err)
+			return false, fmt.Errorf("delete development token pod %s/%s: %w", namespace, name, err)
 		}
 	}
 	return false, nil
 }
 
-// cleanupRunSandboxTokenResources removes the exact credential resources owned
-// by a universal coding sandbox. The runtime graph normally owns these
-// resources and removes them with the runtime CR, but keeping this narrow
-// backstop is necessary for completed Jobs whose pods (or the Job itself) can
-// outlive graph teardown. Labels are checked before deletion so a stale name
-// cannot cause cleanup of an unrelated tenant resource.
-func cleanupRunSandboxTokenResources(ctx context.Context, runtime dynamic.Interface, templateName, namespace, instanceName string) (bool, error) {
-	if templateName != runSandboxTemplateName {
-		return true, nil
-	}
+// cleanupDevTokenResources removes the exact control-token resources the
+// development overlay gave an instance. The runtime graph normally owns these
+// and removes them with the runtime CR; this is the backstop for completed
+// Jobs whose pods (or the Job itself) outlive graph teardown. Labels are
+// checked before deletion, and an object of that name without them is not
+// the overlay's and is left alone.
+func cleanupDevTokenResources(ctx context.Context, runtime dynamic.Interface, templateName, namespace, instanceName string) (bool, error) {
 	if runtime == nil {
 		return false, fmt.Errorf("runtime client is unavailable")
 	}
-	if namespace == "" || instanceName == "" {
-		return false, fmt.Errorf("run-sandbox token cleanup requires namespace and instance name")
+	if templateName == "" || namespace == "" || instanceName == "" {
+		return true, nil
 	}
 
-	podsDone, err := cleanupRunSandboxTokenPods(ctx, runtime, templateName, namespace, instanceName)
+	podsDone, err := cleanupDevTokenPods(ctx, runtime, templateName, namespace, instanceName)
 	if err != nil {
 		return false, err
 	}
-	jobDone, err := cleanupRunSandboxTokenResource(ctx, runtime, jobsGVR, namespace, instanceName+"-dev-token", "Job")
+	jobDone, err := cleanupDevTokenResource(ctx, runtime, jobsGVR, templateName, namespace, devTokenJobName(instanceName), "Job")
 	if err != nil {
 		return false, err
 	}
-	secretDone, err := cleanupRunSandboxTokenResource(ctx, runtime, secretsGVR, namespace, instanceName+"-dev-control", "Secret")
+	secretDone, err := cleanupDevTokenResource(ctx, runtime, secretsGVR, templateName, namespace, devTokenSecretName(instanceName), "Secret")
 	if err != nil {
 		return false, err
 	}
 	return podsDone && jobDone && secretDone, nil
 }
 
-func cleanupRunSandboxTokenResource(ctx context.Context, runtime dynamic.Interface, gvr schema.GroupVersionResource, namespace, name, kind string) (bool, error) {
+func cleanupDevTokenResource(ctx context.Context, runtime dynamic.Interface, gvr schema.GroupVersionResource, templateName, namespace, name, kind string) (bool, error) {
 	obj, err := runtime.Resource(gvr).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return true, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("get run-sandbox token %s %s/%s: %w", kind, namespace, name, err)
+		return false, fmt.Errorf("get development token %s %s/%s: %w", kind, namespace, name, err)
 	}
-	if !runSandboxLabelsMatch(obj.GetLabels()) {
-		return false, fmt.Errorf("refusing to delete run-sandbox token %s %s/%s with unexpected labels", kind, namespace, name)
+	if !devTokenLabelsMatch(obj.GetLabels(), templateName) {
+		klog.FromContext(ctx).V(2).Info("not the development overlay's object; leaving it", "kind", kind, "namespace", namespace, "name", name)
+		return true, nil
 	}
 	if err := runtime.Resource(gvr).Namespace(namespace).Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-		return false, fmt.Errorf("delete run-sandbox token %s %s/%s: %w", kind, namespace, name, err)
+		return false, fmt.Errorf("delete development token %s %s/%s: %w", kind, namespace, name, err)
 	}
 	return false, nil
 }
 
-func runSandboxLabelsMatch(got map[string]string) bool {
-	return got[runSandboxNameLabel] == runSandboxTemplateName &&
-		got[runSandboxComponentLabel] == runSandboxDevComponent &&
-		got[runSandboxManagedByLabel] == runSandboxManagedBy
+func devTokenLabelsMatch(got map[string]string, templateName string) bool {
+	return got[devTokenNameLabel] == templateName &&
+		got[devTokenComponentLabel] == devTokenComponent &&
+		got[devTokenManagedByLabel] == devTokenManagedBy
 }
 
-func runSandboxInstanceTemplateName(inst *unstructured.Unstructured) string {
+// instanceTemplateName is the Template an Instance was provisioned from:
+// spec.template, else the name the status mirror recorded.
+func instanceTemplateName(inst *unstructured.Unstructured) string {
 	if inst == nil {
 		return ""
 	}

@@ -17,23 +17,42 @@ limitations under the License.
 // Package channel reconciles Channels: whether the spec says enough for its
 // type to send, whether its Secret is there with the keys that needs, which
 // Agent talks on it, and the URL its chat service posts to. Nothing here
-// sends to the chat service: the test verb does, when a person asks. A
-// discord Channel that receives has its gateway connection opened and closed
-// here (Gateway), since Discord delivers messages over nothing else.
+// posts a message: the test verb does, when a person asks. What a Channel
+// sets up outside kcp is owned here:
+//
+//   - a discord Channel that receives has its gateway connection opened and
+//     closed (Gateway), since Discord delivers messages over nothing else;
+//   - a telegram Channel with spec.receive has its bot's webhook pointed at
+//     the channel's inbound URL, again whenever the URL, the secret token or
+//     the bot token change (status.inboundRegistered is their fingerprint),
+//     and unregistered when it no longer receives;
+//   - a token the add-on was granted with OAuth is refreshed before it
+//     expires (Grants), the requeue paced by its expiry.
+//
+// ChannelFinalizer is added before any of it, and on delete the webhook is
+// unregistered, the OAuth grant revoked and the chats' sessions forgotten
+// before the Channel goes. A dependency that is gone (the Secret, a token
+// Telegram no longer takes) is nothing left to undo; any other failure is
+// retried.
 package channel
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
 	mchandler "sigs.k8s.io/multicluster-runtime/pkg/handler"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
@@ -54,6 +73,29 @@ type Reconciler struct {
 	Key       []byte
 	// Gateway holds the Discord gateway connections; nil opens none.
 	Gateway Gateway
+	// Sessions forgets a deleted channel's chats; nil forgets nothing.
+	Sessions Sessions
+	// Grants refreshes and revokes OAuth grants (oauth.Flow); nil does
+	// neither.
+	Grants Grants
+	// Now is the clock; nil is time.Now.
+	Now func() time.Time
+}
+
+// Sessions is the add-on's store as the finalizer uses it.
+type Sessions interface {
+	DeleteChannelSessions(ctx context.Context, cluster, channel string) error
+	DeleteCommandMarks(ctx context.Context, cluster, channelUID string) error
+}
+
+// Grants is the OAuth flow as the reconciler drives it.
+type Grants interface {
+	// Refresh refreshes a token due to expire and says when to call again
+	// (zero: never).
+	Refresh(ctx context.Context, c client.Client, ch *agentsv1alpha1.Channel) (time.Time, error)
+	// Revoke revokes the token the add-on was granted, if it still is the
+	// channel's.
+	Revoke(ctx context.Context, c client.Reader, ch *agentsv1alpha1.Channel) error
 }
 
 // Gateway is the Discord gateway (package discord) as the reconciler drives
@@ -118,9 +160,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	cluster := req.ClusterName.String()
 	if !ch.DeletionTimestamp.IsZero() {
-		if r.Gateway != nil {
-			r.Gateway.Remove(req.ClusterName.String(), ch.Name)
+		return ctrl.Result{}, r.finalize(ctx, c, cluster, &ch)
+	}
+	// Persisted before anything is set up outside kcp.
+	if controllerutil.AddFinalizer(&ch, agentsv1alpha1.ChannelFinalizer) {
+		if err := c.Update(ctx, &ch); err != nil && !apierrors.IsConflict(err) {
+			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, nil
 	}
@@ -131,6 +178,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	credential, err := resolveCredential(ctx, c, &ch)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+	var result ctrl.Result
+	var refreshErr error
+	if r.Grants != nil && credential.Reason == "" {
+		var next time.Time
+		next, refreshErr = r.Grants.Refresh(ctx, c, &ch)
+		switch {
+		case refreshErr != nil:
+			credential = shared.Fail(agentsv1alpha1.ReasonTokenRefreshFailed, refreshErr.Error())
+		case !next.IsZero():
+			// Paced by the token's expiry: the service cannot be watched.
+			result.RequeueAfter = max(next.Sub(r.now()), time.Second)
+		}
 	}
 	gen := ch.Generation
 	shared.SetCondition(&status.Conditions, gen, agentsv1alpha1.ConditionValidated, agentsv1alpha1.ReasonValid, valid.Reason, valid.Message)
@@ -149,14 +209,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	if owner := shared.ChannelOwner(agents.Items, ch.Name); owner != nil {
 		status.AgentRef = owner.Name
 	}
-	gatewayErr := r.gateway(ctx, c, req.ClusterName.String(), &ch, status, valid.Reason == "" && credential.Reason == "")
+	gatewayErr := r.gateway(ctx, c, cluster, &ch, status, valid.Reason == "" && credential.Reason == "")
 	if ch.Spec.Inbound() {
-		if url := inboundtoken.URL(r.PublicURL, r.Key, inboundtoken.Channel, req.ClusterName.String(), ch.Name); url != "" {
+		if url := inboundtoken.URL(r.PublicURL, r.Key, inboundtoken.Channel, cluster, ch.Name); url != "" {
 			status.InboundURL = url
 		}
 	} else {
 		status.InboundURL = ""
 	}
+	inboundErr := r.inbound(ctx, c, cluster, &ch, status)
 
 	if !equalStatus(&ch.Status, status) {
 		ch.Status = *status
@@ -164,9 +225,171 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			return ctrl.Result{}, err
 		}
 	}
-	// A refused connection is a call to Discord that failed: retried with
-	// backoff.
-	return ctrl.Result{}, gatewayErr
+	// A refused gateway connection, webhook registration or refresh is a
+	// call to the service that failed: retried with backoff.
+	if err := errors.Join(gatewayErr, inboundErr, refreshErr); err != nil {
+		return ctrl.Result{}, err
+	}
+	return result, nil
+}
+
+func (r *Reconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+// receives reports whether the channel's telegram bot should post to it:
+// spec.receive on a telegram channel, and an address to post to.
+func (r *Reconciler) receives(cluster string, ch *agentsv1alpha1.Channel) (url string, ok bool) {
+	if !ch.Spec.Receive || ch.Spec.Type != agentsv1alpha1.ChannelTelegram {
+		return "", false
+	}
+	url = inboundtoken.URL(r.PublicURL, r.Key, inboundtoken.Channel, cluster, ch.Name)
+	return url, url != ""
+}
+
+// fingerprint names a telegram registration: the URL, the secret token
+// Telegram sends back and the bot token it was made with, hashed.
+func fingerprint(url, secret, token string) string {
+	sum := sha256.Sum256([]byte(url + "\x00" + secret + "\x00" + token))
+	return hex.EncodeToString(sum[:])[:32]
+}
+
+// inbound keeps a telegram bot's webhook where the channel says: registered
+// (again) when the channel receives and the fingerprint moved, unregistered
+// when it no longer does.
+func (r *Reconciler) inbound(ctx context.Context, c client.Client, cluster string, ch *agentsv1alpha1.Channel, status *agentsv1alpha1.ChannelStatus) error {
+	url, want := r.receives(cluster, ch)
+	if !want {
+		apimeta.RemoveStatusCondition(&status.Conditions, agentsv1alpha1.ConditionInboundRegistered)
+		if status.InboundRegistered == "" {
+			return nil
+		}
+		if err := unregister(ctx, c, ch); err != nil {
+			return err
+		}
+		status.InboundRegistered = ""
+		return nil
+	}
+	fail := func(message string) {
+		shared.SetCondition(&status.Conditions, ch.Generation, agentsv1alpha1.ConditionInboundRegistered, agentsv1alpha1.ReasonRegistered,
+			agentsv1alpha1.ReasonRegistrationFailed, message)
+	}
+	cred, err := channels.ReadCredential(ctx, c, ch)
+	if errors.Is(err, channels.ErrNoCredential) {
+		// The Secret is watched: registered once it is there.
+		fail(err.Error())
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if cred.Token == "" {
+		fail("the channel's secret has no bot token")
+		return nil
+	}
+	secret := inboundtoken.Token(r.Key, inboundtoken.TelegramSecret, cluster, ch.Name)
+	fp := fingerprint(url, secret, cred.Token)
+	if status.InboundRegistered != fp {
+		if err := channels.SetTelegramWebhook(ctx, cred.Token, url, secret); err != nil {
+			fail(err.Error() + "; the URL must be reachable over HTTPS")
+			return err
+		}
+		status.InboundRegistered = fp
+	}
+	shared.SetCondition(&status.Conditions, ch.Generation, agentsv1alpha1.ConditionInboundRegistered, agentsv1alpha1.ReasonRegistered, "",
+		"Telegram sends the bot's messages to the channel's inbound URL")
+	return nil
+}
+
+// unregister deletes the bot's webhook. A Secret or token that is gone, or
+// one Telegram no longer takes, cannot reach the registration and has
+// nothing to undo.
+func unregister(ctx context.Context, c client.Reader, ch *agentsv1alpha1.Channel) error {
+	cred, err := channels.ReadCredential(ctx, c, ch)
+	if errors.Is(err, channels.ErrNoCredential) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if cred.Token == "" {
+		return nil
+	}
+	err = channels.DeleteTelegramWebhook(ctx, cred.Token)
+	if errors.Is(err, channels.ErrTelegramUnauthorized) {
+		return nil
+	}
+	return err
+}
+
+// cleanupGiveUp is how long a deleted channel waits for a chat service it
+// must tell (Telegram's deleteWebhook, an OAuth revoke) before it is let go:
+// one that cannot be reached must not hold the deletion forever. What was
+// not undone is said on the Channel (CleanedUp False, GaveUp) and logged
+// before the finalizer is released. The add-on's own rows are always purged.
+const cleanupGiveUp = 10 * time.Minute
+
+// finalize undoes what the channel set up outside kcp, then lets it go.
+func (r *Reconciler) finalize(ctx context.Context, c client.Client, cluster string, ch *agentsv1alpha1.Channel) error {
+	if r.Gateway != nil {
+		r.Gateway.Remove(cluster, ch.Name)
+	}
+	if !controllerutil.ContainsFinalizer(ch, agentsv1alpha1.ChannelFinalizer) {
+		return nil
+	}
+	var external []error
+	// Not gated on status alone: a registration made just before a crash
+	// that kept it from status is still undone. deleteWebhook of a bot with
+	// none is a no-op.
+	if ch.Spec.Type == agentsv1alpha1.ChannelTelegram && (ch.Spec.Receive || ch.Status.InboundRegistered != "") {
+		if err := unregister(ctx, c, ch); err != nil {
+			external = append(external, fmt.Errorf("unregistering the telegram webhook: %w", err))
+		}
+	}
+	if r.Grants != nil {
+		if err := r.Grants.Revoke(ctx, c, ch); err != nil {
+			external = append(external, fmt.Errorf("revoking the OAuth grant: %w", err))
+		}
+	}
+	if r.Sessions != nil {
+		if err := r.Sessions.DeleteChannelSessions(ctx, cluster, ch.Name); err != nil {
+			return fmt.Errorf("forgetting the chats of channel %s: %w", ch.Name, err)
+		}
+		if err := r.Sessions.DeleteCommandMarks(ctx, cluster, string(ch.UID)); err != nil {
+			return fmt.Errorf("forgetting the commands of channel %s: %w", ch.Name, err)
+		}
+	}
+	if err := errors.Join(external...); err != nil {
+		if r.now().Sub(ch.DeletionTimestamp.Time) < cleanupGiveUp {
+			return fmt.Errorf("channel %s: %w", ch.Name, err) // backoff
+		}
+		klog.FromContext(ctx).Error(err, "giving up undoing what the channel set up at its chat service; letting it go", "channel", ch.Name, "cluster", cluster)
+		if shared.SetCondition(&ch.Status.Conditions, ch.Generation, agentsv1alpha1.ConditionCleanedUp, agentsv1alpha1.ReasonValid,
+			agentsv1alpha1.ReasonGaveUp, clip("gave up after "+cleanupGiveUp.String()+": "+err.Error(), 1024)) {
+			if err := c.Status().Update(ctx, ch); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+				return err
+			}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(ch), ch); err != nil {
+				return client.IgnoreNotFound(err)
+			}
+		}
+	}
+	klog.FromContext(ctx).V(2).Info("Channel cleaned up", "channel", ch.Name, "cluster", cluster)
+	controllerutil.RemoveFinalizer(ch, agentsv1alpha1.ChannelFinalizer)
+	if err := c.Update(ctx, ch); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		return err
+	}
+	return nil
+}
+
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
 }
 
 // gateway opens the Discord gateway connection of a discord Channel that
@@ -266,7 +489,8 @@ func resolveCredential(ctx context.Context, c client.Client, ch *agentsv1alpha1.
 }
 
 func equalStatus(a, b *agentsv1alpha1.ChannelStatus) bool {
-	if a.ObservedGeneration != b.ObservedGeneration || a.AgentRef != b.AgentRef || a.InboundURL != b.InboundURL || len(a.Conditions) != len(b.Conditions) {
+	if a.ObservedGeneration != b.ObservedGeneration || a.AgentRef != b.AgentRef || a.InboundURL != b.InboundURL ||
+		a.InboundRegistered != b.InboundRegistered || len(a.Conditions) != len(b.Conditions) {
 		return false
 	}
 	for i := range a.Conditions {

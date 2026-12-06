@@ -29,6 +29,7 @@ import (
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/wait"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/util/ratelimit"
@@ -191,14 +192,11 @@ func memberID(u *tenancyv1alpha1.User) string {
 	return strings.ToLower(u.Spec.RBACIdentity)
 }
 
-// deleteUser deletes the caller's account. It is final and immediate: their
-// memberships elsewhere, their personal Organization, their membership index
-// and the User are removed in this request. Refused while the caller still
-// administers a shared Organization, which would otherwise be left without
-// them.
-//
-// Every step is repeatable and the User goes last, so a delete that died
-// halfway is finished by asking again.
+// deleteUser deletes the caller's account. The hub removes what was only the
+// caller's with it: their memberships and the access they gave, their
+// personal Organization and their membership index. The call waits, reading
+// only, until the account is gone. Refused while the caller still administers
+// a shared Organization, which would otherwise be left without them.
 func (m *Manager) deleteUser(ctx context.Context, req *resource.Request, name string) error {
 	if err := req.RequireNoScope(usersResource); err != nil {
 		return err
@@ -216,43 +214,19 @@ func (m *Manager) deleteUser(ctx context.Context, req *resource.Request, name st
 	if err != nil {
 		return err
 	}
-	personal := user.Status.PersonalOrg
-
-	// Leave every other organization: the Membership, and the role bindings
-	// in its workspaces. Those are keyed by identity, so one left behind
-	// would let the same person back in after signing up again.
-	left := map[string]bool{personal: true}
-	for _, e := range req.Rows {
-		if left[e.OrgUUID] {
-			continue
-		}
-		left[e.OrgUUID] = true
-		if err := m.bootstrapper.DeleteOrgMembership(ctx, e.OrgUUID, user.Name); err != nil {
-			return err
-		}
-		if user.Spec.RBACIdentity == "" {
-			continue
-		}
-		workspaces, err := m.bootstrapper.ListChildWorkspaces(ctx, e.OrgUUID)
-		if err != nil {
-			return err
-		}
-		for _, ws := range workspaces {
-			if err := m.bootstrapper.RevokeChildWorkspaceAdmin(ctx, e.OrgUUID, ws, user.Spec.RBACIdentity); err != nil {
-				return err
-			}
-		}
-	}
-	if personal != "" {
-		if err := m.removeOrganization(ctx, personal, user.Name); err != nil {
-			return err
-		}
-	}
-	if err := m.client.UserMembershipIndices().Delete(ctx, user.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+	uid := user.UID
+	if err := m.client.Users().Delete(ctx, user.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
-	if err := m.client.Users().Delete(ctx, user.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-		return err
+	err = wait.PollUntilContextTimeout(ctx, 250*time.Millisecond, m.awaitBudget, true, func(ctx context.Context) (bool, error) {
+		current, err := m.client.Users().Get(ctx, user.Name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return err == nil && current.UID != uid, err
+	})
+	if wait.Interrupted(err) {
+		return apierrors.NewTimeoutError("the account is being deleted; what it held is still being removed", 5)
 	}
-	return nil
+	return err
 }

@@ -47,10 +47,20 @@ func (e *refused) Error() string {
 	return fmt.Sprintf("kcp answered HTTP %d %s: %v", e.status, http.StatusText(e.status), e.err)
 }
 
+// Retry pacing. A tunnel that fails is tried again soon, a little later each
+// time up to half a minute. A credential kcp rejects is different: it is
+// what an agent of a deleted edge holds (the edge's token is revoked with
+// it), and trying it every half minute forever only adds load; it is tried
+// again slowly, in case the rejection was kcp's passing trouble.
+var (
+	retryBackoff    = wait.Backoff{Duration: time.Second, Factor: 2, Jitter: 0.1, Steps: 1 << 30, Cap: 30 * time.Second}
+	rejectedBackoff = wait.Backoff{Duration: time.Minute, Factor: 2, Jitter: 0.1, Steps: 1 << 30, Cap: 15 * time.Minute}
+)
+
 // run keeps the tunnel up until ctx ends, connecting again after every
-// failure, a little later each time up to half a minute.
+// failure.
 func (a *agent) run(ctx context.Context) {
-	backoff := wait.Backoff{Duration: time.Second, Factor: 2, Jitter: 0.1, Steps: 1 << 30, Cap: 30 * time.Second}
+	backoff, rejected := retryBackoff, rejectedBackoff
 	for ctx.Err() == nil {
 		started := time.Now()
 		err := a.connect(ctx)
@@ -59,19 +69,22 @@ func (a *agent) run(ctx context.Context) {
 		}
 		// A tunnel that held for a while was a working one: start over.
 		if time.Since(started) > time.Minute {
-			backoff.Duration = time.Second
+			backoff, rejected = retryBackoff, rejectedBackoff
 		}
-		var no *refused
-		switch {
-		case errors.As(err, &no) && (no.status == http.StatusUnauthorized || no.status == http.StatusForbidden):
-			a.log.Info("kcp refused this agent's credential. If the edge was deleted and created again, start the agent with the new edge's credential (--credential)", "status", no.status)
-		default:
-			a.log.Error(err, "The tunnel is down; connecting again")
+		var delay time.Duration
+		if no := (*refused)(nil); errors.As(err, &no) && (no.status == http.StatusUnauthorized || no.status == http.StatusForbidden) {
+			delay = rejected.Step()
+			a.log.Info("kcp rejected this agent's credential. Its edge was most likely deleted, which revokes it; "+
+				"if the edge was created again, start the agent with the new edge's credential (--credential). "+
+				"Trying the old one again, slowly.", "status", no.status, "retryIn", delay.Round(time.Second))
+		} else {
+			delay = backoff.Step()
+			a.log.Error(err, "The tunnel is down; connecting again", "retryIn", delay.Round(time.Second))
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(backoff.Step()):
+		case <-time.After(delay):
 		}
 	}
 }

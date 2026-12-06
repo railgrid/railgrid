@@ -13,7 +13,7 @@ spec:
   version: 0.1.0
   # exposure: what the platform tells callers about reaching an instance.
   # Consumed pod-to-pod on the runtime cluster via status.connectionSecretRef.
-  # No HTTP surface at all, so no dataPlane either.
+  # No HTTP surface at all, so no spec.verbs either.
   exposure: internal
   backend: kro
   sampleValues:

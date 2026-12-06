@@ -728,6 +728,9 @@ func TestDeletionCapacityFailureRestoresSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := ledger.Update(ctx, scope, func(record *workspace.LedgerRecord) (bool, error) {
+		// The write marked old.txt uncommitted; the ledger is filled with
+		// other paths, so its deletion is the one too many.
+		record.UncommittedPaths = nil
 		for i := 0; i < MaxUncommittedPaths; i++ {
 			record.UncommittedPaths = append(record.UncommittedPaths, fmt.Sprintf("f%05d.ts", i))
 		}

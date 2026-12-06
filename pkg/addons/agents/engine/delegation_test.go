@@ -262,9 +262,9 @@ func TestTheRunReconcilerCancelsAnOrphan(t *testing.T) {
 	if err := f.client.Create(context.Background(), run); err != nil {
 		t.Fatal(err)
 	}
-	got := f.reconcileRun("orphan")
+	got := f.waitRun("orphan", agentsv1alpha1.RunPhaseAborted)
 	c := apimeta.FindStatusCondition(got.Status.Conditions, agentsv1alpha1.ConditionTurnStarted)
-	if got.Status.Phase != agentsv1alpha1.RunPhaseAborted || got.Status.Turn != nil || c == nil || c.Reason != agentsv1alpha1.ReasonParentEnded {
+	if got.Status.Turn != nil || c == nil || c.Reason != agentsv1alpha1.ReasonCancelled || !strings.Contains(got.Status.Message, "that handed it over ended failed") {
 		t.Errorf("status = %+v", got.Status)
 	}
 }
@@ -292,9 +292,15 @@ func TestSelfConfigurationWithinScopeApplies(t *testing.T) {
 	if a.Annotations[agentsv1alpha1.SelfConfiguredByAnnotation] != by {
 		t.Errorf("annotations = %v", a.Annotations)
 	}
-	c := apimeta.FindStatusCondition(a.Status.Conditions, agentsv1alpha1.ConditionSelfConfigured)
-	if c == nil || c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "systemPrompt") || !strings.Contains(c.Message, by) {
-		t.Errorf("SelfConfigured = %+v", c)
+	// The record is on the Agent, written with the change; the Agent
+	// reconciler says it on SelfConfigured.
+	var record engine.SelfConfiguredRecord
+	if err := json.Unmarshal([]byte(a.Annotations[agentsv1alpha1.SelfConfiguredAnnotation]), &record); err != nil ||
+		!strings.Contains(record.Message, "systemPrompt") || !strings.Contains(record.Message, by) || record.At.IsZero() {
+		t.Errorf("record = %+v %v", record, err)
+	}
+	if c := apimeta.FindStatusCondition(a.Status.Conditions, agentsv1alpha1.ConditionSelfConfigured); c != nil {
+		t.Errorf("a turn wrote the Agent's status: %+v", c)
 	}
 	if _, ok := reviewed.Load("prompt agents/self-configuration helper"); !ok {
 		t.Error("kcp was not asked whether the agent holds the prompt scope")

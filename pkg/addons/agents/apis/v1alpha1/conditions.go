@@ -68,9 +68,26 @@ const (
 	// resultSchema, judged: reason Valid (the message carries its digest and
 	// size), Missing or Invalid.
 	ConditionStructuredResult = "StructuredResult"
-	// ConditionCallbackDelivered: the run's callback was told it ended, or
-	// gave up trying.
+	// ConditionCallbackDelivered: the run's callback was told it ended
+	// (True), is being retried (False, DeliveryRetrying), or was given up on
+	// (False, DeliveryFailed).
 	ConditionCallbackDelivered = "CallbackDelivered"
+	// ConditionDelivered: an unattended run's answer was posted to its
+	// channel (True; status.delivered is set with it), is being sent (False,
+	// Delivering: the claim made before sending), is being retried (False,
+	// DeliveryRetrying), or was given up on (False, DeliveryFailed).
+	ConditionDelivered = "Delivered"
+	// ConditionAnnounced: everything a run's end is told to (its channel,
+	// its callback) is settled and what was kept for it forgotten; nothing
+	// more happens to the Run.
+	ConditionAnnounced = "Announced"
+	// ConditionApprovalNotified: the channel was told the run waits on a
+	// person; the message names the request, so each one is told once.
+	ConditionApprovalNotified = "ApprovalNotified"
+	// ConditionCancelRequested: somebody asked the run to stop (the cancel
+	// verb, the chat's /cancel, a parent's end); the Run reconciler stops its
+	// turn and ends it.
+	ConditionCancelRequested = "CancelRequested"
 
 	// ConditionDelegatesResolved: every Agent in an Agent's spec.delegates is
 	// there and Ready. It is not part of Ready: an agent whose delegate is
@@ -86,6 +103,13 @@ const (
 	// its Discord gateway connection open, which is how it receives. Set on
 	// discord Channels that receive only.
 	ConditionGatewayConnected = "GatewayConnected"
+	// ConditionInboundRegistered: a telegram Channel that receives has its
+	// bot's webhook pointed at the channel's inbound URL. Set on telegram
+	// Channels with spec.receive only.
+	ConditionInboundRegistered = "InboundRegistered"
+	// ConditionCleanedUp: set on a Channel being deleted whose chat service
+	// could not be told (reason GaveUp) before it was let go anyway.
+	ConditionCleanedUp = "CleanedUp"
 )
 
 // Reasons.
@@ -135,9 +159,24 @@ const (
 	ReasonResultValid   = "Valid"
 	ReasonResultMissing = "Missing"
 	ReasonResultInvalid = "Invalid"
-	// ReasonDelivered and ReasonDeliveryFailed say how a callback went.
-	ReasonDelivered      = "Delivered"
-	ReasonDeliveryFailed = "DeliveryFailed"
+	// ReasonDelivered, ReasonDeliveryRetrying and ReasonDeliveryFailed say
+	// how a channel post or a callback went.
+	ReasonDelivered        = "Delivered"
+	ReasonDelivering       = "Delivering"
+	ReasonDeliveryRetrying = "DeliveryRetrying"
+	ReasonDeliveryFailed   = "DeliveryFailed"
+	// ReasonCancelled: a run stopped because somebody asked
+	// (ConditionCancelRequested).
+	ReasonCancelled = "Cancelled"
+	// ReasonGaveUp: a cleanup that kept failing was abandoned.
+	ReasonGaveUp = "GaveUp"
+	// ReasonRegistered and ReasonRegistrationFailed say how pointing a
+	// chat service at a channel went.
+	ReasonRegistered         = "Registered"
+	ReasonRegistrationFailed = "RegistrationFailed"
+	// ReasonTokenRefreshFailed: a Channel's OAuth token is due and could not
+	// be refreshed.
+	ReasonTokenRefreshFailed = "TokenRefreshFailed"
 	// ReasonGatewayFailed: the Discord gateway refused the connection.
 	ReasonGatewayFailed = "GatewayFailed"
 	// ReasonGatewayConnected: the Discord gateway connection is open.

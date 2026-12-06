@@ -10,13 +10,15 @@ You may obtain a copy of the License at
 
 // Package repository reconciles Repository CRs: it ensures the repository
 // exists on the git host (creating it via the backend) and, on delete, removes
-// it before releasing the finalizer.
+// its DeployKeys and Collaborators first and then the remote repository
+// (unless it is retained) before releasing the finalizer.
 package repository
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -46,6 +48,8 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	return mcbuilder.ControllerManagedBy(mgr).
 		Named("code-repository").
 		For(&codev1alpha1.Repository{}).
+		Watches(&codev1alpha1.DeployKey{}, shared.Enqueue(repositoryWhileDeleting)).
+		Watches(&codev1alpha1.Collaborator{}, shared.Enqueue(repositoryWhileDeleting)).
 		Complete(r)
 }
 
@@ -66,31 +70,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		return ctrl.Result{}, err
 	}
 
-	// Deletion path.
 	if !repo.DeletionTimestamp.IsZero() {
-		if controllerutil.ContainsFinalizer(&repo, codev1alpha1.FinalizerRepositoryRetain) {
-			controllerutil.RemoveFinalizer(&repo, codev1alpha1.FinalizerRepositoryRetain)
-			controllerutil.RemoveFinalizer(&repo, codev1alpha1.FinalizerRepository)
-			return ctrl.Result{}, c.Update(ctx, &repo)
-		}
-		if controllerutil.ContainsFinalizer(&repo, codev1alpha1.FinalizerRepository) {
-			// Best-effort host delete only when we could resolve everything;
-			// if the Connection/credential is already gone we still release.
-			b, conn, cred, notReady := r.resolve(ctx, c, &repo)
-			if notReady == "" {
-				if err := b.DeleteRepository(ctx, conn, cred, &repo); err != nil {
-					if wait, msg, ok := shared.RateLimitWait(err, time.Now()); ok {
-						return r.waitForRateLimit(ctx, c, &repo, msg, wait)
-					}
-					return r.fail(ctx, c, &repo, "DeleteFailed", err.Error())
-				}
-			}
-			controllerutil.RemoveFinalizer(&repo, codev1alpha1.FinalizerRepository)
-			if err := c.Update(ctx, &repo); err != nil {
-				return ctrl.Result{}, err
-			}
-		}
-		return ctrl.Result{}, nil
+		return r.finalize(ctx, c, &repo)
 	}
 
 	if repo.RetainsRemote() {
@@ -109,12 +90,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		return ctrl.Result{Requeue: true}, nil
 	}
 
-	b, conn, cred, notReady := r.resolve(ctx, c, &repo)
-	if notReady != "" {
-		// notReady names exactly which piece is missing (wrong connectionRef,
-		// unknown provider, or unreadable credential) so the status is actionable.
-		return r.fail(ctx, c, &repo, "ConnectionNotReady", notReady)
+	target, err := shared.ResolveTarget(ctx, c, r.Backends, repo.Name)
+	if err != nil {
+		// The message names exactly which piece is missing (wrong
+		// connectionRef, unknown provider, or unreadable credential) so the
+		// status is actionable.
+		return r.fail(ctx, c, &repo, "ConnectionNotReady", err.Error())
 	}
+	b, conn, cred := target.Backend, target.Connection, target.Credential
 
 	// Invalid input is terminal until the user changes the desired state.
 	if repo.Status.ObservedGeneration == repo.Generation {
@@ -164,24 +147,123 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	return ctrl.Result{}, nil
 }
 
-// resolve loads the backend, Connection, and credential for repo. The returned
-// string is empty on success, otherwise a specific human-readable reason naming
-// the missing piece (used for the NotReady status; the caller decides whether
-// that's fatal for create or tolerable for delete).
-func (r *Reconciler) resolve(ctx context.Context, c client.Client, repo *codev1alpha1.Repository) (backend.GitBackend, *codev1alpha1.Connection, backend.Credential, string) {
-	conn, err := shared.ResolveConnection(ctx, c, repo.Spec.ConnectionRef)
+// finalize deletes the repository on the git host, unless its remote is
+// retained, once the Repository's DeployKeys and Collaborators are gone.
+//
+// Their own finalizers remove the key or the grant on the host and need this
+// Repository to do it; on a retained remote nothing else would revoke a deploy
+// key. So they go first: each is deleted here, and the Repository waits for
+// them (the DeployKey and Collaborator watches bring it back). On a retained
+// remote a Collaborator keeps its grant and goes at once.
+//
+// The host-side delete is skipped only when what it needs is gone for good
+// (the Connection or its credential Secret is not there); any other failure
+// is retried, so a transient error never leaks the remote repository.
+func (r *Reconciler) finalize(ctx context.Context, c client.Client, repo *codev1alpha1.Repository) (ctrl.Result, error) {
+	retain := controllerutil.ContainsFinalizer(repo, codev1alpha1.FinalizerRepositoryRetain)
+	if !retain && !controllerutil.ContainsFinalizer(repo, codev1alpha1.FinalizerRepository) {
+		return ctrl.Result{}, nil
+	}
+	remaining, err := r.deleteDependents(ctx, c, repo)
 	if err != nil {
-		return nil, nil, backend.Credential{}, err.Error()
+		return ctrl.Result{}, err
 	}
-	b, ok := r.Backends.Get(string(conn.Spec.Provider))
-	if !ok {
-		return nil, conn, backend.Credential{}, fmt.Sprintf("no backend registered for provider %q (connection %q)", conn.Spec.Provider, conn.Name)
+	if len(remaining) > 0 {
+		msg := fmt.Sprintf("deletion waits for %s: deploy keys are revoked on the git host first (collaborators too, unless the remote is retained); see their Ready condition for what holds them", strings.Join(remaining, ", "))
+		return ctrl.Result{}, setNotReady(ctx, c, repo, "DependentsRemain", msg)
 	}
-	cred, err := shared.ResolveCredential(ctx, c, conn)
-	if err != nil {
-		return b, conn, backend.Credential{}, fmt.Sprintf("credential for connection %q unavailable: %v", conn.Name, err)
+	if retain {
+		controllerutil.RemoveFinalizer(repo, codev1alpha1.FinalizerRepositoryRetain)
+		controllerutil.RemoveFinalizer(repo, codev1alpha1.FinalizerRepository)
+		return ctrl.Result{}, c.Update(ctx, repo)
 	}
-	return b, conn, cred, ""
+	target, err := shared.ResolveTarget(ctx, c, r.Backends, repo.Name)
+	switch {
+	case err == nil:
+		if err := target.Backend.DeleteRepository(ctx, target.Connection, target.Credential, repo); err != nil {
+			if wait, msg, ok := shared.RateLimitWait(err, time.Now()); ok {
+				return r.waitForRateLimit(ctx, c, repo, msg, wait)
+			}
+			return r.fail(ctx, c, repo, "DeleteFailed", err.Error())
+		}
+	case shared.IsGone(err):
+		// Nothing can reach the host for this Repository any more. Say so
+		// on the object before it goes.
+		klog.FromContext(ctx).Info("releasing Repository without deleting it on the git host", "repository", repo.Name, "reason", err.Error())
+		if err := setNotReady(ctx, c, repo, shared.ReleaseWithoutCleanup, "the remote repository was not deleted: "+err.Error()); err != nil {
+			return ctrl.Result{}, err
+		}
+	default:
+		return r.fail(ctx, c, repo, "DeleteFailed", err.Error())
+	}
+	controllerutil.RemoveFinalizer(repo, codev1alpha1.FinalizerRepository)
+	return ctrl.Result{}, c.Update(ctx, repo)
+}
+
+// deleteDependents deletes the DeployKeys and Collaborators that reference
+// repo and names the ones still there (at most a few).
+func (r *Reconciler) deleteDependents(ctx context.Context, c client.Client, repo *codev1alpha1.Repository) ([]string, error) {
+	var keys codev1alpha1.DeployKeyList
+	if err := c.List(ctx, &keys); err != nil {
+		return nil, fmt.Errorf("listing DeployKeys of repository %s: %w", repo.Name, err)
+	}
+	var collaborators codev1alpha1.CollaboratorList
+	if err := c.List(ctx, &collaborators); err != nil {
+		return nil, fmt.Errorf("listing Collaborators of repository %s: %w", repo.Name, err)
+	}
+	var dependents []client.Object
+	for i := range keys.Items {
+		if keys.Items[i].Spec.RepositoryRef == repo.Name {
+			dependents = append(dependents, &keys.Items[i])
+		}
+	}
+	for i := range collaborators.Items {
+		if collaborators.Items[i].Spec.RepositoryRef == repo.Name {
+			dependents = append(dependents, &collaborators.Items[i])
+		}
+	}
+	var names []string
+	for _, obj := range dependents {
+		kind := "DeployKey"
+		if _, ok := obj.(*codev1alpha1.Collaborator); ok {
+			kind = "Collaborator"
+		}
+		if len(names) < 3 {
+			names = append(names, kind+" "+obj.GetName())
+		}
+		if obj.GetDeletionTimestamp() != nil {
+			continue
+		}
+		if err := c.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("deleting %s of repository %s: %w", obj.GetName(), repo.Name, err)
+		}
+	}
+	if more := len(dependents) - len(names); more > 0 {
+		names = append(names, fmt.Sprintf("%d more", more))
+	}
+	return names, nil
+}
+
+// repositoryWhileDeleting enqueues the Repository a DeployKey or Collaborator
+// references, only while that Repository is being deleted and waits for it.
+// A live Repository has nothing to learn from them, and reconciling it calls
+// the git host.
+func repositoryWhileDeleting(ctx context.Context, c client.Client, obj client.Object) []string {
+	var ref string
+	switch o := obj.(type) {
+	case *codev1alpha1.DeployKey:
+		ref = o.Spec.RepositoryRef
+	case *codev1alpha1.Collaborator:
+		ref = o.Spec.RepositoryRef
+	}
+	if ref == "" {
+		return nil
+	}
+	var repo codev1alpha1.Repository
+	if err := c.Get(ctx, client.ObjectKey{Name: ref}, &repo); err != nil || repo.DeletionTimestamp.IsZero() {
+		return nil
+	}
+	return []string{repo.Name}
 }
 
 func (r *Reconciler) fail(ctx context.Context, c client.Client, repo *codev1alpha1.Repository, reason, msg string) (ctrl.Result, error) {

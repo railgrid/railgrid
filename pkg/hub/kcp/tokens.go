@@ -18,7 +18,14 @@ package kcp
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	stderrors "errors"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -31,16 +38,48 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-// A workspace Token is a ServiceAccount of the workspace with a long-lived
-// token Secret, bound to the workspace's tools role. All three are in the
-// workspace, under one name, and carry tokenLabel so that nothing a member
-// made by hand is ever mistaken for one.
+// A workspace Token is a ServiceAccount of the workspace, labelled
+// tokenLabel and marked by the hub (tokenMarkAnnotation), with a long-lived
+// token Secret of the same name, bound to the workspace's tools role.
+// Creating one writes the ServiceAccount and its mark; the rest is derived
+// from it by ReconcileWorkspaceTokens, which runs on every change to a Token
+// ServiceAccount:
+//
+//   - the ClusterRoleBinding WorkspaceToolsRoleName binds the tools role to
+//     every marked Token ServiceAccount there is, and to no other. A
+//     ServiceAccount that is deleted, by the hub or by a member, leaves it on
+//     the next reconcile. (A ClusterRoleBinding cannot be owned by a
+//     namespaced ServiceAccount, so a binding per Token would outlive it.)
+//   - the token Secret is created for each, owned by its ServiceAccount, and
+//     goes with it.
+//
+// The mark is an HMAC, under a key only the hub holds (tokenMarkKeySecret),
+// over the ServiceAccount's namespace, name and UID. The label alone proves
+// nothing: members, and add-ons that claim serviceaccounts in the workspace,
+// can set it. A ServiceAccount cannot be given another's UID, so a mark
+// copied from one Token is worth nothing on any other ServiceAccount.
 const (
 	// WorkspaceToolsRoleName is the ClusterRole every Token of a team
-	// workspace holds: the APIs of the add-ons bound in it, which is what the
-	// tools act on, and what a client needs to find them. The hub keeps it in
-	// step with the workspace's bindings, like the tenant-admin role.
+	// workspace holds, and the ClusterRoleBinding that grants it to them: the
+	// APIs of the add-ons bound in it, which is what the tools act on, and
+	// what a client needs to find them. The hub keeps it in step with the
+	// workspace's bindings, like the tenant-admin role.
 	WorkspaceToolsRoleName = "railgrid:workspace-tools"
+
+	// tokenMarkAnnotation carries the hub's mark of a Token ServiceAccount.
+	tokenMarkAnnotation = "tenants.railgrid.ai/token-mark"
+	// tokenErrorAnnotation says why the hub cannot complete a Token; the
+	// create waiting on it gives up with it.
+	tokenErrorAnnotation = "tenants.railgrid.ai/token-error"
+	// legacyTokenBindingPrefix starts the per-Token ClusterRoleBindings an
+	// earlier hub made; the reconcile deletes the ones it labelled.
+	legacyTokenBindingPrefix = "railgrid:token-"
+
+	// TokenMarkKeySecret is the Secret, in HubSystemNamespace of
+	// system:controllers, holding the key Tokens are marked with. Deleting it
+	// makes a new key, and every Token loses its grant: it revokes them all.
+	TokenMarkKeySecret = "railgrid-token-mark-key"
+	tokenMarkKeyField  = "key"
 
 	tokenLabel                 = "tenants.railgrid.ai/token"
 	tokenDescriptionAnnotation = "tenants.railgrid.ai/description"
@@ -66,9 +105,6 @@ type WorkspaceToken struct {
 func (t WorkspaceToken) Identity() string {
 	return "system:serviceaccount:" + tokenNamespace + ":" + t.Name
 }
-
-// tokenBindingName is the ClusterRoleBinding of one Token.
-func tokenBindingName(name string) string { return "railgrid:token-" + name }
 
 // workspaceToolsRules is the tools role of a team workspace: bound is the
 // rules of the add-ons it has bound (boundAddonRules).
@@ -119,59 +155,304 @@ func workspaceTokenFrom(sa *corev1.ServiceAccount) WorkspaceToken {
 	}
 }
 
+// EnsureTokenMarkKey creates the key Tokens are marked with when there is
+// none, and leaves one that is there alone. Every replica runs it at start;
+// the first create wins.
+func (b *Bootstrapper) EnsureTokenMarkKey(ctx context.Context) error {
+	client, err := kubernetes.NewForConfig(b.ControllersConfig())
+	if err != nil {
+		return err
+	}
+	return ensureTokenMarkKey(ctx, client)
+}
+
+func ensureTokenMarkKey(ctx context.Context, client kubernetes.Interface) error {
+	secrets := client.CoreV1().Secrets(HubSystemNamespace)
+	if _, err := secrets.Get(ctx, TokenMarkKeySecret, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		return err
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return err
+	}
+	_, err := secrets.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: TokenMarkKeySecret, Namespace: HubSystemNamespace},
+		Type:       corev1.SecretTypeOpaque,
+		Data:       map[string][]byte{tokenMarkKeyField: key},
+	}, metav1.CreateOptions{})
+	if err != nil && !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("creating the token mark key: %w", err)
+	}
+	return nil
+}
+
+// tokenMarker marks Token ServiceAccounts.
+type tokenMarker struct{ key []byte }
+
+func (m tokenMarker) mark(sa *corev1.ServiceAccount) string {
+	mac := hmac.New(sha256.New, m.key)
+	mac.Write([]byte("railgrid-token-v1\x00" + sa.Namespace + "\x00" + sa.Name + "\x00" + string(sa.UID)))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// marked reports whether the hub marked sa: a Token, and not a
+// ServiceAccount somebody else labelled as one.
+func (m tokenMarker) marked(sa *corev1.ServiceAccount) bool {
+	got := sa.Annotations[tokenMarkAnnotation]
+	return got != "" && sa.UID != "" && hmac.Equal([]byte(got), []byte(m.mark(sa)))
+}
+
+// tokenMarker reads the key. It is read every time: one that was deleted
+// and made again is a new key.
+func (b *Bootstrapper) tokenMarker(ctx context.Context) (tokenMarker, error) {
+	client, err := kubernetes.NewForConfig(b.ControllersConfig())
+	if err != nil {
+		return tokenMarker{}, err
+	}
+	return readTokenMarker(ctx, client)
+}
+
+func readTokenMarker(ctx context.Context, client kubernetes.Interface) (tokenMarker, error) {
+	secret, err := client.CoreV1().Secrets(HubSystemNamespace).Get(ctx, TokenMarkKeySecret, metav1.GetOptions{})
+	if err != nil {
+		return tokenMarker{}, fmt.Errorf("reading the token mark key: %w", err)
+	}
+	key := secret.Data[tokenMarkKeyField]
+	if len(key) < 32 {
+		return tokenMarker{}, fmt.Errorf("the token mark key is malformed")
+	}
+	return tokenMarker{key: key}, nil
+}
+
+// syncTokens brings the Tokens of the workspace the clients target to their
+// ServiceAccounts: the tools role bound to every marked one and to nothing
+// else, the token Secret of each, and none of the per-Token bindings an
+// earlier hub made. Idempotent; the role itself is syncWorkspaceToolsRole's.
+func syncTokens(ctx context.Context, client kubernetes.Interface, dyn dynamic.Interface, marker tokenMarker) error {
+	list, err := client.CoreV1().ServiceAccounts(tokenNamespace).List(ctx, metav1.ListOptions{LabelSelector: tokenLabel + "=true"})
+	if err != nil {
+		return fmt.Errorf("listing Token ServiceAccounts: %w", err)
+	}
+	var (
+		accounts []*corev1.ServiceAccount
+		subjects []rbacv1.Subject
+	)
+	for i := range list.Items {
+		sa := &list.Items[i]
+		if sa.DeletionTimestamp != nil || !marker.marked(sa) {
+			continue
+		}
+		accounts = append(accounts, sa)
+		subjects = append(subjects, rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: sa.Name, Namespace: tokenNamespace})
+	}
+	// The grant before the bearer: a Secret kcp has filled is one that works.
+	if err := ensureClusterRoleBinding(ctx, dyn, WorkspaceToolsRoleName, WorkspaceToolsRoleName, subjects); err != nil {
+		return fmt.Errorf("binding the Tokens: %w", err)
+	}
+	errs := []error{deleteLegacyTokenBindings(ctx, client)}
+	for _, sa := range accounts {
+		failure := ensureTokenSecret(ctx, client, sa)
+		var refused *tokenSecretRefused
+		switch {
+		case stderrors.As(failure, &refused):
+			errs = append(errs, setTokenError(ctx, client, sa, refused.Error()))
+		case failure == nil:
+			errs = append(errs, setTokenError(ctx, client, sa, ""))
+		}
+		if failure != nil {
+			errs = append(errs, fmt.Errorf("token %s: %w", sa.Name, failure))
+		}
+	}
+	return stderrors.Join(errs...)
+}
+
+// deleteLegacyTokenBindings deletes the per-Token ClusterRoleBindings an
+// earlier hub made, which outlived their ServiceAccounts.
+func deleteLegacyTokenBindings(ctx context.Context, client kubernetes.Interface) error {
+	bindings, err := client.RbacV1().ClusterRoleBindings().List(ctx, metav1.ListOptions{LabelSelector: tokenLabel + "=true"})
+	if err != nil {
+		return fmt.Errorf("listing earlier Token bindings: %w", err)
+	}
+	var errs []error
+	for i := range bindings.Items {
+		if !strings.HasPrefix(bindings.Items[i].Name, legacyTokenBindingPrefix) {
+			continue
+		}
+		if err := client.RbacV1().ClusterRoleBindings().Delete(ctx, bindings.Items[i].Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			errs = append(errs, err)
+		}
+	}
+	return stderrors.Join(errs...)
+}
+
+// tokenSecretRefused is a Secret of the Token's name that is not one the
+// hub made for a Token of that name: it is somebody's, and left alone.
+type tokenSecretRefused struct{ name string }
+
+func (e *tokenSecretRefused) Error() string {
+	return fmt.Sprintf("a Secret %s/%s exists that is not this Token's; it is left alone, choose another name", tokenNamespace, e.name)
+}
+
+// hubTokenSecret reports whether secret is one the hub makes for a Token of
+// its name: labelled, of the token type, owned by a ServiceAccount of the
+// name.
+func hubTokenSecret(secret *corev1.Secret) bool {
+	if secret.Labels[tokenLabel] != "true" || secret.Type != corev1.SecretTypeServiceAccountToken {
+		return false
+	}
+	for _, ref := range secret.OwnerReferences {
+		if ref.Kind == "ServiceAccount" && ref.Name == secret.Name {
+			return true
+		}
+	}
+	return false
+}
+
+// ensureTokenSecret creates the token Secret of the Token sa, owned by it.
+// One of the name that the hub made for an earlier ServiceAccount of the
+// name is on its way out with it; it is deleted now, and the next reconcile
+// makes the new one. Any other Secret of the name is refused
+// (tokenSecretRefused) and never touched.
+func ensureTokenSecret(ctx context.Context, client kubernetes.Interface, sa *corev1.ServiceAccount) error {
+	secrets := client.CoreV1().Secrets(tokenNamespace)
+	existing, err := secrets.Get(ctx, sa.Name, metav1.GetOptions{})
+	switch {
+	case err == nil && ownedBy(existing, sa.UID) && hubTokenSecret(existing):
+		return nil
+	case err == nil && !hubTokenSecret(existing):
+		return &tokenSecretRefused{name: sa.Name}
+	case err == nil:
+		uid := existing.UID
+		if err := secrets.Delete(ctx, sa.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("deleting the token Secret of an earlier ServiceAccount: %w", err)
+		}
+		return fmt.Errorf("the token Secret belonged to an earlier ServiceAccount of the name; it is being replaced")
+	case !apierrors.IsNotFound(err):
+		return err
+	}
+	owner := metav1.OwnerReference{APIVersion: "v1", Kind: "ServiceAccount", Name: sa.Name, UID: sa.UID}
+	_, err = secrets.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: sa.Name, Labels: map[string]string{tokenLabel: "true"}, OwnerReferences: []metav1.OwnerReference{owner},
+			Annotations: map[string]string{corev1.ServiceAccountNameKey: sa.Name},
+		},
+		Type: corev1.SecretTypeServiceAccountToken,
+	}, metav1.CreateOptions{})
+	if err != nil && !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("creating the token Secret: %w", err)
+	}
+	return nil
+}
+
+// setTokenError records on the Token why it cannot be completed, or clears
+// it; it writes only when that changes.
+func setTokenError(ctx context.Context, client kubernetes.Interface, sa *corev1.ServiceAccount, message string) error {
+	if sa.Annotations[tokenErrorAnnotation] == message {
+		return nil
+	}
+	var value any
+	if message != "" {
+		value = message
+	}
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]any{tokenErrorAnnotation: value}}})
+	if err != nil {
+		return err
+	}
+	if _, err := client.CoreV1().ServiceAccounts(tokenNamespace).Patch(ctx, sa.Name, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("recording the state of token %s: %w", sa.Name, err)
+	}
+	return nil
+}
+
+func ownedBy(object metav1.Object, uid types.UID) bool {
+	for _, ref := range object.GetOwnerReferences() {
+		if ref.UID == uid {
+			return true
+		}
+	}
+	return false
+}
+
 // CreateWorkspaceToken creates the Token name in the team workspace wsUUID of
 // organization orgUUID and returns it with the bearer kcp issued. A name
-// already taken is the API server's AlreadyExists error.
+// already taken, by a Token or by a Secret that is no Token's, is the API
+// server's AlreadyExists error.
+//
+// It writes the ServiceAccount, marks it, and waits for the workspace's
+// Token reconcile to bind it and for kcp to fill the Secret that reconcile
+// creates. A Token whose bearer does not arrive in time, or that the
+// reconcile refuses, is deleted again, so asking once more works and no
+// Token is left whose bearer nobody was given.
 func (b *Bootstrapper) CreateWorkspaceToken(ctx context.Context, orgUUID, wsUUID, name, description, createdBy string) (*WorkspaceToken, string, error) {
-	// The role has to be there before anything is bound to it.
-	if err := b.syncWorkspaceToolsRole(ctx, orgUUID, wsUUID); err != nil {
-		return nil, "", err
-	}
 	client, err := b.tokenClient(orgUUID, wsUUID)
 	if err != nil {
 		return nil, "", err
 	}
-	labels := map[string]string{tokenLabel: "true"}
+	marker, err := b.tokenMarker(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	return createToken(ctx, client, marker, name, description, createdBy, tokenIssueTimeout)
+}
+
+func createToken(ctx context.Context, client kubernetes.Interface, marker tokenMarker, name, description, createdBy string, timeout time.Duration) (*WorkspaceToken, string, error) {
+	// A Secret of the name that is no Token's would never become this one's.
+	if existing, err := client.CoreV1().Secrets(tokenNamespace).Get(ctx, name, metav1.GetOptions{}); err == nil && !hubTokenSecret(existing) {
+		return nil, "", apierrors.NewAlreadyExists(corev1.Resource("secrets"), name)
+	} else if err != nil && !apierrors.IsNotFound(err) {
+		return nil, "", err
+	}
 	sa, err := client.CoreV1().ServiceAccounts(tokenNamespace).Create(ctx, &corev1.ServiceAccount{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: name, Labels: labels,
+			Name: name, Labels: map[string]string{tokenLabel: "true"},
 			Annotations: map[string]string{tokenDescriptionAnnotation: description, tokenCreatedByAnnotation: createdBy},
 		},
 	}, metav1.CreateOptions{})
 	if err != nil {
 		return nil, "", err
 	}
-	owner := metav1.OwnerReference{APIVersion: "v1", Kind: "ServiceAccount", Name: sa.Name, UID: sa.UID}
-	_, err = client.RbacV1().ClusterRoleBindings().Create(ctx, &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: tokenBindingName(name), Labels: labels, OwnerReferences: []metav1.OwnerReference{owner}},
-		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: name, Namespace: tokenNamespace}},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: WorkspaceToolsRoleName},
-	}, metav1.CreateOptions{})
-	if err != nil && !apierrors.IsAlreadyExists(err) {
-		return nil, "", fmt.Errorf("binding the token's ServiceAccount: %w", err)
+	undo := func(cause error) (*WorkspaceToken, string, error) {
+		uid := sa.UID
+		if delErr := client.CoreV1().ServiceAccounts(tokenNamespace).Delete(context.WithoutCancel(ctx), name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); delErr != nil && !apierrors.IsNotFound(delErr) {
+			cause = stderrors.Join(cause, fmt.Errorf("removing the token again: %w", delErr))
+		}
+		return nil, "", cause
 	}
-	_, err = client.CoreV1().Secrets(tokenNamespace).Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: name, Labels: labels, OwnerReferences: []metav1.OwnerReference{owner},
-			Annotations: map[string]string{corev1.ServiceAccountNameKey: name},
-		},
-		Type: corev1.SecretTypeServiceAccountToken,
-	}, metav1.CreateOptions{})
-	if err != nil && !apierrors.IsAlreadyExists(err) {
-		return nil, "", fmt.Errorf("creating the token Secret: %w", err)
+	// The mark names the UID, which only the create gave.
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]string{tokenMarkAnnotation: marker.mark(sa)}}})
+	if err != nil {
+		return undo(err)
 	}
-	// kcp fills the Secret with the token.
+	if _, err := client.CoreV1().ServiceAccounts(tokenNamespace).Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
+		return undo(fmt.Errorf("marking the token: %w", err))
+	}
 	var token string
-	err = wait.PollUntilContextTimeout(ctx, 250*time.Millisecond, tokenIssueTimeout, true, func(ctx context.Context) (bool, error) {
-		secret, err := client.CoreV1().Secrets(tokenNamespace).Get(ctx, name, metav1.GetOptions{})
+	err = wait.PollUntilContextTimeout(ctx, 250*time.Millisecond, timeout, true, func(ctx context.Context) (bool, error) {
+		current, err := client.CoreV1().ServiceAccounts(tokenNamespace).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
 			return false, err
+		}
+		if refused := current.Annotations[tokenErrorAnnotation]; refused != "" {
+			return false, apierrors.NewConflict(corev1.Resource("serviceaccounts"), name, stderrors.New(refused))
+		}
+		secret, err := client.CoreV1().Secrets(tokenNamespace).Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if !ownedBy(secret, sa.UID) {
+			return false, nil
 		}
 		token = string(secret.Data[corev1.ServiceAccountTokenKey])
 		return token != "", nil
 	})
 	if err != nil {
-		return nil, "", fmt.Errorf("waiting for kcp to issue the token: %w", err)
+		if apierrors.IsConflict(err) {
+			return undo(err)
+		}
+		return undo(fmt.Errorf("waiting for the token to be issued: %w", err))
 	}
 	out := workspaceTokenFrom(sa)
 	return &out, token, nil
@@ -214,31 +495,26 @@ func (b *Bootstrapper) ListWorkspaceTokens(ctx context.Context, orgUUID, wsUUID 
 	return out, nil
 }
 
-// DeleteWorkspaceToken removes a Token: its binding, its Secret and its
-// ServiceAccount, so the bearer stops working. Idempotent on NotFound.
+// DeleteWorkspaceToken removes a Token: its ServiceAccount, so the bearer
+// stops working. The token Secret goes with it (it is owned by it), and the
+// workspace's reconcile takes it out of the tools binding. Idempotent on
+// NotFound.
 func (b *Bootstrapper) DeleteWorkspaceToken(ctx context.Context, orgUUID, wsUUID, name string) error {
-	if _, err := b.GetWorkspaceToken(ctx, orgUUID, wsUUID, name); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
+	token, err := b.GetWorkspaceToken(ctx, orgUUID, wsUUID, name)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	client, err := b.tokenClient(orgUUID, wsUUID)
 	if err != nil {
 		return err
 	}
-	for _, del := range []func() error{
-		func() error {
-			return client.RbacV1().ClusterRoleBindings().Delete(ctx, tokenBindingName(name), metav1.DeleteOptions{})
-		},
-		func() error { return client.CoreV1().Secrets(tokenNamespace).Delete(ctx, name, metav1.DeleteOptions{}) },
-		func() error {
-			return client.CoreV1().ServiceAccounts(tokenNamespace).Delete(ctx, name, metav1.DeleteOptions{})
-		},
-	} {
-		if err := del(); err != nil && !apierrors.IsNotFound(err) {
-			return err
-		}
+	uid := token.UID
+	err = client.CoreV1().ServiceAccounts(tokenNamespace).Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
 	}
 	return nil
 }

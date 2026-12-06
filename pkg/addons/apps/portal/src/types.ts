@@ -395,6 +395,8 @@ export interface ProjectAssistantFollowUpQuestionOption {
 
 export interface Project {
   commitBlock?: { requestID: string; reason: string; message: string }
+  /** Where the project's source and sandbox stand, from its conditions (projectSetup reads the same). */
+  setup?: { state: 'ok' | 'waiting' | 'failed'; line?: string; condition?: string }
   name: string
   /** Immutable Kubernetes identity; names can be reused after deletion. */
   uid?: string

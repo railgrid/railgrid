@@ -18,6 +18,7 @@ package inbound
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,11 +28,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/channels"
 	"github.com/railgrid/railgrid/pkg/addons/agents/internal/fakes"
 	"github.com/railgrid/railgrid/pkg/addons/agents/internal/inboundtoken"
+	"github.com/railgrid/railgrid/pkg/addons/agents/runs"
 	"github.com/railgrid/railgrid/pkg/addons/agents/store/memory"
 )
 
@@ -64,7 +67,7 @@ func TestWebhookDeliveryNeedsItsToken(t *testing.T) {
 	trig := &agentsv1alpha1.Trigger{ObjectMeta: metav1.ObjectMeta{Name: "reviews", UID: "t-uid"},
 		Spec: agentsv1alpha1.TriggerSpec{AgentRef: "helper", WebhookRef: "github", Task: "review"}}
 	agent := &agentsv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "a-uid"}}
-	h, c, _ := listener(wh, trig, agent)
+	h, c, s := listener(wh, trig, agent)
 
 	if w := post(h, inboundtoken.WebhooksPath+fakes.Cluster+"/github/wrong", nil, "{}"); w.Code != http.StatusForbidden {
 		t.Errorf("a wrong token: %d", w.Code)
@@ -74,13 +77,31 @@ func TestWebhookDeliveryNeedsItsToken(t *testing.T) {
 		t.Errorf("a channel's token on a webhook: %d", w.Code)
 	}
 	w := post(h, pathOf(inboundtoken.Webhook, "github"), map[string]string{"X-GitHub-Event": "push", "X-GitHub-Delivery": "d1"}, `{"ref":"main"}`)
-	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"status":"fired"`) {
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"status":"pending"`) {
 		t.Fatalf("a delivery: %d %s", w.Code, w.Body)
+	}
+	// The one write is the pending record; the Webhook reconciler fans it out.
+	pending, _ := s.PendingWebhookDeliveries(context.Background(), fakes.Cluster, "wh-uid", 0)
+	if len(pending) != 1 || pending[0].DeliveryID != "d1" || pending[0].Body != `{"ref":"main"}` || pending[0].EventType != "push" {
+		t.Errorf("pending = %+v", pending)
 	}
 	var runs agentsv1alpha1.RunList
 	_ = c.List(context.Background(), &runs)
-	if len(runs.Items) != 1 || runs.Items[0].Spec.Trigger != agentsv1alpha1.RunTriggerEvent {
-		t.Errorf("runs = %+v", runs.Items)
+	if len(runs.Items) != 0 {
+		t.Errorf("the listener created %d runs; the fan-out is the reconciler's", len(runs.Items))
+	}
+}
+
+func TestADeletingWebhookTakesNothing(t *testing.T) {
+	now := metav1.Now()
+	wh := &agentsv1alpha1.Webhook{ObjectMeta: metav1.ObjectMeta{Name: "github", UID: "wh-uid", DeletionTimestamp: &now,
+		Finalizers: []string{agentsv1alpha1.WebhookDeliveriesFinalizer}}}
+	h, _, s := listener(wh)
+	if w := post(h, pathOf(inboundtoken.Webhook, "github"), map[string]string{"X-GitHub-Event": "push"}, `{}`); w.Code != http.StatusGone {
+		t.Errorf("a delivery to a webhook being deleted: %d %s", w.Code, w.Body)
+	}
+	if pending, _ := s.PendingWebhookDeliveries(context.Background(), fakes.Cluster, "wh-uid", 0); len(pending) != 0 {
+		t.Errorf("recorded %d deliveries for a webhook being deleted", len(pending))
 	}
 }
 
@@ -147,5 +168,66 @@ func TestATelegramCommandIsAnsweredInTheChat(t *testing.T) {
 	_ = c.List(context.Background(), &runs)
 	if len(runs.Items) != 0 {
 		t.Errorf("a command made %d runs", len(runs.Items))
+	}
+}
+
+// A message whose Run could not be created is answered 503 and, sent again,
+// becomes its Run: nothing marks it seen before the Run exists.
+func TestATelegramMessageWhoseRunFailedIsTakenOnRedelivery(t *testing.T) {
+	ch := &agentsv1alpha1.Channel{ObjectMeta: metav1.ObjectMeta{Name: "tg", UID: "ch-uid"},
+		Spec: agentsv1alpha1.ChannelSpec{Type: agentsv1alpha1.ChannelTelegram, Target: "42"}}
+	agent := &agentsv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "a-uid"},
+		Spec: agentsv1alpha1.AgentSpec{Channels: []agentsv1alpha1.AgentChannel{{Name: "primary", ChannelRef: agentsv1alpha1.LocalObjectReference{Name: "tg"}}}}}
+	failing := true
+	c := interceptor.NewClient(fakes.Client(ch, agent), interceptor.Funcs{
+		Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*agentsv1alpha1.Run); ok && failing {
+				return errors.New("kcp is away")
+			}
+			return cl.Create(ctx, obj, opts...)
+		},
+	})
+	h := Handler(Options{Clusters: fakes.Manager{C: c}, Store: memory.New(), Key: key})
+	secret := map[string]string{"X-Telegram-Bot-Api-Secret-Token": inboundtoken.Token(key, inboundtoken.TelegramSecret, fakes.Cluster, "tg")}
+	update := `{"update_id":7,"message":{"text":"hello","chat":{"id":42},"from":{"is_bot":false}}}`
+
+	if w := post(h, pathOf(inboundtoken.Channel, "tg"), secret, update); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("a message with no Run: %d, want 503 so Telegram sends it again", w.Code)
+	}
+	failing = false
+	for range 2 {
+		if w := post(h, pathOf(inboundtoken.Channel, "tg"), secret, update); w.Code != http.StatusOK {
+			t.Fatalf("the redelivery: %d %s", w.Code, w.Body)
+		}
+	}
+	var runs agentsv1alpha1.RunList
+	_ = c.List(context.Background(), &runs)
+	if len(runs.Items) != 1 {
+		t.Fatalf("%d runs, want the one the redelivery made", len(runs.Items))
+	}
+}
+
+// A message whose Run of the name is being deleted made no Run: it answers
+// 503 so the chat service sends it again, not 200 that drops it.
+func TestAMessageWhoseRunIsTerminatingIsRedelivered(t *testing.T) {
+	ch := &agentsv1alpha1.Channel{ObjectMeta: metav1.ObjectMeta{Name: "tg", UID: "ch-uid"},
+		Spec: agentsv1alpha1.ChannelSpec{Type: agentsv1alpha1.ChannelTelegram, Target: "42"}}
+	agent := &agentsv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "a-uid"},
+		Spec: agentsv1alpha1.AgentSpec{Channels: []agentsv1alpha1.AgentChannel{{Name: "primary", ChannelRef: agentsv1alpha1.LocalObjectReference{Name: "tg"}}}}}
+	c := fakes.Client(ch, agent)
+	ctx := context.Background()
+	dying := &agentsv1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: runs.Name("helper", "channel/ch-uid/7"), Finalizers: []string{agentsv1alpha1.RunFinalizer}},
+		Spec: agentsv1alpha1.RunSpec{AgentRef: "helper"}}
+	if err := c.Create(ctx, dying); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(ctx, dying); err != nil {
+		t.Fatal(err)
+	}
+	h := Handler(Options{Clusters: fakes.Manager{C: c}, Store: memory.New(), Key: key})
+	secret := map[string]string{"X-Telegram-Bot-Api-Secret-Token": inboundtoken.Token(key, inboundtoken.TelegramSecret, fakes.Cluster, "tg")}
+	update := `{"update_id":7,"message":{"message_id":7,"text":"hello","chat":{"id":42},"from":{"is_bot":false}}}`
+	if w := post(h, pathOf(inboundtoken.Channel, "tg"), secret, update); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("a message whose Run is terminating: %d, want 503", w.Code)
 	}
 }

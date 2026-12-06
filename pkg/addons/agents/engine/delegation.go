@@ -39,10 +39,12 @@ package engine
 // ledger (assistant.ToolRead: "may be retried after a crash").
 //
 // A child that waits on a person parks; the parent waits for it (up to the
-// join timeout, then says so and may join later). A parent turn that is
-// interrupted or fails cancels its children that have not finished (the
-// Adapter's onTurnEnd, and the Run reconciler after a restart); one that
-// completes leaves them to finish, their answers on their Runs. A chain of
+// join timeout, then says so and may join later), woken by the add-on's
+// watch on Runs. A parent turn that is interrupted or fails cancels its
+// children that have not finished: its end wakes the Run reconciler for
+// each of them (the turn feed), and the reconciler stops them. One that
+// completes leaves them to finish, their answers on their Runs. A child of
+// a parent Run is owned by it too, and goes when the parent is deleted. A chain of
 // delegations is at most maxDelegationDepth deep and never revisits an
 // agent: a delegate that would close a cycle is refused.
 
@@ -57,8 +59,6 @@ import (
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	apimeta "k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -96,7 +96,6 @@ const (
 	// Join waits.
 	defaultJoinTimeout = 300 * time.Second
 	maxJoinTimeout     = 900 * time.Second
-	delegationPoll     = time.Second
 )
 
 // AccessReviewer is what delegation and self-configuration ask kcp about an
@@ -122,7 +121,9 @@ type delegation struct {
 	chain         []string
 	maxPerRun     int
 	maxConcurrent int
-	poll          time.Duration
+	// changes wakes a wait when a Run changes; nil reads at the start and
+	// the timeout only.
+	changes runs.Changes
 }
 
 // delegationContext is where a turn sits in a chain of delegations: the
@@ -375,9 +376,19 @@ func (d *delegation) start(ctx context.Context, callID, target, task, instructio
 	}
 	parent := d.parent
 	parent.CallID = callID
+	var parentUID types.UID
+	if parent.Name != "" {
+		// The child is the parent Run's too: it goes when the parent is
+		// deleted (the parent's finalizer deletes it).
+		var p agentsv1alpha1.Run
+		if err := d.c.Get(ctx, types.NamespacedName{Name: parent.Name}, &p); err != nil {
+			return nil, fmt.Errorf("reading the run that hands the task over: %w", err)
+		}
+		parentUID = p.UID
+	}
 	run, _, err := runs.Create(ctx, d.c, d.own, d.cluster, runs.Request{
 		Agent: &delegate, Name: name, Trigger: agentsv1alpha1.RunTriggerDelegation, Input: input,
-		IdempotencyKey: key, ParentRunRef: &parent,
+		IdempotencyKey: key, ParentRunRef: &parent, ParentRunUID: parentUID,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("handing the task to %q: %w", target, err)
@@ -436,19 +447,16 @@ func (d *delegation) targets(ctx context.Context, ids []string) ([]string, error
 }
 
 // wait reads the Runs until every one has finished, or timeout is up, and
-// returns them as they are then. A Run waiting on a person keeps the wait
-// going: the parent waits for the child, as v1's did.
+// returns them as they are then; it reads them again whenever the add-on's
+// watch sees a Run change. A Run waiting on a person keeps the wait going:
+// the parent waits for the child, as v1's did.
 func (d *delegation) wait(ctx context.Context, names []string, timeout time.Duration) ([]agentsv1alpha1.Run, error) {
-	deadline := time.Now().Add(timeout)
-	poll := d.poll
-	if poll <= 0 {
-		poll = delegationPoll
-	}
 	// A Run just created may not be in the add-on's cache yet: not found is
 	// a deletion only once it was seen.
 	seen := map[string]bool{}
-	for {
-		out := make([]agentsv1alpha1.Run, 0, len(names))
+	var out []agentsv1alpha1.Run
+	_, err := runs.Wait(ctx, d.changes, timeout, func(ctx context.Context) (bool, error) {
+		out = make([]agentsv1alpha1.Run, 0, len(names))
 		done := true
 		for _, name := range names {
 			var run agentsv1alpha1.Run
@@ -458,8 +466,8 @@ func (d *delegation) wait(ctx context.Context, names []string, timeout time.Dura
 					run.Name, run.Status.Phase, run.Status.Message = name, agentsv1alpha1.RunPhaseAborted, "the run was deleted"
 				case apierrors.IsNotFound(err):
 					run.Name, run.Status.Phase = name, agentsv1alpha1.RunPhasePending
-				case ctx.Err() == nil:
-					return nil, err
+				default:
+					return false, err
 				}
 			} else {
 				seen[name] = true
@@ -469,15 +477,12 @@ func (d *delegation) wait(ctx context.Context, names []string, timeout time.Dura
 			}
 			out = append(out, run)
 		}
-		if done || !time.Now().Before(deadline) {
-			return out, nil
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(min(poll, time.Until(deadline))):
-		}
+		return done, nil
+	})
+	if err != nil {
+		return nil, err
 	}
+	return out, nil
 }
 
 // report is the answers of settled, as the parent's model is shown them,
@@ -568,77 +573,9 @@ func delegatedPreamble(by string) string {
 		"and do not offer follow-ups: do the task and report what you found, plainly saying what you could not determine.", by)
 }
 
-// CancelChildren stops the Runs the turn handed over that have not
-// finished: what a parent turn that was interrupted, or failed, leaves
-// behind. A child that has a turn is interrupted through the engine, one
-// that has none ends Aborted at once.
-func (a *Adapter) CancelChildren(ctx context.Context, turn assistant.Turn) error {
-	c, err := a.hooks.workspace(ctx, turn.Cluster)
-	if err != nil {
-		return err
-	}
-	children, err := ChildrenOf(ctx, c, turn.ID)
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for i := range children {
-		why := fmt.Sprintf("the turn of agent %s that handed it over ended %s", children[i].Spec.ParentRunRef.AgentRef, turn.Status)
-		if err := CancelRun(ctx, a, a.hooks.Projector(), c, turn.Cluster, &children[i], why); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
-}
-
 // ParentEnded reports whether a delegated Run's parent turn ended in a way
 // that cancels it: interrupted or failed. A parent that completed leaves it
 // to finish.
 func ParentEnded(status assistant.TurnStatus) bool {
 	return status == assistant.TurnInterrupted || status == assistant.TurnFailed
-}
-
-// CancelRun stops a Run that has not finished, saying why: its turn is
-// interrupted through e, as the system, and p projects an end that came at
-// once; a Run with no turn ends Aborted.
-func CancelRun(ctx context.Context, e Engine, p *Projector, c client.Client, cluster string, run *agentsv1alpha1.Run, why string) error {
-	if agentsv1alpha1.RunFinished(run.Status.Phase) {
-		return nil
-	}
-	if run.Status.Turn != nil && !RetryScheduled(run) {
-		scope := assistant.Scope{Cluster: cluster, OwnerKind: OwnerKind, Owner: run.Spec.AgentRef}
-		for _, ref := range run.OwnerReferences {
-			if ref.Kind == OwnerKind && ref.Name == run.Spec.AgentRef {
-				scope.OwnerUID = string(ref.UID)
-			}
-		}
-		turn, err := e.Interrupt(ctx, scope, run.Status.Turn.SessionID, run.Status.Turn.TurnID)
-		if errors.Is(err, assistantstore.ErrNotFound) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("stopping run %s: %w", run.Name, err)
-		}
-		if !turn.Status.Active() && p != nil {
-			return p.ProjectRun(ctx, c, run.Name, turn)
-		}
-		return nil
-	}
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var now agentsv1alpha1.Run
-		if err := c.Get(ctx, types.NamespacedName{Name: run.Name}, &now); err != nil {
-			return client.IgnoreNotFound(err)
-		}
-		if agentsv1alpha1.RunFinished(now.Status.Phase) || (now.Status.Turn != nil && !RetryScheduled(&now)) {
-			return nil
-		}
-		now.Status.Phase = agentsv1alpha1.RunPhaseAborted
-		now.Status.Message = clip("cancelled: "+why, 2048)
-		now.Status.FinishedAt = &metav1.Time{Time: time.Now().UTC().Truncate(time.Second)}
-		apimeta.SetStatusCondition(&now.Status.Conditions, metav1.Condition{
-			Type: agentsv1alpha1.ConditionTurnStarted, Status: metav1.ConditionFalse, Reason: agentsv1alpha1.ReasonParentEnded,
-			Message: clip(why, 1024), ObservedGeneration: now.Generation,
-		})
-		return c.Status().Update(ctx, &now)
-	})
 }

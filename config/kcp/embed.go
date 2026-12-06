@@ -32,8 +32,9 @@ var RootWorkspaceFS embed.FS
 var RailgridWorkspaceFS embed.FS
 
 // SystemWorkspaceFS is applied to root:railgrid:system: controllers (platform
-// APIExports and hub coordination objects), tenants (User, Organization and
-// UserMembershipIndex objects), management (SystemWorkspace and WorkspaceSeed
+// APIExports and hub coordination objects), tenants (the tenancy objects:
+// User, Organization, Membership, Workspace and UserMembershipIndex),
+// management (SystemWorkspace and WorkspaceSeed
 // objects) and services (the parent of the platform services' workspaces).
 //
 //go:embed workspace-system-controllers.yaml workspace-system-tenants.yaml workspace-system-management.yaml workspace-system-services.yaml
@@ -46,7 +47,7 @@ var SystemWorkspaceFS embed.FS
 var ExportsFS embed.FS
 
 // WorkspaceTypesFS holds the WorkspaceTypes, applied to root:railgrid after
-// ExportsFS: the organization and addon types carry defaultAPIBindings, and
+// ExportsFS: the workspace and addon types carry defaultAPIBindings, and
 // kcp's WorkspaceType admission requires those exports to exist.
 //
 //go:embed workspacetype-*.yaml

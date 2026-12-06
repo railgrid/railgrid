@@ -23,6 +23,8 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
@@ -80,17 +82,19 @@ func TestMirrorStatusSecretsNotBridgedIsNotReady(t *testing.T) {
 // the pull one, and tells it from a missing OIDC bridge Secret (same reason)
 // by this message prefix. Changing either message breaks that.
 func TestMissingSecretMessagesNameTheirReference(t *testing.T) {
-	c := &Controller{cfg: Config{CredentialsNamespace: "default"}}
+	c := &Controller{cfg: Config{CredentialsNamespace: "default", Runtime: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())}}
 	empty := clientfake.NewClientBuilder().Build()
+	inst := &unstructured.Unstructured{}
+	inst.SetName("app")
 	for name, bridge := range map[string]struct {
 		call   func() (*conditionSpec, error)
 		prefix string
 	}{
 		"pull": {func() (*conditionSpec, error) {
-			return c.bridgeRegistryPullSecret(context.Background(), empty, "tenant", "default", "app", "app-image-pull")
+			return c.bridgeRegistryPullSecret(context.Background(), empty, "tenant", inst, "app-image-pull")
 		}, "spec.imagePullSecretRef "},
 		"oidc": {func() (*conditionSpec, error) {
-			return c.bridgeBYOSecret(context.Background(), empty, "tenant", "default", "app", "app-oidc")
+			return c.bridgeBYOSecret(context.Background(), empty, "tenant", inst, "app-oidc")
 		}, "spec.oidcBridgeSecretRef "},
 	} {
 		cond, err := bridge.call()

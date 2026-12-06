@@ -156,8 +156,8 @@ export function isKubeResourceUnavailable(error: unknown): boolean {
 }
 
 // pathSegment percent-encodes one path segment exactly as Go's url.PathEscape
-// does, which is what the provider SDK checks a segment against
-// (provider-sdk/dataplane validSegment: url.PathEscape(s) == s). The two
+// does, which is what an add-on checks a verb's path segment against
+// (url.PathEscape(s) == s). The two
 // encoders disagree on a few characters — encodeURIComponent escapes
 // "$&+:=@" and leaves "!'()*" alone, Go does the reverse — and a segment
 // encoded the JavaScript way ("schedule%3Adaily") arrives with URL.RawPath set

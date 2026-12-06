@@ -256,8 +256,9 @@ func TestUpdateOrganization(t *testing.T) {
 	}
 }
 
-// Deleting an organization removes it, its kcp workspace (kcp takes what is
-// inside) and every member's rows for it, in the request.
+// Deleting an organization deletes the Organization, and only it: its
+// workspaces and memberships are the controllers' to remove. It is gone for
+// its members at once.
 func TestDeleteOrganization(t *testing.T) {
 	e := newEnv(t)
 	e.user("alice")
@@ -271,41 +272,44 @@ func TestDeleteOrganization(t *testing.T) {
 	e.join("alice", "personal", "", admin)
 	e.join("bob", "o1", "", member)
 	e.join("bob", "o1", "w1", member)
-	e.join("bob", "o2", "", member)
 	orgs := e.mgr.organizations()
+	before := e.memberships()
 
 	wantCode(t, remove(as("bob"), orgs, "o1"), http.StatusForbidden)
 	wantCode(t, remove(as("alice"), orgs, "personal"), http.StatusBadRequest)
 	wantCode(t, remove(as("alice"), orgs, "o1"), 0)
 	_, err := e.client.TenantsV1alpha1().Organizations().Get(t.Context(), "o1", metav1.GetOptions{})
 	wantCode(t, err, http.StatusNotFound)
-	equal(t, "deleted organization workspaces", e.ops.deletedOrgs, []string{"o1"})
-	equal(t, "alice's rows", e.rows("alice"), []string{"o2/=admin", "personal/=admin"})
-	equal(t, "bob's rows", e.rows("bob"), []string{"o2/=member"})
+	equal(t, "memberships, left to the controllers", e.memberships(), before)
+	if _, err := e.client.TenantsV1alpha1().Workspaces().Get(t.Context(), "w1", metav1.GetOptions{}); err != nil {
+		t.Errorf("the handler removed a workspace: %v", err)
+	}
+	// Asking again is done.
+	wantCode(t, remove(as("alice"), orgs, "o1"), 0)
 }
 
-// A delete that got as far as removing the Organization is finished by asking
-// again: the caller's rows, which are what authorize it, go last.
-func TestDeleteOrganizationIsRepeatable(t *testing.T) {
+// An organization being deleted, its finalizer still running, is gone for its
+// members already.
+func TestOrganizationBeingDeletedIsGone(t *testing.T) {
 	e := newEnv(t)
 	e.user("alice")
-	e.user("bob")
-	e.org("o1")
+	now := metav1.Now()
+	e.org("o1", func(o *tenancyv1alpha1.Organization) {
+		o.DeletionTimestamp = &now
+		o.Finalizers = []string{tenancyv1alpha1.OrganizationFinalizer}
+	})
+	e.org("o2")
 	e.join("alice", "o1", "", admin)
-	e.join("bob", "o1", "", member)
+	e.join("alice", "o2", "", admin)
 	orgs := e.mgr.organizations()
 
-	e.ops.deleteOrgErr = errors.New("kcp is away")
-	if err := remove(as("alice"), orgs, "o1"); err == nil {
-		t.Fatal("the delete succeeded without its workspace being deleted")
+	list, err := orgs.List(as("alice"), nil)
+	wantCode(t, err, 0)
+	if items := list.(*tenancyv1alpha1.OrganizationList).Items; len(items) != 1 || items[0].Name != "o2" {
+		t.Errorf("listed: %+v", items)
 	}
-	equal(t, "alice's rows after the failure", e.rows("alice"), []string{"o1/=admin"})
-
-	e.ops.deleteOrgErr = nil
-	wantCode(t, remove(as("alice"), orgs, "o1"), 0)
-	equal(t, "deleted organization workspaces", e.ops.deletedOrgs, []string{"o1"})
-	equal(t, "alice's rows", e.rows("alice"), nil)
-	equal(t, "bob's rows", e.rows("bob"), nil)
+	_, err = orgs.Get(as("alice"), "o1", nil)
+	wantCode(t, err, http.StatusForbidden)
 }
 
 // Where metering is installed a user may run only so many organizations on

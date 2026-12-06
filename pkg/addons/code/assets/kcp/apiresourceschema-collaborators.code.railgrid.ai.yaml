@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261204-8b028a7ed.collaborators.code.railgrid.ai
+  name: v261206-fa6ee3204.collaborators.code.railgrid.ai
 spec:
   group: code.railgrid.ai
   names:
@@ -57,7 +57,11 @@ spec:
         metadata:
           type: object
         spec:
-          description: CollaboratorSpec is the desired state.
+          description: |-
+            CollaboratorSpec is the desired state. The repository and the user are the
+            grant's identity on the host: changing either would grant again and leave
+            the old grant in place, so both are immutable. Delete and recreate the
+            Collaborator instead; the permission may change.
           properties:
             permission:
               description: Permission defaults to pull when empty.
@@ -81,6 +85,11 @@ spec:
           - repositoryRef
           - username
           type: object
+          x-kubernetes-validations:
+          - message: repositoryRef is immutable
+            rule: self.repositoryRef == oldSelf.repositoryRef
+          - message: username is immutable
+            rule: self.username == oldSelf.username
         status:
           description: CollaboratorStatus is the observed state.
           properties:

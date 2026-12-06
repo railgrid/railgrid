@@ -33,10 +33,10 @@ import (
 // Templates reads the catalog: the Template an Instance names in
 // spec.template, never one a request field picks.
 type Templates interface {
-	// DataPlane is the Template's spec.dataPlane, the contract its verbs
+	// Verbs is the Template's spec.verbs, the contract its verbs
 	// resolve against: nil when it declares none, an error when there is no
 	// such Template.
-	DataPlane(ctx context.Context, template string) (*infrav1alpha1.TemplateDataPlane, error)
+	Verbs(ctx context.Context, template string) (*infrav1alpha1.TemplateVerbs, error)
 	// Development is the Template's spec.development component of that
 	// name. Exec reads its image and working directory from there, so a
 	// caller cannot pick either.
@@ -63,12 +63,12 @@ func NewTemplates(client dynamic.Interface) Templates {
 	return templates{client: client.Resource(templateGVR)}
 }
 
-func (g templates) DataPlane(ctx context.Context, templateName string) (*infrav1alpha1.TemplateDataPlane, error) {
+func (g templates) Verbs(ctx context.Context, templateName string) (*infrav1alpha1.TemplateVerbs, error) {
 	tmpl, err := g.templateByName(ctx, templateName)
 	if err != nil {
 		return nil, err
 	}
-	return dataPlaneFromTemplate(tmpl)
+	return verbsFromTemplate(tmpl)
 }
 
 func (g templates) Development(ctx context.Context, templateName, component string) (*infrav1alpha1.TemplateDevelopmentComponent, error) {
@@ -110,24 +110,24 @@ func (g templates) templateByName(ctx context.Context, name string) (*unstructur
 	return tmpl, nil
 }
 
-// dataPlaneFromTemplate extracts and decodes spec.dataPlane from a Template's
+// verbsFromTemplate extracts and decodes spec.verbs from a Template's
 // unstructured form. Returns (nil, nil) when the template declares no data
 // plane.
-func dataPlaneFromTemplate(tmpl *unstructured.Unstructured) (*infrav1alpha1.TemplateDataPlane, error) {
-	raw, found, err := unstructured.NestedMap(tmpl.Object, "spec", "dataPlane")
+func verbsFromTemplate(tmpl *unstructured.Unstructured) (*infrav1alpha1.TemplateVerbs, error) {
+	raw, found, err := unstructured.NestedMap(tmpl.Object, "spec", "verbs")
 	if err != nil {
-		return nil, fmt.Errorf("template %q spec.dataPlane is malformed: %w", tmpl.GetName(), err)
+		return nil, fmt.Errorf("template %q spec.verbs is malformed: %w", tmpl.GetName(), err)
 	}
 	if !found || len(raw) == 0 {
 		return nil, nil
 	}
 	encoded, err := json.Marshal(raw)
 	if err != nil {
-		return nil, fmt.Errorf("template %q spec.dataPlane re-encode: %w", tmpl.GetName(), err)
+		return nil, fmt.Errorf("template %q spec.verbs re-encode: %w", tmpl.GetName(), err)
 	}
-	var contract infrav1alpha1.TemplateDataPlane
+	var contract infrav1alpha1.TemplateVerbs
 	if err := json.Unmarshal(encoded, &contract); err != nil {
-		return nil, fmt.Errorf("template %q spec.dataPlane decode: %w", tmpl.GetName(), err)
+		return nil, fmt.Errorf("template %q spec.verbs decode: %w", tmpl.GetName(), err)
 	}
 	return &contract, nil
 }

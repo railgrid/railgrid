@@ -32,7 +32,6 @@ limitations under the License.
 package apps
 
 import (
-	"context"
 	"io/fs"
 	"net/http"
 	"slices"
@@ -65,24 +64,16 @@ const (
 
 // tables is every part of the add-on's verbs, built with opts. A part adds
 // its table here and nowhere else, and is handed here what it uses of
-// another: a write to a working copy schedules a development sync, and a
-// project's view reports its thumbnail, which is taken of what the
-// development preview serves.
+// another: a project's view reports its thumbnail, and the assistant's tools
+// reach the development sandbox. Nothing here runs in the background: the
+// development sync and the thumbnail are the reconcilers' (controllers).
 func tables(opts Options) []verbs.Table {
-	if opts.Context == nil {
-		opts.Context = context.Background()
+	dev := development.New(opts.Development)
+	thumbnails := opts.Thumbnails
+	if thumbnails == nil {
+		thumbnails = thumbnail.New(thumbnail.Options{Store: opts.Store, Files: opts.Projects.Files})
 	}
-	devOpts := opts.Development
-	devOpts.Context = opts.Context
-	dev := development.New(devOpts)
-	thumbnails := thumbnail.New(thumbnail.Options{
-		Store: opts.Store, Files: opts.Projects.Files, Capture: opts.CaptureThumbnail,
-		Serves: dev.PreviewServes, Context: opts.Context,
-	})
 	projectOpts := opts.Projects
-	if projectOpts.AfterSourceChange == nil {
-		projectOpts.AfterSourceChange = dev.ScheduleSync
-	}
 	projectOpts.Thumbnails = thumbnails
 	if opts.Reviewer != nil && projectOpts.Reviewer == nil {
 		// A plan asks whether the caller may use the Model it runs on.
@@ -93,8 +84,7 @@ func tables(opts Options) []verbs.Table {
 	if opts.Reviewer != nil {
 		skillOpts.Reviewer = opts.Reviewer
 	}
-	// The assistant's turns change working copies too, and sync them the
-	// same way.
+	// The assistant's tools reach the development sandbox.
 	assistantTable := appsassistant.Unavailable()
 	if opts.Assistant != nil {
 		opts.Assistant.UseSandbox(dev)
@@ -163,12 +153,9 @@ type Options struct {
 	Skills skills.Options
 	// Store is what the add-on keeps outside kcp: the projects' thumbnails.
 	Store store.Store
-	// CaptureThumbnail takes a screenshot of a project's preview. Nil takes
-	// none: stored thumbnails are served and none is refreshed.
-	CaptureThumbnail thumbnail.Capturer
-	// Context bounds the work verbs leave running in the background: a
-	// development sync after a change, a thumbnail capture.
-	Context context.Context
+	// Thumbnails serves the projects' thumbnails, which the thumbnail
+	// reconciler takes. Nil serves the stored ones.
+	Thumbnails *thumbnail.Server
 	// Assistant is the project assistant. Nil answers its verbs 503.
 	Assistant *appsassistant.Assistant
 	// Integrations serves a project's integrations. Nil answers what needs

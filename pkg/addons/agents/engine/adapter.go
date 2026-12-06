@@ -27,7 +27,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
-	"k8s.io/klog/v2"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
@@ -101,10 +100,11 @@ func New(opts Options) (*Adapter, error) {
 		Worker:   opts.Worker,
 		LeaseTTL: opts.LeaseTTL,
 		Hooks: assistantengine.Hooks{
-			Policy:       a.policy,
-			PrepareTurn:  a.prepare,
-			OnTurnStatus: a.onTurnStatus,
-			OnTurnEnd:    a.onTurnEnd,
+			// No status hooks: a turn's changes reach its Run through the
+			// assistant store's turn feed (store.WatchTurns), which wakes the
+			// Run reconciler on the leader, whichever replica runs the turn.
+			Policy:      a.policy,
+			PrepareTurn: a.prepare,
 		},
 	})
 	if err != nil {
@@ -148,7 +148,7 @@ func (a *Adapter) Start(ctx context.Context, req StartRequest) (assistant.Turn, 
 	viewer := system(actor)
 	id := req.SessionID
 	if id == "" && req.ClientRequestID != "" {
-		id = strings.ReplaceAll(req.ClientRequestID, "/", "-")
+		id = ownSession(req.ClientRequestID)
 	}
 	switch _, err := a.engine.Session(ctx, req.Scope, viewer, id); {
 	case id != "" && err == nil:
@@ -218,29 +218,27 @@ func (a *Adapter) scope(ctx context.Context, req virtualworkspace.Request) (assi
 	return assistant.Scope{Cluster: req.Cluster, OwnerKind: OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)}, nil
 }
 
-func (a *Adapter) onTurnStatus(ctx context.Context, _ assistant.Session, turn assistant.Turn, waitingOn *assistant.Request) {
-	var err error
-	if waitingOn != nil {
-		err = a.hooks.OnTurnWaiting(ctx, turn, *waitingOn)
-	} else {
-		err = a.hooks.OnTurnStatus(ctx, turn)
+// Purge deletes what a deleted Agent left outside kcp: its turns are
+// interrupted and its sessions deleted (assistantengine.Engine.PurgeOwner,
+// which fails with ErrTurnStopping while a turn another replica runs has not
+// stopped yet), then its attachments and its memory notes. Every step is
+// idempotent, so the Agent's finalizer calls it again until it succeeds.
+func (a *Adapter) Purge(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent) error {
+	scope := assistant.Scope{Cluster: cluster, OwnerKind: OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)}
+	if err := a.engine.PurgeOwner(ctx, scope); err != nil {
+		return err
 	}
-	if err != nil {
-		klog.FromContext(ctx).Error(err, "projecting a turn onto its run", "cluster", turn.Cluster, "turn", turn.ID)
-	}
-}
-
-func (a *Adapter) onTurnEnd(ctx context.Context, _ assistant.Session, turn assistant.Turn) {
-	if err := a.hooks.OnTurnEnd(ctx, turn); err != nil {
-		klog.FromContext(ctx).Error(err, "projecting a finished turn onto its run", "cluster", turn.Cluster, "turn", turn.ID)
-	}
-	// A turn interrupted or failed takes the tasks it handed over with it
-	// (delegation.go); the Run reconciler catches up on one this misses.
-	if ParentEnded(turn.Status) {
-		if err := a.CancelChildren(ctx, turn); err != nil {
-			klog.FromContext(ctx).Error(err, "cancelling the runs a turn handed over", "cluster", turn.Cluster, "turn", turn.ID)
+	if a.hooks.Attachments != nil {
+		if err := a.hooks.Attachments.PurgeScope(ctx, scope); err != nil {
+			return err
 		}
 	}
+	if a.hooks.Store != nil {
+		if err := a.hooks.Store.DeleteMemories(ctx, cluster, string(agent.UID)); err != nil {
+			return fmt.Errorf("deleting the agent's memory: %w", err)
+		}
+	}
+	return nil
 }
 
 // title is a session title from a run's input: its first line, short.

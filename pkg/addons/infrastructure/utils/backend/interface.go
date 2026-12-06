@@ -21,6 +21,7 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -58,12 +59,12 @@ type Backend interface {
 	// every reconcile pass for a given Template generation.
 	SetupTemplate(ctx context.Context, tmpl *infrastructurev1alpha1.Template) (TemplateStatus, error)
 
-	// TeardownTemplate is called during Template deletion, before the
-	// platform removes the per-template CRD or strips the APIExport
-	// schema entry. The backend should clean up any per-template
-	// state it owns. Instance CRs still exist at this point; the
-	// backend may want to refuse teardown if instances are still
-	// alive (return an error; the platform requeues).
+	// TeardownTemplate is called during Template deletion. The backend
+	// should clean up any per-template state it owns. Instances may
+	// still exist at this point: a backend whose instances cannot be torn
+	// down without that state refuses with an error wrapping
+	// ErrInstancesRemain, and the platform holds the Template until they
+	// are gone.
 	//
 	// TeardownTemplate MUST be idempotent — the platform may call it
 	// repeatedly until success.
@@ -81,6 +82,10 @@ type Backend interface {
 	// "the backend cannot continue" and brings down the process.
 	Run(ctx context.Context, vwConfig *rest.Config) error
 }
+
+// ErrInstancesRemain is what TeardownTemplate wraps when instances of the
+// Template still hold backend state that the teardown would strand.
+var ErrInstancesRemain = errors.New("instances of the template remain")
 
 // TemplateStatus is what the backend reports for one Template. The
 // platform mirrors this verbatim onto Template.status.backend.

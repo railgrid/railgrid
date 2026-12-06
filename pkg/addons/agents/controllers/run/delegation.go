@@ -25,11 +25,13 @@ import (
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
+	"github.com/railgrid/railgrid/pkg/addons/agents/runs"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 )
 
-// parentEnded cancels a delegated Run whose parent turn was interrupted or
-// failed, and reports whether it did. A parent turn that is gone from the
+// parentEnded asks a delegated Run whose parent turn was interrupted or
+// failed to stop (RunCancelAnnotation), and reports whether it did; the
+// cancel itself is the next reconcile's. A parent turn that is gone from the
 // assistant store counts as ended.
 func (r *Reconciler) parentEnded(ctx context.Context, c client.Client, cluster string, run *agentsv1alpha1.Run) (bool, error) {
 	parent := run.Spec.ParentRunRef
@@ -48,5 +50,5 @@ func (r *Reconciler) parentEnded(ctx context.Context, c client.Client, cluster s
 	default:
 		return false, nil
 	}
-	return true, engine.CancelRun(ctx, r.Engine, r.projector(), c, cluster, run, why)
+	return true, client.IgnoreNotFound(runs.RequestCancel(ctx, c, run, "because "+why, r.Key))
 }

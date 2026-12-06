@@ -33,6 +33,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
 	"github.com/railgrid/railgrid/pkg/addons/agents/internal/fakes"
 	"github.com/railgrid/railgrid/pkg/addons/agents/store/memory"
+	"github.com/railgrid/railgrid/pkg/addons/agents/webhooks"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
@@ -138,17 +139,27 @@ func TestInboxListsTheAgentsPendingRequests(t *testing.T) {
 	}
 }
 
-func TestCancelAPendingRunAbortsIt(t *testing.T) {
+// Cancelling a run writes the intent only: the Run reconciler stops it and
+// ends it. The verb writes no status.
+func TestCancelARunWritesTheIntent(t *testing.T) {
 	run := &agentsv1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "r1"}, Spec: agentsv1alpha1.RunSpec{AgentRef: "helper", Trigger: "api"}}
 	f := newFixture(agent(), run)
 	w := f.call(t, http.MethodPost, "runs", "r1", "cancel", "", "")
-	if w.Code != http.StatusOK {
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"cancelRequested":true`) {
 		t.Fatalf("cancel: %d %s", w.Code, w.Body)
 	}
 	got := &agentsv1alpha1.Run{}
 	_ = f.client.Get(context.Background(), client.ObjectKey{Name: "r1"}, got)
-	if got.Status.Phase != agentsv1alpha1.RunPhaseAborted {
-		t.Errorf("phase = %q", got.Status.Phase)
+	if why, ok := got.Annotations[agentsv1alpha1.RunCancelAnnotation]; !ok || !strings.HasPrefix(why, "by ") || got.Status.Phase != "" {
+		t.Errorf("annotations %v, phase %q; want the intent and no status", got.Annotations, got.Status.Phase)
+	}
+	// A run that ended is answered as it is.
+	got.Status.Phase = agentsv1alpha1.RunPhaseSucceeded
+	if err := f.client.Status().Update(context.Background(), got); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.call(t, http.MethodPost, "runs", "r1", "cancel", "", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Succeeded") {
+		t.Errorf("cancel of an ended run: %d %s", w.Code, w.Body)
 	}
 }
 
@@ -180,8 +191,22 @@ func TestWebhookRunAndDeliveries(t *testing.T) {
 	trig := &agentsv1alpha1.Trigger{ObjectMeta: metav1.ObjectMeta{Name: "reviews"},
 		Spec: agentsv1alpha1.TriggerSpec{AgentRef: "helper", WebhookRef: "github", Task: "review it"}}
 	f := newFixture(agent(), wh, trig)
+	// The verb records the delivery and waits for the Webhook reconciler to
+	// fan it out: stood in for here by the Router, on the store's notice.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	notices, stop, _ := f.server.opts.Store.WatchWebhookDeliveries(ctx)
+	defer stop()
+	go func() {
+		for n := range notices {
+			pending, _ := f.server.opts.Store.PendingWebhookDeliveries(ctx, n.Cluster, n.WebhookUID, 0)
+			for _, d := range pending {
+				_, _ = (&webhooks.Router{Client: f.client, Store: f.server.opts.Store, Cluster: fakes.Cluster}).Settle(ctx, wh, d)
+			}
+		}
+	}()
 	w := f.call(t, http.MethodPost, "webhooks", "github", "run", "", `{"headers":{"X-GitHub-Event":"pull_request"},"body":{"action":"opened"}}`)
-	if w.Code != http.StatusAccepted {
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"status":"fired"`) || !strings.Contains(w.Body.String(), `"runName"`) {
 		t.Fatalf("webhooks/run: %d %s", w.Code, w.Body)
 	}
 	w = f.call(t, http.MethodGet, "webhooks", "github", "deliveries", "", "")

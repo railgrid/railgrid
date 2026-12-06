@@ -45,9 +45,8 @@ func externalHostname(platform *operatorv1alpha1.Platform) string {
 func (r *Reconciler) reconcilePublicRoute(ctx context.Context, p *pass, route *publicRoute) error {
 	name := resources.AddonRouteName(p.addon)
 	if route == nil {
-		if _, has := p.entry.PublicListener(); !has {
-			return nil
-		}
+		// Whatever the add-on is now: an entry without a public listener
+		// (spec.custom set on an add-on that had one) may have had one.
 		return resources.DeleteRoute(ctx, r.client, p.addon, name)
 	}
 	if route.hostname == "" {

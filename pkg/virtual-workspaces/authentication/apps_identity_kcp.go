@@ -81,8 +81,8 @@ const (
 
 // KCPIdentityKeys keeps the keys in a Secret of the hub's own workspace
 // (IdentityKeysSecretNamespace/IdentityKeysSecretName), created with fresh
-// keys the first time it is read. Every replica reads the same Secret, and
-// the first to create it wins.
+// keys by Ensure when a hub starts. Every replica ensures and reads the same
+// Secret, and the first to create it wins. Reading never writes.
 //
 // Rotation: put the current signing key's public half at the end of
 // signing.previous (32 bytes each) and a new 32-byte seed in signing.seed.
@@ -105,20 +105,30 @@ func NewKCPIdentityKeys(config *rest.Config) (*KCPIdentityKeys, error) {
 	return &KCPIdentityKeys{client: client, random: rand.Reader}, nil
 }
 
-// Keys reads the Secret, creating it when there is none.
-func (k *KCPIdentityKeys) Keys(ctx context.Context) (IdentityKeySet, error) {
+// Ensure creates the Secret with fresh keys when there is none, and leaves
+// one that is there alone. The hub runs it at start, on every replica, after
+// the bootstrap has made the namespace.
+func (k *KCPIdentityKeys) Ensure(ctx context.Context) error {
 	secrets := k.client.CoreV1().Secrets(IdentityKeysSecretNamespace)
-	secret, err := secrets.Get(ctx, IdentityKeysSecretName, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		fresh, genErr := k.generate()
-		if genErr != nil {
-			return IdentityKeySet{}, genErr
+	if _, err := secrets.Get(ctx, IdentityKeysSecretName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		if err != nil {
+			return fmt.Errorf("reading the app identity keys: %w", err)
 		}
-		secret, err = secrets.Create(ctx, fresh, metav1.CreateOptions{})
-		if apierrors.IsAlreadyExists(err) {
-			secret, err = secrets.Get(ctx, IdentityKeysSecretName, metav1.GetOptions{})
-		}
+		return nil
 	}
+	fresh, err := k.generate()
+	if err != nil {
+		return err
+	}
+	if _, err := secrets.Create(ctx, fresh, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("creating the app identity keys: %w", err)
+	}
+	return nil
+}
+
+// Keys reads the Secret. One that is not there is an error: Ensure makes it.
+func (k *KCPIdentityKeys) Keys(ctx context.Context) (IdentityKeySet, error) {
+	secret, err := k.client.CoreV1().Secrets(IdentityKeysSecretNamespace).Get(ctx, IdentityKeysSecretName, metav1.GetOptions{})
 	if err != nil {
 		return IdentityKeySet{}, fmt.Errorf("reading the app identity keys: %w", err)
 	}

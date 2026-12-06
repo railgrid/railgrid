@@ -29,6 +29,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/railgrid/railgrid/pkg/addons/agents/internal/redact"
 )
 
 // The proof a chat service sends with each delivery, beyond the URL's token:
@@ -174,22 +176,36 @@ func ParseSlack(body []byte) Inbound {
 // TelegramAPI is Telegram's Bot API root; tests point it elsewhere.
 var TelegramAPI = "https://api.telegram.org"
 
+// ErrTelegramUnauthorized is a bot token Telegram no longer takes: the bot's
+// webhook cannot be changed with it, and there is nothing it could undo.
+var ErrTelegramUnauthorized = errors.New("telegram refused the bot token")
+
 // SetTelegramWebhook points a bot's updates at url, with secret as the token
 // Telegram sends back on each one.
 func SetTelegramWebhook(ctx context.Context, botToken, url, secret string) error {
-	body, _ := json.Marshal(map[string]any{
+	return telegramCall(ctx, botToken, "setWebhook", map[string]any{
 		"url":             url,
 		"secret_token":    secret,
 		"allowed_updates": []string{"message"},
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, TelegramAPI+"/bot"+botToken+"/setWebhook", bytes.NewReader(body))
+}
+
+// DeleteTelegramWebhook stops a bot's updates going to a webhook: what a
+// channel that no longer receives, or is deleted, undoes.
+func DeleteTelegramWebhook(ctx context.Context, botToken string) error {
+	return telegramCall(ctx, botToken, "deleteWebhook", map[string]any{})
+}
+
+func telegramCall(ctx context.Context, botToken, method string, args map[string]any) error {
+	body, _ := json.Marshal(args)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, TelegramAPI+"/bot"+botToken+"/"+method, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return redact.Transport(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return err
+		return redact.Transport(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var out struct {
@@ -197,8 +213,12 @@ func SetTelegramWebhook(ctx context.Context, botToken, url, secret string) error
 		Description string `json:"description"`
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusNotFound {
+		// Telegram answers 404 for a token that names no bot.
+		return fmt.Errorf("%w: telegram %s: HTTP %d %s", ErrTelegramUnauthorized, method, resp.StatusCode, out.Description)
+	}
 	if resp.StatusCode/100 != 2 || !out.OK {
-		return fmt.Errorf("telegram setWebhook: HTTP %d %s", resp.StatusCode, out.Description)
+		return fmt.Errorf("telegram %s: HTTP %d %s", method, resp.StatusCode, out.Description)
 	}
 	return nil
 }

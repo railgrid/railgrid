@@ -26,6 +26,7 @@ import (
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
@@ -153,13 +154,25 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		}
 		return ctrl.Result{}, err
 	}
-	if !commit.DeletionTimestamp.IsZero() || isTerminal(commit.Status.Phase) {
-		return ctrl.Result{}, nil
-	}
 	bundleRef := commit.Spec.Source.BundleRef
 	bundleScope := string(req.ClusterName)
+	// A settled or deleted commit has no more use for its bundle: delete it,
+	// then the finalizer that guards it.
+	if !commit.DeletionTimestamp.IsZero() || isTerminal(commit.Status.Phase) {
+		if !commit.DeletionTimestamp.IsZero() {
+			r.waiters.forget(bundleScope, bundleRef.Name, req)
+		}
+		return ctrl.Result{}, r.releaseBundle(ctx, c, &commit, bundleScope)
+	}
+	// A commit created before the finalizer existed gets it before its bundle
+	// is read.
+	if controllerutil.AddFinalizer(&commit, codev1alpha1.FinalizerRepositoryCommit) {
+		if err := c.Update(ctx, &commit); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	fail := func(message string) error {
-		return r.failAndDeleteBundle(ctx, c, &commit, message, bundleScope, bundleRef)
+		return r.failAndDeleteBundle(ctx, c, &commit, message, bundleScope)
 	}
 	if r.Bundles == nil {
 		return ctrl.Result{}, fail("bundle store is unavailable")
@@ -268,8 +281,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	if err := updateStatusIfChanged(ctx, c, next); err != nil {
 		return ctrl.Result{}, fmt.Errorf("update repositorycommit %q status: %w", commit.Name, err)
 	}
-	if err := r.Bundles.Delete(ctx, bundleScope, bundleRef.Name, bundleRef.Digest); err != nil {
-		logger.Error(err, "delete committed source bundle", "bundle", bundleRef.Name)
+	if err := r.releaseBundle(ctx, c, next, bundleScope); err != nil {
+		return ctrl.Result{}, err
 	}
 	logger.V(3).Info("repository commit succeeded", "repository", commit.Spec.RepositoryRef, "commitSHA", res.CommitSHA)
 	return ctrl.Result{}, nil
@@ -323,17 +336,35 @@ func (r *Reconciler) fail(ctx context.Context, c client.Client, commit *codev1al
 	return nil
 }
 
-func (r *Reconciler) failAndDeleteBundle(ctx context.Context, c client.Client, commit *codev1alpha1.RepositoryCommit, message, bundleScope string, bundleRef codev1alpha1.RepositoryCommitBundleReference) error {
+func (r *Reconciler) failAndDeleteBundle(ctx context.Context, c client.Client, commit *codev1alpha1.RepositoryCommit, message, bundleScope string) error {
 	if err := r.fail(ctx, c, commit, message); err != nil {
 		return err
 	}
-	if r.Bundles == nil || bundleRef.Name == "" {
+	return r.releaseBundle(ctx, c, commit, bundleScope)
+}
+
+// releaseBundle deletes the commit's source bundle and then releases the
+// finalizer that guards it. A failed delete is retried: the finalizer stays.
+func (r *Reconciler) releaseBundle(ctx context.Context, c client.Client, commit *codev1alpha1.RepositoryCommit, bundleScope string) error {
+	if !controllerutil.ContainsFinalizer(commit, codev1alpha1.FinalizerRepositoryCommit) {
 		return nil
 	}
-	if err := r.Bundles.Delete(ctx, bundleScope, bundleRef.Name, bundleRef.Digest); err != nil {
-		klog.FromContext(ctx).Error(err, "delete failed source bundle", "bundle", bundleRef.Name)
+	if ref := commit.Spec.Source.BundleRef; ref.Name != "" {
+		if r.Bundles == nil {
+			return fmt.Errorf("bundle store is unavailable to delete the bundle of repositorycommit %q", commit.Name)
+		}
+		if err := r.Bundles.Delete(ctx, bundleScope, ref.Name, ref.Digest); err != nil {
+			return fmt.Errorf("delete the source bundle of repositorycommit %q: %w", commit.Name, err)
+		}
 	}
-	return nil
+	current := &codev1alpha1.RepositoryCommit{}
+	if err := c.Get(ctx, client.ObjectKey{Name: commit.Name}, current); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if current.UID != commit.UID || !controllerutil.RemoveFinalizer(current, codev1alpha1.FinalizerRepositoryCommit) {
+		return nil
+	}
+	return c.Update(ctx, current)
 }
 
 func updateStatusIfChanged(ctx context.Context, c client.Client, commit *codev1alpha1.RepositoryCommit) error {

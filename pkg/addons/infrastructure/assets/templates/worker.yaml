@@ -8,7 +8,7 @@ spec:
   category: Workloads
   version: 0.2.0
   # exposure: what the platform tells callers about reaching an instance.
-  # A background consumer. Reachable only through its dataPlane verbs.
+  # A background consumer. Reachable only through its verbs.
   exposure: internal
   backend: kro
   # One-click provision defaults for the portal form. nginx is a stand-in
@@ -150,7 +150,7 @@ spec:
   # …/workers/<name>/components/worker/{sync,restart,log,env,process}. Production
   # mode answers 409 instance-not-ready — the data plane is a
   # development-mode surface.
-  dataPlane:
+  verbs:
     runtimeNamespacePath: status.runtimeNamespace
     tokenSecretPath: status.controlSecretRef
     endpoints:

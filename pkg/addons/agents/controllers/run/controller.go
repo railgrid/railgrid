@@ -15,16 +15,26 @@ limitations under the License.
 */
 
 // Package run reconciles Runs: a new one's turn is handed to the assistant
-// engine, and a started one's status is caught up with its turn.
+// engine, and a started one's status is caught up with its turn. It is the
+// one writer of a Run's status.
 //
 // Starting is idempotent: the turn is asked for with the Run's name (and
 // attempt) as its client request id, so a reconcile repeated after a crash
-// between asking and recording gets the same turn back. Everything after the
-// start is the engine's: the turn runs on whichever replica holds its lease,
-// and its changes reach the Run through engine.Hooks. This reconciler
-// projects again from the assistant store whenever a Run event arrives,
-// which after a restart is every Run, so an end nobody heard is caught up
-// without a timer.
+// between asking and recording gets the same turn back. The turn then runs
+// on whichever replica holds its lease; every creation and status change of
+// a turn is announced by the assistant store (store.WatchTurns, LISTEN/NOTIFY
+// across replicas), and that feed wakes this reconciler for the turn's Run
+// (and, when a turn is interrupted or fails, for the Runs it handed over).
+// The reconciler reads the turn and projects it: a projection that failed is
+// retried with the workqueue's backoff, and a feed that lost notifications
+// says so (Resync) and every Run is caught up.
+//
+// A Run carries RunFinalizer from before its turn starts: deleting it stops
+// the turn, deletes the Runs it handed over and forgets its input and
+// options. Asking a Run to stop is RunCancelAnnotation, which only this
+// reconciler turns into the end of the run. When a run has ended, its answer
+// goes to its channel and its callback is told (engine.Projector.Announce),
+// each retried with backoff and said on the Run.
 //
 // Two things wake it on the clock, each at an instant the Run itself says
 // (the computed-deadline requeue, not a poll):
@@ -45,6 +55,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -52,17 +64,22 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/client-go/util/workqueue"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
+	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/controllers/shared"
 	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
+	"github.com/railgrid/railgrid/pkg/addons/agents/runs"
 	"github.com/railgrid/railgrid/pkg/addons/agents/store"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
@@ -72,12 +89,22 @@ import (
 // first: the reconciler acts only on a turn the engine did not stop.
 const deadlineSlack = 30 * time.Second
 
+// resyncInterval is how often every Run that has not ended is caught up
+// with the assistant store regardless of notifications (turnChanges).
+const resyncInterval = 10 * time.Minute
+
+// inputGrace is how long a Run whose input is in the store waits for it:
+// runs.Create writes it right after the Run. A Run still without it then
+// lost it to a crash between the two writes, and fails saying so.
+const inputGrace = 2 * time.Minute
+
 // Reconciler starts and projects Runs.
 type Reconciler struct {
 	Manager mcmanager.Manager
 	// Store holds a Run's input and options until it ends.
 	Store store.Store
-	// Turns is the assistant store, which the engine writes the turns to.
+	// Turns is the assistant store, which the engine writes the turns to,
+	// and whose turn feed wakes the reconciler.
 	Turns assistantstore.Store
 	// Engine starts and interrupts turns. Required.
 	Engine engine.Engine
@@ -86,6 +113,16 @@ type Reconciler struct {
 	// Repositories settles repository runs, and deletes what a deleted
 	// Run kept; nil fails a repository run's result.
 	Repositories Repositories
+	// Resync lists the Runs to catch up when the turn feed says it missed
+	// changes: every Run that has not ended, or is being deleted, in every
+	// workspace. Nil catches up on nothing then (the informers' resync
+	// does, eventually).
+	Resync func(ctx context.Context) []mcreconcile.Request
+	// Client posts callbacks; nil is a guarded client.
+	Client *http.Client
+	// Key checks who asked a run to stop (runs.CancelledBy), and signs a
+	// cancel this reconciler asks for (a parent turn that ended).
+	Key []byte
 }
 
 // Repositories is what a repository run needs of the reconciler: its result
@@ -96,16 +133,95 @@ type Repositories interface {
 	Forget(ctx context.Context, cluster string, run *agentsv1alpha1.Run) error
 }
 
-// SetupWithManager wires the reconciler.
+// SetupWithManager wires the reconciler: a Run is reconciled when it
+// changes, and when the assistant store says its turn did.
 func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	if r.Engine == nil {
 		return errors.New("the run reconciler needs the turn engine")
 	}
 	r.Manager = mgr
-	return mcbuilder.ControllerManagedBy(mgr).
+	b := mcbuilder.ControllerManagedBy(mgr).
 		Named("agents-run").
-		For(&agentsv1alpha1.Run{}).
-		Complete(r)
+		For(&agentsv1alpha1.Run{})
+	if r.Turns != nil {
+		b = b.WatchesRawSource(r.turnChanges())
+	}
+	return b.Complete(r)
+}
+
+// turnChanges is the assistant store's turn feed as a source: a turn's Run,
+// by its client request id, and when the turn was interrupted or failed,
+// the Runs it handed over, which go with it.
+func (r *Reconciler) turnChanges() source.TypedSource[mcreconcile.Request] {
+	return source.TypedFunc[mcreconcile.Request](func(ctx context.Context, q workqueue.TypedRateLimitingInterface[mcreconcile.Request]) error {
+		changes, cancel, err := r.Turns.WatchTurns(ctx)
+		if err != nil {
+			return err
+		}
+		go func() {
+			defer cancel()
+			// The safety net under the feed: a notification can be lost
+			// without the connection dropping (a pooler between the add-on
+			// and Postgres), and Postgres offers no watch to resume. So every
+			// resyncInterval the Runs that have not ended are caught up: this
+			// paces a system outside kcp, it is not a loop over kcp objects
+			// standing in for a watch.
+			tick := time.NewTicker(resyncInterval)
+			defer tick.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+					for _, req := range r.requestsFor(ctx, assistantstore.TurnChange{Resync: true}) {
+						q.Add(req)
+					}
+				case change, ok := <-changes:
+					if !ok {
+						klog.FromContext(ctx).Info("The assistant store's turn feed closed")
+						return
+					}
+					for _, req := range r.requestsFor(ctx, change) {
+						q.Add(req)
+					}
+				}
+			}
+		}()
+		return nil
+	})
+}
+
+// requestsFor maps a turn change to the Runs to reconcile.
+func (r *Reconciler) requestsFor(ctx context.Context, change assistantstore.TurnChange) []mcreconcile.Request {
+	if change.Resync {
+		if r.Resync == nil {
+			return nil
+		}
+		return r.Resync(ctx)
+	}
+	cluster := multicluster.ClusterName(change.Cluster)
+	request := func(name string) mcreconcile.Request {
+		return mcreconcile.Request{ClusterName: cluster, Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: name}}}
+	}
+	var out []mcreconcile.Request
+	if name, ok := engine.RunOf(assistant.Turn{ClientRequestID: change.ClientRequestID}); ok {
+		out = append(out, request(name))
+	}
+	if engine.ParentEnded(change.Status) {
+		cl, err := r.Manager.GetCluster(ctx, cluster)
+		if err != nil {
+			return out // a workspace that is not the add-on's
+		}
+		children, err := engine.ChildrenOf(ctx, cl.GetClient(), change.TurnID)
+		if err != nil {
+			klog.FromContext(ctx).Error(err, "listing the runs a turn handed over", "cluster", change.Cluster, "turn", change.TurnID)
+			return out
+		}
+		for _, child := range children {
+			out = append(out, request(child.Name))
+		}
+	}
+	return out
 }
 
 func (r *Reconciler) now() time.Time {
@@ -116,7 +232,7 @@ func (r *Reconciler) now() time.Time {
 }
 
 func (r *Reconciler) projector() *engine.Projector {
-	p := &engine.Projector{Own: r.Store, Turns: r.Turns}
+	p := &engine.Projector{Own: r.Store, Turns: r.Turns, Client: r.Client, Now: r.Now}
 	if r.Repositories != nil {
 		p.Repositories = r.Repositories
 	}
@@ -136,13 +252,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !run.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, r.forget(ctx, c, cluster, &run)
+		return r.finalize(ctx, c, cluster, &run)
 	}
 	if agentsv1alpha1.RunFinished(run.Status.Phase) {
-		if run.Status.Turn != nil && !run.Status.Delivered && run.Spec.Delivery != nil && run.Spec.Delivery.Kind != "" {
-			return ctrl.Result{}, r.catchUp(ctx, c, cluster, &run)
-		}
-		return ctrl.Result{}, nil
+		// Its end is told once: the channel post and the callback, each
+		// retried with the workqueue's backoff until it gives up.
+		wait, err := r.projector().Announce(ctx, c, cluster, &run)
+		return ctrl.Result{RequeueAfter: wait}, err
 	}
 
 	var agent agentsv1alpha1.Agent
@@ -150,18 +266,36 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	if apierrors.IsNotFound(err) || (err == nil && !owned(&run, &agent)) {
 		if run.Status.Turn != nil && !engine.RetryScheduled(&run) {
 			// The engine's turn ends with its agent; the projection says so.
-			return ctrl.Result{}, r.catchUp(ctx, c, cluster, &run)
+			return ctrl.Result{}, r.catchUp(ctx, c, cluster, &run, nil)
 		}
-		return ctrl.Result{}, r.finish(ctx, c, cluster, &run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonUnknownAgentRef,
+		return ctrl.Result{}, r.finish(ctx, c, &run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonUnknownAgentRef,
 			fmt.Sprintf("agent %q is not there", run.Spec.AgentRef))
 	}
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
+	if !controllerutil.ContainsFinalizer(&run, agentsv1alpha1.RunFinalizer) || !hasOwner(&run) {
+		// Before anything outside kcp exists for it: the finalizer that
+		// stops and forgets it, and (for a Run somebody created by hand) its
+		// agent as its owner.
+		controllerutil.AddFinalizer(&run, agentsv1alpha1.RunFinalizer)
+		if !hasOwner(&run) {
+			run.OwnerReferences = append(run.OwnerReferences, metav1.OwnerReference{
+				APIVersion: agentsv1alpha1.SchemeGroupVersion.String(), Kind: "Agent", Name: agent.Name, UID: agent.UID,
+			})
+		}
+		if err := c.Update(ctx, &run); err != nil && !apierrors.IsConflict(err) {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, nil
+	}
+
+	if _, ok := run.Annotations[agentsv1alpha1.RunCancelAnnotation]; ok {
+		return ctrl.Result{}, r.stop(ctx, c, cluster, &run, runs.CancelledBy(&run, r.Key))
+	}
 	// A delegated run whose parent turn was interrupted or failed goes with
-	// it: the engine's end of that turn cancels it, and this catches up on
-	// one nobody heard (a restart).
+	// it: the parent turn's end wakes this reconcile (requestsFor).
 	if stopped, err := r.parentEnded(ctx, c, cluster, &run); stopped || err != nil {
 		return ctrl.Result{}, err
 	}
@@ -170,37 +304,59 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	case engine.RetryScheduled(&run):
 		return r.retry(ctx, c, cluster, &run, &agent)
 	case run.Status.Turn != nil:
-		if err := r.catchUp(ctx, c, cluster, &run); err != nil {
+		if err := r.catchUp(ctx, c, cluster, &run, &agent); err != nil {
 			return ctrl.Result{}, err
 		}
 		return r.holdDeadline(ctx, c, cluster, req.NamespacedName, &agent)
 	}
+	return r.start(ctx, c, cluster, &run, &agent, 1, run.Spec.SessionID)
+}
 
-	if !hasOwner(&run) {
-		// A Run somebody created by hand belongs to its agent too.
-		run.OwnerReferences = append(run.OwnerReferences, metav1.OwnerReference{
-			APIVersion: agentsv1alpha1.SchemeGroupVersion.String(), Kind: "Agent", Name: agent.Name, UID: agent.UID,
-		})
-		if err := c.Update(ctx, &run); err != nil && !apierrors.IsConflict(err) {
-			return ctrl.Result{}, err
+// input is the whole input of a Run that has not started: the store's once
+// the Run says it is there (RunInputAnnotation stored), its preview for a
+// Run made by hand. wait is how long to wait for a Run whose input is
+// pending: marking it stored is a write to the Run, which wakes this
+// reconcile, so the wait is only the grace period's end. failed says why a
+// Run cannot start at all.
+func (r *Reconciler) input(ctx context.Context, cluster string, run *agentsv1alpha1.Run) (input string, wait time.Duration, failed string, err error) {
+	switch run.Annotations[agentsv1alpha1.RunInputAnnotation] {
+	case "":
+		if run.Spec.InputPreview == "" {
+			return "", 0, "the run has no input", nil
 		}
-		return ctrl.Result{}, nil
+		return run.Spec.InputPreview, 0, "", nil
+	case agentsv1alpha1.RunInputPending:
+		if wait := run.CreationTimestamp.Add(inputGrace).Sub(r.now()); wait > 0 {
+			return "", wait, "", nil
+		}
+		return "", 0, "the run's input was never stored: ask again", nil
 	}
-	return ctrl.Result{}, r.start(ctx, c, cluster, &run, &agent, 1, run.Spec.SessionID)
+	input, ok, err := r.Store.GetRunInput(ctx, cluster, run.Name)
+	switch {
+	case err != nil:
+		return "", 0, "", err
+	case !ok || input == "":
+		return "", 0, "the run's input is gone from the add-on's store", nil
+	}
+	return input, 0, "", nil
 }
 
 // start starts attempt n of the run's turn, in session (empty: one of the
 // run's own), and records it on the Run.
-func (r *Reconciler) start(ctx context.Context, c client.Client, cluster string, run *agentsv1alpha1.Run, agent *agentsv1alpha1.Agent, n int, session string) error {
-	input, ok, err := r.Store.GetRunInput(ctx, cluster, run.Name)
-	if err != nil {
-		return err
+func (r *Reconciler) start(ctx context.Context, c client.Client, cluster string, run *agentsv1alpha1.Run, agent *agentsv1alpha1.Agent, n int, session string) (ctrl.Result, error) {
+	if !agent.DeletionTimestamp.IsZero() {
+		// Its finalizer is purging its sessions: a turn started now would
+		// leave one behind. The Run goes with its agent.
+		return ctrl.Result{}, nil
 	}
-	if !ok {
-		input = run.Spec.InputPreview // a Run created by hand says it all there
-	}
-	if input == "" {
-		return r.finish(ctx, c, cluster, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, "the run has no input")
+	input, wait, failed, err := r.input(ctx, cluster, run)
+	switch {
+	case err != nil:
+		return ctrl.Result{}, err
+	case wait > 0:
+		return ctrl.Result{RequeueAfter: wait}, nil
+	case failed != "":
+		return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, failed)
 	}
 	actor := "run/" + run.Name
 	if d := run.Spec.Delivery; d != nil && d.SourceName != "" {
@@ -217,9 +373,9 @@ func (r *Reconciler) start(ctx context.Context, c client.Client, cluster string,
 	})
 	if err != nil {
 		if perr := r.pending(ctx, c, run, agentsv1alpha1.ReasonStartFailed, err.Error()); perr != nil {
-			return perr
+			return ctrl.Result{}, perr
 		}
-		return fmt.Errorf("starting the turn of run %s: %w", run.Name, err) // backoff
+		return ctrl.Result{}, fmt.Errorf("starting the turn of run %s: %w", run.Name, err) // backoff
 	}
 
 	if d := run.Spec.Delivery; d != nil && d.Kind == agentsv1alpha1.DeliveryChannel && d.ReplyTarget != "" {
@@ -227,14 +383,14 @@ func (r *Reconciler) start(ctx context.Context, c client.Client, cluster string,
 			klog.FromContext(ctx).Error(err, "recording a chat's session", "run", run.Name)
 		}
 	}
-	// The engine's hooks may have projected the turn already: write over
-	// what is there now, with the turn as the store has it now, so a Run
-	// that went on to wait for a person is not set back to running.
+	// The turn may have moved on already: write over what is there now,
+	// with the turn as the store has it now, so a Run that went on to wait
+	// for a person is not set back to running.
 	message := fmt.Sprintf("turn %s of session %s", turn.ID, turn.SessionID)
 	if n > 1 {
 		message = fmt.Sprintf("attempt %d: %s", n, message)
 	}
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	return ctrl.Result{}, retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := c.Get(ctx, types.NamespacedName{Name: run.Name}, run); err != nil {
 			return err
 		}
@@ -258,7 +414,7 @@ func (r *Reconciler) retry(ctx context.Context, c client.Client, cluster string,
 	}
 	failed, err := r.Turns.GetTurn(ctx, cluster, run.Status.Turn.TurnID)
 	if errors.Is(err, assistantstore.ErrNotFound) {
-		return ctrl.Result{}, r.finish(ctx, c, cluster, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonStartFailed, "the run's last attempt is gone from the assistant store")
+		return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonStartFailed, "the run's last attempt is gone from the assistant store")
 	}
 	if err != nil {
 		return ctrl.Result{}, err
@@ -267,7 +423,7 @@ func (r *Reconciler) retry(ctx context.Context, c client.Client, cluster string,
 	if wait := at.Sub(r.now()); wait > 0 {
 		return ctrl.Result{RequeueAfter: wait}, nil
 	}
-	return ctrl.Result{}, r.start(ctx, c, cluster, run, agent, next, failed.SessionID)
+	return r.start(ctx, c, cluster, run, agent, next, failed.SessionID)
 }
 
 // holdDeadline stops a run whose stretch ran past its agent's limit, or
@@ -303,24 +459,109 @@ func (r *Reconciler) holdDeadline(ctx context.Context, c client.Client, cluster 
 	if !turn.Status.Active() {
 		return ctrl.Result{}, r.projector().ProjectRun(ctx, c, run.Name, turn)
 	}
-	// A running turn stops at its next safe point, and its end is projected
-	// by the engine's hooks.
+	// A running turn stops at its next safe point; its end is a turn
+	// change, which wakes this reconcile.
 	return ctrl.Result{}, nil
 }
 
-// catchUp projects the Run's turn as the assistant store has it.
-func (r *Reconciler) catchUp(ctx context.Context, c client.Client, cluster string, run *agentsv1alpha1.Run) error {
+// catchUp projects the Run's turn as the assistant store has it, and tells
+// the run's channel when it went on to wait on a person.
+func (r *Reconciler) catchUp(ctx context.Context, c client.Client, cluster string, run *agentsv1alpha1.Run, agent *agentsv1alpha1.Agent) error {
 	if r.Turns == nil {
 		return nil
 	}
 	turn, err := r.Turns.GetTurn(ctx, cluster, run.Status.Turn.TurnID)
 	if errors.Is(err, assistantstore.ErrNotFound) {
-		return r.finish(ctx, c, cluster, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonStartFailed, "the run's turn is gone from the assistant store")
+		return r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonStartFailed, "the run's turn is gone from the assistant store")
 	}
 	if err != nil {
 		return err
 	}
-	return r.projector().ProjectRun(ctx, c, run.Name, turn)
+	if err := r.projector().ProjectRun(ctx, c, run.Name, turn); err != nil {
+		return err
+	}
+	if turn.Status != assistant.TurnWaiting || agent == nil {
+		return nil
+	}
+	return r.notifyWaiting(ctx, c, cluster, run.Name, agent, turn)
+}
+
+// notifyWaiting tells the run's channel about the request its turn waits
+// on, once per request (ConditionApprovalNotified names it). A channel that
+// does not take it is said on the Run and not retried: the agent's inbox
+// lists the request either way.
+func (r *Reconciler) notifyWaiting(ctx context.Context, c client.Client, cluster, name string, agent *agentsv1alpha1.Agent, turn assistant.Turn) error {
+	scope := assistant.Scope{Cluster: cluster, OwnerKind: engine.OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)}
+	pending, err := r.Turns.ListRequests(ctx, scope, assistantstore.RequestFilter{SessionID: turn.SessionID, State: assistant.RequestPending})
+	if err != nil {
+		return err
+	}
+	var request *assistant.Request
+	for i := range pending {
+		if pending[i].TurnID == turn.ID {
+			request = &pending[i]
+		}
+	}
+	if request == nil {
+		return nil
+	}
+	var run agentsv1alpha1.Run
+	if err := c.Get(ctx, types.NamespacedName{Name: name}, &run); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	said := "request " + request.ID
+	if cond := apimeta.FindStatusCondition(run.Status.Conditions, agentsv1alpha1.ConditionApprovalNotified); cond != nil &&
+		(cond.Message == said || strings.HasPrefix(cond.Message, said+":")) {
+		return nil
+	}
+	cond := metav1.Condition{Type: agentsv1alpha1.ConditionApprovalNotified, Status: metav1.ConditionTrue, Reason: agentsv1alpha1.ReasonDelivered, Message: said, ObservedGeneration: run.Generation}
+	if err := engine.NotifyWaiting(ctx, c, &run, *request); err != nil {
+		klog.FromContext(ctx).Error(err, "telling a run's channel it waits on a person", "run", name)
+		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, agentsv1alpha1.ReasonDeliveryFailed, said+": "+err.Error()
+		if len(cond.Message) > 1024 {
+			cond.Message = cond.Message[:1024]
+		}
+	}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if err := c.Get(ctx, types.NamespacedName{Name: name}, &run); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if !apimeta.SetStatusCondition(&run.Status.Conditions, cond) {
+			return nil
+		}
+		return c.Status().Update(ctx, &run)
+	})
+}
+
+// stop ends a Run somebody asked to stop (RunCancelAnnotation; why is who
+// and why): its turn is interrupted, as the system, and the turn's end
+// (at once, or at its next safe point, which is a turn change) projected; a
+// Run with no turn running ends Aborted here.
+func (r *Reconciler) stop(ctx context.Context, c client.Client, cluster string, run *agentsv1alpha1.Run, message string) error {
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if err := c.Get(ctx, types.NamespacedName{Name: run.Name}, run); err != nil {
+			return err
+		}
+		if !shared.SetCondition(&run.Status.Conditions, run.Generation, agentsv1alpha1.ConditionCancelRequested, agentsv1alpha1.ReasonCancelled, "", clip(message, 1024)) {
+			return nil
+		}
+		return c.Status().Update(ctx, run)
+	}); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if run.Status.Turn != nil && !engine.RetryScheduled(run) {
+		turn, err := r.Engine.Interrupt(ctx, scopeOf(cluster, run), run.Status.Turn.SessionID, run.Status.Turn.TurnID)
+		switch {
+		case errors.Is(err, assistantstore.ErrNotFound):
+		case err != nil:
+			return fmt.Errorf("stopping run %s: %w", run.Name, err)
+		case turn.Status.Active():
+			return nil // its end is a turn change, which wakes this reconcile
+		default:
+			return r.projector().ProjectRun(ctx, c, run.Name, turn)
+		}
+	}
+	return r.finish(ctx, c, run, agentsv1alpha1.RunPhaseAborted, agentsv1alpha1.ReasonCancelled, message)
 }
 
 // pending keeps a Run Pending and says why it did not start.
@@ -339,21 +580,19 @@ func (r *Reconciler) pending(ctx context.Context, c client.Client, run *agentsv1
 	return nil
 }
 
-// finish ends a Run without a turn to project: it never got one, or the one
-// it had is gone.
-func (r *Reconciler) finish(ctx context.Context, c client.Client, cluster string, run *agentsv1alpha1.Run, phase, reason, message string) error {
+// finish ends a Run without a turn to project: it never got one, the one it
+// had is gone, or it was cancelled before one ran. Its input and options
+// are forgotten once it is announced (engine.Projector.Announce).
+func (r *Reconciler) finish(ctx context.Context, c client.Client, run *agentsv1alpha1.Run, phase, reason, message string) error {
 	run.Status.Phase = phase
-	run.Status.Message = message
-	run.Status.FinishedAt = &metav1.Time{Time: metav1.Now().Rfc3339Copy().Time}
-	shared.SetCondition(&run.Status.Conditions, run.Generation, agentsv1alpha1.ConditionTurnStarted, agentsv1alpha1.ReasonValid, reason, message)
+	run.Status.Message = clip(message, 2048)
+	run.Status.FinishedAt = &metav1.Time{Time: r.now().UTC().Truncate(time.Second)}
+	shared.SetCondition(&run.Status.Conditions, run.Generation, agentsv1alpha1.ConditionTurnStarted, agentsv1alpha1.ReasonValid, reason, clip(message, 1024))
+	apimeta.SetStatusCondition(&run.Status.Conditions, metav1.Condition{
+		Type: agentsv1alpha1.ConditionWorking, Status: metav1.ConditionFalse, Reason: phase, ObservedGeneration: run.Generation,
+	})
 	if err := c.Status().Update(ctx, run); err != nil && !apierrors.IsConflict(err) {
 		return err
-	}
-	if err := r.Store.DeleteRunInput(ctx, cluster, run.Name); err != nil {
-		klog.FromContext(ctx).Error(err, "forgetting an ended run's input", "run", run.Name)
-	}
-	if err := r.Store.DeleteRunOptions(ctx, cluster, run.Name); err != nil {
-		klog.FromContext(ctx).Error(err, "forgetting an ended run's options", "run", run.Name)
 	}
 	return nil
 }
@@ -378,16 +617,112 @@ func hasOwner(run *agentsv1alpha1.Run) bool {
 	return false
 }
 
-// forget deletes the artifacts a deleted Run kept, then lets it go.
-func (r *Reconciler) forget(ctx context.Context, c client.Client, cluster string, run *agentsv1alpha1.Run) error {
-	if !controllerutil.ContainsFinalizer(run, agentsv1alpha1.RunArtifactsFinalizer) {
-		return nil
-	}
-	if r.Repositories != nil {
-		if err := r.Repositories.Forget(ctx, cluster, run); err != nil {
-			return err
+// scopeOf is the assistant scope of the Run's turn: its agent, the
+// incarnation that owns it.
+func scopeOf(cluster string, run *agentsv1alpha1.Run) assistant.Scope {
+	scope := assistant.Scope{Cluster: cluster, OwnerKind: engine.OwnerKind, Owner: run.Spec.AgentRef}
+	for _, ref := range run.OwnerReferences {
+		if ref.Kind == engine.OwnerKind && ref.Name == run.Spec.AgentRef {
+			scope.OwnerUID = string(ref.UID)
 		}
 	}
-	controllerutil.RemoveFinalizer(run, agentsv1alpha1.RunArtifactsFinalizer)
-	return client.IgnoreNotFound(c.Update(ctx, run))
+	return scope
+}
+
+// finalize lets a deleted Run go once what it started is stopped and
+// forgotten (RunFinalizer): its turn, the Runs it handed over, its input
+// and options; and the artifacts a repository run kept
+// (RunArtifactsFinalizer).
+func (r *Reconciler) finalize(ctx context.Context, c client.Client, cluster string, run *agentsv1alpha1.Run) (ctrl.Result, error) {
+	if controllerutil.ContainsFinalizer(run, agentsv1alpha1.RunFinalizer) {
+		stopped, err := r.stopTurn(ctx, cluster, run)
+		if err != nil || !stopped {
+			// A turn that stops at its next safe point: its end is a turn
+			// change, which wakes this reconcile.
+			return ctrl.Result{}, err
+		}
+		if err := r.deleteChildren(ctx, c, run); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.Store.DeleteRunInput(ctx, cluster, run.Name); err != nil {
+			return ctrl.Result{}, fmt.Errorf("forgetting run %s's input: %w", run.Name, err)
+		}
+		if err := r.Store.DeleteRunOptions(ctx, cluster, run.Name); err != nil {
+			return ctrl.Result{}, fmt.Errorf("forgetting run %s's options: %w", run.Name, err)
+		}
+	}
+	if controllerutil.ContainsFinalizer(run, agentsv1alpha1.RunArtifactsFinalizer) && r.Repositories != nil {
+		if err := r.Repositories.Forget(ctx, cluster, run); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	removed := controllerutil.RemoveFinalizer(run, agentsv1alpha1.RunFinalizer)
+	removed = controllerutil.RemoveFinalizer(run, agentsv1alpha1.RunArtifactsFinalizer) || removed
+	if !removed {
+		return ctrl.Result{}, nil
+	}
+	return ctrl.Result{}, client.IgnoreNotFound(c.Update(ctx, run))
+}
+
+// stopTurn interrupts the Run's turn if it is active, and reports whether it
+// has stopped. A turn that is gone (its agent's sessions were purged) has.
+func (r *Reconciler) stopTurn(ctx context.Context, cluster string, run *agentsv1alpha1.Run) (bool, error) {
+	if r.Turns == nil {
+		return true, nil
+	}
+	// The turn status names, and any turn of the run active in the sessions
+	// it may have started one in without saying so yet: deleted between the
+	// engine's start and the status write, or between two attempts.
+	sessions := []string{engine.RunSessionID(run)}
+	if t := run.Status.Turn; t != nil && t.SessionID != sessions[0] {
+		sessions = append(sessions, t.SessionID)
+	}
+	stopped := true
+	for _, session := range sessions {
+		turn, err := r.Turns.ActiveTurn(ctx, cluster, session)
+		if errors.Is(err, assistantstore.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if name, ok := engine.RunOf(turn); !ok || name != run.Name {
+			continue // a chat's turn in a session the run continues
+		}
+		turn, err = r.Engine.Interrupt(ctx, scopeOf(cluster, run), session, turn.ID)
+		if errors.Is(err, assistantstore.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("stopping the turn of deleted run %s: %w", run.Name, err)
+		}
+		stopped = stopped && !turn.Status.Active()
+	}
+	return stopped, nil
+}
+
+// deleteChildren deletes the Runs a deleted Run handed over: their own
+// finalizers stop their turns.
+func (r *Reconciler) deleteChildren(ctx context.Context, c client.Client, run *agentsv1alpha1.Run) error {
+	var list agentsv1alpha1.RunList
+	if err := c.List(ctx, &list, client.MatchingLabels{agentsv1alpha1.RunParentRunLabel: runs.Label(run.Name)}); err != nil {
+		return fmt.Errorf("listing the runs run %s handed over: %w", run.Name, err)
+	}
+	for i := range list.Items {
+		child := &list.Items[i]
+		if p := child.Spec.ParentRunRef; p == nil || p.Name != run.Name || !child.DeletionTimestamp.IsZero() {
+			continue
+		}
+		if err := c.Delete(ctx, child, client.Preconditions{UID: &child.UID}); client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("deleting run %s, which run %s handed over: %w", child.Name, run.Name, err)
+		}
+	}
+	return nil
+}
+
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
 }

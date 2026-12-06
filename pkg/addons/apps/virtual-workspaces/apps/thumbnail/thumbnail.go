@@ -21,11 +21,13 @@ limitations under the License.
 //
 // The thumbnail is the add-on's store's (store.ProjectThumbnail), outside the
 // Project so screenshot churn never changes what anyone decided. A project's
-// view reports it (View) and, when the preview has synced a later revision of
-// the working copy than the stored picture shows, schedules a new capture: in
-// the background, two at a time, of the revision the preview serves, retried
-// after a minute when it fails. The screenshot itself is taken by the
-// Capturer: the shared browser, driven through the assistant's preview
+// view reports it (View), and says it is refreshing while the preview has
+// synced a later revision of the working copy than the stored picture shows.
+// The thumbnail reconciler (controllers/thumbnail) takes the new picture
+// (Refresh) when the Project's preview checkpoint moves past the stored one,
+// and again after retryCooldown when it fails: the stored picture is the
+// record, and nothing is queued in memory. The screenshot itself is taken by
+// the Capturer: the shared browser, driven through the assistant's preview
 // inspection.
 package thumbnail
 
@@ -43,8 +45,6 @@ import (
 	"math"
 	"net/http"
 	"strconv"
-	"strings"
-	"sync"
 	"time"
 
 	"k8s.io/klog/v2"
@@ -67,8 +67,6 @@ const (
 	width          = 640
 	height         = 360
 	maxPixels      = 16 << 20
-	workerCount    = 2
-	queueSize      = 32
 	// Variant names the rendering: a picture of another variant is taken
 	// again at the same revision.
 	Variant = "card-640x360-v1"
@@ -93,9 +91,21 @@ type Options struct {
 	// (development.Server.PreviewServes). Nil takes the preview checkpoint's
 	// word for it.
 	Serves func(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, revision uint64) error
-	// Context bounds the captures: they stop when it ends. Nil is
-	// context.Background().
-	Context context.Context
+}
+
+// RetryCooldown is how long after a failed capture the reconciler tries
+// again, doubling each time; MaxAttempts is how many captures of one revision
+// are tried before it waits for the next.
+const (
+	RetryCooldown = retryCooldown
+	MaxAttempts   = 4
+)
+
+// GaveUp reports whether the captures of p's preview revision failed
+// MaxAttempts times (status.thumbnail).
+func GaveUp(p *appsv1alpha1.Project, revision uint64) bool {
+	t := p.Status.Thumbnail
+	return t != nil && uint64(t.FailedRevision) == revision && t.Attempts >= MaxAttempts
 }
 
 // View is a project's thumbnail, as its view reports it.
@@ -112,35 +122,11 @@ type View struct {
 // Server serves the thumbnails and takes them.
 type Server struct {
 	opts Options
-
-	mu       sync.Mutex
-	captures map[string]*request
-	failures map[string]failure
-	queue    chan string
-	started  bool
-	// workers counts the running workers, for tests.
-	workers sync.WaitGroup
-}
-
-// request is one picture to take: the project, in its workspace, at the
-// revision its preview serves.
-type request struct {
-	call     verbs.Call
-	project  *appsv1alpha1.Project
-	revision uint64
-}
-
-type failure struct {
-	revision   uint64
-	retryAfter time.Time
 }
 
 // New builds the thumbnails.
 func New(opts Options) *Server {
-	if opts.Context == nil {
-		opts.Context = context.Background()
-	}
-	return &Server{opts: opts, captures: map[string]*request{}, failures: map[string]failure{}, queue: make(chan string, queueSize)}
+	return &Server{opts: opts}
 }
 
 // Table is the thumbnail verb on projects.
@@ -152,17 +138,23 @@ func scopeOf(cluster string, p *appsv1alpha1.Project) store.Scope {
 	return store.Scope{Cluster: cluster, ProjectName: p.Name, ProjectUID: string(p.UID)}
 }
 
-func keyOf(scope store.Scope) string {
-	return strings.Join([]string{scope.Cluster, scope.ProjectName, scope.ProjectUID}, "/")
-}
-
 // covers reports a picture that is of revision, or of a later one.
 func covers(t store.ProjectThumbnailMetadata, revision uint64) bool {
 	return t.PreviewRevision > revision || (t.PreviewRevision == revision && t.Variant == Variant)
 }
 
-// View is p's thumbnail. The stored picture is reported while a picture of
-// checkpoint, the revision the preview last synced, is taken.
+// checkpointOf is the source revision p's preview last synced, or 0.
+func checkpointOf(p *appsv1alpha1.Project) uint64 {
+	if p == nil || p.Status.Workspace == nil || p.Status.Workspace.LastPreviewCheckpoint == nil {
+		return 0
+	}
+	return uint64(p.Status.Workspace.LastPreviewCheckpoint.SourceRevision)
+}
+
+// View is p's thumbnail: the stored picture, refreshing while the preview
+// serves a later revision than it shows and the reconciler has not given up
+// on it.
+// A read: it asks for nothing.
 func (s *Server) View(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, checkpoint *workspace.SourceChange) *View {
 	if s == nil || s.opts.Store == nil || p == nil {
 		return nil
@@ -176,116 +168,49 @@ func (s *Server) View(ctx context.Context, call verbs.Call, p *appsv1alpha1.Proj
 		klog.FromContext(ctx).V(1).Info("Reading a project thumbnail failed", "project", p.Name, "err", err.Error())
 		return nil
 	}
-	if checkpoint == nil || checkpoint.SourceRevision == 0 || covers(stored, checkpoint.SourceRevision) || s.opts.Capture == nil {
+	if checkpoint == nil || checkpoint.SourceRevision == 0 || covers(stored, checkpoint.SourceRevision) || s.opts.Capture == nil || GaveUp(p, checkpoint.SourceRevision) {
 		return view
 	}
 	if view == nil {
 		view = &View{}
 	}
-	view.Refreshing = s.schedule(call, p, checkpoint.SourceRevision)
+	view.Refreshing = true
 	return view
 }
 
-// schedule asks for a picture of p at revision. True is a picture being
-// taken, or one cooling down after a failure, or a full queue the next view
-// asks again; the view reports it refreshing.
-func (s *Server) schedule(call verbs.Call, p *appsv1alpha1.Project, revision uint64) bool {
-	key := keyOf(scopeOf(call.Cluster, p))
-	req := &request{call: call, project: p.DeepCopy(), revision: revision}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if f, failed := s.failures[key]; failed {
-		if f.revision > revision || (f.revision == revision && f.retryAfter.After(time.Now())) {
-			return true
-		}
-		// A new revision is a new attempt; an older failure does not hold
-		// it back.
-		delete(s.failures, key)
+// Refresh takes the picture of p's preview at its checkpoint when the stored
+// one is of an earlier revision, for the thumbnail reconciler; one that is
+// current takes nothing. A failure is to be retried after RetryCooldown.
+func (s *Server) Refresh(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) error {
+	if s == nil || s.opts.Store == nil || s.opts.Capture == nil || p == nil || p.DeletionTimestamp != nil {
+		return nil
 	}
-	pending := s.captures[key]
-	if pending != nil && pending.revision > revision {
-		return true
+	revision := checkpointOf(p)
+	if revision == 0 {
+		return nil
 	}
-	s.captures[key] = req
-	if pending != nil {
-		return true
-	}
-	select {
-	case s.queue <- key:
-	default:
-		delete(s.captures, key)
-		return true
-	}
-	if !s.started {
-		s.started = true
-		for range workerCount {
-			s.workers.Add(1)
-			go s.worker()
-		}
-	}
-	return true
+	return s.capture(ctx, &request{call: call, project: p, revision: revision})
 }
 
-func (s *Server) worker() {
-	defer s.workers.Done()
-	ctx := s.opts.Context
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case key := <-s.queue:
-			s.run(ctx, key)
-		}
-	}
+// request is one picture to take: the project, in its workspace, at the
+// revision its preview serves.
+type request struct {
+	call     verbs.Call
+	project  *appsv1alpha1.Project
+	revision uint64
 }
 
-// run takes the picture key asks for, and again for as long as a later
-// revision is asked for while it does.
-func (s *Server) run(ctx context.Context, key string) {
-	for {
-		s.mu.Lock()
-		req := s.captures[key]
-		s.mu.Unlock()
-		if req == nil {
-			return
-		}
-		err := s.capture(ctx, key, req)
-		if err != nil && !errors.Is(err, context.Canceled) {
-			klog.FromContext(ctx).Info("Capturing a project thumbnail failed", "cluster", req.call.Cluster, "project", req.project.Name, "revision", req.revision, "err", err.Error())
-		}
-		s.mu.Lock()
-		current := s.captures[key]
-		if current != nil && current.revision == req.revision {
-			delete(s.captures, key)
-			if err == nil {
-				delete(s.failures, key)
-			} else if !errors.Is(err, context.Canceled) {
-				s.failures[key] = failure{revision: req.revision, retryAfter: time.Now().Add(retryCooldown)}
-			}
-			current = nil
-		}
-		s.mu.Unlock()
-		if current == nil {
-			return
-		}
-	}
-}
-
-func (s *Server) capture(parent context.Context, key string, req *request) error {
+func (s *Server) capture(parent context.Context, req *request) error {
 	ctx, cancel := context.WithTimeout(parent, captureTimeout)
 	defer cancel()
 	scope := scopeOf(req.call.Cluster, req.project)
-	// Another view may have stored this revision since this one was asked
-	// for.
 	stored, err := s.opts.Store.GetProjectThumbnailMetadata(ctx, scope)
 	if err == nil && covers(stored, req.revision) {
 		return nil
 	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return fmt.Errorf("recheck the project thumbnail: %w", err)
+		return fmt.Errorf("read the project thumbnail: %w", err)
 	}
-	// The view that asked is over: the working copy's ledger is carried
-	// again.
 	ctx = workspace.ContextWithLedger(ctx, projectledger.FromControllerClient(req.call.Workspace.Client))
 	var last error
 	for attempt := 0; attempt < 3; attempt++ {
@@ -316,12 +241,6 @@ func (s *Server) capture(parent context.Context, key string, req *request) error
 			return err
 		}
 		sum := sha256.Sum256(data)
-		s.mu.Lock()
-		current := s.captures[key]
-		s.mu.Unlock()
-		if current == nil || current.revision != req.revision {
-			return nil
-		}
 		return s.opts.Store.PutProjectThumbnail(ctx, scope, store.ProjectThumbnail{
 			PreviewRevision: req.revision, Variant: Variant, ContentType: store.ContentTypePNG,
 			SHA256: hex.EncodeToString(sum[:]), Data: data, CapturedAt: time.Now().UTC(),

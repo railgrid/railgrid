@@ -54,7 +54,7 @@ spec:
       crd: {}
   - group: infrastructure.railgrid.ai
     name: templates
-    schema: v261204-61929c106.templates.infrastructure.railgrid.ai
+    schema: v261206-fa6ee3204a.templates.infrastructure.railgrid.ai
     storage:
       virtual:
         reference:
@@ -72,8 +72,9 @@ spec:
           apiGroup: infrastructure.railgrid.ai
           kind: EndpointSlice
           name: infrastructure
-  # The token a running app calls its actions with: kept beside the workload
-  # on the runtime cluster, mounted at RAILGRID_ACTIONS_TOKEN_FILE.
+  # The token a running app calls its actions with: kept in a Secret the
+  # Instance owns, which the controller copies beside the workload on the
+  # runtime cluster, mounted at RAILGRID_ACTIONS_TOKEN_FILE.
   - group: infrastructure.railgrid.ai
     name: instances/actions-credential
     schema: v261205-0eef8fd59.actions-credential.infrastructure.railgrid.ai

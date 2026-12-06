@@ -45,14 +45,20 @@ import (
 // Two lease families, both in the add-on workspace's "default" namespace:
 //   - tunnel leases (edge-tunnel-<hash>): holder = the owning replica's
 //     "ip:internalPort" relay address; the edge key rides an annotation so
-//     List can rebuild the key→addr map.
+//     List can rebuild the key→addr map, and the hostname the agent reported
+//     rides another, for the lifecycle reconciler to copy into status.
 //   - presence leases (edge-replica-<id>): holder = the same address, keyed
 //     by replica ID — how the replica-addressed pickup path is resolved to a
 //     peer to forward to.
 //
+// Both carry TunnelLeaseLabel (TunnelLeaseValue / PresenceLeaseValue), which
+// is what the reconcilers' Lease cache selects on.
+//
 // Owned leases are renewed by the ConnManager sweeper (30s); a lease not
 // renewed within RegistryLeaseTTL is dead and its edge unreachable until the
-// agent reconnects (to any replica).
+// agent reconnects (to any replica). A dead lease is deleted by the registry
+// lease reconciler (controllers/lifecycle); the sweeper claims again a lease
+// that is missing while its socket is still up here.
 type Registry struct {
 	leases    coordinationv1client.LeaseInterface
 	replicaID string
@@ -81,15 +87,30 @@ const (
 	// GET per key per interval, not one per request.
 	registryCacheTTL = 3 * time.Second
 
-	// TunnelLeaseLabel marks tunnel leases ("true") so a label-selected
-	// informer (the edge lifecycle reconciler's Lease watch) sees only them.
+	// TunnelLeaseLabel marks the registry's leases, so a label-selected
+	// informer (the reconcilers' Lease cache) sees only them: tunnel leases
+	// carry TunnelLeaseValue, presence leases PresenceLeaseValue.
 	TunnelLeaseLabel = "edges.railgrid.ai/tunnel-registry"
+	// TunnelLeaseValue is TunnelLeaseLabel's value on a tunnel lease.
+	TunnelLeaseValue = "true"
+	// PresenceLeaseValue is TunnelLeaseLabel's value on a presence lease.
+	PresenceLeaseValue = "replica"
 	// TunnelLeaseKeyAnnotation carries the edge conn key
-	// ("{resource}/{cluster}/{name}", see EdgeConnKey) on a tunnel lease, since
-	// the lease name is a hash of it.
+	// ("{resource}/{cluster}/{name}/{uid}", see EdgeConnKey) on a tunnel
+	// lease, since the lease name is a hash of it.
 	TunnelLeaseKeyAnnotation = "edges.railgrid.ai/conn-key"
-	tunnelLeasePrefix        = "edge-tunnel-"
-	presenceLeasePrefix      = "edge-replica-"
+	// TunnelLeaseHostnameAnnotation carries the hostname the agent reported
+	// when it opened the tunnel. The lifecycle reconciler copies it into the
+	// edge's status.hostname.
+	TunnelLeaseHostnameAnnotation = "edges.railgrid.ai/agent-hostname"
+	// TunnelLeaseCloseAnnotation asks the replica holding a tunnel to close
+	// it. A reconciler on the leader sets it when the edge the tunnel is for
+	// is being deleted or is gone; the holder's sweeper then closes the
+	// socket and releases the lease instead of renewing it. A fresh claim
+	// clears it.
+	TunnelLeaseCloseAnnotation = "edges.railgrid.ai/close-requested"
+	tunnelLeasePrefix          = "edge-tunnel-"
+	presenceLeasePrefix        = "edge-replica-"
 )
 
 // NewRegistry builds the registry from the add-on's workspace-scoped kcp
@@ -136,7 +157,7 @@ func SanitizeReplicaID(id string) string {
 }
 
 // TunnelLeaseName is the Lease name under which the tunnel for an edge conn
-// key ("{resource}/{cluster}/{name}") is claimed: a fixed prefix plus a hash of
+// key ("{resource}/{cluster}/{name}/{uid}") is claimed: a fixed prefix plus a hash of
 // the key, so any component (the lifecycle reconciler included) can address
 // the lease for an edge without listing.
 func TunnelLeaseName(key string) string {
@@ -146,17 +167,25 @@ func TunnelLeaseName(key string) string {
 
 // ClaimTunnel records this replica as the edge's tunnel owner. Unconditional:
 // a live agent socket on this replica is ground truth, so an existing claim
-// (a previous owner whose agent reconnected here) is overwritten.
-func (r *Registry) ClaimTunnel(ctx context.Context, key string) error {
+// (a previous owner whose agent reconnected here) is overwritten, and a close
+// request left on it is cleared. hostname is what the agent reported, ""
+// for nothing.
+func (r *Registry) ClaimTunnel(ctx context.Context, key, hostname string) error {
 	err := r.upsertLease(ctx, TunnelLeaseName(key), func(lease *coordinationv1.Lease) {
 		if lease.Labels == nil {
 			lease.Labels = map[string]string{}
 		}
-		lease.Labels[TunnelLeaseLabel] = "true"
+		lease.Labels[TunnelLeaseLabel] = TunnelLeaseValue
 		if lease.Annotations == nil {
 			lease.Annotations = map[string]string{}
 		}
 		lease.Annotations[TunnelLeaseKeyAnnotation] = key
+		if hostname != "" {
+			lease.Annotations[TunnelLeaseHostnameAnnotation] = hostname
+		} else {
+			delete(lease.Annotations, TunnelLeaseHostnameAnnotation)
+		}
+		delete(lease.Annotations, TunnelLeaseCloseAnnotation)
 	})
 	r.invalidate(key)
 	return err
@@ -178,22 +207,66 @@ func (r *Registry) ReleaseTunnel(ctx context.Context, key string) {
 }
 
 // RenewOwned refreshes this replica's presence lease and the tunnel leases
-// for the keys it still holds locally. Called from the ConnManager sweeper.
-func (r *Registry) RenewOwned(ctx context.Context, localKeys []string) {
-	_ = r.upsertLease(ctx, presenceLeasePrefix+r.replicaID, nil)
-	for _, key := range localKeys {
-		name := TunnelLeaseName(key)
-		lease, err := r.leases.Get(ctx, name, metav1.GetOptions{})
-		if err != nil || ptr.Deref(lease.Spec.HolderIdentity, "") != r.selfAddr {
-			// Missing or foreign (agent reconnected elsewhere while our socket
-			// lingers): re-claiming here would fight the live owner. The local
-			// dialer dies on its own when the agent side closes.
+// for the keys it still holds locally (key → the hostname the agent
+// reported). Called from the ConnManager sweeper. It returns the keys whose
+// lease asks this replica to close the tunnel (TunnelLeaseCloseAnnotation):
+// those are not renewed, and the caller closes them.
+//
+// A lease that is missing, or held by a peer that stopped renewing it, is
+// claimed again: the socket here is live, and without a lease the edge reads
+// Disconnected and no peer can route to it. Only a fresh foreign claim is
+// left alone: the agent reconnected elsewhere while this socket lingers, and
+// claiming it here would fight the live owner. The local dialer dies on its
+// own when the agent side closes.
+//
+// owned is a snapshot, and a tunnel in it can close while the pass runs: its
+// handler releases the lease, and a claim made after that would leave a
+// lease with no socket behind it, reading Connected until it expires. So
+// every claim is followed by held(key), asked after the claim is written;
+// a tunnel that is no longer held has its claim released again. (The
+// handler drops the tunnel from what held answers before it releases, so
+// one of the two releases always comes after the claim.)
+func (r *Registry) RenewOwned(ctx context.Context, owned map[string]string, held func(key string) bool) (closeRequested []string) {
+	_ = r.upsertLease(ctx, presenceLeasePrefix+r.replicaID, func(lease *coordinationv1.Lease) {
+		if lease.Labels == nil {
+			lease.Labels = map[string]string{}
+		}
+		lease.Labels[TunnelLeaseLabel] = PresenceLeaseValue
+	})
+	claim := func(key, hostname string) {
+		if err := r.ClaimTunnel(ctx, key, hostname); err != nil {
+			return
+		}
+		if held != nil && !held(key) {
+			r.ReleaseTunnel(ctx, key)
+		}
+	}
+	for key, hostname := range owned {
+		lease, err := r.leases.Get(ctx, TunnelLeaseName(key), metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			claim(key, hostname)
 			continue
 		}
+		if err != nil {
+			continue
+		}
+		if ptr.Deref(lease.Spec.HolderIdentity, "") != r.selfAddr {
+			if !r.leaseFresh(lease) {
+				claim(key, hostname)
+			}
+			continue
+		}
+		if lease.Annotations[TunnelLeaseCloseAnnotation] != "" {
+			closeRequested = append(closeRequested, key)
+			continue
+		}
+		// An update, never a create: a lease its handler released since the
+		// snapshot stays released.
 		now := metav1.NewMicroTime(r.now())
 		lease.Spec.RenewTime = &now
 		_, _ = r.leases.Update(ctx, lease, metav1.UpdateOptions{})
 	}
+	return closeRequested
 }
 
 // LookupTunnel resolves the relay address of the replica holding an edge's
@@ -227,7 +300,7 @@ func (r *Registry) lookupLive(ctx context.Context, key string) (string, bool) {
 // ListTunnels returns the fleet-wide key→relay-address map of fresh tunnel
 // claims — the cluster-aware Keys() backing MCP tool enumeration.
 func (r *Registry) ListTunnels(ctx context.Context) map[string]string {
-	list, err := r.leases.List(ctx, metav1.ListOptions{LabelSelector: TunnelLeaseLabel + "=true"})
+	list, err := r.leases.List(ctx, metav1.ListOptions{LabelSelector: TunnelLeaseLabel + "=" + TunnelLeaseValue})
 	if err != nil {
 		return nil
 	}
@@ -267,6 +340,21 @@ func (r *Registry) leaseFresh(lease *coordinationv1.Lease) bool {
 // path (LeaseObserver) share it so they never disagree about liveness.
 func leaseFreshAt(lease *coordinationv1.Lease, now time.Time) bool {
 	return lease.Spec.RenewTime != nil && now.Sub(lease.Spec.RenewTime.Time) <= RegistryLeaseTTL
+}
+
+// LeaseExpiresAt is when a registry lease stops counting as held: its last
+// renewal plus RegistryLeaseTTL. A lease never renewed has already expired.
+func LeaseExpiresAt(lease *coordinationv1.Lease) time.Time {
+	if lease.Spec.RenewTime == nil {
+		return time.Time{}
+	}
+	return lease.Spec.RenewTime.Add(RegistryLeaseTTL)
+}
+
+// LeaseFresh reports whether a registry lease was renewed within
+// RegistryLeaseTTL of now: the one freshness rule, for the reconcilers.
+func LeaseFresh(lease *coordinationv1.Lease, now time.Time) bool {
+	return leaseFreshAt(lease, now)
 }
 
 func (r *Registry) invalidate(key string) {

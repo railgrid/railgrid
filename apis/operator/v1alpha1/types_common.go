@@ -25,6 +25,12 @@ const (
 	// ReasonNotImplemented marks a condition whose reconciler does not exist
 	// yet.
 	ReasonNotImplemented = "NotImplemented"
+
+	// Finalizer holds an object of this group until the operator has undone
+	// what an owner reference cannot undo: what it did in kcp or in another
+	// cluster for a PlatformAddon or a PlatformService, and, for a Platform
+	// or a RuntimeCluster, until no object of the namespace depends on it.
+	Finalizer = GroupName + "/cleanup"
 )
 
 // SecretKeyReference names one key of a Secret in the namespace of the object

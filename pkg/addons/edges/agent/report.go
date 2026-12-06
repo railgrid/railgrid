@@ -118,27 +118,35 @@ func hostLabels(resource string) map[string]string {
 }
 
 // harnessReportInterval is how often the agent compares what its harnesses
-// are doing with what it last reported. It writes only on a difference: a
-// runner that becomes ready, a harness installed or switched off.
+// are doing with what it last reported. It writes on a difference: a runner
+// that becomes ready, a harness installed or switched off.
 const harnessReportInterval = 10 * time.Second
 
+// harnessVerifyInterval is how often the agent also reads back what the edge
+// says, and writes again when that differs from what it reported. The edge
+// is not the agent's alone: the add-on sets HarnessReady to Unknown while it
+// sees no live tunnel, and an agent whose tunnel was up all along (only its
+// lease lapsed) has to put it back.
+const harnessVerifyInterval = time.Minute
+
 // reportHarnesses keeps status.harnesses and the HarnessReady condition on the
-// edge in step with the harness plane until ctx ends. The two are the agent's
-// alone; the condition sits in a list other writers share, so the status is
-// read, changed and written back with its resourceVersion, never patched over.
+// edge in step with the harness plane until ctx ends. The condition sits in a
+// list other writers share, so the status is read, changed and written back
+// with its resourceVersion, never patched over.
 func (a *agent) reportHarnesses(ctx context.Context, client *http.Client, credential agentapi.Credential) {
 	var reported []harnessplane.HarnessStatus
+	var verified time.Time
 	ticker := time.NewTicker(harnessReportInterval)
 	defer ticker.Stop()
 	for {
 		current := a.harness.Statuses()
-		if reported == nil || !equality.Semantic.DeepEqual(current, reported) {
+		if reported == nil || !equality.Semantic.DeepEqual(current, reported) || time.Since(verified) >= harnessVerifyInterval {
 			attempt, cancel := context.WithTimeout(ctx, 30*time.Second)
 			err := a.writeHarnesses(attempt, client, credential, current)
 			cancel()
 			switch {
 			case err == nil:
-				reported = current
+				reported, verified = current, time.Now()
 			case ctx.Err() == nil:
 				a.log.Error(err, "Could not report the edge's harnesses; trying again")
 			}
@@ -151,8 +159,9 @@ func (a *agent) reportHarnesses(ctx context.Context, client *http.Client, creden
 	}
 }
 
-// writeHarnesses writes statuses and the condition they add up to into the
-// edge's status.
+// writeHarnesses makes the edge's status say statuses and the condition they
+// add up to. It reads the edge first and writes only when it says something
+// else.
 func (a *agent) writeHarnesses(ctx context.Context, client *http.Client, credential agentapi.Credential, statuses []harnessplane.HarnessStatus) error {
 	path := fmt.Sprintf(apiPath, credential.ClusterID, credential.Resource, credential.Name) + "/status"
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -168,7 +177,11 @@ func (a *agent) writeHarnesses(ctx context.Context, client *http.Client, credent
 		if raw, err := json.Marshal(status["conditions"]); err == nil {
 			_ = json.Unmarshal(raw, &conditions)
 		}
-		meta.SetStatusCondition(&conditions, harnessCondition(statuses))
+		want := harnessCondition(statuses)
+		if harnessesSay(status["harnesses"], statuses) && conditionSays(conditions, want) {
+			return nil
+		}
+		meta.SetStatusCondition(&conditions, want)
 		status["harnesses"], status["conditions"] = statuses, conditions
 		edge["status"] = status
 		body, err := json.Marshal(edge)
@@ -177,6 +190,32 @@ func (a *agent) writeHarnesses(ctx context.Context, client *http.Client, credent
 		}
 		return a.call(ctx, client, credential, http.MethodPut, path, "application/json", body)
 	})
+}
+
+// harnessesSay reports whether the harnesses read back from the edge are
+// statuses, compared as JSON.
+func harnessesSay(stored any, statuses []harnessplane.HarnessStatus) bool {
+	var want, got any
+	raw, err := json.Marshal(statuses)
+	if err != nil || json.Unmarshal(raw, &want) != nil {
+		return false
+	}
+	if raw, err = json.Marshal(stored); err != nil || json.Unmarshal(raw, &got) != nil {
+		return false
+	}
+	if len(statuses) == 0 {
+		// Nothing to report reads back as absent.
+		list, _ := got.([]any)
+		return len(list) == 0
+	}
+	return equality.Semantic.DeepEqual(want, got)
+}
+
+// conditionSays reports whether conditions hold want, as far as the agent
+// decides it: status, reason and message.
+func conditionSays(conditions []metav1.Condition, want metav1.Condition) bool {
+	got := meta.FindStatusCondition(conditions, want.Type)
+	return got != nil && got.Status == want.Status && got.Reason == want.Reason && got.Message == want.Message
 }
 
 // harnessCondition sums the harnesses up: ready when any enabled harness's

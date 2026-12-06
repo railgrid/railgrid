@@ -41,6 +41,9 @@ const (
 	Webhook        = "webhook"
 	Channel        = "channel"
 	TelegramSecret = "telegram-secret"
+	// RunCancel signs who asked a Run to stop (runs.RequestCancel), with the
+	// Run's UID as the cluster and the asker as the name.
+	RunCancel = "run-cancel"
 )
 
 // kubeconfigSalt separates the key derived from the add-on's kubeconfig from

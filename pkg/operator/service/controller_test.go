@@ -50,11 +50,22 @@ type fakeKCP struct {
 	message string
 	err     error
 	asked   []string
+
+	// deleted are the SystemWorkspaces DeleteWorkspace was called for, and
+	// deleteDone and deleteErr what it answers.
+	deleted    []string
+	deleteDone bool
+	deleteErr  error
 }
 
-func (f *fakeKCP) EnsureWorkspace(_ context.Context, _ []byte, name, displayName string) (string, bool, string, error) {
+func (f *fakeKCP) EnsureWorkspace(_ context.Context, _ []byte, name, displayName, owner string) (string, bool, string, error) {
 	f.asked = append(f.asked, name+"/"+displayName)
 	return f.token, f.token != "" && f.err == nil, f.message, f.err
+}
+
+func (f *fakeKCP) DeleteWorkspace(_ context.Context, _ []byte, name, owner string) (bool, string, error) {
+	f.deleted = append(f.deleted, name+" for "+owner)
+	return f.deleteDone, "the hub is removing it", f.deleteErr
 }
 
 func testScheme(t *testing.T) *runtime.Scheme {

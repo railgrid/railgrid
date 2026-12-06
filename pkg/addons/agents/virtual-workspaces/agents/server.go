@@ -48,6 +48,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/agents/channels/oauth"
 	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
 	"github.com/railgrid/railgrid/pkg/addons/agents/mcpapps"
+	"github.com/railgrid/railgrid/pkg/addons/agents/runs"
 	"github.com/railgrid/railgrid/pkg/addons/agents/store"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/attachments"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
@@ -210,6 +211,9 @@ type call struct {
 	virtualworkspace.Request
 	client client.Client
 	caller string
+	// runChanges wakes a wait on the workspace's Runs (runs.Wait), from the
+	// add-on's watch-backed cache of it.
+	runChanges runs.Changes
 }
 
 // ServeHTTP hands a verb to its handler, the engine's verbs to the engine and
@@ -259,7 +263,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeStatus(w, http.StatusServiceUnavailable, "Unavailable", "the add-on cannot reach the workspace")
 		return
 	}
-	c := &call{Request: req, client: ws.GetClient()}
+	c := &call{Request: req, client: ws.GetClient(), runChanges: func(ctx context.Context) (<-chan struct{}, func(), error) {
+		return runs.InformerChanges(ws.GetCache())(ctx)
+	}}
 	if who, ok := virtualworkspace.CallerFrom(r.Context()); ok {
 		c.caller = who.GetName()
 	}

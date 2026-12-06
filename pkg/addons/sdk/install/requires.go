@@ -55,21 +55,26 @@ const (
 // first run reads which export to bind from the required add-on's Addon, so
 // its credential must also read that.
 //
-// The binding is named after the required add-on, accepts none of its
-// claims, and stays. A later run of init, with the server's own credential,
-// reads the identity from it again and reaches nothing outside the add-on's
-// workspace.
+// The binding is named after the required add-on, labelled RequiredAddonLabel
+// with its name, owned by owner, and accepts none of its claims. It stays
+// while the add-on is required: a later run of init, with the server's own
+// credential, reads the identity from it again and reaches nothing outside
+// the add-on's workspace. A binding of an add-on no longer required is
+// deleted.
 //
 // cl addresses the add-on's workspace, as config does; config also reaches the
 // required add-ons' workspaces, to read the APIExport each Addon names.
-func BindRequirements(ctx context.Context, config *rest.Config, cl dynamic.Interface, export *unstructured.Unstructured, requires []extensionsv1alpha1.AddonRequirement) error {
+func BindRequirements(ctx context.Context, config *rest.Config, cl dynamic.Interface, export *unstructured.Unstructured, requires []extensionsv1alpha1.AddonRequirement, owner *metav1.OwnerReference) error {
+	if err := pruneRequirementBindings(ctx, cl, requires); err != nil {
+		return err
+	}
 	if len(requires) == 0 {
 		return nil
 	}
 	identities := map[schema.GroupResource]string{}
 	required := map[string]string{}
 	for _, requirement := range requires {
-		bound, err := ensureRequirementBinding(ctx, config, cl, requirement.Name)
+		bound, err := ensureRequirementBinding(ctx, config, cl, requirement.Name, owner)
 		if err != nil {
 			return fmt.Errorf("required add-on %s: %w", requirement.Name, err)
 		}
@@ -102,13 +107,44 @@ func BindRequirements(ctx context.Context, config *rest.Config, cl dynamic.Inter
 	return unstructured.SetNestedSlice(export.Object, claims, "spec", "permissionClaims")
 }
 
+// RequiredAddonLabel marks the APIBinding, in an add-on's workspace, of an
+// add-on it requires, with that add-on's name: BindRequirements made it, and
+// deletes it once the add-on is no longer required.
+const RequiredAddonLabel = "extensions.railgrid.ai/required-addon"
+
+// pruneRequirementBindings deletes the bindings BindRequirements made for
+// add-ons that requires no longer names.
+func pruneRequirementBindings(ctx context.Context, cl dynamic.Interface, requires []extensionsv1alpha1.AddonRequirement) error {
+	required := map[string]bool{}
+	for _, requirement := range requires {
+		required[requirement.Name] = true
+	}
+	bindings, err := cl.Resource(apiBindingGVR).List(ctx, metav1.ListOptions{LabelSelector: RequiredAddonLabel})
+	if err != nil {
+		return fmt.Errorf("listing the bindings of required add-ons: %w", err)
+	}
+	for i := range bindings.Items {
+		binding := &bindings.Items[i]
+		if required[binding.GetLabels()[RequiredAddonLabel]] {
+			continue
+		}
+		if err := cl.Resource(apiBindingGVR).Delete(ctx, binding.GetName(), metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("deleting APIBinding %s of an add-on no longer required: %w", binding.GetName(), err)
+		}
+	}
+	return nil
+}
+
 // ensureRequirementBinding binds the export of the add-on name in the
 // workspace cl addresses, unless it is bound there already, and returns the
 // identity of each resource the binding brings.
-func ensureRequirementBinding(ctx context.Context, config *rest.Config, cl dynamic.Interface, name string) (map[schema.GroupResource]string, error) {
-	_, err := cl.Resource(apiBindingGVR).Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		err = bindRequirement(ctx, config, cl, name)
+func ensureRequirementBinding(ctx context.Context, config *rest.Config, cl dynamic.Interface, name string, owner *metav1.OwnerReference) (map[schema.GroupResource]string, error) {
+	existing, err := cl.Resource(apiBindingGVR).Get(ctx, name, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		err = bindRequirement(ctx, config, cl, name, owner)
+	case err == nil:
+		err = mark(ctx, cl, apiBindingGVR, existing, owner, map[string]string{RequiredAddonLabel: name})
 	}
 	if err != nil {
 		return nil, err
@@ -139,7 +175,7 @@ func ensureRequirementBinding(ctx context.Context, config *rest.Config, cl dynam
 
 // bindRequirement creates the binding of the required add-on name's export:
 // the one its Addon names, in its workspace.
-func bindRequirement(ctx context.Context, config *rest.Config, cl dynamic.Interface, name string) error {
+func bindRequirement(ctx context.Context, config *rest.Config, cl dynamic.Interface, name string, owner *metav1.OwnerReference) error {
 	own, err := workspacePathOf(ctx, cl)
 	if err != nil {
 		return err
@@ -172,11 +208,15 @@ func bindRequirement(ctx context.Context, config *rest.Config, cl dynamic.Interf
 	binding := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": apiBindingGVR.GroupVersion().String(),
 		"kind":       "APIBinding",
-		"metadata":   map[string]any{"name": name},
+		"metadata": map[string]any{
+			"name":   name,
+			"labels": map[string]any{RequiredAddonLabel: name},
+		},
 		"spec": map[string]any{
 			"reference": map[string]any{"export": map[string]any{"path": path, "name": export}},
 		},
 	}}
+	withOwner(binding, owner)
 	if _, err := cl.Resource(apiBindingGVR).Create(ctx, binding, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("binding APIExport %s of %s in this workspace: %w", export, path, err)
 	}

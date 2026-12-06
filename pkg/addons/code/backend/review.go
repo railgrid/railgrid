@@ -98,6 +98,21 @@ type ReadyResult struct {
 	Ready        bool         `json:"ready"`
 }
 
+// ReviewInputFor is the input of one of pr's spec.reviewRequests. The
+// PullRequest's UID scopes its markers on the forge.
+func ReviewInputFor(pr *api.PullRequest, req *api.PullRequestReviewRequest) ReviewInput {
+	in := ReviewInput{Number: pr.Status.Number, ExpectedHead: req.ExpectedHead, IdempotencyKey: req.Key, Body: req.Body, Scope: string(pr.UID)}
+	for _, note := range req.Notes {
+		in.Comments = append(in.Comments, ReviewNote{DiffAnchor: DiffAnchor{Path: note.Path, Line: note.Line, Side: note.Side}, Body: note.Body})
+	}
+	return in
+}
+
+// CommentInputFor is the input of one of pr's spec.managedComments.
+func CommentInputFor(pr *api.PullRequest, req *api.PullRequestManagedComment) ManagedCommentInput {
+	return ManagedCommentInput{Number: pr.Status.Number, Key: req.Key, Body: req.Body, Scope: string(pr.UID)}
+}
+
 // ReviewFingerprint binds an idempotency key to the exact review payload.
 func ReviewFingerprint(in ReviewInput) string {
 	payload, _ := json.Marshal(struct {

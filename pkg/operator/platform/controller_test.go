@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -31,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
 )
@@ -91,7 +93,9 @@ func newHarness(t *testing.T) *harness {
 	}}
 
 	platform := &operatorv1alpha1.Platform{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "railgrid-system", Name: "railgrid", Generation: 3},
+		// As the first pass leaves it: TestDeletionWaitsForDependents
+		// starts from one without.
+		ObjectMeta: metav1.ObjectMeta{Namespace: "railgrid-system", Name: "railgrid", Generation: 3, Finalizers: []string{operatorv1alpha1.Finalizer}},
 		Spec:       operatorv1alpha1.PlatformSpec{Version: "v2.0.0", ExternalURL: "https://console.example.com"},
 	}
 	// The interceptor only counts and passes the call on to the client it is
@@ -326,5 +330,86 @@ func TestMissingAndDeletingPlatforms(t *testing.T) {
 	}
 	if len(h.calls) != 0 || h.statusPatches != 0 {
 		t.Errorf("a Platform that is being deleted was reconciled: %v, %d patches", h.calls, h.statusPatches)
+	}
+}
+
+func TestFinalizerAndResync(t *testing.T) {
+	h := newHarness(t)
+	platform := h.platform(t)
+	platform.Finalizers = nil
+	if err := h.client.Update(t.Context(), platform); err != nil {
+		t.Fatal(err)
+	}
+	result, err := h.reconcile(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !controllerutil.ContainsFinalizer(h.platform(t), operatorv1alpha1.Finalizer) {
+		t.Error("no finalizer after the first pass")
+	}
+	// Nothing asked for a pass: the resync does.
+	if result.RequeueAfter != resyncInterval {
+		t.Errorf("requeue after %s, want %s", result.RequeueAfter, resyncInterval)
+	}
+}
+
+// TestDeletionWaitsForDependents checks that a Platform being deleted is held
+// while a PlatformAddon or a PlatformService runs for it, and released once
+// none does.
+func TestDeletionWaitsForDependents(t *testing.T) {
+	h := newHarness(t)
+	ref := operatorv1alpha1.LocalObjectReference{Name: "railgrid"}
+	addon := &operatorv1alpha1.PlatformAddon{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "railgrid-system", Name: "edges"},
+		Spec:       operatorv1alpha1.PlatformAddonSpec{PlatformRef: ref},
+	}
+	service := &operatorv1alpha1.PlatformService{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "railgrid-system", Name: "switchboard"},
+		Spec:       operatorv1alpha1.PlatformServiceSpec{PlatformRef: ref, Image: "example.com/s:1"},
+	}
+	other := &operatorv1alpha1.PlatformAddon{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "railgrid-system", Name: "code"},
+		Spec:       operatorv1alpha1.PlatformAddonSpec{PlatformRef: operatorv1alpha1.LocalObjectReference{Name: "another"}},
+	}
+	for _, obj := range []client.Object{addon, service, other} {
+		if err := h.client.Create(t.Context(), obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A dependent's change reconciles the Platform only while it is being
+	// deleted.
+	if requests := h.reconciler.platformBeingDeleted(t.Context(), addon); len(requests) != 0 {
+		t.Fatalf("a Platform that is not being deleted was enqueued: %v", requests)
+	}
+
+	if err := h.client.Delete(t.Context(), h.platform(t)); err != nil {
+		t.Fatal(err)
+	}
+	if requests := h.reconciler.platformBeingDeleted(t.Context(), service); len(requests) != 1 || requests[0].Name != "railgrid" {
+		t.Fatalf("requests %v", requests)
+	}
+	if _, err := h.reconcile(t); err != nil {
+		t.Fatal(err)
+	}
+	ready := meta.FindStatusCondition(h.platform(t).Status.Conditions, operatorv1alpha1.ConditionReady)
+	if ready == nil || ready.Reason != ReasonDependentsExist || !strings.Contains(ready.Message, "PlatformAddon edges") ||
+		!strings.Contains(ready.Message, "PlatformService switchboard") || strings.Contains(ready.Message, "code") {
+		t.Fatalf("Ready = %+v", ready)
+	}
+	if len(h.calls) != 0 {
+		t.Errorf("sub-reconcilers ran for a Platform being deleted: %v", h.calls)
+	}
+
+	for _, obj := range []client.Object{addon, service} {
+		if err := h.client.Delete(t.Context(), obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := h.reconcile(t); err != nil {
+		t.Fatal(err)
+	}
+	err := h.client.Get(t.Context(), client.ObjectKey{Namespace: "railgrid-system", Name: "railgrid"}, &operatorv1alpha1.Platform{})
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("the Platform was not released: %v", err)
 	}
 }

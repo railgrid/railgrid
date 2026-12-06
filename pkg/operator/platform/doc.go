@@ -82,5 +82,28 @@ limitations under the License.
 // Secret in its namespace changes (owned or referenced by spec). A
 // sub-reconciler that depends on another kind adds the watch in Setup. For
 // what cannot be watched, such as an external issuer, it returns a
-// RequeueAfter in its Result.
+// RequeueAfter in its Result. What the sub-reconcilers apply and do not
+// watch (ServiceAccounts, Roles and RoleBindings, the cert-manager Issuer, a
+// kind whose CRD arrived after the operator started) is brought back by a
+// pass at least every resyncInterval.
+//
+// # Deletion
+//
+// A Platform carries the operator's finalizer from its first pass on. One
+// that is deleted is held, with Ready False and reason DependentsExist, while
+// a PlatformAddon or a PlatformService of its namespace names it: kcp, the
+// hub and the database keep running, so that those can undo what they did in
+// kcp before it goes. A dependent's deletion reconciles the Platform, which
+// is released once none is left, and the garbage collector then deletes what
+// it owns. A PlatformAddon or PlatformService that names the Platform holds
+// it whatever state it is in; an ownerReference from it to the Platform
+// would have the garbage collector delete it, and kcp with it, in no order.
+//
+// The dependents' own finalizers wait for kcp: a PlatformAddon is released
+// once kcp unpublished it, or once kcp went with its Platform. A Platform
+// whose kcp is broken for good, and was never deleted, therefore holds its
+// add-ons, and they hold it. The way out is the administrator's: remove
+// operator.railgrid.ai/cleanup from the PlatformAddons and PlatformServices
+// (kubectl patch --type=merge -p '{"metadata":{"finalizers":null}}'),
+// knowing that what they did in kcp is then left as it is.
 package platform

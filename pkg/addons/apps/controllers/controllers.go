@@ -21,7 +21,11 @@ limitations under the License.
 // req.ClusterName. They write, so they run on the leader only; the verbs keep
 // serving on every replica.
 //
-//	project            a Project's Instances, Repository and pull credentials
+//	project            a Project's Instances, Repository, pull credentials,
+//	                   seeded source, commits and the CI run of its commit
+//	development        a Project's working copy synced into its sandbox
+//	thumbnail          a Project's thumbnail, of what its preview serves
+//	session            a Session's conversation in the assistant store
 //	studio             the Studio's shared services and its default model
 //	readiness          the Model a Project runs on, and whether its assistant
 //	                   can take a turn (status.model, status.conditions)
@@ -43,8 +47,11 @@ import (
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	developmentcontroller "github.com/railgrid/railgrid/pkg/addons/apps/controllers/development"
 	"github.com/railgrid/railgrid/pkg/addons/apps/controllers/project"
+	sessioncontroller "github.com/railgrid/railgrid/pkg/addons/apps/controllers/session"
 	"github.com/railgrid/railgrid/pkg/addons/apps/controllers/studio"
+	thumbnailcontroller "github.com/railgrid/railgrid/pkg/addons/apps/controllers/thumbnail"
 	appsscheme "github.com/railgrid/railgrid/pkg/addons/apps/scheme"
 	"github.com/railgrid/railgrid/pkg/addons/apps/store"
 	appsworkspace "github.com/railgrid/railgrid/pkg/addons/apps/workspace"
@@ -70,15 +77,24 @@ type Options struct {
 	// Store is the add-on's store, whose rows of a project are deleted with
 	// it.
 	Store store.Store
-	// Conversations purges a deleted project's assistant conversations and
+	// Purge purges a deleted project's assistant conversations and
 	// attachments (project.Reconciler.Conversations).
-	Conversations func(ctx context.Context, cluster, name, uid string) error
+	Purge func(ctx context.Context, cluster, name, uid string) error
 	// ActionsExternalURL is where a project's application reaches kcp to
 	// call its approved actions (RAILGRID_ACTIONS_EXTERNAL_URL).
 	ActionsExternalURL string
 	// ActionsCABundle is the PEM bundle the application trusts kcp's
 	// certificate with there (integrations.CABundle).
 	ActionsCABundle string
+	// Development syncs a Project's working copy into its sandbox
+	// (development.Syncer). Nil syncs nothing.
+	Development developmentcontroller.Syncer
+	// Thumbnails takes a Project's thumbnail (thumbnail.Server). Nil takes
+	// none.
+	Thumbnails thumbnailcontroller.Refresher
+	// Conversations is the assistant store a Session's conversation is in
+	// (assistant.Conversations). Nil reconciles no Session.
+	Conversations sessioncontroller.Conversations
 }
 
 // Start runs the reconcilers under leader election, until ctx ends. The
@@ -128,12 +144,15 @@ func run(ctx context.Context, config *rest.Config, ready *vwhealth.Readiness, op
 	}
 	for name, setup := range map[string]func(mcmanager.Manager) error{
 		"project": (&project.Reconciler{
-			Files: opts.Files, Store: opts.Store, Conversations: opts.Conversations,
+			Files: opts.Files, Store: opts.Store, Conversations: opts.Purge,
 			Tokens: workloadidentity.NewIdentities(mgr, ProjectIdentityPrefix), ActionsExternalURL: opts.ActionsExternalURL,
 			ActionsCABundle: opts.ActionsCABundle,
 		}).SetupWithManager,
-		"studio":    (&studio.Reconciler{}).SetupWithManager,
-		"readiness": (&Readiness{Permissions: workloadidentity.NewIdentities(mgr, ProjectIdentityPrefix)}).SetupWithManager,
+		"development": (&developmentcontroller.Reconciler{Syncer: opts.Development}).SetupWithManager,
+		"thumbnail":   (&thumbnailcontroller.Reconciler{Thumbnails: opts.Thumbnails}).SetupWithManager,
+		"session":     (&sessioncontroller.Reconciler{Conversations: opts.Conversations}).SetupWithManager,
+		"studio":      (&studio.Reconciler{}).SetupWithManager,
+		"readiness":   (&Readiness{Permissions: workloadidentity.NewIdentities(mgr, ProjectIdentityPrefix)}).SetupWithManager,
 		"workloadidentity": func(mgr mcmanager.Manager) error {
 			return workloadidentity.Setup(mgr, workloadidentity.Options{
 				Owner:     &appsv1alpha1.Project{},

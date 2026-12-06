@@ -26,6 +26,8 @@ import (
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -78,6 +80,13 @@ func New(name string, reviews Reviews, objects ...client.Object) *Workspace {
 					review.Status.Allowed = (reviews.Access != nil && reviews.Access(review.Spec)) || w.allowedAlso(review.Spec)
 					return nil
 				}
+				// As kcp does, refuse an object in a namespace that is not
+				// there. "default" is, in every logical cluster.
+				if ns := object.GetNamespace(); ns != "" && ns != metav1.NamespaceDefault {
+					if err := c.Get(ctx, client.ObjectKey{Name: ns}, &corev1.Namespace{}); err != nil {
+						return err
+					}
+				}
 				return c.Create(ctx, object, opts...)
 			},
 		}).
@@ -109,7 +118,7 @@ func (w *Workspace) allowedAlso(spec authorizationv1.SubjectAccessReviewSpec) bo
 func (w *Workspace) GetCluster(_ context.Context, name multicluster.ClusterName) (cluster.Cluster, error) {
 	w.Asked.Add(1)
 	if string(name) != w.Name {
-		return nil, fmt.Errorf("workspace %s has not bound the add-on", name)
+		return nil, fmt.Errorf("workspace %s has not bound the add-on: %w", name, multicluster.ErrClusterNotFound)
 	}
 	return engaged{client: w.Client}, nil
 }

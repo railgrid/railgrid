@@ -8,7 +8,7 @@ spec:
   category: Agent tools
   version: 0.2.0
   # exposure: what the platform tells callers about reaching an instance.
-  # Internal by default, reachable through the dataPlane proxy verb.
+  # Internal by default, reachable through the proxy verb.
   # Setting expose.enabled publishes it behind oauth2-proxy — never ungated.
   exposure: optional
   backend: kro
@@ -203,7 +203,7 @@ spec:
   # hop would hold each event until a block filled (the client appears to hang
   # mid-tool-call). No `upgrade`: streamable HTTP is plain HTTP/1.1 + SSE, not a
   # WebSocket, so nothing here needs a connection upgrade.
-  dataPlane:
+  verbs:
     runtimeNamespacePath: status.runtimeNamespace
     endpoints:
       proxy:

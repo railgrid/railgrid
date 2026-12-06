@@ -90,3 +90,28 @@ func TestValidate(t *testing.T) {
 		t.Fatalf("an unscoped claim on a custom resource: %v", err)
 	}
 }
+
+// Two seeds may not declare one binding or one object, whatever version
+// each writes the object in.
+func TestConflict(t *testing.T) {
+	spec := validSpec()
+	other := managementv1alpha1.WorkspaceSeedSpec{Objects: []managementv1alpha1.SeedObject{{
+		Resource: "requests",
+		Manifest: runtime.RawExtension{Raw: []byte(`{"apiVersion":"switchboard.railgrid.ai/v1beta1","kind":"Request","metadata":{"name":"free"}}`)},
+	}}}
+	err := Conflict(&spec, map[string]*managementv1alpha1.WorkspaceSeedSpec{"other": &other})
+	if err == nil || !strings.Contains(err.Error(), "WorkspaceSeed other") {
+		t.Fatalf("Conflict = %v, want the shared Request named", err)
+	}
+	sameBinding := managementv1alpha1.WorkspaceSeedSpec{Bindings: []managementv1alpha1.SeedBinding{{Name: "switchboard"}}}
+	if Conflict(&spec, map[string]*managementv1alpha1.WorkspaceSeedSpec{"b": &sameBinding}) == nil {
+		t.Error("a shared binding name is no conflict")
+	}
+	apart := managementv1alpha1.WorkspaceSeedSpec{Objects: []managementv1alpha1.SeedObject{{
+		Resource: "requests",
+		Manifest: runtime.RawExtension{Raw: []byte(`{"apiVersion":"switchboard.railgrid.ai/v1alpha1","kind":"Request","metadata":{"name":"paid"}}`)},
+	}}}
+	if err := Conflict(&spec, map[string]*managementv1alpha1.WorkspaceSeedSpec{"c": &apart}); err != nil {
+		t.Errorf("distinct objects conflict: %v", err)
+	}
+}

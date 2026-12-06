@@ -88,8 +88,8 @@ func (p *Server) serveSSH(ctx context.Context, w http.ResponseWriter, r *http.Re
 }, callerIdentity string) {
 	logger := klog.FromContext(ctx)
 
-	// Parse the kind, cluster and edge name from the key (format: "{resource}/{cluster}/{name}")
-	resource, cluster, edgeName, _ := tunnel.ParseEdgeConnKey(key)
+	// Parse the kind, cluster and edge name from the key (format: "{resource}/{cluster}/{name}/{uid}")
+	resource, cluster, edgeName, _, _ := tunnel.ParseEdgeConnKey(key)
 
 	// Optional non-interactive exec mode (e.g. `railgrid ssh <name> -- <cmd>`).
 	remoteCmd := r.URL.Query().Get("cmd")
@@ -203,6 +203,15 @@ func (p *Server) serveSSH(ctx context.Context, w http.ResponseWriter, r *http.Re
 	// tofu: persist the key this first session trusted so every later session
 	// enforces it. Best-effort — a failed write only means the next session
 	// trusts on first use again.
+	//
+	// This is the one status write a verb makes, and it is deliberate: the
+	// trust decision is this session's, made under spec.sshHostKeyPolicy=tofu
+	// on a key only this connection saw, so there is nothing a reconciler
+	// could derive it from. It shares status.sshHostKey with the SSH
+	// credentials reconciler, which records the key the agent reports; both
+	// write the field only while it is empty, with the resourceVersion
+	// checked, so neither replaces the other's, and a disagreement surfaces as
+	// SSHHostKeyChanged.
 	if learnedKey != "" {
 		if rerr := p.updateServerStatus(ctx, resource, cluster, edgeName, func(status *edgesv1alpha1.LinuxServerStatus) {
 			// Kept if one was recorded in the meantime: a recorded key is

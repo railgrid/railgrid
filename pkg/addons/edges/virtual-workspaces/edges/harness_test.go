@@ -87,8 +87,8 @@ func harnessServer(t *testing.T, agent *fakeAgent) *httptest.Server {
 	agentServer := httptest.NewServer(agent)
 	t.Cleanup(agentServer.Close)
 	s := testServer(newFakeTenant(edgeObject(linuxServerResource, "LinuxServer", "box"), edgeObject(macOSServerResource, "MacOSServer", "mac"), edgeObject(kubernetesClusterResource, "KubernetesCluster", "prod")))
-	s.conns.StoreDialer(tunnel.EdgeConnKey(linuxServerResource, testCluster, "box"), agentDialer{addr: agentServer.Listener.Addr().String()})
-	s.conns.StoreDialer(tunnel.EdgeConnKey(macOSServerResource, testCluster, "mac"), agentDialer{addr: agentServer.Listener.Addr().String()})
+	s.conns.StoreDialer(tunnel.EdgeConnKey(linuxServerResource, testCluster, "box", testUID("box")), agentDialer{addr: agentServer.Listener.Addr().String()})
+	s.conns.StoreDialer(tunnel.EdgeConnKey(macOSServerResource, testCluster, "mac", testUID("mac")), agentDialer{addr: agentServer.Listener.Addr().String()})
 	server := httptest.NewServer(s.Handler())
 	t.Cleanup(server.Close)
 	return server

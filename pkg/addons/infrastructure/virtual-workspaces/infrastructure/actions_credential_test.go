@@ -18,6 +18,7 @@ package infrastructure
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -30,7 +31,12 @@ import (
 	"github.com/go-logr/logr/funcr"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	clienttesting "k8s.io/client-go/testing"
 	"k8s.io/klog/v2"
 
 	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
@@ -78,9 +84,33 @@ func actionsCredentialCallers(allowUpdate bool) *fakeCallers {
 	return pullCredentialCallers(allowUpdate)
 }
 
-// runtimeSecretKey is where the verb keeps the runner Instance's token.
-func runtimeSecretKey() string {
-	return kro.RuntimeNamespace(testWorkspace, runnerInstance(testNamespace).GetNamespace()) + "/" + kro.ActionsCredentialSecretName(testNamespace)
+// storedActionsSecret is the tenant Secret the verb keeps the runner
+// Instance's token in; nil when there is none.
+func storedActionsSecret(t *testing.T, callers *fakeCallers) *unstructured.Unstructured {
+	t.Helper()
+	secret, err := callers.client.Resource(tenantSecretsGVR).Namespace(infrav1alpha1.CredentialsNamespace).
+		Get(context.Background(), infrav1alpha1.ActionsCredentialSecretName(testNamespace), metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("get actions credential Secret: %v", err)
+	}
+	return secret
+}
+
+// secretWrites counts the Secret writes the add-on made in the workspace.
+func secretWrites(callers *fakeCallers) int {
+	n := 0
+	for _, action := range callers.client.(*dynamicfake.FakeDynamicClient).Actions() {
+		switch action.GetVerb() {
+		case "create", "update", "delete", "patch":
+			if action.GetResource().Resource == tenantSecretsGVR.Resource {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 type actionsCredentialAnswer struct {
@@ -109,12 +139,13 @@ func assertNotLeaked(t *testing.T, rec *httptest.ResponseRecorder, sink *logSink
 	}
 }
 
-// A caller who may update the Instance hands over a token: it is kept on the
-// runtime cluster, in the Instance's runtime namespace, under the name the
-// development overlay mounts, and a new one replaces it in place.
+// A caller who may update the Instance hands over a token: it is kept as the
+// add-on's own Secret in the workspace, owned by the Instance, and a new one
+// replaces it in place. Nothing is written on the runtime cluster: the
+// instance controller bridges the Secret there.
 func TestActionsCredentialStoresAndReplaces(t *testing.T) {
-	rt := &fakeRuntime{}
-	h := newTestHandler(t, actionsCredentialCallers(true), rt)
+	callers := actionsCredentialCallers(true)
+	h := newTestHandler(t, callers, &fakeRuntime{})
 	sink := &logSink{}
 	expires := time.Now().Add(10 * time.Minute).UTC().Truncate(time.Second).Format(time.RFC3339)
 
@@ -126,18 +157,21 @@ func TestActionsCredentialStoresAndReplaces(t *testing.T) {
 	if answer := decodeActionsCredential(t, rec); answer.Error != nil || !answer.Result.Stored || answer.Result.ExpiresAt != expires {
 		t.Fatalf("answer = %+v", answer)
 	}
-	secret, ok := rt.secrets[runtimeSecretKey()]
-	if !ok {
-		t.Fatalf("no Secret %s on the runtime cluster; have %v", runtimeSecretKey(), rt.secrets)
+	secret := storedActionsSecret(t, callers)
+	if secret == nil {
+		t.Fatal("no actions credential Secret in the workspace")
 	}
-	if string(secret.Data[kro.ActionsCredentialKey]) != testActionsToken || len(secret.Data) != 1 {
-		t.Errorf("Secret data has %d keys, token stored = %t", len(secret.Data), string(secret.Data[kro.ActionsCredentialKey]) == testActionsToken)
+	if got, _, _ := unstructured.NestedStringMap(secret.Object, "stringData"); got[kro.ActionsCredentialKey] != testActionsToken || len(got) != 1 {
+		t.Errorf("Secret data has %d keys, token stored = %t", len(got), got[kro.ActionsCredentialKey] == testActionsToken)
 	}
-	if secret.Labels[kro.LabelManagedBy] != kro.ManagedByValue || secret.Labels[kro.LabelTenant] != kro.LabelTenantValue(testWorkspace) {
-		t.Errorf("labels = %v", secret.Labels)
+	if got := secret.GetLabels()[infrav1alpha1.OwnerLabel]; got != infrav1alpha1.Owner {
+		t.Errorf("owner label = %q, want %s", got, infrav1alpha1.Owner)
 	}
-	if secret.Annotations[actionsCredentialExpiresAnnotation] != expires {
-		t.Errorf("expiry annotation = %q, want %q", secret.Annotations[actionsCredentialExpiresAnnotation], expires)
+	if owners := secret.GetOwnerReferences(); len(owners) != 1 || owners[0].Kind != "Instance" || owners[0].Name != testNamespace {
+		t.Errorf("ownerReferences = %+v, want the Instance", owners)
+	}
+	if got := secret.GetAnnotations()[actionsCredentialExpiresAnnotation]; got != expires {
+		t.Errorf("expiry annotation = %q, want %q", got, expires)
 	}
 	assertNotLeaked(t, rec, sink, testActionsToken)
 
@@ -148,16 +182,22 @@ func TestActionsCredentialStoresAndReplaces(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("refresh status = %d, body %s", rec.Code, rec.Body.String())
 	}
-	if len(rt.secrets) != 1 || string(rt.secrets[runtimeSecretKey()].Data[kro.ActionsCredentialKey]) != refreshed {
-		t.Errorf("after the refresh the runtime holds %d Secrets, the new token stored = %t", len(rt.secrets), string(rt.secrets[runtimeSecretKey()].Data[kro.ActionsCredentialKey]) == refreshed)
+	got, _, _ := unstructured.NestedStringMap(storedActionsSecret(t, callers).Object, "stringData")
+	if got[kro.ActionsCredentialKey] != refreshed {
+		t.Errorf("after the refresh the new token stored = %t", got[kro.ActionsCredentialKey] == refreshed)
+	}
+	list, err := callers.client.Resource(tenantSecretsGVR).Namespace(infrav1alpha1.CredentialsNamespace).List(context.Background(), metav1.ListOptions{})
+	if err != nil || len(list.Items) != 1 {
+		t.Fatalf("Secrets after refresh = %d (err %v), want 1", len(list.Items), err)
 	}
 	assertNotLeaked(t, rec, sink, refreshed)
 }
 
-// An empty input clears the token: the Secret goes, and with it the file.
+// An empty input clears the token: the Secret loses it, and the controller
+// takes the runtime copy (and with it the file) away.
 func TestActionsCredentialClears(t *testing.T) {
-	rt := &fakeRuntime{}
-	h := newTestHandler(t, actionsCredentialCallers(true), rt)
+	callers := actionsCredentialCallers(true)
+	h := newTestHandler(t, callers, &fakeRuntime{})
 	sink := &logSink{}
 	expires := time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339)
 
@@ -174,20 +214,46 @@ func TestActionsCredentialClears(t *testing.T) {
 	if answer := decodeActionsCredential(t, rec); answer.Error != nil || answer.Result.Stored {
 		t.Fatalf("answer = %+v", answer)
 	}
-	if _, ok := rt.secrets[runtimeSecretKey()]; ok || rt.deletes != 1 {
-		t.Fatalf("the Secret is still there (deletes %d)", rt.deletes)
+	// The export claims no delete on secrets: the clear is an update that
+	// drops the token, which the controller reads as "withdraw".
+	cleared := storedActionsSecret(t, callers)
+	if cleared == nil {
+		t.Fatal("the Secret was deleted; the claim grants no delete")
+	}
+	for _, field := range []string{"data", "stringData"} {
+		if got, _, _ := unstructured.NestedMap(cleared.Object, field); len(got) != 0 {
+			t.Fatalf("cleared Secret still has %s keys %d", field, len(got))
+		}
+	}
+	if len(cleared.GetAnnotations()) != 0 {
+		t.Errorf("cleared Secret keeps annotations %v", cleared.GetAnnotations())
+	}
+	if cleared.GetLabels()[infrav1alpha1.OwnerLabel] != infrav1alpha1.Owner || len(cleared.GetOwnerReferences()) != 1 {
+		t.Errorf("cleared Secret lost its owner label or ownerReference: %v %v", cleared.GetLabels(), cleared.GetOwnerReferences())
+	}
+	for _, action := range callers.client.(*dynamicfake.FakeDynamicClient).Actions() {
+		if action.GetVerb() == "delete" {
+			t.Fatalf("the clear used %s, which the claim does not grant", action.GetVerb())
+		}
 	}
 
-	// Clearing what is not there is no error: the runtime reports none.
+	// Clearing again, or what was never there, writes nothing.
+	writes := secretWrites(callers)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, actionsCredentialRequest(t, sink, map[string]any{}))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("second clear status = %d, body %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || secretWrites(callers) != writes {
+		t.Fatalf("second clear status = %d, writes %d -> %d", rec.Code, writes, secretWrites(callers))
+	}
+	fresh := actionsCredentialCallers(true)
+	rec = httptest.NewRecorder()
+	newTestHandler(t, fresh, &fakeRuntime{}).ServeHTTP(rec, actionsCredentialRequest(t, sink, map[string]any{}))
+	if rec.Code != http.StatusOK || secretWrites(fresh) != 0 {
+		t.Fatalf("clear of nothing: status %d, writes %d", rec.Code, secretWrites(fresh))
 	}
 }
 
 // The caller must be able to update the Instance: what its workload runs
-// with is a change to it. Without that nothing reaches the runtime.
+// with is a change to it. Without that nothing is written.
 func TestActionsCredentialNeedsUpdate(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -200,15 +266,15 @@ func TestActionsCredentialNeedsUpdate(t *testing.T) {
 		{"clear with get only", false, map[string]any{}, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rt := &fakeRuntime{}
-			h := newTestHandler(t, actionsCredentialCallers(tc.allowUpdate), rt)
+			callers := actionsCredentialCallers(tc.allowUpdate)
+			h := newTestHandler(t, callers, &fakeRuntime{})
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, actionsCredentialRequest(t, &logSink{}, tc.input))
 			if rec.Code != tc.wantStatus {
 				t.Fatalf("status = %d, want %d, body %s", rec.Code, tc.wantStatus, rec.Body.String())
 			}
-			if tc.wantStatus != http.StatusOK && (rt.puts != 0 || rt.deletes != 0) {
-				t.Fatalf("a refused caller reached the runtime: %d puts, %d deletes", rt.puts, rt.deletes)
+			if tc.wantStatus != http.StatusOK && secretWrites(callers) != 0 {
+				t.Fatalf("a refused caller wrote %d Secrets", secretWrites(callers))
 			}
 		})
 	}
@@ -255,17 +321,17 @@ func TestActionsCredentialRejectsBadInput(t *testing.T) {
 		"empty with expiry": map[string]any{"token": "", "expiresAt": future},
 	} {
 		t.Run(name, func(t *testing.T) {
-			rt := &fakeRuntime{}
+			callers := actionsCredentialCallers(true)
 			sink := &logSink{}
-			h := newTestHandler(t, actionsCredentialCallers(true), rt)
+			h := newTestHandler(t, callers, &fakeRuntime{})
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, actionsCredentialRequest(t, sink, input))
 			answer := decodeActionsCredential(t, rec)
 			if rec.Code != http.StatusBadRequest || answer.Error == nil || answer.Error.Code != "invalid_input" {
 				t.Fatalf("status %d, answer %+v, want invalid_input", rec.Code, answer)
 			}
-			if rt.puts != 0 || rt.deletes != 0 {
-				t.Fatalf("bad input reached the runtime: %d puts, %d deletes", rt.puts, rt.deletes)
+			if n := secretWrites(callers); n != 0 {
+				t.Fatalf("bad input wrote %d Secrets", n)
 			}
 			assertNotLeaked(t, rec, sink, testActionsToken)
 		})
@@ -274,31 +340,34 @@ func TestActionsCredentialRejectsBadInput(t *testing.T) {
 
 // The request is bounded before it is read whole.
 func TestActionsCredentialBoundsTheRequest(t *testing.T) {
-	rt := &fakeRuntime{}
-	h := newTestHandler(t, actionsCredentialCallers(true), rt)
+	callers := actionsCredentialCallers(true)
+	h := newTestHandler(t, callers, &fakeRuntime{})
 	body := `{"input":{"token":"` + strings.Repeat("a", actionsCredentialMaxInputBytes) + `","expiresAt":"2099-01-01T00:00:00Z"}}`
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, stamped(http.MethodPost, verbURL(infrav1alpha1.ActionsCredentialVerb), testUser, strings.NewReader(body)))
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want 413", rec.Code)
 	}
-	if rt.puts != 0 {
-		t.Fatal("an oversized request reached the runtime")
+	if secretWrites(callers) != 0 {
+		t.Fatal("an oversized request was written")
 	}
 }
 
 // A failed write says so, retryably, and neither its answer nor the log
-// quotes what the runtime said, which could hold what was sent.
+// quotes what the API server said, which could hold what was sent.
 func TestActionsCredentialWriteFailureLeaksNothing(t *testing.T) {
 	for name, err := range map[string]error{
-		"other":             errors.New("the runtime said " + testActionsToken),
-		"no namespace yet":  apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, testActionsToken),
+		"other":             errors.New("the server said " + testActionsToken),
+		"forbidden":         apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, testActionsToken, errors.New(testActionsToken)),
 		"invalid by server": apierrors.NewBadRequest("data[token]: " + testActionsToken),
 	} {
 		t.Run(name, func(t *testing.T) {
-			rt := &fakeRuntime{putErr: err}
+			callers := actionsCredentialCallers(true)
+			callers.client.(*dynamicfake.FakeDynamicClient).PrependReactor("create", "secrets", func(clienttesting.Action) (bool, runtime.Object, error) {
+				return true, nil, err
+			})
 			sink := &logSink{}
-			h := newTestHandler(t, actionsCredentialCallers(true), rt)
+			h := newTestHandler(t, callers, &fakeRuntime{})
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, actionsCredentialRequest(t, sink, map[string]any{"token": testActionsToken, "expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}))
 			answer := decodeActionsCredential(t, rec)
@@ -315,12 +384,12 @@ func TestActionsCredentialWriteFailureLeaksNothing(t *testing.T) {
 
 // A component address is not an actions-credential address.
 func TestActionsCredentialRefusesComponent(t *testing.T) {
-	rt := &fakeRuntime{}
-	h := newTestHandler(t, actionsCredentialCallers(true), rt)
+	callers := actionsCredentialCallers(true)
+	h := newTestHandler(t, callers, &fakeRuntime{})
 	r := stamped(http.MethodPost, componentURL(testWorkspace, testNamespace, "web", infrav1alpha1.ActionsCredentialVerb), testUser, strings.NewReader(`{"input":{}}`))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, r)
-	if rec.Code != http.StatusBadRequest || rt.deletes != 0 {
-		t.Fatalf("status = %d (deletes %d), want 400", rec.Code, rt.deletes)
+	if rec.Code != http.StatusBadRequest || secretWrites(callers) != 0 {
+		t.Fatalf("status = %d (writes %d), want 400", rec.Code, secretWrites(callers))
 	}
 }

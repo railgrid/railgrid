@@ -26,6 +26,13 @@ limitations under the License.
 // state that travels through the service is signed with the add-on's
 // inbound key and expires in 15 minutes: it is the only credential the
 // callback has.
+//
+// The callback persists the grant, in the Secret, and nothing else: a Secret
+// it creates is owned by the Channel, one that was there is not, and either
+// way GrantAnnotation records which token the add-on was granted. The
+// Channel reconciler owns the grant from there: it refreshes the token
+// before it expires (Flow.Refresh) and revokes it when the Channel is
+// deleted (Flow.Revoke).
 package oauth
 
 import (
@@ -48,9 +55,12 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/agents/internal/redact"
 )
 
 // CallbackPath is where the service sends the person back, on the public
@@ -68,6 +78,14 @@ const (
 	SecretKeyExpiry       = "expiry"
 )
 
+// GrantAnnotation marks a Secret holding a token the add-on was granted:
+// its value is TokenDigest of that token, so a token a person pasted over it
+// later is never revoked.
+const GrantAnnotation = "agents.ai.railgrid.ai/oauth-grant"
+
+// RefreshLead is how long before a token expires it is refreshed.
+const RefreshLead = 10 * time.Minute
+
 // Keys of the Channel's spec.config that tune the flow.
 const (
 	// ConfigScopes is the comma-separated scopes to ask for; default
@@ -77,6 +95,7 @@ const (
 	// endpoints.
 	ConfigAuthorizeURL = "oauthAuthorizeURL"
 	ConfigTokenURL     = "oauthTokenURL"
+	ConfigRevokeURL    = "oauthRevokeURL"
 )
 
 // DefaultSlackScopes are what a Slack bot needs to answer where it is
@@ -87,6 +106,8 @@ const DefaultSlackScopes = "chat:write,channels:history,groups:history,im:histor
 type preset struct {
 	AuthorizeURL string
 	TokenURL     string
+	// RevokeURL takes a token and revokes it; empty revokes nothing.
+	RevokeURL string
 	// ScopeSep joins scopes (Slack's is a comma).
 	ScopeSep string
 }
@@ -95,6 +116,7 @@ var presets = map[string]preset{
 	agentsv1alpha1.ChannelSlack: {
 		AuthorizeURL: "https://slack.com/oauth/v2/authorize",
 		TokenURL:     "https://slack.com/api/oauth.v2.access",
+		RevokeURL:    "https://slack.com/api/auth.revoke",
 		ScopeSep:     ",",
 	},
 }
@@ -199,6 +221,9 @@ func endpoints(ch *agentsv1alpha1.Channel) (preset, error) {
 	}
 	if v := strings.TrimSpace(ch.Spec.Config[ConfigTokenURL]); v != "" {
 		p.TokenURL = v
+	}
+	if v := strings.TrimSpace(ch.Spec.Config[ConfigRevokeURL]); v != "" {
+		p.RevokeURL = v
 	}
 	return p, nil
 }
@@ -305,6 +330,14 @@ func (f *Flow) Callback(ctx context.Context, workspace Workspace, rawState, code
 	if err != nil {
 		return "", fmt.Errorf("the token exchange failed: %w", err)
 	}
+	if err := writeGrant(ctx, c, &ch, f.grant(tok)); err != nil {
+		return "", fmt.Errorf("storing the token: %w", err)
+	}
+	return ch.Name, nil
+}
+
+// grant is the Secret keys a token endpoint's answer sets.
+func (f *Flow) grant(tok token) map[string]string {
 	updates := map[string]string{agentsv1alpha1.SecretKeyToken: tok.AccessToken}
 	if tok.RefreshToken != "" {
 		updates[SecretKeyRefreshToken] = tok.RefreshToken
@@ -312,10 +345,124 @@ func (f *Flow) Callback(ctx context.Context, workspace Workspace, rawState, code
 	if tok.ExpiresIn > 0 {
 		updates[SecretKeyExpiry] = f.now().Add(time.Duration(tok.ExpiresIn) * time.Second).UTC().Format(time.RFC3339)
 	}
-	if err := writeSecret(ctx, c, ch.Spec.SecretRef.Name, updates); err != nil {
-		return "", fmt.Errorf("storing the token: %w", err)
+	return updates
+}
+
+// Refresh exchanges the Channel's refresh token for a new access token when
+// the one it has expires within RefreshLead, and writes it into the Secret.
+// It returns when to call it again: zero for a grant that does not expire
+// (or is not there), else RefreshLead before the expiry it now has. What
+// the Channel reconciler requeues on.
+func (f *Flow) Refresh(ctx context.Context, c client.Client, ch *agentsv1alpha1.Channel) (time.Time, error) {
+	if ch.Spec.SecretRef == nil || ch.Spec.SecretRef.Name == "" {
+		return time.Time{}, nil
 	}
-	return ch.Name, nil
+	var secret corev1.Secret
+	err := c.Get(ctx, types.NamespacedName{Namespace: agentsv1alpha1.SecretNamespace, Name: ch.Spec.SecretRef.Name}, &secret)
+	if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	refresh := strings.TrimSpace(string(secret.Data[SecretKeyRefreshToken]))
+	expiry, err := time.Parse(time.RFC3339, strings.TrimSpace(string(secret.Data[SecretKeyExpiry])))
+	if refresh == "" || err != nil {
+		return time.Time{}, nil
+	}
+	if due := expiry.Add(-RefreshLead); f.now().Before(due) {
+		return due, nil
+	}
+	p, err := endpoints(ch)
+	if err != nil {
+		return time.Time{}, err
+	}
+	app, err := f.app(ctx, c, ch)
+	if err != nil {
+		return time.Time{}, err
+	}
+	tok, err := f.exchange(ctx, p.TokenURL, url.Values{
+		"grant_type":    {"refresh_token"},
+		"client_id":     {app.ClientID},
+		"client_secret": {app.ClientSecret},
+		"refresh_token": {refresh},
+	})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("refreshing the channel's token: %w", err)
+	}
+	updates := f.grant(tok)
+	if err := writeGrant(ctx, c, ch, updates); err != nil {
+		return time.Time{}, fmt.Errorf("storing the refreshed token: %w", err)
+	}
+	next, err := time.Parse(time.RFC3339, updates[SecretKeyExpiry])
+	if err != nil {
+		return time.Time{}, nil // the new token does not expire
+	}
+	return next.Add(-RefreshLead), nil
+}
+
+// Revoke revokes the token the add-on was granted for the Channel, if its
+// Secret still holds it (GrantAnnotation): what the Channel's finalizer
+// calls. A Secret that is gone, a token a person pasted, or one the service
+// says is already invalid is nothing to revoke.
+func (f *Flow) Revoke(ctx context.Context, c client.Reader, ch *agentsv1alpha1.Channel) error {
+	if ch.Spec.SecretRef == nil || ch.Spec.SecretRef.Name == "" {
+		return nil
+	}
+	var secret corev1.Secret
+	err := c.Get(ctx, types.NamespacedName{Namespace: agentsv1alpha1.SecretNamespace, Name: ch.Spec.SecretRef.Name}, &secret)
+	if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	tok := strings.TrimSpace(string(secret.Data[agentsv1alpha1.SecretKeyToken]))
+	if tok == "" || secret.Annotations[GrantAnnotation] != TokenDigest(tok) {
+		return nil
+	}
+	p, err := endpoints(ch)
+	if err != nil || p.RevokeURL == "" {
+		return nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.RevokeURL, strings.NewReader(url.Values{"token": {tok}}.Encode()))
+	if err != nil {
+		return redact.Transport(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := f.client().Do(req)
+	if err != nil {
+		return fmt.Errorf("revoking the channel's token: %w", redact.Transport(err))
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	var out struct {
+		OK    *bool  `json:"ok"`
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(raw, &out)
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized, out.Error == "invalid_auth", out.Error == "token_revoked", out.Error == "account_inactive", out.Error == "not_authed":
+		return nil // nothing left to revoke
+	case resp.StatusCode/100 != 2 || (out.OK != nil && !*out.OK):
+		return fmt.Errorf("revoking the channel's token: HTTP %d %s", resp.StatusCode, out.Error)
+	}
+	return nil
+}
+
+// TokenDigest is how GrantAnnotation names a token: a digest, never the
+// token.
+func TokenDigest(tok string) string {
+	sum := sha256.Sum256([]byte("oauth-grant/" + tok))
+	return hex.EncodeToString(sum[:])[:32]
+}
+
+func (f *Flow) client() *http.Client {
+	if f.HTTPClient != nil {
+		return f.HTTPClient
+	}
+	return &http.Client{Timeout: 20 * time.Second}
 }
 
 // token is a token endpoint's answer.
@@ -332,17 +479,13 @@ type token struct {
 func (f *Flow) exchange(ctx context.Context, tokenURL string, form url.Values) (token, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return token{}, err
+		return token{}, redact.Transport(err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	hc := f.HTTPClient
-	if hc == nil {
-		hc = &http.Client{Timeout: 20 * time.Second}
-	}
-	resp, err := hc.Do(req)
+	resp, err := f.client().Do(req)
 	if err != nil {
-		return token{}, err
+		return token{}, redact.Transport(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
@@ -361,34 +504,54 @@ func (f *Flow) exchange(ctx context.Context, tokenURL string, form url.Values) (
 	return tok, nil
 }
 
-// writeSecret merges keys into the Secret, creating it labelled for the
-// add-on to read when it is not there.
-func writeSecret(ctx context.Context, c client.Client, name string, updates map[string]string) error {
-	var secret corev1.Secret
-	err := c.Get(ctx, types.NamespacedName{Namespace: agentsv1alpha1.SecretNamespace, Name: name}, &secret)
-	if apierrors.IsNotFound(err) {
-		secret = corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: name, Namespace: agentsv1alpha1.SecretNamespace,
-				// The label keeps it inside the export's claim on Secrets.
-				Labels: map[string]string{agentsv1alpha1.OwnerLabel: agentsv1alpha1.SecretOwner},
-			},
-			Type: corev1.SecretTypeOpaque,
-			Data: map[string][]byte{},
+// writeGrant merges a grant's keys into the Channel's Secret, conflicts
+// retried, and marks which token was granted (GrantAnnotation). A Secret it
+// creates is labelled for the add-on to read and owned by the Channel, so it
+// goes with it; one that was there stays the person's.
+func writeGrant(ctx context.Context, c client.Client, ch *agentsv1alpha1.Channel, updates map[string]string) error {
+	name := ch.Spec.SecretRef.Name
+	digest := TokenDigest(updates[agentsv1alpha1.SecretKeyToken])
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var secret corev1.Secret
+		err := c.Get(ctx, types.NamespacedName{Namespace: agentsv1alpha1.SecretNamespace, Name: name}, &secret)
+		if apierrors.IsNotFound(err) {
+			secret = corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: name, Namespace: agentsv1alpha1.SecretNamespace,
+					// The label keeps it inside the export's claim on Secrets.
+					Labels:      map[string]string{agentsv1alpha1.OwnerLabel: agentsv1alpha1.SecretOwner},
+					Annotations: map[string]string{GrantAnnotation: digest},
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: agentsv1alpha1.SchemeGroupVersion.String(), Kind: "Channel",
+						Name: ch.Name, UID: ch.UID, BlockOwnerDeletion: ptr.To(false),
+					}},
+				},
+				Type: corev1.SecretTypeOpaque,
+				Data: map[string][]byte{},
+			}
+			for k, v := range updates {
+				secret.Data[k] = []byte(v)
+			}
+			err := c.Create(ctx, &secret)
+			if apierrors.IsAlreadyExists(err) {
+				// Created meanwhile: merged into on the next try.
+				return apierrors.NewConflict(corev1.Resource("secrets"), name, err)
+			}
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		if secret.Data == nil {
+			secret.Data = map[string][]byte{}
 		}
 		for k, v := range updates {
 			secret.Data[k] = []byte(v)
 		}
-		return c.Create(ctx, &secret)
-	}
-	if err != nil {
-		return err
-	}
-	if secret.Data == nil {
-		secret.Data = map[string][]byte{}
-	}
-	for k, v := range updates {
-		secret.Data[k] = []byte(v)
-	}
-	return c.Update(ctx, &secret)
+		if secret.Annotations == nil {
+			secret.Annotations = map[string]string{}
+		}
+		secret.Annotations[GrantAnnotation] = digest
+		return c.Update(ctx, &secret)
+	})
 }

@@ -40,6 +40,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
@@ -47,6 +49,7 @@ import (
 	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/backend"
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/huborigin"
+	runtimekro "github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/kro"
 )
 
 // Name is the backend identifier operators put in Template.spec.backend.
@@ -400,15 +403,94 @@ func validateUniversalDevImages(tokens map[string]string) error {
 	return nil
 }
 
-// TeardownTemplate removes the Template's RGD from the runtime cluster. kro
-// then garbage-collects the generated CRD + stops the dynamic watch. 404 is
-// success (already gone). Idempotent.
+// TeardownTemplate removes the Template's RGD from the runtime cluster, once
+// no runtime CR of the Template is left.
+//
+// kro, on an RGD's deletion, stops the instance controller it ran for the
+// RGD's kind and deletes the generated CRD only when it runs with
+// --allow-crd-deletion (off by default, and railgrid does not set it). So the
+// runtime CRs outlive their RGD, nobody reconciles them any more, and
+// deleting one then hangs on kro's instance finalizer that no controller
+// removes — every Instance finalizer waiting on it would hang with it. (With
+// CRD deletion on, the CRD's deletion would cascade to every tenant's runtime
+// CR at once.) The RGD is therefore deleted only after the last runtime CR
+// went, which the instance controller does as each Instance is finalized;
+// until then this returns an error wrapping backend.ErrInstancesRemain.
+//
+// An RGD of the Template's name that this backend did not author is left
+// alone. 404 is success. Idempotent.
 func (b *Backend) TeardownTemplate(ctx context.Context, tmpl *infrav1alpha1.Template) error {
-	err := b.runtime.Resource(rgdGVR).Delete(ctx, tmpl.Name, metav1.DeleteOptions{})
+	if remaining, err := b.runtimeInstances(ctx, tmpl); err != nil {
+		return err
+	} else if remaining {
+		return fmt.Errorf("%w: runtime %s objects of template %q still exist on the runtime cluster", backend.ErrInstancesRemain, tmpl.Spec.InstanceCRD.Kind, tmpl.Name)
+	}
+	existing, err := b.runtime.Resource(rgdGVR).Get(ctx, tmpl.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("getting RGD %q: %w", tmpl.Name, err)
+	}
+	if !authoredRGD(existing, tmpl) {
+		klog.FromContext(ctx).WithName("backend.kro").Info("ResourceGraphDefinition was not authored for this template; leaving it", "rgd", tmpl.Name)
+		return nil
+	}
+	uid := existing.GetUID()
+	err = b.runtime.Resource(rgdGVR).Delete(ctx, tmpl.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("deleting RGD %q: %w", tmpl.Name, err)
 	}
 	return nil
+}
+
+// RuntimeInstanceSelector selects the runtime objects the instance controller
+// wrote for a template: its template label and the add-on's managed-by label.
+// The Template controller's deletion watch maps the same two labels, so what
+// holds a teardown is exactly what can release it.
+func RuntimeInstanceSelector(template string) labels.Selector {
+	return labels.SelectorFromSet(labels.Set{
+		runtimekro.LabelTemplate:  template,
+		runtimekro.LabelManagedBy: runtimekro.ManagedByValue,
+	})
+}
+
+// runtimeInstances reports whether any runtime CR of tmpl — any object of
+// its instance kind carrying RuntimeInstanceSelector's labels — exists on
+// the runtime cluster. A kind the runtime cluster
+// does not serve has none.
+func (b *Backend) runtimeInstances(ctx context.Context, tmpl *infrav1alpha1.Template) (bool, error) {
+	crd := tmpl.Spec.InstanceCRD
+	if crd.Resource == "" || crd.Version == "" {
+		return false, nil
+	}
+	gvr := schema.GroupVersionResource{Group: crd.Group, Version: crd.Version, Resource: crd.Resource}
+	list, err := b.runtime.Resource(gvr).List(ctx, metav1.ListOptions{
+		LabelSelector: RuntimeInstanceSelector(tmpl.Name).String(),
+		Limit:         1,
+	})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("listing runtime %s objects of template %q: %w", crd.Kind, tmpl.Name, err)
+	}
+	return len(list.Items) > 0, nil
+}
+
+// rgdManagedByLabel / rgdManagedByValue mark the RGDs this backend authors
+// (buildRGD); runtimekro.LabelTemplate names the Template.
+const (
+	rgdManagedByLabel = "app.kubernetes.io/managed-by"
+	rgdManagedByValue = "railgrid-infrastructure"
+)
+
+// authoredRGD reports whether rgd was authored by this backend for tmpl: it
+// carries the managed-by and template labels buildRGD stamps. Only such an
+// RGD is updated or deleted; a name match alone adopts nothing.
+func authoredRGD(rgd *unstructured.Unstructured, tmpl *infrav1alpha1.Template) bool {
+	labels := rgd.GetLabels()
+	return labels[rgdManagedByLabel] == rgdManagedByValue && labels[runtimekro.LabelTemplate] == tmpl.Name
 }
 
 // Run blocks until ctx is cancelled. Instance reconciliation is owned by the
@@ -429,7 +511,8 @@ func (b *Backend) Run(ctx context.Context, _ *rest.Config) error {
 //
 // Returns the live RGD as last seen (the existing object when nothing had to
 // change, else the server's response), so the caller can read kro's verdict
-// off its status; nil when the object was racing another creator.
+// off its status; nil when the object was racing another creator. An RGD of
+// that name this backend did not author is an error, never adopted.
 func (b *Backend) applyRGD(ctx context.Context, rgd *unstructured.Unstructured) (*unstructured.Unstructured, error) {
 	existing, err := b.runtime.Resource(rgdGVR).Get(ctx, rgd.GetName(), metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -444,6 +527,9 @@ func (b *Backend) applyRGD(ctx context.Context, rgd *unstructured.Unstructured) 
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get: %w", err)
+	}
+	if existing.GetLabels()[rgdManagedByLabel] != rgdManagedByValue || existing.GetLabels()[runtimekro.LabelTemplate] != rgd.GetLabels()[runtimekro.LabelTemplate] {
+		return nil, fmt.Errorf("a ResourceGraphDefinition named %q exists on the runtime cluster and was not authored for this template; it is not adopted", rgd.GetName())
 	}
 
 	existingSpec, _, _ := unstructured.NestedMap(existing.Object, "spec")

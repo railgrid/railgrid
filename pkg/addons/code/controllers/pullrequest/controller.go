@@ -12,7 +12,9 @@ You may obtain a copy at http://www.apache.org/licenses/LICENSE-2.0
 // snapshot commit the branch should be at. Each pass does the least that
 // closes the gap — advance the branch under an expected-head lease, open the
 // pull request once — and then reads the forge back into the status: head,
-// state, merge, and the review conversation. The forge has no watch, so an
+// state, merge, and the review conversation. Reviews and managed comments
+// callers ask for are intent in the spec too, settled first and on their own
+// (operations.go). The forge has no watch, so an
 // open pull request is re-read on a timer; a merged or closed one is read
 // once more and left alone.
 package pullrequest
@@ -25,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -77,10 +80,32 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	// status (at least lastObserved), and without this filter that write
 	// would re-enqueue the object at once: a hot loop against the forge
 	// that burns the whole rate budget, with the timer below never reached.
+	dependents := shared.Enqueue(shared.RepositoryDependents(&codev1alpha1.PullRequestList{}, pullRequestRefs))
 	return mcbuilder.ControllerManagedBy(mgr).
 		Named("code-pullrequests").
 		For(&codev1alpha1.PullRequest{}, mcbuilder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		// What a pull request depends on: a missing Repository, Connection or
+		// credential fails it until one of them changes, not until its own
+		// spec does.
+		Watches(&codev1alpha1.Repository{}, dependents, shared.DependencyPredicates).
+		Watches(&codev1alpha1.Connection{}, dependents, shared.DependencyPredicates).
+		Watches(&corev1.Secret{}, dependents, mcbuilder.WithPredicates(predicate.ResourceVersionChangedPredicate{})).
 		Complete(r)
+}
+
+func pullRequestRefs(list client.ObjectList) map[string]string {
+	out := map[string]string{}
+	for _, pr := range list.(*codev1alpha1.PullRequestList).Items {
+		// A merged or closed pull request is left alone; an open one only
+		// when it is failing or has reviews or comments to write.
+		if pr.Status.Phase == codev1alpha1.PullRequestPhaseMerged || pr.Status.Phase == codev1alpha1.PullRequestPhaseClosed {
+			continue
+		}
+		if pr.Status.Phase == codev1alpha1.PullRequestPhaseFailed || shared.Waiting(false, pr.Status.Conditions) || pendingOperations(&pr) {
+			out[pr.Name] = pr.Spec.RepositoryRef
+		}
+	}
+	return out
 }
 
 // observeInterval is how long to wait before re-reading pr from the forge.
@@ -104,7 +129,20 @@ type forge interface {
 	backend.SnapshotPublisher
 }
 
-func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ctrl.Result, error) {
+func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (result ctrl.Result, resultErr error) {
+	// The reviews and comments callers asked for are settled first, on their
+	// own (operations.go); their outcome joins the pass's at the end, so a
+	// failing review never stops the pull request from being observed.
+	var operationsWait time.Duration
+	var operationsErr error
+	defer func() {
+		if resultErr == nil && operationsErr != nil {
+			resultErr = operationsErr
+		}
+		if operationsWait > 0 && (result.RequeueAfter == 0 || operationsWait < result.RequeueAfter) {
+			result.RequeueAfter = operationsWait
+		}
+	}()
 	logger := klog.FromContext(ctx).WithValues("pullrequest", req.Name, "cluster", req.ClusterName)
 	c, err := shared.ClusterClient(ctx, r.Manager, req.ClusterName)
 	if err != nil {
@@ -126,20 +164,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	}
 	repo, err := shared.ResolveRepository(ctx, c, pr.Spec.RepositoryRef)
 	if err != nil {
-		return ctrl.Result{}, r.fail(ctx, c, &pr, err.Error())
+		return ctrl.Result{}, r.failResolve(ctx, c, &pr, err)
 	}
 	conn, err := shared.ResolveConnection(ctx, c, repo.Spec.ConnectionRef)
 	if err != nil {
-		return ctrl.Result{}, r.fail(ctx, c, &pr, err.Error())
+		return ctrl.Result{}, r.failResolve(ctx, c, &pr, err)
 	}
 	gitBackend, ok := r.Backends.Get(string(conn.Spec.Provider))
 	if !ok {
-		return ctrl.Result{}, r.fail(ctx, c, &pr, fmt.Sprintf("git provider %q is not registered", conn.Spec.Provider))
+		return ctrl.Result{}, r.failOperations(ctx, c, &pr, codev1alpha1.OperationUnsupported, fmt.Sprintf("git provider %q is not registered", conn.Spec.Provider))
 	}
 	host, ok := gitBackend.(forge)
 	if !ok {
-		return ctrl.Result{}, r.fail(ctx, c, &pr, fmt.Sprintf("git provider %q does not support pull requests", conn.Spec.Provider))
+		return ctrl.Result{}, r.failOperations(ctx, c, &pr, codev1alpha1.OperationUnsupported, fmt.Sprintf("git provider %q does not support pull requests", conn.Spec.Provider))
 	}
+	operationsWait, operationsErr = r.operations(ctx, c, &pr, gitBackend, host, conn, repo)
 	body := withoutLocalScreenshots(pr.Spec.Body)
 	digest := textDigest(&pr)
 	textChanged := pr.Status.PublishedTextDigest != digest

@@ -120,14 +120,20 @@ func TestThumbnailVerb(t *testing.T) {
 	}
 }
 
+// atCheckpoint is the project with its preview synced to revision.
+func atCheckpoint(revision int64) *appsv1alpha1.Project {
+	p := project()
+	p.Status.Workspace = &appsv1alpha1.ProjectWorkspaceStatus{LastPreviewCheckpoint: &appsv1alpha1.ProjectSourceChange{SourceRevision: revision}}
+	return p
+}
+
 // A view whose preview synced a later revision than the stored picture
-// reports it refreshing and has it taken, scaled down to the card.
-func TestViewSchedulesACapture(t *testing.T) {
+// reports it refreshing and asks for nothing; the reconciler's Refresh takes
+// it, scaled down to the card, once.
+func TestRefreshCapturesTheCheckpoint(t *testing.T) {
 	st := storememory.New()
 	var captured atomic.Int32
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	s := New(Options{Store: st, Context: ctx, Capture: func(_ context.Context, _ verbs.Call, p *appsv1alpha1.Project, revision uint64) ([]byte, error) {
+	s := New(Options{Store: st, Capture: func(_ context.Context, _ verbs.Call, p *appsv1alpha1.Project, revision uint64) ([]byte, error) {
 		captured.Add(1)
 		if p.Name != "shop" || revision != 3 {
 			t.Errorf("captured %s at %d", p.Name, revision)
@@ -143,16 +149,15 @@ func TestViewSchedulesACapture(t *testing.T) {
 	if view == nil || view.Available || !view.Refreshing {
 		t.Fatalf("view %+v, want refreshing", view)
 	}
-	var stored store.ProjectThumbnail
-	for deadline := time.Now().Add(10 * time.Second); ; {
-		var err error
-		if stored, err = st.GetProjectThumbnail(t.Context(), scopeOf(testCluster, project())); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("no thumbnail was stored")
-		}
-		time.Sleep(10 * time.Millisecond)
+	if n := captured.Load(); n != 0 {
+		t.Fatalf("a view took %d pictures", n)
+	}
+	if err := s.Refresh(t.Context(), c, atCheckpoint(3)); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := st.GetProjectThumbnail(t.Context(), scopeOf(testCluster, project()))
+	if err != nil {
+		t.Fatal(err)
 	}
 	config, err := png.DecodeConfig(bytes.NewReader(stored.Data))
 	if err != nil || config.Width != width || config.Height != height || stored.PreviewRevision != 3 || stored.Variant != Variant {
@@ -162,50 +167,31 @@ func TestViewSchedulesACapture(t *testing.T) {
 	if view == nil || !view.Available || view.Refreshing || view.PreviewRevision != 3 || view.Revision != stored.SHA256 {
 		t.Errorf("view %+v after the capture", view)
 	}
+	// A current picture is not taken again.
+	if err := s.Refresh(t.Context(), c, atCheckpoint(3)); err != nil {
+		t.Fatal(err)
+	}
 	if n := captured.Load(); n != 1 {
 		t.Errorf("%d captures, want one", n)
 	}
 }
 
-// A failed capture is not retried for its revision until the cooldown
-// passes, and the view keeps reporting it refreshing; a new revision is.
-func TestFailedCaptureCoolsDown(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	var captured atomic.Int32
-	s := New(Options{Store: storememory.New(), Context: ctx, Capture: func(context.Context, verbs.Call, *appsv1alpha1.Project, uint64) ([]byte, error) {
-		captured.Add(1)
+// A failed capture is an error for the reconciler to retry after its
+// cooldown; nothing is stored, and the view keeps reporting it refreshing.
+func TestRefreshReportsAFailedCapture(t *testing.T) {
+	st := storememory.New()
+	s := New(Options{Store: st, Capture: func(context.Context, verbs.Call, *appsv1alpha1.Project, uint64) ([]byte, error) {
 		return []byte("not an image"), nil
 	}})
 	c := call(verbs.Workspace{})
-	s.View(t.Context(), c, project(), &workspace.SourceChange{SourceRevision: 1})
-	key := keyOf(scopeOf(testCluster, project()))
-	for deadline := time.Now().Add(10 * time.Second); ; {
-		s.mu.Lock()
-		_, failed := s.failures[key]
-		s.mu.Unlock()
-		if failed {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the failure was not recorded")
-		}
-		time.Sleep(10 * time.Millisecond)
+	if err := s.Refresh(t.Context(), c, atCheckpoint(1)); err == nil {
+		t.Fatal("a capture that is not an image succeeded")
+	}
+	if _, err := st.GetProjectThumbnail(t.Context(), scopeOf(testCluster, project())); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("stored after a failure: %v", err)
 	}
 	if view := s.View(t.Context(), c, project(), &workspace.SourceChange{SourceRevision: 1}); view == nil || !view.Refreshing {
-		t.Errorf("view %+v while cooling down", view)
-	}
-	s.mu.Lock()
-	pending := s.captures[key]
-	s.mu.Unlock()
-	if pending != nil || captured.Load() != 1 {
-		t.Errorf("retried during the cooldown: pending %+v, %d captures", pending, captured.Load())
-	}
-	s.View(t.Context(), c, project(), &workspace.SourceChange{SourceRevision: 2})
-	for deadline := time.Now().Add(10 * time.Second); captured.Load() < 2; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("a new revision was not captured")
-		}
+		t.Errorf("view %+v after a failure", view)
 	}
 }
 

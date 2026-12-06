@@ -108,12 +108,6 @@ func New(ctx context.Context, opts Options, users tenancyclient.TenantsV1alpha1I
 	return vw, nil
 }
 
-// ScrubStaticTokenUsers removes token text that older versions wrote into
-// static-token Users.
-func (vw *VirtualWorkspace) ScrubStaticTokenUsers(ctx context.Context) error {
-	return vw.tokenLogin.ScrubStaticTokenUsers(ctx)
-}
-
 func (vw *VirtualWorkspace) tokenLoginEnabled() bool {
 	return len(vw.opts.StaticTokens) > 0 && !vw.opts.DisableTokenLogin
 }

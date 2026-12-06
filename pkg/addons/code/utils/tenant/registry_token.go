@@ -87,7 +87,7 @@ func RegistryFor(conn *api.Connection) (string, error) {
 // resolved token is returned as-is with Scoped=false — the point of the action
 // is still met, because the credential never leaves this provider's control
 // path and the consumer never reads the Connection's Secret.
-func (r CredentialResolver) MintRegistryToken(ctx context.Context, conn *api.Connection, login, secretKey string, data map[string][]byte, store SecretStore) (RegistryToken, error) {
+func (r CredentialResolver) MintRegistryToken(ctx context.Context, conn *api.Connection, login string, data map[string][]byte) (RegistryToken, error) {
 	registry, err := RegistryFor(conn)
 	if err != nil {
 		return RegistryToken{}, err
@@ -110,7 +110,7 @@ func (r CredentialResolver) MintRegistryToken(ctx context.Context, conn *api.Con
 		return RegistryToken{Registry: registry, Username: username, Token: token, ExpiresAt: expiresAt, Scoped: true}, nil
 	}
 
-	credential, err := r.ResolveStored(ctx, conn, secretKey, data, store)
+	credential, err := r.Resolve(ctx, conn, data)
 	if err != nil {
 		return RegistryToken{}, err
 	}

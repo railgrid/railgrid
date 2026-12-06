@@ -42,19 +42,18 @@ import (
 )
 
 // A WorkspaceSeed (apis/management) is what every team workspace gets without
-// anyone binding it. The hub applies the accepted seeds wherever it already
-// brings a workspace up to date: when the workspace is created
-// (EnsureChildWorkspace), when it binds or unbinds an add-on and whenever its
-// roles are synced (syncWorkspaceAdminRole), which is also what the seed
-// watch of pkg/hub/controllers/workspaceseeds calls for every workspace when
-// a seed changes. There is no watch on the workspaces themselves: no binding
-// is common to them all.
+// anyone binding it. The hub applies the accepted seeds when it reconciles a
+// workspace (ReconcileWorkspace, run by pkg/hub/controllers/addonroles on
+// every change to the workspace's APIBindings and to any seed), and on the
+// way prunes what a seed no longer declares: a binding or object taken out
+// of its spec, and everything of a seed that is being deleted.
+// What a seed created carries WorkspaceSeedLabel, which is how it is found
+// again; the resources its objects are of are recorded on the seed
+// (status.resources) before any is applied, which is where they are looked
+// for. A seed being deleted is held by its finalizer until PruneWorkspaceSeed
+// has run in every workspace (pkg/hub/controllers/management).
 
 var workspaceSeedGVR = managementv1alpha1.SchemeGroupVersion.WithResource("workspaceseeds")
-
-// seedBoundWait is how long applying a seed waits for a binding it just
-// created: kcp binds within a second, and the seed's objects need the API.
-const seedBoundWait = 5 * time.Second
 
 // seedBindingName is the name of the APIBinding a seed binding becomes.
 func seedBindingName(name string) string { return managementv1alpha1.SeedBindingPrefix + name }
@@ -81,45 +80,258 @@ func (b *Bootstrapper) ListWorkspaceSeeds(ctx context.Context) ([]managementv1al
 	return out, nil
 }
 
-// acceptedSeeds are the seeds the hub applies: the valid ones that are not
-// being deleted.
-func (b *Bootstrapper) acceptedSeeds(ctx context.Context) ([]managementv1alpha1.WorkspaceSeed, error) {
-	all, err := b.ListWorkspaceSeeds(ctx)
+// getWorkspaceSeed reads one WorkspaceSeed as it is now.
+func (b *Bootstrapper) getWorkspaceSeed(ctx context.Context, name string) (*managementv1alpha1.WorkspaceSeed, error) {
+	client, err := dynamic.NewForConfig(b.ManagementConfig())
+	if err != nil {
+		return nil, fmt.Errorf("creating management client: %w", err)
+	}
+	object, err := client.Resource(workspaceSeedGVR).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return nil, err
 	}
-	out := all[:0]
-	for i := range all {
-		if all[i].DeletionTimestamp == nil && workspaceseeds.Validate(&all[i].Spec) == nil {
-			out = append(out, all[i])
-		}
+	var seed managementv1alpha1.WorkspaceSeed
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, &seed); err != nil {
+		return nil, fmt.Errorf("decoding WorkspaceSeed %s: %w", name, err)
 	}
-	return out, nil
+	return &seed, nil
 }
 
-// seedWorkspace brings the team workspace wsUUID of organization orgUUID to
-// what seeds declare: their APIBindings, with the listed permission claims
-// accepted and the tenant-access annotation set, and, once those are Bound,
-// their objects. It writes with the hub's own credential and is idempotent.
-//
-// A binding this call created is waited for briefly. What is still missing
-// after that (a binding kcp has not bound, the objects it holds back) is in
-// the returned error, as is every failure; the caller comes back.
-func (b *Bootstrapper) seedWorkspace(ctx context.Context, orgUUID, wsUUID string, seeds []managementv1alpha1.WorkspaceSeed) error {
-	if len(seeds) == 0 || IsAddonWorkspace(wsUUID) {
-		return nil
-	}
-	client, err := dynamic.NewForConfig(b.ChildWorkspaceConfig(orgUUID, wsUUID))
-	if err != nil {
-		return fmt.Errorf("creating workspace client: %w", err)
-	}
-	var errs []error
+// seedReady reports whether seed may be applied on its own terms: it is not
+// being deleted, its spec is valid, and the seed controller has recorded the
+// resources of this generation's objects (status.resources), which is what
+// makes everything it applies findable again.
+func seedReady(seed *managementv1alpha1.WorkspaceSeed) bool {
+	return seed.DeletionTimestamp == nil &&
+		seed.Status.ObservedGeneration == seed.Generation &&
+		workspaceseeds.Validate(&seed.Spec) == nil
+}
+
+// applyingSeeds names the seeds the hub applies, and prunes what their specs
+// no longer declare: the ready ones, oldest first, each unless it declares a
+// binding or an object an older applying seed already does
+// (workspaceseeds.Conflict). The management API refuses such a seed when it
+// is written; this holds when one gets in another way.
+func applyingSeeds(seeds []managementv1alpha1.WorkspaceSeed) map[string]bool {
+	ordered := make([]*managementv1alpha1.WorkspaceSeed, 0, len(seeds))
 	for i := range seeds {
-		if err := seedWorkspaceWith(ctx, client, &seeds[i], seedBoundWait); err != nil {
+		if seedReady(&seeds[i]) {
+			ordered = append(ordered, &seeds[i])
+		}
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		a, b := ordered[i], ordered[j]
+		if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
+			return a.CreationTimestamp.Before(&b.CreationTimestamp)
+		}
+		return a.Name < b.Name
+	})
+	out := map[string]bool{}
+	taken := map[string]*managementv1alpha1.WorkspaceSeedSpec{}
+	for _, seed := range ordered {
+		if workspaceseeds.Conflict(&seed.Spec, taken) != nil {
+			continue
+		}
+		out[seed.Name] = true
+		taken[seed.Name] = &seed.Spec
+	}
+	return out
+}
+
+// SeedResources is the resources the seed's objects are of, now and before:
+// recorded, the ones of spec, and sorted. An object that does not decode
+// names none; the seed is invalid then and applies nothing.
+func SeedResources(recorded []managementv1alpha1.SeedResource, spec *managementv1alpha1.WorkspaceSeedSpec) []managementv1alpha1.SeedResource {
+	seen := map[managementv1alpha1.SeedResource]bool{}
+	out := make([]managementv1alpha1.SeedResource, 0, len(recorded)+len(spec.Objects))
+	add := func(r managementv1alpha1.SeedResource) {
+		if !seen[r] {
+			seen[r] = true
+			out = append(out, r)
+		}
+	}
+	for _, r := range recorded {
+		add(r)
+	}
+	for i := range spec.Objects {
+		if _, gvr, err := seedObject(&spec.Objects[i]); err == nil {
+			add(managementv1alpha1.SeedResource{Group: gvr.Group, Version: gvr.Version, Resource: gvr.Resource})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Group != b.Group {
+			return a.Group < b.Group
+		}
+		if a.Resource != b.Resource {
+			return a.Resource < b.Resource
+		}
+		return a.Version < b.Version
+	})
+	return out
+}
+
+// seedLookup reads one seed as it is now, NotFound when it is gone.
+type seedLookup func(ctx context.Context, name string) (*managementv1alpha1.WorkspaceSeed, error)
+
+// syncWorkspaceSeeds brings the team workspace client targets to seeds, all
+// of them as listed: what no applying seed declares is pruned first, then
+// the applying seeds are applied, without waiting for a binding kcp has not
+// bound yet (the binding's own change brings the workspace back). What is
+// still missing is in the returned error, as is every failure.
+//
+// Each seed is read again just before it is applied (current), and skipped
+// unless it still applies at the generation listed: a seed deleted since the
+// list is not applied after its finalizer's pass has been through this
+// workspace. What remains is the moment between that read and the apply.
+func syncWorkspaceSeeds(ctx context.Context, client dynamic.Interface, seeds []managementv1alpha1.WorkspaceSeed, current seedLookup) error {
+	errs := []error{pruneWorkspaceSeeds(ctx, client, seeds)}
+	applying := applyingSeeds(seeds)
+	for i := range seeds {
+		if !applying[seeds[i].Name] {
+			continue
+		}
+		now, err := current(ctx, seeds[i].Name)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("seed %s: %w", seeds[i].Name, err))
+			continue
+		}
+		if !seedReady(now) || now.Generation != seeds[i].Generation {
+			// Changed or going since the list: its own event comes back.
+			continue
+		}
+		if err := seedWorkspaceWith(ctx, client, &seeds[i], 0); err != nil {
 			errs = append(errs, fmt.Errorf("seed %s: %w", seeds[i].Name, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// pruneWorkspaceSeeds removes from the workspace client targets what the
+// seeds no longer declare: every object and binding of a seed that is being
+// deleted, and what an applying seed took out of its spec, unless another
+// seed that applies or is held declares it. A seed that is held (invalid, in
+// conflict, or not recorded for its generation yet) removes nothing: a
+// mistake in a spec deletes no tenant data.
+//
+// A binding whose seed is not in the list at all is left: every seed carries
+// a finalizer that prunes it before it goes, so absence says more about the
+// list (a management workspace restored empty, say) than about the seed.
+func pruneWorkspaceSeeds(ctx context.Context, client dynamic.Interface, seeds []managementv1alpha1.WorkspaceSeed) error {
+	applying := applyingSeeds(seeds)
+	// What a seed that is not going declares is kept, whoever's label it
+	// carries.
+	keepBindings := map[string]bool{}
+	keepObjects := map[workspaceseeds.ObjectKey]bool{}
+	byName := make(map[string]*managementv1alpha1.WorkspaceSeed, len(seeds))
+	for i := range seeds {
+		seed := &seeds[i]
+		byName[seed.Name] = seed
+		if seed.DeletionTimestamp != nil {
+			continue
+		}
+		bindings, objects := workspaceseeds.Declared(&seed.Spec)
+		for name := range bindings {
+			keepBindings[seedBindingName(name)] = true
+		}
+		for key := range objects {
+			keepObjects[key] = true
+		}
+	}
+	var errs []error
+	for i := range seeds {
+		seed := &seeds[i]
+		if seed.DeletionTimestamp != nil || applying[seed.Name] {
+			errs = append(errs, pruneSeedObjects(ctx, client, seed, keepObjects))
+		}
+	}
+	bindings, err := client.Resource(apiBindingGVR).List(ctx, metav1.ListOptions{LabelSelector: managementv1alpha1.WorkspaceSeedLabel})
+	if err != nil {
+		return errors.Join(append(errs, fmt.Errorf("listing seeded bindings: %w", err))...)
+	}
+	for i := range bindings.Items {
+		binding := &bindings.Items[i]
+		seed, ok := byName[binding.GetLabels()[managementv1alpha1.WorkspaceSeedLabel]]
+		if !ok || binding.GetDeletionTimestamp() != nil || keepBindings[binding.GetName()] {
+			continue
+		}
+		if seed.DeletionTimestamp != nil || applying[seed.Name] {
+			errs = append(errs, deleteSeeded(ctx, client.Resource(apiBindingGVR), binding))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// pruneSeed removes everything seed created from the workspace client
+// targets: its objects, then its bindings.
+func pruneSeed(ctx context.Context, client dynamic.Interface, seed *managementv1alpha1.WorkspaceSeed) error {
+	if err := pruneSeedObjects(ctx, client, seed, nil); err != nil {
+		return err
+	}
+	bindings, err := client.Resource(apiBindingGVR).List(ctx, metav1.ListOptions{
+		LabelSelector: managementv1alpha1.WorkspaceSeedLabel + "=" + seed.Name,
+	})
+	if err != nil {
+		return fmt.Errorf("listing the bindings of seed %s: %w", seed.Name, err)
+	}
+	var errs []error
+	for i := range bindings.Items {
+		if bindings.Items[i].GetDeletionTimestamp() == nil {
+			errs = append(errs, deleteSeeded(ctx, client.Resource(apiBindingGVR), &bindings.Items[i]))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// pruneSeedObjects deletes the objects labelled with seed, of the resources
+// it recorded, that keep does not name; all of them when keep is nil. Keys
+// carry no version: an object written in another version of its kind is the
+// same object. A resource the workspace does not serve (the binding that
+// served it is gone) holds nothing to delete.
+func pruneSeedObjects(ctx context.Context, client dynamic.Interface, seed *managementv1alpha1.WorkspaceSeed, keep map[workspaceseeds.ObjectKey]bool) error {
+	var errs []error
+	for _, r := range seed.Status.Resources {
+		gvr := schema.GroupVersionResource{Group: r.Group, Version: r.Version, Resource: r.Resource}
+		list, err := client.Resource(gvr).List(ctx, metav1.ListOptions{
+			LabelSelector: managementv1alpha1.WorkspaceSeedLabel + "=" + seed.Name,
+		})
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("listing the %s of seed %s: %w", gvr.Resource, seed.Name, err))
+			continue
+		}
+		for i := range list.Items {
+			item := &list.Items[i]
+			key := workspaceseeds.ObjectKey{Group: gvr.Group, Resource: gvr.Resource, Namespace: item.GetNamespace(), Name: item.GetName()}
+			if keep[key] || item.GetDeletionTimestamp() != nil {
+				continue
+			}
+			var resource dynamic.ResourceInterface = client.Resource(gvr)
+			if item.GetNamespace() != "" {
+				resource = client.Resource(gvr).Namespace(item.GetNamespace())
+			}
+			errs = append(errs, deleteSeeded(ctx, resource, item))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// deleteSeeded deletes what a seed created, the very object that was listed.
+func deleteSeeded(ctx context.Context, resource dynamic.ResourceInterface, object *unstructured.Unstructured) error {
+	uid := object.GetUID()
+	options := metav1.DeleteOptions{}
+	if uid != "" {
+		options.Preconditions = &metav1.Preconditions{UID: &uid}
+	}
+	if err := resource.Delete(ctx, object.GetName(), options); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		return fmt.Errorf("deleting %s %s: %w", object.GetKind(), object.GetName(), err)
+	}
+	return nil
 }
 
 func seedWorkspaceWith(ctx context.Context, client dynamic.Interface, seed *managementv1alpha1.WorkspaceSeed, boundWait time.Duration) error {
@@ -215,6 +427,13 @@ func reconcileWorkspaceSeed(ctx context.Context, client dynamic.Interface, seedN
 			errs = append(errs, fmt.Errorf("object %d: %w", i, err))
 			continue
 		}
+		labels := obj.GetLabels()
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		// What finds the object again, to remove it with the seed.
+		labels[managementv1alpha1.WorkspaceSeedLabel] = seedName
+		obj.SetLabels(labels)
 		label := fmt.Sprintf("%s %s", gvr.Resource, obj.GetName())
 		if !ownBound {
 			result.waiting = append(result.waiting, label+" waits for the seed's bindings")

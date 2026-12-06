@@ -49,7 +49,7 @@ const (
 )
 
 const (
-	// These are provider ceilings. A TemplateDataPlaneExec may lower each
+	// These are provider ceilings. A TemplateVerbsExec may lower each
 	// value, but can never raise it.
 	ExecDefaultTimeoutSeconds = 120
 	ExecMaxTimeoutSeconds     = 120
@@ -116,7 +116,7 @@ type ExecCall struct {
 	Name       string
 	Component  string
 	Instance   *unstructured.Unstructured
-	Capability *infrav1alpha1.TemplateDataPlaneExec
+	Capability *infrav1alpha1.TemplateVerbsExec
 	// WorkingDir is the absolute working directory from the matching
 	// development component (defaulting to /workspace).
 	WorkingDir string
@@ -162,7 +162,7 @@ type execLimits struct {
 	outputBytes    int
 }
 
-func limitsForCapability(capability *infrav1alpha1.TemplateDataPlaneExec) (execLimits, error) {
+func limitsForCapability(capability *infrav1alpha1.TemplateVerbsExec) (execLimits, error) {
 	limits := execLimits{
 		timeoutSeconds: ExecDefaultTimeoutSeconds,
 		outputBytes:    ExecDefaultOutputBytes,
@@ -185,7 +185,7 @@ func limitsForCapability(capability *infrav1alpha1.TemplateDataPlaneExec) (execL
 	return limits, nil
 }
 
-func decodeExecRequest(w http.ResponseWriter, r *http.Request, capability *infrav1alpha1.TemplateDataPlaneExec) (ExecRequest, string, error) {
+func decodeExecRequest(w http.ResponseWriter, r *http.Request, capability *infrav1alpha1.TemplateVerbsExec) (ExecRequest, string, error) {
 	limits, err := limitsForCapability(capability)
 	if err != nil {
 		return ExecRequest{}, "", err

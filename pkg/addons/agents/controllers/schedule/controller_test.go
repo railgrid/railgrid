@@ -18,6 +18,7 @@ package schedule
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
 
@@ -154,5 +156,87 @@ func TestInvalidScheduleSaysWhy(t *testing.T) {
 				t.Errorf("an invalid schedule fired %d runs", len(list.Items))
 			}
 		})
+	}
+}
+
+// A fire whose Run could not be created is claimed all the same, and its
+// Run is created again from status.lastRunName by the next reconcile, with
+// backoff (an error), until it is; RunCreated says which fire's Run exists.
+func TestAMissedFiresRunIsCreatedAgain(t *testing.T) {
+	sched := &agentsv1alpha1.Schedule{
+		ObjectMeta: metav1.ObjectMeta{Name: "daily", UID: "sched-uid", Generation: 1},
+		Spec:       agentsv1alpha1.ScheduleSpec{AgentRef: "helper", Type: agentsv1alpha1.ScheduleTypeCron, Schedule: "* * * * *", Task: "summarize the news"},
+	}
+	refuse := true
+	c := interceptRuns(fakes.Client(agent(), sched), &refuse)
+	clock := now
+	r := &Reconciler{Manager: fakes.Manager{C: c}, Store: memory.New(), Now: func() time.Time { return clock }}
+	req := mcreconcile.Request{ClusterName: fakes.Cluster, Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: "daily"}}}
+	reconcileOnce(t, r, "daily")
+	clock = now.Add(time.Minute)
+	if _, err := r.Reconcile(context.Background(), req); err == nil {
+		t.Fatal("a fire whose Run was refused reconciled without an error to back off on")
+	}
+	got := &agentsv1alpha1.Schedule{}
+	_ = c.Get(context.Background(), client.ObjectKey{Name: "daily"}, got)
+	cond := apimeta.FindStatusCondition(got.Status.Conditions, ConditionRunCreated)
+	if got.Status.LastRunName == "" || cond == nil || cond.Status != metav1.ConditionFalse {
+		t.Fatalf("after a refused create: lastRunName %q, RunCreated %+v", got.Status.LastRunName, cond)
+	}
+
+	refuse = false
+	clock = clock.Add(5 * time.Second)
+	reconcileOnce(t, r, "daily")
+	_ = c.Get(context.Background(), client.ObjectKey{Name: "daily"}, got)
+	cond = apimeta.FindStatusCondition(got.Status.Conditions, ConditionRunCreated)
+	if cond == nil || cond.Status != metav1.ConditionTrue || cond.Message != got.Status.LastRunName {
+		t.Errorf("RunCreated = %+v", cond)
+	}
+	if err := c.Get(context.Background(), client.ObjectKey{Name: got.Status.LastRunName}, &agentsv1alpha1.Run{}); err != nil {
+		t.Errorf("the missed fire's Run: %v", err)
+	}
+}
+
+// interceptRuns refuses to create Runs while *refuse is set.
+func interceptRuns(c client.WithWatch, refuse *bool) client.WithWatch {
+	return interceptor.NewClient(c, interceptor.Funcs{
+		Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*agentsv1alpha1.Run); ok && *refuse {
+				return errors.New("kcp is away")
+			}
+			return cl.Create(ctx, obj, opts...)
+		},
+	})
+}
+
+// A fire whose Run of the name is being deleted is not created: RunCreated
+// says so and the reconcile backs off, so the fire is created once the old
+// Run is gone.
+func TestAFireOnATerminatingRunIsNotCreated(t *testing.T) {
+	sched := &agentsv1alpha1.Schedule{
+		ObjectMeta: metav1.ObjectMeta{Name: "daily", UID: "sched-uid", Generation: 1},
+		Spec:       agentsv1alpha1.ScheduleSpec{AgentRef: "helper", Type: agentsv1alpha1.ScheduleTypeCron, Schedule: "* * * * *", Task: "summarize the news"},
+	}
+	c := fakes.Client(agent(), sched)
+	clock := now
+	r := &Reconciler{Manager: fakes.Manager{C: c}, Store: memory.New(), Now: func() time.Time { return clock }}
+	reconcileOnce(t, r, "daily")
+	clock = now.Add(time.Minute)
+	dying := &agentsv1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: RunName("daily", clock), Finalizers: []string{agentsv1alpha1.RunFinalizer}},
+		Spec: agentsv1alpha1.RunSpec{AgentRef: "helper"}}
+	ctx := context.Background()
+	if err := c.Create(ctx, dying); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(ctx, dying); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, mcreconcile.Request{ClusterName: fakes.Cluster, Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: "daily"}}}); err == nil {
+		t.Fatal("a fire on a terminating run reconciled as created")
+	}
+	got := &agentsv1alpha1.Schedule{}
+	_ = c.Get(ctx, client.ObjectKey{Name: "daily"}, got)
+	if cond := apimeta.FindStatusCondition(got.Status.Conditions, ConditionRunCreated); cond == nil || cond.Status != metav1.ConditionFalse {
+		t.Errorf("RunCreated = %+v", cond)
 	}
 }

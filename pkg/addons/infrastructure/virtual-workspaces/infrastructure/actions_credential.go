@@ -29,6 +29,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/klog/v2"
 
 	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
@@ -41,12 +42,22 @@ import (
 // token another add-on mints (App Studio, for its Project's ServiceAccount).
 // That add-on cannot reach the runtime cluster, and the token must not ride
 // on the Instance, where everyone who reads the Instance would see it. So it
-// is handed over here, and this add-on keeps it as a Secret in the
-// Instance's runtime namespace. The development overlay mounts that Secret
-// as a volume at RAILGRID_ACTIONS_TOKEN_FILE; a refresh replaces the Secret
-// in one write, and the kubelet swaps the mounted file for the new one, so
-// the application reads the new token without a restart. An empty input
-// clears it: the Secret is deleted and the file goes away.
+// is handed over here, and this add-on keeps it as its own Secret in the
+// tenant workspace, owned by the Instance (the same shape as the
+// image-pull-credential verb). That Secret is the one record of the token:
+// the instance controller bridges it into the Instance's runtime namespace,
+// restores it there when the namespace is recreated, and removes the runtime
+// copy when the tenant Secret goes or the Instance is finalized. The
+// development overlay mounts the runtime copy as a volume at
+// RAILGRID_ACTIONS_TOKEN_FILE; a refresh replaces it in one write, and the
+// kubelet swaps the mounted file for the new one, so the application reads
+// the new token without a restart. An empty input clears it: the tenant
+// Secret is rewritten without the token (the export claims no delete on
+// secrets), and the controller takes the runtime copy away.
+//
+// The verb writes nothing on the runtime cluster, so it cannot write after the
+// Instance was finalized: a hand-over that races a deletion lands on a Secret
+// the Instance owns, which kcp collects with it.
 //
 // The token is never logged, never put into an error and never answered.
 
@@ -56,9 +67,9 @@ const (
 	// actionsCredentialMaxTokenBytes bounds the token: a ServiceAccount
 	// token is a JWT of one or two kilobytes.
 	actionsCredentialMaxTokenBytes = 16 << 10
-	// actionsCredentialExpiresAnnotation records on the runtime Secret when
-	// the token stops working.
-	actionsCredentialExpiresAnnotation = "infrastructure.railgrid.ai/actions-credential-expires-at"
+	// actionsCredentialExpiresAnnotation records on the Secret when the token
+	// stops working. The controller copies it onto the runtime Secret.
+	actionsCredentialExpiresAnnotation = infrav1alpha1.ActionsCredentialExpiresAnnotation
 )
 
 // ActionsCredentialInput is the verb's input. A token with its expiry stores
@@ -79,8 +90,9 @@ type ActionsCredentialResult struct {
 }
 
 // serveActionsCredential stores or clears the Instance's actions credential
-// on the runtime cluster.
-func (h *Server) serveActionsCredential(w http.ResponseWriter, r *http.Request, caller user.Info, req verbRequest, instance *unstructured.Unstructured) {
+// as the add-on's own tenant Secret. provider acts as the add-on in the
+// request's workspace.
+func (h *Server) serveActionsCredential(w http.ResponseWriter, r *http.Request, provider dynamic.Interface, caller user.Info, req verbRequest, instance *unstructured.Unstructured) {
 	env := newEnvelope(r, infrav1alpha1.ActionsCredentialVerb, resourceRef{
 		APIVersion: instancesGVR.GroupVersion().String(),
 		Kind:       "Instance",
@@ -107,23 +119,19 @@ func (h *Server) serveActionsCredential(w http.ResponseWriter, r *http.Request, 
 		if verr != nil {
 			return nil, verr
 		}
-		namespace := kro.RuntimeNamespace(req.Cluster, instance.GetNamespace())
-		name := kro.ActionsCredentialSecretName(instance.GetName())
+		secrets := provider.Resource(tenantSecretsGVR).Namespace(infrav1alpha1.CredentialsNamespace)
+		name := infrav1alpha1.ActionsCredentialSecretName(instance.GetName())
 		if in.Token == "" {
-			if err := h.runtime.DeleteSecret(ctx, namespace, name); err != nil {
+			if err := clearActionsCredentialSecret(ctx, secrets, instance, name); err != nil {
 				logger.Info("actions-credential clear failed", "instance", instance.GetName(), "reason", apierrors.ReasonForError(err))
 				return nil, &verbError{Code: "secret_write_failed", Message: "could not clear the actions credential", Retryable: true}
 			}
 			return ActionsCredentialResult{}, nil
 		}
-		secret := actionsCredentialSecret(req.Cluster, namespace, name, in.Token, expiresAt)
-		if err := h.runtime.PutSecret(ctx, secret); err != nil {
+		if err := writeActionsCredentialSecret(ctx, secrets, instance, name, in.Token, expiresAt); err != nil {
 			// The reason only: a failed write's message is the API server's,
 			// and nothing here should ever quote what was sent.
 			logger.Info("actions-credential write failed", "instance", instance.GetName(), "reason", apierrors.ReasonForError(err))
-			if apierrors.IsNotFound(err) {
-				return nil, &verbError{Code: "not_ready", Message: "the instance does not run yet", Retryable: true}
-			}
 			return nil, &verbError{Code: "secret_write_failed", Message: "could not store the actions credential", Retryable: true}
 		}
 		return ActionsCredentialResult{Stored: true, ExpiresAt: expiresAt.UTC().Format(time.RFC3339)}, nil
@@ -168,19 +176,67 @@ func parseActionsCredentialInput(raw json.RawMessage, now time.Time) (ActionsCre
 	return in, expiresAt, nil
 }
 
-// actionsCredentialSecret is the runtime Secret the token is kept in.
-func actionsCredentialSecret(tenant, namespace, name, token string, expiresAt time.Time) *corev1.Secret {
-	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-			Labels: map[string]string{
-				kro.LabelTenant:    kro.LabelTenantValue(tenant),
-				kro.LabelManagedBy: kro.ManagedByValue,
-			},
-			Annotations: map[string]string{actionsCredentialExpiresAnnotation: expiresAt.UTC().Format(time.RFC3339)},
-		},
-		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{kro.ActionsCredentialKey: []byte(token)},
+// writeActionsCredentialSecret creates or replaces the Instance's actions
+// credential Secret in one write. It carries the add-on's owner label (the
+// export's secrets claim sees nothing else) and an ownerReference to the
+// Instance, so deleting the Instance collects it.
+func writeActionsCredentialSecret(ctx context.Context, secrets dynamic.ResourceInterface, instance *unstructured.Unstructured, name, token string, expiresAt time.Time) error {
+	desired := actionsCredentialSecret(instance, name)
+	desired.SetAnnotations(map[string]string{actionsCredentialExpiresAnnotation: expiresAt.UTC().Format(time.RFC3339)})
+	desired.Object["stringData"] = map[string]any{kro.ActionsCredentialKey: token}
+	existing, err := secrets.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		_, err = secrets.Create(ctx, desired, metav1.CreateOptions{})
+		return err
 	}
+	if err != nil {
+		return err
+	}
+	desired.SetResourceVersion(existing.GetResourceVersion())
+	_, err = secrets.Update(ctx, desired, metav1.UpdateOptions{})
+	return err
+}
+
+// clearActionsCredentialSecret empties the Instance's actions credential
+// Secret: it is replaced by one without the token key or its expiry, and the
+// controller withdraws the runtime copy of a Secret without a token. It is
+// cleared by update, not deleted, because the export's secrets claim grants
+// no delete; kcp collects the empty Secret with the Instance. None there is
+// nothing to clear.
+func clearActionsCredentialSecret(ctx context.Context, secrets dynamic.ResourceInterface, instance *unstructured.Unstructured, name string) error {
+	existing, err := secrets.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if data, _, _ := unstructured.NestedMap(existing.Object, "data"); len(data) == 0 && len(existing.GetAnnotations()) == 0 {
+		return nil
+	}
+	desired := actionsCredentialSecret(instance, name)
+	desired.SetResourceVersion(existing.GetResourceVersion())
+	_, err = secrets.Update(ctx, desired, metav1.UpdateOptions{})
+	return err
+}
+
+// actionsCredentialSecret is the Instance's actions credential Secret
+// without its token: name, owner label, ownerReference and type.
+func actionsCredentialSecret(instance *unstructured.Unstructured, name string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Secret",
+		"metadata": map[string]any{
+			"name":      name,
+			"namespace": infrav1alpha1.CredentialsNamespace,
+			"labels":    map[string]any{infrav1alpha1.OwnerLabel: infrav1alpha1.Owner},
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": instancesGVR.GroupVersion().String(),
+				"kind":       "Instance",
+				"name":       instance.GetName(),
+				"uid":        string(instance.GetUID()),
+			}},
+		},
+		"type": string(corev1.SecretTypeOpaque),
+	}}
 }

@@ -20,6 +20,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// UserFinalizer holds a User until what it held elsewhere is removed: its
+// Memberships and the kcp role bindings they gave it, its personal
+// Organization and its UserMembershipIndex.
+const UserFinalizer = "tenants.railgrid.ai/user"
+
 // +genclient
 // +genclient:nonNamespaced
 // +kubebuilder:subresource:status

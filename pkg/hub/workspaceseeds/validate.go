@@ -121,3 +121,58 @@ func Validate(spec *managementv1alpha1.WorkspaceSeedSpec) error {
 func Scoped(selector *metav1.LabelSelector) bool {
 	return selector != nil && (len(selector.MatchLabels) > 0 || len(selector.MatchExpressions) > 0)
 }
+
+// ObjectKey identifies an object a seed declares, whatever version it is
+// written in: two versions of one kind name the same object.
+type ObjectKey struct {
+	Group, Resource, Namespace, Name string
+}
+
+// Declared is what spec declares: the names of its bindings (as in the spec,
+// without the "seed-" prefix) and its objects. An object that does not
+// decode declares nothing; such a spec is invalid.
+func Declared(spec *managementv1alpha1.WorkspaceSeedSpec) (bindings map[string]bool, objects map[ObjectKey]bool) {
+	bindings, objects = map[string]bool{}, map[ObjectKey]bool{}
+	for i := range spec.Bindings {
+		bindings[spec.Bindings[i].Name] = true
+	}
+	for i := range spec.Objects {
+		o := &spec.Objects[i]
+		var manifest struct {
+			APIVersion string            `json:"apiVersion"`
+			Metadata   metav1.ObjectMeta `json:"metadata"`
+		}
+		if json.Unmarshal(o.Manifest.Raw, &manifest) != nil || manifest.Metadata.Name == "" {
+			continue
+		}
+		gv, err := schema.ParseGroupVersion(manifest.APIVersion)
+		if err != nil {
+			continue
+		}
+		objects[ObjectKey{Group: gv.Group, Resource: o.Resource, Namespace: manifest.Metadata.Namespace, Name: manifest.Metadata.Name}] = true
+	}
+	return bindings, objects
+}
+
+// Conflict reports the bindings and objects spec declares that another seed
+// already does, by that seed's name, or nil. Two seeds never share one: the
+// label on what a seed made names one seed, and removing it from the one
+// would delete it for the other.
+func Conflict(spec *managementv1alpha1.WorkspaceSeedSpec, others map[string]*managementv1alpha1.WorkspaceSeedSpec) error {
+	bindings, objects := Declared(spec)
+	var errs []error
+	for name, other := range others {
+		theirBindings, theirObjects := Declared(other)
+		for b := range bindings {
+			if theirBindings[b] {
+				errs = append(errs, fmt.Errorf("binding %q is declared by WorkspaceSeed %s too", b, name))
+			}
+		}
+		for o := range objects {
+			if theirObjects[o] {
+				errs = append(errs, fmt.Errorf("object %s %s/%s is declared by WorkspaceSeed %s too", o.Resource, o.Namespace, o.Name, name))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}

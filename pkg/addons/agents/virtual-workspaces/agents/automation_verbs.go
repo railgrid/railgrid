@@ -31,10 +31,10 @@ package agents
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -181,14 +181,21 @@ func (s *Server) runTrigger(w http.ResponseWriter, r *http.Request, c *call) {
 	if !ok {
 		return
 	}
-	res := s.router(c).Deliver(r.Context(), wh, []*agentsv1alpha1.Trigger{&trig}, webhooks.Delivery{
+	res, ok := s.feed(w, r, c, wh, webhooks.Delivery{
 		Headers: webhooks.HeadersFromRecorded(d.Headers), Body: []byte(d.Body), Truncated: d.BodyTruncated,
-		SenderID: d.DeliveryID, ReplayOf: d.ID,
+		SenderID: d.DeliveryID, ReplayOf: d.ID, ReplayTrigger: trig.Name,
 	})
-	route := res.Routes[0]
-	out := triggerRunResult{ID: res.ID, Outcome: route.Outcome, Reason: route.Reason, RunID: route.RunName}
-	switch route.Outcome {
-	case agentsv1alpha1.TriggerDeliveryFired:
+	if !ok {
+		return
+	}
+	out := triggerRunResult{ID: res.ID, Outcome: res.Outcome, Reason: res.Reason}
+	for _, route := range res.Routes {
+		if route.Trigger == trig.Name {
+			out.Outcome, out.Reason, out.RunID = route.Outcome, route.Reason, route.RunName
+		}
+	}
+	switch out.Outcome {
+	case agentsv1alpha1.TriggerDeliveryFired, store.OutcomePending:
 		writeJSON(w, http.StatusAccepted, out)
 	case agentsv1alpha1.TriggerDeliveryFailed:
 		writeJSON(w, http.StatusServiceUnavailable, out)
@@ -198,8 +205,35 @@ func (s *Server) runTrigger(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 }
 
-func (s *Server) router(c *call) *webhooks.Router {
-	return &webhooks.Router{Client: c.client, Store: s.opts.Store, Cluster: c.Cluster, Now: s.opts.Now}
+// feedWait is how long a run verb waits for the delivery it recorded to be
+// fanned out, so its answer can say what fired; past it the answer says
+// pending and the deliveries verb shows the rest.
+var feedWait = 10 * time.Second
+
+// feed records a delivery to wh, the verb's one write, and waits up to
+// feedWait for the Webhook reconciler to fan it out, answering itself when
+// it cannot.
+func (s *Server) feed(w http.ResponseWriter, r *http.Request, c *call, wh *agentsv1alpha1.Webhook, in webhooks.Delivery) (webhooks.Result, bool) {
+	if !wh.DeletionTimestamp.IsZero() {
+		writeStatus(w, http.StatusGone, "Gone", "the webhook is being deleted")
+		return webhooks.Result{}, false
+	}
+	d, err := webhooks.Record(r.Context(), s.opts.Store, c.Cluster, wh, in, s.now())
+	if err != nil {
+		writeError(w, err)
+		return webhooks.Result{}, false
+	}
+	settled, found, err := webhooks.Await(r.Context(), s.opts.Store, c.Cluster, string(wh.UID), d.ID, feedWait)
+	if err != nil {
+		writeError(w, err)
+		return webhooks.Result{}, false
+	}
+	if !found {
+		// Settled by a webhook that keeps no deliveries: what fired is on the
+		// Runs and the Triggers' status.
+		return webhooks.Result{ID: d.ID, Outcome: "settled", Routes: []store.WebhookRoute{}}, true
+	}
+	return webhooks.ResultOf(settled), true
 }
 
 // triggerDelivery reads a recorded delivery of the trigger's webhook.
@@ -340,7 +374,10 @@ type webhookRunRequest struct {
 }
 
 // runWebhook feeds one delivery to every trigger routing from the webhook,
-// as a POST to its URL would be: recorded, stamped, answered 202 or 503.
+// as a POST to its URL would be: recorded, then fanned out by the Webhook
+// reconciler. It answers what the routes made of it once that is done
+// (202, or 503 when a route failed), or 202 pending if it takes longer than
+// feedWait.
 func (s *Server) runWebhook(w http.ResponseWriter, r *http.Request, c *call) {
 	var in webhookRunRequest
 	if !decode(w, r, &in) {
@@ -385,12 +422,9 @@ func (s *Server) runWebhook(w http.ResponseWriter, r *http.Request, c *call) {
 		writeStatus(w, http.StatusBadRequest, "BadRequest", "name a recorded delivery (deliveryID) or spell one out (headers, body)")
 		return
 	}
-	router := s.router(c)
-	triggers, err := router.Routed(r.Context(), &wh)
-	if err != nil {
-		writeStatus(w, http.StatusServiceUnavailable, "Unavailable", fmt.Sprintf("reading the webhook's triggers: %v", err))
+	res, ok := s.feed(w, r, c, &wh, delivery)
+	if !ok {
 		return
 	}
-	res := router.Deliver(r.Context(), &wh, triggers, delivery)
 	writeJSON(w, webhooks.StatusCode(res), res)
 }

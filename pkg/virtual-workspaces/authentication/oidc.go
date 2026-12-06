@@ -21,6 +21,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -299,6 +300,10 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	// Create or update the User. The organization bootstrap controller creates
 	// the personal workspace and fills in its default cluster asynchronously.
 	userID, firstLogin, err := h.seedUser(ctx, identity)
+	if errors.Is(err, errAccountBeingDeleted) {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	if err != nil {
 		h.logger.Error(err, "failed to seed user")
 		http.Error(w, "failed to create user", http.StatusInternalServerError)
@@ -465,8 +470,13 @@ func (h *Handler) adoptInvitedUser(ctx context.Context, id oidcIdentity, subHash
 	}
 	for i := range list.Items {
 		user := &list.Items[i]
-		if strings.ToLower(user.Spec.Email) != want {
+		if strings.ToLower(user.Spec.Email) != want || user.DeletionTimestamp != nil {
 			continue
+		}
+		if boundTo(user, subHash) {
+			// A concurrent sign-in of this identity (a second tab) adopted
+			// it between this sign-in's lookup and this list.
+			return user, nil
 		}
 		if identity.HasOIDCIdentity(user) {
 			// Already bound to an IdP subject; email similarity grants
@@ -486,6 +496,12 @@ func (h *Handler) adoptInvitedUser(ctx context.Context, id oidcIdentity, subHash
 		return updated, nil
 	}
 	return nil, nil
+}
+
+// boundTo reports whether user holds the identity with the given
+// OIDCSubjectHash, as its primary identity or as a linked one.
+func boundTo(user *tenancyv1alpha1.User, subHash string) bool {
+	return user.Labels[identity.LabelSubject] == subHash || user.Labels[identity.LinkedIdentityLabel(subHash)] == "true"
 }
 
 // linkByVerifiedEmail links an identity no User is bound to yet onto the one
@@ -517,7 +533,7 @@ func (h *Handler) linkByVerifiedEmail(ctx context.Context, id oidcIdentity, subH
 	var match *tenancyv1alpha1.User
 	for i := range list.Items {
 		user := &list.Items[i]
-		if strings.ToLower(user.Spec.Email) != want || !identity.HasOIDCIdentity(user) || !identity.EmailLinkable(user, want) {
+		if strings.ToLower(user.Spec.Email) != want || user.DeletionTimestamp != nil || !identity.HasOIDCIdentity(user) || !identity.EmailLinkable(user, want) {
 			continue
 		}
 		if user.Labels["tenants.railgrid.ai/auth-type"] == "static-token" {
@@ -589,6 +605,9 @@ func (h *Handler) seedUser(ctx context.Context, id oidcIdentity) (string, bool, 
 	if err != nil {
 		return "", false, err
 	}
+	if user != nil && user.DeletionTimestamp != nil {
+		return "", false, errAccountBeingDeleted
+	}
 
 	now := metav1.Now()
 
@@ -634,10 +653,12 @@ func (h *Handler) seedUser(ctx context.Context, id oidcIdentity) (string, bool, 
 		return updated.Name, updated.Annotations[annotationPortalOnboardingPending] == "true", nil
 	}
 
-	// Create new user.
+	// Create new user. Its name is derived from the identity: two first
+	// sign-ins at once (two tabs, a double click) both miss the lookup above,
+	// and collide on the name instead of making two accounts.
 	user = &tenancyv1alpha1.User{
 		ObjectMeta: metav1.ObjectMeta{
-			GenerateName: "user-",
+			Name: oidcUserName(subHash),
 			Labels: map[string]string{
 				identity.LabelSubject: subHash,
 			},
@@ -655,6 +676,18 @@ func (h *Handler) seedUser(ctx context.Context, id oidcIdentity) (string, bool, 
 	identity.SetRBACIdentityLabel(user)
 
 	created, err := h.railgridClient.Users().Create(ctx, user, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		existing, getErr := h.railgridClient.Users().Get(ctx, user.Name, metav1.GetOptions{})
+		switch {
+		case getErr != nil:
+			return "", false, fmt.Errorf("getting user after create conflict: %w", getErr)
+		case existing.DeletionTimestamp != nil:
+			return "", false, errAccountBeingDeleted
+		case existing.Labels[identity.LabelSubject] != subHash:
+			return "", false, fmt.Errorf("user %s exists for another identity", existing.Name)
+		}
+		return existing.Name, existing.Annotations[annotationPortalOnboardingPending] == "true", nil
+	}
 	if err != nil {
 		return "", false, fmt.Errorf("creating user: %w", err)
 	}
@@ -667,6 +700,12 @@ func (h *Handler) seedUser(ctx context.Context, id oidcIdentity) (string, bool, 
 	}
 
 	return created.Name, true, nil
+}
+
+// oidcUserName is the name of the User created for the identity with the
+// given OIDCSubjectHash.
+func oidcUserName(subjectHash string) string {
+	return "user-" + subjectHash[:32]
 }
 
 // lookupDefaultCluster returns the User's spec.defaultCluster, polling

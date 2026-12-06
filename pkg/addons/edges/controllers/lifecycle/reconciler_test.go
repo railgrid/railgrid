@@ -25,8 +25,10 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/edges/tunnel"
@@ -35,7 +37,24 @@ import (
 const (
 	testCluster = "1ngen6o0so3jwz2h"
 	testEdge    = "build-01"
+	testUID     = types.UID("uid-1")
 )
+
+// fakeConns is the ConnManager slice, recording what it was asked to close.
+type fakeConns struct {
+	local  map[string]bool
+	closed []string
+}
+
+func (f *fakeConns) OnChange(func(string)) {}
+
+func (f *fakeConns) CloseLocal(key string) bool {
+	if !f.local[key] {
+		return false
+	}
+	f.closed = append(f.closed, key)
+	return true
+}
 
 // fakeRegistry is a TunnelRegistry with a scripted observation per key.
 type fakeRegistry struct {
@@ -68,8 +87,9 @@ func newLifecycleClient(t *testing.T, objs ...client.Object) client.Client {
 
 func linuxServer(mutate ...func(*edgesv1alpha1.LinuxServer)) *edgesv1alpha1.LinuxServer {
 	ls := &edgesv1alpha1.LinuxServer{
-		ObjectMeta: metav1.ObjectMeta{Name: testEdge},
+		ObjectMeta: metav1.ObjectMeta{Name: testEdge, UID: testUID, Finalizers: []string{Finalizer}},
 	}
+	ls.Status.URL = "/clusters/" + testCluster + "/apis/edges.railgrid.ai/v1alpha1/linuxservers/" + testEdge + "/ssh"
 	for _, m := range mutate {
 		m(ls)
 	}
@@ -79,6 +99,7 @@ func linuxServer(mutate ...func(*edgesv1alpha1.LinuxServer)) *edgesv1alpha1.Linu
 func newReconciler(reg TunnelRegistry, now time.Time) *Reconciler {
 	return &Reconciler{
 		registry: reg,
+		conns:    &fakeConns{},
 		newObj:   func() edgesv1alpha1.Connectable { return &edgesv1alpha1.LinuxServer{} },
 		resource: edgesv1alpha1.LinuxServerResource,
 		now:      func() time.Time { return now },
@@ -97,7 +118,7 @@ func getLinuxServer(t *testing.T, c client.Client) *edgesv1alpha1.LinuxServer {
 func TestFreshLeaseConnectsAndRegistersTheEdge(t *testing.T) {
 	now := time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)
 	renew := now.Add(-20 * time.Second).Add(123 * time.Microsecond)
-	key := tunnel.EdgeConnKey(edgesv1alpha1.LinuxServerResource, testCluster, testEdge)
+	key := tunnel.EdgeConnKey(edgesv1alpha1.LinuxServerResource, testCluster, testEdge, testUID)
 	reg := &fakeRegistry{obs: map[string]tunnel.TunnelObservation{key: heldAt(renew, "10.0.0.7:8090")}}
 
 	c := newLifecycleClient(t, linuxServer(func(ls *edgesv1alpha1.LinuxServer) {
@@ -138,7 +159,7 @@ func TestLeaseRenewalOnlyPatchesTheHeartbeat(t *testing.T) {
 	now := time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)
 	first := now.Add(-40 * time.Second)
 	second := now.Add(-10 * time.Second)
-	key := tunnel.EdgeConnKey(edgesv1alpha1.LinuxServerResource, testCluster, testEdge)
+	key := tunnel.EdgeConnKey(edgesv1alpha1.LinuxServerResource, testCluster, testEdge, testUID)
 	reg := &fakeRegistry{obs: map[string]tunnel.TunnelObservation{key: heldAt(second, "10.0.0.7:8090")}}
 
 	firstHB := metav1.NewTime(first)
@@ -147,7 +168,7 @@ func TestLeaseRenewalOnlyPatchesTheHeartbeat(t *testing.T) {
 		ls.Status.Phase = edgesv1alpha1.ConnectionPhaseReady
 		ls.Status.LastHeartbeatTime = &firstHB
 		ls.Status.Labels = map[string]string{"zone": "a"} // agent-owned
-		ls.Status.Hostname = "build-01.local"             // handler-owned
+		ls.Status.Hostname = "build-01.local"             // recorded from an earlier lease
 		meta.SetStatusCondition(&ls.Status.Conditions, metav1.Condition{
 			Type: edgesv1alpha1.ConnectionConditionRegistered, Status: metav1.ConditionTrue, Reason: "AgentRegistered",
 		})
@@ -183,7 +204,7 @@ func TestLeaseRenewalOnlyPatchesTheHeartbeat(t *testing.T) {
 func TestExpiredOrMissingLeaseDisconnectsButKeepsHistory(t *testing.T) {
 	now := time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)
 	lastSeen := now.Add(-5 * time.Minute)
-	key := tunnel.EdgeConnKey(edgesv1alpha1.LinuxServerResource, testCluster, testEdge)
+	key := tunnel.EdgeConnKey(edgesv1alpha1.LinuxServerResource, testCluster, testEdge, testUID)
 	for name, obs := range map[string]tunnel.TunnelObservation{
 		"expired": {Held: false, Holder: "10.0.0.7:8090", RenewTime: lastSeen, ExpiresAt: lastSeen.Add(tunnel.RegistryLeaseTTL)},
 		"missing": {},
@@ -221,7 +242,7 @@ func TestExpiredOrMissingLeaseDisconnectsButKeepsHistory(t *testing.T) {
 	}
 }
 
-func TestNeverConnectedEdgeIsLeftAlone(t *testing.T) {
+func TestNeverConnectedEdgeKeepsItsPhase(t *testing.T) {
 	now := time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)
 	c := newLifecycleClient(t, linuxServer(func(ls *edgesv1alpha1.LinuxServer) {
 		ls.Status.Phase = edgesv1alpha1.ConnectionPhaseScheduling
@@ -240,6 +261,76 @@ func TestNeverConnectedEdgeIsLeftAlone(t *testing.T) {
 	}
 }
 
+// A new edge gets the finalizer and its URL before any tunnel: the URL is a
+// function of where the edge is, not of a connection.
+func TestNewEdgeGetsFinalizerAndURL(t *testing.T) {
+	now := time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)
+	c := newLifecycleClient(t, &edgesv1alpha1.LinuxServer{ObjectMeta: metav1.ObjectMeta{Name: testEdge, UID: testUID}})
+	if _, err := newReconciler(&fakeRegistry{}, now).reconcileEdge(context.Background(), c, getLinuxServer(t, c), testCluster); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	got := getLinuxServer(t, c)
+	if !controllerutil.ContainsFinalizer(got, Finalizer) {
+		t.Fatalf("finalizers = %v", got.Finalizers)
+	}
+	if want := "/clusters/" + testCluster + "/apis/edges.railgrid.ai/v1alpha1/linuxservers/" + testEdge + "/ssh"; got.Status.URL != want {
+		t.Fatalf("URL = %q, want %q", got.Status.URL, want)
+	}
+}
+
+// The hostname the agent reported rides the lease into status.
+func TestHostnameComesFromTheLease(t *testing.T) {
+	now := time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)
+	key := tunnel.EdgeConnKey(edgesv1alpha1.LinuxServerResource, testCluster, testEdge, testUID)
+	obs := heldAt(now.Add(-time.Second), "10.0.0.7:8090")
+	obs.Hostname = "box.local"
+	reg := &fakeRegistry{obs: map[string]tunnel.TunnelObservation{key: obs}}
+	c := newLifecycleClient(t, linuxServer())
+	if _, err := newReconciler(reg, now).reconcileEdge(context.Background(), c, getLinuxServer(t, c), testCluster); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if got := getLinuxServer(t, c); got.Status.Hostname != "box.local" {
+		t.Fatalf("hostname = %q", got.Status.Hostname)
+	}
+}
+
+// What the agent says about its harnesses is unknown while it is away.
+func TestHarnessReadyGoesUnknownWithoutATunnel(t *testing.T) {
+	now := time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)
+	c := newLifecycleClient(t, linuxServer(func(ls *edgesv1alpha1.LinuxServer) {
+		ls.Status.Connected = true
+		ls.Status.Phase = edgesv1alpha1.ConnectionPhaseReady
+		meta.SetStatusCondition(&ls.Status.Conditions, metav1.Condition{
+			Type: edgesv1alpha1.LinuxServerConditionHarnessReady, Status: metav1.ConditionTrue, Reason: "RunnerReady",
+		})
+	}))
+	if _, err := newReconciler(&fakeRegistry{}, now).reconcileEdge(context.Background(), c, getLinuxServer(t, c), testCluster); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	got := getLinuxServer(t, c)
+	if cond := meta.FindStatusCondition(got.Status.Conditions, edgesv1alpha1.LinuxServerConditionHarnessReady); cond == nil || cond.Status != metav1.ConditionUnknown {
+		t.Fatalf("HarnessReady = %+v, want Unknown", cond)
+	}
+	if got.Status.Connected || got.Status.Phase != edgesv1alpha1.ConnectionPhaseDisconnected {
+		t.Fatalf("status = connected:%v phase:%q", got.Status.Connected, got.Status.Phase)
+	}
+}
+
+// A recreated edge of the same name is not connected by its predecessor's
+// tunnel: the lease is keyed by the UID.
+func TestRecreatedEdgeIsNotConnectedByItsPredecessorsTunnel(t *testing.T) {
+	now := time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)
+	old := tunnel.EdgeConnKey(edgesv1alpha1.LinuxServerResource, testCluster, testEdge, "uid-0")
+	reg := &fakeRegistry{obs: map[string]tunnel.TunnelObservation{old: heldAt(now, "10.0.0.7:8090")}}
+	c := newLifecycleClient(t, linuxServer())
+	if _, err := newReconciler(reg, now).reconcileEdge(context.Background(), c, getLinuxServer(t, c), testCluster); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if got := getLinuxServer(t, c); got.Status.Connected {
+		t.Fatal("the predecessor's tunnel connected the new edge")
+	}
+}
+
 func TestLeaseMapsToItsEdgeAndOnlyItsKind(t *testing.T) {
 	r := newReconciler(&fakeRegistry{}, time.Now())
 	lease := func(key string) *coordinationv1.Lease {
@@ -251,12 +342,12 @@ func TestLeaseMapsToItsEdgeAndOnlyItsKind(t *testing.T) {
 		}}
 	}
 
-	reqs := r.mapLease(context.Background(), lease(tunnel.EdgeConnKey(edgesv1alpha1.LinuxServerResource, testCluster, testEdge)))
+	reqs := r.mapLease(context.Background(), lease(tunnel.EdgeConnKey(edgesv1alpha1.LinuxServerResource, testCluster, testEdge, testUID)))
 	if len(reqs) != 1 || reqs[0].Name != testEdge || string(reqs[0].ClusterName) != testCluster || reqs[0].Namespace != "" {
 		t.Fatalf("mapped requests = %+v, want one for %s in %s", reqs, testEdge, testCluster)
 	}
 	for _, key := range []string{
-		tunnel.EdgeConnKey(edgesv1alpha1.KubernetesClusterResource, testCluster, testEdge), // another kind's controller
+		tunnel.EdgeConnKey(edgesv1alpha1.KubernetesClusterResource, testCluster, testEdge, testUID), // another kind's controller
 		"garbage",
 		"",
 	} {
@@ -265,7 +356,7 @@ func TestLeaseMapsToItsEdgeAndOnlyItsKind(t *testing.T) {
 		}
 	}
 	// The local ConnManager notification path shares the mapping.
-	if req, ok := r.requestForKey(tunnel.EdgeConnKey(edgesv1alpha1.LinuxServerResource, testCluster, testEdge)); !ok || req.Name != testEdge {
+	if req, ok := r.requestForKey(tunnel.EdgeConnKey(edgesv1alpha1.LinuxServerResource, testCluster, testEdge, testUID)); !ok || req.Name != testEdge {
 		t.Fatalf("requestForKey = %+v/%v", req, ok)
 	}
 }
@@ -292,13 +383,14 @@ func TestConnectivityPatchCarriesOnlyChangedOwnedFields(t *testing.T) {
 func TestMacOSServerConnectsOnItsOwnLease(t *testing.T) {
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	renew := now.Add(-5 * time.Second)
-	key := tunnel.EdgeConnKey(edgesv1alpha1.MacOSServerResource, testCluster, testEdge)
+	key := tunnel.EdgeConnKey(edgesv1alpha1.MacOSServerResource, testCluster, testEdge, testUID)
 	reg := &fakeRegistry{obs: map[string]tunnel.TunnelObservation{key: heldAt(renew, "10.0.0.7:8090")}}
-	mac := &edgesv1alpha1.MacOSServer{ObjectMeta: metav1.ObjectMeta{Name: testEdge}}
+	mac := &edgesv1alpha1.MacOSServer{ObjectMeta: metav1.ObjectMeta{Name: testEdge, UID: testUID}}
 	mac.Status.Harnesses = []edgesv1alpha1.HarnessStatus{{Name: edgesv1alpha1.HarnessClaude, Detected: true, Enabled: true, Ready: true}}
 	c := newLifecycleClient(t, mac, linuxServer())
 	r := &Reconciler{
 		registry: reg,
+		conns:    &fakeConns{},
 		newObj:   func() edgesv1alpha1.Connectable { return &edgesv1alpha1.MacOSServer{} },
 		resource: edgesv1alpha1.MacOSServerResource,
 		now:      func() time.Time { return now },
@@ -326,7 +418,7 @@ func TestMacOSServerConnectsOnItsOwnLease(t *testing.T) {
 	}
 	if reqs := r.mapLease(context.Background(), &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{
 		Name: tunnel.TunnelLeaseName(key), Namespace: tunnel.RegistryNamespace,
-		Annotations: map[string]string{tunnel.TunnelLeaseKeyAnnotation: tunnel.EdgeConnKey(edgesv1alpha1.LinuxServerResource, testCluster, testEdge)},
+		Annotations: map[string]string{tunnel.TunnelLeaseKeyAnnotation: tunnel.EdgeConnKey(edgesv1alpha1.LinuxServerResource, testCluster, testEdge, testUID)},
 	}}); len(reqs) != 0 {
 		t.Fatalf("a Linux server's lease mapped to the Mac: %+v", reqs)
 	}

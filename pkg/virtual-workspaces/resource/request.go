@@ -116,9 +116,10 @@ func Begin(ctx context.Context, client tenancyclient.TenantsV1alpha1Interface) (
 	if err != nil {
 		return nil, apierrors.NewInternalError(err)
 	}
-	if found == nil {
+	if found == nil || found.DeletionTimestamp != nil {
 		// kcp knows this identity but there is no account behind it: Users
-		// are created by signing in, not on first use.
+		// are created by signing in, not on first use. An account being
+		// deleted is already gone for its owner.
 		return nil, apierrors.NewUnauthorized("sign in first")
 	}
 	at, _ := ctx.Value(addressedKey{}).(addressed)

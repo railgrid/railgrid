@@ -14,18 +14,29 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package lifecycle is the single writer of an edge's connectivity status
-// (connected, phase, last heartbeat, Registered). It derives them from the
-// tunnel registry's Leases, so the answer is the same on every replica.
+// Package lifecycle keeps an edge's status in step with its tunnel, and the
+// tunnel in step with the edge.
+//
+// The lifecycle reconciler is the single writer of an edge's connectivity
+// status (connected, phase, last heartbeat, Registered, hostname, URL, and
+// HarnessReady going Unknown while the agent is away). It derives them from
+// the tunnel registry's Leases, so the answer is the same on every replica.
+// It also holds a finalizer on the edge, so a deleted edge's tunnel is
+// closed and its lease removed before the edge goes.
+//
+// The registry lease reconciler (leases.go) removes what the registry leaves
+// behind: expired leases, and live tunnels whose edge is gone.
 package lifecycle
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -35,6 +46,7 @@ import (
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -47,14 +59,20 @@ import (
 
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/edges/tunnel"
+	edgesvw "github.com/railgrid/railgrid/pkg/addons/edges/virtual-workspaces/edges"
 )
+
+// Finalizer holds an edge until its tunnel is closed and its lease removed.
+const Finalizer = "edges.railgrid.ai/tunnel"
 
 // ConnManager is the slice of the tunnel ConnManager the lifecycle controller
 // needs: a hook that fires when a tunnel is stored on or removed from THIS
-// replica, so connect/disconnect reconcile immediately. Liveness itself is
-// never read from it — see TunnelRegistry.
+// replica, so connect/disconnect reconcile immediately, and the close of a
+// tunnel this replica holds, for a deleted edge. Liveness itself is never
+// read from it — see TunnelRegistry.
 type ConnManager interface {
 	OnChange(fn func(key string))
+	CloseLocal(key string) bool
 }
 
 // TunnelRegistry is the lifecycle reconciler's only liveness input: the
@@ -86,20 +104,23 @@ const (
 )
 
 // Reconciler is the SINGLE writer of an edge's connectivity status:
-// status.connected, status.phase, status.lastHeartbeatTime and the Registered
-// condition (True). It derives them from the tunnel registry Lease and
-// nothing else. The tunnel handler stopped writing these on tunnel open/close
-// (it records only what it alone observes: hostname, SSH
-// credentials / host key, URL), so there is exactly one owner per field and
-// no write race between the tunnel handler and the reconciler.
+// status.connected, status.phase, status.lastHeartbeatTime, status.hostname,
+// status.URL, the Registered condition (True) and HarnessReady going
+// Unknown. It derives them from the tunnel registry Lease (which carries the
+// hostname the agent reported) and the edge's own coordinates, nothing else.
+// The tunnel handler writes nothing to the edge, so there is exactly one
+// owner per field and no write race between the tunnel handler and the
+// reconciler.
 //
-// It runs on every replica (the manager is not leader-elected — see
-// controller_manager.go) but every replica derives the same values from the
-// same Leases and writes only on a diff, so duplicates converge rather than
-// flap.
+// It runs on the leader only (controllers.Start), so every edge has one
+// writer however many replicas there are.
 type Reconciler struct {
 	mgr      mcmanager.Manager
 	registry TunnelRegistry
+	// leases writes the registry's Leases in the add-on workspace: the close
+	// request and the deletion of an expired lease.
+	leases   client.Client
+	conns    ConnManager
 	newObj   func() edgesv1alpha1.Connectable
 	resource string
 	now      func() time.Time
@@ -119,13 +140,15 @@ func SetupWithManager(mgr mcmanager.Manager, gvr schema.GroupVersionResource, ne
 	r := &Reconciler{
 		mgr:      mgr,
 		registry: tunnel.NewLeaseObserver(local.GetClient()),
+		leases:   local.GetClient(),
+		conns:    connManager,
 		newObj:   newObj,
 		resource: gvr.Resource,
 		now:      time.Now,
 	}
 
 	leaseOnly, err := predicate.LabelSelectorPredicate(metav1.LabelSelector{
-		MatchLabels: map[string]string{tunnel.TunnelLeaseLabel: "true"},
+		MatchLabels: map[string]string{tunnel.TunnelLeaseLabel: tunnel.TunnelLeaseValue},
 	})
 	if err != nil {
 		return fmt.Errorf("lease predicate: %w", err)
@@ -170,10 +193,10 @@ func (r *Reconciler) mapLease(_ context.Context, obj client.Object) []mcreconcil
 	return []mcreconcile.Request{req}
 }
 
-// requestForKey maps a conn key ("{resource}/{cluster}/{name}") to a request,
+// requestForKey maps a conn key ("{resource}/{cluster}/{name}/{uid}") to a request,
 // or false when it is malformed or names another kind.
 func (r *Reconciler) requestForKey(key string) (mcreconcile.Request, bool) {
-	resource, cluster, name, ok := tunnel.ParseEdgeConnKey(key)
+	resource, cluster, name, _, ok := tunnel.ParseEdgeConnKey(key)
 	if !ok || resource != r.resource {
 		return mcreconcile.Request{}, false
 	}
@@ -195,10 +218,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 
 	edge := r.newObj()
 	if err := c.Get(ctx, req.NamespacedName, edge); err != nil {
-		if apierrors.IsNotFound(err) {
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, err
+		// A tunnel whose edge is gone is the registry lease reconciler's.
+		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	return r.reconcileEdge(ctx, c, edge, string(req.ClusterName))
 }
@@ -208,20 +229,37 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 func (r *Reconciler) reconcileEdge(ctx context.Context, c client.Client, edge edgesv1alpha1.Connectable, cluster string) (ctrl.Result, error) {
 	logger := klog.FromContext(ctx)
 	name := edge.GetName()
+	key := tunnel.EdgeConnKey(r.resource, cluster, name, edge.GetUID())
 
-	obs, err := r.registry.Observe(ctx, tunnel.EdgeConnKey(r.resource, cluster, name))
+	if !edge.GetDeletionTimestamp().IsZero() {
+		return r.finalize(ctx, c, edge, key)
+	}
+	// The finalizer comes before the edge can be reported connected: there
+	// is never a tunnel nobody closes when its edge goes.
+	if !controllerutil.ContainsFinalizer(edge, Finalizer) {
+		controllerutil.AddFinalizer(edge, Finalizer)
+		if err := c.Update(ctx, edge); err != nil {
+			return ctrl.Result{}, fmt.Errorf("adding the tunnel finalizer: %w", err)
+		}
+	}
+
+	obs, err := r.registry.Observe(ctx, key)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	now := r.now()
 	cs := edge.GetConnectionStatus()
 
-	// Derive the desired connectivity fields from the Lease alone.
+	// Derive the desired status from the Lease and the edge's coordinates.
 	desired := *cs
+	desired.URL = edgesvw.StatusPath(r.resource, cluster, name)
 	var result ctrl.Result
 	if obs.Held {
 		desired.Connected = true
 		desired.Phase = edgesv1alpha1.ConnectionPhaseReady
+		if obs.Hostname != "" {
+			desired.Hostname = obs.Hostname
+		}
 		// status.lastHeartbeatTime is typed at seconds precision; the Lease
 		// renewTime is a MicroTime. Truncate so an unchanged renewal never
 		// reads as a diff.
@@ -242,25 +280,40 @@ func (r *Reconciler) reconcileEdge(ctx context.Context, c client.Client, edge ed
 		result.RequeueAfter = lifecycleResync
 	}
 
-	// Registered=True is a one-way transition set the first time a live tunnel
-	// is observed; it is never flipped back here (the token reconciler seeds
-	// it False when it issues a bootstrap token). Conditions are a list, so a
-	// merge patch cannot address one entry; use an RV-checked Update for this
-	// rare transition and the cheap field-level merge patch for everything
-	// else.
-	if obs.Held && !meta.IsStatusConditionTrue(cs.Conditions, edgesv1alpha1.ConnectionConditionRegistered) {
-		cs.Connected, cs.Phase, cs.LastHeartbeatTime = desired.Connected, desired.Phase, desired.LastHeartbeatTime
-		meta.SetStatusCondition(&cs.Conditions, metav1.Condition{
+	// Conditions are a list, so a merge patch cannot address one entry; the
+	// rare transitions that change one use an RV-checked Update, everything
+	// else the cheap field-level merge patch.
+	//   - Registered=True is a one-way transition set the first time a live
+	//     tunnel is observed; it is never flipped back here.
+	//   - HarnessReady is the agent's, and goes Unknown when the agent is not
+	//     there to say: an agent that died cannot report its harnesses gone.
+	//     It reports them again when its tunnel is back.
+	conditions := slices.Clone(cs.Conditions)
+	if obs.Held && !meta.IsStatusConditionTrue(conditions, edgesv1alpha1.ConnectionConditionRegistered) {
+		meta.SetStatusCondition(&conditions, metav1.Condition{
 			Type:               edgesv1alpha1.ConnectionConditionRegistered,
 			Status:             metav1.ConditionTrue,
 			Reason:             "AgentRegistered",
 			Message:            "Agent has registered; its tunnel is held by replica " + obs.Holder + ".",
 			LastTransitionTime: metav1.NewTime(now),
 		})
+	}
+	if harness := meta.FindStatusCondition(conditions, edgesv1alpha1.LinuxServerConditionHarnessReady); !obs.Held && harness != nil && harness.Status != metav1.ConditionUnknown {
+		meta.SetStatusCondition(&conditions, metav1.Condition{
+			Type:               edgesv1alpha1.LinuxServerConditionHarnessReady,
+			Status:             metav1.ConditionUnknown,
+			Reason:             "AgentDisconnected",
+			Message:            "The agent has no live tunnel, so what its harnesses are doing is unknown.",
+			LastTransitionTime: metav1.NewTime(now),
+		})
+	}
+	if !equality.Semantic.DeepEqual(conditions, cs.Conditions) {
+		desired.Conditions = conditions
+		*cs = desired
 		if err := c.Status().Update(ctx, edge); err != nil {
 			return ctrl.Result{}, fmt.Errorf("updating edge status: %w", err)
 		}
-		logger.Info("Edge registered and connected", "holder", obs.Holder)
+		logger.Info("Edge status updated", "connected", desired.Connected, "holder", obs.Holder)
 		return result, nil
 	}
 
@@ -282,12 +335,63 @@ func (r *Reconciler) reconcileEdge(ctx context.Context, c client.Client, edge ed
 	return result, nil
 }
 
-// connectivityPatch builds a JSON merge patch carrying ONLY the connectivity
-// fields this reconciler owns that differ between current and desired, or nil
-// when nothing changed. Merge-patching just these fields is what lets the
-// agent-side edge_reporter (agentVersion, labels, harnesses, ...) and the
-// tunnel handler (hostname, sshCredentials, URL, ...) keep patching theirs
-// without a resourceVersion fight.
+// finalize closes a deleted edge's tunnel, deletes its lease and releases
+// the finalizer. A tunnel this replica holds is closed here first, whatever
+// its lease says: a socket can outlive its lease (a failed claim, renewals
+// failing), and one that does must not survive its edge. A tunnel a peer
+// holds is asked to close through its lease, which the holder acts on at its
+// next renewal. Either way the holder then releases the lease, and its
+// deletion brings the edge back here. An edge with no live tunnel (offline,
+// or its holder died) is released at once: everything left is the expired
+// lease, which is the add-on's own.
+func (r *Reconciler) finalize(ctx context.Context, c client.Client, edge edgesv1alpha1.Connectable, key string) (ctrl.Result, error) {
+	logger := klog.FromContext(ctx)
+	if !controllerutil.ContainsFinalizer(edge, Finalizer) {
+		return ctrl.Result{}, nil
+	}
+	if r.conns.CloseLocal(key) {
+		logger.Info("Closed the tunnel of a deleted edge")
+	}
+	obs, err := r.registry.Observe(ctx, key)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	now := r.now()
+	if obs.Held {
+		// Asked of the holder whoever it is: a tunnel closed here has its
+		// lease released by its handler anyway, and the request is then gone
+		// with it.
+		if err := tunnel.RequestClose(ctx, r.leases, obs.Lease); apierrors.IsConflict(err) {
+			// Renewed between the read and the patch: ask again.
+			return ctrl.Result{RequeueAfter: minLeaseRequeue}, nil
+		} else if err != nil {
+			return ctrl.Result{}, err
+		}
+		logger.Info("Asked the replica holding a deleted edge's tunnel to close it", "holder", obs.Holder)
+		return ctrl.Result{RequeueAfter: max(obs.ExpiresAt.Sub(now)+leaseExpirySlack, minLeaseRequeue)}, nil
+	}
+	if obs.Lease != nil {
+		gone, err := tunnel.DeleteExpired(ctx, r.leases, obs.Lease, now)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !gone {
+			// Renewed or claimed between the read and the delete: look again.
+			return ctrl.Result{RequeueAfter: minLeaseRequeue}, nil
+		}
+	}
+	controllerutil.RemoveFinalizer(edge, Finalizer)
+	if err := c.Update(ctx, edge); err != nil {
+		return ctrl.Result{}, fmt.Errorf("releasing the tunnel finalizer: %w", err)
+	}
+	return ctrl.Result{}, nil
+}
+
+// connectivityPatch builds a JSON merge patch carrying ONLY the fields this
+// reconciler owns that differ between current and desired, or nil when
+// nothing changed. Merge-patching just these fields is what lets the agent
+// (agentVersion, labels, harnesses, ...) and the SSH credentials reconciler
+// keep writing theirs without a resourceVersion fight.
 func connectivityPatch(current, desired *edgesv1alpha1.ConnectionStatus) []byte {
 	fields := map[string]interface{}{}
 	if desired.Connected != current.Connected {
@@ -299,6 +403,12 @@ func connectivityPatch(current, desired *edgesv1alpha1.ConnectionStatus) []byte 
 	if desired.LastHeartbeatTime != nil &&
 		(current.LastHeartbeatTime == nil || !current.LastHeartbeatTime.Time.Equal(desired.LastHeartbeatTime.Time)) {
 		fields["lastHeartbeatTime"] = *desired.LastHeartbeatTime
+	}
+	if desired.URL != current.URL {
+		fields["URL"] = desired.URL
+	}
+	if desired.Hostname != current.Hostname {
+		fields["hostname"] = desired.Hostname
 	}
 	if len(fields) == 0 {
 		return nil

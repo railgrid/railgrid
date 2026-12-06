@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261204-8b028a7ed.pullrequests.code.railgrid.ai
+  name: v261206-fa6ee3204.pullrequests.code.railgrid.ai
 spec:
   group: code.railgrid.ai
   names:
@@ -129,6 +129,41 @@ spec:
                 Draft creates a new pull request as a draft. Unset preserves the historic
                 ready-for-review creation behavior.
               type: boolean
+            managedComments:
+              description: |-
+                ManagedComments are conversation comments Code keeps on the pull
+                request, one per key, with the given body. A new body for a key edits
+                that comment. Each is settled in status.commentOperations. The
+                upsert-comment verb is their one writer; it drops settled entries when
+                it writes.
+              items:
+                description: PullRequestManagedComment is one comment Code keeps on
+                  the pull request.
+                properties:
+                  attempt:
+                    description: |-
+                      Attempt re-arms a comment whose operation Failed without writing to
+                      the forge, as on a review request.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  body:
+                    maxLength: 32768
+                    minLength: 1
+                    type: string
+                  key:
+                    description: 'Key names the comment: one comment per key.'
+                    pattern: ^[A-Za-z0-9._:-]{1,128}$
+                    type: string
+                required:
+                - body
+                - key
+                type: object
+              maxItems: 4
+              type: array
+              x-kubernetes-list-map-keys:
+              - key
+              x-kubernetes-list-type: map
             number:
               description: |-
                 Number adopts an existing pull request after validating its repository,
@@ -234,6 +269,84 @@ spec:
               maxLength: 253
               minLength: 1
               type: string
+            reviewRequests:
+              description: |-
+                ReviewRequests are reviews to submit on the pull request, keyed by the
+                caller's idempotency key. Code submits each one once, against its
+                expected head, and settles it in status.reviewOperations. The
+                submit-review verb is their one writer; it drops settled entries when it
+                writes. The bounds keep the list, with managedComments, under 256 KiB.
+              items:
+                description: |-
+                  PullRequestReviewRequest is one review to submit, as a COMMENT review. Its
+                  text, notes included, is at most 64 KiB: what the submit-review verb takes.
+                properties:
+                  attempt:
+                    description: |-
+                      Attempt re-arms a request whose operation Failed without writing to
+                      the forge: a value above the receipt's attempt asks again. The verb
+                      raises it when the same review is asked for again.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  body:
+                    maxLength: 32768
+                    type: string
+                  expectedHead:
+                    description: |-
+                      ExpectedHead is the head commit the review is about. A pull request at
+                      another head refuses it.
+                    pattern: ^[a-f0-9]{40}$
+                    type: string
+                  key:
+                    description: 'Key is the caller''s idempotency key: one review
+                      per key.'
+                    pattern: ^[A-Za-z0-9._:-]{1,128}$
+                    type: string
+                  notes:
+                    description: Notes are line comments, anchored to the diff where
+                      they can be.
+                    items:
+                      description: PullRequestReviewNote is one line comment of a
+                        review.
+                      properties:
+                        body:
+                          maxLength: 8192
+                          minLength: 1
+                          type: string
+                        line:
+                          minimum: 1
+                          type: integer
+                        path:
+                          maxLength: 1024
+                          minLength: 1
+                          type: string
+                        side:
+                          enum:
+                          - LEFT
+                          - RIGHT
+                          type: string
+                      required:
+                      - body
+                      - line
+                      - path
+                      type: object
+                    maxItems: 50
+                    type: array
+                required:
+                - expectedHead
+                - key
+                type: object
+                x-kubernetes-validations:
+                - message: a review's body and notes together are at most 64 KiB
+                  rule: '(has(self.body) ? self.body.size() : 0) + (has(self.notes)
+                    ? self.notes.map(n, n.body.size() + n.path.size()).sum() : 0)
+                    <= 65536'
+              maxItems: 2
+              type: array
+              x-kubernetes-list-map-keys:
+              - key
+              x-kubernetes-list-type: map
             title:
               description: |-
                 Title and Body are the pull request's public text. They are the
@@ -326,16 +439,24 @@ spec:
                 are carried here.
               type: boolean
             commentOperations:
-              description: CommentOperations are durable caller-keyed upsert receipts.
+              description: CommentOperations are durable receipts for spec.managedComments.
               items:
-                description: PullRequestCommentOperation is an idempotency receipt
-                  for a managed comment.
+                description: |-
+                  PullRequestCommentOperation is an idempotency receipt for a managed
+                  comment. The PullRequest controller is its only writer.
                 properties:
+                  attempt:
+                    description: Attempt is the request attempt this receipt is for.
+                    format: int64
+                    type: integer
                   commentID:
                     format: int64
                     type: integer
                   key:
                     maxLength: 128
+                    type: string
+                  message:
+                    maxLength: 256
                     type: string
                   payloadFingerprint:
                     pattern: ^[a-f0-9]{64}$
@@ -344,9 +465,16 @@ spec:
                     enum:
                     - Accepted
                     - Complete
+                    - Failed
+                    type: string
+                  reason:
+                    maxLength: 64
                     type: string
                   updatedAt:
                     format: date-time
+                    type: string
+                  url:
+                    maxLength: 2048
                     type: string
                 required:
                 - key
@@ -588,18 +716,25 @@ spec:
                 title/body input.
               type: string
             reviewOperations:
-              description: ReviewOperations are durable idempotency receipts for review
-                submissions.
+              description: ReviewOperations are durable receipts for spec.reviewRequests.
               items:
                 description: |-
                   PullRequestReviewOperation records one caller-keyed review attempt so a
-                  retry can recover a response lost after the forge accepted it.
+                  retry can recover a response lost after the forge accepted it. The
+                  PullRequest controller is its only writer.
                 properties:
+                  attempt:
+                    description: Attempt is the request attempt this receipt is for.
+                    format: int64
+                    type: integer
                   expectedHead:
                     pattern: ^[a-f0-9]{40}$
                     type: string
                   key:
                     maxLength: 128
+                    type: string
+                  message:
+                    maxLength: 256
                     type: string
                   payloadFingerprint:
                     description: PayloadFingerprint prevents reusing a key for different
@@ -610,10 +745,27 @@ spec:
                     enum:
                     - Accepted
                     - Complete
+                    - Failed
+                    type: string
+                  reason:
+                    description: |-
+                      Reason and Message say why a Failed operation failed (see the
+                      Operation* reasons). Every reason but Abandoned means nothing was
+                      written: a request with a higher attempt asks again.
+                    maxLength: 64
                     type: string
                   reviewID:
                     format: int64
                     type: integer
+                  unanchoredNotes:
+                    description: |-
+                      UnanchoredNotes are the indexes, in the request's notes, of the notes
+                      the forge's diff had no line for; they were left out of the review.
+                    items:
+                      format: int32
+                      type: integer
+                    maxItems: 50
+                    type: array
                   updatedAt:
                     format: date-time
                     type: string

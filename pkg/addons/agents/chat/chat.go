@@ -30,11 +30,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/util/retry"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
@@ -66,15 +63,8 @@ type Receiver struct {
 	// Engine nil, leave the inbox commands saying they cannot.
 	Turns  assistantstore.Store
 	Engine Engine
-	// Now is the clock; nil is time.Now.
-	Now func() time.Time
-}
-
-func (r *Receiver) now() time.Time {
-	if r.Now != nil {
-		return r.Now()
-	}
-	return time.Now()
+	// Key signs who asked a run to stop (runs.RequestCancel).
+	Key []byte
 }
 
 // Receive handles one verified message on ch, in the workspace c addresses.
@@ -90,7 +80,26 @@ func (r *Receiver) Receive(ctx context.Context, c client.Client, cluster string,
 	if agent == nil {
 		return "", ErrNoAgent
 	}
+	// A command acts on what it finds now (/approve 1 is the newest pending
+	// request), so a redelivered one would act on another target: it acts
+	// once per message, marked after it acted.
+	command := m.ID != "" && strings.HasPrefix(strings.TrimSpace(m.Text), "/")
+	if command {
+		done, err := r.Store.CommandHandled(ctx, cluster, string(ch.UID), m.ID)
+		if err != nil {
+			return "", err
+		}
+		if done {
+			return "", nil
+		}
+	}
 	if reply, handled := r.Command(ctx, c, cluster, ch, agent, m); handled {
+		if command {
+			if err := r.Store.MarkCommandHandled(ctx, cluster, string(ch.UID), m.ID); err != nil {
+				// It acted; a redelivery would act again. Said, not undone.
+				klog.FromContext(ctx).Error(err, "marking a chat command handled", "channel", ch.Name, "message", m.ID)
+			}
+		}
 		return reply, nil
 	}
 	session, _, err := r.Store.ChannelSession(ctx, cluster, ch.Name, m.Chat)
@@ -147,7 +156,7 @@ func (r *Receiver) Command(ctx context.Context, c client.Client, cluster string,
 		pending, _ := r.pending(ctx, scope)
 		return fmt.Sprintf("🤖 %s — model: %s, pending approvals/questions: %d", agent.Name, orDash(agent.Spec.ModelFor(false)), len(pending)), true
 	case "/cancel":
-		return r.cancel(ctx, c, scope, agent, fields[1:]), true
+		return r.cancel(ctx, c, by, agent, fields[1:]), true
 	}
 	if r.Turns == nil || r.Engine == nil {
 		switch fields[0] {
@@ -257,10 +266,10 @@ func (r *Receiver) resuming(ctx context.Context, request assistant.Request) stri
 	return " Resuming the run…"
 }
 
-// cancel stops one of the agent's active runs: newest first, the number
-// /cancel N picks. A run whose turn started is interrupted through the
-// engine, as runs/{name}/cancel does; one with none ends Aborted.
-func (r *Receiver) cancel(ctx context.Context, c client.Client, scope assistant.Scope, agent *agentsv1alpha1.Agent, args []string) string {
+// cancel asks one of the agent's active runs to stop: newest first, the
+// number /cancel N picks. Like runs/{name}/cancel it writes only the intent
+// (RunCancelAnnotation); the Run reconciler stops the turn and ends the run.
+func (r *Receiver) cancel(ctx context.Context, c client.Client, by string, agent *agentsv1alpha1.Agent, args []string) string {
 	var list agentsv1alpha1.RunList
 	if err := c.List(ctx, &list, client.MatchingLabels{agentsv1alpha1.RunAgentLabel: runs.Label(agent.Name)}); err != nil {
 		return "Failed: " + err.Error()
@@ -300,31 +309,11 @@ func (r *Receiver) cancel(ctx context.Context, c client.Client, scope assistant.
 		b.WriteString("Reply /cancel N.")
 		return b.String()
 	}
-	if run.Status.Turn == nil {
-		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-			if err := c.Get(ctx, types.NamespacedName{Name: run.Name}, &run); err != nil {
-				return err
-			}
-			if run.Status.Turn != nil || agentsv1alpha1.RunFinished(run.Status.Phase) {
-				return nil
-			}
-			run.Status.Phase = agentsv1alpha1.RunPhaseAborted
-			run.Status.Message = "cancelled from the chat before it started"
-			run.Status.FinishedAt = &metav1.Time{Time: r.now().UTC().Truncate(time.Second)}
-			return c.Status().Update(ctx, &run)
-		})
-		if err != nil {
-			return "⚠️ " + err.Error()
-		}
-		if run.Status.Turn == nil {
-			return "🛑 Cancelled the run."
-		}
-	}
-	if r.Engine == nil {
-		return "⚠️ The run's turn cannot be stopped from this chat right now."
-	}
-	if _, err := r.Engine.Interrupt(ctx, scope, run.Status.Turn.SessionID, run.Status.Turn.TurnID); err != nil {
+	if err := runs.RequestCancel(ctx, c, &run, "from the chat by "+by, r.Key); err != nil {
 		return "⚠️ " + err.Error()
+	}
+	if run.Status.Turn == nil {
+		return "🛑 Cancelling the run before it starts."
 	}
 	return "🛑 Cancelling the run — it stops at its next step."
 }

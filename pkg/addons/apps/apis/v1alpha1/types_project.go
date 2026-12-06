@@ -23,8 +23,10 @@ import (
 
 const (
 	// ProjectFinalizer guards the teardown a deleted Project owns: the
-	// infrastructure Instances it provisioned and the claim (or the object)
-	// of its code Repository (controllers/project/teardown.go).
+	// infrastructure Instances it provisioned, the claim (or the object) of
+	// its code Repository, its working copy, its stored rows and its
+	// assistant conversations (controllers/project/teardown.go). Every
+	// Project carries it, whoever created it.
 	ProjectFinalizer = "apps.ai.railgrid.ai/teardown"
 
 	// ProjectDeleteRepositoryAnnotation opts a project's deletion into also
@@ -40,6 +42,12 @@ const (
 	// deleted, whatever it says: the project only borrowed it.
 	ProjectDeleteRepositoryAnnotation = "apps.ai.railgrid.ai/delete-repository"
 
+	// ProjectSyncRequestAnnotation asks the development reconciler to sync
+	// the working copy into the sandbox now, even when it runs the current
+	// revision: sync-development writes a new token, and the reconciler
+	// answers in status.development.observedSyncRequest.
+	ProjectSyncRequestAnnotation = "apps.ai.railgrid.ai/sync-requested"
+
 	// ProjectPhaseReady marks a Project the reconciler has observed.
 	ProjectPhaseReady = "Ready"
 
@@ -49,6 +57,21 @@ const (
 	ProjectConditionIdentityReady    = "IdentityReady"
 	ProjectConditionModelAssigned    = "ModelAssigned"
 	ProjectConditionPermissionsReady = "PermissionsReady"
+
+	// The conditions the Project reconciler reports about what a project
+	// was created with. They are not part of Ready: a project whose source
+	// is still being laid down can take a turn.
+	//
+	// RepositoryClaimed says whether the project holds its claim on an
+	// adopted (imported) Repository.
+	ProjectConditionRepositoryClaimed = "RepositoryClaimed"
+	// SourceSeeded says whether the working copy holds what the project was
+	// created with: the Template's scaffold, or the imported Repository's
+	// tree (status.seed).
+	ProjectConditionSourceSeeded = "SourceSeeded"
+	// DevelopmentSynced says whether the development sandbox runs the
+	// working copy's current source revision (status.development).
+	ProjectConditionDevelopmentSynced = "DevelopmentSynced"
 )
 
 // Project is one application in App Studio: the template its development
@@ -448,6 +471,237 @@ type ProjectStatus struct {
 	// on the code add-on's objects.
 	// +optional
 	Workspace *ProjectWorkspaceStatus `json:"workspace,omitempty"`
+
+	// Seed is what the reconciler laid into the working copy the project was
+	// created with: a Template's scaffold, or an imported Repository's tree.
+	// +optional
+	Seed *ProjectSeedStatus `json:"seed,omitempty"`
+
+	// Development is the development sandbox's sync of the working copy, as
+	// its reconciler last left it.
+	// +optional
+	Development *ProjectDevelopmentStatus `json:"development,omitempty"`
+
+	// Build is the CI run of the project's current commit, as the code
+	// add-on last reported it. It explains missing images; the images
+	// decide whether a release is built.
+	// +optional
+	Build *ProjectBuildStatus `json:"build,omitempty"`
+
+	// Thumbnail is set while the picture of the preview's revision cannot be
+	// taken: the thumbnail reconciler retries a few times, backing off, and
+	// then waits for the next revision.
+	// +optional
+	Thumbnail *ProjectThumbnailStatus `json:"thumbnail,omitempty"`
+}
+
+// ProjectThumbnailStatus is a thumbnail capture that failed.
+type ProjectThumbnailStatus struct {
+	// FailedRevision is the preview revision whose picture failed.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	FailedRevision int64 `json:"failedRevision,omitempty"`
+
+	// Attempts is how many captures of it failed.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	Attempts int32 `json:"attempts,omitempty"`
+
+	// LastError says why the last one failed.
+	// +optional
+	// +kubebuilder:validation:MaxLength=1024
+	LastError string `json:"lastError,omitempty"`
+
+	// LastAttemptAt is when it was last tried.
+	// +optional
+	LastAttemptAt *metav1.Time `json:"lastAttemptAt,omitempty"`
+}
+
+// ProjectSeedStatus records what was seeded, so a seed runs once per
+// Template and per imported Repository.
+type ProjectSeedStatus struct {
+	// Template is the Template whose scaffold (or, for an import, build
+	// workflow) was seeded, or found not to be needed.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Template string `json:"template,omitempty"`
+
+	// RepositoryUID is the incarnation of the adopted Repository whose tree
+	// was imported.
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	RepositoryUID string `json:"repositoryUID,omitempty"`
+
+	// CommitSHA is the commit the import loaded.
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	CommitSHA string `json:"commitSHA,omitempty"`
+
+	// Importing is an import under way, recorded before the tree is written:
+	// a pass that finds the working copy written and this set knows the
+	// import landed, though its own record of it did not.
+	// +optional
+	Importing *ProjectSeedImport `json:"importing,omitempty"`
+}
+
+// ProjectSeedImport is the import of one Repository incarnation at one
+// commit.
+type ProjectSeedImport struct {
+	// +kubebuilder:validation:MaxLength=128
+	RepositoryUID string `json:"repositoryUID"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	CommitSHA string `json:"commitSHA,omitempty"`
+}
+
+// ProjectDevelopmentStatus is the development sync's own record.
+type ProjectDevelopmentStatus struct {
+	// Instance is the development Instance synced, by name.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Instance string `json:"instance,omitempty"`
+
+	// InstanceUID is its incarnation: a replaced sandbox is synced again.
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	InstanceUID string `json:"instanceUID,omitempty"`
+
+	// SyncedRevision is the working copy's source revision every
+	// development component was last synced to.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	SyncedRevision int64 `json:"syncedRevision,omitempty"`
+
+	// Components are the per-component offsets between the working copy's
+	// revision and the one its development agent numbers: an agent also
+	// stamps revisions on syncs from elsewhere. They only grow.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=64
+	Components []ProjectDevelopmentComponentStatus `json:"components,omitempty"`
+
+	// LastSyncError is why the last sync of the current revision failed;
+	// empty once one succeeded.
+	// +optional
+	// +kubebuilder:validation:MaxLength=2048
+	LastSyncError string `json:"lastSyncError,omitempty"`
+
+	// LastSyncTime is when a sync last ended, either way.
+	// +optional
+	LastSyncTime *metav1.Time `json:"lastSyncTime,omitempty"`
+
+	// RefusedRevision is a revision the sandbox refused for what was sent:
+	// it is not sent again until the working copy changes or a sync is asked
+	// for.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	RefusedRevision int64 `json:"refusedRevision,omitempty"`
+
+	// ObservedSyncRequest is the last sync request
+	// (ProjectSyncRequestAnnotation) a sync was run for.
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	ObservedSyncRequest string `json:"observedSyncRequest,omitempty"`
+}
+
+// ProjectDevelopmentComponentStatus is one development component's revision
+// offset.
+type ProjectDevelopmentComponentStatus struct {
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Name string `json:"name"`
+
+	// RevisionOffset is added to the working copy's revision to number a
+	// sync for this component's agent.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	RevisionOffset int64 `json:"revisionOffset,omitempty"`
+}
+
+// ProjectBuildStatus is the CI run of one commit, mirrored from the
+// RepositoryBuildStatus the reconciler keeps for it.
+type ProjectBuildStatus struct {
+	// CommitSHA is the commit the run was looked up for.
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	CommitSHA string `json:"commitSHA,omitempty"`
+
+	// Workflow is the workflow file the answer is of.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Workflow string `json:"workflow,omitempty"`
+
+	// Request is the RepositoryBuildStatus in flight, empty when none is.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Request string `json:"request,omitempty"`
+
+	// Run is the answer; nil until one arrived.
+	// +optional
+	Run *ProjectBuildRun `json:"run,omitempty"`
+
+	// Error says why the run could not be read; empty when it was.
+	// +optional
+	// +kubebuilder:validation:MaxLength=1024
+	Error string `json:"error,omitempty"`
+
+	// ObservedAt is when the answer arrived.
+	// +optional
+	ObservedAt *metav1.Time `json:"observedAt,omitempty"`
+
+	// RequestedAt is when the run of this commit was first asked for: a run
+	// the git host has not registered yet is asked about again until a bound
+	// after it.
+	// +optional
+	RequestedAt *metav1.Time `json:"requestedAt,omitempty"`
+
+	// FailedLookups counts the lookups of this commit that failed in a row,
+	// which back off the next one.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	FailedLookups int32 `json:"failedLookups,omitempty"`
+}
+
+// ProjectBuildRun is what the git host says about a CI run.
+type ProjectBuildRun struct {
+	Found bool `json:"found"`
+	// +optional
+	RunID int64 `json:"runID,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=2048
+	URL string `json:"url,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	HeadSHA string `json:"headSHA,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	Status string `json:"status,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	Conclusion string `json:"conclusion,omitempty"`
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	Jobs []ProjectBuildRunJob `json:"jobs,omitempty"`
+}
+
+// ProjectBuildRunJob is one job of a CI run.
+type ProjectBuildRunJob struct {
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	Status string `json:"status,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	Conclusion string `json:"conclusion,omitempty"`
+	// FailureLog is the end of a failed job's log, bounded.
+	// +optional
+	// +kubebuilder:validation:MaxLength=16384
+	FailureLog string `json:"failureLog,omitempty"`
 }
 
 // ProjectWorkspaceStatus is the ledger of one project's working copy. Every

@@ -42,8 +42,11 @@ const (
 	PlatformAddonConditionAvailable = "Available"
 
 	// DeletionPolicyRetain leaves the add-on's kcp workspace, and with it
-	// every tenant object of the add-on's API, when the PlatformAddon is
-	// deleted.
+	// every tenant object of the add-on's API, its database and its volume
+	// claim when the PlatformAddon is deleted. What would keep working
+	// without the add-on is taken away all the same: its Addon stops naming
+	// an APIExport, so the catalog no longer offers it, and the server's
+	// ServiceAccount and token in the workspace are deleted.
 	DeletionPolicyRetain DeletionPolicy = "Retain"
 )
 
@@ -182,8 +185,10 @@ type PlatformAddonSpec struct {
 	// +optional
 	Custom *CustomAddon `json:"custom,omitempty"`
 
-	// DeletionPolicy says what happens to the add-on's kcp workspace when
-	// the PlatformAddon is deleted. Retain, the only policy, leaves it.
+	// DeletionPolicy says what happens to the add-on's kcp workspace, its
+	// database and its volume claim when the PlatformAddon is deleted.
+	// Retain, the only policy, leaves them, and unpublishes the add-on and
+	// revokes its server's credential before the PlatformAddon goes.
 	//
 	// +optional
 	// +kubebuilder:default=Retain

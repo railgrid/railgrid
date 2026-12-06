@@ -43,6 +43,8 @@ let refresh!: LatestRefreshController
 const refreshMode = ref<ResourceRefreshMode>('foreground')
 
 const validated = computed(() => conn.value?.conditions.find(c => c.type === 'Validated'))
+// InUse is what holds a deleting connection: the Repositories still using it.
+const inUse = computed(() => conn.value?.conditions.find(c => c.type === 'InUse' && c.status === 'True'))
 const reconciled = computed(() =>
   !!conn.value &&
   conn.value.observedGeneration !== undefined &&
@@ -188,7 +190,7 @@ async function deleteConnection() {
   if (!current || deleting.value) return
   const ok = await confirmDialog({
     title: `Delete connection "${current.name}"?`,
-    message: 'Repositories using it will stop reconciling.',
+    message: 'Deletion waits until no Repository uses this connection: their cleanup on the git host needs its credential. Delete those Repositories first; until then the connection stays in Deleting, keeps its credential, and its Repositories refuse new actions.',
     confirmLabel: 'Delete',
     danger: true,
   })
@@ -331,7 +333,8 @@ onUnmounted(() => {
         <template #body>
           <template v-if="conn">
             <ResourceDeleteFailure v-if="mutationError" :title="`Could not delete connection ${name}`" :message="mutationError" retry-hint="Use Delete to try again." @dismiss="dismissMutationError" />
-            <InlineNotification v-if="deleting" tone="warning" message="Deleting this connection. The last successful snapshot remains visible until the hub confirms removal." />
+            <InlineNotification v-if="deleting && inUse" tone="warning" :message="`Deletion is waiting. ${inUse.message || 'Repositories still use this connection.'} Delete those Repositories to let it finish.`" />
+            <InlineNotification v-else-if="deleting" tone="warning" message="Deleting this connection. The last successful snapshot remains visible until the hub confirms removal." />
 
             <div class="connection-detail__sections">
               <ResourceSectionCard id="connection-overview" eyebrow="Configuration" title="Overview" description="Connection identity and the provider account it represents.">

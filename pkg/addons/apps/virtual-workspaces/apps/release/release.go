@@ -37,18 +37,17 @@ import (
 	"net/http"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/buildrun"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/pullcredential"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
@@ -72,21 +71,13 @@ type validationError struct{ msg string }
 func (e *validationError) Error() string { return e.msg }
 
 // Options configures the release verbs.
-type Options struct {
-	// BuildRunLookup replaces the CI run lookup, for tests.
-	BuildRunLookup func(ctx context.Context, c client.Client, repository, workflow, commit string) (*BuildRun, error)
-}
+type Options struct{}
 
-type server struct {
-	runs buildRuns
-	// promotions serializes the promotions of one project in this process.
-	mu         sync.Mutex
-	promotions map[types.UID]*sync.Mutex
-}
+type server struct{}
 
 // Table is the release verbs on projects.
-func Table(opts Options) verbs.Table {
-	s := &server{runs: buildRuns{lookup: opts.BuildRunLookup}, promotions: map[types.UID]*sync.Mutex{}}
+func Table(Options) verbs.Table {
+	s := &server{}
 	return verbs.Table{verbs.ProjectsResource: {
 		"promote":   verbs.Post(s.promote),
 		"promotion": verbs.Get(s.promotion),
@@ -264,29 +255,13 @@ func (s *server) promote(w http.ResponseWriter, r *http.Request, call verbs.Call
 	verbs.WriteResult(w, r, call, resp)
 }
 
-// promotionLock serializes promotions of one Project.
-func (s *server) promotionLock(uid types.UID) *sync.Mutex {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	lock := s.promotions[uid]
-	if lock == nil {
-		lock = &sync.Mutex{}
-		s.promotions[uid] = lock
-	}
-	return lock
-}
-
 // promoteProject writes the production binding of the release the request
 // names, or of the current commit, once every component of it is built.
+//
+// The Project is written under the version read: two promotions at once
+// cannot both land.
 func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, req PromoteRequest) (PromoteResponse, error) {
 	c := call.Workspace.Client
-	lock := s.promotionLock(p.UID)
-	lock.Lock()
-	defer lock.Unlock()
-	// What waited acts on the Project as it is now.
-	if err := c.Get(ctx, client.ObjectKeyFromObject(p), p); err != nil {
-		return PromoteResponse{}, err
-	}
 	commitSelected, releaseIDGiven := req.CommitSHA != nil, req.ReleaseID != nil
 	if commitSelected && !releaseIDGiven {
 		return PromoteResponse{}, &validationError{"releaseID is required when selecting a commit; refresh release history and retry"}
@@ -347,7 +322,10 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 		return PromoteResponse{}, err
 	}
 	// The images are in the Connection's registry, private by default: a
-	// release production cannot pull is not promoted.
+	// release production cannot pull is not promoted. The credential is
+	// minted here, where kcp authorized the caller's promote; the reconciler
+	// only renews it, from the Secret's own record. A mint whose Project
+	// update below fails is pruned by the reconciler: no binding names it.
 	pullSecret, err := ensurePullSecret(ctx, call, p)
 	if err != nil {
 		return PromoteResponse{}, fmt.Errorf("could not set up the registry pull credential for this project's images from connection %q, so production could not pull them; check that the connection is healthy, then promote again: %w",
@@ -372,9 +350,11 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 }
 
 // ensurePullSecret mints a pull credential for the project's Connection
-// through the code add-on and records it in the add-on's own Secret, which
-// the Project reconciler hands to infrastructure and renews. "" when the
-// project has no Connection: its images are public.
+// through the code add-on and records it in the add-on's own Secret, named
+// for the production Instance, which the Project reconciler hands to
+// infrastructure and renews. "" when the project has no Connection: its
+// images are public. A Secret of that name this Project incarnation does not
+// own is never written.
 func ensurePullSecret(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) (string, error) {
 	if p.Spec.Repository == nil || strings.TrimSpace(p.Spec.Repository.ConnectionRef) == "" {
 		return "", nil
@@ -387,33 +367,38 @@ func ensurePullSecret(ctx context.Context, call verbs.Call, p *appsv1alpha1.Proj
 	if err := c.Get(ctx, client.ObjectKey{Name: connectionRef}, connection); err != nil {
 		return "", fmt.Errorf("reading connection %q: %w", connectionRef, err)
 	}
+	name := pullcredential.SourceSecretName(productionInstanceName(p))
+	existing := &unstructured.Unstructured{}
+	existing.SetAPIVersion("v1")
+	existing.SetKind("Secret")
+	err := c.Get(ctx, client.ObjectKey{Namespace: pullcredential.Namespace, Name: name}, existing)
+	switch {
+	case apierrors.IsNotFound(err):
+		existing = nil
+	case err != nil:
+		return "", fmt.Errorf("reading the pull credential Secret: %w", err)
+	case !pullcredential.OwnedBy(existing, p.UID):
+		return "", fmt.Errorf("secret %s/%s exists and is not this project's pull credential", pullcredential.Namespace, name)
+	}
 	token, err := pullcredential.Mint(ctx, call.Workspace.Config, connectionRef, string(connection.GetUID()))
 	if err != nil {
 		return "", err
 	}
-	name := pullcredential.SourceSecretName(productionInstanceName(p))
 	desired, err := pullcredential.SourceSecret(pullcredential.Source{
 		Name: name, Connection: connectionRef, ConnectionUID: string(connection.GetUID()), Owner: bindings.OwnerRef(p),
 	}, token)
 	if err != nil {
 		return "", err
 	}
-	existing := &unstructured.Unstructured{}
-	existing.SetAPIVersion("v1")
-	existing.SetKind("Secret")
-	err = c.Get(ctx, client.ObjectKey{Namespace: pullcredential.Namespace, Name: name}, existing)
-	switch {
-	case apierrors.IsNotFound(err):
+	if existing == nil {
 		if err := c.Create(ctx, desired); err != nil {
 			return "", fmt.Errorf("storing the pull credential: %w", err)
 		}
-	case err != nil:
-		return "", fmt.Errorf("reading the pull credential Secret: %w", err)
-	default:
-		desired.SetResourceVersion(existing.GetResourceVersion())
-		if err := c.Update(ctx, desired); err != nil {
-			return "", fmt.Errorf("storing the pull credential: %w", err)
-		}
+		return name, nil
+	}
+	desired.SetResourceVersion(existing.GetResourceVersion())
+	if err := c.Update(ctx, desired); err != nil {
+		return "", fmt.Errorf("storing the pull credential: %w", err)
 	}
 	return name, nil
 }
@@ -460,8 +445,9 @@ func (s *server) promotion(w http.ResponseWriter, r *http.Request, call verbs.Ca
 		resp.ProductionSchema = info.ProductionSchema
 		resp.ImmutableProductionInputs = immutableInputPaths(info)
 	}
-	// The CI run explains missing images and never overrides them.
-	resp.Build.Run, resp.Build.RunError = s.runs.observe(ctx, c, call.Cluster, p, check.CommitSHA)
+	// The CI run explains missing images and never overrides them. The
+	// reconciler asks for it and mirrors it; this only reads.
+	resp.Build.Run, resp.Build.RunError = observedRun(p, check.CommitSHA)
 	if prod := productionBinding(p); prod != nil {
 		resp.ProductionValues = bindingValues(prod)
 		resp.RequestedRolloutRevision, _ = resp.ProductionValues[redeployRevisionField].(string)
@@ -576,7 +562,7 @@ func projectReleases(ctx context.Context, reader client.Reader, p *appsv1alpha1.
 	if repository == "" {
 		return resp, nil
 	}
-	all, err := listCommits(ctx, reader, repository)
+	all, err := buildrun.ListCommits(ctx, reader, repository)
 	if err != nil {
 		return ReleasesResponse{}, err
 	}
@@ -584,7 +570,7 @@ func projectReleases(ctx context.Context, reader client.Reader, p *appsv1alpha1.
 	// offered.
 	commits := all[:0]
 	for i := range all {
-		if commitPhase(&all[i]) == "Succeeded" && isFullCommitSHA(commitSHA(&all[i])) {
+		if buildrun.CommitPhase(&all[i]) == "Succeeded" && isFullCommitSHA(buildrun.CommitSHA(&all[i])) {
 			commits = append(commits, all[i])
 		}
 	}
@@ -622,7 +608,7 @@ func projectReleases(ctx context.Context, reader client.Reader, p *appsv1alpha1.
 }
 
 func releaseOf(commit *unstructured.Unstructured, components []buildComponent) Release {
-	release := Release{Name: commit.GetName(), Phase: commitPhase(commit), CommitSHA: commitSHA(commit)}
+	release := Release{Name: commit.GetName(), Phase: buildrun.CommitPhase(commit), CommitSHA: buildrun.CommitSHA(commit)}
 	release.Branch, _, _ = unstructured.NestedString(commit.Object, "status", "branch")
 	release.CommitURL, _, _ = unstructured.NestedString(commit.Object, "status", "commitURL")
 	release.Message, _, _ = unstructured.NestedString(commit.Object, "spec", "message")
@@ -715,12 +701,12 @@ func commitForSHA(ctx context.Context, reader client.Reader, repository, sha str
 	case !isFullCommitSHA(sha):
 		return nil, &validationError{"commitSHA must be a full 40- or 64-character hexadecimal Git object ID"}
 	}
-	commits, err := listCommits(ctx, reader, repository)
+	commits, err := buildrun.ListCommits(ctx, reader, repository)
 	if err != nil {
 		return nil, err
 	}
 	for i := range commits {
-		if commitPhase(&commits[i]) == "Succeeded" && commitSHA(&commits[i]) == sha {
+		if buildrun.CommitPhase(&commits[i]) == "Succeeded" && buildrun.CommitSHA(&commits[i]) == sha {
 			return &commits[i], nil
 		}
 	}

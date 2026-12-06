@@ -22,6 +22,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -116,7 +117,7 @@ func TestFailAndDeleteBundleRemovesStoredBundle(t *testing.T) {
 		t.Fatalf("Put returned error: %v", err)
 	}
 	commit := &codev1alpha1.RepositoryCommit{
-		ObjectMeta: metav1.ObjectMeta{Name: "demo-commit"},
+		ObjectMeta: metav1.ObjectMeta{Name: "demo-commit", Finalizers: []string{codev1alpha1.FinalizerRepositoryCommit}},
 		Spec: codev1alpha1.RepositoryCommitSpec{
 			Source: codev1alpha1.RepositoryCommitSource{
 				BundleRef: codev1alpha1.RepositoryCommitBundleReference{Name: ref.Name, Digest: ref.Digest},
@@ -130,7 +131,7 @@ func TestFailAndDeleteBundleRemovesStoredBundle(t *testing.T) {
 		Build()
 	r := &Reconciler{Bundles: store}
 
-	if err := r.failAndDeleteBundle(ctx, c, commit, "missing connection", "logical-cluster", commit.Spec.Source.BundleRef); err != nil {
+	if err := r.failAndDeleteBundle(ctx, c, commit, "missing connection", "logical-cluster"); err != nil {
 		t.Fatalf("failAndDeleteBundle returned error: %v", err)
 	}
 	var got codev1alpha1.RepositoryCommit
@@ -144,6 +145,47 @@ func TestFailAndDeleteBundleRemovesStoredBundle(t *testing.T) {
 		t.Fatal("bundle still exists after failed RepositoryCommit")
 	} else if !commitbundle.IsNotFound(err) {
 		t.Fatalf("Get returned %v, want not found", err)
+	}
+	if len(got.Finalizers) != 0 {
+		t.Fatalf("finalizers = %v after the bundle was deleted", got.Finalizers)
+	}
+}
+
+// A commit deleted before it finished deletes its bundle through the
+// finalizer, and the finalizer goes only once the bundle is gone.
+func TestDeletedCommitDeletesItsBundle(t *testing.T) {
+	ctx := context.Background()
+	store, err := commitbundle.NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := store.Put(ctx, "logical-cluster", []commitbundle.File{{Path: "index.html", Content: "<h1>demo</h1>"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := metav1.Now()
+	commit := &codev1alpha1.RepositoryCommit{
+		ObjectMeta: metav1.ObjectMeta{Name: "demo-commit", Finalizers: []string{codev1alpha1.FinalizerRepositoryCommit}, DeletionTimestamp: &now},
+		Spec: codev1alpha1.RepositoryCommitSpec{
+			Source: codev1alpha1.RepositoryCommitSource{BundleRef: codev1alpha1.RepositoryCommitBundleReference{Name: ref.Name, Digest: ref.Digest}},
+		},
+		Status: codev1alpha1.RepositoryCommitStatus{Phase: codev1alpha1.RepositoryCommitPhaseRunning},
+	}
+	c := fake.NewClientBuilder().
+		WithScheme(codescheme.NewScheme()).
+		WithStatusSubresource(&codev1alpha1.RepositoryCommit{}).
+		WithObjects(commit).
+		Build()
+	r := &Reconciler{Manager: commitManager{c: c}, Bundles: store}
+	if _, err := r.Reconcile(ctx, mcreconcile.Request{ClusterName: "logical-cluster", Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: "demo-commit"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Get(ctx, "logical-cluster", ref.Name, ref.Digest); !commitbundle.IsNotFound(err) {
+		t.Fatalf("bundle of a deleted commit: %v, want not found", err)
+	}
+	var got codev1alpha1.RepositoryCommit
+	if err := c.Get(ctx, client.ObjectKey{Name: "demo-commit"}, &got); !apierrors.IsNotFound(err) {
+		t.Fatalf("commit kept after its bundle was deleted: %v", err)
 	}
 }
 

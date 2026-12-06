@@ -54,8 +54,6 @@ type sandbox struct {
 	cutOff int
 }
 
-func (s *sandbox) ScheduleSync(context.Context, verbs.Call, *appsv1alpha1.Project) { s.f.synced.Add(1) }
-
 func (s *sandbox) PreviewServes(_ context.Context, _ verbs.Call, _ *appsv1alpha1.Project, revision uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

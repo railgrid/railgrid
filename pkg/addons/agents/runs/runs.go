@@ -19,11 +19,13 @@ limitations under the License.
 // arrived or somebody called the `run` verb. The Run reconciler then starts
 // its turn.
 //
-// A Run's whole input, and what the run verb asked beyond it (a result
-// schema, a callback), are kept in the add-on's store under the Run's name
-// until the run ends, written before the Run is, so the Run reconciler
-// always finds them; the Run carries only a preview. A name derived from what asked (a Schedule's fire
-// time, an idempotency key) makes creating it again a no-op.
+// A Run carries a preview of its input. Its whole input, and what the run
+// verb asked beyond it (a result schema, a
+// callback), are kept in the add-on's store under the Run's name until the
+// run ends, written right after the Run is created with RunFinalizer, so a
+// crash between the two leaves nothing the Run's deletion does not clean
+// up. A name derived from what asked (a Schedule's fire time, an
+// idempotency key) makes creating it again a no-op.
 package runs
 
 import (
@@ -74,6 +76,11 @@ type Request struct {
 	// ParentRunRef is the turn that handed a delegated run over; the Run is
 	// labelled with it (ParentLabels).
 	ParentRunRef *agentsv1alpha1.RunParentRef
+	// ParentRunUID is the UID of the Run ParentRunRef.Name names, when the
+	// turn is a Run's: the child gets an owner reference to it as well as to
+	// its Agent, and the parent's finalizer deletes it (the garbage
+	// collector would wait for the delegate Agent too).
+	ParentRunUID types.UID
 }
 
 // ParentTurnLabel is a turn's id as a label value: a digest, since an id
@@ -95,27 +102,28 @@ func ParentLabels(parent *agentsv1alpha1.RunParentRef) map[string]string {
 	return labels
 }
 
-// Create keeps the input and creates the Run, in the workspace c addresses.
-// created is false when a Run of the name was there already, which is then
-// returned.
+// Create creates the Run, in the workspace c addresses, then keeps its
+// options and input in the store and marks the input stored on the Run. The
+// Run is created carrying RunFinalizer, so the rows it is about to have are
+// deleted with it whatever happens next, and RunInputAnnotation pending, so
+// the reconciler waits for the mark rather than starting on the preview. A
+// Run of the name that is being deleted is ErrTerminating, which the caller
+// retries. created is false when a
+// Run of the name was there already, which is then returned; one that has
+// not ended gets what was asked kept for it if it lacks it (a retry after a
+// crash between the two writes).
 func Create(ctx context.Context, c client.Client, s store.Store, cluster string, req Request) (run *agentsv1alpha1.Run, created bool, err error) {
 	name := req.Name
 	if name == "" {
 		name = Name(req.Agent.Name, req.IdempotencyKey)
 	}
-	if err := s.PutRunInput(ctx, cluster, name, req.Input); err != nil {
-		return nil, false, fmt.Errorf("keeping the run's input: %w", err)
-	}
+	preview := Preview(req.Input)
 	hasOptions := len(req.Options.ResultSchema) > 0 || req.Options.Callback != nil
-	if hasOptions {
-		if err := s.PutRunOptions(ctx, cluster, name, req.Options); err != nil {
-			return nil, false, fmt.Errorf("keeping the run's options: %w", err)
-		}
-	}
 	run = &agentsv1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:   name,
-			Labels: map[string]string{agentsv1alpha1.RunAgentLabel: Label(req.Agent.Name)},
+			Name:       name,
+			Labels:     map[string]string{agentsv1alpha1.RunAgentLabel: Label(req.Agent.Name)},
+			Finalizers: []string{agentsv1alpha1.RunFinalizer},
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: agentsv1alpha1.SchemeGroupVersion.String(), Kind: "Agent",
 				Name: req.Agent.Name, UID: req.Agent.UID, BlockOwnerDeletion: ptr.To(false),
@@ -127,14 +135,21 @@ func Create(ctx context.Context, c client.Client, s store.Store, cluster string,
 			SessionID:       req.SessionID,
 			Delivery:        req.Delivery,
 			IdempotencyKey:  req.IdempotencyKey,
-			InputPreview:    Preview(req.Input),
+			InputPreview:    preview,
 			HarnessSettings: req.HarnessSettings,
 			Repository:      req.Repository,
 			ParentRunRef:    req.ParentRunRef,
 		},
 	}
+	run.Annotations = map[string]string{agentsv1alpha1.RunInputAnnotation: agentsv1alpha1.RunInputPending}
 	for k, v := range ParentLabels(req.ParentRunRef) {
 		run.Labels[k] = v
+	}
+	if p := req.ParentRunRef; p != nil && p.Name != "" && req.ParentRunUID != "" {
+		run.OwnerReferences = append(run.OwnerReferences, metav1.OwnerReference{
+			APIVersion: agentsv1alpha1.SchemeGroupVersion.String(), Kind: "Run",
+			Name: p.Name, UID: req.ParentRunUID, BlockOwnerDeletion: ptr.To(false),
+		})
 	}
 	err = c.Create(ctx, run)
 	if apierrors.IsAlreadyExists(err) {
@@ -145,21 +160,77 @@ func Create(ctx context.Context, c client.Client, s store.Store, cluster string,
 		if existing.Spec.AgentRef != req.Agent.Name {
 			return nil, false, fmt.Errorf("%w: run %q is agent %q's", ErrAgentMismatch, name, existing.Spec.AgentRef)
 		}
-		if agentsv1alpha1.RunFinished(existing.Status.Phase) {
-			// Asked again after it ended: nothing will take what was kept.
-			_ = s.DeleteRunInput(ctx, cluster, name)
-			_ = s.DeleteRunOptions(ctx, cluster, name)
+		if !existing.DeletionTimestamp.IsZero() {
+			// A Run of the name that is going away will not run what was
+			// asked: the caller tries again once it is gone.
+			return nil, false, fmt.Errorf("%w: run %q", ErrTerminating, name)
+		}
+		if !agentsv1alpha1.RunFinished(existing.Status.Phase) && existing.Status.Turn == nil &&
+			existing.Annotations[agentsv1alpha1.RunInputAnnotation] == agentsv1alpha1.RunInputPending {
+			if err := keepMissing(ctx, c, s, cluster, existing, req); err != nil {
+				return nil, false, err
+			}
 		}
 		return existing, false, nil
 	}
 	if err != nil {
-		_ = s.DeleteRunInput(ctx, cluster, name)
-		if hasOptions {
-			_ = s.DeleteRunOptions(ctx, cluster, name)
-		}
+		return nil, false, err
+	}
+	if err := keep(ctx, c, s, cluster, run, req, true, hasOptions); err != nil {
+		// The Run's finalizer forgets whatever was written.
+		_ = c.Delete(ctx, run)
 		return nil, false, err
 	}
 	return run, true, nil
+}
+
+// ErrTerminating is a Run of the name that is being deleted: nothing was
+// created, and asking again once it is gone creates it.
+var ErrTerminating = errors.New("a run of that name is being deleted")
+
+// keep writes the options, then the input, of a Run created pending, then
+// marks the input stored on the Run: the input is what the Run reconciler
+// starts from, so the options are there before it is, and the mark is the
+// write that wakes the reconciler once both are.
+func keep(ctx context.Context, c client.Client, s store.Store, cluster string, run *agentsv1alpha1.Run, req Request, input, options bool) error {
+	if options {
+		if err := s.PutRunOptions(ctx, cluster, run.Name, req.Options); err != nil {
+			return fmt.Errorf("keeping the run's options: %w", err)
+		}
+	}
+	if input {
+		if err := s.PutRunInput(ctx, cluster, run.Name, req.Input); err != nil {
+			return fmt.Errorf("keeping the run's input: %w", err)
+		}
+	}
+	patch := client.MergeFrom(run.DeepCopy())
+	if run.Annotations == nil {
+		run.Annotations = map[string]string{}
+	}
+	run.Annotations[agentsv1alpha1.RunInputAnnotation] = agentsv1alpha1.RunInputStored
+	if err := c.Patch(ctx, run, patch); err != nil {
+		return fmt.Errorf("marking the run's input stored: %w", err)
+	}
+	return nil
+}
+
+// keepMissing writes what a Run still pending its input lacks (a retry
+// after a crash between the writes), never over what is there: a key asked
+// again names the first ask's run and its input.
+func keepMissing(ctx context.Context, c client.Client, s store.Store, cluster string, run *agentsv1alpha1.Run, req Request) error {
+	_, hasInput, err := s.GetRunInput(ctx, cluster, run.Name)
+	if err != nil {
+		return err
+	}
+	options := len(req.Options.ResultSchema) > 0 || req.Options.Callback != nil
+	if options {
+		if _, ok, err := s.GetRunOptions(ctx, cluster, run.Name); err != nil {
+			return err
+		} else if ok {
+			options = false
+		}
+	}
+	return keep(ctx, c, s, cluster, run, req, !hasInput, options)
 }
 
 // Name is the name of a run of agent: derived from key when there is one,

@@ -72,6 +72,20 @@ CREATE TABLE IF NOT EXISTS agents_channel_sessions (
     PRIMARY KEY (cluster, channel, chat)
 );
 
+-- A delivery is recorded pending, as it arrived, and settled by the webhook's
+-- reconciler once it has fanned it out to Runs.
+ALTER TABLE agents_webhook_deliveries ADD COLUMN IF NOT EXISTS pending boolean NOT NULL DEFAULT false;
+-- The one Trigger a replay is fed to; empty is every routed Trigger.
+ALTER TABLE agents_webhook_deliveries ADD COLUMN IF NOT EXISTS replay_trigger text NOT NULL DEFAULT '';
+
+CREATE INDEX IF NOT EXISTS agents_webhook_deliveries_pending
+    ON agents_webhook_deliveries (cluster, webhook_uid, seq)
+    WHERE pending;
+
+-- A chat command a channel acted on, by the channel's UID (the channel
+-- column) and the service's message id, so a redelivery does not act twice.
+-- Messages that become Runs are deduplicated by the Run's name instead.
+-- Marks older than store.CommandRetention are pruned on every insert.
 CREATE TABLE IF NOT EXISTS agents_channel_inbound (
     cluster     text        NOT NULL,
     channel     text        NOT NULL,
@@ -79,3 +93,6 @@ CREATE TABLE IF NOT EXISTS agents_channel_inbound (
     received_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (cluster, channel, id)
 );
+
+CREATE INDEX IF NOT EXISTS agents_channel_inbound_age
+    ON agents_channel_inbound (cluster, received_at);

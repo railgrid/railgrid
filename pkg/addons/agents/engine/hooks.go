@@ -33,6 +33,7 @@ import (
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/channels"
+	"github.com/railgrid/railgrid/pkg/addons/agents/runs"
 	"github.com/railgrid/railgrid/pkg/addons/agents/store"
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
@@ -134,11 +135,22 @@ func (h *Hooks) workspace(ctx context.Context, cluster string) (client.Client, e
 	return ws.GetClient(), nil
 }
 
+// runChanges wakes a wait on the workspace's Runs from the add-on's
+// watch-backed cache of it.
+func (h *Hooks) runChanges(ctx context.Context, cluster string) (runs.Changes, error) {
+	ws, err := h.Clusters.GetCluster(ctx, multicluster.ClusterName(cluster))
+	if err != nil {
+		return nil, fmt.Errorf("workspace %s: %w", cluster, err)
+	}
+	return runs.InformerChanges(ws.GetCache()), nil
+}
+
 // agent reads the scope's Agent, refusing another incarnation of the name.
 func (h *Hooks) agent(ctx context.Context, c client.Reader, scope assistant.Scope) (*agentsv1alpha1.Agent, error) {
 	var agent agentsv1alpha1.Agent
 	err := c.Get(ctx, types.NamespacedName{Name: scope.Owner}, &agent)
-	if apierrors.IsNotFound(err) || (err == nil && string(agent.UID) != scope.OwnerUID) {
+	if apierrors.IsNotFound(err) || (err == nil && (string(agent.UID) != scope.OwnerUID || agent.DeletionTimestamp != nil)) {
+		// Deleted, or being deleted: its finalizer is purging its sessions.
 		return nil, fmt.Errorf("%w: agent %q", ErrAgentGone, scope.Owner)
 	}
 	if err != nil {
@@ -267,59 +279,17 @@ func (h *Hooks) mayUse(ctx context.Context, cluster string, agent *agentsv1alpha
 	return nil
 }
 
-// OnTurnStatus projects a turn of a Run onto the Run, whenever its status
-// changes: Running, PendingApproval, and its end. A turn of no Run (a chat)
-// changes nothing here.
-func (h *Hooks) OnTurnStatus(ctx context.Context, turn assistant.Turn) error {
-	name, ok := RunOf(turn)
-	if !ok {
-		return nil
-	}
-	c, err := h.workspace(ctx, turn.Cluster)
-	if err != nil {
-		return err
-	}
-	return h.Projector().ProjectRun(ctx, c, name, turn)
-}
-
-// Projector is what projects a turn onto its Run with the hooks' stores.
-func (h *Hooks) Projector() *Projector {
-	return &Projector{Own: h.Store, Turns: h.Turns, Repositories: h.Repositories}
-}
-
-// OnTurnEnd is OnTurnStatus for a turn that finished: its Run gets the
-// outcome, and an unattended run's answer goes to its channel.
-func (h *Hooks) OnTurnEnd(ctx context.Context, turn assistant.Turn) error {
-	return h.OnTurnStatus(ctx, turn)
-}
-
-// OnTurnWaiting is OnTurnStatus for a turn of a Run that parked on a
-// person: the Run is PendingApproval, and the channel it answers on (else
-// the agent's primary one) is told, so the request is seen where people
-// are. The request itself is answered with the respond verb; the agent's
-// inbox lists it.
-func (h *Hooks) OnTurnWaiting(ctx context.Context, turn assistant.Turn, request assistant.Request) error {
-	if err := h.OnTurnStatus(ctx, turn); err != nil {
-		return err
-	}
-	name, ok := RunOf(turn)
-	if !ok {
-		return nil
-	}
-	c, err := h.workspace(ctx, turn.Cluster)
-	if err != nil {
-		return err
-	}
-	var run agentsv1alpha1.Run
-	if err := c.Get(ctx, types.NamespacedName{Name: name}, &run); err != nil {
-		return client.IgnoreNotFound(err)
-	}
+// NotifyWaiting tells the channel a Run answers on (else its agent's primary
+// one) that the run waits on a person for request, so it is seen where
+// people are. The request itself is answered with the respond verb; the
+// agent's inbox lists it. The Run reconciler calls it once per request.
+func NotifyWaiting(ctx context.Context, c client.Reader, run *agentsv1alpha1.Run, request assistant.Request) error {
 	what := "an approval"
 	if request.Kind == assistant.RequestInput {
 		what = "an answer"
 	}
 	text := fmt.Sprintf("Agent %s waits for %s (run %s): %s\nAnswer it in the agent's inbox.", run.Spec.AgentRef, what, run.Name, request.Prompt)
-	return post(ctx, c, &run, text)
+	return post(ctx, c, run, text)
 }
 
 // deliver posts a finished run's answer, whole, to the channel its delivery

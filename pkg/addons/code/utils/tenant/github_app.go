@@ -32,11 +32,14 @@ import (
 
 // CredentialResolver resolves a Connection credential. Installation keys stay
 // inside Code; consumers receive neither the key nor the short-lived token.
+//
+// It only reads: an expiring OAuth token is renewed by the Connection
+// controller (OAuth.Refresh), ahead of its expiry, and nowhere else.
 type CredentialResolver struct {
 	Client *http.Client
 	Now    func() time.Time
 	// OAuth renews expiring "Connect with GitHub" tokens. Nil leaves stored
-	// OAuth tokens as they are.
+	// OAuth tokens as they are. Only the Connection controller uses it.
 	OAuth *OAuthRefresher
 }
 
@@ -49,30 +52,15 @@ func CredentialTokenKey(conn *api.Connection) string {
 	return DefaultTokenKey
 }
 
-// refreshed returns data with a usable token in it, renewing an expiring OAuth
-// token and persisting it through store first. secretKey identifies the Secret
-// (cluster/namespace/name) so concurrent refreshes serialize.
-func (r CredentialResolver) refreshed(ctx context.Context, conn *api.Connection, secretKey string, data map[string][]byte, store SecretStore) (map[string][]byte, error) {
-	if !r.OAuth.refreshable(conn) {
-		return data, nil
-	}
-	return r.OAuth.Fresh(ctx, secretKey, CredentialTokenKey(conn), data, store)
-}
-
-// ResolveStored resolves the credential held in data, first renewing an
-// expiring OAuth token and persisting it through store.
-func (r CredentialResolver) ResolveStored(ctx context.Context, conn *api.Connection, secretKey string, data map[string][]byte, store SecretStore) (backend.Credential, error) {
-	fresh, err := r.refreshed(ctx, conn, secretKey, data, store)
-	if err != nil {
-		return backend.Credential{}, err
-	}
-	return r.Resolve(ctx, conn, fresh)
-}
-
+// Resolve resolves the credential held in data. A stored OAuth token past its
+// expiry is refused rather than renewed (ErrOAuthTokenExpired).
 func (r CredentialResolver) Resolve(ctx context.Context, conn *api.Connection, data map[string][]byte) (backend.Credential, error) {
 	if conn.Spec.Type != api.CredentialTypeGitHubApp {
 		if conn.Spec.Type != api.CredentialTypePAT && conn.Spec.Type != api.CredentialTypeOAuth && conn.Spec.Type != "" {
 			return backend.Credential{}, errors.New("unsupported Code credential type")
+		}
+		if err := r.unexpired(data); err != nil {
+			return backend.Credential{}, err
 		}
 		key := CredentialTokenKey(conn)
 		// Trim: a Secret created from a file or `cmd | kubectl create secret
@@ -89,6 +77,18 @@ func (r CredentialResolver) Resolve(ctx context.Context, conn *api.Connection, d
 		return backend.Credential{}, err
 	}
 	return backend.Credential{Token: token}, nil
+}
+
+// unexpired refuses a stored token whose recorded expiry has passed.
+func (r CredentialResolver) unexpired(data map[string][]byte) error {
+	expiry, ok, err := StoredExpiry(data)
+	if err != nil {
+		return err
+	}
+	if ok && !expiry.After(r.now()) {
+		return ErrOAuthTokenExpired
+	}
+	return nil
 }
 
 // ResolveActor resolves an authenticated write identity only for operations

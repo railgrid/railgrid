@@ -105,7 +105,7 @@ func TestAgentCredentialIsTheIdentitysToken(t *testing.T) {
 		t.Fatalf("asking for a credential wrote to the workspace: %v, %v", secrets.Items, err)
 	}
 
-	if err := identity.Ensure(t.Context(), workspace.Client, workspace.Client, gvr, "LinuxServer", "edge-1", uid); err != nil {
+	if _, err := identity.Ensure(t.Context(), workspace.Client, gvr, "LinuxServer", "edge-1", uid); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := credential(uid); !errors.Is(err, identity.ErrNotReady) {

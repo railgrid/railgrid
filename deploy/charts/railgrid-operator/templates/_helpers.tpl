@@ -66,9 +66,11 @@ why ServiceAccounts, Roles, RoleBindings and volume claims have no list or
 watch.
 */}}
 {{- define "railgrid-operator.rules" -}}
+# update: the operator's finalizer (operator.railgrid.ai/cleanup) is added to
+# and removed from the object itself.
 - apiGroups: ["operator.railgrid.ai"]
   resources: ["platforms", "platformaddons", "platformservices", "runtimeclusters"]
-  verbs: ["get", "list", "watch"]
+  verbs: ["get", "list", "watch", "update"]
 - apiGroups: ["operator.railgrid.ai"]
   resources: ["platforms/status", "platformaddons/status", "platformservices/status", "runtimeclusters/status"]
   verbs: ["get", "patch", "update"]

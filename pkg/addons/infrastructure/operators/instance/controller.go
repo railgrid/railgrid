@@ -43,6 +43,7 @@ package instance
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -154,11 +155,12 @@ type Controller struct {
 	// Template controller shares it for its RGD watch (RuntimeCache).
 	runtimeCache cache.Cache
 
-	// networkPolicySynced records, per runtime namespace name, which namespace
-	// UID its isolation policy was last converged in and when
-	// (networkPolicySync), so the warm reconcile path skips the extra API
-	// call. Rebuilt with the controller every leadership term.
-	networkPolicySynced sync.Map
+	// policies reads the provider-owned NetworkPolicies from the runtime
+	// cache the policy watch keeps current; nil when the policy is disabled.
+	policies client.Reader
+	// networkPolicyCleared records, per runtime namespace name, the namespace
+	// UID the disabled-mode removal already ran for (ensureTenantNetworkPolicy).
+	networkPolicyCleared sync.Map
 
 	// contracts caches the compiled values contract per Template, keyed by
 	// name and invalidated by resourceVersion (and dropped outright on a
@@ -231,6 +233,7 @@ func New(cfg Config) (*Controller, error) {
 	// all unstructured, so it needs no scheme of its own.
 	runtimeCluster, err := cluster.New(cfg.RuntimeConfig, func(o *cluster.Options) {
 		o.Scheme = runtime.NewScheme()
+		o.Cache.ByObject = runtimeCacheSelectors()
 	})
 	if err != nil {
 		return nil, fmt.Errorf("creating runtime cluster: %w", err)
@@ -264,12 +267,47 @@ func New(cfg Config) (*Controller, error) {
 	c.templates = mgr.GetLocalManager().GetClient()
 	c.runtimeCache = runtimeCluster.GetCache()
 	c.runtimeWatches = newRuntimeWatchRegistrar(instanceController, c.runtimeCache)
+
+	// What the reconciler writes on the runtime cluster besides the runtime
+	// CRs is watched there too, so a bridged Secret or an isolation policy
+	// that is deleted or edited by hand is restored by the reconcile its
+	// event triggers (watch.go).
+	if err := instanceController.Watch(runtimeKindSource(c.runtimeCache, secretGVK, mapRuntimeObject)); err != nil {
+		return nil, fmt.Errorf("watching bridged runtime secrets: %w", err)
+	}
+	if cfg.NetworkPolicy.Enabled {
+		if err := instanceController.Watch(runtimeKindSource(c.runtimeCache, networkPolicyGVK, c.mapNetworkPolicy)); err != nil {
+			return nil, fmt.Errorf("watching tenant network policies: %w", err)
+		}
+		c.policies = c.runtimeCache
+	}
 	return c, nil
 }
 
 // Check reports why the workspaces that bound the export are not being
 // watched, or nil: the controller's part of the add-on's readiness.
-func (c *Controller) Check() error { return c.provider.Check() }
+//
+// It also reports the runtime-cluster informers this controller depends on
+// for more than events: the bridged-Secret watch and, when isolation is on,
+// the NetworkPolicy watch whose cache convergence reads. One that cannot sync
+// (typically a runtime credential without cluster-wide list/watch on the
+// kind) makes the controller not ready instead of silently deaf.
+func (c *Controller) Check() error {
+	if err := c.provider.Check(); err != nil {
+		return err
+	}
+	kinds := []schema.GroupVersionKind{secretGVK}
+	if c.cfg.NetworkPolicy.Enabled {
+		kinds = append(kinds, networkPolicyGVK)
+	}
+	synced := informerSynced(c.runtimeCache)
+	for _, gvk := range kinds {
+		if !synced(context.Background(), gvk) {
+			return fmt.Errorf("the runtime cluster's %s informer has not synced; check that the runtime credential may list and watch them cluster-wide", gvk.Kind)
+		}
+	}
+	return nil
+}
 
 // LocalManager is the plain controller-runtime manager for the multicluster
 // manager's local cluster — the provider's own workspace, where Templates
@@ -335,7 +373,8 @@ func (r *reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 
 	templateName, _, _ := unstructured.NestedString(inst.Object, "spec", "template")
 	c.index.set(req.ClusterName, req.NamespacedName, templateName,
-		secretRefName(inst, "imagePullSecretRef"), secretRefName(inst, "oidcBridgeSecretRef"))
+		secretRefName(inst, "imagePullSecretRef"), secretRefName(inst, "oidcBridgeSecretRef"),
+		infrav1alpha1.ActionsCredentialSecretName(req.Name))
 
 	if !inst.GetDeletionTimestamp().IsZero() {
 		return c.finalize(ctx, tenantClient, tenant, inst)
@@ -364,6 +403,12 @@ func (r *reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		// controller reports SchemaValid=False on it; instances park here.
 		return c.failValidation(ctx, tenantClient, inst, infrav1alpha1.ReasonInvalidValues,
 			fmt.Sprintf("template %q has an invalid values schema; see the Template's SchemaValid condition", templateName))
+	}
+	if blocked, err := c.templateDeletionBlocks(ctx, tenant, tmpl, inst); err != nil {
+		return ctrl.Result{}, err
+	} else if blocked {
+		return c.failValidation(ctx, tenantClient, inst, infrav1alpha1.ReasonTemplateNotFound,
+			fmt.Sprintf("template %q is being deleted", templateName))
 	}
 	if templateName == infrav1alpha1.UniversalCodingSandboxTemplateName && !c.cfg.CodingSandboxEnabled {
 		return c.failValidation(ctx, tenantClient, inst, infrav1alpha1.ReasonCodingSandboxDisabled,
@@ -427,7 +472,14 @@ func (r *reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	if tmpl.Spec.Development != nil {
 		stampedValues[infrav1alpha1.RailgridNetworkPhaseField] = desiredNetworkPhase(currentRuntime)
 	}
-	runtimeObj, err := c.syncRuntime(ctx, tenant, tmpl, inst, stampedValues)
+	runtimeObj, err := c.syncRuntime(ctx, tenantClient, tenant, tmpl, inst, stampedValues)
+	var conflict *runtimeObjectConflict
+	if errors.As(err, &conflict) {
+		// Terminal until the object goes or the tenant picks another name;
+		// the runtime watch does not see a foreign object, so nothing is
+		// requeued for it.
+		return c.failValidation(ctx, tenantClient, inst, infrav1alpha1.ReasonRuntimeConflict, conflict.Error())
+	}
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("syncing runtime instance: %w", err)
 	}
@@ -504,6 +556,30 @@ func (c *Controller) failValidation(ctx context.Context, tenantClient client.Cli
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
+}
+
+// templateDeletionBlocks reports whether inst must not get a runtime CR
+// because its Template is being deleted. The Template controller holds a
+// deleting Template until every runtime CR of it is gone (its finalize).
+// Converging one that exists is fine — kro still serves it — but a new one
+// must not be started.
+//
+// A narrow race remains: an Instance reconciled from a cache that has not yet
+// seen the Template's deletion can create a CR after the Template counted
+// none and deleted its RGD. Usually kro has already stopped the kind's
+// controller, the CR never gets kro's finalizer, and the Instance's finalize
+// deletes it at once; if kro reconciles it in the moment before it stops,
+// that CR keeps kro's finalizer and its Instance waits until an operator
+// removes it. The window is one cache-propagation delay wide.
+func (c *Controller) templateDeletionBlocks(ctx context.Context, tenant string, tmpl *infrav1alpha1.Template, inst *unstructured.Unstructured) (bool, error) {
+	if tmpl.DeletionTimestamp.IsZero() {
+		return false, nil
+	}
+	current, err := c.currentRuntime(ctx, tenant, tmpl, inst)
+	if err != nil {
+		return false, fmt.Errorf("reading runtime instance: %w", err)
+	}
+	return current == nil, nil
 }
 
 // resolveTemplate reads the Template from the provider-workspace cache and

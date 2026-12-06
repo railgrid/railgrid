@@ -23,39 +23,35 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/railgrid/railgrid/pkg/addons/edges/agentapi"
-
-	utilssh "github.com/railgrid/railgrid/pkg/addons/edges/utils/ssh"
-
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/railgrid/railgrid/pkg/addons/edges/agentapi"
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
-	"github.com/railgrid/railgrid/pkg/addons/edges/controllers/identity"
+	"github.com/railgrid/railgrid/pkg/addons/edges/controllers/sshcredentials"
 )
 
-const (
-	// maxSSHCredentialsBody bounds the request: a username, a password and a
-	// private key, not an upload channel.
-	maxSSHCredentialsBody = 1 << 20
-	// sshCredentialsNamespace is where the add-on keeps the SSH credentials of
-	// a workspace's servers.
-	sshCredentialsNamespace = "railgrid-system"
-)
+// maxSSHCredentialsBody bounds the request: a username, a password and a
+// private key, not an upload channel.
+const maxSSHCredentialsBody = 1 << 20
 
 // serveSSHCredentials handles the ssh-credentials verb: a server's agent
-// handing over the SSH credentials the ssh verb will later reach it with.
+// handing over the SSH credentials the ssh verb will later reach it with,
+// and its sshd host key.
 //
 // The agent does not write them itself: that would take access to Secrets,
 // and an agent's identity has none. It proves, by passing the gate, that it
-// is this edge; the add-on then writes, with its own claims, into the one
-// namespace and the one Secret name derived from the edge. Nothing in the
-// request names a destination, so an agent that lies about its credentials
-// only ever lies about its own.
-func (p *Server) serveSSHCredentials(w http.ResponseWriter, r *http.Request, req Request) {
+// is this edge; the add-on then writes, with its own claims, the one Secret
+// derived from the edge (sshcredentials.Secret), owned by it and named after
+// its UID. Nothing in the request names a destination, so an agent that lies
+// about its credentials only ever lies about its own.
+//
+// The Secret is all the verb writes. The server's status (the reference to
+// the Secret, the recorded host key, SSHHostKeyChanged) is derived from it by
+// the sshcredentials reconciler, and so is the namespace it lives in: until
+// that exists the verb answers 503 and the agent tries again.
+func (p *Server) serveSSHCredentials(w http.ResponseWriter, r *http.Request, req Request, edge edgesv1alpha1.Connectable) {
 	if r.Method != http.MethodPost && r.Method != http.MethodPut {
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -76,125 +72,40 @@ func (p *Server) serveSSHCredentials(w http.ResponseWriter, r *http.Request, req
 		http.Error(w, "no credentials supplied", http.StatusBadRequest)
 		return
 	}
-
-	ctx := r.Context()
-	var credentials *edgesv1alpha1.SSHCredentials
-	if body.Password != "" || len(body.PrivateKey) > 0 {
-		var err error
-		if credentials, err = p.storeSSHCredentials(ctx, req.Resource, req.Cluster, req.Name, body); err != nil {
-			p.logger.Error(err, "ssh-credentials: storing the secret", "cluster", req.Cluster, "edge", req.Name)
-			http.Error(w, "could not store the credentials", http.StatusServiceUnavailable)
-			return
-		}
+	kind, ok := edgesv1alpha1.ConnectableFor(req.Resource)
+	if !ok {
+		http.NotFound(w, r)
+		return
 	}
-	err := p.updateServerStatus(ctx, req.Resource, req.Cluster, req.Name, func(status *edgesv1alpha1.LinuxServerStatus) {
-		if credentials != nil {
-			status.SSHCredentials = credentials
-		}
-		if body.HostKey != "" {
-			applyReportedSSHHostKey(status, body.HostKey)
-		}
-	})
-	if err != nil {
-		p.logger.Error(err, "ssh-credentials: recording them on the edge", "cluster", req.Cluster, "edge", req.Name)
-		http.Error(w, "could not record the credentials", http.StatusServiceUnavailable)
+	if err := p.storeSSHCredentials(r.Context(), kind, req.Cluster, edge, body); err != nil {
+		p.logger.Error(err, "ssh-credentials: storing the secret", "cluster", req.Cluster, "edge", req.Name)
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, "could not store the credentials", http.StatusServiceUnavailable)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// storeSSHCredentials writes the Secret holding one server's SSH credentials
-// and returns the reference to it that goes into the server's status.
-func (p *Server) storeSSHCredentials(ctx context.Context, resource, cluster, name string, body agentapi.SSHCredentials) (*edgesv1alpha1.SSHCredentials, error) {
+// storeSSHCredentials writes the Secret holding one server's SSH credentials:
+// created, or replaced with what this report says.
+func (p *Server) storeSSHCredentials(ctx context.Context, kind edgesv1alpha1.ConnectableKind, cluster string, edge edgesv1alpha1.Connectable, body agentapi.SSHCredentials) error {
 	reader, workspace, err := p.workspace(ctx, cluster)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sshCredentialsNamespace}}
-	if err := reader.Get(ctx, client.ObjectKeyFromObject(namespace), namespace); apierrors.IsNotFound(err) {
-		if err := workspace.Create(ctx, namespace); err != nil && !apierrors.IsAlreadyExists(err) {
-			return nil, fmt.Errorf("creating namespace %s: %w", sshCredentialsNamespace, err)
-		}
-	} else if err != nil {
-		return nil, fmt.Errorf("checking namespace %s: %w", sshCredentialsNamespace, err)
-	}
-
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      sshCredentialsSecretName(resource, name),
-			Namespace: sshCredentialsNamespace,
-			// The owner label keeps this Secret inside the add-on's `secrets`
-			// claim. Without it the add-on writes a credential it can no
-			// longer read back.
-			Labels: map[string]string{
-				identity.OwnerLabel:      identity.Owner,
-				"edges.railgrid.ai/edge": name,
-			},
-		},
-		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{},
-	}
-	reference := &corev1.SecretReference{Name: secret.Name, Namespace: secret.Namespace}
-	credentials := &edgesv1alpha1.SSHCredentials{Username: body.Username}
-	if body.Password != "" {
-		secret.Data["password"] = []byte(body.Password)
-		credentials.PasswordSecretRef = reference
-	}
-	if len(body.PrivateKey) > 0 {
-		secret.Data["privateKey"] = body.PrivateKey
-		credentials.PrivateKeySecretRef = reference
-	}
-	if err := workspace.Create(ctx, secret); apierrors.IsAlreadyExists(err) {
+	secret := sshcredentials.Secret(kind.GVR, kind.Kind, edge.GetName(), edge.GetUID(), body)
+	err = workspace.Create(ctx, secret)
+	if apierrors.IsAlreadyExists(err) {
 		existing := &corev1.Secret{}
 		if err := reader.Get(ctx, client.ObjectKeyFromObject(secret), existing); err != nil {
-			return nil, fmt.Errorf("reading the SSH credentials secret: %w", err)
+			return fmt.Errorf("reading the SSH credentials secret: %w", err)
 		}
-		existing.Labels, existing.Data = secret.Labels, secret.Data
-		if err := workspace.Update(ctx, existing); err != nil {
-			return nil, fmt.Errorf("updating the SSH credentials secret: %w", err)
-		}
-	} else if err != nil {
-		return nil, fmt.Errorf("creating the SSH credentials secret: %w", err)
+		existing.Labels, existing.OwnerReferences, existing.Data = secret.Labels, secret.OwnerReferences, secret.Data
+		err = workspace.Update(ctx, existing)
 	}
-	p.logger.Info("SSH credentials stored for edge", "cluster", cluster, "edge", name, "user", body.Username)
-	return credentials, nil
-}
-
-// sshCredentialsSecretName is the Secret one server's SSH credentials are
-// kept in. A LinuxServer and a MacOSServer may share a name, so a Mac's names
-// its kind.
-func sshCredentialsSecretName(resource, name string) string {
-	if resource == macOSServerResource {
-		return name + "-macos-ssh-credentials"
+	if err != nil {
+		return fmt.Errorf("writing the SSH credentials secret %s/%s: %w", secret.Namespace, secret.Name, err)
 	}
-	return name + "-ssh-credentials"
-}
-
-// applyReportedSSHHostKey records the sshd host key an agent reports the first
-// time one is seen, and never replaces it. The report is the agent's word, so
-// letting every report overwrite the record would let a compromised agent
-// rotate the key SSH sessions are pinned to, silently. A later report of a
-// different key sets the SSHHostKeyChanged condition, with both fingerprints,
-// for an operator to resolve by pinning spec.sshHostKey or clearing
-// status.sshHostKey; a report that matches the record clears it.
-func applyReportedSSHHostKey(status *edgesv1alpha1.LinuxServerStatus, reported string) {
-	const condition = edgesv1alpha1.ConnectionConditionSSHHostKeyChanged
-	switch {
-	case status.SSHHostKey == "":
-		status.SSHHostKey = reported
-	case utilssh.SameHostKey(status.SSHHostKey, reported):
-		if meta.FindStatusCondition(status.Conditions, condition) != nil {
-			meta.SetStatusCondition(&status.Conditions, metav1.Condition{
-				Type: condition, Status: metav1.ConditionFalse, Reason: "Match",
-				Message: "The agent-reported SSH host key matches status.sshHostKey.",
-			})
-		}
-	default:
-		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
-			Type: condition, Status: metav1.ConditionTrue, Reason: "FingerprintMismatch",
-			Message: fmt.Sprintf("The agent reported SSH host key %s but status.sshHostKey holds %s; the recorded key is kept. "+
-				"Pin spec.sshHostKey, or clear status.sshHostKey to accept the reported key.",
-				utilssh.HostKeyFingerprint(reported), utilssh.HostKeyFingerprint(status.SSHHostKey)),
-		})
-	}
+	p.logger.Info("SSH credentials stored for edge", "cluster", cluster, "edge", edge.GetName(), "user", body.Username)
+	return nil
 }

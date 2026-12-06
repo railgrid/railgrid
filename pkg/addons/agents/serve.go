@@ -137,14 +137,14 @@ func runServe(ctx context.Context) error {
 
 	// What people write on a Channel, from the public listener or the
 	// Discord gateway: commands answered at once, anything else a Run.
-	receiver := &chat.Receiver{Store: own, Turns: turns, Engine: eng}
+	receiver := &chat.Receiver{Store: own, Turns: turns, Engine: eng, Key: key}
 	signIn := &oauth.Flow{PublicURL: publicURL, Key: key, Apps: oauth.AppsFromEnv()}
 
 	ready := &vwhealth.Readiness{}
 	ready.Attach("workspaces", clusters)
 	controllers.Start(ctx, config, controllers.Options{
 		Store: own, Turns: turns, Engine: eng, PublicURL: publicURL, Key: key, Ready: ready,
-		Gateway: &discord.Gateway{Chat: receiver}, Repositories: repos,
+		Gateway: &discord.Gateway{Chat: receiver}, Repositories: repos, Purger: eng, Grants: signIn,
 	})
 
 	public := &http.Server{

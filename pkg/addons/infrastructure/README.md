@@ -25,7 +25,7 @@ of three places: what reconciles (`operators/`), what kcp forwards
 | `assets/` | what `init` installs, embedded in the binary: the APIExport and the `Addon` (hand-written), the APIResourceSchemas and the `Template` and `EndpointSlice` CRDs (generated), and the seeded Templates (`templates/`) |
 | `portal/` | the micro-frontend, built to one `main.js` and embedded in the binary |
 | `operators/` | the reconcilers under one lease (`operators.go`): `template/` on the add-on workspace, `instance/` across the workspaces that bound the export |
-| `virtual-workspaces/infrastructure/` | the server's one virtual workspace: the verb table and dispatch (`infrastructure.go`), the verbs on an Instance, resolved against its Template's `dataPlane` contract and forwarded to the runtime cluster (`verbs.go`, `exec*.go`, `proxy.go`, `pull_credential.go`), and how callers are reviewed (`reviews.go`) |
+| `virtual-workspaces/infrastructure/` | the server's one virtual workspace: the verb table and dispatch (`infrastructure.go`), the verbs on an Instance, resolved against its Template's `verbs` contract and forwarded to the runtime cluster (`verbs.go`, `exec*.go`, `proxy.go`, `pull_credential.go`), and how callers are reviewed (`reviews.go`) |
 | `virtual-workspaces/mcpserver/` | the workspace's `mcp` resource: the tools, acting as the caller |
 | `utils/catalog/` | publishing the catalog through kcp's cache, and seeding it |
 | `utils/backend/` | what reconciles a Template: `kro/` (ResourceGraphDefinitions on the runtime cluster) and `stub/` (no runtime) |
@@ -113,9 +113,12 @@ names the caller reaches the runtime. `image-pull-credential` also needs
 `update` on the Instance; it writes the Secret under the add-on's owner label.
 `actions-credential` needs `update` too. It takes the short-lived token the
 Instance's application calls its actions with, `{token, expiresAt}` (at most
-16 KiB, printable ASCII, expiring in the future), and keeps it as the Secret
-`<instance>-actions-credential` in the Instance's runtime namespace; `{}`
-deletes it, and so does deleting the Instance. The development overlay mounts
+16 KiB, printable ASCII, expiring in the future), and keeps it as the add-on's
+own Secret `<instance>-actions-credential` in the workspace's `default`
+namespace, owned by the Instance; `{}` deletes it. The Instance controller
+bridges that Secret into the Instance's runtime namespace under the same name,
+restores it there if it goes missing, and removes the runtime copy when the
+workspace Secret goes or the Instance is deleted. The development overlay mounts
 that Secret, optional and whole (no `subPath`), at
 `/var/run/secrets/railgrid/actions/token`, which `RAILGRID_ACTIONS_TOKEN_FILE`
 names, in the app container only: a new token replaces the Secret in one write
@@ -153,6 +156,25 @@ as the caller, with the bearer kcp forwarded.
 | `RAILGRID_ACCESS_PROXY_IMAGE` | the gate's image (`ghcr.io/railgrid/railgrid-access-proxy:latest`; pin a digest) |
 | `RAILGRID_TENANT_NETWORK_POLICY_ENABLED` and its companions | ingress isolation of each tenant's runtime namespace |
 | `RAILGRID_CODING_SANDBOX_ENABLED`, `RAILGRID_DEV_IMAGE_UNIVERSAL`, `RAILGRID_DEV_AGENT_IMAGE` | the universal coding sandbox Template (off by default; images pinned by digest) |
+
+### What the runtime credential must be allowed
+
+The kubeconfig behind `KRO_KUBECONFIG` (a `RuntimeCluster`'s Secret under the
+operator) is the add-on's only credential on the runtime cluster. It needs:
+
+| Resource | Verbs | For |
+|----------|-------|-----|
+| `namespaces` | get, create, patch, **delete** | each workspace's runtime namespace; it is deleted with the workspace's last Instance (a Forbidden delete leaves it behind and is logged) |
+| `secrets` | get, create, update, delete; **list, watch cluster-wide** | the bridged pull, OIDC and actions-credential Secrets, watched (filtered on `railgrid.ai/managed-by`) so a deleted copy is restored; the dev overlay's control-token Secret |
+| `serviceaccounts` | get, update | the default ServiceAccount's `imagePullSecrets` |
+| `networkpolicies` (networking.k8s.io) | get, create, update, delete; **list, watch cluster-wide** when `RAILGRID_TENANT_NETWORK_POLICY_ENABLED` | the tenant isolation policy, watched so it is restored |
+| each Template's runtime kind (`spec.instanceCRD`) | get, list, watch, create, update, patch, delete | the runtime CR of each Instance; patch is the activity marker |
+| `resourcegraphdefinitions` (kro.run) | get, list, watch, create, update, delete | the Template's RGD |
+| `pods`, `jobs` (batch) | list/get, delete | the development overlay's control-token Job and its pods at finalize |
+| `services/proxy`, and `secrets` get for the control token | every verb the data plane forwards | the data-plane verbs (unchanged by this release) |
+
+A Secret or NetworkPolicy informer that cannot sync (no cluster-wide
+list/watch) makes the add-on not ready rather than silently deaf.
 
 ## Private apps
 

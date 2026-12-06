@@ -65,27 +65,74 @@ func memories(t *testing.T, s store.Store) {
 	if err := s.DeleteMemory(ctx, "c1", "uid", first.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("deleting it again: %v, want ErrNotFound", err)
 	}
+	for _, body := range []string{"one", "two"} {
+		if _, err := s.PutMemory(ctx, "c1", "uid", store.Memory{Body: body}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DeleteMemories(ctx, "c1", "uid"); err != nil {
+		t.Fatal(err)
+	}
+	if notes, _ := s.ListMemories(ctx, "c1", "uid", 0); len(notes) != 0 {
+		t.Errorf("%d notes after the agent's purge", len(notes))
+	}
+	if notes, _ := s.ListMemories(ctx, "c2", "uid", 0); len(notes) != 1 {
+		t.Errorf("another workspace has %d notes after the purge, want 1", len(notes))
+	}
 }
 
 func deliveries(t *testing.T, s store.Store) {
 	ctx := context.Background()
+	notices, cancel, err := s.WatchWebhookDeliveries(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	next := func() store.WebhookDeliveryNotice {
+		t.Helper()
+		for {
+			select {
+			case n := <-notices:
+				if n.Resync || n.Cluster != "c1" {
+					continue
+				}
+				return n
+			case <-time.After(10 * time.Second):
+				t.Fatal("no delivery notice")
+			}
+		}
+	}
 	at := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
-	record := func(id, sender, outcome, trigger string) {
+	record := func(id, sender, outcome, trigger string, retain int) {
 		t.Helper()
 		err := s.RecordWebhookDelivery(ctx, "c1", store.WebhookDelivery{
-			ID: id, WebhookName: "gh", WebhookUID: "w1", DeliveryID: sender, ReceivedAt: at, Outcome: outcome,
+			ID: id, WebhookName: "gh", WebhookUID: "w1", DeliveryID: sender, ReceivedAt: at,
 			Headers: map[string]string{"X-Github-Event": "push"}, Body: strings.Repeat("x", 600),
-			Routes: []store.WebhookRoute{{Trigger: trigger, Outcome: outcome}},
-		}, 3)
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
+		if n := next(); n.ID != id || !n.Pending || n.WebhookName != "gh" || n.WebhookUID != "w1" {
+			t.Fatalf("recording %s announced %+v", id, n)
+		}
+		pending, err := s.PendingWebhookDeliveries(ctx, "c1", "w1", 0)
+		if err != nil || len(pending) != 1 || pending[0].ID != id || len(pending[0].Body) != 600 || pending[0].Outcome != store.OutcomePending {
+			t.Fatalf("PendingWebhookDeliveries = %+v, %v; want %s whole", pending, err, id)
+		}
+		err = s.SettleWebhookDelivery(ctx, "c1", store.WebhookDelivery{ID: id, WebhookUID: "w1", Outcome: outcome, Body: pending[0].Body,
+			Routes: []store.WebhookRoute{{Trigger: trigger, Outcome: outcome}}}, retain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := next(); n.ID != id || n.Pending {
+			t.Fatalf("settling %s announced %+v", id, n)
+		}
 		at = at.Add(time.Second)
 	}
-	record("d1", "s1", "fired", "review")
-	record("d2", "s2", "filtered", "release")
-	record("d3", "s3", "fired", "review")
-	record("d4", "s4", "filtered", "review")
+	record("d1", "s1", "fired", "review", 3)
+	record("d2", "s2", "filtered", "release", 3)
+	record("d3", "s3", "fired", "review", 3)
+	record("d4", "s4", "filtered", "review", 3)
 
 	all, err := s.ListWebhookDeliveries(ctx, "c1", "w1", store.WebhookDeliveryQuery{})
 	if err != nil {
@@ -109,17 +156,34 @@ func deliveries(t *testing.T, s store.Store) {
 		}
 	}
 	d, ok, err := s.GetWebhookDelivery(ctx, "c1", "w1", "d3")
-	if err != nil || !ok || len(d.Body) != 600 || d.Headers["X-Github-Event"] != "push" || len(d.Routes) != 1 {
+	if err != nil || !ok || len(d.Body) != 600 || d.Headers["X-Github-Event"] != "push" || len(d.Routes) != 1 || d.Pending {
 		t.Errorf("GetWebhookDelivery = %+v, %v, %v; want it whole", d, ok, err)
 	}
 	if _, ok, _ := s.GetWebhookDelivery(ctx, "c2", "w1", "d3"); ok {
 		t.Error("another workspace reads the delivery")
 	}
-	if err := s.RecordWebhookDelivery(ctx, "c1", store.WebhookDelivery{ID: "none", WebhookUID: "w1"}, 0); err != nil {
+
+	// A pending delivery survives pruning; one settled with retention zero
+	// is not kept.
+	if err := s.RecordWebhookDelivery(ctx, "c1", store.WebhookDelivery{ID: "waiting", WebhookName: "gh", WebhookUID: "w1", ReceivedAt: at,
+		ReplayOf: "d4", ReplayTrigger: "review"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, _ := s.GetWebhookDelivery(ctx, "c1", "w1", "none"); ok {
-		t.Error("a webhook that keeps nothing kept a delivery")
+	next()
+	if pending, _ := s.PendingWebhookDeliveries(ctx, "c1", "w1", 0); len(pending) != 1 || pending[0].ReplayOf != "d4" || pending[0].ReplayTrigger != "review" {
+		t.Errorf("a pending replay = %+v; want its replayOf and replayTrigger", pending)
+	}
+	if err := s.SettleWebhookDelivery(ctx, "c1", store.WebhookDelivery{ID: "d3", WebhookUID: "w1", Outcome: "fired"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.GetWebhookDelivery(ctx, "c1", "w1", "d3"); ok {
+		t.Error("a webhook that keeps nothing kept a settled delivery")
+	}
+	if d, ok, _ := s.GetWebhookDelivery(ctx, "c1", "w1", "waiting"); !ok || !d.Pending {
+		t.Errorf("the pending delivery = %+v, %v; want it kept through pruning, pending", d, ok)
+	}
+	if err := s.SettleWebhookDelivery(ctx, "c1", store.WebhookDelivery{ID: "gone", WebhookUID: "w1", Outcome: "fired"}, 3); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("settling a delivery that is not there: %v, want ErrNotFound", err)
 	}
 	if err := s.PurgeWebhookDeliveries(ctx, "c1", "w1"); err != nil {
 		t.Fatal(err)
@@ -204,13 +268,37 @@ func channels(t *testing.T, s store.Store) {
 	if id, ok, err := s.ChannelSession(ctx, "c1", "tg", "42"); !ok || err != nil || id != "s2" {
 		t.Errorf("ChannelSession = %q, %v, %v", id, ok, err)
 	}
-	for i, want := range []bool{true, false} {
-		first, err := s.FirstInbound(ctx, "c1", "tg", "update-7")
-		if err != nil || first != want {
-			t.Errorf("FirstInbound #%d = %v, %v; want %v", i, first, err, want)
+	if err := s.SetChannelSession(ctx, "c1", "slack", "42", "s3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteChannelSessions(ctx, "c1", "tg"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.ChannelSession(ctx, "c1", "tg", "42"); ok {
+		t.Error("a chat of a purged channel still has a session")
+	}
+	if id, ok, _ := s.ChannelSession(ctx, "c1", "slack", "42"); !ok || id != "s3" {
+		t.Errorf("another channel's chat = %q, %v; want it kept", id, ok)
+	}
+
+	if seen, err := s.CommandHandled(ctx, "c1", "ch-uid", "update-7"); seen || err != nil {
+		t.Fatalf("a command nobody handled: %v %v", seen, err)
+	}
+	for range 2 {
+		if err := s.MarkCommandHandled(ctx, "c1", "ch-uid", "update-7"); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if first, _ := s.FirstInbound(ctx, "c2", "tg", "update-7"); !first {
-		t.Error("another workspace's message update-7 counts as seen")
+	if seen, _ := s.CommandHandled(ctx, "c1", "ch-uid", "update-7"); !seen {
+		t.Error("a handled command is not marked")
+	}
+	if seen, _ := s.CommandHandled(ctx, "c1", "other-uid", "update-7"); seen {
+		t.Error("another channel incarnation sees the mark")
+	}
+	if err := s.DeleteCommandMarks(ctx, "c1", "ch-uid"); err != nil {
+		t.Fatal(err)
+	}
+	if seen, _ := s.CommandHandled(ctx, "c1", "ch-uid", "update-7"); seen {
+		t.Error("a purged channel's mark is still there")
 	}
 }

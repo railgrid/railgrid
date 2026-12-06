@@ -1,0 +1,21 @@
+apiVersion: apis.kcp.io/v1alpha2
+kind: APIExport
+metadata:
+  name: hub.railgrid.ai
+spec:
+  permissionClaims:
+  - group: apis.kcp.io
+    resource: apibindings
+    verbs:
+    - get
+    - list
+    - watch
+  - resource: serviceaccounts
+    verbs:
+    - get
+    - list
+    - watch
+    defaultSelector:
+      matchLabels:
+        tenants.railgrid.ai/token: "true"
+status: {}

@@ -76,16 +76,24 @@ func (s *ObjectStore) Notify(ctx context.Context) <-chan Arrival {
 // Put validates, canonicalizes, and stores an immutable content-addressed
 // bundle.
 func (s *ObjectStore) Put(ctx context.Context, scope string, files []File) (BundleRef, error) {
-	return s.put(ctx, scope, files, false)
+	return s.put(ctx, scope, files, false, "")
 }
 
 // PutIsolated stores a bundle under a unique name while keeping the digest
 // content-derived.
 func (s *ObjectStore) PutIsolated(ctx context.Context, scope string, files []File) (BundleRef, error) {
-	return s.put(ctx, scope, files, true)
+	return s.put(ctx, scope, files, true, "")
 }
 
-func (s *ObjectStore) put(ctx context.Context, scope string, files []File, isolated bool) (BundleRef, error) {
+// PutNamed stores a bundle under name, replacing one of that name.
+func (s *ObjectStore) PutNamed(ctx context.Context, scope, name string, files []File) (BundleRef, error) {
+	if err := validateBundleName(name); err != nil {
+		return BundleRef{}, err
+	}
+	return s.put(ctx, scope, files, true, name)
+}
+
+func (s *ObjectStore) put(ctx context.Context, scope string, files []File, isolated bool, named string) (BundleRef, error) {
 	if s == nil {
 		return BundleRef{}, errors.New("bundle store is nil")
 	}
@@ -100,7 +108,9 @@ func (s *ObjectStore) put(ctx context.Context, scope string, files []File, isola
 	}
 	bundle.Scope = scope
 	ref.Scope = scope
-	if isolated {
+	if named != "" {
+		bundle.Name, ref.Name = named, named
+	} else if isolated {
 		name, err := newIsolatedBundleName()
 		if err != nil {
 			return BundleRef{}, err

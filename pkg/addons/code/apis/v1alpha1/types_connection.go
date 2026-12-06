@@ -27,7 +27,8 @@ import (
 // The credential itself never lives on the CR — spec.secretRef points at a
 // Secret in the tenant workspace holding the token. The ConnectionController
 // resolves that Secret, calls the git host to verify it, and records the
-// authenticated login + granted scopes in status.
+// authenticated login + granted scopes in status. It is also the one writer
+// that renews an expiring OAuth token in that Secret.
 //
 // Credential type is pluggable via spec.type so the PAT model shipped in v1
 // can grow a GitHub App installation or OAuth flow later without changing any
@@ -126,6 +127,13 @@ type ConnectionStatus struct {
 	// +optional
 	Scopes []string `json:"scopes,omitempty"`
 
+	// CredentialExpiresAt is when the stored credential expires, for an
+	// expiring "Connect with GitHub" token. The ConnectionController renews it
+	// ahead of this time; nothing else does. Unset for a credential that does
+	// not expire on its own.
+	// +optional
+	CredentialExpiresAt *metav1.Time `json:"credentialExpiresAt,omitempty"`
+
 	// Conditions follows the standard Kubernetes conditions pattern. The
 	// Validated condition is True once the credential authenticates.
 	// +optional
@@ -141,5 +149,15 @@ const (
 	ConditionValidated = "Validated"
 )
 
-// FinalizerConnection is added by the ConnectionController.
+// ConditionInUse is True while Repositories still reference the Connection.
+// A deleted Connection waits for them: their finalizers need its credential
+// to clean up on the git host.
+const ConditionInUse = "InUse"
+
+// FinalizerConnection is added by the ConnectionController. It holds the
+// Connection while Repositories reference it. The credential Secret is held
+// separately: the controller keeps a finalizer of its own on the Secret
+// ("code.railgrid.ai/connection-<hash of the Connection UID>") and releases it
+// only when this one goes, so deleting the Secret directly, or tearing down
+// the workspace, does not take the credential from the cleanup that needs it.
 const FinalizerConnection = "connections.code.railgrid.ai/finalizer"

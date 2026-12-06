@@ -129,7 +129,9 @@ func newAppTest(t *testing.T) *appTest {
 	}
 	at.access = NewAppAccess(AppAccessOptions{
 		KCP: at.kcp, ExternalURL: "https://console.example.test", HandoffIssuer: testAddonPath,
-		Now: func() time.Time { return at.now },
+		// What handoff sessions are sealed with.
+		IdentityKeys: &staticKeys{keys: testKeySet()},
+		Now:          func() time.Time { return at.now },
 	})
 	at.router = mux.NewRouter()
 	at.access.RegisterRoutes(at.router)

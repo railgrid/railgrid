@@ -23,6 +23,7 @@ package instance
 import (
 	"context"
 	"fmt"
+	"maps"
 	"time"
 
 	networkingv1 "k8s.io/api/networking/v1"
@@ -34,69 +35,113 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/networkpolicy"
 )
 
 var networkPolicyGVR = schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "networkpolicies"}
 
-// networkPolicyResync bounds how long a converged namespace is trusted before
-// the policy is re-read: long enough that the warm reconcile path (every
-// instance requeues every 10-60s) makes no extra API call, short enough that a
-// hand-edited or deleted policy is restored promptly.
-const networkPolicyResync = 10 * time.Minute
+// networkPolicyGVK is the kind the runtime cache watches the provider-owned
+// policies as (watch.go), so a deleted or hand-edited policy re-enqueues the
+// Instances of its workspace instead of waiting for a resync.
+var networkPolicyGVK = networkingv1.SchemeGroupVersion.WithKind("NetworkPolicy")
 
-// networkPolicySync is one networkPolicySynced entry: the namespace instance
-// the policy was converged in, and when.
-type networkPolicySync struct {
-	namespaceUID types.UID
-	at           time.Time
-}
+// networkPolicyNamespaceUIDAnnotation records on the policy the UID of the
+// namespace instance it was converged for, so a cached copy left over from a
+// deleted namespace of the same name is never taken for the live one.
+const networkPolicyNamespaceUIDAnnotation = "infrastructure.railgrid.ai/namespace-uid"
+
+// policyCacheReadTimeout bounds a read of the policy cache. An informer that
+// cannot sync (a runtime credential without cluster-wide list/watch on
+// networkpolicies) would otherwise block the read, and with it every
+// reconcile, until the reconcile's context ends; past this the live API is
+// asked instead, which fails or succeeds on its own.
+const policyCacheReadTimeout = 2 * time.Second
 
 // ensureTenantNetworkPolicy converges the isolation policy of one runtime
 // namespace on the configuration: create-or-update it when enabled, remove
 // the provider-owned copy when disabled. It runs from ensureNamespace, i.e.
 // before the runtime CR (and therefore any workload) is written.
 //
-// The skip cache is keyed by the namespace's UID as well as its name, so a
-// namespace deleted and recreated under the same name gets its policy before
-// its first workload rather than after the resync window.
+// Enabled, the policy is first looked up in the runtime cache (c.policies),
+// which the policy watch keeps current: a policy seen there converged for
+// this namespace instance (spec, labels, workspace and namespace-UID
+// annotations) costs no API call. A miss, a drifted copy, a copy from an
+// earlier namespace of the same name, or a cache that does not answer in time
+// goes to the live API. A policy deleted or edited after the cache saw it is
+// rewritten by the reconcile its own event triggers. An error fails the
+// reconcile: the operator asked for isolation, so workloads must not be
+// materialized without it.
 //
-// Enabled, an error fails the reconcile: the operator asked for isolation, so
-// workloads must not be materialized without it. Disabled, removal is
-// best-effort and never fails a reconcile, so a runtime credential without
-// networkpolicies permissions keeps working with the default configuration.
+// Disabled, removal is best-effort and never fails a reconcile, so a runtime
+// credential without networkpolicies permissions keeps working with the
+// default configuration. It is tried once per namespace instance (UID) per
+// process: that memo only spares repeated reads, the runtime cluster stays
+// the record, and a restart merely checks once more.
 func (c *Controller) ensureTenantNetworkPolicy(ctx context.Context, ns, tenant string, namespaceUID types.UID) error {
-	if v, ok := c.networkPolicySynced.Load(ns); ok {
-		if s := v.(networkPolicySync); s.namespaceUID == namespaceUID && time.Since(s.at) < networkPolicyResync {
+	if !c.cfg.NetworkPolicy.Enabled {
+		if v, ok := c.networkPolicyCleared.Load(ns); ok && v.(types.UID) == namespaceUID {
 			return nil
 		}
-	}
-	if c.cfg.NetworkPolicy.Enabled {
-		if err := c.applyTenantNetworkPolicy(ctx, ns, tenant); err != nil {
-			return err
-		}
-	} else {
 		c.removeTenantNetworkPolicy(ctx, ns)
+		c.networkPolicyCleared.Store(ns, namespaceUID)
+		return nil
 	}
-	c.networkPolicySynced.Store(ns, networkPolicySync{namespaceUID: namespaceUID, at: time.Now()})
-	return nil
+	desired := c.desiredNetworkPolicy(ns, tenant, namespaceUID)
+	if c.policies != nil {
+		cached := &unstructured.Unstructured{}
+		cached.SetGroupVersionKind(networkPolicyGVK)
+		readCtx, cancel := context.WithTimeout(ctx, policyCacheReadTimeout)
+		err := c.policies.Get(readCtx, client.ObjectKey{Namespace: ns, Name: desired.Name}, cached)
+		cancel()
+		if err == nil {
+			current := &networkingv1.NetworkPolicy{}
+			if cerr := runtime.DefaultUnstructuredConverter.FromUnstructured(cached.Object, current); cerr == nil && networkPolicyConverged(current, desired) {
+				return nil
+			}
+		} else if !apierrors.IsNotFound(err) {
+			klog.FromContext(ctx).V(2).Info("network policy cache did not answer; reading the runtime cluster", "namespace", ns, "err", err)
+		}
+	}
+	return c.applyTenantNetworkPolicy(ctx, ns, tenant, namespaceUID)
+}
+
+// desiredNetworkPolicy is the isolation policy of one runtime namespace,
+// annotated with the workspace it belongs to, so the policy watch can map an
+// event on it back to that workspace's Instances, and with the namespace
+// instance it was written for.
+func (c *Controller) desiredNetworkPolicy(ns, tenant string, namespaceUID types.UID) *networkingv1.NetworkPolicy {
+	desired := networkpolicy.Build(ns, tenant, c.cfg.NetworkPolicy)
+	desired.Annotations = map[string]string{
+		infrav1alpha1.RailgridInstanceClusterAnnotation: tenant,
+		networkPolicyNamespaceUIDAnnotation:             string(namespaceUID),
+	}
+	return desired
+}
+
+// networkPolicyConverged reports whether current carries desired's spec, and
+// its labels and annotations among its own.
+func networkPolicyConverged(current, desired *networkingv1.NetworkPolicy) bool {
+	return equalOn(current.Labels, desired.Labels) && equalOn(current.Annotations, desired.Annotations) &&
+		equality.Semantic.DeepEqual(current.Spec, desired.Spec)
 }
 
 // applyTenantNetworkPolicy creates the policy, or updates an existing object
 // of the same name whose spec or ownership labels drifted. Idempotent: an
 // already-converged policy is left untouched.
-func (c *Controller) applyTenantNetworkPolicy(ctx context.Context, ns, tenant string) error {
-	desired := networkpolicy.Build(ns, tenant, c.cfg.NetworkPolicy)
-	client := c.cfg.Runtime.Resource(networkPolicyGVR).Namespace(ns)
+func (c *Controller) applyTenantNetworkPolicy(ctx context.Context, ns, tenant string, namespaceUID types.UID) error {
+	desired := c.desiredNetworkPolicy(ns, tenant, namespaceUID)
+	policies := c.cfg.Runtime.Resource(networkPolicyGVR).Namespace(ns)
 
-	existing, err := client.Get(ctx, desired.Name, metav1.GetOptions{})
+	existing, err := policies.Get(ctx, desired.Name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		obj, cerr := toUnstructuredNetworkPolicy(desired)
 		if cerr != nil {
 			return cerr
 		}
-		_, cerr = client.Create(ctx, obj, metav1.CreateOptions{})
+		_, cerr = policies.Create(ctx, obj, metav1.CreateOptions{})
 		if cerr == nil {
 			return nil
 		}
@@ -104,7 +149,7 @@ func (c *Controller) applyTenantNetworkPolicy(ctx context.Context, ns, tenant st
 			return fmt.Errorf("create networkpolicy %s/%s: %w", ns, desired.Name, cerr)
 		}
 		// A concurrent writer created it first: converge what is there.
-		existing, err = client.Get(ctx, desired.Name, metav1.GetOptions{})
+		existing, err = policies.Get(ctx, desired.Name, metav1.GetOptions{})
 	}
 	if err != nil {
 		return fmt.Errorf("get networkpolicy %s/%s: %w", ns, desired.Name, err)
@@ -114,32 +159,27 @@ func (c *Controller) applyTenantNetworkPolicy(ctx context.Context, ns, tenant st
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(existing.Object, current); err != nil {
 		return fmt.Errorf("decode networkpolicy %s/%s: %w", ns, desired.Name, err)
 	}
-	labelsCurrent := true
-	for k, v := range desired.Labels {
-		if current.Labels[k] != v {
-			labelsCurrent = false
-			break
-		}
-	}
-	if labelsCurrent && equality.Semantic.DeepEqual(current.Spec, desired.Spec) {
+	if networkPolicyConverged(current, desired) {
 		return nil
 	}
 
 	// Keep foreign labels/annotations (operators may add their own), own the
-	// spec and our labels.
+	// spec and our labels and annotation.
 	if current.Labels == nil {
 		current.Labels = map[string]string{}
 	}
-	for k, v := range desired.Labels {
-		current.Labels[k] = v
+	maps.Copy(current.Labels, desired.Labels)
+	if current.Annotations == nil {
+		current.Annotations = map[string]string{}
 	}
+	maps.Copy(current.Annotations, desired.Annotations)
 	current.Spec = desired.Spec
 	current.TypeMeta = desired.TypeMeta
 	obj, err := toUnstructuredNetworkPolicy(current)
 	if err != nil {
 		return err
 	}
-	if _, err := client.Update(ctx, obj, metav1.UpdateOptions{}); err != nil {
+	if _, err := policies.Update(ctx, obj, metav1.UpdateOptions{}); err != nil {
 		return fmt.Errorf("update networkpolicy %s/%s: %w", ns, desired.Name, err)
 	}
 	return nil
@@ -150,8 +190,8 @@ func (c *Controller) applyTenantNetworkPolicy(ctx context.Context, ns, tenant st
 // logged, not returned (see ensureTenantNetworkPolicy).
 func (c *Controller) removeTenantNetworkPolicy(ctx context.Context, ns string) {
 	log := klog.FromContext(ctx).WithValues("namespace", ns, "networkPolicy", networkpolicy.Name)
-	client := c.cfg.Runtime.Resource(networkPolicyGVR).Namespace(ns)
-	existing, err := client.Get(ctx, networkpolicy.Name, metav1.GetOptions{})
+	policies := c.cfg.Runtime.Resource(networkPolicyGVR).Namespace(ns)
+	existing, err := policies.Get(ctx, networkpolicy.Name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return
 	}
@@ -163,7 +203,7 @@ func (c *Controller) removeTenantNetworkPolicy(ctx context.Context, ns string) {
 		return
 	}
 	uid := existing.GetUID()
-	err = client.Delete(ctx, networkpolicy.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
+	err = policies.Delete(ctx, networkpolicy.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
 	if err != nil && !apierrors.IsNotFound(err) {
 		log.Info("tenant network policy disabled; failed to remove the provider-owned policy", "err", err)
 		return

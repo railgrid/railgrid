@@ -122,7 +122,7 @@ func SupportsBrowserSessionIsolation(tmpl *infrav1alpha1.Template) bool {
 	if tmpl == nil || tmpl.Name != managedBrowserTemplateName || tmpl.Spec.Backend != "kro" || tmpl.Spec.BackendConfig == nil {
 		return false
 	}
-	if !browserDataPlaneHasIsolationContract(tmpl.Spec.DataPlane) {
+	if !browserVerbsHaveIsolationContract(tmpl.Spec.Verbs) {
 		return false
 	}
 	backend, ok := browserBackendConfig(tmpl)
@@ -177,11 +177,11 @@ func SupportsBrowserSessionIsolation(tmpl *infrav1alpha1.Template) bool {
 		browserIsolationStatusMappingHasRuntimeProof(backend.Object)
 }
 
-func browserDataPlaneHasIsolationContract(dataPlane *infrav1alpha1.TemplateDataPlane) bool {
-	if dataPlane == nil || dataPlane.RuntimeNamespacePath != "status.runtimeNamespace" || dataPlane.TokenSecretPath != "" || len(dataPlane.Components) != 0 || len(dataPlane.Endpoints) != 1 {
+func browserVerbsHaveIsolationContract(verbs *infrav1alpha1.TemplateVerbs) bool {
+	if verbs == nil || verbs.RuntimeNamespacePath != "status.runtimeNamespace" || verbs.TokenSecretPath != "" || len(verbs.Components) != 0 || len(verbs.Endpoints) != 1 {
 		return false
 	}
-	endpoint, found := dataPlane.Endpoints["proxy"]
+	endpoint, found := verbs.Endpoints["proxy"]
 	return found && !endpoint.FromStatus && endpoint.ServicePath == "status.serviceRef" && endpoint.Port == browserServicePortName && endpoint.UpstreamPath == "/mcp" && slices.Equal(endpoint.Methods, []string{"GET", "POST", "DELETE"}) && endpoint.Stream && !endpoint.Upgrade
 }
 

@@ -49,9 +49,19 @@ func TestNormalizeWorkflowFileName(t *testing.T) {
 func buildStatusFixture(t *testing.T) (*dynamicfake.FakeDynamicClient, *[]map[string]any) {
 	t.Helper()
 	specs := &[]map[string]any{}
-	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+	repo := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": codev1alpha1.SchemeGroupVersion.String(),
+		"kind":       "Repository",
+		"metadata":   map[string]any{"name": "demo-app", "uid": "repo-uid"},
+		"spec":       map[string]any{"connectionRef": "github", "name": "demo-app"},
+	}}
+	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), repo)
 	dyn.PrependReactor("create", "repositorybuildstatuses", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		obj := action.(k8stesting.CreateAction).GetObject().(*unstructured.Unstructured).DeepCopy()
+		// The request belongs to its Repository.
+		if refs := obj.GetOwnerReferences(); len(refs) != 1 || refs[0].UID != "repo-uid" || refs[0].Kind != "Repository" {
+			t.Errorf("RepositoryBuildStatus ownerReferences = %+v, want the Repository", refs)
+		}
 		spec, _, _ := unstructured.NestedMap(obj.Object, "spec")
 		*specs = append(*specs, spec)
 		obj.Object["status"] = map[string]any{

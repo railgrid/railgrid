@@ -122,7 +122,7 @@ func TestApplyAPIExportAppliesTheFileVerbatim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadAPIExport: %v", err)
 	}
-	if err := ApplyAPIExport(ctx, cl, export); err != nil {
+	if err := ApplyAPIExport(ctx, cl, export, nil); err != nil {
 		t.Fatalf("ApplyAPIExport: %v", err)
 	}
 	got, err := cl.Resource(apiExportGVR).Get(ctx, "code.providers.railgrid.ai", metav1.GetOptions{})
@@ -146,7 +146,7 @@ func TestApplyAPIExportRefusesAnUnappliedSchema(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	err = ApplyAPIExport(ctx, exportClient(t), export)
+	err = ApplyAPIExport(ctx, exportClient(t), export, nil)
 	if err == nil || !strings.Contains(err.Error(), "v1.connections.code.railgrid.ai") {
 		t.Fatalf("err = %v, want a missing-schema error", err)
 	}
@@ -189,7 +189,7 @@ func TestEnsureSelfBinding(t *testing.T) {
 		return e
 	}
 	labelled := "  permissionClaims:\n  - resource: secrets\n    verbs:\n    - get\n    defaultSelector:\n      matchLabels:\n        railgrid.ai/owner: code\n"
-	if err := EnsureSelfBinding(ctx, cl, export(labelled)); err != nil {
+	if err := EnsureSelfBinding(ctx, cl, export(labelled), nil); err != nil {
 		t.Fatal(err)
 	}
 	binding, err := cl.Resource(apiBindingGVR).Get(ctx, "code.providers.railgrid.ai", metav1.GetOptions{})
@@ -213,7 +213,7 @@ func TestEnsureSelfBinding(t *testing.T) {
 	}
 
 	widened := labelled + "  - group: authentication.k8s.io\n    resource: tokenreviews\n    verbs:\n    - create\n"
-	if err := EnsureSelfBinding(ctx, cl, export(widened)); err != nil {
+	if err := EnsureSelfBinding(ctx, cl, export(widened), nil); err != nil {
 		t.Fatal(err)
 	}
 	binding, _ = cl.Resource(apiBindingGVR).Get(ctx, "code.providers.railgrid.ai", metav1.GetOptions{})
@@ -386,7 +386,7 @@ func TestBindRequirementsWritesTheIdentity(t *testing.T) {
 	}
 	// The binding is there already, so the required add-on's workspace is
 	// never reached: a later run of init, with the server's credential.
-	if err := BindRequirements(ctx, nil, cl, export, []extensionsv1alpha1.AddonRequirement{{Name: "edges"}}); err != nil {
+	if err := BindRequirements(ctx, nil, cl, export, []extensionsv1alpha1.AddonRequirement{{Name: "edges"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	claims, _, _ := unstructured.NestedSlice(export.Object, "spec", "permissionClaims")
