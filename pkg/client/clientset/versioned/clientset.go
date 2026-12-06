@@ -31,7 +31,7 @@ import (
 )
 
 type Interface interface {
-	Discovery() discovery.DiscoveryInterface
+	Discovery() discovery.DiscoveryInterfaces
 	ExtensionsV1alpha1() extensionsv1alpha1.ExtensionsV1alpha1Interface
 	ManagementV1alpha1() managementv1alpha1.ManagementV1alpha1Interface
 	TenantsV1alpha1() tenantsv1alpha1.TenantsV1alpha1Interface
@@ -61,7 +61,7 @@ func (c *Clientset) TenantsV1alpha1() tenantsv1alpha1.TenantsV1alpha1Interface {
 }
 
 // Discovery retrieves the DiscoveryClient
-func (c *Clientset) Discovery() discovery.DiscoveryInterface {
+func (c *Clientset) Discovery() discovery.DiscoveryInterfaces {
 	if c == nil {
 		return nil
 	}
