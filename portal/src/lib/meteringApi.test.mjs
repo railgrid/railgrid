@@ -40,7 +40,7 @@ test('an entitlement change is a merge patch of its plan and the whole overrides
 })
 
 test('limits are read defensively and validated before a write', () => {
-  assert.deepEqual(api.toLimits([{ meter: 'agents', max: 5 }, null, 'x']), [hard('agents', '5')])
+  assert.deepEqual(api.toLimits([{ meter: 'agents', max: 5 }, null, 'x']), [{ meter: 'agents', shape: 'Consumption', enforce: 'Hard', max: '5' }], 'a limit without a shape is Consumption, as metering reads it')
   assert.deepEqual(api.toLimits(undefined), [])
   assert.equal(api.limitsError([hard('agents', '5'), { meter: 'edges', shape: 'Level', enforce: 'Meter', max: '' }]), null)
   assert.match(api.limitsError([hard('Agents', '5')]), /lowercase meter names/)
@@ -113,4 +113,54 @@ test('an organization row joins its account and entitlement and reads the state 
   assert.equal(api.stateTone('Over soft limit'), 'warning')
   assert.equal(api.stateTone('Within limits'), 'success')
   assert.equal(api.stateTone(orphan.state), 'muted')
+})
+
+test('a plan limit is spelled out: what is counted, how much, and what happens at the limit', () => {
+  const meters = [
+    { id: 'workspaces', label: 'Workspaces', unit: 'workspaces', description: 'Current number of workspaces.' },
+    { id: 'request_cost_rpm', label: 'API request cost', unit: 'cost units / min', description: 'Weighted API request cost per minute.' },
+    { id: 'agents', label: 'Agents', unit: 'agents', description: 'Current number of agents.' },
+  ]
+  const limits = api.toLimits([
+    { meter: 'gpu_hours', enforce: 'Meter' },
+    { meter: 'request_cost_rpm', shape: 'Level', enforce: 'Soft', max: '6000' },
+    { meter: 'workspaces', shape: 'Level', enforce: 'Hard', max: '3' },
+  ])
+  const resources = api.meterResources([
+    { spec: { target: { group: 'tenancy.kcp.io', resource: 'workspaces' }, meters: [{ name: 'workspaces' }] } },
+    { spec: { target: { group: 'edges.railgrid.ai', resource: 'linuxservers' }, meters: [{ name: 'edges' }] } },
+    { spec: { target: { group: 'edges.railgrid.ai', resource: 'kubernetesclusters' }, meters: [{ name: 'edges' }] } },
+    { spec: { meters: [{ name: 'orphan' }] } },
+  ])
+  assert.deepEqual(resources.get('edges'), ['kubernetesclusters.edges.railgrid.ai', 'linuxservers.edges.railgrid.ai'])
+  assert.equal(resources.has('orphan'), false, 'a config without a target counts nothing')
+
+  const rows = api.planLimitRows(limits, meters, resources)
+  assert.deepEqual(rows.map(row => row.meter), ['workspaces', 'request_cost_rpm', 'gpu_hours'], 'known meters first, in the portal\'s order')
+  assert.deepEqual(rows[0], {
+    meter: 'workspaces', label: 'Workspaces', description: 'Current number of workspaces.',
+    allowance: '3 workspaces', enforce: 'Hard', resources: ['workspaces.tenancy.kcp.io'],
+    effect: 'Creating one more is denied.', counting: 'The current value',
+  })
+  assert.equal(rows[1].allowance, '6,000 cost units / min')
+  assert.match(rows[1].effect, /Nothing is denied/)
+  assert.deepEqual(rows[2], {
+    meter: 'gpu_hours', label: 'gpu_hours', description: '',
+    allowance: 'No maximum', enforce: 'Meter', resources: [], effect: 'Usage is recorded. Nothing is denied.', counting: 'Accumulated over time',
+  }, 'an unknown meter keeps its ID, and a limit without a shape is Consumption, as metering reads it')
+
+  const uncounted = api.planLimitRows([{ meter: 'request_cost_rpm', shape: 'Level', enforce: 'Hard', max: '600' }], meters, resources)[0]
+  assert.match(uncounted.effect, /marked over its hard limit\. Nothing is denied/, 'a hard limit denies only creates of a counted resource')
+  const unknown = api.planLimitRows([{ meter: 'workspaces', shape: 'Level', enforce: 'Hard', max: '3' }], meters, null)[0]
+  assert.equal(unknown.effect, 'Creating a counted resource over the limit is denied.', 'without the configs the row claims no more than that')
+  assert.deepEqual(api.unlistedMeters(limits, meters).map(meter => meter.id), ['agents'])
+})
+
+test('a plan row carries its price', () => {
+  const [free, team] = api.planRows([
+    { metadata: { name: 'free' }, spec: {} },
+    { metadata: { name: 'team' }, spec: { subscription: { priceID: 'price_123' } } },
+  ], [])
+  assert.deepEqual([free.sellable, free.priceID], [false, ''])
+  assert.deepEqual([team.sellable, team.priceID], [true, 'price_123'])
 })

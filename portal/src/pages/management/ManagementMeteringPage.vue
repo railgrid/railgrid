@@ -5,7 +5,8 @@
 // Metering is a platform service with its own workspace. Everything here is
 // read from that workspace's API through the services passthrough, and a
 // change is a merge patch of the organization's Entitlement there. Plans are
-// listed; they are written as objects of the service, on the Services page.
+// listed, each opening to what it allows; they are written as objects of the
+// service, on the Services page.
 import { computed, onMounted, ref, useId } from 'vue'
 import { RouterLink } from 'vue-router'
 import { authFetch } from '@/auth/session'
@@ -23,6 +24,7 @@ import {
   effectiveLimits,
   entitlementPatchRequest,
   limitsError,
+  meterResources,
   meteringURL,
   organizationRows,
   planOptions,
@@ -31,11 +33,13 @@ import {
   stateTone,
   type MeteringLimit,
   type MeteringOrganizationRow,
+  type MeteringPlanRow,
   type MeteringState,
 } from '@/lib/meteringApi'
 import { useManagementResourcesStore } from '@/stores/managementResources'
 import ManagementMeteringDialog from './ManagementMeteringDialog.vue'
 import ManagementMeteringLimitsEditor from './ManagementMeteringLimitsEditor.vue'
+import ManagementMeteringPlanDetail from './ManagementMeteringPlanDetail.vue'
 import ManagementSectionHeader from './ManagementSectionHeader.vue'
 import { managementIcons } from './managementIcons'
 import { countLabel, matchingCount } from './managementList'
@@ -48,6 +52,7 @@ const tab = ref<'organizations' | 'plans'>('organizations')
 const query = ref('')
 const planQuery = ref('')
 const expanded = ref<string | null>(null)
+const expandedPlan = ref<string | null>(null)
 const detailsPrefix = `management-metering-${useId()}`
 const formId = `management-metering-entitlement-${useId()}`
 
@@ -92,6 +97,7 @@ const columns = [
 ]
 const planSearchKeys = ['displayName', 'name']
 const planColumns = [
+  { key: 'expand', label: '', ariaLabel: 'Details' },
   { key: 'displayName', label: 'Plan', primary: true, sortable: true },
   { key: 'name', label: 'Name', sortable: true },
   { key: 'limits', label: 'Limits', maxWidth: '28rem' },
@@ -101,6 +107,11 @@ const planColumns = [
 const rows = computed(() => organizations.value as unknown as Array<Record<string, unknown>>)
 const planTableRows = computed(() => plans.value as unknown as Array<Record<string, unknown>>)
 const organization = (row: Record<string, unknown>) => row as unknown as MeteringOrganizationRow
+const plan = (row: Record<string, unknown>) => row as unknown as MeteringPlanRow
+// What each meter counts at admission; null while the configs are not read,
+// which only makes a plan's detail say less.
+const resources = computed(() => store.meteringConfigs.loaded ? meterResources(store.meteringConfigs.rows) : null)
+const planOrganizations = (name: string) => organizations.value.filter(row => row.plan === name)
 
 const tabs = computed(() => [
   { id: 'organizations', label: 'Organizations', count: loaded.value ? organizations.value.length : undefined },
@@ -118,6 +129,11 @@ function selectTab(id: string) {
 function toggle(row: Record<string, unknown>) {
   const name = String(row.name)
   expanded.value = expanded.value === name ? null : name
+}
+
+function togglePlan(row: Record<string, unknown>) {
+  const name = String(row.name)
+  expandedPlan.value = expandedPlan.value === name ? null : name
 }
 
 const stateTitles: Record<MeteringState, string> = {
@@ -338,6 +354,15 @@ onMounted(refresh)
             search-empty-text="No plans match your search."
             @retry="store.loadMetering()"
           >
+            <template #expand="{ row }">
+              <ResourceTableExpandButton
+                :expanded="expandedPlan === row.name"
+                :label="`Show what ${String(row.displayName)} allows`"
+                :expanded-label="`Hide what ${String(row.displayName)} allows`"
+                :controls="`${detailsPrefix}-plan-${String(row.name)}`"
+                @click="togglePlan(row)"
+              />
+            </template>
             <template #displayName="{ row }">
               <span>{{ row.displayName }}</span>
               <StatusBadge v-if="row.archived" class="ml-2" status="Archived" tone="muted" />
@@ -346,6 +371,13 @@ onMounted(refresh)
             <template #name="{ value }"><span class="k-cell-mono">{{ value }}</span></template>
             <template #limits="{ row }"><MeteringUsageList variant="summary" :limits="(row.limits as MeteringLimit[])" /></template>
             <template #organizations="{ value }"><span class="k-cell-mono">{{ value }}</span></template>
+            <template #after-row="{ row, columnCount }">
+              <tr v-if="expandedPlan === row.name" :id="`${detailsPrefix}-plan-${String(row.name)}`" class="k-table__detail-row">
+                <td :colspan="columnCount" class="k-table__detail-cell">
+                  <ManagementMeteringPlanDetail :plan="plan(row)" :organizations="planOrganizations(String(row.name))" :resources="resources" />
+                </td>
+              </tr>
+            </template>
           </ResourceTable>
         </template>
       </template>

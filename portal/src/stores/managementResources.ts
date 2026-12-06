@@ -62,6 +62,7 @@ export const useManagementResourcesStore = defineStore('managementResources', ()
   const meteringAccounts = reactive(emptyList<MeteringObject>()) as ManagementList<MeteringObject>
   const meteringPlans = reactive(emptyList<MeteringObject>()) as ManagementList<MeteringObject>
   const meteringEntitlements = reactive(emptyList<MeteringObject>()) as ManagementList<MeteringObject>
+  const meteringConfigs = reactive(emptyList<MeteringObject>()) as ManagementList<MeteringObject>
   // Keyed by organization UUID; an entry exists once its workspaces were asked for.
   const workspaces = reactive<Record<string, ManagementList<ManagementWorkspaceRow>>>({})
 
@@ -82,6 +83,7 @@ export const useManagementResourcesStore = defineStore('managementResources', ()
     Object.assign(meteringAccounts, emptyList())
     Object.assign(meteringPlans, emptyList())
     Object.assign(meteringEntitlements, emptyList())
+    Object.assign(meteringConfigs, emptyList())
     for (const org of Object.keys(workspaces)) delete workspaces[org]
   }, { flush: 'sync' })
 
@@ -139,6 +141,7 @@ export const useManagementResourcesStore = defineStore('managementResources', ()
       load('metering/accounts', meteringAccounts, meteringURL('accounts'), object, 'metering accounts'),
       load('metering/plans', meteringPlans, meteringURL('plans'), object, 'metering plans'),
       load('metering/entitlements', meteringEntitlements, meteringURL('entitlements'), object, 'metering entitlements'),
+      load('metering/configs', meteringConfigs, meteringURL('meteringconfigs'), object, 'metering configs'),
     ]).then(() => undefined)
   }
 
@@ -179,6 +182,7 @@ export const useManagementResourcesStore = defineStore('managementResources', ()
     meteringAccounts,
     meteringPlans,
     meteringEntitlements,
+    meteringConfigs,
     meteringService,
     workspaces,
     organizationNames,

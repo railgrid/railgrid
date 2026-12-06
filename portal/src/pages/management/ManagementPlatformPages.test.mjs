@@ -209,6 +209,9 @@ const metering = {
       conditions: [{ type: 'OverHardLimit', status: 'True' }],
     },
   }]),
+  [`${METERING}/meteringconfigs`]: () => list([
+    { metadata: { name: 'workspaces' }, spec: { target: { group: 'tenancy.kcp.io', resource: 'workspaces' }, meters: [{ name: 'workspaces' }] } },
+  ]),
 }
 
 test('metering: without the platform service the page says it is not installed and reads nothing from it', async () => {
@@ -238,7 +241,7 @@ test('metering: every organization shows its plan, its usage against the limits 
   const calls = hub({ [SERVICES]: () => list([meteringService]), ...metering })
   await store.loadServices()
   await store.loadMetering()
-  assert.deepEqual(calls.slice(1).sort(), [`GET ${METERING}/accounts`, `GET ${METERING}/entitlements`, `GET ${METERING}/plans`])
+  assert.deepEqual(calls.slice(1).sort(), [`GET ${METERING}/accounts`, `GET ${METERING}/entitlements`, `GET ${METERING}/meteringconfigs`, `GET ${METERING}/plans`])
   const html = await render(MeteringPage, pinia)
   assert.equal(count(html), '2 organizations')
   assert.match(html, /Installed/)
@@ -258,6 +261,16 @@ test('metering: every organization shows its plan, its usage against the limits 
   assert.equal(count(plans), '2 plans')
   assert.match(plans, /Team[\s\S]*Sold/)
   assert.match(plans, /Plans are objects in metering&#39;s workspace/)
+  assert.doesNotMatch(plans, /What the plan allows/, 'a plan is closed until asked for')
+
+  const plan = await render(MeteringPage, pinia, { created: state => { state.tab = 'plans'; state.expandedPlan = 'free' } })
+  assert.match(plan, /What the plan allows/)
+  assert.match(plan, /3 workspaces/)
+  assert.match(plan, /Counts workspaces\.tenancy\.kcp\.io/)
+  assert.match(plan, /Creating one more is denied\./)
+  assert.match(plan, /It names no price/)
+  assert.match(plan, /No limit set for: [^<]*Agents/)
+  assert.match(plan, /Organizations on the plan \(1\)[\s\S]*Acme/)
 })
 
 test('metering: a workspace that does not serve the API says so and keeps the page', async () => {

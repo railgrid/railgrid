@@ -4,14 +4,15 @@
 //
 //   /services/management/services/metering/proxy/apis/metering.contrib.kcp.io/v1alpha1/<resource>[/<name>]
 //
-// Three cluster-scoped resources matter here, all keyed by organization UUID
-// where they belong to one:
+// Four cluster-scoped resources matter here, keyed by organization UUID where
+// they belong to one:
 //
 //   accounts      the billing unit of an organization
 //   plans         named sets of per-meter limits
 //   entitlements  an account's plan and its overrides; status carries the
 //                 limits in force, the usage against them and the provider's
 //                 subscription
+//   meteringconfigs  which resource is counted into which meter at admission
 //
 // This module is the one place that knows those paths and object shapes. The
 // pages get plain rows.
@@ -23,7 +24,7 @@ const METERING_API = '/apis/metering.contrib.kcp.io/v1alpha1'
 // Marks a Plan as kept for the organizations on it, but not for new ones.
 const PLAN_ARCHIVED_ANNOTATION = 'metering.railgrid.ai/archived'
 
-export type MeteringResource = 'accounts' | 'plans' | 'entitlements'
+export type MeteringResource = 'accounts' | 'plans' | 'entitlements' | 'meteringconfigs'
 
 // One per-meter limit: metering's PlanLimit, with every field a string so a
 // form can hold it.
@@ -52,6 +53,8 @@ export interface MeteringPlanRow {
   archived: boolean
   // The plan names a price, so the deployment can sell it.
   sellable: boolean
+  // The payment provider's recurring price, '' when the plan is not sold.
+  priceID: string
   // How many organizations' entitlements name the plan.
   organizations: number
 }
@@ -115,7 +118,8 @@ export function toLimits(value: unknown): MeteringLimit[] {
     .filter((limit): limit is Record<string, unknown> => !!limit && typeof limit === 'object')
     .map(limit => ({
       meter: text(limit.meter),
-      shape: text(limit.shape) || 'Level',
+      // Metering reads a limit without a shape as Consumption.
+      shape: text(limit.shape) || 'Consumption',
       enforce: text(limit.enforce) || 'Hard',
       max: text(limit.max),
     }))
@@ -163,9 +167,113 @@ export function planRows(plans: readonly MeteringObject[], entitlements: readonl
       limits: toLimits(plan.spec?.limits),
       archived: plan.metadata?.annotations?.[PLAN_ARCHIVED_ANNOTATION] === 'true',
       sellable: !!text(subscription?.priceID),
+      priceID: text(subscription?.priceID),
       organizations: organizations.get(name) ?? 0,
     }
   }).sort((a, b) => a.name.localeCompare(b.name))
+}
+
+// What the portal knows about a meter beyond its ID.
+export interface MeterInfo { id: string; label: string; unit: string; description: string }
+
+// One limit of a plan, spelled out: what is counted, how much of it the plan
+// allows, and what happens when an organization gets there.
+export interface MeteringPlanLimitRow {
+  meter: string
+  label: string
+  // What the meter counts; '' for a meter the portal does not know.
+  description: string
+  // The maximum with its unit, or that there is none.
+  allowance: string
+  enforce: string
+  // The resources counted into the meter at admission, as resource.group;
+  // empty when none is, or when that is not known.
+  resources: string[]
+  // What reaching the maximum does to the organization.
+  effect: string
+  // How usage is read against the maximum.
+  counting: string
+}
+
+const limitCounting: Record<string, string> = {
+  Level: 'The current value',
+  Consumption: 'Accumulated over time',
+}
+
+// limitEffect is what reaching a limit does. Metering denies a create only
+// for a resource a MeteringConfig counts into the meter; a hard limit on any
+// other meter marks the organization and denies nothing.
+function limitEffect(enforce: string, resources: string[] | null): string {
+  if (enforce === 'Soft') return 'The organization is marked over its soft limit. Nothing is denied.'
+  if (enforce === 'Meter') return 'Usage is recorded. Nothing is denied.'
+  if (enforce !== 'Hard') return enforce
+  if (resources === null) return 'Creating a counted resource over the limit is denied.'
+  return resources.length
+    ? 'Creating one more is denied.'
+    : 'The organization is marked over its hard limit. Nothing is denied: no resource is counted into this meter when it is created.'
+}
+
+// meterResources maps each meter to the resources MeteringConfigs count into
+// it, as resource.group.
+export function meterResources(configs: readonly MeteringObject[]): Map<string, string[]> {
+  const out = new Map<string, string[]>()
+  for (const config of configs) {
+    const target = config.spec?.target as { group?: unknown; resource?: unknown } | undefined
+    const resource = text(target?.resource)
+    if (!resource) continue
+    const name = [resource, text(target?.group)].filter(Boolean).join('.')
+    const meters = Array.isArray(config.spec?.meters) ? config.spec.meters as Array<{ name?: unknown }> : []
+    for (const meter of meters) {
+      const id = text(meter?.name)
+      if (!id) continue
+      const names = out.get(id) ?? []
+      if (!names.includes(name)) names.push(name)
+      out.set(id, names.sort())
+    }
+  }
+  return out
+}
+
+function grouped(value: string): string {
+  if (!/^\d+$/.test(value)) return value
+  const n = Number(value)
+  return Number.isSafeInteger(n) ? new Intl.NumberFormat('en-US').format(n) : value
+}
+
+// planLimitRows spells out a plan's limits, the meters the portal knows first
+// and in its own order, the rest by ID. resources is meterResources of the
+// deployment's MeteringConfigs, or null while those are not known.
+export function planLimitRows(
+  limits: readonly MeteringLimit[],
+  meters: readonly MeterInfo[],
+  resources: ReadonlyMap<string, string[]> | null,
+): MeteringPlanLimitRow[] {
+  const rank = (meter: string) => {
+    const index = meters.findIndex(known => known.id === meter)
+    return index < 0 ? meters.length : index
+  }
+  return [...limits]
+    .sort((a, b) => rank(a.meter) - rank(b.meter) || a.meter.localeCompare(b.meter))
+    .map(limit => {
+      const known = meters.find(meter => meter.id === limit.meter)
+      return {
+        meter: limit.meter,
+        label: known?.label || limit.meter,
+        description: known?.description ?? '',
+        allowance: limit.max === '' ? 'No maximum' : [grouped(limit.max), known?.unit].filter(Boolean).join(' '),
+        enforce: limit.enforce,
+        resources: resources?.get(limit.meter) ?? [],
+        effect: limitEffect(limit.enforce, resources ? resources.get(limit.meter) ?? [] : null),
+        counting: limitCounting[limit.shape] ?? limit.shape,
+      }
+    })
+}
+
+// unlistedMeters are the meters the portal knows that a plan sets no limit
+// for. That is all it establishes: what metering does with such a meter is not
+// stated by the plan.
+export function unlistedMeters(limits: readonly MeteringLimit[], meters: readonly MeterInfo[]): MeterInfo[] {
+  return meters.filter(meter => !limits.some(limit => limit.meter === meter.id))
 }
 
 // planOptions are the plans an entitlement may be moved to: an archived plan
