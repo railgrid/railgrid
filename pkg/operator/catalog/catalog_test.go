@@ -348,9 +348,9 @@ func TestPortsAndImagesMatchTheSource(t *testing.T) {
 				"the Dockerfile's PORT":           strings.Contains(dockerfile, fmt.Sprintf("PORT=%d", entry.Port)),
 				"the Dockerfile's entrypoint":     strings.Contains(dockerfile, fmt.Sprintf(`ENTRYPOINT ["/%s"]`, entry.Component)),
 				"the Makefile's image":            strings.Contains(makefile, fmt.Sprintf("-f deploy/Dockerfile.%s -t ghcr.io/railgrid/%s:", name, entry.Component)),
-				"the Makefile's URL":              strings.Contains(makefile, fmt.Sprintf("_URL ?= http://localhost:%d\n", entry.Port)),
+				"the Makefile's URL":              strings.Contains(makefile, fmt.Sprintf("_URL ?= https://localhost:%d\n", entry.Port)),
 				"the Makefile's workspace":        strings.Contains(makefile, ":= "+entry.Workspace()+"\n"),
-				"the Tiltfile's readiness probe":  strings.Contains(tiltfile, fmt.Sprintf("'http://localhost:%d%s'", entry.Port, ReadinessPath)),
+				"the Tiltfile's readiness probe":  strings.Contains(tiltfile, fmt.Sprintf("'https://localhost:%d%s'", entry.Port, ReadinessPath)),
 				"init.go's --url":                 strings.Contains(readFile(t, addonDir(name), "init.go"), `"url"`),
 				"serve.go's kubeconfig variables": strings.Contains(serve, `[]string{"`+ServeKubeconfigEnv+`", "`+InitKubeconfigEnv+`"}`),
 			} {

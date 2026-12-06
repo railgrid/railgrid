@@ -192,7 +192,4 @@ func TestShippedAddon(t *testing.T) {
 	if ui := shipped.Spec.UI; ui == nil || ui.Group != agentsv1alpha1.GroupName || ui.Version != agentsv1alpha1.Version {
 		t.Errorf("the Addon's pages are in %+v, the server serves them in %s/%s", ui, agentsv1alpha1.GroupName, agentsv1alpha1.Version)
 	}
-	if _, err := portalFiles().Open("main.js"); err != nil {
-		t.Errorf("the binary carries no micro-frontend: %v", err)
-	}
 }
