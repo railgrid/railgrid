@@ -1,0 +1,20 @@
+apiVersion: tenancy.kcp.io/v1alpha1
+kind: WorkspaceType
+metadata:
+  name: service
+  annotations:
+    bootstrap.railgrid.ai/create-only: "true"
+spec:
+  # The workspace of a platform service that is not an add-on, provisioned
+  # for a SystemWorkspace at root:railgrid:system:services:{name}. The
+  # service's installer puts its APIResourceSchemas, APIExports and
+  # configuration there. A leaf without `extend: universal`, like an add-on
+  # workspace, and with no default bindings: it holds no Addon, so the
+  # service cannot put itself in the add-on catalog.
+  limitAllowedChildren:
+    none: true
+  limitAllowedParents:
+    types:
+    # root:railgrid:system:services
+    - name: universal
+      path: root

@@ -7,7 +7,7 @@ It reconciles the Platforms, PlatformAddons and RuntimeClusters of every namespa
 
 Nothing runs until a Platform exists. The chart's README has a minimal one:
 
-  kubectl get platforms,platformaddons,runtimeclusters -A
+  kubectl get platforms,platformaddons,platformservices,runtimeclusters -A
   kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "railgrid-operator.fullname" . }}
 
 With the managed Dex and no connector, the Platform's IdentityReady condition

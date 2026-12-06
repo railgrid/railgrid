@@ -32,10 +32,11 @@ var RootWorkspaceFS embed.FS
 var RailgridWorkspaceFS embed.FS
 
 // SystemWorkspaceFS is applied to root:railgrid:system: controllers (platform
-// APIExports and hub coordination objects) and tenants (User, Organization and
-// UserMembershipIndex objects).
+// APIExports and hub coordination objects), tenants (User, Organization and
+// UserMembershipIndex objects), management (SystemWorkspace and WorkspaceSeed
+// objects) and services (the parent of the platform services' workspaces).
 //
-//go:embed workspace-system-controllers.yaml workspace-system-tenants.yaml
+//go:embed workspace-system-controllers.yaml workspace-system-tenants.yaml workspace-system-management.yaml workspace-system-services.yaml
 var SystemWorkspaceFS embed.FS
 
 // ExportsFS holds the generated APIResourceSchemas and APIExports, applied to

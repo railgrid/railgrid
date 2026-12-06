@@ -16,7 +16,9 @@ limitations under the License.
 
 // Package operator is the railgrid operator: a controller-runtime manager on
 // the hosting Kubernetes cluster that installs and runs Railgrid from three
-// kinds of operator.railgrid.ai, Platform, PlatformAddon and RuntimeCluster.
+// kinds of operator.railgrid.ai, Platform, PlatformAddon and RuntimeCluster,
+// and runs the platform services that are not add-ons from a fourth,
+// PlatformService.
 //
 // It is not a kcp add-on and does not use multicluster-runtime: it watches
 // one cluster, the one it runs on.
@@ -47,6 +49,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/operator/platform/identity"
 	"github.com/railgrid/railgrid/pkg/operator/platform/kcp"
 	"github.com/railgrid/railgrid/pkg/operator/runtimecluster"
+	"github.com/railgrid/railgrid/pkg/operator/service"
 )
 
 // LeaderElectionID is the name of the Lease the operator's replicas elect a
@@ -157,7 +160,7 @@ func UncachedKinds() []client.Object {
 	}
 }
 
-// SetupControllers registers the operator's three controllers with mgr.
+// SetupControllers registers the operator's controllers with mgr.
 func SetupControllers(mgr ctrl.Manager) error {
 	deps := platform.Dependencies{
 		Client:    mgr.GetClient(),
@@ -177,6 +180,9 @@ func SetupControllers(mgr ctrl.Manager) error {
 	}
 	if err := runtimecluster.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up the RuntimeCluster controller: %w", err)
+	}
+	if err := service.SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("setting up the PlatformService controller: %w", err)
 	}
 	return nil
 }

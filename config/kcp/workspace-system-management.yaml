@@ -1,0 +1,10 @@
+apiVersion: tenancy.kcp.io/v1alpha1
+kind: Workspace
+metadata:
+  name: management
+  annotations:
+    bootstrap.railgrid.ai/create-only: "true"
+spec:
+  type:
+    name: universal
+    path: root

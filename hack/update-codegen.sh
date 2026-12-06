@@ -100,6 +100,7 @@ echo "Generating clientset with client-gen..."
         --input-base "" \
         --input github.com/railgrid/railgrid/apis/tenancy/v1alpha1 \
         --input github.com/railgrid/railgrid/apis/extensions/v1alpha1 \
+        --input github.com/railgrid/railgrid/apis/management/v1alpha1 \
         --plural-exceptions UserMembershipIndex:UserMembershipIndices
 )
 
@@ -117,6 +118,7 @@ echo "Generating OpenAPI definitions with openapi-gen..."
         --report-filename /dev/null \
         github.com/railgrid/railgrid/apis/tenancy/v1alpha1 \
         github.com/railgrid/railgrid/apis/extensions/v1alpha1 \
+        github.com/railgrid/railgrid/apis/management/v1alpha1 \
         k8s.io/apimachinery/pkg/apis/meta/v1 \
         k8s.io/apimachinery/pkg/runtime \
         k8s.io/apimachinery/pkg/version

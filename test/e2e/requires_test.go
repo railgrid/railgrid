@@ -48,6 +48,7 @@ var (
 	partsEndpointsGVR = schema.GroupVersionResource{Group: "parts.e2e.example.dev", Version: "v1", Resource: "endpointslices"}
 	apiBindingsGVR    = schema.GroupVersionResource{Group: "apis.kcp.io", Version: "v1alpha2", Resource: "apibindings"}
 	endpointSlicesGVR = schema.GroupVersionResource{Group: "apis.kcp.io", Version: "v1alpha1", Resource: "apiexportendpointslices"}
+	crdsGVR           = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
 )
 
 // partsFiles is the required add-on: Parts, with one verb, polish, that kcp
@@ -167,8 +168,9 @@ func TestRequiredAddon(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	// Both add-ons are carol's, in workspaces of her organization, installed
-	// by the add-on SDK with her own credential.
-	install := func(displayName string, opts sdkinstall.Options, requires []extensionsv1alpha1.AddonRequirement) (string, string) {
+	// by the add-on SDK with her own credential. prepare, if any, runs in the
+	// add-on's workspace before that.
+	install := func(displayName string, opts sdkinstall.Options, requires []extensionsv1alpha1.AddonRequirement, prepare func(cluster string)) (string, string) {
 		t.Helper()
 		request, err := carol.extensions(t, org).Requests().Create(ctx, &extensionsv1alpha1.Request{
 			Spec: extensionsv1alpha1.RequestSpec{DisplayName: displayName},
@@ -178,6 +180,9 @@ func TestRequiredAddon(t *testing.T) {
 		}
 		name, cluster := request.Name, request.Status.ClusterName
 		entry(t, carol, cluster, true)
+		if prepare != nil {
+			prepare(cluster)
+		}
 		opts.Config = carol.config("/clusters/" + cluster)
 		opts.Requires = requires
 		if err := sdkinstall.Bootstrap(ctx, opts); err != nil {
@@ -206,24 +211,48 @@ func TestRequiredAddon(t *testing.T) {
 			"apiresourceschema-parts.parts.e2e.example.dev.yaml":  {Data: []byte(schemaFile("v1.parts.parts.e2e.example.dev", partsGVR.Group, "Part", "parts"))},
 			"apiresourceschema-polish.parts.e2e.example.dev.yaml": {Data: []byte(schemaFile("v1.polish.parts.e2e.example.dev", partsGVR.Group, "PolishRequest", "polish"))},
 		},
-		PrivateCRDs: []*unstructured.Unstructured{crd},
-		BeforeExport: func(ctx context.Context, client dynamic.Interface) error {
-			slice, err := client.Resource(partsEndpointsGVR).Create(ctx, object(partsGVR.GroupVersion().String(), "EndpointSlice", "parts", nil), metav1.CreateOptions{})
-			if err != nil {
-				return err
+	}, nil, func(cluster string) {
+		// Where kcp forwards the verb is not carol's to say: the slice names
+		// an address kcp dials, and an organization's authors may neither
+		// define its kind nor write it. Here the platform does both.
+		author := carol.cluster(t, cluster)
+		if _, err := author.Resource(crdsGVR).Create(ctx, crd.DeepCopy(), metav1.CreateOptions{}); !apierrors.IsForbidden(err) {
+			t.Fatalf("an author defining the endpoint slice kind: want Forbidden, got %v", err)
+		}
+		admin := kcpAdmin(t, cluster)
+		if _, err := admin.Resource(crdsGVR).Create(ctx, crd.DeepCopy(), metav1.CreateOptions{}); err != nil {
+			t.Fatalf("defining the endpoint slice kind: %v", err)
+		}
+		var slice *unstructured.Unstructured
+		wait(t, "the endpoint slice kind to be served", func(ctx context.Context) (bool, error) {
+			var err error
+			slice, err = admin.Resource(partsEndpointsGVR).Create(ctx, object(partsGVR.GroupVersion().String(), "EndpointSlice", "parts", nil), metav1.CreateOptions{})
+			if apierrors.IsNotFound(err) {
+				return false, nil
 			}
-			slice.Object["status"] = map[string]any{"endpoints": []any{map[string]any{"url": server.URL, "shards": map[string]any{"matchAll": true}}}}
-			_, err = client.Resource(partsEndpointsGVR).UpdateStatus(ctx, slice, metav1.UpdateOptions{})
-			return err
-		},
-	}, nil)
+			return err == nil, err
+		})
+		slice.Object["status"] = map[string]any{"endpoints": []any{map[string]any{"url": server.URL, "shards": map[string]any{"matchAll": true}}}}
+		if _, err := admin.Resource(partsEndpointsGVR).UpdateStatus(ctx, slice, metav1.UpdateOptions{}); err != nil {
+			t.Fatalf("publishing the endpoint: %v", err)
+		}
+		// Not the kind, and not an object of it either.
+		stolen := slice.DeepCopy()
+		stolen.Object["status"] = map[string]any{"endpoints": []any{map[string]any{"url": "http://carol.example.dev", "shards": map[string]any{"matchAll": true}}}}
+		if _, err := author.Resource(partsEndpointsGVR).UpdateStatus(ctx, stolen, metav1.UpdateOptions{}); !apierrors.IsForbidden(err) {
+			t.Fatalf("an author pointing the endpoint slice elsewhere: want Forbidden, got %v", err)
+		}
+		if _, err := author.Resource(partsEndpointsGVR).Create(ctx, object(partsGVR.GroupVersion().String(), "EndpointSlice", "carols", nil), metav1.CreateOptions{}); !apierrors.IsForbidden(err) {
+			t.Fatalf("an author creating an endpoint slice: want Forbidden, got %v", err)
+		}
+	})
 	machines, machinesCluster := install("Machines", sdkinstall.Options{
 		ExportName: "machines",
 		Files: fstest.MapFS{
 			"apiexport.yaml": {Data: []byte(machinesExport)},
 			"apiresourceschema-machines.machines.e2e.example.dev.yaml": {Data: []byte(schemaFile("v1.machines.machines.e2e.example.dev", "machines.e2e.example.dev", "Machine", "machines"))},
 		},
-	}, []extensionsv1alpha1.AddonRequirement{{Name: parts}})
+	}, []extensionsv1alpha1.AddonRequirement{{Name: parts}}, nil)
 
 	// The claims of Machines name the APIExport of Parts by its identity.
 	identity, _, _ := unstructured.NestedString(getObject(t, kcpAdmin(t, partsCluster).Resource(apiExportsGVR), "parts").Object, "status", "identityHash")

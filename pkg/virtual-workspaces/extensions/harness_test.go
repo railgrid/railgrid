@@ -22,6 +22,7 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/kcp-dev/virtual-workspace-framework/framework"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -327,7 +328,7 @@ func (e *env) request(userName, org, displayName string) string {
 // as is a request by userName at the given scope ("org" or "org:ws").
 func as(userName, at string) context.Context {
 	ctx := genericapirequest.WithUser(context.Background(), &user.DefaultInfo{Name: identityOf(userName)})
-	_, _, ctx = resource.Resolver(PathPrefix)(PathPrefix+"/clusters/"+at+"/apis", ctx)
+	_, _, ctx = resource.Resolver(PathPrefix)(ctx, framework.NewPathMatch(PathPrefix+"/clusters/"+at+"/apis", "", nil))
 	return ctx
 }
 

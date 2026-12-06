@@ -8,12 +8,23 @@
 //   users:         /services/management/apis/tenants.railgrid.ai/v1alpha1/users
 //   add-ons:       /services/management/apis/extensions.railgrid.ai/v1alpha1/addons
 //
-// Everything here is read-only.
+// Those are read-only. What managers decide is written here too: the platform
+// services that are not add-ons, each in a workspace of its own, and what
+// every team workspace gets from them.
+//
+//   services:      /services/management/apis/management.railgrid.ai/v1alpha1/systemworkspaces
+//   seeds:         /services/management/apis/management.railgrid.ai/v1alpha1/workspaceseeds
+//   a service's kubeconfig:  /services/management/services/<name>/kubeconfig
+//   a service's workspace:   /services/management/services/<name>/proxy/<its API>
 
 import { MANAGEMENT_API } from './constants'
 
 const TENANCY_VERSION = 'tenants.railgrid.ai/v1alpha1'
 const EXTENSIONS_VERSION = 'extensions.railgrid.ai/v1alpha1'
+const MANAGEMENT_VERSION = 'management.railgrid.ai/v1alpha1'
+
+// Where the hub puts the workspace of the platform service of a name.
+export const SERVICE_WORKSPACE_PREFIX = 'root:railgrid:system:services:'
 
 // The management service annotates each add-on with where it lives and how
 // many workspaces bind it. A missing organization means a platform add-on; a
@@ -27,6 +38,12 @@ interface Condition {
   status?: string
   reason?: string
   message?: string
+  observedGeneration?: number
+}
+
+interface ExportReference {
+  path?: string
+  name?: string
 }
 
 // The parts of the objects the pages read. The hub omits whatever it has no
@@ -35,6 +52,8 @@ export interface ManagementObject {
   metadata?: {
     name?: string
     creationTimestamp?: string
+    generation?: number
+    deletionTimestamp?: string
     annotations?: Record<string, string>
   }
   spec?: {
@@ -48,6 +67,17 @@ export interface ManagementObject {
     rbacIdentity?: string
     quota?: { organizations?: number | null } | null
     export?: { name?: string } | null
+    bindings?: Array<{
+      name?: string
+      export?: ExportReference
+      tenantAccess?: string
+      permissionClaims?: unknown[] | null
+    }> | null
+    objects?: Array<{
+      resource?: string
+      whenBound?: ExportReference[] | null
+      manifest?: { apiVersion?: string; kind?: string; metadata?: { name?: string; namespace?: string } } | null
+    }> | null
   }
   status?: {
     defaultWorkspace?: string
@@ -113,6 +143,50 @@ export interface ManagementAddonRow {
   bindings: number | null
 }
 
+// A platform service that is not an add-on: a SystemWorkspace.
+export interface ManagementServiceRow {
+  name: string
+  displayName: string
+  // The service's workspace; '' until the hub provisioned it.
+  workspacePath: string
+  readiness: Readiness
+  readinessMessage: string
+  deleting: boolean
+  createdAt: string
+}
+
+export interface ManagementSeedBinding {
+  name: string
+  exportPath: string
+  exportName: string
+  tenantAccess: string
+  claims: number
+}
+
+export interface ManagementSeedObject {
+  resource: string
+  kind: string
+  name: string
+  namespace: string
+  // The object waits for an add-on or service to be bound in the workspace.
+  gated: boolean
+}
+
+export type SeedStatus = 'Accepted' | 'Refused' | 'Pending'
+
+// What every team workspace gets: a WorkspaceSeed.
+export interface ManagementSeedRow {
+  name: string
+  bindings: ManagementSeedBinding[]
+  objects: ManagementSeedObject[]
+  status: SeedStatus
+  // Why the hub refuses the seed, when it does.
+  statusMessage: string
+  // The workspaces the seed binds exports from or waits on.
+  exportPaths: string[]
+  createdAt: string
+}
+
 // ===== paths =====
 
 function encoded(value: string): string {
@@ -133,6 +207,24 @@ export function usersURL(): string {
 
 export function addonsURL(): string {
   return `${MANAGEMENT_API}/apis/${EXTENSIONS_VERSION}/addons`
+}
+
+export function systemWorkspacesURL(name = ''): string {
+  return `${MANAGEMENT_API}/apis/${MANAGEMENT_VERSION}/systemworkspaces${name ? `/${encoded(name)}` : ''}`
+}
+
+export function workspaceSeedsURL(name = ''): string {
+  return `${MANAGEMENT_API}/apis/${MANAGEMENT_VERSION}/workspaceseeds${name ? `/${encoded(name)}` : ''}`
+}
+
+export function serviceKubeconfigURL(name: string): string {
+  return `${MANAGEMENT_API}/services/${encoded(name)}/kubeconfig`
+}
+
+// serviceProxyURL addresses apiPath (/api/v1/…, /apis/…) of the workspace of
+// the platform service name. The hub forwards nothing else.
+export function serviceProxyURL(name: string, apiPath: string): string {
+  return `${MANAGEMENT_API}/services/${encoded(name)}/proxy${apiPath}`
 }
 
 // ===== objects → rows =====
@@ -186,6 +278,73 @@ export function userRow(object: ManagementObject): ManagementUserRow {
     personalOrg: object.status?.personalOrg ?? '',
     createdAt: object.metadata?.creationTimestamp ?? '',
   }
+}
+
+export function serviceRow(object: ManagementObject): ManagementServiceRow {
+  const ready = readiness(object.status?.conditions)
+  return {
+    name: object.metadata?.name ?? '',
+    displayName: object.spec?.displayName ?? '',
+    workspacePath: object.status?.workspacePath ?? '',
+    readiness: ready.readiness,
+    readinessMessage: ready.message,
+    deleting: !!object.metadata?.deletionTimestamp,
+    createdAt: object.metadata?.creationTimestamp ?? '',
+  }
+}
+
+// seedStatus reads the Accepted condition. One the hub wrote for an earlier
+// spec says nothing about this one.
+export function seedStatus(object: ManagementObject): { status: SeedStatus; message: string } {
+  const accepted = (object.status?.conditions ?? []).find(condition => condition?.type === 'Accepted')
+  const generation = object.metadata?.generation
+  if (!accepted || (generation !== undefined && accepted.observedGeneration !== undefined && accepted.observedGeneration !== generation)) {
+    return { status: 'Pending', message: '' }
+  }
+  if (accepted.status === 'True') return { status: 'Accepted', message: '' }
+  return { status: 'Refused', message: accepted.message || accepted.reason || '' }
+}
+
+export function seedRow(object: ManagementObject): ManagementSeedRow {
+  const bindings = (object.spec?.bindings ?? []).map(binding => ({
+    name: binding?.name ?? '',
+    exportPath: binding?.export?.path ?? '',
+    exportName: binding?.export?.name ?? '',
+    tenantAccess: binding?.tenantAccess || 'ReadWrite',
+    claims: binding?.permissionClaims?.length ?? 0,
+  }))
+  const exportPaths: string[] = []
+  const reference = (path: string | undefined) => {
+    if (path && !exportPaths.includes(path)) exportPaths.push(path)
+  }
+  bindings.forEach(binding => reference(binding.exportPath))
+  const objects = (object.spec?.objects ?? []).map(entry => {
+    ;(entry?.whenBound ?? []).forEach(ref => reference(ref?.path))
+    return {
+      resource: entry?.resource ?? '',
+      kind: entry?.manifest?.kind ?? '',
+      name: entry?.manifest?.metadata?.name ?? '',
+      namespace: entry?.manifest?.metadata?.namespace ?? '',
+      gated: (entry?.whenBound?.length ?? 0) > 0,
+    }
+  })
+  const status = seedStatus(object)
+  return {
+    name: object.metadata?.name ?? '',
+    bindings,
+    objects,
+    status: status.status,
+    statusMessage: status.message,
+    exportPaths,
+    createdAt: object.metadata?.creationTimestamp ?? '',
+  }
+}
+
+// seedsOfService names the seeds that reference the workspace of a service:
+// the ones that stop it from being deleted.
+export function seedsOfService(service: Pick<ManagementServiceRow, 'name' | 'workspacePath'>, seeds: readonly ManagementSeedRow[]): string[] {
+  const path = service.workspacePath || SERVICE_WORKSPACE_PREFIX + service.name
+  return seeds.filter(seed => seed.exportPaths.includes(path)).map(seed => seed.name)
 }
 
 // bindingsCount reads the bindings annotation: a decimal count, or null when

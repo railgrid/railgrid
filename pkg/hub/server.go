@@ -41,6 +41,7 @@ import (
 
 	"github.com/railgrid/railgrid/pkg/client/clientset/versioned"
 	"github.com/railgrid/railgrid/pkg/hub/controllers/addonroles"
+	managementctrl "github.com/railgrid/railgrid/pkg/hub/controllers/management"
 	"github.com/railgrid/railgrid/pkg/hub/controllers/membershipindex"
 	"github.com/railgrid/railgrid/pkg/hub/controllers/organization"
 	"github.com/railgrid/railgrid/pkg/hub/kcp"
@@ -305,8 +306,13 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	// Management virtual workspace: the platform-wide view, for the platform
 	// managers only.
+	managementClientset, err := versioned.NewForConfig(bootstrapper.ManagementConfig())
+	if err != nil {
+		return fmt.Errorf("creating the management client: %w", err)
+	}
 	virtualWorkspaces = append(virtualWorkspaces, management.NamedVirtualWorkspaces(
-		management.New(management.Options{Users: s.opts.ManagementUsers}, userClient, bootstrapper, tenancyManager))...)
+		management.New(management.Options{Users: s.opts.ManagementUsers}, userClient, bootstrapper, tenancyManager).
+			WithPlatformServices(managementClientset.ManagementV1alpha1(), bootstrapper))...)
 	virtualWorkspaces = append(virtualWorkspaces, mcpVW)
 	// Portal virtual workspace: the web console.
 	if console, err := portal.NamedVirtualWorkspace(portal.Options{DevURL: s.opts.PortalDevURL, FrameSources: s.opts.PortalFrameSources, AddonUI: bootstrapper.CoreAddonUI}); err != nil {
@@ -357,10 +363,25 @@ func (s *Server) Run(ctx context.Context) error {
 			return
 		}
 
+		// Management: the workspaces of platform services (SystemWorkspace)
+		// and what every team workspace gets (WorkspaceSeed).
+		managementMgr, err := managementctrl.NewManager(bootstrapper.ManagementConfig(), scheme)
+		if err != nil {
+			logger.Error(err, "Creating management manager failed")
+			return
+		}
+		if err := managementctrl.SetupWithManager(managementMgr, bootstrapper, managementctrl.Options{
+			Kubeconfig: kubeconfig.Options{ExternalURL: s.opts.ExternalURL, DevMode: s.opts.DevMode},
+		}); err != nil {
+			logger.Error(err, "Setting up management controllers failed")
+			return
+		}
+
 		managers := map[string]interface{ Start(context.Context) error }{
 			"organizations":               orgMgr,
 			"membership-index invariants": umiMgr,
 			"add-on roles":                rolesMgr,
+			"management":                  managementMgr,
 		}
 		var wg sync.WaitGroup
 		for name, mgr := range managers {

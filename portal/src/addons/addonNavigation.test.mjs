@@ -40,7 +40,7 @@ test('the console pages are a closed set', () => {
 })
 
 test('an add-on the workspace has not bound leads to the catalog, which says so', () => {
-  assert.deepEqual(resolve({ addon: 'apps', path: 'projects/p1' }), { path: '/', query: { addon: 'apps' }, hash: '', missing: 'apps' })
+  assert.deepEqual(resolve({ addon: 'apps', path: 'projects/p1' }), { path: '/addons', query: { addon: 'apps' }, hash: '', missing: 'apps' })
 })
 
 test('nothing leaves the workspace', () => {

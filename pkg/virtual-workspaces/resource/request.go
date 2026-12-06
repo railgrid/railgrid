@@ -60,8 +60,13 @@ type addressedKey struct{}
 // prefix. It accepts the paths under prefix, strips the prefix (and the scope
 // segment) so what remains is an ordinary /apis path, and records the scope
 // in the context.
+//
+// The virtual workspace registers prefix as its one path pattern. The scope
+// segment is not the framework's cluster wildcard: <org>:<ws> names a scope of
+// the tenant tree, not a logical cluster.
 func Resolver(prefix string) framework.RootPathResolverFunc {
-	return func(urlPath string, ctx context.Context) (accepted bool, prefixToStrip string, completedContext context.Context) {
+	return func(ctx context.Context, match framework.PathMatch) (accepted bool, prefixToStrip string, completedContext context.Context) {
+		urlPath := match.Path
 		if !builder.HasPathPrefix(urlPath, prefix) {
 			return false, "", ctx
 		}

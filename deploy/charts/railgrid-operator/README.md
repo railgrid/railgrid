@@ -1,9 +1,9 @@
 # railgrid-operator
 
 The Helm chart of the Railgrid operator. The operator installs and runs
-Railgrid on the cluster it is deployed to, from three kinds of
-`operator.railgrid.ai/v1alpha1`: `Platform`, `PlatformAddon` and
-`RuntimeCluster`. What each controller does is in
+Railgrid on the cluster it is deployed to, from four kinds of
+`operator.railgrid.ai/v1alpha1`: `Platform`, `PlatformAddon`,
+`RuntimeCluster` and `PlatformService`. What each controller does is in
 [`pkg/operator/README.md`](../../../pkg/operator/README.md).
 
 The chart installs the operator and its CustomResourceDefinitions and nothing
@@ -294,6 +294,48 @@ Add-ons that build on others wait for them: `apps` needs `ai`,
 `infrastructure` and `code`; `agents` needs `ai` and `edges`. Create a
 `PlatformAddon` for each; the order you create them in does not matter.
 
+### A platform service
+
+A `PlatformService` runs a program that is not an add-on: one with an API of
+its own in kcp that tenants do not bind from the catalog, such as a model
+gateway that gives every workspace an allowance. The operator asks the hub
+for a workspace for it, hands it a kubeconfig for that workspace and runs
+your image. It knows nothing else about the program, so the arguments are
+yours:
+
+```yaml
+apiVersion: operator.railgrid.ai/v1alpha1
+kind: PlatformService
+metadata:
+  name: switchboard
+  namespace: railgrid-system
+spec:
+  platformRef:
+    name: railgrid
+  displayName: Switchboard
+  image: ghcr.io/example/switchboard:v0.1.0
+  imagePullSecrets:
+  - name: ghcr
+  init:
+    args: ["kcp-init", "--admin-kubeconfig=$(KUBECONFIG)", "--kcp-system-workspace=$(RAILGRID_SERVICE_WORKSPACE)", "--output-dir=/var/run/railgrid/kcp"]
+  args: ["--mode=kcp", "--public-url=$(RAILGRID_SERVICE_PUBLIC_URL)", "--kubeconfig=/var/run/railgrid/kcp/control.kubeconfig"]
+  ports:
+  - name: proxy
+    port: 8080
+    hostname: models.example.com
+  - name: health
+    port: 8081
+  probe:
+    port: health
+    path: /readyz
+```
+
+`hostname` is a host of the service's own, not the Platform's: the Gateway
+needs a listener and a certificate for it. What the service then does in
+tenants' workspaces is not decided here. A platform manager writes a
+`WorkspaceSeed` in the management console (Management, Seeds), which also
+shows the service's workspace and its objects (Management, Services).
+
 ## What is not deleted
 
 `helm uninstall` removes the operator and leaves the CRDs (`crds.keep`), and
@@ -312,6 +354,10 @@ It does not delete:
   `<platform>-postgres-admin` Secret back, or its claim deleted.
 - **Dex's objects** of `dex.coreos.com` in the namespace (signing keys,
   refresh tokens).
+- **A platform service's workspace.** Deleting a `PlatformService` removes
+  its Deployment, Service, route and kubeconfig Secret. Its kcp workspace,
+  with the service's API and configuration, stays until a platform manager
+  deletes the `SystemWorkspace`.
 - **Anything in kcp.** Deleting a `PlatformAddon` removes its Deployment,
   Service, route, Jobs and Secrets, and leaves its kcp workspace, its
   APIExport and everything tenants created with it, their bindings included

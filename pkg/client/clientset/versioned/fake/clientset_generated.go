@@ -22,6 +22,8 @@ import (
 	clientset "github.com/railgrid/railgrid/pkg/client/clientset/versioned"
 	extensionsv1alpha1 "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/extensions/v1alpha1"
 	fakeextensionsv1alpha1 "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/extensions/v1alpha1/fake"
+	managementv1alpha1 "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/management/v1alpha1"
+	fakemanagementv1alpha1 "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/management/v1alpha1/fake"
 	tenantsv1alpha1 "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
 	faketenantsv1alpha1 "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1/fake"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -100,6 +102,11 @@ var (
 // ExtensionsV1alpha1 retrieves the ExtensionsV1alpha1Client
 func (c *Clientset) ExtensionsV1alpha1() extensionsv1alpha1.ExtensionsV1alpha1Interface {
 	return &fakeextensionsv1alpha1.FakeExtensionsV1alpha1{Fake: &c.Fake}
+}
+
+// ManagementV1alpha1 retrieves the ManagementV1alpha1Client
+func (c *Clientset) ManagementV1alpha1() managementv1alpha1.ManagementV1alpha1Interface {
+	return &fakemanagementv1alpha1.FakeManagementV1alpha1{Fake: &c.Fake}
 }
 
 // TenantsV1alpha1 retrieves the TenantsV1alpha1Client

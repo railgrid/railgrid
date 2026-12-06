@@ -104,7 +104,7 @@ watch(() => [props.orgUUID, props.workspaceUUID], () => void load(), { immediate
 <template>
   <section aria-labelledby="addon-catalog-title">
     <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-      <h2 id="addon-catalog-title" class="text-[13px] font-semibold text-text-primary">Add-ons</h2>
+      <h1 id="addon-catalog-title" class="text-[17px] font-bold text-text-primary">Add-ons</h1>
       <button v-if="canCreate" type="button" class="k-btn k-btn--ghost text-[12px]" @click="creating = true">
         <Plus class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
         Create add-on
@@ -138,9 +138,9 @@ watch(() => [props.orgUUID, props.workspaceUUID], () => void load(), { immediate
     <ul v-else class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
       <li v-for="addon in addons" :key="addon.name" class="k-card k-card--flat flex min-w-0 flex-col gap-3 p-4">
         <div class="flex min-w-0 items-start gap-3">
-          <span class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border-subtle bg-surface">
+          <span class="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border-subtle bg-surface">
             <img v-if="addon.logo" :src="addon.logo" alt="" class="h-full w-full object-contain" />
-            <Blocks v-else class="h-5 w-5 text-text-muted" :stroke-width="1.5" aria-hidden="true" />
+            <Blocks v-else class="h-4 w-4 text-text-muted" :stroke-width="1.5" aria-hidden="true" />
           </span>
           <div class="min-w-0 flex-1">
             <h3 class="break-words text-[13px] font-semibold text-text-primary">{{ addon.displayName }}</h3>

@@ -199,7 +199,7 @@ func (b *Bootstrapper) ensureCoreAddons(ctx context.Context) error {
 		if err := ensureDefaultNamespace(ctx, workspace); err != nil {
 			return fmt.Errorf("core add-on %s: %w", name, err)
 		}
-		if err := ensureTenantAdminRole(ctx, workspace, append(tenantAdminRules(), addonAuthorRules()...)); err != nil {
+		if err := ensureTenantAdminRole(ctx, workspace, coreAddonRules()); err != nil {
 			return fmt.Errorf("core add-on %s: %w", name, err)
 		}
 		if err := b.ensureAddon(ctx, path, name, name); err != nil {

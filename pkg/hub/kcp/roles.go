@@ -25,6 +25,8 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
+
+	managementv1alpha1 "github.com/railgrid/railgrid/apis/management/v1alpha1"
 )
 
 // The roles the hub keeps in a team workspace (tenant-admin, workspace-tools)
@@ -42,9 +44,19 @@ func (b *Bootstrapper) SyncWorkspaceRoles(ctx context.Context, orgUUID, wsUUID s
 }
 
 // SyncAllWorkspaceRoles does SyncWorkspaceRoles for every team workspace of
-// every organization. A workspace that fails is reported and the rest are
-// still synced.
+// every organization, applying the WorkspaceSeeds as they are now, and
+// brings the authors' role of every add-on workspace to what it is now. A
+// workspace that fails, or that a seed is not all there in yet, is reported
+// and the rest are still synced.
 func (b *Bootstrapper) SyncAllWorkspaceRoles(ctx context.Context) error {
+	seeds, err := b.acceptedSeeds(ctx)
+	if err != nil {
+		return err
+	}
+	if seeds == nil {
+		// Not nil: nil asks syncWorkspace to read them again.
+		seeds = []managementv1alpha1.WorkspaceSeed{}
+	}
 	tenants, err := dynamic.NewForConfig(configForPath(b.config, tenantsParentPath))
 	if err != nil {
 		return fmt.Errorf("creating tenants client: %w", err)
@@ -66,10 +78,11 @@ func (b *Bootstrapper) SyncAllWorkspaceRoles(ctx context.Context) error {
 			continue
 		}
 		for _, ws := range workspaces {
-			if IsAddonWorkspace(ws) {
-				continue
-			}
-			if err := b.SyncWorkspaceRoles(ctx, org, ws); err != nil {
+			// An add-on workspace has a role of the hub's too, the authors',
+			// and a hub that grants them less than the one before it has to
+			// say so in the workspaces that are already there.
+			seedErr, err := b.syncWorkspace(ctx, org, ws, seeds)
+			if err = errors.Join(err, seedErr); err != nil {
 				errs = append(errs, fmt.Errorf("workspace %s/%s: %w", org, ws, err))
 				continue
 			}

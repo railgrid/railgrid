@@ -293,13 +293,15 @@ test('add-ons: owner before organizations load, search, empty and error', async 
   assert.match(page.html, /role="alert"[\s\S]*Could not reach the hub[\s\S]*>Retry</)
 })
 
-test('routes: three sections have pages, metering keeps the placeholder', async () => {
+test('routes: every built section has its page, metering keeps the placeholder', async () => {
   const { routes } = await vite.ssrLoadModule('/src/router/routes.ts')
   const management = routes.find(route => route.path === '/management')
   const pageOf = async path => (await management.children.find(child => child.path === path).component()).default
   assert.equal(await pageOf('addons'), AddonsPage)
   assert.equal(await pageOf('organizations'), OrganizationsPage)
   assert.equal(await pageOf('users'), UsersPage)
+  assert.equal(await pageOf('services'), await load('/src/pages/management/ManagementServicesPage.vue'))
+  assert.equal(await pageOf('seeds'), await load('/src/pages/management/ManagementSeedsPage.vue'))
   assert.equal(await pageOf('metering'), await load('/src/pages/management/ManagementPlaceholder.vue'))
   for (const child of management.children.filter(child => child.path)) {
     assert.equal(child.meta.managementSection.path, child.path, 'metadata still comes from managementSections')

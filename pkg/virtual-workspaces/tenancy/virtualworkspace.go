@@ -74,7 +74,8 @@ func NamedVirtualWorkspace(mgr *Manager) rootapiserver.NamedVirtualWorkspace {
 		tokensResource.Resource:                                   mgr.tokens(),
 	}
 	return rootapiserver.NamedVirtualWorkspace{
-		Name: Name,
+		Name:     Name,
+		Patterns: []string{PathPrefix},
 		VirtualWorkspace: &virtualWorkspace{FixedGroupVersionsVirtualWorkspace: fixedgvs.FixedGroupVersionsVirtualWorkspace{
 			RootPathResolver: resource.Resolver(PathPrefix),
 			Authorizer:       builder.RequireAuthenticated,

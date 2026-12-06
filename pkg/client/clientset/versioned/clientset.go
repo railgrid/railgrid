@@ -23,6 +23,7 @@ import (
 	http "net/http"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/extensions/v1alpha1"
+	managementv1alpha1 "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/management/v1alpha1"
 	tenantsv1alpha1 "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
 	discovery "k8s.io/client-go/discovery"
 	rest "k8s.io/client-go/rest"
@@ -32,6 +33,7 @@ import (
 type Interface interface {
 	Discovery() discovery.DiscoveryInterface
 	ExtensionsV1alpha1() extensionsv1alpha1.ExtensionsV1alpha1Interface
+	ManagementV1alpha1() managementv1alpha1.ManagementV1alpha1Interface
 	TenantsV1alpha1() tenantsv1alpha1.TenantsV1alpha1Interface
 }
 
@@ -39,12 +41,18 @@ type Interface interface {
 type Clientset struct {
 	*discovery.DiscoveryClient
 	extensionsV1alpha1 *extensionsv1alpha1.ExtensionsV1alpha1Client
+	managementV1alpha1 *managementv1alpha1.ManagementV1alpha1Client
 	tenantsV1alpha1    *tenantsv1alpha1.TenantsV1alpha1Client
 }
 
 // ExtensionsV1alpha1 retrieves the ExtensionsV1alpha1Client
 func (c *Clientset) ExtensionsV1alpha1() extensionsv1alpha1.ExtensionsV1alpha1Interface {
 	return c.extensionsV1alpha1
+}
+
+// ManagementV1alpha1 retrieves the ManagementV1alpha1Client
+func (c *Clientset) ManagementV1alpha1() managementv1alpha1.ManagementV1alpha1Interface {
+	return c.managementV1alpha1
 }
 
 // TenantsV1alpha1 retrieves the TenantsV1alpha1Client
@@ -100,6 +108,10 @@ func NewForConfigAndClient(c *rest.Config, httpClient *http.Client) (*Clientset,
 	if err != nil {
 		return nil, err
 	}
+	cs.managementV1alpha1, err = managementv1alpha1.NewForConfigAndClient(&configShallowCopy, httpClient)
+	if err != nil {
+		return nil, err
+	}
 	cs.tenantsV1alpha1, err = tenantsv1alpha1.NewForConfigAndClient(&configShallowCopy, httpClient)
 	if err != nil {
 		return nil, err
@@ -126,6 +138,7 @@ func NewForConfigOrDie(c *rest.Config) *Clientset {
 func New(c rest.Interface) *Clientset {
 	var cs Clientset
 	cs.extensionsV1alpha1 = extensionsv1alpha1.New(c)
+	cs.managementV1alpha1 = managementv1alpha1.New(c)
 	cs.tenantsV1alpha1 = tenantsv1alpha1.New(c)
 
 	cs.DiscoveryClient = discovery.NewDiscoveryClient(c)

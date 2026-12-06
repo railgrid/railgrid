@@ -45,6 +45,9 @@ type Options struct {
 	OIDCClientID  string
 	// OIDCScopes are requested at sign-in, besides openid.
 	OIDCScopes []string
+	// CAData is the certificate authority ExternalURL is verified against.
+	// Empty leaves it to the reader's own roots.
+	CAData []byte
 }
 
 // Write renders a kubeconfig for the kcp logical cluster clusterName; empty
@@ -78,7 +81,7 @@ func (o Options) Write(name, clusterName, token string) ([]byte, error) {
 	}
 
 	config := clientcmdapi.NewConfig()
-	config.Clusters[name] = &clientcmdapi.Cluster{Server: server, InsecureSkipTLSVerify: o.DevMode}
+	config.Clusters[name] = &clientcmdapi.Cluster{Server: server, CertificateAuthorityData: o.CAData, InsecureSkipTLSVerify: o.DevMode && len(o.CAData) == 0}
 	config.AuthInfos[name] = auth
 	config.Contexts[name] = &clientcmdapi.Context{Cluster: name, AuthInfo: name}
 	config.CurrentContext = name

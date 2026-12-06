@@ -25,8 +25,8 @@ limitations under the License.
 // unset there are none. The whole prefix is closed to everyone else, so a
 // route added here is manager-only without saying so.
 //
-// Everything is read-only, get and list, and read from the real state on
-// every call:
+// What describes the tenants is read-only, get and list, and read from the
+// real state on every call:
 //
 //	GET /services/management/access                                             200 {"user":"<User name>"}
 //	GET /services/management/apis/tenants.railgrid.ai/v1alpha1/organizations    every organization
@@ -34,10 +34,19 @@ limitations under the License.
 //	GET /services/management/clusters/<org>/apis/tenants.railgrid.ai/v1alpha1/workspaces
 //	GET /services/management/apis/extensions.railgrid.ai/v1alpha1/addons        every add-on
 //
+// What managers decide is written here too (platform.go, services.go): the
+// platform services that are not add-ons and what every team workspace gets
+// from them.
+//
+//   - /services/management/apis/management.railgrid.ai/v1alpha1/systemworkspaces
+//   - /services/management/apis/management.railgrid.ai/v1alpha1/workspaceseeds
+//     GET /services/management/services/<name>/kubeconfig                         a service's kubeconfig
+//   - /services/management/services/<name>/proxy/...                          a service's workspace
+//
 // The resources are one virtual workspace, built like the tenancy and
-// extensions ones; access is a second, registered before it, that accepts
-// that one path only. A client uses access to learn whether to offer
-// management at all.
+// extensions ones; access and services are two more, registered before it,
+// that accept their own paths only. A client uses access to learn whether to
+// offer management at all.
 package management
 
 import (
@@ -65,7 +74,9 @@ import (
 	"k8s.io/klog/v2"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
+	managementv1alpha1 "github.com/railgrid/railgrid/apis/management/v1alpha1"
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
+	managementclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/management/v1alpha1"
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/openapi"
 	"github.com/railgrid/railgrid/pkg/util/identity"
@@ -134,6 +145,18 @@ type Handler struct {
 	ops        Ops
 	workspaces Workspaces
 	managers   sets.Set[string]
+	// platform and services are set by WithPlatformServices.
+	platform managementclient.ManagementV1alpha1Interface
+	services Services
+}
+
+// WithPlatformServices adds what managers write: the SystemWorkspace and
+// WorkspaceSeed objects, read and written with client, which must target the
+// workspace that stores them, and the platform services' workspaces, reached
+// through services.
+func (h *Handler) WithPlatformServices(client managementclient.ManagementV1alpha1Interface, services Services) *Handler {
+	h.platform, h.services = client, services
+	return h
 }
 
 // New builds the handler. client must target the workspace holding the User
@@ -149,17 +172,19 @@ func New(opts Options, client tenancyclient.TenantsV1alpha1Interface, ops Ops, w
 }
 
 // NamedVirtualWorkspaces returns the management virtual workspaces for the
-// root API server, in the order they must be registered: the root API server
-// hands a request to the first that accepts its path, and access is a path
-// under the resources' prefix.
+// root API server, in the order they must be registered. All three register
+// PathPrefix as their path pattern, and the root API server hands a request to
+// the first of the virtual workspaces sharing a pattern that accepts its path;
+// access is a path under the resources' prefix.
 func NamedVirtualWorkspaces(h *Handler) []rootapiserver.NamedVirtualWorkspace {
-	return []rootapiserver.NamedVirtualWorkspace{h.accessVirtualWorkspace(), h.resourceVirtualWorkspace()}
+	return []rootapiserver.NamedVirtualWorkspace{h.accessVirtualWorkspace(), h.servicesVirtualWorkspace(), h.resourceVirtualWorkspace()}
 }
 
 // accessVirtualWorkspace serves PathAccess and nothing else.
 func (h *Handler) accessVirtualWorkspace() rootapiserver.NamedVirtualWorkspace {
 	return rootapiserver.NamedVirtualWorkspace{
-		Name: AccessName,
+		Name:     AccessName,
+		Patterns: []string{PathPrefix},
 		VirtualWorkspace: &handler.VirtualWorkspace{
 			RootPathResolver: framework.RootPathResolverFunc(acceptAccess),
 			Authorizer:       h,
@@ -169,28 +194,36 @@ func (h *Handler) accessVirtualWorkspace() rootapiserver.NamedVirtualWorkspace {
 	}
 }
 
-func acceptAccess(urlPath string, ctx context.Context) (bool, string, context.Context) {
-	return urlPath == PathAccess, "", ctx
+func acceptAccess(ctx context.Context, match framework.PathMatch) (bool, string, context.Context) {
+	return match.Path == PathAccess, "", ctx
 }
 
 // resourceVirtualWorkspace serves the platform-wide resources.
 func (h *Handler) resourceVirtualWorkspace() rootapiserver.NamedVirtualWorkspace {
+	sets := []fixedgvs.GroupVersionAPISet{
+		apiSet(tenancyv1alpha1.SchemeGroupVersion, addTenancyToScheme, map[string]rest.Storage{
+			organizationsResource.Resource: h.organizations(),
+			workspacesResource.Resource:    h.workspaceList(),
+			usersResource.Resource:         h.users(),
+		}),
+		apiSet(extensionsv1alpha1.SchemeGroupVersion, addExtensionsToScheme, map[string]rest.Storage{
+			addonsResource.Resource: h.addons(),
+		}),
+	}
+	if h.platform != nil {
+		sets = append(sets, apiSet(managementv1alpha1.SchemeGroupVersion, addManagementToScheme, map[string]rest.Storage{
+			systemWorkspacesResource.Resource: h.systemWorkspaces(),
+			workspaceSeedsResource.Resource:   h.workspaceSeeds(),
+		}))
+	}
 	return rootapiserver.NamedVirtualWorkspace{
-		Name: Name,
+		Name:     Name,
+		Patterns: []string{PathPrefix},
 		VirtualWorkspace: &virtualWorkspace{FixedGroupVersionsVirtualWorkspace: fixedgvs.FixedGroupVersionsVirtualWorkspace{
-			RootPathResolver: resource.Resolver(PathPrefix),
-			Authorizer:       h,
-			ReadyChecker:     framework.ReadyFunc(func() error { return nil }),
-			GroupVersionAPISets: []fixedgvs.GroupVersionAPISet{
-				apiSet(tenancyv1alpha1.SchemeGroupVersion, addTenancyToScheme, map[string]rest.Storage{
-					organizationsResource.Resource: h.organizations(),
-					workspacesResource.Resource:    h.workspaceList(),
-					usersResource.Resource:         h.users(),
-				}),
-				apiSet(extensionsv1alpha1.SchemeGroupVersion, addExtensionsToScheme, map[string]rest.Storage{
-					addonsResource.Resource: h.addons(),
-				}),
-			},
+			RootPathResolver:    resource.Resolver(PathPrefix),
+			Authorizer:          h,
+			ReadyChecker:        framework.ReadyFunc(func() error { return nil }),
+			GroupVersionAPISets: sets,
 		}},
 	}
 }
@@ -211,7 +244,8 @@ func apiSet(gv schema.GroupVersion, addToScheme func(*runtime.Scheme) error, res
 }
 
 // virtualWorkspace completes the framework's fixed-group-version workspace,
-// which does not implement admission. Nothing here is written.
+// which does not implement admission. What is written is checked by its
+// storage.
 type virtualWorkspace struct {
 	fixedgvs.FixedGroupVersionsVirtualWorkspace
 }
@@ -289,6 +323,17 @@ func (h *Handler) Authorize(ctx context.Context, a authorizer.Attributes) (autho
 		return authorizer.DecisionDeny, "not a platform manager", nil
 	}
 	return authorizer.DecisionAllow, "", nil
+}
+
+// ConditionsAwareAuthorize returns Authorize's decision: this authorizer has
+// no conditions.
+func (h *Handler) ConditionsAwareAuthorize(ctx context.Context, a authorizer.Attributes) authorizer.ConditionsAwareDecision {
+	return authorizer.ConditionsAwareDecisionFromParts(h.Authorize(ctx, a))
+}
+
+// EvaluateConditions fails closed: this authorizer has no conditions.
+func (h *Handler) EvaluateConditions(context.Context, authorizer.ConditionsAwareDecision, authorizer.ConditionsData) (authorizer.Decision, string, error) {
+	return authorizer.DecisionDeny, "", authorizer.ErrorConditionEvaluationNotSupported
 }
 
 var errNotManager = errors.New("not a platform manager")

@@ -33,6 +33,11 @@ import "strings"
 //	    controllers          platform APIExports + APIResourceSchemas, and the
 //	                         hub's own coordination objects
 //	    tenants              User / Organization / UserMembershipIndex objects
+//	    management           SystemWorkspace / WorkspaceSeed objects, and the
+//	                         kubeconfig Secrets of the platform services
+//	    services             parent of the platform services' workspaces
+//	      <name>             a platform service's workspace (a SystemWorkspace):
+//	                         its APIExports and configuration
 //
 // `tenants` holds the tenant workspaces, `system:tenants` the objects that
 // describe them.
@@ -49,6 +54,13 @@ const (
 	// systemTenantsPath holds the User / Organization / UserMembershipIndex
 	// objects. Not the tenant workspaces themselves.
 	systemTenantsPath = systemPath + ":tenants"
+
+	// systemManagementPath holds what the platform's managers write: the
+	// SystemWorkspace and WorkspaceSeed objects.
+	systemManagementPath = systemPath + ":management"
+	// systemServicesPath is the parent of the workspaces of the platform
+	// services that are not add-ons, one per SystemWorkspace.
+	systemServicesPath = systemPath + ":services"
 
 	// systemAddonsPath is the parent of the core add-on workspaces: the
 	// add-ons the platform itself runs, once, for every organization.
@@ -89,6 +101,10 @@ func addonPath(orgUUID, addon string) string {
 	return CoreAddonPath(addon)
 }
 
+// SystemServicePath returns the path of the workspace of the platform service
+// name: the one a SystemWorkspace of that name provisions.
+func SystemServicePath(name string) string { return systemServicesPath + ":" + name }
+
 // CoreAddonPath returns the path of the workspace of the core add-on addon.
 func CoreAddonPath(addon string) string { return systemAddonsPath + ":" + addon }
 
@@ -113,9 +129,14 @@ func workspacePath(orgUUID, wsUUID string) string {
 // one kcp logical cluster or workspace path. If base already contains a
 // /clusters/ path it is replaced.
 func clusterURL(base, cluster string) string {
+	return clusterURLBase(base) + "/clusters/" + cluster
+}
+
+// clusterURLBase returns base without its /clusters/<cluster> path, if any.
+func clusterURLBase(base string) string {
 	base = strings.TrimSuffix(base, "/")
 	if idx := strings.Index(base, "/clusters/"); idx != -1 {
 		base = base[:idx]
 	}
-	return base + "/clusters/" + cluster
+	return base
 }

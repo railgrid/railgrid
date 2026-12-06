@@ -1,17 +1,18 @@
 <script setup lang="ts">
-// The agents add-on's shell, v1's App.vue on the v2 console: the top tabs
-// (Agents, Activity, Setup), Setup's sections (this add-on's Channels and
-// Webhooks; Models, Skills and Tool connections are the ai add-on's pages,
-// linked), and the routed pages. Routing is the console's: the page reads
-// ctx.subPath and moves with ctx.navigate (routes.ts).
+// The agents add-on's shell: its sections as tabs (Agents, Activity,
+// Channels, Webhooks: the ones the console's navigation lists below the
+// add-on, assets/addon.yaml) and the routed pages. Models, skills and tool
+// connections are the ai add-on's, reached from the console's navigation,
+// not from here. Routing is the console's: the page reads ctx.subPath and
+// moves with ctx.navigate (routes.ts).
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { Bot, Gauge, Settings } from 'lucide-vue-next'
+import { Bot, Gauge, Megaphone, Webhook } from 'lucide-vue-next'
 import ConfirmDialog from '@portal/portalkit/ConfirmDialog.vue'
 import { resolveConfirm } from '@portal/portalkit/confirm'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import Tabs, { type PortalTabItem } from '@portal/portalkit/Tabs.vue'
 import ToastHost from '@portal/portalkit/ToastHost.vue'
-import { ApiClient, aiPageHref } from './api'
+import { ApiClient } from './api'
 import { activeMenu, parseRoute, pathFor, type MenuKey, type Route } from './routes'
 import { createStore, type AppStore, type SliceKey } from './store'
 import type { RailgridContext } from './types'
@@ -127,23 +128,12 @@ function go(next: Route, mode: 'push' | 'replace' = 'push') {
 }
 
 const active = computed(() => activeMenu(route.value))
-const setupMenus: MenuKey[] = ['channels', 'webhooks']
-const setupActive = computed(() => setupMenus.includes(active.value))
 
 const tabs = computed<PortalTabItem[]>(() => [
   { id: 'agents', label: 'Agents', icon: Bot, count: store.value?.agents.data.length || undefined, href: href({ kind: 'menu', menu: 'agents' }) },
   { id: 'activity', label: 'Activity', icon: Gauge, count: store.value?.pendingInbox().length || undefined, href: href({ kind: 'menu', menu: 'activity' }) },
-  { id: 'setup', label: 'Setup', icon: Settings, href: href({ kind: 'menu', menu: 'channels' }) },
-])
-
-// Setup: this add-on's own kinds, and the ai add-on's, which agents only
-// pick from here and which are managed on that add-on's pages.
-const setupTabs = computed<PortalTabItem[]>(() => [
-  { id: 'channels', label: 'Channels', href: href({ kind: 'menu', menu: 'channels' }) },
-  { id: 'webhooks', label: 'Webhooks', href: href({ kind: 'menu', menu: 'webhooks' }) },
-  { id: 'ai:models', label: 'Models', href: aiPageHref(props.ctx, 'models') },
-  { id: 'ai:skills', label: 'Skills library', href: aiPageHref(props.ctx, 'skills') },
-  { id: 'ai:tools', label: 'Tool connections', href: aiPageHref(props.ctx, 'tools') },
+  { id: 'channels', label: 'Channels', icon: Megaphone, href: href({ kind: 'menu', menu: 'channels' }) },
+  { id: 'webhooks', label: 'Webhooks', icon: Webhook, href: href({ kind: 'menu', menu: 'webhooks' }) },
 ])
 
 function href(r: Route): string {
@@ -152,16 +142,6 @@ function href(r: Route): string {
 }
 
 function selectMenu(id: string) {
-  if (id === 'setup') return go({ kind: 'menu', menu: 'channels' })
-  if (id.startsWith('ai:')) {
-    // Another add-on's page: the console's router goes there (an older host
-    // has no navigateTo, and the browser does).
-    const path = id.slice('ai:'.length)
-    if (props.ctx?.navigateTo?.({ addon: 'ai', path })) return
-    const tab = setupTabs.value.find(t => t.id === id)
-    if (tab?.href) window.location.assign(tab.href)
-    return
-  }
   go({ kind: 'menu', menu: id as MenuKey })
 }
 
@@ -195,20 +175,10 @@ const routeSurfaceKey = computed(() => {
   <AgentOverlay v-else-if="ctx.overlay" :key="authorityEpoch" :store="store" :api="api" :ctx="ctx" />
   <div v-else class="agents-app" :class="{ 'agents-app--workspace': !!workspaceRoute }">
     <div v-if="route.kind === 'menu'" class="agents-nav-wrap">
-      <Tabs class="agents-nav" :tabs="tabs" :active="setupActive ? 'setup' : active" aria-label="Agents sections" @select="selectMenu" />
+      <Tabs class="agents-nav" :tabs="tabs" :active="active" aria-label="Agents sections" @select="selectMenu" />
     </div>
 
     <div class="agents-view">
-      <section v-if="route.kind === 'menu' && setupActive" class="k-resource-page k-resource-page--collection">
-        <header class="k-resource-page__header">
-          <div class="k-resource-page__heading">
-            <h2 class="k-resource-page__title" data-agents-setup-title>Setup</h2>
-            <p class="k-resource-page__subtitle">Manage the channels and webhooks your agents use. Models, skills and tool connections are managed with the AI add-on.</p>
-          </div>
-        </header>
-        <Tabs class="k-tabs--compact agents-setup-tabs" :tabs="setupTabs" :active="active" aria-label="Setup sections" @select="selectMenu" />
-      </section>
-
       <AgentsList v-if="route.kind === 'menu' && route.menu === 'agents'" :key="routeSurfaceKey" :store="store" :api="api" @navigate="go" />
       <Activity
         v-else-if="route.kind === 'menu' && route.menu === 'activity'"

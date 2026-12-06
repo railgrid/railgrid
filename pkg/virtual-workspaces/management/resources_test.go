@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kcp-dev/virtual-workspace-framework/framework"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -182,7 +183,7 @@ func as(name, scope string) context.Context {
 	if scope != "" {
 		path = PathPrefix + "/clusters/" + scope + "/apis"
 	}
-	_, _, ctx = resource.Resolver(PathPrefix)(path, ctx)
+	_, _, ctx = resource.Resolver(PathPrefix)(ctx, framework.NewPathMatch(path, "", nil))
 	return ctx
 }
 
@@ -387,7 +388,7 @@ func TestNonManagerIsRefusedEverywhere(t *testing.T) {
 	for name, st := range p.storages() {
 		for _, ctx := range callers {
 			if st.scope != "" {
-				_, _, ctx = resource.Resolver(PathPrefix)(PathPrefix+"/clusters/"+st.scope+"/apis", ctx)
+				_, _, ctx = resource.Resolver(PathPrefix)(ctx, framework.NewPathMatch(PathPrefix+"/clusters/"+st.scope+"/apis", "", nil))
 			}
 			_, err := st.s.List(ctx, nil)
 			wantCode(t, err, http.StatusForbidden)

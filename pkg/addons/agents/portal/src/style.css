@@ -1467,7 +1467,6 @@ railgrid-addon-agents .agents-connection-review code { font-family: var(--font-m
 
 
 /* Route-backed navigation within Setup and Models. */
-railgrid-addon-agents .agents-setup-tabs { flex-wrap: wrap; }
 .agents-models-tabs { margin-bottom: 20px; }
 .agents-models-empty { padding: 24px; }
 .agents-models-empty h3 { margin: 0 0 8px; }

@@ -67,15 +67,15 @@ watch.
 */}}
 {{- define "railgrid-operator.rules" -}}
 - apiGroups: ["operator.railgrid.ai"]
-  resources: ["platforms", "platformaddons", "runtimeclusters"]
+  resources: ["platforms", "platformaddons", "platformservices", "runtimeclusters"]
   verbs: ["get", "list", "watch"]
 - apiGroups: ["operator.railgrid.ai"]
-  resources: ["platforms/status", "platformaddons/status", "runtimeclusters/status"]
+  resources: ["platforms/status", "platformaddons/status", "platformservices/status", "runtimeclusters/status"]
   verbs: ["get", "patch", "update"]
 # Not finalizers of its own: an owner reference with blockOwnerDeletion needs
 # this where the OwnerReferencesPermissionEnforcement admission plugin is on.
 - apiGroups: ["operator.railgrid.ai"]
-  resources: ["platforms/finalizers", "platformaddons/finalizers"]
+  resources: ["platforms/finalizers", "platformaddons/finalizers", "platformservices/finalizers"]
   verbs: ["update"]
 - apiGroups: [""]
   resources: ["secrets", "services"]

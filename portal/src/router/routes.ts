@@ -5,6 +5,8 @@ import { managementSections } from '@/pages/management/managementSections'
 // The management sections that have a page; the rest show the placeholder.
 const managementPages: Record<string, () => Promise<unknown>> = {
   addons: () => import('@/pages/management/ManagementAddonsPage.vue'),
+  services: () => import('@/pages/management/ManagementServicesPage.vue'),
+  seeds: () => import('@/pages/management/ManagementSeedsPage.vue'),
   organizations: () => import('@/pages/management/ManagementOrganizationsPage.vue'),
   users: () => import('@/pages/management/ManagementUsersPage.vue'),
 }
@@ -45,6 +47,12 @@ export const routes = [
     path: WORKSPACE_ROUTE + '/mcp',
     name: 'mcp',
     component: () => import('@/pages/MCPAccessPage.vue'),
+  },
+  {
+    // The add-ons the workspace can bind.
+    path: WORKSPACE_ROUTE + '/addons',
+    name: 'addons',
+    component: () => import('@/pages/AddonCatalogPage.vue'),
   },
   {
     // An add-on's pages. Everything after the add-on's name is its own.

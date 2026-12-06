@@ -30,6 +30,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/klog/v2"
+
+	managementv1alpha1 "github.com/railgrid/railgrid/apis/management/v1alpha1"
 )
 
 // TenantAdminRoleName is the bounded data-administration ClusterRole the hub
@@ -84,10 +87,8 @@ func tenantAdminRules() []rbacv1.PolicyRule {
 // it. The Addon itself is created by the hub and goes with the workspace, so
 // neither create nor delete is granted.
 //
-// An API with verbs of its own also names where kcp forwards them: an
-// EndpointSlice of the add-on's own group, a kind the add-on defines in its
-// workspace. That is why authors may define kinds there, and write the
-// endpoint slices of any group: the hub does not know an add-on's group.
+// What is not here is what an add-on with a server of its own needs
+// (addonServerRules): an organization's add-on is an API, stored by kcp.
 func addonAuthorRules() []rbacv1.PolicyRule {
 	write := []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"}
 	return []rbacv1.PolicyRule{
@@ -95,8 +96,6 @@ func addonAuthorRules() []rbacv1.PolicyRule {
 		{APIGroups: []string{"apis.kcp.io"}, Resources: []string{"apiexports"}, Verbs: []string{"bind"}},
 		// init binds the add-on's own export in its workspace (install.EnsureSelfBinding).
 		{APIGroups: []string{"apis.kcp.io"}, Resources: []string{"apibindings"}, Verbs: write},
-		{APIGroups: []string{"apiextensions.k8s.io"}, Resources: []string{"customresourcedefinitions"}, Verbs: write},
-		{APIGroups: []string{"*"}, Resources: []string{"endpointslices", "endpointslices/status"}, Verbs: write},
 		{APIGroups: []string{"apis.kcp.io"}, Resources: []string{"apiexports/content"}, Verbs: []string{"*"}},
 		// An export may serve a kind of the add-on's workspace to the
 		// workspaces that bind it read-only, from kcp's cache: the
@@ -106,10 +105,37 @@ func addonAuthorRules() []rbacv1.PolicyRule {
 	}
 }
 
+// addonServerRules is what a core add-on's workspace adds on top of
+// addonAuthorRules, for an add-on with a server of its own. An API with verbs
+// names where kcp forwards them: an EndpointSlice of the add-on's own group, a
+// kind the add-on defines in its workspace. So its role may define kinds
+// there, and write the endpoint slices of any group: the hub does not know an
+// add-on's group.
+//
+// Only a core add-on gets these. Whoever writes such a slice chooses an
+// address kcp dials, with the caller's request and whatever kcp presents
+// there. That is the platform's to decide, not an organization's: the authors
+// of an organization's add-on are its members, and their slice would send
+// every workspace that bound the add-on, and kcp itself, to a server of
+// theirs.
+func addonServerRules() []rbacv1.PolicyRule {
+	write := []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"}
+	return []rbacv1.PolicyRule{
+		{APIGroups: []string{"apiextensions.k8s.io"}, Resources: []string{"customresourcedefinitions"}, Verbs: write},
+		{APIGroups: []string{"*"}, Resources: []string{"endpointslices", "endpointslices/status"}, Verbs: write},
+	}
+}
+
+// coreAddonRules is the tenant-admin role of a core add-on's workspace.
+func coreAddonRules() []rbacv1.PolicyRule {
+	return append(append(tenantAdminRules(), addonAuthorRules()...), addonServerRules()...)
+}
+
 // workspaceAdminRules is the tenant-admin role of the workspace wsUUID of
 // organization orgUUID: what its members may do there. An add-on workspace
 // adds the authors' rules; a team workspace adds the APIs of the add-ons it
-// has bound.
+// has bound and, as far as each allows, of the bindings WorkspaceSeeds put
+// there.
 func (b *Bootstrapper) workspaceAdminRules(ctx context.Context, orgUUID, wsUUID string) ([]rbacv1.PolicyRule, error) {
 	if IsAddonWorkspace(wsUUID) {
 		return append(tenantAdminRules(), addonAuthorRules()...), nil
@@ -118,14 +144,62 @@ func (b *Bootstrapper) workspaceAdminRules(ctx context.Context, orgUUID, wsUUID 
 	if err != nil {
 		return nil, err
 	}
-	return append(tenantAdminRules(), bound...), nil
+	client, err := dynamic.NewForConfig(b.ChildWorkspaceConfig(orgUUID, wsUUID))
+	if err != nil {
+		return nil, fmt.Errorf("creating tenant client for %s/%s: %w", orgUUID, wsUUID, err)
+	}
+	seeded, err := b.seedBindingRules(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+	return append(append(tenantAdminRules(), bound...), seeded...), nil
 }
 
 // syncWorkspaceAdminRole brings the tenant-admin role of a workspace to
 // workspaceAdminRules, and a team workspace's tools role (see tokens.go) and
 // the accepted claims of its add-on bindings (syncAddonClaims) along with
 // it: all follow the add-ons the workspace has bound. Idempotent.
+//
+// The WorkspaceSeeds are applied on the way, since an object of a seed may be
+// waiting for the add-on that was just bound. A seed that is not all there
+// yet does not fail the sync, which a member's bind is waiting on: it is
+// logged, and SyncAllWorkspaceRoles reports it to whoever retries.
 func (b *Bootstrapper) syncWorkspaceAdminRole(ctx context.Context, orgUUID, wsUUID string) error {
+	seedErr, err := b.syncWorkspace(ctx, orgUUID, wsUUID, nil)
+	if seedErr != nil {
+		klog.FromContext(ctx).Error(seedErr, "Seeding the workspace is not complete", "organization", orgUUID, "workspace", wsUUID)
+	}
+	return err
+}
+
+// seedWorkspaceNow applies the accepted WorkspaceSeeds to one team workspace.
+func (b *Bootstrapper) seedWorkspaceNow(ctx context.Context, orgUUID, wsUUID string) error {
+	if IsAddonWorkspace(wsUUID) {
+		return nil
+	}
+	seeds, err := b.acceptedSeeds(ctx)
+	if err != nil {
+		return err
+	}
+	return b.seedWorkspace(ctx, orgUUID, wsUUID, seeds)
+}
+
+// syncWorkspace is syncWorkspaceAdminRole with the seeds to apply; nil reads
+// them. What a seed still lacks is returned apart from what failed.
+func (b *Bootstrapper) syncWorkspace(ctx context.Context, orgUUID, wsUUID string, seeds []managementv1alpha1.WorkspaceSeed) (seedErr, err error) {
+	if !IsAddonWorkspace(wsUUID) {
+		if seeds == nil {
+			if seeds, seedErr = b.acceptedSeeds(ctx); seedErr == nil {
+				seedErr = b.seedWorkspace(ctx, orgUUID, wsUUID, seeds)
+			}
+		} else {
+			seedErr = b.seedWorkspace(ctx, orgUUID, wsUUID, seeds)
+		}
+	}
+	return seedErr, b.syncWorkspaceRoles(ctx, orgUUID, wsUUID)
+}
+
+func (b *Bootstrapper) syncWorkspaceRoles(ctx context.Context, orgUUID, wsUUID string) error {
 	if !IsAddonWorkspace(wsUUID) {
 		// The add-ons' claims first: what they may do follows their exports
 		// like the roles do.

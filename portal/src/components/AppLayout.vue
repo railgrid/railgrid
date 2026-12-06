@@ -15,7 +15,7 @@ import AccountAccessMenu from '@/components/AccountAccessMenu.vue'
 import WorkspaceSwitcher from '@/components/WorkspaceSwitcher.vue'
 import FirstWorkspaceWizard from '@/components/FirstWorkspaceWizard.vue'
 import NavIcon from '@/components/NavIcon.vue'
-import { ChevronRight, Hexagon, Home, GripHorizontal, GripVertical, PanelLeftClose, PanelLeftOpen, Loader2, Search, X, Command } from 'lucide-vue-next'
+import { Blocks, ChevronRight, Hexagon, Home, GripHorizontal, GripVertical, PanelLeftClose, PanelLeftOpen, Loader2, Search, X, Command } from 'lucide-vue-next'
 import { activeChild, addonNavGroups, filterNavGroups, isActiveRoute, type NavItem } from '@/lib/shellNavigation'
 
 const { scopePath, routePath } = useScopedNavigation()
@@ -162,12 +162,19 @@ watch(
   },
   { immediate: true },
 )
-const homeItem = computed<NavItem>(() => ({ label: 'Home', to: scopePath('/'), icon: Home, exact: true }))
+const consoleItems = computed<NavItem[]>(() => [{ label: 'Home', to: scopePath('/'), icon: Home, exact: true }])
 // The add-ons, grouped: the ones a person works in, then the ones those are
 // built on (lib/shellNavigation.ts). The sidebar lists each one's sections
 // below it; the horizontal and floating docks have room for the add-ons only.
 const addonGroups = computed(() => addonNavGroups(addonsStore.withPages, scopePath))
-const staticNavItems = computed<NavItem[]>(() => [homeItem.value, ...addonGroups.value.flatMap(group => group.items)])
+// The add-on catalog, where the workspace has one (an add-on's own workspace
+// binds nothing). It sits at the foot of the dock, by the account menu.
+const catalogItem = computed<NavItem | null>(() => {
+  const workspace = tenantStore.activeWorkspace
+  if (!workspace?.clusterName || workspace.type === 'Addon') return null
+  return { label: 'Add-ons', to: scopePath('/addons'), icon: Blocks, exact: true }
+})
+const staticNavItems = computed<NavItem[]>(() => [...consoleItems.value, ...addonGroups.value.flatMap(group => group.items), ...(catalogItem.value ? [catalogItem.value] : [])])
 
 // Bind the browser route to the pure shell-navigation predicates. Keeping
 // this adapter local makes the template concise while the matching rules can
@@ -398,7 +405,7 @@ const activeNavFilterQuery = computed(() =>
   normalizeNavFilterQuery(navFilterQuery.value, effectiveSidebarExpanded.value),
 )
 
-const showHomeItem = computed(() => !activeNavFilterQuery.value || homeItem.value.label.toLowerCase().includes(activeNavFilterQuery.value))
+const filteredConsoleItems = computed(() => consoleItems.value.filter(item => !activeNavFilterQuery.value || item.label.toLowerCase().includes(activeNavFilterQuery.value)))
 const filteredAddonGroups = computed(() => filterNavGroups(addonGroups.value, activeNavFilterQuery.value))
 
 // An add-on's sections show while a person is in it, and while a search
@@ -609,18 +616,19 @@ const contextStatus = computed<ContextStatus>(() => {
         :class="{ '[scrollbar-width:none]': !effectiveSidebarExpanded }"
       >
       <router-link
-        v-if="showHomeItem"
-        :to="homeItem.to"
+        v-for="consoleItem in filteredConsoleItems"
+        :key="consoleItem.to"
+        :to="consoleItem.to"
         class="shell-nav-link flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"
-        :class="isActive(homeItem.to, true) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
-        :title="effectiveSidebarExpanded ? undefined : homeItem.label"
-        :aria-label="effectiveSidebarExpanded ? undefined : homeItem.label"
-        :aria-current="isActive(homeItem.to, true) ? 'page' : undefined"
+        :class="isActive(consoleItem.to, true) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
+        :title="effectiveSidebarExpanded ? undefined : consoleItem.label"
+        :aria-label="effectiveSidebarExpanded ? undefined : consoleItem.label"
+        :aria-current="isActive(consoleItem.to, true) ? 'page' : undefined"
       >
         <span class="flex h-8 w-10 shrink-0 items-center justify-center">
-          <NavIcon :item="homeItem" class="h-4 w-4" />
+          <NavIcon :item="consoleItem" class="h-4 w-4" />
         </span>
-        <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ homeItem.label }}</span>
+        <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ consoleItem.label }}</span>
       </router-link>
 
       <!-- The add-ons: the ones a person works in, a divider, the ones those
@@ -630,9 +638,9 @@ const contextStatus = computed<ContextStatus>(() => {
         <template v-for="item in group.items" :key="item.to">
           <div
             class="shell-nav-row flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"
-            :class="isActive(item.to) && !inShownSection(item)
+            :class="isActive(item.to, item.exact) && !inShownSection(item)
               ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]'
-              : isActive(item.to)
+              : isActive(item.to, item.exact)
                 ? 'text-text-primary'
                 : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
           >
@@ -641,7 +649,7 @@ const contextStatus = computed<ContextStatus>(() => {
               class="shell-nav-link flex h-8 min-w-0 flex-1 items-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               :title="effectiveSidebarExpanded ? undefined : item.label"
               :aria-label="effectiveSidebarExpanded ? undefined : item.label"
-              :aria-current="isActive(item.to) && !inShownSection(item) ? 'page' : undefined"
+              :aria-current="isActive(item.to, item.exact) && !inShownSection(item) ? 'page' : undefined"
             >
               <span class="flex h-8 w-10 shrink-0 items-center justify-center">
                 <NavIcon :item="item" class="h-4 w-4" />
@@ -675,7 +683,7 @@ const contextStatus = computed<ContextStatus>(() => {
       </template>
 
       <div
-        v-if="effectiveSidebarExpanded && navFilterQuery.trim() && !showHomeItem && !filteredAddonGroups.length"
+        v-if="effectiveSidebarExpanded && navFilterQuery.trim() && !filteredConsoleItems.length && !filteredAddonGroups.length"
         class="px-3 py-4 text-xs text-text-secondary"
         role="status"
       >
@@ -686,6 +694,20 @@ const contextStatus = computed<ContextStatus>(() => {
       <!-- end scrollable nav region -->
 
       <div class="mt-1 shrink-0 border-t border-border-default/60 pt-2 space-y-1">
+        <router-link
+          v-if="catalogItem"
+          :to="catalogItem.to"
+          class="shell-nav-link flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"
+          :class="isActive(catalogItem.to, true) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
+          :title="effectiveSidebarExpanded ? undefined : catalogItem.label"
+          :aria-label="effectiveSidebarExpanded ? undefined : catalogItem.label"
+          :aria-current="isActive(catalogItem.to, true) ? 'page' : undefined"
+        >
+          <span class="flex h-8 w-10 shrink-0 items-center justify-center">
+            <NavIcon :item="catalogItem" class="h-4 w-4" />
+          </span>
+          <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ catalogItem.label }}</span>
+        </router-link>
         <!-- Identity, access, and the infrequent organization context share one
              account flyout. Workspace remains the separate operating control. -->
         <AccountAccessMenu

@@ -20,6 +20,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/kcp-dev/virtual-workspace-framework/framework"
+
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 )
 
@@ -46,7 +48,7 @@ func TestResolveRootPath(t *testing.T) {
 		{path: "/services/portal/"},
 		{path: "/clusters/o1/apis/x"},
 	} {
-		accepted, strip, ctx := Resolver("/services/tenancy")(tc.path, context.Background())
+		accepted, strip, ctx := Resolver("/services/tenancy")(context.Background(), framework.NewPathMatch(tc.path, "", nil))
 		if accepted != tc.accepted || strip != tc.strip || ScopeFrom(ctx) != tc.scope {
 			t.Errorf("%s: got (%v, %q, %+v), want (%v, %q, %+v)", tc.path, accepted, strip, ScopeFrom(ctx), tc.accepted, tc.strip, tc.scope)
 		}

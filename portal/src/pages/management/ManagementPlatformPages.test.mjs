@@ -1,0 +1,182 @@
+// Renders the Services and Seeds pages with their real scripts, templates,
+// store and portalkit table, against a stubbed hub.
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import test from 'node:test'
+import { createServer } from 'vite'
+import vue from '@vitejs/plugin-vue'
+import { createSSRApp } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { createPinia, setActivePinia } from 'pinia'
+
+const values = new Map()
+globalThis.localStorage = {
+  getItem: (key) => values.get(key) ?? null,
+  setItem: (key, value) => values.set(key, String(value)),
+  removeItem: (key) => values.delete(key),
+  clear: () => values.clear(),
+}
+
+const vite = await createServer({
+  appType: 'custom',
+  cacheDir: join(tmpdir(), 'railgrid-vite-management-platform-pages'),
+  configFile: false,
+  logLevel: 'error',
+  optimizeDeps: { noDiscovery: true },
+  plugins: [vue()],
+  root: new URL('../../../', import.meta.url).pathname,
+  resolve: { alias: { '@': new URL('../../', import.meta.url).pathname } },
+  server: { middlewareMode: true, hmr: false, ws: false },
+})
+test.after(() => vite.close())
+const load = async path => (await vite.ssrLoadModule(path)).default
+const ServicesPage = await load('/src/pages/management/ManagementServicesPage.vue')
+const SeedsPage = await load('/src/pages/management/ManagementSeedsPage.vue')
+const { useManagementResourcesStore } = await vite.ssrLoadModule('/src/stores/managementResources.ts')
+
+const BASE = '/services/management/apis/management.railgrid.ai/v1alpha1'
+const SERVICES = `${BASE}/systemworkspaces`
+const SEEDS = `${BASE}/workspaceseeds`
+const PATH = 'root:railgrid:system:services:switchboard'
+
+const services = [
+  {
+    metadata: { name: 'switchboard', creationTimestamp: '2026-12-01T00:00:00Z' },
+    spec: { displayName: 'Switchboard' },
+    status: { workspacePath: PATH, conditions: [{ type: 'Ready', status: 'True' }] },
+  },
+  { metadata: { name: 'gadgets' }, status: { conditions: [{ type: 'Ready', status: 'False', message: 'a workspace of that name exists' }] } },
+  { metadata: { name: 'fresh' } },
+]
+const seeds = [
+  {
+    metadata: { name: 'switchboard', generation: 1 },
+    spec: {
+      bindings: [{ name: 'switchboard', export: { path: PATH, name: 'switchboard.railgrid.ai' }, tenantAccess: 'ReadOnly', permissionClaims: [{}] }],
+      objects: [
+        { resource: 'requests', manifest: { kind: 'Request', metadata: { name: 'free', namespace: 'default' } } },
+        { resource: 'modelproviders', whenBound: [{ path: 'root:railgrid:system:addons:ai', name: 'ai.providers.railgrid.ai' }], manifest: { kind: 'ModelProvider', metadata: { name: 'railgrid' } } },
+      ],
+    },
+    status: { conditions: [{ type: 'Accepted', status: 'True', observedGeneration: 1 }] },
+  },
+  {
+    metadata: { name: 'broken', generation: 1 },
+    status: { conditions: [{ type: 'Accepted', status: 'False', message: 'bindings[0]: a claim on core secrets must carry a selector', observedGeneration: 1 }] },
+  },
+]
+
+function list(items) {
+  return new Response(JSON.stringify({ items }), { status: 200 })
+}
+
+function hub(routes) {
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    calls.push(`${init?.method ?? 'GET'} ${String(url)}`)
+    const handler = routes[String(url)]
+    return handler ? handler() : new Response('', { status: 404 })
+  }
+  return calls
+}
+
+function signIn() {
+  values.clear()
+  values.set('railgrid-auth', JSON.stringify({ idToken: 'bearer-1', expiresAt: 0, email: 'm@example.test', userId: 'm', clusterName: '' }))
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  return { pinia, store: useManagementResourcesStore() }
+}
+
+async function render(page, pinia, { url = '/management/x', created } = {}) {
+  const app = createSSRApp(page)
+  app.use(pinia)
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:p(.*)*', component: { render: () => null } }] })
+  app.use(router)
+  await router.push(url)
+  await router.isReady()
+  if (created) app.mixin({ created() { if (this.$.parent === null) created(this.$.setupState) } })
+  return renderToString(app, {})
+}
+
+const count = html => /data-management-count[^>]*>([^<]*)</.exec(html)?.[1]
+
+test('services: each row shows its workspace, its state and the seeds that hold it', async () => {
+  const { pinia, store } = signIn()
+  hub({ [SERVICES]: () => list(services), [SEEDS]: () => list(seeds) })
+  await Promise.all([store.loadServices(), store.loadSeeds()])
+  const html = await render(ServicesPage, pinia)
+  assert.match(html, /<h2 id="management-services-title"[^>]*>Services<\/h2>/)
+  assert.equal(count(html), '3 services')
+  assert.doesNotMatch(html, new RegExp(PATH), 'the path is a detail, not a column')
+  assert.match(html, /Ready/)
+  assert.match(html, /title="a workspace of that name exists"/, 'why it is not ready is disclosed')
+  assert.match(html, /Provisioning/, 'a service the hub has not reported on yet')
+  assert.match(html, /aria-label="switchboard is referenced by a seed and cannot be deleted"/)
+  assert.match(html, /aria-label="Delete gadgets"/)
+  assert.match(html, /Create service/)
+  assert.doesNotMatch(html, /Download kubeconfig/, 'details are closed until asked for')
+})
+
+test('services: an expanded ready service offers its kubeconfig, its seeds and its objects', async () => {
+  const { pinia, store } = signIn()
+  hub({ [SERVICES]: () => list(services), [SEEDS]: () => list(seeds) })
+  await Promise.all([store.loadServices(), store.loadSeeds()])
+  let html = await render(ServicesPage, pinia, { created: state => { state.expanded = 'switchboard' } })
+  assert.match(html, /Download kubeconfig/)
+  assert.match(html, new RegExp(`<code class="k-copy-value__text[^"]*">${PATH}</code>`), 'the workspace path is copyable')
+  assert.match(html, /href="\/management\/seeds\?q=switchboard"/)
+  assert.match(html, /Objects in the workspace/)
+  assert.doesNotMatch(html, /kubeconfig:|token:/, 'the credential is never rendered')
+
+  html = await render(ServicesPage, pinia, { created: state => { state.expanded = 'gadgets' } })
+  assert.doesNotMatch(html, /Download kubeconfig/, 'nothing to download until the workspace is ready')
+  assert.match(html, /role="status"[^>]*>\s*a workspace of that name exists/)
+})
+
+test('services: a bad name is said before anything is sent', async () => {
+  const { pinia } = signIn()
+  const calls = hub({})
+  const html = await render(ServicesPage, pinia, { created: state => { state.name = 'Switch Board' } })
+  assert.match(html, /role="alert"[^>]*>Use lowercase letters/)
+  assert.match(html, /<button type="submit"[^>]*disabled/)
+  assert.deepEqual(calls.filter(call => call.startsWith('POST')), [])
+})
+
+test('seeds: each row shows what it declares and whether the hub applies it', async () => {
+  const { pinia, store } = signIn()
+  hub({ [SEEDS]: () => list(seeds) })
+  await store.loadSeeds()
+  let html = await render(SeedsPage, pinia)
+  assert.match(html, /<h2 id="management-seeds-title"[^>]*>Seeds<\/h2>/)
+  assert.equal(count(html), '2 seeds')
+  assert.match(html, /Accepted/)
+  assert.match(html, /Refused/)
+  assert.match(html, /title="bindings\[0\]: a claim on core secrets must carry a selector"/)
+  assert.match(html, /New seed/)
+
+  html = await render(SeedsPage, pinia, { created: state => { state.expanded = 'switchboard' } })
+  assert.match(html, />seed-switchboard</, 'the binding as it is named in a workspace')
+  assert.match(html, /href="\/management\/services\?q=switchboard"/, 'the export\'s workspace links to its service')
+  assert.match(html, />Read only</)
+  assert.match(html, />railgrid</)
+  assert.match(html, /Where its add-on is bound/)
+  assert.match(html, />Everywhere</)
+
+  html = await render(SeedsPage, pinia, { created: state => { state.expanded = 'broken' } })
+  assert.match(html, /The hub does not apply this seed/)
+})
+
+test('seeds: opened from a service, a new seed starts bound to it', async () => {
+  const { pinia } = signIn()
+  hub({ [SEEDS]: () => list([]) })
+  const html = await render(SeedsPage, pinia, {
+    url: '/management/seeds?new=switchboard',
+    created: state => { state.startCreate('switchboard') },
+  })
+  assert.match(html, /New WorkspaceSeed/)
+  assert.match(html, /path: root:railgrid:system:services:switchboard/)
+  assert.match(html, /Create seed/)
+})

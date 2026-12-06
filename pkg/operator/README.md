@@ -14,7 +14,7 @@ To install it, see the chart:
 That README has the prerequisites, a minimal `Platform`, what is left behind
 on deletion and the known limitations.
 
-## The three kinds
+## The kinds
 
 All are namespaced, in `operator.railgrid.ai/v1alpha1` (`apis/operator/v1alpha1`,
 CRDs in `config/operator/crds`). Everything the operator creates is in the
@@ -25,6 +25,7 @@ namespace of the object it is for, and owned by it.
 | `Platform` | One installation of Railgrid: where kcp comes from (`spec.kcp`: `embedded`, `operator` or `external`), how users sign in (`spec.identity`: the managed `dex` or an external `oidc` issuer), where add-ons get databases (`spec.database`: `managed` or `external`), the Gateway it is published through (`spec.gateway`), and the hub. |
 | `PlatformAddon` | One add-on of a Platform, named after the add-on: `edges`, `code`, `infrastructure`, `ai`, `apps`, `agents`, or any name with `spec.custom`. |
 | `RuntimeCluster` | A Kubernetes cluster, often another one, where the infrastructure add-on runs tenant workloads through kro. |
+| `PlatformService` | A platform service that is not an add-on, named after the service: a program with an API of its own in kcp that nobody binds from the catalog. |
 
 The images are `<spec.imageRegistry>/railgrid-<component>:<spec.version>`
 unless `spec.images` (or an add-on's `spec.image`) says otherwise
@@ -107,6 +108,42 @@ well, sooner while kro rolls out, with a growing delay while something fails.
 | `Reachable` | A client built from the kubeconfig in `spec.kubeconfigSecretRef` got the cluster's version. |
 | `KroReady` | With `spec.kro.managed` (the default), the kro release the operator carries (`KroVersion`, v0.9.3) is applied and its controller and CRD are up. Without it, a kro that is already there was found. `status.kroVersion` is what runs. |
 | `GatewayReady` | With `spec.gateway` set, the Gateway it names exists. Nothing of the Gateway API is installed there. |
+
+## PlatformService
+
+A platform service is not an add-on: it has no place in the catalog and no
+tenant binds it. It has a kcp workspace of its own,
+`root:railgrid:system:services:<name>`, where its installer puts its API and
+where it is configured, and it reaches tenants' workspaces only if a platform
+manager writes a `WorkspaceSeed` for it (see
+[`pkg/hub/controllers/management/README.md`](../hub/controllers/management/README.md)).
+The model gateway that gives every workspace a free allowance is one.
+
+The operator knows nothing of the program. The controller (`service/`) runs
+`spec.image` as told, three steps in order:
+
+| Condition | True when |
+|---|---|
+| `RequirementsReady` | The Platform is `Ready` and has kcp's admin kubeconfig. |
+| `WorkspaceReady` | The hub's `SystemWorkspace` of the service's name is Ready. The operator creates it, as kcp's admin, and the hub provisions the workspace; the operator then keeps the service's kubeconfig in the Secret `service-<name>-kubeconfig`: the token the hub minted, with kcp's address and CA taken from the Platform's admin kubeconfig, which is how the Platform's own pods reach kcp. kcp is not watched, so this is polled every five seconds until it is Ready. |
+| `Available` | The Deployment `service-<name>` is rolled out, behind a Service of the same name with every port of `spec.ports`. A port with a `hostname` gets an HTTPRoute on the Platform's Gateway for that host. |
+
+Both containers of the pod, `spec.init` (when set) and the server, get:
+
+| | |
+|---|---|
+| `KUBECONFIG` | `/etc/railgrid/kubeconfig/kubeconfig`: administers the service's workspace and nothing else. |
+| `RAILGRID_SERVICE_WORKSPACE` | The path of that workspace. |
+| `RAILGRID_SERVICE_PUBLIC_URL` | The address of the first port with a hostname, in the scheme of the Platform's `spec.externalURL`. |
+| `/var/run/railgrid` | An in-memory directory the two share, for what init writes for the server. |
+
+The variables can be used in the arguments as `$(NAME)`, and `spec.env` is
+appended after them. The pod has no ServiceAccount token: the service talks
+to kcp and to nothing of the hosting cluster.
+
+Nothing of kcp goes with a PlatformService. Its workspace holds the service's
+API, and every team workspace a seed bound it into loses that API with it; a
+platform manager deletes the `SystemWorkspace` when it is to go.
 
 ## Running it
 

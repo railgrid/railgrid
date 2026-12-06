@@ -191,7 +191,15 @@ func (b *Bootstrapper) EnsureChildWorkspace(ctx context.Context, orgUUID, wsUUID
 	if err != nil {
 		return fmt.Errorf("creating child workspace client: %w", err)
 	}
-	return ensureDefaultNamespace(ctx, wsClient)
+	if err := ensureDefaultNamespace(ctx, wsClient); err != nil {
+		return err
+	}
+	// What every team workspace gets. A workspace is not refused over a
+	// seed: the hub comes back for it (SyncAllWorkspaceRoles).
+	if seedErr := b.seedWorkspaceNow(ctx, orgUUID, wsUUID); seedErr != nil {
+		klog.FromContext(ctx).Error(seedErr, "Seeding the new workspace is not complete", "organization", orgUUID, "workspace", wsUUID)
+	}
+	return nil
 }
 
 // ensureWorkspace creates the Workspace name of the railgrid WorkspaceType

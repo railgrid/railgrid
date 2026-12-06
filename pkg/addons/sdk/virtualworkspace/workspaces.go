@@ -96,7 +96,8 @@ func Workspaces(name string, h http.Handler, opts WorkspacesOptions) rootapiserv
 		ready = func() error { return nil }
 	}
 	return rootapiserver.NamedVirtualWorkspace{
-		Name: name,
+		Name:     name,
+		Patterns: []string{"/clusters/{" + framework.ClusterWildcard + "}"},
 		VirtualWorkspace: &handler.VirtualWorkspace{
 			RootPathResolver: framework.RootPathResolverFunc(w.resolveRootPath),
 			Authorizer:       w,
@@ -132,8 +133,8 @@ func IsClusterID(s string) bool { return clusterIDPattern.MatchString(s) }
 // resolveRootPath accepts /clusters/<cluster>/apis/... and strips
 // /clusters/<cluster>, so the request is a kube API request to the rest of
 // the chain.
-func (w *workspaces) resolveRootPath(urlPath string, ctx context.Context) (bool, string, context.Context) {
-	rest, ok := strings.CutPrefix(urlPath, "/clusters/")
+func (w *workspaces) resolveRootPath(ctx context.Context, match framework.PathMatch) (bool, string, context.Context) {
+	rest, ok := strings.CutPrefix(match.Path, "/clusters/")
 	if !ok {
 		return false, "", ctx
 	}
@@ -194,6 +195,17 @@ func (w *workspaces) Authorize(ctx context.Context, a authorizer.Attributes) (au
 		}
 	}
 	return authorizer.DecisionAllow, "", nil
+}
+
+// ConditionsAwareAuthorize returns Authorize's decision: this authorizer has
+// no conditions.
+func (w *workspaces) ConditionsAwareAuthorize(ctx context.Context, a authorizer.Attributes) authorizer.ConditionsAwareDecision {
+	return authorizer.ConditionsAwareDecisionFromParts(w.Authorize(ctx, a))
+}
+
+// EvaluateConditions fails closed: this authorizer has no conditions.
+func (w *workspaces) EvaluateConditions(context.Context, authorizer.ConditionsAwareDecision, authorizer.ConditionsData) (authorizer.Decision, string, error) {
+	return authorizer.DecisionDeny, "", authorizer.ErrorConditionEvaluationNotSupported
 }
 
 // Request is what a request to Workspaces addresses.

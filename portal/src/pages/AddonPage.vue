@@ -229,7 +229,7 @@ onBeforeUnmount(detach)
         <p class="mx-auto mt-1 max-w-sm text-[12px] text-text-secondary">
           A workspace admin can bind it from the workspace's add-ons.
         </p>
-        <router-link :to="scopePath('/')" class="k-btn k-btn--ghost mt-4 text-[12px]">Go to add-ons</router-link>
+        <router-link :to="scopePath('/addons')" class="k-btn k-btn--ghost mt-4 text-[12px]">Go to add-ons</router-link>
       </div>
       <template v-else>
         <InlineNotification

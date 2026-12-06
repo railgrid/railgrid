@@ -205,14 +205,14 @@ function submitWithEnter(event: KeyboardEvent) {
 <style scoped>
 .dashboard-agent-composer {
   display: grid;
-  gap: 0.75rem;
-  inline-size: min(100%, 42rem);
+  gap: 1.25rem;
+  inline-size: min(100%, 56rem);
   margin-inline: auto;
-  padding-block: 1rem;
+  padding-block: 2rem;
 }
 .dashboard-composer-heading {
   color: var(--color-text-primary);
-  font-size: clamp(1.375rem, 3.5vw, 2rem);
+  font-size: clamp(1.75rem, 4.5vw, 2.75rem);
   font-weight: 600;
   line-height: 1.15;
   letter-spacing: -0.025em;
@@ -226,7 +226,7 @@ function submitWithEnter(event: KeyboardEvent) {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.75rem;
+  padding: 1rem;
   border-radius: 6px;
 }
 .dashboard-composer-frame {
@@ -251,10 +251,10 @@ function submitWithEnter(event: KeyboardEvent) {
 .dashboard-composer-agent:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 4px; }
 .dashboard-composer-input {
   grid-area: input;
-  min-block-size: 4rem;
-  max-block-size: 9rem;
+  min-block-size: 5.5rem;
+  max-block-size: 12rem;
   padding: 0.25rem;
-  font-size: 1rem;
+  font-size: 1.125rem;
 }
 .dashboard-composer-send { grid-area: send; }
 .dashboard-composer:focus-within .dashboard-composer-frame { border-color: var(--color-accent); }

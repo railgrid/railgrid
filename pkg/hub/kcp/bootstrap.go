@@ -89,6 +89,8 @@ func NewBootstrapper(config *rest.Config, coreAddons []string) *Bootstrapper {
 //	root:railgrid:system:controllers   - Platform APIExports + schemas, hub coordination objects
 //	root:railgrid:system:addons:{name} - Core add-on workspaces
 //	root:railgrid:system:tenants       - User/Organization/Membership objects
+//	root:railgrid:system:management    - SystemWorkspace/WorkspaceSeed objects
+//	root:railgrid:system:services:{name} - Platform service workspaces
 //
 // Every step is idempotent, so replicas can run it concurrently at startup.
 func (b *Bootstrapper) Bootstrap(ctx context.Context) error {
@@ -105,7 +107,7 @@ func (b *Bootstrapper) Bootstrap(ctx context.Context) error {
 	}{
 		{"root", kcp.RootWorkspaceFS, []string{"railgrid"}},
 		{rootPath, kcp.RailgridWorkspaceFS, []string{"tenants", "system"}},
-		{systemPath, kcp.SystemWorkspaceFS, []string{"controllers", "tenants"}},
+		{systemPath, kcp.SystemWorkspaceFS, []string{"controllers", "tenants", "management", "services"}},
 	}
 	for _, step := range steps {
 		dyn, disc, err := newClients(configForPath(b.config, step.path))
@@ -153,6 +155,11 @@ func (b *Bootstrapper) Bootstrap(ctx context.Context) error {
 	logger.Info("Binding tenants.railgrid.ai in system:tenants")
 	if err := b.ensureTenancyObjectsBinding(ctx); err != nil {
 		return fmt.Errorf("binding tenants.railgrid.ai in system:tenants: %w", err)
+	}
+
+	logger.Info("Binding management.railgrid.ai in system:management")
+	if err := b.ensureManagementObjectsBinding(ctx); err != nil {
+		return fmt.Errorf("binding management.railgrid.ai in system:management: %w", err)
 	}
 
 	// Every hub replica needs the coordination namespace before it can join
@@ -221,6 +228,48 @@ func (b *Bootstrapper) ensureTenancyObjectsBinding(ctx context.Context) error {
 		return err
 	}
 	return waitForTenancyDiscovery(ctx, client)
+}
+
+// ensureManagementObjectsBinding binds the management.railgrid.ai APIExport
+// inside root:railgrid:system:management, where the SystemWorkspace and
+// WorkspaceSeed objects are stored, and creates the `default` namespace the
+// platform services' kubeconfig Secrets go into. Idempotent.
+func (b *Bootstrapper) ensureManagementObjectsBinding(ctx context.Context) error {
+	client, err := dynamic.NewForConfig(b.ManagementConfig())
+	if err != nil {
+		return fmt.Errorf("creating system:management client: %w", err)
+	}
+	if err := ensureExportBinding(ctx, client, systemControllersPath, managementExportName); err != nil {
+		return err
+	}
+	if err := ensureDefaultNamespace(ctx, client); err != nil {
+		return err
+	}
+	disc, err := discovery.NewDiscoveryClientForConfig(b.ManagementConfig())
+	if err != nil {
+		return err
+	}
+	return wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, time.Minute, true, func(ctx context.Context) (bool, error) {
+		resources, err := disc.ServerResourcesForGroupVersion(managementExportName + "/v1alpha1")
+		if err != nil {
+			if errors.IsNotFound(err) || errors.IsServiceUnavailable(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		return len(resources.APIResources) >= 2, nil
+	})
+}
+
+// managementExportName is the APIExport, and the API group, of the kinds the
+// platform's managers write.
+const managementExportName = "management.railgrid.ai"
+
+// ManagementConfig returns a rest.Config targeting
+// root:railgrid:system:management, where the SystemWorkspace and
+// WorkspaceSeed objects are stored.
+func (b *Bootstrapper) ManagementConfig() *rest.Config {
+	return configForPath(b.config, systemManagementPath)
 }
 
 // Controller field indexes resolve kinds during setup, before their informers

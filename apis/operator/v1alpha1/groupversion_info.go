@@ -43,6 +43,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&PlatformList{},
 		&PlatformAddon{},
 		&PlatformAddonList{},
+		&PlatformService{},
+		&PlatformServiceList{},
 		&RuntimeCluster{},
 		&RuntimeClusterList{},
 	)

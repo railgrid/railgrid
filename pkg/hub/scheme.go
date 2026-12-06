@@ -21,14 +21,16 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 
+	managementv1alpha1 "github.com/railgrid/railgrid/apis/management/v1alpha1"
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 )
 
 // NewScheme builds the runtime.Scheme the hub's controller managers use: core
-// Kubernetes types and the tenancy API.
+// Kubernetes types and the tenancy and management APIs.
 func NewScheme() *runtime.Scheme {
 	s := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(s))
 	utilruntime.Must(tenancyv1alpha1.AddToScheme(s))
+	utilruntime.Must(managementv1alpha1.AddToScheme(s))
 	return s
 }

@@ -36,10 +36,11 @@ import (
 // the same absolute paths clients use. authz decides who may reach it at all.
 func Handler(name, pathPrefix string, h http.Handler, authz authorizer.Authorizer) rootapiserver.NamedVirtualWorkspace {
 	return rootapiserver.NamedVirtualWorkspace{
-		Name: name,
+		Name:     name,
+		Patterns: []string{pathPrefix},
 		VirtualWorkspace: &handler.VirtualWorkspace{
-			RootPathResolver: framework.RootPathResolverFunc(func(urlPath string, ctx context.Context) (bool, string, context.Context) {
-				if !HasPathPrefix(urlPath, pathPrefix) {
+			RootPathResolver: framework.RootPathResolverFunc(func(ctx context.Context, match framework.PathMatch) (bool, string, context.Context) {
+				if !HasPathPrefix(match.Path, pathPrefix) {
 					return false, "", ctx
 				}
 				return true, "", ctx

@@ -10,14 +10,14 @@
 // characters) is refused, so the result is always below the workspace.
 //
 // An add-on the workspace has not bound (or that brings no pages) resolves to
-// the workspace's add-on catalog with ?addon=<name>, which says so, rather
+// the workspace's add-on catalog (/addons) with ?addon=<name>, which says so, rather
 // than to a page that cannot open.
 
 import type { ConsolePage } from './addonContext'
 
 export interface ResolvedTarget {
   // path is the router path below the workspace: "/addons/<name>/<path>",
-  // "/" or "/mcp". The host puts the workspace in front of it.
+  // "/addons", "/" or "/mcp". The host puts the workspace in front of it.
   path: string
   query: Record<string, string>
   hash: string
@@ -90,7 +90,7 @@ export function resolveAddonTarget(target: unknown, isBound: (addon: string) => 
   if (typeof addon !== 'string' || !ADDON_NAME.test(addon)) return null
   const parts = splitAddonPath(target.path)
   if (!parts) return null
-  if (!isBound(addon)) return { path: '/', query: { addon }, hash: '', missing: addon }
+  if (!isBound(addon)) return { path: '/addons', query: { addon }, hash: '', missing: addon }
   const path = ['/addons', addon, ...parts.segments].join('/')
   return { path, query: parts.query, hash: parts.hash }
 }

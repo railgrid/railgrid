@@ -46,6 +46,19 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.RequestList":            schema_railgrid_apis_extensions_v1alpha1_RequestList(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.RequestSpec":            schema_railgrid_apis_extensions_v1alpha1_RequestSpec(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.RequestStatus":          schema_railgrid_apis_extensions_v1alpha1_RequestStatus(ref),
+		"github.com/railgrid/railgrid/apis/management/v1alpha1.SecretKeyReference":     schema_railgrid_apis_management_v1alpha1_SecretKeyReference(ref),
+		"github.com/railgrid/railgrid/apis/management/v1alpha1.SeedBinding":            schema_railgrid_apis_management_v1alpha1_SeedBinding(ref),
+		"github.com/railgrid/railgrid/apis/management/v1alpha1.SeedExportReference":    schema_railgrid_apis_management_v1alpha1_SeedExportReference(ref),
+		"github.com/railgrid/railgrid/apis/management/v1alpha1.SeedObject":             schema_railgrid_apis_management_v1alpha1_SeedObject(ref),
+		"github.com/railgrid/railgrid/apis/management/v1alpha1.SeedPermissionClaim":    schema_railgrid_apis_management_v1alpha1_SeedPermissionClaim(ref),
+		"github.com/railgrid/railgrid/apis/management/v1alpha1.SystemWorkspace":        schema_railgrid_apis_management_v1alpha1_SystemWorkspace(ref),
+		"github.com/railgrid/railgrid/apis/management/v1alpha1.SystemWorkspaceList":    schema_railgrid_apis_management_v1alpha1_SystemWorkspaceList(ref),
+		"github.com/railgrid/railgrid/apis/management/v1alpha1.SystemWorkspaceSpec":    schema_railgrid_apis_management_v1alpha1_SystemWorkspaceSpec(ref),
+		"github.com/railgrid/railgrid/apis/management/v1alpha1.SystemWorkspaceStatus":  schema_railgrid_apis_management_v1alpha1_SystemWorkspaceStatus(ref),
+		"github.com/railgrid/railgrid/apis/management/v1alpha1.WorkspaceSeed":          schema_railgrid_apis_management_v1alpha1_WorkspaceSeed(ref),
+		"github.com/railgrid/railgrid/apis/management/v1alpha1.WorkspaceSeedList":      schema_railgrid_apis_management_v1alpha1_WorkspaceSeedList(ref),
+		"github.com/railgrid/railgrid/apis/management/v1alpha1.WorkspaceSeedSpec":      schema_railgrid_apis_management_v1alpha1_WorkspaceSeedSpec(ref),
+		"github.com/railgrid/railgrid/apis/management/v1alpha1.WorkspaceSeedStatus":    schema_railgrid_apis_management_v1alpha1_WorkspaceSeedStatus(ref),
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.AuthCode":                  schema_railgrid_apis_tenancy_v1alpha1_AuthCode(ref),
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.LoginRequest":              schema_railgrid_apis_tenancy_v1alpha1_LoginRequest(ref),
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.LoginResponse":             schema_railgrid_apis_tenancy_v1alpha1_LoginResponse(ref),
@@ -741,6 +754,625 @@ func schema_railgrid_apis_extensions_v1alpha1_RequestStatus(ref common.Reference
 				},
 			},
 		},
+	}
+}
+
+func schema_railgrid_apis_management_v1alpha1_SecretKeyReference(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "SecretKeyReference locates a key of a Secret in the workspace that holds the object naming it.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"namespace": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Namespace of the Secret.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Name of the Secret.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"key": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Key holding the value.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"namespace", "name", "key"},
+			},
+		},
+	}
+}
+
+func schema_railgrid_apis_management_v1alpha1_SeedBinding(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "SeedBinding is one APIBinding created in every team workspace.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Name names the binding; the APIBinding in the workspace is called \"seed-<name>\". One of that name that this seed did not create, or that references another export, is left alone and reported.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"export": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Export is the APIExport to bind.",
+							Default:     map[string]interface{}{},
+							Ref:         ref("github.com/railgrid/railgrid/apis/management/v1alpha1.SeedExportReference"),
+						},
+					},
+					"permissionClaims": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "PermissionClaims are the export's permission claims the binding accepts. kcp serves nothing for a claim whose group, resource, verbs and identity hash differ from what the export declares; a claim the export declares and this list omits stays unaccepted.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref("github.com/railgrid/railgrid/apis/management/v1alpha1.SeedPermissionClaim"),
+									},
+								},
+							},
+						},
+					},
+					"tenantAccess": {
+						SchemaProps: spec.SchemaProps{
+							Description: "TenantAccess bounds what workspace members may do with the API groups this binding serves. With ReadOnly or None only the hub and the export's own controllers write those objects, which is what makes an object created by this seed something a member cannot delete and create again.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"name", "export"},
+			},
+		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/management/v1alpha1.SeedExportReference", "github.com/railgrid/railgrid/apis/management/v1alpha1.SeedPermissionClaim"},
+	}
+}
+
+func schema_railgrid_apis_management_v1alpha1_SeedExportReference(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "SeedExportReference names an APIExport.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"path": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Path is the workspace path of the export, for example root:railgrid:system:services:switchboard.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Name is the APIExport's name.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"path", "name"},
+			},
+		},
+	}
+}
+
+func schema_railgrid_apis_management_v1alpha1_SeedObject(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "SeedObject is one object created in every team workspace.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"resource": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Resource is the plural resource name of the manifest's kind, for example \"requests\". The hub does not run discovery per workspace.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"whenBound": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "WhenBound lists exports that must have a Bound APIBinding in the workspace before the object is created, beyond this seed's own bindings. It is how an object of an add-on's API is created only in workspaces that bound that add-on, and as soon as they do.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref("github.com/railgrid/railgrid/apis/management/v1alpha1.SeedExportReference"),
+									},
+								},
+							},
+						},
+					},
+					"manifest": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Manifest is the object: apiVersion, kind, metadata.name and whatever else it holds. It is namespaced when metadata.namespace is set; the namespace must exist (\"default\" does in every team workspace). The manifest is applied as written, the same in every workspace.",
+							Ref:         ref(runtime.RawExtension{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"resource", "manifest"},
+			},
+		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/management/v1alpha1.SeedExportReference", runtime.RawExtension{}.OpenAPIModelName()},
+	}
+}
+
+func schema_railgrid_apis_management_v1alpha1_SeedPermissionClaim(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "SeedPermissionClaim is one accepted permission claim.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"group": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Group of the claimed resource; empty for the core group.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"resource": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Resource is the claimed resource, plural.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"verbs": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Verbs the export's controllers get on the resource.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"identityHash": {
+						SchemaProps: spec.SchemaProps{
+							Description: "IdentityHash of the export that serves the claimed resource, when it is not a built-in one.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"selector": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Selector scopes the claim to the objects it matches. Without one the claim covers every object of the resource in the workspace, which is refused for core secrets and configmaps.",
+							Ref:         ref(v1.LabelSelector{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"resource", "verbs"},
+			},
+		},
+		Dependencies: []string{
+			v1.LabelSelector{}.OpenAPIModelName()},
+	}
+}
+
+func schema_railgrid_apis_management_v1alpha1_SystemWorkspace(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "SystemWorkspace is the kcp-side home of a platform service that is not an add-on: the workspace root:railgrid:system:services:<name>, a \"service\" ServiceAccount that administers it, and a kubeconfig for that account in a Secret next to this object.\n\nSuch a service reaches team workspaces through a WorkspaceSeed, not through the add-on catalog: it has no Addon, nobody binds it, and its workspace is outside root:railgrid:system:addons. Its APIExports, schemas and configuration are its installer's, run with the minted kubeconfig.\n\nA workspace of the requested name that this object did not create is left alone and reported.\n\nDeleting a SystemWorkspace deletes the workspace and every APIExport in it: team workspaces a WorkspaceSeed bound to them lose the API and its objects. The management API refuses the delete while a seed references the workspace.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref("github.com/railgrid/railgrid/apis/management/v1alpha1.SystemWorkspaceSpec"),
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref("github.com/railgrid/railgrid/apis/management/v1alpha1.SystemWorkspaceStatus"),
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/management/v1alpha1.SystemWorkspaceSpec", "github.com/railgrid/railgrid/apis/management/v1alpha1.SystemWorkspaceStatus", v1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_railgrid_apis_management_v1alpha1_SystemWorkspaceList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "SystemWorkspaceList is a list of SystemWorkspaces.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref("github.com/railgrid/railgrid/apis/management/v1alpha1.SystemWorkspace"),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/management/v1alpha1.SystemWorkspace", v1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_railgrid_apis_management_v1alpha1_SystemWorkspaceSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "SystemWorkspaceSpec is the workspace a manager asks for. Its name (metadata.name) is the last segment of the workspace's path.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"displayName": {
+						SchemaProps: spec.SchemaProps{
+							Description: "DisplayName is shown in the management console.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"serverURLOverride": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ServerURLOverride is the kcp address written into the minted kubeconfig. Unset, it is the platform's public address; a service that runs next to kcp sets the address it reaches kcp by, and the kubeconfig then carries the certificate authority the hub verifies kcp against.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func schema_railgrid_apis_management_v1alpha1_SystemWorkspaceStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "SystemWorkspaceStatus is what the hub observed.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"workspacePath": {
+						SchemaProps: spec.SchemaProps{
+							Description: "WorkspacePath is the path of the provisioned workspace, for example root:railgrid:system:services:switchboard. It is what a WorkspaceSeed names as the path of the service's exports.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"workspaceCluster": {
+						SchemaProps: spec.SchemaProps{
+							Description: "WorkspaceCluster is the workspace's logical cluster.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"secretRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "SecretRef is the Secret holding the kubeconfig.",
+							Ref:         ref("github.com/railgrid/railgrid/apis/management/v1alpha1.SecretKeyReference"),
+						},
+					},
+					"conditions": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"type",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Conditions describe the SystemWorkspace: Ready.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1.Condition{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/management/v1alpha1.SecretKeyReference", v1.Condition{}.OpenAPIModelName()},
+	}
+}
+
+func schema_railgrid_apis_management_v1alpha1_WorkspaceSeed(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "WorkspaceSeed declares what every team workspace gets without anyone binding it: APIExports the hub binds into the workspace and objects it creates there. It is how a platform service that is not an add-on (it is in no catalog and nobody binds it) reaches every workspace.\n\nThe hub applies every accepted seed to every team workspace: to a new one when it is created, to existing ones when the seed is created or changed, and again whenever the workspace binds or unbinds an add-on. Bindings are created with the hub's own credential, with exactly the permission claims the seed lists accepted. Objects are server-side applied under the field manager \"railgrid-workspace-seed\", with force: the seed wins over whoever else wrote the fields it sets, and an object a member deleted is created again on the next of those occasions. The hub does not watch the objects.\n\nNothing a seed created is removed when the seed changes or is deleted: deleting an APIBinding deletes the workspace's objects of that API, so removal is an operator's decision, taken per workspace.\n\nWhoever may write a WorkspaceSeed decides what runs in every team workspace and with which permission claims accepted; it is platform management.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref("github.com/railgrid/railgrid/apis/management/v1alpha1.WorkspaceSeedSpec"),
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref("github.com/railgrid/railgrid/apis/management/v1alpha1.WorkspaceSeedStatus"),
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/management/v1alpha1.WorkspaceSeedSpec", "github.com/railgrid/railgrid/apis/management/v1alpha1.WorkspaceSeedStatus", v1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_railgrid_apis_management_v1alpha1_WorkspaceSeedList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "WorkspaceSeedList is a list of WorkspaceSeeds.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref("github.com/railgrid/railgrid/apis/management/v1alpha1.WorkspaceSeed"),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/management/v1alpha1.WorkspaceSeed", v1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_railgrid_apis_management_v1alpha1_WorkspaceSeedSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "WorkspaceSeedSpec is what every team workspace gets.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"bindings": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"name",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Bindings are the APIExports bound into every team workspace.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref("github.com/railgrid/railgrid/apis/management/v1alpha1.SeedBinding"),
+									},
+								},
+							},
+						},
+					},
+					"objects": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Objects are created in every team workspace once every binding of this seed is Bound there, in the order listed.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref("github.com/railgrid/railgrid/apis/management/v1alpha1.SeedObject"),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/management/v1alpha1.SeedBinding", "github.com/railgrid/railgrid/apis/management/v1alpha1.SeedObject"},
+	}
+}
+
+func schema_railgrid_apis_management_v1alpha1_WorkspaceSeedStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "WorkspaceSeedStatus is what the hub observed.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"observedGeneration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ObservedGeneration is the generation the status was computed from.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"bindings": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Bindings is the number of bindings the spec declares.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"objects": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Objects is the number of objects the spec declares.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"conditions": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"type",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Conditions describe the seed. Accepted is True when the spec is valid; when False the message says what is wrong and the seed is applied to no workspace. The status does not say how far the fleet has been seeded; the hub logs each workspace it fails to seed.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1.Condition{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			v1.Condition{}.OpenAPIModelName()},
 	}
 }
 

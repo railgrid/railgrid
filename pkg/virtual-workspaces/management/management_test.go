@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/kcp-dev/virtual-workspace-framework/framework"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
@@ -129,33 +130,38 @@ func TestAccess(t *testing.T) {
 	}
 }
 
-// Access is the one path its virtual workspace accepts, and it is registered
-// before the resources, whose resolver accepts everything else under the
-// prefix. The authorizer closes all of it to everyone but a manager.
+// Access is the one path its virtual workspace accepts, and the platform
+// services' workspaces the paths under theirs; both are registered before
+// the resources, whose resolver accepts everything else under the prefix.
+// The authorizer closes all of it to everyone but a manager.
 func TestAccessIsItsOwnVirtualWorkspace(t *testing.T) {
 	h := newHandler("alice@example.com")
 	vws := NamedVirtualWorkspaces(h)
-	if len(vws) != 2 || vws[0].Name != AccessName || vws[1].Name != Name {
-		t.Fatalf("virtual workspaces = %v, want %s then %s", vws, AccessName, Name)
+	if len(vws) != 3 || vws[0].Name != AccessName || vws[1].Name != ServicesName || vws[2].Name != Name {
+		t.Fatalf("virtual workspaces = %v, want %s, %s, then %s", vws, AccessName, ServicesName, Name)
 	}
 	ctx := context.Background()
 	for path, want := range map[string]string{
-		PathAccess:               AccessName,
-		PathAccess + "/":         Name,
-		PathAccess + "/more":     Name,
-		PathPrefix:               Name,
-		PathPrefix + "/":         Name,
-		PathPrefix + "/apis":     Name,
-		PathPrefix + "/accessed": Name,
+		PathAccess:                               AccessName,
+		PathAccess + "/":                         Name,
+		PathAccess + "/more":                     Name,
+		PathPrefix:                               Name,
+		PathPrefix + "/":                         Name,
+		PathPrefix + "/apis":                     Name,
+		PathPrefix + "/accessed":                 Name,
+		PathServices:                             Name,
+		PathServices + "/switchboard/kubeconfig": ServicesName,
+		PathServices + "/switchboard/proxy/api/v1/secrets":                       ServicesName,
+		PathPrefix + "/servicesx/switchboard/kubeconfig":                         Name,
 		PathPrefix + "/apis/tenants.railgrid.ai/v1alpha1/users":                  Name,
 		PathPrefix + "/clusters/o1/apis/tenants.railgrid.ai/v1alpha1/workspaces": Name,
 		PathPrefix + "/apis/extensions.railgrid.ai/v1alpha1/addons":              Name,
-		"/services/managementx": "",
-		"/services/tenancy/apis/tenants.railgrid.ai/v1alpha1/users": "",
+		"/services/managementx":                                                  "",
+		"/services/tenancy/apis/tenants.railgrid.ai/v1alpha1/users":              "",
 	} {
 		got := ""
 		for _, vw := range vws {
-			if accepted, _, _ := vw.ResolveRootPath(path, ctx); accepted {
+			if accepted, _, _ := vw.ResolveRootPath(ctx, framework.NewPathMatch(path, "", nil)); accepted {
 				got = vw.Name
 				break
 			}

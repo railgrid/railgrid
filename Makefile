@@ -33,7 +33,7 @@ GO_INSTALL := ./hack/go-install.sh
 # The Dex image with the Railgrid login pages, built from hack/dex.
 DEX_IMAGE ?= ghcr.io/railgrid/railgrid-dex:dev
 
-KCP_VER := v0.33.0
+KCP_VER := v0.34.0
 KCP := $(TOOLSDIR)/kcp-$(KCP_VER)
 
 CONTROLLER_GEN_VER := v0.16.5
@@ -41,7 +41,7 @@ CONTROLLER_GEN_BIN := controller-gen
 CONTROLLER_GEN := $(TOOLSDIR)/$(CONTROLLER_GEN_BIN)-$(CONTROLLER_GEN_VER)
 export CONTROLLER_GEN
 
-KCP_APIGEN_VER := v0.33.0
+KCP_APIGEN_VER := v0.34.0
 KCP_APIGEN_BIN := apigen
 KCP_APIGEN_GEN := $(TOOLSDIR)/$(KCP_APIGEN_BIN)-$(KCP_APIGEN_VER)
 export KCP_APIGEN_GEN
@@ -590,6 +590,35 @@ ai-dev-init: build-ai ## Dev loop: install the ai core add-on as kcp's admin and
 AI_ALLOW_PRIVATE_ENDPOINTS ?= true
 run-ai: build-ai ## Run the ai add-on server with the kubeconfig ai-init wrote
 	RAILGRID_PROVIDER_KUBECONFIG=$(AI_KUBECONFIG) RAILGRID_AI_ALLOW_PRIVATE_ENDPOINTS=$(AI_ALLOW_PRIVATE_ENDPOINTS) $(BINDIR)/railgrid-ai serve
+
+# --- Switchboard (a platform service) ---
+#
+# Not an add-on and not in this repository: a model gateway that gives every
+# team workspace a free allowance, from a checkout of its own, SWITCHBOARD_DIR.
+# It gets a workspace through a SystemWorkspace and reaches team workspaces
+# through a WorkspaceSeed (pkg/hub/controllers/management/README.md);
+# hack/dev/switchboard.sh does for the dev loop what a platform manager does
+# for a cluster. Tilt runs both targets when it finds the checkout (Tiltfile,
+# "Platform services").
+#
+# With SWITCHBOARD_UPSTREAM_KEY in the environment the upstream is OpenRouter
+# (SWITCHBOARD_UPSTREAM_URL, SWITCHBOARD_UPSTREAM_MODEL); without it, a
+# stand-in on this machine that answers every chat with one line.
+SWITCHBOARD_DIR ?= ../switchboard
+SWITCHBOARD_BIN := $(abspath $(BINDIR))/switchboard
+SWITCHBOARD_ENV = SWITCHBOARD_BIN=$(SWITCHBOARD_BIN) KCP_DATA_DIR=$(KCP_DATA_DIR)
+
+.PHONY: build-switchboard switchboard-dev-init run-switchboard
+build-switchboard: ## Build Switchboard from its own checkout (SWITCHBOARD_DIR)
+	@test -f "$(SWITCHBOARD_DIR)/cmd/switchboard/main.go" || { echo "no Switchboard checkout at $(SWITCHBOARD_DIR): set SWITCHBOARD_DIR"; exit 1; }
+	@mkdir -p $(BINDIR)
+	GOWORK=off go -C "$(SWITCHBOARD_DIR)" build -o $(SWITCHBOARD_BIN) ./cmd/switchboard
+
+switchboard-dev-init: build-switchboard ## Dev loop: Switchboard's workspace, its API and configuration, and the seed for every team workspace (needs the hub)
+	$(SWITCHBOARD_ENV) hack/dev/switchboard.sh init
+
+run-switchboard: build-switchboard ## Run Switchboard with the kubeconfigs switchboard-dev-init wrote, on localhost:8096
+	$(SWITCHBOARD_ENV) hack/dev/switchboard.sh run
 
 # --- The apps add-on (App Studio) ---
 #

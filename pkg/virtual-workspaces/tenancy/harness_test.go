@@ -24,6 +24,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/kcp-dev/virtual-workspace-framework/framework"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -371,7 +372,7 @@ func as(userName string, at ...string) context.Context {
 	if len(at) > 0 && at[0] != "" {
 		path = PathPrefix + "/clusters/" + at[0] + "/apis"
 	}
-	_, _, ctx = resource.Resolver(PathPrefix)(path, ctx)
+	_, _, ctx = resource.Resolver(PathPrefix)(ctx, framework.NewPathMatch(path, "", nil))
 	return ctx
 }
 
