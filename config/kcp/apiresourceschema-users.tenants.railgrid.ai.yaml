@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261203-f731a5191.users.tenants.railgrid.ai
+  name: v261206-6e1380a58.users.tenants.railgrid.ai
 spec:
   group: tenants.railgrid.ai
   names:
@@ -96,10 +96,18 @@ spec:
               type: array
             quota:
               description: |-
-                Quota overrides the hub-wide cap on the Organizations this User may
-                create. Unset defers to the hub flag. Settable only by a platform
-                admin.
+                Quota overrides the hub-wide caps on the Organizations this User may
+                create and keep on the free plan. Unset defers to the hub flags.
+                Settable only by a platform admin.
               properties:
+                freeOrganizations:
+                  description: |-
+                    FreeOrganizations caps how many non-personal Organizations on the
+                    free plan this User may administer at once (the hub's
+                    --free-orgs-per-user). It applies only where metering is installed.
+                  format: int32
+                  minimum: 0
+                  type: integer
                 organizations:
                   description: |-
                     Organizations caps how many non-personal Organizations this User may

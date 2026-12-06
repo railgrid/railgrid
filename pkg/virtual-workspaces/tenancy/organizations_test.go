@@ -20,6 +20,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -305,4 +306,81 @@ func TestDeleteOrganizationIsRepeatable(t *testing.T) {
 	equal(t, "deleted organization workspaces", e.ops.deletedOrgs, []string{"o1"})
 	equal(t, "alice's rows", e.rows("alice"), nil)
 	equal(t, "bob's rows", e.rows("bob"), nil)
+}
+
+// Where metering is installed a user may run only so many organizations on
+// the free plan: the ones they administer today, on any plan but a paid one.
+func TestCreateOrganizationFreeQuota(t *testing.T) {
+	e := newEnv(t)
+	plans := &fakePlans{plans: map[string]string{}}
+	e.mgr.WithFreeOrganizations(1, "free", plans)
+	for _, u := range []string{"alice", "bob", "carol", "dave"} {
+		e.user(u)
+	}
+	zero := int32(0)
+	e.user("erin", func(u *tenancyv1alpha1.User) { u.Spec.Quota = &tenancyv1alpha1.UserQuota{FreeOrganizations: &zero} })
+	orgs := e.mgr.organizations()
+	create := func(user string) (*tenancyv1alpha1.Organization, error) {
+		obj, err := orgs.Create(as(user), newOrg("Org"), nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		org := obj.(*tenancyv1alpha1.Organization)
+		// What the bootstrap controller does for the creator.
+		e.join(user, org.Name, "", admin)
+		return org, nil
+	}
+	wantFreeQuota := func(err error) {
+		t.Helper()
+		wantCode(t, err, http.StatusConflict)
+		if apierrors.ReasonForError(err) != "QuotaExceeded" || !strings.Contains(err.Error(), "free plan") {
+			t.Errorf("got %v, want the free plan QuotaExceeded", err)
+		}
+	}
+
+	// Without metering there is no free cap.
+	_, err := create("alice")
+	wantCode(t, err, 0)
+	_, err = create("alice")
+	wantCode(t, err, 0)
+
+	plans.installed = true
+	// A personal organization and one somebody else administers are free on
+	// top of the cap.
+	e.org("personal", func(o *tenancyv1alpha1.Organization) { o.Spec.Personal = true })
+	e.join("bob", "personal", "", admin)
+	e.org("theirs")
+	e.join("bob", "theirs", "", member)
+	first, err := create("bob")
+	wantCode(t, err, 0)
+	// One metering has not been told about yet counts as free.
+	_, err = create("bob")
+	wantFreeQuota(err)
+	// On a paid plan it no longer does.
+	plans.plans[first.Name] = "team"
+	_, err = create("bob")
+	wantCode(t, err, 0)
+
+	// An organization counts for its creator before their index names it.
+	_, err = orgs.Create(as("carol"), newOrg("Unsynced"), nil, nil)
+	wantCode(t, err, 0)
+	list, err := e.client.TenantsV1alpha1().Organizations().List(t.Context(), metav1.ListOptions{LabelSelector: tenancyv1alpha1.OrganizationCreatorLabel + "=carol"})
+	wantCode(t, err, 0)
+	unsynced := list.Items[0].DeepCopy()
+	unsynced.Status.Conditions = nil
+	_, err = e.client.TenantsV1alpha1().Organizations().Update(t.Context(), unsynced, metav1.UpdateOptions{})
+	wantCode(t, err, 0)
+	_, err = create("carol")
+	wantFreeQuota(err)
+
+	// A cap of zero on the account wins over the hub's.
+	_, err = create("erin")
+	wantFreeQuota(err)
+
+	// Metering that cannot be asked denies the create.
+	plans.err = errors.New("metering is away")
+	_, err = create("dave")
+	if err == nil {
+		t.Error("an organization was created while its creator's free organizations could not be counted")
+	}
 }

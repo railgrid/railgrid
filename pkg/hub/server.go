@@ -33,6 +33,7 @@ import (
 
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/klog/v2"
@@ -43,9 +44,11 @@ import (
 	"github.com/railgrid/railgrid/pkg/hub/controllers/addonroles"
 	managementctrl "github.com/railgrid/railgrid/pkg/hub/controllers/management"
 	"github.com/railgrid/railgrid/pkg/hub/controllers/membershipindex"
+	meteringctrl "github.com/railgrid/railgrid/pkg/hub/controllers/metering"
 	"github.com/railgrid/railgrid/pkg/hub/controllers/organization"
 	"github.com/railgrid/railgrid/pkg/hub/kcp"
 	"github.com/railgrid/railgrid/pkg/hub/leaderelection"
+	"github.com/railgrid/railgrid/pkg/hub/metering"
 	"github.com/railgrid/railgrid/pkg/util/kubeconfig"
 	"github.com/railgrid/railgrid/pkg/util/ratelimit"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication"
@@ -67,6 +70,8 @@ const (
 // Server is the railgrid hub server orchestrator.
 type Server struct {
 	opts *Options
+	// billing is the seam to the metering platform service's billing.
+	billing *metering.Billing
 }
 
 // NewServer creates a new hub server.
@@ -90,6 +95,9 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	if s.opts.DefaultOrgsPerUser <= 0 {
 		return fmt.Errorf("--default-orgs-per-user must be positive, got %d", s.opts.DefaultOrgsPerUser)
+	}
+	if s.opts.FreeOrgsPerUser < 0 {
+		return fmt.Errorf("--free-orgs-per-user must be zero or positive, got %d", s.opts.FreeOrgsPerUser)
 	}
 	if len(s.opts.StaticAuthTokens) == 0 && s.opts.IDPIssuerURL == "" {
 		return fmt.Errorf("the hub needs an authentication method: set --idp-issuer-url or --static-auth-token")
@@ -158,6 +166,9 @@ func (s *Server) Run(ctx context.Context) error {
 			TLSKeyFile:               s.opts.KCPTLSKeyFile,
 			ShardExternalURL:         s.opts.KCPShardExternalURL,
 			ShardVirtualWorkspaceURL: s.opts.KCPShardVirtualWorkspaceURL,
+			AdmissionConfigFile:      s.opts.KCPAdmissionConfigFile,
+			AuditPolicyFile:          s.opts.KCPAuditPolicyFile,
+			AuditWebhookConfigFile:   s.opts.KCPAuditWebhookConfigFile,
 			StaticAuthTokens:         s.opts.StaticAuthTokens,
 			// Wire OIDC into kcp so it authenticates the user tokens the proxy
 			// forwards. The default username mapping matches
@@ -281,8 +292,20 @@ func (s *Server) Run(ctx context.Context) error {
 
 	// Tenancy virtual workspace: Organizations, Workspaces, Memberships and
 	// Users as resources.
+	// The metering platform service's workspace. It is there only once a
+	// platform manager has installed metering; everything that uses this
+	// client checks.
+	meteringClient, err := dynamic.NewForConfig(bootstrapper.MeteringConfig())
+	if err != nil {
+		return fmt.Errorf("creating metering client: %w", err)
+	}
+	// Billing: an organization's plan, limits and usage as its members see
+	// them, the payment provider's hosted pages, and its webhook.
+	s.billing = metering.NewBilling(metering.NewDiscovery(meteringClient), meteringClient, logger.WithName("billing"))
 	tenancyManager := tenancy.NewManager(userClient, bootstrapper).
 		WithOrgsPerUser(s.opts.DefaultOrgsPerUser).
+		WithFreeOrganizations(s.opts.FreeOrgsPerUser, s.opts.MeteringDefaultPlan, meteringctrl.NewPlans(meteringClient)).
+		WithBilling(s.billing, strings.TrimRight(s.opts.ExternalURL, "/")+portal.PathPrefix).
 		WithKubeconfig(kubeconfig.Options{
 			ExternalURL:   s.opts.ExternalURL,
 			DevMode:       s.opts.DevMode,
@@ -366,6 +389,18 @@ func (s *Server) Run(ctx context.Context) error {
 			return
 		}
 
+		// Metering: every Organization's Account, Entitlement and
+		// MembershipReport in the metering platform service's workspace.
+		// It rides the organization manager, which watches Organizations.
+		if err := meteringctrl.SetupWithManager(orgMgr, meteringctrl.Options{
+			Metering:    meteringClient,
+			Members:     bootstrapper,
+			DefaultPlan: s.opts.MeteringDefaultPlan,
+		}); err != nil {
+			logger.Error(err, "Setting up metering controller failed")
+			return
+		}
+
 		// Management: the workspaces of platform services (SystemWorkspace)
 		// and what every team workspace gets (WorkspaceSeed).
 		managementMgr, err := managementctrl.NewManager(bootstrapper.ManagementConfig(), scheme)
@@ -377,6 +412,16 @@ func (s *Server) Run(ctx context.Context) error {
 			Kubeconfig: kubeconfig.Options{ExternalURL: s.opts.ExternalURL, DevMode: s.opts.DevMode},
 		}); err != nil {
 			logger.Error(err, "Setting up management controllers failed")
+			return
+		}
+		// Metering for add-ons: the binding that lets every core add-on
+		// report usage. It rides the management manager, which watches the
+		// SystemWorkspace metering is installed as.
+		if err := meteringctrl.SetupAddonBindings(managementMgr, meteringctrl.AddonBindingOptions{
+			Metering: meteringClient,
+			Addons:   bootstrapper.CoreAddonConfigs(),
+		}); err != nil {
+			logger.Error(err, "Setting up metering add-on bindings failed")
 			return
 		}
 

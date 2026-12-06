@@ -586,6 +586,11 @@ func (in *PlatformHub) DeepCopyInto(out *PlatformHub) {
 		*out = new(int32)
 		**out = **in
 	}
+	if in.FreeOrgsPerUser != nil {
+		in, out := &in.FreeOrgsPerUser, &out.FreeOrgsPerUser
+		*out = new(int32)
+		**out = **in
+	}
 	if in.TrustedProxyCIDRs != nil {
 		in, out := &in.TrustedProxyCIDRs, &out.TrustedProxyCIDRs
 		*out = make([]string, len(*in))

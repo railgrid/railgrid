@@ -4,6 +4,7 @@ import { Building2, Settings } from 'lucide-vue-next'
 import AddonContract from '@/components/AddonContract.vue'
 import AppLayout from '@/components/AppLayout.vue'
 import DashboardAgentComposer from '@/components/DashboardAgentComposer.vue'
+import DashboardUsageTile from '@/components/DashboardUsageTile.vue'
 import WorkspaceControlHeader from '@/components/WorkspaceControlHeader.vue'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
 import { useTenantStore } from '@/stores/tenant'
@@ -41,6 +42,8 @@ const organizationName = computed(() => tenant.activeOrg?.displayName?.trim() ||
 
       <!-- The Agents composer, where the workspace has bound the agents add-on. -->
       <DashboardAgentComposer v-if="workspace && !isAddon" />
+      <!-- The organization's usage against its plan, where the platform meters it. -->
+      <DashboardUsageTile v-if="workspace && !isAddon" />
       <AddonContract v-if="workspace && tenant.orgUUID && isAddon" :orgUUID="tenant.orgUUID" :workspace="workspace" />
     </div>
   </AppLayout>

@@ -2412,12 +2412,19 @@ func schema_railgrid_apis_tenancy_v1alpha1_UserQuota(ref common.ReferenceCallbac
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "UserQuota is a platform admin's per-user override of the hub's organization cap. A nil field keeps the hub default; 0 is a real cap of zero.",
+				Description: "UserQuota is a platform admin's per-user override of the hub's organization caps. A nil field keeps the hub default; 0 is a real cap of zero.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"organizations": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Organizations caps how many non-personal Organizations this User may create (the hub's --default-orgs-per-user).",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"freeOrganizations": {
+						SchemaProps: spec.SchemaProps{
+							Description: "FreeOrganizations caps how many non-personal Organizations on the free plan this User may administer at once (the hub's --free-orgs-per-user). It applies only where metering is installed.",
 							Type:        []string{"integer"},
 							Format:      "int32",
 						},
@@ -2476,7 +2483,7 @@ func schema_railgrid_apis_tenancy_v1alpha1_UserSpec(ref common.ReferenceCallback
 					},
 					"quota": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Quota overrides the hub-wide cap on the Organizations this User may create. Unset defers to the hub flag. Settable only by a platform admin.",
+							Description: "Quota overrides the hub-wide caps on the Organizations this User may create and keep on the free plan. Unset defers to the hub flags. Settable only by a platform admin.",
 							Ref:         ref("github.com/railgrid/railgrid/apis/tenancy/v1alpha1.UserQuota"),
 						},
 					},

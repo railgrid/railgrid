@@ -281,6 +281,15 @@ spec:
                     maxItems: 64
                     type: array
                     x-kubernetes-list-type: atomic
+                  freeOrgsPerUser:
+                    description: |-
+                      FreeOrgsPerUser is how many shared organizations on the default
+                      metering plan one user may administer at once. It applies only once
+                      the metering platform service is installed. Unset, the hub's own
+                      default applies.
+                    format: int32
+                    minimum: 0
+                    type: integer
                   managementUsers:
                     description: |-
                       ManagementUsers are the platform managers: the only callers the
@@ -296,6 +305,13 @@ spec:
                     maxItems: 64
                     type: array
                     x-kubernetes-list-type: set
+                  meteringDefaultPlan:
+                    description: |-
+                      MeteringDefaultPlan names the metering Plan a new organization starts
+                      on, once the metering platform service is installed. Unset, the hub's
+                      own default applies.
+                    maxLength: 63
+                    type: string
                   portalFrameSources:
                     description: |-
                       PortalFrameSources are further sources the portal may show in a

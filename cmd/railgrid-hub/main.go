@@ -72,6 +72,9 @@ func main() {
 
 	cmd.Flags().Int32Var(&opts.DefaultOrgsPerUser, "default-orgs-per-user", opts.DefaultOrgsPerUser,
 		"How many organizations one user may create; personal organizations do not count, and a platform admin can override it per user in User.spec.quota. Must be positive.")
+	cmd.Flags().Int32Var(&opts.FreeOrgsPerUser, "free-orgs-per-user", opts.FreeOrgsPerUser,
+		"How many shared organizations on the default metering plan one user may administer at once; a platform admin can override it per user in User.spec.quota. It applies only once the metering platform service is installed.")
+	cmd.Flags().StringVar(&opts.MeteringDefaultPlan, "metering-default-plan", opts.MeteringDefaultPlan, "The metering Plan a new organization starts on, once the metering platform service is installed. The hub only creates an organization's Entitlement; its plan is changed in metering.")
 	cmd.Flags().StringVar(&opts.PortalDevURL, "portal-dev-url", "", "Proxy the portal (/services/portal) to this URL (e.g. http://localhost:3000 for the Vite dev server); takes precedence over the embedded portal build")
 	cmd.Flags().StringSliceVar(&opts.PortalFrameSources, "portal-frame-source", nil, "Additional CSP frame-src source expressions allowed by the portal, e.g. https://*.preview.example.com")
 
@@ -84,6 +87,9 @@ func main() {
 	cmd.Flags().StringVar(&opts.KCPBindAddress, "kcp-bind-address", opts.KCPBindAddress, "Bind address for embedded kcp API server (default: 127.0.0.1, use 0.0.0.0 for all interfaces)")
 	cmd.Flags().StringVar(&opts.KCPShardExternalURL, "kcp-shard-external-url", opts.KCPShardExternalURL, "URL embedded kcp writes to Shard.spec.externalURL for outside consumers to dial. Defaults to kcp's auto-detected address; override for kind-pod consumers (e.g. https://host.docker.internal:6443).")
 	cmd.Flags().StringVar(&opts.KCPShardVirtualWorkspaceURL, "kcp-shard-virtual-workspace-url", opts.KCPShardVirtualWorkspaceURL, "URL embedded kcp writes to Shard.spec.virtualWorkspaceURL, which feeds APIExportEndpointSlice / CachedResourceEndpointSlice endpoint URLs. Usually set to the same value as --kcp-shard-external-url for a single-shard dev setup.")
+	cmd.Flags().StringVar(&opts.KCPAdmissionConfigFile, "kcp-admission-config-file", "", "AdmissionConfiguration file for the embedded kcp shard (kcp's --admission-control-config-file); carries the apis.kcp.io/GlobalValidatingWebhook plugin section a platform service enforces limits through")
+	cmd.Flags().StringVar(&opts.KCPAuditPolicyFile, "kcp-audit-policy-file", "", "Audit policy file for the embedded kcp shard (kcp's --audit-policy-file); set together with --kcp-audit-webhook-config-file")
+	cmd.Flags().StringVar(&opts.KCPAuditWebhookConfigFile, "kcp-audit-webhook-config-file", "", "Audit webhook kubeconfig for the embedded kcp shard (kcp's --audit-webhook-config-file, batch mode); set together with --kcp-audit-policy-file")
 	cmd.Flags().StringVar(&opts.KCPBatteriesInclude, "kcp-batteries-include", opts.KCPBatteriesInclude, "Comma-separated list of kcp batteries to include")
 	cmd.Flags().StringVar(&opts.KCPTLSCertFile, "kcp-tls-cert-file", "", "TLS certificate file for embedded kcp API server")
 	cmd.Flags().StringVar(&opts.KCPAddonClientCertFile, "kcp-addon-client-cert-file", "", "Client certificate embedded kcp presents to an add-on's server when it forwards a request there. An add-on believes who kcp says the request is from only over a connection presenting it (the add-on's *_KCP_CLIENT_CA_FILE is this certificate's CA). Without it no add-on serves what kcp forwards")

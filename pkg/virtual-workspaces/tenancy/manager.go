@@ -89,6 +89,18 @@ type Manager struct {
 	// orgsPerUser is the hub-wide cap on the Organizations one User may
 	// create, before User.spec.quota overrides; nil means the binary default.
 	orgsPerUser *int32
+	// plans tells which metering Plan an Organization is on, freePlan names
+	// the free one and freeOrgsPerUser caps how many Organizations on it one
+	// User may administer, before User.spec.quota overrides. Without plans
+	// there is no free cap.
+	plans           Plans
+	freePlan        string
+	freeOrgsPerUser int32
+	// billing serves the organizations' billing subresources, and portalURL
+	// is where the payment provider sends the browser back; nil where the
+	// platform has no metering client.
+	billing   Billing
+	portalURL string
 	// orgCreate serializes an organization create's count-then-create per
 	// user on this replica, so two concurrent creates at cap-1 cannot both
 	// pass the quota. Across replicas the cap is soft.
@@ -117,6 +129,23 @@ func (m *Manager) newStorage(gr schema.GroupResource, singular string, newObj, n
 // WithOrgsPerUser installs the organizations-per-user cap.
 func (m *Manager) WithOrgsPerUser(n int32) *Manager {
 	m.orgsPerUser = &n
+	return m
+}
+
+// Plans tells which metering Plan an Organization is on.
+type Plans interface {
+	// Installed reports whether metering is installed. Without it nothing is
+	// limited per plan, and the free cap does not apply.
+	Installed(ctx context.Context) (bool, error)
+	// OrganizationPlan returns the Plan the organization is on, or "" when
+	// metering has not been told about the organization yet.
+	OrganizationPlan(ctx context.Context, org string) (string, error)
+}
+
+// WithFreeOrganizations installs the cap on the Organizations on freePlan one
+// User may administer at once, with plans saying which plan each is on.
+func (m *Manager) WithFreeOrganizations(perUser int32, freePlan string, plans Plans) *Manager {
+	m.freeOrgsPerUser, m.freePlan, m.plans = perUser, freePlan, plans
 	return m
 }
 

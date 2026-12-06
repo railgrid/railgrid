@@ -705,7 +705,7 @@ func TestOperatorObjects(t *testing.T) {
 	}
 
 	mappings := []any{}
-	for _, prefix := range []string{"/services/authentication", "/services/tenancy", "/services/extensions", "/services/management", "/services/mcp", "/services/portal", "/auth/apps"} {
+	for _, prefix := range []string{"/services/authentication", "/services/tenancy", "/services/extensions", "/services/management", "/services/mcp", "/services/portal", "/auth/apps", "/services/billing"} {
 		mappings = append(mappings, map[string]any{
 			"path":              prefix,
 			"backend":           "https://" + hubHost + ":9443",

@@ -14,13 +14,18 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package quota implements the organizations-per-user cap: how many
-// Organizations one User may create. It is library-only: the REST createOrg
-// handler resolves the cap (the hub flag, overridden per user by
-// User.spec.quota), supplies a Counter, and this package compares the two.
+// Package quota implements the organizations-per-user caps: how many
+// Organizations one User may create, and how many of the Organizations they
+// administer may be on the free plan at once. It is library-only: the tenancy
+// virtual workspace resolves the caps (the hub flags, overridden per user by
+// User.spec.quota), supplies a Counter for each, and this package compares
+// the two.
+//
+// Workspace counts are not a hub quota: they are the workspaces meter on the
+// organization's metering Account, enforced by metering at the kcp shard.
 //
 // Counting ignores personal Organizations (spec.personal=true): those are
-// auto-provisioned per User and must not burn the cap.
+// auto-provisioned per User and must not burn either cap.
 package quota
 
 import (
@@ -30,16 +35,40 @@ import (
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 )
 
-// DefaultOrgsPerUser is the hub-wide cap on the Organizations one User may
-// create when neither the --default-orgs-per-user flag nor User.spec.quota
-// says otherwise.
-const DefaultOrgsPerUser int32 = 10
+const (
+	// DefaultOrgsPerUser is the hub-wide cap on the Organizations one User
+	// may create when neither the --default-orgs-per-user flag nor
+	// User.spec.quota says otherwise.
+	DefaultOrgsPerUser int32 = 10
+	// DefaultFreeOrgsPerUser is the hub-wide cap on the Organizations on the
+	// free plan one User may administer at once when neither the
+	// --free-orgs-per-user flag nor User.spec.quota says otherwise. One: the
+	// personal organization is free on top of it, so a user gets one shared
+	// organization to try for free, and the next needs a plan on one of them.
+	DefaultFreeOrgsPerUser int32 = 1
+
+	// KindOrganizations is QuotaExceededError.Kind for the organizations cap.
+	KindOrganizations = "Organization"
+	// KindFreeOrganizations is QuotaExceededError.Kind for the free
+	// organizations cap.
+	KindFreeOrganizations = "FreeOrganization"
+)
 
 // OrgsForUser returns the cap that applies to user: User.spec.quota when set
 // (0 included), otherwise hubDefault.
 func OrgsForUser(hubDefault int32, user *tenancyv1alpha1.User) int32 {
 	if user != nil && user.Spec.Quota != nil && user.Spec.Quota.Organizations != nil {
 		return *user.Spec.Quota.Organizations
+	}
+	return hubDefault
+}
+
+// FreeOrgsForUser returns the free-plan cap that applies to user:
+// User.spec.quota.freeOrganizations when set (0 included), otherwise
+// hubDefault.
+func FreeOrgsForUser(hubDefault int32, user *tenancyv1alpha1.User) int32 {
+	if user != nil && user.Spec.Quota != nil && user.Spec.Quota.FreeOrganizations != nil {
+		return *user.Spec.Quota.FreeOrganizations
 	}
 	return hubDefault
 }
@@ -59,6 +88,8 @@ func (f CounterFunc) Count(ctx context.Context) (int32, error) { return f(ctx) }
 // carries structured fields so the REST handler can answer 409 with a
 // machine-readable hint.
 type QuotaExceededError struct {
+	// Kind is KindOrganizations or KindFreeOrganizations.
+	Kind  string
 	Owner string
 	Count int32
 	Cap   int32
@@ -66,7 +97,7 @@ type QuotaExceededError struct {
 
 // Error implements the error interface.
 func (e *QuotaExceededError) Error() string {
-	return fmt.Sprintf("quota exceeded: organizations for %q at %d/%d", e.Owner, e.Count, e.Cap)
+	return fmt.Sprintf("quota exceeded: %s for %q at %d/%d", e.Kind, e.Owner, e.Count, e.Cap)
 }
 
 // CheckOrgQuota verifies the User named owner has created fewer than cap
@@ -75,15 +106,26 @@ func (e *QuotaExceededError) Error() string {
 // error on count failure. A cap of 0 denies: an admin may legitimately forbid
 // a user from creating organizations.
 func CheckOrgQuota(ctx context.Context, owner string, cap int32, counter Counter) error {
+	return check(ctx, KindOrganizations, owner, cap, counter)
+}
+
+// CheckFreeOrgQuota verifies the User named owner administers fewer than cap
+// non-personal Organizations on the free plan, counter supplying that count.
+// Same contract as CheckOrgQuota.
+func CheckFreeOrgQuota(ctx context.Context, owner string, cap int32, counter Counter) error {
+	return check(ctx, KindFreeOrganizations, owner, cap, counter)
+}
+
+func check(ctx context.Context, kind, owner string, cap int32, counter Counter) error {
 	if counter == nil {
 		return fmt.Errorf("quota: counter is required")
 	}
 	count, err := counter.Count(ctx)
 	if err != nil {
-		return fmt.Errorf("quota: counting organizations: %w", err)
+		return fmt.Errorf("quota: counting %ss: %w", kind, err)
 	}
 	if count >= cap {
-		return &QuotaExceededError{Owner: owner, Count: count, Cap: cap}
+		return &QuotaExceededError{Kind: kind, Owner: owner, Count: count, Cap: cap}
 	}
 	return nil
 }

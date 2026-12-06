@@ -3,9 +3,10 @@ import { containModalTab } from '@/portalkit/modal-focus'
 
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { Loader2 } from 'lucide-vue-next'
+import { ArrowRight, Loader2 } from 'lucide-vue-next'
 import { authFetch } from '@/auth/session'
-import { createWorkspaceRequest, statusMessage, workspaceRow, workspacesURL } from '@/lib/tenancyApi'
+import { billingSettingsLocation } from '@/lib/billing-flow'
+import { createWorkspaceRequest, planLimitMeter, statusMessage, workspaceRow, workspacesURL } from '@/lib/tenancyApi'
 import { useAuthStore } from '@/stores/auth'
 import { isWorkspaceUsable, useTenantStore, type WorkspaceRow } from '@/stores/tenant'
 
@@ -18,11 +19,15 @@ const router = useRouter()
 const openingPath = router.currentRoute.value.fullPath
 const orgID = tenant.orgUUID
 const orgName = tenant.activeOrg?.displayName || 'this organization'
+const orgAdmin = tenant.activeOrg?.role === 'admin'
 const dialogRef = ref<HTMLDialogElement | null>(null)
 const name = ref(props.initialName || '')
 const busy = ref(false)
 const created = ref<WorkspaceRow | null>(null)
 const error = ref('')
+// The organization's plan allows no more workspaces: the hub's sentence says
+// so, and an admin is offered the plans.
+const planLimitReached = ref(false)
 const timedOut = ref(false)
 const id = useId()
 const canCreate = computed(() => tenant.orgUUID === orgID && !!tenant.activeOrg &&
@@ -99,13 +104,16 @@ async function submit() {
   const revision = generation
   busy.value = true
   error.value = ''
+  planLimitReached.value = false
   try {
     // This dialog owns creation errors and loading state. Refreshing the
     // shared list here would suspend the workspace the user is still in.
     const response = await authFetch(workspacesURL(orgID), createWorkspaceRequest(name.value.trim()))
     if (!response.ok) {
       const message = await statusMessage(response)
+      const limit = await planLimitMeter(response)
       if (!current(revision)) return
+      planLimitReached.value = limit === 'workspaces'
       throw new Error(message || `Unable to create the workspace (HTTP ${response.status}). Try again.`)
     }
     const result = workspaceRow(await response.json(), orgID)
@@ -125,6 +133,12 @@ async function submit() {
     error.value = e instanceof Error ? e.message : 'Unable to create the workspace. Try again.'
     busy.value = false
   }
+}
+
+// Leaving for the billing panel changes the route, which closes the dialog.
+function reviewPlans() {
+  if (!orgID) return
+  void router.push(billingSettingsLocation(orgID, 'workspaces'))
 }
 
 watch([() => tenant.orgUUID, () => router.currentRoute.value.fullPath, () => auth.token], () => {
@@ -168,6 +182,13 @@ onBeforeUnmount(() => {
           :aria-describedby="error ? `${id}-error` : undefined"
         />
         <p v-if="error" :id="`${id}-error`" role="alert" class="mt-4 text-sm text-danger">{{ error }}</p>
+        <div v-if="planLimitReached" class="mt-3">
+          <button v-if="orgAdmin" type="button" class="k-btn k-btn--ghost" @click="reviewPlans">
+            Review plans
+            <ArrowRight class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
+          </button>
+          <p v-else class="text-xs text-text-secondary">An organization admin can move {{ orgName }} to a larger plan.</p>
+        </div>
         <div v-if="busy || created" role="status" aria-live="polite" class="mt-4 text-sm text-text-secondary">
           <p v-if="!error" class="flex items-center gap-2">
             <Loader2 v-if="busy" class="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />

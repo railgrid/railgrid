@@ -280,37 +280,130 @@ func (m *Manager) awaitCreatedOrganization(ctx context.Context, name, user strin
 	return servedOrganization(ready, tenancyv1alpha1.MembershipRoleAdmin), nil
 }
 
-// checkOrganizationQuota applies the organizations cap for user. The count
-// excludes personal Organizations (one per user, made by the platform).
+// checkOrganizationQuota applies both organization caps for user: how many
+// they may create, and, where metering is installed, how many of those they
+// administer may be on the free plan.
 func (m *Manager) checkOrganizationQuota(ctx context.Context, user string) error {
-	limit := m.OrgsPerUser()
+	limit, freeLimit := m.OrgsPerUser(), m.freeOrgsPerUser
 	if u, err := m.client.Users().Get(ctx, user, metav1.GetOptions{}); err == nil {
-		limit = quota.OrgsForUser(limit, u)
+		limit, freeLimit = quota.OrgsForUser(limit, u), quota.FreeOrgsForUser(freeLimit, u)
 	} else if !apierrors.IsNotFound(err) {
 		return fmt.Errorf("resolving organization quota for %q: %w", user, err)
 	}
-	return quota.CheckOrgQuota(ctx, user, limit, quota.CounterFunc(func(ctx context.Context) (int32, error) {
-		list, err := m.client.Organizations().List(ctx, metav1.ListOptions{
-			LabelSelector: tenancyv1alpha1.OrganizationCreatorLabel + "=" + user,
-		})
-		if err != nil {
-			return 0, err
-		}
+	// Read before the index, see countFreeOrganizations.
+	created, err := m.client.Organizations().List(ctx, metav1.ListOptions{
+		LabelSelector: tenancyv1alpha1.OrganizationCreatorLabel + "=" + user,
+	})
+	if err != nil {
+		return fmt.Errorf("quota: counting organizations: %w", err)
+	}
+	if err := quota.CheckOrgQuota(ctx, user, limit, quota.CounterFunc(func(context.Context) (int32, error) {
 		var n int32
-		for i := range list.Items {
-			if !list.Items[i].Spec.Personal {
+		for i := range created.Items {
+			if !created.Items[i].Spec.Personal {
 				n++
 			}
 		}
 		return n, nil
+	})); err != nil {
+		return err
+	}
+	if m.plans == nil {
+		return nil
+	}
+	// A failure to reach metering denies the create: an organization made
+	// while the count is unknown would get a free allowance nobody checked.
+	installed, err := m.plans.Installed(ctx)
+	if err != nil {
+		return fmt.Errorf("quota: looking for metering: %w", err)
+	}
+	if !installed {
+		// No metering, no allowances to multiply.
+		return nil
+	}
+	return quota.CheckFreeOrgQuota(ctx, user, freeLimit, quota.CounterFunc(func(ctx context.Context) (int32, error) {
+		return m.countFreeOrganizations(ctx, user, created.Items)
 	}))
 }
 
-func quotaMessage(exceeded *quota.QuotaExceededError) string {
-	if exceeded.Cap == 0 {
-		return "your account does not allow creating organizations; ask a platform admin to raise your limit"
+// countFreeOrganizations is the number of non-personal Organizations on the
+// free plan in which user holds the organization admin role, read from their
+// membership index. The free allowance follows who runs an organization today
+// rather than who created it: handing an organization over frees the slot,
+// and a creator who left is not charged for it.
+//
+// created, the organizations user created, must have been listed before this
+// reads the index. The bootstrap controller writes the creator's admin row
+// and then marks the organization IndexSynced; read in that order, an
+// organization that finishes bootstrapping between the two reads is in the
+// index, and one that finishes later is still unsynced in the list, so it is
+// counted either way.
+func (m *Manager) countFreeOrganizations(ctx context.Context, user string, created []tenancyv1alpha1.Organization) (int32, error) {
+	var rows []tenancyv1alpha1.MembershipIndexEntry
+	if idx, err := m.client.UserMembershipIndices().Get(ctx, user, metav1.GetOptions{}); err == nil {
+		rows = idx.Spec.Entries
+	} else if !apierrors.IsNotFound(err) {
+		return 0, err
 	}
-	return fmt.Sprintf("you already have %d of %d organizations; delete one, or ask a platform admin to raise your limit", exceeded.Count, exceeded.Cap)
+	seen := map[string]bool{}
+	var n int32
+	count := func(org *tenancyv1alpha1.Organization) error {
+		seen[org.Name] = true
+		if org.Spec.Personal {
+			return nil
+		}
+		plan, err := m.plans.OrganizationPlan(ctx, org.Name)
+		if err != nil {
+			return err
+		}
+		// One metering has not been told about yet starts on the free plan.
+		if plan == "" || plan == m.freePlan {
+			n++
+		}
+		return nil
+	}
+	for _, e := range rows {
+		if e.WorkspaceUUID != "" || e.Role != tenancyv1alpha1.MembershipRoleAdmin || seen[e.OrgUUID] {
+			continue
+		}
+		org, err := m.client.Organizations().Get(ctx, e.OrgUUID, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if err := count(org); err != nil {
+			return 0, err
+		}
+	}
+	// An organization the user just created is theirs to administer before
+	// their index says so: it counts from the moment it exists, or two
+	// creates in a row would both see an index without the first. Once
+	// IndexSynced the index is the authority.
+	for i := range created {
+		o := &created[i]
+		if seen[o.Name] || apimeta.IsStatusConditionTrue(o.Status.Conditions, tenancyv1alpha1.OrganizationConditionIndexSynced) {
+			continue
+		}
+		if err := count(o); err != nil {
+			return 0, err
+		}
+	}
+	return n, nil
+}
+
+func quotaMessage(exceeded *quota.QuotaExceededError) string {
+	switch {
+	case exceeded.Kind == quota.KindFreeOrganizations && exceeded.Cap == 0:
+		return "your account does not allow organizations on the free plan; ask a platform admin to raise your limit"
+	case exceeded.Kind == quota.KindFreeOrganizations:
+		return fmt.Sprintf("you already run %d of %d organizations on the free plan; upgrade or delete one of them, or ask a platform admin to raise your limit", exceeded.Count, exceeded.Cap)
+	case exceeded.Cap == 0:
+		return "your account does not allow creating organizations; ask a platform admin to raise your limit"
+	default:
+		return fmt.Sprintf("you already have %d of %d organizations; delete one, or ask a platform admin to raise your limit", exceeded.Count, exceeded.Cap)
+	}
 }
 
 func (m *Manager) updateOrganization(ctx context.Context, req *resource.Request, name string, modify func(runtime.Object) (runtime.Object, error)) (runtime.Object, error) {

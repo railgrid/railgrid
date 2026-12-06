@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261206-e438e6554.systemworkspaces.management.railgrid.ai
+  name: v261206-6e1380a58.systemworkspaces.management.railgrid.ai
 spec:
   group: management.railgrid.ai
   names:

@@ -98,6 +98,19 @@ type Options struct {
 	// organizations do not count. Must be positive.
 	DefaultOrgsPerUser int32
 
+	// FreeOrgsPerUser is how many shared Organizations on MeteringDefaultPlan
+	// one User may administer at once: a user gets this many to try for
+	// free, and another needs a plan on one of them.
+	// User.spec.quota.freeOrganizations overrides it per user. It applies
+	// only once the metering platform service is installed.
+	FreeOrgsPerUser int32
+
+	// MeteringDefaultPlan is the metering Plan a new Organization starts on
+	// (the Entitlement the hub creates for it names this Plan). It matters
+	// only once the metering platform service is installed; the hub never
+	// changes an Organization's plan afterwards.
+	MeteringDefaultPlan string
+
 	// PortalDevURL, when set, proxies the portal virtual workspace to this
 	// URL (typically a Vite dev server, e.g. http://localhost:3000). Takes precedence over the
 	// embedded portal dist (if built with -tags portal_embed).
@@ -132,6 +145,20 @@ type Options struct {
 	// publish. For a single-shard embedded setup it wants the same value as
 	// KCPShardExternalURL.
 	KCPShardVirtualWorkspaceURL string
+	// KCPAdmissionConfigFile is an apiserver AdmissionConfiguration for the
+	// embedded kcp shard (kcp's --admission-control-config-file). Its use is
+	// the apis.kcp.io/GlobalValidatingWebhook plugin section: a
+	// ValidatingWebhookConfiguration the shard fires in every logical
+	// cluster, which is how a platform service enforces limits (metering)
+	// without an object in any workspace. An external kcp takes the same
+	// flag on its shards.
+	KCPAdmissionConfigFile string
+	// KCPAuditPolicyFile and KCPAuditWebhookConfigFile are kcp's
+	// --audit-policy-file and --audit-webhook-config-file for the embedded
+	// shard: the audit backend, in batch mode, that feeds metering's
+	// request-cost meter. Both or neither.
+	KCPAuditPolicyFile        string
+	KCPAuditWebhookConfigFile string
 	// KCPAdminKubeconfigSecret names a Secret, [<namespace>/]<name>, of the
 	// cluster the hub runs in as a pod. On every start the hub writes
 	// embedded kcp's admin kubeconfig to its "kubeconfig" key, for whatever
@@ -162,6 +189,8 @@ func NewOptions() *Options {
 		KCPBindAddress:      "127.0.0.1",
 		KCPBatteriesInclude: "admin,user",
 
-		DefaultOrgsPerUser: quota.DefaultOrgsPerUser,
+		DefaultOrgsPerUser:  quota.DefaultOrgsPerUser,
+		FreeOrgsPerUser:     quota.DefaultFreeOrgsPerUser,
+		MeteringDefaultPlan: "free",
 	}
 }

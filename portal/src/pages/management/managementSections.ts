@@ -46,6 +46,6 @@ export const managementSections: ManagementSection[] = [
     path: 'metering',
     title: 'Metering',
     icon: 'metering',
-    description: 'This page will show accounts, usage and limits.',
+    description: 'This page holds every organization\'s plan, its usage against the plan\'s limits, and the overrides a manager gives it.',
   },
 ]

@@ -99,6 +99,14 @@ export function membershipsURL(orgUUID: string, workspaceUUID?: string, user?: s
   return named(collection('memberships', cluster), user)
 }
 
+// The organizations subresources that serve billing. They answer in JSON, not
+// with a Kubernetes object: billing reads the plan, limits and usage; checkout
+// and billingportal answer {url}, the address of a page the payment provider
+// hosts.
+export function organizationBillingURL(orgUUID: string, subresource: 'billing' | 'checkout' | 'billingportal' = 'billing'): string {
+  return `${organizationsURL(orgUUID)}/${subresource}`
+}
+
 export function selfURL(): string {
   return named(collection('users'), 'me')
 }
@@ -130,6 +138,16 @@ export function createWorkspaceRequest(displayName: string): RequestInit {
 // user is a User name, an email or an RBAC identity; the hub resolves it.
 export function addMemberRequest(user: string, role: Role): RequestInit {
   return createRequest('Membership', { user, role })
+}
+
+// checkoutRequest names the plan to subscribe to and the price the caller was
+// shown for it; the hub refuses the checkout if that price has changed since.
+export function checkoutRequest(plan: string, priceID?: string): RequestInit {
+  return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ plan, priceID }) }
+}
+
+export function billingPortalRequest(): RequestInit {
+  return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }
 }
 
 // patchSpecRequest changes only the given spec fields.
@@ -222,5 +240,28 @@ export async function statusMessage(resp: Response): Promise<string> {
     return status?.message ?? ''
   } catch {
     return ''
+  }
+}
+
+// planLimitMeter names the meter of the plan limit a refused create ran into
+// (409 QuotaExceeded with the meter as the details' kind, e.g. "workspaces"),
+// or '' for any other failure. It reads a copy of the response.
+export async function planLimitMeter(resp: Response): Promise<string> {
+  if (resp.status !== 409) return ''
+  try {
+    const status = (await resp.clone().json()) as { reason?: string; details?: { kind?: string } | null } | null
+    return status?.reason === 'QuotaExceeded' ? status.details?.kind ?? '' : ''
+  } catch {
+    return ''
+  }
+}
+
+// PlanLimitError is a refused create with the meter whose limit was reached.
+export class PlanLimitError extends Error {
+  readonly meter: string
+  constructor(message: string, meter: string) {
+    super(message)
+    this.name = 'PlanLimitError'
+    this.meter = meter
   }
 }

@@ -128,6 +128,9 @@ func run(ctx context.Context, config *rest.Config, opts Options) error {
 	if err := Setup(mgr, opts); err != nil {
 		return err
 	}
+	if err := setupUsage(mgr, config); err != nil {
+		return fmt.Errorf("usage: %w", err)
+	}
 	if opts.Gateway != nil {
 		// The next leader opens its own.
 		defer opts.Gateway.CloseAll()

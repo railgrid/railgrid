@@ -123,5 +123,8 @@ func run(ctx context.Context, config *rest.Config, conns *tunnel.ConnManager, re
 			return fmt.Errorf("%s lifecycle controller: %w", kind.Kind, err)
 		}
 	}
+	if err := setupUsage(mgr, config); err != nil {
+		return fmt.Errorf("usage: %w", err)
+	}
 	return mgr.Start(ctx)
 }

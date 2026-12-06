@@ -151,6 +151,9 @@ func run(ctx context.Context, backends *backend.Registry, cfg instance.Config, r
 	}).SetupWithManager(c.LocalManager()); err != nil {
 		return fmt.Errorf("template controller: %w", err)
 	}
+	if err := setupUsage(c.Manager(), cfg.ProviderConfig); err != nil {
+		return fmt.Errorf("usage: %w", err)
+	}
 	return c.Start(ctx)
 }
 

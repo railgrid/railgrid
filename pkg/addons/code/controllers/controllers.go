@@ -109,6 +109,9 @@ func run(ctx context.Context, config *rest.Config, backends *backend.Registry, s
 			return fmt.Errorf("%s controller: %w", name, err)
 		}
 	}
+	if err := setupUsage(mgr, config); err != nil {
+		return fmt.Errorf("usage: %w", err)
+	}
 	// Orphan reclamation (file backend only) runs for the leadership term.
 	stores.RunSweepers(ctx)
 	return mgr.Start(ctx)

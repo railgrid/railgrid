@@ -977,6 +977,15 @@ html.light .k-menu {
 }
 .k-copy-value__text { min-width: 0; overflow-wrap: anywhere; user-select: text; }
 .k-copy-value__text--select-all { user-select: all; }
+/* In a table cell the value stays on one line and truncates at the cell's cap.
+ * Left to wrap anywhere, its minimum width is one character, and the primary
+ * column's width: 100% squeezes the column down to exactly that. */
+.k-table__cell-value .k-copy-value__line { white-space: nowrap; }
+.k-table__cell-value .k-copy-value__text {
+  overflow: hidden;
+  overflow-wrap: normal;
+  text-overflow: ellipsis;
+}
 .k-copy-value__copied { color: var(--color-success); }
 .k-copy-value__status:not(.k-copy-value__status--error) {
   position: absolute;

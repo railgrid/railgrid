@@ -52,8 +52,9 @@ function setup() {
     },
     beginWorkspaceTransition: () => 1, endWorkspaceTransition() {},
   })
-  const api = runInNewContext(`${code}\n({ submit, checkReady, close, name, busy, created, error, timedOut, canCreate })`, {
+  const api = runInNewContext(`${code}\n({ submit, checkReady, close, name, busy, created, error, timedOut, canCreate, planLimitReached, reviewPlans })`, {
     ...tenancyApi,
+    billingSettingsLocation: (org, meter) => ({ path: `/${org}/settings/organizations`, query: { panel: 'billing', review: '1', meter } }),
     authFetch: async (url, options = {}) => {
       // Scope is the URL alone: the operating workspace is deliberately still
       // "old" during preparation, and no tenant header may select another.
@@ -80,7 +81,7 @@ function setup() {
       return new Response(JSON.stringify(state.readError || workspaceObject(row)), { status: state.readStatus || (state.status === 'ready' ? 200 : 503) })
     },
     computed, ref, Error, useAuthStore: () => auth, useId: () => 'dialog', useTenantStore: () => tenant,
-    useRouter: () => ({ currentRoute: route, async push(to) { navigations.push(to); tenant.workspaceUUID = to.params.workspaceID } }),
+    useRouter: () => ({ currentRoute: route, async push(to) { navigations.push(to); if (to.params) tenant.workspaceUUID = to.params.workspaceID } }),
     defineEmits: () => () => { state.closed++ }, defineProps: () => ({}),
     isWorkspaceUsable: row => !!row?.clusterName,
     watch: (_source, callback) => { orgChange = callback },
@@ -236,4 +237,29 @@ test('closing during creation keeps the returned workspace in the picker without
   assert.equal(tenant.workspacesByOrg['org-a'][0].uuid, 'new')
   assert.equal(tenant.workspaceUUID, 'old')
   assert.equal(navigations.length, 0)
+})
+
+test('a create refused by the plan shows the hub\'s sentence and leads to the plans; other refusals do not', async () => {
+  const { api, state, navigations } = setup()
+  state.createStatus = 409
+  state.creation = () => ({
+    kind: 'Status', status: 'Failure', code: 409, reason: 'QuotaExceeded', details: { kind: 'workspaces' },
+    message: 'this organization has reached the workspaces limit of its plan (3); delete one, or move the organization to a larger plan',
+  })
+  await api.submit()
+  assert.match(api.error.value, /reached the workspaces limit of its plan \(3\)/)
+  assert.equal(api.planLimitReached.value, true)
+  assert.equal(api.busy.value, false)
+  api.reviewPlans()
+  assert.deepEqual(navigations[0], { path: '/org-a/settings/organizations', query: { panel: 'billing', review: '1', meter: 'workspaces' } })
+
+  state.creation = () => ({ kind: 'Status', status: 'Failure', code: 409, reason: 'AlreadyExists', message: 'a workspace of that name exists' })
+  await api.submit()
+  assert.equal(api.error.value, 'a workspace of that name exists')
+  assert.equal(api.planLimitReached.value, false, 'a retry that fails differently withdraws the offer')
+})
+
+test('only an organization admin is offered the plans', () => {
+  assert.match(source, /<button v-if="orgAdmin"[^>]*@click="reviewPlans">/)
+  assert.match(source, /<p v-else[^>]*>An organization admin can move/)
 })

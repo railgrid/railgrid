@@ -54,16 +54,16 @@ type UserSpec struct {
 	DefaultCluster string         `json:"defaultCluster,omitempty"`
 	OIDCProviders  []OIDCProvider `json:"oidcProviders,omitempty"`
 
-	// Quota overrides the hub-wide cap on the Organizations this User may
-	// create. Unset defers to the hub flag. Settable only by a platform
-	// admin.
+	// Quota overrides the hub-wide caps on the Organizations this User may
+	// create and keep on the free plan. Unset defers to the hub flags.
+	// Settable only by a platform admin.
 	//
 	// +optional
 	Quota *UserQuota `json:"quota,omitempty"`
 }
 
 // UserQuota is a platform admin's per-user override of the hub's
-// organization cap. A nil field keeps the hub default; 0 is a real cap of
+// organization caps. A nil field keeps the hub default; 0 is a real cap of
 // zero.
 type UserQuota struct {
 	// Organizations caps how many non-personal Organizations this User may
@@ -72,6 +72,13 @@ type UserQuota struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	Organizations *int32 `json:"organizations,omitempty"`
+	// FreeOrganizations caps how many non-personal Organizations on the
+	// free plan this User may administer at once (the hub's
+	// --free-orgs-per-user). It applies only where metering is installed.
+	//
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	FreeOrganizations *int32 `json:"freeOrganizations,omitempty"`
 }
 
 // OIDCProvider stores OIDC provider information for a user. A User has one

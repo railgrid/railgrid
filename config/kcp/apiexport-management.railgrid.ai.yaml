@@ -6,7 +6,7 @@ spec:
   resources:
   - group: management.railgrid.ai
     name: systemworkspaces
-    schema: v261206-e438e6554.systemworkspaces.management.railgrid.ai
+    schema: v261206-6e1380a58.systemworkspaces.management.railgrid.ai
     storage:
       crd: {}
   - group: management.railgrid.ai

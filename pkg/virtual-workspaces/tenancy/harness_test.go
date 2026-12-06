@@ -57,6 +57,8 @@ type fakeOps struct {
 	// deleteOrgErr fails that delete.
 	deletedOrgs  []string
 	deleteOrgErr error
+	// ensureWorkspaceErr fails the creation of a workspace.
+	ensureWorkspaceErr error
 	// tokens are the workspaces' Tokens, by org/workspace then name.
 	tokens map[string]map[string]kcp.WorkspaceToken
 }
@@ -119,6 +121,9 @@ func (f *fakeOps) ListOrgMembershipRoles(_ context.Context, org string) (map[str
 func (f *fakeOps) EnsureChildWorkspace(_ context.Context, org, ws string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.ensureWorkspaceErr != nil {
+		return f.ensureWorkspaceErr
+	}
 	if f.workspaces[org] == nil {
 		f.workspaces[org] = map[string]*kcp.ChildWorkspace{}
 	}
@@ -289,6 +294,20 @@ func newEnv(t *testing.T) *env {
 	})
 	ops := newFakeOps()
 	return &env{t: t, mgr: NewManager(client.TenantsV1alpha1(), ops), client: client, ops: ops}
+}
+
+// fakePlans is metering as the organization cap sees it: installed or not,
+// and the plan of each organization it knows.
+type fakePlans struct {
+	installed bool
+	err       error
+	plans     map[string]string
+}
+
+func (f *fakePlans) Installed(context.Context) (bool, error) { return f.installed, f.err }
+
+func (f *fakePlans) OrganizationPlan(_ context.Context, org string) (string, error) {
+	return f.plans[org], f.err
 }
 
 func identityOf(userName string) string { return "railgrid:" + userName + "@example.com" }

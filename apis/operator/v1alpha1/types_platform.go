@@ -544,6 +544,23 @@ type PlatformHub struct {
 	// +kubebuilder:validation:Minimum=1
 	DefaultOrgsPerUser *int32 `json:"defaultOrgsPerUser,omitempty"`
 
+	// FreeOrgsPerUser is how many shared organizations on the default
+	// metering plan one user may administer at once. It applies only once
+	// the metering platform service is installed. Unset, the hub's own
+	// default applies.
+	//
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	FreeOrgsPerUser *int32 `json:"freeOrgsPerUser,omitempty"`
+
+	// MeteringDefaultPlan names the metering Plan a new organization starts
+	// on, once the metering platform service is installed. Unset, the hub's
+	// own default applies.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	MeteringDefaultPlan string `json:"meteringDefaultPlan,omitempty"`
+
 	// TrustedProxyCIDRs are the address ranges of the reverse proxies
 	// requests reach the hub through; only their X-Forwarded-For is
 	// believed. Never include ranges clients connect from.

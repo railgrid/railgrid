@@ -17,12 +17,16 @@ limitations under the License.
 package tenancy
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
@@ -291,5 +295,33 @@ func TestAddonWorkspaceIsServedNotManaged(t *testing.T) {
 	wantCode(t, remove(as("alice", "o1"), ws, "addon-1"), http.StatusBadRequest)
 	if _, err := e.ops.GetChildWorkspace(t.Context(), "o1", "addon-1"); err != nil {
 		t.Fatalf("the add-on workspace after the refused delete: %v", err)
+	}
+}
+
+// A workspace metering refuses is answered as the plan's limit, not as kcp's
+// admission sentence.
+func TestCreateWorkspacePlanLimit(t *testing.T) {
+	e := newEnv(t)
+	e.user("alice")
+	e.org("o1")
+	e.join("alice", "o1", "", admin)
+	in := &tenancyv1alpha1.Workspace{Spec: tenancyv1alpha1.WorkspaceSpec{DisplayName: "Team"}}
+
+	e.ops.ensureWorkspaceErr = fmt.Errorf("ensuring Workspace x in org o1: %w", errors.New(
+		`admission webhook "enforce.metering.railgrid.ai" denied the request: metering: workspaces limit exceeded for account o1 (limit 3)`))
+	_, err := e.mgr.workspaces().Create(as("alice", "o1"), in, nil, nil)
+	wantCode(t, err, http.StatusConflict)
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) || status.Status().Reason != "QuotaExceeded" ||
+		status.Status().Details == nil || status.Status().Details.Kind != "workspaces" ||
+		!strings.Contains(err.Error(), "(3)") || strings.Contains(err.Error(), "admission webhook") {
+		t.Errorf("got %v", err)
+	}
+
+	// Any other failure is passed on as it is.
+	e.ops.ensureWorkspaceErr = errors.New("kcp is away")
+	_, err = e.mgr.workspaces().Create(as("alice", "o1"), in, nil, nil)
+	if err == nil || apierrors.ReasonForError(err) == "QuotaExceeded" {
+		t.Errorf("got %v", err)
 	}
 }

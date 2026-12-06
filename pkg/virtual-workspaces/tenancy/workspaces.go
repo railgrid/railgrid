@@ -18,6 +18,8 @@ package tenancy
 
 import (
 	"context"
+	"encoding/json"
+	"time"
 
 	"github.com/google/uuid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -25,6 +27,8 @@ import (
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/klog/v2"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/hub/kcp"
@@ -230,6 +234,9 @@ func (m *Manager) createWorkspace(ctx context.Context, req *resource.Request, ob
 
 	name := uuid.NewString()
 	if err := m.ProvisionWorkspace(ctx, org, req.User, name, in.Spec.DisplayName); err != nil {
+		if limited := planLimitReached(err); limited != nil {
+			return nil, limited
+		}
 		return nil, err
 	}
 	ws, ok, err := m.servedWorkspace(ctx, org, name, tenancyv1alpha1.MembershipRoleAdmin)
@@ -250,6 +257,7 @@ func (m *Manager) ProvisionWorkspace(ctx context.Context, org *tenancyv1alpha1.O
 	if err := m.bootstrapper.EnsureChildWorkspace(ctx, org.Name, name); err != nil {
 		return err
 	}
+	m.noteWorkspacesChanged(ctx, org.Name)
 	if err := m.bootstrapper.SetWorkspaceDisplayName(ctx, org.Name, name, displayName); err != nil {
 		return err
 	}
@@ -340,6 +348,25 @@ func (m *Manager) RemoveWorkspace(ctx context.Context, orgName, name string) err
 			return err
 		}
 	}
-	_, err = m.bootstrapper.DeleteChildWorkspace(ctx, orgName, name)
-	return err
+	if _, err := m.bootstrapper.DeleteChildWorkspace(ctx, orgName, name); err != nil {
+		return err
+	}
+	m.noteWorkspacesChanged(ctx, orgName)
+	return nil
+}
+
+// noteWorkspacesChanged stamps the Organization with the time one of its
+// workspaces was created or deleted (WorkspacesChangedAnnotation). Nothing
+// the caller did depends on it: what follows the Organization's workspaces
+// also re-reads them on its own, so a failure is logged and left.
+func (m *Manager) noteWorkspacesChanged(ctx context.Context, orgName string) {
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]string{
+		tenancyv1alpha1.WorkspacesChangedAnnotation: time.Now().UTC().Format(time.RFC3339Nano),
+	}}})
+	if err != nil {
+		return
+	}
+	if _, err := m.client.Organizations().Patch(ctx, orgName, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		klog.FromContext(ctx).Error(err, "Recording a workspace change on the organization failed", "organization", orgName)
+	}
 }

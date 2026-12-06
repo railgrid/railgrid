@@ -126,9 +126,23 @@ func addonServerRules() []rbacv1.PolicyRule {
 	}
 }
 
+// addonUsageRules is what lets a core add-on report usage to metering: the
+// UsageRecords it writes into its own workspace (pkg/addons/sdk/usage). The
+// kind is served there once metering is installed and the hub has bound its
+// export (pkg/hub/controllers/metering); until then the rule names nothing.
+//
+// Only a core add-on gets it. A UsageRecord states usage for whatever
+// workspace its writer names, and that counts against the limits of the
+// organization that workspace belongs to.
+func addonUsageRules() []rbacv1.PolicyRule {
+	return []rbacv1.PolicyRule{
+		{APIGroups: []string{"metering.contrib.kcp.io"}, Resources: []string{"usagerecords"}, Verbs: []string{"get", "list", "watch", "create", "update", "patch", "delete"}},
+	}
+}
+
 // coreAddonRules is the tenant-admin role of a core add-on's workspace.
 func coreAddonRules() []rbacv1.PolicyRule {
-	return append(append(tenantAdminRules(), addonAuthorRules()...), addonServerRules()...)
+	return append(append(append(tenantAdminRules(), addonAuthorRules()...), addonServerRules()...), addonUsageRules()...)
 }
 
 // workspaceAdminRules is the tenant-admin role of the workspace wsUUID of

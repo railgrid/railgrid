@@ -24,6 +24,7 @@ limitations under the License.
 // Scope is part of the path, the way kcp names a cluster:
 //
 //	/services/tenancy/apis/tenants.railgrid.ai/v1alpha1/organizations
+//	/services/tenancy/apis/tenants.railgrid.ai/v1alpha1/organizations/<org>/billing
 //	/services/tenancy/apis/tenants.railgrid.ai/v1alpha1/users
 //	/services/tenancy/clusters/<org>/apis/tenants.railgrid.ai/v1alpha1/workspaces
 //	/services/tenancy/clusters/<org>/apis/tenants.railgrid.ai/v1alpha1/memberships
@@ -66,12 +67,15 @@ const (
 // API server. Only callers kcp has authenticated reach it.
 func NamedVirtualWorkspace(mgr *Manager) rootapiserver.NamedVirtualWorkspace {
 	resources := map[string]rest.Storage{
-		organizationsResource.Resource:                            mgr.organizations(),
-		workspacesResource.Resource:                               mgr.workspaces(),
-		workspacesResource.Resource + "/" + KubeconfigSubresource: &workspaceKubeconfig{mgr: mgr},
-		membershipsResource.Resource:                              mgr.memberships(),
-		usersResource.Resource:                                    mgr.users(),
-		tokensResource.Resource:                                   mgr.tokens(),
+		organizationsResource.Resource:                                  mgr.organizations(),
+		organizationsResource.Resource + "/" + BillingSubresource:       &organizationBilling{mgr: mgr, subresource: BillingSubresource},
+		organizationsResource.Resource + "/" + CheckoutSubresource:      &organizationBilling{mgr: mgr, subresource: CheckoutSubresource},
+		organizationsResource.Resource + "/" + BillingPortalSubresource: &organizationBilling{mgr: mgr, subresource: BillingPortalSubresource},
+		workspacesResource.Resource:                                     mgr.workspaces(),
+		workspacesResource.Resource + "/" + KubeconfigSubresource:       &workspaceKubeconfig{mgr: mgr},
+		membershipsResource.Resource:                                    mgr.memberships(),
+		usersResource.Resource:                                          mgr.users(),
+		tokensResource.Resource:                                         mgr.tokens(),
 	}
 	return rootapiserver.NamedVirtualWorkspace{
 		Name:     Name,

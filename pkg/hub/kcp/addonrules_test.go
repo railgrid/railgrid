@@ -59,3 +59,14 @@ func TestOnlyACoreAddonNamesAnEndpoint(t *testing.T) {
 		}
 	}
 }
+
+// A UsageRecord counts against the limits of the workspace it names, so only
+// a core add-on's role may write one.
+func TestOnlyACoreAddonReportsUsage(t *testing.T) {
+	if writes(append(tenantAdminRules(), addonAuthorRules()...), "usagerecords") {
+		t.Error("the authors of an organization's add-on may write usagerecords")
+	}
+	if !writes(coreAddonRules(), "usagerecords") {
+		t.Error("a core add-on may not write usagerecords")
+	}
+}

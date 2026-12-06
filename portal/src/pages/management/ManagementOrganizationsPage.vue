@@ -29,7 +29,7 @@ const searchKeys = ['displayName', 'uuid', 'kind', 'readiness', 'workspaceCreati
 const columns = [
   { key: 'expand', label: '', ariaLabel: 'Workspaces' },
   { key: 'displayName', label: 'Organization', primary: true, sortable: true },
-  { key: 'uuid', label: 'UUID', fullValue: (row: Record<string, unknown>) => String(row.uuid) },
+  { key: 'uuid', label: 'UUID', maxWidth: '40ch', fullValue: (row: Record<string, unknown>) => String(row.uuid) },
   { key: 'kind', label: 'Type', sortable: true },
   { key: 'workspaceCreationLabel', label: 'Workspace creation', sortable: true },
   { key: 'readiness', label: 'Status', sortable: true },

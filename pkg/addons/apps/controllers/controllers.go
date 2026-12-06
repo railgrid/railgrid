@@ -148,5 +148,8 @@ func run(ctx context.Context, config *rest.Config, ready *vwhealth.Readiness, op
 			return fmt.Errorf("%s controller: %w", name, err)
 		}
 	}
+	if err := setupUsage(mgr, config); err != nil {
+		return fmt.Errorf("usage: %w", err)
+	}
 	return mgr.Start(ctx)
 }

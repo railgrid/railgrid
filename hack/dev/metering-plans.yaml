@@ -1,0 +1,204 @@
+# The development Plans and MeteringConfigs hack/dev/metering.sh init applies
+# in metering's workspace. On a cluster a platform manager writes these
+# (Management, Services, Objects in the workspace).
+#
+# Meters: request_cost_rpm is the request rate the audit sink computes per
+# account, workspaces is counted from membership, and the rest are Level
+# meters the add-ons report ("how many exist now"). enforce: Hard denies the
+# write at admission, which needs a MeteringConfig for the kind, below.
+#
+# free is the default plan: every Organization starts on it. team is the
+# self-serve paid plan; give it a spec.subscription.priceID (a Stripe Price)
+# to sell it with METERING_STRIPE_API_KEY set.
+---
+apiVersion: metering.contrib.kcp.io/v1alpha1
+kind: Plan
+metadata:
+  name: free
+spec:
+  displayName: Free
+  limits:
+  - meter: request_cost_rpm
+    shape: Level
+    enforce: Hard
+    max: "600"
+  - meter: workspaces
+    shape: Level
+    enforce: Hard
+    max: "3"
+  - meter: agents
+    shape: Level
+    enforce: Hard
+    max: "5"
+  - meter: edges
+    shape: Level
+    enforce: Hard
+    max: "5"
+  - meter: projects
+    shape: Level
+    enforce: Hard
+    max: "5"
+  - meter: repositories
+    shape: Level
+    enforce: Hard
+    max: "10"
+  - meter: instances
+    shape: Level
+    enforce: Hard
+    max: "5"
+---
+apiVersion: metering.contrib.kcp.io/v1alpha1
+kind: Plan
+metadata:
+  name: team
+spec:
+  displayName: Team
+  limits:
+  - meter: request_cost_rpm
+    shape: Level
+    enforce: Hard
+    max: "6000"
+  - meter: workspaces
+    shape: Level
+    enforce: Hard
+    max: "25"
+  - meter: agents
+    shape: Level
+    enforce: Hard
+    max: "25"
+  - meter: edges
+    shape: Level
+    enforce: Hard
+    max: "25"
+  - meter: projects
+    shape: Level
+    enforce: Hard
+    max: "25"
+  - meter: repositories
+    shape: Level
+    enforce: Hard
+    max: "50"
+  - meter: instances
+    shape: Level
+    enforce: Hard
+    max: "25"
+---
+apiVersion: metering.contrib.kcp.io/v1alpha1
+kind: MeteringConfig
+metadata:
+  name: workspaces
+spec:
+  target:
+    group: tenancy.kcp.io
+    resource: workspaces
+  meters:
+  - name: workspaces
+    type: Gauge
+    quantity: "1"
+  account:
+    resolve: Membership
+---
+apiVersion: metering.contrib.kcp.io/v1alpha1
+kind: MeteringConfig
+metadata:
+  name: edges-kubernetesclusters
+spec:
+  target:
+    group: edges.railgrid.ai
+    resource: kubernetesclusters
+  meters:
+  - name: edges
+    type: Gauge
+    quantity: "1"
+  account:
+    resolve: Membership
+---
+apiVersion: metering.contrib.kcp.io/v1alpha1
+kind: MeteringConfig
+metadata:
+  name: edges-linuxservers
+spec:
+  target:
+    group: edges.railgrid.ai
+    resource: linuxservers
+  meters:
+  - name: edges
+    type: Gauge
+    quantity: "1"
+  account:
+    resolve: Membership
+---
+apiVersion: metering.contrib.kcp.io/v1alpha1
+kind: MeteringConfig
+metadata:
+  name: edges-macosservers
+spec:
+  target:
+    group: edges.railgrid.ai
+    resource: macosservers
+  meters:
+  - name: edges
+    type: Gauge
+    quantity: "1"
+  account:
+    resolve: Membership
+---
+apiVersion: metering.contrib.kcp.io/v1alpha1
+kind: MeteringConfig
+metadata:
+  name: repositories
+spec:
+  target:
+    group: code.railgrid.ai
+    resource: repositories
+  meters:
+  - name: repositories
+    type: Gauge
+    quantity: "1"
+  account:
+    resolve: Membership
+---
+apiVersion: metering.contrib.kcp.io/v1alpha1
+kind: MeteringConfig
+metadata:
+  name: instances
+spec:
+  target:
+    group: infrastructure.railgrid.ai
+    resource: instances
+  meters:
+  - name: instances
+    type: Gauge
+    quantity: "1"
+  account:
+    resolve: Membership
+---
+apiVersion: metering.contrib.kcp.io/v1alpha1
+kind: MeteringConfig
+metadata:
+  name: agents
+spec:
+  target:
+    group: agents.ai.railgrid.ai
+    resource: agents
+  meters:
+  - name: agents
+    type: Gauge
+    quantity: "1"
+  account:
+    resolve: Membership
+---
+apiVersion: metering.contrib.kcp.io/v1alpha1
+kind: MeteringConfig
+metadata:
+  name: projects
+spec:
+  target:
+    group: apps.ai.railgrid.ai
+    resource: projects
+  meters:
+  - name: projects
+    type: Gauge
+    quantity: "1"
+  account:
+    resolve: Membership

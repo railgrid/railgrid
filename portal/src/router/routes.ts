@@ -9,6 +9,7 @@ const managementPages: Record<string, () => Promise<unknown>> = {
   seeds: () => import('@/pages/management/ManagementSeedsPage.vue'),
   organizations: () => import('@/pages/management/ManagementOrganizationsPage.vue'),
   users: () => import('@/pages/management/ManagementUsersPage.vue'),
+  metering: () => import('@/pages/management/ManagementMeteringPage.vue'),
 }
 
 export const routes = [

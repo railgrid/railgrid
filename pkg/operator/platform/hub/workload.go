@@ -189,6 +189,12 @@ func args(p *operatorv1alpha1.Platform, in inputs) []string {
 	if hub.DefaultOrgsPerUser != nil {
 		args = append(args, "--default-orgs-per-user="+strconv.Itoa(int(*hub.DefaultOrgsPerUser)))
 	}
+	if hub.FreeOrgsPerUser != nil {
+		args = append(args, "--free-orgs-per-user="+strconv.Itoa(int(*hub.FreeOrgsPerUser)))
+	}
+	if hub.MeteringDefaultPlan != "" {
+		args = append(args, "--metering-default-plan="+hub.MeteringDefaultPlan)
+	}
 	if len(hub.TrustedProxyCIDRs) > 0 {
 		args = append(args, "--trusted-proxy-cidrs="+strings.Join(hub.TrustedProxyCIDRs, ","))
 	}

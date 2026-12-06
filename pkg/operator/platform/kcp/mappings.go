@@ -21,7 +21,8 @@ import (
 )
 
 // hubPathPrefixes are the paths kcp forwards to the hub: one per virtual
-// workspace the hub serves. They repeat virtualWorkspacePrefixes of package
+// workspace the hub serves, the app sign-in routes and the payment
+// provider's webhook. They repeat virtualWorkspacePrefixes of package
 // hub, which cannot be imported here: it links kcp's server and its etcd
 // into whatever imports it, and the packages that declare the PathPrefix
 // constants link the API server library. A test keeps the two lists equal.
@@ -33,6 +34,7 @@ var hubPathPrefixes = []string{
 	"/services/mcp",
 	"/services/portal",
 	"/auth/apps",
+	"/services/billing",
 }
 
 // pathMapping is one entry of kcp's proxy mapping file: the front proxy's

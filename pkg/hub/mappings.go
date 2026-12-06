@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/railgrid/railgrid/pkg/hub/metering"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/extensions"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/management"
@@ -33,9 +34,10 @@ import (
 )
 
 // virtualWorkspacePrefixes are the paths kcp must forward to the hub: one per
-// virtual workspace it serves, and the app sign-in routes the access gate
-// finds on the hub's origin (authentication.WithRootAppPaths).
-var virtualWorkspacePrefixes = []string{authentication.PathPrefix, tenancy.PathPrefix, extensions.PathPrefix, management.PathPrefix, mcp.PathPrefix, portal.PathPrefix, authentication.RootAppPathPrefix}
+// virtual workspace it serves, the app sign-in routes the access gate finds
+// on the hub's origin (authentication.WithRootAppPaths), and the payment
+// provider's webhook (metering.WithWebhook).
+var virtualWorkspacePrefixes = []string{authentication.PathPrefix, tenancy.PathPrefix, extensions.PathPrefix, management.PathPrefix, mcp.PathPrefix, portal.PathPrefix, authentication.RootAppPathPrefix, metering.WebhookPathPrefix}
 
 // pathMapping is one entry of kcp's proxy mapping file (the front-proxy's
 // --mapping-file and standalone kcp's --miniproxy-mapping-file).

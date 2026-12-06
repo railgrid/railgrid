@@ -8,6 +8,8 @@
 #   tilt up -- --switchboard=DIR  Switchboard from the checkout at DIR
 #                               (default: the one found, see "Platform services";
 #                               --switchboard=off for none)
+#   tilt up -- --metering=DIR    contrib-metering from the checkout at DIR
+#                               (default: the one found; --metering=off for none)
 #
 # kcp is the entry point. Open
 # https://console.127.0.0.1.sslip.io:6443/services/portal/ and sign in as
@@ -17,6 +19,7 @@ config.define_bool('external-kcp')
 config.define_string_list('addons')
 config.define_bool('no-kro')
 config.define_string('switchboard')
+config.define_string('metering')
 cfg = config.parse()
 external_kcp = cfg.get('external-kcp', False)
 no_kro = cfg.get('no-kro', False)
@@ -56,6 +59,40 @@ local_resource(
 )
 
 hub_deps = ['dex']
+
+# Metering (see "Platform services") configures kcp itself, so what it needs
+# is written before the hub starts embedded kcp. It runs when its checkout is
+# found: --metering=DIR, else METERING_DIR, else a directory
+# `contrib-metering` beside this checkout or beside the checkout this worktree
+# is kept in; --metering=off for none. A standalone kcp (--external-kcp) is
+# not given the configuration: metering then counts and enforces nothing.
+def metering_dir():
+    asked = cfg.get('metering', '')
+    if asked == 'off':
+        return ''
+    candidates = [asked, os.getenv('METERING_DIR', '')]
+    directory = config.main_dir
+    for _ in range(5):
+        directory = os.path.dirname(directory)
+        candidates.append(os.path.join(directory, 'contrib-metering'))
+    for candidate in candidates:
+        if candidate and os.path.exists(os.path.join(candidate, 'cmd', 'metering', 'main.go')):
+            return os.path.abspath(candidate)
+    if asked:
+        fail('no contrib-metering checkout at %s' % asked)
+    return ''
+
+metering = metering_dir()
+if metering:
+    local_resource(
+        'metering-config',
+        cmd = 'make metering-dev-config',
+        deps = ['hack/dev/metering.sh'],
+        allow_parallel = True,
+        labels = ['services'],
+    )
+    hub_deps.append('metering-config')
+
 if external_kcp:
     local_resource(
         'kcp',
@@ -225,8 +262,9 @@ for name in addons:
 # this worktree is kept in. `switchboard-init` creates the workspace, runs
 # Switchboard's own installer in it and writes the seed; `switchboard` is the
 # program, on localhost:8096. Its upstream is a stand-in that answers every
-# chat with one line unless SWITCHBOARD_UPSTREAM_KEY (an OpenRouter key) is in
-# the environment Tilt was started in.
+# chat with one line unless SWITCHBOARD_UPSTREAM_KEY (an OpenRouter key, or
+# another upstream's with SWITCHBOARD_UPSTREAM_URL and _MODEL) is in .env or
+# in the environment Tilt was started in.
 def switchboard_dir():
     asked = cfg.get('switchboard', '')
     if asked == 'off':
@@ -250,7 +288,7 @@ if switchboard:
     local_resource(
         'switchboard-init',
         cmd = 'make switchboard-dev-init SWITCHBOARD_DIR=' + switchboard,
-        deps = ['hack/dev/switchboard.sh'],
+        deps = ['hack/dev/switchboard.sh', '.env'],
         resource_deps = ['hub'],
         allow_parallel = True,
         labels = ['services'],
@@ -258,9 +296,32 @@ if switchboard:
     local_resource(
         'switchboard',
         serve_cmd = 'make run-switchboard SWITCHBOARD_DIR=' + switchboard,
-        deps = [os.path.join(switchboard, d) for d in ['cmd', 'internal', 'pkg', 'apis', 'config']] + ['hack/dev/switchboard.sh', 'hack/dev/switchboard-standin.py'],
+        deps = [os.path.join(switchboard, d) for d in ['cmd', 'internal', 'pkg', 'apis', 'config']] + ['hack/dev/switchboard.sh', 'hack/dev/switchboard-standin.py', '.env'],
         resource_deps = ['switchboard-init'],
         readiness_probe = ready('http://localhost:8097/readyz'),
+        allow_parallel = True,
+        labels = ['services'],
+    )
+
+# Metering: `metering-config` ran before the hub (above). `metering-init`
+# creates the workspace, runs contrib-metering's own init in it and applies
+# the development plans; `metering` is its controller (localhost:8104, also
+# the operator portal), enforcement webhook and audit sink.
+if metering:
+    local_resource(
+        'metering-init',
+        cmd = 'make metering-dev-init METERING_DIR=' + metering,
+        deps = ['hack/dev/metering.sh', 'hack/dev/metering-plans.yaml', '.env'],
+        resource_deps = ['hub'],
+        allow_parallel = True,
+        labels = ['services'],
+    )
+    local_resource(
+        'metering',
+        serve_cmd = 'make run-metering METERING_DIR=' + metering,
+        deps = [os.path.join(metering, d) for d in ['cmd', 'internal', 'pkg', 'sdk', 'config']] + ['hack/dev/metering.sh', '.env'],
+        resource_deps = ['metering-init'],
+        readiness_probe = ready('http://localhost:8104/readyz'),
         allow_parallel = True,
         labels = ['services'],
     )

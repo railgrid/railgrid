@@ -29,6 +29,7 @@ import { useRoute, useRouter } from 'vue-router'
 import AppLayout from '@/components/AppLayout.vue'
 import MemberList from '@/components/MemberList.vue'
 import AddMemberDialog from '@/components/AddMemberDialog.vue'
+import OrgBillingCard from '@/components/OrgBillingCard.vue'
 import WorkspaceControlHeader from '@/components/WorkspaceControlHeader.vue'
 import WorkspaceDeletionProgress from '@/components/WorkspaceDeletionProgress.vue'
 import { useTenantStore, type MemberRow, type WorkspaceRow } from '@/stores/tenant'
@@ -108,6 +109,41 @@ function isCurrentCreationFeedback(generation: number): boolean {
 const organizationTargetUUID = computed(() => activeOrg.value?.uuid ?? null)
 
 const canManageOrg = computed(() => activeOrg.value?.role === 'admin')
+
+// ===== Plan & billing panel ================================================
+// The organization section has a second panel when the platform meters
+// usage. Whether it does is the hub's answer for this organization; until it
+// says so, and whenever it cannot, the section shows no trace of billing.
+const billingInstalled = ref(false)
+let billingProbe = 0
+watch([activeSection, organizationTargetUUID], async ([section, org]) => {
+  const probe = ++billingProbe
+  billingInstalled.value = false
+  if (section !== 'organizations' || !org) return
+  let installed = false
+  try {
+    installed = (await tenant.fetchOrgBilling(org, AbortSignal.timeout(10_000))).installed
+  } catch {
+    installed = false
+  }
+  if (probe === billingProbe && !pageDisposed) billingInstalled.value = installed
+}, { immediate: true })
+
+// The payment provider's pages return with ?panel=billing&billing=<outcome>.
+const organizationPanel = computed<'general' | 'billing'>(() =>
+  billingInstalled.value && (route.query.panel === 'billing' || typeof route.query.billing === 'string') ? 'billing' : 'general')
+const organizationPanelTabs = [{ id: 'general', label: 'General' }, { id: 'billing', label: 'Plan & billing' }]
+
+function navigateOrganizationPanel(panel: string): void {
+  const query = { ...route.query }
+  delete query.review
+  delete query.meter
+  delete query.billing
+  delete query.billingPlan
+  if (panel === 'billing') query.panel = 'billing'
+  else delete query.panel
+  void router.replace({ query })
+}
 const canDeleteOrg = computed(() => canManageOrg.value && !activeOrg.value?.personal)
 
 // A settings mutation failure is contextual to the route and selected
@@ -1984,6 +2020,21 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
       <!-- Organization settings are scoped to the active organization. -->
       <template v-else-if="activeSection === 'organizations'">
         <div class="space-y-5">
+          <Tabs
+            v-if="billingInstalled"
+            variant="secondary"
+            :tabs="organizationPanelTabs"
+            :active="organizationPanel"
+            aria-label="Organization settings sections"
+            @select="navigateOrganizationPanel"
+          />
+          <OrgBillingCard
+            v-if="organizationPanel === 'billing' && activeOrg.uuid === tenant.orgUUID"
+            :org-name="activeOrg.displayName"
+            :org-uuid="activeOrg.uuid"
+            :can-manage="canManageOrg"
+          />
+          <div v-show="organizationPanel === 'general'" class="space-y-5">
           <section class="rounded-xl border border-border-subtle bg-surface-raised/60 p-5" aria-labelledby="organization-settings-title">
             <div class="mb-4 flex items-start justify-between gap-3">
               <div class="min-w-0">
@@ -2323,6 +2374,7 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
                 </p>
               </div>
           </section>
+          </div>
         </div>
       </template>
 

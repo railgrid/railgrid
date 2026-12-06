@@ -31,7 +31,9 @@
 # The upstream is OpenRouter when SWITCHBOARD_UPSTREAM_KEY is set
 # (SWITCHBOARD_UPSTREAM_URL and SWITCHBOARD_UPSTREAM_MODEL choose another),
 # and otherwise a stand-in on this machine that answers every chat with one
-# line, so the stack works with no key and no network.
+# line, so the stack works with no key and no network. The three are read
+# from the environment, and from .env at the repository root (gitignored) for
+# whichever of them the environment does not set.
 
 set -o errexit -o nounset -o pipefail
 
@@ -46,6 +48,16 @@ HEALTH_PORT="${SWITCHBOARD_HEALTH_PORT:-8097}"
 METRICS_PORT="${SWITCHBOARD_METRICS_PORT:-8098}"
 STANDIN_PORT="${SWITCHBOARD_STANDIN_PORT:-8099}"
 PUBLIC_URL="http://localhost:$PORT"
+
+# SWITCHBOARD_* settings from .env, where the environment has none.
+ENV_FILE="${SWITCHBOARD_ENV_FILE:-.env}"
+if [[ -f "$ENV_FILE" ]]; then
+  while IFS='=' read -r name value; do
+    [[ "$name" =~ ^SWITCHBOARD_[A-Z_]+$ && -z "${!name:-}" ]] || continue
+    value="${value%\"}"; value="${value#\"}"
+    export "$name=$value"
+  done < "$ENV_FILE"
+fi
 
 UPSTREAM_KEY="${SWITCHBOARD_UPSTREAM_KEY:-}"
 STANDIN=false

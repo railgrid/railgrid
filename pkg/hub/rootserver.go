@@ -49,6 +49,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	"github.com/railgrid/railgrid/pkg/hub/metering"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/mcp"
@@ -118,7 +119,10 @@ func (s *Server) runRootAPIServer(ctx context.Context, kcpConfig *rest.Config, v
 	// access reviews it itself; the chain's authentication filter would have
 	// removed it. The app sign-in routes the access gate finds on the hub's
 	// origin are the authentication virtual workspace's.
-	server.GenericAPIServer.Handler.FullHandlerChain = authentication.WithRootAppPaths(mcp.WithBearer(authentication.WithBearer(server.GenericAPIServer.Handler.FullHandlerChain)))
+	// The payment provider's webhook is relayed to metering, which verifies
+	// the provider's signature: there is no caller for kcp to authenticate.
+	server.GenericAPIServer.Handler.FullHandlerChain = metering.WithWebhook(s.billing,
+		authentication.WithRootAppPaths(mcp.WithBearer(authentication.WithBearer(server.GenericAPIServer.Handler.FullHandlerChain))))
 	return server.GenericAPIServer.PrepareRun().RunWithContext(ctx)
 }
 

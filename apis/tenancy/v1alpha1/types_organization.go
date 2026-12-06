@@ -95,6 +95,14 @@ const (
 	// spec.user name an email address that has no account yet: the account
 	// is created and the person joins on first sign-in.
 	InviteAnnotation = "tenants.railgrid.ai/invite"
+
+	// WorkspacesChangedAnnotation records when the hub last created or
+	// deleted a workspace of the Organization. Whichever replica served the
+	// request writes it; what follows an Organization's workspaces (metering,
+	// which counts them) watches Organizations and so learns of the change
+	// at once, on the replica that leads. The value is the time of the
+	// change, so that every change is an update.
+	WorkspacesChangedAnnotation = "tenants.railgrid.ai/workspaces-changed-at"
 )
 
 // +genclient

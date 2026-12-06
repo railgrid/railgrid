@@ -848,12 +848,14 @@ func TestHubSpecBecomesFlags(t *testing.T) {
 	p := newPlatform(operatorKCP())
 	p.Spec.Images = map[string]string{"hub": "registry.example.com/hub:test"}
 	p.Spec.Hub = &operatorv1alpha1.PlatformHub{
-		Replicas:           ptr.To[int32](3),
-		Resources:          corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")}},
-		ExtraArgs:          []string{"--management-users=admin@example.com", "-v=4"},
-		DefaultOrgsPerUser: ptr.To[int32](7),
-		TrustedProxyCIDRs:  []string{"10.0.0.0/8", "192.168.0.0/16"},
-		DisableTokenLogin:  true,
+		Replicas:            ptr.To[int32](3),
+		Resources:           corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")}},
+		ExtraArgs:           []string{"--management-users=admin@example.com", "-v=4"},
+		DefaultOrgsPerUser:  ptr.To[int32](7),
+		FreeOrgsPerUser:     ptr.To[int32](0),
+		MeteringDefaultPlan: "starter",
+		TrustedProxyCIDRs:   []string{"10.0.0.0/8", "192.168.0.0/16"},
+		DisableTokenLogin:   true,
 	}
 	h := newHarness(t, adminSecret("a kubeconfig"))
 
@@ -871,6 +873,8 @@ func TestHubSpecBecomesFlags(t *testing.T) {
 	}
 	assertArgs(t, container.Args,
 		"--default-orgs-per-user=7",
+		"--free-orgs-per-user=0",
+		"--metering-default-plan=starter",
 		"--trusted-proxy-cidrs=10.0.0.0/8,192.168.0.0/16",
 		"--disable-token-login",
 	)
@@ -902,7 +906,7 @@ func TestWithoutHubSpecTheHubsDefaultsApply(t *testing.T) {
 	if got := ptr.Deref(d.Spec.Replicas, 0); got != 1 {
 		t.Errorf("replicas = %d, want 1", got)
 	}
-	assertNoArg(t, hubArgs(t, d.Spec.Template), "--default-orgs-per-user", "--trusted-proxy-cidrs", "--disable-token-login",
+	assertNoArg(t, hubArgs(t, d.Spec.Template), "--default-orgs-per-user", "--free-orgs-per-user", "--metering-default-plan", "--trusted-proxy-cidrs", "--disable-token-login",
 		"--management-users", "--portal-frame-source", "--idp-link-verified-email-issuers")
 	if d.Spec.Template.Spec.Containers[0].Image != "ghcr.io/railgrid/railgrid-hub:v2.0.0" {
 		t.Errorf("image = %q", d.Spec.Template.Spec.Containers[0].Image)

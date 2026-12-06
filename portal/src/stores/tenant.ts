@@ -28,14 +28,19 @@ import { ref, computed, watch } from 'vue'
 import { authFetch } from '@/auth/session'
 import {
   addMemberRequest,
+  billingPortalRequest,
+  checkoutRequest,
   createOrganizationRequest,
   createWorkspaceRequest,
   listRows,
   memberRow,
   membershipsURL,
+  organizationBillingURL,
   organizationRow,
   organizationsURL,
   patchSpecRequest,
+  planLimitMeter,
+  PlanLimitError,
   statusMessage,
   workspaceRow,
   workspacesURL,
@@ -51,6 +56,60 @@ interface PersistedTenant {
   // separate from the first-login "nothing has been selected yet" state so a
   // reload never silently picks a workspace the user did not choose.
   workspaceMode?: 'workspace' | 'organization'
+}
+
+// Billing, as the organizations/<org>/billing subresource projects it: the
+// organization's plan and what it buys, usage against it, the subscription
+// behind it, and the plans on offer. installed is false without metering;
+// enabled is false when the deployment sells nothing (no checkout, no
+// customer portal).
+export interface OrgBillingLimit {
+  meter: string
+  shape?: string
+  enforce: string
+  max?: string
+}
+export interface OrgBillingPrice {
+  id: string
+  /** Decimal amount in major currency units, preserving the provider's precision. */
+  amount: string
+  currency: string
+  interval: 'day' | 'week' | 'month' | 'year'
+  intervalCount: number
+  taxBehavior?: 'inclusive' | 'exclusive' | 'unspecified'
+}
+export interface OrgBillingPlan {
+  name: string
+  displayName?: string
+  sellable: boolean
+  current: boolean
+  limits: OrgBillingLimit[]
+  /** Authoritative recurring price supplied by the billing provider. */
+  price?: OrgBillingPrice
+}
+export interface OrgBillingSubscription {
+  entitledPlan?: string
+  status?: string
+  currentPeriodEnd?: string
+  cancelAtPeriodEnd: boolean
+  syncedAt?: string
+}
+export interface OrgBilling {
+  installed: boolean
+  enabled: boolean
+  livemode: boolean
+  defaultPlan?: string
+  plan?: string
+  planDisplayName?: string
+  limits: OrgBillingLimit[]
+  /** Entitlement overrides; they persist across plan changes. */
+  overrides: OrgBillingLimit[]
+  usage: Record<string, string>
+  window?: { start: string; end: string }
+  overSoftLimit: boolean
+  overHardLimit: boolean
+  subscription?: OrgBillingSubscription
+  plans: OrgBillingPlan[]
 }
 
 export interface OrgRow {
@@ -798,13 +857,16 @@ export const useTenantStore = defineStore('tenant', () => {
     const resp = await authFetch(workspacesURL(targetOrgUUID), createWorkspaceRequest(displayName))
     if (!resp.ok) {
       const message = await hubMessage(resp, 'Unable to create workspace', 'Try again.')
+      const limit = await planLimitMeter(resp)
       // The POST may resolve after the caller switched organizations. Do not
       // publish an old target's failure through the shared store error, where
       // the newly active organization would render it as its own problem.
       if (isCurrentWorkspaceCreate(targetOrgUUID, creationSequence, selectionRevisionAtStart)) {
         error.value = message
       }
-      if (options.throwOnError) throw new Error(message)
+      // A create refused by the organization's plan names the meter, so the
+      // caller can offer the way to a larger plan.
+      if (options.throwOnError) throw limit ? new PlanLimitError(message, limit) : new Error(message)
       return null
     }
     const created = workspaceRow(await resp.json(), targetOrgUUID)
@@ -933,6 +995,33 @@ export const useTenantStore = defineStore('tenant', () => {
     const message = await statusMessage(resp)
     if (!message && recovery) return `${fallback} (HTTP ${resp.status}). ${recovery}`
     return message || `${fallback}: ${resp.status}`
+  }
+
+  // fetchOrgBilling reads the organization's plan, limits and usage. Any
+  // member may; without metering the hub answers installed: false.
+  async function fetchOrgBilling(targetOrgUUID: string, signal?: AbortSignal): Promise<OrgBilling> {
+    const resp = await authFetch(organizationBillingURL(targetOrgUUID), { signal })
+    if (!resp.ok) throw new Error(await hubMessage(resp, 'failed to load billing'))
+    return (await resp.json()) as OrgBilling
+  }
+
+  // startOrgCheckout and openOrgBillingPortal return the address of a page
+  // the payment provider hosts; the caller sends the browser there. Only an
+  // organization admin may ask.
+  async function hostedBillingPage(url: string, init: RequestInit, fallback: string): Promise<string> {
+    const resp = await authFetch(url, init)
+    if (!resp.ok) throw new Error(await hubMessage(resp, fallback))
+    const session = (await resp.json()) as { url?: string } | null
+    if (!session?.url) throw new Error(`${fallback}: the hub answered without an address`)
+    return session.url
+  }
+
+  function startOrgCheckout(targetOrgUUID: string, plan: string, priceID?: string): Promise<string> {
+    return hostedBillingPage(organizationBillingURL(targetOrgUUID, 'checkout'), checkoutRequest(plan, priceID), 'failed to start checkout')
+  }
+
+  function openOrgBillingPortal(targetOrgUUID: string): Promise<string> {
+    return hostedBillingPage(organizationBillingURL(targetOrgUUID, 'billingportal'), billingPortalRequest(), 'failed to open the billing portal')
   }
 
   // Deleting an organization is final. The hub hides an organization while its
@@ -1319,6 +1408,10 @@ export const useTenantStore = defineStore('tenant', () => {
     createOrg,
     patchOrgDisplayName,
     deleteOrg,
+    // actions: billing
+    fetchOrgBilling,
+    startOrgCheckout,
+    openOrgBillingPortal,
     // actions: workspace
     createWorkspace,
     patchWorkspaceDisplayName,

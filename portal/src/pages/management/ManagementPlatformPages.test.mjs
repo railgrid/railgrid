@@ -1,4 +1,4 @@
-// Renders the Services and Seeds pages with their real scripts, templates,
+// Renders the Services, Seeds and Metering pages with their real scripts, templates,
 // store and portalkit table, against a stubbed hub.
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
@@ -34,6 +34,7 @@ test.after(() => vite.close())
 const load = async path => (await vite.ssrLoadModule(path)).default
 const ServicesPage = await load('/src/pages/management/ManagementServicesPage.vue')
 const SeedsPage = await load('/src/pages/management/ManagementSeedsPage.vue')
+const MeteringPage = await load('/src/pages/management/ManagementMeteringPage.vue')
 const { useManagementResourcesStore } = await vite.ssrLoadModule('/src/stores/managementResources.ts')
 
 const BASE = '/services/management/apis/management.railgrid.ai/v1alpha1'
@@ -179,4 +180,130 @@ test('seeds: opened from a service, a new seed starts bound to it', async () => 
   assert.match(html, /New WorkspaceSeed/)
   assert.match(html, /path: root:railgrid:system:services:switchboard/)
   assert.match(html, /Create seed/)
+})
+
+// ===== metering =====
+
+const METERING = '/services/management/services/metering/proxy/apis/metering.contrib.kcp.io/v1alpha1'
+const meteringService = {
+  metadata: { name: 'metering' },
+  status: { workspacePath: 'root:railgrid:system:services:metering', conditions: [{ type: 'Ready', status: 'True' }] },
+}
+const hard = (meter, max) => ({ meter, shape: 'Level', enforce: 'Hard', max })
+const metering = {
+  [`${METERING}/accounts`]: () => list([
+    { metadata: { name: 'org-acme' }, spec: { displayName: 'Acme' }, status: { memberCount: 2 } },
+    { metadata: { name: 'org-new' }, spec: { displayName: 'Newcomer' } },
+  ]),
+  [`${METERING}/plans`]: () => list([
+    { metadata: { name: 'free' }, spec: { displayName: 'Free', limits: [hard('workspaces', '3')] } },
+    { metadata: { name: 'team' }, spec: { displayName: 'Team', limits: [hard('workspaces', '25')], subscription: { priceID: 'price_1' } } },
+  ]),
+  [`${METERING}/entitlements`]: () => list([{
+    metadata: { name: 'org-acme', generation: 1 },
+    spec: { account: 'org-acme', plan: 'free', overrides: [hard('agents', '50')] },
+    status: {
+      observedGeneration: 1,
+      effectiveLimits: [hard('workspaces', '3'), hard('agents', '50')],
+      usage: { workspaces: '3', agents: '1' },
+      conditions: [{ type: 'OverHardLimit', status: 'True' }],
+    },
+  }]),
+}
+
+test('metering: without the platform service the page says it is not installed and reads nothing from it', async () => {
+  const { pinia, store } = signIn()
+  const calls = hub({ [SERVICES]: () => list(services) })
+  await store.loadServices()
+  const html = await render(MeteringPage, pinia)
+  assert.match(html, /<h2 id="management-metering-title"[^>]*>Metering<\/h2>/)
+  assert.match(html, /Metering is not installed/)
+  assert.match(html, /href="\/management\/services\?q=metering"/)
+  assert.equal(count(html), '')
+  assert.deepEqual(calls, [`GET ${SERVICES}`], 'no request reaches a workspace that does not exist')
+})
+
+test('metering: a service the hub is still provisioning is not read yet', async () => {
+  const { pinia, store } = signIn()
+  hub({ [SERVICES]: () => list([{ metadata: { name: 'metering' } }]) })
+  await store.loadServices()
+  const html = await render(MeteringPage, pinia)
+  assert.match(html, /Provisioning/)
+  assert.match(html, /provisioning metering&#39;s workspace/)
+  assert.doesNotMatch(html, /Search organizations/)
+})
+
+test('metering: every organization shows its plan, its usage against the limits in force and its state', async () => {
+  const { pinia, store } = signIn()
+  const calls = hub({ [SERVICES]: () => list([meteringService]), ...metering })
+  await store.loadServices()
+  await store.loadMetering()
+  assert.deepEqual(calls.slice(1).sort(), [`GET ${METERING}/accounts`, `GET ${METERING}/entitlements`, `GET ${METERING}/plans`])
+  const html = await render(MeteringPage, pinia)
+  assert.equal(count(html), '2 organizations')
+  assert.match(html, /Installed/)
+  assert.match(html, /Over hard limit/)
+  assert.match(html, /No entitlement/, 'an account the hub has not placed on a plan yet')
+  assert.match(html, /aria-label="Change the plan and overrides of Acme"/)
+  assert.match(html, /aria-label="Newcomer has no entitlement to change yet"[^>]*disabled/)
+  assert.match(html, /Workspaces: 3 of 3/, 'the meter closest to its limit leads the summary')
+  assert.doesNotMatch(html, /Limits in force and usage/, 'details are closed until asked for')
+
+  const open = await render(MeteringPage, pinia, { created: state => { state.expanded = 'org-acme' } })
+  assert.match(open, /Limits in force and usage/)
+  assert.match(open, /2 member workspaces/)
+  assert.match(open, /Agents: 1 of 50/)
+
+  const plans = await render(MeteringPage, pinia, { created: state => { state.tab = 'plans' } })
+  assert.equal(count(plans), '2 plans')
+  assert.match(plans, /Team[\s\S]*Sold/)
+  assert.match(plans, /Plans are objects in metering&#39;s workspace/)
+})
+
+test('metering: a workspace that does not serve the API says so and keeps the page', async () => {
+  const { pinia, store } = signIn()
+  hub({ [SERVICES]: () => list([meteringService]) })
+  await store.loadServices()
+  await store.loadMetering()
+  const html = await render(MeteringPage, pinia)
+  assert.match(html, /role="alert"[\s\S]*Failed to load metering accounts \(HTTP 404\)[\s\S]*>Retry</)
+})
+
+test('metering: saving sends one merge patch to the organization\'s entitlement in metering\'s workspace', async () => {
+  const { pinia, store } = signIn()
+  const sent = []
+  hub({ [SERVICES]: () => list([meteringService]), ...metering })
+  await store.loadServices()
+  await store.loadMetering()
+  let state
+  await render(MeteringPage, pinia, { created: s => { state = s } })
+  const fetchBefore = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    if (init?.method === 'PATCH') {
+      sent.push({ url: String(url), type: new Headers(init.headers).get('Content-Type'), body: JSON.parse(init.body) })
+      return new Response('{}', { status: 200 })
+    }
+    return fetchBefore(url, init)
+  }
+  const acme = state.rows.find(row => row.name === 'org-acme')
+  state.edit(acme)
+  assert.equal(state.draft.plan, 'free')
+  assert.equal(state.dirty, false)
+  await state.save()
+  assert.equal(sent.length, 0, 'nothing changed, nothing is written')
+  state.draft.plan = 'team'
+  state.draft.overrides = [...state.draft.overrides, { meter: 'edges', shape: 'Level', enforce: 'Hard', max: '' }]
+  assert.match(state.validation, /maximum for edges/)
+  await state.save()
+  assert.equal(sent.length, 0, 'an invalid override is not written')
+  state.draft.overrides = state.draft.overrides.map(limit => limit.meter === 'edges' ? { ...limit, max: '40' } : limit)
+  assert.deepEqual(state.preview.map(limit => `${limit.meter}=${limit.max}`), ['workspaces=25', 'agents=50', 'edges=40'])
+  // The page has no document to toast into here; the write is what is under test.
+  await state.save().catch(() => {})
+  assert.deepEqual(sent, [{
+    url: `${METERING}/entitlements/org-acme`,
+    type: 'application/merge-patch+json',
+    body: { spec: { plan: 'team', overrides: [hard('agents', '50'), hard('edges', '40')] } },
+  }])
+  assert.equal(state.draft, null, 'the dialog closes once the entitlement is written')
 })

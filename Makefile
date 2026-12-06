@@ -358,6 +358,16 @@ HUB_FLAGS_KCP_EMBEDDED := --embedded-kcp --kcp-root-dir=$(KCP_DATA_DIR) \
 	--kcp-addon-client-cert-file=certs/kcp-addon-client.crt --kcp-addon-client-key-file=certs/kcp-addon-client.key \
 	--kcp-addon-ca-file=certs/addon-ca.crt
 
+# Metering's enforcement webhook and audit sink are kcp startup configuration
+# (`make metering-dev-config` writes it): embedded kcp gets it when it is
+# there, so a hub started before that target ran enforces no limit.
+METERING_SHARD_DIR := $(KCP_DATA_DIR)/metering/shard
+ifneq ($(wildcard $(METERING_SHARD_DIR)/admission.yaml),)
+HUB_FLAGS_KCP_EMBEDDED += --kcp-admission-config-file=$(METERING_SHARD_DIR)/admission.yaml \
+	--kcp-audit-policy-file=$(METERING_SHARD_DIR)/audit-policy.yaml \
+	--kcp-audit-webhook-config-file=$(METERING_SHARD_DIR)/audit-webhook.kubeconfig
+endif
+
 # kcp forwards an add-on's verbs to its server and says who they are from. It
 # sends no credential, so the two know each other by certificate: kcp presents
 # certs/kcp-addon-client.crt, an add-on serves certs/addon-serving.crt, and
@@ -628,9 +638,10 @@ run-ai: build-ai certs ## Run the ai add-on server with the kubeconfig ai-init w
 # for a cluster. Tilt runs both targets when it finds the checkout (Tiltfile,
 # "Platform services").
 #
-# With SWITCHBOARD_UPSTREAM_KEY in the environment the upstream is OpenRouter
-# (SWITCHBOARD_UPSTREAM_URL, SWITCHBOARD_UPSTREAM_MODEL); without it, a
-# stand-in on this machine that answers every chat with one line.
+# With SWITCHBOARD_UPSTREAM_KEY in the environment or in .env (gitignored) the
+# upstream is OpenRouter (SWITCHBOARD_UPSTREAM_URL, SWITCHBOARD_UPSTREAM_MODEL
+# choose another); without it, a stand-in on this machine that answers every
+# chat with one line.
 SWITCHBOARD_DIR ?= ../switchboard
 SWITCHBOARD_BIN := $(abspath $(BINDIR))/switchboard
 SWITCHBOARD_ENV = SWITCHBOARD_BIN=$(SWITCHBOARD_BIN) KCP_DATA_DIR=$(KCP_DATA_DIR)
@@ -646,6 +657,41 @@ switchboard-dev-init: build-switchboard ## Dev loop: Switchboard's workspace, it
 
 run-switchboard: build-switchboard ## Run Switchboard with the kubeconfigs switchboard-dev-init wrote, on localhost:8096
 	$(SWITCHBOARD_ENV) hack/dev/switchboard.sh run
+
+# --- Metering (a platform service) ---
+#
+# Not an add-on and not in this repository: contrib-metering, from a checkout
+# of its own, METERING_DIR. It counts what each Organization uses, holds the
+# Plans that limit it and denies a write over a limit; with Stripe configured
+# it also sells the plans. It gets a workspace through a SystemWorkspace;
+# hack/dev/metering.sh does for the dev loop what a platform manager and an
+# operator do for a cluster. Tilt runs the targets when it finds the checkout
+# (Tiltfile, "Platform services").
+#
+# metering-dev-config comes first and needs no hub: it writes what embedded
+# kcp reads at startup (the global admission webhook, the audit backend).
+METERING_DIR ?= ../contrib-metering
+METERING_BIN := $(abspath $(BINDIR))/metering
+METERING_ENV = METERING_BIN=$(METERING_BIN) KCP_DATA_DIR=$(KCP_DATA_DIR)
+
+.PHONY: build-metering metering-dev-config metering-dev-init run-metering
+build-metering: ## Build contrib-metering from its own checkout (METERING_DIR)
+	@test -f "$(METERING_DIR)/cmd/metering/main.go" || { echo "no contrib-metering checkout at $(METERING_DIR): set METERING_DIR"; exit 1; }
+	@mkdir -p $(BINDIR)
+	@# Its operator portal is embedded from portal/dist, which only its own
+	@# `make portal` fills. The console has Management, Metering instead, so
+	@# an empty one will do.
+	@mkdir -p "$(METERING_DIR)/portal/dist" && { ls -A "$(METERING_DIR)/portal/dist" | grep -q . || touch "$(METERING_DIR)/portal/dist/.gitkeep"; }
+	GOWORK=off go -C "$(METERING_DIR)" build -o $(METERING_BIN) ./cmd/metering
+
+metering-dev-config: ## Dev loop: the admission and audit configuration embedded kcp starts with (run before the hub)
+	KCP_DATA_DIR=$(KCP_DATA_DIR) hack/dev/metering.sh config
+
+metering-dev-init: build-metering ## Dev loop: metering's workspace, its API, the development plans and what is counted (needs the hub)
+	$(METERING_ENV) hack/dev/metering.sh init
+
+run-metering: build-metering ## Run metering's controller, webhook and audit sink with the kubeconfig metering-dev-init wrote; its API is on localhost:8104
+	$(METERING_ENV) hack/dev/metering.sh run
 
 # --- The apps add-on (App Studio) ---
 #

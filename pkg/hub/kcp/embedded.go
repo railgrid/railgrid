@@ -108,6 +108,15 @@ type EmbeddedKCPOptions struct {
 	AddonClientCertFile string
 	AddonClientKeyFile  string
 	AddonCAFile         string
+
+	// AdmissionConfigFile is kcp's --admission-control-config-file: an
+	// apiserver AdmissionConfiguration. It is the one way to configure the
+	// global validating webhook, which has no per-workspace object by design.
+	AdmissionConfigFile string
+	// AuditPolicyFile and AuditWebhookConfigFile are kcp's --audit-policy-file
+	// and --audit-webhook-config-file. Both or neither.
+	AuditPolicyFile        string
+	AuditWebhookConfigFile string
 }
 
 // EmbeddedKCP wraps a kcp server that runs in-process.
@@ -252,6 +261,30 @@ func (e *EmbeddedKCP) Run(ctx context.Context) error {
 			"clientID", e.opts.OIDCClientID,
 			"usernameClaim", oidcOpts.UsernameClaim,
 			"usernamePrefix", oidcOpts.UsernamePrefix)
+	}
+
+	if e.opts.AdmissionConfigFile != "" {
+		if _, err := os.Stat(e.opts.AdmissionConfigFile); err != nil {
+			return fmt.Errorf("kcp admission config file: %w", err)
+		}
+		kcpOpts.GenericControlPlane.Admission.GenericAdmission.ConfigFile = e.opts.AdmissionConfigFile
+		logger.Info("kcp admission configuration file set", "path", e.opts.AdmissionConfigFile)
+	}
+
+	// kube's audit webhook defaults to batch mode, which is what a metering
+	// sink wants: a request never waits for the sink.
+	if (e.opts.AuditPolicyFile == "") != (e.opts.AuditWebhookConfigFile == "") {
+		return fmt.Errorf("kcp audit: --kcp-audit-policy-file and --kcp-audit-webhook-config-file must be set together")
+	}
+	if e.opts.AuditPolicyFile != "" {
+		for _, p := range []string{e.opts.AuditPolicyFile, e.opts.AuditWebhookConfigFile} {
+			if _, err := os.Stat(p); err != nil {
+				return fmt.Errorf("kcp audit file: %w", err)
+			}
+		}
+		kcpOpts.GenericControlPlane.Audit.PolicyFile = e.opts.AuditPolicyFile
+		kcpOpts.GenericControlPlane.Audit.WebhookOptions.ConfigFile = e.opts.AuditWebhookConfigFile
+		logger.Info("kcp audit webhook configured", "policy", e.opts.AuditPolicyFile, "webhookConfig", e.opts.AuditWebhookConfigFile)
 	}
 
 	// Configure batteries.

@@ -14,6 +14,8 @@ import { useScopedNavigation } from '@/composables/useScopedNavigation'
 // only ever reached for genuinely empty orgs.
 
 import { computed, ref } from 'vue'
+import { billingSettingsLocation } from '@/lib/billing-flow'
+import { PlanLimitError } from '@/lib/tenancyApi'
 import { useTenantStore } from '@/stores/tenant'
 import { ArrowRight, FolderTree, Loader2, Sparkles, AlertCircle, Settings } from 'lucide-vue-next'
 
@@ -24,6 +26,8 @@ const tenant = useTenantStore()
 const name = ref('')
 const busy = ref(false)
 const error = ref<string | null>(null)
+// The organization's plan allows no more workspaces; an admin is offered the plans.
+const planLimitReached = ref(false)
 
 const trimmed = computed(() => name.value.trim())
 const canSubmit = computed(() => trimmed.value.length > 0 && !busy.value && !!tenant.orgUUID)
@@ -31,8 +35,9 @@ async function handleCreate() {
   if (!canSubmit.value || !tenant.orgUUID || busy.value) return
   busy.value = true
   error.value = null
+  planLimitReached.value = false
   try {
-    const created = await tenant.createWorkspace(tenant.orgUUID, trimmed.value)
+    const created = await tenant.createWorkspace(tenant.orgUUID, trimmed.value, { throwOnError: true })
     if (!created) {
       error.value = tenant.error ?? 'Failed to create workspace'
     } else {
@@ -42,6 +47,7 @@ async function handleCreate() {
     // AppLayout re-keys the slot, and the original page renders.
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Failed to create workspace'
+    planLimitReached.value = e instanceof PlanLimitError && e.meter === 'workspaces'
   } finally {
     busy.value = false
   }
@@ -81,6 +87,13 @@ async function handleCreate() {
           <AlertCircle class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
           {{ error }}
         </div>
+        <template v-if="planLimitReached && tenant.orgUUID">
+          <router-link v-if="tenant.activeOrg?.role === 'admin'" :to="billingSettingsLocation(tenant.orgUUID, 'workspaces')" class="k-btn k-btn--ghost text-[12px]">
+            Review plans
+            <ArrowRight class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
+          </router-link>
+          <p v-else class="text-[12px] text-text-secondary">An organization admin can move this organization to a larger plan.</p>
+        </template>
 
         <form class="space-y-5" @submit.prevent="handleCreate">
           <div>

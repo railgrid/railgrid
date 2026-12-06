@@ -4,6 +4,9 @@
 // its own loading / loaded / error state, ignores a response that a newer
 // request or another identity has superseded, and is forgotten on logout and
 // account change, the same way the management store forgets isManager.
+//
+// Metering's accounts, plans and entitlements are read from the metering
+// platform service's own workspace, through the services passthrough.
 import { defineStore } from 'pinia'
 import { computed, reactive, watch } from 'vue'
 import { authFetch } from '@/auth/session'
@@ -30,6 +33,7 @@ import {
   type ManagementUserRow,
   type ManagementWorkspaceRow,
 } from '@/lib/managementApi'
+import { METERING_SERVICE, meteringURL, type MeteringObject } from '@/lib/meteringApi'
 import { useAuthStore } from './auth'
 
 export interface ManagementList<T> {
@@ -55,6 +59,9 @@ export const useManagementResourcesStore = defineStore('managementResources', ()
   const addons = reactive(emptyList<ManagementAddonRow>()) as ManagementList<ManagementAddonRow>
   const services = reactive(emptyList<ManagementServiceRow>()) as ManagementList<ManagementServiceRow>
   const seeds = reactive(emptyList<ManagementSeedRow>()) as ManagementList<ManagementSeedRow>
+  const meteringAccounts = reactive(emptyList<MeteringObject>()) as ManagementList<MeteringObject>
+  const meteringPlans = reactive(emptyList<MeteringObject>()) as ManagementList<MeteringObject>
+  const meteringEntitlements = reactive(emptyList<MeteringObject>()) as ManagementList<MeteringObject>
   // Keyed by organization UUID; an entry exists once its workspaces were asked for.
   const workspaces = reactive<Record<string, ManagementList<ManagementWorkspaceRow>>>({})
 
@@ -72,6 +79,9 @@ export const useManagementResourcesStore = defineStore('managementResources', ()
     Object.assign(addons, emptyList())
     Object.assign(services, emptyList())
     Object.assign(seeds, emptyList())
+    Object.assign(meteringAccounts, emptyList())
+    Object.assign(meteringPlans, emptyList())
+    Object.assign(meteringEntitlements, emptyList())
     for (const org of Object.keys(workspaces)) delete workspaces[org]
   }, { flush: 'sync' })
 
@@ -121,6 +131,21 @@ export const useManagementResourcesStore = defineStore('managementResources', ()
     return load('seeds', seeds, workspaceSeedsURL(), seedRow, 'workspace seeds')
   }
 
+  // loadMetering reads metering's own objects as they are; the Metering page
+  // joins them into rows.
+  function loadMetering(): Promise<void> {
+    const object = (item: ManagementObject) => item as MeteringObject
+    return Promise.all([
+      load('metering/accounts', meteringAccounts, meteringURL('accounts'), object, 'metering accounts'),
+      load('metering/plans', meteringPlans, meteringURL('plans'), object, 'metering plans'),
+      load('metering/entitlements', meteringEntitlements, meteringURL('entitlements'), object, 'metering entitlements'),
+    ]).then(() => undefined)
+  }
+
+  // meteringService is the platform service metering runs as, once the
+  // services have been read; null when no manager has created it.
+  const meteringService = computed(() => services.rows.find(service => service.name === METERING_SERVICE) ?? null)
+
   // ensureOrganizations reads the organizations once, for pages that only
   // use them to name things; a failure there leaves the UUIDs showing.
   function ensureOrganizations(): Promise<void> {
@@ -151,6 +176,10 @@ export const useManagementResourcesStore = defineStore('managementResources', ()
     addons,
     services,
     seeds,
+    meteringAccounts,
+    meteringPlans,
+    meteringEntitlements,
+    meteringService,
     workspaces,
     organizationNames,
     loadOrganizations,
@@ -158,6 +187,7 @@ export const useManagementResourcesStore = defineStore('managementResources', ()
     loadAddons,
     loadServices,
     loadSeeds,
+    loadMetering,
     ensureOrganizations,
     loadWorkspaces,
   }
