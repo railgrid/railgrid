@@ -115,7 +115,15 @@ type Options struct {
 	KCPBindAddress      string // Bind address for kcp API server (default: "127.0.0.1")
 	KCPBatteriesInclude string // Comma-separated list of batteries to include (default: "admin,user")
 	KCPTLSCertFile      string // TLS certificate file for kcp API server
-	KCPTLSKeyFile       string // TLS key file for kcp API server
+	// KCPAddonClientCertFile and KCPAddonClientKeyFile are the client
+	// certificate embedded kcp presents to an add-on's server, and
+	// KCPAddonCAFile the CA it verifies that server against: kcp's
+	// --virtual-resource-endpoint-* flags. kcp sends an add-on no other
+	// credential, so the certificate is what an add-on knows kcp by.
+	KCPAddonClientCertFile string
+	KCPAddonClientKeyFile  string
+	KCPAddonCAFile         string
+	KCPTLSKeyFile          string // TLS key file for kcp API server
 	// KCPShardExternalURL is the URL kcp publishes for outside consumers to
 	// dial. Empty defaults to kcp's auto-detected external address, which for
 	// an embedded kcp bound to 127.0.0.1 is "https://127.0.0.1:6443".

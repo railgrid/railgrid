@@ -26,14 +26,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
-	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 
@@ -50,7 +49,7 @@ var (
 
 // Callers hands out clients acting as the caller in one workspace.
 type Callers interface {
-	For(cluster, token string) (dynamic.Interface, error)
+	For(cluster string, caller user.Info) (dynamic.Interface, error)
 }
 
 // CallersFor acts as the caller on kcp: base is the add-on's own kubeconfig,
@@ -58,32 +57,19 @@ type Callers interface {
 // credentials travel: each client carries the caller's bearer and nothing
 // else.
 func CallersFor(base *rest.Config) (Callers, error) {
-	u, err := url.Parse(base.Host)
-	if err != nil {
-		return nil, fmt.Errorf("the add-on's kcp address %q: %w", base.Host, err)
-	}
-	if i := strings.Index(u.Path, "/clusters/"); i >= 0 {
-		u.Path = u.Path[:i]
-	}
-	return callers{
-		host: strings.TrimRight(u.String(), "/"),
-		tls:  rest.TLSClientConfig{Insecure: base.Insecure, ServerName: base.ServerName, CAFile: base.CAFile, CAData: base.CAData},
-	}, nil
+	return callers{base: base}, nil
 }
 
 type callers struct {
-	host string
-	tls  rest.TLSClientConfig
+	base *rest.Config
 }
 
-func (c callers) For(cluster, token string) (dynamic.Interface, error) {
-	if !virtualworkspace.IsClusterID(cluster) {
-		return nil, fmt.Errorf("%q is not a kcp logical-cluster ID", cluster)
+func (c callers) For(cluster string, caller user.Info) (dynamic.Interface, error) {
+	config, err := virtualworkspace.CallerConfig(c.base, cluster, caller)
+	if err != nil {
+		return nil, err
 	}
-	if token == "" {
-		return nil, errors.New("no bearer to act on the caller's behalf with")
-	}
-	return dynamic.NewForConfig(&rest.Config{Host: c.host + "/clusters/" + cluster, BearerToken: token, TLSClientConfig: c.tls})
+	return dynamic.NewForConfig(config)
 }
 
 // NewHandler is the streamable-HTTP MCP handler of the mcp resource. Each
@@ -152,12 +138,12 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 	if req, ok := virtualworkspace.RequestFrom(r.Context()); ok {
 		cluster = req.Cluster
 	}
-	token := virtualworkspace.BearerFrom(r.Context())
+	caller, _ := virtualworkspace.CallerFrom(r.Context())
 	client := func() (dynamic.Interface, error) {
 		if callers == nil {
 			return nil, errors.New("the add-on cannot act as the caller")
 		}
-		return callers.For(cluster, token)
+		return callers.For(cluster, caller)
 	}
 	yes := true
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &yes}

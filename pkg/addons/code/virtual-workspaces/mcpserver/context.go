@@ -13,13 +13,15 @@ package mcpserver
 import (
 	"net/http"
 
+	"k8s.io/apiserver/pkg/authentication/user"
+
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
 // identity is what each tool handler closes over so it can act on the caller's
 // behalf, as the add-on's server handed the request on: the workspace's kcp
-// logical-cluster ID, who the caller is (for labels and logs, never a trust
-// root), and their own bearer, which every kcp call runs as. There is no
+// logical-cluster ID and who the caller is, as kcp named them: every kcp
+// call is made as them. There is no
 // add-on-wide identity here and no fallback.
 //
 // The cluster is also the scope key for the transient commit-bundle staging
@@ -28,7 +30,7 @@ import (
 type identity struct {
 	clusterID string
 	user      string
-	token     string
+	caller    user.Info
 }
 
 func identityFromRequest(r *http.Request) identity {
@@ -38,7 +40,7 @@ func identityFromRequest(r *http.Request) identity {
 	}
 	if caller, ok := virtualworkspace.CallerFrom(r.Context()); ok {
 		ident.user = caller.GetName()
+		ident.caller = caller
 	}
-	ident.token = virtualworkspace.BearerFrom(r.Context())
 	return ident
 }

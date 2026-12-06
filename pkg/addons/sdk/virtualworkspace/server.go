@@ -18,10 +18,12 @@ package virtualworkspace
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +41,7 @@ import (
 	"k8s.io/apiserver/pkg/authentication/user"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	genericapiserver "k8s.io/apiserver/pkg/server"
+	"k8s.io/apiserver/pkg/server/dynamiccertificates"
 	"k8s.io/apiserver/pkg/server/healthz"
 	genericoptions "k8s.io/apiserver/pkg/server/options"
 	"k8s.io/klog/v2"
@@ -59,13 +62,29 @@ type Options struct {
 	// address is reached only by kcp and the add-on's own clients over a
 	// trusted network.
 	CertFile, KeyFile string
+	// ClientCAFile is the CA bundle of the client certificate kcp presents
+	// when it forwards a request (kcp's
+	// --virtual-resource-endpoint-client-cert-file). It is how the server
+	// tells kcp from anyone else that reaches its address, and so whether to
+	// believe who the request says it is from. It takes TLS: a certificate
+	// is presented on no other connection. Unset, nobody is believed, and
+	// nothing kcp forwards is served.
+	ClientCAFile string
+	// ClientNames are the common names kcp's certificate may carry. Unset,
+	// KCPClientName.
+	ClientNames []string
 }
+
+// KCPClientName is the common name of the client certificate kcp presents to
+// an add-on, unless Options.ClientNames says otherwise.
+const KCPClientName = "kcp-virtual-resources"
 
 // Server is an add-on's server.
 type Server struct {
 	name     string
 	addr     string
 	tls      bool
+	knowsKCP bool
 	server   *rootapiserver.Server
 	prepare  sync.Once
 	runnable preparedServer
@@ -92,7 +111,11 @@ func New(opts Options) (*Server, error) {
 	// in-flight limit apply to none of them.
 	recommended.LongRunningFunc = func(*http.Request, *genericapirequest.RequestInfo) bool { return true }
 	recommended.ReadyzChecks = append(recommended.ReadyzChecks, opts.ReadyChecks...)
-	recommended.Authentication.Authenticator = requestAuthenticator()
+	kcp, err := newVoucher(opts.ClientCAFile, opts.ClientNames)
+	if err != nil {
+		return nil, err
+	}
+	recommended.Authentication.Authenticator = requestAuthenticator(kcp)
 
 	useTLS := opts.CertFile != "" && opts.KeyFile != ""
 	// The API server derives its external address from its secure port;
@@ -111,6 +134,16 @@ func New(opts Options) (*Server, error) {
 		}
 		if err := serving.ApplyTo(&recommended.SecureServing, &recommended.LoopbackClientConfig); err != nil {
 			return nil, fmt.Errorf("configuring serving: %w", err)
+		}
+		if opts.ClientCAFile != "" {
+			// Asked for, not required: the health endpoints are served to
+			// anyone, and the authenticator decides what a certificate is
+			// worth.
+			clientCA, err := dynamiccertificates.NewDynamicCAContentFromFile("kcp-client", opts.ClientCAFile)
+			if err != nil {
+				return nil, fmt.Errorf("the CA of kcp's client certificate: %w", err)
+			}
+			recommended.SecureServing.ClientCA = clientCA
 		}
 	}
 
@@ -141,7 +174,7 @@ func New(opts Options) (*Server, error) {
 	// it has decided who the caller is. A handler that hands the bearer on, or
 	// authenticates its callers itself, reads it from the context instead.
 	server.GenericAPIServer.Handler.FullHandlerChain = withBearer(server.GenericAPIServer.Handler.FullHandlerChain)
-	return &Server{name: opts.Name, addr: opts.Addr, tls: useTLS, server: server}, nil
+	return &Server{name: opts.Name, addr: opts.Addr, tls: useTLS, knowsKCP: useTLS && kcp != nil, server: server}, nil
 }
 
 // Handler is the server's whole HTTP surface, health endpoints included, for
@@ -154,6 +187,10 @@ func (s *Server) Handler() http.Handler {
 // Run serves until ctx ends.
 func (s *Server) Run(ctx context.Context) error {
 	prepared := s.prepared()
+	if !s.knowsKCP {
+		klog.Background().WithName(s.name).Info("kcp cannot be told from anyone else here, so nothing it forwards will be served: " +
+			"serve TLS and name the CA of kcp's client certificate")
+	}
 	if s.tls {
 		klog.Background().WithName(s.name).Info("listening", "addr", s.addr, "tls", true)
 		return prepared.RunWithContext(ctx)
@@ -205,10 +242,53 @@ func secureServing(addr, certFile, keyFile string) (*genericoptions.SecureServin
 	return serving, nil
 }
 
-// vouchingGroup is the group whose members may say who a request is from:
-// kcp itself. Its members may do anything in any workspace, so speaking for
-// someone else adds nothing to what they hold.
-const vouchingGroup = user.SystemPrivilegedGroup
+// voucher is who may say who a request is from: kcp, known by the client
+// certificate it presents. kcp sends an add-on no credential of its own and
+// none of the caller's, so a certificate is all there is to know it by.
+type voucher struct {
+	roots *x509.CertPool
+	names []string
+}
+
+func newVoucher(caFile string, names []string) (*voucher, error) {
+	if caFile == "" {
+		return nil, nil
+	}
+	pem, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, fmt.Errorf("the CA of kcp's client certificate: %w", err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("the CA of kcp's client certificate: %s holds no certificate", caFile)
+	}
+	if len(names) == 0 {
+		names = []string{KCPClientName}
+	}
+	return &voucher{roots: roots, names: names}, nil
+}
+
+// vouches reports whether the request came over a connection kcp
+// authenticated on: a client certificate the CA signed, for client use, in
+// one of the names.
+func (v *voucher) vouches(r *http.Request) bool {
+	if v == nil || r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		return false
+	}
+	leaf := r.TLS.PeerCertificates[0]
+	intermediates := x509.NewCertPool()
+	for _, cert := range r.TLS.PeerCertificates[1:] {
+		intermediates.AddCert(cert)
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		Roots:         v.roots,
+		Intermediates: intermediates,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}); err != nil {
+		return false
+	}
+	return slices.Contains(v.names, leaf.Subject.CommonName)
+}
 
 // The headers kcp names the caller in, at their default names.
 var (
@@ -223,7 +303,7 @@ var anonymous = &authenticator.Response{User: &user.DefaultInfo{Name: user.Anony
 // Workspaces is authenticated in its workspace (see the package doc); any
 // other is anonymous to the chain, and its handler decides about it. The
 // X-Remote-* headers are taken off every request, believed or not.
-func requestAuthenticator() authenticator.Request {
+func requestAuthenticator(kcp *voucher) authenticator.Request {
 	return authenticator.RequestFunc(func(r *http.Request) (*authenticator.Response, bool, error) {
 		claimed, _ := claimedCaller(r)
 		reviewer, ok := r.Context().Value(reviewerKey{}).(*Reviewer)
@@ -231,8 +311,19 @@ func requestAuthenticator() authenticator.Request {
 			return anonymous, true, nil
 		}
 		cluster := genericapirequest.ClusterFrom(r.Context())
+		if cluster == nil {
+			return nil, false, nil
+		}
+		if kcp.vouches(r) {
+			if claimed == nil {
+				return nil, false, fmt.Errorf("kcp forwarded a request without naming its caller")
+			}
+			return &authenticator.Response{User: claimed}, true, nil
+		}
+		// Not kcp: whoever it is speaks for themselves only, with a bearer
+		// of their own.
 		token := bearerToken(r)
-		if cluster == nil || token == "" {
+		if token == "" {
 			return nil, false, nil
 		}
 		presenter, err := reviewer.Authenticate(r.Context(), cluster.Name.String(), token)
@@ -242,13 +333,7 @@ func requestAuthenticator() authenticator.Request {
 		if err != nil {
 			return nil, false, err
 		}
-		if !slices.Contains(presenter.GetGroups(), vouchingGroup) {
-			return &authenticator.Response{User: presenter}, true, nil
-		}
-		if claimed == nil {
-			return nil, false, fmt.Errorf("kcp forwarded a request without naming its caller")
-		}
-		return &authenticator.Response{User: claimed}, true, nil
+		return &authenticator.Response{User: presenter}, true, nil
 	})
 }
 

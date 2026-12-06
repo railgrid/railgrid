@@ -116,7 +116,7 @@ func TestInfrastructureAddon(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := fmt.Sprintf("http://127.0.0.1:%d", ports[0])
+	server := addonURL(ports[0])
 	init := exec.CommandContext(ctx, binary, "init", "--url", server, "--write-kubeconfig", serveKubeconfig)
 	init.Env = append(os.Environ(), "KUBECONFIG="+authorKubeconfig)
 	if out, err := init.CombinedOutput(); err != nil {
@@ -198,6 +198,7 @@ func TestInfrastructureAddon(t *testing.T) {
 		"RAILGRID_PROVIDER_KUBECONFIG="+serveKubeconfig,
 		"KRO_KUBECONFIG=",
 	)
+	serve.Env = append(serve.Env, addonServing("infrastructure")...)
 	serve.Stdout, serve.Stderr = logFile, logFile
 	if err := serve.Start(); err != nil {
 		t.Fatalf("starting the infrastructure server: %v", err)

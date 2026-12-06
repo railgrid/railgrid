@@ -194,7 +194,7 @@ func addonUIServedThroughKCP(t *testing.T, addon, workspace, group, server strin
 		}
 		return code == http.StatusOK && strings.Contains(body, "railgrid-addon-"+addon), fmt.Errorf("GET ui/main.js through kcp: %d (was the binary built with `make build-%s`?)", code, addon)
 	})
-	if code, _, err := fetch(t.Context(), http.DefaultClient, server+"/ui/main.js"); err != nil || code != http.StatusForbidden {
+	if code, _, err := fetch(t.Context(), insecureHTTP, server+"/ui/main.js"); err != nil || code != http.StatusForbidden {
 		t.Fatalf("the add-on's server on /ui/main.js: %d %v, want 403: it serves only what kcp forwards", code, err)
 	}
 }

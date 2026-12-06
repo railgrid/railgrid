@@ -25,14 +25,21 @@ limitations under the License.
 // caller and RequestInfo are in its context. Nothing reaches an add-on any
 // other way: every route is an APIExport resource, reached through kcp.
 //
-// Who a caller is, is asked of kcp, in the workspace the request is for: a
-// TokenReview of the request's bearer. kcp forwards a caller's own bearer;
-// when it has none to forward it presents its own credential and names the
-// caller in X-Remote-User, X-Remote-Group and X-Remote-Extra-*, which are
-// believed from kcp (system:masters) and from nobody else. Whether they may,
-// is a SubjectAccessReview there: for the verb itself, and for reading the
-// object it is on. kcp checks the first before it forwards; it is checked
-// again here because the add-on's port is reachable by others too.
+// Who a caller is, kcp says: it names them in X-Remote-User, X-Remote-Group
+// and X-Remote-Extra-*, and hands on no credential, neither the caller's nor
+// one of its own. Those headers are believed over a connection presenting
+// kcp's client certificate (Options.ClientCAFile) and over no other, so an
+// add-on serves TLS. Anyone else who reaches the add-on's address speaks for
+// themselves, with a bearer that is reviewed in the workspace the request is
+// for. Whether the caller may, is a SubjectAccessReview there: for the verb
+// itself, and for reading the object it is on. kcp checks the first before it
+// forwards; it is checked again here because the add-on's port is reachable
+// by others too.
+//
+// An add-on that acts for the caller in their workspace has no token of
+// theirs to do it with. It asks kcp as itself to be taken for them
+// (CallerConfig): the hub lets a bound add-on's server impersonate in the
+// workspace that bound it, and kcp keeps the result inside that workspace.
 //
 // The add-on asks as itself, through its APIExport's virtual workspace, which
 // is why every add-on's export claims tokenreviews and subjectaccessreviews.

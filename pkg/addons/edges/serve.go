@@ -127,8 +127,12 @@ func runServe(ctx context.Context, opts serveOptions) error {
 		addr:     ":" + envOr("PORT", "8088"),
 		certFile: os.Getenv("RAILGRID_EDGES_TLS_CERT_FILE"),
 		keyFile:  os.Getenv("RAILGRID_EDGES_TLS_KEY_FILE"),
-		verbs:    verbs,
-		ready:    ready.Check,
+		// What kcp is known by when it forwards a request (kcp's
+		// --virtual-resource-endpoint-client-cert-file): the CA of that
+		// certificate. Without it, and TLS, nothing kcp forwards is served.
+		clientCAFile: os.Getenv("RAILGRID_EDGES_KCP_CLIENT_CA_FILE"),
+		verbs:        verbs,
+		ready:        ready.Check,
 	})
 	if err != nil {
 		return err
@@ -140,6 +144,7 @@ func runServe(ctx context.Context, opts serveOptions) error {
 type serverOptions struct {
 	addr              string
 	certFile, keyFile string
+	clientCAFile      string
 	verbs             *edgesvw.Server
 	ready             func() error
 }
@@ -159,8 +164,9 @@ func newServer(opts serverOptions) (*virtualworkspace.Server, error) {
 		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
 			opts.verbs.VirtualWorkspace(opts.ready),
 		},
-		CertFile: opts.certFile,
-		KeyFile:  opts.keyFile,
+		CertFile:     opts.certFile,
+		KeyFile:      opts.keyFile,
+		ClientCAFile: opts.clientCAFile,
 	})
 }
 

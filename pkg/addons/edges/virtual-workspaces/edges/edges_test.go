@@ -23,9 +23,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace/vwtest"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 
@@ -70,18 +74,29 @@ func edgeObject(resource, _ string, name string) client.Object {
 	return edge
 }
 
-// kcpToken is the credential kcp presents when it has no caller's to forward.
+// kcpToken is no token: verbRequest makes such a request one kcp forwarded,
+// over its client certificate.
 const kcpToken = "kcp-itself"
 
+// kcp is the certificates the tested server knows kcp by.
+var kcp = sync.OnceValue(func() *vwtest.Certificates {
+	dir, err := os.MkdirTemp("", "vwtest")
+	if err != nil {
+		panic(err)
+	}
+	certs, err := vwtest.Generate(dir)
+	if err != nil {
+		panic(err)
+	}
+	return certs
+})
+
 // newFakeTenant is the workspace the handler under test asks: a token is the
-// name of who holds it, kcpToken is kcp's own, and testUser may use every verb
-// on every edge and see them all.
+// name of who holds it, and testUser may use every verb on every edge and see
+// them all.
 func newFakeTenant(objects ...client.Object) *clustertest.Workspace {
 	return clustertest.New(testCluster, clustertest.Reviews{
 		Token: func(token string) (authenticationv1.UserInfo, bool) {
-			if token == kcpToken {
-				return authenticationv1.UserInfo{Username: "system:apiserver", Groups: []string{"system:masters"}}, true
-			}
 			return authenticationv1.UserInfo{Username: token, Groups: []string{"system:authenticated"}}, token != "nobody"
 		},
 		Access: func(spec authorizationv1.SubjectAccessReviewSpec) bool {
@@ -105,6 +120,7 @@ func testServer(tenant *clustertest.Workspace) testedServer {
 	verbs := New(Options{Conns: tunnel.NewConnManager(), Clusters: tenant, HubExternalURL: "https://kcp.example.com"})
 	server, err := virtualworkspace.New(virtualworkspace.Options{
 		Name:              "edges",
+		ClientCAFile:      kcp().CAFile,
 		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{verbs.VirtualWorkspace(nil)},
 	})
 	if err != nil {
@@ -113,13 +129,18 @@ func testServer(tenant *clustertest.Workspace) testedServer {
 	return testedServer{Server: verbs, handler: server.Handler()}
 }
 
-// verbRequest is a request from user the way kcp forwards one: the path as
-// the caller sent it, and the caller's own bearer. An empty user is a request
+// verbRequest is a request from user as someone reaching the add-on directly
+// makes one, with a bearer of their own; kcpToken makes it one kcp forwarded,
+// whose caller goes in its X-Remote-* headers. An empty user is a request
 // with no credential.
 func verbRequest(t *testing.T, method, path, user string) *http.Request {
 	t.Helper()
 	r := httptest.NewRequest(method, path, nil)
-	if user != "" {
+	switch user {
+	case "":
+	case kcpToken:
+		kcp().Vouch(r)
+	default:
 		r.Header.Set("Authorization", "Bearer "+user)
 	}
 	return r
@@ -150,13 +171,14 @@ func (d *okDialer) Dial(context.Context) (net.Conn, error) {
 	return local, nil
 }
 
-// What is not a verb of this API is refused: a path that does not parse, the
-// object itself, a workspace path where a cluster belongs, another group, and
+// What is not a verb of this API is refused: a path that is not clean (the
+// root API server routes none of those to a virtual workspace), the object
+// itself, a workspace path where a cluster belongs, another group, and
 // a verb nobody serves.
 func TestEdgesProxyHandlerRefusesWhatIsNotAVerb(t *testing.T) {
 	base := "/clusters/" + testCluster + "/apis/" + testGroup + "/" + testVersion
 	cases := map[string]int{
-		base + "/linuxservers/../k8s": http.StatusBadRequest,
+		base + "/linuxservers/../k8s": http.StatusForbidden,
 		base + "/linuxservers/edge-1": http.StatusForbidden,
 		"/clusters/root:railgrid:tenants:a/apis/" + testGroup + "/" + testVersion + "/linuxservers/edge-1/k8s": http.StatusForbidden,
 		"/clusters/" + testCluster + "/apis/other.example.dev/v1/linuxservers/edge-1/k8s":                      http.StatusForbidden,
@@ -285,9 +307,10 @@ func TestEdgesProxyHandlerGatesOnTheCaller(t *testing.T) {
 	}
 }
 
-// Who a request is from is what kcp says its bearer is. The headers that name
-// a caller are believed from kcp and from nobody else: anyone can reach the
-// add-on and write them.
+// Who a request is from is who kcp names, over its client certificate. The
+// headers that name a caller are believed from nobody else: anyone can reach
+// the add-on and write them, and the bearer kcp used to present is anyone's
+// who was ever sent it.
 func TestWhoARequestIsFrom(t *testing.T) {
 	ssh := verbPath(linuxServerResource, "edge-1", VerbSSH, "")
 	for name, tc := range map[string]struct {
@@ -300,6 +323,7 @@ func TestWhoARequestIsFrom(t *testing.T) {
 		"kcp naming a stranger":                         {token: kcpToken, claims: strangerUser, want: http.StatusForbidden},
 		"kcp naming nobody":                             {token: kcpToken, want: http.StatusUnauthorized},
 		"a bearer kcp does not know":                    {token: "nobody", claims: testUser, want: http.StatusUnauthorized},
+		"kcp's own bearer naming the caller":            {token: "system:apiserver", claims: testUser, want: http.StatusForbidden},
 		"the headers alone":                             {claims: testUser, want: http.StatusUnauthorized},
 	} {
 		t.Run(name, func(t *testing.T) {

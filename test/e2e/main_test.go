@@ -53,6 +53,8 @@ import (
 	tenancyclientset "github.com/railgrid/railgrid/pkg/client/clientset/versioned"
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/util/identity"
+
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace/vwtest"
 )
 
 const (
@@ -78,6 +80,10 @@ var hub struct {
 	// adminKubeconfig is kcp's own admin credential, for looking at what the
 	// tenant-facing API does not show.
 	adminKubeconfig string
+	// addons is what kcp and the add-ons' servers know each other by: kcp
+	// sends an add-on no credential, so it presents a client certificate,
+	// and an add-on serves TLS to be presented one.
+	addons *vwtest.Certificates
 }
 
 // The identities the hub knows, one static token each.
@@ -128,6 +134,10 @@ func run(m *testing.M) int {
 	kcpPort, hubPort, metricsPort, etcdClient, etcdPeer := ports[0], ports[1], ports[2], ports[3], ports[4]
 	hub.url = fmt.Sprintf("https://127.0.0.1:%d", kcpPort)
 	hub.adminKubeconfig = filepath.Join(dir, "kcp", "admin.kubeconfig")
+	if hub.addons, err = vwtest.Generate(dir); err != nil {
+		fmt.Fprintln(os.Stderr, "e2e: the add-ons' certificates:", err)
+		return 1
+	}
 
 	args := []string{
 		"--embedded-kcp",
@@ -139,6 +149,9 @@ func run(m *testing.M) int {
 		fmt.Sprintf("--kcp-etcd-client-port=%d", etcdClient),
 		fmt.Sprintf("--kcp-etcd-peer-port=%d", etcdPeer),
 		"--external-url=" + hub.url,
+		"--kcp-addon-client-cert-file=" + hub.addons.ClientCertFile,
+		"--kcp-addon-client-key-file=" + hub.addons.ClientKeyFile,
+		"--kcp-addon-ca-file=" + hub.addons.CAFile,
 		"--core-addons=" + edgesAddon + "," + codeAddon + "," + infrastructureAddon + "," + aiAddon + "," + appsAddon + "," + agentsAddon,
 		"--dev-mode",
 		"-v=2",
@@ -190,6 +203,21 @@ func freePorts(n int) ([]int, error) {
 		ports = append(ports, l.Addr().(*net.TCPAddr).Port)
 	}
 	return ports, nil
+}
+
+// addonURL is where kcp reaches an add-on's server listening on port.
+func addonURL(port int) string { return fmt.Sprintf("https://127.0.0.1:%d", port) }
+
+// addonServing is the environment the server of the add-on name serves kcp
+// with: its serving certificate, and the CA of the client certificate kcp
+// presents.
+func addonServing(name string) []string {
+	prefix := "RAILGRID_" + strings.ToUpper(name)
+	return []string{
+		prefix + "_TLS_CERT_FILE=" + hub.addons.ServingCertFile,
+		prefix + "_TLS_KEY_FILE=" + hub.addons.ServingKeyFile,
+		prefix + "_KCP_CLIENT_CA_FILE=" + hub.addons.CAFile,
+	}
 }
 
 var insecureHTTP = &http.Client{

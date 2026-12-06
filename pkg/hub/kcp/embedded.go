@@ -102,6 +102,12 @@ type EmbeddedKCPOptions struct {
 	OIDCUsernamePrefix string
 	OIDCGroupsClaim    string
 	OIDCGroupsPrefix   string
+	// AddonClientCertFile and AddonClientKeyFile are the client certificate
+	// kcp presents at the endpoint an add-on advertises, and AddonCAFile the
+	// CA it verifies that endpoint against (default: the system roots).
+	AddonClientCertFile string
+	AddonClientKeyFile  string
+	AddonCAFile         string
 }
 
 // EmbeddedKCP wraps a kcp server that runs in-process.
@@ -158,6 +164,13 @@ func (e *EmbeddedKCP) Run(ctx context.Context) error {
 	}
 
 	kcpOpts.Extra.AdditionalMappingsFile = e.opts.MappingsFile
+
+	// What kcp is to an add-on's server. It forwards requests there and
+	// names who they are from; the certificate is how the add-on knows the
+	// naming is kcp's.
+	kcpOpts.Extra.VirtualResourceEndpointClientCertFile = e.opts.AddonClientCertFile
+	kcpOpts.Extra.VirtualResourceEndpointClientKeyFile = e.opts.AddonClientKeyFile
+	kcpOpts.Extra.VirtualResourceEndpointCAFile = e.opts.AddonCAFile
 
 	// Use provided TLS cert/key instead of auto-generated ones.
 	if e.opts.TLSCertFile != "" && e.opts.TLSKeyFile != "" {

@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -29,6 +30,8 @@ import (
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
+
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace/vwtest"
 )
 
 const (
@@ -37,8 +40,22 @@ const (
 	kcpToken    = "kcp-itself"
 )
 
-// fakeReviews: a token is the name of who holds it ("nobody" is unknown),
-// kcpToken is kcp's own, and alice may do everything in testGroup.
+// kcp is the certificates the test server knows kcp by.
+var kcp = sync.OnceValue(func() *vwtest.Certificates {
+	dir, err := os.MkdirTemp("", "vwtest")
+	if err != nil {
+		panic(err)
+	}
+	certs, err := vwtest.Generate(dir)
+	if err != nil {
+		panic(err)
+	}
+	return certs
+})
+
+// fakeReviews: a token is the name of who holds it ("nobody" is unknown) and
+// alice may do everything in testGroup. kcpToken is no token: do makes such a
+// request one kcp forwarded, over its client certificate.
 type fakeReviews struct {
 	mu    sync.Mutex
 	asked []authorizationv1.ResourceAttributes
@@ -47,8 +64,6 @@ type fakeReviews struct {
 func (f *fakeReviews) TokenReview(_ context.Context, cluster string, review *authenticationv1.TokenReview) error {
 	switch token := review.Spec.Token; {
 	case cluster != testCluster || token == "nobody":
-	case token == kcpToken:
-		review.Status = authenticationv1.TokenReviewStatus{Authenticated: true, User: authenticationv1.UserInfo{Username: "system:apiserver", Groups: []string{"system:masters"}}}
 	default:
 		review.Status = authenticationv1.TokenReviewStatus{Authenticated: true, User: authenticationv1.UserInfo{Username: token, Groups: []string{"system:authenticated"}}}
 	}
@@ -83,7 +98,8 @@ func testServer(t *testing.T) (http.Handler, *fakeReviews) {
 		_ = json.NewEncoder(w).Encode(out)
 	}
 	server, err := New(Options{
-		Name: "things",
+		Name:         "things",
+		ClientCAFile: kcp().CAFile,
 		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
 			Workspaces("things", http.HandlerFunc(answer), WorkspacesOptions{
 				Group: testGroup, Resources: []string{"mcp"},
@@ -106,7 +122,11 @@ func testServer(t *testing.T) (http.Handler, *fakeReviews) {
 func do(t *testing.T, h http.Handler, method, path, token string, header map[string]string) (int, seen) {
 	t.Helper()
 	r := httptest.NewRequest(method, path, nil)
-	if token != "" {
+	switch token {
+	case "":
+	case kcpToken:
+		kcp().Vouch(r)
+	default:
 		r.Header.Set("Authorization", "Bearer "+token)
 	}
 	for k, v := range header {
@@ -148,8 +168,9 @@ func TestAVerbIsAuthenticatedAuthorizedAndParsed(t *testing.T) {
 	}
 }
 
-// kcp names the caller when it has no bearer of theirs to forward. Those
-// headers are believed from kcp, and from nobody else.
+// kcp names the caller and forwards no bearer. Those headers are believed
+// over kcp's client certificate, and from nobody else: not from a caller with
+// a bearer of their own, whoever kcp says that bearer is.
 func TestOnlyKCPNamesTheCaller(t *testing.T) {
 	h, _ := testServer(t)
 	path := "/clusters/" + testCluster + "/apis/" + testGroup + "/v1alpha1/widgets/w1/poke"
@@ -165,6 +186,10 @@ func TestOnlyKCPNamesTheCaller(t *testing.T) {
 	}
 	if code, _ := do(t, h, http.MethodGet, path, kcpToken, nil); code != http.StatusUnauthorized {
 		t.Fatalf("kcp naming nobody: %d, want 401", code)
+	}
+	// The credential kcp used to present, and every add-on used to believe.
+	if code, _ := do(t, h, http.MethodGet, path, "system:apiserver", naming); code != http.StatusForbidden {
+		t.Fatalf("a bearer of kcp's naming alice: %d, want 403", code)
 	}
 }
 

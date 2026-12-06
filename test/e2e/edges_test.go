@@ -116,7 +116,7 @@ func TestEdgesAddon(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := fmt.Sprintf("http://127.0.0.1:%d", ports[0])
+	server := addonURL(ports[0])
 	init := exec.CommandContext(ctx, binary, "init", "--url", server, "--write-kubeconfig", serveKubeconfig)
 	init.Env = append(os.Environ(), "KUBECONFIG="+authorKubeconfig)
 	if out, err := init.CombinedOutput(); err != nil {
@@ -167,6 +167,7 @@ func TestEdgesAddon(t *testing.T) {
 		"RAILGRID_PROVIDER_KUBECONFIG="+serveKubeconfig,
 		"RAILGRID_HUB_EXTERNAL_URL="+hub.url,
 	)
+	serve.Env = append(serve.Env, addonServing("edges")...)
 	serve.Stdout, serve.Stderr = logFile, logFile
 	if err := serve.Start(); err != nil {
 		t.Fatalf("starting the edges server: %v", err)
@@ -475,7 +476,7 @@ func TestEdgesAddon(t *testing.T) {
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := insecureHTTP.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}

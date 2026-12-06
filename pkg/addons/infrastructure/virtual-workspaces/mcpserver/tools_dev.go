@@ -614,8 +614,8 @@ func callDataPlane(ctx context.Context, verbs VerbCaller, ident identity, method
 	if strings.TrimSpace(ident.clusterID) == "" {
 		return nil, 0, fmt.Errorf("no workspace on this request: the MCP endpoint is reached in one")
 	}
-	if strings.TrimSpace(ident.token) == "" {
-		return nil, 0, fmt.Errorf("no bearer token on this request — the MCP request must carry the caller's credentials")
+	if ident.caller == nil {
+		return nil, 0, fmt.Errorf("no caller on this request: the MCP endpoint is reached through kcp, which names them")
 	}
 	// status and scale are kcp's own subresources, never a verb; a component
 	// is one path segment, never a path.
@@ -652,7 +652,7 @@ func callDataPlane(ctx context.Context, verbs VerbCaller, ident identity, method
 		body = strings.NewReader(string(payload))
 		headers.Set("Content-Type", "application/json")
 	}
-	resp, err := verbs.DoVerb(ctx, ident.token, method, p, body, headers)
+	resp, err := verbs.DoVerb(ctx, ident.caller, method, p, body, headers)
 	if err != nil {
 		return nil, 0, err
 	}

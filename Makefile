@@ -354,7 +354,17 @@ HUB_FLAGS_BASE := \
 	--dev-mode -v 2
 
 HUB_FLAGS_KCP_EMBEDDED := --embedded-kcp --kcp-root-dir=$(KCP_DATA_DIR) \
-	--kcp-tls-cert-file=certs/apiserver.crt --kcp-tls-key-file=certs/apiserver.key
+	--kcp-tls-cert-file=certs/apiserver.crt --kcp-tls-key-file=certs/apiserver.key \
+	--kcp-addon-client-cert-file=certs/kcp-addon-client.crt --kcp-addon-client-key-file=certs/kcp-addon-client.key \
+	--kcp-addon-ca-file=certs/addon-ca.crt
+
+# kcp forwards an add-on's verbs to its server and says who they are from. It
+# sends no credential, so the two know each other by certificate: kcp presents
+# certs/kcp-addon-client.crt, an add-on serves certs/addon-serving.crt, and
+# certs/addon-ca.crt signed both (`make certs`). ADDON_SERVING is that, as the
+# environment of the add-on named by its argument (EDGES, CODE, ...).
+ADDON_SERVING = RAILGRID_$(1)_TLS_CERT_FILE=certs/addon-serving.crt RAILGRID_$(1)_TLS_KEY_FILE=certs/addon-serving.key \
+	RAILGRID_$(1)_KCP_CLIENT_CA_FILE=certs/addon-ca.crt
 HUB_FLAGS_KCP_EXTERNAL := --external-kcp-kubeconfig=$(KCP_DATA_DIR)/admin.kubeconfig
 # The dev user is a platform manager (/services/management). A static token's
 # User is named after a hash of the token (identity.NewStaticToken).
@@ -367,16 +377,33 @@ HUB_FLAGS_OIDC := \
 	--idp-client-id=railgrid \
 	--idp-ca-file=certs/apiserver.crt
 
-certs: ## Generate the self-signed dev serving certificate
+certs: ## Generate the dev certificates: the self-signed serving certificate, and what kcp and the add-ons know each other by
 	@mkdir -p certs
-	@if [ -s certs/apiserver.crt ] && [ -s certs/apiserver.key ] && \
-		openssl x509 -in certs/apiserver.crt -noout -checkend 86400 >/dev/null 2>&1; then \
-		exit 0; \
-	fi; \
-	openssl req -x509 -newkey rsa:2048 -nodes \
-		-keyout certs/apiserver.key -out certs/apiserver.crt \
-		-days 365 -subj "/CN=localhost" \
-		-addext "subjectAltName=DNS:localhost,DNS:*.127.0.0.1.sslip.io,IP:127.0.0.1"
+	@if ! { [ -s certs/apiserver.crt ] && [ -s certs/apiserver.key ] && \
+		openssl x509 -in certs/apiserver.crt -noout -checkend 86400 >/dev/null 2>&1; }; then \
+		openssl req -x509 -newkey rsa:2048 -nodes \
+			-keyout certs/apiserver.key -out certs/apiserver.crt \
+			-days 365 -subj "/CN=localhost" \
+			-addext "subjectAltName=DNS:localhost,DNS:*.127.0.0.1.sslip.io,IP:127.0.0.1"; \
+	fi
+	@if ! { [ -s certs/addon-ca.crt ] && [ -s certs/kcp-addon-client.crt ] && [ -s certs/addon-serving.crt ] && \
+		openssl x509 -in certs/addon-serving.crt -noout -checkend 86400 >/dev/null 2>&1; }; then \
+		set -e; umask 077; \
+		openssl req -x509 -newkey rsa:2048 -nodes -keyout certs/addon-ca.key -out certs/addon-ca.crt \
+			-days 365 -subj "/CN=railgrid add-on endpoints" \
+			-addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,digitalSignature" 2>/dev/null; \
+		openssl req -newkey rsa:2048 -nodes -keyout certs/kcp-addon-client.key -out certs/kcp-addon-client.csr \
+			-subj "/CN=kcp-virtual-resources" 2>/dev/null; \
+		printf 'extendedKeyUsage=clientAuth\n' > certs/kcp-addon-client.ext; \
+		openssl x509 -req -in certs/kcp-addon-client.csr -CA certs/addon-ca.crt -CAkey certs/addon-ca.key -CAcreateserial \
+			-days 365 -extfile certs/kcp-addon-client.ext -out certs/kcp-addon-client.crt 2>/dev/null; \
+		openssl req -newkey rsa:2048 -nodes -keyout certs/addon-serving.key -out certs/addon-serving.csr \
+			-subj "/CN=localhost" 2>/dev/null; \
+		printf 'extendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n' > certs/addon-serving.ext; \
+		openssl x509 -req -in certs/addon-serving.csr -CA certs/addon-ca.crt -CAkey certs/addon-ca.key -CAcreateserial \
+			-days 365 -extfile certs/addon-serving.ext -out certs/addon-serving.crt 2>/dev/null; \
+		rm -f certs/*.csr certs/*.ext; chmod 644 certs/addon-ca.crt certs/kcp-addon-client.crt certs/addon-serving.crt; \
+	fi
 
 run-hub: build-hub certs ## Hub with embedded kcp + static token login (run `make dev-portal` alongside, open $(DEV_URL)/services/portal/)
 	$(BINDIR)/railgrid-hub $(HUB_FLAGS_BASE) $(HUB_FLAGS_KCP_EMBEDDED) $(HUB_FLAGS_STATIC)
@@ -448,7 +475,7 @@ run-kcp: $(KCP) build-hub certs ## Run a standalone kcp that trusts the dev Dex 
 # In the dev loop `make edges-dev-init` derives that kubeconfig from kcp's
 # admin one and binds the add-on in the dev user's workspaces. Tilt runs both
 # (Tiltfile, "Add-ons").
-EDGES_URL ?= http://localhost:8088
+EDGES_URL ?= https://localhost:8088
 EDGES_KUBECONFIG ?= $(KCP_DATA_DIR)/edges.kubeconfig
 EDGES_WORKSPACE := root:railgrid:system:addons:edges
 
@@ -462,8 +489,8 @@ edges-dev-init: build-edges ## Dev loop: install the edges core add-on as kcp's 
 	$(MAKE) edges-init ADDON_KUBECONFIG=$(KCP_DATA_DIR)/edges-admin.kubeconfig
 	DEV_URL=$(DEV_URL) hack/dev/addon.sh bind edges
 
-run-edges: build-edges ## Run the edges add-on server with the kubeconfig edges-init wrote
-	RAILGRID_PROVIDER_KUBECONFIG=$(EDGES_KUBECONFIG) RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) $(BINDIR)/railgrid-edges serve
+run-edges: build-edges certs ## Run the edges add-on server with the kubeconfig edges-init wrote
+	$(call ADDON_SERVING,EDGES) RAILGRID_PROVIDER_KUBECONFIG=$(EDGES_KUBECONFIG) RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) $(BINDIR)/railgrid-edges serve
 
 # --- The code add-on ---
 #
@@ -475,7 +502,7 @@ run-edges: build-edges ## Run the edges add-on server with the kubeconfig edges-
 # `make run-code` sources pkg/addons/code/.env when it exists (gitignored):
 # GITHUB_OAUTH_* turns "Connect with GitHub" on, CODE_BUNDLE_STORE and
 # CODE_S3_* pick the transient store. See pkg/addons/code/README.md.
-CODE_URL ?= http://localhost:8083
+CODE_URL ?= https://localhost:8083
 CODE_KUBECONFIG ?= $(KCP_DATA_DIR)/code.kubeconfig
 CODE_WORKSPACE := root:railgrid:system:addons:code
 CODE_ENV := pkg/addons/code/.env
@@ -491,9 +518,9 @@ code-dev-init: build-code ## Dev loop: install the code core add-on as kcp's adm
 	$(MAKE) code-init ADDON_KUBECONFIG=$(KCP_DATA_DIR)/code-admin.kubeconfig
 	DEV_URL=$(DEV_URL) hack/dev/addon.sh bind code
 
-run-code: build-code ## Run the code add-on server with the kubeconfig code-init wrote
+run-code: build-code certs ## Run the code add-on server with the kubeconfig code-init wrote
 	@set -a; [ -f $(CODE_ENV) ] && . ./$(CODE_ENV); set +a; \
-	RAILGRID_PROVIDER_KUBECONFIG=$(CODE_KUBECONFIG) RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) CODE_COMMIT_BUNDLE_DIR=$(CODE_BUNDLE_DIR) \
+	$(call ADDON_SERVING,CODE) RAILGRID_PROVIDER_KUBECONFIG=$(CODE_KUBECONFIG) RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) CODE_COMMIT_BUNDLE_DIR=$(CODE_BUNDLE_DIR) \
 		$(BINDIR)/railgrid-code serve
 
 # --- The infrastructure add-on ---
@@ -508,7 +535,7 @@ run-code: build-code ## Run the code add-on server with the kubeconfig code-init
 # every verb answers 503. `make dev-kro-up` makes one for the dev loop: a kind
 # cluster (DEV_KRO_KIND_CLUSTER) with upstream kro, whose kubeconfig is
 # DEV_KRO_KUBECONFIG; Tilt starts it and runs the add-on against it.
-INFRASTRUCTURE_URL ?= http://localhost:8084
+INFRASTRUCTURE_URL ?= https://localhost:8084
 INFRASTRUCTURE_KUBECONFIG ?= $(KCP_DATA_DIR)/infrastructure.kubeconfig
 INFRASTRUCTURE_WORKSPACE := root:railgrid:system:addons:infrastructure
 INFRASTRUCTURE_KRO_KUBECONFIG ?=
@@ -553,8 +580,8 @@ infrastructure-dev-init: build-infrastructure ## Dev loop: install the infrastru
 	$(MAKE) infrastructure-init ADDON_KUBECONFIG=$(KCP_DATA_DIR)/infrastructure-admin.kubeconfig
 	DEV_URL=$(DEV_URL) hack/dev/addon.sh bind infrastructure
 
-run-infrastructure: build-infrastructure ## Run the infrastructure add-on server with the kubeconfig infrastructure-init wrote
-	RAILGRID_PROVIDER_KUBECONFIG=$(INFRASTRUCTURE_KUBECONFIG) $(if $(INFRASTRUCTURE_KRO_KUBECONFIG),KRO_KUBECONFIG=$(INFRASTRUCTURE_KRO_KUBECONFIG)) \
+run-infrastructure: build-infrastructure certs ## Run the infrastructure add-on server with the kubeconfig infrastructure-init wrote
+	$(call ADDON_SERVING,INFRASTRUCTURE) RAILGRID_PROVIDER_KUBECONFIG=$(INFRASTRUCTURE_KUBECONFIG) $(if $(INFRASTRUCTURE_KRO_KUBECONFIG),KRO_KUBECONFIG=$(INFRASTRUCTURE_KRO_KUBECONFIG)) \
 		$(if $(INFRASTRUCTURE_APP_BASE_DOMAIN),RAILGRID_APP_BASE_DOMAIN=$(INFRASTRUCTURE_APP_BASE_DOMAIN)) \
 		$(if $(INFRASTRUCTURE_GATEWAY_NAME),RAILGRID_GATEWAY_NAME=$(INFRASTRUCTURE_GATEWAY_NAME)) \
 		$(if $(INFRASTRUCTURE_GATEWAY_NAMESPACE),RAILGRID_GATEWAY_NAMESPACE=$(INFRASTRUCTURE_GATEWAY_NAMESPACE)) \
@@ -570,7 +597,7 @@ run-infrastructure: build-infrastructure ## Run the infrastructure add-on server
 # `make ai-init ADDON_KUBECONFIG=...` installs it, `make run-ai` runs it; the
 # dev loop's `make ai-dev-init` does the first with kcp's admin kubeconfig and
 # binds the add-on in the dev user's workspaces.
-AI_URL ?= http://localhost:8085
+AI_URL ?= https://localhost:8085
 AI_KUBECONFIG ?= $(KCP_DATA_DIR)/ai.kubeconfig
 AI_WORKSPACE := root:railgrid:system:addons:ai
 
@@ -588,8 +615,8 @@ ai-dev-init: build-ai ## Dev loop: install the ai core add-on as kcp's admin and
 # addresses be probed and tested (a model server on this machine); a
 # deployment leaves it off.
 AI_ALLOW_PRIVATE_ENDPOINTS ?= true
-run-ai: build-ai ## Run the ai add-on server with the kubeconfig ai-init wrote
-	RAILGRID_PROVIDER_KUBECONFIG=$(AI_KUBECONFIG) RAILGRID_AI_ALLOW_PRIVATE_ENDPOINTS=$(AI_ALLOW_PRIVATE_ENDPOINTS) $(BINDIR)/railgrid-ai serve
+run-ai: build-ai certs ## Run the ai add-on server with the kubeconfig ai-init wrote
+	$(call ADDON_SERVING,AI) RAILGRID_PROVIDER_KUBECONFIG=$(AI_KUBECONFIG) RAILGRID_AI_ALLOW_PRIVATE_ENDPOINTS=$(AI_ALLOW_PRIVATE_ENDPOINTS) $(BINDIR)/railgrid-ai serve
 
 # --- Switchboard (a platform service) ---
 #
@@ -625,7 +652,7 @@ run-switchboard: build-switchboard ## Run Switchboard with the kubeconfigs switc
 # Same shape as ai, one workspace, APPS_WORKSPACE. It requires ai,
 # infrastructure and code: their init runs first, and apps-init binds each of
 # them in its workspace.
-APPS_URL ?= http://localhost:8087
+APPS_URL ?= https://localhost:8087
 APPS_KUBECONFIG ?= $(KCP_DATA_DIR)/apps.kubeconfig
 APPS_WORKSPACE := root:railgrid:system:addons:apps
 # The dev loop's Gateway (kro-apps, *.apps.127.0.0.1.sslip.io:10443) serves a
@@ -648,8 +675,8 @@ apps-dev-init: build-apps ## Dev loop: install the apps core add-on as kcp's adm
 	$(MAKE) apps-init ADDON_KUBECONFIG=$(KCP_DATA_DIR)/apps-admin.kubeconfig
 	DEV_URL=$(DEV_URL) hack/dev/addon.sh bind apps
 
-run-apps: build-apps ## Run the apps add-on server with the kubeconfig apps-init wrote, on the dev Postgres, with working copies in $(KCP_DATA_DIR)/apps-workspaces and attachments in $(KCP_DATA_DIR)/apps-blobs
-	RAILGRID_PROVIDER_KUBECONFIG=$(APPS_KUBECONFIG) APPS_DATABASE_URL='$(POSTGRES_URL)' \
+run-apps: build-apps certs ## Run the apps add-on server with the kubeconfig apps-init wrote, on the dev Postgres, with working copies in $(KCP_DATA_DIR)/apps-workspaces and attachments in $(KCP_DATA_DIR)/apps-blobs
+	$(call ADDON_SERVING,APPS) RAILGRID_PROVIDER_KUBECONFIG=$(APPS_KUBECONFIG) APPS_DATABASE_URL='$(POSTGRES_URL)' \
 		APPS_WORKSPACE_ROOT=$(abspath $(KCP_DATA_DIR))/apps-workspaces \
 		APPS_BLOB_DIR=$(abspath $(KCP_DATA_DIR))/apps-blobs \
 		RAILGRID_APPS_PREVIEW_INSECURE_SKIP_TLS_VERIFY=$(APPS_PREVIEW_INSECURE_SKIP_TLS_VERIFY) \
@@ -664,7 +691,7 @@ run-apps: build-apps ## Run the apps add-on server with the kubeconfig apps-init
 # and Channels are posted to AGENTS_PUBLIC_URL, the address of its public
 # listener; for a chat service or GitHub to reach it, expose that port (a
 # tunnel) and set AGENTS_PUBLIC_URL to the tunnel's address.
-AGENTS_URL ?= http://localhost:8089
+AGENTS_URL ?= https://localhost:8089
 AGENTS_KUBECONFIG ?= $(KCP_DATA_DIR)/agents.kubeconfig
 AGENTS_WORKSPACE := root:railgrid:system:addons:agents
 AGENTS_PUBLIC_PORT ?= 8093
@@ -683,8 +710,8 @@ agents-dev-init: build-agents ## Dev loop: install the agents core add-on as kcp
 	$(MAKE) agents-init ADDON_KUBECONFIG=$(KCP_DATA_DIR)/agents-admin.kubeconfig
 	DEV_URL=$(DEV_URL) hack/dev/addon.sh bind agents
 
-run-agents: build-agents ## Run the agents add-on server with the kubeconfig agents-init wrote, on the dev Postgres
-	RAILGRID_PROVIDER_KUBECONFIG=$(AGENTS_KUBECONFIG) AGENTS_DATABASE_URL='$(POSTGRES_URL)' \
+run-agents: build-agents certs ## Run the agents add-on server with the kubeconfig agents-init wrote, on the dev Postgres
+	$(call ADDON_SERVING,AGENTS) RAILGRID_PROVIDER_KUBECONFIG=$(AGENTS_KUBECONFIG) AGENTS_DATABASE_URL='$(POSTGRES_URL)' \
 		AGENTS_PUBLIC_ADDR=127.0.0.1:$(AGENTS_PUBLIC_PORT) AGENTS_PUBLIC_URL=$(AGENTS_PUBLIC_URL) \
 		RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) \
 		AGENTS_MCP_APP_APPROVED_DIGESTS='$(AGENTS_MCP_APP_APPROVED_DIGESTS)' \

@@ -32,6 +32,7 @@ import (
 	"net/http"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"k8s.io/apiserver/pkg/authentication/user"
 )
 
 // VerbCaller reaches the add-on's own verbs the one way they exist: as kcp
@@ -39,7 +40,7 @@ import (
 // authorizes the verb with the caller's RBAC and forwards it to the add-on's
 // server, which gates it like any other call.
 type VerbCaller interface {
-	DoVerb(ctx context.Context, token, method, path string, body io.Reader, headers http.Header) (*http.Response, error)
+	DoVerb(ctx context.Context, caller user.Info, method, path string, body io.Reader, headers http.Header) (*http.Response, error)
 }
 
 // Deps is what the MCP transport needs: clients and verb calls acting as the

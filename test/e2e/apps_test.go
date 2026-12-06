@@ -102,7 +102,7 @@ func appsInstall(t *testing.T, addon, binaryEnv, defaultBinary string) appsInsta
 	}
 	installed := appsInstalled{
 		binary:          binary,
-		server:          fmt.Sprintf("http://127.0.0.1:%d", ports[0]),
+		server:          addonURL(ports[0]),
 		serveKubeconfig: filepath.Join(dir, "serve.kubeconfig"),
 		ports:           ports,
 	}
@@ -127,7 +127,7 @@ func (a appsInstalled) serve(t *testing.T, name string, env ...string) {
 		fmt.Sprintf("PORT=%d", a.ports[0]),
 		fmt.Sprintf("RAILGRID_METRICS_LISTEN=127.0.0.1:%d", a.ports[1]),
 		"RAILGRID_PROVIDER_KUBECONFIG="+a.serveKubeconfig,
-	), env...)
+	), append(addonServing(name), env...)...)
 	serve.Stdout, serve.Stderr = logFile, logFile
 	if err := serve.Start(); err != nil {
 		t.Fatalf("starting the %s server: %v", name, err)

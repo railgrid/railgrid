@@ -221,6 +221,9 @@ func (b *Bootstrapper) syncWorkspaceRoles(ctx context.Context, orgUUID, wsUUID s
 	if IsAddonWorkspace(wsUUID) {
 		return nil
 	}
+	if err := b.syncAddonCallers(ctx, orgUUID, wsUUID); err != nil {
+		return err
+	}
 	return b.syncWorkspaceToolsRole(ctx, orgUUID, wsUUID)
 }
 

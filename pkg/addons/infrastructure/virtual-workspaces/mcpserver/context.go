@@ -11,6 +11,8 @@ package mcpserver
 import (
 	"net/http"
 
+	"k8s.io/apiserver/pkg/authentication/user"
+
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -22,7 +24,7 @@ import (
 type identity struct {
 	clusterID string
 	user      string
-	token     string
+	caller    user.Info
 }
 
 func identityFromRequest(r *http.Request) identity {
@@ -32,7 +34,7 @@ func identityFromRequest(r *http.Request) identity {
 	}
 	if caller, ok := virtualworkspace.CallerFrom(r.Context()); ok {
 		ident.user = caller.GetName()
+		ident.caller = caller
 	}
-	ident.token = virtualworkspace.BearerFrom(r.Context())
 	return ident
 }

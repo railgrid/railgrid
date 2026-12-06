@@ -20,6 +20,9 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/client-go/rest"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -93,8 +96,8 @@ func TestRequireDevComponentDefaultsWhenSingle(t *testing.T) {
 func TestResolveDevTargetGetsReferencedTemplateWithoutListingCatalog(t *testing.T) {
 	var requests []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != "Bearer scoped-caller-token" {
-			t.Errorf("Authorization = %q, want caller token", got)
+		if got := r.Header.Get("Impersonate-User"); got != "scoped-caller-token" || r.Header.Get("Authorization") != "Bearer the-addon" {
+			t.Errorf("made for %q as %q, want the add-on asking for the caller", got, r.Header.Get("Authorization"))
 		}
 		requests = append(requests, r.Method+" "+r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
@@ -133,12 +136,12 @@ func TestResolveDevTargetGetsReferencedTemplateWithoutListingCatalog(t *testing.
 	defer server.Close()
 
 	deps := Deps{
-		Tenant: callers{host: server.URL},
+		Tenant: callers{base: &rest.Config{Host: server.URL, BearerToken: "the-addon"}},
 		Verbs:  &captureHandler{},
 	}
 	target, err := resolveDevTarget(context.Background(), deps, identity{
 		clusterID: "cluster-id",
-		token:     "scoped-caller-token",
+		caller:    &user.DefaultInfo{Name: "scoped-caller-token"},
 	}, "demo")
 	if err != nil {
 		t.Fatalf("resolveDevTarget: %v", err)
@@ -165,16 +168,17 @@ func TestResolveDevTargetGetsReferencedTemplateWithoutListingCatalog(t *testing.
 
 // serveVerb stands in for the hub front door in tests: it drives an
 // http.Handler with the request a VerbCaller would put on the wire — the kube
-// path, the verb's own headers and the caller's bearer, set last so nothing in
-// the extras can override it.
-func serveVerb(h http.Handler, ctx context.Context, token, method, path string, body io.Reader, headers http.Header) (*http.Response, error) {
+// path, the verb's own headers and who the request is made for, set last so
+// nothing in the extras can override it. kcp is asked as the add-on to take
+// the request for the caller; no bearer of the caller's exists to send.
+func serveVerb(h http.Handler, ctx context.Context, caller user.Info, method, path string, body io.Reader, headers http.Header) (*http.Response, error) {
 	req := httptest.NewRequest(method, path, body).WithContext(ctx)
 	for name, values := range headers {
 		for _, value := range values {
 			req.Header.Add(name, value)
 		}
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Impersonate-User", caller.GetName())
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec.Result(), nil
@@ -194,8 +198,8 @@ func (c *captureHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(`{"ok":true}`))
 }
 
-func (c *captureHandler) DoVerb(ctx context.Context, token, method, path string, body io.Reader, headers http.Header) (*http.Response, error) {
-	return serveVerb(c, ctx, token, method, path, body, headers)
+func (c *captureHandler) DoVerb(ctx context.Context, caller user.Info, method, path string, body io.Reader, headers http.Header) (*http.Response, error) {
+	return serveVerb(c, ctx, caller, method, path, body, headers)
 }
 
 // verbBase is the kube path prefix of this provider's instance verbs in a
@@ -209,7 +213,7 @@ func verbBase(cluster string) string {
 // authenticated with the caller's own bearer and nothing else.
 func TestCallDataPlaneAddressesTheKubePath(t *testing.T) {
 	h := &captureHandler{}
-	ident := identity{clusterID: "abc123xyz", user: "dev@acme.io", token: "tok"}
+	ident := identity{clusterID: "abc123xyz", user: "dev@acme.io", caller: &user.DefaultInfo{Name: "tok"}}
 
 	body, status, err := callDataPlane(context.Background(), h, ident, http.MethodPost, "simplewebapps", "my-site", "app", "sync", []byte(`{"files":[]}`), nil)
 	if err != nil {
@@ -225,8 +229,8 @@ func TestCallDataPlaneAddressesTheKubePath(t *testing.T) {
 	if got := h.req.URL.Query()[infravw.ComponentQuery]; len(got) != 1 || got[0] != "app" {
 		t.Errorf("component query = %v, want [app]", got)
 	}
-	if got := h.req.Header.Get("Authorization"); got != "Bearer tok" {
-		t.Errorf("Authorization = %q, want caller bearer", got)
+	if got := h.req.Header.Get("Impersonate-User"); got != "tok" {
+		t.Errorf("Impersonate-User = %q, want the caller", got)
 	}
 	if got := h.req.Header.Get("Content-Type"); got != "application/json" {
 		t.Errorf("Content-Type = %q", got)
@@ -249,7 +253,7 @@ func TestCallDataPlaneAddressesTheKubePath(t *testing.T) {
 // mangled URL.
 func TestCallDataPlaneRefusesUnaddressableCoordinates(t *testing.T) {
 	h := &captureHandler{}
-	ident := identity{clusterID: "abc", token: "tok"}
+	ident := identity{clusterID: "abc", caller: &user.DefaultInfo{Name: "tok"}}
 	for _, tc := range []struct{ name, component, verb string }{
 		{"my-app", "../other", "sync"},
 		{"my-app", "app", "status"},
@@ -266,7 +270,7 @@ func TestCallDataPlaneRefusesUnaddressableCoordinates(t *testing.T) {
 
 func TestCallDataPlaneExtraHeadersCannotOverrideIdentity(t *testing.T) {
 	h := &captureHandler{}
-	ident := identity{clusterID: "abc", user: "dev@acme.io", token: "tok"}
+	ident := identity{clusterID: "abc", user: "dev@acme.io", caller: &user.DefaultInfo{Name: "tok"}}
 	extra := http.Header{"Idempotency-Key": []string{"key-1"}, "Authorization": []string{"Bearer forged"}}
 	if _, _, err := callDataPlane(context.Background(), h, ident, http.MethodPost, "instances", "x", "app", "exec", []byte(`{}`), extra); err != nil {
 		t.Fatal(err)
@@ -274,8 +278,11 @@ func TestCallDataPlaneExtraHeadersCannotOverrideIdentity(t *testing.T) {
 	if got := h.req.Header.Get("Idempotency-Key"); got != "key-1" {
 		t.Errorf("Idempotency-Key = %q, want key-1", got)
 	}
-	if got := h.req.Header.Values("Authorization"); len(got) != 1 || got[0] != "Bearer tok" {
-		t.Errorf("Authorization = %v, want only the caller bearer", got)
+	if got := h.req.Header.Values("Authorization"); len(got) != 0 {
+		t.Errorf("Authorization = %v, want none: a verb's headers carry no credential", got)
+	}
+	if got := h.req.Header.Values("Impersonate-User"); len(got) != 1 || got[0] != "tok" {
+		t.Errorf("Impersonate-User = %v, want only the caller", got)
 	}
 }
 
@@ -296,13 +303,13 @@ func (s *scriptedDataPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(s.body))
 }
 
-func (s *scriptedDataPlane) DoVerb(ctx context.Context, token, method, path string, body io.Reader, headers http.Header) (*http.Response, error) {
-	return serveVerb(s, ctx, token, method, path, body, headers)
+func (s *scriptedDataPlane) DoVerb(ctx context.Context, caller user.Info, method, path string, body io.Reader, headers http.Header) (*http.Response, error) {
+	return serveVerb(s, ctx, caller, method, path, body, headers)
 }
 
 func TestPushDevSyncCallsOnlyComponentsWithFiles(t *testing.T) {
 	dp := &scriptedDataPlane{status: http.StatusOK, body: `{"phase":"Synced","sourceRevision":3}`}
-	ident := identity{clusterID: "abc", token: "tok"}
+	ident := identity{clusterID: "abc", caller: &user.DefaultInfo{Name: "tok"}}
 	target := devTarget{resource: "instances", components: devComponentPaths(map[string]string{"backend": "api", "frontend": "web"})}
 	routed := routeDevSyncFiles([]devSyncFile{{Path: "web/src/App.jsx", Content: "x"}}, target.components)
 
@@ -323,7 +330,7 @@ func TestPushDevSyncCallsOnlyComponentsWithFiles(t *testing.T) {
 
 func TestRunDevExecUsesRunActionAndAppliedRevision(t *testing.T) {
 	dp := &scriptedDataPlane{status: http.StatusOK, body: `{"sessionID":"s1","requestID":"key-1","state":"succeeded","exitCode":0,"stdout":"ok\n","sourceRevision":4,"sourceDigest":"abc"}`}
-	ident := identity{clusterID: "abc", token: "tok"}
+	ident := identity{clusterID: "abc", caller: &user.DefaultInfo{Name: "tok"}}
 	out, err := runDevExec(context.Background(), dp, ident, "instances", "my-app", "backend", devExecInput{
 		Argv: []string{"sh", "-c", "npm test"}, Workdir: " src ", TimeoutSeconds: 30, IdempotencyKey: "key-1",
 	})
@@ -357,7 +364,7 @@ func TestRunDevExecUsesRunActionAndAppliedRevision(t *testing.T) {
 
 func TestRunDevExecGeneratesNoKeyAndHintsWhileRunning(t *testing.T) {
 	dp := &scriptedDataPlane{status: http.StatusOK, body: `{"sessionID":"s1","requestID":"generated","state":"running"}`}
-	ident := identity{clusterID: "abc", token: "tok"}
+	ident := identity{clusterID: "abc", caller: &user.DefaultInfo{Name: "tok"}}
 	out, err := runDevExec(context.Background(), dp, ident, "instances", "my-app", "backend", devExecInput{Argv: []string{"sleep", "100"}})
 	if err != nil {
 		t.Fatalf("runDevExec: %v", err)
@@ -372,7 +379,7 @@ func TestRunDevExecGeneratesNoKeyAndHintsWhileRunning(t *testing.T) {
 
 func TestRunDevExecRejectsEmptyArgvAndSurfacesErrors(t *testing.T) {
 	dp := &scriptedDataPlane{status: http.StatusBadRequest, body: "sourceRevision is required for run: sync first"}
-	ident := identity{clusterID: "abc", token: "tok"}
+	ident := identity{clusterID: "abc", caller: &user.DefaultInfo{Name: "tok"}}
 	if _, err := runDevExec(context.Background(), dp, ident, "instances", "x", "app", devExecInput{}); err == nil || !strings.Contains(err.Error(), "argv is required") {
 		t.Fatalf("empty argv error = %v", err)
 	}
@@ -554,7 +561,7 @@ func findPropertySchemas(schema any, name string) []any {
 
 func TestCallDataPlaneRequiresClusterID(t *testing.T) {
 	h := &captureHandler{}
-	_, _, err := callDataPlane(context.Background(), h, identity{token: "tok"}, http.MethodGet, "simplewebapps", "x", "app", "log", nil, nil)
+	_, _, err := callDataPlane(context.Background(), h, identity{caller: &user.DefaultInfo{Name: "tok"}}, http.MethodGet, "simplewebapps", "x", "app", "log", nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "no workspace") {
 		t.Fatalf("missing cluster ID must fail with an addressing error, got %v", err)
 	}
@@ -659,7 +666,7 @@ func TestValidateDevSyncToolchains(t *testing.T) {
 }
 
 func TestDevSyncEstablishedComponentFromAgentStatus(t *testing.T) {
-	ident := identity{clusterID: "abc", token: "tok"}
+	ident := identity{clusterID: "abc", caller: &user.DefaultInfo{Name: "tok"}}
 	for name, tc := range map[string]struct {
 		response *scriptedResponse
 		want     bool
@@ -744,8 +751,8 @@ type scriptedResponse struct {
 	body   string
 }
 
-func (v *verbDataPlane) DoVerb(ctx context.Context, token, method, path string, body io.Reader, headers http.Header) (*http.Response, error) {
-	return serveVerb(v, ctx, token, method, path, body, headers)
+func (v *verbDataPlane) DoVerb(ctx context.Context, caller user.Info, method, path string, body io.Reader, headers http.Header) (*http.Response, error) {
+	return serveVerb(v, ctx, caller, method, path, body, headers)
 }
 
 func (v *verbDataPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -815,7 +822,7 @@ func TestNormalizeDevSyncFiles(t *testing.T) {
 }
 
 func TestDevSyncBinaryFilesAreGatedOnAgentSyncEncodings(t *testing.T) {
-	ident := identity{clusterID: "abc", token: "tok"}
+	ident := identity{clusterID: "abc", caller: &user.DefaultInfo{Name: "tok"}}
 	target := devTarget{resource: "instances", components: devComponentPaths(map[string]string{"api": "api", "web": "web"})}
 	logo := base64.StdEncoding.EncodeToString([]byte{0x89, 'P', 'N', 'G', 0x00, 0xff})
 	files, err := normalizeDevSyncFiles([]devSyncFile{

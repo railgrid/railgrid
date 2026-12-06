@@ -31,13 +31,13 @@ func tenantClient(deps Deps, ident identity) (dynamic.Interface, error) {
 	if ident.clusterID == "" {
 		return nil, errors.New("no workspace on this request: the MCP endpoint is reached in one")
 	}
-	if ident.token == "" {
-		return nil, errors.New("no bearer token on this request — the MCP request must carry the caller's credentials")
+	if ident.caller == nil {
+		return nil, errors.New("no caller on this request: the MCP endpoint is reached through kcp, which names them")
 	}
 	if deps.Tenant == nil {
 		return nil, errors.New("no client to act as the caller with")
 	}
-	return deps.Tenant.For(ident.clusterID, ident.token)
+	return deps.Tenant.For(ident.clusterID, ident.caller)
 }
 
 // Tool input / output structs. Field tags inform the SDK's

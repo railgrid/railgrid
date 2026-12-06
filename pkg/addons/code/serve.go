@@ -138,6 +138,10 @@ func runServe(ctx context.Context) error {
 		},
 		CertFile: os.Getenv("RAILGRID_CODE_TLS_CERT_FILE"),
 		KeyFile:  os.Getenv("RAILGRID_CODE_TLS_KEY_FILE"),
+		// What kcp is known by when it forwards a request (kcp's
+		// --virtual-resource-endpoint-client-cert-file): the CA of that
+		// certificate. Without it, and TLS, nothing kcp forwards is served.
+		ClientCAFile: os.Getenv("RAILGRID_CODE_KCP_CLIENT_CA_FILE"),
 	})
 	if err != nil {
 		return err

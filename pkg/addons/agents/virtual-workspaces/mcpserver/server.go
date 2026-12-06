@@ -30,7 +30,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -38,6 +37,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 
@@ -50,38 +50,21 @@ import (
 type Callers interface {
 	// Config is a rest.Config for the workspace cluster with the caller's
 	// bearer.
-	Config(cluster, token string) (*rest.Config, error)
+	Config(cluster string, caller user.Info) (*rest.Config, error)
 }
 
 // CallersFor acts as the caller on the kcp base addresses: none of base's
 // credentials travel, only its address and trust.
 func CallersFor(base *rest.Config) (Callers, error) {
-	u, err := url.Parse(base.Host)
-	if err != nil {
-		return nil, fmt.Errorf("the add-on's kcp address %q: %w", base.Host, err)
-	}
-	if i := strings.Index(u.Path, "/clusters/"); i >= 0 {
-		u.Path = u.Path[:i]
-	}
-	return callers{
-		host: strings.TrimRight(u.String(), "/"),
-		tls:  rest.TLSClientConfig{Insecure: base.Insecure, ServerName: base.ServerName, CAFile: base.CAFile, CAData: base.CAData},
-	}, nil
+	return callers{base: base}, nil
 }
 
 type callers struct {
-	host string
-	tls  rest.TLSClientConfig
+	base *rest.Config
 }
 
-func (c callers) Config(cluster, token string) (*rest.Config, error) {
-	if !virtualworkspace.IsClusterID(cluster) {
-		return nil, fmt.Errorf("%q is not a kcp logical-cluster ID", cluster)
-	}
-	if token == "" {
-		return nil, errors.New("no bearer to act on the caller's behalf with")
-	}
-	return &rest.Config{Host: c.host + "/clusters/" + cluster, BearerToken: token, TLSClientConfig: c.tls}, nil
+func (c callers) Config(cluster string, caller user.Info) (*rest.Config, error) {
+	return virtualworkspace.CallerConfig(c.base, cluster, caller)
 }
 
 // NewHandler is the streamable-HTTP MCP handler of the mcp resource. Each
@@ -149,12 +132,12 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 	if req, ok := virtualworkspace.RequestFrom(r.Context()); ok {
 		cluster = req.Cluster
 	}
-	token := virtualworkspace.BearerFrom(r.Context())
+	caller, _ := virtualworkspace.CallerFrom(r.Context())
 	config := func() (*rest.Config, error) {
 		if callers == nil {
 			return nil, errors.New("the add-on cannot act as the caller")
 		}
-		return callers.Config(cluster, token)
+		return callers.Config(cluster, caller)
 	}
 	yes := true
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &yes}

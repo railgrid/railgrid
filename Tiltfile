@@ -105,17 +105,17 @@ ADDONS = {
         # the build writes is not a reason to build again.
         'deps': ['pkg/addons/edges', 'pkg/addons/sdk', 'portal/src/portalkit', 'portal/src/addons'],
         'ignore': ['pkg/addons/edges/portal/dist', 'pkg/addons/edges/portal/node_modules'],
-        'readyz': 'http://localhost:8088/readyz',
+        'readyz': 'https://localhost:8088/readyz',
     },
     'code': {
         'deps': ['pkg/addons/code', 'pkg/addons/sdk', 'portal/src/portalkit', 'portal/src/addons'],
         'ignore': ['pkg/addons/code/portal/dist', 'pkg/addons/code/portal/node_modules', 'pkg/addons/code/.env'],
-        'readyz': 'http://localhost:8083/readyz',
+        'readyz': 'https://localhost:8083/readyz',
     },
     'infrastructure': {
         'deps': ['pkg/addons/infrastructure', 'pkg/addons/sdk', 'portal/src/portalkit', 'portal/src/addons'],
         'ignore': ['pkg/addons/infrastructure/portal/dist', 'pkg/addons/infrastructure/portal/node_modules'],
-        'readyz': 'http://localhost:8084/readyz',
+        'readyz': 'https://localhost:8084/readyz',
         # Instances run on the kro kind cluster below (--no-kro: none, and
         # every verb answers 503), and their apps are served by its Gateway
         # (dev-kro-up, the Makefile's DEV_APPS_*).
@@ -137,7 +137,7 @@ ADDONS = {
     'ai': {
         'deps': ['pkg/addons/ai', 'pkg/addons/sdk', 'portal/src/portalkit', 'portal/src/addons'],
         'ignore': ['pkg/addons/ai/portal/dist', 'pkg/addons/ai/portal/node_modules'],
-        'readyz': 'http://localhost:8085/readyz',
+        'readyz': 'https://localhost:8085/readyz',
     },
     # App Studio. It requires ai, infrastructure and code: its init binds
     # them in its own workspace, so theirs runs first, and its server calls
@@ -145,7 +145,7 @@ ADDONS = {
     'apps': {
         'deps': ['pkg/addons/apps', 'pkg/addons/sdk', 'pkg/addons/ai/assistant', 'pkg/addons/ai/resolve', 'portal/src/portalkit', 'portal/src/agentkit', 'portal/src/addons'],
         'ignore': ['pkg/addons/apps/portal/dist', 'pkg/addons/apps/portal/node_modules'],
-        'readyz': 'http://localhost:8087/readyz',
+        'readyz': 'https://localhost:8087/readyz',
         'requires': ['ai', 'infrastructure', 'code'],
         'resource_deps': ['postgres'],
     },
@@ -155,7 +155,7 @@ ADDONS = {
     'agents': {
         'deps': ['pkg/addons/agents', 'pkg/addons/sdk', 'pkg/addons/ai/assistant', 'portal/src/portalkit', 'portal/src/agentkit', 'portal/src/addons'],
         'ignore': ['pkg/addons/agents/portal/dist', 'pkg/addons/agents/portal/node_modules'],
-        'readyz': 'http://localhost:8089/readyz',
+        'readyz': 'https://localhost:8089/readyz',
         'requires': ['ai', 'edges'],
         'resource_deps': ['postgres'],
     },
