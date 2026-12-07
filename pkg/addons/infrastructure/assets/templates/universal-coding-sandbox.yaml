@@ -85,7 +85,7 @@ spec:
         devImage: "${railgrid.devImage.universal}"
         workingDir: /workspace
         startCommand: "sleep infinity"
-  dataPlane:
+  verbs:
     runtimeNamespacePath: status.runtimeNamespace
     tokenSecretPath: status.controlSecretRef
     endpoints:

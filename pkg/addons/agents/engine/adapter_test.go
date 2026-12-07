@@ -48,6 +48,8 @@ import (
 	"k8s.io/apiserver/pkg/authentication/user"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/retry"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
@@ -60,6 +62,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/agents/inbound"
 	"github.com/railgrid/railgrid/pkg/addons/agents/internal/fakes"
 	"github.com/railgrid/railgrid/pkg/addons/agents/internal/inboundtoken"
+	"github.com/railgrid/railgrid/pkg/addons/agents/runs"
 	"github.com/railgrid/railgrid/pkg/addons/agents/store"
 	storememory "github.com/railgrid/railgrid/pkg/addons/agents/store/memory"
 	storepostgres "github.com/railgrid/railgrid/pkg/addons/agents/store/postgres"
@@ -78,6 +81,9 @@ import (
 )
 
 const agentToken = "agent-sa-token"
+
+// testKey is the add-on's key in the tests: what signs a cancel.
+var testKey = []byte("test-key")
 
 // identities is the Agent's ServiceAccount: a fixed token, and `use` on
 // everything but what denied names ("models/<name>").
@@ -241,6 +247,8 @@ type fixture struct {
 	harnessConfigs chan harness.Config
 	// hooks are the adapter's, for a test to give it more.
 	hooks *engine.Hooks
+	// runEvents is the watch on Runs: fired by every write of one.
+	runEvents *fakes.RunEvents
 }
 
 // openStores are the add-on's store and the assistant store a test runs on;
@@ -322,7 +330,8 @@ func newFixture(t *testing.T, a *agentsv1alpha1.Agent) *fixture {
 		return &aiv1alpha1.Model{ObjectMeta: metav1.ObjectMeta{Name: name, Generation: 1},
 			Spec: aiv1alpha1.ModelSpec{ProviderRef: aiv1alpha1.LocalObjectReference{Name: "gateway"}, Model: id}}
 	}
-	f.client = fakes.Client(a,
+	f.runEvents = &fakes.RunEvents{}
+	f.client = fakes.ClientWithRunEvents(f.runEvents, a,
 		&aiv1alpha1.ModelProvider{ObjectMeta: metav1.ObjectMeta{Name: "gateway"}, Spec: aiv1alpha1.ModelProviderSpec{
 			Type: aiv1alpha1.ModelProviderOpenAICompatible, BaseURL: modelSrv.URL + "/v1", SecretRef: aiv1alpha1.SecretKeyRef{Name: "gateway-key"}}},
 		secret("gateway-key", map[string]string{"apiKey": "sk-test"}),
@@ -339,7 +348,8 @@ func newFixture(t *testing.T, a *agentsv1alpha1.Agent) *fixture {
 			Type: aiv1alpha1.ToolConnectionGitHub, SecretRef: &aiv1alpha1.SecretKeyRef{Name: "gh-token"}}},
 		secret("gh-token", map[string]string{"token": "ghp-test"}),
 	)
-	hooks := &engine.Hooks{Clusters: fakes.Manager{C: f.client}, Identities: f.ids, Store: f.own}
+	mgr := fakes.Manager{C: f.client, Runs: f.runEvents}
+	hooks := &engine.Hooks{Clusters: mgr, Identities: f.ids, Store: f.own}
 	adapter, err := engine.New(engine.Options{
 		Hooks: hooks, Store: f.turns, KCP: &rest.Config{Host: f.kcp.srv.URL + "/clusters/addon-workspace"},
 		Runtimes: map[string]runtime.Runtime{
@@ -355,9 +365,10 @@ func newFixture(t *testing.T, a *agentsv1alpha1.Agent) *fixture {
 	}
 	t.Cleanup(adapter.Close)
 	f.adapter, f.hooks = adapter, hooks
-	f.runs = &runcontroller.Reconciler{Manager: fakes.Manager{C: f.client}, Store: f.own, Turns: f.turns, Engine: adapter}
+	f.runs = &runcontroller.Reconciler{Manager: mgr, Store: f.own, Turns: f.turns, Engine: adapter, Key: testKey}
+	f.control(t)
 
-	server := agentsvw.New(agentsvw.Options{Clusters: fakes.Manager{C: f.client}, Store: f.own, Turns: f.turns, Engine: adapter})
+	server := agentsvw.New(agentsvw.Options{Clusters: mgr, Store: f.own, Turns: f.turns, Engine: adapter, Key: testKey})
 	f.vw = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// /clusters/<cluster>/apis/<group>/<version>/<resource>/<name>/<verb>, as
 		// the add-on's server hands it over after kcp and the framework
@@ -493,7 +504,55 @@ func (f *fixture) run(name string) *agentsv1alpha1.Run {
 	return run
 }
 
-// waitRun waits for the Run to reach phase, as the engine's hooks project it.
+// control stands in for the Run controller on the leader: whenever a Run
+// changes or the assistant store says a turn did, every Run is reconciled,
+// one pass at a time, until the test ends.
+func (f *fixture) control(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	t.Cleanup(func() { cancel(); <-done })
+	turns, release, err := f.turns.WatchTurns(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wake, stop, err := runs.InformerChanges(mustCache(t, f))(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		defer close(done)
+		defer release()
+		defer stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-turns:
+			case <-wake:
+			}
+			var list agentsv1alpha1.RunList
+			if err := f.client.List(ctx, &list); err != nil {
+				continue
+			}
+			for _, run := range list.Items {
+				_, _ = f.runs.Reconcile(ctx, mcreconcile.Request{ClusterName: fakes.Cluster,
+					Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: run.Name}}})
+			}
+		}
+	}()
+}
+
+func mustCache(t *testing.T, f *fixture) cache.Informers {
+	t.Helper()
+	cl, err := f.hooks.Clusters.GetCluster(context.Background(), fakes.Cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cl.GetCache()
+}
+
+// waitRun waits for the Run to reach phase, as the controller (control)
+// brings it there.
 func (f *fixture) waitRun(name, phase string) *agentsv1alpha1.Run {
 	f.t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
@@ -503,7 +562,7 @@ func (f *fixture) waitRun(name, phase string) *agentsv1alpha1.Run {
 			return run
 		}
 		if time.Now().After(deadline) {
-			f.t.Fatalf("run is %s (%s), want %s", run.Status.Phase, run.Status.Message, phase)
+			f.t.Fatalf("run is %s (%s), want %s; annotations %v, conditions %+v", run.Status.Phase, run.Status.Message, phase, run.Annotations, run.Status.Conditions)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -799,7 +858,7 @@ func TestAnUnattendedApprovalWaitsAndCancels(t *testing.T) {
 		t.Fatalf("cancel: %s", resp.Status)
 	}
 	aborted := f.waitRun(run.Name, agentsv1alpha1.RunPhaseAborted)
-	if aborted.Status.Message != "the run was cancelled" {
+	if aborted.Status.Message != "cancelled by alice" {
 		t.Errorf("status = %+v", aborted.Status)
 	}
 }
@@ -859,9 +918,13 @@ func TestAHarnessAgentNeedsAHarnessCredential(t *testing.T) {
 
 func (f *fixture) patchRun(name string, mutate func(*agentsv1alpha1.Run)) {
 	f.t.Helper()
-	run := f.run(name)
-	mutate(run)
-	if err := f.client.Update(context.Background(), run); err != nil {
+	// The fixture's controller writes the Run too, from the moment it is
+	// created.
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		run := f.run(name)
+		mutate(run)
+		return f.client.Update(context.Background(), run)
+	}); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -877,7 +940,10 @@ func createRun(t *testing.T, f *fixture, name, trigger, input string, delivery *
 	}
 	run := &agentsv1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{Name: name, OwnerReferences: []metav1.OwnerReference{{
-			APIVersion: agentsv1alpha1.SchemeGroupVersion.String(), Kind: "Agent", Name: a.Name, UID: a.UID}}},
+			APIVersion: agentsv1alpha1.SchemeGroupVersion.String(), Kind: "Agent", Name: a.Name, UID: a.UID}},
+			// As runs.Create makes it.
+			Finalizers:  []string{agentsv1alpha1.RunFinalizer},
+			Annotations: map[string]string{agentsv1alpha1.RunInputAnnotation: agentsv1alpha1.RunInputStored}},
 		Spec: agentsv1alpha1.RunSpec{AgentRef: a.Name, Trigger: trigger, InputPreview: input, Delivery: delivery},
 	}
 	if err := f.client.Create(context.Background(), run); err != nil {

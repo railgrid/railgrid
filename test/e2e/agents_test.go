@@ -77,9 +77,11 @@ func fakeChat(reply string) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		chunk, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": reply}}}})
+		// A stream that ends without a finish reason is an incomplete one.
+		chunk, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"role": "assistant", "content": reply}}}})
+		done, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"}}})
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
+		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: %s\n\ndata: [DONE]\n\n", chunk, done)
 	})
 }
 
@@ -197,7 +199,9 @@ func TestAgentsAddon(t *testing.T) {
 	})
 
 	// A wakeup Schedule fires once: a Run of the Agent, whose turn fails on
-	// the Model not being there, and not on a missing grant.
+	// the Model not being there, and not on a missing grant. Nobody waits
+	// for an unattended run, and nothing ran, so it is not failed: it goes
+	// back to Pending for its next attempt, saying what refused this one.
 	runAt := time.Now().Add(2 * time.Second).UTC().Format(time.RFC3339)
 	if _, err := ws.Resource(schedulesGVR).Create(ctx, object("agents.ai.railgrid.ai/v1alpha1", "Schedule", "nudge", map[string]any{
 		"agentRef": "helper", "type": "wakeup", "runAt": runAt, "task": "check the deploy",
@@ -221,7 +225,7 @@ func TestAgentsAddon(t *testing.T) {
 		trigger, _, _ := unstructured.NestedString(run.Object, "spec", "trigger")
 		phase, _, _ := unstructured.NestedString(run.Object, "status", "phase")
 		message, _, _ := unstructured.NestedString(run.Object, "status", "message")
-		return trigger == "wakeup" && phase == "Failed" && strings.Contains(message, "smart") && !strings.Contains(message, "may not use"),
+		return trigger == "wakeup" && phase == "Pending" && strings.Contains(message, "failed before anything ran") && strings.Contains(message, "smart") && !strings.Contains(message, "may not use"),
 			fmt.Errorf("%s %s %q", trigger, phase, message)
 	})
 
@@ -262,40 +266,6 @@ func TestAgentsAddon(t *testing.T) {
 		_ = json.NewDecoder(resp.Body).Decode(&out)
 		return resp.StatusCode, out
 	}
-	if code, out := deliver("pull_request", "d-0"); code != http.StatusAccepted || out["status"] != "filtered" {
-		t.Errorf("a pull request: %d %v", code, out)
-	}
-	code, out := deliver("push", "d-1")
-	if code != http.StatusAccepted || out["status"] != "fired" {
-		t.Fatalf("a push: %d %v", code, out)
-	}
-	routes, _ := out["routes"].([]any)
-	if len(routes) != 1 {
-		t.Fatalf("routes: %v", out["routes"])
-	}
-	runName, _ := routes[0].(map[string]any)["runName"].(string)
-	run, err := ws.Resource(agentRunsGVR).Get(ctx, runName, metav1.GetOptions{})
-	if err != nil {
-		t.Fatalf("the Trigger's Run: %v", err)
-	}
-	if trigger, _, _ := unstructured.NestedString(run.Object, "spec", "trigger"); trigger != "event" {
-		t.Errorf("the Trigger's Run has trigger %q", trigger)
-	}
-	wait(t, "the Trigger's status to name the Run", func(ctx context.Context) (bool, error) {
-		trig, err := ws.Resource(triggersGVR).Get(ctx, "on-push", metav1.GetOptions{})
-		if err != nil {
-			return false, err
-		}
-		last, _, _ := unstructured.NestedString(trig.Object, "status", "lastRunName")
-		return last == runName, fmt.Errorf("%v", trig.Object["status"])
-	})
-	if code, _ := deliver("push", "d-1"); code != http.StatusAccepted {
-		t.Errorf("a redelivery: %d", code)
-	}
-	if list, err := ws.Resource(agentRunsGVR).List(ctx, metav1.ListOptions{LabelSelector: "agents.ai.railgrid.ai/agent=helper"}); err != nil || len(list.Items) != 2 {
-		t.Errorf("runs after a redelivery: %d, %v; want the Schedule's and the Trigger's", len(list.Items), err)
-	}
-
 	// What arrived, through kcp: the deliveries verb.
 	insecure := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} //nolint:gosec // the hub under test serves a self-signed certificate
 	verb := func(method, path string, body any) (int, []byte) {
@@ -320,6 +290,57 @@ func TestAgentsAddon(t *testing.T) {
 		return resp.StatusCode, raw
 	}
 	deliveries := "/clusters/" + teamCluster + agentsAPI + "/webhooks/github/deliveries"
+	// A post is recorded and answered at once; the add-on fans it out to the
+	// Triggers after, and the delivery says what each made of it.
+	posted := func(event, id string) string {
+		t.Helper()
+		code, out := deliver(event, id)
+		deliveryID, _ := out["deliveryID"].(string)
+		if code != http.StatusAccepted || out["status"] != "pending" || deliveryID == "" {
+			t.Fatalf("a %s: %d %v", event, code, out)
+		}
+		return deliveryID
+	}
+	settled := func(what, deliveryID string) map[string]any {
+		t.Helper()
+		var d map[string]any
+		wait(t, what+" to be fanned out", func(context.Context) (bool, error) {
+			code, raw := verb(http.MethodGet, deliveries+"/"+deliveryID, nil)
+			d = nil
+			_ = json.Unmarshal(raw, &d)
+			return code == http.StatusOK && d["outcome"] != "pending", fmt.Errorf("%d %s", code, raw)
+		})
+		return d
+	}
+	if d := settled("a pull request", posted("pull_request", "d-0")); d["outcome"] != "filtered" {
+		t.Errorf("a pull request: %v", d)
+	}
+	d := settled("a push", posted("push", "d-1"))
+	routes, _ := d["routes"].([]any)
+	if d["outcome"] != "fired" || len(routes) != 1 {
+		t.Fatalf("a push: %v", d)
+	}
+	runName, _ := routes[0].(map[string]any)["runName"].(string)
+	run, err := ws.Resource(agentRunsGVR).Get(ctx, runName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("the Trigger's Run: %v", err)
+	}
+	if trigger, _, _ := unstructured.NestedString(run.Object, "spec", "trigger"); trigger != "event" {
+		t.Errorf("the Trigger's Run has trigger %q", trigger)
+	}
+	wait(t, "the Trigger's status to name the Run", func(ctx context.Context) (bool, error) {
+		trig, err := ws.Resource(triggersGVR).Get(ctx, "on-push", metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		last, _, _ := unstructured.NestedString(trig.Object, "status", "lastRunName")
+		return last == runName, fmt.Errorf("%v", trig.Object["status"])
+	})
+	// A redelivery is recorded too, and fans out to the Run already there.
+	settled("a redelivery", posted("push", "d-1"))
+	if list, err := ws.Resource(agentRunsGVR).List(ctx, metav1.ListOptions{LabelSelector: "agents.ai.railgrid.ai/agent=helper"}); err != nil || len(list.Items) != 2 {
+		t.Errorf("runs after a redelivery: %d, %v; want the Schedule's and the Trigger's", len(list.Items), err)
+	}
 	wait(t, "kcp to forward the deliveries verb", func(context.Context) (bool, error) {
 		code, raw := verb(http.MethodGet, deliveries, nil)
 		var list struct {

@@ -56,13 +56,13 @@ func (s *Server) runConnection(ctx context.Context, provider dynamic.Interface, 
 	if err := decodeStrict(raw, &in); err != nil {
 		return nil, wireError("invalid_action_input")
 	}
-	conn, data, store, secretKey, err := s.resolveConnection(ctx, provider, visible, in)
+	conn, data, err := s.resolveConnection(ctx, provider, visible, in)
 	if err != nil {
 		return nil, wireError("action_forbidden")
 	}
 	switch req.Verb {
 	case MintRegistryToken:
-		token, err := s.Credentials.MintRegistryToken(ctx, conn, conn.Status.Login, secretKey, data, store)
+		token, err := s.Credentials.MintRegistryToken(ctx, conn, conn.Status.Login, data)
 		if err != nil {
 			return nil, wireError("registry_token_unavailable")
 		}
@@ -82,9 +82,9 @@ func (s *Server) runConnection(ctx context.Context, provider dynamic.Interface, 
 // handing out. The UID is what the caller saw; a Connection deleted and
 // recreated under the same name since is a different credential, and the
 // action fails rather than serving it.
-func (s *Server) resolveConnection(ctx context.Context, provider dynamic.Interface, visible *unstructured.Unstructured, in ConnectionInput) (*api.Connection, map[string][]byte, tenant.SecretStore, string, error) {
-	fail := func() (*api.Connection, map[string][]byte, tenant.SecretStore, string, error) {
-		return nil, nil, nil, "", errors.New("connection action denied")
+func (s *Server) resolveConnection(ctx context.Context, provider dynamic.Interface, visible *unstructured.Unstructured, in ConnectionInput) (*api.Connection, map[string][]byte, error) {
+	fail := func() (*api.Connection, map[string][]byte, error) {
+		return nil, nil, errors.New("connection action denied")
 	}
 	if provider == nil || visible == nil || in.ConnectionUID == "" || string(visible.GetUID()) != in.ConnectionUID || visible.GetDeletionTimestamp() != nil {
 		return fail()
@@ -97,12 +97,11 @@ func (s *Server) resolveConnection(ctx context.Context, provider dynamic.Interfa
 	if ns == "" {
 		ns = tenant.DefaultCredentialsNamespace()
 	}
-	store := &tenant.DynamicSecretStore{Client: provider, Namespace: ns, Name: conn.Spec.SecretRef.Name}
-	data, _, err := store.Load(ctx)
+	data, err := tenant.LoadSecretData(ctx, provider, ns, conn.Spec.SecretRef.Name)
 	if err != nil {
 		return fail()
 	}
-	return &conn, data, store, tenant.CredentialSecretID(&conn, ns), nil
+	return &conn, data, nil
 }
 
 // decodeStrict reads an action's own input the way the envelope around it is

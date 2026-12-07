@@ -1,7 +1,8 @@
 version: "2"
 
 run:
-  timeout: 10m
+  # The CI pod (4 CPUs, cold cache, heap held to 6GiB) needs more than 10m.
+  timeout: 25m
   build-tags:
     - e2e
 

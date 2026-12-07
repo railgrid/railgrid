@@ -82,3 +82,71 @@ func TestRecordActivityPatchesRuntimeAnnotation(t *testing.T) {
 		t.Fatalf("activity annotation %q is not RFC3339Nano: %v", value, err)
 	}
 }
+
+// A burst of verbs on one Instance writes its activity marker once per
+// activityInterval, and a failed write is tried again on the next verb.
+func TestRecordActivityIsRateLimitedPerObject(t *testing.T) {
+	gvr := schema.GroupVersionResource{Group: "example.railgrid.ai", Version: "v1alpha1", Resource: "workloads"}
+	object := func(name string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": gvr.GroupVersion().String(),
+			"kind":       "Workload",
+			"metadata":   map[string]any{"name": name, "namespace": "runtime-ns"},
+		}}
+	}
+	instance := func(name string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{"status": map[string]any{
+			"runtimeRef": map[string]any{
+				"apiVersion": gvr.GroupVersion().String(), "resource": gvr.Resource,
+				"namespace": "runtime-ns", "name": name,
+			},
+		}}}
+	}
+	client := fake.NewSimpleDynamicClient(runtime.NewScheme(), object("a"), object("b"))
+	patches := 0
+	failNext := true
+	client.PrependReactor("patch", gvr.Resource, func(clienttesting.Action) (bool, runtime.Object, error) {
+		patches++
+		if failNext {
+			failNext = false
+			return true, nil, apierrors.NewServiceUnavailable("runtime is down")
+		}
+		return false, nil, nil
+	})
+	rt := &restRuntime{dynamicClient: client}
+	ctx := context.Background()
+
+	if err := rt.RecordActivity(ctx, instance("a")); err == nil {
+		t.Fatal("a failed write reported success")
+	}
+	for range 3 {
+		if err := rt.RecordActivity(ctx, instance("a")); err != nil {
+			t.Fatalf("RecordActivity() error = %v", err)
+		}
+	}
+	if patches != 2 {
+		t.Fatalf("patches = %d, want the failed one and one more", patches)
+	}
+	// Another object has its own budget.
+	if err := rt.RecordActivity(ctx, instance("b")); err != nil || patches != 3 {
+		t.Fatalf("other object: err %v, patches %d, want 3", err, patches)
+	}
+	// Past the interval the marker is written again.
+	rt.activity.mu.Lock()
+	for k := range rt.activity.last {
+		rt.activity.last[k] = time.Now().Add(-activityInterval)
+	}
+	rt.activity.mu.Unlock()
+	if err := rt.RecordActivity(ctx, instance("a")); err != nil || patches != 4 {
+		t.Fatalf("after the interval: err %v, patches %d, want 4", err, patches)
+	}
+}
+
+// The shortest idle timeout a Template may declare stays well clear of the
+// activity marker's write interval, so a sandbox in use is never reaped
+// between two markers.
+func TestMinIdleTimeoutClearsTheActivityInterval(t *testing.T) {
+	if floor := time.Duration(infrav1alpha1.MinIdleTimeoutSeconds) * time.Second; floor < 5*activityInterval {
+		t.Fatalf("MinIdleTimeoutSeconds = %s, want at least 5x the %s activity interval", floor, activityInterval)
+	}
+}

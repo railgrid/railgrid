@@ -254,3 +254,31 @@ func TestTemplateReady(t *testing.T) {
 		t.Fatal("Ready=True not reported Ready")
 	}
 }
+
+// A finalize may wait for a runtime watch's events only once an earlier call
+// saw its informer synced; until then it requeues.
+func TestRuntimeWatchRegistrarWaitableAfterAConfirmedSync(t *testing.T) {
+	w := &countingWatcher{}
+	r := newRuntimeWatchRegistrar(w, nil)
+	synced := false
+	r.synced = func(context.Context, schema.GroupVersionKind) bool { return synced }
+	gvr := schema.GroupVersionResource{Group: "kro.run", Version: "v1alpha1", Resource: "webapps"}
+	step := func() bool {
+		t.Helper()
+		ok, err := r.waitable(context.Background(), gvr, "WebApp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if step() {
+		t.Fatal("waitable before the informer synced")
+	}
+	synced = true
+	if step() {
+		t.Fatal("waitable on the call that first saw the sync")
+	}
+	if !step() {
+		t.Fatal("not waitable after a confirmed sync")
+	}
+}

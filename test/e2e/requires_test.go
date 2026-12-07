@@ -149,6 +149,13 @@ func TestRequiredAddon(t *testing.T) {
 	ctx := t.Context()
 
 	org := createOrganization(t, carol, "Machines")
+	// Carol is a user of other tests too, and one who still administers a
+	// shared organization cannot delete her account.
+	t.Cleanup(func() {
+		if err := carol.tenancy(t, "").Organizations().Delete(context.Background(), org, metav1.DeleteOptions{}); err != nil {
+			t.Errorf("deleting the organization: %v", err)
+		}
+	})
 	team, teamCluster := firstWorkspace(t, carol, org)
 	scope := org + ":" + team
 

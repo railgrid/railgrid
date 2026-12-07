@@ -66,19 +66,19 @@ func (f *fakeExecutor) Cancel(_ context.Context, call ExecCall) (ExecResult, err
 	return f.result, f.err
 }
 
-func execContract() *infrav1alpha1.TemplateDataPlane {
-	return &infrav1alpha1.TemplateDataPlane{
+func execContract() *infrav1alpha1.TemplateVerbs {
+	return &infrav1alpha1.TemplateVerbs{
 		RuntimeNamespacePath: "status.runtimeNamespace",
 		TokenSecretPath:      "status.controlSecretRef",
-		Components: map[string]infrav1alpha1.TemplateDataPlaneComponent{
+		Components: map[string]infrav1alpha1.TemplateVerbsComponent{
 			"backend": {
-				Endpoints: map[string]infrav1alpha1.TemplateDataPlaneEndpoint{
+				Endpoints: map[string]infrav1alpha1.TemplateVerbsEndpoint{
 					"sync": {
 						ServicePath: "status.components.backend.controlServiceRef",
 						Port:        "control", UpstreamPath: "/sync", Methods: []string{http.MethodPost},
 					},
 				},
-				Exec: &infrav1alpha1.TemplateDataPlaneExec{
+				Exec: &infrav1alpha1.TemplateVerbsExec{
 					MaxTimeoutSeconds: 30,
 					MaxOutputBytes:    8,
 				},
@@ -405,7 +405,7 @@ func TestDecodeExecRequestRequiresSourceRevision(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(body)))
 	r.Header.Set("Idempotency-Key", "key")
 	w := httptest.NewRecorder()
-	if _, _, err := decodeExecRequest(w, r, &infrav1alpha1.TemplateDataPlaneExec{}); err == nil || !strings.Contains(err.Error(), "sourceRevision is required") {
+	if _, _, err := decodeExecRequest(w, r, &infrav1alpha1.TemplateVerbsExec{}); err == nil || !strings.Contains(err.Error(), "sourceRevision is required") {
 		t.Fatalf("decodeExecRequest error = %v, want missing sourceRevision", err)
 	}
 }
@@ -415,7 +415,7 @@ func TestDecodeExecRequestRejectsRetiredSourceSnapshot(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
 	r.Header.Set("Idempotency-Key", "key")
 	w := httptest.NewRecorder()
-	if _, _, err := decodeExecRequest(w, r, &infrav1alpha1.TemplateDataPlaneExec{}); err == nil || !strings.Contains(err.Error(), `unknown field "files"`) {
+	if _, _, err := decodeExecRequest(w, r, &infrav1alpha1.TemplateVerbsExec{}); err == nil || !strings.Contains(err.Error(), `unknown field "files"`) {
 		t.Fatalf("decodeExecRequest error = %v, want retired files field rejection", err)
 	}
 }
@@ -673,7 +673,7 @@ func TestDecodeExecRequestSourceEvidenceMustBeWholeOrOmitted(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body))
 			r.Header.Set("Idempotency-Key", "key")
-			_, _, err := decodeExecRequest(httptest.NewRecorder(), r, &infrav1alpha1.TemplateDataPlaneExec{})
+			_, _, err := decodeExecRequest(httptest.NewRecorder(), r, &infrav1alpha1.TemplateVerbsExec{})
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("decodeExecRequest error = %v, want nil", err)
@@ -689,7 +689,7 @@ func TestDecodeExecRequestSourceEvidenceMustBeWholeOrOmitted(t *testing.T) {
 
 func TestDecodeExecRequestRunUsesRequestIDAsKey(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"action":"run","requestID":"body-key","argv":["true"]}`))
-	req, key, err := decodeExecRequest(httptest.NewRecorder(), r, &infrav1alpha1.TemplateDataPlaneExec{})
+	req, key, err := decodeExecRequest(httptest.NewRecorder(), r, &infrav1alpha1.TemplateVerbsExec{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -719,7 +719,7 @@ func TestDecodeExecRequestCancelByRequestID(t *testing.T) {
 			if tc.header != "" {
 				r.Header.Set("Idempotency-Key", tc.header)
 			}
-			request, key, err := decodeExecRequest(httptest.NewRecorder(), r, &infrav1alpha1.TemplateDataPlaneExec{})
+			request, key, err := decodeExecRequest(httptest.NewRecorder(), r, &infrav1alpha1.TemplateVerbsExec{})
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("decodeExecRequest error = %v, want %q", err, tc.wantErr)

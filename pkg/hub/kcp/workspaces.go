@@ -18,8 +18,8 @@ package kcp
 
 import (
 	"context"
-	stderrors "errors"
 	"fmt"
+	"regexp"
 
 	"k8s.io/apimachinery/pkg/types"
 
@@ -29,177 +29,113 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
-	"k8s.io/klog/v2"
 )
 
-// EnsureOrgWorkspace creates a kcp Workspace at root:railgrid:tenants:{orgUUID}
-// of type `organization` (see config/kcp/workspacetype-organization.yaml).
-// Idempotent: returns nil on AlreadyExists. Blocks until the workspace is
-// Ready so callers can immediately patch the corresponding Organization
-// CR's status.
+// EnsureOrgWorkspace creates the kcp Workspace at
+// root:railgrid:tenants:{orgUUID} of type `organization` (see
+// config/kcp/workspacetype-organization.yaml) if it is not there, and reports
+// whether it is Ready. It does not wait: kcp makes the workspace in another
+// logical cluster than anything the caller watches, so the caller comes back.
 //
 // Per docs/organizations.md decision O-10, Org workspaces are hub-mediated
 // only — tenants never receive a kubeconfig pointing here. This method is
-// invoked from the Organization bootstrap controller with the hub's own
-// admin config; no per-User RBAC is granted inside the workspace.
-//
-// The "organization" WorkspaceType's defaultAPIBindings bring
-// tenants.railgrid.ai (Organization, Membership)
-// and tenancy.kcp.io (Workspace for child team-workspace creation in
-// PR #3) into the Org workspace.
-func (b *Bootstrapper) EnsureOrgWorkspace(ctx context.Context, orgUUID string) error {
-	logger := klog.FromContext(ctx).WithValues("orgUUID", orgUUID)
+// invoked from the Organization controller with the hub's own admin config;
+// no per-User RBAC is granted inside the workspace. It holds the child
+// Workspaces; the tenancy objects describing it live in system:tenants.
+func (b *Bootstrapper) EnsureOrgWorkspace(ctx context.Context, orgUUID string) (ready bool, err error) {
+	if orgUUID == "" {
+		return false, fmt.Errorf("EnsureOrgWorkspace: orgUUID is required")
+	}
 	orgsClient, err := dynamic.NewForConfig(b.OrgsConfig())
 	if err != nil {
-		return fmt.Errorf("creating orgs client: %w", err)
+		return false, fmt.Errorf("creating orgs client: %w", err)
 	}
-
-	ws := &unstructured.Unstructured{
-		Object: map[string]interface{}{
-			"apiVersion": "tenancy.kcp.io/v1alpha1",
-			"kind":       "Workspace",
-			"metadata": map[string]interface{}{
-				"name": orgUUID,
-			},
-			"spec": map[string]interface{}{
-				"type": map[string]interface{}{
-					"name": "organization",
-					"path": "root:railgrid",
-				},
-			},
-		},
-	}
-
-	if _, err := orgsClient.Resource(workspaceGVR).Create(ctx, ws, metav1.CreateOptions{}); err != nil {
-		if !errors.IsAlreadyExists(err) {
-			return fmt.Errorf("creating Organization workspace %s: %w", orgUUID, err)
-		}
-		logger.V(4).Info("Organization workspace already exists")
-	} else {
-		logger.Info("Created Organization workspace")
-	}
-
-	if err := waitForWorkspaceReady(ctx, orgsClient, orgUUID); err != nil {
-		return fmt.Errorf("waiting for Organization workspace %s: %w", orgUUID, err)
-	}
-	return nil
-}
-
-// GetOrgClusterName returns the kcp logical cluster name of an Organization
-// workspace at root:railgrid:tenants:{orgUUID} once it is Ready. The cluster
-// name is what status.workspaceCluster on the Organization CR can record
-// for observers that need the canonical kcp identifier rather than the
-// human-readable path.
-func (b *Bootstrapper) GetOrgClusterName(ctx context.Context, orgUUID string) (string, error) {
-	orgsClient, err := dynamic.NewForConfig(b.OrgsConfig())
+	ready, err = createWorkspace(ctx, orgsClient, orgUUID, "organization")
 	if err != nil {
-		return "", fmt.Errorf("creating orgs client: %w", err)
+		return false, fmt.Errorf("ensuring Organization workspace %s: %w", orgUUID, err)
 	}
-	ws, err := orgsClient.Resource(workspaceGVR).Get(ctx, orgUUID, metav1.GetOptions{})
-	if err != nil {
-		return "", fmt.Errorf("getting Organization workspace %s: %w", orgUUID, err)
-	}
-	clusterName, _, _ := unstructured.NestedString(ws.Object, "spec", "cluster")
-	if clusterName == "" {
-		return "", fmt.Errorf("organization workspace %s has no spec.cluster", orgUUID)
-	}
-	return clusterName, nil
-}
-
-// EnsureOrgMembership creates a Membership CR inside the Organization
-// workspace at root:railgrid:tenants:{orgUUID} granting the given User the
-// given role at scope=org. Idempotent — returns nil if a Membership with
-// the same metadata.name already exists, regardless of role drift (an
-// admin demoting a member is owned by a separate Role-patch endpoint
-// per O-12 and never comes through this path).
-//
-// metadata.name = userName so the existence check is a cheap Get on a
-// known key, not a List+filter. PR #4 ships only the bootstrap path
-// (personal-Org admin Membership for the User); manual Org membership
-// management lands in PR #10.
-func (b *Bootstrapper) EnsureOrgMembership(ctx context.Context, orgUUID, userName, role string) error {
-	if userName == "" {
-		return fmt.Errorf("EnsureOrgMembership: userName is required")
-	}
-	if role != "admin" && role != "member" {
-		return fmt.Errorf("EnsureOrgMembership: invalid role %q (want admin or member)", role)
-	}
-
-	orgConfig := configForPath(b.config, orgPath(orgUUID))
-	orgClient, err := dynamic.NewForConfig(orgConfig)
-	if err != nil {
-		return fmt.Errorf("creating org workspace client: %w", err)
-	}
-
-	membership := &unstructured.Unstructured{
-		Object: map[string]interface{}{
-			"apiVersion": "tenants.railgrid.ai/v1alpha1",
-			"kind":       "Membership",
-			"metadata": map[string]interface{}{
-				"name": userName,
-			},
-			"spec": map[string]interface{}{
-				"user":  userName,
-				"scope": "org",
-				"role":  role,
-			},
-		},
-	}
-
-	if _, err := orgClient.Resource(membershipGVR).Create(ctx, membership, metav1.CreateOptions{}); err != nil {
-		if errors.IsAlreadyExists(err) {
-			return nil
-		}
-		return fmt.Errorf("creating Membership for %s in org %s: %w", userName, orgUUID, err)
-	}
-	return nil
+	return ready, nil
 }
 
 // EnsureChildWorkspace creates the kcp Workspace of an organization's
-// workspace and waits until it is Ready: a team workspace of type `workspace`
-// at root:railgrid:tenants:{orgUUID}:{wsUUID}, or, for an add-on workspace
-// name, one of type `addon` under the organization's add-ons parent, which is
-// created first if this is the organization's first add-on. Idempotent.
+// workspace if it is not there, and reports whether it is Ready: a team
+// workspace of type `workspace` at root:railgrid:tenants:{orgUUID}:{wsUUID},
+// or, for an add-on workspace name, one of type `addon` under the
+// organization's add-ons parent, which is created first if this is the
+// organization's first add-on. Once it is Ready it gets its `default`
+// namespace. It does not wait, like EnsureOrgWorkspace. Seeds are not applied
+// here: the hub's per-workspace reconciler applies them once the workspace
+// binds the hub's export (EnsureHubBinding).
 //
 // Runs with the hub's admin credentials: tenants cannot create Workspaces,
 // and kcp checks the caller's right to bind the types' default exports.
-func (b *Bootstrapper) EnsureChildWorkspace(ctx context.Context, orgUUID, wsUUID string) error {
+func (b *Bootstrapper) EnsureChildWorkspace(ctx context.Context, orgUUID, wsUUID string) (ready bool, err error) {
 	if orgUUID == "" || wsUUID == "" {
-		return fmt.Errorf("EnsureChildWorkspace: orgUUID and wsUUID are required")
+		return false, fmt.Errorf("EnsureChildWorkspace: orgUUID and wsUUID are required")
 	}
 	typeName := "workspace"
 	if IsAddonWorkspace(wsUUID) {
 		typeName = "addon"
 		orgClient, err := dynamic.NewForConfig(configForPath(b.config, orgPath(orgUUID)))
 		if err != nil {
-			return fmt.Errorf("creating org workspace client: %w", err)
+			return false, fmt.Errorf("creating org workspace client: %w", err)
 		}
-		if err := ensureWorkspace(ctx, orgClient, addonsWorkspaceName, "addons"); err != nil {
-			return fmt.Errorf("ensuring the add-ons workspace of org %s: %w", orgUUID, err)
+		parentReady, err := createWorkspace(ctx, orgClient, addonsWorkspaceName, "addons")
+		if err != nil {
+			return false, fmt.Errorf("ensuring the add-ons workspace of org %s: %w", orgUUID, err)
+		}
+		if !parentReady {
+			return false, nil
 		}
 	}
 	parentClient, err := dynamic.NewForConfig(configForPath(b.config, workspaceParentPath(orgUUID, wsUUID)))
 	if err != nil {
-		return fmt.Errorf("creating parent workspace client: %w", err)
+		return false, fmt.Errorf("creating parent workspace client: %w", err)
 	}
-	if err := ensureWorkspace(ctx, parentClient, wsUUID, typeName); err != nil {
-		return fmt.Errorf("ensuring Workspace %s in org %s: %w", wsUUID, orgUUID, err)
+	ready, err = createWorkspace(ctx, parentClient, wsUUID, typeName)
+	if err != nil || !ready {
+		if err != nil {
+			err = fmt.Errorf("ensuring Workspace %s in org %s: %w", wsUUID, orgUUID, err)
+		}
+		return false, err
 	}
 
 	// Neither type extends universal, so kcp creates no `default` namespace.
 	wsClient, err := dynamic.NewForConfig(b.ChildWorkspaceConfig(orgUUID, wsUUID))
 	if err != nil {
-		return fmt.Errorf("creating child workspace client: %w", err)
+		return false, fmt.Errorf("creating child workspace client: %w", err)
 	}
 	if err := ensureDefaultNamespace(ctx, wsClient); err != nil {
-		return err
+		return false, err
 	}
-	// What every team workspace gets. A workspace is not refused over a
-	// seed: the hub comes back for it (SyncAllWorkspaceRoles).
-	if seedErr := b.seedWorkspaceNow(ctx, orgUUID, wsUUID); seedErr != nil {
-		klog.FromContext(ctx).Error(seedErr, "Seeding the new workspace is not complete", "organization", orgUUID, "workspace", wsUUID)
+	return true, nil
+}
+
+// createWorkspace creates the Workspace name of the railgrid WorkspaceType
+// typeName in the workspace client targets unless it exists, and reports
+// whether it is Ready. A workspace kcp is deleting is not Ready: writing into
+// it fails as a permission error for what is a lifecycle race.
+func createWorkspace(ctx context.Context, client dynamic.Interface, name, typeName string) (bool, error) {
+	ws := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "tenancy.kcp.io/v1alpha1",
+		"kind":       "Workspace",
+		"metadata":   map[string]interface{}{"name": name},
+		"spec": map[string]interface{}{
+			"type": map[string]interface{}{"name": typeName, "path": rootPath},
+		},
+	}}
+	if _, err := client.Resource(workspaceGVR).Create(ctx, ws, metav1.CreateOptions{}); err != nil && !errors.IsAlreadyExists(err) {
+		return false, fmt.Errorf("creating Workspace %s: %w", name, err)
 	}
-	return nil
+	current, err := client.Resource(workspaceGVR).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		if errors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("reading Workspace %s: %w", name, err)
+	}
+	phase, _, _ := unstructured.NestedString(current.Object, "status", "phase")
+	return current.GetDeletionTimestamp() == nil && phase == "Ready", nil
 }
 
 // ensureWorkspace creates the Workspace name of the railgrid WorkspaceType
@@ -234,34 +170,6 @@ func ensureWorkspace(ctx context.Context, client dynamic.Interface, name, typeNa
 // of organization orgUUID.
 func (b *Bootstrapper) ChildWorkspaceConfig(orgUUID, wsUUID string) *rest.Config {
 	return configForPath(b.config, workspacePath(orgUUID, wsUUID))
-}
-
-// GetChildWorkspaceClusterName returns the kcp logical-cluster short
-// hash (e.g. "2mmugqjf6k4nwuve") for the workspace wsUUID of organization
-// orgUUID. kcp sets it in
-// Workspace.spec.cluster when the workspace reaches phase Ready;
-// EnsureChildWorkspace blocks on Ready, so by the time this method is
-// called the field is populated. The short hash is the form kubectl /
-// the kcp proxy address by — using the full path in kubeconfigs makes
-// for ugly URLs and breaks tools that index on cluster name.
-func (b *Bootstrapper) GetChildWorkspaceClusterName(ctx context.Context, orgUUID, wsUUID string) (string, error) {
-	if orgUUID == "" || wsUUID == "" {
-		return "", fmt.Errorf("GetChildWorkspaceClusterName: orgUUID and wsUUID are required")
-	}
-	orgConfig := configForPath(b.config, workspaceParentPath(orgUUID, wsUUID))
-	orgClient, err := dynamic.NewForConfig(orgConfig)
-	if err != nil {
-		return "", fmt.Errorf("creating org workspace client: %w", err)
-	}
-	ws, err := orgClient.Resource(workspaceGVR).Get(ctx, wsUUID, metav1.GetOptions{})
-	if err != nil {
-		return "", fmt.Errorf("getting Workspace %s in org %s: %w", wsUUID, orgUUID, err)
-	}
-	cluster, _, _ := unstructured.NestedString(ws.Object, "spec", "cluster")
-	if cluster == "" {
-		return "", fmt.Errorf("workspace %s in org %s has empty spec.cluster (not Ready yet?)", wsUUID, orgUUID)
-	}
-	return cluster, nil
 }
 
 // ChildWorkspace is what the hub reads off the kcp Workspace behind a
@@ -326,61 +234,93 @@ func ensureDefaultNamespace(ctx context.Context, wsClient dynamic.Interface) err
 	return nil
 }
 
-// ErrWorkspaceDeletionForced is returned by ClearWorkspaceDeletionAnnotation
-// when the Workspace carries WorkspaceDeletionForcedAnnotation: a forced
-// deletion is not recoverable, so the clear is refused instead of racing
-// the cascade.
-var ErrWorkspaceDeletionForced = stderrors.New("workspace deletion was forced and cannot be restored")
-
 // DeleteOrgWorkspace removes the kcp Workspace at
-// root:railgrid:tenants:{orgUUID}. Idempotent on NotFound. kcp deletes
-// everything inside with it: the child Workspaces and the Memberships.
-func (b *Bootstrapper) DeleteOrgWorkspace(ctx context.Context, orgUUID string) error {
+// root:railgrid:tenants:{orgUUID}, and with it everything inside: the child
+// Workspaces and what is in them. It reports gone once kcp no longer has the
+// workspace; until then the caller asks again, since the deletion happens in
+// another logical cluster than anything it can watch.
+func (b *Bootstrapper) DeleteOrgWorkspace(ctx context.Context, orgUUID string) (gone bool, err error) {
 	if orgUUID == "" {
-		return fmt.Errorf("DeleteOrgWorkspace: orgUUID is required")
+		return false, fmt.Errorf("DeleteOrgWorkspace: orgUUID is required")
 	}
 	orgsClient, err := dynamic.NewForConfig(b.OrgsConfig())
 	if err != nil {
-		return fmt.Errorf("creating orgs workspace client: %w", err)
+		return false, fmt.Errorf("creating orgs workspace client: %w", err)
 	}
-	if err := orgsClient.Resource(workspaceGVR).Delete(ctx, orgUUID, metav1.DeleteOptions{}); err != nil && !errors.IsNotFound(err) {
-		return fmt.Errorf("deleting Org Workspace %s: %w", orgUUID, err)
-	}
-	return nil
+	return deleteWorkspace(ctx, orgsClient, orgUUID)
 }
 
 // DeleteChildWorkspace removes the kcp Workspace of the workspace wsUUID of
-// organization orgUUID. Idempotent: a Workspace that is
-// gone, or that kcp's finalizers are still releasing, is left alone and
-// reported as not deleted by this call; only a live Workspace is asked to
-// go, and that is reported as true so a caller can treat it as the one
-// change the deletion makes.
-func (b *Bootstrapper) DeleteChildWorkspace(ctx context.Context, orgUUID, wsUUID string) (bool, error) {
+// organization orgUUID, and everything in it. It reports gone once kcp no
+// longer has it, like DeleteOrgWorkspace. A workspace whose organization
+// workspace is gone is gone too.
+func (b *Bootstrapper) DeleteChildWorkspace(ctx context.Context, orgUUID, wsUUID string) (gone bool, err error) {
 	if orgUUID == "" || wsUUID == "" {
 		return false, fmt.Errorf("DeleteChildWorkspace: orgUUID and wsUUID are required")
 	}
-	orgConfig := configForPath(b.config, workspaceParentPath(orgUUID, wsUUID))
-	orgClient, err := dynamic.NewForConfig(orgConfig)
+	orgsClient, err := dynamic.NewForConfig(b.OrgsConfig())
 	if err != nil {
-		return false, fmt.Errorf("creating org workspace client: %w", err)
+		return false, fmt.Errorf("creating orgs workspace client: %w", err)
 	}
-	ws, err := orgClient.Resource(workspaceGVR).Get(ctx, wsUUID, metav1.GetOptions{})
-	if err != nil {
-		if errors.IsNotFound(err) {
-			return false, nil
+	// Reaching into an organization workspace kcp has removed is refused,
+	// not answered with NotFound, so its absence is read from its parent.
+	if _, err := orgsClient.Resource(workspaceGVR).Get(ctx, orgUUID, metav1.GetOptions{}); errors.IsNotFound(err) {
+		return true, nil
+	} else if err != nil {
+		return false, fmt.Errorf("reading Org Workspace %s: %w", orgUUID, err)
+	}
+	if IsAddonWorkspace(wsUUID) {
+		orgClient, err := dynamic.NewForConfig(configForPath(b.config, orgPath(orgUUID)))
+		if err != nil {
+			return false, fmt.Errorf("creating org workspace client: %w", err)
 		}
-		return false, fmt.Errorf("reading child Workspace %s in org %s: %w", wsUUID, orgUUID, err)
+		if _, err := orgClient.Resource(workspaceGVR).Get(ctx, addonsWorkspaceName, metav1.GetOptions{}); errors.IsNotFound(err) {
+			return true, nil
+		} else if err != nil {
+			return false, fmt.Errorf("reading the add-ons workspace of org %s: %w", orgUUID, err)
+		}
+	}
+	parentClient, err := dynamic.NewForConfig(configForPath(b.config, workspaceParentPath(orgUUID, wsUUID)))
+	if err != nil {
+		return false, fmt.Errorf("creating parent workspace client: %w", err)
+	}
+	return deleteWorkspace(ctx, parentClient, wsUUID)
+}
+
+// deleteWorkspace asks kcp to delete the Workspace name in the workspace
+// client targets, once, and reports whether it is gone.
+func deleteWorkspace(ctx context.Context, client dynamic.Interface, name string) (bool, error) {
+	ws, err := client.Resource(workspaceGVR).Get(ctx, name, metav1.GetOptions{})
+	if errors.IsNotFound(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading Workspace %s: %w", name, err)
 	}
 	if ws.GetDeletionTimestamp() != nil {
 		return false, nil
 	}
-	if err := orgClient.Resource(workspaceGVR).Delete(ctx, wsUUID, metav1.DeleteOptions{}); err != nil {
-		if errors.IsNotFound(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("deleting child Workspace %s in org %s: %w", wsUUID, orgUUID, err)
+	uid := ws.GetUID()
+	if err := client.Resource(workspaceGVR).Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil && !errors.IsNotFound(err) {
+		return false, fmt.Errorf("deleting Workspace %s: %w", name, err)
 	}
-	return true, nil
+	return false, nil
+}
+
+// meteringDenial is how metering refuses a create that would take an
+// organization past a limit of its plan. kcp wraps it in its own admission
+// sentence and the hub in the step that failed.
+var meteringDenial = regexp.MustCompile(`metering: ([a-z][a-z0-9_]*) limit exceeded for account \S+ \(limit (\d+(?:\.\d+)?)\)`)
+
+// PlanLimitDenial reports whether err, or a message recorded from one, is
+// metering refusing a create over a limit of the organization's plan, and
+// which meter and limit.
+func PlanLimitDenial(message string) (meter, limit string, ok bool) {
+	match := meteringDenial.FindStringSubmatch(message)
+	if match == nil {
+		return "", "", false
+	}
+	return match[1], match[2], true
 }
 
 // ListChildWorkspaces returns the names of every workspace of organization
@@ -442,15 +382,6 @@ func (b *Bootstrapper) SetWorkspaceDisplayName(ctx context.Context, orgUUID, wsU
 	return b.patchWorkspaceAnnotation(ctx, orgUUID, wsUUID, WorkspaceDisplayNameAnnotation, displayName)
 }
 
-// EnsureChildWorkspaceDisplayName stamps the display-name annotation
-// only when the Workspace does not carry one yet. Reconcilers use this
-// to give bootstrap-provisioned workspaces a human-readable default
-// without clobbering a rename the user made since — the absence check
-// runs inside the update loop, so a rename that lands mid-flight wins.
-func (b *Bootstrapper) EnsureChildWorkspaceDisplayName(ctx context.Context, orgUUID, wsUUID, displayName string) error {
-	return b.patchWorkspaceAnnotationIfAbsent(ctx, orgUUID, wsUUID, WorkspaceDisplayNameAnnotation, displayName)
-}
-
 // patchWorkspaceAnnotation centralises the get-modify-update dance
 // for annotation writes on the parent's Workspace CR. value="" means
 // "remove the annotation".
@@ -498,148 +429,4 @@ func (b *Bootstrapper) patchWorkspaceAnnotation(ctx context.Context, orgUUID, ws
 		}
 	}
 	return fmt.Errorf("updating workspace %s/%s after %d conflicts: %w", orgUUID, wsUUID, maxAttempts, lastErr)
-}
-
-// patchWorkspaceAnnotationIfAbsent writes an annotation only while the
-// Workspace carries no non-empty value for it. Unlike
-// patchWorkspaceAnnotation, the absence check runs on every attempt of
-// the get/modify/update loop: a competing writer that lands first —
-// either before the first read or via a conflict retry — is treated as
-// authoritative and the write is dropped.
-func (b *Bootstrapper) patchWorkspaceAnnotationIfAbsent(ctx context.Context, orgUUID, wsUUID, key, value string) error {
-	if orgUUID == "" || wsUUID == "" {
-		return fmt.Errorf("patchWorkspaceAnnotationIfAbsent: orgUUID and wsUUID are required")
-	}
-	orgConfig := configForPath(b.config, workspaceParentPath(orgUUID, wsUUID))
-	orgClient, err := dynamic.NewForConfig(orgConfig)
-	if err != nil {
-		return fmt.Errorf("creating org workspace client: %w", err)
-	}
-
-	const maxAttempts = 5
-	var lastErr error
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		ws, err := orgClient.Resource(workspaceGVR).Get(ctx, wsUUID, metav1.GetOptions{})
-		if err != nil {
-			return err
-		}
-		annos, _, _ := unstructured.NestedStringMap(ws.Object, "metadata", "annotations")
-		if existing, present := annos[key]; present && existing != "" {
-			return nil
-		}
-		if annos == nil {
-			annos = map[string]string{}
-		}
-		annos[key] = value
-		if err := unstructured.SetNestedStringMap(ws.Object, annos, "metadata", "annotations"); err != nil {
-			return fmt.Errorf("setting annotations: %w", err)
-		}
-		if _, err := orgClient.Resource(workspaceGVR).Update(ctx, ws, metav1.UpdateOptions{}); err == nil {
-			return nil
-		} else {
-			lastErr = err
-			if !errors.IsConflict(err) {
-				return fmt.Errorf("updating workspace %s/%s: %w", orgUUID, wsUUID, err)
-			}
-		}
-	}
-	return fmt.Errorf("updating workspace %s/%s after %d conflicts: %w", orgUUID, wsUUID, maxAttempts, lastErr)
-}
-
-// GetOrgMembershipRole returns the role of a single Membership in the
-// Org workspace. NotFound if the user has no Membership; "" plus nil
-// error if the Membership exists but has no role (shouldn't happen).
-func (b *Bootstrapper) GetOrgMembershipRole(ctx context.Context, orgUUID, userName string) (string, error) {
-	if orgUUID == "" || userName == "" {
-		return "", fmt.Errorf("GetOrgMembershipRole: orgUUID and userName are required")
-	}
-	orgConfig := configForPath(b.config, orgPath(orgUUID))
-	orgClient, err := dynamic.NewForConfig(orgConfig)
-	if err != nil {
-		return "", fmt.Errorf("creating org workspace client: %w", err)
-	}
-	got, err := orgClient.Resource(membershipGVR).Get(ctx, userName, metav1.GetOptions{})
-	if err != nil {
-		return "", err
-	}
-	role, _, _ := unstructured.NestedString(got.Object, "spec", "role")
-	return role, nil
-}
-
-// PatchOrgMembershipRole updates the role on an existing Membership
-// CR in the Org workspace. NotFound if the Membership doesn't exist.
-// No-op when the role already matches.
-func (b *Bootstrapper) PatchOrgMembershipRole(ctx context.Context, orgUUID, userName, role string) error {
-	if orgUUID == "" || userName == "" {
-		return fmt.Errorf("PatchOrgMembershipRole: orgUUID and userName are required")
-	}
-	if role != "admin" && role != "member" {
-		return fmt.Errorf("PatchOrgMembershipRole: invalid role %q", role)
-	}
-	orgConfig := configForPath(b.config, orgPath(orgUUID))
-	orgClient, err := dynamic.NewForConfig(orgConfig)
-	if err != nil {
-		return fmt.Errorf("creating org workspace client: %w", err)
-	}
-	got, err := orgClient.Resource(membershipGVR).Get(ctx, userName, metav1.GetOptions{})
-	if err != nil {
-		return err
-	}
-	current, _, _ := unstructured.NestedString(got.Object, "spec", "role")
-	if current == role {
-		return nil
-	}
-	if err := unstructured.SetNestedField(got.Object, role, "spec", "role"); err != nil {
-		return fmt.Errorf("setting spec.role: %w", err)
-	}
-	if _, err := orgClient.Resource(membershipGVR).Update(ctx, got, metav1.UpdateOptions{}); err != nil {
-		return fmt.Errorf("updating Membership %s in org %s: %w", userName, orgUUID, err)
-	}
-	return nil
-}
-
-// DeleteOrgMembership removes a single Membership CR from the Org
-// workspace. Idempotent on NotFound.
-func (b *Bootstrapper) DeleteOrgMembership(ctx context.Context, orgUUID, userName string) error {
-	if orgUUID == "" || userName == "" {
-		return fmt.Errorf("DeleteOrgMembership: orgUUID and userName are required")
-	}
-	orgConfig := configForPath(b.config, orgPath(orgUUID))
-	orgClient, err := dynamic.NewForConfig(orgConfig)
-	if err != nil {
-		return fmt.Errorf("creating org workspace client: %w", err)
-	}
-	if err := orgClient.Resource(membershipGVR).Delete(ctx, userName, metav1.DeleteOptions{}); err != nil && !errors.IsNotFound(err) {
-		return fmt.Errorf("deleting Membership %s in org %s: %w", userName, orgUUID, err)
-	}
-	return nil
-}
-
-// ListOrgMembershipRoles returns user name → role for every Membership in
-// the Organization workspace. Used to find the Org's admins when a child
-// workspace is created, so O-15 (org admin = implicit admin in every child
-// workspace) holds at the kcp RBAC layer too. Empty map if the Org
-// workspace has no Memberships or has been deleted.
-func (b *Bootstrapper) ListOrgMembershipRoles(ctx context.Context, orgUUID string) (map[string]string, error) {
-	if orgUUID == "" {
-		return nil, fmt.Errorf("ListOrgMembershipRoles: orgUUID is required")
-	}
-	orgConfig := configForPath(b.config, orgPath(orgUUID))
-	orgClient, err := dynamic.NewForConfig(orgConfig)
-	if err != nil {
-		return nil, fmt.Errorf("creating org workspace client: %w", err)
-	}
-	list, err := orgClient.Resource(membershipGVR).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		if errors.IsNotFound(err) {
-			return map[string]string{}, nil
-		}
-		return nil, fmt.Errorf("listing Memberships in org %s: %w", orgUUID, err)
-	}
-	roles := make(map[string]string, len(list.Items))
-	for i := range list.Items {
-		role, _, _ := unstructured.NestedString(list.Items[i].Object, "spec", "role")
-		roles[list.Items[i].GetName()] = role
-	}
-	return roles, nil
 }

@@ -34,16 +34,16 @@ rm -rf "${REPO_ROOT}/config/crds"
         output:crd:artifacts:config="${REPO_ROOT}/config/crds"
 )
 
-# Workspace is served only by the tenancy virtual workspace, which maps it
-# onto the kcp Workspace underneath. It is never stored, so it must not become
-# an APIResourceSchema in the export.
-rm -f "${REPO_ROOT}/config/crds/tenants.railgrid.ai_workspaces.yaml"
-# Token likewise: it is a ServiceAccount, its token Secret and its binding in
-# the workspace, served through the tenancy virtual workspace.
+# Token is served only by the tenancy virtual workspace: it is a
+# ServiceAccount, its token Secret and its binding in the workspace. It is
+# never stored, so it must not become an APIResourceSchema in the export.
 rm -f "${REPO_ROOT}/config/crds/tenants.railgrid.ai_tokens.yaml"
 # AddonBinding likewise: the extensions virtual workspace maps it onto the kcp
 # APIBinding in the workspace.
 rm -f "${REPO_ROOT}/config/crds/extensions.railgrid.ai_addonbindings.yaml"
+# Request likewise: the extensions virtual workspace serves an add-on
+# workspace's stored tenancy Workspace as its Request.
+rm -f "${REPO_ROOT}/config/crds/extensions.railgrid.ai_requests.yaml"
 
 # The operator's kinds (apis/operator) are CRDs of the hosting cluster, which
 # its chart installs. They are moved out before apigen reads config/crds: they
@@ -61,27 +61,34 @@ echo "Generating kcp APIResourceSchemas with apigen..."
     cd "${REPO_ROOT}"
     "${REPO_ROOT}/hack/apigen.sh" \
         --input-dir "${REPO_ROOT}/config/crds" \
-        --output-dir "${REPO_ROOT}/config/kcp" \
-        --ignore-export-schemas requests.extensions.railgrid.ai
+        --output-dir "${REPO_ROOT}/config/kcp"
 )
 
-# Request gets an APIExport of its own. It is stored in organization
-# workspaces and Addon in add-on workspaces; one export for the group would
-# serve each kind in the other's workspace too. apigen writes one export per
-# group, so this one is written here, naming the schema apigen just chose.
-REQUESTS_SCHEMA="$(grep -m1 '^  name: v[0-9]' "${REPO_ROOT}/config/kcp/apiresourceschema-requests.extensions.railgrid.ai.yaml" | awk '{print $2}')"
-cat > "${REPO_ROOT}/config/kcp/apiexport-requests.extensions.railgrid.ai.yaml" <<EOF
+# The hub's own export serves no kind, so apigen has nothing to write it from
+# (and prunes it). Every team and add-on workspace binds it: its claims are
+# what let the hub watch each workspace's APIBindings and Token
+# ServiceAccounts through the export's virtual workspace.
+cat > "${REPO_ROOT}/config/kcp/apiexport-hub.railgrid.ai.yaml" <<EOF
 apiVersion: apis.kcp.io/v1alpha2
 kind: APIExport
 metadata:
-  name: requests.extensions.railgrid.ai
+  name: hub.railgrid.ai
 spec:
-  resources:
-  - group: extensions.railgrid.ai
-    name: requests
-    schema: ${REQUESTS_SCHEMA}
-    storage:
-      crd: {}
+  permissionClaims:
+  - group: apis.kcp.io
+    resource: apibindings
+    verbs:
+    - get
+    - list
+    - watch
+  - resource: serviceaccounts
+    verbs:
+    - get
+    - list
+    - watch
+    defaultSelector:
+      matchLabels:
+        tenants.railgrid.ai/token: "true"
 status: {}
 EOF
 

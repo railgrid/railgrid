@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261204-8b028a7ed.deploykeys.code.railgrid.ai
+  name: v261206-fa6ee3204.deploykeys.code.railgrid.ai
 spec:
   group: code.railgrid.ai
   names:
@@ -59,7 +59,11 @@ spec:
         metadata:
           type: object
         spec:
-          description: DeployKeySpec is the desired state.
+          description: |-
+            DeployKeySpec is the desired state. The repository and the key material
+            are the key's identity on the host: changing either would register a new
+            key and orphan the old one, so both are immutable. Delete and recreate the
+            DeployKey instead.
           properties:
             publicKey:
               description: |-
@@ -87,6 +91,12 @@ spec:
           required:
           - repositoryRef
           type: object
+          x-kubernetes-validations:
+          - message: repositoryRef is immutable
+            rule: self.repositoryRef == oldSelf.repositoryRef
+          - message: publicKey is immutable
+            rule: has(self.publicKey) == has(oldSelf.publicKey) && (!has(self.publicKey)
+              || self.publicKey == oldSelf.publicKey)
         status:
           description: DeployKeyStatus is the observed state.
           properties:

@@ -57,10 +57,14 @@ func (a *Adapter) agentTools(ctx context.Context, tp *TurnPlan, turn assistant.T
 	}
 	if len(agent.Spec.DelegateNames()) > 0 && chain.depth() < maxDelegationDepth {
 		perRun, concurrent := limits(&agent.Spec)
+		changes, err := a.hooks.runChanges(ctx, turn.Cluster)
+		if err != nil {
+			return out, err
+		}
 		out.sources = append(out.sources, &delegation{
 			c: c, own: a.hooks.Store, turns: a.hooks.Turns, review: review, cluster: turn.Cluster, agent: agent,
 			parent: agentsv1alpha1.RunParentRef{Name: run, AgentRef: agent.Name, SessionID: turn.SessionID, TurnID: turn.ID},
-			chain:  chain.chain, maxPerRun: perRun, maxConcurrent: concurrent,
+			chain:  chain.chain, maxPerRun: perRun, maxConcurrent: concurrent, changes: changes,
 		})
 	}
 	if agent.Spec.SelfConfigEnabled() {

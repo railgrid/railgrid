@@ -36,23 +36,23 @@ import (
 
 // edgeFor reads the edge a verb is on, as it is now. One that is not there,
 // or is being deleted, is ErrDenied.
-func edgeFor(ctx context.Context, reader client.Reader, req Request) error {
+func edgeFor(ctx context.Context, reader client.Reader, req Request) (edgesv1alpha1.Connectable, error) {
 	kind, ok := edgesv1alpha1.ConnectableFor(req.Resource)
 	if !ok {
-		return fmt.Errorf("%w: %s is not an edge kind", ErrDenied, req.Resource)
+		return nil, fmt.Errorf("%w: %s is not an edge kind", ErrDenied, req.Resource)
 	}
 	edge := kind.New()
 	err := reader.Get(ctx, client.ObjectKey{Name: req.Name}, edge)
 	if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
-		return fmt.Errorf("%w: %s/%s: %w", ErrDenied, req.Resource, req.Name, err)
+		return nil, fmt.Errorf("%w: %s/%s: %w", ErrDenied, req.Resource, req.Name, err)
 	}
 	if err != nil {
-		return fmt.Errorf("get %s/%s: %w", req.Resource, req.Name, err)
+		return nil, fmt.Errorf("get %s/%s: %w", req.Resource, req.Name, err)
 	}
 	if edge.GetDeletionTimestamp() != nil {
-		return fmt.Errorf("%w: %s/%s is being deleted", ErrDenied, req.Resource, req.Name)
+		return nil, fmt.Errorf("%w: %s/%s is being deleted", ErrDenied, req.Resource, req.Name)
 	}
-	return nil
+	return edge, nil
 }
 
 // mayGetEdge reports whether the caller may see one edge: get on the object,

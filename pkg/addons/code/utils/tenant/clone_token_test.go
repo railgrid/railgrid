@@ -95,7 +95,7 @@ func TestMintCloneTokenNarrowsGitHubAppToContentsRead(t *testing.T) {
 	data := map[string][]byte{"appID": []byte("123"), "installationID": []byte("456"), "privateKey": pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})}
 	resolver := CredentialResolver{Client: server.Client(), Now: func() time.Time { return now }}
 
-	token, err := resolver.MintCloneToken(context.Background(), conn, cloneRepository(""), "cluster/default/git-key", data, nil)
+	token, err := resolver.MintCloneToken(context.Background(), conn, cloneRepository(""), data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestMintCloneTokenReportsUnscopedStoredCredential(t *testing.T) {
 	conn := cloneConnection(api.CredentialTypeOAuth, "")
 	data := map[string][]byte{DefaultTokenKey: []byte("stored-token\n"), OAuthExpiryKey: []byte(expiry.Format(time.RFC3339))}
 
-	token, err := CredentialResolver{}.MintCloneToken(context.Background(), conn, cloneRepository(""), "cluster/default/git-key", data, nil)
+	token, err := CredentialResolver{Now: func() time.Time { return expiry.Add(-time.Hour) }}.MintCloneToken(context.Background(), conn, cloneRepository(""), data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestMintCloneTokenReportsUnscopedStoredCredential(t *testing.T) {
 // anonymously, so the remote is reported and the caller decides.
 func TestMintCloneTokenWithoutCredentialStillReportsRemote(t *testing.T) {
 	for _, data := range []map[string][]byte{nil, {DefaultTokenKey: []byte(" \n")}} {
-		token, err := CredentialResolver{}.MintCloneToken(context.Background(), cloneConnection(api.CredentialTypePAT, ""), cloneRepository(""), "cluster/default/git-key", data, nil)
+		token, err := CredentialResolver{}.MintCloneToken(context.Background(), cloneConnection(api.CredentialTypePAT, ""), cloneRepository(""), data)
 		if err != nil {
 			t.Fatalf("a credential-less connection failed: %v", err)
 		}

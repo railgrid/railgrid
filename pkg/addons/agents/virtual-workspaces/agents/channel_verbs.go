@@ -19,16 +19,20 @@ package agents
 // The verbs on a Channel:
 //
 //	POST channels/{name}/test            send a test message: {"text": ...}
-//	POST channels/{name}/enable-inbound  point the chat service at the
-//	                                     channel's inbound URL
+//	POST channels/{name}/enable-inbound  ask for the chat service to be
+//	                                     pointed at the channel's inbound URL
 //	POST channels/{name}/authorize       the URL to connect it with OAuth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"time"
+
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/channels"
@@ -79,14 +83,18 @@ func (s *Server) testChannel(w http.ResponseWriter, r *http.Request, c *call) {
 // enableInboundResponse is what channels/{name}/enable-inbound answers.
 type enableInboundResponse struct {
 	WebhookURL string `json:"webhookURL"`
-	// Registered is a URL the chat service was told about (Telegram); a
-	// Slack app's Request URL is pasted by a person.
+	// Registered is a URL the chat service was told about. The verb only
+	// asks (spec.receive); the Channel reconciler tells Telegram, and says
+	// so in the channel's InboundRegistered condition. A Slack app's Request
+	// URL is pasted by a person.
 	Registered bool   `json:"registered"`
 	Note       string `json:"note"`
 }
 
-// enableInbound points Telegram at the channel's inbound URL, with the
-// secret token the add-on derives for it, or hands a Slack one out to paste.
+// enableInbound persists the intent to receive: for telegram, spec.receive,
+// set as the add-on (the verb is the grant), which the Channel reconciler
+// turns into the bot's webhook registration; a Slack URL is handed out to
+// paste.
 func (s *Server) enableInbound(w http.ResponseWriter, r *http.Request, c *call) {
 	var ch agentsv1alpha1.Channel
 	if !read(r.Context(), w, c, &ch) {
@@ -101,28 +109,23 @@ func (s *Server) enableInbound(w http.ResponseWriter, r *http.Request, c *call) 
 		writeStatus(w, http.StatusServiceUnavailable, "Unavailable", "the add-on has no public address (AGENTS_PUBLIC_URL) to receive messages at")
 		return
 	}
-	cred, err := channels.ReadCredential(r.Context(), c.client, &ch)
-	if err != nil {
-		writeStatus(w, http.StatusUnprocessableEntity, "SecretMissing", err.Error())
-		return
-	}
 	out := enableInboundResponse{WebhookURL: url}
 	switch ch.Spec.Type {
 	case agentsv1alpha1.ChannelTelegram:
-		if cred.Token == "" {
-			writeStatus(w, http.StatusBadRequest, "BadRequest", "the channel's secret has no bot token")
+		if !ch.Spec.Receive {
+			patch, _ := json.Marshal(map[string]any{"spec": map[string]any{"receive": true}})
+			if err := c.client.Patch(r.Context(), &ch, client.RawPatch(types.MergePatchType, patch)); err != nil {
+				writeError(w, err)
+				return
+			}
+		}
+		out.Note = "Telegram is being pointed at this channel; its InboundRegistered condition says when the bot's messages arrive here."
+	case agentsv1alpha1.ChannelSlack:
+		cred, err := channels.ReadCredential(r.Context(), c.client, &ch)
+		if err != nil {
+			writeStatus(w, http.StatusUnprocessableEntity, "SecretMissing", err.Error())
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), sendTimeout)
-		defer cancel()
-		secret := inboundtoken.Token(s.opts.Key, inboundtoken.TelegramSecret, c.Cluster, ch.Name)
-		if err := channels.SetTelegramWebhook(ctx, cred.Token, url, secret); err != nil {
-			out.Note = "Telegram setWebhook failed: " + err.Error() + "; the URL must be reachable over HTTPS."
-		} else {
-			out.Registered = true
-			out.Note = "Telegram sends the bot's messages here now. Message the bot to talk to the agent."
-		}
-	case agentsv1alpha1.ChannelSlack:
 		if cred.SigningSecret == "" {
 			writeStatus(w, http.StatusBadRequest, "BadRequest", "add the Slack app's signing secret to the channel's secret ("+agentsv1alpha1.SecretKeySigningSecret+") first")
 			return

@@ -6,6 +6,14 @@ for a workspace. A **Connection** holds the credential for one account;
 pull requests are declared next to it and reconciled onto the host. Every one
 of them is also an MCP tool.
 
+Deletion runs in order. A Connection is held while Repositories use it, and
+keeps its credential Secret (a finalizer of its own) and renews its token
+meanwhile. A Repository first removes its DeployKeys and Collaborators: deploy
+keys are revoked on the host in every case; collaborator grants are revoked
+when the remote is deleted and kept when it is retained (the Collaborator
+says `GrantRetained`). Anything held says what it waits for on its Ready or
+`InUse` condition.
+
 It is an ordinary add-on: it lives in an add-on workspace, publishes one
 APIExport there, and reaches the workspaces that bind it only through kcp. The
 hub knows nothing about it.
@@ -111,8 +119,10 @@ signed-in user, as it does a pasted one (`type: oauth`). The callback runs no
 script and nothing is posted between windows. Register a GitHub **OAuth App**
 with the callback `<console>/services/portal/addons/code/oauth-callback`. If
 the app issues expiring user tokens, the page stores the refresh token and
-expiry next to the token, and the add-on renews the token with the app's
-refresh grant whenever it reads the credential, writing the new one back.
+expiry next to the token. The Connection controller, and only it, renews the
+token with the app's refresh grant ahead of the expiry, writes the new pair
+back and records the expiry on `status.credentialExpiresAt`; everything else
+reads the Secret.
 
 The shared components are the console's (`portal/src/portalkit`), imported
 from source. The pages are those of the earlier code provider: connections,
@@ -136,12 +146,20 @@ workspace's RBAC, and forwards the request to the server. The body is
 the server pins against its own read before opening any credential.
 
 On `repositories`: `branches`, `branch-head`, `find-pull-request`,
-`pull-request`, `create-pull-request`, `update-pull-request`, `feedback`,
-`comments`, `add-comment`, `reply-to-review`, `prepare-snapshot`,
-`publish-snapshot`, `stage-snapshot`, `commit`, `stage-commit-bundle`,
-`checkout`, `mint-clone-token`. On `connections`: `mint-registry-token`. On
-`pullrequests`: `submit-review`, `upsert-comment`, `ready`. What each does is
-in `virtual-workspaces/actions/`; `verbs_test.go` keeps this list and the APIExport together.
+`pull-request`, `create-pull-request`, `feedback`, `comments`,
+`prepare-snapshot`, `publish-snapshot`, `stage-snapshot`, `commit`,
+`stage-commit-bundle`, `checkout`, `mint-clone-token`. On `connections`:
+`mint-registry-token`. On `pullrequests`: `submit-review`, `upsert-comment`,
+`ready`. What each does is in `virtual-workspaces/actions/`; `verbs_test.go`
+keeps this list and the APIExport together.
+
+`submit-review` and `upsert-comment` do not write the forge: they record the
+review or comment on the PullRequest (`spec.reviewRequests`,
+`spec.managedComments`) and wait for the PullRequest controller, which claims
+each write in the status before making it and settles it there
+(`status.reviewOperations`, `status.commentOperations`). A retry with the same
+key waits on the same write. Editing a pull request's title or body, or
+commenting, is the PullRequest's spec, not a repository verb.
 
 ## The server
 

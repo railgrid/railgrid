@@ -4,6 +4,9 @@ metadata:
   name: workspace
   annotations:
     bootstrap.railgrid.ai/create-only: "true"
+    # The hub's own binding is the platform's, not an operator's to tune:
+    # kept on types created before it was there.
+    bootstrap.railgrid.ai/maintained-fields: spec.defaultAPIBindings
 spec:
   # A workspace is where tenant work lives. It is a leaf: it has no children.
   limitAllowedChildren:
@@ -13,10 +16,19 @@ spec:
     types:
     - name: organization
       path: root:railgrid
-  # Deliberately no `extend: universal` and no defaultAPIBindings:
+  # Deliberately no `extend: universal`:
   #   * universal would bring tenancy.kcp.io (Workspace, WorkspaceType) and
   #     topology.kcp.io into the tenant's reach. Both are platform surfaces.
   #   * tenants.railgrid.ai (Membership, Organization, User) is platform
   #     plumbing too; membership is managed through the hub.
   # Without universal kcp creates no `default` namespace, so the hub creates
   # it when it provisions the workspace.
+  #
+  # hub.railgrid.ai serves no kind. Its binding is how the hub watches the
+  # workspace: its claims (APIBindings, Token ServiceAccounts), which the hub
+  # accepts, drive the roles, seeds and Tokens it keeps here
+  # (pkg/hub/controllers/addonroles). Members cannot write APIBindings, so
+  # they cannot remove it.
+  defaultAPIBindings:
+  - path: root:railgrid:system:controllers
+    export: hub.railgrid.ai

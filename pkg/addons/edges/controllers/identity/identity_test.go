@@ -17,21 +17,27 @@ limitations under the License.
 package identity
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
 	"testing"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/utils/clustertest"
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
 )
@@ -139,7 +145,7 @@ func TestEnsure(t *testing.T) {
 	name := Name(gvr, testEdgeName, uid)
 
 	for range 2 {
-		if err := Ensure(ctx, workspace, workspace, gvr, "LinuxServer", testEdgeName, uid); err != nil {
+		if _, err := Ensure(ctx, workspace, gvr, "LinuxServer", testEdgeName, uid); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -153,7 +159,7 @@ func TestEnsure(t *testing.T) {
 			t.Fatalf("%T: %v", object, err)
 		}
 	}
-	owner := metav1.OwnerReference{APIVersion: "edges.railgrid.ai/v1alpha1", Kind: "LinuxServer", Name: testEdgeName, UID: uid}
+	owner := metav1.OwnerReference{APIVersion: "edges.railgrid.ai/v1alpha1", Kind: "LinuxServer", Name: testEdgeName, UID: uid, Controller: ptr.To(true)}
 	for kind, meta := range map[string]metav1.ObjectMeta{
 		"ServiceAccount": account.ObjectMeta, "ClusterRole": role.ObjectMeta, "ClusterRoleBinding": binding.ObjectMeta, "Secret": secret.ObjectMeta,
 	} {
@@ -180,7 +186,7 @@ func TestEnsure(t *testing.T) {
 	if err := workspace.Update(ctx, role); err != nil {
 		t.Fatal(err)
 	}
-	if err := Ensure(ctx, workspace, workspace, gvr, "LinuxServer", testEdgeName, uid); err != nil {
+	if _, err := Ensure(ctx, workspace, gvr, "LinuxServer", testEdgeName, uid); err != nil {
 		t.Fatal(err)
 	}
 	if _ = workspace.Get(ctx, client.ObjectKey{Name: name}, role); !equality.Semantic.DeepEqual(role.Rules, Rules(gvr, testEdgeName)) {
@@ -210,5 +216,230 @@ func TestNameIsPerEdgeIncarnation(t *testing.T) {
 	}
 	if len(names) != 4 {
 		t.Fatalf("identity names collide: %v", names)
+	}
+}
+
+// What exists is compared, not trusted: a child deleted by hand comes back,
+// a token Secret of the wrong type is replaced, and what the add-on may not
+// write (a binding pointing elsewhere, an object disowned) is reported.
+func TestEnsureRepairsAndReports(t *testing.T) {
+	ctx := t.Context()
+	gvr := edgesv1alpha1.LinuxServerGVR
+	const uid = types.UID("uid-1")
+	workspace := clustertest.New("ws", clustertest.Reviews{}).Client
+	name := Name(gvr, testEdgeName, uid)
+	ensure := func() Outcome {
+		t.Helper()
+		out, err := Ensure(ctx, workspace, gvr, "LinuxServer", testEdgeName, uid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if out := ensure(); !out.Requeue {
+		t.Fatal("creating the identity does not look again")
+	}
+	if out := ensure(); out.Requeue || len(out.Drift) != 0 {
+		t.Fatalf("a fresh identity: %+v", out)
+	}
+
+	// Deleted by hand: created again.
+	if err := workspace.Delete(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: name}}); err != nil {
+		t.Fatal(err)
+	}
+	ensure()
+	if err := workspace.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: name}, &corev1.ServiceAccount{}); err != nil {
+		t.Fatalf("a deleted ServiceAccount was not created again: %v", err)
+	}
+
+	// A token Secret that is not one is replaced.
+	secret := &corev1.Secret{}
+	_ = workspace.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: name}, secret)
+	if err := workspace.Delete(ctx, secret); err != nil {
+		t.Fatal(err)
+	}
+	secret.ResourceVersion, secret.Type = "", corev1.SecretTypeOpaque
+	if err := workspace.Create(ctx, secret); err != nil {
+		t.Fatal(err)
+	}
+	ensure()
+	ensure()
+	_ = workspace.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: name}, secret)
+	if secret.Type != corev1.SecretTypeServiceAccountToken {
+		t.Fatalf("the token Secret is of type %s", secret.Type)
+	}
+
+	// A binding to another role, and a disowned ServiceAccount: reported,
+	// not written.
+	binding := &rbacv1.ClusterRoleBinding{}
+	_ = workspace.Get(ctx, client.ObjectKey{Name: name}, binding)
+	binding.Subjects = append(binding.Subjects, rbacv1.Subject{Kind: "User", Name: "mallory"})
+	if err := workspace.Update(ctx, binding); err != nil {
+		t.Fatal(err)
+	}
+	account := &corev1.ServiceAccount{}
+	_ = workspace.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: name}, account)
+	account.OwnerReferences = nil
+	if err := workspace.Update(ctx, account); err != nil {
+		t.Fatal(err)
+	}
+	out := ensure()
+	if len(out.Drift) != 2 || !strings.Contains(strings.Join(out.Drift, " "), "mallory") {
+		t.Fatalf("drift = %v", out.Drift)
+	}
+	_ = workspace.Get(ctx, client.ObjectKey{Name: name}, binding)
+	if len(binding.Subjects) != 2 {
+		t.Fatal("the add-on wrote a binding it claims no update on")
+	}
+}
+
+// An object the add-on created a moment ago that the cache has not caught up
+// with (Get NotFound, Create AlreadyExists) is a quiet look again, not an
+// error.
+func TestEnsureAlreadyExistsIsARequeue(t *testing.T) {
+	ctx := t.Context()
+	gvr := edgesv1alpha1.LinuxServerGVR
+	workspace := clustertest.New("ws", clustertest.Reviews{}).Client
+	if _, err := Ensure(ctx, workspace, gvr, "LinuxServer", testEdgeName, "uid-1"); err != nil {
+		t.Fatal(err)
+	}
+	behind := interceptor.NewClient(workspace.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
+		},
+	})
+	out, err := Ensure(ctx, behind, gvr, "LinuxServer", testEdgeName, "uid-1")
+	if err != nil || !out.Requeue {
+		t.Fatalf("AlreadyExists = %+v, %v; want a quiet requeue", out, err)
+	}
+}
+
+// The reconciler puts its finalizer on the edge before it writes the
+// identity, reports the identity on the edge, and on deletion revokes the
+// token before it lets the edge go.
+func TestReconcileFinalizerRevokesTheToken(t *testing.T) {
+	ctx := t.Context()
+	gvr := edgesv1alpha1.LinuxServerGVR
+	edge := &edgesv1alpha1.LinuxServer{ObjectMeta: metav1.ObjectMeta{Name: testEdgeName, UID: "uid-1"}}
+	workspace := clustertest.New("ws", clustertest.Reviews{}, edge).Client
+	r := testReconciler()
+	name := Name(gvr, testEdgeName, edge.UID)
+
+	for range 2 {
+		if _, err := r.reconcile(ctx, workspace, testEdgeName); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := &edgesv1alpha1.LinuxServer{}
+	_ = workspace.Get(ctx, client.ObjectKey{Name: testEdgeName}, got)
+	if !slices.Contains(got.Finalizers, Finalizer) {
+		t.Fatalf("finalizers = %v", got.Finalizers)
+	}
+	if !meta.IsStatusConditionTrue(got.Status.Conditions, edgesv1alpha1.ConnectionConditionAgentIdentity) {
+		t.Fatalf("conditions = %+v", got.Status.Conditions)
+	}
+	if err := workspace.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: name}, &corev1.Secret{}); err != nil {
+		t.Fatalf("no token Secret: %v", err)
+	}
+
+	// Another finalizer keeps the edge around once ours is gone, so the
+	// test can look at it.
+	got.Finalizers = append(got.Finalizers, "test/hold")
+	if err := workspace.Update(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.Delete(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.reconcile(ctx, workspace, testEdgeName); err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: name}, &corev1.Secret{}); err == nil {
+		t.Fatal("the token survived the edge's deletion")
+	}
+	_ = workspace.Get(ctx, client.ObjectKey{Name: testEdgeName}, got)
+	if slices.Contains(got.Finalizers, Finalizer) {
+		t.Fatal("the identity finalizer was not released")
+	}
+	// Nothing is created again for an edge being deleted.
+	if _, err := r.reconcile(ctx, workspace, testEdgeName); err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: name}, &corev1.Secret{}); err == nil {
+		t.Fatal("the token came back for an edge being deleted")
+	}
+}
+
+// A token that cannot be revoked (the binding has not accepted the add-on's
+// delete claim on secrets yet: 403) holds the edge, and says why.
+func TestRevokeFailureHoldsTheEdge(t *testing.T) {
+	ctx := t.Context()
+	now := metav1.Now()
+	edge := &edgesv1alpha1.LinuxServer{ObjectMeta: metav1.ObjectMeta{
+		Name: testEdgeName, UID: "uid-1", DeletionTimestamp: &now, Finalizers: []string{Finalizer},
+	}}
+	workspace := clustertest.New("ws", clustertest.Reviews{}, edge).Client
+	forbidden := interceptor.NewClient(workspace.(client.WithWatch), interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if _, ok := obj.(*corev1.Secret); ok {
+				return apierrors.NewForbidden(corev1.Resource("secrets"), obj.GetName(), errors.New("the binding has not accepted the claim"))
+			}
+			return c.Delete(ctx, obj, opts...)
+		},
+	})
+	if _, err := testReconciler().reconcile(ctx, forbidden, testEdgeName); err == nil {
+		t.Fatal("a failed revocation is not an error")
+	}
+	got := &edgesv1alpha1.LinuxServer{}
+	_ = workspace.Get(ctx, client.ObjectKey{Name: testEdgeName}, got)
+	if !slices.Contains(got.Finalizers, Finalizer) {
+		t.Fatal("the edge was released with its token still valid")
+	}
+	cond := meta.FindStatusCondition(got.Status.Conditions, edgesv1alpha1.ConnectionConditionAgentIdentity)
+	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != "RevokeFailed" || !strings.Contains(cond.Message, "accepted the claim") {
+		t.Fatalf("condition = %+v", cond)
+	}
+}
+
+func testReconciler() *Reconciler {
+	return &Reconciler{newObj: func() edgesv1alpha1.Connectable { return &edgesv1alpha1.LinuxServer{} }, kind: "LinuxServer", gvr: edgesv1alpha1.LinuxServerGVR}
+}
+
+// Status writes (every heartbeat) do not reconcile the identity; a spec
+// change, a deletion or a finalizer change does.
+func TestEdgeChanged(t *testing.T) {
+	old := &edgesv1alpha1.LinuxServer{ObjectMeta: metav1.ObjectMeta{Name: "e", Generation: 1}}
+	status := old.DeepCopy()
+	status.Status.Connected = true
+	spec := old.DeepCopy()
+	spec.Generation = 2
+	deleted := old.DeepCopy()
+	now := metav1.Now()
+	deleted.DeletionTimestamp = &now
+	finalized := old.DeepCopy()
+	finalized.Finalizers = []string{Finalizer}
+	for name, tc := range map[string]struct {
+		updated *edgesv1alpha1.LinuxServer
+		want    bool
+	}{
+		"status": {status, false}, "spec": {spec, true}, "deletion": {deleted, true}, "finalizers": {finalized, true},
+	} {
+		if got := EdgeChanged.Update(event.UpdateEvent{ObjectOld: old, ObjectNew: tc.updated}); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// A child maps to its edge through any owner reference of the edge's kind.
+func TestOwnerOf(t *testing.T) {
+	gvr := edgesv1alpha1.LinuxServerGVR
+	child := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{
+		{APIVersion: "v1", Kind: "ConfigMap", Name: "x"},
+		{APIVersion: "edges.railgrid.ai/v1alpha1", Kind: "MacOSServer", Name: "mac"},
+		{APIVersion: "edges.railgrid.ai/v1alpha1", Kind: "LinuxServer", Name: "box"},
+	}}}
+	reqs := OwnerOf(gvr.Group, "LinuxServer")(t.Context(), child)
+	if len(reqs) != 1 || reqs[0].Name != "box" {
+		t.Fatalf("requests = %v", reqs)
 	}
 }

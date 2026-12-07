@@ -24,6 +24,7 @@ import (
 
 	"k8s.io/client-go/tools/clientcmd"
 
+	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/util/kubeconfig"
 )
 
@@ -35,8 +36,7 @@ func TestWorkspaceKubeconfig(t *testing.T) {
 	}
 	e.org("o1")
 	e.workspace("o1", "w1")
-	e.workspace("o1", "w2")
-	e.ops.workspaces["o1"]["w2"].Ready = false
+	e.workspace("o1", "w2", func(ws *tenancyv1alpha1.Workspace) { ws.Status = tenancyv1alpha1.WorkspaceStatus{} })
 	e.join("alice", "o1", "", admin)
 	e.join("bob", "o1", "", member)
 	e.join("bob", "o1", "w1", member)

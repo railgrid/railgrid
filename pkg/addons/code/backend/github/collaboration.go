@@ -380,34 +380,6 @@ func (b *Backend) ListComments(ctx context.Context, conn *api.Connection, cred b
 	}
 	return result, nil
 }
-func (b *Backend) AddComment(ctx context.Context, conn *api.Connection, cred backend.Credential, repo *api.Repository, number int, body string) (*backend.Comment, error) {
-	if number <= 0 || strings.TrimSpace(body) == "" || len(body) > 32768 {
-		return nil, errors.New("invalid comment input")
-	}
-	c, err := b.collaborationClient(ctx, conn, cred, repo)
-	if err != nil {
-		return nil, err
-	}
-	raw, response, err := c.Issues.CreateComment(ctx, owner(conn, repo), repo.Spec.Name, number, &gh.IssueComment{Body: &body})
-	if err != nil {
-		return nil, classify(response, err)
-	}
-	return issueComment(raw), nil
-}
-func (b *Backend) ReplyToReview(ctx context.Context, conn *api.Connection, cred backend.Credential, repo *api.Repository, number int, parent int64, body string) (*backend.Comment, error) {
-	if number <= 0 || parent <= 0 || strings.TrimSpace(body) == "" || len(body) > 32768 {
-		return nil, errors.New("invalid review reply input")
-	}
-	c, err := b.collaborationClient(ctx, conn, cred, repo)
-	if err != nil {
-		return nil, err
-	}
-	raw, response, err := c.PullRequests.CreateCommentInReplyTo(ctx, owner(conn, repo), repo.Spec.Name, number, body, parent)
-	if err != nil {
-		return nil, classify(response, err)
-	}
-	return &backend.Comment{ID: raw.GetID(), URL: raw.GetHTMLURL(), Body: raw.GetBody(), Author: raw.GetUser().GetLogin(), AuthorType: raw.GetUser().GetType(), UpdatedAt: raw.GetUpdatedAt().Time}, nil
-}
 
 func (b *Backend) ListBranches(ctx context.Context, conn *api.Connection, cred backend.Credential, repo *api.Repository, page int) (*backend.BranchPage, error) {
 	if page == 0 {

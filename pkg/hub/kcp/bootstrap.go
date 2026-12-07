@@ -49,9 +49,6 @@ var (
 	apiBindingGVR = schema.GroupVersionResource{
 		Group: "apis.kcp.io", Version: "v1alpha2", Resource: "apibindings",
 	}
-	membershipGVR = schema.GroupVersionResource{
-		Group: "tenants.railgrid.ai", Version: "v1alpha1", Resource: "memberships",
-	}
 )
 
 // Bootstrapper sets up the kcp workspace hierarchy and API exports, and is the
@@ -134,9 +131,10 @@ func (b *Bootstrapper) Bootstrap(ctx context.Context) error {
 		return fmt.Errorf("bootstrapping platform exports: %w", err)
 	}
 
-	// The WorkspaceTypes carry a defaultAPIBinding to tenants.railgrid.ai. kcp's
-	// admission resolves it and checks bind RBAC at apply time, so the export
-	// above must exist first.
+	// The workspace and addon WorkspaceTypes carry defaultAPIBindings to the
+	// exports above (hub.railgrid.ai, extensions.railgrid.ai). kcp's admission
+	// resolves them and checks bind RBAC at apply time, so the exports must
+	// exist first.
 	railgridDynamic, railgridDiscovery, err := newClients(configForPath(b.config, rootPath))
 	if err != nil {
 		return fmt.Errorf("creating %s clients: %w", rootPath, err)
@@ -288,7 +286,7 @@ func waitForTenancyDiscovery(ctx context.Context, client discovery.DiscoveryInte
 		for _, resource := range resources.APIResources {
 			found[resource.Name] = true
 		}
-		return found["users"] && found["organizations"] && found["usermembershipindices"], nil
+		return found["users"] && found["organizations"] && found["usermembershipindices"] && found["memberships"] && found["workspaces"], nil
 	})
 }
 

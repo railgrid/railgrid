@@ -22,7 +22,7 @@ import AssistantWorkbench from '../assistant/AssistantWorkbench.vue'
 import CodeExplorer from '../CodeExplorer.vue'
 import SkillsWorkbench from '../SkillsWorkbench.vue'
 import { contextFingerprint, errorText } from '../format'
-import { applyRefusal, projectModel, projectReadiness, readinessPollDelay, refusalHolds, type Refusal } from '../projectReadiness'
+import { applyRefusal, projectModel, projectReadiness, projectSetup, readinessPollDelay, refusalHolds, type Refusal } from '../projectReadiness'
 import { pathFor, type WorkbenchRouteTab } from '../routes'
 import {
   CONVERSATION_BASE_MIN_WIDTH,
@@ -131,6 +131,9 @@ function applyProject(next: Project) {
 
 const readinessRefusal = ref<Refusal | null>(null)
 const readiness = computed(() => applyRefusal(projectReadiness(projectObject.value), readinessRefusal.value, projectObject.value?.metadata?.resourceVersion))
+// The project's source and sandbox, as its controllers report them: a step
+// still under way, or one a person has to look at (projectSetup).
+const setup = computed(() => projectSetup(projectObject.value))
 const assignedModel = computed(() => projectModel(projectObject.value))
 let readinessTimer: number | undefined
 let readinessAttempt = 0
@@ -641,6 +644,8 @@ const backHref = computed(() => `${(props.ctx.basePath ?? '').replace(/\/+$/, ''
             <span class="app-studio-titlebar-share__label">Share</span>
           </button>
         </header>
+        <div v-if="setup.state === 'failed'" class="mx-3 mt-3 rounded-lg border border-danger/30 bg-danger-subtle px-4 py-2 text-[12px] text-danger" role="alert">{{ setup.line }}</div>
+        <div v-else-if="setup.state === 'waiting'" class="mx-3 mt-3 rounded-lg border border-border-subtle px-4 py-2 text-[12px] text-text-muted" role="status">{{ setup.line }}</div>
         <div v-if="error && !project" class="m-3 rounded-lg border border-danger/30 bg-danger-subtle p-4 text-[12px] text-danger" role="alert">
           <div class="font-medium">Project unavailable</div>
           <div class="mt-1">{{ error }}</div>

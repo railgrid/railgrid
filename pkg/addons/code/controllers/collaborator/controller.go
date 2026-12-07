@@ -12,6 +12,8 @@ You may obtain a copy of the License at
 // requested permission on the referenced Repository via the git backend and, on
 // delete, revokes it (cancelling any pending invitation). The host's
 // invitation-pending state is surfaced on the InvitationPending condition.
+// A Collaborator is owned by its Repository (an ownerReference stamped on
+// first reconcile).
 package collaborator
 
 import (
@@ -19,12 +21,14 @@ import (
 	"fmt"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
@@ -48,10 +52,26 @@ type Reconciler struct {
 // SetupWithManager wires the reconciler into the multicluster manager.
 func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	r.Manager = mgr
+	dependents := shared.Enqueue(shared.RepositoryDependents(&codev1alpha1.CollaboratorList{}, collaboratorRefs))
 	return mcbuilder.ControllerManagedBy(mgr).
 		Named("code-collaborator").
 		For(&codev1alpha1.Collaborator{}).
+		// What the grant depends on: a Repository or Connection that becomes
+		// ready, or a credential that arrives, retries a waiting grant.
+		Watches(&codev1alpha1.Repository{}, dependents, shared.DependencyPredicates).
+		Watches(&codev1alpha1.Connection{}, dependents, shared.DependencyPredicates).
+		Watches(&corev1.Secret{}, dependents, mcbuilder.WithPredicates(predicate.ResourceVersionChangedPredicate{})).
 		Complete(r)
+}
+
+func collaboratorRefs(list client.ObjectList) map[string]string {
+	out := map[string]string{}
+	for _, collab := range list.(*codev1alpha1.CollaboratorList).Items {
+		if shared.Waiting(!collab.DeletionTimestamp.IsZero(), collab.Status.Conditions) {
+			out[collab.Name] = collab.Spec.RepositoryRef
+		}
+	}
+	return out
 }
 
 // Reconcile ensures one Collaborator.
@@ -71,25 +91,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		return ctrl.Result{}, err
 	}
 
-	b, conn, repo, cred, ready := r.resolve(ctx, c, &collab)
-
-	// Deletion path.
 	if !collab.DeletionTimestamp.IsZero() {
-		if controllerutil.ContainsFinalizer(&collab, codev1alpha1.FinalizerCollaborator) {
-			if ready {
-				if err := b.RemoveCollaborator(ctx, conn, cred, repo, &collab); err != nil {
-					if wait, msg, ok := shared.RateLimitWait(err, time.Now()); ok {
-						return r.waitForRateLimit(ctx, c, &collab, msg, wait)
-					}
-					return r.fail(ctx, c, &collab, "RemoveFailed", err.Error())
-				}
-			}
-			controllerutil.RemoveFinalizer(&collab, codev1alpha1.FinalizerCollaborator)
-			if err := c.Update(ctx, &collab); err != nil {
-				return ctrl.Result{}, err
-			}
-		}
-		return ctrl.Result{}, nil
+		return r.finalize(ctx, c, &collab)
 	}
 
 	if controllerutil.AddFinalizer(&collab, codev1alpha1.FinalizerCollaborator) {
@@ -99,11 +102,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		return ctrl.Result{Requeue: true}, nil
 	}
 
-	if !ready {
-		return r.fail(ctx, c, &collab, "RepositoryNotReady", "referenced repository, connection, or credential is not available yet")
+	target, err := shared.ResolveTarget(ctx, c, r.Backends, collab.Spec.RepositoryRef)
+	if err != nil {
+		// The watches on the Repository, the Connection and the credential
+		// bring the grant back when a missing piece arrives; anything else is
+		// retried with backoff.
+		if shared.IsGone(err) {
+			return ctrl.Result{}, setNotReady(ctx, c, &collab, "RepositoryNotReady", err.Error())
+		}
+		return r.fail(ctx, c, &collab, "RepositoryNotReady", err.Error())
+	}
+	// The grant goes with its Repository.
+	if _, err := shared.EnsureRepositoryOwner(ctx, c, &collab, target.Repository); err != nil {
+		return ctrl.Result{}, err
 	}
 
-	res, err := b.EnsureCollaborator(ctx, conn, cred, repo, &collab)
+	res, err := target.Backend.EnsureCollaborator(ctx, target.Connection, target.Credential, target.Repository, &collab)
 	if err != nil {
 		if wait, msg, ok := shared.RateLimitWait(err, time.Now()); ok {
 			return r.waitForRateLimit(ctx, c, &collab, msg, wait)
@@ -125,7 +139,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	if err := c.Status().Update(ctx, &collab); err != nil {
 		return ctrl.Result{}, err
 	}
-	logger.Info("Collaborator ensured", "user", collab.Spec.Username, "pending", res.Pending)
+	logger.V(3).Info("Collaborator ensured", "user", collab.Spec.Username, "pending", res.Pending)
 	if res.Pending {
 		// Acceptance happens on GitHub, which nothing here watches; poll so
 		// InvitationPending converges once the invitee accepts.
@@ -134,24 +148,54 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	return ctrl.Result{}, nil
 }
 
-func (r *Reconciler) resolve(ctx context.Context, c client.Client, collab *codev1alpha1.Collaborator) (backend.GitBackend, *codev1alpha1.Connection, *codev1alpha1.Repository, backend.Credential, bool) {
-	repo, err := shared.ResolveRepository(ctx, c, collab.Spec.RepositoryRef)
-	if err != nil {
-		return nil, nil, nil, backend.Credential{}, false
+// ReasonGrantRetained says a Collaborator went without revoking its grant,
+// because its Repository was deleted with the remote retained.
+const ReasonGrantRetained = "GrantRetained"
+
+// retainedOnDelete reports whether repo is being deleted with its remote
+// retained.
+func retainedOnDelete(repo *codev1alpha1.Repository) bool {
+	return !repo.DeletionTimestamp.IsZero() && controllerutil.ContainsFinalizer(repo, codev1alpha1.FinalizerRepositoryRetain)
+}
+
+// finalize revokes the grant on the host, then releases the finalizer. The
+// grant is kept when the Repository goes with its remote retained, and left
+// on the host when what revoking it needs is gone for good: the Repository,
+// its Connection or the credential Secret is not there. Either way a
+// condition says so. Any other failure is retried.
+func (r *Reconciler) finalize(ctx context.Context, c client.Client, collab *codev1alpha1.Collaborator) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(collab, codev1alpha1.FinalizerCollaborator) {
+		return ctrl.Result{}, nil
 	}
-	conn, err := shared.ResolveConnection(ctx, c, repo.Spec.ConnectionRef)
-	if err != nil {
-		return nil, nil, repo, backend.Credential{}, false
+	// A Repository deleted with its remote retained keeps the people who
+	// have access to it: the grant is someone's access to a repository the
+	// user chose to keep, not a credential of this add-on's.
+	if repo, err := shared.ResolveRepository(ctx, c, collab.Spec.RepositoryRef); err == nil && retainedOnDelete(repo) {
+		if err := setNotReady(ctx, c, collab, ReasonGrantRetained, "the Repository was deleted with its remote retained; "+collab.Spec.Username+" keeps access on the git host"); err != nil {
+			return ctrl.Result{}, err
+		}
+		controllerutil.RemoveFinalizer(collab, codev1alpha1.FinalizerCollaborator)
+		return ctrl.Result{}, c.Update(ctx, collab)
 	}
-	b, ok := r.Backends.Get(string(conn.Spec.Provider))
-	if !ok {
-		return nil, conn, repo, backend.Credential{}, false
+	target, err := shared.ResolveTarget(ctx, c, r.Backends, collab.Spec.RepositoryRef)
+	switch {
+	case err == nil:
+		if err := target.Backend.RemoveCollaborator(ctx, target.Connection, target.Credential, target.Repository, collab); err != nil {
+			if wait, msg, ok := shared.RateLimitWait(err, time.Now()); ok {
+				return r.waitForRateLimit(ctx, c, collab, msg, wait)
+			}
+			return r.fail(ctx, c, collab, "RemoveFailed", err.Error())
+		}
+	case shared.IsGone(err):
+		klog.FromContext(ctx).Info("releasing Collaborator without revoking it on the git host", "collaborator", collab.Name, "reason", err.Error())
+		if err := setNotReady(ctx, c, collab, shared.ReleaseWithoutCleanup, "the grant was not revoked on the git host: "+err.Error()); err != nil {
+			return ctrl.Result{}, err
+		}
+	default:
+		return r.fail(ctx, c, collab, "RemoveFailed", err.Error())
 	}
-	cred, err := shared.ResolveCredential(ctx, c, conn)
-	if err != nil {
-		return b, conn, repo, backend.Credential{}, false
-	}
-	return b, conn, repo, cred, true
+	controllerutil.RemoveFinalizer(collab, codev1alpha1.FinalizerCollaborator)
+	return ctrl.Result{}, c.Update(ctx, collab)
 }
 
 func (r *Reconciler) fail(ctx context.Context, c client.Client, collab *codev1alpha1.Collaborator, reason, msg string) (ctrl.Result, error) {

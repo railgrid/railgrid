@@ -15,6 +15,8 @@ import { EXTENSIONS_API } from './constants'
 const GROUP = 'extensions.railgrid.ai'
 const API_VERSION = `${GROUP}/v1alpha1`
 const BOUND_ANNOTATION = `${GROUP}/bound`
+// The tenancy group's retry key: a Request is a workspace of the hub's.
+const REQUEST_ID_ANNOTATION = 'tenants.railgrid.ai/request-id'
 
 // LOGO_TYPES are the image types an Addon's logo may have.
 export const LOGO_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml']
@@ -112,8 +114,10 @@ function post(body: unknown): RequestInit {
 }
 
 // createAddonRequest never names the add-on: the hub picks the name.
-export function createAddonRequest(displayName: string): RequestInit {
-  return post({ apiVersion: API_VERSION, kind: 'Request', metadata: {}, spec: { displayName } })
+// requestId makes a retry of the same attempt return the same one.
+export function createAddonRequest(displayName: string, requestId?: string): RequestInit {
+  const metadata = requestId ? { annotations: { [REQUEST_ID_ANNOTATION]: requestId } } : {}
+  return post({ apiVersion: API_VERSION, kind: 'Request', metadata, spec: { displayName } })
 }
 
 // bindAddonRequest binds the add-on of that name.

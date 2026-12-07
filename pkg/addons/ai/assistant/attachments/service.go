@@ -197,6 +197,31 @@ func (s *Service) Delete(ctx context.Context, scope assistant.Scope, actor, id s
 	return s.Blobs.Delete(ctx, deleted.BlobRef)
 }
 
+// PurgeScope deletes what the scope's owner leaves behind once its sessions
+// are gone (engine.PurgeOwner): its drafts, whoever uploaded them, and the
+// attachments that were bound to its sessions, receipts and bytes. What the
+// owner object's finalizer calls; every step is idempotent.
+func (s *Service) PurgeScope(ctx context.Context, scope assistant.Scope) error {
+	drafts, err := s.Turns.ListAttachments(ctx, scope, assistantstore.AttachmentFilter{Drafts: true})
+	if err != nil {
+		return fmt.Errorf("listing the drafts of %s %s: %w", scope.OwnerKind, scope.Owner, err)
+	}
+	for _, draft := range drafts {
+		deleted, err := s.Turns.DeleteAttachment(ctx, scope, draft.ID)
+		if errors.Is(err, assistantstore.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("deleting attachment %s: %w", draft.ID, err)
+		}
+		if err := s.Blobs.Delete(ctx, deleted.BlobRef); err != nil {
+			return fmt.Errorf("deleting the bytes of attachment %s: %w", draft.ID, err)
+		}
+	}
+	_, err = s.SweepOnce(ctx)
+	return err
+}
+
 // Hydrate reads a message's attachments for a turn of actor
 // (runtime.Input.Hydrate): images to show, text to read, and a line about
 // each file the model cannot see. Somebody else's upload is named, never

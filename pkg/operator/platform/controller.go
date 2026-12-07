@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -30,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -93,7 +95,11 @@ func SetupWithManager(mgr ctrl.Manager, subs SubReconcilers) error {
 		// Secrets are matched by namespace, not by owner: spec refers to
 		// Secrets the administrator wrote (a kubeconfig, a database URL, a
 		// CA), and a change to one of those has to reconcile as well.
-		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.platformsInNamespace))
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.platformsInNamespace)).
+		// A Platform being deleted waits for the objects that run for it:
+		// one of them going reconciles it.
+		Watches(&operatorv1alpha1.PlatformAddon{}, handler.EnqueueRequestsFromMapFunc(r.platformBeingDeleted)).
+		Watches(&operatorv1alpha1.PlatformService{}, handler.EnqueueRequestsFromMapFunc(r.platformBeingDeleted))
 
 	for _, s := range r.steps {
 		if err := s.sub.Setup(mgr, b); err != nil {
@@ -119,6 +125,29 @@ func (r *Reconciler) platformsInNamespace(ctx context.Context, obj client.Object
 	return requests
 }
 
+// platformBeingDeleted maps a PlatformAddon or a PlatformService to its
+// Platform while that Platform is being deleted, and to nothing otherwise:
+// their every status write is no reason to run the sub-reconcilers.
+func (r *Reconciler) platformBeingDeleted(ctx context.Context, obj client.Object) []reconcile.Request {
+	var ref string
+	switch dependent := obj.(type) {
+	case *operatorv1alpha1.PlatformAddon:
+		ref = dependent.Spec.PlatformRef.Name
+	case *operatorv1alpha1.PlatformService:
+		ref = dependent.Spec.PlatformRef.Name
+	default:
+		return nil
+	}
+	var platform operatorv1alpha1.Platform
+	if err := r.client.Get(ctx, client.ObjectKey{Namespace: obj.GetNamespace(), Name: ref}, &platform); err != nil {
+		return nil
+	}
+	if platform.DeletionTimestamp.IsZero() {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(&platform)}}
+}
+
 // Reconcile runs the sub-reconcilers over one Platform and writes its status
 // once.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -127,9 +156,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	// Everything the operator created is owned by the Platform and goes
-	// with it; there is nothing to do for one that is being deleted.
+	// with it, once nothing runs for it any more.
 	if !platform.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
+		return r.finalize(ctx, &platform)
+	}
+	if controllerutil.AddFinalizer(&platform, operatorv1alpha1.Finalizer) {
+		if err := r.client.Update(ctx, &platform); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	original := platform.DeepCopy()
@@ -147,7 +181,68 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := errors.Join(runErr, patchErr); err != nil {
 		return ctrl.Result{}, err
 	}
+	// What the sub-reconcilers apply and do not watch (package operator's
+	// UncachedKinds, the cert-manager Issuer, and a Gateway API or
+	// kcp-operator kind installed after the operator started) is brought
+	// back by a pass at least this often.
+	if requeueAfter == 0 || requeueAfter > resyncInterval {
+		requeueAfter = resyncInterval
+	}
 	return ctrl.Result{RequeueAfter: requeueAfter}, nil
+}
+
+// resyncInterval is the longest a Platform goes without a pass: see
+// Reconcile.
+const resyncInterval = 10 * time.Minute
+
+// ReasonDependentsExist is the reason of Ready on a Platform whose deletion
+// waits for the PlatformAddons and PlatformServices that run for it.
+const ReasonDependentsExist = "DependentsExist"
+
+// finalize holds a Platform being deleted until no PlatformAddon or
+// PlatformService runs for it any more, and then releases it to the garbage
+// collector. Its kcp, hub and database keep running meanwhile, so that their
+// finalizers can undo what they did there; deleting the Platform first would
+// take kcp away from under them. A RuntimeCluster names no Platform and does
+// not hold one.
+func (r *Reconciler) finalize(ctx context.Context, platform *operatorv1alpha1.Platform) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(platform, operatorv1alpha1.Finalizer) {
+		return ctrl.Result{}, nil
+	}
+	var dependents []string
+	var addons operatorv1alpha1.PlatformAddonList
+	if err := r.client.List(ctx, &addons, client.InNamespace(platform.Namespace)); err != nil {
+		return ctrl.Result{}, err
+	}
+	for i := range addons.Items {
+		if addons.Items[i].Spec.PlatformRef.Name == platform.Name {
+			dependents = append(dependents, "PlatformAddon "+addons.Items[i].Name)
+		}
+	}
+	var services operatorv1alpha1.PlatformServiceList
+	if err := r.client.List(ctx, &services, client.InNamespace(platform.Namespace)); err != nil {
+		return ctrl.Result{}, err
+	}
+	for i := range services.Items {
+		if services.Items[i].Spec.PlatformRef.Name == platform.Name {
+			dependents = append(dependents, "PlatformService "+services.Items[i].Name)
+		}
+	}
+
+	if len(dependents) > 0 {
+		original := platform.DeepCopy()
+		resources.SetCondition(&platform.Status.Conditions, platform.Generation, operatorv1alpha1.ConditionReady, metav1.ConditionFalse, ReasonDependentsExist,
+			fmt.Sprintf("The Platform is being deleted and waits for what runs for it to be deleted first: %s", strings.Join(dependents, ", ")))
+		if !equality.Semantic.DeepEqual(original.Status, platform.Status) {
+			if err := r.client.Status().Patch(ctx, platform, client.MergeFrom(original)); err != nil {
+				return ctrl.Result{}, client.IgnoreNotFound(err)
+			}
+		}
+		// Each of them going is watched.
+		return ctrl.Result{}, nil
+	}
+	controllerutil.RemoveFinalizer(platform, operatorv1alpha1.Finalizer)
+	return ctrl.Result{}, client.IgnoreNotFound(r.client.Update(ctx, platform))
 }
 
 // run calls the sub-reconcilers in order until one is not ready, and sets

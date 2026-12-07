@@ -25,12 +25,12 @@ import (
 	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
 )
 
-// applicationContract mirrors the dataPlane a multi-tier template declares:
+// applicationContract mirrors the verbs a multi-tier template declares:
 // instance-level status/proxy verbs plus per-component control verbs under
 // status.components.<name>.* (the backend's dev-overlay status convention).
-func applicationContract() *infrav1alpha1.TemplateDataPlane {
-	control := func(component, upstream, method string, stream bool) infrav1alpha1.TemplateDataPlaneEndpoint {
-		return infrav1alpha1.TemplateDataPlaneEndpoint{
+func applicationContract() *infrav1alpha1.TemplateVerbs {
+	control := func(component, upstream, method string, stream bool) infrav1alpha1.TemplateVerbsEndpoint {
+		return infrav1alpha1.TemplateVerbsEndpoint{
 			ServicePath:  "status.components." + component + ".controlServiceRef",
 			Port:         "control",
 			UpstreamPath: upstream,
@@ -38,19 +38,19 @@ func applicationContract() *infrav1alpha1.TemplateDataPlane {
 			Stream:       stream,
 		}
 	}
-	return &infrav1alpha1.TemplateDataPlane{
+	return &infrav1alpha1.TemplateVerbs{
 		RuntimeNamespacePath: "status.runtimeNamespace",
 		TokenSecretPath:      "status.controlSecretRef",
-		Endpoints: map[string]infrav1alpha1.TemplateDataPlaneEndpoint{
+		Endpoints: map[string]infrav1alpha1.TemplateVerbsEndpoint{
 			"runtime-status": {FromStatus: true},
 			"proxy":          {ServicePath: "status.previewServiceRef", Port: "preview", UpstreamPath: "/", Methods: []string{"GET", "POST", "HEAD"}, Upgrade: true},
 		},
-		Components: map[string]infrav1alpha1.TemplateDataPlaneComponent{
-			"frontend": {Endpoints: map[string]infrav1alpha1.TemplateDataPlaneEndpoint{
+		Components: map[string]infrav1alpha1.TemplateVerbsComponent{
+			"frontend": {Endpoints: map[string]infrav1alpha1.TemplateVerbsEndpoint{
 				"sync": control("frontend", "/sync", "POST", false),
 				"log":  control("frontend", "/logs", "GET", true),
 			}},
-			"backend": {Endpoints: map[string]infrav1alpha1.TemplateDataPlaneEndpoint{
+			"backend": {Endpoints: map[string]infrav1alpha1.TemplateVerbsEndpoint{
 				"sync":    control("backend", "/sync", "POST", false),
 				"restart": control("backend", "/restart", "POST", false),
 			}},

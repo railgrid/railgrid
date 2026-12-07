@@ -29,6 +29,7 @@ import { createAddonRequest, requestsURL, type AddonObject } from '@/lib/extensi
 import { statusMessage } from '@/lib/tenancyApi'
 import { containModalTab } from '@/portalkit/modal-focus'
 import { useTenantStore } from '@/stores/tenant'
+import { requestIdV7 } from '@/lib/requestId'
 
 const emit = defineEmits<{ close: [] }>()
 const tenant = useTenantStore()
@@ -41,6 +42,7 @@ const busy = ref(false)
 const error = ref('')
 const id = useId()
 let disposed = false
+let attempt: { name: string; requestId: string } | undefined
 
 function close() {
   if (disposed) return
@@ -54,7 +56,9 @@ async function submit() {
   busy.value = true
   error.value = ''
   try {
-    const response = await authFetch(requestsURL(orgID), createAddonRequest(name.value.trim()))
+    // One attempt's retry key, kept while the same name is tried again.
+    if (attempt?.name !== name.value.trim()) attempt = { name: name.value.trim(), requestId: requestIdV7() }
+    const response = await authFetch(requestsURL(orgID), createAddonRequest(name.value.trim(), attempt.requestId))
     if (!response.ok) {
       throw new Error((await statusMessage(response)) || `Unable to create the add-on (HTTP ${response.status}). Try again.`)
     }

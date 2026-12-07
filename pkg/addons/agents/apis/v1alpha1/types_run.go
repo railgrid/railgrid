@@ -58,6 +58,40 @@ const (
 // one label selector away.
 const RunAgentLabel = "agents.ai.railgrid.ai/agent"
 
+// RunFinalizer holds a Run until what it started outside kcp is stopped and
+// forgotten: its turn interrupted, the Runs it handed over deleted, and its
+// input and options deleted from the add-on's store. The Run reconciler adds
+// it before the turn starts.
+const RunFinalizer = "agents.ai.railgrid.ai/run"
+
+// RunInputAnnotation says where a Run's whole input is: what runs.Create
+// makes carries it, pending when the Run is created and stored once its
+// options and input are in the add-on's store, a second write that wakes the
+// Run reconciler. The reconciler starts a pending Run only once it is
+// stored, and fails one still pending after a grace period (its creator died
+// between the writes and nobody asked again). A Run without it (made by
+// hand) runs its spec.inputPreview.
+const RunInputAnnotation = "agents.ai.railgrid.ai/input"
+
+// RunInputAnnotation's values.
+const (
+	RunInputPending = "pending"
+	RunInputStored  = "stored"
+)
+
+// RunCancelAnnotation asks a Run to stop: its value says who asked and why,
+// and becomes the run's message. It is the intent the cancel verb, a chat's
+// /cancel and the Run reconciler (for a delegated run whose parent ended)
+// write; the Run reconciler stops the turn and ends the Run.
+const RunCancelAnnotation = "agents.ai.railgrid.ai/cancel"
+
+// RunCancelSignatureAnnotation signs RunCancelAnnotation's value with the
+// add-on's key: what the cancel verb, a chat's /cancel and the reconciler
+// write. Anyone who may patch a Run can ask it to stop, but only a signed
+// ask is said on the Run as who asked; an unsigned one is an unattributed
+// cancel.
+const RunCancelSignatureAnnotation = "agents.ai.railgrid.ai/cancel-signature"
+
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=runs,singular=run,scope=Cluster

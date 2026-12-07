@@ -17,24 +17,24 @@ limitations under the License.
 // Package webhooks routes a delivery to a Webhook through its Triggers.
 //
 // A Webhook owns a URL and the record of what arrived at it; any number of
-// Triggers route from it. Every authenticated delivery is offered to each of
-// them, and each judges it with its own pause switch, filter and task: what
-// each made of it is one route. The delivery is recorded once, with every
-// route, capped per webhook, and read back with webhooks/{name}/deliveries.
+// Triggers route from it. A delivery is recorded first, whole and pending,
+// as the one write of a POST to the URL (the public listener) or a replay
+// (the run verbs): Record. The Webhook reconciler then fans every pending
+// delivery out (Router.Settle): each routed Trigger judges it with its own
+// pause switch, filter and task, what each made of it is one route, a fired
+// route is a Run, and the delivery is settled with every route, capped per
+// webhook, and read back with webhooks/{name}/deliveries.
 //
-// Deliver is the one path for a POST to the URL (the public listener), a
-// replay of a recorded delivery and a sample spelled out (the run verbs), so
-// the record never says something the URL would not have done.
-//
-// A fired route is a Run. Its name is derived from the Trigger and the
-// sender's id for the event (X-GitHub-Delivery), so a sender redelivering an
-// event one trigger already fired for (because another failed and the sender
-// got a 503) finds that Run instead of starting a second one.
+// A fired route's Run has a name derived from the Trigger and the delivery:
+// the sender's id for the event (X-GitHub-Delivery) when it gave one and
+// the delivery is not a replay, so a sender redelivering an event finds the
+// Run the first delivery started, else the delivery's own record id, so a
+// fan-out repeated after a crash finds the Runs it already created.
 package webhooks
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -44,7 +44,6 @@ import (
 	"github.com/google/uuid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
@@ -61,11 +60,14 @@ const (
 	DefaultRetention = 200
 	MaxRetention     = 1000
 
-	// lastDeliveryCoalesce is how often lastReceived/lastDelivery are written
-	// for a run of deliveries with one outcome: the record has every one.
-	lastDeliveryCoalesce = time.Minute
-	// stampTimeout bounds the status stamps of one delivery.
-	stampTimeout = 5 * time.Second
+	// GiveUp is how long a delivery whose routes keep failing to create
+	// their Runs is retried before it is settled as failed.
+	GiveUp = time.Hour
+
+	// LastDeliveryCoalesce is how often a Webhook's or a Trigger's
+	// lastReceived/lastDelivery move for a run of deliveries with one
+	// outcome (and, for a Trigger, no fire): the record has every one.
+	LastDeliveryCoalesce = time.Minute
 
 	redactedHeaderValue = "[redacted]"
 	unroutedReason      = "no trigger routes from this webhook"
@@ -82,7 +84,7 @@ var (
 	redactedHeaderMarkers = []string{"signature", "secret", "token", "auth", "key", "password", "credential", "hmac"}
 )
 
-// Delivery is one event on its way through a webhook.
+// Delivery is one event as it arrived, before it is recorded.
 type Delivery struct {
 	Headers   http.Header
 	Body      []byte
@@ -91,20 +93,107 @@ type Delivery struct {
 	SenderID string
 	// ReplayOf is the recorded delivery this one feeds again.
 	ReplayOf string
+	// ReplayTrigger is the one Trigger a replay is fed to; empty is every
+	// routed one.
+	ReplayTrigger string
 }
 
-// Result is what became of a delivery, as the sender and the run verbs are
-// told.
+// Result is what became of a delivery, as the run verbs are told.
 type Result struct {
-	// ID is the delivery's record; empty when the webhook keeps none.
-	ID      string `json:"deliveryID,omitempty"`
+	// ID is the delivery's record.
+	ID string `json:"deliveryID,omitempty"`
+	// Outcome is the rollup, or store.OutcomePending while it is not fanned
+	// out yet.
 	Outcome string `json:"status"`
 	Reason  string `json:"reason,omitempty"`
 	// Routes is what each routed trigger made of it.
 	Routes []store.WebhookRoute `json:"routes"`
 }
 
-// Router delivers to the webhooks of one workspace, as the add-on.
+// ResultOf is a recorded delivery as a Result.
+func ResultOf(d store.WebhookDelivery) Result {
+	routes := d.Routes
+	if routes == nil {
+		routes = []store.WebhookRoute{}
+	}
+	return Result{ID: d.ID, Outcome: d.Outcome, Reason: d.Reason, Routes: routes}
+}
+
+// Retention is how many deliveries the webhook keeps.
+func Retention(wh *agentsv1alpha1.Webhook) int {
+	n := DefaultRetention
+	if wh.Spec.DeliveryRetention != nil {
+		n = int(*wh.Spec.DeliveryRetention)
+	}
+	return min(max(n, 0), MaxRetention)
+}
+
+// Record keeps a delivery to wh, pending, and returns the record: the one
+// write of a POST to the webhook's URL or a replay. The Webhook reconciler
+// fans it out.
+func Record(ctx context.Context, s store.Store, cluster string, wh *agentsv1alpha1.Webhook, in Delivery, now time.Time) (store.WebhookDelivery, error) {
+	extracted := triggerfilter.Extract(in.Headers, in.Body)
+	d := store.WebhookDelivery{
+		ID: uuid.NewString(), WebhookName: wh.Name, WebhookUID: string(wh.UID),
+		DeliveryID: strings.TrimSpace(in.SenderID), ReceivedAt: now.UTC(), Outcome: store.OutcomePending, Pending: true,
+		EventType: extracted.EventType, Action: extracted.Action, Repository: extracted.Repository,
+		ContentType: in.Headers.Get("Content-Type"), Headers: RecordedHeaders(in.Headers),
+		Body: string(in.Body), BodyTruncated: in.Truncated, ReplayOf: in.ReplayOf, ReplayTrigger: in.ReplayTrigger,
+	}
+	if err := s.RecordWebhookDelivery(ctx, cluster, d); err != nil {
+		return store.WebhookDelivery{}, err
+	}
+	return d, nil
+}
+
+// Await waits, up to timeout, for a recorded delivery to be settled, and
+// returns it as it is then: settled, or still pending. It is woken by the
+// store's announcements, not a poll. ok is false for a delivery that is
+// gone (settled by a webhook that keeps none, or purged).
+func Await(ctx context.Context, s store.Store, cluster, webhookUID, id string, timeout time.Duration) (d store.WebhookDelivery, ok bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	notices, stop, err := s.WatchWebhookDeliveries(ctx)
+	if err != nil {
+		return store.WebhookDelivery{}, false, err
+	}
+	defer stop()
+	for {
+		d, ok, err = s.GetWebhookDelivery(ctx, cluster, webhookUID, id)
+		switch {
+		case err != nil && ctx.Err() != nil:
+			return d, true, nil
+		case err != nil:
+			return d, ok, err
+		case !ok || !d.Pending:
+			return d, ok, nil
+		}
+		if !awaitNotice(ctx, notices, cluster, id) {
+			return d, true, nil
+		}
+	}
+}
+
+// awaitNotice waits for a notice about delivery id, or a resync; false when
+// ctx ended or the subscription closed first.
+func awaitNotice(ctx context.Context, notices <-chan store.WebhookDeliveryNotice, cluster, id string) bool {
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case n, open := <-notices:
+			if !open {
+				return false
+			}
+			if n.Resync || (n.Cluster == cluster && n.ID == id) {
+				return true
+			}
+		}
+	}
+}
+
+// Router fans the pending deliveries of the webhooks of one workspace out,
+// as the add-on: what the Webhook reconciler runs.
 type Router struct {
 	// Client is the add-on's in the workspace.
 	Client client.Client
@@ -123,31 +212,18 @@ func (r *Router) now() time.Time {
 	return time.Now().UTC()
 }
 
-// Retention is how many deliveries the webhook keeps.
-func Retention(wh *agentsv1alpha1.Webhook) int {
-	n := DefaultRetention
-	if wh.Spec.DeliveryRetention != nil {
-		n = int(*wh.Spec.DeliveryRetention)
-	}
-	return min(max(n, 0), MaxRetention)
-}
-
 // Routed is the Triggers a delivery to wh is offered to: those its status
-// lists, read by name and sorted. Routing from the reconciled list keeps an
-// inbound POST proportional to the webhook's own fan-out, not to the
+// lists, read by name and sorted. Routing from the reconciled list keeps a
+// fan-out proportional to the webhook's own routes, not to the
 // workspace's Triggers.
 func (r *Router) Routed(ctx context.Context, wh *agentsv1alpha1.Webhook) ([]*agentsv1alpha1.Trigger, error) {
 	var out []*agentsv1alpha1.Trigger
 	for _, route := range wh.Status.Routes {
-		trig := &agentsv1alpha1.Trigger{}
-		err := r.Client.Get(ctx, types.NamespacedName{Name: route.Name}, trig)
-		if apierrors.IsNotFound(err) {
-			continue
-		}
+		trig, err := r.trigger(ctx, wh, route.Name)
 		if err != nil {
 			return nil, err
 		}
-		if trig.DeletionTimestamp.IsZero() && strings.TrimSpace(trig.Spec.WebhookRef) == wh.Name {
+		if trig != nil {
 			out = append(out, trig)
 		}
 	}
@@ -155,88 +231,135 @@ func (r *Router) Routed(ctx context.Context, wh *agentsv1alpha1.Webhook) ([]*age
 	return out, nil
 }
 
-// Deliver offers in to every trigger, records it once with every route and
-// stamps the webhook's and each trigger's status.
-func (r *Router) Deliver(ctx context.Context, wh *agentsv1alpha1.Webhook, triggers []*agentsv1alpha1.Trigger, in Delivery) Result {
-	routes := make([]store.WebhookRoute, 0, len(triggers))
-	for _, trig := range triggers {
-		routes = append(routes, r.route(ctx, trig, in))
+// trigger reads one Trigger routing from wh; nil when it is not there, is
+// going, or routes from another webhook.
+func (r *Router) trigger(ctx context.Context, wh *agentsv1alpha1.Webhook, name string) (*agentsv1alpha1.Trigger, error) {
+	trig := &agentsv1alpha1.Trigger{}
+	err := r.Client.Get(ctx, types.NamespacedName{Name: name}, trig)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
 	}
-	res := Result{Outcome: store.WebhookDeliveryRollup(routes), Routes: routes}
-	res.Reason = rollupReason(res.Outcome, routes)
-	now := r.now()
-	res.ID = r.record(ctx, wh, now, res, in)
-
-	fired := int32(0)
-	for _, route := range routes {
-		if route.Outcome == agentsv1alpha1.TriggerDeliveryFired {
-			fired++
-		}
+	if err != nil {
+		return nil, err
 	}
-	stampCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stampTimeout)
-	defer cancel()
-	r.stamp(stampCtx, &agentsv1alpha1.Webhook{}, wh.Name, now, res.Outcome, res.Reason, res.ID,
-		map[string]any{"routed": int64(len(routes)), "fired": int64(fired)})
-	for i, trig := range triggers {
-		extra := map[string]any{}
-		if routes[i].Outcome == agentsv1alpha1.TriggerDeliveryFired {
-			extra["lastFired"] = now.Format(time.RFC3339)
-			extra["lastRunName"] = routes[i].RunName
-		}
-		r.stamp(stampCtx, &agentsv1alpha1.Trigger{}, trig.Name, now, routes[i].Outcome, routes[i].Reason, res.ID, extra)
+	if !trig.DeletionTimestamp.IsZero() || strings.TrimSpace(trig.Spec.WebhookRef) != wh.Name {
+		return nil, nil
 	}
-	return res
+	return trig, nil
 }
 
-// route runs one delivery through one trigger.
-func (r *Router) route(ctx context.Context, trig *agentsv1alpha1.Trigger, in Delivery) store.WebhookRoute {
+// errTransient is a route that could not be judged or fired now: the
+// delivery stays pending and the fan-out is retried.
+var errTransient = errors.New("retry")
+
+// Settle fans one pending delivery to wh out: to every routed Trigger, or
+// to the one a replay names, then records every route on it. It returns the
+// settled delivery. An error leaves it pending: a Run that could not be
+// created for a reason that may clear (kcp answered badly) is retried, with
+// backoff, until GiveUp after it arrived, when its route is settled failed.
+// The Runs' names are derived from the delivery, so retrying creates none
+// twice.
+func (r *Router) Settle(ctx context.Context, wh *agentsv1alpha1.Webhook, d store.WebhookDelivery) (store.WebhookDelivery, error) {
+	var triggers []*agentsv1alpha1.Trigger
+	var err error
+	if d.ReplayTrigger != "" {
+		var trig *agentsv1alpha1.Trigger
+		if trig, err = r.trigger(ctx, wh, d.ReplayTrigger); trig != nil {
+			triggers = append(triggers, trig)
+		}
+	} else {
+		triggers, err = r.Routed(ctx, wh)
+	}
+	if err != nil {
+		return d, fmt.Errorf("reading the webhook's triggers: %w", err)
+	}
+	giveUp := r.now().Sub(d.ReceivedAt) >= GiveUp
+	headers := HeadersFromRecorded(d.Headers)
+	routes := make([]store.WebhookRoute, 0, len(triggers))
+	var transient []error
+	for _, trig := range triggers {
+		route, err := r.route(ctx, trig, d, headers)
+		if err != nil && !giveUp {
+			transient = append(transient, err)
+		}
+		routes = append(routes, route)
+	}
+	if len(transient) > 0 {
+		return d, errors.Join(transient...)
+	}
+	d.Routes, d.Pending = routes, false
+	d.Outcome = store.WebhookDeliveryRollup(routes)
+	d.Reason = rollupReason(d.Outcome, routes)
+	if wh.Spec.RecordBodies != nil && !*wh.Spec.RecordBodies {
+		d.Body = ""
+	}
+	if err := r.Store.SettleWebhookDelivery(ctx, r.Cluster, d, Retention(wh)); err != nil {
+		return d, fmt.Errorf("settling delivery %s: %w", d.ID, err)
+	}
+	return d, nil
+}
+
+// RunKey is the idempotency key of the Run trig starts for d: the sender's
+// id for an event it sent, so a redelivery finds the first one's Run, else
+// the record's own id, so a repeated fan-out does.
+func RunKey(trig *agentsv1alpha1.Trigger, d store.WebhookDelivery) string {
+	if d.DeliveryID != "" && d.ReplayOf == "" {
+		return "trigger/" + string(trig.UID) + "/" + d.DeliveryID
+	}
+	return "trigger/" + string(trig.UID) + "/delivery/" + d.ID
+}
+
+// route runs one delivery through one trigger. An error is transient; the
+// route it comes with says failed, for when it is given up on.
+func (r *Router) route(ctx context.Context, trig *agentsv1alpha1.Trigger, d store.WebhookDelivery, headers http.Header) (store.WebhookRoute, error) {
 	route := store.WebhookRoute{Trigger: trig.Name, Outcome: agentsv1alpha1.TriggerDeliveryFired}
 	if trig.Spec.Suspend {
 		route.Outcome, route.Reason = agentsv1alpha1.TriggerDeliverySuspended, "trigger is paused"
-		return route
+		return route, nil
 	}
-	if reason, ok := triggerfilter.Allows(trig.Spec.Filter, in.Headers, in.Body); !ok {
+	body := []byte(d.Body)
+	if reason, ok := triggerfilter.Allows(trig.Spec.Filter, headers, body); !ok {
 		route.Outcome, route.Reason = agentsv1alpha1.TriggerDeliveryFiltered, reason
-		return route
+		return route, nil
 	}
 	task := trig.Spec.Task
 	if strings.TrimSpace(task) == "" {
 		route.Outcome, route.Reason = agentsv1alpha1.TriggerDeliveryNoTask, "trigger has no task"
-		return route
+		return route, nil
 	}
-	if len(strings.TrimSpace(string(in.Body))) > 0 {
+	if len(strings.TrimSpace(d.Body)) > 0 {
 		// The payload is evidence for the task, never part of it.
 		task += "\n\n" + Quarantine("webhook trigger "+trig.Name, map[string]string{
-			"eventType":   triggerfilter.EventType(in.Headers, in.Body),
-			"contentType": in.Headers.Get("Content-Type"),
-		}, string(in.Body))
+			"eventType":   triggerfilter.EventType(headers, body),
+			"contentType": headers.Get("Content-Type"),
+		}, d.Body)
 	}
 	agent := &agentsv1alpha1.Agent{}
 	if err := r.Client.Get(ctx, types.NamespacedName{Name: trig.Spec.AgentRef}, agent); err != nil {
 		route.Outcome, route.Reason = agentsv1alpha1.TriggerDeliveryFailed, fmt.Sprintf("agent %q: %v", trig.Spec.AgentRef, err)
-		return route
-	}
-	// A sender's redelivery names the run the first delivery started; a
-	// replay is "run it again" and gets a run of its own.
-	key := ""
-	if in.SenderID != "" && in.ReplayOf == "" {
-		key = "trigger/" + string(trig.UID) + "/" + in.SenderID
+		if apierrors.IsNotFound(err) {
+			return route, nil
+		}
+		return route, fmt.Errorf("%w: trigger %s: %v", errTransient, trig.Name, err)
 	}
 	run, _, err := runs.Create(ctx, r.Client, r.Store, r.Cluster, runs.Request{
 		Agent:          agent,
 		Trigger:        agentsv1alpha1.RunTriggerEvent,
 		Input:          task,
-		IdempotencyKey: key,
+		IdempotencyKey: RunKey(trig, d),
 		Delivery: &agentsv1alpha1.RunDelivery{
 			Kind: agentsv1alpha1.DeliveryTrigger, SourceName: trig.Name, NotifyChannel: trig.Spec.ChannelRef,
 		},
 	})
 	if err != nil {
 		route.Outcome, route.Reason = agentsv1alpha1.TriggerDeliveryFailed, err.Error()
-		return route
+		if errors.Is(err, runs.ErrAgentMismatch) || apierrors.IsInvalid(err) || apierrors.IsForbidden(err) {
+			return route, nil
+		}
+		return route, fmt.Errorf("%w: trigger %s: %v", errTransient, trig.Name, err)
 	}
 	route.RunName = run.Name
-	return route
+	return route, nil
 }
 
 func rollupReason(outcome string, routes []store.WebhookRoute) string {
@@ -256,83 +379,6 @@ func rollupReason(outcome string, routes []store.WebhookRoute) string {
 		return fmt.Sprintf("none of %d triggers fired", len(routes))
 	}
 	return ""
-}
-
-// record keeps the delivery and returns its id; "" when the webhook keeps
-// nothing or the write failed. The record is an aid: a delivery that fired is
-// not un-fired because its record failed.
-func (r *Router) record(ctx context.Context, wh *agentsv1alpha1.Webhook, now time.Time, res Result, in Delivery) string {
-	retain := Retention(wh)
-	if retain <= 0 {
-		return ""
-	}
-	extracted := triggerfilter.Extract(in.Headers, in.Body)
-	body := string(in.Body)
-	if wh.Spec.RecordBodies != nil && !*wh.Spec.RecordBodies {
-		body = ""
-	}
-	d := store.WebhookDelivery{
-		ID: uuid.NewString(), WebhookName: wh.Name, WebhookUID: string(wh.UID),
-		DeliveryID: strings.TrimSpace(in.SenderID), ReceivedAt: now, Outcome: res.Outcome, Reason: res.Reason,
-		EventType: extracted.EventType, Action: extracted.Action, Repository: extracted.Repository,
-		ContentType: in.Headers.Get("Content-Type"), Headers: RecordedHeaders(in.Headers),
-		Body: body, BodyTruncated: in.Truncated, ReplayOf: in.ReplayOf, Routes: res.Routes,
-	}
-	if err := r.Store.RecordWebhookDelivery(ctx, r.Cluster, d, retain); err != nil {
-		klog.FromContext(ctx).Error(err, "recording a webhook delivery", "webhook", wh.Name, "cluster", r.Cluster)
-		return ""
-	}
-	return d.ID
-}
-
-// stamp merge-patches lastReceived and lastDelivery onto a Webhook's or a
-// Trigger's status, coalesced: a delivery with the outcome and reason of the
-// stored one refreshes it at most once per lastDeliveryCoalesce. A merge
-// patch touches only these keys, which the reconcilers do not write.
-func (r *Router) stamp(ctx context.Context, obj client.Object, name string, now time.Time, outcome, reason, id string, extra map[string]any) {
-	logger := klog.FromContext(ctx).WithValues("name", name, "cluster", r.Cluster)
-	if err := r.Client.Get(ctx, types.NamespacedName{Name: name}, obj); err != nil {
-		logger.Error(err, "stamping the last delivery")
-		return
-	}
-	var last *time.Time
-	var lastOutcome, lastReason string
-	switch o := obj.(type) {
-	case *agentsv1alpha1.Webhook:
-		if o.Status.LastReceived != nil && o.Status.LastDelivery != nil {
-			last, lastOutcome, lastReason = &o.Status.LastReceived.Time, o.Status.LastDelivery.Outcome, o.Status.LastDelivery.Reason
-		}
-	case *agentsv1alpha1.Trigger:
-		if o.Status.LastReceived != nil && o.Status.LastDelivery != nil {
-			last, lastOutcome, lastReason = &o.Status.LastReceived.Time, o.Status.LastDelivery.Outcome, o.Status.LastDelivery.Reason
-		}
-	}
-	_, fired := extra["lastFired"]
-	if !fired && last != nil && lastOutcome == outcome && lastReason == reason && now.Sub(*last) < lastDeliveryCoalesce {
-		return
-	}
-	stamp := now.Format(time.RFC3339)
-	// Every key spelled, absent ones null: a merge patch would keep a
-	// previous reason otherwise.
-	summary := map[string]any{"time": stamp, "outcome": outcome, "reason": nil, "deliveryID": nil}
-	if reason != "" {
-		summary["reason"] = reason
-	}
-	if id != "" {
-		summary["deliveryID"] = id
-	}
-	status := map[string]any{"lastReceived": stamp, "lastDelivery": summary}
-	for k, v := range extra {
-		if k == "lastFired" || k == "lastRunName" {
-			status[k] = v
-		} else {
-			summary[k] = v
-		}
-	}
-	patch, _ := json.Marshal(map[string]any{"status": status})
-	if err := r.Client.Status().Patch(ctx, obj, client.RawPatch(types.MergePatchType, patch)); err != nil {
-		logger.Error(err, "stamping the last delivery")
-	}
 }
 
 // RecordedHeaders is what of a delivery's headers is kept: transport and
@@ -364,8 +410,9 @@ func HeadersFromRecorded(m map[string]string) http.Header {
 	return h
 }
 
-// StatusCode is how a delivery is answered: 202 for anything the sender must
-// not send again, 503 when a route failed, which a redelivery recovers.
+// StatusCode is how a run verb answers a delivery: 503 when a route failed,
+// which running it again may recover, else 202 (pending, fired, or nothing
+// fired and the routes say why).
 func StatusCode(res Result) int {
 	if res.Outcome == agentsv1alpha1.TriggerDeliveryFailed {
 		return http.StatusServiceUnavailable

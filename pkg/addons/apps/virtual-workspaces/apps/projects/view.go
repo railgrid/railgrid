@@ -22,6 +22,9 @@ import (
 	"strings"
 	"time"
 
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/thumbnail"
@@ -56,6 +59,54 @@ type projectView struct {
 	LastPreviewCheckpoint *workspace.SourceChange         `json:"lastPreviewCheckpoint,omitempty"`
 	SourceRevision        uint64                          `json:"sourceRevision,omitempty"`
 	Thumbnail             *thumbnail.View                 `json:"thumbnail,omitempty"`
+	// Setup is where the project's source and sandbox stand, from its
+	// conditions: ok, waiting (a step under way) or failed (one a person has
+	// to look at), with a line that says which.
+	Setup setupView `json:"setup"`
+}
+
+// setupView is projectView.Setup.
+type setupView struct {
+	State     string `json:"state"`
+	Line      string `json:"line,omitempty"`
+	Condition string `json:"condition,omitempty"`
+}
+
+const (
+	setupOK      = "ok"
+	setupWaiting = "waiting"
+	setupFailed  = "failed"
+)
+
+// setupPending are the reasons of a setup step that only waits.
+var setupPending = map[string]bool{seedPendingReason: true, "WaitingForSandbox": true}
+
+// setupOf is the setup of p (the portal's projectSetup reads the same
+// conditions): the first failed step, else the first one under way.
+func setupOf(p *appsv1alpha1.Project) setupView {
+	steps := []string{appsv1alpha1.ProjectConditionRepositoryClaimed, appsv1alpha1.ProjectConditionSourceSeeded, appsv1alpha1.ProjectConditionDevelopmentSynced}
+	var waiting *setupView
+	for _, t := range steps {
+		c := apimeta.FindStatusCondition(p.Status.Conditions, t)
+		if c == nil || c.Status != metav1.ConditionFalse || c.ObservedGeneration < p.Generation {
+			continue
+		}
+		if setupPending[c.Reason] {
+			if waiting == nil {
+				waiting = &setupView{State: setupWaiting, Line: c.Message, Condition: t}
+			}
+			continue
+		}
+		return setupView{State: setupFailed, Line: c.Message, Condition: t}
+	}
+	if waiting != nil {
+		return *waiting
+	}
+	if c := apimeta.FindStatusCondition(p.Status.Conditions, appsv1alpha1.ProjectConditionSourceSeeded); c == nil && p.Generation > 0 {
+		// A project the reconciler has not seeded yet.
+		return setupView{State: setupWaiting, Line: "The project's source is being set up", Condition: appsv1alpha1.ProjectConditionSourceSeeded}
+	}
+	return setupView{State: setupOK}
 }
 
 type environmentView struct {
@@ -102,6 +153,7 @@ func (s *Server) projectView(ctx context.Context, call verbs.Call, p *appsv1alph
 		Sharing:      effectiveSharing(p.Spec.Sharing),
 		Environments: environmentViews(p),
 		CreatedAt:    p.CreationTimestamp.Time,
+		Setup:        setupOf(p),
 	}
 	if ws := p.Status.Workspace; ws != nil && ws.PendingCommit != nil && ws.PendingCommit.BlockedReason != "" {
 		view.CommitBlock = &workspace.CommitBlock{RequestID: ws.PendingCommit.RequestID, Reason: ws.PendingCommit.BlockedReason, Message: ws.PendingCommit.BlockedMessage}

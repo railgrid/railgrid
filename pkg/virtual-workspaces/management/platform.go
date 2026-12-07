@@ -240,6 +240,9 @@ func (h *Handler) workspaceSeeds() *resource.Storage {
 				if err := workspaceseeds.Validate(&in.Spec); err != nil {
 					return nil, invalid(in.Name, err)
 				}
+				if err := h.seedConflict(ctx, in.Name, &in.Spec); err != nil {
+					return nil, err
+				}
 				seed, err := h.platform.WorkspaceSeeds().Create(ctx, &managementv1alpha1.WorkspaceSeed{
 					ObjectMeta: writableMeta(&in.ObjectMeta),
 					Spec:       in.Spec,
@@ -265,6 +268,9 @@ func (h *Handler) workspaceSeeds() *resource.Storage {
 				if err := workspaceseeds.Validate(&in.Spec); err != nil {
 					return nil, invalid(name, err)
 				}
+				if err := h.seedConflict(ctx, name, &in.Spec); err != nil {
+					return nil, err
+				}
 				current.Labels, current.Annotations, current.Spec = in.Labels, in.Annotations, in.Spec
 				current.ResourceVersion = in.ResourceVersion
 				seed, err := h.platform.WorkspaceSeeds().Update(ctx, current, metav1.UpdateOptions{})
@@ -280,6 +286,26 @@ func (h *Handler) workspaceSeeds() *resource.Storage {
 				return h.platform.WorkspaceSeeds().Delete(ctx, name, metav1.DeleteOptions{})
 			},
 		})
+}
+
+// seedConflict refuses a seed that declares a binding or an object another
+// seed already does: what a seed made carries one seed's label, and taking it
+// out of one would delete it for the other.
+func (h *Handler) seedConflict(ctx context.Context, name string, spec *managementv1alpha1.WorkspaceSeedSpec) error {
+	list, err := h.platform.WorkspaceSeeds().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
+	}
+	others := map[string]*managementv1alpha1.WorkspaceSeedSpec{}
+	for i := range list.Items {
+		if list.Items[i].Name != name && list.Items[i].DeletionTimestamp == nil {
+			others[list.Items[i].Name] = &list.Items[i].Spec
+		}
+	}
+	if err := workspaceseeds.Conflict(spec, others); err != nil {
+		return apierrors.NewConflict(workspaceSeedsResource, name, err)
+	}
+	return nil
 }
 
 // writableMeta is the metadata a manager sets on a new object.

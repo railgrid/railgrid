@@ -1196,6 +1196,26 @@ func TestRouteIsTakenAwayWhenRoutesStopBeingManaged(t *testing.T) {
 	}
 }
 
+// TestOperatorRouteIsTakenAwayWhenRoutesStopBeingManaged is the same with
+// kcp-operator's kcp: its route and policy go when manageRoutes is turned off.
+func TestOperatorRouteIsTakenAwayWhenRoutesStopBeingManaged(t *testing.T) {
+	h := newHarness(t, append(gatewayKinds, kcpKinds...))
+	p := newPlatform(viaOperator(1))
+	h.reconcile(p)
+	h.markAvailable(rootShardGVK, "railgrid-root")
+	h.markAvailable(frontProxyGVK, "railgrid-kcp")
+	h.create(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "railgrid-kcp-admin-source"},
+		Data:       map[string][]byte{"kubeconfig": operatorKubeconfig(t)},
+	})
+	assertReady(t, h.reconcile(p))
+	h.assertRoute(proxyService, 443, proxyHost, "railgrid-kcp-server-ca")
+
+	p.Spec.Gateway.ManageRoutes = ptr.To(false)
+	assertReady(t, h.reconcile(p))
+	h.assertNoRoute()
+}
+
 // TestExternalHubURL checks spec.kcp.external.hubURL: the mappings published
 // for the administrator's kcp name it as their backend, the same address the
 // hub sub-reconciler starts the hub with.

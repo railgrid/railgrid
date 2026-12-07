@@ -56,7 +56,12 @@ type DeployKeyList struct {
 	Items           []DeployKey `json:"items"`
 }
 
-// DeployKeySpec is the desired state.
+// DeployKeySpec is the desired state. The repository and the key material
+// are the key's identity on the host: changing either would register a new
+// key and orphan the old one, so both are immutable. Delete and recreate the
+// DeployKey instead.
+// +kubebuilder:validation:XValidation:rule="self.repositoryRef == oldSelf.repositoryRef",message="repositoryRef is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.publicKey) == has(oldSelf.publicKey) && (!has(self.publicKey) || self.publicKey == oldSelf.publicKey)",message="publicKey is immutable"
 type DeployKeySpec struct {
 	// RepositoryRef names the Repository (same workspace) this key is
 	// installed on.

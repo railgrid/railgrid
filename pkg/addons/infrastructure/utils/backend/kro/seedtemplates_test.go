@@ -300,11 +300,11 @@ func TestSeedTemplatesSimpleWebappIsDevelopmentCapable(t *testing.T) {
 	if got, want := comp.WorkspacePath, "."; got != want {
 		t.Fatalf("app component workspacePath = %q, want %q (whole workspace)", got, want)
 	}
-	if tmpl.Spec.DataPlane == nil {
-		t.Fatal("simple-webapp declares no dataPlane — sync/log/restart verbs would 404")
+	if tmpl.Spec.Verbs == nil {
+		t.Fatal("simple-webapp declares no spec.verbs — sync/log/restart verbs would 404")
 	}
-	if _, ok := tmpl.Spec.DataPlane.Components["app"]; !ok {
-		t.Fatal("simple-webapp declares no dataPlane component for app — sync/log/restart verbs would 404")
+	if _, ok := tmpl.Spec.Verbs.Components["app"]; !ok {
+		t.Fatal("simple-webapp declares no spec.verbs component for app — sync/log/restart verbs would 404")
 	}
 
 	rgd, err := buildRGD(tmpl, testTokens())
@@ -431,16 +431,16 @@ func TestSeedTemplatesInternalByDefaultServices(t *testing.T) {
 				t.Fatalf("exposure = %q, want %q", got, want)
 			}
 
-			dp := tmpl.Spec.DataPlane
+			dp := tmpl.Spec.Verbs
 			if dp == nil {
-				t.Fatal("no spec.dataPlane — the proxy verb would 404 and an unexposed instance would have no way in at all")
+				t.Fatal("no spec.verbs — the proxy verb would 404 and an unexposed instance would have no way in at all")
 			}
 			if got, want := dp.RuntimeNamespacePath, "status.runtimeNamespace"; got != want {
 				t.Fatalf("runtimeNamespacePath = %q, want %q", got, want)
 			}
 			ep, ok := dp.Endpoints["proxy"]
 			if !ok {
-				t.Fatalf("dataPlane endpoints = %v, want a %q verb", dp.Endpoints, "proxy")
+				t.Fatalf("spec.verbs endpoints = %v, want a %q verb", dp.Endpoints, "proxy")
 			}
 			if got, want := ep.ServicePath, "status.serviceRef"; got != want {
 				t.Fatalf("proxy servicePath = %q, want %q", got, want)
@@ -463,7 +463,7 @@ func TestSeedTemplatesInternalByDefaultServices(t *testing.T) {
 			// published, or every proxy call fails at resolution.
 			for _, field := range []string{"runtimeNamespace", "serviceRef"} {
 				if _, found, _ := unstructured.NestedFieldNoCopy(rgd.Object, "spec", "schema", "status", field); !found {
-					t.Fatalf("status missing %s — dataPlane cannot resolve", field)
+					t.Fatalf("status missing %s — spec.verbs cannot resolve", field)
 				}
 			}
 			// Exposure is opt-in and indivisible: one condition, every resource.

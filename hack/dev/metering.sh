@@ -35,11 +35,23 @@
 #   metering.sh run
 #       the three programs: the controller (its API and the operator portal
 #       on localhost:8104), the enforcement webhook and the audit sink
+#   metering.sh stripe-listen
+#       the Stripe CLI, forwarding the sandbox's events to the hub's webhook
+#       relay, so a payment moves the Organization at once
 #
 # The ledger is a SQLite file under $KCP_DATA_DIR/metering. Subscription
-# billing is off unless METERING_STRIPE_API_KEY is set (with
-# METERING_STRIPE_WEBHOOK_SECRET), in the environment or in .env at the
-# repository root (gitignored).
+# billing is off unless METERING_STRIPE_API_KEY is set, in the environment or
+# in .env at the repository root (gitignored); docs/billing.md walks through
+# it. With it:
+#
+#   METERING_STRIPE_TEAM_PRICE      the Stripe Price that sells the team plan;
+#                                   without it nothing can be bought
+#   METERING_STRIPE_WEBHOOK_SECRET  the signing secret of the events that reach
+#                                   the relay. Unset, it is the Stripe CLI's
+#                                   when that is installed (`stripe-listen`
+#                                   signs with the same one); otherwise no
+#                                   event verifies and subscriptions are
+#                                   re-read from Stripe every minute instead.
 
 set -o errexit -o nounset -o pipefail
 
@@ -59,6 +71,8 @@ DEFAULT_PLAN="${METERING_DEFAULT_PLAN:-free}"
 # Where Checkout and the Customer Portal send a user who was given no return
 # address: the console.
 RETURN_URL="${METERING_BILLING_RETURN_URL:-https://console.127.0.0.1.sslip.io:6443/services/portal/}"
+# The hub's relay of the payment provider's webhook, as this machine reaches it.
+BILLING_WEBHOOK_URL="${METERING_BILLING_WEBHOOK_URL:-https://localhost:6443/services/billing/webhook}"
 
 # METERING_* settings from .env, where the environment has none.
 ENV_FILE="${METERING_ENV_FILE:-.env}"
@@ -218,7 +232,25 @@ EOF
     [[ "$attempt" -lt 30 ]] || die "metering's API did not become servable in $WORKSPACE"
     sleep 2
   done
-  echo "metering: installed in $WORKSPACE, default plan $DEFAULT_PLAN"
+  # The Price that sells the team plan belongs to one Stripe account, so it
+  # is configuration and not part of the plans file. Unset, the plan is not
+  # sold.
+  local subscription=null
+  if [[ -n "${METERING_STRIPE_TEAM_PRICE:-}" ]]; then
+    [[ "$METERING_STRIPE_TEAM_PRICE" =~ ^price_[A-Za-z0-9]+$ ]] || die "METERING_STRIPE_TEAM_PRICE is not a Stripe Price id (price_...)"
+    subscription="{\"priceID\":\"$METERING_STRIPE_TEAM_PRICE\"}"
+  fi
+  service patch plan team --type=merge -p "{\"spec\":{\"subscription\":$subscription}}"
+  local sold="not sold"
+  [[ -z "${METERING_STRIPE_TEAM_PRICE:-}" ]] || sold="sold at $METERING_STRIPE_TEAM_PRICE"
+  echo "metering: installed in $WORKSPACE, default plan $DEFAULT_PLAN, team plan $sold"
+}
+
+# stripe_cli_secret prints the signing secret the Stripe CLI forwards events
+# with, or nothing when the CLI is missing or cannot say.
+stripe_cli_secret() {
+  command -v stripe >/dev/null 2>&1 || return 0
+  stripe listen --api-key "$METERING_STRIPE_API_KEY" --print-secret 2>/dev/null || true
 }
 
 run() {
@@ -229,10 +261,22 @@ run() {
   METERING_ADMIN_TOKEN="$(admin_token)"
   export METERING_ADMIN_TOKEN
 
-  local billing=(--billing=off)
+  # Billing needs the stripe usage backend too: it is what gives an account
+  # its Stripe customer.
+  local billing=(--backend=noop --billing=off)
   if [[ -n "${METERING_STRIPE_API_KEY:-}" ]]; then
-    export STRIPE_API_KEY="$METERING_STRIPE_API_KEY" STRIPE_WEBHOOK_SECRET="${METERING_STRIPE_WEBHOOK_SECRET:-}"
-    billing=(--billing=stripe --billing-return-url="$RETURN_URL")
+    local secret="${METERING_STRIPE_WEBHOOK_SECRET:-}"
+    [[ -n "$secret" ]] || secret="$(stripe_cli_secret)"
+    billing=(--backend=stripe --billing=stripe --billing-return-url="$RETURN_URL")
+    if [[ -z "$secret" ]]; then
+      # The controller will not start without a secret. Nothing is signed
+      # with this one, so no event verifies; a subscription is picked up by
+      # the resync instead.
+      secret=whsec_dev_no_webhook
+      billing+=(--billing-resync-interval=1m)
+      echo "metering: no webhook signing secret (METERING_STRIPE_WEBHOOK_SECRET, or the Stripe CLI): subscriptions are re-read from Stripe every minute"
+    fi
+    export STRIPE_API_KEY="$METERING_STRIPE_API_KEY" STRIPE_WEBHOOK_SECRET="$secret"
   fi
 
   local pids=()
@@ -247,7 +291,7 @@ run() {
   pids+=($!)
   "$bin" controller --listen="127.0.0.1:$PORT" \
     --boundary-workspacetype-path="$WORKSPACE" --default-plan="$DEFAULT_PLAN" \
-    --db-dsn="$STATE/metering.db" --backend=noop "${billing[@]}" &
+    --db-dsn="$STATE/metering.db" "${billing[@]}" &
   pids+=($!)
   # All three or none: the first to exit takes the others with it. (No
   # `wait -n`: macOS ships bash 3.2.)
@@ -260,9 +304,18 @@ run() {
   done
 }
 
+# stripe_listen forwards the Stripe sandbox's events to the hub's relay. The
+# hub's certificate is the dev one, hence --skip-verify.
+stripe_listen() {
+  [[ -n "${METERING_STRIPE_API_KEY:-}" ]] || die "set METERING_STRIPE_API_KEY (docs/billing.md)"
+  command -v stripe >/dev/null 2>&1 || die "the Stripe CLI is not installed (brew install stripe/stripe-cli/stripe)"
+  exec stripe listen --api-key "$METERING_STRIPE_API_KEY" --skip-verify --forward-to "$BILLING_WEBHOOK_URL"
+}
+
 case "${1:-}" in
   config) config ;;
   init) init ;;
   run) run ;;
-  *) die "usage: metering.sh config|init|run" ;;
+  stripe-listen) stripe_listen ;;
+  *) die "usage: metering.sh config|init|run|stripe-listen" ;;
 esac

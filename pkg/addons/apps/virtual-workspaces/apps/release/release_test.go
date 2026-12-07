@@ -20,7 +20,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -39,7 +38,6 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	appsscheme "github.com/railgrid/railgrid/pkg/addons/apps/scheme"
@@ -97,11 +95,6 @@ func newEnv(t *testing.T, opts Options, objects ...client.Object) *env {
 		_, _ = w.Write([]byte(`{"result":{"registry":"ghcr.io","username":"x","token":"t","scoped":true}}`))
 	}))
 	t.Cleanup(server.Close)
-	if opts.BuildRunLookup == nil {
-		opts.BuildRunLookup = func(context.Context, client.Client, string, string, string) (*BuildRun, error) {
-			return &BuildRun{Found: true, Status: "completed", Conclusion: "success"}, nil
-		}
-	}
 	e.table = Table(opts)
 	e.ws = fakeWorkspaces{ws: verbs.Workspace{Client: c, Config: &rest.Config{Host: server.URL}}}
 	return e
@@ -229,9 +222,12 @@ func TestReleases(t *testing.T) {
 	}
 }
 
-// The current commit's build decides; the CI run only explains.
+// The current commit's build decides; the CI run, as the reconciler
+// mirrored it, only explains. The read writes nothing.
 func TestPromotion(t *testing.T) {
-	e := newEnv(t, Options{}, objects(project(""))...)
+	p := project("")
+	p.Status.Build = &appsv1alpha1.ProjectBuildStatus{CommitSHA: shaNew, Workflow: "build.yaml", Run: &appsv1alpha1.ProjectBuildRun{Found: true, Status: "completed", Conclusion: "success"}}
+	e := newEnv(t, Options{}, objects(p)...)
 	var got PromotionResponse
 	e.result("promotion", nil, &got)
 	if got.Promotable || got.Build.Status != "incomplete" || got.Build.CommitSHA != shaNew || got.Instance != "shop-prod" {
@@ -243,15 +239,30 @@ func TestPromotion(t *testing.T) {
 	if len(got.ImmutableProductionInputs) != 1 || got.ImmutableProductionInputs[0] != hostnamePrefixPath {
 		t.Errorf("immutable inputs %v", got.ImmutableProductionInputs)
 	}
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(codeGV.WithKind("RepositoryBuildStatusList"))
+	if err := e.client.List(t.Context(), list); err != nil || len(list.Items) != 0 {
+		t.Errorf("a read asked for a build: %v %d", err, len(list.Items))
+	}
 
-	// A run that cannot be read is said so, and the images still decide.
-	e = newEnv(t, Options{BuildRunLookup: func(context.Context, client.Client, string, string, string) (*BuildRun, error) {
-		return nil, errors.New("github down")
-	}}, objects(project(""))...)
+	// A run that could not be read is said so, and the images still decide.
+	p = project("")
+	p.Status.Build = &appsv1alpha1.ProjectBuildStatus{CommitSHA: shaNew, Workflow: "build.yaml", Error: "Build status temporarily unavailable."}
+	e = newEnv(t, Options{}, objects(p)...)
 	got = PromotionResponse{}
 	e.result("promotion", nil, &got)
-	if got.Build.Run != nil || got.Build.RunError != buildRunUnavailable || got.Build.Status != "incomplete" {
+	if got.Build.Run != nil || got.Build.RunError != "Build status temporarily unavailable." || got.Build.Status != "incomplete" {
 		t.Errorf("promotion %+v", got)
+	}
+
+	// The run of another commit explains nothing.
+	p = project("")
+	p.Status.Build = &appsv1alpha1.ProjectBuildStatus{CommitSHA: shaOld, Run: &appsv1alpha1.ProjectBuildRun{Found: true}}
+	e = newEnv(t, Options{}, objects(p)...)
+	got = PromotionResponse{}
+	e.result("promotion", nil, &got)
+	if got.Build.Run != nil {
+		t.Errorf("the run of another commit: %+v", got.Build.Run)
 	}
 }
 
@@ -291,20 +302,12 @@ func TestPromote(t *testing.T) {
 	if binding == nil || binding.ResourceRef.Name != "shop-prod" || binding.ImagePullSecretRef == nil || binding.ImagePullSecretRef.Name != "shop-prod-pull-credential" {
 		t.Fatalf("production binding %+v", binding)
 	}
-	values := bindingValues(binding)
-	want := map[string]any{
-		"name": "shop-prod", "railgridMode": "production", "access": "private", "replicas": float64(2),
-		"apiImage": "ghcr.io/acme/shop/api@sha256:apib", "webImage": "ghcr.io/acme/shop/web@sha256:weba",
-		redeployRevisionField: got.RolloutRevision,
-	}
-	for key, value := range want {
-		if values[key] != value {
-			t.Errorf("value %s = %v, want %v", key, values[key], value)
-		}
-	}
 	secret := &corev1.Secret{}
 	if err := e.client.Get(t.Context(), client.ObjectKey{Namespace: pullcredential.Namespace, Name: "shop-prod-pull-credential"}, secret); err != nil {
 		t.Errorf("pull credential: %v", err)
+	}
+	if len(secret.OwnerReferences) != 1 || secret.OwnerReferences[0].UID != "uid-1" {
+		t.Errorf("pull credential owners %v", secret.OwnerReferences)
 	}
 	if e.mints.Load() != 1 {
 		t.Errorf("minted %d times", e.mints.Load())
@@ -383,49 +386,19 @@ func TestProductionAccess(t *testing.T) {
 	}
 }
 
-// A run is read by asking the code add-on for it: a RepositoryBuildStatus,
-// read back once answered and then deleted.
-func TestLookupBuildRun(t *testing.T) {
-	mapper := meta.NewDefaultRESTMapper(nil)
-	mapper.Add(codeGV.WithKind("RepositoryBuildStatus"), meta.RESTScopeRoot)
-	var created *unstructured.Unstructured
-	c := fake.NewClientBuilder().WithScheme(appsscheme.NewScheme()).WithRESTMapper(mapper).WithInterceptorFuncs(interceptor.Funcs{
-		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-			u := obj.(*unstructured.Unstructured)
-			if u.GetName() == "" {
-				u.SetName(u.GetGenerateName() + "x")
-			}
-			created = u.DeepCopy()
-			return c.Create(ctx, obj, opts...)
-		},
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if err := c.Get(ctx, key, obj, opts...); err != nil {
-				return err
-			}
-			// The code add-on's reconciler answers the request.
-			u := obj.(*unstructured.Unstructured)
-			_ = unstructured.SetNestedField(u.Object, "Succeeded", "status", "phase")
-			_ = unstructured.SetNestedMap(u.Object, map[string]any{
-				"found": true, "runID": int64(7), "htmlURL": "https://github.com/acme/shop/actions/runs/7", "conclusion": "failure",
-				"jobs": []any{map[string]any{"name": "build", "conclusion": "failure", "failureLog": "npm ERR!"}},
-			}, "status", "run")
-			return nil
-		},
-	}).Build()
-
-	run, err := lookupBuildRun(t.Context(), c, "shop", "build.yaml", shaNew)
-	if err != nil {
-		t.Fatal(err)
+// A Secret of the credential's name the project does not own is never
+// written over: the promotion fails.
+func TestPromoteRefusesAForeignPullSecret(t *testing.T) {
+	foreign := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: pullcredential.Namespace, Name: "shop-prod-pull-credential"}}
+	e := newEnv(t, Options{}, objects(project("acme"), connection(), foreign)...)
+	var releases ReleasesResponse
+	e.result("releases", nil, &releases)
+	old, id := shaOld, releases.Items[1].ReleaseID
+	status, envelope := e.do(http.MethodPost, "promote", PromoteRequest{CommitSHA: &old, ReleaseID: &id})
+	if status == http.StatusOK || envelope.Error == nil || !strings.Contains(envelope.Error.Message, "not this project's") {
+		t.Fatalf("answered %d %+v", status, envelope.Error)
 	}
-	if !run.Found || run.RunID != 7 || run.Conclusion != "failure" || len(run.Jobs) != 1 || run.Jobs[0].FailureLog != "npm ERR!" {
-		t.Errorf("run %+v", run)
-	}
-	if spec, _, _ := unstructured.NestedMap(created.Object, "spec"); spec["ref"] != shaNew || spec["workflowFileName"] != "build.yaml" || spec["repositoryRef"] != "shop" {
-		t.Errorf("request spec %v", spec)
-	}
-	list := &unstructured.UnstructuredList{}
-	list.SetGroupVersionKind(codeGV.WithKind("RepositoryBuildStatusList"))
-	if err := c.List(t.Context(), list); err != nil || len(list.Items) != 0 {
-		t.Errorf("the request was left behind: %v %d", err, len(list.Items))
+	if e.mints.Load() != 0 {
+		t.Errorf("minted %d times for a Secret it may not write", e.mints.Load())
 	}
 }

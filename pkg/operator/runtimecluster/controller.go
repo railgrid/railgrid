@@ -37,13 +37,19 @@ limitations under the License.
 // in memory between passes, the client included.
 //
 // Deleting a RuntimeCluster changes nothing on the cluster. In particular
-// kro is NOT uninstalled, managed or not: the workloads the add-on deployed
-// there are kro's instances, and removing kro's CRDs would delete them.
+// kro is NOT uninstalled, managed or not, and neither is it when
+// spec.kro.managed is turned off: the workloads the add-on deployed there are
+// kro's instances, and removing kro's CRDs would delete them. What the
+// deletion does protect is the add-ons: a RuntimeCluster carries the
+// operator's finalizer, and one that a PlatformAddon still names in
+// spec.runtimeClusterRef is held until that add-on is deleted or names
+// another, so that a running add-on never loses the cluster it deploys to.
 package runtimecluster
 
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -56,6 +62,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -130,7 +137,62 @@ func SetupWithManager(mgr ctrl.Manager) error {
 		// The kubeconfig Secret is the administrator's, not owned: a change
 		// to a Secret reconciles the RuntimeClusters that name it.
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.clustersUsingSecret)).
+		// A RuntimeCluster being deleted waits for the add-ons that name it.
+		Watches(&operatorv1alpha1.PlatformAddon{}, handler.EnqueueRequestsFromMapFunc(r.clusterBeingDeleted)).
 		Complete(r)
+}
+
+// clusterBeingDeleted maps a PlatformAddon to the RuntimeCluster it names
+// while that cluster is being deleted, and to nothing otherwise.
+func (r *Reconciler) clusterBeingDeleted(ctx context.Context, obj client.Object) []reconcile.Request {
+	addon, ok := obj.(*operatorv1alpha1.PlatformAddon)
+	if !ok || addon.Spec.RuntimeClusterRef == nil {
+		return nil
+	}
+	var cluster operatorv1alpha1.RuntimeCluster
+	if err := r.client.Get(ctx, client.ObjectKey{Namespace: addon.Namespace, Name: addon.Spec.RuntimeClusterRef.Name}, &cluster); err != nil {
+		return nil
+	}
+	if cluster.DeletionTimestamp.IsZero() {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(&cluster)}}
+}
+
+// ReasonInUse is the reason of Ready on a RuntimeCluster whose deletion
+// waits for the add-ons that deploy to it.
+const ReasonInUse = "InUse"
+
+// finalize holds a RuntimeCluster being deleted while a PlatformAddon names
+// it, and releases it once none does. Nothing on the cluster is removed.
+func (r *Reconciler) finalize(ctx context.Context, cluster *operatorv1alpha1.RuntimeCluster) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(cluster, operatorv1alpha1.Finalizer) {
+		return ctrl.Result{}, nil
+	}
+	var addons operatorv1alpha1.PlatformAddonList
+	if err := r.client.List(ctx, &addons, client.InNamespace(cluster.Namespace)); err != nil {
+		return ctrl.Result{}, err
+	}
+	var users []string
+	for i := range addons.Items {
+		if ref := addons.Items[i].Spec.RuntimeClusterRef; ref != nil && ref.Name == cluster.Name {
+			users = append(users, addons.Items[i].Name)
+		}
+	}
+	if len(users) > 0 {
+		original := cluster.DeepCopy()
+		resources.SetCondition(&cluster.Status.Conditions, cluster.Generation, operatorv1alpha1.ConditionReady, metav1.ConditionFalse, ReasonInUse,
+			fmt.Sprintf("The RuntimeCluster is being deleted and PlatformAddon %s still deploys to it: delete the add-on, or point its spec.runtimeClusterRef elsewhere, first",
+				strings.Join(users, ", ")))
+		if !equality.Semantic.DeepEqual(original.Status, cluster.Status) {
+			if err := r.client.Status().Patch(ctx, cluster, client.MergeFrom(original)); err != nil {
+				return ctrl.Result{}, client.IgnoreNotFound(err)
+			}
+		}
+		return ctrl.Result{}, nil
+	}
+	controllerutil.RemoveFinalizer(cluster, operatorv1alpha1.Finalizer)
+	return ctrl.Result{}, client.IgnoreNotFound(r.client.Update(ctx, cluster))
 }
 
 // clustersUsingSecret maps a Secret to the RuntimeClusters whose kubeconfig
@@ -162,7 +224,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// Deleting a RuntimeCluster leaves the cluster as it is, kro included:
 	// workloads the add-ons deployed there depend on it.
 	if !cluster.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
+		return r.finalize(ctx, &cluster)
+	}
+	if controllerutil.AddFinalizer(&cluster, operatorv1alpha1.Finalizer) {
+		if err := r.client.Update(ctx, &cluster); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	original := cluster.DeepCopy()

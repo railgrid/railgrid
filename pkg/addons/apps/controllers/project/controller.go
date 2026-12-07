@@ -59,6 +59,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -71,7 +72,9 @@ import (
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/store"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/codecommit"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/projectledger"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/seed"
 	appsworkspace "github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
@@ -85,6 +88,10 @@ var InstanceGVK = schema.GroupVersionKind{Group: "infrastructure.railgrid.ai", V
 // between the read and the write is absorbed; anything more is the
 // controller's backoff's.
 const convergeAttempts = 2
+
+// seedBound bounds the seeding of a pass (a scaffold fetch, a repository
+// checkout): one that does not finish is retried with backoff.
+const seedBound = 2 * time.Minute
 
 // Reconciler converges the Instances, the Repository, the pull credentials
 // and the working copy's commits of every Project.
@@ -112,6 +119,12 @@ type Reconciler struct {
 	ActionsCABundle string
 	// Now is the clock the token is renewed by; nil is time.Now.
 	Now func() time.Time
+	// Fetch fetches a Template's scaffold a new project is seeded with
+	// (seed.go); nil is scaffold.Fetch.
+	Fetch seed.Fetch
+	// Checkout reads an imported Repository's tree; nil calls the code
+	// add-on's checkout verb as the add-on (utils/codecommit).
+	Checkout func(ctx context.Context, req codecommit.CheckoutRequest) (codecommit.Checkout, error)
 
 	clusters virtualworkspace.Clusters
 
@@ -122,7 +135,8 @@ type Reconciler struct {
 }
 
 // SetupWithManager registers the reconciler: a Project, and the Instances,
-// Repositories and RepositoryCommits that belong to one, wake it.
+// Repositories, RepositoryCommits, RepositoryBuildStatuses and pull
+// credentials that belong to one, wake it.
 func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	r.clusters = mgr
 	instance := &unstructured.Unstructured{}
@@ -131,13 +145,63 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	repository.SetGroupVersionKind(bindings.RepositoryGVK)
 	commit := &unstructured.Unstructured{}
 	commit.SetGroupVersionKind(repositoryCommitGVK)
+	build := &unstructured.Unstructured{}
+	build.SetGroupVersionKind(repositoryBuildStatusGVK)
+	secret := &unstructured.Unstructured{}
+	secret.SetGroupVersionKind(secretGVK)
 	return mcbuilder.ControllerManagedBy(mgr).
 		Named("apps-project").
+		// 8 projects are reconciled at once: a slow scaffold fetch or checkout holds one worker, never all.
+		WithOptions(controller.TypedOptions[mcreconcile.Request]{MaxConcurrentReconciles: 8}).
 		For(&appsv1alpha1.Project{}).
 		Watches(instance, mchandler.EnqueueRequestsFromMapFunc(projectOfInstance)).
 		Watches(repository, projectsOfRepository).
 		Watches(commit, projectsOfRepositoryCommit).
+		Watches(build, mchandler.EnqueueRequestsFromMapFunc(projectOfInstance)).
+		// The source Secret of a pull credential (pullcredential.go): one
+		// deleted or changed by hand is handed over again at once. The
+		// claim shows the add-on only the Secrets labelled for it.
+		Watches(secret, mchandler.EnqueueRequestsFromMapFunc(projectOwning)).
 		Complete(r)
+}
+
+// projectOwning is the Project an object names as its owner.
+func projectOwning(_ context.Context, obj client.Object) []reconcile.Request {
+	for _, ref := range obj.GetOwnerReferences() {
+		if ref.Kind == "Project" && ref.APIVersion == appsv1alpha1.SchemeGroupVersion.String() {
+			return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: ref.Name}}}
+		}
+	}
+	return nil
+}
+
+// updateStatus applies mutate to the Project's status as it is now, and
+// writes it when that changed anything, under the version read. p becomes
+// the Project as written.
+func (r *Reconciler) updateStatus(ctx context.Context, c client.Client, p *appsv1alpha1.Project, mutate func(*appsv1alpha1.ProjectStatus)) error {
+	for attempt := 1; ; attempt++ {
+		current := &appsv1alpha1.Project{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(p), current); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if current.UID != p.UID {
+			return nil
+		}
+		before := current.Status.DeepCopy()
+		mutate(&current.Status)
+		if equality.Semantic.DeepEqual(*before, current.Status) {
+			*p = *current
+			return nil
+		}
+		err := c.Status().Update(ctx, current)
+		if err == nil {
+			*p = *current
+			return nil
+		}
+		if !apierrors.IsConflict(err) || attempt >= convergeAttempts {
+			return err
+		}
+	}
 }
 
 // projectOfInstance is the Project an Instance is labelled for.
@@ -217,17 +281,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		return ctrl.Result{}, fmt.Errorf("check pending commit repository binding: %w", err)
 	}
 
-	bound := providerBindings(&p)
-	hasRepository := p.Spec.Repository != nil && strings.TrimSpace(p.Spec.Repository.RepositoryRef) != ""
 	// The finalizer comes before anything is created, so there is never an
-	// object nobody will tear down.
-	if (len(bound) > 0 || hasRepository) && !controllerutil.ContainsFinalizer(&p, appsv1alpha1.ProjectFinalizer) {
+	// object nobody will tear down. Every project has one: even a project
+	// with no binding and no repository gets a working copy, stored rows and
+	// conversations, whoever created it.
+	if !controllerutil.ContainsFinalizer(&p, appsv1alpha1.ProjectFinalizer) {
 		controllerutil.AddFinalizer(&p, appsv1alpha1.ProjectFinalizer)
 		if err := c.Update(ctx, &p); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, nil
 	}
+	bound := providerBindings(&p)
 
 	// Every binding's Instance, folded per environment. A binding that cannot
 	// converge now is reported Pending and retried; it does not hold up the
@@ -248,11 +313,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 				statuses = append(statuses, bindings.InvalidStatus(binding, err))
 				continue
 			}
-			obj, err := ensureInstance(ctx, c, &p, effective)
+			obj, err := ensureInstance(ctx, c, &p, effective, bindings.IsDevelopment(env.spec.Name, binding))
 			switch {
-			case apierrors.IsInvalid(err) || bindings.IsInvalid(err):
-				// The spec is wrong, not the world: only a spec change helps.
+			case apierrors.IsInvalid(err) || bindings.IsInvalid(err) || isForeign(err):
+				// The spec is wrong, not the world: only a spec change (or the
+				// foreign object going, which wakes the project) helps.
 				statuses = append(statuses, bindings.InvalidStatus(binding, err))
+				continue
+			case errors.Is(err, errReplacing):
+				// The old Instance's deletion wakes the project; the next pass
+				// creates the new one.
+				log.Info("Development Instance replaced for a new template", "binding", binding.Name)
+				statuses = append(statuses, bindings.StatusOf(binding, nil))
 				continue
 			case err != nil:
 				// Most often a conflict with the infrastructure add-on writing
@@ -290,6 +362,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		live = append(live, bindings.FoldEnvironment(env.spec, statuses))
 	}
 
+	// What no binding asks for any more goes: an Instance of a binding
+	// removed or renamed, and a pull credential no binding names.
+	if keep, ok := bindingObjectNames(&p); ok {
+		if err := pruneInstances(ctx, c, &p, keep); err != nil {
+			log.Info("Stale Instances not pruned; retrying", "err", err.Error())
+			retry = true
+		}
+	}
+	if err := prunePullCredentials(ctx, c, &p); err != nil {
+		log.Info("Stale pull credentials not pruned; retrying", "err", err.Error())
+		retry = true
+	}
+
 	// Status, in one write: the environments, and the generation it saw.
 	// UpdatedAt orders the project list, so it follows a spec change by
 	// anyone (the console, kubectl, the assistant): kcp bumps the generation
@@ -308,20 +393,51 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		}
 	}
 
-	if err := ensureRepository(ctx, c, &p); err != nil {
+	// The Repository: created, or (an import) claimed. A claim that cannot
+	// be had is a condition, and the Repository changing wakes the project.
+	claimed, err := ensureRepository(ctx, c, &p)
+	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("repository: %w", err)
 	}
-
-	// Git in step with the working copy. A failed commit is retried with
-	// backoff; it holds nothing else up.
 	repo, err := projectRepository(ctx, c, &p)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("repository: %w", err)
 	}
-	commit, err := r.commitWorkspace(ctx, c, scope, &p, repo)
+
+	// The working copy seeded with what the project was created with: the
+	// scaffold, or the imported tree, before its first commit.
+	seedCtx, cancelSeed := context.WithTimeout(ctx, seedBound)
+	seeded, err := r.seed(seedCtx, c, string(req.ClusterName), scope, &p, repo, claimed)
+	cancelSeed()
 	if err != nil {
-		log.Info("Working copy not committed; retrying", "err", err.Error())
-		commit.retry = true
+		log.Info("Working copy not seeded; retrying", "err", err.Error())
+		retry = true
+	}
+
+	// The CI run of the current commit, for promotion.
+	build, err := r.reconcileBuild(ctx, c, &p)
+	if err != nil {
+		log.Info("Build status not observed; retrying", "err", err.Error())
+		retry = true
+	}
+	if err := r.updateStatus(ctx, c, &p, func(status *appsv1alpha1.ProjectStatus) {
+		claimed.apply(status, p.Generation)
+		seeded.apply(status, p.Generation)
+		build.apply(status)
+	}); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	// Git in step with the working copy. A failed commit is retried with
+	// backoff; it holds nothing else up. Without the claim nothing is
+	// committed: the Repository is not the project's.
+	var commit commitOutcome
+	if claimed.ok() {
+		commit, err = r.commitWorkspace(ctx, c, scope, &p, repo)
+		if err != nil {
+			log.Info("Working copy not committed; retrying", "err", err.Error())
+			commit.retry = true
+		}
 	}
 
 	// What is still pending arrives as an event: an Instance, a Repository
@@ -334,8 +450,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		return ctrl.Result{}, errRetry
 	}
 	requeueAfter := commit.retryAfter
-	if refreshIn > 0 && (requeueAfter == 0 || refreshIn < requeueAfter) {
-		requeueAfter = refreshIn
+	for _, after := range []time.Duration{refreshIn, build.pollIn} {
+		if after > 0 && (requeueAfter == 0 || after < requeueAfter) {
+			requeueAfter = after
+		}
 	}
 	return ctrl.Result{RequeueAfter: requeueAfter}, nil
 }
@@ -389,7 +507,14 @@ func effectiveBinding(p *appsv1alpha1.Project, environment string, binding appsv
 // ensureInstance creates a binding's Instance, or brings the one there to
 // the binding: its values over the ones the infrastructure add-on computed,
 // its labels and its owner.
-func ensureInstance(ctx context.Context, c client.Client, p *appsv1alpha1.Project, binding appsv1alpha1.ProjectProviderBindingSpec) (*unstructured.Unstructured, error) {
+//
+// An object of the binding's name that is not this project's (foreignError)
+// is never adopted. The development Instance of another Template than the
+// project's is deleted (errReplacing), and the next pass creates the new
+// one: infrastructure does not change an Instance's Template in place.
+// Production keeps the Template it was promoted with until it is promoted
+// again.
+func ensureInstance(ctx context.Context, c client.Client, p *appsv1alpha1.Project, binding appsv1alpha1.ProjectProviderBindingSpec, development bool) (*unstructured.Unstructured, error) {
 	want, _, err := bindings.Desired(p, binding)
 	if err != nil {
 		return nil, err
@@ -413,6 +538,19 @@ func ensureInstance(ctx context.Context, c client.Client, p *appsv1alpha1.Projec
 		}
 		if err != nil {
 			return nil, err
+		}
+		if !ownedBy(got, p) {
+			return nil, &foreignError{kind: got.GetKind(), name: got.GetName()}
+		}
+		observedTemplate, _, _ := unstructured.NestedString(got.Object, "spec", "template")
+		wantTemplate, _, _ := unstructured.NestedString(want.Object, "spec", "template")
+		if development && observedTemplate != "" && observedTemplate != wantTemplate {
+			if got.GetDeletionTimestamp() == nil {
+				if err := deleteObject(ctx, c, got); err != nil {
+					return nil, err
+				}
+			}
+			return nil, errReplacing
 		}
 
 		next := got.DeepCopy()

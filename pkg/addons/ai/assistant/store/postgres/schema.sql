@@ -188,3 +188,22 @@ CREATE INDEX IF NOT EXISTS assistant_attachments_expiry
 CREATE INDEX IF NOT EXISTS assistant_attachments_session
     ON assistant_attachments (cluster, session_id)
     WHERE session_id <> '';
+
+-- A turn created, or one whose status changed, is announced on
+-- assistant_turns (TurnsNotifyChannel) with the coordinates a watcher maps
+-- it by: whoever wrote it, on whichever replica. NOTIFY is delivered on
+-- commit.
+CREATE OR REPLACE FUNCTION assistant_turns_notify() RETURNS trigger AS $$
+BEGIN
+    IF TG_OP = 'INSERT' OR NEW.status IS DISTINCT FROM OLD.status THEN
+        PERFORM pg_notify('assistant_turns', json_build_object(
+            'cluster', NEW.cluster, 'id', NEW.id, 'session', NEW.session_id,
+            'request', COALESCE(NEW.client_request_id, ''), 'status', NEW.status)::text);
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS assistant_turns_notify ON assistant_turns;
+CREATE TRIGGER assistant_turns_notify AFTER INSERT OR UPDATE OF status ON assistant_turns
+    FOR EACH ROW EXECUTE FUNCTION assistant_turns_notify();

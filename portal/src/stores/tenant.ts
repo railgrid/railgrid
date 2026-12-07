@@ -179,6 +179,9 @@ export interface CreateWorkspaceOptions {
   selectCreated?: boolean
   // Let a caller-owned form display the failure from its own request.
   throwOnError?: boolean
+  // A version 7 UUID (requestIdV7) the caller keeps for one attempt: the hub
+  // answers a retry of it with the workspace the first try made.
+  requestId?: string
 }
 
 export interface WorkspaceDeleteResult {
@@ -854,7 +857,7 @@ export const useTenantStore = defineStore('tenant', () => {
     const creationSequence = ++workspaceCreationSequence
     const selectionRevisionAtStart = selectionRevision
     const workspaceAtStart = workspaceUUID.value
-    const resp = await authFetch(workspacesURL(targetOrgUUID), createWorkspaceRequest(displayName))
+    const resp = await authFetch(workspacesURL(targetOrgUUID), createWorkspaceRequest(displayName, options.requestId))
     if (!resp.ok) {
       const message = await hubMessage(resp, 'Unable to create workspace', 'Try again.')
       const limit = await planLimitMeter(resp)

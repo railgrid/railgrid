@@ -11,7 +11,7 @@ spec:
       crd: {}
   - group: management.railgrid.ai
     name: workspaceseeds
-    schema: v261206-e438e6554.workspaceseeds.management.railgrid.ai
+    schema: v261206-fa6ee3204.workspaceseeds.management.railgrid.ai
     storage:
       crd: {}
 status: {}

@@ -84,6 +84,7 @@ function setup(historyState = {}) {
       return state.orgStatus === 200 ? organizationObject(state.org) : new Response('{}', { status: state.orgStatus })
     },
     isWorkspaceUsable: usable, preferredWorkspace,
+    requestIdV7: () => '01900000-0000-7000-8000-000000000000',
     readOrganizationWorkspace: () => null,
     watch: (source, callback) => { if (!Array.isArray(source)) onOrgChange = callback },
     onBeforeUnmount: callback => { onDispose = callback },

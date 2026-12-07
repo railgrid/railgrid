@@ -221,8 +221,11 @@ func New(deps platform.Dependencies) platform.SubReconciler {
 // watch on a kind it does not serve fails the manager. The Platform
 // controller's own watches cover the Secrets and ConfigMaps. The self-signed
 // cert-manager Issuer gets no watch: it is applied on every pass, so one
-// that was deleted is back with the next event of anything that is watched,
-// and cert-manager's own kinds stay out of the operator's cache.
+// that was deleted is back with the next event of anything that is watched
+// or the Platform controller's resync, whichever is first, and
+// cert-manager's own kinds stay out of the operator's cache. A kind whose
+// CRD arrives after the operator started is not watched until it restarts;
+// the resync, and the poll waitingOnOperator asks for, cover it meanwhile.
 func (r *reconciler) Setup(mgr ctrl.Manager, b *builder.Builder) error {
 	mapper := mgr.GetRESTMapper()
 

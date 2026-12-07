@@ -150,9 +150,10 @@ func (p *Server) Handler() http.Handler {
 			return
 		}
 
+		var edge edgesv1alpha1.Connectable
 		reader, _, err := p.workspace(r.Context(), req.Cluster)
 		if err == nil {
-			err = edgeFor(r.Context(), reader, req)
+			edge, err = edgeFor(r.Context(), reader, req)
 		}
 		if err != nil {
 			p.logger.Error(err, "verb refused",
@@ -177,12 +178,13 @@ func (p *Server) Handler() http.Handler {
 		// object, not through the tunnel, and has to work while the edge is
 		// disconnected.
 		if req.Verb == VerbSSHCredentials {
-			p.serveSSHCredentials(w, r, req)
+			p.serveSSHCredentials(w, r, req, edge)
 			return
 		}
 
-		// Look up the dialer registered by the agent-ingress handler.
-		key := tunnel.EdgeConnKey(req.Resource, req.Cluster, req.Name)
+		// Look up the dialer registered by the agent-ingress handler: the
+		// tunnel of this edge, not of one deleted before it under its name.
+		key := tunnel.EdgeConnKey(req.Resource, req.Cluster, req.Name, edge.GetUID())
 		dialer, found := p.conns.Load(key)
 		if !found {
 			p.logger.Info("no active tunnel found for edge", "cluster", req.Cluster, "name", req.Name)

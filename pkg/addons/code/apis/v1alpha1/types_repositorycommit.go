@@ -208,3 +208,9 @@ type RepositoryCommitFileStatus struct {
 	// +optional
 	Delete bool `json:"delete,omitempty"`
 }
+
+// FinalizerRepositoryCommit is set by whoever creates a RepositoryCommit (the
+// commit verb sets it at create) and removed by the RepositoryCommit
+// controller once the commit's source bundle is deleted, so a commit deleted
+// before it finished does not leave its bundle behind.
+const FinalizerRepositoryCommit = "repositorycommits.code.railgrid.ai/finalizer"

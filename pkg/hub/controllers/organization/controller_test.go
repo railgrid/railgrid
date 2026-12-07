@@ -18,178 +18,178 @@ package organization
 
 import (
 	"context"
-	"strings"
+	"fmt"
+	"sort"
 	"sync"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/hub/kcp"
 )
 
-// fakeProvisioner is the test double for WorkspaceProvisioner. By default
-// each method succeeds and records its call; tests can override the
-// matching err field to simulate failure paths.
-type fakeProvisioner struct {
-	orgMembershipRoles map[string]map[string]string
-	membershipListErr  error
-	mu                 sync.Mutex
-	wsCalls            []string
-	memCalls           []membershipCall
-	childCalls         []childWorkspaceCall
-	nameCalls          []displayNameCall
-	adminCalls         []workspaceAdminCall
-	clusterCalls       []childWorkspaceCall
-	wsErr              error
-	memErr             error
-	childErr           error
-	nameErr            error
-	adminErr           error
-	clusterErr         error
-	// clusterHash is the value returned by GetChildWorkspaceClusterName.
-	// Defaults to a fixed test hash; tests can override.
-	clusterHash string
-	// teamWorkspaces is what ListChildWorkspaces answers per org.
-	teamWorkspaces map[string][]string
+// fakeKCP is the kcp side as the controllers see it: organization and child
+// workspaces, Addons, and the per-user bindings in each workspace. It checks,
+// on every kcp write, that the object it is made for already holds its
+// finalizer.
+type fakeKCP struct {
+	t      *testing.T
+	client client.Client
+
+	mu sync.Mutex
+	// orgs and workspaces exist in kcp; deleting marks one being removed.
+	orgs       map[string]bool
+	workspaces map[string]bool // org/ws
+	deleting   map[string]bool // org, or org/ws
+	addons     map[string]string
+	bindings   map[string][]string // org/ws → identities
+	revoked    []string            // org/ws/identity
+	// hubBound are the workspaces the hub's export is bound in, and
+	// readyWhenBound records whether each was Ready in status by then.
+	hubBound map[string]bool
+	// childErr fails EnsureChildWorkspace, syncErr SyncChildWorkspaceAdmins
+	// and revokeErr RevokeChildWorkspaceAdmin.
+	childErr, syncErr, revokeErr error
+	// notReady leaves what is made in kcp not Ready yet.
+	notReady bool
+	// keepDeleting leaves a deleted workspace in kcp, still going.
+	keepDeleting bool
 }
 
-func (f *fakeProvisioner) ListChildWorkspaces(_ context.Context, orgUUID string) ([]string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]string(nil), f.teamWorkspaces[orgUUID]...), nil
+func newFakeKCP(t *testing.T) *fakeKCP {
+	return &fakeKCP{t: t, orgs: map[string]bool{}, workspaces: map[string]bool{}, deleting: map[string]bool{}, addons: map[string]string{}, bindings: map[string][]string{}, hubBound: map[string]bool{}}
 }
 
-type membershipCall struct {
-	OrgUUID  string
-	UserName string
-	Role     string
-}
-
-type childWorkspaceCall struct {
-	OrgUUID string
-	WSUUID  string
-}
-
-type displayNameCall struct {
-	OrgUUID     string
-	WSUUID      string
-	DisplayName string
-}
-
-type workspaceAdminCall struct {
-	OrgUUID      string
-	WSUUID       string
-	RBACIdentity string
-}
-
-func (f *fakeProvisioner) EnsureOrgWorkspace(_ context.Context, orgUUID string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.wsCalls = append(f.wsCalls, orgUUID)
-	return f.wsErr
-}
-
-func (f *fakeProvisioner) EnsureOrgMembership(_ context.Context, orgUUID, userName, role string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.memCalls = append(f.memCalls, membershipCall{OrgUUID: orgUUID, UserName: userName, Role: role})
-	return f.memErr
-}
-
-func (f *fakeProvisioner) ListOrgMembershipRoles(_ context.Context, orgID string) (map[string]string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.membershipListErr != nil {
-		return nil, f.membershipListErr
+func (f *fakeKCP) requireFinalizer(obj client.Object, name, finalizer string) {
+	f.t.Helper()
+	if err := f.client.Get(context.Background(), types.NamespacedName{Name: name}, obj); err != nil {
+		f.t.Fatalf("reading %s before a kcp write: %v", name, err)
 	}
-	if roles, ok := f.orgMembershipRoles[orgID]; ok {
-		return roles, nil
-	}
-	roles := map[string]string{}
-	for _, call := range f.memCalls {
-		if call.OrgUUID == orgID && f.memErr == nil {
-			roles[call.UserName] = call.Role
+	for _, fin := range obj.GetFinalizers() {
+		if fin == finalizer {
+			return
 		}
 	}
-	return roles, nil
+	f.t.Fatalf("a kcp write for %s happened before its finalizer was stored", name)
 }
 
-func (f *fakeProvisioner) EnsureChildWorkspace(_ context.Context, orgUUID, wsUUID string) error {
+func (f *fakeKCP) EnsureOrgWorkspace(_ context.Context, org string) (bool, error) {
+	f.requireFinalizer(&tenancyv1alpha1.Organization{}, org, tenancyv1alpha1.OrganizationFinalizer)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.childCalls = append(f.childCalls, childWorkspaceCall{OrgUUID: orgUUID, WSUUID: wsUUID})
-	return f.childErr
+	f.orgs[org] = true
+	return !f.notReady, nil
 }
 
-func (f *fakeProvisioner) EnsureChildWorkspaceDisplayName(_ context.Context, orgUUID, wsUUID, displayName string) error {
+func (f *fakeKCP) DeleteOrgWorkspace(_ context.Context, org string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.nameCalls = append(f.nameCalls, displayNameCall{OrgUUID: orgUUID, WSUUID: wsUUID, DisplayName: displayName})
-	return f.nameErr
-}
-
-func (f *fakeProvisioner) EnsureChildWorkspaceAdmin(_ context.Context, orgUUID, wsUUID, rbacIdentity string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.adminCalls = append(f.adminCalls, workspaceAdminCall{OrgUUID: orgUUID, WSUUID: wsUUID, RBACIdentity: rbacIdentity})
-	return f.adminErr
-}
-
-func (f *fakeProvisioner) GetChildWorkspaceClusterName(_ context.Context, orgUUID, wsUUID string) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.clusterCalls = append(f.clusterCalls, childWorkspaceCall{OrgUUID: orgUUID, WSUUID: wsUUID})
-	if f.clusterErr != nil {
-		return "", f.clusterErr
+	if !f.orgs[org] {
+		return true, nil
 	}
-	if f.clusterHash == "" {
-		return "test-cluster-hash", nil
+	f.deleting[org] = true
+	if f.keepDeleting {
+		return false, nil
 	}
-	return f.clusterHash, nil
+	delete(f.orgs, org)
+	return false, nil
 }
 
-func (f *fakeProvisioner) WorkspaceCalls() []string {
+func (f *fakeKCP) EnsureChildWorkspace(_ context.Context, org, ws string) (bool, error) {
+	f.requireFinalizer(&tenancyv1alpha1.Workspace{}, ws, tenancyv1alpha1.WorkspaceFinalizer)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := make([]string, len(f.wsCalls))
-	copy(out, f.wsCalls)
-	return out
+	if f.childErr != nil {
+		return false, f.childErr
+	}
+	if f.notReady {
+		return false, nil
+	}
+	f.workspaces[org+"/"+ws] = true
+	return true, nil
 }
 
-func (f *fakeProvisioner) MembershipCalls() []membershipCall {
+func (f *fakeKCP) EnsureHubBinding(_ context.Context, org, ws string) error {
+	var stored tenancyv1alpha1.Workspace
+	if err := f.client.Get(context.Background(), types.NamespacedName{Name: ws}, &stored); err == nil && stored.Status.ClusterName != "" && f.hubBound[org+"/"+ws] {
+		return nil
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := make([]membershipCall, len(f.memCalls))
-	copy(out, f.memCalls)
-	return out
+	if !f.workspaces[org+"/"+ws] {
+		f.t.Errorf("the hub binding was asked for before the kcp workspace %s/%s existed", org, ws)
+	}
+	f.hubBound[org+"/"+ws] = true
+	return nil
 }
 
-func (f *fakeProvisioner) ChildWorkspaceCalls() []childWorkspaceCall {
+func (f *fakeKCP) GetChildWorkspace(_ context.Context, org, ws string) (*kcp.ChildWorkspace, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := make([]childWorkspaceCall, len(f.childCalls))
-	copy(out, f.childCalls)
-	return out
+	if !f.workspaces[org+"/"+ws] {
+		return nil, apierrors.NewNotFound(tenancyv1alpha1.Resource("workspaces"), ws)
+	}
+	return &kcp.ChildWorkspace{Name: ws, Ready: true, ClusterName: "cluster-" + ws}, nil
 }
 
-func (f *fakeProvisioner) DisplayNameCalls() []displayNameCall {
+func (f *fakeKCP) SetWorkspaceDisplayName(context.Context, string, string, string) error { return nil }
+
+func (f *fakeKCP) DeleteChildWorkspace(_ context.Context, org, ws string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := make([]displayNameCall, len(f.nameCalls))
-	copy(out, f.nameCalls)
-	return out
+	key := org + "/" + ws
+	if !f.workspaces[key] {
+		return true, nil
+	}
+	f.deleting[key] = true
+	if !f.keepDeleting {
+		delete(f.workspaces, key)
+	}
+	return false, nil
 }
 
-func (f *fakeProvisioner) AdminCalls() []workspaceAdminCall {
+func (f *fakeKCP) EnsureAddon(_ context.Context, org, name, displayName string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := make([]workspaceAdminCall, len(f.adminCalls))
-	copy(out, f.adminCalls)
-	return out
+	f.addons[org+"/"+name] = displayName
+	return nil
+}
+
+func (f *fakeKCP) SyncChildWorkspaceAdmins(_ context.Context, org, ws string, ids []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.syncErr != nil {
+		return f.syncErr
+	}
+	if !f.hubBound[org+"/"+ws] {
+		f.t.Errorf("bindings written in %s/%s before the hub binding", org, ws)
+	}
+	f.bindings[org+"/"+ws] = append([]string(nil), ids...)
+	return nil
+}
+
+func (f *fakeKCP) RevokeChildWorkspaceAdmin(_ context.Context, org, ws, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.revokeErr != nil {
+		return f.revokeErr
+	}
+	f.revoked = append(f.revoked, org+"/"+ws+"/"+id)
+	return nil
+}
+
+func (f *fakeKCP) bound(org, ws string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.bindings[org+"/"+ws]
 }
 
 func newTestScheme(t *testing.T) *runtime.Scheme {
@@ -201,350 +201,650 @@ func newTestScheme(t *testing.T) *runtime.Scheme {
 	return s
 }
 
-func newUser(name, displayName string) *tenancyv1alpha1.User {
+// harness is the controllers over a fake client and a fake kcp.
+type harness struct {
+	t      *testing.T
+	client client.Client
+	kcp    *fakeKCP
+	r      *Reconciler
+}
+
+func newHarness(t *testing.T, objs ...client.Object) *harness {
+	t.Helper()
+	c := fake.NewClientBuilder().
+		WithScheme(newTestScheme(t)).
+		WithObjects(objs...).
+		WithStatusSubresource(&tenancyv1alpha1.User{}, &tenancyv1alpha1.Organization{}, &tenancyv1alpha1.UserMembershipIndex{}, &tenancyv1alpha1.Workspace{}, &tenancyv1alpha1.Membership{}).
+		Build()
+	k := newFakeKCP(t)
+	k.client = c
+	return &harness{t: t, client: c, kcp: k, r: &Reconciler{client: c, provisioner: k}}
+}
+
+func (h *harness) reconcileUser(name string) ctrl.Result {
+	h.t.Helper()
+	res, err := h.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: name}})
+	if err != nil {
+		h.t.Fatalf("reconciling user %s: %v", name, err)
+	}
+	return res
+}
+
+func (h *harness) reconcileOrg(name string) (ctrl.Result, error) {
+	h.t.Helper()
+	return (&organizationReconciler{Reconciler: h.r}).Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: name}})
+}
+
+func (h *harness) reconcileWorkspace(name string) (ctrl.Result, error) {
+	h.t.Helper()
+	return (&workspaceReconciler{Reconciler: h.r}).Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: name}})
+}
+
+func (h *harness) get(obj client.Object, name string) error {
+	return h.client.Get(context.Background(), types.NamespacedName{Name: name}, obj)
+}
+
+func (h *harness) memberships() []string {
+	h.t.Helper()
+	var list tenancyv1alpha1.MembershipList
+	if err := h.client.List(context.Background(), &list); err != nil {
+		h.t.Fatal(err)
+	}
+	var out []string
+	for _, m := range list.Items {
+		out = append(out, m.Spec.Organization+"/"+m.Spec.Workspace+"/"+m.Spec.User+"="+m.Spec.Role)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func newUser(name string) *tenancyv1alpha1.User {
 	return &tenancyv1alpha1.User{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: tenancyv1alpha1.UserSpec{
-			Email:        name + "@example.com",
-			Name:         displayName,
-			RBACIdentity: "rbac-" + name,
-		},
+		ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-" + name)},
+		Spec:       tenancyv1alpha1.UserSpec{Email: name + "@example.com", Name: name, RBACIdentity: "railgrid:" + name},
 	}
 }
 
-func TestReconciler_CreatesPersonalOrgForNewUser(t *testing.T) {
-	scheme := newTestScheme(t)
-	user := newUser("alice", "Alice")
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(user).
-		WithStatusSubresource(&tenancyv1alpha1.User{}, &tenancyv1alpha1.Organization{}, &tenancyv1alpha1.UserMembershipIndex{}).
-		Build()
-
-	prov := &fakeProvisioner{}
-	r := &Reconciler{client: c, provisioner: prov}
-	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "alice"}}); err != nil {
-		t.Fatalf("reconcile: %v", err)
+func newOrg(name string, mutate ...func(*tenancyv1alpha1.Organization)) *tenancyv1alpha1.Organization {
+	o := &tenancyv1alpha1.Organization{
+		ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-" + name)},
+		Spec:       tenancyv1alpha1.OrganizationSpec{DisplayName: "Org " + name},
 	}
-
-	var got tenancyv1alpha1.User
-	if err := c.Get(context.Background(), types.NamespacedName{Name: "alice"}, &got); err != nil {
-		t.Fatalf("get user: %v", err)
+	for _, m := range mutate {
+		m(o)
 	}
-	if got.Status.PersonalOrg == "" {
-		t.Fatal("expected User.status.personalOrg to be set after reconcile")
-	}
-
-	if len(prov.wsCalls) != 0 || len(prov.adminCalls) != 0 || got.Status.DefaultWorkspace != "" {
-		t.Fatal("User reconciler must only request the personal organization")
-	}
-	lifecycle := &organizationReconciler{r}
-	if _, err := lifecycle.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: got.Status.PersonalOrg}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: got.Name}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Get(context.Background(), types.NamespacedName{Name: got.Name}, &got); err != nil {
-		t.Fatal(err)
-	}
-	var org tenancyv1alpha1.Organization
-	if err := c.Get(context.Background(), types.NamespacedName{Name: got.Status.PersonalOrg}, &org); err != nil {
-		t.Fatalf("get organization: %v", err)
-	}
-	if !org.Spec.Personal {
-		t.Errorf("expected personal Org to have spec.personal=true")
-	}
-	if want := "Alice's personal"; org.Spec.DisplayName != want {
-		t.Errorf("displayName: got %q, want %q", org.Spec.DisplayName, want)
-	}
-	if org.Labels[labelPersonalOwner] != "alice" {
-		t.Errorf("expected personal-owner label = alice, got %q", org.Labels[labelPersonalOwner])
-	}
-	if org.Labels[tenancyv1alpha1.OrganizationCreatorLabel] != "alice" {
-		t.Errorf("expected created-by label = alice (for roadmap step 7 Org-quota counting), got %q", org.Labels[tenancyv1alpha1.OrganizationCreatorLabel])
-	}
-	if want := orgWorkspaceParent + ":" + org.Name; org.Status.WorkspacePath != want {
-		t.Errorf("workspacePath: got %q, want %q", org.Status.WorkspacePath, want)
-	}
-	if !hasCondition(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionWorkspaceReady, metav1.ConditionTrue, reasonWorkspaceProvisioned) {
-		t.Errorf("expected WorkspaceReady=True/WorkspaceProvisioned condition, got %#v", org.Status.Conditions)
-	}
-	if !hasCondition(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionMembershipReady, metav1.ConditionTrue, reasonMembershipReady) {
-		t.Errorf("expected MembershipReady=True/MembershipWritten condition, got %#v", org.Status.Conditions)
-	}
-	if !hasCondition(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionDefaultWorkspaceReady, metav1.ConditionTrue, reasonDefaultWorkspaceProvisioned) {
-		t.Errorf("expected DefaultWorkspaceReady=True/DefaultWorkspaceProvisioned condition, got %#v", org.Status.Conditions)
-	}
-	if !hasCondition(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionDefaultWorkspaceAdminReady, metav1.ConditionTrue, reasonWorkspaceAdminReady) {
-		t.Errorf("expected DefaultWorkspaceAdminReady=True/WorkspaceAdminGranted condition, got %#v", org.Status.Conditions)
-	}
-	if !hasCondition(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionIndexSynced, metav1.ConditionTrue, reasonIndexSynced) {
-		t.Errorf("expected IndexSynced=True/IndexEntryWritten condition, got %#v", org.Status.Conditions)
-	}
-	if !hasCondition(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionReady, metav1.ConditionTrue, reasonAllStepsReady) {
-		t.Errorf("expected Ready=True/OrganizationReady condition, got %#v", org.Status.Conditions)
-	}
-
-	// Verify all four provisioner methods were called exactly once with
-	// the expected arguments.
-	if calls := prov.WorkspaceCalls(); len(calls) != 1 || calls[0] != org.Name {
-		t.Errorf("expected exactly one EnsureOrgWorkspace call for %q, got %v", org.Name, calls)
-	}
-	memCalls := prov.MembershipCalls()
-	if len(memCalls) != 1 || memCalls[0].OrgUUID != org.Name || memCalls[0].UserName != "alice" || memCalls[0].Role != tenancyv1alpha1.MembershipRoleAdmin {
-		t.Errorf("expected exactly one admin EnsureOrgMembership call for alice in %q, got %v", org.Name, memCalls)
-	}
-	if got.Status.DefaultWorkspace == "" {
-		t.Fatal("expected User.status.defaultWorkspace to be set after reconcile")
-	}
-	wsUUID := got.Status.DefaultWorkspace
-	childCalls := prov.ChildWorkspaceCalls()
-	if len(childCalls) != 1 || childCalls[0].OrgUUID != org.Name || childCalls[0].WSUUID != wsUUID {
-		t.Errorf("expected exactly one EnsureChildWorkspace call for %s/%s, got %v", org.Name, wsUUID, childCalls)
-	}
-	nameCalls := prov.DisplayNameCalls()
-	if len(nameCalls) != 1 || nameCalls[0].OrgUUID != org.Name || nameCalls[0].WSUUID != wsUUID || nameCalls[0].DisplayName != defaultWorkspaceDisplayName {
-		t.Errorf("expected exactly one EnsureChildWorkspaceDisplayName call for %s/%s with %q, got %v", org.Name, wsUUID, defaultWorkspaceDisplayName, nameCalls)
-	}
-	adminCalls := prov.AdminCalls()
-	if len(adminCalls) != 1 || adminCalls[0].OrgUUID != org.Name || adminCalls[0].WSUUID != wsUUID || adminCalls[0].RBACIdentity != "rbac-alice" {
-		t.Errorf("expected exactly one EnsureChildWorkspaceAdmin call for %s/%s with rbac-alice, got %v", org.Name, wsUUID, adminCalls)
-	}
-
-	// Step J: the controller patches User.spec.DefaultCluster to the
-	// kcp logical-cluster short hash returned by
-	// GetChildWorkspaceClusterName once Step E succeeds.
-	if want := "test-cluster-hash"; got.Spec.DefaultCluster != want {
-		t.Errorf("User.spec.DefaultCluster: got %q, want %q", got.Spec.DefaultCluster, want)
-	}
-
-	// Verify UserMembershipIndex was created with one org-scope + one
-	// workspace-scope entry, both for this Org.
-	var index tenancyv1alpha1.UserMembershipIndex
-	if err := c.Get(context.Background(), types.NamespacedName{Name: "alice"}, &index); err != nil {
-		t.Fatalf("get UserMembershipIndex: %v", err)
-	}
-	if got, want := len(index.Spec.Entries), 2; got != want {
-		t.Fatalf("UserMembershipIndex entries: got %d, want %d (one org-scope + one workspace-scope)", got, want)
-	}
-
-	// Org-scope entry has WorkspaceUUID="".
-	orgEntryIdx := indexOfEntry(index.Spec.Entries, org.Name, "")
-	if orgEntryIdx < 0 {
-		t.Fatalf("org-scope entry missing; entries: %#v", index.Spec.Entries)
-	}
-	orgEntry := index.Spec.Entries[orgEntryIdx]
-	if orgEntry.OrgDisplayName != "Alice's personal" {
-		t.Errorf("org entry displayName: got %q, want %q", orgEntry.OrgDisplayName, "Alice's personal")
-	}
-	if orgEntry.OrgFirstAdmin != "alice" || orgEntry.Role != tenancyv1alpha1.MembershipRoleAdmin || !orgEntry.Personal {
-		t.Errorf("org entry meta: %#v", orgEntry)
-	}
-
-	// Workspace-scope entry has WorkspaceUUID=wsUUID + displayName="default".
-	wsEntryIdx := indexOfEntry(index.Spec.Entries, org.Name, wsUUID)
-	if wsEntryIdx < 0 {
-		t.Fatalf("workspace-scope entry missing; entries: %#v", index.Spec.Entries)
-	}
-	wsEntry := index.Spec.Entries[wsEntryIdx]
-	if wsEntry.WorkspaceDisplayName != defaultWorkspaceDisplayName {
-		t.Errorf("workspace entry displayName: got %q, want %q", wsEntry.WorkspaceDisplayName, defaultWorkspaceDisplayName)
-	}
-	if wsEntry.Role != tenancyv1alpha1.MembershipRoleAdmin {
-		t.Errorf("workspace entry role: got %q, want admin", wsEntry.Role)
-	}
+	return o
 }
 
-func TestReconciler_Idempotent(t *testing.T) {
-	scheme := newTestScheme(t)
-	user := newUser("bob", "Bob")
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(user).
-		WithStatusSubresource(&tenancyv1alpha1.User{}, &tenancyv1alpha1.Organization{}, &tenancyv1alpha1.UserMembershipIndex{}).
-		Build()
-
-	prov := &fakeProvisioner{}
-	r := &Reconciler{client: c, provisioner: prov}
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "bob"}}
-
-	if _, err := r.Reconcile(context.Background(), req); err != nil {
-		t.Fatalf("first reconcile: %v", err)
-	}
-	if _, err := r.Reconcile(context.Background(), req); err != nil {
-		t.Fatalf("second reconcile: %v", err)
-	}
-
-	var orgs tenancyv1alpha1.OrganizationList
-	if err := c.List(context.Background(), &orgs); err != nil {
-		t.Fatalf("list orgs: %v", err)
-	}
-	if len(orgs.Items) != 1 {
-		t.Errorf("expected exactly one Organization after two reconciles, got %d", len(orgs.Items))
-	}
-}
-
-func TestReconciler_RecoversFromOrphanedOrg(t *testing.T) {
-	// Simulate the crash window: an Organization exists with the
-	// personal-owner label but the User.status.personalOrg never got
-	// patched. Reconcile should pick the existing Organization back up
-	// instead of creating a duplicate.
-	scheme := newTestScheme(t)
-	user := newUser("carol", "Carol")
-	existingOrg := &tenancyv1alpha1.Organization{
+func newWorkspace(org, name string, mutate ...func(*tenancyv1alpha1.Workspace)) *tenancyv1alpha1.Workspace {
+	ws := &tenancyv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:   "leftover-uuid",
-			Labels: map[string]string{labelPersonalOwner: "carol"},
+			Name:            name,
+			UID:             types.UID("uid-" + name),
+			Labels:          map[string]string{tenancyv1alpha1.MembershipOrganizationLabel: org},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: tenancyv1alpha1.SchemeGroupVersion.String(), Kind: "Organization", Name: org, UID: types.UID("uid-" + org)}},
 		},
-		Spec: tenancyv1alpha1.OrganizationSpec{
-			DisplayName: "Carol's personal",
-			Personal:    true,
-		},
+		Spec: tenancyv1alpha1.WorkspaceSpec{DisplayName: "Workspace " + name, Type: tenancyv1alpha1.WorkspaceTypeTeam, Organization: org},
 	}
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(user, existingOrg).
-		WithStatusSubresource(&tenancyv1alpha1.User{}, &tenancyv1alpha1.Organization{}, &tenancyv1alpha1.UserMembershipIndex{}).
-		Build()
+	for _, m := range mutate {
+		m(ws)
+	}
+	return ws
+}
 
-	r := &Reconciler{client: c, provisioner: &fakeProvisioner{}}
-	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "carol"}}); err != nil {
-		t.Fatalf("reconcile: %v", err)
+func newMember(org, ws, user, role string) *tenancyv1alpha1.Membership {
+	scope := tenancyv1alpha1.MembershipScopeOrg
+	if ws != "" {
+		scope = tenancyv1alpha1.MembershipScopeWorkspace
 	}
-
-	var got tenancyv1alpha1.User
-	if err := c.Get(context.Background(), types.NamespacedName{Name: "carol"}, &got); err != nil {
-		t.Fatalf("get user: %v", err)
-	}
-	if got.Status.PersonalOrg != "leftover-uuid" {
-		t.Errorf("expected leftover Organization to be reused, got personalOrg = %q", got.Status.PersonalOrg)
-	}
-
-	var orgs tenancyv1alpha1.OrganizationList
-	if err := c.List(context.Background(), &orgs); err != nil {
-		t.Fatalf("list orgs: %v", err)
-	}
-	if len(orgs.Items) != 1 {
-		t.Errorf("expected 1 Organization, got %d (controller should not have duplicated)", len(orgs.Items))
+	return &tenancyv1alpha1.Membership{
+		ObjectMeta: metav1.ObjectMeta{Name: tenancyv1alpha1.MembershipName(org, ws, user), Labels: tenancyv1alpha1.MembershipLabels(org, ws, user)},
+		Spec:       tenancyv1alpha1.MembershipSpec{User: user, Scope: scope, Role: role, Organization: org, Workspace: ws},
 	}
 }
 
-func TestPersonalOrgDisplayName(t *testing.T) {
-	cases := []struct {
-		name string
-		user *tenancyv1alpha1.User
-		want string
-	}{
-		{
-			name: "uses spec.name when present",
-			user: &tenancyv1alpha1.User{
-				ObjectMeta: metav1.ObjectMeta{Name: "alice-uuid"},
-				Spec:       tenancyv1alpha1.UserSpec{Name: "Alice Smith"},
-			},
-			want: "Alice Smith's personal",
-		},
-		{
-			name: "falls back to metadata.name when spec.name empty",
-			user: &tenancyv1alpha1.User{
-				ObjectMeta: metav1.ObjectMeta{Name: "alice"},
-			},
-			want: "alice's personal",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := personalOrgDisplayName(tc.user); got != tc.want {
-				t.Errorf("got %q, want %q", got, tc.want)
-			}
-		})
+func ready(cluster string) func(*tenancyv1alpha1.Workspace) {
+	return func(ws *tenancyv1alpha1.Workspace) {
+		ws.Status = tenancyv1alpha1.WorkspaceStatus{Phase: tenancyv1alpha1.WorkspacePhaseReady, ClusterName: cluster}
 	}
 }
 
-func TestSetCondition_UpsertAndDedup(t *testing.T) {
-	var conds []metav1.Condition
-
-	if !setCondition(&conds, metav1.Condition{
-		Type:    "Ready",
-		Status:  metav1.ConditionFalse,
-		Reason:  "Bootstrapping",
-		Message: "hello",
-	}, 1) {
-		t.Fatal("expected first setCondition to report a change")
-	}
-	if len(conds) != 1 {
-		t.Fatalf("expected 1 condition, got %d", len(conds))
-	}
-
-	// Identical condition is a no-op.
-	if setCondition(&conds, metav1.Condition{
-		Type:    "Ready",
-		Status:  metav1.ConditionFalse,
-		Reason:  "Bootstrapping",
-		Message: "hello",
-	}, 1) {
-		t.Errorf("expected duplicate setCondition to be a no-op")
-	}
-
-	// Status flip updates LastTransitionTime.
-	originalTime := conds[0].LastTransitionTime
-	if !setCondition(&conds, metav1.Condition{
-		Type:    "Ready",
-		Status:  metav1.ConditionTrue,
-		Reason:  "Done",
-		Message: "ok",
-	}, 2) {
-		t.Errorf("expected status flip to be reported as change")
-	}
-	if conds[0].LastTransitionTime == originalTime {
-		t.Errorf("expected LastTransitionTime to advance on status flip")
-	}
-	if conds[0].ObservedGeneration != 2 {
-		t.Errorf("expected ObservedGeneration to bump to 2, got %d", conds[0].ObservedGeneration)
+func deleted(t *testing.T, h *harness, obj client.Object) {
+	t.Helper()
+	if err := h.client.Delete(context.Background(), obj); err != nil {
+		t.Fatalf("deleting %s: %v", obj.GetName(), err)
 	}
 }
 
-func TestMapOrganizationToUser(t *testing.T) {
-	r := &Reconciler{}
-	org := &tenancyv1alpha1.Organization{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   "some-uuid",
-			Labels: map[string]string{labelPersonalOwner: "dave"},
-		},
-	}
-	reqs := r.mapOrganizationToUser(context.Background(), org)
-	if len(reqs) != 1 {
-		t.Fatalf("expected 1 reconcile request, got %d", len(reqs))
-	}
-	if reqs[0].Name != "dave" {
-		t.Errorf("expected request keyed on dave, got %q", reqs[0].Name)
-	}
-
-	// Organization with no owner label: no enqueue.
-	bare := &tenancyv1alpha1.Organization{ObjectMeta: metav1.ObjectMeta{Name: "global-uuid"}}
-	if got := r.mapOrganizationToUser(context.Background(), bare); len(got) != 0 {
-		t.Errorf("expected no requests for label-less Organization, got %d", len(got))
-	}
-}
-
-func hasCondition(conds []metav1.Condition, t string, status metav1.ConditionStatus, reason string) bool {
-	for _, c := range conds {
-		if c.Type == t && c.Status == status && (reason == "" || c.Reason == reason) {
+func ownedByUID(obj metav1.Object, uid types.UID) bool {
+	for _, ref := range obj.GetOwnerReferences() {
+		if ref.UID == uid {
 			return true
 		}
 	}
 	return false
 }
 
-// Sanity check that the package-level constants stay in sync — if anyone
-// changes the parent path they likely also need to update docs/.
-func TestOrgWorkspaceParentConstant(t *testing.T) {
-	if !strings.HasPrefix(orgWorkspaceParent, "root:railgrid:") {
-		t.Errorf("orgWorkspaceParent should live under root:railgrid, got %q", orgWorkspaceParent)
+// --- Users ---
+
+// A User gets its finalizer, then its personal Organization, owned by it and
+// named from its UID, so a retry finds the one it made.
+func TestUserGetsAnOwnedPersonalOrganization(t *testing.T) {
+	h := newHarness(t, newUser("alice"))
+	h.reconcileUser("alice")
+
+	var user tenancyv1alpha1.User
+	if err := h.get(&user, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if len(user.Finalizers) != 1 || user.Finalizers[0] != tenancyv1alpha1.UserFinalizer {
+		t.Errorf("finalizers: %v", user.Finalizers)
+	}
+	if user.Status.PersonalOrg != personalOrgName(&user) {
+		t.Fatalf("status.personalOrg = %q, want %q", user.Status.PersonalOrg, personalOrgName(&user))
+	}
+	var org tenancyv1alpha1.Organization
+	if err := h.get(&org, user.Status.PersonalOrg); err != nil {
+		t.Fatal(err)
+	}
+	if !org.Spec.Personal || org.Labels[tenancyv1alpha1.OrganizationPersonalOwnerLabel] != "alice" || !ownedByUID(&org, user.UID) {
+		t.Errorf("personal organization: %+v", org.ObjectMeta)
+	}
+
+	// Again: still one.
+	user.Status.PersonalOrg = ""
+	if err := h.client.Status().Update(context.Background(), &user); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcileUser("alice")
+	var orgs tenancyv1alpha1.OrganizationList
+	if err := h.client.List(context.Background(), &orgs); err != nil {
+		t.Fatal(err)
+	}
+	if len(orgs.Items) != 1 {
+		t.Errorf("got %d organizations after a retry, want 1", len(orgs.Items))
 	}
 }
 
-// TestReconciler_BackfillBindsOrgAdminInForeignOrgWorkspaces: an org-scope
-// admin row for another org binds the user in every one of that org's team
-// workspaces (O-15), and a workspace-scope row in another org binds that
-// workspace, once the user has an rbacIdentity to bind.
+// The default cluster is the first workspace's, once the bootstrap is done.
+func TestUserMirrorsTheDefaultCluster(t *testing.T) {
+	user := newUser("alice")
+	user.Status.PersonalOrg = "p"
+	h := newHarness(t, user,
+		newOrg("p", func(o *tenancyv1alpha1.Organization) {
+			o.Spec.Personal = true
+			o.Labels = map[string]string{tenancyv1alpha1.OrganizationPersonalOwnerLabel: "alice"}
+			o.Status.DefaultWorkspace = "w1"
+			o.Status.Conditions = []metav1.Condition{{Type: tenancyv1alpha1.OrganizationConditionInitialWorkspaceInitialized, Status: metav1.ConditionTrue, Reason: "Done", LastTransitionTime: metav1.Now()}}
+		}),
+		newWorkspace("p", "w1", ready("cluster-w1")))
+	h.reconcileUser("alice")
+	var got tenancyv1alpha1.User
+	if err := h.get(&got, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.DefaultWorkspace != "w1" || got.Spec.DefaultCluster != "cluster-w1" {
+		t.Errorf("status %+v, defaultCluster %q", got.Status, got.Spec.DefaultCluster)
+	}
+}
+
+// Deleting a User removes what it held elsewhere, found from the Memberships
+// that name it: the role bindings each reached (an org admin's in every
+// workspace of the org, a member's in theirs), the Memberships, the personal
+// Organization (waited for) and the index, then the finalizer.
+func TestDeletedUserIsCleanedUpFromItsMemberships(t *testing.T) {
+	user := newUser("bob")
+	user.Finalizers = []string{tenancyv1alpha1.UserFinalizer}
+	user.Status.PersonalOrg = "personal"
+	personal := newOrg("personal", func(o *tenancyv1alpha1.Organization) {
+		o.Spec.Personal = true
+		o.Labels = map[string]string{tenancyv1alpha1.OrganizationPersonalOwnerLabel: "bob"}
+		o.Finalizers = []string{tenancyv1alpha1.OrganizationFinalizer}
+	})
+	h := newHarness(t, user, personal,
+		newOrg("shared"), newOrg("other"),
+		newWorkspace("shared", "s1", ready("c-s1")), newWorkspace("shared", "s2", ready("c-s2")),
+		newWorkspace("shared", "s3"), // no cluster yet: nothing bound there
+		newWorkspace("other", "o1", ready("c-o1")), newWorkspace("other", "o2", ready("c-o2")),
+		newMember("shared", "", "bob", "admin"),
+		newMember("other", "o1", "bob", "member"),
+		newMember("shared", "", "alice", "admin"),
+		&tenancyv1alpha1.UserMembershipIndex{ObjectMeta: metav1.ObjectMeta{Name: "bob"}},
+	)
+	deleted(t, h, user)
+
+	// The personal Organization is asked to go and waited for.
+	h.reconcileUser("bob")
+	sort.Strings(h.kcp.revoked)
+	if fmt.Sprint(h.kcp.revoked) != fmt.Sprint([]string{"other/o1/railgrid:bob", "shared/s1/railgrid:bob", "shared/s2/railgrid:bob"}) {
+		t.Errorf("revoked: %v", h.kcp.revoked)
+	}
+	if got := h.memberships(); fmt.Sprint(got) != fmt.Sprint([]string{"shared//alice=admin"}) {
+		t.Errorf("memberships left: %v", got)
+	}
+	var org tenancyv1alpha1.Organization
+	if err := h.get(&org, "personal"); err != nil || org.DeletionTimestamp == nil {
+		t.Fatalf("the personal organization is not being deleted: %v %+v", err, org.ObjectMeta)
+	}
+	var got tenancyv1alpha1.User
+	if err := h.get(&got, "bob"); err != nil {
+		t.Fatalf("the user went before its personal organization: %v", err)
+	}
+
+	// Once the Organization is gone, the index goes and the User with it.
+	org.Finalizers = nil
+	if err := h.client.Update(context.Background(), &org); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcileUser("bob")
+	if err := h.get(&tenancyv1alpha1.UserMembershipIndex{}, "bob"); !apierrors.IsNotFound(err) {
+		t.Errorf("the index is still there: %v", err)
+	}
+	if err := h.get(&got, "bob"); !apierrors.IsNotFound(err) {
+		t.Errorf("the user is still there: %v", err)
+	}
+}
+
+// --- Organizations ---
+
+func sharedOrg(name, creator string) *tenancyv1alpha1.Organization {
+	return newOrg(name, func(o *tenancyv1alpha1.Organization) {
+		o.Labels = map[string]string{tenancyv1alpha1.OrganizationCreatorLabel: creator}
+	})
+}
+
+// A new Organization gets its finalizer before its kcp workspace (the fake
+// kcp checks), then its creator's admin Membership and its first Workspace,
+// both owned by it. It is ready once the projections have caught up.
+func TestOrganizationBootstrap(t *testing.T) {
+	h := newHarness(t, newUser("alice"), sharedOrg("o1", "alice"))
+	if _, err := h.reconcileOrg("o1"); err != nil {
+		t.Fatal(err)
+	}
+	var org tenancyv1alpha1.Organization
+	if err := h.get(&org, "o1"); err != nil {
+		t.Fatal(err)
+	}
+	if !h.kcp.orgs["o1"] {
+		t.Fatal("no kcp workspace")
+	}
+	if fmt.Sprint(h.memberships()) != fmt.Sprint([]string{"o1//alice=admin"}) {
+		t.Errorf("memberships: %v", h.memberships())
+	}
+	var m tenancyv1alpha1.Membership
+	if err := h.get(&m, tenancyv1alpha1.MembershipName("o1", "", "alice")); err != nil || !ownedByUID(&m, org.UID) {
+		t.Errorf("the creator's membership is not owned by the organization: %v %+v", err, m.OwnerReferences)
+	}
+	if !apimeta.IsStatusConditionTrue(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionMembershipReady) {
+		t.Error("MembershipReady is not True")
+	}
+	if apimeta.IsStatusConditionTrue(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionIndexSynced) {
+		t.Error("IndexSynced before the index shows the organization")
+	}
+	var ws tenancyv1alpha1.Workspace
+	if err := h.get(&ws, org.Status.DefaultWorkspace); err != nil {
+		t.Fatalf("no first workspace: %v", err)
+	}
+	if ws.Spec.Organization != "o1" || ws.Spec.Creator != "alice" || ws.Spec.DisplayName != defaultWorkspaceDisplayName || !ownedByUID(&ws, org.UID) {
+		t.Errorf("first workspace: %+v", ws)
+	}
+
+	// The projections catch up: the index shows it, the workspace is Ready.
+	if err := h.client.Create(context.Background(), &tenancyv1alpha1.UserMembershipIndex{
+		ObjectMeta: metav1.ObjectMeta{Name: "alice"},
+		Spec:       tenancyv1alpha1.UserMembershipIndexSpec{Entries: []tenancyv1alpha1.MembershipIndexEntry{{OrgUUID: "o1", Role: "admin"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ws.Status = tenancyv1alpha1.WorkspaceStatus{Phase: tenancyv1alpha1.WorkspacePhaseReady, ClusterName: "c"}
+	if err := h.client.Status().Update(context.Background(), &ws); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.reconcileOrg("o1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.get(&org, "o1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{tenancyv1alpha1.OrganizationConditionIndexSynced, tenancyv1alpha1.OrganizationConditionDefaultWorkspaceReady, tenancyv1alpha1.OrganizationConditionInitialWorkspaceAccessInitialized, tenancyv1alpha1.OrganizationConditionInitialWorkspaceInitialized, tenancyv1alpha1.OrganizationConditionReady} {
+		if !apimeta.IsStatusConditionTrue(org.Status.Conditions, c) {
+			t.Errorf("%s is not True: %+v", c, org.Status.Conditions)
+		}
+	}
+
+	// After the bootstrap, what the creator removes stays removed.
+	if err := h.client.Delete(context.Background(), &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.reconcileOrg("o1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.memberships(); len(got) != 0 {
+		t.Errorf("the bootstrap wrote the creator's membership again: %v", got)
+	}
+}
+
+// Deleting an Organization removes its kcp workspace, and the Organization
+// stays until kcp no longer has it.
+func TestOrganizationDeletionWaitsForItsWorkspace(t *testing.T) {
+	org := sharedOrg("o1", "alice")
+	org.Finalizers = []string{tenancyv1alpha1.OrganizationFinalizer}
+	h := newHarness(t, newUser("alice"), org)
+	h.kcp.orgs["o1"] = true
+	h.kcp.keepDeleting = true
+	deleted(t, h, org)
+
+	res, err := h.reconcileOrg("o1")
+	if err != nil || res.RequeueAfter == 0 {
+		t.Fatalf("got %+v %v, want a requeue while kcp deletes", res, err)
+	}
+	if !h.kcp.deleting["o1"] {
+		t.Fatal("the kcp workspace was not asked to go")
+	}
+	if err := h.get(&tenancyv1alpha1.Organization{}, "o1"); err != nil {
+		t.Fatalf("the organization went before its workspace: %v", err)
+	}
+
+	h.kcp.keepDeleting = false
+	delete(h.kcp.orgs, "o1")
+	if _, err := h.reconcileOrg("o1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.get(&tenancyv1alpha1.Organization{}, "o1"); !apierrors.IsNotFound(err) {
+		t.Fatalf("the organization is still there: %v", err)
+	}
+}
+
+// --- Workspaces ---
+
+// A Workspace gets its finalizer before its kcp workspace (the fake kcp
+// checks); its creator is made admin once; its bindings are its members and
+// the organization's admins, nobody else; it is Ready with its cluster.
+func TestWorkspaceProvisionsAndProjectsAccess(t *testing.T) {
+	gone := newUser("gone-soon")
+	gone.Finalizers = []string{tenancyv1alpha1.UserFinalizer}
+	h := newHarness(t,
+		newUser("alice"), newUser("bob"), newUser("carol"), newUser("dave"), gone,
+		&tenancyv1alpha1.User{ObjectMeta: metav1.ObjectMeta{Name: "pending"}},
+		newOrg("o1"),
+		newWorkspace("o1", "w1", func(ws *tenancyv1alpha1.Workspace) { ws.Spec.Creator = "alice" }),
+		newWorkspace("o1", "w2"),
+		newMember("o1", "", "bob", "admin"),    // an org admin: bound everywhere
+		newMember("o1", "", "carol", "member"), // an org member: not here
+		newMember("o1", "w1", "dave", "member"),
+		newMember("o1", "w2", "carol", "member"), // another workspace's
+		newMember("o1", "w1", "gone-soon", "member"),
+		newMember("o1", "w1", "pending", "member"), // not signed in yet
+		newMember("o1", "w1", "missing", "member"),
+	)
+	deleted(t, h, gone)
+	if _, err := h.reconcileWorkspace("w1"); err != nil {
+		t.Fatal(err)
+	}
+	var ws tenancyv1alpha1.Workspace
+	if err := h.get(&ws, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	if ws.Status.Phase != tenancyv1alpha1.WorkspacePhaseReady || ws.Status.ClusterName != "cluster-w1" {
+		t.Errorf("status: %+v", ws.Status)
+	}
+	if !apimeta.IsStatusConditionTrue(ws.Status.Conditions, tenancyv1alpha1.WorkspaceConditionCreatorAdmitted) {
+		t.Error("the creator was not admitted")
+	}
+	var m tenancyv1alpha1.Membership
+	if err := h.get(&m, tenancyv1alpha1.MembershipName("o1", "w1", "alice")); err != nil || m.Spec.Role != "admin" || !ownedByUID(&m, ws.UID) {
+		t.Errorf("the creator's membership: %v %+v", err, m)
+	}
+	if got := h.kcp.bound("o1", "w1"); fmt.Sprint(got) != fmt.Sprint([]string{"railgrid:alice", "railgrid:bob", "railgrid:dave"}) {
+		t.Errorf("bound: %v", got)
+	}
+
+	// The creator removed after that stays removed.
+	if err := h.client.Delete(context.Background(), &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.reconcileWorkspace("w1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.kcp.bound("o1", "w1"); fmt.Sprint(got) != fmt.Sprint([]string{"railgrid:bob", "railgrid:dave"}) {
+		t.Errorf("bound after the creator was removed: %v", got)
+	}
+	if err := h.get(&m, tenancyv1alpha1.MembershipName("o1", "w1", "alice")); !apierrors.IsNotFound(err) {
+		t.Errorf("the creator was admitted again: %v", err)
+	}
+}
+
+func TestAddonWorkspaceGetsItsAddon(t *testing.T) {
+	h := newHarness(t, newOrg("o1"), newWorkspace("o1", "addon-x", func(ws *tenancyv1alpha1.Workspace) {
+		ws.Spec.Type = tenancyv1alpha1.WorkspaceTypeAddon
+		ws.Spec.DisplayName = "Widgets"
+	}))
+	if _, err := h.reconcileWorkspace("addon-x"); err != nil {
+		t.Fatal(err)
+	}
+	if h.kcp.addons["o1/addon-x"] != "Widgets" {
+		t.Errorf("addons: %v", h.kcp.addons)
+	}
+}
+
+// A workspace the plan refuses is Failed, saying why, and not retried.
+func TestWorkspaceRefusedByThePlanFails(t *testing.T) {
+	h := newHarness(t, newOrg("o1"), newWorkspace("o1", "w1"))
+	h.kcp.childErr = fmt.Errorf("ensuring Workspace w1: admission webhook denied the request: metering: workspaces limit exceeded for account o1 (limit 3)")
+	if _, err := h.reconcileWorkspace("w1"); err != nil {
+		t.Fatalf("a refusal is not retried: %v", err)
+	}
+	var ws tenancyv1alpha1.Workspace
+	if err := h.get(&ws, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	if ws.Status.Phase != tenancyv1alpha1.WorkspacePhaseFailed || ws.Status.Message == "" {
+		t.Errorf("status: %+v", ws.Status)
+	}
+	// Any other error is retried, and the workspace stays Provisioning.
+	h2 := newHarness(t, newOrg("o1"), newWorkspace("o1", "w1"))
+	h2.kcp.childErr = fmt.Errorf("kcp is away")
+	if _, err := h2.reconcileWorkspace("w1"); err == nil {
+		t.Fatal("a failure was not retried")
+	}
+	if err := h2.get(&ws, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	if ws.Status.Phase != tenancyv1alpha1.WorkspacePhaseProvisioning {
+		t.Errorf("status: %+v", ws.Status)
+	}
+}
+
+// Deleting a Workspace removes its kcp workspace first; one whose
+// Organization is going is let go at once, the Organization's finalizer
+// taking the whole tree.
+func TestWorkspaceDeletion(t *testing.T) {
+	ws := newWorkspace("o1", "w1", ready("cluster-w1"))
+	ws.Finalizers = []string{tenancyv1alpha1.WorkspaceFinalizer}
+	h := newHarness(t, newOrg("o1"), ws)
+	h.kcp.workspaces["o1/w1"] = true
+	h.kcp.keepDeleting = true
+	deleted(t, h, ws)
+	res, err := h.reconcileWorkspace("w1")
+	if err != nil || res.RequeueAfter == 0 || !h.kcp.deleting["o1/w1"] {
+		t.Fatalf("got %+v %v, want the kcp workspace asked to go and a requeue", res, err)
+	}
+	h.kcp.keepDeleting = false
+	delete(h.kcp.workspaces, "o1/w1")
+	if _, err := h.reconcileWorkspace("w1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.get(&tenancyv1alpha1.Workspace{}, "w1"); !apierrors.IsNotFound(err) {
+		t.Fatalf("still there: %v", err)
+	}
+
+	// Its organization going.
+	ws = newWorkspace("o2", "w2", ready("cluster-w2"))
+	ws.Finalizers = []string{tenancyv1alpha1.WorkspaceFinalizer}
+	h = newHarness(t, ws)
+	h.kcp.workspaces["o2/w2"] = true
+	deleted(t, h, ws)
+	if _, err := h.reconcileWorkspace("w2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.get(&tenancyv1alpha1.Workspace{}, "w2"); !apierrors.IsNotFound(err) || h.kcp.deleting["o2/w2"] {
+		t.Fatalf("got %v, deleting=%v; want it let go without touching kcp", err, h.kcp.deleting)
+	}
+}
+
+// Who a Membership or a User change reaches.
+func TestWorkspaceWatchMappings(t *testing.T) {
+	h := newHarness(t, newOrg("o1"), newWorkspace("o1", "w1"), newWorkspace("o1", "w2"), newWorkspace("o2", "w3"),
+		newMember("o1", "", "bob", "admin"), newMember("o2", "w3", "bob", "member"))
+	w := &workspaceReconciler{Reconciler: h.r}
+	names := func(reqs []ctrl.Request) []string {
+		var out []string
+		for _, r := range reqs {
+			out = append(out, r.Name)
+		}
+		sort.Strings(out)
+		return out
+	}
+	if got := names(w.mapMembershipToWorkspaces(context.Background(), newMember("o1", "", "x", "member"))); fmt.Sprint(got) != "[w1 w2]" {
+		t.Errorf("an organization membership maps to %v", got)
+	}
+	if got := names(w.mapMembershipToWorkspaces(context.Background(), newMember("o2", "w3", "x", "member"))); fmt.Sprint(got) != "[w3]" {
+		t.Errorf("a workspace membership maps to %v", got)
+	}
+	if got := names(w.mapUserToWorkspaces(context.Background(), newUser("bob"))); fmt.Sprint(got) != "[w1 w2 w3]" {
+		t.Errorf("bob maps to %v", got)
+	}
+}
+
+// A workspace kcp has not made Ready yet is looked at again, not waited for.
+func TestWorkspaceNotReadyIsRequeued(t *testing.T) {
+	h := newHarness(t, newOrg("o1"), newWorkspace("o1", "w1"))
+	h.kcp.notReady = true
+	res, err := h.reconcileWorkspace("w1")
+	if err != nil || res.RequeueAfter == 0 {
+		t.Fatalf("got %+v %v, want a requeue", res, err)
+	}
+	var ws tenancyv1alpha1.Workspace
+	if err := h.get(&ws, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	if ws.Status.Phase != tenancyv1alpha1.WorkspacePhaseProvisioning || ws.Status.ClusterName != "" {
+		t.Errorf("status: %+v", ws.Status)
+	}
+	if h.kcp.hubBound["o1/w1"] {
+		t.Error("the hub binding was made in a workspace that is not Ready")
+	}
+}
+
+// A Ready workspace whose bindings fail to sync stays Ready with its
+// cluster: the failure is in its message, and retried.
+func TestReadyWorkspaceStaysReadyWhenASyncFails(t *testing.T) {
+	ws := newWorkspace("o1", "w1", ready("cluster-w1"))
+	ws.Finalizers = []string{tenancyv1alpha1.WorkspaceFinalizer}
+	h := newHarness(t, newOrg("o1"), ws, newUser("bob"), newMember("o1", "w1", "bob", "member"))
+	h.kcp.workspaces["o1/w1"] = true
+	h.kcp.syncErr = fmt.Errorf("kcp is away")
+	if _, err := h.reconcileWorkspace("w1"); err == nil {
+		t.Fatal("a failed sync was not retried")
+	}
+	var got tenancyv1alpha1.Workspace
+	if err := h.get(&got, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != tenancyv1alpha1.WorkspacePhaseReady || got.Status.ClusterName != "cluster-w1" || got.Status.Message != "kcp is away" {
+		t.Errorf("status: %+v", got.Status)
+	}
+	// The access controller fails the same way, and recovers.
+	if _, err := (&accessReconciler{Reconciler: h.r}).Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "w1"}}); err == nil {
+		t.Fatal("the access controller swallowed the failure")
+	}
+	h.kcp.syncErr = nil
+	if _, err := h.reconcileWorkspace("w1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.get(&got, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Message != "" || fmt.Sprint(h.kcp.bound("o1", "w1")) != "[railgrid:bob]" {
+		t.Errorf("after recovery: %+v, bound %v", got.Status, h.kcp.bound("o1", "w1"))
+	}
+}
+
+// The access controller binds in Ready workspaces only; a workspace still
+// being made is bound by its own reconciler before it is called Ready.
+func TestAccessFollowsMembershipsOfReadyWorkspaces(t *testing.T) {
+	ws := newWorkspace("o1", "w1", ready("cluster-w1"))
+	h := newHarness(t, newOrg("o1"), ws, newWorkspace("o1", "w2"), newUser("bob"),
+		newMember("o1", "w1", "bob", "member"), newMember("o1", "w2", "bob", "member"))
+	h.kcp.hubBound["o1/w1"] = true
+	access := &accessReconciler{Reconciler: h.r}
+	for _, name := range []string{"w1", "w2"} {
+		if _, err := access.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: name}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fmt.Sprint(h.kcp.bound("o1", "w1")) != "[railgrid:bob]" || h.kcp.bound("o1", "w2") != nil {
+		t.Errorf("bound: w1 %v, w2 %v", h.kcp.bound("o1", "w1"), h.kcp.bound("o1", "w2"))
+	}
+}
+
+// A failing revoke holds the User, with its Memberships, until it succeeds.
+func TestDeletedUserWaitsForItsRevocations(t *testing.T) {
+	user := newUser("bob")
+	user.Finalizers = []string{tenancyv1alpha1.UserFinalizer}
+	h := newHarness(t, user, newOrg("shared"), newWorkspace("shared", "s1", ready("c-s1")), newMember("shared", "s1", "bob", "member"))
+	deleted(t, h, user)
+	h.kcp.revokeErr = fmt.Errorf("kcp is away")
+	if _, err := h.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "bob"}}); err == nil {
+		t.Fatal("a failed revoke was not retried")
+	}
+	if got := h.memberships(); len(got) != 1 {
+		t.Errorf("memberships went before their bindings: %v", got)
+	}
+	if err := h.get(&tenancyv1alpha1.User{}, "bob"); err != nil {
+		t.Fatalf("the user went before its bindings: %v", err)
+	}
+	h.kcp.revokeErr = nil
+	h.reconcileUser("bob")
+	if err := h.get(&tenancyv1alpha1.User{}, "bob"); !apierrors.IsNotFound(err) {
+		t.Errorf("the user is still there: %v", err)
+	}
+}
+
+// A workspace being deleted takes its bindings with it: a deleted User's
+// cleanup does not reach into it.
+func TestDeletedUserSkipsWorkspacesBeingDeleted(t *testing.T) {
+	user := newUser("bob")
+	user.Finalizers = []string{tenancyv1alpha1.UserFinalizer}
+	going := newWorkspace("shared", "s1", ready("c-s1"))
+	going.Finalizers = []string{tenancyv1alpha1.WorkspaceFinalizer}
+	h := newHarness(t, user, newOrg("shared"), going, newMember("shared", "", "bob", "admin"))
+	deleted(t, h, going)
+	deleted(t, h, user)
+	h.kcp.revokeErr = fmt.Errorf("refused: the workspace is going")
+	h.reconcileUser("bob")
+	if err := h.get(&tenancyv1alpha1.User{}, "bob"); !apierrors.IsNotFound(err) {
+		t.Errorf("the user is held by a workspace being deleted: %v", err)
+	}
+}
+
+// An Organization whose kcp workspace is not Ready yet is looked at again.
+func TestOrganizationWorkspaceNotReadyIsRequeued(t *testing.T) {
+	h := newHarness(t, newUser("alice"), sharedOrg("o1", "alice"))
+	h.kcp.notReady = true
+	res, err := h.reconcileOrg("o1")
+	if err != nil || res.RequeueAfter == 0 {
+		t.Fatalf("got %+v %v, want a requeue", res, err)
+	}
+	var org tenancyv1alpha1.Organization
+	if err := h.get(&org, "o1"); err != nil {
+		t.Fatal(err)
+	}
+	if c := apimeta.FindStatusCondition(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionWorkspaceReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != reasonAwaitingWorkspace {
+		t.Errorf("WorkspaceReady: %+v", c)
+	}
+	// The creator's access is published before kcp is done.
+	if !apimeta.IsStatusConditionTrue(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionMembershipReady) {
+		t.Error("MembershipReady waits on kcp")
+	}
+}

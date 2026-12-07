@@ -587,6 +587,13 @@ func (s *FileStore) beginSourceMutation(ctx context.Context, scope Scope, paths 
 // mutation won while this one was being applied, so this snapshot cannot claim
 // either ownership or freshness.
 func (s *FileStore) completeSourceMutation(ctx context.Context, scope Scope, mutation *sourceMutation, deleted ...string) error {
+	return s.completeSourceMutationMarking(ctx, scope, mutation, nil, deleted)
+}
+
+// completeSourceMutationMarking is completeSourceMutation that also marks
+// written uncommitted in the same ledger write: a transaction whose bytes
+// are on disk is never one the commit and the sync do not see.
+func (s *FileStore) completeSourceMutationMarking(ctx context.Context, scope Scope, mutation *sourceMutation, written, deleted []string) error {
 	if mutation == nil {
 		return errors.New("source mutation reservation is required")
 	}
@@ -608,7 +615,7 @@ func (s *FileStore) completeSourceMutation(ctx context.Context, scope Scope, mut
 		record.LastSourceChange = &origin
 		recordSourcePathChanges(record, mutation.paths, origin)
 		recordSourceDeletions(record, mutation.paths, deleted, mutation.revision)
-		record.UncommittedPaths = normalizeLedgerPaths(append(record.UncommittedPaths, deleted...))
+		record.UncommittedPaths = normalizeLedgerPaths(append(append(record.UncommittedPaths, deleted...), written...))
 		if hasNoSourceConsumers(record) {
 			pruneSourceDeletions(record)
 		}

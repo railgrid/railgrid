@@ -31,7 +31,7 @@ func TestDeleteActionsCredentialIsExact(t *testing.T) {
 	secret := func(name string) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "v1", "kind": "Secret",
-			"metadata": map[string]any{"name": name, "namespace": namespace},
+			"metadata": map[string]any{"name": name, "namespace": namespace, "labels": map[string]any{kro.LabelManagedBy: kro.ManagedByValue}},
 		}}
 	}
 	runtimeClient := fake.NewSimpleDynamicClient(runtime.NewScheme(),

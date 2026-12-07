@@ -35,9 +35,9 @@ limitations under the License.
 // refused before anything is read or recorded.
 //
 // The listener then acts as the add-on, in the workspace the path names,
-// through its export's virtual workspace: a Webhook's delivery is routed
-// through its Triggers, a channel message becomes a Run of the Agent that
-// talks on the Channel.
+// through its export's virtual workspace: a Webhook's delivery is recorded
+// for the Webhook reconciler to fan out through its Triggers, a channel
+// message becomes a Run of the Agent that talks on the Channel.
 //
 // The hub's public route to an add-on (the GET-only, header-stripping proxy
 // of the ui resource the code add-on's GitHub sign-in uses) cannot carry a
@@ -133,8 +133,10 @@ func (h *handler) workspace(w http.ResponseWriter, r *http.Request, purpose stri
 	return ws.GetClient(), true
 }
 
-// webhook routes a delivery through the Webhook's Triggers and answers 202,
-// or 503 when a Run could not be created and a redelivery would help.
+// webhook records a delivery to the Webhook, pending, and answers 202 with
+// its id: the one write a POST makes. The Webhook reconciler fans it out
+// to Runs. A failed write is a 503, which the sender retries; a webhook
+// being deleted takes nothing.
 func (h *handler) webhook(w http.ResponseWriter, r *http.Request) {
 	c, ok := h.workspace(w, r, inboundtoken.Webhook)
 	if !ok {
@@ -144,6 +146,10 @@ func (h *handler) webhook(w http.ResponseWriter, r *http.Request) {
 	var wh agentsv1alpha1.Webhook
 	if err := c.Get(r.Context(), types.NamespacedName{Name: name}, &wh); err != nil {
 		answerGetError(w, err)
+		return
+	}
+	if !wh.DeletionTimestamp.IsZero() {
+		http.Error(w, "this webhook is being deleted", http.StatusGone)
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, webhooks.BodyLimit+1))
@@ -157,16 +163,15 @@ func (h *handler) webhook(w http.ResponseWriter, r *http.Request) {
 	if truncated {
 		body = body[:webhooks.BodyLimit]
 	}
-	router := &webhooks.Router{Client: c, Store: h.opts.Store, Cluster: cluster, Now: h.opts.Now}
-	triggers, err := router.Routed(r.Context(), &wh)
+	d, err := webhooks.Record(r.Context(), h.opts.Store, cluster, &wh, webhooks.Delivery{
+		Headers: r.Header, Body: body, Truncated: truncated, SenderID: r.Header.Get("X-GitHub-Delivery"),
+	}, h.now())
 	if err != nil {
-		http.Error(w, "reading the webhook's triggers", http.StatusServiceUnavailable)
+		klog.FromContext(r.Context()).Error(err, "recording a webhook delivery", "webhook", name, "cluster", cluster)
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	res := router.Deliver(r.Context(), &wh, triggers, webhooks.Delivery{
-		Headers: r.Header, Body: body, Truncated: truncated, SenderID: r.Header.Get("X-GitHub-Delivery"),
-	})
-	writeJSON(w, webhooks.StatusCode(res), res)
+	writeJSON(w, http.StatusAccepted, webhooks.ResultOf(d))
 }
 
 // channel turns a verified message into a Run of the Agent that talks on the
@@ -233,17 +238,10 @@ func (h *handler) channel(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	if message.ID != "" {
-		first, err := h.opts.Store.FirstInbound(r.Context(), cluster, name, message.ID)
-		if err != nil {
-			http.Error(w, "unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		if !first {
-			w.WriteHeader(http.StatusOK) // a redelivery
-			return
-		}
-	}
+	// A redelivery is not filtered here: the Run's name is derived from the
+	// message id (chat.Receive), so a message the service sends again names
+	// the Run the first one created, and one whose Run could not be created
+	// (answered 503) is tried again rather than dropped.
 	reply, err := h.chat().Receive(r.Context(), c, cluster, &ch, message)
 	if err != nil {
 		logger.Error(err, "a channel message has no Run")
@@ -268,7 +266,7 @@ func (h *handler) chat() *chat.Receiver {
 	if h.opts.Chat != nil {
 		return h.opts.Chat
 	}
-	return &chat.Receiver{Store: h.opts.Store, Now: h.opts.Now}
+	return &chat.Receiver{Store: h.opts.Store}
 }
 
 // oauthCallback completes a Channel's OAuth sign-in: the signed state is the

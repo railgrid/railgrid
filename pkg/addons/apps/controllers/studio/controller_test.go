@@ -141,12 +141,70 @@ func TestReconcileProvisionsTheSharedServices(t *testing.T) {
 	}
 }
 
-// A service turned off has no Instance.
-func TestReconcileDisablesAService(t *testing.T) {
-	search := &unstructured.Unstructured{Object: map[string]any{
+// studioInstance is a service's Instance as the Studio created it.
+func studioInstance(name, template, size string) *unstructured.Unstructured {
+	controller := true
+	inst := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "infrastructure.railgrid.ai/v1alpha1", "kind": "Instance",
+		"metadata": map[string]any{"name": name, "labels": map[string]any{StudioLabel: appsv1alpha1.StudioName}},
+		"spec":     map[string]any{"template": template, "values": map[string]any{"name": name, "size": size, "computed": "kept"}},
+	}}
+	inst.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: appsv1alpha1.SchemeGroupVersion.String(), Kind: "Studio", Name: appsv1alpha1.StudioName, UID: "studio-uid", Controller: &controller}})
+	return inst
+}
+
+// A size changed in the spec, or a hand edit, is converged on the Instance
+// the Studio owns; what infrastructure computed is kept.
+func TestReconcileConvergesAServiceInstance(t *testing.T) {
+	w := newWorkspace(newStudio(appsv1alpha1.StudioSpec{Search: appsv1alpha1.StudioService{Size: "large"}}),
+		studioInstance(appsv1alpha1.SearchInstanceName, "searxng", "small"))
+	w.reconcile(t)
+	inst, err := w.instance(t, appsv1alpha1.SearchInstanceName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, _, _ := unstructured.NestedMap(inst.Object, "spec", "values")
+	if values["size"] != "large" || values["computed"] != "kept" {
+		t.Errorf("values %v", values)
+	}
+}
+
+// An Instance of a service's name that is not the Studio's is reported,
+// never adopted, changed or deleted.
+func TestReconcileLeavesAForeignInstanceAlone(t *testing.T) {
+	foreign := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "infrastructure.railgrid.ai/v1alpha1", "kind": "Instance",
 		"metadata": map[string]any{"name": appsv1alpha1.SearchInstanceName},
+		"spec":     map[string]any{"template": "mine", "values": map[string]any{"size": "tiny"}},
 	}}
+	w := newWorkspace(newStudio(appsv1alpha1.StudioSpec{}), foreign)
+	w.reconcile(t)
+	inst, err := w.instance(t, appsv1alpha1.SearchInstanceName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if template, _, _ := unstructured.NestedString(inst.Object, "spec", "template"); template != "mine" || len(inst.GetOwnerReferences()) != 0 {
+		t.Errorf("the foreign Instance was taken over: %v", inst.Object)
+	}
+	if st := w.studio(t); st.Status.Search == nil || st.Status.Search.Phase != appsv1alpha1.StudioServicePending {
+		t.Errorf("search status %+v", st.Status.Search)
+	}
+
+	// Disabling the service or deleting the Studio leaves it too.
+	st := w.studio(t)
+	st.Spec.Search.Disabled = true
+	if err := w.client.Update(t.Context(), st); err != nil {
+		t.Fatal(err)
+	}
+	w.reconcile(t)
+	if _, err := w.instance(t, appsv1alpha1.SearchInstanceName); err != nil {
+		t.Errorf("a disabled service deleted an Instance that is not the Studio's: %v", err)
+	}
+}
+
+// A service turned off has no Instance.
+func TestReconcileDisablesAService(t *testing.T) {
+	search := studioInstance(appsv1alpha1.SearchInstanceName, "searxng", "small")
 	w := newWorkspace(newStudio(appsv1alpha1.StudioSpec{Search: appsv1alpha1.StudioService{Disabled: true}}), search)
 	w.reconcile(t)
 	if _, err := w.instance(t, appsv1alpha1.SearchInstanceName); !apierrors.IsNotFound(err) {
@@ -181,10 +239,7 @@ func TestFinalize(t *testing.T) {
 	st := newStudio(appsv1alpha1.StudioSpec{})
 	now := metav1.Now()
 	st.DeletionTimestamp = &now
-	search := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "infrastructure.railgrid.ai/v1alpha1", "kind": "Instance",
-		"metadata": map[string]any{"name": appsv1alpha1.SearchInstanceName},
-	}}
+	search := studioInstance(appsv1alpha1.SearchInstanceName, "searxng", "small")
 	w := newWorkspace(st, search)
 	w.reconcile(t)
 	if _, err := w.instance(t, appsv1alpha1.SearchInstanceName); !apierrors.IsNotFound(err) {

@@ -449,7 +449,7 @@ spec:
   # runtimeNamespace) are published by the synthesized dev overlay, so in
   # production mode these verbs answer 409 instance-not-ready — the data plane
   # is a development-mode surface.
-  dataPlane:
+  verbs:
     runtimeNamespacePath: status.runtimeNamespace
     tokenSecretPath: status.controlSecretRef
     endpoints:

@@ -127,17 +127,25 @@ In every team workspace the hub then:
 
 ### When it is applied
 
-The hub does not watch the workspaces: no binding is common to them all. A
-seed is applied
+Every team workspace binds the hub's own export, `hub.railgrid.ai`, which
+serves no kind; its claims let the hub watch the workspace's APIBindings and
+Token ServiceAccounts. The hub reconciles each workspace on its own
+(`pkg/hub/controllers/addonroles`), and applies the seeds on the way:
 
-- to a new workspace when it is created;
-- to every workspace when a seed is created or changed;
-- to a workspace when it binds or unbinds an add-on;
-- to every workspace when a hub starts leading and when a core add-on's
-  export changes, which is when the hub syncs every workspace's roles anyway.
+- to a new workspace as soon as kcp has bound it;
+- to every workspace when a seed is created, changed or deleted;
+- to a workspace whenever one of its APIBindings changes (it binds or
+  unbinds an add-on, kcp binds a seed's binding, an export changes);
+- to every workspace when a hub starts leading.
 
 So an object a member deleted, or changed where `tenantAccess` lets them,
-comes back on the next of those occasions, not at once.
+comes back on the next of those occasions, not at once. One workspace that
+fails is retried on its own and holds no other up.
+
+The seed controller records the resources of the seed's objects in
+`status.resources` and its generation in `status.observedGeneration`; a
+workspace applies a seed only once the two match the spec, so every object
+the hub creates is of a resource it will look through again.
 
 ### What the hub refuses
 
@@ -156,19 +164,36 @@ kcp serves nothing for a claim whose group, resource, verbs and identity hash
 differ from what the export declares, and a claim the export declares and the
 seed omits stays unaccepted.
 
-### What is never removed
+### What is removed
 
-Changing or deleting a seed removes nothing from the workspaces it reached:
-deleting an APIBinding deletes the workspace's objects of that API, which is
-an operator's decision, taken per workspace. A `SystemWorkspace` cannot be
-deleted through the management API while a seed references its path, because
-deleting the workspace deletes its exports.
+What a seed creates carries the label `management.railgrid.ai/workspace-seed:
+<seed>`, and follows the seed:
+
+- a binding or an object taken out of the spec is removed from every
+  workspace on its next reconcile;
+- deleting the seed removes its objects, then its bindings, from every
+  workspace; the seed carries the finalizer
+  `management.railgrid.ai/workspace-seed-cleanup` until that is done.
+
+Deleting an APIBinding deletes the workspace's objects of that API with it.
+A seed whose spec is not valid is neither applied nor pruned: a mistake in a
+spec deletes nothing. A `SystemWorkspace` cannot be deleted through the
+management API while a seed references its path, because deleting the
+workspace deletes its exports.
 
 ## Known limits
 
-- Creating a workspace, or binding an add-on in one, waits up to five seconds
-  for a binding a seed has just created there. One that takes longer is
-  finished by the leading hub's next sync of every workspace.
+- A workspace is only watched while it holds its `hub.railgrid.ai` binding.
+  Its WorkspaceType gives it one (bootstrap keeps `spec.defaultAPIBindings`
+  on existing types too), and the hub's reconcilers of workspaces and
+  add-on Requests give one to a workspace made before that
+  (`EnsureHubBinding`). A seed's deletion waits until every team workspace is
+  watched.
+- Two seeds may not declare one binding or object: the management API
+  refuses the second, and if one gets in anyway the older seed applies and
+  the newer reports `Accepted=False`, reason `Conflict`.
+- A seed is read again just before it is applied; one deleted in the moment
+  between that read and the apply can leave an object behind.
 - The status of a seed does not say how far the fleet has been seeded. The
   hub logs each workspace it could not finish.
 - A service's kubeconfig is not rotated.

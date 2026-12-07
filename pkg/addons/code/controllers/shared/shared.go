@@ -44,6 +44,17 @@ func ClusterClient(ctx context.Context, mgr mcmanager.Manager, clusterName multi
 	return cl.GetClient(), nil
 }
 
+// ClusterAPIReader resolves an uncached reader for the tenant workspace
+// clusterName: for the one read a destructive decision rests on, where a
+// lagging cache must not be taken for the truth.
+func ClusterAPIReader(ctx context.Context, mgr mcmanager.Manager, clusterName multicluster.ClusterName) (client.Reader, error) {
+	cl, err := mgr.GetCluster(ctx, clusterName)
+	if err != nil {
+		return nil, fmt.Errorf("getting cluster %s: %w", clusterName, err)
+	}
+	return cl.GetAPIReader(), nil
+}
+
 // SetCondition upserts a condition keyed by type. It delegates to apimachinery's
 // meta.SetStatusCondition, which manages LastTransitionTime (set to now when the
 // status changes, preserved otherwise) — a required field the API server does
@@ -79,49 +90,98 @@ func RateLimitWait(err error, now time.Time) (time.Duration, string, bool) {
 }
 
 // ResolveConnection fetches the Connection named ref in the same (cluster-scoped)
-// workspace. Returns a not-found-friendly error the caller can requeue on.
+// workspace. A missing Connection is an error IsGone reports.
 func ResolveConnection(ctx context.Context, c client.Client, ref string) (*codev1alpha1.Connection, error) {
 	var conn codev1alpha1.Connection
 	if err := c.Get(ctx, types.NamespacedName{Name: ref}, &conn); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, fmt.Errorf("connection %q not found", ref)
+			return nil, fmt.Errorf("connection %q not found: %w", ref, err)
 		}
 		return nil, fmt.Errorf("get connection %q: %w", ref, err)
 	}
 	return &conn, nil
 }
 
-// ResolveRepository fetches the Repository named ref in the same workspace.
+// ResolveRepository fetches the Repository named ref in the same workspace. A
+// missing Repository is an error IsGone reports.
 func ResolveRepository(ctx context.Context, c client.Client, ref string) (*codev1alpha1.Repository, error) {
 	var repo codev1alpha1.Repository
 	if err := c.Get(ctx, types.NamespacedName{Name: ref}, &repo); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, fmt.Errorf("repository %q not found", ref)
+			return nil, fmt.Errorf("repository %q not found: %w", ref, err)
 		}
 		return nil, fmt.Errorf("get repository %q: %w", ref, err)
 	}
 	return &repo, nil
 }
 
+// IsGone reports whether err says a dependency a finalizer needs is gone for
+// good: the Repository, the Connection or the credential Secret is not there.
+// Only then may a finalizer release without its host-side cleanup; anything
+// else (a transient read, a refresh, an unregistered backend) is retried.
+func IsGone(err error) bool {
+	return apierrors.IsNotFound(err) || errors.Is(err, tenant.ErrCredentialsMissing)
+}
+
+// Target is a Repository with everything a host call on it needs.
+type Target struct {
+	Backend    backend.GitBackend
+	Connection *codev1alpha1.Connection
+	Repository *codev1alpha1.Repository
+	Credential backend.Credential
+}
+
+// ResolveTarget loads the Repository named repoRef, its Connection, backend
+// and credential. Check the error with IsGone.
+func ResolveTarget(ctx context.Context, c client.Client, backends *backend.Registry, repoRef string) (Target, error) {
+	repo, err := ResolveRepository(ctx, c, repoRef)
+	if err != nil {
+		return Target{}, err
+	}
+	conn, err := ResolveConnection(ctx, c, repo.Spec.ConnectionRef)
+	if err != nil {
+		return Target{Repository: repo}, err
+	}
+	b, ok := backends.Get(string(conn.Spec.Provider))
+	if !ok {
+		return Target{Repository: repo, Connection: conn}, fmt.Errorf("no backend registered for provider %q (connection %q)", conn.Spec.Provider, conn.Name)
+	}
+	cred, err := ResolveCredential(ctx, c, conn)
+	if err != nil {
+		return Target{Backend: b, Repository: repo, Connection: conn}, fmt.Errorf("credential for connection %q unavailable: %w", conn.Name, err)
+	}
+	return Target{Backend: b, Connection: conn, Repository: repo, Credential: cred}, nil
+}
+
+// ReleaseWithoutCleanup is the condition reason a finalizer leaves when it
+// lets an object go without its host-side cleanup, because what the cleanup
+// needs is gone.
+const ReleaseWithoutCleanup = "CleanupSkipped"
+
 // Credentials resolves Connection credentials for every controller. main
-// installs the OAuth refresher when "Connect with GitHub" is configured.
+// installs the OAuth refresher when "Connect with GitHub" is configured; only
+// the Connection controller uses it.
 var Credentials tenant.CredentialResolver
 
-// ResolveCredential reads the Connection's referenced Secret via the typed
-// tenant-scoped client and returns the backend credential, renewing an
-// expiring OAuth token in place. The secrets read and write are authorized by
-// the provider's APIExport secrets permission claim.
-func ResolveCredential(ctx context.Context, c client.Client, conn *codev1alpha1.Connection) (backend.Credential, error) {
+// CredentialStore is the Connection's credential Secret as a tenant.SecretStore.
+func CredentialStore(c client.Client, conn *codev1alpha1.Connection) tenant.SecretStore {
 	ns := conn.Spec.SecretRef.Namespace
 	if ns == "" {
 		ns = tenant.DefaultCredentialsNamespace()
 	}
-	store := &secretStore{c: c, key: types.NamespacedName{Namespace: ns, Name: conn.Spec.SecretRef.Name}}
-	data, _, err := store.Load(ctx)
+	return &secretStore{c: c, key: types.NamespacedName{Namespace: ns, Name: conn.Spec.SecretRef.Name}}
+}
+
+// ResolveCredential reads the Connection's referenced Secret via the typed
+// tenant-scoped client and returns the backend credential. It only reads: the
+// Connection controller renews an expiring OAuth token ahead of its expiry.
+// The secrets read is authorized by the add-on's secrets permission claim.
+func ResolveCredential(ctx context.Context, c client.Client, conn *codev1alpha1.Connection) (backend.Credential, error) {
+	data, _, err := CredentialStore(c, conn).Load(ctx)
 	if err != nil {
 		return backend.Credential{}, err
 	}
-	return Credentials.ResolveStored(ctx, conn, tenant.CredentialSecretID(conn, ns), data, store)
+	return Credentials.Resolve(ctx, conn, data)
 }
 
 // secretStore adapts a typed client to tenant.SecretStore. Save rewrites the

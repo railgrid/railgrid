@@ -150,7 +150,10 @@ func Run(ctx context.Context, opts *Options) error {
 // none of them, so a cache would be a list and a watch of every
 // ServiceAccount, Role, RoleBinding and volume claim it can see, kept for the
 // sake of a few reads by name. Without one the operator needs get on them and
-// no list or watch.
+// no list or watch. One that is deleted or changed by hand is brought back by
+// the next pass of its owner, and each controller that applies them makes a
+// pass at least every few minutes for that (the Platform's resync, the
+// PlatformAddon's recheck of kcp).
 func UncachedKinds() []client.Object {
 	return []client.Object{
 		&corev1.ServiceAccount{},

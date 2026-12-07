@@ -86,12 +86,14 @@ type fakeWorkspaces struct {
 	adminKubeconfig []byte
 }
 
-func (f *fakeWorkspaces) WorkspaceReady(_ context.Context, adminKubeconfig []byte, workspace string) (bool, string, error) {
+func (f *fakeWorkspaces) Unpublish(context.Context, []byte, string) error { return nil }
+
+func (f *fakeWorkspaces) Workspace(_ context.Context, adminKubeconfig []byte, workspace string) (addon.WorkspaceState, string, error) {
 	f.workspace, f.adminKubeconfig = workspace, adminKubeconfig
 	if !f.ready {
-		return false, "kcp has no workspace " + workspace + " yet", nil
+		return addon.WorkspaceNotReady, "kcp has no workspace " + workspace + " yet", nil
 	}
-	return true, "", nil
+	return addon.WorkspaceReady, "", nil
 }
 
 func newCluster(t *testing.T, objs ...client.Object) *cluster {
@@ -132,7 +134,7 @@ func newCluster(t *testing.T, objs ...client.Object) *cluster {
 			Database: database.New(deps),
 			Hub:      hub.New(deps),
 		}),
-		addon: addon.NewReconciler(c, c, scheme).WithWorkspaceChecker(workspaces),
+		addon: addon.NewReconciler(c, c, scheme).WithWorkspaces(workspaces),
 		kcp:   workspaces,
 	}
 }

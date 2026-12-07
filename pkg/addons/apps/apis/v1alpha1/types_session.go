@@ -18,7 +18,14 @@ package v1alpha1
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 )
+
+// SessionFinalizer guards what a Session's conversation keeps outside kcp:
+// its engine session, turns, transcript and attachments. The Session
+// reconciler purges them before it lets the Session go
+// (controllers/session).
+const SessionFinalizer = "apps.ai.railgrid.ai/conversation"
 
 // Session is one conversation with a project's assistant, as the control
 // plane sees it. The assistant's store holds the conversation; the Session is
@@ -57,9 +64,23 @@ type SessionSpec struct {
 	// ActorID is the person the conversation belongs to. Nobody else sees it.
 	// +optional
 	ActorID string `json:"actorID,omitempty"`
+
+	// Title is the title the conversation is created with. The
+	// conversation's current one is status.title.
+	// +optional
+	// +kubebuilder:validation:MaxLength=512
+	Title string `json:"title,omitempty"`
+
+	// Settings are the settings the conversation is created with (its
+	// approval mode, say), opaque to the control plane.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Settings *runtime.RawExtension `json:"settings,omitempty"`
 }
 
-// SessionStatus mirrors the conversation's state in the store.
+// SessionStatus mirrors the conversation's state in the store. The Session
+// reconciler is its only writer; phase is set once the conversation exists
+// in the store.
 type SessionStatus struct {
 	// Title is the conversation's title.
 	// +optional
@@ -76,6 +97,13 @@ type SessionStatus struct {
 	// ActiveTurnStatus is the state of the turn in flight.
 	// +optional
 	ActiveTurnStatus string `json:"activeTurnStatus,omitempty"`
+
+	// ObservedEventSeq is the last event of the conversation's journal the
+	// mirror counted turns up to, so a turn is counted once however often it
+	// is observed.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	ObservedEventSeq int64 `json:"observedEventSeq,omitempty"`
 
 	// UpdatedAt is the last store update the mirror observed.
 	// +optional

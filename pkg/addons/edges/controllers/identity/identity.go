@@ -20,9 +20,11 @@ limitations under the License.
 // It is four objects, all named after the edge and its UID: the
 // ServiceAccount, a ClusterRole with Rules, the binding between them, and the
 // Secret kcp puts the ServiceAccount's token in. The reconciler here creates
-// them, owned by the edge, so they are garbage collected with it, which
-// revokes the token. The agent endpoint (agents) only
-// reads the token, to hand it to an agent that joins.
+// them, owned by the edge, watches them and repairs them. When the edge is
+// deleted, its finalizer revokes the token (the Secret is deleted at once)
+// and kcp's garbage collector removes the rest after the edge is gone. The
+// agent endpoint (agents) only reads the token, to hand it to an agent that
+// joins.
 //
 // The add-on writes them as itself, through its export, so the export claims
 // serviceaccounts, clusterroles, clusterrolebindings and secrets, each limited
@@ -44,6 +46,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -131,58 +134,153 @@ func Rules(gvr schema.GroupVersionResource, edgeName string) []rbacv1.PolicyRule
 	}
 }
 
+// Outcome is what Ensure found besides errors.
+type Outcome struct {
+	// Requeue is set when an object was just created, or could not be read
+	// back yet: the cache is behind, and the next pass compares it.
+	Requeue bool
+	// Drift is what differs from what it should be and is reported rather
+	// than repaired: the add-on claims no update on ServiceAccounts or
+	// bindings, so a disowned object or a binding whose roleRef or subjects
+	// were changed is left for a person, and named here.
+	Drift []string
+}
+
 // Ensure brings the identity of one edge to what it should be: the four
-// objects exist, owned by the edge, and the role carries Rules. It does not
-// wait for the token; kcp issues it into the Secret on its own. Idempotent.
+// objects exist, labelled for the add-on's claims and owned by this
+// incarnation of the edge. It does not wait for the token; kcp issues it into
+// the Secret on its own. Idempotent.
 //
-// Nothing deletes the identity: the edge owns it, and it goes when the edge
-// does.
+// What exists is compared, never taken on trust. What the add-on may write it
+// repairs: a role whose rules drifted is updated (a rule the add-on stops
+// granting has to actually go), and a token Secret of another type or for
+// another ServiceAccount is deleted, to be created again on the next pass.
+// Everything else that differs (an owner reference removed, a binding
+// pointing elsewhere or at other subjects) is reported in Outcome.Drift.
+// An object without OwnerLabel is outside the claim and cannot be read at
+// all: its Create answers AlreadyExists, which is a quiet requeue, the same
+// as a cache that has not caught up.
 //
-// reader has to read the workspace directly, not through a cache: the claims
-// on these types grant no list or watch.
-func Ensure(ctx context.Context, reader client.Reader, writer client.Writer, gvr schema.GroupVersionResource, kind, edgeName string, uid types.UID) error {
+// The identity goes with the edge: the reconciler revokes the token when the
+// edge is deleted (Revoke), and kcp's garbage collector takes the rest.
+func Ensure(ctx context.Context, c client.Client, gvr schema.GroupVersionResource, kind, edgeName string, uid types.UID) (Outcome, error) {
 	name := Name(gvr, edgeName, uid)
+	owner := OwnerReference(gvr, kind, edgeName, uid)
 	meta := func(namespace string) metav1.ObjectMeta {
-		return metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: Labels(), OwnerReferences: []metav1.OwnerReference{{
-			APIVersion: gvr.GroupVersion().String(), Kind: kind, Name: edgeName, UID: uid,
-		}}}
-	}
-	create := func(object client.Object) error {
-		if err := writer.Create(ctx, object); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("%T %s: %w", object, name, err)
-		}
-		return nil
+		return metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: Labels(), OwnerReferences: []metav1.OwnerReference{owner}}
 	}
 
 	rules := Rules(gvr, edgeName)
-	role := &rbacv1.ClusterRole{ObjectMeta: meta(""), Rules: rules}
-	if err := writer.Create(ctx, role); apierrors.IsAlreadyExists(err) {
-		// Updated, not left as created: a rule the add-on stops granting has
-		// to actually go.
-		if err := reader.Get(ctx, client.ObjectKey{Name: name}, role); err != nil {
-			return fmt.Errorf("ClusterRole %s: %w", name, err)
-		}
-		if !equality.Semantic.DeepEqual(role.Rules, rules) {
-			role.Rules = rules
-			if err := writer.Update(ctx, role); err != nil {
-				return fmt.Errorf("ClusterRole %s: %w", name, err)
+	role, gotRole := &rbacv1.ClusterRole{ObjectMeta: meta(""), Rules: rules}, &rbacv1.ClusterRole{}
+	account, gotAccount := &corev1.ServiceAccount{ObjectMeta: meta(Namespace)}, &corev1.ServiceAccount{}
+	binding := &rbacv1.ClusterRoleBinding{
+		ObjectMeta: meta(""),
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: name},
+		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: name, Namespace: Namespace}},
+	}
+	gotBinding := &rbacv1.ClusterRoleBinding{}
+	secret, gotSecret := &corev1.Secret{ObjectMeta: meta(Namespace), Type: corev1.SecretTypeServiceAccountToken}, &corev1.Secret{}
+	secret.Annotations = map[string]string{corev1.ServiceAccountNameKey: name}
+
+	var out Outcome
+	errs := []error{
+		out.ensure(ctx, c, role, gotRole, uid, func() (fix, replace bool, drift string) {
+			if equality.Semantic.DeepEqual(gotRole.Rules, rules) {
+				return false, false, ""
 			}
+			gotRole.Rules = rules
+			return true, false, ""
+		}),
+		out.ensure(ctx, c, account, gotAccount, uid, nil),
+		out.ensure(ctx, c, binding, gotBinding, uid, func() (bool, bool, string) {
+			if gotBinding.RoleRef != binding.RoleRef || !equality.Semantic.DeepEqual(gotBinding.Subjects, binding.Subjects) {
+				return false, false, fmt.Sprintf("ClusterRoleBinding %s binds %v to %s %s, not the edge's ServiceAccount to its role", name, gotBinding.Subjects, gotBinding.RoleRef.Kind, gotBinding.RoleRef.Name)
+			}
+			return false, false, ""
+		}),
+		out.ensure(ctx, c, secret, gotSecret, uid, func() (bool, bool, string) {
+			replace := gotSecret.Type != secret.Type || gotSecret.Annotations[corev1.ServiceAccountNameKey] != name
+			return false, replace, ""
+		}),
+	}
+	return out, errors.Join(errs...)
+}
+
+// ensure creates want, or compares it with what is there (read into got).
+// check handles what is particular to the kind: it reports whether it fixed
+// got (which is then updated), whether got differs in a field that cannot be
+// changed (it is then deleted, and the next pass creates it again), or the
+// drift to report. Every object must be owned by the edge (uid).
+func (o *Outcome) ensure(ctx context.Context, c client.Client, want, got client.Object, uid types.UID, check func() (fix, replace bool, drift string)) error {
+	kind := fmt.Sprintf("%T %s", want, want.GetName())
+	err := c.Get(ctx, client.ObjectKeyFromObject(want), got)
+	if apierrors.IsNotFound(err) {
+		err = c.Create(ctx, want)
+		if apierrors.IsAlreadyExists(err) || err == nil {
+			// Created now, or created before and not in the cache yet: the
+			// next pass reads it back and compares it.
+			o.Requeue = true
+			return nil
 		}
-	} else if err != nil {
-		return fmt.Errorf("ClusterRole %s: %w", name, err)
+		return fmt.Errorf("creating %s: %w", kind, err)
+	}
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", kind, err)
 	}
 
-	secret := &corev1.Secret{ObjectMeta: meta(Namespace), Type: corev1.SecretTypeServiceAccountToken}
-	secret.Annotations = map[string]string{corev1.ServiceAccountNameKey: name}
-	return errors.Join(
-		create(&corev1.ServiceAccount{ObjectMeta: meta(Namespace)}),
-		create(&rbacv1.ClusterRoleBinding{
-			ObjectMeta: meta(""),
-			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: name},
-			Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: name, Namespace: Namespace}},
-		}),
-		create(secret),
-	)
+	owned := false
+	for _, ref := range got.GetOwnerReferences() {
+		owned = owned || ref.UID == uid
+	}
+	if !owned {
+		o.Drift = append(o.Drift, kind+" is not owned by the edge, so it would not go with it")
+	}
+	if check == nil {
+		return nil
+	}
+	fix, replace, drift := check()
+	if drift != "" {
+		o.Drift = append(o.Drift, drift)
+	}
+	switch {
+	case replace:
+		gotUID := got.GetUID()
+		if err := c.Delete(ctx, got, client.Preconditions{UID: &gotUID}); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("deleting %s, which cannot be repaired in place: %w", kind, err)
+		}
+		o.Requeue = true
+	case fix:
+		if err := c.Update(ctx, got); err != nil {
+			return fmt.Errorf("repairing %s: %w", kind, err)
+		}
+	}
+	return nil
+}
+
+// OwnerReference makes this incarnation of the edge the controller of its
+// identity. No blockOwnerDeletion: nothing about the identity should hold
+// the edge's deletion up.
+func OwnerReference(gvr schema.GroupVersionResource, kind, edgeName string, uid types.UID) metav1.OwnerReference {
+	return metav1.OwnerReference{
+		APIVersion: gvr.GroupVersion().String(),
+		Kind:       kind,
+		Name:       edgeName,
+		UID:        uid,
+		Controller: ptr.To(true),
+	}
+}
+
+// Revoke deletes the token Secret of one edge's identity, which revokes the
+// token at once: kcp accepts a ServiceAccount token from a Secret only while
+// that Secret exists. The rest of the identity is left to kcp's garbage
+// collector, which removes it once the edge is gone. Nothing to revoke is not
+// an error.
+func Revoke(ctx context.Context, c client.Client, gvr schema.GroupVersionResource, edgeName string, uid types.UID) error {
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: Name(gvr, edgeName, uid)}}
+	if err := c.Delete(ctx, secret); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("revoking the token of %s %s: %w", gvr.Resource, edgeName, err)
+	}
+	return nil
 }
 
 // Token reads the token of one edge's identity. It is ErrNotReady until the

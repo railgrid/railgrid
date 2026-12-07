@@ -185,17 +185,29 @@ func (b *Bootstrapper) EnsureSystemWorkspaceToken(ctx context.Context, name stri
 }
 
 // WriteSystemWorkspaceKubeconfig stores the kubeconfig of the platform
-// service name in system:management and says where. Idempotent.
-func (b *Bootstrapper) WriteSystemWorkspaceKubeconfig(ctx context.Context, name string, kubeconfig []byte) (*managementv1alpha1.SecretKeyReference, error) {
+// service sw in system:management and says where. The Secret is owned by sw,
+// which lives in the same workspace: it goes with it, and the SystemWorkspace
+// controller, which watches what it owns, writes it again when it is edited
+// or deleted. Idempotent.
+func (b *Bootstrapper) WriteSystemWorkspaceKubeconfig(ctx context.Context, sw *managementv1alpha1.SystemWorkspace, kubeconfig []byte) (*managementv1alpha1.SecretKeyReference, error) {
 	client, err := kubernetes.NewForConfig(b.ManagementConfig())
 	if err != nil {
 		return nil, fmt.Errorf("creating management client: %w", err)
 	}
+	return writeSystemWorkspaceKubeconfig(ctx, client, sw, kubeconfig)
+}
+
+func writeSystemWorkspaceKubeconfig(ctx context.Context, client kubernetes.Interface, sw *managementv1alpha1.SystemWorkspace, kubeconfig []byte) (*managementv1alpha1.SecretKeyReference, error) {
+	if sw == nil || sw.UID == "" {
+		return nil, fmt.Errorf("writing a kubeconfig: the SystemWorkspace is required, as stored")
+	}
 	secrets := client.CoreV1().Secrets(systemWorkspaceNamespace)
+	owner := systemWorkspaceOwner(sw)
 	want := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:   SystemWorkspaceKubeconfigSecret(name),
-			Labels: map[string]string{managementv1alpha1.SystemWorkspaceAnnotation: name},
+			Name:            SystemWorkspaceKubeconfigSecret(sw.Name),
+			Labels:          map[string]string{managementv1alpha1.SystemWorkspaceAnnotation: sw.Name},
+			OwnerReferences: []metav1.OwnerReference{owner},
 		},
 		Data: map[string][]byte{SystemWorkspaceKubeconfigKey: kubeconfig},
 	}
@@ -208,12 +220,36 @@ func (b *Bootstrapper) WriteSystemWorkspaceKubeconfig(ctx context.Context, name 
 	if err != nil {
 		return nil, err
 	}
-	if string(existing.Data[SystemWorkspaceKubeconfigKey]) == string(kubeconfig) {
+	owned := ownedBy(existing, sw.UID)
+	if owned && string(existing.Data[SystemWorkspaceKubeconfigKey]) == string(kubeconfig) {
 		return ref, nil
+	}
+	if !owned {
+		// One a SystemWorkspace of the name before this one left behind, or
+		// one written before the Secret was owned, is this one's now. A
+		// Secret of the name the hub did not write for a SystemWorkspace of
+		// the name is somebody else's.
+		if existing.Labels[managementv1alpha1.SystemWorkspaceAnnotation] != sw.Name {
+			return nil, fmt.Errorf("a Secret %s/%s exists that the hub did not write for this SystemWorkspace; it is left alone", systemWorkspaceNamespace, want.Name)
+		}
+		existing.OwnerReferences = []metav1.OwnerReference{owner}
 	}
 	existing.Data = want.Data
 	_, err = secrets.Update(ctx, existing, metav1.UpdateOptions{})
 	return ref, err
+}
+
+// systemWorkspaceOwner is the controller reference sw's kubeconfig Secret
+// carries.
+func systemWorkspaceOwner(sw *managementv1alpha1.SystemWorkspace) metav1.OwnerReference {
+	controller := true
+	return metav1.OwnerReference{
+		APIVersion: managementv1alpha1.SchemeGroupVersion.String(),
+		Kind:       "SystemWorkspace",
+		Name:       sw.Name,
+		UID:        sw.UID,
+		Controller: &controller,
+	}
 }
 
 // SystemWorkspaceKubeconfig reads the kubeconfig of the platform service

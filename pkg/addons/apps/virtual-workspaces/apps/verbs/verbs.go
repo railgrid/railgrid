@@ -96,7 +96,9 @@ func (c *clustersWorkspaces) For(ctx context.Context, cluster string) (Workspace
 	if cached, ok := c.clients[cluster]; ok && cached.Config == config {
 		return cached, nil
 	}
-	cl, err := client.New(config, client.Options{Scheme: c.scheme})
+	// A client that also watches: a verb that waits on a reconciler waits
+	// on its object's events (Await).
+	cl, err := client.NewWithWatch(config, client.Options{Scheme: c.scheme})
 	if err != nil {
 		return Workspace{}, err
 	}

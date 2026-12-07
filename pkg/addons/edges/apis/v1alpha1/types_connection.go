@@ -41,6 +41,13 @@ const ConnectionConditionRegistered = "Registered"
 // condition by pinning spec.sshHostKey or clearing status.sshHostKey.
 const ConnectionConditionSSHHostKeyChanged = "SSHHostKeyChanged"
 
+// ConnectionConditionAgentIdentity says whether the identity the edge's agent
+// authenticates with is as the add-on keeps it: True while it is, False with
+// what differs when an object of it was changed in a way the add-on reports
+// rather than repairs, and False while a deleted edge's token cannot be
+// revoked (the edge is held until it is).
+const ConnectionConditionAgentIdentity = "AgentIdentity"
+
 // ConnectionStatus is the tunnel/connection state shared by every connectable
 // kind, inlined into each kind's status.
 type ConnectionStatus struct {

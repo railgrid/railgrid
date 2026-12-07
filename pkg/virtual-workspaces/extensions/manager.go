@@ -19,15 +19,16 @@ package extensions
 import (
 	"context"
 	"slices"
+	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
-	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/hub/kcp"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/tenancy"
 )
 
 // Ops is the slice of *kcp.Bootstrapper the resources need: the add-on
@@ -36,19 +37,11 @@ import (
 //
 // Implemented by *pkg/hub/kcp.Bootstrapper.
 type Ops interface {
-	// Requests, in the organization's workspace.
-	CreateAddonRequest(ctx context.Context, orgUUID string, request *extensionsv1alpha1.Request) (*extensionsv1alpha1.Request, error)
-	GetAddonRequest(ctx context.Context, orgUUID, name string) (*extensionsv1alpha1.Request, error)
-	ListAddonRequests(ctx context.Context, orgUUID string) ([]extensionsv1alpha1.Request, error)
-	SetAddonRequestStatus(ctx context.Context, orgUUID, name string, status extensionsv1alpha1.RequestStatus) (*extensionsv1alpha1.Request, error)
-	DeleteAddonRequest(ctx context.Context, orgUUID, name string) error
-
 	// The core add-ons: the ones the platform runs for every organization.
 	CoreAddons() []string
 
 	// The Addon of an add-on workspace, and the APIExports next to it. An
 	// add-on is named as an organization knows it: its own, or a core one.
-	EnsureAddon(ctx context.Context, orgUUID, name, displayName string) error
 	GetAddon(ctx context.Context, orgUUID, name string) (*extensionsv1alpha1.Addon, error)
 	AddonExportExists(ctx context.Context, orgUUID, name, export string) (bool, error)
 
@@ -63,28 +56,21 @@ type Ops interface {
 	GetChildWorkspace(ctx context.Context, orgUUID, wsUUID string) (*kcp.ChildWorkspace, error)
 }
 
-// Workspaces creates and removes an organization's workspaces together with
-// the access to them. An add-on workspace is a workspace like any other in
-// that respect, so this is the tenancy virtual workspace's own code.
-//
-// Implemented by *pkg/virtual-workspaces/tenancy.Manager.
-type Workspaces interface {
-	ProvisionWorkspace(ctx context.Context, org *tenancyv1alpha1.Organization, creator, name, displayName string) error
-	RemoveWorkspace(ctx context.Context, orgName, name string) error
-}
-
 // Manager holds what every resource needs.
 type Manager struct {
-	// client reads the User, Organization and UserMembershipIndex objects.
-	client     tenancyclient.TenantsV1alpha1Interface
-	ops        Ops
-	workspaces Workspaces
+	// client reads and writes the tenancy objects: Users, Organizations,
+	// UserMembershipIndexes and Workspaces, an add-on's among them.
+	client tenancyclient.TenantsV1alpha1Interface
+	ops    Ops
+	// awaitBudget is how long a create waits for the hub to provision what
+	// it stored (tenancy.AwaitBudget).
+	awaitBudget time.Duration
 }
 
 // NewManager builds a Manager. client must target the workspace holding the
-// User, Organization and UserMembershipIndex objects.
-func NewManager(client tenancyclient.TenantsV1alpha1Interface, ops Ops, workspaces Workspaces) *Manager {
-	return &Manager{client: client, ops: ops, workspaces: workspaces}
+// tenancy objects.
+func NewManager(client tenancyclient.TenantsV1alpha1Interface, ops Ops) *Manager {
+	return &Manager{client: client, ops: ops, awaitBudget: tenancy.AwaitBudget}
 }
 
 func (m *Manager) newStorage(gr schema.GroupResource, singular string, newObj, newList func() runtime.Object, columns []resource.Column, ops resource.Operations) *resource.Storage {

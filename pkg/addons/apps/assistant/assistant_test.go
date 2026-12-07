@@ -31,7 +31,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,6 +38,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sschema "k8s.io/apimachinery/pkg/runtime/schema"
@@ -50,6 +50,10 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/cluster"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
+	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
 
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
@@ -62,6 +66,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/stream"
 	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	sessioncontroller "github.com/railgrid/railgrid/pkg/addons/apps/controllers/session"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/projectledger"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
@@ -196,7 +201,6 @@ type fixture struct {
 	ids     *identities
 	a       *Assistant
 	table   verbs.Table
-	synced  atomic.Int32
 	sandbox *sandbox
 	uploads *attachments.Service
 	// title is the chat model a session's title is asked of; nil has none,
@@ -256,8 +260,51 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f.a = f.assistant("a")
 	f.table = f.a.Table()
+	f.runSessionReconciler()
 	return f
 }
+
+// runSessionReconciler stands in for the leader's Session reconciler
+// (controllers/session): every Session is reconciled again and again, as its
+// events would wake it, until the test ends.
+func (f *fixture) runSessionReconciler() {
+	r := &sessioncontroller.Reconciler{Conversations: f.a.Conversations(), Clusters: sessionClusters{f}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	f.t.Cleanup(func() { cancel(); <-done })
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			var sessions appsv1alpha1.SessionList
+			if err := f.client.List(ctx, &sessions); err == nil {
+				for _, s := range sessions.Items {
+					_, _ = r.Reconcile(ctx, mcreconcile.Request{ClusterName: testCluster, Request: reconcile.Request{NamespacedName: client.ObjectKey{Name: s.Name}}})
+				}
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}()
+}
+
+// sessionClusters is the fixture's workspace as the reconciler reaches it.
+type sessionClusters struct{ f *fixture }
+
+func (c sessionClusters) GetCluster(_ context.Context, name multicluster.ClusterName) (cluster.Cluster, error) {
+	if name != testCluster {
+		return nil, errors.New("not bound")
+	}
+	return sessionCluster{client: c.f.client}, nil
+}
+
+type sessionCluster struct {
+	cluster.Cluster
+	client client.Client
+}
+
+func (c sessionCluster) GetClient() client.Client { return c.client }
 
 // assistant is another replica of the assistant on the fixture's store.
 func (f *fixture) assistant(worker string) *Assistant {
@@ -486,10 +533,10 @@ func TestReadThenWriteWaitsForApproval(t *testing.T) {
 		ws.LastSourceChange.RunID != turn.ID || ws.LastSourceChange.ThreadID != s.ID {
 		t.Fatalf("the Project's ledger is %+v", ws)
 	}
-	f.eventually("the Session is idle and titled, and the change synced", func() bool {
+	f.eventually("the Session is idle and titled", func() bool {
 		obj := f.sessionObject(s.ID)
 		return obj.Status.ActiveTurnID == "" && obj.Status.TurnCount == 1 && obj.Status.Title == "Sell socks" &&
-			obj.Status.Phase == PhaseActive && f.synced.Load() >= 2
+			obj.Status.Phase == PhaseActive
 	})
 }
 
@@ -659,20 +706,22 @@ func TestSessionObjectLifecycle(t *testing.T) {
 		return obj.Status.Title == "Socks" && obj.Status.Phase == PhaseArchived
 	})
 	f.result(f.serve("alice", http.MethodPost, verbs.ProjectsResource, projectName, "discard-session", "", map[string]any{"sessionID": s.ID}), nil)
-	if err := f.client.Get(context.Background(), client.ObjectKey{Name: s.ID}, &appsv1alpha1.Session{}); err == nil {
-		t.Fatal("the Session object outlived its session")
-	}
+	// Its finalizer purges the conversation, and then lets it go.
+	f.eventually("the Session object goes with its session", func() bool {
+		return apierrors.IsNotFound(f.client.Get(context.Background(), client.ObjectKey{Name: s.ID}, &appsv1alpha1.Session{}))
+	})
 
 	s = f.createSession("alice", nil)
 	var edited struct{ Session assistant.Session }
 	f.result(f.serve("alice", http.MethodPost, verbs.SessionsResource, s.ID, "edit", "", editRequest{Title: ptr.To("Shoes")}), &edited)
-	if edited.Session.Title != "Shoes" || f.sessionObject(s.ID).Status.Title != "Shoes" {
+	if edited.Session.Title != "Shoes" {
 		t.Fatalf("edit answered %+v", edited.Session)
 	}
+	f.eventually("the edit reaches the Session", func() bool { return f.sessionObject(s.ID).Status.Title == "Shoes" })
 	f.result(f.serve("alice", http.MethodPost, verbs.SessionsResource, s.ID, "discard", "", struct{}{}), nil)
-	if err := f.client.Get(context.Background(), client.ObjectKey{Name: s.ID}, &appsv1alpha1.Session{}); err == nil {
-		t.Fatal("the Session object outlived its session")
-	}
+	f.eventually("the Session object goes with its session", func() bool {
+		return apierrors.IsNotFound(f.client.Get(context.Background(), client.ObjectKey{Name: s.ID}, &appsv1alpha1.Session{}))
+	})
 	if _, err := f.store.GetSession(context.Background(), assistant.Scope{Cluster: testCluster, OwnerKind: OwnerKind, Owner: projectName, OwnerUID: projectUID},
 		assistant.Viewer{System: true}, s.ID); !errors.Is(err, assistantstore.ErrNotFound) {
 		t.Fatalf("the engine's session: %v", err)

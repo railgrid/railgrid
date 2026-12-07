@@ -25,34 +25,16 @@ package release
 import (
 	"context"
 	"fmt"
-	"path"
 	"sort"
 	"strings"
-	"sync"
-	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/buildrun"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 	codev1alpha1 "github.com/railgrid/railgrid/pkg/addons/code/apis/v1alpha1"
-)
-
-const (
-	// buildWorkflowFileName and legacyBuildWorkflowFileName are the
-	// workflows of projects whose Template declares none: the canonical one
-	// first, the older one only when asking for the first fails.
-	buildWorkflowFileName       = "railgrid-app-studio-build.yml"
-	legacyBuildWorkflowFileName = "build.yaml"
-
-	buildRunCacheTTL      = 8 * time.Second
-	buildRunErrorCacheTTL = 3 * time.Second
-	buildRunLookupTimeout = 12 * time.Second
-	buildRunPollInterval  = 500 * time.Millisecond
-	// buildRunMaxLogLines bounds the failure log of each failed job.
-	buildRunMaxLogLines = 200
 )
 
 // buildComponent is one component a release builds an image of.
@@ -152,72 +134,6 @@ func listPackages(ctx context.Context, reader client.Reader, repository string) 
 	return list.Items, nil
 }
 
-// listCommits is the RepositoryCommits of repository, newest first.
-func listCommits(ctx context.Context, reader client.Reader, repository string) ([]unstructured.Unstructured, error) {
-	repository = strings.TrimSpace(repository)
-	if repository == "" {
-		return nil, nil
-	}
-	list := listOf("RepositoryCommit")
-	if err := reader.List(ctx, list, client.MatchingLabels{codev1alpha1.LabelRepository: repository}); err != nil {
-		return nil, fmt.Errorf("list repository commits: %w", err)
-	}
-	commits := make([]unstructured.Unstructured, 0, len(list.Items))
-	for i := range list.Items {
-		if belongsToRepository(&list.Items[i], repository) {
-			commits = append(commits, list.Items[i])
-		}
-	}
-	sort.SliceStable(commits, func(i, j int) bool { return newerCommit(&commits[i], &commits[j]) })
-	return commits, nil
-}
-
-// belongsToRepository checks both the label and spec.repositoryRef: a list
-// may return what its selector did not ask for.
-func belongsToRepository(obj *unstructured.Unstructured, repository string) bool {
-	if obj == nil || repository == "" || obj.GetLabels()[codev1alpha1.LabelRepository] != repository {
-		return false
-	}
-	specRef, _, _ := unstructured.NestedString(obj.Object, "spec", "repositoryRef")
-	return strings.TrimSpace(specRef) == repository
-}
-
-func newerCommit(candidate, selected *unstructured.Unstructured) bool {
-	if selected == nil {
-		return true
-	}
-	candidateTime, selectedTime := candidate.GetCreationTimestamp().Time, selected.GetCreationTimestamp().Time
-	if !candidateTime.Equal(selectedTime) {
-		return candidateTime.After(selectedTime)
-	}
-	return candidate.GetName() > selected.GetName()
-}
-
-func commitPhase(commit *unstructured.Unstructured) string {
-	phase, _, _ := unstructured.NestedString(commit.Object, "status", "phase")
-	return strings.TrimSpace(phase)
-}
-
-func commitSHA(commit *unstructured.Unstructured) string {
-	sha, _, _ := unstructured.NestedString(commit.Object, "status", "commitSHA")
-	return strings.TrimSpace(sha)
-}
-
-// currentCommitSHA is the newest Succeeded RepositoryCommit's SHA: the source
-// the user reviewed.
-func currentCommitSHA(ctx context.Context, reader client.Reader, repository string) (string, error) {
-	commits, err := listCommits(ctx, reader, repository)
-	if err != nil {
-		return "", err
-	}
-	for i := range commits {
-		if commitPhase(&commits[i]) == "Succeeded" {
-			return commitSHA(&commits[i]), nil
-		}
-	}
-	return "", nil
-}
-
 // imagesFromPackages maps each component to its image tagged for commit.
 func imagesFromPackages(items []unstructured.Unstructured, repository string, components []buildComponent, commit string) map[string]imageRef {
 	repository, commit = strings.TrimSpace(repository), strings.TrimSpace(commit)
@@ -262,7 +178,7 @@ func validDigest(value string) bool {
 func packageForComponent(items []unstructured.Unstructured, component, repository string) *unstructured.Unstructured {
 	suffix := "/" + component
 	for i := range items {
-		if !belongsToRepository(&items[i], repository) {
+		if !buildrun.BelongsToRepository(&items[i], repository) {
 			continue
 		}
 		name, _, _ := unstructured.NestedString(items[i].Object, "status", "packageName")
@@ -311,7 +227,7 @@ func CheckBuild(ctx context.Context, reader client.Reader, p *appsv1alpha1.Proje
 	if len(components) == 0 {
 		return BuildCheck{Status: "unsupported", Note: "the project's template declares no launchable build components"}, nil
 	}
-	commit, err := currentCommitSHA(ctx, reader, repositoryRef(p))
+	commit, err := buildrun.CurrentCommitSHA(ctx, reader, repositoryRef(p))
 	if err != nil {
 		return BuildCheck{}, err
 	}
@@ -383,187 +299,27 @@ func releaseComponents(components []buildComponent, images map[string]imageRef) 
 	return rows, missing
 }
 
-// buildRuns observes CI runs through the code add-on's RepositoryBuildStatus,
-// a request object its reconciler answers: created as the add-on, read back
-// once it is answered, and deleted. Answers are kept for a few seconds and
-// concurrent lookups of one commit share one request.
-type buildRuns struct {
-	mu       sync.Mutex
-	cache    map[string]buildRunEntry
-	inflight map[string]chan struct{}
-	// lookup is the request, replaceable in tests.
-	lookup func(ctx context.Context, c client.Client, repository, workflow, commit string) (*BuildRun, error)
-}
-
-type buildRunEntry struct {
-	run       *BuildRun
-	errorText string
-	expiresAt time.Time
-}
-
-const buildRunUnavailable = "Build status temporarily unavailable."
-
-// workflowCandidates is the workflow the Template declares, or the two the
-// projects of a Template that declares none used.
-func workflowCandidates(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project) ([]string, error) {
-	if p != nil && p.Spec.Template != nil && strings.TrimSpace(p.Spec.Template.Name) != "" {
-		info, err := templateinfo.Read(ctx, reader, p.Spec.Template.Name)
-		if err != nil {
-			return nil, err
-		}
-		if info.BuildWorkflowPath != "" {
-			return []string{path.Base(info.BuildWorkflowPath)}, nil
-		}
-	}
-	return []string{buildWorkflowFileName, legacyBuildWorkflowFileName}, nil
-}
-
-// observe is the CI run of commit, or why it could not be read. A failure is
-// a value: the images already observed stay what decides.
-func (b *buildRuns) observe(ctx context.Context, c client.Client, cluster string, p *appsv1alpha1.Project, commit string) (*BuildRun, string) {
-	commit, repository := strings.TrimSpace(commit), repositoryRef(p)
-	if commit == "" || repository == "" {
+// observedRun is the CI run of commit as the Project reconciler last
+// mirrored it (status.build, controllers/project/build.go), or why it could
+// not be read. Nothing is asked for here: a read writes nothing.
+func observedRun(p *appsv1alpha1.Project, commit string) (*BuildRun, string) {
+	b := p.Status.Build
+	commit = strings.TrimSpace(commit)
+	if b == nil || commit == "" || b.CommitSHA != commit {
 		return nil, ""
 	}
-	candidates, err := workflowCandidates(ctx, c, p)
-	if err != nil {
-		return nil, buildRunUnavailable
+	if b.Error != "" && b.Run == nil {
+		return nil, b.Error
 	}
-	key := strings.Join([]string{cluster, repository, strings.Join(candidates, "\x1f"), commit}, "\x00")
-	for {
-		now := time.Now()
-		b.mu.Lock()
-		if entry, ok := b.cache[key]; ok && now.Before(entry.expiresAt) {
-			b.mu.Unlock()
-			return entry.run, entry.errorText
-		}
-		if done := b.inflight[key]; done != nil {
-			b.mu.Unlock()
-			select {
-			case <-done:
-				continue
-			case <-ctx.Done():
-				return nil, buildRunUnavailable
-			}
-		}
-		if b.cache == nil {
-			b.cache, b.inflight = map[string]buildRunEntry{}, map[string]chan struct{}{}
-		}
-		for cacheKey, entry := range b.cache {
-			if !now.Before(entry.expiresAt) {
-				delete(b.cache, cacheKey)
-			}
-		}
-		done := make(chan struct{})
-		b.inflight[key] = done
-		b.mu.Unlock()
-
-		lookupCtx, cancel := context.WithTimeout(ctx, buildRunLookupTimeout)
-		run, err := b.firstAnswer(lookupCtx, c, repository, candidates, commit)
-		cancel()
-		entry := buildRunEntry{run: run, expiresAt: time.Now().Add(buildRunCacheTTL)}
-		if err != nil {
-			entry = buildRunEntry{errorText: buildRunUnavailable, expiresAt: time.Now().Add(buildRunErrorCacheTTL)}
-		}
-		b.mu.Lock()
-		b.cache[key] = entry
-		delete(b.inflight, key)
-		close(done)
-		b.mu.Unlock()
-		return entry.run, entry.errorText
+	if b.Run == nil {
+		return nil, ""
 	}
-}
-
-// firstAnswer asks for each candidate workflow in turn until one answers; an
-// answer, found or not, is final.
-func (b *buildRuns) firstAnswer(ctx context.Context, c client.Client, repository string, candidates []string, commit string) (*BuildRun, error) {
-	lookup := b.lookup
-	if lookup == nil {
-		lookup = lookupBuildRun
+	run := &BuildRun{
+		Found: b.Run.Found, RunID: b.Run.RunID, URL: b.Run.URL, HeadSHA: b.Run.HeadSHA,
+		Status: b.Run.Status, Conclusion: b.Run.Conclusion,
 	}
-	var failures []string
-	for _, candidate := range candidates {
-		run, err := lookup(ctx, c, repository, candidate, commit)
-		if err == nil {
-			return run, nil
-		}
-		failures = append(failures, fmt.Sprintf("workflow %q failed: %v", candidate, err))
+	for _, job := range b.Run.Jobs {
+		run.Jobs = append(run.Jobs, BuildRunJob{Name: job.Name, Status: job.Status, Conclusion: job.Conclusion, FailureLog: job.FailureLog})
 	}
-	return nil, fmt.Errorf("build workflow candidates failed: %s", strings.Join(failures, "; "))
-}
-
-// lookupBuildRun creates a RepositoryBuildStatus for the run of workflow at
-// commit, waits for the code add-on to answer it, and deletes it.
-func lookupBuildRun(ctx context.Context, c client.Client, repository, workflow, commit string) (*BuildRun, error) {
-	request := &unstructured.Unstructured{Object: map[string]any{
-		"spec": map[string]any{
-			"repositoryRef":    repository,
-			"workflowFileName": workflow,
-			"ref":              commit,
-			"action":           string(codev1alpha1.RepositoryBuildStatusActionStatus),
-			"maxLogLines":      int64(buildRunMaxLogLines),
-		},
-	}}
-	request.SetAPIVersion(codev1alpha1.SchemeGroupVersion.String())
-	request.SetKind("RepositoryBuildStatus")
-	request.SetGenerateName(buildStatusNamePrefix(repository))
-	request.SetLabels(map[string]string{codev1alpha1.LabelRepository: repository, appsv1alpha1.OwnerLabel: appsv1alpha1.Owner})
-	if err := c.Create(ctx, request); err != nil {
-		return nil, fmt.Errorf("create RepositoryBuildStatus: %w", err)
-	}
-	defer func() { _ = c.Delete(context.WithoutCancel(ctx), request) }()
-
-	var answered *unstructured.Unstructured
-	err := wait.PollUntilContextCancel(ctx, buildRunPollInterval, true, func(ctx context.Context) (bool, error) {
-		got := request.DeepCopy()
-		if err := c.Get(ctx, client.ObjectKeyFromObject(request), got); err != nil {
-			return false, nil
-		}
-		switch phase, _, _ := unstructured.NestedString(got.Object, "status", "phase"); codev1alpha1.RepositoryBuildStatusPhase(phase) {
-		case codev1alpha1.RepositoryBuildStatusPhaseSucceeded, codev1alpha1.RepositoryBuildStatusPhaseFailed:
-			answered = got
-			return true, nil
-		}
-		return false, nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("RepositoryBuildStatus %s was not answered in time", request.GetName())
-	}
-	if phase, _, _ := unstructured.NestedString(answered.Object, "status", "phase"); phase != string(codev1alpha1.RepositoryBuildStatusPhaseSucceeded) {
-		return nil, fmt.Errorf("RepositoryBuildStatus %s failed", request.GetName())
-	}
-	run := &BuildRun{}
-	raw, found, _ := unstructured.NestedMap(answered.Object, "status", "run")
-	if !found {
-		return run, nil
-	}
-	run.Found, _, _ = unstructured.NestedBool(raw, "found")
-	run.RunID, _, _ = unstructured.NestedInt64(raw, "runID")
-	for field, into := range map[string]*string{"htmlURL": &run.URL, "headSHA": &run.HeadSHA, "status": &run.Status, "conclusion": &run.Conclusion} {
-		value, _, _ := unstructured.NestedString(raw, field)
-		*into = strings.TrimSpace(value)
-	}
-	jobs, _, _ := unstructured.NestedSlice(raw, "jobs")
-	for _, j := range jobs {
-		job, ok := j.(map[string]any)
-		if !ok {
-			continue
-		}
-		out := BuildRunJob{}
-		out.Name, _, _ = unstructured.NestedString(job, "name")
-		out.Status, _, _ = unstructured.NestedString(job, "status")
-		out.Conclusion, _, _ = unstructured.NestedString(job, "conclusion")
-		out.FailureLog, _, _ = unstructured.NestedString(job, "failureLog")
-		run.Jobs = append(run.Jobs, out)
-	}
-	return run, nil
-}
-
-// buildStatusNamePrefix is a DNS-safe generateName for repository's requests.
-func buildStatusNamePrefix(repository string) string {
-	prefix := strings.ToLower(repository)
-	if len(prefix) > 40 {
-		prefix = strings.TrimRight(prefix[:40], "-.")
-	}
-	return prefix + "-build-"
+	return run, b.Error
 }

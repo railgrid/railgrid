@@ -78,7 +78,7 @@ func (s *Server) mintCloneToken(ctx context.Context, provider dynamic.Interface,
 	if err != nil {
 		return nil, wireError("action_forbidden")
 	}
-	token, err := s.Credentials.MintCloneToken(ctx, binding.conn, binding.repo, binding.secretKey, binding.data, binding.store)
+	token, err := s.Credentials.MintCloneToken(ctx, binding.conn, binding.repo, binding.data)
 	if err != nil {
 		return nil, wireError("clone_token_unavailable")
 	}

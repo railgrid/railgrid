@@ -55,9 +55,28 @@ type Store interface {
 	// DeleteMemory deletes a note; ErrNotFound if there is none.
 	DeleteMemory(ctx context.Context, cluster, agentUID, id string) error
 
-	// RecordWebhookDelivery appends a delivery and prunes the webhook's to
-	// its newest retain.
-	RecordWebhookDelivery(ctx context.Context, cluster string, d WebhookDelivery, retain int) error
+	// DeleteMemories deletes every note of an agent: its finalizer's purge.
+	DeleteMemories(ctx context.Context, cluster, agentUID string) error
+
+	// RecordWebhookDelivery appends a delivery as it arrived, Pending, and
+	// announces it (WatchWebhookDeliveries): the one write of a POST to a
+	// webhook's URL, which the webhook's reconciler fans out to Runs. It is
+	// kept whatever the webhook's retention until it is settled.
+	RecordWebhookDelivery(ctx context.Context, cluster string, d WebhookDelivery) error
+	// PendingWebhookDeliveries returns up to limit of the webhook's pending
+	// deliveries, whole, oldest first.
+	PendingWebhookDeliveries(ctx context.Context, cluster, webhookUID string, limit int) ([]WebhookDelivery, error)
+	// SettleWebhookDelivery writes what the routes made of a pending
+	// delivery (Outcome, Reason, Routes) and its Body as it is to be kept
+	// (empty for a webhook that keeps no bodies), clears Pending, announces it, and
+	// prunes the webhook's settled deliveries to its newest retain.
+	// ErrNotFound if it is gone.
+	SettleWebhookDelivery(ctx context.Context, cluster string, d WebhookDelivery, retain int) error
+	// WatchWebhookDeliveries returns a channel that receives a notice
+	// whenever a delivery is recorded or settled, by any process sharing the
+	// store. A notice with Resync set says some were missed. cancel releases
+	// the subscription and closes the channel.
+	WatchWebhookDeliveries(ctx context.Context) (notices <-chan WebhookDeliveryNotice, cancel func(), err error)
 	// ListWebhookDeliveries returns the webhook's deliveries, newest first,
 	// each body cut to WebhookDeliveryPreviewBytes.
 	ListWebhookDeliveries(ctx context.Context, cluster, webhookUID string, q WebhookDeliveryQuery) ([]WebhookDelivery, error)
@@ -90,13 +109,28 @@ type Store interface {
 	ChannelSession(ctx context.Context, cluster, channel, chat string) (sessionID string, ok bool, err error)
 	// SetChannelSession records it.
 	SetChannelSession(ctx context.Context, cluster, channel, chat, sessionID string) error
-	// FirstInbound records that a channel received message id, and reports
-	// whether this is the first time: chat services redeliver.
-	FirstInbound(ctx context.Context, cluster, channel, id string) (bool, error)
+	// DeleteChannelSessions forgets every chat of a channel: its finalizer's
+	// purge, so a channel created again under the name starts afresh.
+	DeleteChannelSessions(ctx context.Context, cluster, channel string) error
+	// CommandHandled reports whether a channel incarnation (its UID) already
+	// acted on the chat command message id: chat services redeliver, and a
+	// command acted on twice (/approve 1) would act on another target the
+	// second time. A message that becomes a Run needs no mark: its Run's name
+	// is derived from it.
+	CommandHandled(ctx context.Context, cluster, channelUID, id string) (bool, error)
+	// MarkCommandHandled records that it did, once it acted, and forgets the
+	// cluster's marks older than CommandRetention.
+	MarkCommandHandled(ctx context.Context, cluster, channelUID, id string) error
+	// DeleteCommandMarks forgets a channel's marks: its finalizer's purge.
+	DeleteCommandMarks(ctx context.Context, cluster, channelUID string) error
 
 	// Close releases the store's connections.
 	Close() error
 }
+
+// CommandRetention is how long a command's mark is kept: longer than any
+// chat service redelivers.
+const CommandRetention = 7 * 24 * time.Hour
 
 // RunOptions are what a `run` call asked of a run beyond its task: the JSON
 // Schema its answer must meet, and where to report its end. They carry a
@@ -156,6 +190,12 @@ type WebhookDelivery struct {
 	BodyTruncated bool   `json:"bodyTruncated,omitempty"`
 	// ReplayOf is the delivery this one fed again.
 	ReplayOf string `json:"replayOf,omitempty"`
+	// ReplayTrigger is the one Trigger a replay is fed to (triggers/{name}/run
+	// with a deliveryID); empty is every Trigger routing from the webhook.
+	ReplayTrigger string `json:"replayTrigger,omitempty"`
+	// Pending is a delivery recorded and not fanned out yet: Outcome is
+	// OutcomePending and Routes is empty until it is settled.
+	Pending bool `json:"pending,omitempty"`
 	// Routes is what each routed Trigger made of it.
 	Routes []WebhookRoute `json:"routes"`
 }
@@ -172,6 +212,21 @@ type WebhookRoute struct {
 
 // Unrouted is the rollup of a delivery no Trigger routes from.
 const Unrouted = "unrouted"
+
+// OutcomePending is the outcome of a delivery not fanned out yet.
+const OutcomePending = "pending"
+
+// WebhookDeliveryNotice says a webhook's delivery was recorded or settled.
+type WebhookDeliveryNotice struct {
+	Cluster     string
+	WebhookName string
+	WebhookUID  string
+	ID          string
+	// Pending is a recorded delivery, false a settled one.
+	Pending bool
+	// Resync replaces a notice: some were missed, re-read everything.
+	Resync bool
+}
 
 // WebhookDeliveryRollup folds routes into the delivery's one outcome: fired
 // wins, then failed (the only outcome worth a redelivery), then no routes at

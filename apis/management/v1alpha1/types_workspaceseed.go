@@ -22,10 +22,14 @@ import (
 )
 
 const (
-	// WorkspaceSeedLabel marks an APIBinding in a team workspace as created
-	// by a WorkspaceSeed; its value is the seed's name. The hub only rewrites
-	// bindings that carry it.
+	// WorkspaceSeedLabel marks an APIBinding or an object in a team
+	// workspace as created by a WorkspaceSeed; its value is the seed's name.
+	// The hub only rewrites, and only removes, what carries it.
 	WorkspaceSeedLabel = "management.railgrid.ai/workspace-seed"
+
+	// WorkspaceSeedFinalizer holds a WorkspaceSeed until what it created is
+	// gone from every team workspace.
+	WorkspaceSeedFinalizer = "management.railgrid.ai/workspace-seed-cleanup"
 
 	// TenantAccessAnnotation on a seeded APIBinding bounds what the
 	// workspace's members may do with the API groups the binding serves; its
@@ -63,17 +67,21 @@ const (
 // no catalog and nobody binds it) reaches every workspace.
 //
 // The hub applies every accepted seed to every team workspace: to a new one
-// when it is created, to existing ones when the seed is created or changed,
-// and again whenever the workspace binds or unbinds an add-on. Bindings are
-// created with the hub's own credential, with exactly the permission claims
-// the seed lists accepted. Objects are server-side applied under the field
-// manager "railgrid-workspace-seed", with force: the seed wins over whoever
-// else wrote the fields it sets, and an object a member deleted is created
-// again on the next of those occasions. The hub does not watch the objects.
+// as soon as it is there, to existing ones when the seed is created or
+// changed, and again whenever an APIBinding of the workspace changes.
+// Bindings are created with the hub's own credential, with exactly the
+// permission claims the seed lists accepted. Objects are server-side applied
+// under the field manager "railgrid-workspace-seed", with force, and carry
+// WorkspaceSeedLabel: the seed wins over whoever else wrote the fields it
+// sets, and an object a member deleted is created again on the next of those
+// occasions. The hub does not watch the objects.
 //
-// Nothing a seed created is removed when the seed changes or is deleted:
-// deleting an APIBinding deletes the workspace's objects of that API, so
-// removal is an operator's decision, taken per workspace.
+// What a seed created follows the seed: a binding or an object taken out of
+// the spec is removed from every team workspace, and deleting the seed
+// removes all of it before the seed goes (WorkspaceSeedFinalizer). Removing
+// a binding deletes the workspace's objects of that API with it. A seed
+// whose spec is invalid is neither applied nor pruned: a mistake does not
+// delete anything.
 //
 // Whoever may write a WorkspaceSeed decides what runs in every team workspace
 // and with which permission claims accepted; it is platform management.
@@ -251,6 +259,16 @@ type WorkspaceSeedStatus struct {
 	// +optional
 	Objects int32 `json:"objects,omitempty"`
 
+	// Resources are the resources the seed's objects are of, now and in
+	// every earlier generation: where the hub looks for the objects it
+	// labelled with the seed, to remove the ones the spec no longer names,
+	// and all of them when the seed is deleted. The hub records a resource
+	// here before it applies an object of it anywhere.
+	//
+	// +optional
+	// +listType=atomic
+	Resources []SeedResource `json:"resources,omitempty"`
+
 	// Conditions describe the seed. Accepted is True when the spec is valid;
 	// when False the message says what is wrong and the seed is applied to no
 	// workspace. The status does not say how far the fleet has been seeded;
@@ -260,6 +278,20 @@ type WorkspaceSeedStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// SeedResource is a resource a seed's objects are of.
+type SeedResource struct {
+	// Group of the resource; empty for the core group.
+	//
+	// +optional
+	Group string `json:"group,omitempty"`
+
+	// Version of the resource.
+	Version string `json:"version"`
+
+	// Resource is the plural resource name.
+	Resource string `json:"resource"`
 }
 
 // +kubebuilder:object:root=true

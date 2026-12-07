@@ -26,7 +26,6 @@ import (
 	"strings"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -44,14 +43,9 @@ type Runtime interface {
 	// control sidecar expects.
 	ControlToken(ctx context.Context, namespace, name string) (string, error)
 	// RecordActivity marks the runtime object behind an Instance as used,
-	// so an idle sandbox is not reaped while someone works in it.
+	// so an idle sandbox is not reaped while someone works in it. It may
+	// skip the write when the object was marked moments ago.
 	RecordActivity(ctx context.Context, instance *unstructured.Unstructured) error
-	// PutSecret creates a Secret on the runtime cluster, or replaces the one
-	// of its name in one write.
-	PutSecret(ctx context.Context, secret *corev1.Secret) error
-	// DeleteSecret removes a Secret from the runtime cluster; one that is not
-	// there is no error.
-	DeleteSecret(ctx context.Context, namespace, name string) error
 }
 
 // controlTokenHeader is the header the sandbox runner's control sidecar checks.

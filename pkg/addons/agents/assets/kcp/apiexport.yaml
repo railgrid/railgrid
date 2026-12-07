@@ -136,7 +136,7 @@ spec:
       crd: {}
   - group: agents.ai.railgrid.ai
     name: channels
-    schema: v261205-7f985ee35.channels.agents.ai.railgrid.ai
+    schema: v261206-fa6ee3204a.channels.agents.ai.railgrid.ai
     storage:
       crd: {}
   - group: agents.ai.railgrid.ai

@@ -88,6 +88,48 @@ export function projectReadiness(project: ProjectReadinessObject | null | undefi
   return { ready: false, state: 'waiting', condition: 'Ready', line: 'Finishing setup…' }
 }
 
+// The source a Project was created with, and its sandbox, as the Project's
+// controllers report them. They never hold the assistant back (they are not
+// part of Ready), but a person is told when one is still under way or needs
+// them:
+//   - RepositoryClaimed False: the repository to import cannot be had (another
+//     project holds it, it is gone);
+//   - SourceSeeded: the scaffold or the imported tree is being laid down
+//     (reason Seeding), or failed;
+//   - DevelopmentSynced False: the sandbox does not run the working copy yet,
+//     or refused it.
+export const SETUP_STEPS: ReadonlyArray<{ type: string; waiting: string }> = [
+  { type: 'RepositoryClaimed', waiting: 'Claiming the repository to import…' },
+  { type: 'SourceSeeded', waiting: 'Laying down the project’s source…' },
+  { type: 'DevelopmentSynced', waiting: 'Syncing the development sandbox…' },
+]
+
+// The reasons a setup step stays False until a person acts.
+export const SETUP_FAILURES = new Set(['ClaimedByAnotherProject', 'ClaimedByEarlierProject', 'RepositoryNotFound', 'ConnectionMismatch', 'RepositoryNotClaimed', 'SeedFailed', 'TemplateNotFound', 'SyncRefused', 'SyncFailed', 'NoSandbox'])
+
+// The pending reasons, which only wait.
+const SETUP_PENDING = new Set(['Seeding', 'WaitingForSandbox'])
+
+export interface ProjectSetup {
+  state: 'ok' | 'waiting' | 'failed'
+  line: string
+  condition?: string
+}
+
+export function projectSetup(project: ProjectReadinessObject | null | undefined): ProjectSetup {
+  if (!project) return { state: 'ok', line: '' }
+  for (const step of SETUP_STEPS) {
+    const c = find(project, step.type)
+    if (!c || c.status !== 'False' || stale(project, c)) continue
+    if (SETUP_FAILURES.has(c.reason ?? '')) return { state: 'failed', condition: step.type, line: c.message?.trim() || `${step.type}: ${c.reason}` }
+  }
+  for (const step of SETUP_STEPS) {
+    const c = find(project, step.type)
+    if (c && c.status === 'False' && SETUP_PENDING.has(c.reason ?? '')) return { state: 'waiting', condition: step.type, line: c.message?.trim() || step.waiting }
+  }
+  return { state: 'ok', line: '' }
+}
+
 // projectModel is the model a thread with none of its own runs on: what
 // the controller assigned.
 export function projectModel(project: ProjectReadinessObject | null | undefined): string {

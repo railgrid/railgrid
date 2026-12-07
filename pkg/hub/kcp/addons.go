@@ -44,7 +44,8 @@ import (
 
 // The add-on objects, and where each lives:
 //
-//	Request     the organization's workspace
+//	Workspace   system:tenants: the stored tenancy Workspace of type Addon,
+//	            served as the add-on's Request
 //	Addon       the add-on workspace, next to the APIExport it names
 //	APIBinding  the team workspace that uses the add-on
 //
@@ -63,64 +64,6 @@ func (b *Bootstrapper) extensions(path string) (extensionsclient.ExtensionsV1alp
 		return nil, fmt.Errorf("creating extensions client for %s: %w", path, err)
 	}
 	return client.ExtensionsV1alpha1(), nil
-}
-
-// CreateAddonRequest stores request in the organization's workspace.
-func (b *Bootstrapper) CreateAddonRequest(ctx context.Context, orgUUID string, request *extensionsv1alpha1.Request) (*extensionsv1alpha1.Request, error) {
-	client, err := b.extensions(orgPath(orgUUID))
-	if err != nil {
-		return nil, err
-	}
-	return client.Requests().Create(ctx, request, metav1.CreateOptions{})
-}
-
-// GetAddonRequest reads one Request of the organization. A missing one is
-// returned as the API server's NotFound error.
-func (b *Bootstrapper) GetAddonRequest(ctx context.Context, orgUUID, name string) (*extensionsv1alpha1.Request, error) {
-	client, err := b.extensions(orgPath(orgUUID))
-	if err != nil {
-		return nil, err
-	}
-	return client.Requests().Get(ctx, name, metav1.GetOptions{})
-}
-
-// ListAddonRequests returns the organization's Requests.
-func (b *Bootstrapper) ListAddonRequests(ctx context.Context, orgUUID string) ([]extensionsv1alpha1.Request, error) {
-	client, err := b.extensions(orgPath(orgUUID))
-	if err != nil {
-		return nil, err
-	}
-	list, err := client.Requests().List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, err
-	}
-	return list.Items, nil
-}
-
-// SetAddonRequestStatus records how far a Request got.
-func (b *Bootstrapper) SetAddonRequestStatus(ctx context.Context, orgUUID, name string, status extensionsv1alpha1.RequestStatus) (*extensionsv1alpha1.Request, error) {
-	client, err := b.extensions(orgPath(orgUUID))
-	if err != nil {
-		return nil, err
-	}
-	request, err := client.Requests().Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		return nil, err
-	}
-	request.Status = status
-	return client.Requests().UpdateStatus(ctx, request, metav1.UpdateOptions{})
-}
-
-// DeleteAddonRequest removes a Request. Idempotent on NotFound.
-func (b *Bootstrapper) DeleteAddonRequest(ctx context.Context, orgUUID, name string) error {
-	client, err := b.extensions(orgPath(orgUUID))
-	if err != nil {
-		return err
-	}
-	if err := client.Requests().Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !errors.IsNotFound(err) {
-		return err
-	}
-	return nil
 }
 
 // CoreAddons returns the names of the core add-ons: the ones the hub was
@@ -225,8 +168,14 @@ func validateCoreAddons(names []string) error {
 
 // EnsureAddon creates the Addon of the organization's add-on workspace name,
 // named after it, if it is not there yet. An existing one is its authors' and
-// is left alone.
+// is left alone. It also gives the workspace the hub's binding when its
+// WorkspaceType did not (EnsureHubBinding): an add-on workspace made before
+// the type carried it is otherwise never watched, and its authors' role
+// never follows the hub.
 func (b *Bootstrapper) EnsureAddon(ctx context.Context, orgUUID, name, displayName string) error {
+	if err := b.EnsureHubBinding(ctx, orgUUID, name); err != nil {
+		return err
+	}
 	return b.ensureAddon(ctx, workspacePath(orgUUID, name), name, displayName)
 }
 
@@ -298,8 +247,14 @@ func addonBindingFrom(binding *unstructured.Unstructured) AddonBinding {
 }
 
 // EnsureAddonBinding binds the team workspace wsUUID to export in the
-// workspace of the add-on addon: an APIBinding named after the add-on. Every
-// workspace that binds a core add-on binds the one APIExport. Idempotent.
+// workspace of the add-on addon: an APIBinding named after the add-on, which
+// accepts the export's claims as they are now. Every workspace that binds a
+// core add-on binds the one APIExport. Idempotent.
+//
+// The binding is all it writes. What members may do with the API, what the
+// add-on's server may do for them, and the claims it accepts from then on are
+// the workspace's roles and claims, which pkg/hub/controllers/addonroles
+// brings to the binding once kcp reports it.
 func (b *Bootstrapper) EnsureAddonBinding(ctx context.Context, orgUUID, wsUUID, addon, export string) error {
 	client, err := dynamic.NewForConfig(b.ChildWorkspaceConfig(orgUUID, wsUUID))
 	if err != nil {
@@ -338,8 +293,7 @@ func (b *Bootstrapper) EnsureAddonBinding(ctx context.Context, orgUUID, wsUUID, 
 			return errors.NewConflict(apiBindingGVR.GroupResource(), addon, fmt.Errorf("the add-on is still being unbound; try again in a moment"))
 		}
 	}
-	// kcp serves the API now; this lets the workspace's members use it.
-	return b.syncWorkspaceAdminRole(ctx, orgUUID, wsUUID)
+	return nil
 }
 
 // addonClaims is the permission claims of an add-on's APIExport, accepted:
@@ -359,25 +313,7 @@ func (b *Bootstrapper) addonClaims(ctx context.Context, orgUUID, addon, export s
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, &typed); err != nil {
 		return nil, fmt.Errorf("decoding APIExport %s of add-on %s: %w", export, addon, err)
 	}
-	claims := make([]apisv1alpha2.AcceptablePermissionClaim, 0, len(typed.Spec.PermissionClaims))
-	for _, claim := range typed.Spec.PermissionClaims {
-		selector := apisv1alpha2.PermissionClaimSelector{MatchAll: true}
-		if claim.DefaultSelector != nil {
-			selector = *claim.DefaultSelector
-		}
-		claims = append(claims, apisv1alpha2.AcceptablePermissionClaim{
-			ScopedPermissionClaim: apisv1alpha2.ScopedPermissionClaim{
-				PermissionClaim: apisv1alpha2.PermissionClaim{
-					GroupResource: claim.GroupResource,
-					Verbs:         claim.Verbs,
-					IdentityHash:  claim.IdentityHash,
-				},
-				Selector: selector,
-			},
-			State: apisv1alpha2.ClaimAccepted,
-		})
-	}
-	return claims, nil
+	return acceptedClaims(typed.Spec.PermissionClaims), nil
 }
 
 // boundAddonRules is what the members of the team workspace wsUUID may do
@@ -385,9 +321,10 @@ func (b *Bootstrapper) addonClaims(ctx context.Context, orgUUID, addon, export s
 // each bound APIExport. The tenant-admin role is an allowlist, so without
 // these a bound API would be served and nobody could use it.
 //
-// The rules are read off the APIExports as they are now. They are brought up
-// to date whenever the workspace binds or unbinds an add-on or gains a
-// member; an APIExport that grows a resource in between is not followed.
+// The rules are read off the APIExports as they are now, whenever the
+// workspace is reconciled: on every change to one of its APIBindings, which
+// kcp updates when the export it references changes, and when a core
+// add-on's export changes (pkg/hub/controllers/addonroles).
 func (b *Bootstrapper) boundAddonRules(ctx context.Context, orgUUID, wsUUID string) ([]rbacv1.PolicyRule, error) {
 	client, err := dynamic.NewForConfig(b.ChildWorkspaceConfig(orgUUID, wsUUID))
 	if err != nil {
@@ -481,7 +418,8 @@ func (b *Bootstrapper) ListAddonBindings(ctx context.Context, orgUUID, wsUUID st
 
 // DeleteAddonBinding removes the team workspace's binding of addon, and with
 // it the add-on's API and every object of it in that workspace. Idempotent on
-// NotFound.
+// NotFound. The grants that went with the binding follow it out when the
+// workspace is reconciled (pkg/hub/controllers/addonroles).
 func (b *Bootstrapper) DeleteAddonBinding(ctx context.Context, orgUUID, wsUUID, addon string) error {
 	if _, err := b.GetAddonBinding(ctx, orgUUID, wsUUID, addon); err != nil {
 		if errors.IsNotFound(err) {
@@ -496,6 +434,5 @@ func (b *Bootstrapper) DeleteAddonBinding(ctx context.Context, orgUUID, wsUUID, 
 	if err := client.Resource(apiBindingGVR).Delete(ctx, addon, metav1.DeleteOptions{}); err != nil && !errors.IsNotFound(err) {
 		return err
 	}
-	// The grant on the add-on's API goes with the binding.
-	return b.syncWorkspaceAdminRole(ctx, orgUUID, wsUUID)
+	return nil
 }

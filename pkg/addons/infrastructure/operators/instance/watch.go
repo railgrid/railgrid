@@ -19,7 +19,11 @@ package instance
 //   - Templates in the provider workspace → every Instance of that template,
 //     across all engaged tenant clusters (instanceIndex, mapTemplate);
 //   - tenant Secrets through the APIExport virtual workspace → the Instance(s)
-//     whose bridge reads them (mapSecret).
+//     whose bridge reads them (mapSecret);
+//   - the bridged Secrets on the runtime cluster → the Instance they were
+//     bridged for, through the same annotations as the runtime CRs;
+//   - the tenant isolation NetworkPolicies on the runtime cluster → the
+//     Instances of the workspace they isolate (mapNetworkPolicy).
 //
 // Nothing else is timer-driven. The one RequeueAfter left is the exact
 // lifecycle deadline of a development Instance (lifecycleRequeueAfter), which
@@ -35,6 +39,7 @@ import (
 	"sync"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
@@ -50,6 +55,8 @@ import (
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
 
 	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/kro"
+	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/networkpolicy"
 )
 
 // instanceIndex is the cluster → Instance → Template index the reconciler
@@ -260,17 +267,61 @@ type sourceWatcher interface {
 type runtimeWatchRegistrar struct {
 	watcher sourceWatcher
 	cache   cache.Cache
+	// synced reports whether the cache's informer for gvk has synced
+	// (informerSynced; replaced in tests).
+	synced func(ctx context.Context, gvk schema.GroupVersionKind) bool
 
 	mu         sync.Mutex
 	registered map[schema.GroupVersionResource]struct{}
+	// confirmed holds the GVRs whose informer was seen synced by an earlier
+	// waitable call.
+	confirmed map[schema.GroupVersionResource]struct{}
 }
 
-func newRuntimeWatchRegistrar(watcher sourceWatcher, cache cache.Cache) *runtimeWatchRegistrar {
+func newRuntimeWatchRegistrar(watcher sourceWatcher, c cache.Cache) *runtimeWatchRegistrar {
 	return &runtimeWatchRegistrar{
 		watcher:    watcher,
-		cache:      cache,
+		cache:      c,
+		synced:     informerSynced(c),
 		registered: map[schema.GroupVersionResource]struct{}{},
+		confirmed:  map[schema.GroupVersionResource]struct{}{},
 	}
+}
+
+// informerSynced reports, without blocking, whether c's informer for gvk has
+// synced.
+func informerSynced(c cache.Cache) func(context.Context, schema.GroupVersionKind) bool {
+	return func(ctx context.Context, gvk schema.GroupVersionKind) bool {
+		if c == nil {
+			return false
+		}
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(gvk)
+		inf, err := c.GetInformer(ctx, obj, cache.BlockUntilSynced(false))
+		return err == nil && inf.HasSynced()
+	}
+}
+
+// waitable registers the watch for gvr/kind if needed and reports whether a
+// caller may now wait for its events instead of polling. That needs more
+// than registration: an object deleted after the caller read it but before
+// the new informer's initial list produces no event at all. So waitable is
+// true only once the informer was seen synced by an EARLIER call; the caller
+// requeues (paced) until then, and the read it makes on the pass that gets
+// true happened after the informer synced, so any later change is delivered.
+func (r *runtimeWatchRegistrar) waitable(ctx context.Context, gvr schema.GroupVersionResource, kind string) (bool, error) {
+	if _, err := r.ensure(ctx, gvr, kind); err != nil {
+		return false, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.confirmed[gvr]; ok {
+		return true, nil
+	}
+	if r.synced(ctx, gvr.GroupVersion().WithKind(kind)) {
+		r.confirmed[gvr] = struct{}{}
+	}
+	return false, nil
 }
 
 // ensure registers the watch for gvr/kind if it isn't yet. Returns whether
@@ -285,25 +336,60 @@ func (r *runtimeWatchRegistrar) ensure(ctx context.Context, gvr schema.GroupVers
 		return false, nil
 	}
 
-	obj := &unstructured.Unstructured{}
-	obj.SetGroupVersionKind(gvr.GroupVersion().WithKind(kind))
-	kindSrc := source.TypedKind[client.Object, mcreconcile.Request](
-		r.cache, obj,
-		handler.TypedEnqueueRequestsFromMapFunc[client.Object, mcreconcile.Request](mapRuntimeObject),
-		predicate.ResourceVersionChangedPredicate{},
-	)
-	// Non-syncing wrapper: never hold the controller's start on a CRD kro
-	// hasn't established yet. The Kind source retries the informer lookup
-	// itself.
-	src := source.TypedFunc[mcreconcile.Request](func(ctx context.Context, q workqueue.TypedRateLimitingInterface[mcreconcile.Request]) error {
-		return kindSrc.Start(ctx, q)
-	})
-	if err := r.watcher.Watch(src); err != nil {
+	if err := r.watcher.Watch(runtimeKindSource(r.cache, gvr.GroupVersion().WithKind(kind), mapRuntimeObject)); err != nil {
 		return false, fmt.Errorf("runtime watch %s: %w", gvr, err)
 	}
 	r.registered[gvr] = struct{}{}
 	klog.FromContext(ctx).Info("watching runtime resource", "gvr", gvr.String(), "kind", kind)
 	return true, nil
+}
+
+// runtimeKindSource watches one kind on the runtime cluster's cache, mapping
+// each event to Instance requests with mapFn.
+//
+// The source is wrapped so the controller never waits for its informer to
+// sync: the CRD behind a per-template GVR is established by kro
+// asynchronously (controller-runtime's Kind source retries the informer
+// lookup itself), and a runtime cluster slow to list must not hold the tenant
+// reconciles back.
+func runtimeKindSource(c cache.Cache, gvk schema.GroupVersionKind, mapFn handler.TypedMapFunc[client.Object, mcreconcile.Request]) source.TypedSource[mcreconcile.Request] {
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(gvk)
+	kindSrc := source.TypedKind[client.Object, mcreconcile.Request](
+		c, obj,
+		handler.TypedEnqueueRequestsFromMapFunc[client.Object, mcreconcile.Request](mapFn),
+		predicate.ResourceVersionChangedPredicate{},
+	)
+	return source.TypedFunc[mcreconcile.Request](func(ctx context.Context, q workqueue.TypedRateLimitingInterface[mcreconcile.Request]) error {
+		return kindSrc.Start(ctx, q)
+	})
+}
+
+// runtimeCacheSelectors narrows the runtime cache's informers for the kinds
+// this controller writes into namespaces it shares with kro's workloads: only
+// the Secrets the bridge wrote and the isolation policies the provider owns
+// are cached, not every Secret and policy on the runtime cluster.
+func runtimeCacheSelectors() map[client.Object]cache.ByObject {
+	secret := &unstructured.Unstructured{}
+	secret.SetGroupVersionKind(secretGVK)
+	policy := &unstructured.Unstructured{}
+	policy.SetGroupVersionKind(networkPolicyGVK)
+	return map[client.Object]cache.ByObject{
+		secret: {Label: labels.SelectorFromSet(labels.Set{kro.LabelManagedBy: kro.ManagedByValue})},
+		policy: {Label: labels.SelectorFromSet(labels.Set{networkpolicy.LabelKey: networkpolicy.LabelValue})},
+	}
+}
+
+// mapNetworkPolicy maps an event on a provider-owned isolation policy to the
+// Instances of the workspace it isolates, through the cluster annotation the
+// controller stamps on it. Any one of them converging the policy suffices;
+// they share it.
+func (c *Controller) mapNetworkPolicy(_ context.Context, obj client.Object) []mcreconcile.Request {
+	cluster := obj.GetAnnotations()[infrav1alpha1.RailgridInstanceClusterAnnotation]
+	if cluster == "" {
+		return nil
+	}
+	return c.index.inCluster(multicluster.ClusterName(cluster), "")
 }
 
 // templateReady reports whether the Template controller marked the Template

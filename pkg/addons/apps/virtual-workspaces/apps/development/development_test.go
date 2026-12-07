@@ -28,6 +28,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -102,6 +103,7 @@ func (f fakeWorkspaces) For(_ context.Context, cluster string) (verbs.Workspace,
 }
 
 type env struct {
+	opts    Options
 	t       *testing.T
 	client  client.Client
 	runtime *runtimeFake
@@ -123,7 +125,7 @@ func newEnv(t *testing.T, opts Options, objects ...client.Object) *env {
 		opts.PreviewProbe = func(context.Context, string) error { return nil }
 	}
 	return &env{
-		t: t, client: c, runtime: rt, table: New(opts).Table(),
+		t: t, opts: opts, client: c, runtime: rt, table: New(opts).Table(),
 		ws: fakeWorkspaces{ws: verbs.Workspace{Client: c, Config: &rest.Config{Host: server.URL}}},
 	}
 }
@@ -409,10 +411,54 @@ func TestPreviewAccess(t *testing.T) {
 	}
 }
 
-// Without a working copy to read, sync-development says so.
-func TestSyncWithoutASourceTree(t *testing.T) {
+// sync-development asks the development reconciler for a sync, as a token
+// on the Project, and answers with what the reconciler recorded for it; it
+// never reaches the sandbox itself.
+func TestSyncDevelopmentAsksTheReconciler(t *testing.T) {
 	e := newEnv(t, Options{}, project(t), template(), instance(map[string]any{}, nil))
-	if verr := failure(t, e.do(http.MethodPost, "sync-development", "", nil), http.StatusServiceUnavailable); !strings.Contains(verr.Message, "not configured") {
+	go func() {
+		// The reconciler, as far as the verb sees it.
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			p := &appsv1alpha1.Project{}
+			if err := e.client.Get(context.Background(), client.ObjectKey{Name: "shop"}, p); err != nil {
+				continue
+			}
+			token := p.Annotations[appsv1alpha1.ProjectSyncRequestAnnotation]
+			if token == "" {
+				continue
+			}
+			p.Status.Development = &appsv1alpha1.ProjectDevelopmentStatus{ObservedSyncRequest: token, SyncedRevision: 3}
+			if e.client.Update(context.Background(), p) == nil {
+				return
+			}
+		}
+	}()
+	var got SyncResponse
+	result(t, e.do(http.MethodPost, "sync-development", "", nil), &got)
+	if got.Target.ResourceName != "shop-dev" || got.Development == nil || got.Development.SyncedRevision != 3 {
+		t.Errorf("answer %+v", got)
+	}
+	if calls := e.runtime.recorded(); len(calls) != 0 {
+		t.Errorf("the verb reached the sandbox: %+v", calls)
+	}
+}
+
+// A sync the reconciler failed is the verb's failure.
+func TestSyncDevelopmentReportsAFailedSync(t *testing.T) {
+	e := newEnv(t, Options{}, project(t), template(), instance(map[string]any{}, nil))
+	go func() {
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			p := &appsv1alpha1.Project{}
+			if err := e.client.Get(context.Background(), client.ObjectKey{Name: "shop"}, p); err != nil || p.Annotations[appsv1alpha1.ProjectSyncRequestAnnotation] == "" {
+				continue
+			}
+			p.Status.Development = &appsv1alpha1.ProjectDevelopmentStatus{ObservedSyncRequest: p.Annotations[appsv1alpha1.ProjectSyncRequestAnnotation], LastSyncError: "package.json is not valid JSON"}
+			if e.client.Update(context.Background(), p) == nil {
+				return
+			}
+		}
+	}()
+	if verr := failure(t, e.do(http.MethodPost, "sync-development", "", nil), http.StatusBadGateway); !strings.Contains(verr.Message, "package.json") {
 		t.Errorf("error %q", verr.Message)
 	}
 }

@@ -859,18 +859,22 @@ export const api = {
       spec,
     }, context)
     // 2) Secret holding the token, owned by the Connection so kcp GC removes it
-    // with the Connection. applyCR's create-or-update adopts a leftover Secret.
+    // once the Connection is gone. The reference is the controller reference:
+    // the Secret belongs to exactly this Connection. The add-on also keeps a
+    // finalizer on the Secret while the Connection exists, so the credential
+    // outlives a direct delete until the Repositories using it are cleaned up.
+    // applyCR's create-or-update adopts a leftover Secret.
     await applyCR({
       apiVersion: 'v1',
       kind: 'Secret',
       metadata: {
         name: secretName,
         namespace: CRED_NAMESPACE,
-        // The provider's secrets claim is label-scoped to what it owns; it
-        // refreshes this token, so the Secret must carry the owner label even
-        // though the portal (as the user) is the one creating it.
+        // The provider's secrets claim is label-scoped to what it owns; its
+        // Connection controller refreshes this token, so the Secret must carry
+        // the owner label even though the portal (as the user) creates it.
         labels: { 'railgrid.ai/owner': 'code' },
-        ownerReferences: [{ apiVersion: `${GROUP}/${VERSION}`, kind: 'Connection', name, uid: conn.metadata.uid }],
+        ownerReferences: [{ apiVersion: `${GROUP}/${VERSION}`, kind: 'Connection', name, uid: conn.metadata.uid, controller: true }],
       },
       type: 'Opaque',
       stringData: {

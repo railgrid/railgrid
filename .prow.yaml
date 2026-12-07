@@ -46,7 +46,7 @@ presubmits:
     branches:
       - ^v2$
     decoration_config:
-      timeout: 30m
+      timeout: 40m
     spec:
       containers:
         - image: ghcr.io/railgrid/railgrid-ci:v3
@@ -55,6 +55,13 @@ presubmits:
           args:
             - hack/ci/prow/job.sh
             - lint
+          # Left to itself golangci-lint peaks a little over 9Gi on a cold
+          # cache, whatever the number of workers, and the pod was OOM killed
+          # before it reported anything. Held to 6GiB of heap it collects
+          # sooner and takes about as long.
+          env:
+            - name: GOMEMLIMIT
+              value: 6GiB
           resources:
             requests:
               cpu: "4"

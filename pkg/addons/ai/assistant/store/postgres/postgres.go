@@ -32,6 +32,7 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -45,6 +46,7 @@ import (
 
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/feed"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/internal/storeutil"
 )
 
@@ -57,6 +59,10 @@ const schemaLock = 7428091361029384756
 // NotifyChannel is the LISTEN/NOTIFY channel journal arrivals are announced
 // on. The payload is the session's watch key.
 const NotifyChannel = "assistant_events"
+
+// TurnsNotifyChannel is the channel a turn's creation and status changes are
+// announced on, by a trigger in the schema; the payload is turnNotice.
+const TurnsNotifyChannel = "assistant_turns"
 
 // DefaultPollInterval is how often watchers are woken while the listening
 // connection is down.
@@ -77,6 +83,7 @@ type Store struct {
 	dsn string
 
 	watchers   storeutil.Broadcaster
+	turnFeed   feed.Feed[store.TurnChange]
 	listenOnce sync.Once
 	listener   *pq.Listener
 	listening  atomic.Bool
@@ -113,6 +120,7 @@ func Open(ctx context.Context, dsn string, opts Options) (*Store, error) {
 		interval = DefaultPollInterval
 	}
 	s := &Store{db: db, dsn: dsn, stop: make(chan struct{}), done: make(chan struct{})}
+	s.turnFeed.Resync = store.TurnChange{Resync: true}
 	go s.poll(interval)
 	return s, nil
 }
@@ -885,13 +893,36 @@ func (s *Store) startListener() {
 			logger.Error(err, "Journal listener connection changed", "event", event)
 		}
 	})
-	if err := listener.Listen(NotifyChannel); err != nil {
-		// lib/pq keeps reconnecting and re-listens on reconnect; until then
-		// the poll covers.
-		logger.Error(err, "Journal listener could not subscribe; watchers fall back to polling")
-	}
 	s.listener = listener
 	go s.consume(listener)
+	for _, channel := range []string{NotifyChannel, TurnsNotifyChannel} {
+		go s.listen(listener, channel, logger)
+	}
+}
+
+// listen subscribes the listener to channel. lib/pq subscribes again by
+// itself after a reconnect; it fails only when the server refused the
+// LISTEN, which is tried again with backoff until it takes or the store
+// closes. Until then journal watchers are woken by the poll, and turn
+// watchers get a Resync once it takes, since they heard nothing meanwhile.
+func (s *Store) listen(listener *pq.Listener, channel string, logger klog.Logger) {
+	backoff := time.Second
+	for attempt := 1; ; attempt++ {
+		err := listener.Listen(channel)
+		if err == nil || errors.Is(err, pq.ErrChannelAlreadyOpen) {
+			if attempt > 1 && channel == TurnsNotifyChannel {
+				s.turnFeed.PublishResync()
+			}
+			return
+		}
+		logger.Error(err, "The server refused to LISTEN; trying again", "channel", channel, "in", backoff)
+		select {
+		case <-s.stop:
+			return
+		case <-time.After(backoff):
+		}
+		backoff = min(2*backoff, time.Minute)
+	}
 }
 
 // consume turns notifications into wake-ups until the listener closes. lib/pq
@@ -899,12 +930,39 @@ func (s *Store) startListener() {
 // the connection was down is gone, so every watcher re-reads.
 func (s *Store) consume(listener *pq.Listener) {
 	for notification := range listener.NotificationChannel() {
-		if notification == nil {
+		switch {
+		case notification == nil:
 			s.watchers.PublishAll()
-			continue
+			s.turnFeed.PublishResync()
+		case notification.Channel == TurnsNotifyChannel:
+			var n turnNotice
+			if err := json.Unmarshal([]byte(notification.Extra), &n); err != nil {
+				s.turnFeed.PublishResync()
+				continue
+			}
+			s.turnFeed.Publish(store.TurnChange{Cluster: n.Cluster, TurnID: n.ID, SessionID: n.Session, ClientRequestID: n.Request, Status: assistant.TurnStatus(n.Status)})
+		default:
+			s.watchers.Publish(notification.Extra)
 		}
-		s.watchers.Publish(notification.Extra)
 	}
+}
+
+// turnNotice is the payload of a TurnsNotifyChannel notification.
+type turnNotice struct {
+	Cluster string `json:"cluster"`
+	ID      string `json:"id"`
+	Session string `json:"session"`
+	Request string `json:"request"`
+	Status  string `json:"status"`
+}
+
+// WatchTurns subscribes to the turn changes every replica writes, over the
+// process-wide LISTEN connection, opening it on first use. A lost
+// connection is a Resync once it is back.
+func (s *Store) WatchTurns(context.Context) (<-chan store.TurnChange, func(), error) {
+	s.listenOnce.Do(s.startListener)
+	ch, cancel := s.turnFeed.Subscribe()
+	return ch, cancel, nil
 }
 
 // poll wakes every watcher on each tick while the listener is not

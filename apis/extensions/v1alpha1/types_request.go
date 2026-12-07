@@ -36,9 +36,11 @@ const (
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// Request asks for an add-on workspace in an organization. It is stored in
-// the organization's workspace and is the handle on the add-on workspace:
-// creating one provisions the workspace, deleting it removes the workspace.
+// Request asks for an add-on workspace in an organization. It is never
+// stored: the extensions virtual workspace serves the add-on workspace's
+// stored tenancy Workspace (of type Addon) as its Request. Creating one stores
+// that Workspace, and the hub provisions the add-on workspace and its Addon;
+// deleting one removes them.
 //
 // metadata.name is assigned by the hub and is also the name of the add-on
 // workspace and of the Addon inside it.

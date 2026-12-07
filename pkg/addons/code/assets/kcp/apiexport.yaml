@@ -47,7 +47,7 @@ spec:
   resources:
   - group: code.railgrid.ai
     name: connections
-    schema: v261204-8b028a7ed.connections.code.railgrid.ai
+    schema: v261206-fa6ee3204.connections.code.railgrid.ai
     storage:
       crd: {}
   - group: code.railgrid.ai
@@ -72,12 +72,12 @@ spec:
       crd: {}
   - group: code.railgrid.ai
     name: deploykeys
-    schema: v261204-8b028a7ed.deploykeys.code.railgrid.ai
+    schema: v261206-fa6ee3204.deploykeys.code.railgrid.ai
     storage:
       crd: {}
   - group: code.railgrid.ai
     name: collaborators
-    schema: v261204-8b028a7ed.collaborators.code.railgrid.ai
+    schema: v261206-fa6ee3204.collaborators.code.railgrid.ai
     storage:
       crd: {}
   - group: code.railgrid.ai
@@ -87,7 +87,7 @@ spec:
       crd: {}
   - group: code.railgrid.ai
     name: pullrequests
-    schema: v261204-8b028a7ed.pullrequests.code.railgrid.ai
+    schema: v261206-fa6ee3204.pullrequests.code.railgrid.ai
     storage:
       crd: {}
   - group: code.railgrid.ai
@@ -136,15 +136,6 @@ spec:
           kind: EndpointSlice
           name: code
   - group: code.railgrid.ai
-    name: repositories/update-pull-request
-    schema: v261204-8b028a7ed.update-pull-request.code.railgrid.ai
-    storage:
-      virtual:
-        reference:
-          apiGroup: code.railgrid.ai
-          kind: EndpointSlice
-          name: code
-  - group: code.railgrid.ai
     name: repositories/feedback
     schema: v261204-8b028a7ed.feedback.code.railgrid.ai
     storage:
@@ -156,24 +147,6 @@ spec:
   - group: code.railgrid.ai
     name: repositories/comments
     schema: v261204-8b028a7ed.comments.code.railgrid.ai
-    storage:
-      virtual:
-        reference:
-          apiGroup: code.railgrid.ai
-          kind: EndpointSlice
-          name: code
-  - group: code.railgrid.ai
-    name: repositories/add-comment
-    schema: v261204-8b028a7ed.add-comment.code.railgrid.ai
-    storage:
-      virtual:
-        reference:
-          apiGroup: code.railgrid.ai
-          kind: EndpointSlice
-          name: code
-  - group: code.railgrid.ai
-    name: repositories/reply-to-review
-    schema: v261204-8b028a7ed.reply-to-review.code.railgrid.ai
     storage:
       virtual:
         reference:

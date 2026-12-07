@@ -501,6 +501,15 @@ func TestIdentityIssuer(t *testing.T) {
 func TestKCPIdentityKeys(t *testing.T) {
 	client := fake.NewClientset()
 	store := &KCPIdentityKeys{client: client, random: bytes.NewReader(bytes.Repeat([]byte{5}, 128))}
+	// Reading writes nothing: the keys are made when the hub starts.
+	if _, err := store.Keys(context.Background()); err == nil {
+		t.Fatal("keys were read before any were made")
+	}
+	for range 2 {
+		if err := store.Ensure(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	first, err := store.Keys(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -533,7 +542,11 @@ func TestKCPIdentityKeys(t *testing.T) {
 		}
 		return true, nil, apierrors.NewAlreadyExists(corev1.Resource("secrets"), IdentityKeysSecretName)
 	})
-	got, err := (&KCPIdentityKeys{client: other, random: bytes.NewReader(bytes.Repeat([]byte{6}, 128))}).Keys(context.Background())
+	loser := &KCPIdentityKeys{client: other, random: bytes.NewReader(bytes.Repeat([]byte{6}, 128))}
+	if err := loser.Ensure(context.Background()); err != nil {
+		t.Fatalf("the loser of the race fails: %v", err)
+	}
+	got, err := loser.Keys(context.Background())
 	if err != nil || !got.Signing.Equal(winner.Signing) {
 		t.Errorf("the loser of the race does not take the winner's keys: %v", err)
 	}
@@ -542,7 +555,11 @@ func TestKCPIdentityKeys(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: IdentityKeysSecretName, Namespace: IdentityKeysSecretNamespace},
 		Data:       map[string][]byte{identitySigningSeedKey: []byte("short")},
 	})
-	if _, err := (&KCPIdentityKeys{client: broken}).Keys(context.Background()); err == nil {
+	brokenStore := &KCPIdentityKeys{client: broken}
+	if err := brokenStore.Ensure(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := brokenStore.Keys(context.Background()); err == nil {
 		t.Error("a malformed Secret is used")
 	}
 }

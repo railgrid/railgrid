@@ -26,7 +26,7 @@ package project
 //  1. release (or, when the deletion asked for it, delete) the code
 //     Repository, first, because it is the one step that can still be
 //     undone;
-//  2. delete the infrastructure Instances of its bindings;
+//  2. delete the infrastructure Instances it owns (label and owner);
 //  3. delete its working copy and what the add-on's store keeps for it;
 //  4. purge what the assistant keeps outside kcp for it: its sessions'
 //     transcripts and its attachments (Reconciler.Conversations);
@@ -67,20 +67,11 @@ func (r *Reconciler) finalize(ctx context.Context, c client.Client, scope appswo
 	if err := settleRepository(ctx, c, p); err != nil {
 		return err
 	}
-	for _, env := range providerBindings(p) {
-		for _, binding := range env.bindings {
-			want, _, err := bindings.Desired(p, binding)
-			if err != nil {
-				// A binding that describes no object never had one created.
-				continue
-			}
-			obj := &unstructured.Unstructured{}
-			obj.SetGroupVersionKind(want.GroupVersionKind())
-			obj.SetName(want.GetName())
-			if err := c.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
-				return fmt.Errorf("deleting the Instance of binding %q: %w", binding.Name, err)
-			}
-		}
+	// Every Instance the project owns, found by its label and owner, not by
+	// what the spec says now: a binding whose object can no longer be
+	// described (its Template cleared, say) still had one.
+	if err := pruneInstances(ctx, c, p, nil); err != nil {
+		return err
 	}
 	if r.Files != nil {
 		if err := r.Files.DeleteProject(ctx, scope); err != nil {

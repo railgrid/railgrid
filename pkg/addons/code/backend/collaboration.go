@@ -23,8 +23,6 @@ type Collaboration interface {
 	UpdatePullRequest(context.Context, *api.Connection, Credential, *api.Repository, int, PullRequestInput) (*PullRequest, error)
 	PullRequestFeedback(context.Context, *api.Connection, Credential, *api.Repository, int, string) (*Feedback, error)
 	ListComments(context.Context, *api.Connection, Credential, *api.Repository, int, int) (*CommentPage, error)
-	AddComment(context.Context, *api.Connection, Credential, *api.Repository, int, string) (*Comment, error)
-	ReplyToReview(context.Context, *api.Connection, Credential, *api.Repository, int, int64, string) (*Comment, error)
 }
 
 // CommandReader is the optional host capability behind pull request

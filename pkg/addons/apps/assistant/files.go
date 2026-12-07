@@ -108,9 +108,6 @@ type fileTools struct {
 	// ctx carries what every working-copy call needs on its context: the
 	// Project's ledger, and the turn the change is attributed to.
 	ctx func(context.Context) context.Context
-	// changed is told the paths a mutation changed, once, after they are
-	// recorded uncommitted.
-	changed func(ctx context.Context)
 }
 
 // tools are read_file and, unless readOnly, the mutations.
@@ -273,33 +270,11 @@ func (f *fileTools) mutation(name, description, schema string, mutate func(conte
 			if err != nil {
 				return "", err
 			}
-			if result.Changed {
-				if paths := changedPaths(result); len(paths) > 0 {
-					if _, err := f.files.AddUncommittedPaths(ctx, f.scope, paths); err != nil {
-						// The bytes are written: say so, and that the commit
-						// will not see them until another change records them.
-						return "", fmt.Errorf("%s changed %s, but recording it for the next commit failed: %w", name, strings.Join(paths, ", "), err)
-					}
-				}
-				f.changed(ctx)
-			}
+			// The mutation marked what it changed uncommitted in the same
+			// ledger write as its revision.
 			return sourceJSON(result)
 		},
 	}
-}
-
-// changedPaths is every path a mutation wrote or removed.
-func changedPaths(r workspace.MutationResult) []string {
-	var out []string
-	for _, p := range append([]string{r.Path, r.PreviousPath}, r.Paths...) {
-		if p != "" {
-			out = append(out, p)
-		}
-	}
-	for _, file := range r.Files {
-		out = append(out, changedPaths(file)...)
-	}
-	return out
 }
 
 // decodeArgs reads a call's arguments strictly: an argument the tool does

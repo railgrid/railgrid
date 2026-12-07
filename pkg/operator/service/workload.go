@@ -24,9 +24,11 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
@@ -101,7 +103,13 @@ func (r *Reconciler) reconcileWorkload(ctx context.Context, p *pass) error {
 	service := p.service
 	service.Status.URL = publicURL(p)
 
-	if len(service.Spec.Ports) > 0 {
+	if len(service.Spec.Ports) == 0 {
+		// A Service without ports is not valid: the one an earlier spec had
+		// goes.
+		if err := r.deleteService(ctx, service); err != nil {
+			return err
+		}
+	} else {
 		svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: service.Namespace, Name: workloadName(service)}}
 		if _, err := resources.Apply(ctx, r.client, r.scheme, service, svc, func() error {
 			svc.Labels = resources.MergeLabels(svc.Labels, labels(p))
@@ -155,22 +163,47 @@ func (r *Reconciler) reconcileWorkload(ctx context.Context, p *pass) error {
 	return nil
 }
 
+// deleteService deletes the service's Service when the PlatformService
+// controls it.
+func (r *Reconciler) deleteService(ctx context.Context, service *operatorv1alpha1.PlatformService) error {
+	svc := &corev1.Service{}
+	err := r.client.Get(ctx, client.ObjectKey{Namespace: service.Namespace, Name: workloadName(service)}, svc)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !metav1.IsControlledBy(svc, service) {
+		return nil
+	}
+	return client.IgnoreNotFound(r.client.Delete(ctx, svc))
+}
+
 // reconcileRoutes publishes every port with a hostname on the Platform's
-// Gateway. It returns what keeps a route from being made, when something the
-// administrator has to change does.
+// Gateway, and deletes every route of the service it does not publish now: a
+// port that was removed, renamed or lost its hostname, or all of them when
+// the operator no longer manages the Platform's routes. It returns what keeps
+// a route from being made, when something the administrator has to change
+// does.
 func (r *Reconciler) reconcileRoutes(ctx context.Context, p *pass) (string, error) {
 	service := p.service
+	// With no Gateway of the Platform's, publishing the host is whoever runs
+	// the cluster's: the Service is there for it.
+	managed := resources.RoutesManaged(p.platform) && p.platform.Spec.Gateway.ParentRef != nil
+	keep := map[string]bool{}
+	for _, port := range service.Spec.Ports {
+		if managed && port.Hostname != "" {
+			keep[routeName(service, port.Name)] = true
+		}
+	}
+	if err := resources.DeleteRoutesExcept(ctx, r.client, service, keep); err != nil {
+		return "", err
+	}
+
 	for _, port := range service.Spec.Ports {
 		name := routeName(service, port.Name)
-		if port.Hostname == "" {
-			if err := resources.DeleteRoute(ctx, r.client, service, name); err != nil && !errors.Is(err, resources.ErrGatewayKindNotServed) {
-				return "", err
-			}
-			continue
-		}
-		// With no Gateway of the Platform's, publishing the host is whoever
-		// runs the cluster's: the Service is there for it.
-		if !resources.RoutesManaged(p.platform) || p.platform.Spec.Gateway.ParentRef == nil {
+		if !keep[name] {
 			continue
 		}
 		err := resources.EnsureHTTPRoute(ctx, r.client, r.scheme, p.platform, service, resources.HTTPRoute{

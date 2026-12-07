@@ -47,21 +47,21 @@ func ValidateImmutableImageRef(image string) error {
 }
 
 // ValidateDevelopment checks the structural rules on spec.development and its
-// relationship to spec.dataPlane that kubebuilder markers cannot express: map
+// relationship to spec.verbs that kubebuilder markers cannot express: map
 // key shapes, workspacePath sanity (relative, inside the workspace, no
 // duplicates), and data-plane component naming. Returns nil when the spec
 // declares no development block AND no data-plane components.
 func (s *TemplateSpec) ValidateDevelopment() error {
-	if s.DataPlane != nil {
-		if len(s.DataPlane.Endpoints) == 0 && len(s.DataPlane.Components) == 0 {
-			return fmt.Errorf("spec.dataPlane declares neither endpoints nor components")
+	if s.Verbs != nil {
+		if len(s.Verbs.Endpoints) == 0 && len(s.Verbs.Components) == 0 {
+			return fmt.Errorf("spec.verbs declares neither endpoints nor components")
 		}
-		for name := range s.DataPlane.Components {
+		for name := range s.Verbs.Components {
 			if !componentNameRE.MatchString(name) {
-				return fmt.Errorf("spec.dataPlane.components key %q must match %s", name, componentNameRE)
+				return fmt.Errorf("spec.verbs.components key %q must match %s", name, componentNameRE)
 			}
-			if s.DataPlane.Components[name].Exec != nil && s.Development == nil {
-				return fmt.Errorf("spec.dataPlane.components[%s].exec requires spec.development.components", name)
+			if s.Verbs.Components[name].Exec != nil && s.Development == nil {
+				return fmt.Errorf("spec.verbs.components[%s].exec requires spec.development.components", name)
 			}
 		}
 	}
@@ -74,6 +74,9 @@ func (s *TemplateSpec) ValidateDevelopment() error {
 	}
 	if s.Development.IdleTimeoutSeconds < 0 || s.Development.IdleTimeoutSeconds > 604800 {
 		return fmt.Errorf("spec.development.idleTimeoutSeconds must be between 0 and 604800")
+	}
+	if s.Development.IdleTimeoutSeconds != 0 && s.Development.IdleTimeoutSeconds < MinIdleTimeoutSeconds {
+		return fmt.Errorf("spec.development.idleTimeoutSeconds must be 0 (no limit) or at least %d", MinIdleTimeoutSeconds)
 	}
 	if len(s.Development.Components) == 0 {
 		return fmt.Errorf("spec.development.components must declare at least one component")
@@ -132,10 +135,10 @@ func (s *TemplateSpec) ValidateDevelopment() error {
 	// Data-plane components, when both are declared, must be a subset of the
 	// development components (plus the routed-tier instance-level verbs) so
 	// the sync router and the verb URLs agree on names.
-	if s.DataPlane != nil {
-		for name := range s.DataPlane.Components {
+	if s.Verbs != nil {
+		for name := range s.Verbs.Components {
 			if _, ok := s.Development.Components[name]; !ok {
-				return fmt.Errorf("spec.dataPlane.components[%s] has no matching spec.development.components entry", name)
+				return fmt.Errorf("spec.verbs.components[%s] has no matching spec.development.components entry", name)
 			}
 		}
 	}
@@ -233,3 +236,10 @@ func normalizeWorkspacePath(p string) (string, error) {
 	}
 	return clean, nil
 }
+
+// MinIdleTimeoutSeconds is the shortest idle timeout a development Template
+// may declare. The data plane writes an Instance's activity marker at most
+// every 30 seconds per runtime object, and a missed write is best-effort, so
+// an idle timeout must stay well clear of that or an actively used sandbox
+// could be reaped between two markers.
+const MinIdleTimeoutSeconds = 300

@@ -17,26 +17,23 @@ limitations under the License.
 package development
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
 	"time"
+
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
-// background is a development part with a short provisioning wait, on e's
-// workspace.
-func (e *env) background(opts Options) (*Server, verbs.Call) {
-	d := New(opts)
-	d.s.readyTimeout, d.s.readyBackoff, d.s.readyMax = 5*time.Second, 10*time.Millisecond, 10*time.Millisecond
-	return d, verbs.Call{Request: virtualworkspace.Request{Cluster: testCluster, Resource: verbs.ProjectsResource, Name: "shop"}, Workspace: e.ws.ws}
+// sandboxCall is a call on e's workspace, for the development part d.
+func (e *env) sandboxCall() verbs.Call {
+	return verbs.Call{Request: virtualworkspace.Request{Cluster: testCluster, Resource: verbs.ProjectsResource, Name: "shop"}, Workspace: e.ws.ws}
 }
 
 func syncsTo(calls []call) int {
@@ -49,23 +46,21 @@ func syncsTo(calls []call) int {
 	return n
 }
 
-// A change schedules a sync that waits for the sandbox the reconciler has not
-// created yet, and reaches every component once it is there.
-func TestScheduledSyncWaitsForTheSandbox(t *testing.T) {
+// The Syncer reaches every component with the working copy's revision, and
+// says which revision and which sandbox incarnation it synced.
+func TestSyncerSyncsEveryComponent(t *testing.T) {
 	wc := &tree{revision: 2, files: map[string]string{"api/go.mod": "m", "web/package.json": "{}"}}
-	e := newEnv(t, Options{}, project(t), template())
+	inst := instance(map[string]any{}, nil)
+	inst.SetUID("inst-uid")
+	e := newEnv(t, Options{}, project(t), template(), inst)
 	e.runtime.answer = func(call) (int, string) { return http.StatusOK, `{"phase":"Synced"}` }
-	d, c := e.background(Options{SourceTree: wc})
-
-	d.ScheduleSync(t.Context(), c, project(t))
-	time.Sleep(50 * time.Millisecond)
-	if n := syncsTo(e.runtime.recorded()); n != 0 {
-		t.Fatalf("%d syncs before the Instance exists", n)
-	}
-	if err := e.client.Create(context.Background(), instance(map[string]any{}, nil)); err != nil {
+	synced, err := NewSyncer(wc).Sync(t.Context(), testCluster, e.client, e.ws.ws.Config, project(t))
+	if err != nil {
 		t.Fatal(err)
 	}
-	d.s.workers.Wait()
+	if synced.Revision != 2 || synced.InstanceUID != "inst-uid" || synced.Instance != "shop-dev" {
+		t.Errorf("synced %+v", synced)
+	}
 	sent := sentSyncs(t, e.runtime.recorded())
 	if sent["api"].SourceRevision != 2 || sent["web"].SourceRevision != 2 {
 		t.Errorf("syncs %+v, want revision 2 to both components", sent)
@@ -75,99 +70,110 @@ func TestScheduledSyncWaitsForTheSandbox(t *testing.T) {
 	}
 }
 
-// A sync the sandbox refuses is not retried: the next change is.
-func TestScheduledSyncDoesNotRetryARefusal(t *testing.T) {
+// A sandbox not there yet is provisioning: the reconciler waits for it. A
+// refusal of what was sent is not.
+func TestSyncerTellsProvisioningFromRefusal(t *testing.T) {
 	wc := &tree{revision: 1, files: map[string]string{"api/go.mod": "m", "web/package.json": "{}"}}
-	e := newEnv(t, Options{}, project(t), template(), instance(map[string]any{}, nil))
+	e := newEnv(t, Options{}, project(t), template())
+	_, err := NewSyncer(wc).Sync(t.Context(), testCluster, e.client, e.ws.ws.Config, project(t))
+	if err == nil || !Provisioning(err) {
+		t.Fatalf("no Instance: %v, want provisioning", err)
+	}
+	if err := e.client.Create(t.Context(), instance(map[string]any{}, nil)); err != nil {
+		t.Fatal(err)
+	}
 	e.runtime.answer = func(call) (int, string) { return http.StatusUnprocessableEntity, "bad payload" }
-	d, c := e.background(Options{SourceTree: wc})
-
-	d.ScheduleSync(t.Context(), c, project(t))
-	d.ScheduleSync(t.Context(), c, project(t))
-	d.s.workers.Wait()
-	if n := syncsTo(e.runtime.recorded()); n != 2 {
-		t.Errorf("%d syncs, want one per change", n)
+	_, err = NewSyncer(wc).Sync(t.Context(), testCluster, e.client, e.ws.ws.Config, project(t))
+	if err == nil || Provisioning(err) {
+		t.Fatalf("a refusal: %v, want an error that is not provisioning", err)
+	}
+	if n := syncsTo(e.runtime.recorded()); n != 1 {
+		t.Errorf("%d syncs, want one", n)
 	}
 }
 
-// Nothing is scheduled for a project being deleted, or without a working
-// copy store.
-func TestScheduledSyncSkips(t *testing.T) {
-	e := newEnv(t, Options{}, project(t), template(), instance(map[string]any{}, nil))
-	d, c := e.background(Options{})
-	d.ScheduleSync(t.Context(), c, project(t))
-
-	deleting := project(t)
-	now := deleting.CreationTimestamp
-	deleting.DeletionTimestamp = &now
-	d, c = e.background(Options{SourceTree: &tree{}})
-	d.ScheduleSync(t.Context(), c, deleting)
-	d.ScheduleSync(t.Context(), c, (*appsv1alpha1.Project)(nil))
-	d.s.workers.Wait()
-	if calls := e.runtime.recorded(); len(calls) != 0 {
-		t.Errorf("the sandbox was reached: %+v", calls)
+// The offsets a sync starts from are the Project's, and the raised ones come
+// back to be recorded.
+func TestSyncerNumbersFromTheRecordedOffsets(t *testing.T) {
+	wc := &tree{revision: 4, files: map[string]string{"api/go.mod": "m", "web/package.json": "{}"}}
+	p := project(t)
+	p.Status.Development = &appsv1alpha1.ProjectDevelopmentStatus{Components: []appsv1alpha1.ProjectDevelopmentComponentStatus{{Name: "web", RevisionOffset: 2}}}
+	e := newEnv(t, Options{}, p, template(), instance(map[string]any{}, nil))
+	e.runtime.answer = func(c call) (int, string) {
+		if c.Component == "api" {
+			return http.StatusOK, `{"phase":"Synced","sourceRevision":9}`
+		}
+		return http.StatusOK, `{"phase":"Synced"}`
+	}
+	synced, err := NewSyncer(wc).Sync(t.Context(), testCluster, e.client, e.ws.ws.Config, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := sentSyncs(t, e.runtime.recorded())
+	if sent["web"].SourceRevision != 6 || sent["api"].SourceRevision != 4 {
+		t.Errorf("syncs %+v, want web at 6 and api at 4", sent)
+	}
+	if synced.Offsets["web"] != 2 || synced.Offsets["api"] != 5 {
+		t.Errorf("offsets %v, want web 2 and api raised to 5", synced.Offsets)
 	}
 }
 
 // The preview serves a revision when every component's process reports it.
 func TestPreviewServes(t *testing.T) {
-	e := newEnv(t, Options{}, project(t), template(), instance(map[string]any{}, nil))
+	p := project(t)
+	p.Status.Development = &appsv1alpha1.ProjectDevelopmentStatus{SyncedRevision: 4}
+	e := newEnv(t, Options{}, p, template(), instance(map[string]any{}, nil))
 	serving := map[string]string{"api": `{"sourceRevision":4}`, "web": `{"sourceRevision":4}`}
 	e.runtime.answer = func(c call) (int, string) { return http.StatusOK, serving[c.Component] }
-	d, c := e.background(Options{})
-	if err := d.PreviewServes(t.Context(), c, project(t), 4); err != nil {
+	d := New(Options{})
+	if err := d.PreviewServes(t.Context(), e.sandboxCall(), p, 4); err != nil {
 		t.Errorf("revision 4: %v", err)
 	}
 	serving["web"] = `{"sourceRevision":3}`
-	if err := d.PreviewServes(t.Context(), c, project(t), 4); !errors.Is(err, ErrPreviewBehind) || !strings.Contains(err.Error(), "component web") {
+	if err := d.PreviewServes(t.Context(), e.sandboxCall(), p, 4); !errors.Is(err, ErrPreviewBehind) || !strings.Contains(err.Error(), "component web") {
 		t.Errorf("web at 3: %v", err)
 	}
 }
 
-// A preview check right after a change waits for the sync the change
-// scheduled, rather than reporting the preview behind while it is on its
-// way; a sync that failed is in the answer when the preview stays behind.
-func TestPreviewServesWaitsForTheScheduledSync(t *testing.T) {
-	wc := &tree{revision: 5, files: map[string]string{"api/go.mod": "m", "web/package.json": "{}"}}
-	e := newEnv(t, Options{}, project(t), template(), instance(map[string]any{}, nil))
-	var mu sync.Mutex
-	applied := uint64(4)
-	release := make(chan struct{})
-	e.runtime.answer = func(c call) (int, string) {
-		if c.Verb == verbSync {
-			<-release
-			mu.Lock()
-			applied = 5
-			mu.Unlock()
-			return http.StatusOK, `{"phase":"Synced","sourceRevision":5}`
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		return http.StatusOK, fmt.Sprintf(`{"sourceRevision":%d}`, applied)
+// A preview check right after a change waits for the development
+// reconciler's sync of it, on the Project's status; a sync that failed is in
+// the answer when the preview stays behind.
+func TestPreviewServesWaitsForTheReconcilersSync(t *testing.T) {
+	p := project(t)
+	p.Status.Development = &appsv1alpha1.ProjectDevelopmentStatus{SyncedRevision: 4}
+	e := newEnv(t, Options{}, p, template(), instance(map[string]any{}, nil))
+	applied := make(chan int, 1)
+	applied <- 4
+	e.runtime.answer = func(call) (int, string) {
+		revision := <-applied
+		applied <- revision
+		return http.StatusOK, fmt.Sprintf(`{"sourceRevision":%d}`, revision)
 	}
-	d, c := e.background(Options{SourceTree: wc})
-	d.ScheduleSync(t.Context(), c, project(t))
-	time.AfterFunc(50*time.Millisecond, func() { close(release) })
-	if err := d.PreviewServes(t.Context(), c, project(t), 5); err != nil {
+	d := New(Options{})
+	time.AfterFunc(100*time.Millisecond, func() {
+		<-applied
+		applied <- 5
+		current := &appsv1alpha1.Project{}
+		if err := e.client.Get(t.Context(), client.ObjectKeyFromObject(p), current); err == nil {
+			current.Status.Development.SyncedRevision = 5
+			_ = e.client.Update(t.Context(), current)
+		}
+	})
+	if err := d.PreviewServes(t.Context(), e.sandboxCall(), p, 5); err != nil {
 		t.Fatalf("a check right after the change: %v", err)
 	}
-	d.s.workers.Wait()
 
-	// The next change's sync is refused: the preview stays at 5, and the
-	// check says why.
-	wc.mu.Lock()
-	wc.revision = 6
-	wc.mu.Unlock()
-	e.runtime.mu.Lock()
-	e.runtime.answer = func(c call) (int, string) {
-		if c.Verb == verbSync {
-			return http.StatusUnprocessableEntity, "package.json is not valid JSON"
-		}
-		return http.StatusOK, `{"sourceRevision":5}`
+	// The next change's sync failed: the preview stays at 5, and the check
+	// says why.
+	current := &appsv1alpha1.Project{}
+	if err := e.client.Get(t.Context(), client.ObjectKeyFromObject(p), current); err != nil {
+		t.Fatal(err)
 	}
-	e.runtime.mu.Unlock()
-	d.ScheduleSync(t.Context(), c, project(t))
-	err := d.PreviewServes(t.Context(), c, project(t), 6)
+	current.Status.Development.LastSyncError = "package.json is not valid JSON"
+	if err := e.client.Update(t.Context(), current); err != nil {
+		t.Fatal(err)
+	}
+	err := d.PreviewServes(t.Context(), e.sandboxCall(), current, 6)
 	if !errors.Is(err, ErrPreviewBehind) || !strings.Contains(err.Error(), "package.json is not valid JSON") {
 		t.Fatalf("a check after a failed sync: %v", err)
 	}

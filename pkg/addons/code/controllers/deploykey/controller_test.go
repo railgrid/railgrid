@@ -12,6 +12,7 @@ package deploykey
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -85,29 +86,71 @@ func TestReconcileRequeuesRateLimitedHostCalls(t *testing.T) {
 
 type fakeManager struct {
 	mcmanager.Manager
-	c client.Client
+	c   client.Client
+	api client.Reader
 }
 
 func (m fakeManager) GetCluster(context.Context, multicluster.ClusterName) (cluster.Cluster, error) {
-	return fakeCluster{c: m.c}, nil
+	return fakeCluster{c: m.c, api: m.api}, nil
 }
 
 type fakeCluster struct {
 	cluster.Cluster
-	c client.Client
+	c   client.Client
+	api client.Reader
 }
 
 func (c fakeCluster) GetClient() client.Client { return c.c }
 
+// GetAPIReader is the uncached reader; a test that models a lagging cache
+// hands the reconciler a client that differs from it.
+func (c fakeCluster) GetAPIReader() client.Reader {
+	if c.api != nil {
+		return c.api
+	}
+	return c.c
+}
+
 type fakeBackend struct {
 	backend.GitBackend
 	err error
+	// registered maps key material to its host id.
+	registered map[string]string
+	deleted    []string
+	nextID     int
 }
 
 func (b *fakeBackend) Name() string { return "github" }
-func (b *fakeBackend) EnsureDeployKey(context.Context, *codev1alpha1.Connection, backend.Credential, *codev1alpha1.Repository, *codev1alpha1.DeployKey, string) (backend.DeployKeyResult, error) {
-	return backend.DeployKeyResult{}, b.err
+func (b *fakeBackend) EnsureDeployKey(_ context.Context, _ *codev1alpha1.Connection, _ backend.Credential, _ *codev1alpha1.Repository, _ *codev1alpha1.DeployKey, publicKey string) (backend.DeployKeyResult, error) {
+	if b.err != nil {
+		return backend.DeployKeyResult{}, b.err
+	}
+	if b.registered == nil {
+		b.registered = map[string]string{}
+	}
+	if id, ok := b.registered[publicKey]; ok {
+		return backend.DeployKeyResult{KeyID: id}, nil
+	}
+	b.nextID++
+	id := strconv.Itoa(b.nextID)
+	b.registered[publicKey] = id
+	return backend.DeployKeyResult{KeyID: id}, nil
 }
-func (b *fakeBackend) DeleteDeployKey(context.Context, *codev1alpha1.Connection, backend.Credential, *codev1alpha1.Repository, string) error {
-	return b.err
+func (b *fakeBackend) DeleteDeployKey(_ context.Context, _ *codev1alpha1.Connection, _ backend.Credential, _ *codev1alpha1.Repository, keyID string) error {
+	if b.err != nil {
+		return b.err
+	}
+	b.deleted = append(b.deleted, keyID)
+	for material, id := range b.registered {
+		if id == keyID {
+			delete(b.registered, material)
+		}
+	}
+	return nil
+}
+func (b *fakeBackend) FindDeployKey(_ context.Context, _ *codev1alpha1.Connection, _ backend.Credential, _ *codev1alpha1.Repository, publicKey string) (string, error) {
+	if b.err != nil {
+		return "", b.err
+	}
+	return b.registered[publicKey], nil
 }

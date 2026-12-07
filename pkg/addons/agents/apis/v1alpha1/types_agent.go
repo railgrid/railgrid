@@ -46,6 +46,13 @@ const (
 	HarnessWorkspaceEphemeral = "ephemeral"
 )
 
+// AgentFinalizer holds an Agent until what it left outside kcp is gone: its
+// turns interrupted, its sessions, transcripts and attachments deleted from
+// the assistant store, and its memory notes from the add-on's store. The
+// Agent reconciler adds it before the Agent is Ready, so before any of
+// these exists.
+const AgentFinalizer = "agents.ai.railgrid.ai/agent"
+
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=agents,singular=agent,scope=Cluster,shortName=agt
@@ -292,6 +299,12 @@ const (
 	// turn that last did, as "<session>/<turn>", with " run/<name>" after it
 	// for a turn of a Run.
 	SelfConfiguredByAnnotation = "agents.ai.railgrid.ai/self-configured-by"
+	// SelfConfiguredAnnotation is on an Agent: the last change it made to
+	// its own configuration, its Triggers or its Schedules, as JSON
+	// {"at": RFC 3339, "message": what and by which turn}. The tool call
+	// writes it (with the change itself, for a change of the Agent); the
+	// Agent reconciler says it on the SelfConfigured condition.
+	SelfConfiguredAnnotation = "agents.ai.railgrid.ai/self-configured"
 	// CreatedByAgentAnnotation is on a Trigger or Schedule an agent created
 	// for itself: the agent's name. The object is owned by the Agent too,
 	// so it goes with it.

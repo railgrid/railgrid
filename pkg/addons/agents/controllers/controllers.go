@@ -27,13 +27,21 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/kcp-dev/logicalcluster/v3"
+	mcpcache "github.com/kcp-dev/multicluster-provider/pkg/cache"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
+	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
+	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/controllers/agent"
@@ -79,6 +87,16 @@ type Options struct {
 	Gateway *discord.Gateway
 	// Repositories settles repository runs; nil fails their results.
 	Repositories runcontroller.Repositories
+	// Purger deletes what a deleted Agent left in the stores (the engine
+	// Adapter). Required: an Agent's finalizer waits for it.
+	Purger agent.Purger
+	// Grants refreshes and revokes the OAuth grants of Channels
+	// (channels/oauth.Flow); nil refreshes and revokes none.
+	Grants channel.Grants
+	// Lister lists objects across every workspace the manager engages (the
+	// APIExport provider's): what a store feed that missed notices resyncs
+	// from. run sets it; nil resyncs nothing.
+	Lister mcpcache.Lister
 }
 
 // Start runs the reconcilers under leader election, until ctx ends. The
@@ -125,6 +143,7 @@ func run(ctx context.Context, config *rest.Config, opts Options) error {
 	if err != nil {
 		return fmt.Errorf("creating the controller manager: %w", err)
 	}
+	opts.Lister = provider.Lister()
 	if err := Setup(mgr, opts); err != nil {
 		return err
 	}
@@ -148,18 +167,62 @@ func Setup(mgr mcmanager.Manager, opts Options) error {
 		return fmt.Errorf("workload identity: %w", err)
 	}
 	for name, setup := range map[string]func(mcmanager.Manager) error{
-		"agent":    (&agent.Reconciler{Permissions: workloadidentity.NewIdentities(mgr, IdentityPrefix)}).SetupWithManager,
+		"agent":    (&agent.Reconciler{Permissions: workloadidentity.NewIdentities(mgr, IdentityPrefix), Purger: opts.Purger}).SetupWithManager,
 		"schedule": (&schedule.Reconciler{Store: opts.Store}).SetupWithManager,
-		"webhook":  (&webhook.Reconciler{Store: opts.Store, PublicURL: opts.PublicURL, Key: opts.Key}).SetupWithManager,
-		"trigger":  (&trigger.Reconciler{}).SetupWithManager,
-		"channel":  (&channel.Reconciler{PublicURL: opts.PublicURL, Key: opts.Key, Gateway: gatewayOf(opts)}).SetupWithManager,
-		"run":      (&runcontroller.Reconciler{Store: opts.Store, Turns: opts.Turns, Engine: opts.Engine, Repositories: opts.Repositories}).SetupWithManager,
+		"webhook": (&webhook.Reconciler{Store: opts.Store, PublicURL: opts.PublicURL, Key: opts.Key,
+			Resync: resync(opts.Lister, &agentsv1alpha1.WebhookList{}, func(client.Object) bool { return true })}).SetupWithManager,
+		"trigger": (&trigger.Reconciler{Store: opts.Store,
+			Resync: resync(opts.Lister, &agentsv1alpha1.TriggerList{}, func(client.Object) bool { return true })}).SetupWithManager,
+		"channel": (&channel.Reconciler{PublicURL: opts.PublicURL, Key: opts.Key, Gateway: gatewayOf(opts),
+			Sessions: opts.Store, Grants: opts.Grants}).SetupWithManager,
+		"run": (&runcontroller.Reconciler{Store: opts.Store, Turns: opts.Turns, Engine: opts.Engine, Repositories: opts.Repositories,
+			Resync: resync(opts.Lister, &agentsv1alpha1.RunList{}, runMoving), Key: opts.Key}).SetupWithManager,
 	} {
 		if err := setup(mgr); err != nil {
 			return fmt.Errorf("%s controller: %w", name, err)
 		}
 	}
 	return nil
+}
+
+// runMoving is a Run a missed turn change could have moved: one that has
+// not ended, or is being deleted.
+func runMoving(obj client.Object) bool {
+	run, ok := obj.(*agentsv1alpha1.Run)
+	return ok && (!agentsv1alpha1.RunFinished(run.Status.Phase) || !run.DeletionTimestamp.IsZero())
+}
+
+// resync lists, across every engaged workspace, the objects of list's kind
+// that keep says are worth reconciling again: what a store feed that missed
+// notices enqueues. A nil lister lists nothing.
+func resync[L client.ObjectList](lister mcpcache.Lister, list L, keep func(client.Object) bool) func(context.Context) []mcreconcile.Request {
+	if lister == nil {
+		return nil
+	}
+	return func(ctx context.Context) []mcreconcile.Request {
+		fresh := list.DeepCopyObject().(L)
+		// Read in place, not copied: only the ones kept become requests.
+		if err := lister.List(ctx, fresh, client.UnsafeDisableDeepCopy); err != nil {
+			klog.FromContext(ctx).Error(err, "listing every workspace's objects to catch up on missed notices")
+			return nil
+		}
+		items, err := apimeta.ExtractList(fresh)
+		if err != nil {
+			return nil
+		}
+		var out []mcreconcile.Request
+		for _, item := range items {
+			obj, ok := item.(client.Object)
+			if !ok || !keep(obj) {
+				continue
+			}
+			out = append(out, mcreconcile.Request{
+				ClusterName: multicluster.ClusterName(logicalcluster.From(obj).String()),
+				Request:     reconcile.Request{NamespacedName: types.NamespacedName{Name: obj.GetName()}},
+			})
+		}
+		return out
+	}
 }
 
 // gatewayOf is the Channel reconciler's Gateway: none without one, rather

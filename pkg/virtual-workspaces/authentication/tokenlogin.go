@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -110,122 +111,9 @@ func isConflictError(err error) bool {
 		strings.Contains(errMsg, "please apply your changes to the latest version")
 }
 
-// scrubStaticTokenUserSpec makes a static-token User show only its RBAC
-// identity: no email, display name = RBAC identity. Fellow org and workspace
-// members can read both fields from the member list, and hubs before this
-// change wrote the token text into them ("static-<token>@railgrid.local" /
-// "Static Token User (<token>)"), which handed every co-member a working
-// credential. Returns true when the spec changed and needs writing.
-func scrubStaticTokenUserSpec(user *tenancyv1alpha1.User, id identity.StaticToken) bool {
-	if user.Spec.Email == "" && user.Spec.Name == id.RBACIdentity {
-		return false
-	}
-	user.Spec.Email = ""
-	user.Spec.Name = id.RBACIdentity
-	return true
-}
-
-// legacyStaticTokenUserNamePrefix starts the display name hubs before the
-// scrub gave static-token users, "Static Token User (<token>)".
-const legacyStaticTokenUserNamePrefix = "Static Token User ("
-
-// scrubStaticTokenUser removes the token text from a static-token User and
-// from the default name of its personal Organization, which the organization
-// controller derived from the User's display name ("<name>'s personal", see
-// personalOrgDisplayName) and which that Org's other members see. The Org is
-// renamed first so the User update, which triggers the organization
-// controller, re-syncs the owner's index rows from the new name.
-func (p *TokenLogin) scrubStaticTokenUser(ctx context.Context, user *tenancyv1alpha1.User, id identity.StaticToken) (*tenancyv1alpha1.User, error) {
-	if err := p.scrubStaticTokenPersonalOrg(ctx, user, id); err != nil {
-		return nil, err
-	}
-	if !scrubStaticTokenUserSpec(user, id) {
-		return user, nil
-	}
-	updated, err := p.railgridClient.Users().Update(ctx, user, metav1.UpdateOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("removing token text from user %s: %w", user.Name, err)
-	}
-	p.logger.Info("removed token text from static-token user", "user", user.Name, "rbacIdentity", id.RBACIdentity)
-	return updated, nil
-}
-
-// scrubStaticTokenPersonalOrg renames a static-token User's personal
-// Organization when it still has the token-derived default name, and
-// rewrites the copies of that name in every member's UserMembershipIndex
-// (index rows mirror Organization.spec.displayName at write time and are not
-// refreshed on rename). A name the owner chose is left alone.
-func (p *TokenLogin) scrubStaticTokenPersonalOrg(ctx context.Context, user *tenancyv1alpha1.User, id identity.StaticToken) error {
-	if user.Status.PersonalOrg == "" {
-		return nil
-	}
-	org, err := p.railgridClient.Organizations().Get(ctx, user.Status.PersonalOrg, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("getting personal organization of %s: %w", user.Name, err)
-	}
-	if !org.Spec.Personal || !strings.HasPrefix(org.Spec.DisplayName, legacyStaticTokenUserNamePrefix) {
-		return nil
-	}
-	oldName := org.Spec.DisplayName
-	newName := id.RBACIdentity + "'s personal"
-
-	// Index rows first: if a write fails, the Org keeps the old name and the
-	// next pass (login or hub start) finds and retries it.
-	indices, err := p.railgridClient.UserMembershipIndices().List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return fmt.Errorf("listing membership indices: %w", err)
-	}
-	for i := range indices.Items {
-		idx := &indices.Items[i]
-		changed := false
-		for j := range idx.Spec.Entries {
-			if e := &idx.Spec.Entries[j]; e.OrgUUID == org.Name && e.OrgDisplayName == oldName {
-				e.OrgDisplayName = newName
-				changed = true
-			}
-		}
-		if !changed {
-			continue
-		}
-		if _, err := p.railgridClient.UserMembershipIndices().Update(ctx, idx, metav1.UpdateOptions{}); err != nil {
-			return fmt.Errorf("renaming organization %s in membership index %s: %w", org.Name, idx.Name, err)
-		}
-	}
-
-	org.Spec.DisplayName = newName
-	if _, err := p.railgridClient.Organizations().Update(ctx, org, metav1.UpdateOptions{}); err != nil {
-		return fmt.Errorf("renaming personal organization %s: %w", org.Name, err)
-	}
-	p.logger.Info("removed token text from static-token user's personal organization", "user", user.Name, "org", org.Name)
-	return nil
-}
-
-// ScrubStaticTokenUsers removes the token text from the Users (and their
-// personal Organizations) of every configured static token; see
-// scrubStaticTokenUser. Login does the same, but a token nobody uses after an
-// upgrade would otherwise stay readable in member lists indefinitely. It only
-// updates Users that exist; it never creates one.
-func (p *TokenLogin) ScrubStaticTokenUsers(ctx context.Context) error {
-	for _, token := range p.staticAuthTokens {
-		if token == "" {
-			continue
-		}
-		id := identity.NewStaticToken(token)
-		users, err := p.railgridClient.Users().List(ctx, metav1.ListOptions{LabelSelector: identity.LabelSubject + "=" + id.Sub})
-		if err != nil {
-			return fmt.Errorf("listing static-token users: %w", err)
-		}
-		for i := range users.Items {
-			if _, err := p.scrubStaticTokenUser(ctx, &users.Items[i], id); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
+// errAccountBeingDeleted refuses a sign-in to an account whose deletion has
+// not finished: the identity gets a new account once the old one is gone.
+var errAccountBeingDeleted = errors.New("this account is being deleted; sign in again in a moment to start a new one")
 
 // ensureStaticTokenUserOnce is the single-attempt logic for ensureStaticTokenUser.
 func (p *TokenLogin) ensureStaticTokenUserOnce(ctx context.Context, id identity.StaticToken) (*tenancyv1alpha1.User, error) {
@@ -239,15 +127,8 @@ func (p *TokenLogin) ensureStaticTokenUserOnce(ctx context.Context, id identity.
 
 	if len(users.Items) > 0 {
 		user := &users.Items[0]
-
-		// Users created before the email/name stopped being token-derived
-		// still carry the token; rewrite them on their next login. Checked
-		// on the in-memory copy so an already-clean User costs no extra
-		// request. A conflict here is retried by ensureStaticTokenUser.
-		if user.Spec.Email != "" || user.Spec.Name != id.RBACIdentity {
-			if user, err = p.scrubStaticTokenUser(ctx, user, id); err != nil {
-				return nil, err
-			}
+		if user.DeletionTimestamp != nil {
+			return nil, errAccountBeingDeleted
 		}
 
 		if identity.SetRBACIdentityLabel(user) {
@@ -299,6 +180,9 @@ func (p *TokenLogin) ensureStaticTokenUserOnce(ctx context.Context, id identity.
 			existing, getErr := p.railgridClient.Users().Get(ctx, id.UserName, metav1.GetOptions{})
 			if getErr != nil {
 				return nil, fmt.Errorf("getting user after create conflict: %w", getErr)
+			}
+			if existing.DeletionTimestamp != nil {
+				return nil, errAccountBeingDeleted
 			}
 			return existing, nil
 		}
@@ -416,6 +300,10 @@ func (p *TokenLogin) HandleTokenLogin(w http.ResponseWriter, r *http.Request) {
 
 	// Ensure user and workspace exist.
 	user, err := p.ensureStaticTokenUser(ctx, identity.NewStaticToken(token))
+	if errors.Is(err, errAccountBeingDeleted) {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	if err != nil {
 		p.logger.Error(err, "failed to ensure static token user")
 		w.Header().Set("Content-Type", "application/json")

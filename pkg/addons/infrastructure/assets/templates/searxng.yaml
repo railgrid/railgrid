@@ -8,7 +8,7 @@ spec:
   category: Agent tools
   version: 0.1.0
   # exposure: what the platform tells callers about reaching an instance.
-  # Internal by default, reachable through the dataPlane proxy verb.
+  # Internal by default, reachable through the proxy verb.
   # Setting expose.enabled publishes it behind oauth2-proxy — never ungated.
   exposure: optional
   backend: kro
@@ -197,7 +197,7 @@ spec:
   # `/proxy/search?q=…` reaches SearXNG's own `/search` and any other SearXNG
   # path stays addressable. GET only — SearXNG's API is a GET API, and a
   # narrower method set is one fewer thing to reason about.
-  dataPlane:
+  verbs:
     runtimeNamespacePath: status.runtimeNamespace
     endpoints:
       proxy:

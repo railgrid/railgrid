@@ -104,10 +104,9 @@ type skippedFile struct {
 // SyncResponse is what sync-development answers.
 type SyncResponse struct {
 	Target Target `json:"target"`
-	// Result maps each component to its agent's answer (phase, changed, ...)
-	// with a "skipped" list of {path, reason} when files were left out. A
-	// phase of Synced does not mean every file arrived; check skipped.
-	Result json.RawMessage `json:"result,omitempty"`
+	// Development is what the sync left in the Project's status: the
+	// revision the sandbox runs, the agents' offsets.
+	Development *appsv1alpha1.ProjectDevelopmentStatus `json:"development,omitempty"`
 }
 
 type snapshot struct {
@@ -125,6 +124,9 @@ type snapshot struct {
 type preconditionError struct{ msg string }
 
 func (e *preconditionError) Error() string { return e.msg }
+
+// Is makes a precondition failure an ErrRefused.
+func (e *preconditionError) Is(target error) bool { return target == ErrRefused }
 
 // partialError is a sync some components accepted before a later one, or the
 // checkpoint, failed. Replaying it would hide a partial change behind a
@@ -200,10 +202,12 @@ func syncError(err error) *verbs.Error {
 }
 
 // sync posts the working copy to every development component of target.
-func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, scope Scope, p *appsv1alpha1.Project, target Target) (json.RawMessage, error) {
+// It returns the revision it synced; offsets are raised as the agents
+// renumber.
+func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, scope Scope, p *appsv1alpha1.Project, target Target, offsets revisions) (json.RawMessage, uint64, error) {
 	release, err := s.operations.acquire(ctx, scope)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer release()
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
@@ -211,14 +215,14 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 	// What waited for the operation acts on the Project as it is now.
 	current, err := refreshProject(ctx, reader, p)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if p.Spec.Template != nil && current.Spec.Template == nil {
-		return nil, fmt.Errorf("%w: project no longer has a development template", errOperationTargetChanged)
+		return nil, 0, fmt.Errorf("%w: project no longer has a development template", errOperationTargetChanged)
 	}
 	if current.Spec.Template != nil {
 		if target, err = resolveTarget(ctx, reader, current); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
 	p = current
@@ -233,7 +237,7 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 	for attempt := 0; attempt < 3; attempt++ {
 		snap, err = s.readSnapshot(ctx, scope)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		binaryComponents = s.binaryComponents(ctx, rt, scope, target, snap.BinaryPaths)
 		routedText := routeFiles(snap.Files, target.Components)
@@ -273,18 +277,18 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 				continue
 			}
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 		}
 		if moved, err := s.revisionMoved(ctx, scope, snap.SourceRevision); err != nil {
-			return nil, err
+			return nil, 0, err
 		} else if moved {
 			continue
 		}
 		origin = SourceChange{SourceRevision: snap.SourceRevision}
 		change, err := s.opts.SourceTree.LastSourceChange(ctx, scope)
 		if err != nil {
-			return nil, fmt.Errorf("read workspace source provenance for revision %d: %w", snap.SourceRevision, err)
+			return nil, 0, fmt.Errorf("read workspace source provenance for revision %d: %w", snap.SourceRevision, err)
 		}
 		if change != nil && change.SourceRevision == snap.SourceRevision {
 			origin = *change
@@ -292,7 +296,7 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 			continue
 		}
 		if moved, err := s.revisionMoved(ctx, scope, snap.SourceRevision); err != nil {
-			return nil, err
+			return nil, 0, err
 		} else if moved {
 			continue
 		}
@@ -300,10 +304,10 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 		break
 	}
 	if !ready {
-		return nil, ErrRevisionChanged
+		return nil, 0, ErrRevisionChanged
 	}
 	if err := validateInstance(ctx, reader, target); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	// Each component gets the files under its directory, the prefix
@@ -316,12 +320,12 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 	// A working copy whose files are all outside every component would
 	// "succeed" and ship nothing: the app never starts and nothing says why.
 	if len(snap.Files) > 0 && countRouted(routed) == 0 {
-		return nil, &preconditionError{msg: fmt.Sprintf(
+		return nil, 0, &preconditionError{msg: fmt.Sprintf(
 			"none of the %d workspace files are under a development component directory (%s); application source must live under those directories to reach the development sandbox",
 			len(snap.Files), target.componentWorkspacePathSummary())}
 	}
 	if err := validateToolchains(routed, target.Components); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	results := map[string]json.RawMessage{}
 	var applied []string
@@ -345,12 +349,12 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 			SourceDigest: syncDigest(files),
 			Restart:      "auto",
 		}
-		body, err := s.postComponentSync(ctx, rt, scope, ref{Name: target.ResourceName, Component: component}, snap.SourceRevision, request)
+		body, err := s.postComponentSync(ctx, rt, offsets, ref{Name: target.ResourceName, Component: component}, snap.SourceRevision, request)
 		if err != nil {
 			if len(applied) > 0 {
-				return nil, &partialError{AppliedComponents: applied, Stage: "sync component " + component, Err: err}
+				return nil, 0, &partialError{AppliedComponents: applied, Stage: "sync component " + component, Err: err}
 			}
-			return nil, err
+			return nil, 0, err
 		}
 		applied = append(applied, component)
 		results[component] = withSkipped(body, skipped)
@@ -358,14 +362,14 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 	aggregated, err := json.Marshal(results)
 	if err != nil {
 		if len(applied) > 0 {
-			return nil, &partialError{AppliedComponents: applied, Stage: "build sync result", Err: err}
+			return nil, 0, &partialError{AppliedComponents: applied, Stage: "build sync result", Err: err}
 		}
-		return nil, err
+		return nil, 0, err
 	}
 	if err := s.opts.SourceTree.RecordPreviewCheckpoint(ctx, scope, origin); err != nil {
-		return nil, &partialError{AppliedComponents: applied, Stage: "record preview checkpoint", Checkpoint: true, Err: err}
+		return nil, 0, &partialError{AppliedComponents: applied, Stage: "record preview checkpoint", Checkpoint: true, Err: err}
 	}
-	return aggregated, nil
+	return aggregated, origin.SourceRevision, nil
 }
 
 // revisionMoved reports whether the working copy is no longer at revision.
@@ -474,8 +478,8 @@ func (s *server) readBinaryFiles(ctx context.Context, scope Scope, revision uint
 // refuses the next sync with a 409. On that conflict the applied revision is
 // read from the component's status, numbering continues from the one after
 // it, and the sync is sent once more.
-func (s *server) postComponentSync(ctx context.Context, rt sandbox, scope Scope, target ref, workspaceRevision uint64, request syncRequest) ([]byte, error) {
-	request.SourceRevision = s.revisions.mapped(scope.Cluster, target, workspaceRevision)
+func (s *server) postComponentSync(ctx context.Context, rt sandbox, offsets revisions, target ref, workspaceRevision uint64, request syncRequest) ([]byte, error) {
+	request.SourceRevision = offsets.mapped(target.Component, workspaceRevision)
 	post := func() ([]byte, int, error) {
 		payload, err := json.Marshal(request)
 		if err != nil {
@@ -512,7 +516,7 @@ func (s *server) postComponentSync(ctx context.Context, rt sandbox, scope Scope,
 	if status == http.StatusConflict && revisionConflict(body) {
 		if applied, ok := appliedRevision(ctx, rt, target); ok && applied >= request.SourceRevision {
 			request.SourceRevision = applied + 1
-			s.revisions.adopt(scope.Cluster, target, workspaceRevision, request.SourceRevision)
+			offsets.adopt(target.Component, workspaceRevision, request.SourceRevision)
 			if body, status, err = post(); err != nil {
 				return nil, err
 			}
@@ -525,7 +529,7 @@ func (s *server) postComponentSync(ctx context.Context, rt sandbox, scope Scope,
 		SourceRevision uint64 `json:"sourceRevision"`
 	}
 	if json.Unmarshal(body, &synced) == nil && synced.SourceRevision > request.SourceRevision {
-		s.revisions.adopt(scope.Cluster, target, workspaceRevision, synced.SourceRevision)
+		offsets.adopt(target.Component, workspaceRevision, synced.SourceRevision)
 	}
 	return body, nil
 }
@@ -799,7 +803,7 @@ func (s *server) binaryComponents(ctx context.Context, rt sandbox, scope Scope, 
 // agentTakesBase64 reads the agent's status for syncEncodings and remembers a
 // readable answer. An unreadable one is false and asked again next time.
 func (s *server) agentTakesBase64(ctx context.Context, rt sandbox, scope Scope, target ref) bool {
-	key := revisionKey(scope.Cluster, target)
+	key := componentKey(scope.Cluster, target)
 	if cached, ok := s.syncBinary.Get(key); ok {
 		return cached.(bool)
 	}
@@ -824,7 +828,7 @@ func (s *server) agentTakesBase64(ctx context.Context, rt sandbox, scope Scope, 
 }
 
 func (s *server) noteBinariesSkipped(ctx context.Context, scope Scope, target ref, count int) {
-	key := revisionKey(scope.Cluster, target)
+	key := componentKey(scope.Cluster, target)
 	s.mu.Lock()
 	seen := s.binaryNotices[key]
 	s.binaryNotices[key] = true

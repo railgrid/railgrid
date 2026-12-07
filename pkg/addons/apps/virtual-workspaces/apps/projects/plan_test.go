@@ -116,6 +116,7 @@ func planFixture(t *testing.T, script *scriptedModel, reviewer Reviewer, models 
 			return script, nil
 		},
 	})
+	server.followTimeout, server.createWaitTimeout = 200*time.Millisecond, 200*time.Millisecond
 	f.table = server.Table()
 	return f, server
 }

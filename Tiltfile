@@ -326,6 +326,21 @@ if metering:
         labels = ['services'],
     )
 
+    # Stripe's events, forwarded to the hub's webhook relay, when billing is
+    # configured (METERING_STRIPE_API_KEY in .env, docs/billing.md) and the
+    # Stripe CLI is installed. Without it a payment is still picked up, by the
+    # one-minute resync.
+    stripe_key = [line for line in str(read_file('.env', default = '')).splitlines() if line.startswith('METERING_STRIPE_API_KEY=') and len(line) > len('METERING_STRIPE_API_KEY=')]
+    if stripe_key and str(local('command -v stripe || true', quiet = True, echo_off = True)).strip():
+        local_resource(
+            'metering-stripe',
+            serve_cmd = 'make metering-dev-stripe-listen',
+            deps = ['.env'],
+            resource_deps = ['hub'],
+            allow_parallel = True,
+            labels = ['services'],
+        )
+
 # --- Edges ---
 if 'edges' in addons:
     for edge in ['kubernetes', 'server', 'macos']:

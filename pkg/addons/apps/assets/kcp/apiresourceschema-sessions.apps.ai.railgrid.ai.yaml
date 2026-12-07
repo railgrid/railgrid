@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261205-7f985ee35.sessions.apps.ai.railgrid.ai
+  name: v261206-fa6ee3204a.sessions.apps.ai.railgrid.ai
 spec:
   group: apps.ai.railgrid.ai
   names:
@@ -63,17 +63,32 @@ spec:
               description: ProjectRef names the Project the conversation belongs to.
               minLength: 1
               type: string
+            settings:
+              description: |-
+                Settings are the settings the conversation is created with (its
+                approval mode, say), opaque to the control plane.
+              type: object
+              x-kubernetes-preserve-unknown-fields: true
             threadID:
               description: ThreadID is the assistant store's session this Session
                 projects.
               minLength: 1
+              type: string
+            title:
+              description: |-
+                Title is the title the conversation is created with. The
+                conversation's current one is status.title.
+              maxLength: 512
               type: string
           required:
           - projectRef
           - threadID
           type: object
         status:
-          description: SessionStatus mirrors the conversation's state in the store.
+          description: |-
+            SessionStatus mirrors the conversation's state in the store. The Session
+            reconciler is its only writer; phase is set once the conversation exists
+            in the store.
           properties:
             activeTurnID:
               description: ActiveTurnID is the turn in flight, empty when idle.
@@ -87,6 +102,14 @@ spec:
                 measured from it.
               format: date-time
               type: string
+            observedEventSeq:
+              description: |-
+                ObservedEventSeq is the last event of the conversation's journal the
+                mirror counted turns up to, so a turn is counted once however often it
+                is observed.
+              format: int64
+              minimum: 0
+              type: integer
             phase:
               description: Phase is active or archived.
               type: string

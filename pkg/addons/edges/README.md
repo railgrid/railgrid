@@ -381,13 +381,31 @@ need the add-on to verify it, which it does not do yet.
 The export claims, each limited to objects labelled `railgrid.ai/owner: edges`
 where the type allows a label:
 
-- `secrets`, `namespaces`: SSH credentials of edges.
+- `secrets`, `namespaces`: SSH credentials of servers. The `ssh-credentials`
+  verb writes what the agent hands over into one Secret in `railgrid-system`,
+  named after the server's UID and owned by it; a reconciler makes the
+  namespace and derives the server's `status.sshCredentials`,
+  `status.sshHostKey` and `SSHHostKeyChanged` from the Secret.
 - `serviceaccounts`, `clusterroles`, `clusterrolebindings`: one identity per
   edge, for its agent: a ServiceAccount whose role names that edge only, with
   its token in a Secret. The edge's reconciler creates it, owned by the edge,
-  so it is garbage collected with the edge, which revokes the token. The
+  and watches it: what is deleted is created again, a role whose rules
+  drifted is updated, a token Secret of the wrong type is replaced, and
+  anything else changed (an owner reference, a binding's role or subjects)
+  is reported on the edge's `AgentIdentity` condition rather than repaired.
+  The
   `agent-credential` verb hands that token out; it does not expire, and
-  deleting the Secret makes kcp issue a new one.
+  deleting the Secret makes kcp issue a new one. When the edge is deleted,
+  its finalizer deletes the token Secret, which revokes the token at once;
+  kcp's garbage collector takes the rest after the edge is gone. Until the
+  revocation succeeds (in a workspace whose binding has not accepted the
+  `delete` claim on secrets yet) the edge is held, and `AgentIdentity` says
+  why.
+
+An edge also carries a second finalizer, for its tunnel: on deletion the
+tunnel is closed (by whichever replica holds it, asked through the tunnel's
+Lease) and the Lease removed. An edge with no live tunnel is released at
+once.
 - `tokenreviews`, `subjectaccessreviews`: authenticating and authorizing
   every caller of a verb, agents included.
 

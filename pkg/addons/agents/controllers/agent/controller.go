@@ -23,10 +23,18 @@ limitations under the License.
 // are watched like the objects the Agent names. The one wait on a clock is
 // kcp's authorizer catching up with a role just written, which nothing can
 // watch. A turn is refused until the Agent is Ready (engine.Hooks).
+//
+// What an Agent leaves outside kcp (its sessions, turns, transcripts and
+// attachments in the assistant store, its memory notes in the add-on's) is
+// keyed by its UID and guarded by AgentFinalizer: added before anything
+// else, so before the Agent can be Ready and anything can be written for
+// it, and released once Purger has interrupted its turns and deleted it all.
+// Its Runs are its dependents and go with it.
 package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -41,6 +49,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
 	mchandler "sigs.k8s.io/multicluster-runtime/pkg/handler"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
@@ -49,6 +58,7 @@ import (
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/controllers/shared"
+	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/workloadidentity"
 )
@@ -86,10 +96,22 @@ type Permissions interface {
 	Permissions(ctx context.Context, c client.Reader, cluster string, owner client.Object, grants []workloadidentity.Grant) (missing string, written bool, err error)
 }
 
+// Purger deletes what an Agent left outside kcp: its turns interrupted, its
+// sessions and attachments, its memory notes (engine.Adapter.Purge). An
+// error is retried with backoff; one wrapping
+// assistantengine.ErrTurnStopping is a turn another replica runs that was
+// asked to stop.
+type Purger interface {
+	Purge(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent) error
+}
+
 // Reconciler keeps every Agent's conditions true.
 type Reconciler struct {
 	Manager     mcmanager.Manager
 	Permissions Permissions
+	// Purger cleans up after a deleted Agent. Required: without it the
+	// finalizer is never released.
+	Purger Purger
 }
 
 // SetupWithManager wires the reconciler: an Agent is reconciled when it
@@ -182,6 +204,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !agent.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, r.finalize(ctx, c, req.ClusterName.String(), &agent)
+	}
+	if controllerutil.AddFinalizer(&agent, agentsv1alpha1.AgentFinalizer) {
+		// Before the Agent can be Ready: nothing is written for it before
+		// the finalizer that deletes it is on it.
+		if err := c.Update(ctx, &agent); err != nil && !apierrors.IsConflict(err) {
+			return ctrl.Result{}, err
+		}
 		return ctrl.Result{}, nil
 	}
 
@@ -248,6 +278,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	if err := setDelegatesResolved(ctx, c, &agent, status); err != nil {
 		return ctrl.Result{}, err
 	}
+	setSelfConfigured(&agent, status)
 
 	result := ctrl.Result{}
 	if authorizerLags {
@@ -261,6 +292,44 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		return ctrl.Result{}, err
 	}
 	return result, nil
+}
+
+// setSelfConfigured says the last change the agent made to itself, which
+// its self-configuration tools record on it (SelfConfiguredAnnotation), on
+// the SelfConfigured condition: its time is the change's.
+func setSelfConfigured(agent *agentsv1alpha1.Agent, status *agentsv1alpha1.AgentStatus) {
+	raw, ok := agent.Annotations[agentsv1alpha1.SelfConfiguredAnnotation]
+	if !ok {
+		return
+	}
+	var record engine.SelfConfiguredRecord
+	if err := json.Unmarshal([]byte(raw), &record); err != nil || record.Message == "" {
+		return
+	}
+	if c := apimeta.FindStatusCondition(status.Conditions, agentsv1alpha1.ConditionSelfConfigured); c != nil && c.Message == record.Message && c.LastTransitionTime.Equal(&metav1.Time{Time: record.At}) {
+		return
+	}
+	apimeta.RemoveStatusCondition(&status.Conditions, agentsv1alpha1.ConditionSelfConfigured)
+	// Every change is a transition worth its time, not only the first.
+	apimeta.SetStatusCondition(&status.Conditions, metav1.Condition{
+		Type: agentsv1alpha1.ConditionSelfConfigured, Status: metav1.ConditionTrue, Reason: agentsv1alpha1.ReasonSelfConfigured,
+		Message: record.Message, ObservedGeneration: agent.Generation, LastTransitionTime: metav1.NewTime(record.At),
+	})
+}
+
+// finalize purges what a deleted Agent left in the stores, then lets it go.
+func (r *Reconciler) finalize(ctx context.Context, c client.Client, cluster string, agent *agentsv1alpha1.Agent) error {
+	if !controllerutil.ContainsFinalizer(agent, agentsv1alpha1.AgentFinalizer) {
+		return nil
+	}
+	if r.Purger == nil {
+		return fmt.Errorf("agent %s: the add-on runs without its stores and cannot purge what the agent left", agent.Name)
+	}
+	if err := r.Purger.Purge(ctx, cluster, agent); err != nil {
+		return fmt.Errorf("purging what agent %s left: %w", agent.Name, err) // backoff
+	}
+	controllerutil.RemoveFinalizer(agent, agentsv1alpha1.AgentFinalizer)
+	return client.IgnoreNotFound(c.Update(ctx, agent))
 }
 
 // permissions is whether the Agent's identity has what the Agent names, and

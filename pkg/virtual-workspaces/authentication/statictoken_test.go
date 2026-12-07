@@ -42,32 +42,6 @@ func newStaticTokenTestProxy(t *testing.T, tokens ...string) *TokenLogin {
 	}
 }
 
-// seedLegacyStaticTokenUser creates a User the way hubs before this change
-// did: email and display name built from the token text. A non-empty
-// personalOrg is recorded in its status.
-func seedLegacyStaticTokenUser(t *testing.T, p *TokenLogin, token, personalOrg string) {
-	t.Helper()
-	id := identity.NewStaticToken(token)
-	_, err := p.railgridClient.Users().Create(context.Background(), &tenancyv1alpha1.User{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: id.UserName,
-			Labels: map[string]string{
-				"tenants.railgrid.ai/sub":       id.Sub,
-				"tenants.railgrid.ai/auth-type": "static-token",
-			},
-		},
-		Spec: tenancyv1alpha1.UserSpec{
-			Email:        "static-" + token + "@railgrid.local",
-			Name:         "Static Token User (" + token + ")",
-			RBACIdentity: id.RBACIdentity,
-		},
-		Status: tenancyv1alpha1.UserStatus{PersonalOrg: personalOrg},
-	}, metav1.CreateOptions{})
-	if err != nil {
-		t.Fatalf("seeding legacy user: %v", err)
-	}
-}
-
 func assertShowsOnlyRBACIdentity(t *testing.T, user *tenancyv1alpha1.User, token string) {
 	t.Helper()
 	id := identity.NewStaticToken(token)
@@ -106,108 +80,24 @@ func TestStaticTokenUserCarriesNoTokenText(t *testing.T) {
 	assertShowsOnlyRBACIdentity(t, getStaticTokenUser(t, p, testStaticToken), testStaticToken)
 }
 
-func TestStaticTokenUserRewrittenOnLogin(t *testing.T) {
+// A static token whose account is being deleted does not sign in to it: the
+// token gets a new account, under the same name, once the old one is gone.
+func TestStaticTokenRefusesAnAccountBeingDeleted(t *testing.T) {
 	p := newStaticTokenTestProxy(t, testStaticToken)
-	seedLegacyStaticTokenUser(t, p, testStaticToken, "")
-
-	user, err := p.ensureStaticTokenUser(context.Background(), identity.NewStaticToken(testStaticToken))
-	if err != nil {
-		t.Fatalf("ensureStaticTokenUser: %v", err)
-	}
-	assertShowsOnlyRBACIdentity(t, user, testStaticToken)
-	assertShowsOnlyRBACIdentity(t, getStaticTokenUser(t, p, testStaticToken), testStaticToken)
-}
-
-func TestScrubStaticTokenUsers(t *testing.T) {
-	const unused = "never-logged-in"
-	p := newStaticTokenTestProxy(t, "", testStaticToken, unused)
-	seedLegacyStaticTokenUser(t, p, testStaticToken, "")
-
-	if err := p.ScrubStaticTokenUsers(context.Background()); err != nil {
-		t.Fatalf("ScrubStaticTokenUsers: %v", err)
-	}
-	assertShowsOnlyRBACIdentity(t, getStaticTokenUser(t, p, testStaticToken), testStaticToken)
-
-	// The startup pass rewrites; it must never create Users for tokens
-	// nobody has logged in with.
-	users, err := p.railgridClient.Users().List(context.Background(), metav1.ListOptions{})
-	if err != nil {
-		t.Fatalf("listing users: %v", err)
-	}
-	if len(users.Items) != 1 {
-		t.Fatalf("got %d users after scrub, want 1", len(users.Items))
-	}
-
-	// Idempotent: a second pass has nothing to do.
-	if err := p.ScrubStaticTokenUsers(context.Background()); err != nil {
-		t.Fatalf("second ScrubStaticTokenUsers: %v", err)
-	}
-}
-
-// The organization controller named the personal Org after the User's old
-// display name, and every member's index row copied that name. Both carry the
-// token and must be rewritten; a name the owner chose stays.
-func TestScrubStaticTokenPersonalOrg(t *testing.T) {
-	ctx := context.Background()
 	id := identity.NewStaticToken(testStaticToken)
-	legacyOrgName := "Static Token User (" + testStaticToken + ")'s personal"
-	wantOrgName := id.RBACIdentity + "'s personal"
-
-	for _, tc := range []struct {
-		name     string
-		orgName  string
-		wantName string
-	}{
-		{name: "default name is rewritten", orgName: legacyOrgName, wantName: wantOrgName},
-		{name: "owner-chosen name is kept", orgName: "Lab", wantName: "Lab"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p := newStaticTokenTestProxy(t, testStaticToken)
-			seedLegacyStaticTokenUser(t, p, testStaticToken, "org-personal")
-			if _, err := p.railgridClient.Organizations().Create(ctx, &tenancyv1alpha1.Organization{
-				ObjectMeta: metav1.ObjectMeta{Name: "org-personal"},
-				Spec:       tenancyv1alpha1.OrganizationSpec{DisplayName: tc.orgName, Personal: true},
-			}, metav1.CreateOptions{}); err != nil {
-				t.Fatalf("seeding org: %v", err)
-			}
-			// A co-member of a workspace in the static user's personal Org,
-			// also in an unrelated Org.
-			if _, err := p.railgridClient.UserMembershipIndices().Create(ctx, &tenancyv1alpha1.UserMembershipIndex{
-				ObjectMeta: metav1.ObjectMeta{Name: "alice"},
-				Spec: tenancyv1alpha1.UserMembershipIndexSpec{Entries: []tenancyv1alpha1.MembershipIndexEntry{
-					{OrgUUID: "org-personal", OrgDisplayName: tc.orgName, Role: "member"},
-					{OrgUUID: "org-personal", OrgDisplayName: tc.orgName, WorkspaceUUID: "ws-1", Role: "member"},
-					{OrgUUID: "org-other", OrgDisplayName: "Other", Role: "admin"},
-				}},
-			}, metav1.CreateOptions{}); err != nil {
-				t.Fatalf("seeding index: %v", err)
-			}
-
-			if err := p.ScrubStaticTokenUsers(ctx); err != nil {
-				t.Fatalf("ScrubStaticTokenUsers: %v", err)
-			}
-
-			assertShowsOnlyRBACIdentity(t, getStaticTokenUser(t, p, testStaticToken), testStaticToken)
-			org, err := p.railgridClient.Organizations().Get(ctx, "org-personal", metav1.GetOptions{})
-			if err != nil {
-				t.Fatalf("getting org: %v", err)
-			}
-			if org.Spec.DisplayName != tc.wantName {
-				t.Errorf("org displayName = %q, want %q", org.Spec.DisplayName, tc.wantName)
-			}
-			idx, err := p.railgridClient.UserMembershipIndices().Get(ctx, "alice", metav1.GetOptions{})
-			if err != nil {
-				t.Fatalf("getting index: %v", err)
-			}
-			for _, e := range idx.Spec.Entries {
-				want := tc.wantName
-				if e.OrgUUID == "org-other" {
-					want = "Other"
-				}
-				if e.OrgDisplayName != want {
-					t.Errorf("index row %s/%s orgDisplayName = %q, want %q", e.OrgUUID, e.WorkspaceUUID, e.OrgDisplayName, want)
-				}
-			}
-		})
+	now := metav1.Now()
+	if _, err := p.railgridClient.Users().Create(context.Background(), &tenancyv1alpha1.User{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              id.UserName,
+			Labels:            map[string]string{identity.LabelSubject: id.Sub},
+			DeletionTimestamp: &now,
+			Finalizers:        []string{tenancyv1alpha1.UserFinalizer},
+		},
+		Spec: tenancyv1alpha1.UserSpec{Name: id.RBACIdentity, RBACIdentity: id.RBACIdentity},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.ensureStaticTokenUser(context.Background(), id); err != errAccountBeingDeleted {
+		t.Fatalf("got %v, want errAccountBeingDeleted", err)
 	}
 }

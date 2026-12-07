@@ -92,10 +92,14 @@ spec:
                 default: Retain
                 description: |-
                   DeletionPolicy says what happens to the service's kcp workspace when
-                  the PlatformService is deleted. Retain, the only policy, leaves it: a
-                  platform manager deletes the SystemWorkspace when it is to go.
+                  the PlatformService is deleted. Retain, the default, leaves the
+                  SystemWorkspace, and with it the token of its ServiceAccount, valid: a
+                  platform manager deletes it when it is to go, since every team
+                  workspace a seed bound the service's API into loses that API with it. Delete has the operator delete the SystemWorkspace it created,
+                  and the PlatformService waits until it is gone.
                 enum:
                 - Retain
+                - Delete
                 type: string
               displayName:
                 description: DisplayName is shown for the service in the management

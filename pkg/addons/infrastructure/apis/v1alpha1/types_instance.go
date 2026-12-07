@@ -261,7 +261,16 @@ const (
 	// ReasonBridgeSecretRefMissing marks an instance that asked for a BYO
 	// OIDC gate without naming the Secret its client secret lives in.
 	ReasonBridgeSecretRefMissing = "BridgeSecretRefMissing"
+	// ReasonRuntimeConflict marks an Instance whose runtime object name is
+	// already taken on the runtime cluster by an object this add-on did not
+	// write for it. The add-on never adopts an object by name alone.
+	ReasonRuntimeConflict = "RuntimeConflict"
 )
+
+// ReasonInstancesRemain marks a deleting Template whose teardown waits for the
+// runtime objects of its Instances to go: the backend cannot tear the
+// Template down under them (see backend.ErrInstancesRemain).
+const ReasonInstancesRemain = "InstancesRemain"
 
 // FinalizerInstanceRuntime guards the runtime-cluster state an Instance owns
 // (the per-template kro CR and any bridged Secrets) — none of it is
@@ -285,10 +294,12 @@ const ImagePullCredentialVerb = "image-pull-credential"
 
 // ActionsCredentialVerb is the custom subresource on instances through which
 // another provider gives a running Instance the short-lived token its
-// application calls actions with (instances/{name}/actions-credential). This
-// provider stores it beside the workload on the runtime cluster, where the
-// development overlay mounts it at RAILGRID_ACTIONS_TOKEN_FILE, and removes
-// it when the caller clears it.
+// application calls actions with (instances/{name}/actions-credential). The
+// verb keeps it as a tenant Secret owned by the Instance
+// (ActionsCredentialSecretName); the instance controller bridges that Secret
+// beside the workload on the runtime cluster, where the development overlay
+// mounts it at RAILGRID_ACTIONS_TOKEN_FILE, and removes the runtime copy when
+// the caller clears it.
 const ActionsCredentialVerb = "actions-credential"
 
 // CredentialsNamespace is the namespace in the tenant workspace that holds
@@ -301,3 +312,14 @@ const CredentialsNamespace = "default"
 func ImagePullCredentialSecretName(instance string) string {
 	return instance + "-image-pull"
 }
+
+// ActionsCredentialSecretName is the tenant Secret, in CredentialsNamespace,
+// the actions-credential verb keeps an Instance's token in. The name belongs
+// to this provider; the instance controller reads it by this name.
+func ActionsCredentialSecretName(instance string) string {
+	return instance + "-actions-credential"
+}
+
+// ActionsCredentialExpiresAnnotation records, on the actions-credential Secret
+// and its runtime copy, when the token stops working (RFC 3339).
+const ActionsCredentialExpiresAnnotation = "infrastructure.railgrid.ai/actions-credential-expires-at"

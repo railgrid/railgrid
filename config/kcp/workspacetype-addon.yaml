@@ -4,6 +4,9 @@ metadata:
   name: addon
   annotations:
     bootstrap.railgrid.ai/create-only: "true"
+    # The hub's own binding is the platform's, not an operator's to tune:
+    # kept on types created before it was there.
+    bootstrap.railgrid.ai/maintained-fields: spec.defaultAPIBindings
 spec:
   # An add-on workspace is where an add-on's authors keep what they offer:
   # the APIResourceSchemas, the APIExport and the Addon that presents it.
@@ -17,6 +20,10 @@ spec:
     - name: addons
       path: root:railgrid
   # Addon is the one platform kind an add-on's authors write.
+  # hub.railgrid.ai serves no kind: its binding is how the hub watches the
+  # workspace, to keep the authors' role (pkg/hub/controllers/addonroles).
   defaultAPIBindings:
   - path: root:railgrid:system:controllers
     export: extensions.railgrid.ai
+  - path: root:railgrid:system:controllers
+    export: hub.railgrid.ai

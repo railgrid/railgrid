@@ -213,15 +213,118 @@ func TestReconcileCreatesTheProjectsObjects(t *testing.T) {
 	}
 }
 
-// A project with nothing to run still gets a status, and no finalizer.
+// A project with nothing to run still gets its finalizer, first, and a
+// status: its working copy, rows and conversations are torn down with it.
 func TestReconcileProjectWithNothingToRun(t *testing.T) {
 	w := newWorkspace(t, &appsv1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: "idea", UID: "uid-2", Generation: 3}, Spec: appsv1alpha1.ProjectSpec{DisplayName: "Idea"}})
 	if err := w.reconcile(t, "idea"); err != nil {
 		t.Fatal(err)
 	}
+	if p := w.project(t, "idea"); len(p.Finalizers) != 1 || p.Finalizers[0] != appsv1alpha1.ProjectFinalizer || p.Status.Phase != "" {
+		t.Fatalf("after the first pass: finalizers %v, status %+v", p.Finalizers, p.Status)
+	}
+	if err := w.reconcile(t, "idea"); err != nil {
+		t.Fatal(err)
+	}
 	p := w.project(t, "idea")
-	if len(p.Finalizers) != 0 || p.Status.Phase != appsv1alpha1.ProjectPhaseReady || p.Status.ObservedGeneration != 3 {
-		t.Errorf("finalizers %v, status %+v", p.Finalizers, p.Status)
+	if p.Status.Phase != appsv1alpha1.ProjectPhaseReady || p.Status.ObservedGeneration != 3 {
+		t.Errorf("status %+v", p.Status)
+	}
+}
+
+// ownedInstance is an Instance of the project's, as a pass created it.
+func ownedInstance(name, template string, values map[string]any) *unstructured.Unstructured {
+	inst := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "infrastructure.railgrid.ai/v1alpha1",
+		"kind":       "Instance",
+		"metadata":   map[string]any{"name": name, "labels": map[string]any{bindings.ProjectLabel: "shop"}},
+		"spec":       map[string]any{"template": template, "values": values},
+	}}
+	controller := true
+	inst.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: appsv1alpha1.SchemeGroupVersion.String(), Kind: "Project", Name: "shop", UID: "uid-1", Controller: &controller}})
+	return inst
+}
+
+// An object of a binding's name that is not the project's is reported, never
+// adopted: a name is the person's to choose, and someone else's object may
+// carry it.
+func TestReconcileDoesNotAdoptAnInstanceItDoesNotOwn(t *testing.T) {
+	p := newProject(t)
+	p.Finalizers = []string{appsv1alpha1.ProjectFinalizer}
+	foreign := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "infrastructure.railgrid.ai/v1alpha1",
+		"kind":       "Instance",
+		"metadata":   map[string]any{"name": "shop-dev"},
+		"spec":       map[string]any{"template": "other", "values": map[string]any{"owner": "someone"}},
+	}}
+	w := newWorkspace(t, p, foreign)
+	if err := w.reconcile(t, "shop"); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := w.get(t, InstanceGVK, "shop-dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inst.GetLabels()) != 0 || len(inst.GetOwnerReferences()) != 0 {
+		t.Errorf("the foreign Instance was adopted: labels %v owners %v", inst.GetLabels(), inst.GetOwnerReferences())
+	}
+	if template, _, _ := unstructured.NestedString(inst.Object, "spec", "template"); template != "other" {
+		t.Errorf("the foreign Instance was changed: template %q", template)
+	}
+	status := w.project(t, "shop").Status.Environments[0].Bindings[0]
+	if status.Phase != "Invalid" || !strings.Contains(status.Outputs["error"], "does not belong") {
+		t.Errorf("binding status %+v", status)
+	}
+}
+
+// A new Template replaces the development Instance the project owns: the old
+// one is deleted, and the next pass creates the new one.
+func TestReconcileReplacesTheDevelopmentInstanceOfAnotherTemplate(t *testing.T) {
+	p := newProject(t)
+	p.Finalizers = []string{appsv1alpha1.ProjectFinalizer}
+	p.Spec.Template.Name = "nextjs"
+	w := newWorkspace(t, p, ownedInstance("shop-dev", "application", map[string]any{"railgridMode": "development"}))
+	if err := w.reconcile(t, "shop"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.get(t, InstanceGVK, "shop-dev"); !apierrors.IsNotFound(err) {
+		t.Fatalf("the Instance of the old Template: %v", err)
+	}
+	if err := w.reconcile(t, "shop"); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := w.get(t, InstanceGVK, "shop-dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if template, _, _ := unstructured.NestedString(inst.Object, "spec", "template"); template != "nextjs" {
+		t.Errorf("Instance template %q, want the new one", template)
+	}
+}
+
+// An Instance no binding asks for any more is deleted; one the project does
+// not own is left alone.
+func TestReconcilePrunesInstancesNoBindingAsksFor(t *testing.T) {
+	p := newProject(t)
+	p.Finalizers = []string{appsv1alpha1.ProjectFinalizer}
+	stale := ownedInstance("shop-old", "application", nil)
+	unowned := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "infrastructure.railgrid.ai/v1alpha1", "kind": "Instance",
+		"metadata": map[string]any{"name": "shop-mine", "labels": map[string]any{bindings.ProjectLabel: "shop"}},
+		"spec":     map[string]any{"template": "application"},
+	}}
+	w := newWorkspace(t, p, stale, unowned)
+	if err := w.reconcile(t, "shop"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.get(t, InstanceGVK, "shop-old"); !apierrors.IsNotFound(err) {
+		t.Errorf("the stale Instance: %v", err)
+	}
+	if _, err := w.get(t, InstanceGVK, "shop-mine"); err != nil {
+		t.Errorf("an Instance the project does not own was deleted: %v", err)
+	}
+	if _, err := w.get(t, InstanceGVK, "shop-dev"); err != nil {
+		t.Errorf("the binding's Instance: %v", err)
 	}
 }
 
@@ -232,16 +335,8 @@ func TestReconcileConvergesAnInstance(t *testing.T) {
 	p.Finalizers = []string{appsv1alpha1.ProjectFinalizer}
 	p.Spec.Sharing.Preview.Mode = appsv1alpha1.ProjectSharingModePublic
 	p.Spec.Authentication.Enabled = true
-	existing := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "infrastructure.railgrid.ai/v1alpha1",
-		"kind":       "Instance",
-		"metadata":   map[string]any{"name": "shop-dev"},
-		"spec": map[string]any{
-			"template": "application",
-			"values":   map[string]any{"railgridMode": "production", "fqdn": "shop.apps.example", "access": "private", "railgridAuthInstanceUID": "x"},
-		},
-		"status": map[string]any{"phase": "Ready", "url": "https://shop.apps.example"},
-	}}
+	existing := ownedInstance("shop-dev", "application", map[string]any{"railgridMode": "production", "fqdn": "shop.apps.example", "access": "private", "railgridAuthInstanceUID": "x"})
+	existing.Object["status"] = map[string]any{"phase": "Ready", "url": "https://shop.apps.example"}
 	w := newWorkspace(t, p, existing)
 	if err := w.reconcile(t, "shop"); err != nil {
 		t.Fatal(err)
@@ -299,8 +394,67 @@ func TestReconcileRefusesARepositoryItDoesNotClaim(t *testing.T) {
 		"spec":     map[string]any{"connectionRef": "acme", "name": "shop"},
 	}}
 	w := newWorkspace(t, p, other)
-	if err := w.reconcile(t, "shop"); err == nil || !strings.Contains(err.Error(), "not claimed") {
-		t.Fatalf("got %v, want the Repository refused", err)
+	if err := w.reconcile(t, "shop"); err != nil {
+		t.Fatal(err)
+	}
+	got := w.project(t, "shop")
+	claimed := meta.FindStatusCondition(got.Status.Conditions, appsv1alpha1.ProjectConditionRepositoryClaimed)
+	if claimed == nil || claimed.Status != metav1.ConditionFalse || claimed.Reason != "ClaimedByAnotherProject" {
+		t.Fatalf("RepositoryClaimed %+v, want the Repository refused", claimed)
+	}
+	repo, err := w.get(t, bindings.RepositoryGVK, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo.GetLabels()[bindings.ProjectLabel] != "another" {
+		t.Errorf("the Repository's claim was taken: %v", repo.GetLabels())
+	}
+}
+
+// A project that imports a Repository claims it, once it is unclaimed.
+func TestReconcileClaimsAnAdoptedRepository(t *testing.T) {
+	p := newProject(t)
+	p.Finalizers = []string{appsv1alpha1.ProjectFinalizer}
+	p.Spec.Repository.Adopted = true
+	repo := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "code.railgrid.ai/v1alpha1", "kind": "Repository",
+		"metadata": map[string]any{"name": "shop"},
+		"spec":     map[string]any{"connectionRef": "acme", "name": "shop"},
+	}}
+	w := newWorkspace(t, p, repo)
+	if err := w.reconcile(t, "shop"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := w.get(t, bindings.RepositoryGVK, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.GetLabels()[bindings.ProjectLabel] != "shop" || got.GetAnnotations()[bindings.RepositoryProjectUIDAnnotation] != "uid-1" ||
+		got.GetAnnotations()[bindings.RepositoryAdoptedAnnotation] != "true" {
+		t.Errorf("claim: labels %v annotations %v", got.GetLabels(), got.GetAnnotations())
+	}
+	claimed := meta.FindStatusCondition(w.project(t, "shop").Status.Conditions, appsv1alpha1.ProjectConditionRepositoryClaimed)
+	if claimed == nil || claimed.Status != metav1.ConditionTrue {
+		t.Errorf("RepositoryClaimed %+v", claimed)
+	}
+}
+
+// An adopted Repository that is not in the workspace is reported, and the
+// project goes on without it.
+func TestReconcileReportsAMissingAdoptedRepository(t *testing.T) {
+	p := newProject(t)
+	p.Finalizers = []string{appsv1alpha1.ProjectFinalizer}
+	p.Spec.Repository.Adopted = true
+	w := newWorkspace(t, p)
+	if err := w.reconcile(t, "shop"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.get(t, bindings.RepositoryGVK, "shop"); !apierrors.IsNotFound(err) {
+		t.Errorf("an adopted Repository was created: %v", err)
+	}
+	claimed := meta.FindStatusCondition(w.project(t, "shop").Status.Conditions, appsv1alpha1.ProjectConditionRepositoryClaimed)
+	if claimed == nil || claimed.Reason != "RepositoryNotFound" {
+		t.Errorf("RepositoryClaimed %+v", claimed)
 	}
 }
 
@@ -383,11 +537,10 @@ func TestFinalize(t *testing.T) {
 				"metadata": map[string]any{"name": "shop", "labels": map[string]any{bindings.ProjectLabel: "shop"}, "annotations": annotations},
 				"spec":     map[string]any{"connectionRef": "acme", "name": "shop"},
 			}}
-			inst := &unstructured.Unstructured{Object: map[string]any{
-				"apiVersion": "infrastructure.railgrid.ai/v1alpha1", "kind": "Instance",
-				"metadata": map[string]any{"name": "shop-dev"},
-				"spec":     map[string]any{"template": "application"},
-			}}
+			inst := ownedInstance("shop-dev", "application", nil)
+			// A binding that no longer describes its object still had one: it
+			// is found by its label and owner.
+			p.Spec.Template = nil
 			w := newWorkspace(t, p, repo, inst)
 			if err := w.reconcile(t, "shop"); err != nil {
 				t.Fatal(err)
@@ -449,7 +602,8 @@ func TestReconcileHandsOverThePullCredential(t *testing.T) {
 	}}
 	source := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: pullcredential.SourceSecretName("shop-prod"), Namespace: pullcredential.Namespace,
-			Labels: map[string]string{appsv1alpha1.OwnerLabel: appsv1alpha1.Owner}},
+			Labels:          map[string]string{appsv1alpha1.OwnerLabel: appsv1alpha1.Owner},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: appsv1alpha1.SchemeGroupVersion.String(), Kind: "Project", Name: "shop", UID: "uid-1"}}},
 		Data: map[string][]byte{pullcredential.DockerConfigKey: []byte(`{"auths":{"ghcr.io":{}}}`)},
 	}
 	w := newWorkspace(t, p, source)
@@ -489,7 +643,7 @@ func TestReconcileReportsAMissingPullCredential(t *testing.T) {
 	p := newProject(t)
 	p.Finalizers = []string{appsv1alpha1.ProjectFinalizer}
 	p.Spec.Repository = nil
-	p.Spec.Environments[0].Bindings[0].ImagePullSecretRef = &appsv1alpha1.LocalSecretReference{Name: "nope"}
+	p.Spec.Environments[0].Bindings[0].ImagePullSecretRef = &appsv1alpha1.LocalSecretReference{Name: pullcredential.SourceSecretName("shop-dev")}
 	w := newWorkspace(t, p)
 	if err := w.reconcile(t, "shop"); err != nil {
 		t.Fatal(err)

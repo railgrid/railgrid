@@ -25,13 +25,13 @@ import (
 	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
 )
 
-// sandboxRunnerContract mirrors the dataPlane block annotated onto
+// sandboxRunnerContract mirrors the verbs block annotated onto
 // install/templates/sandbox-runner.yaml.
-func sandboxRunnerContract() *infrav1alpha1.TemplateDataPlane {
-	return &infrav1alpha1.TemplateDataPlane{
+func sandboxRunnerContract() *infrav1alpha1.TemplateVerbs {
+	return &infrav1alpha1.TemplateVerbs{
 		RuntimeNamespacePath: "status.runtimeNamespace",
 		TokenSecretPath:      "status.controlSecretRef",
-		Endpoints: map[string]infrav1alpha1.TemplateDataPlaneEndpoint{
+		Endpoints: map[string]infrav1alpha1.TemplateVerbsEndpoint{
 			"log":            {ServicePath: "status.controlServiceRef", Port: "control", UpstreamPath: "/logs", Methods: []string{"GET"}, Stream: true},
 			"sync":           {ServicePath: "status.controlServiceRef", Port: "control", UpstreamPath: "/sync", Methods: []string{"POST"}},
 			"restart":        {ServicePath: "status.controlServiceRef", Port: "control", UpstreamPath: "/restart", Methods: []string{"POST"}},

@@ -9,13 +9,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	api "github.com/railgrid/railgrid/pkg/addons/code/apis/v1alpha1"
@@ -113,80 +115,182 @@ func invokeReviewAction(t *testing.T, server *Server, verb string, input any) En
 	return envelope
 }
 
-func TestReviewActionsReleaseClaimsAfterDefinitiveRejection(t *testing.T) {
-	reject := &backend.ReviewWriteRejected{Err: errors.New("definitive host rejection"), Permanent: true}
-	for _, verb := range []string{"submit-review", "upsert-comment"} {
-		t.Run(verb, func(t *testing.T) {
+func reviewInput() map[string]any {
+	return map[string]any{"body": "review text", "expectedHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "idempotencyKey": "review-key"}
+}
+
+func readPullRequest(t *testing.T, callers *fakeWorkspaces) *api.PullRequest {
+	t.Helper()
+	object, err := callers.client.Resource(pullRequests).Get(t.Context(), "pr", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pr api.PullRequest
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, &pr); err != nil {
+		t.Fatal(err)
+	}
+	return &pr
+}
+
+// The verb records the review as intent on the PullRequest and never calls
+// the forge or writes the status: the controller does both. A wait that runs
+// out is retryable, and the retry waits on the same intent.
+func TestSubmitReviewRecordsIntentForTheController(t *testing.T) {
+	b := &reviewActionBackend{}
+	server, callers := reviewActionFixture(t, b)
+	server.OperationWait = 100 * time.Millisecond
+
+	for range 2 {
+		result := invokeReviewAction(t, server, "submit-review", reviewInput())
+		if result.Error == nil || result.Error.Code != "upstream_outcome_unconfirmed" || !result.Error.Retryable {
+			t.Fatalf("unsettled review = %+v, want a retryable upstream_outcome_unconfirmed", result.Error)
+		}
+	}
+	if len(b.reviewCalls) != 0 {
+		t.Fatalf("the verb wrote the forge: %+v", b.reviewCalls)
+	}
+	pr := readPullRequest(t, callers)
+	if len(pr.Spec.ReviewRequests) != 1 || pr.Spec.ReviewRequests[0].Key != "review-key" || pr.Spec.ReviewRequests[0].Body != "review text" {
+		t.Fatalf("spec.reviewRequests = %+v, want the one review", pr.Spec.ReviewRequests)
+	}
+	if len(pr.Status.ReviewOperations) != 0 {
+		t.Fatalf("the verb wrote a receipt: %+v", pr.Status.ReviewOperations)
+	}
+	for _, action := range callers.client.Actions() {
+		if action.GetSubresource() == "status" {
+			t.Fatalf("the verb wrote the status: %v", action)
+		}
+	}
+}
+
+// A key whose review settled answers from the receipt; one that names
+// another review is refused.
+func TestSubmitReviewAnswersFromTheReceipt(t *testing.T) {
+	in := reviewInput()
+	request := api.PullRequestReviewRequest{Key: "review-key", ExpectedHead: in["expectedHead"].(string), Body: "review text"}
+	fingerprint := backend.ReviewFingerprint(backend.ReviewInputFor(reviewActionPullRequest(), &request))
+	for _, tc := range []struct {
+		name, fingerprint, phase, reason, code string
+	}{
+		{"complete", fingerprint, api.OperationComplete, "", ""},
+		{"other payload", strings.Repeat("b", 64), api.OperationComplete, "", "review_operation_conflict"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := reviewActionPullRequest()
+			pr.Status.ReviewOperations = []api.PullRequestReviewOperation{{Key: "review-key", ExpectedHead: request.ExpectedHead, PayloadFingerprint: tc.fingerprint, Phase: tc.phase, Reason: tc.reason, ReviewID: 12}}
 			b := &reviewActionBackend{}
-			if verb == "submit-review" {
-				b.reviewErr = reject
-			} else {
-				b.commentErr = reject
-			}
-			server, callers := reviewActionFixture(t, b)
-			input := map[string]any{"repository": "example/product", "repositoryUID": "repo-uid", "connectionUID": "conn-uid", "body": "review text"}
-			if verb == "submit-review" {
-				input["expectedHead"] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-				input["idempotencyKey"] = "review-key"
-			} else {
-				input["commentKey"] = "comment-key"
-			}
-			for i := 0; i < 2; i++ {
-				result := invokeReviewAction(t, server, verb, input)
-				if result.Error == nil || result.Error.Code != "upstream_outcome_unconfirmed" {
-					t.Fatalf("rejection response = %+v", result.Error)
+			server, _ := reviewActionFixture(t, b, actionObject(t, pr))
+			server.OperationWait = 100 * time.Millisecond
+			result := invokeReviewAction(t, server, "submit-review", in)
+			if tc.code != "" {
+				if result.Error == nil || result.Error.Code != tc.code {
+					t.Fatalf("error = %+v, want %s", result.Error, tc.code)
 				}
+				return
 			}
-			if verb == "submit-review" {
-				if len(b.reviewCalls) != 2 || b.reviewCalls[0].RecoverOnly || b.reviewCalls[1].RecoverOnly {
-					t.Fatalf("review claim was not released for retry: %+v", b.reviewCalls)
-				}
-			} else if len(b.commentCall) != 2 || b.commentCall[0].RecoverOnly || b.commentCall[1].RecoverOnly {
-				t.Fatalf("comment claim was not released for retry: %+v", b.commentCall)
+			var review backend.ReviewResult
+			if result.Error != nil || json.Unmarshal(result.Result, &review) != nil || review.Review.ID != 12 {
+				t.Fatalf("result = %s, error %+v; want review 12", result.Result, result.Error)
 			}
-			client, err := callers.For(context.Background(), testCluster)
-			if err != nil {
-				t.Fatal(err)
-			}
-			pr, err := client.Resource(pullRequests).Get(t.Context(), "pr", metav1.GetOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			field := "reviewOperations"
-			if verb == "upsert-comment" {
-				field = "commentOperations"
-			}
-			ops, _, _ := unstructured.NestedSlice(pr.Object, "status", field)
-			if len(ops) != 0 {
-				t.Fatalf("definitively rejected receipt remains fenced: %v", ops)
+			if len(b.reviewCalls) != 0 {
+				t.Fatal("a settled review reached the forge")
 			}
 		})
 	}
 }
 
-func TestUpsertCommentActionForgetsMissingReceiptBeforeRecreate(t *testing.T) {
-	input := backend.ManagedCommentInput{Number: 7, Key: "comment-key", Body: "comment body"}
-	fingerprint := backend.CommentFingerprint(input)
-	pr := actionObject(t, reviewActionPullRequest())
-	if err := unstructured.SetNestedSlice(pr.Object, []any{map[string]any{
-		"key": "comment-key", "payloadFingerprint": fingerprint, "phase": "Complete", "commentID": int64(99), "updatedAt": "2026-01-01T00:00:00Z",
-	}}, "status", "commentOperations"); err != nil {
-		t.Fatal(err)
-	}
-	b := &reviewActionBackend{commentErr: backend.ErrManagedCommentMissing}
-	server, _ := reviewActionFixture(t, b, pr)
-	request := map[string]any{"repository": "example/product", "repositoryUID": "repo-uid", "connectionUID": "conn-uid", "body": input.Body, "commentKey": input.Key}
+// A review that Failed wrote nothing: asking for it again raises the
+// request's attempt, and the verb answers with the controller's outcome for
+// that attempt, here the reason it failed again.
+func TestSubmitReviewReArmsAFailedReview(t *testing.T) {
+	in := reviewInput()
+	request := api.PullRequestReviewRequest{Key: "review-key", ExpectedHead: in["expectedHead"].(string), Body: "review text"}
+	fingerprint := backend.ReviewFingerprint(backend.ReviewInputFor(reviewActionPullRequest(), &request))
+	pr := reviewActionPullRequest()
+	pr.Spec.ReviewRequests = []api.PullRequestReviewRequest{request}
+	pr.Status.ReviewOperations = []api.PullRequestReviewOperation{{Key: "review-key", ExpectedHead: request.ExpectedHead, PayloadFingerprint: fingerprint, Phase: api.OperationFailed, Reason: api.OperationIdentityConflict}}
+	server, callers := reviewActionFixture(t, &reviewActionBackend{}, actionObject(t, pr))
+	server.OperationWait = 5 * time.Second
 
-	first := invokeReviewAction(t, server, "upsert-comment", request)
-	if first.Error == nil || first.Error.Code != "upstream_outcome_unconfirmed" {
-		t.Fatalf("confirmed missing comment response = %+v", first.Error)
+	// The controller, as far as this test needs one: it fails attempt 1 too.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		for ctx.Err() == nil {
+			object, err := callers.client.Resource(pullRequests).Get(ctx, "pr", metav1.GetOptions{})
+			if err == nil {
+				requests, _, _ := unstructured.NestedSlice(object.Object, "spec", "reviewRequests")
+				var attempt int64
+				if len(requests) == 1 {
+					attempt, _, _ = unstructured.NestedInt64(requests[0].(map[string]any), "attempt")
+				}
+				if attempt == 1 {
+					_ = unstructured.SetNestedSlice(object.Object, []any{map[string]any{
+						"key": "review-key", "expectedHead": request.ExpectedHead, "payloadFingerprint": fingerprint, "phase": api.OperationFailed, "reason": api.OperationForbidden, "attempt": int64(1),
+					}}, "status", "reviewOperations")
+					if _, err := callers.client.Resource(pullRequests).UpdateStatus(ctx, object, metav1.UpdateOptions{}); err == nil {
+						return
+					}
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	result := invokeReviewAction(t, server, "submit-review", in)
+	if result.Error == nil || result.Error.Code != "action_forbidden" {
+		t.Fatalf("error = %+v, want action_forbidden for attempt 1", result.Error)
 	}
-	b.commentErr = nil
-	second := invokeReviewAction(t, server, "upsert-comment", request)
-	if second.Error != nil || len(second.Result) == 0 {
-		t.Fatalf("replacement create response = %+v result=%s", second.Error, second.Result)
+	if got := readPullRequest(t, callers).Spec.ReviewRequests; len(got) != 1 || got[0].Attempt != 1 {
+		t.Fatalf("spec.reviewRequests = %+v, want the request at attempt 1", got)
 	}
-	if len(b.commentCall) != 2 || !b.commentCall[0].RecoverOnly || b.commentCall[0].CommentID != 99 || b.commentCall[1].RecoverOnly || b.commentCall[1].CommentID != 0 {
-		t.Fatalf("missing receipt was not forgotten before replacement create: %+v", b.commentCall)
+}
+
+// The verb answers once the controller settles the comment it asked for.
+func TestUpsertCommentReturnsWhenTheControllerSettles(t *testing.T) {
+	b := &reviewActionBackend{}
+	server, callers := reviewActionFixture(t, b)
+	server.OperationWait = 5 * time.Second
+	request := api.PullRequestManagedComment{Key: "comment-key", Body: "comment body"}
+	fingerprint := backend.CommentFingerprint(backend.CommentInputFor(reviewActionPullRequest(), &request))
+
+	// The controller, as far as this test needs one.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		for ctx.Err() == nil {
+			object, err := callers.client.Resource(pullRequests).Get(ctx, "pr", metav1.GetOptions{})
+			if err == nil {
+				if comments, _, _ := unstructured.NestedSlice(object.Object, "spec", "managedComments"); len(comments) == 1 {
+					_ = unstructured.SetNestedSlice(object.Object, []any{map[string]any{
+						"key": "comment-key", "payloadFingerprint": fingerprint, "phase": api.OperationComplete, "commentID": int64(101), "url": "https://example.test/c/101",
+					}}, "status", "commentOperations")
+					if _, err := callers.client.Resource(pullRequests).UpdateStatus(ctx, object, metav1.UpdateOptions{}); err == nil {
+						return
+					}
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+
+	result := invokeReviewAction(t, server, "upsert-comment", map[string]any{"commentKey": "comment-key", "body": "comment body"})
+	var comment backend.Comment
+	if result.Error != nil || json.Unmarshal(result.Result, &comment) != nil || comment.ID != 101 || comment.URL != "https://example.test/c/101" {
+		t.Fatalf("result = %s, error %+v; want comment 101", result.Result, result.Error)
+	}
+	if len(b.commentCall) != 0 {
+		t.Fatal("the verb wrote the forge")
+	}
+}
+
+// An earlier body for a key that has not settled refuses another.
+func TestUpsertCommentRefusesWhileAnotherBodyIsUnsettled(t *testing.T) {
+	pr := reviewActionPullRequest()
+	pr.Status.CommentOperations = []api.PullRequestCommentOperation{{Key: "comment-key", PayloadFingerprint: strings.Repeat("c", 64), Phase: api.OperationAccepted}}
+	server, _ := reviewActionFixture(t, &reviewActionBackend{}, actionObject(t, pr))
+	server.OperationWait = 100 * time.Millisecond
+	result := invokeReviewAction(t, server, "upsert-comment", map[string]any{"commentKey": "comment-key", "body": "a new body"})
+	if result.Error == nil || result.Error.Code != "review_operation_conflict" {
+		t.Fatalf("error = %+v, want review_operation_conflict", result.Error)
 	}
 }

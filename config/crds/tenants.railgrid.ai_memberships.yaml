@@ -31,16 +31,17 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          Membership grants a User access to an Organization workspace
-          (scope="org") or to a child Workspace within an Organization
-          (scope="workspace"). The Membership CR lives in the workspace it
-          grants access to, so deleting that workspace cascades the Membership
-          for free. See docs/organizations.md §Memberships.
+          Membership grants a User access to an Organization (scope="org") or to
+          one Workspace of it (scope="workspace"). It is the record of that access:
+          every Membership is stored in root:railgrid:system:tenants, next to the
+          User and the Organization, and the hub derives everything else from it:
+          the member's UserMembershipIndex rows and their kcp role bindings in the
+          Organization's workspaces. Removing a Membership removes that access.
 
-          metadata.name should be deterministic so the Membership controller
-          can detect duplicates idempotently. Convention: "{user-name}" for
-          scope=org Memberships (one per user per Org), and likewise for
-          scope=workspace (one per user per Workspace).
+          metadata.name is MembershipName(spec.organization, spec.workspace,
+          spec.user), so one person holds at most one Membership per Organization and
+          per Workspace. An org-scope Membership is owned by its Organization and a
+          workspace-scope one by its Workspace, and goes with it.
         properties:
           apiVersion:
             description: |-
@@ -62,6 +63,14 @@ spec:
           spec:
             description: MembershipSpec defines the desired state of a Membership.
             properties:
+              organization:
+                description: |-
+                  Organization is the metadata.name of the Organization this Membership
+                  belongs to.
+                type: string
+                x-kubernetes-validations:
+                - message: organization is immutable
+                  rule: self == oldSelf
               role:
                 description: |-
                   Role grants admin or member privileges in the target. See
@@ -73,10 +82,8 @@ spec:
               scope:
                 description: |-
                   Scope reports whether this Membership grants access to the Org
-                  workspace itself (org) or to a child Workspace (workspace). The
-                  workspace this Membership LIVES IN is the source of truth for
-                  what it grants access to; Scope is informational so observers
-                  can read it without traversing the workspace path.
+                  itself (org) or to one of its Workspaces (workspace, naming it in
+                  spec.workspace).
                 enum:
                 - org
                 - workspace
@@ -84,11 +91,20 @@ spec:
               user:
                 description: |-
                   User is the metadata.name of the User this Membership applies to.
-                  Users are cluster-scoped at root:railgrid:users, so a bare name (not
-                  an ObjectReference) is sufficient.
+                  Users are cluster-scoped next to the Membership, so a bare name (not
+                  an ObjectReference) is sufficient. An invited person's User may not
+                  exist yet: see InviteEmailAnnotation.
                 maxLength: 253
                 minLength: 1
                 type: string
+              workspace:
+                description: |-
+                  Workspace is the metadata.name of the Workspace a scope=workspace
+                  Membership grants access to. Empty for scope=org.
+                type: string
+                x-kubernetes-validations:
+                - message: workspace is immutable
+                  rule: self == oldSelf
             required:
             - role
             - scope
@@ -98,12 +114,7 @@ spec:
             description: MembershipStatus defines the observed state of a Membership.
             properties:
               conditions:
-                description: |-
-                  Conditions describe the current state of this Membership. The
-                  Membership controller sets Ready=True once the User's
-                  UserMembershipIndex entry reflects this Membership; observers
-                  can wait on Ready before considering the access granted from
-                  the index's point of view.
+                description: Conditions describe the current state of this Membership.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

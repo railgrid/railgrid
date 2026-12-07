@@ -157,7 +157,6 @@ type sandboxRef struct{ Sandbox }
 // Sandbox is what a turn asks of the development sandbox
 // (development.Server).
 type Sandbox interface {
-	ScheduleSync(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project)
 	PreviewServes(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, revision uint64) error
 	PreviewOf(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) (development.AuthorizePreviewResponse, bool, error)
 	Runtime(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, rc development.RuntimeCall) (development.RuntimeAnswer, error)
@@ -194,10 +193,11 @@ func New(opts Options) (*Assistant, error) {
 		Worker:   opts.Worker,
 		LeaseTTL: opts.LeaseTTL,
 		Hooks: assistantengine.Hooks{
-			Policy:       policy,
-			PrepareTurn:  a.prepare,
-			OnTurnStatus: a.onTurnStatus,
-			OnTurnEnd:    a.onTurnEnd,
+			Policy:      policy,
+			PrepareTurn: a.prepare,
+			// A turn's status reaches its Session through the store's turn
+			// notifications (controllers/session); the end titles it.
+			OnTurnEnd: a.onTurnEnd,
 		},
 	})
 	if err != nil {
@@ -289,8 +289,10 @@ func NotReady(p *appsv1alpha1.Project) error {
 	if apimeta.IsStatusConditionTrue(p.Status.Conditions, appsv1alpha1.ProjectConditionReady) {
 		return nil
 	}
-	for _, c := range p.Status.Conditions {
-		if c.Type != appsv1alpha1.ProjectConditionReady && c.Status != metav1.ConditionTrue {
+	// Ready is the conjunction of these; the project's other conditions
+	// (its source, its sandbox) do not hold a turn back.
+	for _, t := range []string{appsv1alpha1.ProjectConditionIdentityReady, appsv1alpha1.ProjectConditionModelAssigned, appsv1alpha1.ProjectConditionPermissionsReady} {
+		if c := apimeta.FindStatusCondition(p.Status.Conditions, t); c != nil && c.Status != metav1.ConditionTrue {
 			return fmt.Errorf("project %q is %w: %s: %s", p.Name, sharedverbs.ErrNotReady, c.Type, c.Message)
 		}
 	}

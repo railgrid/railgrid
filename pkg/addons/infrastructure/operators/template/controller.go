@@ -25,7 +25,9 @@ package template
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,6 +40,7 @@ import (
 
 	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/backend"
+	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/backend/stub"
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/browsercontract"
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/instancespec"
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/railgridauth"
@@ -64,6 +67,11 @@ type Reconciler struct {
 	// verdict surfaces in BackendReady promptly. Nil when no runtime cluster
 	// is configured (stub-only).
 	RuntimeCache cache.Cache
+
+	// runtimeDeletions watches, per runtime GVR, the deletion of the runtime
+	// objects a deleting Template's teardown waits for (instancewatch.go).
+	// Set by SetupWithManager.
+	runtimeDeletions *runtimeDeletionWatches
 }
 
 // SetupWithManager wires the reconciler into a controller-runtime
@@ -80,7 +88,14 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.RuntimeCache != nil {
 		b = b.WatchesRawSource(rgdSource(r.RuntimeCache))
 	}
-	return b.Complete(r)
+	c, err := b.Build(r)
+	if err != nil {
+		return err
+	}
+	if r.RuntimeCache != nil {
+		r.runtimeDeletions = newRuntimeDeletionWatches(c, r.RuntimeCache)
+	}
+	return nil
 }
 
 // Reconcile drives the Template through validation and backend setup;
@@ -238,12 +253,55 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 // finalize runs the cleanup chain: backend teardown, finalizer drop. Each
 // step is idempotent so a partial-finalize crash recovers on the next
 // reconcile.
+//
+// The finalizer is released without a teardown only when there is nothing
+// this binary could tear down: the backend never set the Template up (no
+// status.backend for it), or it is a backend this binary does not implement.
+// A backend this binary implements but this process did not register (the
+// kro backend without a runtime cluster) holds the finalizer: its state may
+// be on a runtime cluster another configuration reaches.
+//
+// While Instances still have runtime objects the backend refuses
+// (backend.ErrInstancesRemain) and the Template is held; their deletions are
+// watched, so the last one re-enters here.
 func (r *Reconciler) finalize(ctx context.Context, tmpl, patchBase *infrav1alpha1.Template) (ctrl.Result, error) {
 	logger := log.FromContext(ctx).WithValues("template", tmpl.Name, "phase", "finalize")
 
 	if controllerutil.ContainsFinalizer(tmpl, infrav1alpha1.FinalizerTemplateReconcile) {
-		if b, ok := r.Backends.Get(tmpl.Spec.Backend); ok {
+		b, ok := r.Backends.Get(tmpl.Spec.Backend)
+		switch {
+		case !ok && backendStateMayExist(tmpl):
+			setCondition(tmpl, infrav1alpha1.ConditionReady, metav1.ConditionFalse,
+				infrav1alpha1.ReasonBackendNotFound,
+				fmt.Sprintf("backend %q set this template up but is not configured in this process, so its teardown cannot run here; the template is held until a process with the backend reconciles it", tmpl.Spec.Backend))
+			// Registration happens at process start: nothing in this process
+			// can change the answer, so there is nothing to requeue for.
+			return r.writeStatus(ctx, tmpl, patchBase)
+		case !ok:
+			logger.Info("no teardown: the backend never set this template up or is not implemented by this binary", "backend", tmpl.Spec.Backend)
+		default:
 			if err := b.TeardownTemplate(ctx, tmpl); err != nil {
+				if errors.Is(err, backend.ErrInstancesRemain) {
+					setCondition(tmpl, infrav1alpha1.ConditionReady, metav1.ConditionFalse,
+						infrav1alpha1.ReasonInstancesRemain, err.Error())
+					if _, werr := r.writeStatus(ctx, tmpl, patchBase); werr != nil {
+						return ctrl.Result{}, werr
+					}
+					if r.runtimeDeletions == nil {
+						return ctrl.Result{}, err
+					}
+					ok, werr := r.runtimeDeletions.waitable(ctx, tmpl)
+					if werr != nil {
+						return ctrl.Result{}, werr
+					}
+					if ok {
+						return ctrl.Result{}, nil
+					}
+					// The deletion watch is not proven synced since the
+					// count above: count again shortly rather than wait for
+					// an event that may already have been missed.
+					return ctrl.Result{RequeueAfter: time.Second}, nil
+				}
 				setCondition(tmpl, infrav1alpha1.ConditionReady, metav1.ConditionFalse,
 					infrav1alpha1.ReasonBackendError, "teardown: "+err.Error())
 				_, _ = r.writeStatus(ctx, tmpl, patchBase)
@@ -257,6 +315,21 @@ func (r *Reconciler) finalize(ctx context.Context, tmpl, patchBase *infrav1alpha
 	}
 	logger.V(1).Info("template finalized")
 	return ctrl.Result{}, nil
+}
+
+// implementedBackends are the backends this binary has teardown code for.
+var implementedBackends = map[string]bool{
+	infrav1alpha1.BackendKRO: true,
+	stub.Name:                true,
+}
+
+// backendStateMayExist reports whether the Template's backend may hold state
+// for it that only that backend can remove: the backend reported on it
+// (status.backend is written after every SetupTemplate, never before) and is
+// one this binary implements.
+func backendStateMayExist(tmpl *infrav1alpha1.Template) bool {
+	return tmpl.Status.Backend.Name != "" && tmpl.Status.Backend.Name == tmpl.Spec.Backend &&
+		implementedBackends[tmpl.Spec.Backend]
 }
 
 // writeStatus persists status conditions. Uses a JSON-merge patch so

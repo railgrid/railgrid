@@ -284,6 +284,14 @@ func EnsureBackendTLSPolicy(ctx context.Context, c client.Client, scheme *runtim
 // the cluster does not serve are skipped, and so is everything the
 // administrator created.
 func DeleteRoutes(ctx context.Context, c client.Client, owner client.Object) error {
+	return DeleteRoutesExcept(ctx, c, owner, nil)
+}
+
+// DeleteRoutesExcept is DeleteRoutes for an owner that keeps some routes:
+// the HTTPRoutes and BackendTLSPolicies owner controls are deleted unless
+// keep has their name. It is how an owner with several routes drops the ones
+// it no longer publishes.
+func DeleteRoutesExcept(ctx context.Context, c client.Client, owner client.Object, keep map[string]bool) error {
 	gvks := []schema.GroupVersionKind{}
 	if gvk, err := servedGVK(c.RESTMapper(), HTTPRouteGVK); err == nil {
 		gvks = append(gvks, gvk)
@@ -309,7 +317,7 @@ func DeleteRoutes(ctx context.Context, c client.Client, owner client.Object) err
 			// The owner decides, not the labels: an add-on's route carries
 			// its Platform's name as a label and is the add-on's all the
 			// same.
-			if !metav1.IsControlledBy(item, owner) {
+			if !metav1.IsControlledBy(item, owner) || keep[item.GetName()] {
 				continue
 			}
 			if err := c.Delete(ctx, item); err != nil && !apierrors.IsNotFound(err) {

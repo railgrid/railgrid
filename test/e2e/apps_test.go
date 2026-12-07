@@ -39,6 +39,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
@@ -57,7 +58,10 @@ const (
 	appsWorkspace = "root:railgrid:system:addons:" + appsAddon
 )
 
-var projectsGVR = schema.GroupVersionResource{Group: "apps.ai.railgrid.ai", Version: "v1alpha1", Resource: "projects"}
+var (
+	projectsGVR = schema.GroupVersionResource{Group: "apps.ai.railgrid.ai", Version: "v1alpha1", Resource: "projects"}
+	addonsGVR   = extensionsv1alpha1.SchemeGroupVersion.WithResource("addons")
+)
 
 // appsInstalled is one core add-on installed for this test: its init run as
 // the platform's operator, and the address its server is to listen at.
@@ -106,6 +110,15 @@ func appsInstall(t *testing.T, addon, binaryEnv, defaultBinary string) appsInsta
 		serveKubeconfig: filepath.Join(dir, "serve.kubeconfig"),
 		ports:           ports,
 	}
+	// The hub under test is shared, and the test of each core add-on starts
+	// from one the catalog does not offer: when the test ends, the add-on is
+	// unpublished the way the operator does it, its workspace kept.
+	t.Cleanup(func() {
+		addons := kcpAdmin(t, "root:railgrid:system:addons:"+addon).Resource(addonsGVR)
+		if _, err := addons.Patch(context.Background(), addon, types.MergePatchType, []byte(`{"spec":{"export":null,"ui":null}}`), metav1.PatchOptions{}); err != nil {
+			t.Errorf("unpublishing the %s add-on: %v", addon, err)
+		}
+	})
 	init := exec.CommandContext(t.Context(), binary, "init", "--url", installed.server, "--write-kubeconfig", installed.serveKubeconfig)
 	init.Env = append(os.Environ(), "KUBECONFIG="+authorKubeconfig)
 	if out, err := init.CombinedOutput(); err != nil {

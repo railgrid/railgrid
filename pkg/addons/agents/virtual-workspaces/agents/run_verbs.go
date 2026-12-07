@@ -25,18 +25,14 @@ package agents
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/util/retry"
-
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
-	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
+	"github.com/railgrid/railgrid/pkg/addons/agents/runs"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 )
@@ -45,14 +41,14 @@ import (
 type cancelResponse struct {
 	RunID string `json:"runId"`
 	Phase string `json:"phase"`
-	// CancelRequested is a turn asked to stop; its end reaches the Run.
+	// CancelRequested is a run asked to stop; its end reaches the Run.
 	CancelRequested bool `json:"cancelRequested,omitempty"`
 }
 
-// cancelRun stops a run: its turn is interrupted through the engine, as the
-// interrupt verb would (a running turn stops at its next safe point, one
-// waiting on a person at once), and its end reaches the Run; a run with no
-// turn yet ends Aborted at once. A run that ended is answered as it is.
+// cancelRun asks a run to stop: the verb writes the intent on the Run
+// (RunCancelAnnotation, saying who asked), and the Run reconciler stops its
+// turn (a running one at its next safe point, one waiting on a person at
+// once) and ends it Aborted. A run that ended is answered as it is.
 func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request, c *call) {
 	var run agentsv1alpha1.Run
 	if !read(r.Context(), w, c, &run) {
@@ -62,62 +58,11 @@ func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request, c *call) {
 		writeJSON(w, http.StatusOK, cancelResponse{RunID: run.Name, Phase: run.Status.Phase})
 		return
 	}
-	// A run waiting for its next attempt has no turn running: it is
-	// stopped where it is, like one that never started.
-	if run.Status.Turn != nil && !engine.RetryScheduled(&run) {
-		s.interruptRun(w, r, c, &run)
-		return
-	}
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		if err := c.client.Get(r.Context(), clientKey(run.Name), &run); err != nil {
-			return err
-		}
-		if (run.Status.Turn != nil && !engine.RetryScheduled(&run)) || agentsv1alpha1.RunFinished(run.Status.Phase) {
-			return nil
-		}
-		run.Status.Phase = agentsv1alpha1.RunPhaseAborted
-		run.Status.Message = "cancelled by " + c.caller + " before it started"
-		if run.Status.Turn != nil {
-			run.Status.Message = "cancelled by " + c.caller + " while it waited for its next attempt"
-		}
-		run.Status.FinishedAt = &metav1.Time{Time: s.now().Truncate(1e9)}
-		return c.client.Status().Update(r.Context(), &run)
-	})
-	if err != nil {
+	if err := runs.RequestCancel(r.Context(), c.client, &run, "by "+c.caller, s.opts.Key); err != nil {
 		writeError(w, err)
 		return
 	}
-	if run.Status.Turn != nil && !agentsv1alpha1.RunFinished(run.Status.Phase) && !engine.RetryScheduled(&run) {
-		// Its turn started meanwhile: stop that.
-		s.interruptRun(w, r, c, &run)
-		return
-	}
-	writeJSON(w, http.StatusOK, cancelResponse{RunID: run.Name, Phase: run.Status.Phase})
-}
-
-// interruptRun interrupts the turn of a started run, in the session of the
-// Agent incarnation that owns the run.
-func (s *Server) interruptRun(w http.ResponseWriter, r *http.Request, c *call, run *agentsv1alpha1.Run) {
-	if s.opts.Engine == nil {
-		writeStatus(w, http.StatusServiceUnavailable, "Unavailable", "the add-on runs without the assistant turn engine")
-		return
-	}
-	scope := assistant.Scope{Cluster: c.Cluster, OwnerKind: engine.OwnerKind, Owner: run.Spec.AgentRef}
-	for _, ref := range run.OwnerReferences {
-		if ref.Kind == engine.OwnerKind && ref.Name == run.Spec.AgentRef {
-			scope.OwnerUID = string(ref.UID)
-		}
-	}
-	turn, err := s.opts.Engine.Interrupt(r.Context(), scope, run.Status.Turn.SessionID, run.Status.Turn.TurnID)
-	if errors.Is(err, assistantstore.ErrNotFound) {
-		writeStatus(w, http.StatusNotFound, "NotFound", "the run's turn is not in the assistant store")
-		return
-	}
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusAccepted, cancelResponse{RunID: run.Name, Phase: engine.Phase(turn.Status), CancelRequested: true})
+	writeJSON(w, http.StatusAccepted, cancelResponse{RunID: run.Name, Phase: run.Status.Phase, CancelRequested: true})
 }
 
 // traceResponse is what runs/{name}/trace answers.
@@ -187,8 +132,6 @@ const (
 	waitMaxTimeout = 300 * time.Second
 	// waitDefaultTimeout is its timeout when the caller names none.
 	waitDefaultTimeout = 60 * time.Second
-	// waitPollInterval is how often a wait reads the Run again.
-	waitPollInterval = 500 * time.Millisecond
 )
 
 // waitRun answers the Run once it settles, or as it is when the timeout
@@ -214,29 +157,23 @@ func (s *Server) waitRun(w http.ResponseWriter, r *http.Request, c *call) {
 
 // waitForRun reads the Run until it settles (it ended, or waits on a
 // person: nothing more happens until somebody acts) or timeout is up, and
-// returns it as it is then.
+// returns it as it is then. It reads it again whenever the add-on's watch on
+// the workspace's Runs sees one change, not on a clock.
 func (s *Server) waitForRun(ctx context.Context, c *call, name string, timeout time.Duration) (*agentsv1alpha1.Run, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	tick := time.NewTicker(waitPollInterval)
-	defer tick.Stop()
 	run := &agentsv1alpha1.Run{}
-	for {
+	_, err := runs.Wait(ctx, c.runChanges, timeout, func(ctx context.Context) (bool, error) {
 		if err := c.client.Get(ctx, clientKey(name), run); err != nil {
-			if ctx.Err() != nil && run.Name != "" {
-				return run, nil
-			}
-			return nil, err
+			return false, err
 		}
-		if runSettled(run) {
-			return run, nil
-		}
-		select {
-		case <-ctx.Done():
-			return run, nil
-		case <-tick.C:
-		}
+		return runSettled(run), nil
+	})
+	if err != nil && run.Name != "" && ctx.Err() != nil {
+		return run, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	return run, nil
 }
 
 // runSettled reports a run that stopped moving on its own.

@@ -49,6 +49,7 @@ import (
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/channels"
 	"github.com/railgrid/railgrid/pkg/addons/agents/chat"
+	"github.com/railgrid/railgrid/pkg/addons/agents/internal/redact"
 )
 
 // Message is one MESSAGE_CREATE, as much of it as a Channel reads.
@@ -202,9 +203,8 @@ func (g *Gateway) Handle(ctx context.Context, c client.Client, cluster, name str
 			return
 		}
 	}
-	if first, err := g.Chat.Store.FirstInbound(ctx, cluster, name, "discord:"+m.ID); err != nil || !first {
-		return
-	}
+	// A message the gateway delivers again names the Run the first delivery
+	// created (chat.Receive derives its name from the message id).
 	reply, err := g.Chat.Receive(ctx, c, cluster, &ch, channels.Inbound{Text: text, Chat: m.ChannelID, ID: m.ID, Sender: m.AuthorID})
 	switch {
 	case errors.Is(err, chat.ErrNoAgent):
@@ -270,7 +270,7 @@ func (d *discordConn) BotID() string {
 
 func (d *discordConn) Send(channelID, text string) error {
 	_, err := d.s.ChannelMessageSend(channelID, text)
-	return err
+	return redact.Transport(err)
 }
 
 func (d *discordConn) Typing(channelID string) error { return d.s.ChannelTyping(channelID) }

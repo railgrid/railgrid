@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 
+	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 )
 
@@ -41,8 +42,8 @@ type Engine interface {
 	// not there), else in a session of its own. A turn with
 	// req.ClientRequestID that exists already is returned instead, so a Run
 	// is started at most once however often its reconcile repeats. The turn
-	// then runs in the background; the engine calls Hooks.OnTurnStatus as its
-	// status changes and Hooks.OnTurnEnd when it ends.
+	// then runs in the background; its status changes reach the Run
+	// reconciler through the assistant store's turn feed.
 	Start(ctx context.Context, req StartRequest) (assistant.Turn, error)
 	// Interrupt stops a turn of the scope's, as the system: a running one at
 	// its next safe point, one waiting on a person at once.
@@ -92,6 +93,18 @@ func RunAttemptRequestID(run string, n int) string {
 	}
 	return runRequestPrefix + run + attemptSeparator + strconv.Itoa(n)
 }
+
+// RunSessionID is the session a Run's first turn runs in: its spec's, else
+// one of its own named after it (Adapter.Start).
+func RunSessionID(run *agentsv1alpha1.Run) string {
+	if run.Spec.SessionID != "" {
+		return run.Spec.SessionID
+	}
+	return ownSession(RunRequestID(run.Name))
+}
+
+// ownSession is the session named after a client request id.
+func ownSession(clientRequestID string) string { return strings.ReplaceAll(clientRequestID, "/", "-") }
 
 // RunOf is the Run a turn was started for, by its ClientRequestID.
 func RunOf(turn assistant.Turn) (string, bool) {

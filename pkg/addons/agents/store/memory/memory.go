@@ -30,6 +30,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/railgrid/railgrid/pkg/addons/agents/store"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/feed"
 )
 
 // Store keeps everything in maps.
@@ -41,7 +42,8 @@ type Store struct {
 	inputs     map[string]string                  // cluster/run
 	options    map[string]store.RunOptions        // cluster/run
 	sessions   map[string]string                  // cluster/channel/chat
-	inbound    map[string]bool                    // cluster/channel/id
+	commands   map[string]time.Time               // cluster/channelUID/id
+	notices    feed.Feed[store.WebhookDeliveryNotice]
 }
 
 var _ store.Store = &Store{}
@@ -55,7 +57,8 @@ func New() *Store {
 		inputs:     map[string]string{},
 		options:    map[string]store.RunOptions{},
 		sessions:   map[string]string{},
-		inbound:    map[string]bool{},
+		commands:   map[string]time.Time{},
+		notices:    feed.Feed[store.WebhookDeliveryNotice]{Resync: store.WebhookDeliveryNotice{Resync: true}},
 	}
 }
 
@@ -125,24 +128,80 @@ func (s *Store) DeleteMemory(_ context.Context, cluster, agentUID, id string) er
 	return store.ErrNotFound
 }
 
-func (s *Store) RecordWebhookDelivery(_ context.Context, cluster string, d store.WebhookDelivery, retain int) error {
+func (s *Store) DeleteMemories(_ context.Context, cluster, agentUID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.memories, key(cluster, agentUID))
+	return nil
+}
+
+func (s *Store) RecordWebhookDelivery(_ context.Context, cluster string, d store.WebhookDelivery) error {
 	if err := required(map[string]string{"cluster": cluster, "webhook uid": d.WebhookUID, "id": d.ID}); err != nil {
 		return err
 	}
-	if retain <= 0 {
-		return nil
-	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	k := key(cluster, d.WebhookUID)
 	d.Headers = cloneMap(d.Headers)
-	d.Routes = slices.Clone(d.Routes)
-	all := append(s.deliveries[k], d)
-	if len(all) > retain {
-		all = all[len(all)-retain:]
+	d.Routes = nil
+	d.Pending, d.Outcome = true, store.OutcomePending
+	if slices.ContainsFunc(s.deliveries[k], func(x store.WebhookDelivery) bool { return x.ID == d.ID }) {
+		s.mu.Unlock()
+		return fmt.Errorf("%w: delivery %s exists", store.ErrInvalid, d.ID)
+	}
+	s.deliveries[k] = append(s.deliveries[k], d)
+	s.mu.Unlock()
+	s.notices.Publish(store.WebhookDeliveryNotice{Cluster: cluster, WebhookName: d.WebhookName, WebhookUID: d.WebhookUID, ID: d.ID, Pending: true})
+	return nil
+}
+
+func (s *Store) PendingWebhookDeliveries(_ context.Context, cluster, webhookUID string, limit int) ([]store.WebhookDelivery, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	limit = store.ClampLimit(limit)
+	out := []store.WebhookDelivery{}
+	for _, d := range s.deliveries[key(cluster, webhookUID)] {
+		if !d.Pending || len(out) >= limit {
+			continue
+		}
+		d.Headers = cloneMap(d.Headers)
+		d.BodySize = len(d.Body)
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+func (s *Store) SettleWebhookDelivery(_ context.Context, cluster string, d store.WebhookDelivery, retain int) error {
+	s.mu.Lock()
+	k := key(cluster, d.WebhookUID)
+	all := s.deliveries[k]
+	i := slices.IndexFunc(all, func(x store.WebhookDelivery) bool { return x.ID == d.ID })
+	if i < 0 {
+		s.mu.Unlock()
+		return store.ErrNotFound
+	}
+	all[i].Outcome, all[i].Reason, all[i].Routes, all[i].Pending = d.Outcome, d.Reason, slices.Clone(d.Routes), false
+	all[i].Body = d.Body
+	name := all[i].WebhookName
+	// Keep every pending one and the newest retain settled ones.
+	settled := 0
+	for j := len(all) - 1; j >= 0; j-- {
+		if all[j].Pending {
+			continue
+		}
+		settled++
+		if settled > max(retain, 0) {
+			all = slices.Delete(all, j, j+1)
+		}
 	}
 	s.deliveries[k] = all
+	s.mu.Unlock()
+	s.notices.Publish(store.WebhookDeliveryNotice{Cluster: cluster, WebhookName: name, WebhookUID: d.WebhookUID, ID: d.ID})
 	return nil
+}
+
+func (s *Store) WatchWebhookDeliveries(context.Context) (<-chan store.WebhookDeliveryNotice, func(), error) {
+	ch, cancel := s.notices.Subscribe()
+	return ch, cancel, nil
 }
 
 func (s *Store) ListWebhookDeliveries(_ context.Context, cluster, webhookUID string, q store.WebhookDeliveryQuery) ([]store.WebhookDelivery, error) {
@@ -260,18 +319,55 @@ func (s *Store) SetChannelSession(_ context.Context, cluster, channel, chat, ses
 	return nil
 }
 
-func (s *Store) FirstInbound(_ context.Context, cluster, channel, id string) (bool, error) {
-	if err := required(map[string]string{"cluster": cluster, "channel": channel, "id": id}); err != nil {
+func (s *Store) DeleteChannelSessions(_ context.Context, cluster, channel string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prefix := key(cluster, channel) + "\x00"
+	for k := range s.sessions {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.sessions, k)
+		}
+	}
+	return nil
+}
+
+func (s *Store) CommandHandled(_ context.Context, cluster, channelUID, id string) (bool, error) {
+	if err := required(map[string]string{"cluster": cluster, "channel uid": channelUID, "id": id}); err != nil {
 		return false, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	k := key(cluster, channel, id)
-	if s.inbound[k] {
-		return false, nil
+	_, ok := s.commands[key(cluster, channelUID, id)]
+	return ok, nil
+}
+
+func (s *Store) MarkCommandHandled(_ context.Context, cluster, channelUID, id string) error {
+	if err := required(map[string]string{"cluster": cluster, "channel uid": channelUID, "id": id}); err != nil {
+		return err
 	}
-	s.inbound[k] = true
-	return true, nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	prefix := key(cluster) + "\x00"
+	for k, at := range s.commands {
+		if strings.HasPrefix(k, prefix) && now.Sub(at) > store.CommandRetention {
+			delete(s.commands, k)
+		}
+	}
+	s.commands[key(cluster, channelUID, id)] = now
+	return nil
+}
+
+func (s *Store) DeleteCommandMarks(_ context.Context, cluster, channelUID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prefix := key(cluster, channelUID) + "\x00"
+	for k := range s.commands {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.commands, k)
+		}
+	}
+	return nil
 }
 
 func (s *Store) Close() error { return nil }

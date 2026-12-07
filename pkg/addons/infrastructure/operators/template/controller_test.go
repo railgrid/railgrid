@@ -24,9 +24,12 @@ package template
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -484,6 +487,110 @@ func TestReconcileDelete(t *testing.T) {
 	var post infrav1alpha1.Template
 	if err := r.Client.Get(context.Background(), types.NamespacedName{Name: "delgone"}, &post); err == nil {
 		t.Fatalf("template still present after finalizer removal")
+	}
+}
+
+// remainingStub is the stub backend refusing teardown while remain is set,
+// the way the kro backend does while runtime objects of the template exist.
+type remainingStub struct {
+	*stub.Backend
+	remain bool
+}
+
+func (b *remainingStub) TeardownTemplate(ctx context.Context, tmpl *infrav1alpha1.Template) error {
+	if b.remain {
+		return fmt.Errorf("%w: runtime objects of %s exist", backend.ErrInstancesRemain, tmpl.Name)
+	}
+	return b.Backend.TeardownTemplate(ctx, tmpl)
+}
+
+// deleteAndReconcile deletes the Template and reconciles it once.
+func deleteAndReconcile(t *testing.T, r *Reconciler, tmpl *infrav1alpha1.Template) error {
+	t.Helper()
+	if err := r.Client.Delete(context.Background(), tmpl); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: tmpl.Name}})
+	return err
+}
+
+// A Template whose Instances still have runtime objects is held: the backend
+// cannot remove the RGD from under them. It is released once they are gone.
+func TestFinalizeHoldsTheTemplateWhileInstancesRemain(t *testing.T) {
+	tmpl := newTestTemplate(t, "busy")
+	tmpl.Finalizers = []string{infrav1alpha1.FinalizerTemplateReconcile}
+	r, _ := newTestReconciler(t, tmpl)
+	refusing := &remainingStub{Backend: stub.New(), remain: true}
+	r.Backends = backend.NewRegistry()
+	if err := r.Backends.Register(refusing); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := deleteAndReconcile(t, r, tmpl); !errors.Is(err, backend.ErrInstancesRemain) {
+		t.Fatalf("Reconcile() error = %v, want the refusal retried (no runtime watch here)", err)
+	}
+	var got infrav1alpha1.Template
+	if err := r.Client.Get(context.Background(), types.NamespacedName{Name: "busy"}, &got); err != nil {
+		t.Fatalf("the Template was released while instances remain: %v", err)
+	}
+	if cond := findCondition(got.Status.Conditions, infrav1alpha1.ConditionReady); cond == nil || cond.Reason != infrav1alpha1.ReasonInstancesRemain {
+		t.Fatalf("Ready = %+v, want %s", cond, infrav1alpha1.ReasonInstancesRemain)
+	}
+
+	refusing.remain = false
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "busy"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Client.Get(context.Background(), types.NamespacedName{Name: "busy"}, &got); !apierrors.IsNotFound(err) {
+		t.Fatalf("the Template was not released after its instances went: %v", err)
+	}
+}
+
+// A backend this binary implements, which set the Template up, but which
+// this process did not register (kro without a runtime cluster) holds the
+// finalizer: dropping it would strand the RGD.
+func TestFinalizeHoldsWhenTheBackendIsNotConfiguredHere(t *testing.T) {
+	tmpl := newTestTemplate(t, "kroonly")
+	tmpl.Spec.Backend = infrav1alpha1.BackendKRO
+	tmpl.Status.Backend = infrav1alpha1.TemplateBackendStatus{Name: infrav1alpha1.BackendKRO, Ready: true}
+	tmpl.Finalizers = []string{infrav1alpha1.FinalizerTemplateReconcile}
+	r, _ := newTestReconciler(t, tmpl)
+
+	if err := deleteAndReconcile(t, r, tmpl); err != nil {
+		t.Fatalf("Reconcile() error = %v", err)
+	}
+	var got infrav1alpha1.Template
+	if err := r.Client.Get(context.Background(), types.NamespacedName{Name: "kroonly"}, &got); err != nil {
+		t.Fatalf("the Template was released without its teardown: %v", err)
+	}
+	if cond := findCondition(got.Status.Conditions, infrav1alpha1.ConditionReady); cond == nil || cond.Reason != infrav1alpha1.ReasonBackendNotFound {
+		t.Fatalf("Ready = %+v, want %s", cond, infrav1alpha1.ReasonBackendNotFound)
+	}
+}
+
+// A Template no backend ever set up, or one naming a backend this binary
+// does not implement, has nothing to tear down and is released.
+func TestFinalizeReleasesWhatNoBackendSetUp(t *testing.T) {
+	for name, mutate := range map[string]func(*infrav1alpha1.Template){
+		"never set up": func(tmpl *infrav1alpha1.Template) { tmpl.Spec.Backend = infrav1alpha1.BackendKRO },
+		"not implemented": func(tmpl *infrav1alpha1.Template) {
+			tmpl.Spec.Backend = "terraform"
+			tmpl.Status.Backend.Name = "terraform"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tmpl := newTestTemplate(t, "orphan")
+			tmpl.Finalizers = []string{infrav1alpha1.FinalizerTemplateReconcile}
+			mutate(tmpl)
+			r, _ := newTestReconciler(t, tmpl)
+			if err := deleteAndReconcile(t, r, tmpl); err != nil {
+				t.Fatalf("Reconcile() error = %v", err)
+			}
+			var got infrav1alpha1.Template
+			if err := r.Client.Get(context.Background(), types.NamespacedName{Name: "orphan"}, &got); !apierrors.IsNotFound(err) {
+				t.Fatalf("the Template was held: %v", err)
+			}
+		})
 	}
 }
 

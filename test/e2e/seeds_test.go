@@ -128,8 +128,19 @@ func TestWorkspaceSeed(t *testing.T) {
 		servicePath          = "/services/" + service
 	)
 
+	// Dave is a user of other tests too, and one who still administers a
+	// shared organization cannot delete his account.
+	deleteAfter := func(org string) {
+		t.Cleanup(func() {
+			if err := dave.tenancy(t, "").Organizations().Delete(context.Background(), org, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+				t.Errorf("deleting the organization %s: %v", org, err)
+			}
+		})
+	}
+
 	// A workspace that exists before the seed does.
 	before := createOrganization(t, dave, "Before the seed")
+	deleteAfter(before)
 	beforeTeam, beforeCluster := firstWorkspace(t, dave, before)
 
 	// The service's workspace.
@@ -266,6 +277,7 @@ func TestWorkspaceSeed(t *testing.T) {
 	// Every team workspace holds it: the one from before the seed, and one
 	// made after.
 	after := createOrganization(t, dave, "After the seed")
+	deleteAfter(after)
 	afterTeam, afterCluster := firstWorkspace(t, dave, after)
 	for _, ws := range []struct{ what, org, team, cluster string }{
 		{"a workspace older than the seed", before, beforeTeam, beforeCluster},
@@ -410,14 +422,22 @@ func TestWorkspaceSeed(t *testing.T) {
 		t.Errorf("the service wrote a Secret outside its claim")
 	}
 
-	// Removing the seed removes nothing from the workspaces; then the
-	// service's workspace can go.
+	// Removing the seed takes what it seeded out of the workspaces before
+	// the seed goes; then the service's workspace can go.
 	if err := kinds.WorkspaceSeeds().Delete(ctx, service, metav1.DeleteOptions{}); err != nil {
 		t.Fatalf("deleting the WorkspaceSeed: %v", err)
 	}
-	if _, err := kcpAdmin(t, afterCluster).Resource(gadgetsGVR).Get(ctx, "free", metav1.GetOptions{}); err != nil {
-		t.Errorf("the seed's object after the seed was deleted: %v", err)
-	}
+	wait(t, "the WorkspaceSeed to be gone", func(ctx context.Context) (bool, error) {
+		_, err := kinds.WorkspaceSeeds().Get(ctx, service, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, err
+	})
+	wait(t, "the seed's object to be gone with the seed", func(ctx context.Context) (bool, error) {
+		_, err := kcpAdmin(t, afterCluster).Resource(gadgetsGVR).Get(ctx, "free", metav1.GetOptions{})
+		return apierrors.IsNotFound(err), nil
+	})
 	if err := kinds.SystemWorkspaces().Delete(ctx, service, metav1.DeleteOptions{}); err != nil {
 		t.Fatalf("deleting the SystemWorkspace: %v", err)
 	}

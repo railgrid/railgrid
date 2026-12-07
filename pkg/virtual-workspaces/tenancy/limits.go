@@ -19,29 +19,22 @@ package tenancy
 import (
 	"fmt"
 	"net/http"
-	"regexp"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/railgrid/railgrid/pkg/hub/kcp"
 )
 
-// meteringDenial is how metering refuses a create that would take an
-// organization past a limit of its plan. kcp wraps it in its own admission
-// sentence and the hub in the step that failed.
-var meteringDenial = regexp.MustCompile(`metering: ([a-z][a-z0-9_]*) limit exceeded for account \S+ \(limit (\d+(?:\.\d+)?)\)`)
-
-// planLimitReached turns metering's refusal of a create into what the caller
-// is told: 409 QuotaExceeded, with the meter as the details' kind so a client
-// can offer the way out. It returns nil for any other error.
-func planLimitReached(err error) error {
-	if err == nil {
+// PlanLimitReached turns metering's refusal of a create, as kcp reported it
+// (message), into what the caller is told: 409 QuotaExceeded, with the meter
+// as the details' kind so a client can offer the way out. It returns nil for
+// any other message.
+func PlanLimitReached(message string) error {
+	meter, limit, ok := kcp.PlanLimitDenial(message)
+	if !ok {
 		return nil
 	}
-	match := meteringDenial.FindStringSubmatch(err.Error())
-	if match == nil {
-		return nil
-	}
-	meter, limit := match[1], match[2]
 	return &apierrors.StatusError{ErrStatus: metav1.Status{
 		Status:  metav1.StatusFailure,
 		Code:    http.StatusConflict,

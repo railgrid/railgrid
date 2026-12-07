@@ -19,18 +19,18 @@ package extensions
 import (
 	"context"
 	"fmt"
+	"sort"
 
-	"github.com/google/uuid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/klog/v2"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/hub/kcp"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/tenancy"
 )
 
 var requestsResource = extensionsv1alpha1.Resource("requests")
@@ -48,8 +48,13 @@ var requestsResource = extensionsv1alpha1.Resource("requests")
 //	        (admin of that workspace). Refused while a workspace still binds
 //	        the add-on
 //
-// A Request is done when the call that created it returns: Ready, or Failed
-// with the reason. A Failed one is deleted and asked for again.
+// A Request is the add-on workspace's stored Workspace (type Addon, see
+// tenancyv1alpha1.Workspace) as the extensions API shows it: creating one
+// stores that Workspace and deleting one deletes it; the hub's controllers
+// provision the kcp workspace and the Addon in it. The create waits, reading
+// only, until the request is Ready or Failed. A Failed one is not kept: the
+// call says why, and the caller asks again. With RequestIDAnnotation a
+// retried create finds the request the first attempt stored.
 func (m *Manager) requests() *resource.Storage {
 	return m.newStorage(requestsResource, "request",
 		func() runtime.Object { return &extensionsv1alpha1.Request{} },
@@ -70,25 +75,51 @@ func (m *Manager) requests() *resource.Storage {
 		})
 }
 
-// servedRequest is the stored Request with the caller's role in its add-on
-// workspace. A stored Request without a phase is one whose creating call has
-// not finished.
-func servedRequest(request *extensionsv1alpha1.Request, role string) *extensionsv1alpha1.Request {
+// servedRequest is an add-on workspace's Workspace as its Request, with the
+// caller's role in it.
+func servedRequest(ws *tenancyv1alpha1.Workspace, role string) *extensionsv1alpha1.Request {
 	out := &extensionsv1alpha1.Request{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:              request.Name,
-			UID:               request.UID,
-			ResourceVersion:   request.ResourceVersion,
-			CreationTimestamp: request.CreationTimestamp,
+			Name:              ws.Name,
+			UID:               ws.UID,
+			ResourceVersion:   ws.ResourceVersion,
+			CreationTimestamp: ws.CreationTimestamp,
 			Annotations:       map[string]string{tenancyv1alpha1.CallerRoleAnnotation: role},
 		},
-		Spec:   request.Spec,
-		Status: request.Status,
+		Spec: extensionsv1alpha1.RequestSpec{DisplayName: ws.Spec.DisplayName},
+		Status: extensionsv1alpha1.RequestStatus{
+			Phase:   extensionsv1alpha1.RequestPhaseProvisioning,
+			Message: ws.Status.Message,
+		},
 	}
-	if out.Status.Phase == "" {
-		out.Status.Phase = extensionsv1alpha1.RequestPhaseProvisioning
+	switch ws.Status.Phase {
+	case tenancyv1alpha1.WorkspacePhaseReady:
+		out.Status.Phase = extensionsv1alpha1.RequestPhaseReady
+		out.Status.ClusterName = ws.Status.ClusterName
+	case tenancyv1alpha1.WorkspacePhaseFailed:
+		out.Status.Phase = extensionsv1alpha1.RequestPhaseFailed
 	}
 	return out
+}
+
+// isRequest reports whether a stored Workspace is an add-on workspace of org.
+func isRequest(ws *tenancyv1alpha1.Workspace, org string) bool {
+	return ws.Spec.Organization == org && ws.DeletionTimestamp == nil && kcp.IsAddonWorkspace(ws.Name)
+}
+
+// storedRequest reads the add-on workspace name of org.
+func (m *Manager) storedRequest(ctx context.Context, org, name string) (*tenancyv1alpha1.Workspace, error) {
+	ws, err := m.client.Workspaces().Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, apierrors.NewNotFound(requestsResource, name)
+		}
+		return nil, err
+	}
+	if !isRequest(ws, org) {
+		return nil, apierrors.NewNotFound(requestsResource, name)
+	}
+	return ws, nil
 }
 
 func (m *Manager) listRequests(ctx context.Context, req *resource.Request, _ *metainternalversion.ListOptions) (runtime.Object, error) {
@@ -99,14 +130,18 @@ func (m *Manager) listRequests(ctx context.Context, req *resource.Request, _ *me
 	if !req.InOrg(org) {
 		return nil, resource.Forbidden(requestsResource, "", "you are not a member of this organization")
 	}
-	requests, err := m.ops.ListAddonRequests(ctx, org)
+	list, err := m.client.Workspaces().List(ctx, metav1.ListOptions{LabelSelector: tenancyv1alpha1.MembershipOrganizationLabel + "=" + org})
 	if err != nil {
 		return nil, err
 	}
+	sort.Slice(list.Items, func(i, j int) bool { return list.Items[i].Name < list.Items[j].Name })
 	out := &extensionsv1alpha1.RequestList{Items: []extensionsv1alpha1.Request{}}
-	for i := range requests {
-		if role := req.WorkspaceRole(org, requests[i].Name); role != "" {
-			out.Items = append(out.Items, *servedRequest(&requests[i], role))
+	for i := range list.Items {
+		if !isRequest(&list.Items[i], org) {
+			continue
+		}
+		if role := req.WorkspaceRole(org, list.Items[i].Name); role != "" {
+			out.Items = append(out.Items, *servedRequest(&list.Items[i], role))
 		}
 	}
 	return out, nil
@@ -120,11 +155,11 @@ func (m *Manager) getRequest(ctx context.Context, req *resource.Request, name st
 	if role == "" {
 		return nil, resource.Forbidden(requestsResource, name, "you are not a member of this add-on's workspace")
 	}
-	request, err := m.ops.GetAddonRequest(ctx, req.Scope.Org, name)
+	ws, err := m.storedRequest(ctx, req.Scope.Org, name)
 	if err != nil {
 		return nil, err
 	}
-	return servedRequest(request, role), nil
+	return servedRequest(ws, role), nil
 }
 
 // mayRequest reports whether the caller may ask for an add-on in org.
@@ -143,9 +178,9 @@ func mayRequest(req *resource.Request, org *tenancyv1alpha1.Organization) bool {
 	return false
 }
 
-// createRequest stores the Request and provisions what it asks for: the
-// add-on workspace with the caller as its admin, and the Addon in it. The
-// name is the hub's to choose.
+// createRequest stores the add-on workspace's Workspace with the caller as
+// its creator, and waits until the hub has provisioned it, and the Addon in
+// it, or failed to. The name is the hub's to choose.
 func (m *Manager) createRequest(ctx context.Context, req *resource.Request, obj runtime.Object) (runtime.Object, error) {
 	if err := req.RequireOrgScope(requestsResource); err != nil {
 		return nil, err
@@ -161,56 +196,54 @@ func (m *Manager) createRequest(ctx context.Context, req *resource.Request, obj 
 	if err != nil {
 		return nil, err
 	}
+	if org.DeletionTimestamp != nil {
+		return nil, apierrors.NewNotFound(tenancyv1alpha1.Resource("organizations"), org.Name)
+	}
 	if !mayRequest(req, org) {
 		return nil, resource.Forbidden(requestsResource, "", "asking for an add-on takes an admin of this organization or of one of its workspaces")
 	}
 
-	name := kcp.AddonWorkspacePrefix + uuid.NewString()
-	if _, err := m.ops.CreateAddonRequest(ctx, org.Name, &extensionsv1alpha1.Request{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       extensionsv1alpha1.RequestSpec{DisplayName: in.Spec.DisplayName},
-	}); err != nil {
+	name, err := tenancy.StoreWorkspace(ctx, m.client, org, req.User, in.Spec.DisplayName, tenancyv1alpha1.WorkspaceTypeAddon,
+		kcp.AddonWorkspacePrefix, in.Annotations[tenancyv1alpha1.RequestIDAnnotation])
+	if err != nil {
 		return nil, err
 	}
-	status := extensionsv1alpha1.RequestStatus{Phase: extensionsv1alpha1.RequestPhaseReady}
-	status.ClusterName, err = m.provision(ctx, org, req.User, name, in.Spec.DisplayName)
+	// The creator of an add-on is an admin of a team workspace or of the
+	// organization, never of the new workspace yet: wait for their row.
+	ws, err := tenancy.AwaitWorkspace(ctx, m.client, name, m.awaitBudget, func(ws *tenancyv1alpha1.Workspace) bool {
+		return m.settled(ctx, ws)
+	})
 	if err != nil {
-		// The Request stays, saying what went wrong, for its owner to delete.
-		failed := extensionsv1alpha1.RequestStatus{Phase: extensionsv1alpha1.RequestPhaseFailed, Message: err.Error()}
-		if _, statusErr := m.ops.SetAddonRequestStatus(context.WithoutCancel(ctx), org.Name, name, failed); statusErr != nil {
-			klog.FromContext(ctx).Error(statusErr, "Recording a failed add-on request", "organization", org.Name, "request", name)
+		return nil, err
+	}
+	if err := tenancy.Refused(ctx, m.client, ws); err != nil {
+		return nil, err
+	}
+	return servedRequest(ws, tenancyv1alpha1.MembershipRoleAdmin), nil
+}
+
+// settled reports whether the hub is done with an add-on workspace it was
+// asked for: Ready with its creator's row in their index, or Failed.
+func (m *Manager) settled(ctx context.Context, ws *tenancyv1alpha1.Workspace) bool {
+	switch ws.Status.Phase {
+	case tenancyv1alpha1.WorkspacePhaseFailed:
+		return true
+	case tenancyv1alpha1.WorkspacePhaseReady:
+		idx, err := m.client.UserMembershipIndices().Get(ctx, ws.Spec.Creator, metav1.GetOptions{})
+		if err != nil {
+			return false
 		}
-		return nil, err
+		for _, e := range idx.Spec.Entries {
+			if e.OrgUUID == ws.Spec.Organization && e.WorkspaceUUID == ws.Name {
+				return true
+			}
+		}
 	}
-	stored, err := m.ops.SetAddonRequestStatus(ctx, org.Name, name, status)
-	if err != nil {
-		return nil, err
-	}
-	return servedRequest(stored, tenancyv1alpha1.MembershipRoleAdmin), nil
+	return false
 }
 
-// provision creates the add-on workspace name and its Addon, and returns the
-// workspace's logical cluster.
-func (m *Manager) provision(ctx context.Context, org *tenancyv1alpha1.Organization, creator, name, displayName string) (string, error) {
-	if err := m.workspaces.ProvisionWorkspace(ctx, org, creator, name, displayName); err != nil {
-		return "", err
-	}
-	if err := m.ops.EnsureAddon(ctx, org.Name, name, displayName); err != nil {
-		return "", err
-	}
-	ws, err := m.ops.GetChildWorkspace(ctx, org.Name, name)
-	if err != nil {
-		return "", err
-	}
-	if ws.ClusterName == "" {
-		return "", fmt.Errorf("add-on workspace %s has no logical cluster yet", name)
-	}
-	return ws.ClusterName, nil
-}
-
-// deleteRequest deletes a Request and its add-on workspace. It is final and
-// immediate. The Request goes last, so a delete that died halfway is finished
-// by asking again.
+// deleteRequest deletes a Request: the add-on workspace is gone for its
+// members at once, and the hub removes it and everything in it.
 func (m *Manager) deleteRequest(ctx context.Context, req *resource.Request, name string) error {
 	if err := req.RequireOrgScope(requestsResource); err != nil {
 		return err
@@ -219,7 +252,8 @@ func (m *Manager) deleteRequest(ctx context.Context, req *resource.Request, name
 	if req.WorkspaceRole(org, name) != tenancyv1alpha1.MembershipRoleAdmin {
 		return resource.Forbidden(requestsResource, name, "only an admin of the add-on's workspace may delete it")
 	}
-	if _, err := m.ops.GetAddonRequest(ctx, org, name); err != nil {
+	ws, err := m.storedRequest(ctx, org, name)
+	if err != nil {
 		return err
 	}
 	// Deleting the workspace deletes the APIExport, and with it the add-on's
@@ -229,8 +263,8 @@ func (m *Manager) deleteRequest(ctx context.Context, req *resource.Request, name
 		return err
 	}
 	bound := 0
-	for _, ws := range teams {
-		if _, err := m.ops.GetAddonBinding(ctx, org, ws, name); err == nil {
+	for _, team := range teams {
+		if _, err := m.ops.GetAddonBinding(ctx, org, team, name); err == nil {
 			bound++
 		} else if !apierrors.IsNotFound(err) {
 			return err
@@ -239,8 +273,9 @@ func (m *Manager) deleteRequest(ctx context.Context, req *resource.Request, name
 	if bound > 0 {
 		return apierrors.NewConflict(requestsResource, name, fmt.Errorf("the add-on is still bound in %d workspace(s); unbind it there first", bound))
 	}
-	if err := m.workspaces.RemoveWorkspace(ctx, org, name); err != nil {
+	uid := ws.UID
+	if err := m.client.Workspaces().Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
-	return m.ops.DeleteAddonRequest(ctx, org, name)
+	return nil
 }

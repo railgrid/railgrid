@@ -240,7 +240,7 @@ spec:
   # …/simplewebapps/<name>/components/app/{sync,restart,log,env,process,exec}. The status
   # paths they resolve through are published by the synthesized dev overlay,
   # so in production mode these verbs answer 409 instance-not-ready.
-  dataPlane:
+  verbs:
     runtimeNamespacePath: status.runtimeNamespace
     tokenSecretPath: status.controlSecretRef
     endpoints:

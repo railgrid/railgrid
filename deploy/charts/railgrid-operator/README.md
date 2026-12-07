@@ -32,8 +32,10 @@ The operator adds its watches on Gateway API and kcp-operator kinds when it
 starts, and only for kinds the cluster serves at that moment. Installed later,
 they are still used (a Platform waiting on kcp-operator is looked at again
 every 30 seconds), but a route or kcp-operator object that is changed or
-deleted is not noticed until something else reconciles the Platform. After
-installing either on a cluster where the operator already runs, restart it:
+deleted is only put back by the next pass: every Platform gets one at least
+every 10 minutes, and every PlatformAddon and PlatformService at least every
+5. To have such changes noticed at once after installing either on a cluster
+where the operator already runs, restart it:
 
 ```sh
 kubectl -n railgrid-system rollout restart deploy/railgrid-operator
@@ -290,6 +292,16 @@ spec:
     name: apps
 ```
 
+The infrastructure add-on acts on that cluster with this kubeconfig alone,
+so its credential must be allowed, cluster-wide: to create, label and
+**delete** namespaces (each workspace's runtime namespace goes with its last
+Instance); to get, create, update, delete and **list/watch** Secrets (the
+copies it bridges are watched, filtered by label); to get and update
+ServiceAccounts; to manage kro `resourcegraphdefinitions` and each Template's
+runtime kind; to list and delete pods and get and delete Jobs; and, with
+tenant network isolation on, to manage and **list/watch** NetworkPolicies. The
+add-on's README has the full table. A cluster-admin kubeconfig covers it.
+
 Add-ons that build on others wait for them: `apps` needs `ai`,
 `infrastructure` and `code`; `agents` needs `ai` and `edges`. Create a
 `PlatformAddon` for each; the order you create them in does not matter.
@@ -342,9 +354,38 @@ shows the service's workspace and its objects (Management, Services).
 therefore every Platform and what it runs. Nothing reconciles them until an
 operator is installed again.
 
-Deleting a `Platform` deletes what it owns: the workloads, Services, routes,
-generated Secrets and, with `spec.kcp.operator`, the kcp-operator objects.
-It does not delete:
+Every `Platform`, `PlatformAddon`, `PlatformService` and `RuntimeCluster`
+carries the finalizer `operator.railgrid.ai/cleanup`. Deleting one waits for
+what the operator has to do first:
+
+- **A `Platform` waits for what runs for it.** While a `PlatformAddon` or a
+  `PlatformService` of its namespace names it, it stays, with `Ready` False
+  and reason `DependentsExist`, and kcp, the hub and the database keep
+  running so that those can clean up in kcp. Delete them first, or together
+  with it; it goes once the last is gone. Deleting the namespace works too.
+- **A `RuntimeCluster` waits for the add-ons that deploy to it.** While a
+  `PlatformAddon` names it in `spec.runtimeClusterRef`, it stays, with
+  `Ready` False and reason `InUse`.
+- **A `PlatformAddon` is unpublished in kcp first.** Its `Addon` stops naming
+  an APIExport, so the catalog stops offering it, and the server's
+  ServiceAccount, its token and its ClusterRoleBinding in the add-on's
+  workspace are deleted. An Event (reason `Unpublished`) says what was kept.
+- **A `PlatformService` with `deletionPolicy: Delete`** has the operator
+  delete the `SystemWorkspace` it created, and waits until the hub has
+  removed the workspace. One a platform manager created is left.
+
+If kcp is broken for good, those waits do not end: the add-ons and services
+keep asking kcp, and the Platform keeps waiting for them. Removing the
+finalizer by hand releases an object, and leaves what it did in kcp as it is:
+
+```sh
+kubectl -n railgrid-system patch platformaddon <name> --type=json \
+  -p '[{"op":"remove","path":"/metadata/finalizers"}]'
+```
+
+Deleting a `Platform` then deletes what it owns: the workloads, Services,
+routes, generated Secrets and, with `spec.kcp.operator`, the kcp-operator
+objects. It does not delete:
 
 - **Volume claims.** `data-<platform>-hub-0` (embedded kcp: every
   organization, workspace and object of the platform),
@@ -354,13 +395,18 @@ It does not delete:
   `<platform>-postgres-admin` Secret back, or its claim deleted.
 - **Dex's objects** of `dex.coreos.com` in the namespace (signing keys,
   refresh tokens).
-- **A platform service's workspace.** Deleting a `PlatformService` removes
-  its Deployment, Service, route and kubeconfig Secret. Its kcp workspace,
-  with the service's API and configuration, stays until a platform manager
-  deletes the `SystemWorkspace`.
-- **Anything in kcp.** Deleting a `PlatformAddon` removes its Deployment,
-  Service, route, Jobs and Secrets, and leaves its kcp workspace, its
-  APIExport and everything tenants created with it, their bindings included
+- **A platform service's workspace**, with the default `deletionPolicy:
+  Retain`. Deleting a `PlatformService` removes its Deployment, Service,
+  route and kubeconfig Secret. Its kcp workspace, with the service's API and
+  configuration, stays until a platform manager deletes the
+  `SystemWorkspace`, and so does the token of the workspace's
+  ServiceAccount, which stays valid: only deleting the `SystemWorkspace`
+  revokes it. With `deletionPolicy: Delete` the workspace goes with the
+  `PlatformService` (see above).
+- **An add-on's kcp workspace.** Deleting a `PlatformAddon` removes its
+  Deployment, Service, route, Jobs and Secrets, unpublishes it and revokes
+  its server's credential, and leaves its kcp workspace, its APIExport and
+  everything tenants created with it, their bindings included
   (`deletionPolicy: Retain` is the only policy). The hub no longer lists the
   add-on, and is restarted for that, as it is when one is added. An external
   kcp and the etcd of a `spec.kcp.operator` kcp are untouched.
@@ -368,9 +414,9 @@ It does not delete:
   stay when the `PlatformAddon` is deleted. One created again under the same
   name gets a new password and finds its tables.
 - **kro and the workloads on a runtime cluster.** Deleting a
-  `RuntimeCluster` changes nothing on that cluster: kro is not uninstalled,
-  managed or not, because removing its CRDs would delete the tenants'
-  instances.
+  `RuntimeCluster`, or setting its `spec.kro.managed` to false, changes
+  nothing on that cluster: kro is not uninstalled, managed or not, because
+  removing its CRDs would delete the tenants' instances.
 
 ## Known limitations
 

@@ -61,6 +61,7 @@ func Run(t *testing.T, newStore Factory) {
 		{"TurnExpiredLeases", testTurnExpiredLeases},
 		{"TurnCancel", testTurnCancel},
 		{"TurnConcurrentCreate", testTurnConcurrentCreate},
+		{"TurnsWatch", testTurnsWatch},
 		{"Items", testItems},
 		{"ItemsTranscript", testItemsTranscript},
 		{"Events", testEvents},
@@ -183,6 +184,51 @@ func finish(t *testing.T, s store.Store, tr assistant.Turn) assistant.Turn {
 }
 
 // Sessions.
+
+// testTurnsWatch: a turn's creation and each change of its status are
+// announced with its coordinates; a write that keeps the status is not.
+func testTurnsWatch(t *testing.T, s store.Store) {
+	scope := newScope()
+	changes, cancel := must3(s.WatchTurns(ctx(t)))
+	defer cancel()
+	sess := session(t, s, scope, "alice", assistant.VisibilityShared)
+	tr, _, err := s.CreateTurn(ctx(t), assistant.Turn{Cluster: scope.Cluster, SessionID: sess.ID, Actor: "alice", ClientRequestID: "run/r1#1"})
+	if err != nil {
+		t.Fatalf("create turn: %v", err)
+	}
+	next := func() store.TurnChange {
+		t.Helper()
+		for {
+			select {
+			case c := <-changes:
+				if c.Resync || c.Cluster != scope.Cluster {
+					continue // another test's, or a reconnect
+				}
+				return c
+			case <-time.After(10 * time.Second):
+				t.Fatal("no turn change")
+			}
+		}
+	}
+	if got := next(); got.TurnID != tr.ID || got.SessionID != sess.ID || got.ClientRequestID != "run/r1#1" || got.Status != tr.Status {
+		t.Fatalf("created: got %+v", got)
+	}
+	tr.Usage.InputTokens = 7
+	tr = must(s.UpdateTurn(ctx(t), tr))
+	finish(t, s, tr)
+	if got := next(); got.TurnID != tr.ID || got.Status != assistant.TurnCompleted {
+		t.Fatalf("finished: got %+v, want the completed status and no change for the usage write", got)
+	}
+	cancel()
+	cancel()
+}
+
+func must3[A, B any](a A, b B, err error) (A, B) {
+	if err != nil {
+		panic(failure{err: err, stack: debug.Stack()})
+	}
+	return a, b
+}
 
 func testSessionCRUD(t *testing.T, s store.Store) {
 	scope := newScope()

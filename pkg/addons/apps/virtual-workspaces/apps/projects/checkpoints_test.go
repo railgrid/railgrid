@@ -29,6 +29,7 @@ import (
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/store"
 	storememory "github.com/railgrid/railgrid/pkg/addons/apps/store/memory"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/thumbnail"
 )
 
@@ -83,6 +84,17 @@ func TestCheckpointsOfACommittedProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	createProject(t, f, map[string]any{"name": "shop", "displayName": "Shop", "templateName": "web", "existingRepositoryRef": "shop"})
+	// What the Project reconciler does for an import: the claim, and the
+	// Template's build workflow in the working copy.
+	repo, err := getObject(context.Background(), f.client, bindings.RepositoryGVK, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.SetLabels(map[string]string{bindings.ProjectLabel: "shop"})
+	if err := f.client.Update(context.Background(), repo); err != nil {
+		t.Fatal(err)
+	}
+	result(t, f.call(http.MethodPost, "projects", "shop", "scaffold", "", "", nil), nil)
 
 	got := checkpointsOf(t, f, "shop")
 	for _, key := range []string{checkpointTemplate, checkpointGit, checkpointCI} {

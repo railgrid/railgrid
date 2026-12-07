@@ -153,7 +153,7 @@ async function remove(row: Record<string, unknown>) {
   if (isDeleting(connection)) return
   const ok = await confirmDialog({
     title: `Delete connection "${connection.name}"?`,
-    message: 'Repositories using it will stop reconciling.',
+    message: 'Deletion waits until no Repository uses this connection: their cleanup on the git host needs its credential. Delete those Repositories first; until then the connection stays in Deleting, keeps its credential, and its Repositories refuse new actions.',
     confirmLabel: 'Delete',
     danger: true,
   })

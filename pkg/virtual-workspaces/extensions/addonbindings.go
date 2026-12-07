@@ -53,6 +53,14 @@ var addonBindingsResource = extensionsv1alpha1.Resource("addonbindings")
 // add-on never takes access to the add-on's own workspace. Binding accepts
 // the APIExport's permission claims as declared: that is what the add-on may
 // reach in the workspace beyond the objects of its own API.
+//
+// Create and delete write the APIBinding and nothing else. The members' and
+// the Tokens' grants on the add-on's API, the add-on server's impersonation
+// grant and the claims the binding accepts later are derived from the
+// workspace's bindings by the hub's reconcile of the workspace
+// (pkg/hub/controllers/addonroles), which kcp's change to the binding
+// starts: a member may see the API a moment before they may use it, and an
+// unbound add-on keeps nothing however the unbind ended.
 func (m *Manager) addonBindings() *resource.Storage {
 	return m.newStorage(addonBindingsResource, "addonbinding",
 		func() runtime.Object { return &extensionsv1alpha1.AddonBinding{} },

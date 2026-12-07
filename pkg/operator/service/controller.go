@@ -33,12 +33,25 @@ limitations under the License.
 //
 // The operator asks the hub for the workspace instead of making one: the hub
 // owns the layout of kcp, and the SystemWorkspace is what the management
-// console shows and a WorkspaceSeed refers to. kcp is not watched, so the
-// workspace is polled until it is Ready; that is the controller's one poll.
+// console shows and a WorkspaceSeed refers to. kcp is not watched, so it is
+// polled: every workspacePoll until the workspace is Ready, and every
+// workspaceRecheck after that, which re-reads the token (a rotated or revoked
+// one reaches the pods), applies the SystemWorkspace's spec again, and brings
+// back an HTTPRoute when Gateway API was installed after the operator
+// started.
 //
-// Nothing of kcp is removed with a PlatformService (deletionPolicy Retain):
-// the workspace holds the service's API, and every team workspace a seed
-// bound it into loses that API with it.
+// A PlatformService carries the operator's finalizer from its first pass on,
+// before it writes the SystemWorkspace. By default nothing of kcp is removed
+// with it (deletionPolicy Retain): the workspace holds the service's API, and
+// every team workspace a seed bound it into loses that API with it, so a
+// platform manager deletes the SystemWorkspace when it is to go. With
+// deletionPolicy Delete the operator deletes the SystemWorkspace it created
+// (CreatedForAnnotation; one a manager created is left) and releases the
+// PlatformService once the hub has removed it, or once kcp went with the
+// Platform. The annotation is written when the operator creates the
+// SystemWorkspace and never added to one that is already there: a
+// SystemWorkspace without it, whoever made it, is left, and the deletion
+// says so in a SystemWorkspaceRetained Event on the PlatformService.
 package service
 
 import (
@@ -55,8 +68,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -86,8 +101,21 @@ const (
 )
 
 // workspacePoll is how often kcp is asked for a workspace the hub has not
-// provisioned yet.
-const workspacePoll = 5 * time.Second
+// provisioned yet, or has not removed yet on deletion; workspaceRecheck how
+// often it is asked again for one that is Ready.
+const (
+	workspacePoll    = 5 * time.Second
+	workspaceRecheck = 5 * time.Minute
+)
+
+// ReasonWorkspaceDeleting is the reason of WorkspaceReady while a deleted
+// PlatformService waits for its SystemWorkspace to go.
+const ReasonWorkspaceDeleting = "WorkspaceDeleting"
+
+// ReasonWorkspaceRetained is the reason of the Event a deletion with
+// deletionPolicy Delete records when it leaves the SystemWorkspace: one that
+// is not marked as created for the PlatformService.
+const ReasonWorkspaceRetained = "SystemWorkspaceRetained"
 
 // Reconciler is the PlatformService controller.
 type Reconciler struct {
@@ -95,6 +123,8 @@ type Reconciler struct {
 	scheme *runtime.Scheme
 	// kcp asks the hub, through kcp, for a service's workspace.
 	kcp Workspaces
+	// recorder records what a deletion left; nil records nothing.
+	recorder events.EventRecorder
 }
 
 // NewReconciler returns the PlatformService controller.
@@ -110,11 +140,18 @@ func (r *Reconciler) WithWorkspaces(kcp Workspaces) *Reconciler {
 	return r
 }
 
+// WithRecorder has the controller record Events with recorder, and returns
+// the controller.
+func (r *Reconciler) WithRecorder(recorder events.EventRecorder) *Reconciler {
+	r.recorder = recorder
+	return r
+}
+
 // SetupWithManager registers the PlatformService controller with mgr. The
 // Deployment, the Service and the kubeconfig Secret are owned; a Platform
 // becoming Ready reconciles the services of its namespace.
 func SetupWithManager(mgr ctrl.Manager) error {
-	r := NewReconciler(mgr.GetClient(), mgr.GetScheme())
+	r := NewReconciler(mgr.GetClient(), mgr.GetScheme()).WithRecorder(mgr.GetEventRecorder("platformservice"))
 	b := ctrl.NewControllerManagedBy(mgr).
 		Named("platformservice").
 		For(&operatorv1alpha1.PlatformService{}).
@@ -155,9 +192,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	// What the operator created on the hosting cluster is owned by the
-	// PlatformService and goes with it; the kcp workspace stays.
+	// PlatformService and goes with it; the kcp workspace stays unless
+	// deletionPolicy is Delete.
 	if !service.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
+		return r.finalize(ctx, &service)
+	}
+	// Persisted before the SystemWorkspace is written.
+	if controllerutil.AddFinalizer(&service, operatorv1alpha1.Finalizer) {
+		if err := r.client.Update(ctx, &service); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	original := service.DeepCopy()
@@ -229,7 +273,7 @@ func (r *Reconciler) reconcile(ctx context.Context, service *operatorv1alpha1.Pl
 	if err := r.reconcileWorkload(ctx, p); err != nil {
 		return fail(err, available)
 	}
-	return ctrl.Result{}, nil
+	return ctrl.Result{RequeueAfter: workspaceRecheck}, nil
 }
 
 // reconcileRequirements resolves the Platform and kcp's admin kubeconfig.

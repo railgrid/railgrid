@@ -25,3 +25,5 @@ type OrganizationExpansion interface{}
 type UserExpansion interface{}
 
 type UserMembershipIndexExpansion interface{}
+
+type WorkspaceExpansion interface{}

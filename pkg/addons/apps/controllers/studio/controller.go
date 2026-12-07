@@ -29,6 +29,7 @@ import (
 	"context"
 	"fmt"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -91,9 +92,15 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	return mcbuilder.ControllerManagedBy(mgr).
 		Named("apps-studio").
 		For(&appsv1alpha1.Studio{}).
+		// An Instance of a service's name wakes the Studio whoever labelled
+		// it: one that is not the Studio's is reported, and its going lets
+		// the Studio create its own.
 		Watches(instance, mchandler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 			if owner := obj.GetLabels()[StudioLabel]; owner != "" {
 				return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: owner}}}
+			}
+			if name := obj.GetName(); name == appsv1alpha1.SearchInstanceName || name == appsv1alpha1.BrowserInstanceName {
+				return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: appsv1alpha1.StudioName}}}
 			}
 			return nil
 		})).
@@ -158,34 +165,26 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 }
 
 // converge brings one service's Instance to the spec, and observes it.
+//
+// Only an Instance the Studio owns (its label and an owner reference to this
+// Studio) is changed or deleted: one of the service's name that is not the
+// Studio's is reported, never adopted. Its spec follows the Studio's: a size
+// changed, or a hand edit, is converged; another Template replaces it,
+// because infrastructure does not change an Instance's Template in place.
 func converge(ctx context.Context, c client.Client, st *appsv1alpha1.Studio, svc service) (*appsv1alpha1.StudioServiceStatus, error) {
 	if svc.spec.Disabled {
-		if err := deleteInstance(ctx, c, svc.instance); err != nil {
+		if err := deleteInstance(ctx, c, st, svc.instance); err != nil {
 			return nil, err
 		}
 		return &appsv1alpha1.StudioServiceStatus{Phase: appsv1alpha1.StudioServiceDisabled}, nil
 	}
+	want := desiredInstance(st, svc)
 	inst := &unstructured.Unstructured{}
 	inst.SetGroupVersionKind(instanceGVK)
 	err := c.Get(ctx, types.NamespacedName{Name: svc.instance}, inst)
-	if apierrors.IsNotFound(err) {
-		size := svc.spec.Size
-		if size == "" {
-			size = "small"
-		}
-		inst = &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": instanceGVK.GroupVersion().String(),
-			"kind":       instanceGVK.Kind,
-			"metadata": map[string]any{
-				"name":   svc.instance,
-				"labels": map[string]any{bindings.TemplateLabel: svc.template, StudioLabel: st.Name},
-			},
-			"spec": map[string]any{
-				"template": svc.template,
-				"values":   map[string]any{"name": svc.instance, "size": size},
-			},
-		}}
-		inst.SetOwnerReferences([]metav1.OwnerReference{*metav1.NewControllerRef(st, appsv1alpha1.SchemeGroupVersion.WithKind("Studio"))})
+	switch {
+	case apierrors.IsNotFound(err):
+		inst = want.DeepCopy()
 		err = c.Create(ctx, inst)
 		if apierrors.IsInvalid(err) {
 			// Only a spec change helps.
@@ -194,8 +193,26 @@ func converge(ctx context.Context, c client.Client, st *appsv1alpha1.Studio, svc
 		if err != nil && !apierrors.IsAlreadyExists(err) {
 			return nil, err
 		}
-	} else if err != nil {
+	case err != nil:
 		return nil, err
+	case !ownedBy(inst, st):
+		return &appsv1alpha1.StudioServiceStatus{
+			Instance: svc.instance, Phase: appsv1alpha1.StudioServicePending,
+			Reason: fmt.Sprintf("Instance %q exists and does not belong to the Studio; delete or rename it", svc.instance),
+		}, nil
+	default:
+		if template, _, _ := unstructured.NestedString(inst.Object, "spec", "template"); template != svc.template {
+			if inst.GetDeletionTimestamp() == nil {
+				if err := deleteOwned(ctx, c, inst); err != nil {
+					return nil, err
+				}
+			}
+			// The deletion wakes the Studio; the next pass creates it.
+			return &appsv1alpha1.StudioServiceStatus{Instance: svc.instance, Phase: appsv1alpha1.StudioServicePending, Reason: svc.starting}, nil
+		}
+		if inst, err = update(ctx, c, inst, want); err != nil {
+			return nil, err
+		}
 	}
 	status := &appsv1alpha1.StudioServiceStatus{Instance: svc.instance, Phase: appsv1alpha1.StudioServicePending}
 	if bindings.Phase(inst) == "Ready" {
@@ -204,6 +221,65 @@ func converge(ctx context.Context, c client.Client, st *appsv1alpha1.Studio, svc
 		status.Reason = svc.starting
 	}
 	return status, nil
+}
+
+// desiredInstance is a service's Instance as the Studio asks for it.
+func desiredInstance(st *appsv1alpha1.Studio, svc service) *unstructured.Unstructured {
+	size := svc.spec.Size
+	if size == "" {
+		size = "small"
+	}
+	inst := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": instanceGVK.GroupVersion().String(),
+		"kind":       instanceGVK.Kind,
+		"metadata": map[string]any{
+			"name":   svc.instance,
+			"labels": map[string]any{bindings.TemplateLabel: svc.template, StudioLabel: st.Name},
+		},
+		"spec": map[string]any{
+			"template": svc.template,
+			"values":   map[string]any{"name": svc.instance, "size": size},
+		},
+	}}
+	inst.SetOwnerReferences([]metav1.OwnerReference{*metav1.NewControllerRef(st, appsv1alpha1.SchemeGroupVersion.WithKind("Studio"))})
+	return inst
+}
+
+// update brings an Instance the Studio owns to want: its values over the
+// ones infrastructure computed, and its labels. Unchanged, it writes
+// nothing.
+func update(ctx context.Context, c client.Client, got, want *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+	next := got.DeepCopy()
+	observed, _, _ := unstructured.NestedMap(got.Object, "spec", "values")
+	desired, _, _ := unstructured.NestedMap(want.Object, "spec", "values")
+	if err := unstructured.SetNestedMap(next.Object, bindings.MergeValues(observed, desired), "spec", "values"); err != nil {
+		return nil, err
+	}
+	labels := next.GetLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	for key, value := range want.GetLabels() {
+		labels[key] = value
+	}
+	next.SetLabels(labels)
+	if equality.Semantic.DeepEqual(got.Object["spec"], next.Object["spec"]) && equality.Semantic.DeepEqual(got.GetLabels(), next.GetLabels()) {
+		return got, nil
+	}
+	if err := c.Update(ctx, next); err != nil {
+		return nil, err
+	}
+	return next, nil
+}
+
+// ownedBy reports whether obj carries an owner reference to this Studio.
+func ownedBy(obj client.Object, st *appsv1alpha1.Studio) bool {
+	for _, ref := range obj.GetOwnerReferences() {
+		if ref.Kind == "Studio" && ref.UID == st.UID {
+			return true
+		}
+	}
+	return false
 }
 
 // defaultModel is the condition that says whether the default model names a
@@ -229,11 +305,24 @@ func defaultModel(ctx context.Context, c client.Client, st *appsv1alpha1.Studio)
 	return condition, nil
 }
 
-func deleteInstance(ctx context.Context, c client.Client, name string) error {
+// deleteInstance deletes the service's Instance when it is the Studio's; one
+// that is gone, or not the Studio's, is left alone.
+func deleteInstance(ctx context.Context, c client.Client, st *appsv1alpha1.Studio, name string) error {
 	obj := &unstructured.Unstructured{}
 	obj.SetGroupVersionKind(instanceGVK)
-	obj.SetName(name)
-	if err := c.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
+	if err := c.Get(ctx, types.NamespacedName{Name: name}, obj); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !ownedBy(obj, st) || obj.GetDeletionTimestamp() != nil {
+		return nil
+	}
+	return deleteOwned(ctx, c, obj)
+}
+
+// deleteOwned deletes obj, pinned to the incarnation read.
+func deleteOwned(ctx context.Context, c client.Client, obj client.Object) error {
+	uid := obj.GetUID()
+	if err := c.Delete(ctx, obj, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 		return err
 	}
 	return nil
@@ -245,7 +334,7 @@ func finalize(ctx context.Context, c client.Client, st *appsv1alpha1.Studio) err
 		return nil
 	}
 	for _, svc := range services(st) {
-		if err := deleteInstance(ctx, c, svc.instance); err != nil {
+		if err := deleteInstance(ctx, c, st, svc.instance); err != nil {
 			return fmt.Errorf("deleting the %s Instance %s: %w", svc.name, svc.instance, err)
 		}
 	}

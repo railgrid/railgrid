@@ -113,6 +113,26 @@ type PullRequestSpec struct {
 	// behavior when this field is absent.
 	// +optional
 	Publication *PullRequestPublication `json:"publication,omitempty"`
+	// ReviewRequests are reviews to submit on the pull request, keyed by the
+	// caller's idempotency key. Code submits each one once, against its
+	// expected head, and settles it in status.reviewOperations. The
+	// submit-review verb is their one writer; it drops settled entries when it
+	// writes. The bounds keep the list, with managedComments, under 256 KiB.
+	// +optional
+	// +listType=map
+	// +listMapKey=key
+	// +kubebuilder:validation:MaxItems=2
+	ReviewRequests []PullRequestReviewRequest `json:"reviewRequests,omitempty"`
+	// ManagedComments are conversation comments Code keeps on the pull
+	// request, one per key, with the given body. A new body for a key edits
+	// that comment. Each is settled in status.commentOperations. The
+	// upsert-comment verb is their one writer; it drops settled entries when
+	// it writes.
+	// +optional
+	// +listType=map
+	// +listMapKey=key
+	// +kubebuilder:validation:MaxItems=4
+	ManagedComments []PullRequestManagedComment `json:"managedComments,omitempty"`
 	// ObserveInterval is how often Code re-reads an open pull request from
 	// the forge: its head, state, reviews and comments. The coordinator sets
 	// it per line, because forges and review flows differ in how fast they
@@ -214,6 +234,74 @@ type PullRequestHead struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=200
 	Message string `json:"message,omitempty"`
+}
+
+// PullRequestReviewRequest is one review to submit, as a COMMENT review. Its
+// text, notes included, is at most 64 KiB: what the submit-review verb takes.
+// +kubebuilder:validation:XValidation:rule="(has(self.body) ? self.body.size() : 0) + (has(self.notes) ? self.notes.map(n, n.body.size() + n.path.size()).sum() : 0) <= 65536",message="a review's body and notes together are at most 64 KiB"
+type PullRequestReviewRequest struct {
+	// Key is the caller's idempotency key: one review per key.
+	// +required
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9._:-]{1,128}$`
+	Key string `json:"key"`
+	// ExpectedHead is the head commit the review is about. A pull request at
+	// another head refuses it.
+	// +required
+	// +kubebuilder:validation:Pattern=`^[a-f0-9]{40}$`
+	ExpectedHead string `json:"expectedHead"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=32768
+	Body string `json:"body,omitempty"`
+	// Notes are line comments, anchored to the diff where they can be.
+	// +optional
+	// +kubebuilder:validation:MaxItems=50
+	Notes []PullRequestReviewNote `json:"notes,omitempty"`
+	// Attempt re-arms a request whose operation Failed without writing to
+	// the forge: a value above the receipt's attempt asks again. The verb
+	// raises it when the same review is asked for again.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	Attempt int64 `json:"attempt,omitempty"`
+}
+
+// PullRequestDiffAnchor is a line of the pull request's diff.
+type PullRequestDiffAnchor struct {
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=1024
+	Path string `json:"path"`
+	// +required
+	// +kubebuilder:validation:Minimum=1
+	Line int `json:"line"`
+	// +optional
+	// +kubebuilder:validation:Enum=LEFT;RIGHT
+	Side string `json:"side,omitempty"`
+}
+
+// PullRequestReviewNote is one line comment of a review.
+type PullRequestReviewNote struct {
+	PullRequestDiffAnchor `json:",inline"`
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=8192
+	Body string `json:"body"`
+}
+
+// PullRequestManagedComment is one comment Code keeps on the pull request.
+type PullRequestManagedComment struct {
+	// Key names the comment: one comment per key.
+	// +required
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9._:-]{1,128}$`
+	Key string `json:"key"`
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=32768
+	Body string `json:"body"`
+	// Attempt re-arms a comment whose operation Failed without writing to
+	// the forge, as on a review request.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	Attempt int64 `json:"attempt,omitempty"`
 }
 
 // PullRequestPhase is the pull request's coarse lifecycle.
@@ -378,13 +466,13 @@ type PullRequestStatus struct {
 	// +optional
 	// +kubebuilder:validation:MaxItems=64
 	Reviews []PullRequestReview `json:"reviews,omitempty"`
-	// ReviewOperations are durable idempotency receipts for review submissions.
+	// ReviewOperations are durable receipts for spec.reviewRequests.
 	// +optional
 	// +listType=map
 	// +listMapKey=key
 	// +kubebuilder:validation:MaxItems=64
 	ReviewOperations []PullRequestReviewOperation `json:"reviewOperations,omitempty"`
-	// CommentOperations are durable caller-keyed upsert receipts.
+	// CommentOperations are durable receipts for spec.managedComments.
 	// +optional
 	// +listType=map
 	// +listMapKey=key
@@ -407,8 +495,38 @@ type PullRequestStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
+// Operation phases. Accepted is persisted before the forge write, so a write
+// whose answer was lost is recovered from the forge, never repeated blind.
+const (
+	OperationAccepted = "Accepted"
+	OperationComplete = "Complete"
+	OperationFailed   = "Failed"
+)
+
+// Why an operation Failed.
+const (
+	// OperationIdentityConflict: the pull request is not the one asked
+	// about, or not open at the expected head.
+	OperationIdentityConflict = "IdentityConflict"
+	// OperationRejected: the forge refused the write for good.
+	OperationRejected = "Rejected"
+	// OperationInvalid: the request itself is not valid.
+	OperationInvalid = "Invalid"
+	// OperationForbidden: the Repository's Connection or credential cannot
+	// be used.
+	OperationForbidden = "Forbidden"
+	// OperationNotFound: the Repository or its Connection is not there.
+	OperationNotFound = "NotFound"
+	// OperationUnsupported: the git provider has no reviews or comments.
+	OperationUnsupported = "Unsupported"
+	// OperationAbandoned: a claimed write whose request is gone. Whether it
+	// reached the forge is not known; the receipt only makes room.
+	OperationAbandoned = "Abandoned"
+)
+
 // PullRequestReviewOperation records one caller-keyed review attempt so a
-// retry can recover a response lost after the forge accepted it.
+// retry can recover a response lost after the forge accepted it. The
+// PullRequest controller is its only writer.
 type PullRequestReviewOperation struct {
 	// +required
 	// +kubebuilder:validation:MaxLength=128
@@ -421,15 +539,33 @@ type PullRequestReviewOperation struct {
 	// +kubebuilder:validation:Pattern=`^[a-f0-9]{64}$`
 	PayloadFingerprint string `json:"payloadFingerprint"`
 	// +required
-	// +kubebuilder:validation:Enum=Accepted;Complete
+	// +kubebuilder:validation:Enum=Accepted;Complete;Failed
 	Phase string `json:"phase"`
 	// +optional
 	ReviewID int64 `json:"reviewID,omitempty"`
+	// UnanchoredNotes are the indexes, in the request's notes, of the notes
+	// the forge's diff had no line for; they were left out of the review.
+	// +optional
+	// +kubebuilder:validation:MaxItems=50
+	UnanchoredNotes []int32 `json:"unanchoredNotes,omitempty"`
+	// Attempt is the request attempt this receipt is for.
+	// +optional
+	Attempt int64 `json:"attempt,omitempty"`
+	// Reason and Message say why a Failed operation failed (see the
+	// Operation* reasons). Every reason but Abandoned means nothing was
+	// written: a request with a higher attempt asks again.
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	Reason string `json:"reason,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=256
+	Message string `json:"message,omitempty"`
 	// +optional
 	UpdatedAt *metav1.Time `json:"updatedAt,omitempty"`
 }
 
-// PullRequestCommentOperation is an idempotency receipt for a managed comment.
+// PullRequestCommentOperation is an idempotency receipt for a managed
+// comment. The PullRequest controller is its only writer.
 type PullRequestCommentOperation struct {
 	// +required
 	// +kubebuilder:validation:MaxLength=128
@@ -438,10 +574,22 @@ type PullRequestCommentOperation struct {
 	// +kubebuilder:validation:Pattern=`^[a-f0-9]{64}$`
 	PayloadFingerprint string `json:"payloadFingerprint"`
 	// +required
-	// +kubebuilder:validation:Enum=Accepted;Complete
+	// +kubebuilder:validation:Enum=Accepted;Complete;Failed
 	Phase string `json:"phase"`
 	// +optional
 	CommentID int64 `json:"commentID,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=2048
+	URL string `json:"url,omitempty"`
+	// Attempt is the request attempt this receipt is for.
+	// +optional
+	Attempt int64 `json:"attempt,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	Reason string `json:"reason,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=256
+	Message string `json:"message,omitempty"`
 	// +optional
 	UpdatedAt *metav1.Time `json:"updatedAt,omitempty"`
 }

@@ -27,7 +27,7 @@ import (
 	"k8s.io/client-go/dynamic/fake"
 )
 
-func runSandboxTokenPod(name, namespace, instanceName, templateName string) *unstructured.Unstructured {
+func devTokenPod(name, namespace, instanceName, templateName string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Pod",
@@ -35,16 +35,16 @@ func runSandboxTokenPod(name, namespace, instanceName, templateName string) *uns
 			"name":      name,
 			"namespace": namespace,
 			"labels": map[string]any{
-				runSandboxNameLabel:      templateName,
-				runSandboxComponentLabel: runSandboxDevComponent,
-				runSandboxManagedByLabel: runSandboxManagedBy,
-				runSandboxJobNameLabel:   instanceName + "-dev-token",
+				devTokenNameLabel:      templateName,
+				devTokenComponentLabel: devTokenComponent,
+				devTokenManagedByLabel: devTokenManagedBy,
+				devTokenJobNameLabel:   instanceName + "-dev-token",
 			},
 		},
 	}}
 }
 
-func runSandboxTokenJob(name, namespace, instanceName, templateName string) *unstructured.Unstructured {
+func devTokenJob(name, namespace, instanceName, templateName string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "batch/v1",
 		"kind":       "Job",
@@ -52,15 +52,15 @@ func runSandboxTokenJob(name, namespace, instanceName, templateName string) *uns
 			"name":      name,
 			"namespace": namespace,
 			"labels": map[string]any{
-				runSandboxNameLabel:      templateName,
-				runSandboxComponentLabel: runSandboxDevComponent,
-				runSandboxManagedByLabel: runSandboxManagedBy,
+				devTokenNameLabel:      templateName,
+				devTokenComponentLabel: devTokenComponent,
+				devTokenManagedByLabel: devTokenManagedBy,
 			},
 		},
 	}}
 }
 
-func runSandboxTokenSecret(name, namespace, templateName string) *unstructured.Unstructured {
+func devTokenSecret(name, namespace, templateName string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Secret",
@@ -68,28 +68,32 @@ func runSandboxTokenSecret(name, namespace, templateName string) *unstructured.U
 			"name":      name,
 			"namespace": namespace,
 			"labels": map[string]any{
-				runSandboxNameLabel:      templateName,
-				runSandboxComponentLabel: runSandboxDevComponent,
-				runSandboxManagedByLabel: runSandboxManagedBy,
+				devTokenNameLabel:      templateName,
+				devTokenComponentLabel: devTokenComponent,
+				devTokenManagedByLabel: devTokenManagedBy,
 			},
 		},
 	}}
 }
 
-func TestCleanupRunSandboxTokenPodsIsExactAndTemplateScoped(t *testing.T) {
+// sandboxTemplate is the platform's universal coding sandbox; the cleanup is
+// the same for every template with a development block.
+const sandboxTemplate = "universal-coding-sandbox"
+
+func TestCleanupDevTokenPodsIsExactAndTemplateScoped(t *testing.T) {
 	ctx := context.Background()
 	const (
 		namespace    = "railgrid-sandbox-tenant-default"
 		instanceName = "run-123"
 	)
-	matching := runSandboxTokenPod("run-123-dev-token-abc", namespace, instanceName, runSandboxTemplateName)
-	wrongJob := runSandboxTokenPod("other-dev-token-abc", namespace, "other", runSandboxTemplateName)
-	nonRun := runSandboxTokenPod("run-123-dev-token-app", namespace, instanceName, "worker")
+	matching := devTokenPod("run-123-dev-token-abc", namespace, instanceName, sandboxTemplate)
+	wrongJob := devTokenPod("other-dev-token-abc", namespace, "other", sandboxTemplate)
+	nonRun := devTokenPod("run-123-dev-token-app", namespace, instanceName, "worker")
 	client := fake.NewSimpleDynamicClient(runtime.NewScheme(), matching, wrongJob, nonRun)
 
-	done, err := cleanupRunSandboxTokenPods(ctx, client, runSandboxTemplateName, namespace, instanceName)
+	done, err := cleanupDevTokenPods(ctx, client, sandboxTemplate, namespace, instanceName)
 	if err != nil {
-		t.Fatalf("cleanupRunSandboxTokenPods() error = %v", err)
+		t.Fatalf("cleanupDevTokenPods() error = %v", err)
 	}
 	if done {
 		t.Fatal("cleanup reported done before a matching pod deletion was observed")
@@ -104,49 +108,84 @@ func TestCleanupRunSandboxTokenPodsIsExactAndTemplateScoped(t *testing.T) {
 		t.Fatalf("non-run pod was affected: %v", err)
 	}
 
-	done, err = cleanupRunSandboxTokenPods(ctx, client, runSandboxTemplateName, namespace, instanceName)
+	done, err = cleanupDevTokenPods(ctx, client, sandboxTemplate, namespace, instanceName)
 	if err != nil {
-		t.Fatalf("second cleanupRunSandboxTokenPods() error = %v", err)
+		t.Fatalf("second cleanupDevTokenPods() error = %v", err)
 	}
 	if !done {
 		t.Fatal("cleanup did not report complete after matching pod disappeared")
 	}
 }
 
-func TestCleanupRunSandboxTokenPodsSkipsNonRunTemplates(t *testing.T) {
+// Every template with a development block gets the control-token overlay,
+// so an Instance of any of them is cleaned the same way, by its own template
+// name.
+func TestCleanupDevTokenResourcesCoversEveryDevelopmentTemplate(t *testing.T) {
 	ctx := context.Background()
-	const namespace = "railgrid-sandbox-tenant-default"
-	matching := runSandboxTokenPod("run-123-dev-token-abc", namespace, "run-123", runSandboxTemplateName)
-	client := fake.NewSimpleDynamicClient(runtime.NewScheme(), matching)
+	const namespace = "tenant-default"
+	pod := devTokenPod("shop-dev-token-abc", namespace, "shop", "simple-webapp")
+	job := devTokenJob("shop-dev-token", namespace, "shop", "simple-webapp")
+	secret := devTokenSecret("shop-dev-control", namespace, "simple-webapp")
+	client := fake.NewSimpleDynamicClient(runtime.NewScheme(), pod, job, secret)
 
-	done, err := cleanupRunSandboxTokenPods(ctx, client, "worker", namespace, "run-123")
-	if err != nil {
-		t.Fatalf("cleanupRunSandboxTokenPods() error = %v", err)
+	done, err := cleanupDevTokenResources(ctx, client, "simple-webapp", namespace, "shop")
+	if err != nil || done {
+		t.Fatalf("cleanupDevTokenResources() = %t, %v; want deletes issued", done, err)
 	}
-	if !done {
-		t.Fatal("non-run template cleanup should be a no-op")
+	for _, r := range []struct {
+		gvr  schema.GroupVersionResource
+		name string
+	}{{podsGVR, pod.GetName()}, {jobsGVR, job.GetName()}, {secretsGVR, secret.GetName()}} {
+		if _, err := client.Resource(r.gvr).Namespace(namespace).Get(ctx, r.name, metav1.GetOptions{}); err == nil {
+			t.Fatalf("%s %s survived", r.gvr.Resource, r.name)
+		}
 	}
-	if _, err := client.Resource(podsGVR).Namespace(namespace).Get(ctx, matching.GetName(), metav1.GetOptions{}); err != nil {
-		t.Fatalf("non-run cleanup deleted run pod: %v", err)
+	if done, err := cleanupDevTokenResources(ctx, client, "simple-webapp", namespace, "shop"); err != nil || !done {
+		t.Fatalf("second cleanupDevTokenResources() = %t, %v; want done", done, err)
 	}
 }
 
-func TestCleanupRunSandboxTokenResourcesIsExactAndComplete(t *testing.T) {
+// A Job or Secret of the overlay's name that does not carry the overlay's
+// labels for this template is somebody else's: it is left alone, and it does
+// not hold the finalizer.
+func TestCleanupDevTokenResourcesLeavesForeignObjects(t *testing.T) {
+	ctx := context.Background()
+	const namespace = "tenant-default"
+	job := devTokenJob("shop-dev-token", namespace, "shop", "another-template")
+	secret := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Secret",
+		"metadata": map[string]any{"name": "shop-dev-control", "namespace": namespace},
+	}}
+	client := runtimeClient(job, secret)
+
+	done, err := cleanupDevTokenResources(ctx, client, "simple-webapp", namespace, "shop")
+	if err != nil || !done {
+		t.Fatalf("cleanupDevTokenResources() = %t, %v; want done", done, err)
+	}
+	if _, err := client.Resource(jobsGVR).Namespace(namespace).Get(ctx, job.GetName(), metav1.GetOptions{}); err != nil {
+		t.Fatalf("foreign Job was deleted: %v", err)
+	}
+	if _, err := client.Resource(secretsGVR).Namespace(namespace).Get(ctx, secret.GetName(), metav1.GetOptions{}); err != nil {
+		t.Fatalf("foreign Secret was deleted: %v", err)
+	}
+}
+
+func TestCleanupDevTokenResourcesIsExactAndComplete(t *testing.T) {
 	ctx := context.Background()
 	const (
 		namespace    = "railgrid-sandbox-tenant-default"
 		instanceName = "run-123"
 	)
-	matchingPod := runSandboxTokenPod("run-123-dev-token-abc", namespace, instanceName, runSandboxTemplateName)
-	matchingJob := runSandboxTokenJob(instanceName+"-dev-token", namespace, instanceName, runSandboxTemplateName)
-	matchingSecret := runSandboxTokenSecret(instanceName+"-dev-control", namespace, runSandboxTemplateName)
-	wrongJob := runSandboxTokenJob("other-dev-token", namespace, "other", runSandboxTemplateName)
-	wrongSecret := runSandboxTokenSecret("other-dev-control", namespace, runSandboxTemplateName)
+	matchingPod := devTokenPod("run-123-dev-token-abc", namespace, instanceName, sandboxTemplate)
+	matchingJob := devTokenJob(instanceName+"-dev-token", namespace, instanceName, sandboxTemplate)
+	matchingSecret := devTokenSecret(instanceName+"-dev-control", namespace, sandboxTemplate)
+	wrongJob := devTokenJob("other-dev-token", namespace, "other", sandboxTemplate)
+	wrongSecret := devTokenSecret("other-dev-control", namespace, sandboxTemplate)
 	client := fake.NewSimpleDynamicClient(runtime.NewScheme(), matchingPod, matchingJob, matchingSecret, wrongJob, wrongSecret)
 
-	done, err := cleanupRunSandboxTokenResources(ctx, client, runSandboxTemplateName, namespace, instanceName)
+	done, err := cleanupDevTokenResources(ctx, client, sandboxTemplate, namespace, instanceName)
 	if err != nil {
-		t.Fatalf("cleanupRunSandboxTokenResources() error = %v", err)
+		t.Fatalf("cleanupDevTokenResources() error = %v", err)
 	}
 	if done {
 		t.Fatal("cleanup reported done before matching token resources disappeared")
@@ -175,9 +214,9 @@ func TestCleanupRunSandboxTokenResourcesIsExactAndComplete(t *testing.T) {
 		}
 	}
 
-	done, err = cleanupRunSandboxTokenResources(ctx, client, runSandboxTemplateName, namespace, instanceName)
+	done, err = cleanupDevTokenResources(ctx, client, sandboxTemplate, namespace, instanceName)
 	if err != nil {
-		t.Fatalf("second cleanupRunSandboxTokenResources() error = %v", err)
+		t.Fatalf("second cleanupDevTokenResources() error = %v", err)
 	}
 	if !done {
 		t.Fatal("cleanup did not report complete after matching resources disappeared")

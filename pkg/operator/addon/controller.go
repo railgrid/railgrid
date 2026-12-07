@@ -35,16 +35,36 @@ limitations under the License.
 //     claim for an add-on with durable files and, for a public listener, an
 //     HTTPRoute.
 //
-// Nothing is kept in memory between passes: what a step needs to know later
-// is in status or in an object it created. The one poll is for the kcp
-// workspace; a failed Job is run again after jobRetryInterval.
+// What a step needs to know later is in status or in an object it created.
+// The one poll is of kcp, which cannot be watched from here: every
+// workspacePoll while the workspace is not there, every workspaceRecheck
+// once it is, so that a workspace that is lost after init is noticed and
+// init runs again when it is back. When kcp was last asked for an
+// initialized add-on is the one thing kept in memory: the passes between two
+// rechecks do not ask again, and an operator that starts asks once. That
+// recheck is also what brings back, within its interval, what the controller
+// applies and cannot watch: the init Job's ServiceAccount, Role and
+// RoleBinding, the volume claim, and an HTTPRoute when Gateway API was
+// installed after the operator started. A failed Job is run again after
+// jobRetryInterval.
 //
 // It reads the Platform's status (see package platform for what each part
 // means) and never writes to the Platform. Everything it creates is in the
 // PlatformAddon's namespace and owned by the PlatformAddon, under the names
 // package resources gives. The one exception is the volume claim of an
 // add-on's durable files, which is not owned and outlives the PlatformAddon,
-// as the add-on's kcp workspace does.
+// as the add-on's kcp workspace and its database do.
+//
+// # Deletion
+//
+// A PlatformAddon carries the operator's finalizer from its first pass on,
+// before any Job ran. Deleting it unpublishes the add-on in kcp (finalize.go):
+// its Addon stops naming an APIExport, so the catalog stops offering a server
+// that is about to be gone, and the server's ServiceAccount and token in the
+// workspace are deleted. The workspace, the database and the volume claim are
+// retained (deletionPolicy Retain), and an Event on the PlatformAddon says
+// which. The finalizer is released when that is done, or when kcp went with
+// its Platform: the Platform or its admin kubeconfig is gone.
 //
 // # Where the add-on reaches kcp
 //
@@ -62,6 +82,7 @@ package addon
 import (
 	"context"
 	"slices"
+	"sync"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -72,8 +93,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -112,10 +135,19 @@ type Reconciler struct {
 	apiReader client.Reader
 	scheme    *runtime.Scheme
 
-	// kcp answers whether an add-on's workspace is there.
-	kcp WorkspaceChecker
-	// now is the clock a failed Job's retry is timed with.
+	// kcp answers whether an add-on's workspace is there, and unpublishes
+	// the add-on on deletion.
+	kcp Workspaces
+	// recorder records what a deletion kept; nil records nothing.
+	recorder events.EventRecorder
+	// now is the clock a failed Job's retry and the recheck of kcp are
+	// timed with.
 	now func() time.Time
+	// workspaceAsked is when kcp was last asked for the workspace of an
+	// initialized add-on, by the add-on's key: it is asked again once
+	// workspaceRecheck has passed. Kept in memory: an operator that starts
+	// asks for each add-on once.
+	workspaceAsked sync.Map
 }
 
 // NewReconciler returns the PlatformAddon controller. apiReader reads from
@@ -126,11 +158,18 @@ func NewReconciler(c client.Client, apiReader client.Reader, scheme *runtime.Sch
 	return &Reconciler{client: c, apiReader: apiReader, scheme: scheme, kcp: kcpWorkspaces{}, now: time.Now}
 }
 
-// WithWorkspaceChecker replaces how the controller asks kcp for an add-on's
+// WithWorkspaces replaces how the controller reaches an add-on's kcp
 // workspace, and returns the controller. The operator never calls it: it is
 // for a test that runs the controller without a kcp.
-func (r *Reconciler) WithWorkspaceChecker(kcp WorkspaceChecker) *Reconciler {
+func (r *Reconciler) WithWorkspaces(kcp Workspaces) *Reconciler {
 	r.kcp = kcp
+	return r
+}
+
+// WithRecorder has the controller record Events with recorder, and returns
+// the controller.
+func (r *Reconciler) WithRecorder(recorder events.EventRecorder) *Reconciler {
+	r.recorder = recorder
 	return r
 }
 
@@ -138,12 +177,13 @@ func (r *Reconciler) WithWorkspaceChecker(kcp WorkspaceChecker) *Reconciler {
 //
 // The Deployment, the Service and the Jobs are watched as owned objects, and
 // so is the HTTPRoute of a public listener where the cluster serves the
-// kind. Every Secret of the namespace reconciles its add-ons. The init Job's
-// ServiceAccount, Role and RoleBinding get no watch: they are applied on
-// every pass that reaches init. The volume claim is not owned and only ever
-// created.
+// kind at start. Every Secret of the namespace reconciles its add-ons, which
+// covers the Secrets the add-on owns as well. The init Job's ServiceAccount,
+// Role and RoleBinding and the volume claim get no watch (package operator's
+// UncachedKinds says why): they are applied on every pass that reaches them,
+// and the kcp recheck makes such a pass at least every workspaceRecheck.
 func SetupWithManager(mgr ctrl.Manager) error {
-	r := NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetScheme())
+	r := NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetScheme()).WithRecorder(mgr.GetEventRecorder("platformaddon"))
 	b := ctrl.NewControllerManagedBy(mgr).
 		Named("platformaddon").
 		For(&operatorv1alpha1.PlatformAddon{}).
@@ -233,11 +273,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.client.Get(ctx, req.NamespacedName, &addon); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	// With deletionPolicy Retain, the only one, the add-on's kcp workspace
-	// stays; what the operator created on the hosting cluster is owned by
-	// the PlatformAddon and goes with it.
+	// What the operator created on the hosting cluster is owned by the
+	// PlatformAddon and goes with it; what it did in kcp is undone first.
 	if !addon.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
+		return r.finalize(ctx, &addon)
+	}
+	// Persisted before the first Job runs: init is what writes to kcp.
+	if controllerutil.AddFinalizer(&addon, operatorv1alpha1.Finalizer) {
+		if err := r.client.Update(ctx, &addon); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	original := addon.DeepCopy()
@@ -323,9 +368,11 @@ func (r *Reconciler) reconcile(ctx context.Context, addon *operatorv1alpha1.Plat
 		r.waiting(ctx, p, requirementsReady, initialized, available)
 		return result(requirements, database), nil
 	}
+	// From here on the requirements step is satisfied, and asks for the
+	// recheck of kcp, which every result below keeps.
 	if !database.ready {
 		r.waiting(ctx, p, databaseReady, initialized, available)
-		return result(database), nil
+		return result(requirements, database), nil
 	}
 
 	init, err := r.reconcileInit(ctx, p)
@@ -334,14 +381,14 @@ func (r *Reconciler) reconcile(ctx context.Context, addon *operatorv1alpha1.Plat
 	}
 	if !init.ready {
 		r.waiting(ctx, p, initialized, available)
-		return result(init), nil
+		return result(requirements, init), nil
 	}
 
 	server, err := r.reconcileServer(ctx, p)
 	if err != nil {
 		return r.failed(ctx, p, err, available)
 	}
-	return result(server), nil
+	return result(requirements, server), nil
 }
 
 // result is the controller's result of a pass that ended in steps: the

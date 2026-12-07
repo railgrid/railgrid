@@ -23,7 +23,19 @@ limitations under the License.
 // An add-on that defines kinds of its own in its workspace passes them as
 // Options.PrivateCRDs, and writes objects of them in Options.BeforeExport.
 //
-// Every step is idempotent.
+// Every step is idempotent. What an earlier run wrote that the add-on no
+// longer ships is pruned: an APIResourceSchema the files and the APIExport no
+// longer name, the binding of an add-on no longer required.
+//
+// The schemas, the APIExport, the endpoint slice, the self-binding and the
+// bindings of required add-ons are owned by the workspace's Addon
+// (addonOwner). Deleting that Addon, or the workspace's binding of the
+// extensions API that serves it, therefore has kcp's garbage collector delete
+// them all, and with the APIExport every tenant's binding of the add-on stops
+// serving: nothing of the platform deletes an Addon (the hub creates it, its
+// authors may not delete it), so that is a kcp administrator's deliberate
+// act. The private CRDs are not owned: they hold the add-on's own state, and
+// a CRD's deletion takes every object of its kind with it.
 package install
 
 import (
@@ -36,6 +48,7 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -43,6 +56,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
@@ -101,8 +115,9 @@ type Options struct {
 
 // Bootstrap runs the full provider workspace bootstrap idempotently:
 // private CRDs → schemas → the exports of the required add-ons, bound →
-// BeforeExport → APIExport → APIExportEndpointSlice → the add-on's workspace
-// binding its own export. Safe to re-run.
+// BeforeExport → APIExport → schemas no longer used, pruned →
+// APIExportEndpointSlice → the add-on's workspace binding its own export.
+// Safe to re-run.
 func Bootstrap(ctx context.Context, opts Options) error {
 	if opts.Config == nil {
 		return fmt.Errorf("install: Config is required")
@@ -130,6 +145,10 @@ func Bootstrap(ctx context.Context, opts Options) error {
 	if name := export.GetName(); name != opts.ExportName {
 		return fmt.Errorf("install: %s declares APIExport %q but init was configured for %q; re-run codegen", APIExportFileName, name, opts.ExportName)
 	}
+	owner, err := addonOwner(ctx, cl)
+	if err != nil {
+		return fmt.Errorf("install: %w", err)
+	}
 	for _, crd := range opts.PrivateCRDs {
 		if crd == nil || crd.GetName() == "" {
 			return fmt.Errorf("install: private CRDs must be named objects")
@@ -144,10 +163,10 @@ func Bootstrap(ctx context.Context, opts Options) error {
 			return fmt.Errorf("install: private CRD %s: %w", crd.GetName(), err)
 		}
 	}
-	if err := ApplySchemas(ctx, cl, opts.Files); err != nil {
+	if err := ApplySchemas(ctx, cl, opts.Files, owner); err != nil {
 		return fmt.Errorf("install: apply schemas: %w", err)
 	}
-	if err := BindRequirements(ctx, opts.Config, cl, export, opts.Requires); err != nil {
+	if err := BindRequirements(ctx, opts.Config, cl, export, opts.Requires, owner); err != nil {
 		return fmt.Errorf("install: %w", err)
 	}
 	if err := ValidateClaimScopes(export); err != nil {
@@ -158,13 +177,16 @@ func Bootstrap(ctx context.Context, opts Options) error {
 			return fmt.Errorf("install: %w", err)
 		}
 	}
-	if err := ApplyAPIExport(ctx, cl, export); err != nil {
+	if err := ApplyAPIExport(ctx, cl, export, owner); err != nil {
 		return fmt.Errorf("install: apply APIExport: %w", err)
 	}
-	if err := EnsureAPIExportEndpointSlice(ctx, cl, opts.ExportName, opts.ExportName, ""); err != nil {
+	if err := PruneSchemas(ctx, cl, opts.Files, opts.ExportName, owner); err != nil {
+		return fmt.Errorf("install: prune schemas: %w", err)
+	}
+	if err := EnsureAPIExportEndpointSlice(ctx, cl, opts.ExportName, opts.ExportName, "", owner); err != nil {
 		return fmt.Errorf("install: ensure APIExportEndpointSlice: %w", err)
 	}
-	if err := EnsureSelfBinding(ctx, cl, export); err != nil {
+	if err := EnsureSelfBinding(ctx, cl, export, owner); err != nil {
 		return fmt.Errorf("install: %w", err)
 	}
 	return nil
@@ -175,8 +197,14 @@ func Bootstrap(ctx context.Context, opts Options) error {
 // workspace that binds the add-on does. That makes the add-on's workspace one
 // the add-on serves, so its workspace resources can be read there through kcp:
 // the hub reads the micro-frontend (ui) that way. The binding is named after
-// the export. Its claims follow the export's on every run.
-func EnsureSelfBinding(ctx context.Context, cl dynamic.Interface, export *unstructured.Unstructured) error {
+// the export, and owned by owner. Its claims follow the export's on every run.
+//
+// It is the only writer of the binding's claims: nothing of anybody else's is
+// lost by bringing them to the export's. kcp keeps an accepted claim's
+// selector immutable, though, so a claim whose selector the export changed is
+// dropped in one write and accepted anew in a second, and a binding whose
+// claims are as the export says is not written at all.
+func EnsureSelfBinding(ctx context.Context, cl dynamic.Interface, export *unstructured.Unstructured, owner *metav1.OwnerReference) error {
 	name := export.GetName()
 	exportClaims, _, err := unstructured.NestedSlice(export.Object, "spec", "permissionClaims")
 	if err != nil {
@@ -208,6 +236,7 @@ func EnsureSelfBinding(ctx context.Context, cl dynamic.Interface, export *unstru
 			"permissionClaims": claims,
 		},
 	}}
+	withOwner(desired, owner)
 	existing, err := cl.Resource(apiBindingGVR).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		if _, err := cl.Resource(apiBindingGVR).Create(ctx, desired, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
@@ -218,13 +247,79 @@ func EnsureSelfBinding(ctx context.Context, cl dynamic.Interface, export *unstru
 	if err != nil {
 		return fmt.Errorf("reading APIBinding %s: %w", name, err)
 	}
-	if err := unstructured.SetNestedSlice(existing.Object, claims, "spec", "permissionClaims"); err != nil {
-		return err
+
+	current, _, err := unstructured.NestedSlice(existing.Object, "spec", "permissionClaims")
+	if err != nil {
+		return fmt.Errorf("reading the permission claims of APIBinding %s: %w", name, err)
 	}
-	if _, err := cl.Resource(apiBindingGVR).Update(ctx, existing, metav1.UpdateOptions{}); err != nil {
+	same, reselected := compareClaims(current, claims)
+	if same && owns(owner, existing) == (owner != nil) {
+		return nil
+	}
+	write := func(claims []any) error {
+		if err := unstructured.SetNestedSlice(existing.Object, claims, "spec", "permissionClaims"); err != nil {
+			return err
+		}
+		withOwner(existing, owner)
+		updated, err := cl.Resource(apiBindingGVR).Update(ctx, existing, metav1.UpdateOptions{})
+		if err != nil {
+			return err
+		}
+		existing = updated
+		return nil
+	}
+	if len(reselected) > 0 {
+		kept := make([]any, 0, len(current))
+		for _, claim := range current {
+			if !reselected[claimKeyOf(claim)] {
+				kept = append(kept, claim)
+			}
+		}
+		if err := write(kept); err != nil {
+			return fmt.Errorf("dropping the claims of APIBinding %s whose selector changed: %w", name, err)
+		}
+	}
+	if err := write(claims); err != nil {
 		return fmt.Errorf("updating APIBinding %s: %w", name, err)
 	}
 	return nil
+}
+
+// claimKey is what kcp keys a binding's claims by.
+type claimKey struct{ group, resource, identityHash string }
+
+func claimKeyOf(raw any) claimKey {
+	claim, _ := raw.(map[string]any)
+	group, _ := claim["group"].(string)
+	resource, _ := claim["resource"].(string)
+	identity, _ := claim["identityHash"].(string)
+	return claimKey{group, resource, identity}
+}
+
+// compareClaims says whether a binding's claims current are desired, and
+// which of desired's claims current has with another selector.
+func compareClaims(current, desired []any) (same bool, reselected map[claimKey]bool) {
+	have := map[claimKey]any{}
+	for _, claim := range current {
+		have[claimKeyOf(claim)] = claim
+	}
+	same = len(current) == len(desired)
+	reselected = map[claimKey]bool{}
+	for _, claim := range desired {
+		key := claimKeyOf(claim)
+		old, ok := have[key]
+		if !ok || !equality.Semantic.DeepEqual(old, claim) {
+			same = false
+		}
+		if ok {
+			oldClaim, _ := old.(map[string]any)
+			newClaim, _ := claim.(map[string]any)
+			if !equality.Semantic.DeepEqual(oldClaim["selector"], newClaim["selector"]) {
+				reselected[key] = true
+			}
+		}
+	}
+	return same, reselected
 }
 
 // APIExportFileName is the generated APIExport inside KCPDir. One fixed name,
@@ -278,10 +373,11 @@ func schemaFiles(files fs.FS) ([]string, error) {
 }
 
 // ApplySchemas applies every APIResourceSchema in files, in sorted
-// order for determinism. APIResourceSchemas are immutable in kcp, so
-// re-applying the same name is a no-op (AlreadyExists tolerated); a body change
-// must come with a new version-prefixed name, which hack/apigen.sh mints.
-func ApplySchemas(ctx context.Context, cl dynamic.Interface, files fs.FS) error {
+// order for determinism, owned by owner. APIResourceSchemas are immutable in
+// kcp, so re-applying the same name only makes sure owner owns it; a body
+// change must come with a new version-prefixed name, which hack/apigen.sh
+// mints, and PruneSchemas removes the one it replaces.
+func ApplySchemas(ctx context.Context, cl dynamic.Interface, files fs.FS, owner *metav1.OwnerReference) error {
 	names, err := schemaFiles(files)
 	if err != nil {
 		return err
@@ -291,8 +387,71 @@ func ApplySchemas(ctx context.Context, cl dynamic.Interface, files fs.FS) error 
 		if err != nil {
 			return err
 		}
-		if _, err := cl.Resource(apiResourceSchemaGVR).Create(ctx, u, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+		withOwner(u, owner)
+		_, err = cl.Resource(apiResourceSchemaGVR).Create(ctx, u, metav1.CreateOptions{})
+		if apierrors.IsAlreadyExists(err) && owner != nil {
+			existing, getErr := cl.Resource(apiResourceSchemaGVR).Get(ctx, u.GetName(), metav1.GetOptions{})
+			if getErr != nil {
+				return fmt.Errorf("reading schema %s: %w", u.GetName(), getErr)
+			}
+			err = mark(ctx, cl, apiResourceSchemaGVR, existing, owner, nil)
+		}
+		if err != nil && !apierrors.IsAlreadyExists(err) {
 			return fmt.Errorf("creating schema %s: %w", u.GetName(), err)
+		}
+	}
+	return nil
+}
+
+// PruneSchemas deletes the APIResourceSchemas owner owns that the add-on no
+// longer ships: not in files, and not named by the APIExport exportName as it
+// is now (whose resources of other writers' groups keep theirs). It runs
+// after the APIExport is applied, which is what stops naming a replaced
+// schema. Without an owner nothing is known to be the add-on's, and nothing
+// is pruned.
+func PruneSchemas(ctx context.Context, cl dynamic.Interface, files fs.FS, exportName string, owner *metav1.OwnerReference) error {
+	if owner == nil {
+		return nil
+	}
+	shipped := map[string]bool{}
+	names, err := schemaFiles(files)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		u, err := readSchema(files, name)
+		if err != nil {
+			return err
+		}
+		shipped[u.GetName()] = true
+	}
+	export, err := cl.Resource(apiExportGVR).Get(ctx, exportName, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("reading APIExport %s: %w", exportName, err)
+	}
+	resources, _, err := unstructured.NestedSlice(export.Object, "spec", "resources")
+	if err != nil {
+		return fmt.Errorf("reading spec.resources on APIExport %s: %w", exportName, err)
+	}
+	for _, raw := range resources {
+		if entry, ok := raw.(map[string]any); ok {
+			if name, _ := entry["schema"].(string); name != "" {
+				shipped[name] = true
+			}
+		}
+	}
+
+	schemas, err := cl.Resource(apiResourceSchemaGVR).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("listing APIResourceSchemas: %w", err)
+	}
+	for i := range schemas.Items {
+		schema := &schemas.Items[i]
+		if shipped[schema.GetName()] || !owns(owner, schema) {
+			continue
+		}
+		if err := cl.Resource(apiResourceSchemaGVR).Delete(ctx, schema.GetName(), metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("deleting APIResourceSchema %s, which the add-on no longer ships: %w", schema.GetName(), err)
 		}
 	}
 	return nil
@@ -418,8 +577,9 @@ func narrowed(claim map[string]any) bool {
 // plus any runtime controller that mints per-object entries, e.g. the
 // infrastructure templates virtual storage). Entries in the API groups this
 // step owns are fully reconciled — upserted, and stale ones (renamed/removed
-// resources) pruned. Entries in other groups are preserved untouched.
-func ApplyAPIExport(ctx context.Context, cl dynamic.Interface, export *unstructured.Unstructured) error {
+// resources) pruned. Entries in other groups are preserved untouched. The
+// export is owned by owner, besides the owners it has.
+func ApplyAPIExport(ctx context.Context, cl dynamic.Interface, export *unstructured.Unstructured, owner *metav1.OwnerReference) error {
 	exportName := export.GetName()
 	if exportName == "" {
 		return fmt.Errorf("APIExport has no metadata.name")
@@ -449,6 +609,7 @@ func ApplyAPIExport(ctx context.Context, cl dynamic.Interface, export *unstructu
 
 	desired := export.DeepCopy()
 	desired.SetResourceVersion("")
+	withOwner(desired, owner)
 
 	existing, err := cl.Resource(apiExportGVR).Get(ctx, exportName, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -479,6 +640,8 @@ func ApplyAPIExport(ctx context.Context, cl dynamic.Interface, export *unstructu
 		return fmt.Errorf("merging spec.resources for APIExport %s: %w", exportName, err)
 	}
 	desired.SetResourceVersion(existing.GetResourceVersion())
+	desired.SetOwnerReferences(existing.GetOwnerReferences())
+	withOwner(desired, owner)
 	if _, err := cl.Resource(apiExportGVR).Update(ctx, desired, metav1.UpdateOptions{}); err != nil {
 		return fmt.Errorf("updating APIExport %s: %w", exportName, err)
 	}
@@ -521,11 +684,14 @@ func waitForResourceExists(ctx context.Context, cl dynamic.Interface, gvr schema
 // kcp versions that resolve the export in that lookup are not affected; writing
 // the path keeps every version working.
 //
-// spec.export is immutable, so a pre-existing slice with a different path —
-// including a path-less one written by an older SDK — is deleted and recreated.
-// That happens once per slice; recreation makes every shard re-evaluate it, and
-// the multicluster provider re-engages its endpoints when the slice reappears.
-func EnsureAPIExportEndpointSlice(ctx context.Context, cl dynamic.Interface, sliceName, exportName, workspacePath string) error {
+// spec.export is immutable, so a slice cannot be brought to another path in
+// place. A path-less slice of this export (kcp itself writes one when the
+// export has no kcp.io/path annotation yet, and so did older SDKs) is deleted
+// and created again with the path: kcp offers no way without the moment in
+// between, and a failure there is repaired by the next run. A slice of
+// another export, or with another path, is reported instead: it is not one
+// this step can tell is safe to replace. The slice is owned by owner.
+func EnsureAPIExportEndpointSlice(ctx context.Context, cl dynamic.Interface, sliceName, exportName, workspacePath string, owner *metav1.OwnerReference) error {
 	if workspacePath == "" {
 		resolved, err := workspacePathOf(ctx, cl)
 		if err != nil {
@@ -542,6 +708,7 @@ func EnsureAPIExportEndpointSlice(ctx context.Context, cl dynamic.Interface, sli
 			"path": workspacePath,
 		}},
 	}}
+	withOwner(want, owner)
 
 	existing, err := cl.Resource(apiExportEndpointSliceGVR).Get(ctx, sliceName, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -553,17 +720,24 @@ func EnsureAPIExportEndpointSlice(ctx context.Context, cl dynamic.Interface, sli
 	if err != nil {
 		return fmt.Errorf("getting APIExportEndpointSlice %s: %w", sliceName, err)
 	}
+	existingName, _, _ := unstructured.NestedString(existing.Object, "spec", "export", "name")
 	existingPath, _, _ := unstructured.NestedString(existing.Object, "spec", "export", "path")
-	if existingPath == workspacePath {
+	if existingName == exportName && existingPath == "" {
+		if err := cl.Resource(apiExportEndpointSliceGVR).Delete(ctx, sliceName, metav1.DeleteOptions{
+			Preconditions: &metav1.Preconditions{UID: ptr.To(existing.GetUID())},
+		}); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("deleting path-less APIExportEndpointSlice %s: %w", sliceName, err)
+		}
+		if _, err = cl.Resource(apiExportEndpointSliceGVR).Create(ctx, want, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("recreating APIExportEndpointSlice %s with its path: %w", sliceName, err)
+		}
 		return nil
 	}
-	if err := cl.Resource(apiExportEndpointSliceGVR).Delete(ctx, sliceName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("deleting stale APIExportEndpointSlice %s: %w", sliceName, err)
+	if existingName != exportName || existingPath != workspacePath {
+		return fmt.Errorf("APIExportEndpointSlice %s is of APIExport %q in %q, not %q in %q, and spec.export cannot be changed: delete the slice to have it made again",
+			sliceName, existingName, existingPath, exportName, workspacePath)
 	}
-	if _, err = cl.Resource(apiExportEndpointSliceGVR).Create(ctx, want, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("recreating APIExportEndpointSlice %s: %w", sliceName, err)
-	}
-	return nil
+	return mark(ctx, cl, apiExportEndpointSliceGVR, existing, owner, nil)
 }
 
 // logicalClusterGVR is kcp's per-workspace singleton, named "cluster", whose
@@ -615,6 +789,13 @@ func applyUnstructured(ctx context.Context, cl dynamic.Interface, gvr schema.Gro
 	}
 	desired.SetLabels(labels)
 	desired.SetAnnotations(annotations)
+	owners := existing.GetOwnerReferences()
+	for _, ref := range desired.GetOwnerReferences() {
+		if !owns(&ref, existing) {
+			owners = append(owners, ref)
+		}
+	}
+	desired.SetOwnerReferences(owners)
 	desired.SetResourceVersion(existing.GetResourceVersion())
 	_, err = cl.Resource(gvr).Update(ctx, desired, metav1.UpdateOptions{})
 	return err

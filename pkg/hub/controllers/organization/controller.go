@@ -14,20 +14,30 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package organization gives every new organization the same bootstrap lifecycle.
-// The User reconciler requests a personal organization and mirrors its references;
-// the Organization reconciler provisions both personal and additional orgs, their
-// default workspace, administrator access, and index.
-// Access handoff and completion are durable and prevent subsequent grant replay
-// or workspace recreation. Delayed identity access repair follows current
-// memberships separately from organization provisioning.
+// Package organization reconciles the tenancy objects of
+// root:railgrid:system:tenants into kcp: Users, Organizations and Workspaces.
+//
+//   - The User reconciler gives every User its personal Organization (owned by
+//     the User) and, on deletion, removes what the User held elsewhere: its
+//     kcp role bindings, its Memberships, its personal Organization and its
+//     UserMembershipIndex.
+//   - The Organization reconciler keeps the Organization's kcp workspace, runs
+//     a new Organization's one-time bootstrap (its creator's admin Membership
+//     and its first Workspace), and on deletion removes the kcp workspace and
+//     everything inside it.
+//   - The Workspace reconciler keeps a Workspace's kcp workspace and projects
+//     the Memberships into the per-user role bindings there: the members of
+//     the workspace and the admins of its Organization are bound, nobody else.
+//
+// Every side effect outside system:tenants is guarded by a finalizer added
+// before it is made; everything inside is owned by what it belongs to.
 package organization
 
 import (
 	"context"
 	"fmt"
+	"time"
 
-	"github.com/go-logr/logr"
 	"github.com/google/uuid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -39,12 +49,15 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/hub/kcp"
 	"github.com/railgrid/railgrid/pkg/hub/leaderelection"
 )
 
@@ -55,108 +68,127 @@ const (
 	// workspace will live. Combined with metadata.name gives the canonical
 	// status.workspacePath value.
 	orgWorkspaceParent = "root:railgrid:tenants"
+
+	// deletePoll is how often an object being deleted looks whether kcp has
+	// removed its workspace: the workspace lives in another logical cluster
+	// than the object, where these controllers have no watch.
+	deletePoll = 2 * time.Second
+	// provisionPoll is, likewise, how often an object whose kcp workspace is
+	// being made looks whether kcp has it Ready.
+	provisionPoll = 2 * time.Second
+
+	// workers is how many objects each controller reconciles at once: one
+	// slow kcp call must not hold up every tenant.
+	workers = 4
 )
 
-// WorkspaceProvisioner is the slice of the kcp Bootstrapper that this
-// controller needs to materialize Organization workspaces, the default
-// child Workspace inside each new Org, and membership/access setup. Pulled out as an interface so unit tests
-// can use a fake (see controller_test.go) without standing up an
-// embedded kcp.
+// WorkspaceProvisioner is the slice of the kcp Bootstrapper these controllers
+// need: the Organization and Workspace kcp workspaces, an add-on workspace's
+// Addon, and the per-user role bindings in a workspace. An interface so unit
+// tests can use a fake without standing up kcp.
 //
 // Implemented by *pkg/hub/kcp.Bootstrapper.
 type WorkspaceProvisioner interface {
 	// EnsureOrgWorkspace materializes the kcp Workspace at
-	// root:railgrid:tenants:{orgUUID}. Idempotent (per O-11).
-	EnsureOrgWorkspace(ctx context.Context, orgUUID string) error
+	// root:railgrid:tenants:{orgUUID} and reports whether it is Ready yet.
+	EnsureOrgWorkspace(ctx context.Context, orgUUID string) (ready bool, err error)
+	// DeleteOrgWorkspace deletes it, with everything inside, and reports
+	// whether kcp no longer has it.
+	DeleteOrgWorkspace(ctx context.Context, orgUUID string) (gone bool, err error)
 
-	// EnsureOrgMembership creates an org-scope Membership CR inside the
-	// Organization workspace granting userName the given role.
-	// Idempotent.
-	EnsureOrgMembership(ctx context.Context, orgUUID, userName, role string) error
+	// EnsureChildWorkspace materializes the kcp Workspace of the workspace
+	// wsUUID of an organization (an add-on workspace when the name is one)
+	// and reports whether it is Ready yet.
+	EnsureChildWorkspace(ctx context.Context, orgUUID, wsUUID string) (ready bool, err error)
+	// EnsureHubBinding binds the hub's own export in the workspace, through
+	// which the hub keeps its roles, seeds and Tokens.
+	EnsureHubBinding(ctx context.Context, orgUUID, wsUUID string) error
+	// GetChildWorkspace reads it; a missing one is NotFound.
+	GetChildWorkspace(ctx context.Context, orgUUID, wsUUID string) (*kcp.ChildWorkspace, error)
+	// SetWorkspaceDisplayName stamps the display name on it.
+	SetWorkspaceDisplayName(ctx context.Context, orgUUID, wsUUID, displayName string) error
+	// DeleteChildWorkspace deletes it and reports whether kcp no longer has
+	// it.
+	DeleteChildWorkspace(ctx context.Context, orgUUID, wsUUID string) (gone bool, err error)
+	// EnsureAddon creates the Addon of an add-on workspace.
+	EnsureAddon(ctx context.Context, orgUUID, name, displayName string) error
 
-	// ListOrgMembershipRoles reads current organization membership authority.
-	// Initial workspace access includes every current org administrator.
-	ListOrgMembershipRoles(ctx context.Context, orgUUID string) (map[string]string, error)
-
-	// EnsureChildWorkspace materializes the kcp Workspace at
-	// root:railgrid:tenants:{orgUUID}:{wsUUID} of type `workspace`. Used to
-	// create the initial team Workspace inside either organization kind.
-	// Idempotent (per O-11).
-	EnsureChildWorkspace(ctx context.Context, orgUUID, wsUUID string) error
-
-	// EnsureChildWorkspaceDisplayName stamps the display-name
-	// annotation on the child Workspace when none is set yet, so the
-	// default workspace surfaces under a human-readable name instead
-	// of its UUID. Never overwrites an existing name — a user rename
-	// must survive reconciles. Idempotent.
-	EnsureChildWorkspaceDisplayName(ctx context.Context, orgUUID, wsUUID, displayName string) error
-
-	// EnsureChildWorkspaceAdmin grants cluster-admin to the User in
-	// the child team Workspace via a ClusterRoleBinding for the User's
-	// rbacIdentity. Idempotent.
-	EnsureChildWorkspaceAdmin(ctx context.Context, orgUUID, wsUUID, rbacIdentity string) error
-
-	// ListChildWorkspaces lists the Org's team workspaces (no
-	// infrastructure children). Used by the RBAC backfill to bind an
-	// org-scope admin into every child workspace (O-15).
-	ListChildWorkspaces(ctx context.Context, orgUUID string) ([]string, error)
-
-	// GetChildWorkspaceClusterName returns the kcp logical-cluster
-	// short hash for the child team Workspace. Used by User reconciliation to patch
-	// User.spec.DefaultCluster with the hash form (which kubectl /
-	// /clusters/{hash} address by) rather than the full path.
-	GetChildWorkspaceClusterName(ctx context.Context, orgUUID, wsUUID string) (string, error)
+	// SyncChildWorkspaceAdmins brings the per-user role bindings in a
+	// workspace to exactly rbacIdentities.
+	SyncChildWorkspaceAdmins(ctx context.Context, orgUUID, wsUUID string, rbacIdentities []string) error
+	// RevokeChildWorkspaceAdmin removes one identity's binding there.
+	RevokeChildWorkspaceAdmin(ctx context.Context, orgUUID, wsUUID, rbacIdentity string) error
 }
 
-// Reconciler requests personal organizations and maintains User references.
-// The Organization lifecycle controller embeds its shared clients and helpers.
+// Reconciler requests personal organizations, maintains User references and
+// removes what a deleted User held. The Organization and Workspace
+// controllers embed its shared clients and helpers.
 type Reconciler struct {
 	client      client.Client
 	apiReader   client.Reader
 	provisioner WorkspaceProvisioner
 }
 
-// SetupWithManager registers a User reference controller and a single
-// Organization lifecycle controller. Organization events refresh their personal
-// owner's references; creator User events resume pending organization bootstrap.
-// All provisioning is scoped by the Organization key, for both organization kinds.
+// Index names on the manager's cache.
+const (
+	organizationCreatorIndex = "organization.creator"
+)
+
+// SetupWithManager registers the User, Organization and Workspace controllers.
 func SetupWithManager(mgr manager.Manager, provisioner WorkspaceProvisioner) error {
 	r := &Reconciler{
 		client:      mgr.GetClient(),
 		apiReader:   mgr.GetAPIReader(),
 		provisioner: provisioner,
 	}
-	klog.Info("Registering organization bootstrap controller")
+	klog.Info("Registering organization controllers")
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &tenancyv1alpha1.Organization{}, organizationCreatorIndex, organizationCreator); err != nil {
 		return fmt.Errorf("indexing initial workspace creators: %w", err)
 	}
+	opts := controller.Options{MaxConcurrentReconciles: workers}
 	if err := builder.ControllerManagedBy(mgr).
 		Named(controllerName).
+		WithOptions(opts).
 		For(&tenancyv1alpha1.User{}).
-		Watches(
-			&tenancyv1alpha1.Organization{},
-			handler.EnqueueRequestsFromMapFunc(r.mapOrganizationToUser),
-		).
+		Watches(&tenancyv1alpha1.Organization{}, handler.EnqueueRequestsFromMapFunc(r.mapOrganizationToUser)).
+		Watches(&tenancyv1alpha1.Membership{}, handler.EnqueueRequestsFromMapFunc(mapMembershipToDeletingUser(r))).
 		Complete(r); err != nil {
 		return err
 	}
-	return builder.ControllerManagedBy(mgr).
+	if err := builder.ControllerManagedBy(mgr).
 		Named("organization-lifecycle").
+		WithOptions(opts).
 		For(&tenancyv1alpha1.Organization{}).
 		Watches(&tenancyv1alpha1.User{}, handler.EnqueueRequestsFromMapFunc(r.mapUserToOrganizations)).
-		Complete(&organizationReconciler{Reconciler: r})
+		Watches(&tenancyv1alpha1.UserMembershipIndex{}, handler.EnqueueRequestsFromMapFunc(r.mapUserToOrganizations)).
+		Watches(&tenancyv1alpha1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.mapWorkspaceToOrganization)).
+		Complete(&organizationReconciler{Reconciler: r}); err != nil {
+		return err
+	}
+	if err := builder.ControllerManagedBy(mgr).
+		Named("workspace-lifecycle").
+		WithOptions(opts).
+		For(&tenancyv1alpha1.Workspace{}).
+		Complete(&workspaceReconciler{Reconciler: r}); err != nil {
+		return err
+	}
+	return builder.ControllerManagedBy(mgr).
+		Named("workspace-access").
+		WithOptions(opts).
+		For(&tenancyv1alpha1.Workspace{}).
+		Watches(&tenancyv1alpha1.Membership{}, handler.EnqueueRequestsFromMapFunc(r.mapMembershipToWorkspaces)).
+		Watches(&tenancyv1alpha1.User{}, handler.EnqueueRequestsFromMapFunc(r.mapUserToWorkspaces)).
+		Complete(&accessReconciler{Reconciler: r})
 }
 
-// NewManager constructs a controller-runtime manager bound to a single
-// workspace's rest.Config (typically the root:railgrid:users workspace
-// returned by Bootstrapper.UsersConfig). The hub server calls this and
-// runs the manager in a goroutine alongside the multicluster managers.
+// NewManager constructs a controller-runtime manager bound to
+// root:railgrid:system:tenants (Bootstrapper.UsersConfig). The hub server
+// runs it under its controller lease.
 func NewManager(cfg *rest.Config, scheme *runtime.Scheme) (manager.Manager, error) {
 	return manager.New(cfg, manager.Options{
 		Controller: leaderelection.ControllerOptions(),
 		Scheme:     scheme,
-		// Serialize access initialization across hub replicas. A stale in-flight
-		// writer must not replay grants after another replica hands access off.
+		// Serialize the controllers across hub replicas.
 		LeaderElection:          true,
 		LeaderElectionID:        "railgrid-organization-bootstrap",
 		LeaderElectionNamespace: "default",
@@ -170,55 +202,45 @@ func NewManager(cfg *rest.Config, scheme *runtime.Scheme) (manager.Manager, erro
 	})
 }
 
-// Reconcile requests a personal Organization and mirrors its workspace references.
-// Provisioning belongs exclusively to organizationReconciler. Identity backfill
-// handles delayed first-login identities using current membership authority.
+func (r *Reconciler) reader() client.Reader {
+	if r.apiReader != nil {
+		return r.apiReader
+	}
+	return r.client
+}
+
+// Reconcile gives a User its personal Organization and mirrors that
+// Organization's first workspace into the User, or removes what a deleted
+// User held.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := klog.FromContext(ctx).WithValues("user", req.Name)
 
 	var user tenancyv1alpha1.User
 	if err := r.reader().Get(ctx, req.NamespacedName, &user); err != nil {
-		if apierrors.IsNotFound(err) {
-			// User deleted, and its personal Organization with it.
-			return ctrl.Result{}, nil
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if user.DeletionTimestamp != nil {
+		return r.finalizeUser(ctx, &user)
+	}
+	// Before anything the User holds elsewhere exists.
+	if controllerutil.AddFinalizer(&user, tenancyv1alpha1.UserFinalizer) {
+		if err := r.client.Update(ctx, &user); err != nil {
+			return ctrl.Result{}, err
 		}
-		return ctrl.Result{}, fmt.Errorf("getting User: %w", err)
 	}
 
-	if err := r.reconcileIdentityAccess(ctx, &user); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	// Step 1: ensure a personal Organization exists for this User. Idempotent:
-	// once status.personalOrg is set we skip creation entirely.
 	if user.Status.PersonalOrg == "" {
-		orgUUID, reused, err := r.createPersonalOrg(ctx, &user)
+		orgUUID, err := r.ensurePersonalOrg(ctx, &user)
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("creating personal Organization: %w", err)
 		}
-		if reused {
-			logger.Info("Reattached existing personal Organization to User status", "org", orgUUID)
-		} else {
-			logger.Info("Created personal Organization", "org", orgUUID)
-		}
-
-		// Patch the User status to record the new Organization UUID. We
-		// use a status subresource update so spec-only writers don't race.
-		userCopy := user.DeepCopy()
-		userCopy.Status.PersonalOrg = orgUUID
-		if err := r.client.Status().Update(ctx, userCopy); err != nil {
-			if apierrors.IsConflict(err) {
-				// Re-enqueue and let the next reconcile pick up the new
-				// resourceVersion. The Organization create above is
-				// idempotent under metadata.name so a retry is safe.
-				return ctrl.Result{Requeue: true}, nil
-			}
+		logger.Info("Personal Organization requested", "org", orgUUID)
+		user.Status.PersonalOrg = orgUUID
+		if err := r.client.Status().Update(ctx, &user); err != nil {
 			return ctrl.Result{}, fmt.Errorf("updating User.status.personalOrg: %w", err)
 		}
-		user = *userCopy
 	}
 
-	// Organization lifecycle owns provisioning and its workspace identity.
 	var org tenancyv1alpha1.Organization
 	if err := r.reader().Get(ctx, types.NamespacedName{Name: user.Status.PersonalOrg}, &org); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -229,609 +251,204 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 	}
-	// Keep legacy/default API addressing a reference operation, not a grant.
-	if org.Status.DefaultWorkspace != "" && r.provisioner != nil && apimeta.IsStatusConditionTrue(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionInitialWorkspaceInitialized) {
-		cluster, err := r.provisioner.GetChildWorkspaceClusterName(ctx, org.Name, org.Status.DefaultWorkspace)
-		if err != nil {
+	// The default cluster is where a kubeconfig of the User points first.
+	if org.Status.DefaultWorkspace != "" && apimeta.IsStatusConditionTrue(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionInitialWorkspaceInitialized) {
+		var ws tenancyv1alpha1.Workspace
+		if err := r.reader().Get(ctx, types.NamespacedName{Name: org.Status.DefaultWorkspace}, &ws); err != nil {
 			return ctrl.Result{}, client.IgnoreNotFound(err)
 		}
-		if user.Spec.DefaultCluster != cluster {
+		if cluster := ws.Status.ClusterName; cluster != "" && user.Spec.DefaultCluster != cluster {
 			user.Spec.DefaultCluster = cluster
 			if err := r.client.Update(ctx, &user); err != nil {
 				return ctrl.Result{}, err
 			}
 		}
 	}
-
 	return ctrl.Result{}, nil
 }
 
-// createPersonalOrg creates the Organization CR for the given User and
-// returns its assigned UUID along with a reused flag indicating whether
-// the returned Organization already existed (vs. was freshly created).
-// If a personal Org for this User already exists (best-effort detection
-// via a label index), createPersonalOrg returns that one instead of
-// creating a duplicate — protects against the window between Create and
-// User status update where a crash could otherwise leak Organizations.
-func (r *Reconciler) createPersonalOrg(ctx context.Context, user *tenancyv1alpha1.User) (uuidOut string, reused bool, err error) {
-	// Look for an existing personal Org owned by this User (in case a
-	// previous reconcile created the CR but failed to update status).
-	var existing tenancyv1alpha1.OrganizationList
-	if err := r.reader().List(ctx, &existing, client.MatchingLabels{
-		labelPersonalOwner: user.Name,
-	}); err != nil {
-		return "", false, fmt.Errorf("listing existing Organizations: %w", err)
-	}
-	for i := range existing.Items {
-		o := &existing.Items[i]
-		if o.Spec.Personal && o.Labels[labelPersonalOwner] == user.Name {
-			return o.Name, true, nil
-		}
-	}
+// personalOrgName is the name of the personal Organization of user. It is
+// derived from the User's UID: a retry finds the one it made, and a new User
+// of the same name gets a new one.
+func personalOrgName(user *tenancyv1alpha1.User) string {
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("railgrid:personal-org:"+string(user.UID))).String()
+}
 
-	displayName := personalOrgDisplayName(user)
-	orgUUID := uuid.NewString()
-
+// ensurePersonalOrg creates the personal Organization of user, owned by it,
+// and returns its name.
+func (r *Reconciler) ensurePersonalOrg(ctx context.Context, user *tenancyv1alpha1.User) (string, error) {
 	org := &tenancyv1alpha1.Organization{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        orgUUID,
-			Annotations: map[string]string{tenancyv1alpha1.OrganizationBootstrapAnnotation: tenancyv1alpha1.OrganizationBootstrapVersion},
+			Name: personalOrgName(user),
 			Labels: map[string]string{
-				labelPersonalOwner: user.Name,
+				tenancyv1alpha1.OrganizationPersonalOwnerLabel: user.Name,
 				// Creator metadata is shared with REST requests and quota accounting.
 				tenancyv1alpha1.OrganizationCreatorLabel: user.Name,
 			},
 		},
 		Spec: tenancyv1alpha1.OrganizationSpec{
-			DisplayName:       displayName,
+			DisplayName:       personalOrgDisplayName(user),
 			Personal:          true,
 			WorkspaceCreation: tenancyv1alpha1.WorkspaceCreationMembers,
 		},
 	}
-	if err := r.client.Create(ctx, org); err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			// UUID collision is vanishingly unlikely but handle it: the
-			// existing object isn't ours (we just generated a fresh UUID).
-			// Re-enqueue so a new UUID is generated next round.
-			return "", false, fmt.Errorf("UUID collision creating Organization %q: %w", orgUUID, err)
-		}
-		return "", false, fmt.Errorf("creating Organization: %w", err)
+	if err := controllerutil.SetOwnerReference(user, org, r.client.Scheme()); err != nil {
+		return "", err
 	}
-	return orgUUID, false, nil
+	if err := r.client.Create(ctx, org); err != nil && !apierrors.IsAlreadyExists(err) {
+		return "", err
+	}
+	return org.Name, nil
 }
 
-// reconcileBootstrap is shared by personal and additional organization creation.
-// Both organization kinds use identical one-time provisioning and access handoff.
-func (r *Reconciler) reconcileBootstrap(ctx context.Context, user *tenancyv1alpha1.User, org *tenancyv1alpha1.Organization, wsUUID string) error {
-	logger := klog.FromContext(ctx).WithValues("organization", org.Name)
-	accessInitialized := (apimeta.IsStatusConditionTrue(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionInitialWorkspaceAccessInitialized) || apimeta.IsStatusConditionTrue(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionInitialWorkspaceInitialized))
-	desiredPath := orgWorkspaceParent + ":" + org.Name
-
-	// Step A: status.workspacePath.
-	changed := false
-	if org.Status.WorkspacePath != desiredPath {
-		org.Status.WorkspacePath = desiredPath
-		changed = true
-	}
-
-	// Step B: kcp Workspace.
-	wsCond, workspaceOK := r.reconcileWorkspace(ctx, org, desiredPath, logger)
-	if setCondition(&org.Status.Conditions, wsCond, org.Generation) {
-		changed = true
-	}
-
-	// Step C: admin Membership inside the workspace (only attempt after B).
-	var memCond metav1.Condition
-	membershipOK := false
-	switch {
-	case accessInitialized:
-		membershipOK = true
-		memCond = metav1.Condition{Type: tenancyv1alpha1.OrganizationConditionMembershipReady, Status: metav1.ConditionTrue, Reason: reasonMembershipReady, Message: "Initial membership established; subsequent changes are managed through membership operations."}
-	case !workspaceOK:
-		memCond = metav1.Condition{
-			Type:    tenancyv1alpha1.OrganizationConditionMembershipReady,
-			Status:  metav1.ConditionFalse,
-			Reason:  reasonAwaitingWorkspace,
-			Message: "Membership write deferred until the kcp workspace is Ready.",
-		}
-	case r.provisioner == nil:
-		memCond = metav1.Condition{
-			Type:    tenancyv1alpha1.OrganizationConditionMembershipReady,
-			Status:  metav1.ConditionFalse,
-			Reason:  tenancyv1alpha1.ReasonAwaitingWorkspaceType,
-			Message: "WorkspaceProvisioner not configured; running without kcp.",
-		}
-	default:
-		if err := r.provisioner.EnsureOrgMembership(ctx, org.Name, user.Name, tenancyv1alpha1.MembershipRoleAdmin); err != nil {
-			logger.Error(err, "Writing admin Membership failed; will retry")
-			memCond = metav1.Condition{
-				Type:    tenancyv1alpha1.OrganizationConditionMembershipReady,
-				Status:  metav1.ConditionFalse,
-				Reason:  reasonMembershipFailed,
-				Message: err.Error(),
-			}
-		} else {
-			memCond = metav1.Condition{
-				Type:    tenancyv1alpha1.OrganizationConditionMembershipReady,
-				Status:  metav1.ConditionTrue,
-				Reason:  reasonMembershipReady,
-				Message: "Admin Membership for " + user.Name + " written to " + desiredPath + ".",
-			}
-			membershipOK = true
-		}
-	}
-	if setCondition(&org.Status.Conditions, memCond, org.Generation) {
-		changed = true
-	}
-
-	// Publish org access before slow child provisioning. The create endpoint
-	// waits for this durable checkpoint, while membership mutations remain
-	// gated until the separate access handoff below.
-	if !accessInitialized && membershipOK &&
-		!apimeta.IsStatusConditionTrue(org.Status.Conditions, tenancyv1alpha1.OrganizationConditionIndexSynced) {
-		if err := r.syncUserMembershipIndex(ctx, user, org, ""); err != nil {
-			return err
-		}
-		setCondition(&org.Status.Conditions, metav1.Condition{
-			Type:   tenancyv1alpha1.OrganizationConditionIndexSynced,
-			Status: metav1.ConditionTrue, Reason: reasonIndexSynced,
-			Message: "Initial organization membership index established; workspace provisioning is pending.",
-		}, org.Generation)
-		if err := r.client.Status().Update(ctx, org); err != nil {
-			return fmt.Errorf("publishing initial organization access: %w", err)
-		}
-		changed = false
-	}
-
-	// Step E: default child Workspace (only attempt after B succeeded
-	// and Organization.status.defaultWorkspace has a stable UUID).
-	var childCond metav1.Condition
-	defaultWorkspaceOK := false
-	switch {
-	case !workspaceOK:
-		childCond = metav1.Condition{
-			Type:    tenancyv1alpha1.OrganizationConditionDefaultWorkspaceReady,
-			Status:  metav1.ConditionFalse,
-			Reason:  reasonAwaitingWorkspace,
-			Message: "Default Workspace deferred until the Org workspace is Ready.",
-		}
-	case r.provisioner == nil:
-		childCond = metav1.Condition{
-			Type:    tenancyv1alpha1.OrganizationConditionDefaultWorkspaceReady,
-			Status:  metav1.ConditionFalse,
-			Reason:  tenancyv1alpha1.ReasonAwaitingWorkspaceType,
-			Message: "WorkspaceProvisioner not configured; running without kcp.",
-		}
-	case wsUUID == "":
-		// Should not normally happen — Reconcile sets a UUID before
-		// calling this function — but tolerate it so a test that drives
-		// bootstrap directly sees a coherent condition.
-		childCond = metav1.Condition{
-			Type:    tenancyv1alpha1.OrganizationConditionDefaultWorkspaceReady,
-			Status:  metav1.ConditionFalse,
-			Reason:  reasonAwaitingDefaultWorkspaceUUID,
-			Message: "Organization.status.defaultWorkspace has not yet been assigned a UUID.",
-		}
-	default:
-		if err := r.provisioner.EnsureChildWorkspace(ctx, org.Name, wsUUID); err != nil {
-			logger.Error(err, "Provisioning default child Workspace failed; will retry")
-			childCond = metav1.Condition{
-				Type:    tenancyv1alpha1.OrganizationConditionDefaultWorkspaceReady,
-				Status:  metav1.ConditionFalse,
-				Reason:  reasonDefaultWorkspaceProvisioningFailed,
-				Message: err.Error(),
-			}
-		} else if err := r.provisioner.EnsureChildWorkspaceDisplayName(ctx, org.Name, wsUUID, defaultWorkspaceDisplayName); err != nil {
-			// The workspace exists but is still surfacing under its UUID.
-			// Keep the condition False so the reconcile retries: the UMI
-			// entry below advertises "default" and the two must agree.
-			logger.Error(err, "Stamping default child Workspace displayName failed; will retry")
-			childCond = metav1.Condition{
-				Type:    tenancyv1alpha1.OrganizationConditionDefaultWorkspaceReady,
-				Status:  metav1.ConditionFalse,
-				Reason:  reasonDefaultWorkspaceProvisioningFailed,
-				Message: err.Error(),
-			}
-		} else {
-			childCond = metav1.Condition{
-				Type:    tenancyv1alpha1.OrganizationConditionDefaultWorkspaceReady,
-				Status:  metav1.ConditionTrue,
-				Reason:  reasonDefaultWorkspaceProvisioned,
-				Message: "kcp Workspace " + desiredPath + ":" + wsUUID + " is Ready.",
-			}
-			defaultWorkspaceOK = true
-		}
-	}
-	if setCondition(&org.Status.Conditions, childCond, org.Generation) {
-		changed = true
-	}
-
-	// (Former Step F — workspace-scope Membership CR inside the child
-	// workspace — was dropped when the workspace WorkspaceType stopped
-	// binding tenants.railgrid.ai. The tenancy CRDs are system
-	// primitives that the user shouldn't see in their default workspace;
-	// the UMI entry written by Step D below carries the same fact for
-	// the portal switcher to render. Manual workspace-membership
-	// management for additional users lands later via a hub-mediated
-	// API rather than direct in-workspace CR writes.)
-
-	// Step H: cluster-admin RBAC for every current org admin in the default Workspace
-	// (only attempt after E succeeded).
-	var adminCond metav1.Condition
-	workspaceAdminOK := false
-	switch {
-	case accessInitialized:
-		workspaceAdminOK = true
-		adminCond = metav1.Condition{Type: tenancyv1alpha1.OrganizationConditionDefaultWorkspaceAdminReady, Status: metav1.ConditionTrue, Reason: reasonWorkspaceAdminReady, Message: "Initial workspace access established; subsequent changes are managed through membership operations."}
-	case !defaultWorkspaceOK:
-		adminCond = metav1.Condition{
-			Type:    tenancyv1alpha1.OrganizationConditionDefaultWorkspaceAdminReady,
-			Status:  metav1.ConditionFalse,
-			Reason:  reasonAwaitingDefaultWorkspace,
-			Message: "Workspace-admin grant deferred until the default Workspace is Ready.",
-		}
-	case user.Spec.RBACIdentity == "":
-		// Sign-in flows that haven't yet set rbacIdentity (a transient
-		// state in the auth handler) are tolerated — Step H reports
-		// not-ready without failing the whole reconcile.
-		adminCond = metav1.Condition{
-			Type:    tenancyv1alpha1.OrganizationConditionDefaultWorkspaceAdminReady,
-			Status:  metav1.ConditionFalse,
-			Reason:  reasonAwaitingWorkspaceAdmin,
-			Message: "User.spec.RBACIdentity is empty; admin grant deferred.",
-		}
-	default:
-		if err := r.initializeWorkspaceAdminAccess(ctx, org.Name, wsUUID); err != nil {
-			logger.Error(err, "Granting workspace-admin failed; will retry")
-			adminCond = metav1.Condition{
-				Type:    tenancyv1alpha1.OrganizationConditionDefaultWorkspaceAdminReady,
-				Status:  metav1.ConditionFalse,
-				Reason:  reasonWorkspaceAdminFailed,
-				Message: err.Error(),
-			}
-		} else {
-			adminCond = metav1.Condition{
-				Type:    tenancyv1alpha1.OrganizationConditionDefaultWorkspaceAdminReady,
-				Status:  metav1.ConditionTrue,
-				Reason:  reasonWorkspaceAdminReady,
-				Message: "Current organization administrators granted access in " + desiredPath + ":" + wsUUID + ".",
-			}
-			workspaceAdminOK = true
-		}
-	}
-	if setCondition(&org.Status.Conditions, adminCond, org.Generation) {
-		changed = true
-	}
-
-	// Step D: UserMembershipIndex sync (gated on Step C — the org
-	// Membership. Step E provides the workspace UUID; the workspace-scope
-	// UMI entry is written here as well since the in-workspace Membership
-	// CR write was dropped along with the tenancy APIBinding from the
-	// workspace WorkspaceType).
-	var indexCond metav1.Condition
-	switch {
-	case accessInitialized:
-		indexCond = metav1.Condition{Type: tenancyv1alpha1.OrganizationConditionIndexSynced, Status: metav1.ConditionTrue, Reason: reasonIndexSynced, Message: "Initial membership index established; subsequent changes are managed through membership operations."}
-	case !membershipOK:
-		indexCond = metav1.Condition{
-			Type:    tenancyv1alpha1.OrganizationConditionIndexSynced,
-			Status:  metav1.ConditionFalse,
-			Reason:  reasonAwaitingMembership,
-			Message: "Index sync deferred until the org Membership is written.",
-		}
-	default:
-		// Only carry the workspace-scope UMI entry once Step E has
-		// produced the default Workspace; otherwise sync just the
-		// org-scope entry.
-		wsForIndex := ""
-		if defaultWorkspaceOK {
-			wsForIndex = wsUUID
-		}
-		if err := r.syncUserMembershipIndex(ctx, user, org, wsForIndex); err != nil {
-			logger.Error(err, "UserMembershipIndex sync failed; will retry")
-			indexCond = metav1.Condition{
-				Type:    tenancyv1alpha1.OrganizationConditionIndexSynced,
-				Status:  metav1.ConditionFalse,
-				Reason:  reasonIndexSyncFailed,
-				Message: err.Error(),
-			}
-		} else {
-			indexCond = metav1.Condition{
-				Type:    tenancyv1alpha1.OrganizationConditionIndexSynced,
-				Status:  metav1.ConditionTrue,
-				Reason:  reasonIndexSynced,
-				Message: "UserMembershipIndex/" + user.Name + " carries entries for this Org and its default Workspace.",
-			}
-		}
-	}
-	if setCondition(&org.Status.Conditions, indexCond, org.Generation) {
-		changed = true
-	}
-
-	// Hand access ownership to membership operations once the initial grants are in place.
-	// REST rejects creator membership mutations until this durable status write.
-	if membershipOK && workspaceAdminOK && indexCond.Status == metav1.ConditionTrue {
-		if setCondition(&org.Status.Conditions, metav1.Condition{Type: tenancyv1alpha1.OrganizationConditionInitialWorkspaceAccessInitialized, Status: metav1.ConditionTrue, Reason: reasonAllStepsReady, Message: "Initial access setup completed."}, org.Generation) {
-			changed = true
-		}
-	}
-
-	// Aggregate Ready = all five business steps green
-	// (workspace, membership, default WS, admin, index).
-	readyCond := aggregateReady(workspaceOK, membershipOK, defaultWorkspaceOK, workspaceAdminOK, indexCond.Status == metav1.ConditionTrue)
-	if setCondition(&org.Status.Conditions, readyCond, org.Generation) {
-		changed = true
-	}
-	if readyCond.Status == metav1.ConditionTrue {
-		if setCondition(&org.Status.Conditions, metav1.Condition{
-			Type:   tenancyv1alpha1.OrganizationConditionInitialWorkspaceInitialized,
-			Status: metav1.ConditionTrue, Reason: reasonAllStepsReady,
-			Message: "Initial workspace bootstrap completed.",
-		}, org.Generation) {
-			changed = true
-		}
-	}
-	if !changed {
-		return nil
-	}
-	if err := r.client.Status().Update(ctx, org); err != nil {
-		return fmt.Errorf("updating Organization status: %w", err)
-	}
-	return nil
-}
-
-const (
-	// reasonWorkspaceProvisioned marks WorkspaceReady=True / Ready=True
-	// after EnsureOrgWorkspace returns nil.
-	reasonWorkspaceProvisioned = "WorkspaceProvisioned"
-
-	// reasonWorkspaceProvisioningFailed is set on WorkspaceReady when
-	// EnsureOrgWorkspace returns an error. Message carries the underlying
-	// cause; the next reconcile retries.
-	reasonWorkspaceProvisioningFailed = "WorkspaceProvisioningFailed"
-
-	// reasonAwaitingWorkspace is set on MembershipReady when the kcp
-	// Workspace hasn't reached Ready yet, so no Membership has been
-	// attempted.
-	reasonAwaitingWorkspace = "AwaitingWorkspace"
-
-	// reasonMembershipReady marks MembershipReady=True after the admin
-	// Membership is written to the Org workspace.
-	reasonMembershipReady = "MembershipWritten"
-
-	// reasonMembershipFailed is set on MembershipReady when
-	// EnsureOrgMembership returns an error. Message carries the cause.
-	reasonMembershipFailed = "MembershipWriteFailed"
-
-	// reasonAwaitingMembership is set on IndexSynced when the admin
-	// Membership hasn't been written yet, so no index entry has been
-	// attempted.
-	reasonAwaitingMembership = "AwaitingMembership"
-
-	// reasonIndexSynced marks IndexSynced=True after the User's
-	// UserMembershipIndex carries an entry for the Organization.
-	reasonIndexSynced = "IndexEntryWritten"
-
-	// reasonIndexSyncFailed is set on IndexSynced when the
-	// UserMembershipIndex update returns an error.
-	reasonIndexSyncFailed = "IndexEntryWriteFailed"
-
-	// reasonAllSteps* drive the aggregate Ready condition Reason field.
-	reasonAllStepsReady    = "OrganizationReady"
-	reasonAllStepsNotReady = "BootstrapInProgress"
-
-	// Default child Workspace reasons (Step E).
-	reasonDefaultWorkspaceProvisioned        = "DefaultWorkspaceProvisioned"
-	reasonDefaultWorkspaceProvisioningFailed = "DefaultWorkspaceProvisioningFailed"
-	reasonAwaitingDefaultWorkspaceUUID       = "AwaitingDefaultWorkspaceUUID"
-	reasonAwaitingDefaultWorkspace           = "AwaitingDefaultWorkspace"
-
-	// Workspace-admin RBAC reasons (Step H).
-	reasonWorkspaceAdminReady  = "WorkspaceAdminGranted"
-	reasonWorkspaceAdminFailed = "WorkspaceAdminGrantFailed"
-
-	// Awaiting reasons for downstream steps when the immediate prerequisite
-	// has not yet finished.
-	reasonAwaitingWorkspaceAdmin = "AwaitingWorkspaceAdmin"
-)
-
-// reconcileWorkspace runs step B (EnsureOrgWorkspace) and returns the
-// resulting condition plus a boolean signalling whether the workspace is
-// now considered Ready.
-func (r *Reconciler) reconcileWorkspace(ctx context.Context, org *tenancyv1alpha1.Organization, desiredPath string, logger logr.Logger) (metav1.Condition, bool) {
-	if r.provisioner == nil {
-		return metav1.Condition{
-			Type:    tenancyv1alpha1.OrganizationConditionWorkspaceReady,
-			Status:  metav1.ConditionFalse,
-			Reason:  tenancyv1alpha1.ReasonAwaitingWorkspaceType,
-			Message: "WorkspaceProvisioner not configured; running without kcp.",
-		}, false
-	}
-	if err := r.provisioner.EnsureOrgWorkspace(ctx, org.Name); err != nil {
-		logger.Error(err, "Provisioning Organization workspace failed; will retry")
-		return metav1.Condition{
-			Type:    tenancyv1alpha1.OrganizationConditionWorkspaceReady,
-			Status:  metav1.ConditionFalse,
-			Reason:  reasonWorkspaceProvisioningFailed,
-			Message: err.Error(),
-		}, false
-	}
-	return metav1.Condition{
-		Type:    tenancyv1alpha1.OrganizationConditionWorkspaceReady,
-		Status:  metav1.ConditionTrue,
-		Reason:  reasonWorkspaceProvisioned,
-		Message: "kcp Workspace " + desiredPath + " is Ready.",
-	}, true
-}
-
-// aggregateReady combines the five step outcomes (workspace,
-// membership, default child workspace, workspace-admin grant, index)
-// into the overall Ready condition. Ready=True iff all five are True; otherwise
-// Ready=False with reasonAllStepsNotReady so observers know to
-// consult the granular conditions for the specific failure cause.
-func aggregateReady(workspaceOK, membershipOK, defaultWorkspaceOK, workspaceAdminOK, indexOK bool) metav1.Condition {
-	if workspaceOK && membershipOK && defaultWorkspaceOK && workspaceAdminOK && indexOK {
-		return metav1.Condition{
-			Type:    tenancyv1alpha1.OrganizationConditionReady,
-			Status:  metav1.ConditionTrue,
-			Reason:  reasonAllStepsReady,
-			Message: "Organization is ready for use.",
-		}
-	}
-	return metav1.Condition{
-		Type:    tenancyv1alpha1.OrganizationConditionReady,
-		Status:  metav1.ConditionFalse,
-		Reason:  reasonAllStepsNotReady,
-		Message: "One or more bootstrap steps have not completed; see the granular conditions.",
-	}
-}
-
-// syncUserMembershipIndex reconciles the User's UserMembershipIndex to
-// carry exactly the two entries this Organization owns for the user:
+// finalizeUser removes what user held outside its own object, then lets it
+// go. Everything is found from the Memberships that name the user, not from
+// its index, so access the index never recorded is removed too:
 //
-//   - an org-scope entry (WorkspaceUUID == ""), and
-//   - a workspace-scope entry for the default child Workspace when
-//     defaultWorkspaceUUID is non-empty (it always is in the personal-Org
-//     bootstrap path once Step E has succeeded).
-//
-// metadata.name of the index matches user.Name. The function is
-// idempotent: re-running with the same inputs leaves the index unchanged.
-// Entries for OTHER Organizations or workspaces are left alone — this
-// function only owns the two rows for the personal Org bootstrap.
-//
-// The full multi-cluster Membership controller that propagates additions
-// from manually-managed Memberships lands in a follow-up PR.
-func (r *Reconciler) syncUserMembershipIndex(ctx context.Context, user *tenancyv1alpha1.User, org *tenancyv1alpha1.Organization, defaultWorkspaceUUID string) error {
-	var index tenancyv1alpha1.UserMembershipIndex
-	err := r.client.Get(ctx, types.NamespacedName{Name: user.Name}, &index)
-	switch {
-	case apierrors.IsNotFound(err):
-		index = tenancyv1alpha1.UserMembershipIndex{
-			ObjectMeta: metav1.ObjectMeta{Name: user.Name},
+//  1. its kcp role bindings in every workspace a Membership reached, so the
+//     same identity signing up again starts with none;
+//  2. its Memberships;
+//  3. its personal Organization, which takes that Organization's workspaces;
+//  4. its UserMembershipIndex.
+func (r *Reconciler) finalizeUser(ctx context.Context, user *tenancyv1alpha1.User) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(user, tenancyv1alpha1.UserFinalizer) {
+		return ctrl.Result{}, nil
+	}
+	var memberships tenancyv1alpha1.MembershipList
+	if err := r.reader().List(ctx, &memberships, client.MatchingLabels{tenancyv1alpha1.MembershipUserLabel: user.Name}); err != nil {
+		return ctrl.Result{}, fmt.Errorf("listing the user's memberships: %w", err)
+	}
+	if user.Spec.RBACIdentity != "" {
+		revoked := map[string]bool{}
+		for i := range memberships.Items {
+			workspaces, err := r.reachedWorkspaces(ctx, &memberships.Items[i])
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			for _, ws := range workspaces {
+				key := ws.Spec.Organization + "/" + ws.Name
+				if revoked[key] {
+					continue
+				}
+				if err := r.provisioner.RevokeChildWorkspaceAdmin(ctx, ws.Spec.Organization, ws.Name, user.Spec.RBACIdentity); err != nil {
+					return ctrl.Result{}, fmt.Errorf("revoking access to %s: %w", key, err)
+				}
+				revoked[key] = true
+			}
 		}
-	case err != nil:
-		return fmt.Errorf("getting UserMembershipIndex %q: %w", user.Name, err)
+	}
+	for i := range memberships.Items {
+		if err := r.client.Delete(ctx, &memberships.Items[i]); client.IgnoreNotFound(err) != nil {
+			return ctrl.Result{}, fmt.Errorf("deleting membership %s: %w", memberships.Items[i].Name, err)
+		}
 	}
 
-	// Build the desired entries this controller owns for the user's
-	// personal Org: one org-scope row plus one row per default Workspace.
-	desired := []tenancyv1alpha1.MembershipIndexEntry{
-		{
-			OrgUUID:        org.Name,
-			OrgDisplayName: org.Spec.DisplayName,
-			OrgCreatedAt:   org.CreationTimestamp,
-			OrgFirstAdmin:  user.Name,
-			Role:           tenancyv1alpha1.MembershipRoleAdmin,
-			Personal:       org.Spec.Personal,
-		},
-	}
-	if defaultWorkspaceUUID != "" {
-		desired = append(desired, tenancyv1alpha1.MembershipIndexEntry{
-			OrgUUID:              org.Name,
-			OrgDisplayName:       org.Spec.DisplayName,
-			OrgCreatedAt:         org.CreationTimestamp,
-			OrgFirstAdmin:        user.Name,
-			WorkspaceUUID:        defaultWorkspaceUUID,
-			WorkspaceDisplayName: defaultWorkspaceDisplayName,
-			Role:                 tenancyv1alpha1.MembershipRoleAdmin,
-			Personal:             org.Spec.Personal,
-		})
-	}
-
-	// Upsert each desired entry; entries for other Orgs/workspaces (added
-	// by manual membership management in a follow-up PR) are untouched.
-	mutated := false
-	for _, want := range desired {
-		idx := indexOfEntry(index.Spec.Entries, want.OrgUUID, want.WorkspaceUUID)
+	if name := user.Status.PersonalOrg; name != "" {
+		var org tenancyv1alpha1.Organization
+		err := r.reader().Get(ctx, types.NamespacedName{Name: name}, &org)
 		switch {
-		case idx < 0:
-			index.Spec.Entries = append(index.Spec.Entries, want)
-			mutated = true
+		case apierrors.IsNotFound(err):
+		case err != nil:
+			return ctrl.Result{}, err
+		case org.Labels[tenancyv1alpha1.OrganizationPersonalOwnerLabel] != user.Name:
+			// Not this user's to remove.
 		default:
-			if !entriesEqual(index.Spec.Entries[idx], want) {
-				index.Spec.Entries[idx] = want
-				mutated = true
+			if org.DeletionTimestamp == nil {
+				if err := r.client.Delete(ctx, &org); client.IgnoreNotFound(err) != nil {
+					return ctrl.Result{}, fmt.Errorf("deleting the personal Organization: %w", err)
+				}
 			}
-		}
-	}
-	// If !mutated and index already exists, the spec is up to date and
-	// only status.entryCount may need a tickle below.
-
-	if index.ResourceVersion == "" {
-		if err := r.client.Create(ctx, &index); err != nil {
-			return fmt.Errorf("creating UserMembershipIndex %q: %w", user.Name, err)
-		}
-	} else if mutated {
-		if err := r.client.Update(ctx, &index); err != nil {
-			return fmt.Errorf("updating UserMembershipIndex %q: %w", user.Name, err)
+			// The Organization's own finalizer removes its workspace; its
+			// deletion is watched and brings this User back here.
+			return ctrl.Result{}, nil
 		}
 	}
 
-	// Update status.entryCount on a follow-up Get (the status subresource
-	// is separate from spec). Best-effort: failures here don't affect the
-	// caller because the spec write — which the portal reads from — has
-	// already succeeded.
-	if err := r.client.Get(ctx, types.NamespacedName{Name: user.Name}, &index); err != nil {
-		return nil
+	index := &tenancyv1alpha1.UserMembershipIndex{ObjectMeta: metav1.ObjectMeta{Name: user.Name}}
+	if err := r.client.Delete(ctx, index); client.IgnoreNotFound(err) != nil {
+		return ctrl.Result{}, fmt.Errorf("deleting the membership index: %w", err)
 	}
-	desiredCount := int32(len(index.Spec.Entries))
-	if index.Status.EntryCount == desiredCount {
-		return nil
+	controllerutil.RemoveFinalizer(user, tenancyv1alpha1.UserFinalizer)
+	if err := r.client.Update(ctx, user); err != nil {
+		return ctrl.Result{}, err
 	}
-	index.Status.EntryCount = desiredCount
-	_ = r.client.Status().Update(ctx, &index)
-	return nil
+	klog.FromContext(ctx).Info("Removed what the deleted user held", "user", user.Name)
+	return ctrl.Result{}, nil
 }
 
-// indexOfEntry returns the index of an existing MembershipIndexEntry
-// matching the given Org+Workspace pair, or -1 if none is present.
-func indexOfEntry(entries []tenancyv1alpha1.MembershipIndexEntry, orgUUID, workspaceUUID string) int {
-	for i, e := range entries {
-		if e.OrgUUID == orgUUID && e.WorkspaceUUID == workspaceUUID {
-			return i
+// reachedWorkspaces returns the live Workspaces a Membership gives access to:
+// its own for a workspace Membership, every Workspace of the Organization for
+// an organization one. A Workspace with no kcp cluster yet, or going away with
+// its Organization, has no binding to remove.
+func (r *Reconciler) reachedWorkspaces(ctx context.Context, m *tenancyv1alpha1.Membership) ([]tenancyv1alpha1.Workspace, error) {
+	org := m.Spec.Organization
+	if org == "" {
+		return nil, nil
+	}
+	var o tenancyv1alpha1.Organization
+	if err := r.reader().Get(ctx, types.NamespacedName{Name: org}, &o); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if o.DeletionTimestamp != nil {
+		return nil, nil
+	}
+	var candidates []tenancyv1alpha1.Workspace
+	if m.Spec.Workspace != "" {
+		var ws tenancyv1alpha1.Workspace
+		if err := r.reader().Get(ctx, types.NamespacedName{Name: m.Spec.Workspace}, &ws); err != nil {
+			if apierrors.IsNotFound(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		candidates = append(candidates, ws)
+	} else {
+		var list tenancyv1alpha1.WorkspaceList
+		if err := r.reader().List(ctx, &list, client.MatchingLabels{tenancyv1alpha1.MembershipOrganizationLabel: org}); err != nil {
+			return nil, err
+		}
+		candidates = list.Items
+	}
+	out := candidates[:0]
+	for _, ws := range candidates {
+		// One being deleted takes its bindings with it, and kcp may refuse
+		// a write into it rather than answer NotFound.
+		if ws.Spec.Organization == org && ws.Status.ClusterName != "" && ws.DeletionTimestamp == nil {
+			out = append(out, ws)
 		}
 	}
-	return -1
+	return out, nil
 }
 
-// defaultWorkspaceDisplayName is the displayName attached to the default
-// child Workspace's UserMembershipIndex entry. The portal renders this
-// as the row label until the user renames the workspace.
-const defaultWorkspaceDisplayName = "default"
-
-// entriesEqual compares the user-set fields of two MembershipIndexEntry
-// values for equality. CreationTimestamp comparison uses .Equal so the
-// metav1.Time wrapping doesn't trip the comparison up.
-func entriesEqual(a, b tenancyv1alpha1.MembershipIndexEntry) bool {
-	return a.OrgUUID == b.OrgUUID &&
-		a.OrgDisplayName == b.OrgDisplayName &&
-		a.OrgCreatedAt.Equal(&b.OrgCreatedAt) &&
-		a.OrgFirstAdmin == b.OrgFirstAdmin &&
-		a.WorkspaceUUID == b.WorkspaceUUID &&
-		a.WorkspaceDisplayName == b.WorkspaceDisplayName &&
-		a.Role == b.Role &&
-		a.Personal == b.Personal
-}
-
-// mapOrganizationToUser maps an Organization event back to the owning User
-// so the reconciler can keep status.personalOrg consistent.
+// mapOrganizationToUser maps a personal Organization's events to its User,
+// which mirrors its first workspace and waits for its deletion.
 func (r *Reconciler) mapOrganizationToUser(_ context.Context, obj client.Object) []reconcile.Request {
-	org, ok := obj.(*tenancyv1alpha1.Organization)
-	if !ok {
-		return nil
-	}
-	owner := org.Labels[labelPersonalOwner]
+	owner := obj.GetLabels()[tenancyv1alpha1.OrganizationPersonalOwnerLabel]
 	if owner == "" {
 		return nil
 	}
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: owner}}}
 }
 
-// labelPersonalOwner records which User CR a personal Organization belongs
-// to. Set on creation and used by the dedup check + the reverse map watch.
-// Not user-facing; the canonical truth is Organization.spec.personal and
-// User.status.personalOrg.
-const labelPersonalOwner = "tenants.railgrid.ai/personal-owner"
+// mapMembershipToDeletingUser maps a Membership event to its User while that
+// User is being deleted, so a Membership written during the deletion is
+// removed too.
+func mapMembershipToDeletingUser(r *Reconciler) handler.MapFunc {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		m, ok := obj.(*tenancyv1alpha1.Membership)
+		if !ok || m.Spec.User == "" {
+			return nil
+		}
+		var user tenancyv1alpha1.User
+		if err := r.client.Get(ctx, types.NamespacedName{Name: m.Spec.User}, &user); err != nil || user.DeletionTimestamp == nil {
+			return nil
+		}
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: user.Name}}}
+	}
+}
 
 // personalOrgDisplayName produces the default displayName for a personal
 // Organization (per docs/organizations.md §Personal Org and decision O-12
@@ -845,10 +462,18 @@ func personalOrgDisplayName(user *tenancyv1alpha1.User) string {
 	return label + "'s personal"
 }
 
+// ownedBy reports whether obj carries an ownerReference to owner.
+func ownedBy(obj, owner metav1.Object) bool {
+	for _, ref := range obj.GetOwnerReferences() {
+		if ref.UID == owner.GetUID() {
+			return true
+		}
+	}
+	return false
+}
+
 // setCondition upserts a condition into the slice, preserving any unchanged
-// fields. Returns true if the slice was modified. Equivalent in spirit to
-// the meta.SetStatusCondition helper but local to avoid pulling in the
-// dependency for one call site.
+// fields. Returns true if the slice was modified.
 func setCondition(conds *[]metav1.Condition, c metav1.Condition, observedGeneration int64) bool {
 	c.LastTransitionTime = metav1.Now()
 	c.ObservedGeneration = observedGeneration

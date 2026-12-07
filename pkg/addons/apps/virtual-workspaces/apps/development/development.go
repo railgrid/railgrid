@@ -33,12 +33,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+	"k8s.io/apimachinery/pkg/types"
 	utilcache "k8s.io/apimachinery/pkg/util/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
-	"github.com/railgrid/railgrid/pkg/addons/apps/utils/projectledger"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
-	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
 
 // syncBinaryTTL is how long an agent's answer about base64 is remembered: a
@@ -55,23 +56,20 @@ type Options struct {
 	PreviewInsecureSkipTLSVerify bool
 	// PreviewProbe replaces the preview probe, for tests.
 	PreviewProbe func(ctx context.Context, url string) error
-	// Context bounds the syncs a change schedules: they stop when it ends.
-	// Nil is context.Background().
-	Context context.Context
 }
 
 // server is the development verbs' state: process memory only, each replica
 // its own.
 type server struct {
 	opts       Options
-	operations operations
-	revisions  revisions
+	operations *operations
 	edge       *edgeProbe
 	syncBinary *utilcache.LRUExpireCache
+	// syncWait bounds how long a preview check waits for a sync.
+	syncWait time.Duration
 
 	mu            sync.Mutex
 	binaryNotices map[string]bool
-	background
 }
 
 func newSyncBinaryCache() *utilcache.LRUExpireCache { return utilcache.NewLRUExpireCache(4096) }
@@ -93,13 +91,6 @@ func (s *server) table() verbs.Table {
 }
 
 func (s *server) syncDevelopment(w http.ResponseWriter, r *http.Request, call verbs.Call) {
-	if s.opts.SourceTree == nil {
-		verbs.WriteError(w, r, call, verbs.Errorf(http.StatusServiceUnavailable, "ServiceUnavailable", "the project working copy store is not configured"))
-		return
-	}
-	// The working copy's ledger is the Project's status, written as the
-	// add-on in the workspace the verb addresses.
-	r = r.WithContext(workspace.ContextWithLedger(r.Context(), projectledger.FromControllerClient(call.Workspace.Client)))
 	p, err := call.Project(r.Context())
 	if err != nil {
 		verbs.WriteError(w, r, call, err)
@@ -110,13 +101,27 @@ func (s *server) syncDevelopment(w http.ResponseWriter, r *http.Request, call ve
 		verbs.WriteError(w, r, call, err)
 		return
 	}
-	rt := sandbox{config: call.Workspace.Config}
-	result, err := s.sync(r.Context(), call.Workspace.Client, rt, scopeOf(call.Cluster, p), p, target)
-	if err != nil {
-		verbs.WriteError(w, r, call, syncError(err))
+	// The sync is the development reconciler's, which serializes it with
+	// every other operation on the sandbox and records what it did: the
+	// request is a token on the Project, answered in its status.
+	token := strings.ReplaceAll(uuid.NewString(), "-", "")
+	patch, _ := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]string{appsv1alpha1.ProjectSyncRequestAnnotation: token}}})
+	if err := call.Workspace.Client.Patch(r.Context(), p, client.RawPatch(types.MergePatchType, patch)); err != nil {
+		verbs.WriteError(w, r, call, err)
 		return
 	}
-	verbs.WriteResult(w, r, call, SyncResponse{Target: target, Result: result})
+	ctx, cancel := context.WithTimeout(r.Context(), syncTimeout)
+	defer cancel()
+	answered := func() bool { return p.Status.Development != nil && p.Status.Development.ObservedSyncRequest == token }
+	if err := verbs.Await(ctx, call.Workspace, p, answered); err != nil {
+		verbs.WriteError(w, r, call, verbs.Errorf(http.StatusGatewayTimeout, "Timeout", "the development sync was asked for and has not finished; check development-status"))
+		return
+	}
+	if dev := p.Status.Development; dev.LastSyncError != "" {
+		verbs.WriteError(w, r, call, verbs.Errorf(http.StatusBadGateway, "BadGateway", "%s", dev.LastSyncError))
+		return
+	}
+	verbs.WriteResult(w, r, call, SyncResponse{Target: target, Development: p.Status.Development})
 }
 
 // restart restarts every development component, or the one ?component=
@@ -305,40 +310,32 @@ func (s *server) resetPreview(w http.ResponseWriter, r *http.Request, call verbs
 	verbs.WriteResult(w, r, call, previewAccess(r.Context(), call.Workspace.Client, updated))
 }
 
-// revisions maps the working copy's source revision onto the one each
-// component's agent expects. The offset only grows, so the mapping stays
-// monotonic.
-type revisions struct {
-	mu      sync.Mutex
-	offsets map[string]uint64
-}
-
-func revisionKey(cluster string, target ref) string {
+// componentKey is one component of one Instance in one workspace: what the
+// caches of an agent's answers are keyed by.
+func componentKey(cluster string, target ref) string {
 	return strings.Join([]string{cluster, target.Name, target.Component}, "/")
 }
 
-func (v *revisions) mapped(cluster string, target ref, workspaceRevision uint64) uint64 {
+// revisions maps the working copy's source revision onto the one each
+// component's agent expects, by component: the offsets a sync starts from
+// (status.development) and raises. An offset only grows, so the mapping
+// stays monotonic.
+type revisions map[string]uint64
+
+func (v revisions) mapped(component string, workspaceRevision uint64) uint64 {
 	if workspaceRevision == 0 {
 		return 0
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return workspaceRevision + v.offsets[revisionKey(cluster, target)]
+	return workspaceRevision + v[component]
 }
 
 // adopt records that workspaceRevision maps to agentRevision, raising the
 // offset and never lowering it.
-func (v *revisions) adopt(cluster string, target ref, workspaceRevision, agentRevision uint64) {
+func (v revisions) adopt(component string, workspaceRevision, agentRevision uint64) {
 	if agentRevision <= workspaceRevision {
 		return
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if v.offsets == nil {
-		v.offsets = map[string]uint64{}
-	}
-	key := revisionKey(cluster, target)
-	if offset := agentRevision - workspaceRevision; offset > v.offsets[key] {
-		v.offsets[key] = offset
+	if offset := agentRevision - workspaceRevision; offset > v[component] {
+		v[component] = offset
 	}
 }

@@ -224,7 +224,7 @@ type TemplateSpec struct {
 	// +kubebuilder:validation:XPreserveUnknownFields
 	View *runtime.RawExtension `json:"view,omitempty"`
 
-	// DataPlane optionally declares the live data-plane verbs this template's
+	// Verbs optionally declares the live data-plane verbs this template's
 	// instances expose — log streaming, a service proxy, sync/restart control —
 	// and how each resolves to a runtime Service/Secret/port from the instance's
 	// status. The infrastructure provider serves these as subresources on the
@@ -234,7 +234,7 @@ type TemplateSpec struct {
 	//
 	// See docs/app-studio-runtime-decoupling.md for the end-to-end design.
 	// +optional
-	DataPlane *TemplateDataPlane `json:"dataPlane,omitempty"`
+	Verbs *TemplateVerbs `json:"verbs,omitempty"`
 
 	// Development optionally declares how instances of this template run in
 	// development mode: which graph components can be hot-swapped to
@@ -356,10 +356,12 @@ type TemplateDevelopment struct {
 	// IdleTimeoutSeconds is the maximum period without an authorized data-plane
 	// request before a development instance is deleted. Zero disables the
 	// limit. Activity is recorded on the runtime CR by the provider's runtime
-	// credential, never by the workload pod or caller.
+	// credential, never by the workload pod or caller. A limit shorter than
+	// MinIdleTimeoutSeconds would expire an instance between two recordings.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=604800
+	// +kubebuilder:validation:XValidation:rule="self == 0 || self >= 300",message="idleTimeoutSeconds is 0 or at least 300"
 	IdleTimeoutSeconds int64 `json:"idleTimeoutSeconds,omitempty"`
 
 	// Build optionally declares the repository-owned GitHub Actions workflow
@@ -528,7 +530,7 @@ type TemplateExposure string
 
 const (
 	// ExposureInternal means instances are reachable only from inside the
-	// platform — in practice, through the template's dataPlane verbs, which
+	// platform — in practice, through the template's verbs, which
 	// authorize per caller. There is no hostname and no status.url; anything
 	// looking for one is looking for something that does not exist.
 	ExposureInternal TemplateExposure = "internal"
@@ -562,13 +564,13 @@ func (s TemplateSpec) Publishable() bool {
 	return s.ExposureClass() != ExposureInternal
 }
 
-// TemplateDataPlane is the declarative contract for an instance's live data
+// TemplateVerbs is the declarative contract for an instance's live data
 // plane. The provider resolves every Service and Secret reference from the
 // instance status and confines them to the instance's backend-owned runtime
 // namespace (RuntimeNamespacePath), so a forged or mutated instance status
 // cannot redirect a proxy to an arbitrary Service or Secret elsewhere in the
 // runtime cluster.
-type TemplateDataPlane struct {
+type TemplateVerbs struct {
 	// RuntimeNamespacePath is the status dot-path to the namespace the backend
 	// owns for this instance (e.g. "status.runtimeNamespace"). Every Service and
 	// Secret a data-plane verb resolves to MUST live in this namespace; the
@@ -590,9 +592,9 @@ type TemplateDataPlane struct {
 	// Endpoints maps an instance-level verb name — the subresource the
 	// provider serves, e.g. "log", "proxy", "sync", "restart", "status" — to
 	// how it resolves. At least one of Endpoints and Components must be
-	// non-empty when DataPlane is set.
+	// non-empty when Verbs is set.
 	// +optional
-	Endpoints map[string]TemplateDataPlaneEndpoint `json:"endpoints,omitempty"`
+	Endpoints map[string]TemplateVerbsEndpoint `json:"endpoints,omitempty"`
 
 	// Components maps a component name to that component's own verb set,
 	// served as …/<resource>/<name>/<verb>?component=<component>. Used by
@@ -601,33 +603,33 @@ type TemplateDataPlane struct {
 	// spec.development components where both are declared. Every endpoint
 	// resolves and is namespace-confined exactly like an instance-level one.
 	// +optional
-	Components map[string]TemplateDataPlaneComponent `json:"components,omitempty"`
+	Components map[string]TemplateVerbsComponent `json:"components,omitempty"`
 }
 
-// TemplateDataPlaneComponent is one component's verb set. Endpoint
+// TemplateVerbsComponent is one component's verb set. Endpoint
 // resolution is identical to instance-level endpoints — servicePath is an
 // absolute status dot-path (per-component Services land under
 // status.components.<name>.* by backend convention, but any status path
 // inside the runtime namespace is valid).
-type TemplateDataPlaneComponent struct {
+type TemplateVerbsComponent struct {
 	// Endpoints maps a verb name to how it resolves for this component.
 	// +required
 	// +kubebuilder:validation:MinProperties=1
-	Endpoints map[string]TemplateDataPlaneEndpoint `json:"endpoints"`
+	Endpoints map[string]TemplateVerbsEndpoint `json:"endpoints"`
 
 	// Exec declares the bounded, non-interactive command capability for this
 	// component. Exec is deliberately separate from Endpoints: endpoint
 	// Upgrade is an HTTP proxy feature and must never implicitly grant command
 	// execution or Kubernetes SPDY exec access.
 	// +optional
-	Exec *TemplateDataPlaneExec `json:"exec,omitempty"`
+	Exec *TemplateVerbsExec `json:"exec,omitempty"`
 }
 
-// TemplateDataPlaneExec describes the server-enforced ceilings for a
+// TemplateVerbsExec describes the server-enforced ceilings for a
 // component command execution request. The provider still applies its own
 // hard upper bounds when it serves the contract; these values only reduce
 // those bounds for a particular platform-owned Template.
-type TemplateDataPlaneExec struct {
+type TemplateVerbsExec struct {
 	// MaxTimeoutSeconds is the maximum wall-clock duration for one command.
 	// Zero uses the provider default. Values above the provider maximum are
 	// rejected when the Template contract is resolved.
@@ -644,10 +646,10 @@ type TemplateDataPlaneExec struct {
 	MaxOutputBytes int32 `json:"maxOutputBytes,omitempty"`
 }
 
-// TemplateDataPlaneEndpoint describes one data-plane verb: either a value served
+// TemplateVerbsEndpoint describes one data-plane verb: either a value served
 // straight from the instance status (FromStatus), or a reverse proxy to a
 // Service in the instance's runtime namespace.
-type TemplateDataPlaneEndpoint struct {
+type TemplateVerbsEndpoint struct {
 	// FromStatus serves this verb from the instance CR status with no runtime
 	// hop (e.g. a "status" verb that just returns status). When true, the proxy
 	// fields below are ignored.

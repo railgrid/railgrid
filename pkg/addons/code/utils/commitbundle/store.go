@@ -188,6 +188,11 @@ type Store interface {
 	// Put remains content-addressed for callers that intentionally share a
 	// bundle, such as commit storage relocation.
 	PutIsolated(ctx context.Context, scope string, files []File) (BundleRef, error)
+	// PutNamed stores a bundle under the given name, replacing a bundle of
+	// that name. A writer that records the name before it writes (a request
+	// that derives it from its own UID) can therefore always find, and
+	// delete, what it stored, even if it crashed before recording more.
+	PutNamed(ctx context.Context, scope, name string, files []File) (BundleRef, error)
 	Get(ctx context.Context, scope, name, digest string) (*Bundle, error)
 	Delete(ctx context.Context, scope, name, digest string) error
 }
@@ -276,17 +281,25 @@ func (s *FileStore) String() string {
 
 // Put validates, canonicalizes, and writes an immutable bundle.
 func (s *FileStore) Put(ctx context.Context, scope string, files []File) (BundleRef, error) {
-	return s.put(ctx, scope, files, false)
+	return s.put(ctx, scope, files, false, "")
 }
 
 // PutIsolated stores a bundle under a unique name while keeping the digest
 // content-derived. Deleting one isolated bundle therefore cannot remove an
 // identical payload staged by another request.
 func (s *FileStore) PutIsolated(ctx context.Context, scope string, files []File) (BundleRef, error) {
-	return s.put(ctx, scope, files, true)
+	return s.put(ctx, scope, files, true, "")
 }
 
-func (s *FileStore) put(ctx context.Context, scope string, files []File, isolated bool) (BundleRef, error) {
+// PutNamed stores a bundle under name, replacing one of that name.
+func (s *FileStore) PutNamed(ctx context.Context, scope, name string, files []File) (BundleRef, error) {
+	if err := validateBundleName(name); err != nil {
+		return BundleRef{}, err
+	}
+	return s.put(ctx, scope, files, true, name)
+}
+
+func (s *FileStore) put(ctx context.Context, scope string, files []File, isolated bool, named string) (BundleRef, error) {
 	if s == nil {
 		return BundleRef{}, errors.New("bundle store is nil")
 	}
@@ -301,7 +314,10 @@ func (s *FileStore) put(ctx context.Context, scope string, files []File, isolate
 	}
 	bundle.Scope = scope
 	ref.Scope = scope
-	if isolated {
+	switch {
+	case named != "":
+		bundle.Name, ref.Name = named, named
+	case isolated:
 		name, err := newIsolatedBundleName()
 		if err != nil {
 			return BundleRef{}, err
@@ -363,7 +379,7 @@ func (s *FileStore) put(ctx context.Context, scope string, files []File, isolate
 	if err := tmp.Close(); err != nil {
 		return BundleRef{}, fmt.Errorf("close bundle: %w", err)
 	}
-	if isolated {
+	if isolated && named == "" {
 		// Linking the completed temporary file publishes it atomically without
 		// replacing a different bundle if a random handle ever collides.
 		if err := os.Link(tmpName, path); err != nil {

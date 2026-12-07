@@ -69,7 +69,7 @@ func TestRelayRoundTrip(t *testing.T) {
 	// The relay only serves LOCALLY held tunnels; inject a live one by
 	// storing a real revdial dialer is heavy, so go through the map with a
 	// fake — the relay handler only needs Dial.
-	const key = "kubernetesclusters/cl-1/edge-1"
+	const key = "kubernetesclusters/cl-1/edge-1/uid-1"
 	owner.StoreDialer(key, pipeAgent{})
 
 	addr := relayServer(t, owner)
@@ -99,12 +99,12 @@ func TestRelayRoundTrip(t *testing.T) {
 
 func TestRelayRefusesBadTokenAndUnknownKey(t *testing.T) {
 	owner := newRelayTestServer(t, "shared-token")
-	owner.StoreDialer("kubernetesclusters/cl-1/edge-1", pipeAgent{})
+	owner.StoreDialer("kubernetesclusters/cl-1/edge-1/uid-1", pipeAgent{})
 	addr := relayServer(t, owner)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	bad := &remoteDialer{addr: addr, key: "kubernetesclusters/cl-1/edge-1", token: "wrong"}
+	bad := &remoteDialer{addr: addr, key: "kubernetesclusters/cl-1/edge-1/uid-1", token: "wrong"}
 	if _, err := bad.Dial(ctx); err == nil {
 		t.Fatal("relay accepted a wrong bearer token")
 	}
@@ -174,7 +174,7 @@ func TestScopedAgentPickupWireThroughPeer(t *testing.T) {
 	peerRegistry := testRegistry("peer-replica", "unused-peer-address", cs, time.Now)
 	owner.SetRegistry(ownerRegistry, "provider-peer-token")
 	peer.SetRegistry(peerRegistry, "provider-peer-token")
-	ownerRegistry.RenewOwned(ctx, nil)
+	ownerRegistry.RenewOwned(ctx, nil, nil)
 	peerLocal := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("pickup incorrectly dispatched to non-owning replica")
 		w.WriteHeader(http.StatusTeapot)

@@ -37,6 +37,7 @@ import (
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/codecommit"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/seed"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
@@ -110,29 +111,14 @@ func (s *Server) hydrate(ctx context.Context, call verbs.Call, p *appsv1alpha1.P
 	if err != nil {
 		return hydrateResponse{}, err
 	}
-	resp := hydrateResponse{RepositoryRef: repositoryRef, Ref: out.Ref, CommitSHA: out.CommitSHA, Skipped: out.Skipped}
-	tree := make([]workspace.File, 0, len(out.Files))
-	for _, f := range out.Files {
-		data, err := codecommit.DecodeContent(f.Content, f.Encoding)
-		if err != nil {
-			resp.Skipped = append(resp.Skipped, fmt.Sprintf("%s (checkout: %v)", f.Path, err))
-			continue
-		}
-		tree = append(tree, workspace.File{Path: f.Path, Content: string(data)})
-	}
-	result, err := files.ReplaceTree(ctx, scope, workspace.ReplaceTreeOptions{
-		Files:                  tree,
-		ExpectedSourceRevision: &expected,
-		PreserveOmitted:        true,
-		Committed:              true,
-	})
+	imported, err := seed.Import(ctx, files, scope, expected, out)
 	if err != nil {
-		return hydrateResponse{}, fmt.Errorf("rebuild workspace tree: %w", err)
+		return hydrateResponse{}, err
 	}
-	resp.Written = result.Written
-	resp.SourceRevision = result.SourceRevision
-	s.sourceChanged(ctx, call, p)
-	return resp, nil
+	return hydrateResponse{
+		RepositoryRef: repositoryRef, Ref: imported.Ref, CommitSHA: imported.CommitSHA, Skipped: imported.Skipped,
+		Written: imported.Written, SourceRevision: imported.SourceRevision,
+	}, nil
 }
 
 // hydrateWorkspace is POST projects/{project}/hydrate-workspace.
@@ -270,7 +256,6 @@ func (s *Server) restoreWorkspace(w http.ResponseWriter, r *http.Request, call v
 		verbs.WriteError(w, r, call, fmt.Errorf("replace project files: %w", err))
 		return
 	}
-	s.sourceChanged(ctx, call, p)
 	verbs.WriteResult(w, r, call, restoreResponse{
 		CommitSHA: req.CommitSHA, Written: result.Written, Deleted: result.Deleted,
 		SourceRevision: result.SourceRevision, Skipped: out.Skipped,

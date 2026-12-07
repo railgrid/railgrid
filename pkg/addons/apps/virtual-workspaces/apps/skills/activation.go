@@ -27,8 +27,6 @@ import (
 	"io/fs"
 	"strings"
 
-	"k8s.io/klog/v2"
-
 	aiskills "github.com/railgrid/railgrid/pkg/addons/ai/skills"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
@@ -145,12 +143,8 @@ func setActivation(ctx context.Context, files *workspace.FileStore, scope worksp
 	if version != "" {
 		change.Operation, change.ExpectedVersion = workspace.ManagedFileReplace, version
 	}
-	if _, err := files.ApplyManagedTransaction(ctx, scope, []workspace.ManagedFileChange{change}); err != nil {
-		return err
-	}
-	// The file is source: the Project reconciler commits it.
-	if _, err := files.AddUncommittedPaths(ctx, scope, []string{MetadataPath}); err != nil {
-		klog.FromContext(ctx).Info("Project skill activations not recorded as uncommitted", "project", scope.ProjectName, "err", err.Error())
-	}
-	return nil
+	// The file is source: the transaction marks it uncommitted, and the
+	// Project reconciler commits it.
+	_, err = files.ApplyManagedTransaction(ctx, scope, []workspace.ManagedFileChange{change})
+	return err
 }

@@ -24,11 +24,6 @@ const (
 	// OrganizationCreatorLabel records the creating User on both personal and
 	// non-personal organizations. It also supports organization quota counting.
 	OrganizationCreatorLabel = "tenants.railgrid.ai/created-by"
-	// OrganizationBootstrapAnnotation opts newly created organizations into the
-	// common bootstrap lifecycle without backfilling legacy shared organizations.
-	OrganizationBootstrapAnnotation = "tenants.railgrid.ai/bootstrap"
-	OrganizationBootstrapVersion    = "v1"
-
 	// WorkspaceCreationMembers lets any Org member create child Workspaces.
 	WorkspaceCreationMembers = "members"
 	// WorkspaceCreationAdmin restricts child Workspace creation to Org admins.
@@ -97,12 +92,19 @@ const (
 	InviteAnnotation = "tenants.railgrid.ai/invite"
 
 	// WorkspacesChangedAnnotation records when the hub last created or
-	// deleted a workspace of the Organization. Whichever replica served the
-	// request writes it; what follows an Organization's workspaces (metering,
-	// which counts them) watches Organizations and so learns of the change
-	// at once, on the replica that leads. The value is the time of the
-	// change, so that every change is an update.
+	// deleted a workspace of the Organization. The workspace controller
+	// writes it; what follows an Organization's workspaces (metering, which
+	// counts them) watches Organizations and so learns of the change at once.
+	// The value is the time of the change, so that every change is an update.
 	WorkspacesChangedAnnotation = "tenants.railgrid.ai/workspaces-changed-at"
+
+	// OrganizationFinalizer holds an Organization until its kcp workspace,
+	// and everything in it, is gone. It is added before that workspace is
+	// created.
+	OrganizationFinalizer = "tenants.railgrid.ai/organization"
+	// OrganizationPersonalOwnerLabel names the User a personal Organization
+	// belongs to.
+	OrganizationPersonalOwnerLabel = "tenants.railgrid.ai/personal-owner"
 )
 
 // +genclient

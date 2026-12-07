@@ -32,6 +32,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/railgrid/railgrid/pkg/addons/agents/internal/redact"
 )
 
 // Message is one outbound notification.
@@ -154,12 +156,12 @@ func sendDiscord(ctx context.Context, m Message) error {
 		}
 	}
 	if err != nil {
-		return err
+		return redact.Transport(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return err
+		return redact.Transport(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode/100 != 2 {
@@ -176,12 +178,12 @@ func sendTelegram(ctx context.Context, m Message) error {
 	body, _ := json.Marshal(map[string]any{"chat_id": m.Target, "text": m.Text})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, api, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return redact.Transport(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return err
+		return redact.Transport(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode/100 != 2 {
@@ -195,11 +197,14 @@ func sendSlack(ctx context.Context, m Message) error {
 	// with a bot token + channel id.
 	if strings.HasPrefix(m.Target, "https://hooks.slack.com/") {
 		body, _ := json.Marshal(map[string]string{"text": m.Text})
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, m.Target, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.Target, bytes.NewReader(body))
+		if err != nil {
+			return redact.Transport(err)
+		}
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := httpClient.Do(req)
 		if err != nil {
-			return err
+			return redact.Transport(err)
 		}
 		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode/100 != 2 {
@@ -216,7 +221,7 @@ func sendSlack(ctx context.Context, m Message) error {
 	req.Header.Set("Authorization", "Bearer "+m.Token)
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return err
+		return redact.Transport(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var out struct {

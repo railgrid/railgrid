@@ -147,8 +147,10 @@ spec:
               deletionPolicy:
                 default: Retain
                 description: |-
-                  DeletionPolicy says what happens to the add-on's kcp workspace when
-                  the PlatformAddon is deleted. Retain, the only policy, leaves it.
+                  DeletionPolicy says what happens to the add-on's kcp workspace, its
+                  database and its volume claim when the PlatformAddon is deleted.
+                  Retain, the only policy, leaves them, and unpublishes the add-on and
+                  revokes its server's credential before the PlatformAddon goes.
                 enum:
                 - Retain
                 type: string

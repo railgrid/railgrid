@@ -64,7 +64,7 @@ func TestEnsureWorkspaceAdmin_GrantsAreAdditive(t *testing.T) {
 	c := newCRBClient(t)
 	ctx := context.Background()
 	for _, id := range []string{"railgrid:alice@example.com", "railgrid:bob@example.com", "railgrid:alice@example.com"} {
-		if err := ensureWorkspaceAdmin(ctx, c, tenantAdminRules(), id); err != nil {
+		if err := ensureWorkspaceAdmin(ctx, c, id); err != nil {
 			t.Fatalf("ensure %s: %v", id, err)
 		}
 	}
@@ -90,7 +90,7 @@ func TestRevokeWorkspaceAdmin_OnlyTouchesThatUser(t *testing.T) {
 	c := newCRBClient(t)
 	ctx := context.Background()
 	for _, id := range []string{"railgrid:alice@example.com", "railgrid:bob@example.com"} {
-		if err := ensureWorkspaceAdmin(ctx, c, tenantAdminRules(), id); err != nil {
+		if err := ensureWorkspaceAdmin(ctx, c, id); err != nil {
 			t.Fatalf("ensure %s: %v", id, err)
 		}
 	}
@@ -106,5 +106,52 @@ func TestRevokeWorkspaceAdmin_OnlyTouchesThatUser(t *testing.T) {
 	// Idempotent on NotFound.
 	if err := revokeWorkspaceAdmin(ctx, c, "railgrid:bob@example.com"); err != nil {
 		t.Errorf("second revoke: %v", err)
+	}
+}
+
+// The membership projection's write: the bindings become exactly the
+// identities given, and a binding the hub did not make is left alone.
+func TestSyncWorkspaceAdmins_BindsExactlyTheGivenIdentities(t *testing.T) {
+	c := newCRBClient(t)
+	ctx := context.Background()
+	alice, bob, carol := "railgrid:alice@example.com", "railgrid:bob@example.com", "railgrid:carol@example.com"
+	if err := syncWorkspaceAdmins(ctx, c, []string{alice, bob}); err != nil {
+		t.Fatalf("first sync: %v", err)
+	}
+	foreign := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "rbac.authorization.k8s.io/v1",
+		"kind":       "ClusterRoleBinding",
+		"metadata":   map[string]interface{}{"name": "tenant-own"},
+	}}
+	if _, err := c.Resource(clusterRoleBindingGVR).Create(ctx, foreign, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := syncWorkspaceAdmins(ctx, c, []string{bob, carol, ""}); err != nil {
+		t.Fatalf("second sync: %v", err)
+	}
+	if !crbMissing(t, c, userAdminCRBName(alice)) {
+		t.Error("alice keeps a binding no identity justifies")
+	}
+	for _, id := range []string{bob, carol} {
+		if got := crbSubjects(t, c, userAdminCRBName(id)); len(got) != 1 || got[0] != id {
+			t.Errorf("binding for %s: subjects %v", id, got)
+		}
+	}
+	if crbMissing(t, c, "tenant-own") {
+		t.Error("a binding the hub did not make was removed")
+	}
+
+	if err := syncWorkspaceAdmins(ctx, c, nil); err != nil {
+		t.Fatalf("emptying sync: %v", err)
+	}
+	for _, id := range []string{bob, carol} {
+		if !crbMissing(t, c, userAdminCRBName(id)) {
+			t.Errorf("%s still bound with no identity given", id)
+		}
+	}
+	// The role is the per-workspace reconciler's: bindings only here.
+	if _, err := c.Resource(clusterRoleGVR).Get(ctx, TenantAdminRoleName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("the binding sync wrote the tenant-admin role: %v", err)
 	}
 }

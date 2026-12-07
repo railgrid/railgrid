@@ -650,7 +650,7 @@ func (s *FileStore) MoveFile(ctx context.Context, scope Scope, opts MoveOptions)
 		}
 		return MutationResult{}, errors.Join(fmt.Errorf("move %q to %q: %w", source, destination, err), s.failSourceMutation(ctx, scope, mutation, treeRestored))
 	}
-	if err := s.completeSourceMutation(ctx, scope, mutation, source); err != nil {
+	if err := s.completeSourceMutationMarking(ctx, scope, mutation, []string{destination}, []string{source}); err != nil {
 		if errors.Is(err, ErrLedgerCapacity) {
 			rollbackErr := linkAndRemoveSource(destinationTarget, sourceTarget)
 			return MutationResult{}, errors.Join(err, rollbackErr, s.failSourceMutation(ctx, scope, mutation, rollbackErr == nil))
@@ -708,7 +708,8 @@ func (s *FileStore) writeMutationLocked(ctx context.Context, scope Scope, clean 
 	if err := s.writeMutationFile(ctx, scope, clean, content, 0, createOnly); err != nil {
 		return errors.Join(err, s.failSourceMutation(ctx, scope, mutation, true))
 	}
-	if err := s.completeSourceMutation(ctx, scope, mutation); err != nil {
+	// The path is marked uncommitted with the revision, in one ledger write.
+	if err := s.completeSourceMutationMarking(ctx, scope, mutation, []string{clean}, nil); err != nil {
 		return errors.Join(err, s.failSourceMutation(ctx, scope, mutation, false))
 	}
 	return nil

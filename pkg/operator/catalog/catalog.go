@@ -272,6 +272,13 @@ func (e Entry) TLSKeyEnv() string {
 	return "RAILGRID_" + e.envPrefix() + "_TLS_KEY_FILE"
 }
 
+// KCPClientCAEnv names the CA of the client certificate kcp presents when it
+// forwards a request to the serving port (the hub's
+// --kcp-addon-client-cert-file).
+func (e Entry) KCPClientCAEnv() string {
+	return "RAILGRID_" + e.envPrefix() + "_KCP_CLIENT_CA_FILE"
+}
+
 // Setting is the entry's setting of that name.
 func (e Entry) Setting(name string) (Setting, bool) {
 	for _, s := range e.Settings {

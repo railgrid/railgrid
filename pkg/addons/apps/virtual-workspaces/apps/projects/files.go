@@ -33,8 +33,6 @@ import (
 	"strconv"
 	"strings"
 
-	"k8s.io/klog/v2"
-
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/codecommit"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
@@ -284,9 +282,7 @@ func (s *Server) writeFile(w http.ResponseWriter, r *http.Request, call verbs.Ca
 		verbs.WriteError(w, r, call, writeError(err, true))
 		return
 	}
-	if result.Changed {
-		s.recordWrites(ctx, call, p, []string{result.Path})
-	}
+	// The write marked the path uncommitted with its revision.
 	verbs.WriteResult(w, r, call, fileWriteView{Path: result.Path, Size: result.Size, Version: result.Version, Binary: result.Binary, Created: result.Created})
 }
 
@@ -317,8 +313,8 @@ func (s *Server) deleteFile(w http.ResponseWriter, r *http.Request, call verbs.C
 		verbs.WriteError(w, r, call, writeError(err, true))
 		return
 	}
-	// The deletion recorded itself in the ledger.
-	s.sourceChanged(ctx, call, p)
+	// The deletion recorded itself in the ledger, which the development
+	// sync and the commit follow.
 	verbs.WriteResult(w, r, call, map[string]any{"path": filePath, "deleted": true})
 }
 
@@ -455,16 +451,10 @@ func (s *Server) uploadFiles(w http.ResponseWriter, r *http.Request, call verbs.
 		verbs.WriteError(w, r, call, writeError(err, false))
 		return
 	}
+	// The transaction marked what it changed uncommitted.
 	results := make([]fileWriteView, 0, len(mutations))
-	changed := make([]string, 0, len(mutations))
 	for _, result := range mutations {
-		if result.Changed {
-			changed = append(changed, result.Path)
-		}
 		results = append(results, fileWriteView{Path: result.Path, Size: result.Size, Version: result.Version, Binary: result.Binary})
-	}
-	if len(changed) > 0 {
-		s.recordWrites(ctx, call, p, changed)
 	}
 	verbs.WriteResult(w, r, call, map[string]any{"files": results})
 }
@@ -497,17 +487,6 @@ func (s *Server) fileWriteCall(w http.ResponseWriter, r *http.Request, call verb
 		return nil, nil, nil, false
 	}
 	return p, files, ctx, true
-}
-
-// recordWrites marks written paths uncommitted, which the Project
-// reconciler commits, and tells the sandbox.
-func (s *Server) recordWrites(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, paths []string) {
-	if _, err := s.opts.Files.AddUncommittedPaths(ctx, scopeOf(call, p), paths); err != nil {
-		// The bytes are written; the next commit repairs the dirty set from
-		// its own ledger, and the sandbox still syncs.
-		klog.FromContext(ctx).Info("Written paths not recorded as uncommitted", "project", p.Name, "err", err.Error())
-	}
-	s.sourceChanged(ctx, call, p)
 }
 
 // pathParam is the path query parameter, as a working-copy path.

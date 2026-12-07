@@ -256,12 +256,12 @@ spec:
   resources:
   - group: apps.ai.railgrid.ai
     name: projects
-    schema: v261205-7f985ee35a1.projects.apps.ai.railgrid.ai
+    schema: v261206-fa6ee3204a.projects.apps.ai.railgrid.ai
     storage:
       crd: {}
   - group: apps.ai.railgrid.ai
     name: sessions
-    schema: v261205-7f985ee35.sessions.apps.ai.railgrid.ai
+    schema: v261206-fa6ee3204a.sessions.apps.ai.railgrid.ai
     storage:
       crd: {}
   - group: apps.ai.railgrid.ai
@@ -644,7 +644,7 @@ spec:
   # Session kind's schema.
   - group: apps.ai.railgrid.ai
     name: projects/sessions
-    schema: v261205-7f985ee35.sessions.apps.ai.railgrid.ai
+    schema: v261206-fa6ee3204a.sessions.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:

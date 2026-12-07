@@ -114,14 +114,14 @@ func (a *Assistant) prepare(ctx context.Context, tc assistantengine.TurnContext)
 		for _, name := range []string{toolLS, toolGlob, toolGrep} {
 			claimed[name] = true
 		}
-		call := verbs.Call{Request: virtualworkspace.Request{Cluster: scope.Cluster, Resource: verbs.ProjectsResource, Name: p.Name}, Workspace: ws}
+		// A change lands in the Project's ledger, which the development
+		// reconciler syncs from.
 		ft := &fileTools{
 			files: a.opts.Files, scope: files,
 			ctx: func(ctx context.Context) context.Context {
 				ctx = workspace.ContextWithLedger(ctx, projectledger.FromControllerClient(ws.Client))
 				return workspace.ContextWithMutationOrigin(ctx, tc.Session.ID, tc.Turn.ID)
 			},
-			changed: func(ctx context.Context) { a.sourceChanged(ctx, call, p) },
 		}
 		add(tools.Static(ft.tools(mode.ReadOnly())...))
 		rb := &readBeforeWrite{store: a.opts.Store, cluster: scope.Cluster, session: tc.Session.ID, turn: tc.Turn.ID, files: a.opts.Files, scope: files}
@@ -193,13 +193,6 @@ func (a *Assistant) prepare(ctx context.Context, tc assistantengine.TurnContext)
 		}
 	}
 	return plan, nil
-}
-
-// sourceChanged tells the development sandbox about a turn's change.
-func (a *Assistant) sourceChanged(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) {
-	if sb := a.devSandbox(); sb != nil {
-		sb.ScheduleSync(ctx, call, p)
-	}
 }
 
 // unique opens src and leaves out every tool whose name an earlier source of

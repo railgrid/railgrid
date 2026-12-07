@@ -14,6 +14,9 @@ You may obtain a copy of the License at
 // the tenant workspace (status.secretRef, owned by the DeployKey CR) — the
 // cross-provider seam another provider mounts to clone/push. A BYO public key
 // (spec.publicKey set) is registered as-is with no Secret.
+//
+// The key is owned by its Repository (an ownerReference stamped on first
+// reconcile), and its finalizer removes it from the host before it goes.
 package deploykey
 
 import (
@@ -30,6 +33,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
@@ -57,10 +61,29 @@ type Reconciler struct {
 // SetupWithManager wires the reconciler into the multicluster manager.
 func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	r.Manager = mgr
+	dependents := shared.Enqueue(shared.RepositoryDependents(&codev1alpha1.DeployKeyList{}, deployKeyRefs))
 	return mcbuilder.ControllerManagedBy(mgr).
 		Named("code-deploykey").
 		For(&codev1alpha1.DeployKey{}).
+		// The generated private-key Secret: a deleted or damaged one is
+		// repaired at once, not at the next unrelated event.
+		Owns(&corev1.Secret{}).
+		// What the key depends on: a Repository or Connection that becomes
+		// ready, or a credential that arrives, retries a waiting key.
+		Watches(&codev1alpha1.Repository{}, dependents, shared.DependencyPredicates).
+		Watches(&codev1alpha1.Connection{}, dependents, shared.DependencyPredicates).
+		Watches(&corev1.Secret{}, dependents, mcbuilder.WithPredicates(predicate.ResourceVersionChangedPredicate{})).
 		Complete(r)
+}
+
+func deployKeyRefs(list client.ObjectList) map[string]string {
+	out := map[string]string{}
+	for _, key := range list.(*codev1alpha1.DeployKeyList).Items {
+		if shared.Waiting(!key.DeletionTimestamp.IsZero(), key.Status.Conditions) {
+			out[key.Name] = key.Spec.RepositoryRef
+		}
+	}
+	return out
 }
 
 // Reconcile ensures one DeployKey.
@@ -80,30 +103,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		return ctrl.Result{}, err
 	}
 
-	b, conn, repo, cred, ready := r.resolve(ctx, c, &key)
-
-	// Deletion path.
 	if !key.DeletionTimestamp.IsZero() {
-		if controllerutil.ContainsFinalizer(&key, codev1alpha1.FinalizerDeployKey) {
-			if ready && key.Status.KeyID != "" {
-				if err := b.DeleteDeployKey(ctx, conn, cred, repo, key.Status.KeyID); err != nil {
-					if wait, msg, ok := shared.RateLimitWait(err, time.Now()); ok {
-						return r.waitForRateLimit(ctx, c, &key, msg, wait)
-					}
-					return r.fail(ctx, c, &key, "DeleteFailed", err.Error())
-				}
-			}
-			// Explicitly delete the generated private-key Secret (the
-			// ownerReference would GC it too, but be deterministic about it).
-			if err := r.deleteSecret(ctx, c, &key); err != nil {
-				return r.fail(ctx, c, &key, "SecretCleanupFailed", err.Error())
-			}
-			controllerutil.RemoveFinalizer(&key, codev1alpha1.FinalizerDeployKey)
-			if err := c.Update(ctx, &key); err != nil {
-				return ctrl.Result{}, err
-			}
-		}
-		return ctrl.Result{}, nil
+		return r.finalize(ctx, c, &key)
 	}
 
 	if controllerutil.AddFinalizer(&key, codev1alpha1.FinalizerDeployKey) {
@@ -113,13 +114,32 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		return ctrl.Result{Requeue: true}, nil
 	}
 
-	if !ready {
-		return r.fail(ctx, c, &key, "RepositoryNotReady", "referenced repository, connection, or credential is not available yet")
+	target, err := shared.ResolveTarget(ctx, c, r.Backends, key.Spec.RepositoryRef)
+	if err != nil {
+		// The watches on the Repository, the Connection and the credential
+		// bring the key back when a missing piece arrives; anything else is
+		// retried with backoff.
+		if shared.IsGone(err) {
+			return ctrl.Result{}, setNotReady(ctx, c, &key, "RepositoryNotReady", err.Error())
+		}
+		return r.fail(ctx, c, &key, "RepositoryNotReady", err.Error())
+	}
+	b, conn, repo, cred := target.Backend, target.Connection, target.Repository, target.Credential
+	// The key goes with its Repository.
+	if _, err := shared.EnsureRepositoryOwner(ctx, c, &key, repo); err != nil {
+		return ctrl.Result{}, err
 	}
 
-	// Resolve the public key to register: BYO, or generated (persisted in a Secret).
-	publicKey, secretRef, err := r.ensurePublicKey(ctx, c, &key)
+	reader, err := shared.ClusterAPIReader(ctx, r.Manager, req.ClusterName)
 	if err != nil {
+		return ctrl.Result{}, err
+	}
+	// Resolve the public key to register: BYO, or generated (persisted in a Secret).
+	publicKey, secretRef, err := r.ensurePublicKey(ctx, c, reader, &key, target)
+	if err != nil {
+		if wait, msg, ok := shared.RateLimitWait(err, time.Now()); ok {
+			return r.waitForRateLimit(ctx, c, &key, msg, wait)
+		}
 		return r.fail(ctx, c, &key, "KeyMaterialError", err.Error())
 	}
 
@@ -138,36 +158,94 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	if err := c.Status().Update(ctx, &key); err != nil {
 		return ctrl.Result{}, err
 	}
-	logger.Info("DeployKey ensured", "keyID", res.KeyID, "generated", secretRef != nil)
+	logger.V(3).Info("DeployKey ensured", "keyID", res.KeyID, "generated", secretRef != nil)
 	return ctrl.Result{}, nil
 }
 
-// resolve loads the backend, Connection, Repository, and credential. ready is
-// false (no error) when any piece is missing.
-func (r *Reconciler) resolve(ctx context.Context, c client.Client, key *codev1alpha1.DeployKey) (backend.GitBackend, *codev1alpha1.Connection, *codev1alpha1.Repository, backend.Credential, bool) {
-	repo, err := shared.ResolveRepository(ctx, c, key.Spec.RepositoryRef)
+// finalize removes the key from the host, then its generated Secret, then the
+// finalizer.
+//
+// The key is found by status.keyID, or by its material when the id was never
+// recorded (a crash between the host call and the status write). It is left
+// on the host only when what removing it needs is gone for good: the
+// Repository, its Connection or the credential Secret is not there. Any other
+// failure is retried.
+func (r *Reconciler) finalize(ctx context.Context, c client.Client, key *codev1alpha1.DeployKey) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(key, codev1alpha1.FinalizerDeployKey) {
+		return ctrl.Result{}, nil
+	}
+	target, err := shared.ResolveTarget(ctx, c, r.Backends, key.Spec.RepositoryRef)
+	switch {
+	case err == nil:
+		keyID := key.Status.KeyID
+		if keyID == "" {
+			material, err := r.publicKeyMaterial(ctx, c, key)
+			if err != nil {
+				return r.fail(ctx, c, key, "DeleteFailed", err.Error())
+			}
+			if material != "" {
+				if keyID, err = target.Backend.FindDeployKey(ctx, target.Connection, target.Credential, target.Repository, material); err != nil {
+					if wait, msg, ok := shared.RateLimitWait(err, time.Now()); ok {
+						return r.waitForRateLimit(ctx, c, key, msg, wait)
+					}
+					return r.fail(ctx, c, key, "DeleteFailed", err.Error())
+				}
+			}
+		}
+		if keyID != "" {
+			if err := target.Backend.DeleteDeployKey(ctx, target.Connection, target.Credential, target.Repository, keyID); err != nil {
+				if wait, msg, ok := shared.RateLimitWait(err, time.Now()); ok {
+					return r.waitForRateLimit(ctx, c, key, msg, wait)
+				}
+				return r.fail(ctx, c, key, "DeleteFailed", err.Error())
+			}
+		}
+	case shared.IsGone(err):
+		klog.FromContext(ctx).Info("releasing DeployKey without removing it from the git host", "deploykey", key.Name, "reason", err.Error())
+		if err := setNotReady(ctx, c, key, shared.ReleaseWithoutCleanup, "the key was not removed from the git host: "+err.Error()); err != nil {
+			return ctrl.Result{}, err
+		}
+	default:
+		return r.fail(ctx, c, key, "DeleteFailed", err.Error())
+	}
+	// Explicitly delete the generated private-key Secret (the
+	// ownerReference would GC it too, but be deterministic about it).
+	if err := r.deleteSecret(ctx, c, key); err != nil {
+		return r.fail(ctx, c, key, "SecretCleanupFailed", err.Error())
+	}
+	controllerutil.RemoveFinalizer(key, codev1alpha1.FinalizerDeployKey)
+	return ctrl.Result{}, c.Update(ctx, key)
+}
+
+// publicKeyMaterial is the key the DeployKey registers: spec.publicKey, or
+// the public half of its generated Secret. "" when there is none to find.
+func (r *Reconciler) publicKeyMaterial(ctx context.Context, c client.Client, key *codev1alpha1.DeployKey) (string, error) {
+	if pub := strings.TrimSpace(key.Spec.PublicKey); pub != "" {
+		return pub, nil
+	}
+	var secret corev1.Secret
+	err := c.Get(ctx, types.NamespacedName{Namespace: tenant.DefaultCredentialsNamespace(), Name: secretName(key)}, &secret)
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
 	if err != nil {
-		return nil, nil, nil, backend.Credential{}, false
+		return "", fmt.Errorf("get key secret: %w", err)
 	}
-	conn, err := shared.ResolveConnection(ctx, c, repo.Spec.ConnectionRef)
-	if err != nil {
-		return nil, nil, repo, backend.Credential{}, false
+	if !ownedBy(&secret, key) {
+		return "", nil
 	}
-	b, ok := r.Backends.Get(string(conn.Spec.Provider))
-	if !ok {
-		return nil, conn, repo, backend.Credential{}, false
-	}
-	cred, err := shared.ResolveCredential(ctx, c, conn)
-	if err != nil {
-		return b, conn, repo, backend.Credential{}, false
-	}
-	return b, conn, repo, cred, true
+	return strings.TrimSpace(string(secret.Data[secretDataKeyPublic])), nil
 }
 
 // ensurePublicKey returns the public key to register plus the Secret reference
-// (nil for BYO keys). For generated keys it is idempotent: an existing Secret's
+// (nil for BYO keys). For generated keys it is idempotent: an intact Secret's
 // public half is reused rather than minting a new keypair each reconcile.
-func (r *Reconciler) ensurePublicKey(ctx context.Context, c client.Client, key *codev1alpha1.DeployKey) (string, *codev1alpha1.LocalSecretReference, error) {
+//
+// A generated Secret that is missing, damaged (no usable keypair) or left by
+// an earlier DeployKey of the same name is replaced. The key registered from
+// the lost material is removed from the host first, and the removal recorded,
+// so a replaced keypair never leaves the old one installed.
+func (r *Reconciler) ensurePublicKey(ctx context.Context, c client.Client, reader client.Reader, key *codev1alpha1.DeployKey, target shared.Target) (string, *codev1alpha1.LocalSecretReference, error) {
 	if strings.TrimSpace(key.Spec.PublicKey) != "" {
 		return strings.TrimSpace(key.Spec.PublicKey), nil, nil
 	}
@@ -176,16 +254,45 @@ func (r *Reconciler) ensurePublicKey(ctx context.Context, c client.Client, key *
 	name := secretName(key)
 	ref := &codev1alpha1.LocalSecretReference{Name: name, Namespace: ns, Key: secretDataKeyPrivate}
 
-	// Reuse an existing Secret so we don't rotate the key on every reconcile.
 	var existing corev1.Secret
 	err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &existing)
-	if err == nil {
-		if pub, ok := existing.Data[secretDataKeyPublic]; ok && len(pub) > 0 {
-			return strings.TrimSpace(string(pub)), ref, nil
-		}
-		// Secret exists but lacks the public half — recreate below.
-	} else if !apierrors.IsNotFound(err) {
+	switch {
+	case err == nil && ownedBy(&existing, key) && intact(&existing):
+		return strings.TrimSpace(string(existing.Data[secretDataKeyPublic])), ref, nil
+	case err == nil:
+		// Damaged, or another DeployKey's: it is replaced below.
+	case apierrors.IsNotFound(err):
+	default:
 		return "", nil, fmt.Errorf("get existing key secret: %w", err)
+	}
+
+	if key.Status.KeyID != "" {
+		// The registered key is about to be removed from the host because its
+		// Secret looks lost or damaged. That rests on the cache: confirm it
+		// with the API server before deleting a working key.
+		var confirmed corev1.Secret
+		switch cerr := reader.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &confirmed); {
+		case cerr == nil && ownedBy(&confirmed, key) && intact(&confirmed):
+			return strings.TrimSpace(string(confirmed.Data[secretDataKeyPublic])), ref, nil
+		case cerr == nil:
+			existing, err = confirmed, nil
+		case apierrors.IsNotFound(cerr):
+			err = cerr
+		default:
+			return "", nil, fmt.Errorf("confirm key secret: %w", cerr)
+		}
+		if err := target.Backend.DeleteDeployKey(ctx, target.Connection, target.Credential, target.Repository, key.Status.KeyID); err != nil {
+			return "", nil, fmt.Errorf("removing the key registered from the lost keypair: %w", err)
+		}
+		key.Status.KeyID = ""
+		if err := c.Status().Update(ctx, key); err != nil {
+			return "", nil, err
+		}
+	}
+	if err == nil {
+		if derr := c.Delete(ctx, &existing, client.Preconditions{UID: &existing.UID}); derr != nil && !apierrors.IsNotFound(derr) {
+			return "", nil, fmt.Errorf("delete damaged key secret: %w", derr)
+		}
 	}
 
 	priv, pub, err := generateED25519(key.Name)
@@ -214,28 +321,47 @@ func (r *Reconciler) ensurePublicKey(ctx context.Context, c client.Client, key *
 		},
 	}
 	if err := c.Create(ctx, secret); err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			if gerr := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &existing); gerr == nil {
-				if p, ok := existing.Data[secretDataKeyPublic]; ok {
-					return strings.TrimSpace(string(p)), ref, nil
-				}
-			}
-		}
+		// AlreadyExists: the deletion above has not finished, or another pass
+		// raced this one. The Secret watch brings the key back to look again.
 		return "", nil, fmt.Errorf("create key secret: %w", err)
 	}
 	return strings.TrimSpace(string(pub)), ref, nil
 }
 
+// ownedBy reports whether secret is key's generated Secret, not one a
+// previous DeployKey of the same name left behind.
+func ownedBy(secret *corev1.Secret, key *codev1alpha1.DeployKey) bool {
+	ref := metav1.GetControllerOf(secret)
+	return ref != nil && ref.UID == key.UID
+}
+
+// intact reports whether secret holds both halves of a keypair.
+func intact(secret *corev1.Secret) bool {
+	return len(strings.TrimSpace(string(secret.Data[secretDataKeyPublic]))) > 0 && len(secret.Data[secretDataKeyPrivate]) > 0
+}
+
 func (r *Reconciler) deleteSecret(ctx context.Context, c client.Client, key *codev1alpha1.DeployKey) error {
-	if key.Status.SecretRef == nil {
+	if strings.TrimSpace(key.Spec.PublicKey) != "" {
 		return nil
 	}
-	ns := key.Status.SecretRef.Namespace
-	if ns == "" {
-		ns = tenant.DefaultCredentialsNamespace()
+	ns, name := tenant.DefaultCredentialsNamespace(), secretName(key)
+	if ref := key.Status.SecretRef; ref != nil {
+		name = ref.Name
+		if ref.Namespace != "" {
+			ns = ref.Namespace
+		}
 	}
-	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: key.Status.SecretRef.Name, Namespace: ns}}
-	if err := c.Delete(ctx, s); err != nil && !apierrors.IsNotFound(err) {
+	var secret corev1.Secret
+	if err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &secret); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if !ownedBy(&secret, key) {
+		return nil
+	}
+	if err := c.Delete(ctx, &secret, client.Preconditions{UID: &secret.UID}); err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
 	return nil

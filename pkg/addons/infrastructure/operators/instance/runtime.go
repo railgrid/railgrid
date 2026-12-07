@@ -70,7 +70,14 @@ func (c *Controller) currentRuntime(ctx context.Context, tenant string, tmpl *in
 // syncRuntime ensures the tenant's runtime namespace and converges the
 // per-template kro CR on the stamped values. Returns the live runtime
 // object (its status feeds the mirror).
-func (c *Controller) syncRuntime(ctx context.Context, tenant string, tmpl *infrav1alpha1.Template, inst *unstructured.Unstructured, values map[string]any) (*unstructured.Unstructured, error) {
+//
+// Where the runtime CR goes is recorded on the Instance (status.runtimeRef)
+// BEFORE it is created: the address is deterministic, and finalize must be
+// able to find a CR whose create succeeded even if this process dies before
+// the status mirror, or the Template is deleted meanwhile. An object of that
+// name this add-on did not write for this Instance is a runtimeObjectConflict
+// and is never adopted.
+func (c *Controller) syncRuntime(ctx context.Context, tenantClient client.Client, tenant string, tmpl *infrav1alpha1.Template, inst *unstructured.Unstructured, values map[string]any) (*unstructured.Unstructured, error) {
 	ns := kro.RuntimeNamespace(tenant, inst.GetNamespace())
 	if err := c.ensureNamespace(ctx, ns, tenant); err != nil {
 		return nil, err
@@ -80,17 +87,20 @@ func (c *Controller) syncRuntime(ctx context.Context, tenant string, tmpl *infra
 	if values == nil {
 		values = map[string]any{}
 	}
-	labels := map[string]any{
-		kro.LabelTemplate:  tmpl.Name,
-		kro.LabelTenant:    kro.LabelTenantValue(tenant),
-		kro.LabelManagedBy: kro.ManagedByValue,
-	}
+	labels := runtimeObjectLabels(tenant, tmpl.Name)
 	// The annotations point the runtime-cluster watch back at this Instance
 	// (mapRuntimeObject); the tenant label above is a hash and can't.
 	annotations := instanceAnnotations(tenant, inst)
 
 	existing, err := c.cfg.Runtime.Resource(gvr).Namespace(ns).Get(ctx, inst.GetName(), metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
+		if err := recordRuntimeRef(ctx, tenantClient, inst, runtimeRefFields(tmpl, ns, inst.GetName())); err != nil {
+			return nil, fmt.Errorf("recording runtime ref: %w", err)
+		}
+		labelsAny := make(map[string]any, len(labels))
+		for k, v := range labels {
+			labelsAny[k] = v
+		}
 		annotationsAny := make(map[string]any, len(annotations))
 		for k, v := range annotations {
 			annotationsAny[k] = v
@@ -101,22 +111,32 @@ func (c *Controller) syncRuntime(ctx context.Context, tenant string, tmpl *infra
 			"metadata": map[string]any{
 				"name":        inst.GetName(),
 				"namespace":   ns,
-				"labels":      labels,
+				"labels":      labelsAny,
 				"annotations": annotationsAny,
 			},
 			"spec": runtime.DeepCopyJSON(values),
 		}}
 		created, cerr := c.cfg.Runtime.Resource(gvr).Namespace(ns).Create(ctx, desired, metav1.CreateOptions{})
 		if cerr != nil {
-			if apierrors.IsAlreadyExists(cerr) {
-				return c.cfg.Runtime.Resource(gvr).Namespace(ns).Get(ctx, inst.GetName(), metav1.GetOptions{})
+			if !apierrors.IsAlreadyExists(cerr) {
+				return nil, fmt.Errorf("create runtime instance: %w", cerr)
 			}
-			return nil, fmt.Errorf("create runtime instance: %w", cerr)
+			raced, gerr := c.cfg.Runtime.Resource(gvr).Namespace(ns).Get(ctx, inst.GetName(), metav1.GetOptions{})
+			if gerr != nil {
+				return nil, fmt.Errorf("get runtime instance: %w", gerr)
+			}
+			if !ownedRuntimeObject(raced, tenant, inst) {
+				return nil, &runtimeObjectConflict{kind: tmpl.Spec.InstanceCRD.Kind, namespace: ns, name: inst.GetName()}
+			}
+			return raced, nil
 		}
 		return created, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get runtime instance: %w", err)
+	}
+	if !ownedRuntimeObject(existing, tenant, inst) {
+		return nil, &runtimeObjectConflict{kind: tmpl.Spec.InstanceCRD.Kind, namespace: ns, name: inst.GetName()}
 	}
 
 	// Converge spec + labels + mapping annotations. The runtime apiserver
@@ -128,18 +148,8 @@ func (c *Controller) syncRuntime(ctx context.Context, tenant string, tmpl *infra
 	// plane keeps its own (last-activity) on this object.
 	curSpec, _, _ := unstructured.NestedMap(existing.Object, "spec")
 	curLabels := existing.GetLabels()
-	labelsCurrent := curLabels[kro.LabelTemplate] == tmpl.Name &&
-		curLabels[kro.LabelTenant] == kro.LabelTenantValue(tenant) &&
-		curLabels[kro.LabelManagedBy] == kro.ManagedByValue
 	curAnnotations := existing.GetAnnotations()
-	annotationsCurrent := true
-	for k, v := range annotations {
-		if curAnnotations[k] != v {
-			annotationsCurrent = false
-			break
-		}
-	}
-	if specSubset(values, curSpec) && labelsCurrent && annotationsCurrent {
+	if specSubset(values, curSpec) && equalOn(curLabels, labels) && equalOn(curAnnotations, annotations) {
 		return existing, nil
 	}
 
@@ -152,9 +162,9 @@ func (c *Controller) syncRuntime(ctx context.Context, tenant string, tmpl *infra
 	for k, v := range curLabels {
 		newLabels[k] = v
 	}
-	newLabels[kro.LabelTemplate] = tmpl.Name
-	newLabels[kro.LabelTenant] = kro.LabelTenantValue(tenant)
-	newLabels[kro.LabelManagedBy] = kro.ManagedByValue
+	for k, v := range labels {
+		newLabels[k] = v
+	}
 	existing.SetLabels(newLabels)
 	newAnnotations := map[string]string{}
 	for k, v := range curAnnotations {
@@ -170,6 +180,64 @@ func (c *Controller) syncRuntime(ctx context.Context, tenant string, tmpl *infra
 		return nil, fmt.Errorf("update runtime instance: %w", err)
 	}
 	return updated, nil
+}
+
+// runtimeObjectLabels are the labels every runtime CR carries.
+func runtimeObjectLabels(tenant, template string) map[string]string {
+	return map[string]string{
+		kro.LabelTemplate:  template,
+		kro.LabelTenant:    kro.LabelTenantValue(tenant),
+		kro.LabelManagedBy: kro.ManagedByValue,
+	}
+}
+
+// ownedRuntimeObject reports whether a runtime-cluster object was written by
+// this add-on for this Instance: it carries the managed-by and tenant labels
+// and the annotations that map it back to this Instance. Only such an object
+// is converged or deleted; a name match alone adopts nothing.
+func ownedRuntimeObject(obj *unstructured.Unstructured, tenant string, inst *unstructured.Unstructured) bool {
+	labels := obj.GetLabels()
+	if labels[kro.LabelManagedBy] != kro.ManagedByValue || labels[kro.LabelTenant] != kro.LabelTenantValue(tenant) {
+		return false
+	}
+	ann := obj.GetAnnotations()
+	return ann[infrav1alpha1.RailgridInstanceClusterAnnotation] == tenant &&
+		ann[infrav1alpha1.RailgridInstanceNameAnnotation] == inst.GetName() &&
+		ann[infrav1alpha1.RailgridInstanceNamespaceAnnotation] == inst.GetNamespace()
+}
+
+// conflictFor describes a runtime object found at target that this add-on did
+// not write.
+func conflictFor(target runtimeRef, live *unstructured.Unstructured) *runtimeObjectConflict {
+	kind := target.kind
+	if kind == "" {
+		kind = live.GetKind()
+	}
+	return &runtimeObjectConflict{kind: kind, namespace: target.namespace, name: target.name}
+}
+
+// runtimeRefFields is the status.runtimeRef of a runtime CR of tmpl at
+// namespace/name.
+func runtimeRefFields(tmpl *infrav1alpha1.Template, namespace, name string) map[string]any {
+	return map[string]any{
+		"apiVersion": runtimeGVRFor(tmpl).GroupVersion().String(),
+		"kind":       tmpl.Spec.InstanceCRD.Kind,
+		"resource":   tmpl.Spec.InstanceCRD.Resource,
+		"namespace":  namespace,
+		"name":       name,
+	}
+}
+
+// recordRuntimeRef persists ref as the Instance's status.runtimeRef unless it
+// is already there. inst is updated in place.
+func recordRuntimeRef(ctx context.Context, tenantClient client.Client, inst *unstructured.Unstructured, ref map[string]any) error {
+	if cur, found, _ := unstructured.NestedMap(inst.Object, "status", runtimeRefKey); found && equality.Semantic.DeepEqual(cur, ref) {
+		return nil
+	}
+	if err := unstructured.SetNestedMap(inst.Object, ref, "status", runtimeRefKey); err != nil {
+		return err
+	}
+	return tenantClient.Status().Update(ctx, inst)
 }
 
 // specSubset reports whether every field in want is present with an equal
@@ -211,8 +279,11 @@ func overlayValues(dst, want map[string]any) {
 
 // ensureNamespace creates the runtime per-tenant namespace if absent and
 // converges its tenant isolation NetworkPolicy (networkpolicy.go). Every
-// runtime write — the kro CR, bridged Secrets — goes through here first, so the
-// policy is in place before any workload the namespace will hold is created.
+// runtime write — the kro CR, bridged Secrets — goes through here first, so
+// the policy has been written, or seen converged for this very namespace
+// instance in the watched cache, before any workload the namespace will hold
+// is created. (A policy deleted in the cache-lag window before that is
+// restored by the reconcile its delete event triggers.)
 func (c *Controller) ensureNamespace(ctx context.Context, ns, tenant string) error {
 	uid, err := c.ensureRuntimeNamespace(ctx, ns, tenant)
 	if err != nil {
@@ -361,13 +432,7 @@ func (c *Controller) mirrorStatus(ctx context.Context, tenantClient client.Clien
 		next["template"] = tmpl.Name
 		next["templateVersion"] = tmpl.Spec.Version
 		if runtimeObj != nil {
-			next[runtimeRefKey] = map[string]any{
-				"apiVersion": runtimeGVRFor(tmpl).GroupVersion().String(),
-				"kind":       tmpl.Spec.InstanceCRD.Kind,
-				"resource":   tmpl.Spec.InstanceCRD.Resource,
-				"namespace":  runtimeObj.GetNamespace(),
-				"name":       runtimeObj.GetName(),
-			}
+			next[runtimeRefKey] = runtimeRefFields(tmpl, runtimeObj.GetNamespace(), runtimeObj.GetName())
 		}
 	}
 	if prev, ok := prevStatus[runtimeRefKey]; ok && next[runtimeRefKey] == nil {
@@ -584,56 +649,85 @@ func derivePhase(conds []any) string {
 }
 
 // finalize cleans up the cross-cluster state an Instance owns — the runtime
-// kro CR (waiting for kro to tear its children down), the bridged OIDC
-// Secret, and the registry pull Secret — then drops the finalizer.
+// kro CR (waiting for kro to tear its children down), the development
+// token leftovers, the bridged Secrets, and the runtime namespace when this
+// was its last Instance — then drops the finalizer.
 func (c *Controller) finalize(ctx context.Context, tenantClient client.Client, tenant string, inst *unstructured.Unstructured) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(inst, finalizer) {
 		return ctrl.Result{}, nil
 	}
+	log := klog.FromContext(ctx)
 
-	target, found := c.runtimeTarget(ctx, tenant, inst)
+	target, found, err := c.runtimeTarget(ctx, tenant, inst)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("resolving runtime instance: %w", err)
+	}
 	ns := target.namespace
+	if !found {
+		ns = kro.RuntimeNamespace(tenant, inst.GetNamespace())
+	}
+	var foreign *runtimeObjectConflict
 	if found {
-		err := c.cfg.Runtime.Resource(target.gvr).Namespace(ns).Delete(ctx, target.name, metav1.DeleteOptions{})
-		if err != nil && !apierrors.IsNotFound(err) {
-			return ctrl.Result{}, fmt.Errorf("delete runtime instance: %w", err)
-		}
-		// kro finalizes the runtime CR after tearing down its children; hold
-		// the Instance until it is actually gone so "deleted" means deleted.
-		// The runtime CR's delete event re-enters this path; the watch is
-		// (re)registered from the ref here because the Template may already
-		// be retired, in which case no reconcile of a live Instance did it.
-		// Registering the watch BEFORE waiting is what makes the wait
-		// event-driven: the teardown is on the far side of the seam, so it is
-		// watched rather than polled.
-		if _, err := c.cfg.Runtime.Resource(target.gvr).Namespace(ns).Get(ctx, target.name, metav1.GetOptions{}); err == nil {
-			if c.runtimeWatches != nil {
-				if _, werr := c.runtimeWatches.ensure(ctx, target.gvr, target.kind); werr != nil {
-					return ctrl.Result{}, werr
+		live, err := c.cfg.Runtime.Resource(target.gvr).Namespace(ns).Get(ctx, target.name, metav1.GetOptions{})
+		switch {
+		case apierrors.IsNotFound(err):
+			// Gone, or never created: nothing to wait for.
+		case err != nil:
+			return ctrl.Result{}, fmt.Errorf("get runtime instance: %w", err)
+		case !ownedRuntimeObject(live, tenant, inst):
+			// Not this add-on's to delete, and the namespace it sits in is
+			// kept for it (releaseRuntimeNamespace). Say so where the tenant
+			// looks while the Instance still exists, and in the log after.
+			foreign = conflictFor(target, live)
+			log.Info("runtime object at the instance's address was not written for it; leaving it and its namespace alone",
+				"gvr", target.gvr.String(), "namespace", ns, "name", target.name)
+			if _, err := c.failValidation(ctx, tenantClient, inst, infrav1alpha1.ReasonRuntimeConflict, foreign.Error()); err != nil {
+				return ctrl.Result{}, fmt.Errorf("reporting runtime conflict: %w", err)
+			}
+		default:
+			if live.GetDeletionTimestamp().IsZero() {
+				uid := live.GetUID()
+				err := c.cfg.Runtime.Resource(target.gvr).Namespace(ns).Delete(ctx, target.name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
+				if err != nil && !apierrors.IsNotFound(err) {
+					return ctrl.Result{}, fmt.Errorf("delete runtime instance: %w", err)
 				}
 			}
-			return ctrl.Result{}, nil
-		} else if !apierrors.IsNotFound(err) {
-			return ctrl.Result{}, fmt.Errorf("check runtime instance gone: %w", err)
+			// kro finalizes the runtime CR after tearing down its children;
+			// hold the Instance until it is actually gone so "deleted" means
+			// deleted. The CR's delete event re-enters this path, through
+			// the watch registered from the ref here (the Template may
+			// already be gone, so no reconcile of a live Instance did it).
+			// The event can only be waited for once that watch's informer
+			// synced before the Get above (waitable); until then a deletion
+			// between the Get and the informer's first list would be missed,
+			// so this pass requeues instead.
+			if c.runtimeWatches != nil {
+				ok, werr := c.runtimeWatches.waitable(ctx, target.gvr, target.kind)
+				if werr != nil {
+					return ctrl.Result{}, werr
+				}
+				if ok {
+					return ctrl.Result{}, nil
+				}
+			}
+			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
 	}
 
-	// The run-sandbox token Job is retained for the warm cache lifetime and its
-	// succeeded pod/Job/Secret have historically outlived the runtime CR
-	// without ownerReferences. Clean those exact resources before dropping the
-	// Instance finalizer; other templates never enter this path.
-	if runSandboxInstanceTemplateName(inst) == runSandboxTemplateName {
-		cleanupNamespace := ns
-		if cleanupNamespace == "" {
-			cleanupNamespace = kro.RuntimeNamespace(tenant, inst.GetNamespace())
-		}
-		done, err := cleanupRunSandboxTokenResources(ctx, c.cfg.Runtime, runSandboxTemplateName, cleanupNamespace, inst.GetName())
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("cleanup run-sandbox token resources: %w", err)
-		}
-		if !done {
-			return ctrl.Result{RequeueAfter: time.Second}, nil
-		}
+	// The development overlay's control-token Job is retained (the universal
+	// sandbox keeps it for the warm cache lifetime, the others for its TTL),
+	// and its succeeded pod/Job/Secret have outlived the runtime CR without
+	// ownerReferences. Clean those exact resources before dropping the
+	// Instance finalizer; an Instance whose template has no development block
+	// has none, and the cleanup finds nothing.
+	done, err := cleanupDevTokenResources(ctx, c.cfg.Runtime, instanceTemplateName(inst), ns, inst.GetName())
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("cleanup development token resources: %w", err)
+	}
+	if !done {
+		// The deletes are issued; the pods and Job are not watched here, so
+		// confirm on a short backoff before claiming the namespace is clean.
+		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 
 	if err := c.deleteBridgedSecret(ctx, tenant, inst.GetNamespace(), inst.GetName()); err != nil {
@@ -645,11 +739,80 @@ func (c *Controller) finalize(ctx context.Context, tenantClient client.Client, t
 	if err := c.deleteActionsCredential(ctx, tenant, inst.GetNamespace(), inst.GetName()); err != nil {
 		return ctrl.Result{}, fmt.Errorf("cleanup actions credential: %w", err)
 	}
+	if foreign == nil {
+		if err := c.releaseRuntimeNamespace(ctx, tenantClient, tenant, inst); err != nil {
+			return ctrl.Result{}, fmt.Errorf("releasing runtime namespace: %w", err)
+		}
+	}
 
 	if err := removeInstanceFinalizer(ctx, tenantClient, client.ObjectKeyFromObject(inst)); err != nil {
 		return ctrl.Result{}, fmt.Errorf("removing finalizer: %w", err)
 	}
 	return ctrl.Result{}, nil
+}
+
+// releaseRuntimeNamespace deletes the Instance's runtime namespace — and with
+// it the tenant isolation NetworkPolicy and anything else left in it — when
+// no other live Instance of the workspace runs there. The namespace has no
+// owner the runtime cluster can see (its parent is the tenant workspace), so
+// the last Instance out is its owner.
+//
+// Instances that are themselves being deleted do not keep it: each finalizes
+// on its own, and a namespace deletion only speeds up what their finalizers
+// already wait for. Workspace deletion and unbinding reach here too: kcp
+// deletes a workspace's objects (Instances, and their finalizers run through
+// this add-on's virtual workspace) before it deletes the APIBindings, and an
+// APIBinding's own finalizer waits for its bound objects to go. A brand-new
+// Instance the cache has not shown yet recreates the namespace on its next
+// reconcile once the deletion completes.
+func (c *Controller) releaseRuntimeNamespace(ctx context.Context, tenantClient client.Client, tenant string, inst *unstructured.Unstructured) error {
+	ns := kro.RuntimeNamespace(tenant, inst.GetNamespace())
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(instanceGVK.GroupVersion().WithKind(instanceGVK.Kind + "List"))
+	if err := tenantClient.List(ctx, list); err != nil {
+		return fmt.Errorf("listing instances: %w", err)
+	}
+	for i := range list.Items {
+		other := &list.Items[i]
+		if other.GetUID() == inst.GetUID() || !other.GetDeletionTimestamp().IsZero() {
+			continue
+		}
+		if kro.RuntimeNamespace(tenant, other.GetNamespace()) == ns {
+			return nil
+		}
+	}
+
+	existing, err := c.cfg.Runtime.Resource(namespaceGVR).Get(ctx, ns, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("get namespace %s: %w", ns, err)
+	}
+	labels := existing.GetLabels()
+	if labels[kro.LabelManagedBy] != kro.ManagedByValue || labels[kro.LabelTenant] != kro.LabelTenantValue(tenant) {
+		klog.FromContext(ctx).Info("runtime namespace was not written by this add-on for the workspace; leaving it", "namespace", ns)
+		return nil
+	}
+	if !existing.GetDeletionTimestamp().IsZero() {
+		return nil
+	}
+	uid := existing.GetUID()
+	err = c.cfg.Runtime.Resource(namespaceGVR).Delete(ctx, ns, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
+	switch {
+	case err == nil || apierrors.IsNotFound(err):
+		return nil
+	case apierrors.IsForbidden(err):
+		// The runtime credential may not delete namespaces. Holding every
+		// last Instance of a workspace (and with it workspace deletion) on a
+		// permission the operator did not grant is worse than the leak: leave
+		// the namespace, say so, and let the Instance go.
+		klog.FromContext(ctx).Info("runtime credential may not delete namespaces; leaving the workspace's runtime namespace behind",
+			"namespace", ns, "reason", apierrors.ReasonForError(err))
+		return nil
+	default:
+		return fmt.Errorf("delete namespace %s: %w", ns, err)
+	}
 }
 
 // removeInstanceFinalizer removes only this controller's finalizer from the
@@ -686,11 +849,12 @@ type runtimeRef struct {
 }
 
 // runtimeTarget resolves where the Instance's runtime CR lives: preferably
-// from status.runtimeRef (recorded at sync time, survives Template
-// retirement), else derived from the still-existing Template. found=false
-// means there is nothing addressable to delete — either the instance never
-// synced, or both the ref and the Template are gone.
-func (c *Controller) runtimeTarget(ctx context.Context, tenant string, inst *unstructured.Unstructured) (runtimeRef, bool) {
+// from status.runtimeRef (recorded before the CR is created, survives
+// Template retirement), else derived from the still-existing Template.
+// found=false means there is nothing addressable to delete: there is no ref,
+// so syncRuntime never created a CR, and no Template to derive one from. Any
+// other failure to resolve is an error, never "nothing to delete".
+func (c *Controller) runtimeTarget(ctx context.Context, tenant string, inst *unstructured.Unstructured) (runtimeRef, bool, error) {
 	if ref, found, _ := unstructured.NestedMap(inst.Object, "status", runtimeRefKey); found {
 		apiVersion, _ := ref["apiVersion"].(string)
 		resource, _ := ref["resource"].(string)
@@ -698,18 +862,21 @@ func (c *Controller) runtimeTarget(ctx context.Context, tenant string, inst *uns
 		ns, _ := ref["namespace"].(string)
 		name, _ := ref["name"].(string)
 		if gv, err := schema.ParseGroupVersion(apiVersion); err == nil && resource != "" && ns != "" && name != "" {
-			return runtimeRef{gvr: gv.WithResource(resource), kind: kind, namespace: ns, name: name}, true
+			return runtimeRef{gvr: gv.WithResource(resource), kind: kind, namespace: ns, name: name}, true, nil
 		}
 	}
 	templateName, _, _ := unstructured.NestedString(inst.Object, "spec", "template")
 	tmpl, _, err := c.resolveTemplate(ctx, templateName)
-	if err != nil || tmpl == nil {
-		return runtimeRef{}, false
+	if apierrors.IsNotFound(err) {
+		return runtimeRef{}, false, nil
+	}
+	if err != nil {
+		return runtimeRef{}, false, err
 	}
 	return runtimeRef{
 		gvr:       runtimeGVRFor(tmpl),
 		kind:      tmpl.Spec.InstanceCRD.Kind,
 		namespace: kro.RuntimeNamespace(tenant, inst.GetNamespace()),
 		name:      inst.GetName(),
-	}, true
+	}, true, nil
 }

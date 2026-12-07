@@ -26,7 +26,6 @@ import (
 	"testing"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -96,11 +95,11 @@ func callersIn(cluster string, objects ...*unstructured.Unstructured) *fakeCalle
 }
 
 type fakeContract struct {
-	contract *infrav1alpha1.TemplateDataPlane
+	contract *infrav1alpha1.TemplateVerbs
 	err      error
 }
 
-func (f *fakeContract) DataPlane(context.Context, string) (*infrav1alpha1.TemplateDataPlane, error) {
+func (f *fakeContract) Verbs(context.Context, string) (*infrav1alpha1.TemplateVerbs, error) {
 	return f.contract, f.err
 }
 
@@ -110,11 +109,6 @@ type fakeRuntime struct {
 
 	gotTokenNamespace string
 	gotTokenName      string
-
-	secrets map[string]*corev1.Secret
-	putErr  error
-	puts    int
-	deletes int
 }
 
 type activityRuntime struct {
@@ -137,26 +131,6 @@ func (f *fakeRuntime) ControlToken(_ context.Context, namespace, name string) (s
 	return f.token, nil
 }
 func (f *fakeRuntime) RecordActivity(context.Context, *unstructured.Unstructured) error { return nil }
-
-// PutSecret and DeleteSecret keep the runtime cluster's Secrets in a map, by
-// namespace/name. putErr, when set, fails every write.
-func (f *fakeRuntime) PutSecret(_ context.Context, secret *corev1.Secret) error {
-	if f.putErr != nil {
-		return f.putErr
-	}
-	if f.secrets == nil {
-		f.secrets = map[string]*corev1.Secret{}
-	}
-	f.secrets[secret.Namespace+"/"+secret.Name] = secret.DeepCopy()
-	f.puts++
-	return nil
-}
-
-func (f *fakeRuntime) DeleteSecret(_ context.Context, namespace, name string) error {
-	delete(f.secrets, namespace+"/"+name)
-	f.deletes++
-	return nil
-}
 
 func newTestHandler(t *testing.T, callers *fakeCallers, rt Runtime, options ...serverOption) *Server {
 	t.Helper()
@@ -388,12 +362,14 @@ func TestHandlerRecordsActivityAfterAuthorization(t *testing.T) {
 	}
 }
 
-func TestHandlerFailsClosedWhenActivityMarkerCannotBeWritten(t *testing.T) {
+// The activity marker is a heartbeat, not what the caller asked for: one that
+// cannot be written does not fail the verb.
+func TestHandlerServesWhenActivityMarkerCannotBeWritten(t *testing.T) {
 	rt := &activityRuntime{fakeRuntime: &fakeRuntime{host: "http://unused"}, err: context.DeadlineExceeded}
 	h := handlerFor(runnerCallers(), &fakeContract{contract: sandboxRunnerContract()}, rt)
 	rec := doRequest(h, http.MethodGet, verbURL("runtime-status"))
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503 (body %q)", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
 	}
 	if rt.calls != 1 {
 		t.Fatalf("activity calls = %d, want 1", rt.calls)
@@ -571,12 +547,12 @@ func TestHandlerProxiesComponentVerb(t *testing.T) {
 	}
 }
 
-func TestDataPlaneFromTemplate(t *testing.T) {
+func TestVerbsFromTemplate(t *testing.T) {
 	tmpl := &unstructured.Unstructured{Object: map[string]any{
 		"metadata": map[string]any{"name": "sandbox-runner"},
 		"spec": map[string]any{
 			"instanceCRD": map[string]any{"resource": "sandboxrunners"},
-			"dataPlane": map[string]any{
+			"verbs": map[string]any{
 				"runtimeNamespacePath": "status.runtimeNamespace",
 				"tokenSecretPath":      "status.controlSecretRef",
 				"endpoints": map[string]any{
@@ -586,12 +562,12 @@ func TestDataPlaneFromTemplate(t *testing.T) {
 			},
 		},
 	}}
-	got, err := dataPlaneFromTemplate(tmpl)
+	got, err := verbsFromTemplate(tmpl)
 	if err != nil {
-		t.Fatalf("dataPlaneFromTemplate error: %v", err)
+		t.Fatalf("verbsFromTemplate error: %v", err)
 	}
 	if got == nil {
-		t.Fatal("dataPlaneFromTemplate returned nil contract")
+		t.Fatal("verbsFromTemplate returned nil contract")
 	}
 	if got.RuntimeNamespacePath != "status.runtimeNamespace" || got.TokenSecretPath != "status.controlSecretRef" {
 		t.Errorf("contract paths = %q / %q", got.RuntimeNamespacePath, got.TokenSecretPath)
@@ -605,17 +581,17 @@ func TestDataPlaneFromTemplate(t *testing.T) {
 	}
 }
 
-func TestDataPlaneFromTemplateAbsent(t *testing.T) {
+func TestVerbsFromTemplateAbsent(t *testing.T) {
 	tmpl := &unstructured.Unstructured{Object: map[string]any{
 		"metadata": map[string]any{"name": "redis"},
 		"spec":     map[string]any{"instanceCRD": map[string]any{"resource": "redises"}},
 	}}
-	got, err := dataPlaneFromTemplate(tmpl)
+	got, err := verbsFromTemplate(tmpl)
 	if err != nil {
-		t.Fatalf("dataPlaneFromTemplate error: %v", err)
+		t.Fatalf("verbsFromTemplate error: %v", err)
 	}
 	if got != nil {
-		t.Errorf("expected nil contract for a template with no dataPlane, got %+v", got)
+		t.Errorf("expected nil contract for a template with no verbs, got %+v", got)
 	}
 }
 

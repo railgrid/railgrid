@@ -12,13 +12,16 @@ You may obtain a copy of the License at
 // inspecting (or re-running) a Repository's CI build workflow through the git
 // host's Actions API — the credentialed read/dispatch the tenant-facing MCP
 // layer cannot do itself. The consumer (the build-status MCP tool) reads the
-// result from status and deletes the request.
+// result from status. The request is transient and this controller owns its
+// end: it deletes a settled request buildStatusRetention after
+// status.completedAt.
 package repositorybuildstatus
 
 import (
 	"context"
 	"fmt"
 	"reflect"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,6 +41,35 @@ import (
 type Reconciler struct {
 	Manager  mcmanager.Manager
 	Backends *backend.Registry
+	// Now is the clock; nil is time.Now.
+	Now func() time.Time
+}
+
+// buildStatusRetention is how long a settled request outlives
+// status.completedAt. Its consumer reads the result as soon as it settles.
+const buildStatusRetention = 5 * time.Minute
+
+func (r *Reconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+// expire deletes a settled request once its retention has passed, and
+// otherwise comes back when it will have.
+func (r *Reconciler) expire(ctx context.Context, c client.Client, bs *codev1alpha1.RepositoryBuildStatus) (ctrl.Result, error) {
+	completed := bs.CreationTimestamp.Time
+	if bs.Status.CompletedAt != nil {
+		completed = bs.Status.CompletedAt.Time
+	}
+	if left := completed.Add(buildStatusRetention).Sub(r.now()); left > 0 {
+		return ctrl.Result{RequeueAfter: left}, nil
+	}
+	if err := c.Delete(ctx, bs, client.Preconditions{UID: &bs.UID}); err != nil && !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, fmt.Errorf("delete settled repositorybuildstatus %q: %w", bs.Name, err)
+	}
+	return ctrl.Result{}, nil
 }
 
 // SetupWithManager wires the reconciler into the multicluster manager.
@@ -65,8 +97,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		}
 		return ctrl.Result{}, err
 	}
-	if !bs.DeletionTimestamp.IsZero() || isTerminal(bs.Status.Phase) {
+	if !bs.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
+	}
+	if isTerminal(bs.Status.Phase) {
+		return r.expire(ctx, c, &bs)
 	}
 	fail := func(message string) error { return r.fail(ctx, c, &bs, message) }
 	if r.Backends == nil {

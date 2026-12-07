@@ -74,6 +74,21 @@ func TestValidateDevelopment(t *testing.T) {
 			}},
 		},
 		{
+			name: "idle timeout below the activity marker's floor is refused",
+			spec: TemplateSpec{Development: &TemplateDevelopment{
+				Components:         map[string]TemplateDevelopmentComponent{"app": devComponent(".")},
+				IdleTimeoutSeconds: 30,
+			}},
+			wantErr: "idleTimeoutSeconds must be 0 (no limit) or at least 300",
+		},
+		{
+			name: "idle timeout at the floor is valid",
+			spec: TemplateSpec{Development: &TemplateDevelopment{
+				Components:         map[string]TemplateDevelopmentComponent{"app": devComponent(".")},
+				IdleTimeoutSeconds: MinIdleTimeoutSeconds,
+			}},
+		},
+		{
 			name: "workflow path is required when build declared",
 			spec: TemplateSpec{Development: &TemplateDevelopment{
 				Components: map[string]TemplateDevelopmentComponent{"app": devComponent(".")},
@@ -204,9 +219,9 @@ func TestValidateDevelopment(t *testing.T) {
 				Development: &TemplateDevelopment{
 					Components: map[string]TemplateDevelopmentComponent{"frontend": devComponent("web")},
 				},
-				DataPlane: &TemplateDataPlane{
-					Components: map[string]TemplateDataPlaneComponent{
-						"backend": {Endpoints: map[string]TemplateDataPlaneEndpoint{"sync": {ServicePath: "status.x", Port: "control"}}},
+				Verbs: &TemplateVerbs{
+					Components: map[string]TemplateVerbsComponent{
+						"backend": {Endpoints: map[string]TemplateVerbsEndpoint{"sync": {ServicePath: "status.x", Port: "control"}}},
 					},
 				},
 			},
@@ -215,9 +230,9 @@ func TestValidateDevelopment(t *testing.T) {
 		{
 			name: "exec requires development component",
 			spec: TemplateSpec{
-				DataPlane: &TemplateDataPlane{
-					Components: map[string]TemplateDataPlaneComponent{
-						"backend": {Endpoints: map[string]TemplateDataPlaneEndpoint{"sync": {ServicePath: "status.x", Port: "control"}}, Exec: &TemplateDataPlaneExec{}},
+				Verbs: &TemplateVerbs{
+					Components: map[string]TemplateVerbsComponent{
+						"backend": {Endpoints: map[string]TemplateVerbsEndpoint{"sync": {ServicePath: "status.x", Port: "control"}}, Exec: &TemplateVerbsExec{}},
 					},
 				},
 			},
@@ -226,7 +241,7 @@ func TestValidateDevelopment(t *testing.T) {
 		{
 			name: "data-plane with neither endpoints nor components",
 			spec: TemplateSpec{
-				DataPlane: &TemplateDataPlane{},
+				Verbs: &TemplateVerbs{},
 			},
 			wantErr: "neither endpoints nor components",
 		},
@@ -236,10 +251,10 @@ func TestValidateDevelopment(t *testing.T) {
 				Development: &TemplateDevelopment{
 					Components: map[string]TemplateDevelopmentComponent{"frontend": devComponent("web")},
 				},
-				DataPlane: &TemplateDataPlane{
-					Endpoints: map[string]TemplateDataPlaneEndpoint{"runtime-status": {FromStatus: true}},
-					Components: map[string]TemplateDataPlaneComponent{
-						"frontend": {Endpoints: map[string]TemplateDataPlaneEndpoint{"sync": {ServicePath: "status.x", Port: "control"}}},
+				Verbs: &TemplateVerbs{
+					Endpoints: map[string]TemplateVerbsEndpoint{"runtime-status": {FromStatus: true}},
+					Components: map[string]TemplateVerbsComponent{
+						"frontend": {Endpoints: map[string]TemplateVerbsEndpoint{"sync": {ServicePath: "status.x", Port: "control"}}},
 					},
 				},
 			},

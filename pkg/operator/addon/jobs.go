@@ -98,6 +98,11 @@ func (r *Reconciler) runJob(ctx context.Context, addon *operatorv1alpha1.Platfor
 	if err != nil {
 		return jobOutcome{}, err
 	}
+	// The name carries the add-on's name and the inputs' hash, and a Job
+	// under it that is not the add-on's ran something else.
+	if !metav1.IsControlledBy(job, addon) {
+		return jobOutcome{}, fmt.Errorf("job %s exists and is not PlatformAddon %s's: delete it to have the add-on's own run", job.Name, addon.Name)
+	}
 	if !job.DeletionTimestamp.IsZero() {
 		return jobOutcome{message: fmt.Sprintf("Job %s is being deleted to run again", job.Name)}, nil
 	}

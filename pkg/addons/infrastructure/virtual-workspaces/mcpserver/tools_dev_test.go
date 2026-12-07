@@ -184,7 +184,7 @@ func serveVerb(h http.Handler, ctx context.Context, caller user.Info, method, pa
 	return rec.Result(), nil
 }
 
-// captureHandler records the request callDataPlane puts on the wire.
+// captureHandler records the request callVerb puts on the wire.
 type captureHandler struct {
 	req  *http.Request
 	body string
@@ -203,21 +203,21 @@ func (c *captureHandler) DoVerb(ctx context.Context, caller user.Info, method, p
 }
 
 // verbBase is the kube path prefix of this provider's instance verbs in a
-// cluster, as the tests expect callDataPlane to spell it.
+// cluster, as the tests expect callVerb to spell it.
 func verbBase(cluster string) string {
 	return "/clusters/" + cluster + "/apis/" + infrav1alpha1.GroupName + "/" + infrav1alpha1.Version + "/"
 }
 
-// callDataPlane addresses the verb the one way it exists: the kcp
+// callVerb addresses the verb the one way it exists: the kcp
 // custom-subresource path on the front door, component as a query parameter,
 // authenticated with the caller's own bearer and nothing else.
-func TestCallDataPlaneAddressesTheKubePath(t *testing.T) {
+func TestCallVerbAddressesTheKubePath(t *testing.T) {
 	h := &captureHandler{}
 	ident := identity{clusterID: "abc123xyz", user: "dev@acme.io", caller: &user.DefaultInfo{Name: "tok"}}
 
-	body, status, err := callDataPlane(context.Background(), h, ident, http.MethodPost, "simplewebapps", "my-site", "app", "sync", []byte(`{"files":[]}`), nil)
+	body, status, err := callVerb(context.Background(), h, ident, http.MethodPost, "simplewebapps", "my-site", "app", "sync", []byte(`{"files":[]}`), nil)
 	if err != nil {
-		t.Fatalf("callDataPlane: %v", err)
+		t.Fatalf("callVerb: %v", err)
 	}
 	if status != http.StatusOK || string(body) != `{"ok":true}` {
 		t.Fatalf("status/body = %d %q", status, string(body))
@@ -241,7 +241,7 @@ func TestCallDataPlaneAddressesTheKubePath(t *testing.T) {
 
 	// An instance-level verb has no component parameter at all.
 	h = &captureHandler{}
-	if _, _, err := callDataPlane(context.Background(), h, ident, http.MethodGet, "instances", "my-site", "", "runtime-status", nil, nil); err != nil {
+	if _, _, err := callVerb(context.Background(), h, ident, http.MethodGet, "instances", "my-site", "", "runtime-status", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if h.req.URL.RawQuery != "" || h.req.URL.Path != verbBase("abc123xyz")+"instances/my-site/runtime-status" {
@@ -251,7 +251,7 @@ func TestCallDataPlaneAddressesTheKubePath(t *testing.T) {
 
 // A component name or verb the grammar refuses never leaves the process as a
 // mangled URL.
-func TestCallDataPlaneRefusesUnaddressableCoordinates(t *testing.T) {
+func TestCallVerbRefusesUnaddressableCoordinates(t *testing.T) {
 	h := &captureHandler{}
 	ident := identity{clusterID: "abc", caller: &user.DefaultInfo{Name: "tok"}}
 	for _, tc := range []struct{ name, component, verb string }{
@@ -259,7 +259,7 @@ func TestCallDataPlaneRefusesUnaddressableCoordinates(t *testing.T) {
 		{"my-app", "app", "status"},
 		{"", "app", "sync"},
 	} {
-		if _, _, err := callDataPlane(context.Background(), h, ident, http.MethodPost, "instances", tc.name, tc.component, tc.verb, nil, nil); err == nil {
+		if _, _, err := callVerb(context.Background(), h, ident, http.MethodPost, "instances", tc.name, tc.component, tc.verb, nil, nil); err == nil {
 			t.Errorf("name=%q component=%q verb=%q: want an error", tc.name, tc.component, tc.verb)
 		}
 	}
@@ -268,11 +268,11 @@ func TestCallDataPlaneRefusesUnaddressableCoordinates(t *testing.T) {
 	}
 }
 
-func TestCallDataPlaneExtraHeadersCannotOverrideIdentity(t *testing.T) {
+func TestCallVerbExtraHeadersCannotOverrideIdentity(t *testing.T) {
 	h := &captureHandler{}
 	ident := identity{clusterID: "abc", user: "dev@acme.io", caller: &user.DefaultInfo{Name: "tok"}}
 	extra := http.Header{"Idempotency-Key": []string{"key-1"}, "Authorization": []string{"Bearer forged"}}
-	if _, _, err := callDataPlane(context.Background(), h, ident, http.MethodPost, "instances", "x", "app", "exec", []byte(`{}`), extra); err != nil {
+	if _, _, err := callVerb(context.Background(), h, ident, http.MethodPost, "instances", "x", "app", "exec", []byte(`{}`), extra); err != nil {
 		t.Fatal(err)
 	}
 	if got := h.req.Header.Get("Idempotency-Key"); got != "key-1" {
@@ -286,16 +286,16 @@ func TestCallDataPlaneExtraHeadersCannotOverrideIdentity(t *testing.T) {
 	}
 }
 
-// scriptedDataPlane answers every data-plane call with a fixed status/body
+// scriptedVerbs answers every data-plane call with a fixed status/body
 // and records each request.
-type scriptedDataPlane struct {
+type scriptedVerbs struct {
 	status int
 	body   string
 	reqs   []*http.Request
 	bodies []string
 }
 
-func (s *scriptedDataPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (s *scriptedVerbs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	s.reqs = append(s.reqs, r)
 	s.bodies = append(s.bodies, string(raw))
@@ -303,12 +303,12 @@ func (s *scriptedDataPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(s.body))
 }
 
-func (s *scriptedDataPlane) DoVerb(ctx context.Context, caller user.Info, method, path string, body io.Reader, headers http.Header) (*http.Response, error) {
+func (s *scriptedVerbs) DoVerb(ctx context.Context, caller user.Info, method, path string, body io.Reader, headers http.Header) (*http.Response, error) {
 	return serveVerb(s, ctx, caller, method, path, body, headers)
 }
 
 func TestPushDevSyncCallsOnlyComponentsWithFiles(t *testing.T) {
-	dp := &scriptedDataPlane{status: http.StatusOK, body: `{"phase":"Synced","sourceRevision":3}`}
+	dp := &scriptedVerbs{status: http.StatusOK, body: `{"phase":"Synced","sourceRevision":3}`}
 	ident := identity{clusterID: "abc", caller: &user.DefaultInfo{Name: "tok"}}
 	target := devTarget{resource: "instances", components: devComponentPaths(map[string]string{"backend": "api", "frontend": "web"})}
 	routed := routeDevSyncFiles([]devSyncFile{{Path: "web/src/App.jsx", Content: "x"}}, target.components)
@@ -329,7 +329,7 @@ func TestPushDevSyncCallsOnlyComponentsWithFiles(t *testing.T) {
 }
 
 func TestRunDevExecUsesRunActionAndAppliedRevision(t *testing.T) {
-	dp := &scriptedDataPlane{status: http.StatusOK, body: `{"sessionID":"s1","requestID":"key-1","state":"succeeded","exitCode":0,"stdout":"ok\n","sourceRevision":4,"sourceDigest":"abc"}`}
+	dp := &scriptedVerbs{status: http.StatusOK, body: `{"sessionID":"s1","requestID":"key-1","state":"succeeded","exitCode":0,"stdout":"ok\n","sourceRevision":4,"sourceDigest":"abc"}`}
 	ident := identity{clusterID: "abc", caller: &user.DefaultInfo{Name: "tok"}}
 	out, err := runDevExec(context.Background(), dp, ident, "instances", "my-app", "backend", devExecInput{
 		Argv: []string{"sh", "-c", "npm test"}, Workdir: " src ", TimeoutSeconds: 30, IdempotencyKey: "key-1",
@@ -363,7 +363,7 @@ func TestRunDevExecUsesRunActionAndAppliedRevision(t *testing.T) {
 }
 
 func TestRunDevExecGeneratesNoKeyAndHintsWhileRunning(t *testing.T) {
-	dp := &scriptedDataPlane{status: http.StatusOK, body: `{"sessionID":"s1","requestID":"generated","state":"running"}`}
+	dp := &scriptedVerbs{status: http.StatusOK, body: `{"sessionID":"s1","requestID":"generated","state":"running"}`}
 	ident := identity{clusterID: "abc", caller: &user.DefaultInfo{Name: "tok"}}
 	out, err := runDevExec(context.Background(), dp, ident, "instances", "my-app", "backend", devExecInput{Argv: []string{"sleep", "100"}})
 	if err != nil {
@@ -378,7 +378,7 @@ func TestRunDevExecGeneratesNoKeyAndHintsWhileRunning(t *testing.T) {
 }
 
 func TestRunDevExecRejectsEmptyArgvAndSurfacesErrors(t *testing.T) {
-	dp := &scriptedDataPlane{status: http.StatusBadRequest, body: "sourceRevision is required for run: sync first"}
+	dp := &scriptedVerbs{status: http.StatusBadRequest, body: "sourceRevision is required for run: sync first"}
 	ident := identity{clusterID: "abc", caller: &user.DefaultInfo{Name: "tok"}}
 	if _, err := runDevExec(context.Background(), dp, ident, "instances", "x", "app", devExecInput{}); err == nil || !strings.Contains(err.Error(), "argv is required") {
 		t.Fatalf("empty argv error = %v", err)
@@ -559,9 +559,9 @@ func findPropertySchemas(schema any, name string) []any {
 	return out
 }
 
-func TestCallDataPlaneRequiresClusterID(t *testing.T) {
+func TestCallVerbRequiresClusterID(t *testing.T) {
 	h := &captureHandler{}
-	_, _, err := callDataPlane(context.Background(), h, identity{caller: &user.DefaultInfo{Name: "tok"}}, http.MethodGet, "simplewebapps", "x", "app", "log", nil, nil)
+	_, _, err := callVerb(context.Background(), h, identity{caller: &user.DefaultInfo{Name: "tok"}}, http.MethodGet, "simplewebapps", "x", "app", "log", nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "no workspace") {
 		t.Fatalf("missing cluster ID must fail with an addressing error, got %v", err)
 	}
@@ -678,7 +678,7 @@ func TestDevSyncEstablishedComponentFromAgentStatus(t *testing.T) {
 		"no status verb":   {nil, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			dp := &verbDataPlane{responses: map[string]scriptedResponse{}}
+			dp := &recordingVerbs{responses: map[string]scriptedResponse{}}
 			if tc.response != nil {
 				dp.responses["app/process"] = *tc.response
 			}
@@ -738,9 +738,9 @@ func TestTemplateDevelopmentFromSpecCarriesRuntimeContract(t *testing.T) {
 	}
 }
 
-// verbDataPlane answers data-plane calls per "<component>/<verb>" and records
+// recordingVerbs answers data-plane calls per "<component>/<verb>" and records
 // every request as "METHOD <component>/<verb>" plus its body.
-type verbDataPlane struct {
+type recordingVerbs struct {
 	responses map[string]scriptedResponse
 	calls     []string
 	bodies    map[string]string
@@ -751,11 +751,11 @@ type scriptedResponse struct {
 	body   string
 }
 
-func (v *verbDataPlane) DoVerb(ctx context.Context, caller user.Info, method, path string, body io.Reader, headers http.Header) (*http.Response, error) {
+func (v *recordingVerbs) DoVerb(ctx context.Context, caller user.Info, method, path string, body io.Reader, headers http.Header) (*http.Response, error) {
 	return serveVerb(v, ctx, caller, method, path, body, headers)
 }
 
-func (v *verbDataPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (v *recordingVerbs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// "<component>/<verb>" from the kube path: the verb is the last segment,
 	// the component the query parameter.
 	rest := r.URL.Query().Get(infravw.ComponentQuery) + r.URL.Path[strings.LastIndex(r.URL.Path, "/"):]
@@ -836,7 +836,7 @@ func TestDevSyncBinaryFilesAreGatedOnAgentSyncEncodings(t *testing.T) {
 	routed := routeDevSyncFiles(files, target.components)
 
 	t.Run("supported", func(t *testing.T) {
-		dp := &verbDataPlane{responses: map[string]scriptedResponse{
+		dp := &recordingVerbs{responses: map[string]scriptedResponse{
 			"web/process": {http.StatusOK, `{"configured":true,"syncEncodings":["utf-8","base64"]}`},
 			"web/sync":    {http.StatusOK, `{"phase":"Synced"}`},
 			"api/sync":    {http.StatusOK, `{"phase":"Synced"}`},
@@ -869,7 +869,7 @@ func TestDevSyncBinaryFilesAreGatedOnAgentSyncEncodings(t *testing.T) {
 		"status unhealthy": {http.StatusBadGateway, "runtime supervisor unavailable"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			dp := &verbDataPlane{responses: map[string]scriptedResponse{}}
+			dp := &recordingVerbs{responses: map[string]scriptedResponse{}}
 			if response != nil {
 				dp.responses["web/process"] = *response
 			}
@@ -889,7 +889,7 @@ func TestDevSyncBinaryFilesAreGatedOnAgentSyncEncodings(t *testing.T) {
 	}
 
 	t.Run("text only never checks status", func(t *testing.T) {
-		dp := &verbDataPlane{}
+		dp := &recordingVerbs{}
 		textOnly := routeDevSyncFiles([]devSyncFile{{Path: "web/a.txt", Content: "a"}}, target.components)
 		if err := requireDevSyncEncodings(context.Background(), dp, ident, target, "my-app", textOnly); err != nil || len(dp.calls) != 0 {
 			t.Fatalf("text-only gating = %v with calls %v, want no status call", err, dp.calls)

@@ -26,6 +26,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
@@ -54,9 +55,14 @@ const (
 	ReasonWorkspaceNotReady = "WorkspaceNotReady"
 )
 
-// workspacePoll is how often kcp is asked for a workspace that is not there
-// yet. kcp is not watched: this is the controller's one poll.
-const workspacePoll = 10 * time.Second
+// kcp is not watched from the hosting cluster: it is polled, the
+// controller's one poll. workspacePoll is how often kcp is asked for a
+// workspace that is not there yet, workspaceRecheck how often it is asked
+// again for one that is.
+const (
+	workspacePoll    = 10 * time.Second
+	workspaceRecheck = 5 * time.Minute
+)
 
 // reconcileRequirements resolves what the add-on is installed into and sets
 // RequirementsReady: the catalog's entry, the Platform (Ready), the add-ons
@@ -116,24 +122,63 @@ func (r *Reconciler) reconcileRequirements(ctx context.Context, p *pass) (s step
 			"Secret %s has no kcp admin kubeconfig under %q yet", ref.Name, ref.Key)), false, nil
 	}
 
-	// An add-on that was initialized had its workspace, and nothing here
-	// removes one (deletionPolicy Retain): kcp is asked until the first
-	// init succeeded and not on every pass after it. A workspace that is
-	// lost later fails the next init Job, which says so.
-	if addon.Status.InitHash == "" {
-		ready, message, err := r.kcp.WorkspaceReady(ctx, p.adminKubeconfig, entry.Workspace())
-		if err != nil {
-			// kcp not answering is not an error of this cluster's API:
-			// it is asked again, at the poll's pace.
-			ready, message = false, fmt.Sprintf("kcp did not answer for workspace %s: %v", entry.Workspace(), err)
-		}
-		if !ready {
-			s = p.unsatisfied(condition, ReasonWorkspaceNotReady, message)
-			s.after = workspacePoll
-			return s, true, nil
+	// Until init has run, kcp is asked on every pass. After that it is asked
+	// once every workspaceRecheck, and a pass is made at least that often: a
+	// workspace that is lost after init is noticed then. The passes in
+	// between (every Secret of the namespace changing makes one) take the
+	// last answer, so that they cost kcp nothing and a kcp that does not
+	// answer holds no worker for them.
+	initialized := addon.Status.InitHash != ""
+	key := client.ObjectKeyFromObject(addon)
+	if !initialized {
+		r.workspaceAsked.Delete(key)
+	} else if asked, ok := r.workspaceAsked.Load(key); ok {
+		if since := r.now().Sub(asked.(time.Time)); since >= 0 && since < workspaceRecheck {
+			s = p.satisfied(condition, "", "")
+			s.after = workspaceRecheck - since
+			return s, false, nil
 		}
 	}
-	return p.satisfied(condition, "", ""), false, nil
+	state, message, err := r.kcp.Workspace(ctx, p.adminKubeconfig, entry.Workspace())
+	if initialized {
+		r.workspaceAsked.Store(key, r.now())
+	}
+	switch {
+	case initialized && state == WorkspaceGone && err == nil:
+		// kcp says the workspace is not there: what init wrote into it
+		// went with it. When the hub makes it again, init runs again: its
+		// record and its Job go. Nothing less certain than this NotFound
+		// does that.
+		if err := r.deleteSupersededJobs(ctx, addon, componentInit, ""); err != nil {
+			return step{}, false, err
+		}
+		addon.Status.InitHash = ""
+		r.workspaceAsked.Delete(key)
+		message += ". The add-on was initialized into a workspace that is no longer there; init runs again once it is"
+	case initialized && (err != nil || state != WorkspaceReady):
+		// kcp not answering, or answering what does not say the workspace
+		// is gone (a Forbidden, a phase, an Addon not served for a moment),
+		// takes nothing from a server that runs: it is asked again later.
+		if err != nil {
+			message = err.Error()
+		}
+		ctrl.LoggerFrom(ctx).V(2).Info("kcp did not confirm the workspace of an initialized add-on; asking again later", "workspace", entry.Workspace(), "answer", message)
+		s = p.satisfied(condition, "", "")
+		s.after = workspaceRecheck
+		return s, false, nil
+	case err != nil:
+		// Not an error of this cluster's API: it is asked again, at the
+		// poll's pace.
+		message = fmt.Sprintf("kcp did not answer for workspace %s: %v", entry.Workspace(), err)
+	}
+	if state != WorkspaceReady || err != nil {
+		s = p.unsatisfied(condition, ReasonWorkspaceNotReady, message)
+		s.after = workspacePoll
+		return s, true, nil
+	}
+	s = p.satisfied(condition, "", "")
+	s.after = workspaceRecheck
+	return s, false, nil
 }
 
 func ptrStep(s *step) step {

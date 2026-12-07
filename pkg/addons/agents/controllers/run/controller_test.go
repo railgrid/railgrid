@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -82,7 +83,7 @@ func setup(t *testing.T, eng engine.Engine) (*Reconciler, client.Client, *agents
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &Reconciler{Manager: fakes.Manager{C: c}, Store: s, Engine: eng}
+	r := &Reconciler{Manager: fakes.Manager{C: c}, Store: s, Engine: eng, Key: []byte("test-key")}
 	if fe, ok := eng.(*fakeEngine); ok {
 		r.Turns = fe.turns
 	}
@@ -118,7 +119,8 @@ func TestARunStartsItsTurnOnceAndProjectsIt(t *testing.T) {
 		t.Error("the input is gone before the run ended: a retry needs it")
 	}
 
-	// The engine ends the turn; the hook projects it.
+	// The engine ends the turn; the store's turn feed wakes the reconciler,
+	// which projects it, and then announces the end.
 	turn, err := eng.turns.GetTurn(context.Background(), fakes.Cluster, run.Status.Turn.TurnID)
 	if err != nil {
 		t.Fatal(err)
@@ -130,19 +132,14 @@ func TestARunStartsItsTurnOnceAndProjectsIt(t *testing.T) {
 	if _, err := eng.turns.UpdateTurn(context.Background(), turn); err != nil {
 		t.Fatal(err)
 	}
-	turn, _ = eng.turns.GetTurn(context.Background(), fakes.Cluster, turn.ID)
-	if err := r.projector().ProjectRun(context.Background(), c, "helper-1", turn); err != nil {
-		t.Fatal(err)
-	}
-	run = &agentsv1alpha1.Run{}
-	_ = c.Get(context.Background(), client.ObjectKey{Name: "helper-1"}, run)
+	run = reconcileRun(t, r, c, "helper-1")
 	if run.Status.Phase != agentsv1alpha1.RunPhaseSucceeded || run.Status.Output != "all done" || run.Status.Usage == nil ||
-		run.Status.Usage.DurationMS != 3000 || !run.Status.Delivered {
-		t.Errorf("projected status = %+v", run.Status)
+		run.Status.Usage.DurationMS != 3000 || run.Status.Delivered {
+		t.Errorf("projected status = %+v; want it ended, not announced yet", run.Status)
 	}
-
-	if _, ok, _ := r.Store.GetRunInput(context.Background(), fakes.Cluster, "helper-1"); ok {
-		t.Error("the input outlived the run")
+	run = reconcileRun(t, r, c, "helper-1")
+	if !run.Status.Delivered || !apimeta.IsStatusConditionTrue(run.Status.Conditions, agentsv1alpha1.ConditionDelivered) {
+		t.Errorf("announced status = %+v", run.Status)
 	}
 
 	// A reconcile after the end starts nothing.

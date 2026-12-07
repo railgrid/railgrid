@@ -244,6 +244,29 @@ func (s *Server) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("creating the app identity key store: %w", err)
 	}
+	// The hub's keys (Railgrid Auth's, and the one Tokens are marked with)
+	// are created here, before anything reads them: the first replica to
+	// start writes fresh keys and every other one finds them. The leader
+	// makes one that is deleted later again (addonroles.Options.Keys).
+	hubKeys := map[string]func(context.Context) error{
+		authentication.IdentityKeysSecretName: identityKeys.Ensure,
+		kcp.TokenMarkKeySecret:                bootstrapper.EnsureTokenMarkKey,
+	}
+	if err := runStartupStepWithRetry(ctx, startupRetryPolicy{
+		Name:      "ensure the hub's keys",
+		Interval:  5 * time.Second,
+		Timeout:   5 * time.Minute,
+		Retryable: isRetriableKCPBootstrapError,
+	}, func(ctx context.Context) error {
+		for _, ensure := range hubKeys {
+			if err := ensure(ctx); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("ensuring the hub's keys: %w", err)
+	}
 
 	// Authentication virtual workspace: login.
 	authVW, err := authentication.New(ctx, authentication.Options{
@@ -274,22 +297,6 @@ func (s *Server) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("creating authentication virtual workspace: %w", err)
 	}
-	if len(s.opts.StaticAuthTokens) > 0 {
-		// Best-effort: strip token text that older hubs wrote into
-		// static-token Users' email and display name. Login rewrites a
-		// User too; this covers tokens nobody uses after the upgrade.
-		go func() {
-			if err := runStartupStepWithRetry(ctx, startupRetryPolicy{
-				Name:      "remove token text from static-token users",
-				Interval:  5 * time.Second,
-				Timeout:   5 * time.Minute,
-				Retryable: isRetriableKCPBootstrapError,
-			}, authVW.ScrubStaticTokenUsers); err != nil {
-				logger.Error(err, "Failed to remove token text from static-token users; they are rewritten on next login")
-			}
-		}()
-	}
-
 	// Tenancy virtual workspace: Organizations, Workspaces, Memberships and
 	// Users as resources.
 	// The metering platform service's workspace. It is there only once a
@@ -316,7 +323,7 @@ func (s *Server) Run(ctx context.Context) error {
 
 	// Extensions virtual workspace: add-on requests, the add-on catalog and
 	// binding an add-on into a workspace.
-	extensionsManager := extensions.NewManager(userClient, bootstrapper, tenancyManager)
+	extensionsManager := extensions.NewManager(userClient, bootstrapper)
 
 	// MCP virtual workspace: one endpoint per workspace with the tools of
 	// its add-ons, every request made to kcp as the caller.
@@ -356,8 +363,9 @@ func (s *Server) Run(ctx context.Context) error {
 	startLeaderOnlyControllers := func(ctx context.Context) {
 		logger.Info("Elected leader; starting singleton controllers")
 
-		// Organization bootstrap: personal organizations, the organization
-		// workspace, its default child workspace and the initial grants.
+		// Organizations: Users (personal organization, account deletion),
+		// Organizations (kcp workspace, bootstrap, deletion) and Workspaces
+		// (kcp workspace, the members' role bindings in it, deletion).
 		orgMgr, err := organization.NewManager(bootstrapper.UsersConfig(), scheme)
 		if err != nil {
 			logger.Error(err, "Creating organization manager failed")
@@ -368,22 +376,28 @@ func (s *Server) Run(ctx context.Context) error {
 			return
 		}
 
-		// Membership-index invariants: heals UserMembershipIndex objects where
-		// a workspace-scope row has no org-scope row. The REST layer writes
-		// both on the happy path; this converges a crash between the two.
+		// Membership index: every User's UserMembershipIndex, projected from
+		// their Memberships, and the pending User an invitation names.
 		umiMgr, err := membershipindex.NewManager(bootstrapper.UsersConfig(), scheme)
 		if err != nil {
 			logger.Error(err, "Creating membership-index manager failed")
 			return
 		}
-		if err := membershipindex.SetupWithManager(umiMgr, bootstrapper); err != nil {
+		if err := membershipindex.SetupWithManager(umiMgr); err != nil {
 			logger.Error(err, "Setting up membership-index reconciler failed")
 			return
 		}
 
-		// Add-on roles: a team workspace's roles follow the add-ons it has
-		// bound, including an export that grows after the bind.
-		rolesMgr, err := addonroles.New(bootstrapper, bootstrapper.CoreAddonConfigs())
+		// Workspace roles: what the hub keeps in each workspace of an
+		// organization (roles, binding claims, seeds, Tokens), reconciled per
+		// workspace from its APIBindings and Token ServiceAccounts, watched
+		// through the hub.railgrid.ai export.
+		rolesMgr, err := addonroles.New(bootstrapper, addonroles.Options{
+			Hub:        bootstrapper.ControllersConfig(),
+			Management: bootstrapper.ManagementConfig(),
+			CoreAddons: bootstrapper.CoreAddonConfigs(),
+			Keys:       hubKeys,
+		})
 		if err != nil {
 			logger.Error(err, "Creating add-on roles controller failed")
 			return
@@ -410,6 +424,7 @@ func (s *Server) Run(ctx context.Context) error {
 		}
 		if err := managementctrl.SetupWithManager(managementMgr, bootstrapper, managementctrl.Options{
 			Kubeconfig: kubeconfig.Options{ExternalURL: s.opts.ExternalURL, DevMode: s.opts.DevMode},
+			Seeds:      rolesMgr,
 		}); err != nil {
 			logger.Error(err, "Setting up management controllers failed")
 			return

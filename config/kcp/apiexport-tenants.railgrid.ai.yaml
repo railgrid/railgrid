@@ -6,7 +6,7 @@ spec:
   resources:
   - group: tenants.railgrid.ai
     name: memberships
-    schema: v261203-f731a5191.memberships.tenants.railgrid.ai
+    schema: v261206-fa6ee3204.memberships.tenants.railgrid.ai
     storage:
       crd: {}
   - group: tenants.railgrid.ai
@@ -22,6 +22,11 @@ spec:
   - group: tenants.railgrid.ai
     name: users
     schema: v261206-6e1380a58.users.tenants.railgrid.ai
+    storage:
+      crd: {}
+  - group: tenants.railgrid.ai
+    name: workspaces
+    schema: v261206-fa6ee3204.workspaces.tenants.railgrid.ai
     storage:
       crd: {}
 status: {}

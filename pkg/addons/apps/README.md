@@ -34,7 +34,7 @@ other add-ons and uses them through their APIs, as itself:
 | `virtual-workspaces/apps/release/` | releases and promotion: `releases`, `promotion`, `promote` |
 | `virtual-workspaces/apps/sharing/` | who may open a project's apps, and Railgrid Auth: `publishing`, `publishing-grants`, `preview-grants`, `authentication`, `authentication-grants` |
 | `virtual-workspaces/apps/projects/` | creating projects and keeping their source: on studios `create-project`, `create-project-stream`, `create-readiness`, `development-templates`, `import-repositories`, `plan`; on projects `view`, `checkpoints`, `set-template`, `set-repository`, `scaffold`, `files`, `files-content`, `files-raw`, `files-upload`, `hydrate-workspace`, `restore-workspace` |
-| `virtual-workspaces/apps/thumbnail/` | a project's thumbnail: `thumbnail`, and keeping the one `view` reports current |
+| `virtual-workspaces/apps/thumbnail/` | a project's thumbnail: `thumbnail`, and taking it for the thumbnail reconciler |
 | `virtual-workspaces/apps/skills/` | a project's skill catalog: `skills`, `skill-detail`, `skills-create`, `skills-import`, `skills-activation`, `skill-export/{name}`, `skill/{name}` |
 | `virtual-workspaces/apps/integrations/` | a project's integrations with other add-ons' objects: `integrations`, `integrations/{alias}`, `integration-actions/{alias}`, and the assistant's integration tools |
 | `utils/integrations/` | what integrations mean: approvals, the role rules they make, the action catalog, reaching kcp as the project |
@@ -76,9 +76,14 @@ one of `result` (what it answered) or `error` (`code` is its reason), with the
 status it answered. `development-logs` is the stream itself.
 
 A write to a working copy (`files-content`, `files-upload`, `scaffold`,
-`hydrate-workspace`, `restore-workspace`, `set-template`) schedules a sync of
-it into the development sandbox, in the background and one after the other
-per project, waiting for a sandbox that is still being provisioned.
+`hydrate-workspace`, `restore-workspace`, the assistant's tools) advances the
+Project's ledger revision and marks what it wrote uncommitted in the same
+status write. The development reconciler (`controllers/development`) syncs
+that revision into the sandbox, the only one that does: `sync-development`
+asks it (a token in `apps.ai.railgrid.ai/sync-requested`) and waits for its
+answer in `status.development`, which records the revision synced, the
+agents' revision offsets and the last failure. A sandbox still being
+provisioned is waited for on its Instance's events.
 
 The development sandbox is driven through infrastructure's verbs on the
 project's development Instance: `sync`, `restart`, `log` and `process` answer
@@ -86,8 +91,9 @@ with what the sandbox answered, so they are called with `sdk/verbcall.Do`
 rather than `Call`. Through a kcp that cuts a request off at its deadline
 (504), a sync and a command are asked for again under the same revision or
 key until they end. The preview tools' check that the preview serves the
-working copy waits for the syncs changes scheduled, and when the preview is
-still behind it says how the last one failed. A preview whose Instance
+working copy waits, on the Project's events, for the reconciler's sync of
+that revision, and when the preview is still behind it says how the last one
+failed. A preview whose Instance
 reports `AccessReady=False` (private access without the platform sign-in)
 says so instead of waiting on the edge. A private preview is opened by a
 person through the platform's sign-in, in the console's frame as anywhere;
@@ -128,12 +134,15 @@ committed with the rest, restored with it.
 
 ## Thumbnails
 
-A project's thumbnail is in the store, never on the Project. Its view reports
-the stored one and, when the preview has synced a later revision of the
-working copy, has a new one taken in the background, of the revision every
-development component serves. The screenshot is the shared browser's, through
-the assistant's preview inspection (`virtual-workspaces/apps.Options.CaptureThumbnail`);
-until that is ported none is taken, and the stored ones are served.
+A project's thumbnail is in the store, never on the Project. Its view only
+reads: the stored one, and `refreshing` while the preview has synced a later
+revision of the working copy. The thumbnail reconciler (`controllers/thumbnail`)
+takes the picture of the revision every development component serves when the
+Project's preview checkpoint moves past the stored one. The screenshot is the
+shared browser's, through the assistant's preview inspection
+(`thumbnail.Options.Capture`, built in `serve.go`). A capture that fails is
+recorded in `status.thumbnail` and retried a few times, backing off; then the
+view stops reporting it refreshing until the next revision.
 
 ## The assistant
 
@@ -191,6 +200,14 @@ attachments, named by the annotation's `attachmentID`. The model is shown the
 picture with the message and told of each annotation in the turn's
 instructions: the note as the person's request, the element's facts as
 untrusted data (`assistant/annotations.go`).
+
+Creating a project writes the Project only. The Project reconciler claims a
+Repository to import, creates a new one, and lays down the source (the
+Template's scaffold, or the imported tree), reported by the
+`RepositoryClaimed` and `SourceSeeded` conditions; `create-project` answers
+once the source is laid down (or after a bound), `create-project-stream`
+streams those conditions' messages, and both answers carry the project's
+`setup` (`ok`, `waiting` or `failed`, with a line).
 
 A project can be created from a prompt alone: `plan` on studios asks a model
 for a name and the Template of the workspace's catalog that fits, creating

@@ -35,7 +35,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
@@ -414,10 +413,10 @@ type templateSelectResponse struct {
 }
 
 // setTemplate is POST projects/{project}/set-template: the project's
-// development sandbox runs the named Template from now on. The Instance of
-// the Template it ran before is deleted here, so the reconciler creates the
-// new one under the same name; the scaffold is seeded into a working copy
-// that has none.
+// development sandbox runs the named Template from now on. Only the Project
+// is written: the reconciler replaces the development Instance it owns with
+// one of the new Template, and seeds the scaffold into a working copy that
+// has none (status.seed).
 func (s *Server) setTemplate(w http.ResponseWriter, r *http.Request, call verbs.Call) {
 	var req templateSelectRequest
 	if err := verbs.DecodeInput(w, r, 0, &req); err != nil {
@@ -436,6 +435,9 @@ func (s *Server) setTemplate(w http.ResponseWriter, r *http.Request, call verbs.
 	case apierrors.IsNotFound(err):
 		verbs.WriteError(w, r, call, notFound("%v", err))
 		return
+	case apierrors.IsConflict(err):
+		verbs.WriteError(w, r, call, err)
+		return
 	case errors.As(err, &verr):
 		verbs.WriteError(w, r, call, verr)
 		return
@@ -443,11 +445,12 @@ func (s *Server) setTemplate(w http.ResponseWriter, r *http.Request, call verbs.
 		verbs.WriteError(w, r, call, verbs.BadRequest("%v", err))
 		return
 	}
-	s.sourceChanged(r.Context(), call, updated)
 	raw, _ := json.Marshal(updated)
 	verbs.WriteResult(w, r, call, templateSelectResponse{Template: t.Name, Components: t.WorkspacePaths(), Project: raw})
 }
 
+// selectTemplate writes t as the project's Template and its development
+// binding's, under the version read.
 func (s *Server) selectTemplate(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, name string) (*appsv1alpha1.Project, template, error) {
 	if p.DeletionTimestamp != nil {
 		return nil, template{}, conflict("project is being deleted")
@@ -463,13 +466,7 @@ func (s *Server) selectTemplate(ctx context.Context, call verbs.Call, p *appsv1a
 		return nil, template{}, err
 	}
 	if p.Spec.Template != nil && strings.TrimSpace(p.Spec.Template.Name) == t.Name {
-		if _, err := s.seedScaffold(ctx, call, p, t); err != nil {
-			klog.FromContext(ctx).V(1).Info("Scaffold not seeded on re-select", "project", p.Name, "err", err.Error())
-		}
 		return p, t, nil
-	}
-	if err := deleteDevelopmentInstances(ctx, call.Workspace.Client, p); err != nil {
-		return nil, template{}, err
 	}
 	next := p.DeepCopy()
 	if err := applyDevelopmentTemplate(next, t); err != nil {
@@ -478,39 +475,5 @@ func (s *Server) selectTemplate(ctx context.Context, call verbs.Call, p *appsv1a
 	if err := call.Workspace.Client.Update(ctx, next); err != nil {
 		return nil, template{}, err
 	}
-	if _, err := s.seedScaffold(ctx, call, next, t); err != nil {
-		klog.FromContext(ctx).V(1).Info("Scaffold not seeded on template select", "project", next.Name, "err", err.Error())
-	}
 	return next, t, nil
-}
-
-// deleteDevelopmentInstances deletes the objects of the development
-// environment's own bindings: a new Template's Instance takes their name.
-func deleteDevelopmentInstances(ctx context.Context, c client.Client, p *appsv1alpha1.Project) error {
-	for _, env := range p.Spec.Environments {
-		if strings.TrimSpace(env.Name) != bindings.DevelopmentEnvironment {
-			continue
-		}
-		for _, binding := range env.Bindings {
-			if binding.Kind != appsv1alpha1.ProjectBindingKindProviderResource || binding.ResourceRef == nil {
-				continue
-			}
-			values, err := bindings.Values(binding)
-			if err != nil {
-				return err
-			}
-			name := bindings.ResourceName(p, binding, values)
-			if name == "" {
-				continue
-			}
-			obj := &unstructured.Unstructured{}
-			obj.SetAPIVersion(binding.ResourceRef.APIVersion)
-			obj.SetKind(binding.ResourceRef.Kind)
-			obj.SetName(name)
-			if err := c.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
-				return err
-			}
-		}
-	}
-	return nil
 }

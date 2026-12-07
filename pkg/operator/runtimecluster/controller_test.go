@@ -38,6 +38,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
 )
@@ -627,6 +628,54 @@ func TestDeletionLeavesTheClusterAlone(t *testing.T) {
 	}
 	if result.RequeueAfter != 0 || len(cluster.Status.Conditions) != 0 {
 		t.Errorf("RequeueAfter = %s, conditions = %v; want an untouched object", result.RequeueAfter, cluster.Status.Conditions)
+	}
+}
+
+// TestDeletionWaitsForTheAddonsThatUseIt checks that a RuntimeCluster an
+// add-on still deploys to is held, and released once none does, without
+// touching the cluster.
+func TestDeletionWaitsForTheAddonsThatUseIt(t *testing.T) {
+	h := newHarness(t, nil)
+	_, cluster := h.reconcile()
+	if !controllerutil.ContainsFinalizer(cluster, operatorv1alpha1.Finalizer) {
+		t.Fatal("no finalizer after the first pass")
+	}
+	addon := &operatorv1alpha1.PlatformAddon{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "infrastructure"},
+		Spec: operatorv1alpha1.PlatformAddonSpec{
+			PlatformRef:       operatorv1alpha1.LocalObjectReference{Name: "railgrid"},
+			RuntimeClusterRef: &operatorv1alpha1.LocalObjectReference{Name: testName},
+		},
+	}
+	if err := h.hosting.Create(context.Background(), addon); err != nil {
+		t.Fatal(err)
+	}
+	if requests := h.reconciler.clusterBeingDeleted(context.Background(), addon); len(requests) != 0 {
+		t.Fatalf("a RuntimeCluster that is not being deleted was enqueued: %v", requests)
+	}
+
+	if err := h.hosting.Delete(context.Background(), cluster); err != nil {
+		t.Fatal(err)
+	}
+	if requests := h.reconciler.clusterBeingDeleted(context.Background(), addon); len(requests) != 1 {
+		t.Fatalf("requests %v", requests)
+	}
+	connects := h.connects
+	_, cluster = h.reconcile()
+	expectCondition(t, cluster, operatorv1alpha1.ConditionReady, metav1.ConditionFalse, ReasonInUse)
+	if h.connects != connects {
+		t.Error("the cluster was connected to during the deletion")
+	}
+
+	if err := h.hosting.Delete(context.Background(), addon); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: testName}}); err != nil {
+		t.Fatal(err)
+	}
+	err := h.hosting.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: testName}, &operatorv1alpha1.RuntimeCluster{})
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("the RuntimeCluster was not released: %v", err)
 	}
 }
 

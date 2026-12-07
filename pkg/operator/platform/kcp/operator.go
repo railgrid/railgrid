@@ -221,6 +221,7 @@ func (r *reconciler) reconcileOperator(ctx context.Context, p *operatorv1alpha1.
 		return platform.Result{}, err
 	}
 
+	route := publicRoute{service: service, port: int32(port), hostname: host}
 	if resources.RoutesManaged(p) {
 		// The front proxy serves a certificate of kcp's own authority, not
 		// of the internal one. The kubeconfig carries it.
@@ -232,13 +233,14 @@ func (r *reconciler) reconcileOperator(ctx context.Context, p *operatorv1alpha1.
 		}); err != nil {
 			return platform.Result{}, fmt.Errorf("ConfigMap %s: %w", configMap.Name, err)
 		}
-		if blocked, err := r.ensurePublicRoute(ctx, p, publicRoute{
-			service: service, port: int32(port), hostname: host, caConfigMap: configMap.Name,
-		}); err != nil {
-			return platform.Result{}, err
-		} else if blocked != nil {
-			return *blocked, nil
-		}
+		route.caConfigMap = configMap.Name
+	}
+	// Called whether the routes are managed or not: with manageRoutes
+	// turned off it deletes the route and the policy an earlier pass made.
+	if blocked, err := r.ensurePublicRoute(ctx, p, route); err != nil {
+		return platform.Result{}, err
+	} else if blocked != nil {
+		return *blocked, nil
 	}
 
 	result := platform.Ready()

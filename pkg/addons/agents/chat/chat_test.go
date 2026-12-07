@@ -192,16 +192,19 @@ func TestCancel(t *testing.T) {
 	if got := f.say(t, "/cancel"); !strings.Contains(got, "2 active runs") {
 		t.Fatalf("/cancel with two = %q", got)
 	}
-	if got := f.say(t, "/cancel 1"); !strings.Contains(got, "Cancelling") || len(f.eng.interrupted) != 1 || f.eng.interrupted[0] != "t1" {
+	// The chat writes only the intent; the Run reconciler stops the runs.
+	if got := f.say(t, "/cancel 1"); !strings.Contains(got, "Cancelling the run") || len(f.eng.interrupted) != 0 {
 		t.Errorf("/cancel 1 = %q, interrupted %v", got, f.eng.interrupted)
 	}
-	if got := f.say(t, "/cancel 2"); !strings.Contains(got, "Cancelled the run") {
+	if got := f.say(t, "/cancel 2"); !strings.Contains(got, "before it starts") {
 		t.Errorf("/cancel 2 = %q", got)
 	}
-	var run agentsv1alpha1.Run
-	_ = f.c.Get(context.Background(), types.NamespacedName{Name: "queued"}, &run)
-	if run.Status.Phase != agentsv1alpha1.RunPhaseAborted {
-		t.Errorf("the queued run is %q", run.Status.Phase)
+	for _, name := range []string{"started", "queued"} {
+		var run agentsv1alpha1.Run
+		_ = f.c.Get(context.Background(), types.NamespacedName{Name: name}, &run)
+		if why := run.Annotations[agentsv1alpha1.RunCancelAnnotation]; !strings.Contains(why, "from the chat by channel/tg") || run.Status.Phase == agentsv1alpha1.RunPhaseAborted {
+			t.Errorf("run %s: cancel %q, phase %q; want the intent, and the phase left to the reconciler", name, why, run.Status.Phase)
+		}
 	}
 }
 
@@ -210,5 +213,32 @@ func TestNoAgent(t *testing.T) {
 	f.ch.Name = "other"
 	if _, err := f.r.Receive(context.Background(), f.c, fakes.Cluster, f.ch, channels.Inbound{Text: "hi", Chat: "42"}); err != ErrNoAgent {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// A chat service redelivering a command it already sent acts once: /approve
+// 1 redelivered after it approved would approve the next request.
+func TestARedeliveredCommandActsOnce(t *testing.T) {
+	f := setup(t)
+	first := f.waiting(t, "r1", assistant.RequestApproval, "merge the PR?")
+	second := f.waiting(t, "r2", assistant.RequestApproval, "deploy it?")
+	say := func() string {
+		reply, err := f.r.Receive(context.Background(), f.c, fakes.Cluster, f.ch, channels.Inbound{Text: "/approve 1", Chat: "42", Sender: "ann", ID: "update-7"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reply
+	}
+	if got := say(); !strings.Contains(got, "Approved: deploy it?") {
+		t.Fatalf("/approve 1 = %q", got)
+	}
+	if got := say(); got != "" {
+		t.Errorf("the redelivery answered %q", got)
+	}
+	if r, _ := f.turns.GetRequest(context.Background(), f.scope, first.ID); r.State != assistant.RequestPending {
+		t.Errorf("the redelivery approved %q too", r.Prompt)
+	}
+	if r, _ := f.turns.GetRequest(context.Background(), f.scope, second.ID); r.State != assistant.RequestResolved {
+		t.Errorf("the approval is %s", r.State)
 	}
 }

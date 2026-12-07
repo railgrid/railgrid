@@ -22,7 +22,11 @@ limitations under the License.
 // reconcile after, and a fire that was claimed is never claimed twice. A fire
 // is claimed by writing lastRun and the next nextRun against the version
 // read; a conflict means another reconcile claimed it. The Run's name is the
-// Schedule's and the fire time's, so creating it again changes nothing.
+// Schedule's and the fire time's, so creating it again changes nothing: a
+// fire whose Run was not created (the create failed, or the process died
+// between the claim and the create) is created again from status.lastRunName
+// by the next reconcile, with backoff, for fireRetryWindow after the fire;
+// RunCreated says which fire's Run exists.
 //
 // The clock is the one thing a Schedule waits on that is not a kcp object:
 // the reconcile requeues itself for the next fire, which is the only
@@ -34,11 +38,13 @@ package schedule
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
@@ -64,6 +70,20 @@ import (
 const (
 	MinRequeue = time.Second
 	MaxRequeue = time.Hour
+)
+
+// fireRetryWindow is how long after a fire its Run is created again when
+// creating it failed: past it, the schedule's next fire is what runs.
+const fireRetryWindow = time.Hour
+
+// ConditionRunCreated says whether the Run of the schedule's last fire
+// (status.lastRunName, named in the message) was created.
+const ConditionRunCreated = "RunCreated"
+
+// Reasons of ConditionRunCreated.
+const (
+	reasonCreated    = "Created"
+	reasonNotCreated = "NotCreated"
 )
 
 // Reconciler fires due schedules.
@@ -137,6 +157,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	}
 	now := r.now()
 
+	// The last fire's Run, when creating it did not happen.
+	if missed(&sched, now) {
+		if validatedChanged {
+			if err := r.updateStatus(ctx, c, &sched); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		return ctrl.Result{}, r.createRun(ctx, c, req.ClusterName.String(), &sched, agent, sched.Status.LastRunName)
+	}
+
 	// An edited schedule's nextRun was derived from the old spec: derive it
 	// again from this one.
 	genChanged := sched.Generation != sched.Status.ObservedGeneration
@@ -177,14 +207,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		return ctrl.Result{RequeueAfter: requeueIn(planned, now)}, nil
 	}
 
-	trigger, task := agentsv1alpha1.RunTriggerSchedule, sched.Spec.Task
-	switch sched.Spec.Type {
-	case agentsv1alpha1.ScheduleTypeHeartbeat:
-		trigger, task = agentsv1alpha1.RunTriggerHeartbeat, schedulepolicy.HeartbeatPrompt(sched.Spec.Checklist)
-	case agentsv1alpha1.ScheduleTypeWakeup:
-		trigger = agentsv1alpha1.RunTriggerWakeup
-	}
-
 	// Claim the fire against the version read.
 	runName := RunName(sched.Name, now)
 	sched.Status.LastRun = &metav1.Time{Time: now}
@@ -201,28 +223,66 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		}
 		return ctrl.Result{}, fmt.Errorf("claiming the fire: %w", err)
 	}
+	if err := r.createRun(ctx, c, req.ClusterName.String(), &sched, agent, runName); err != nil {
+		// Created again from lastRunName by the next reconcile, with backoff.
+		return ctrl.Result{}, err
+	}
+	logger.Info("schedule fired", "run", runName, "next", next)
+	if next.IsZero() {
+		return ctrl.Result{}, nil
+	}
+	return ctrl.Result{RequeueAfter: requeueIn(next, now)}, nil
+}
 
-	if _, _, err := runs.Create(ctx, c, r.Store, req.ClusterName.String(), runs.Request{
+// missed reports a last fire whose Run is not known to be created, still
+// within fireRetryWindow of the fire.
+func missed(sched *agentsv1alpha1.Schedule, now time.Time) bool {
+	if sched.Status.LastRunName == "" || sched.Status.LastRun == nil || now.Sub(sched.Status.LastRun.Time) > fireRetryWindow {
+		return false
+	}
+	c := apimeta.FindStatusCondition(sched.Status.Conditions, ConditionRunCreated)
+	return c == nil || c.Status != metav1.ConditionTrue || c.Message != sched.Status.LastRunName
+}
+
+// createRun creates the Run of the fire runName (idempotent: the name is the
+// fire's) and says on the schedule whether it did.
+func (r *Reconciler) createRun(ctx context.Context, c client.Client, cluster string, sched *agentsv1alpha1.Schedule, agent *agentsv1alpha1.Agent, runName string) error {
+	trigger, task := agentsv1alpha1.RunTriggerSchedule, sched.Spec.Task
+	switch sched.Spec.Type {
+	case agentsv1alpha1.ScheduleTypeHeartbeat:
+		trigger, task = agentsv1alpha1.RunTriggerHeartbeat, schedulepolicy.HeartbeatPrompt(sched.Spec.Checklist)
+	case agentsv1alpha1.ScheduleTypeWakeup:
+		trigger = agentsv1alpha1.RunTriggerWakeup
+	}
+	_, _, createErr := runs.Create(ctx, c, r.Store, cluster, runs.Request{
 		Agent:   agent,
 		Name:    runName,
 		Trigger: trigger,
 		Input:   task,
 		// A schedule continues one session of its own, across fires.
-		SessionID: SessionID(&sched),
+		SessionID: SessionID(sched),
 		Delivery: &agentsv1alpha1.RunDelivery{
 			Kind: agentsv1alpha1.DeliverySchedule, SourceName: sched.Name, NotifyChannel: sched.Spec.ChannelRef,
 		},
-	}); err != nil {
-		// The fire is claimed; creating its Run again later would run it
-		// twice once writes work. It is said, and the schedule moves on.
-		logger.Error(err, "the schedule's fire has no Run", "run", runName)
-	} else {
-		logger.Info("schedule fired", "run", runName, "next", next)
+	})
+	cond := metav1.Condition{Type: ConditionRunCreated, Status: metav1.ConditionTrue, Reason: reasonCreated, Message: runName, ObservedGeneration: sched.Generation}
+	if createErr != nil {
+		cond.Status, cond.Reason = metav1.ConditionFalse, reasonNotCreated
+		cond.Message = runName + ": " + createErr.Error()
+		if len(cond.Message) > 1024 {
+			cond.Message = cond.Message[:1024]
+		}
 	}
-	if next.IsZero() {
-		return ctrl.Result{}, nil
+	if old := apimeta.FindStatusCondition(sched.Status.Conditions, ConditionRunCreated); old == nil || old.Status != cond.Status || old.Reason != cond.Reason || (createErr == nil && old.Message != runName) {
+		apimeta.SetStatusCondition(&sched.Status.Conditions, cond)
+		if err := c.Status().Update(ctx, sched); err != nil && !apierrors.IsConflict(err) {
+			return errors.Join(createErr, err)
+		}
 	}
-	return ctrl.Result{RequeueAfter: requeueIn(next, now)}, nil
+	if createErr != nil {
+		return fmt.Errorf("creating run %s of the schedule's fire: %w", runName, createErr)
+	}
+	return nil
 }
 
 // RunName is the Run of a schedule's fire at.

@@ -17,17 +17,19 @@ limitations under the License.
 package tenancy
 
 import (
+	"context"
 	"errors"
-	"fmt"
 	"net/http"
-	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	clienttesting "k8s.io/client-go/testing"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
@@ -44,6 +46,12 @@ func workspaceNames(t *testing.T, s *resource.Storage, userName, org string) []s
 	return out
 }
 
+func deleting(ws *tenancyv1alpha1.Workspace) {
+	now := metav1.Now()
+	ws.DeletionTimestamp = &now
+	ws.Finalizers = []string{tenancyv1alpha1.WorkspaceFinalizer}
+}
+
 func TestWorkspacesSeenByRole(t *testing.T) {
 	e := newEnv(t)
 	for _, u := range []string{"alice", "bob", "carol"} {
@@ -51,10 +59,10 @@ func TestWorkspacesSeenByRole(t *testing.T) {
 	}
 	e.org("o1")
 	e.org("o2")
-	for _, w := range []string{"w1", "w2", "w3"} {
-		e.workspace("o1", w)
-	}
-	e.ops.workspaces["o1"]["w3"].Terminating = true
+	e.workspace("o1", "w1")
+	e.workspace("o1", "w2")
+	e.workspace("o1", "w3", deleting)
+	e.workspace("o2", "w4")
 	e.join("alice", "o1", "", admin)
 	e.join("alice", "o1", "w2", member)
 	e.join("bob", "o1", "", member)
@@ -64,7 +72,7 @@ func TestWorkspacesSeenByRole(t *testing.T) {
 	ws := e.mgr.workspaces()
 
 	// An organization admin sees every workspace, a member their own; one
-	// kcp is still removing is already gone.
+	// being deleted is already gone.
 	equal(t, "admin", workspaceNames(t, ws, "alice", "o1"), []string{"w1=admin", "w2=member"})
 	equal(t, "member", workspaceNames(t, ws, "bob", "o1"), []string{"w1=member"})
 
@@ -74,11 +82,17 @@ func TestWorkspacesSeenByRole(t *testing.T) {
 	wantCode(t, err, http.StatusForbidden)
 	_, err = ws.Get(as("bob", "o1"), "w3", nil)
 	wantCode(t, err, http.StatusNotFound)
+	// A workspace of another organization is not found through this one.
+	_, err = ws.Get(as("alice", "o1"), "w4", nil)
+	wantCode(t, err, http.StatusNotFound)
 	obj, err := ws.Get(as("bob", "o1"), "w1", nil)
 	wantCode(t, err, 0)
 	got := obj.(*tenancyv1alpha1.Workspace)
 	if got.Spec.DisplayName != "Workspace w1" || got.Status.Phase != tenancyv1alpha1.WorkspacePhaseReady || got.Status.ClusterName != "cluster-w1" || got.ResourceVersion == "" {
 		t.Errorf("served workspace: %+v", got)
+	}
+	if got.Spec.Organization != "" || len(got.Finalizers) != 0 || len(got.OwnerReferences) != 0 {
+		t.Errorf("served workspace shows how it is stored: %+v", got)
 	}
 
 	// Workspaces belong to an organization: no other address serves them.
@@ -88,16 +102,36 @@ func TestWorkspacesSeenByRole(t *testing.T) {
 	wantCode(t, err, http.StatusBadRequest)
 }
 
+// A workspace is served Provisioning, without a cluster, until the hub has
+// made it Ready.
+func TestWorkspaceIsProvisioningUntilReady(t *testing.T) {
+	e := newEnv(t)
+	e.user("alice")
+	e.org("o1")
+	e.workspace("o1", "w1", func(ws *tenancyv1alpha1.Workspace) { ws.Status = tenancyv1alpha1.WorkspaceStatus{} })
+	e.workspace("o1", "w2", func(ws *tenancyv1alpha1.Workspace) {
+		ws.Status = tenancyv1alpha1.WorkspaceStatus{Phase: tenancyv1alpha1.WorkspacePhaseProvisioning, ClusterName: "cluster-w2"}
+	})
+	e.join("alice", "o1", "", admin)
+	for _, name := range []string{"w1", "w2"} {
+		obj, err := e.mgr.workspaces().Get(as("alice", "o1"), name, nil)
+		wantCode(t, err, 0)
+		if st := obj.(*tenancyv1alpha1.Workspace).Status; st.Phase != tenancyv1alpha1.WorkspacePhaseProvisioning || st.ClusterName != "" {
+			t.Errorf("%s: %+v", name, st)
+		}
+	}
+}
+
 // The platform's view of an organization's workspaces is what an organization
 // admin is served, without a role, and needs no membership at all.
 func TestOrganizationWorkspaces(t *testing.T) {
 	e := newEnv(t)
 	e.user("alice")
 	e.org("o1")
-	for _, w := range []string{"w1", "w2", "w3", "addon-1"} {
+	for _, w := range []string{"w1", "w2", "addon-1"} {
 		e.workspace("o1", w)
 	}
-	e.ops.workspaces["o1"]["w3"].Terminating = true
+	e.workspace("o1", "w3", deleting)
 	e.join("alice", "o1", "", admin)
 
 	list, err := e.mgr.OrganizationWorkspaces(t.Context(), "o1")
@@ -122,45 +156,8 @@ func TestOrganizationWorkspaces(t *testing.T) {
 	wantCode(t, err, http.StatusNotFound)
 }
 
-// An organization's first workspace is shown, but not entered, until the
-// bootstrap controller has granted access to it.
-func TestFirstWorkspaceIsProvisioningUntilInitialized(t *testing.T) {
-	e := newEnv(t)
-	e.user("alice")
-	e.org("o1", func(o *tenancyv1alpha1.Organization) { o.Status.DefaultWorkspace = "w1" })
-	e.workspace("o1", "w1")
-	e.workspace("o1", "w2")
-	e.join("alice", "o1", "", admin)
-	ws := e.mgr.workspaces()
-
-	phase := func(name string) (string, string) {
-		obj, err := ws.Get(as("alice", "o1"), name, nil)
-		wantCode(t, err, 0)
-		return obj.(*tenancyv1alpha1.Workspace).Status.Phase, obj.(*tenancyv1alpha1.Workspace).Status.ClusterName
-	}
-	if p, c := phase("w1"); p != tenancyv1alpha1.WorkspacePhaseProvisioning || c != "" {
-		t.Errorf("first workspace before handoff: %s %q", p, c)
-	}
-	if p, c := phase("w2"); p != tenancyv1alpha1.WorkspacePhaseReady || c == "" {
-		t.Errorf("another workspace: %s %q", p, c)
-	}
-
-	org, err := e.client.TenantsV1alpha1().Organizations().Get(t.Context(), "o1", metav1.GetOptions{})
-	wantCode(t, err, 0)
-	org.Status.Conditions = []metav1.Condition{{Type: tenancyv1alpha1.OrganizationConditionInitialWorkspaceInitialized, Status: metav1.ConditionTrue}}
-	_, err = e.client.TenantsV1alpha1().Organizations().Update(t.Context(), org, metav1.UpdateOptions{})
-	wantCode(t, err, 0)
-	if p, c := phase("w1"); p != tenancyv1alpha1.WorkspacePhaseReady || c == "" {
-		t.Errorf("first workspace after handoff: %s %q", p, c)
-	}
-
-	// kcp has not finished making it yet.
-	e.ops.workspaces["o1"]["w2"].Ready = false
-	if p, c := phase("w2"); p != tenancyv1alpha1.WorkspacePhaseProvisioning || c != "" {
-		t.Errorf("workspace kcp is still preparing: %s %q", p, c)
-	}
-}
-
+// Creating a workspace writes the one Workspace, owned by its organization;
+// the hub provisions it and makes the caller its admin.
 func TestCreateWorkspace(t *testing.T) {
 	e := newEnv(t)
 	for _, u := range []string{"alice", "bob", "carol"} {
@@ -194,21 +191,65 @@ func TestCreateWorkspace(t *testing.T) {
 	if uuid.Validate(created.Name) != nil {
 		t.Errorf("name %q: the hub chooses it", created.Name)
 	}
-	if created.Spec.DisplayName != "Team" || created.Annotations[tenancyv1alpha1.CallerRoleAnnotation] != admin {
+	// Nothing provisions it here: it is served as the hub found it.
+	if created.Spec.DisplayName != "Team" || created.Annotations[tenancyv1alpha1.CallerRoleAnnotation] != admin || created.Status.Phase != tenancyv1alpha1.WorkspacePhaseProvisioning {
 		t.Errorf("served: %+v", created)
 	}
-	// The creator administers it, and so does every organization admin.
-	want := []string{"locked/=member", "o1/=member", "o1/" + created.Name + "=admin"}
-	sort.Strings(want)
-	equal(t, "bob's rows", e.rows("bob"), want)
-	for _, who := range []string{"alice", "bob"} {
-		if !e.ops.bound("o1", created.Name, who) {
-			t.Errorf("%s has no role binding in the new workspace", who)
+	stored, err := e.client.TenantsV1alpha1().Workspaces().Get(t.Context(), created.Name, metav1.GetOptions{})
+	wantCode(t, err, 0)
+	if stored.Spec.Organization != "o1" || stored.Spec.Creator != "bob" || stored.Spec.Type != tenancyv1alpha1.WorkspaceTypeTeam ||
+		stored.Labels[tenancyv1alpha1.MembershipOrganizationLabel] != "o1" ||
+		len(stored.OwnerReferences) != 1 || stored.OwnerReferences[0].UID != "uid-o1" {
+		t.Errorf("stored: %+v", stored)
+	}
+	// The creator's admin Membership and the bindings are the controllers'.
+	if rows := e.rows("bob"); len(rows) != 2 {
+		t.Errorf("the handler wrote index rows: %v", rows)
+	}
+}
+
+// A create with a request ID is safe to retry: the retry gets the workspace
+// the first attempt asked for, and never a second one.
+func TestCreateWorkspaceRetry(t *testing.T) {
+	e := newEnv(t)
+	e.user("alice")
+	e.user("bob")
+	e.org("o1")
+	e.join("alice", "o1", "", admin)
+	e.join("bob", "o1", "", admin)
+	ws := e.mgr.workspaces()
+	id := uuid.Must(uuid.NewV7()).String()
+	in := func(displayName string) *tenancyv1alpha1.Workspace {
+		return &tenancyv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{tenancyv1alpha1.RequestIDAnnotation: id}},
+			Spec:       tenancyv1alpha1.WorkspaceSpec{DisplayName: displayName},
 		}
 	}
-	if e.ops.bound("o1", created.Name, "carol") {
-		t.Error("carol was bound in a workspace of an organization she is not in")
+	first, err := ws.Create(as("alice", "o1"), in("Team"), nil, nil)
+	wantCode(t, err, 0)
+	again, err := ws.Create(as("alice", "o1"), in("Team"), nil, nil)
+	wantCode(t, err, 0)
+	if first.(*tenancyv1alpha1.Workspace).Name != again.(*tenancyv1alpha1.Workspace).Name {
+		t.Errorf("the retry made a second workspace")
 	}
+	list, err := e.client.TenantsV1alpha1().Workspaces().List(t.Context(), metav1.ListOptions{})
+	wantCode(t, err, 0)
+	if len(list.Items) != 1 {
+		t.Errorf("got %d stored workspaces, want 1", len(list.Items))
+	}
+	// The same key with something else is not a retry.
+	_, err = ws.Create(as("alice", "o1"), in("Other"), nil, nil)
+	wantCode(t, err, http.StatusConflict)
+	// Another caller's key resolves to another workspace.
+	other, err := ws.Create(as("bob", "o1"), in("Team"), nil, nil)
+	wantCode(t, err, 0)
+	if other.(*tenancyv1alpha1.Workspace).Name == first.(*tenancyv1alpha1.Workspace).Name {
+		t.Error("two callers' keys resolved to one workspace")
+	}
+	bad := in("Team")
+	bad.Annotations[tenancyv1alpha1.RequestIDAnnotation] = "not-a-uuid"
+	_, err = ws.Create(as("alice", "o1"), bad, nil, nil)
+	wantCode(t, err, http.StatusBadRequest)
 }
 
 func TestUpdateWorkspace(t *testing.T) {
@@ -231,12 +272,14 @@ func TestUpdateWorkspace(t *testing.T) {
 	wantCode(t, err, http.StatusNotFound)
 	got, err := update(as("alice", "o1"), ws, "w1", rename)
 	wantCode(t, err, 0)
-	if got.Spec.DisplayName != "Renamed" || e.ops.workspaces["o1"]["w1"].DisplayName != "Renamed" {
-		t.Errorf("not renamed: %+v", got)
+	stored, err := e.client.TenantsV1alpha1().Workspaces().Get(t.Context(), "w1", metav1.GetOptions{})
+	wantCode(t, err, 0)
+	if got.Spec.DisplayName != "Renamed" || stored.Spec.DisplayName != "Renamed" {
+		t.Errorf("not renamed: served %+v, stored %+v", got.Spec, stored.Spec)
 	}
 }
 
-// Deleting a workspace is final: it is gone, and so is every member's row.
+// Deleting a workspace deletes its Workspace; the hub removes the rest.
 func TestDeleteWorkspace(t *testing.T) {
 	e := newEnv(t)
 	for _, u := range []string{"alice", "bob", "carol"} {
@@ -252,18 +295,22 @@ func TestDeleteWorkspace(t *testing.T) {
 	e.join("carol", "o1", "", member)
 	e.join("carol", "o1", "w1", admin)
 	ws := e.mgr.workspaces()
+	gone := func(name string) bool {
+		_, err := e.client.TenantsV1alpha1().Workspaces().Get(t.Context(), name, metav1.GetOptions{})
+		return apierrors.IsNotFound(err)
+	}
 
 	wantCode(t, remove(as("bob", "o1"), ws, "w1"), http.StatusForbidden)
 	wantCode(t, remove(as("carol", "o1"), ws, "w2"), http.StatusForbidden)
 	wantCode(t, remove(as("carol", "o1"), ws, "w1"), 0)
-	if _, still := e.ops.workspaces["o1"]["w1"]; still {
-		t.Error("the workspace is still there")
+	if !gone("w1") || gone("w2") {
+		t.Error("w1, and only w1, should be deleted")
 	}
-	equal(t, "bob's rows", e.rows("bob"), []string{"o1/=member", "o1/w2=member"})
-	equal(t, "carol's rows", e.rows("carol"), []string{"o1/=member"})
 	// An organization admin needs no row of their own.
 	wantCode(t, remove(as("alice", "o1"), ws, "w2"), 0)
-	equal(t, "bob's rows", e.rows("bob"), []string{"o1/=member"})
+	if !gone("w2") {
+		t.Error("w2 is still there")
+	}
 }
 
 // An add-on workspace is a workspace of the organization like any other to
@@ -274,7 +321,7 @@ func TestAddonWorkspaceIsServedNotManaged(t *testing.T) {
 	e.user("alice")
 	e.org("o1")
 	e.workspace("o1", "w1")
-	e.workspace("o1", "addon-1")
+	e.workspace("o1", "addon-1", func(ws *tenancyv1alpha1.Workspace) { ws.Spec.Type = tenancyv1alpha1.WorkspaceTypeAddon })
 	e.join("alice", "o1", "", admin)
 	ws := e.mgr.workspaces()
 
@@ -293,22 +340,28 @@ func TestAddonWorkspaceIsServedNotManaged(t *testing.T) {
 	_, err = update(as("alice", "o1"), ws, "addon-1", func(w *tenancyv1alpha1.Workspace) { w.Spec.DisplayName = "Renamed" })
 	wantCode(t, err, http.StatusBadRequest)
 	wantCode(t, remove(as("alice", "o1"), ws, "addon-1"), http.StatusBadRequest)
-	if _, err := e.ops.GetChildWorkspace(t.Context(), "o1", "addon-1"); err != nil {
+	if _, err := e.client.TenantsV1alpha1().Workspaces().Get(t.Context(), "addon-1", metav1.GetOptions{}); err != nil {
 		t.Fatalf("the add-on workspace after the refused delete: %v", err)
 	}
 }
 
 // A workspace metering refuses is answered as the plan's limit, not as kcp's
-// admission sentence.
+// admission sentence, and is not kept.
 func TestCreateWorkspacePlanLimit(t *testing.T) {
 	e := newEnv(t)
 	e.user("alice")
 	e.org("o1")
 	e.join("alice", "o1", "", admin)
 	in := &tenancyv1alpha1.Workspace{Spec: tenancyv1alpha1.WorkspaceSpec{DisplayName: "Team"}}
+	refusal := "ensuring Workspace x in org o1: " +
+		`admission webhook "enforce.metering.railgrid.ai" denied the request: metering: workspaces limit exceeded for account o1 (limit 3)`
+	// The workspace controller records kcp's refusal as it would.
+	e.client.PrependReactor("create", "workspaces", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		ws := action.(clienttesting.CreateAction).GetObject().(*tenancyv1alpha1.Workspace)
+		ws.Status = tenancyv1alpha1.WorkspaceStatus{Phase: tenancyv1alpha1.WorkspacePhaseFailed, Message: refusal}
+		return false, nil, nil
+	})
 
-	e.ops.ensureWorkspaceErr = fmt.Errorf("ensuring Workspace x in org o1: %w", errors.New(
-		`admission webhook "enforce.metering.railgrid.ai" denied the request: metering: workspaces limit exceeded for account o1 (limit 3)`))
 	_, err := e.mgr.workspaces().Create(as("alice", "o1"), in, nil, nil)
 	wantCode(t, err, http.StatusConflict)
 	var status apierrors.APIStatus
@@ -317,11 +370,33 @@ func TestCreateWorkspacePlanLimit(t *testing.T) {
 		!strings.Contains(err.Error(), "(3)") || strings.Contains(err.Error(), "admission webhook") {
 		t.Errorf("got %v", err)
 	}
+	list, err := e.client.TenantsV1alpha1().Workspaces().List(t.Context(), metav1.ListOptions{})
+	wantCode(t, err, 0)
+	if len(list.Items) != 0 {
+		t.Errorf("the refused workspace was kept: %+v", list.Items)
+	}
 
-	// Any other failure is passed on as it is.
-	e.ops.ensureWorkspaceErr = errors.New("kcp is away")
+	// Any other refusal is passed on as it is.
+	refusal = "kcp is away"
 	_, err = e.mgr.workspaces().Create(as("alice", "o1"), in, nil, nil)
 	if err == nil || apierrors.ReasonForError(err) == "QuotaExceeded" {
 		t.Errorf("got %v", err)
+	}
+}
+
+// A caller that goes away while a create waits gets an error, never a
+// workspace that was not read.
+func TestAwaitWorkspaceOnACancelledContext(t *testing.T) {
+	e := newEnv(t)
+	e.org("o1")
+	e.workspace("o1", "w1")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	ws, err := AwaitWorkspace(ctx, e.client.TenantsV1alpha1(), "w1", time.Minute, func(*tenancyv1alpha1.Workspace) bool { return false })
+	if err == nil || ws != nil {
+		t.Fatalf("got %v, %v; want an error and no workspace", ws, err)
+	}
+	if err := e.mgr.awaitIndex(ctx, "nobody", func([]tenancyv1alpha1.MembershipIndexEntry) bool { return false }); err == nil {
+		t.Fatal("awaiting an index on a cancelled context reported success")
 	}
 }

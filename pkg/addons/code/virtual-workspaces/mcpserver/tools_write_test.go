@@ -83,7 +83,7 @@ func commitFilesFixture(t *testing.T, status map[string]any) (*dynamicfake.FakeD
 func runCommitFiles(dyn *dynamicfake.FakeDynamicClient, store *commitbundle.FileStore, in commitFilesInput) (commitFilesOutput, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	_, out, err := commitFiles(ctx, dyn, store, "root:acme", in)
+	_, out, err := commitFiles(ctx, dyn, store, "logical-cluster", in)
 	return out, err
 }
 
@@ -141,8 +141,11 @@ func TestCommitFilesCreatesRepositoryCommitRequest(t *testing.T) {
 	if len(bundle.Files) != 3 || !bundle.Files[2].Delete || bundle.Files[2].Path != "src/legacy.ts" {
 		t.Fatalf("stored bundle = %#v", bundle.Files)
 	}
-	if _, err := store.Get(context.Background(), "root:acme", out.BundleRef, out.BundleDigest); err == nil {
-		t.Fatal("staging bundle was not cleaned up")
+	if finalizers := created.GetFinalizers(); len(finalizers) != 1 || finalizers[0] != codev1alpha1.FinalizerRepositoryCommit {
+		t.Fatalf("finalizers = %v, want the bundle finalizer", finalizers)
+	}
+	if refs := created.GetOwnerReferences(); len(refs) != 0 {
+		t.Fatalf("ownerReferences = %v for a Repository without a UID", refs)
 	}
 }
 
@@ -237,7 +240,7 @@ func TestCommitFilesAcceptsBase64Files(t *testing.T) {
 	// covers writing the multi-MiB bundle.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_, out, err := commitFiles(ctx, dyn, store, "root:acme", commitFilesInput{
+	_, out, err := commitFiles(ctx, dyn, store, "logical-cluster", commitFilesInput{
 		RepositoryRef: "demo-app",
 		Files: []commitFileInput{
 			{Path: "public/logo.png", Content: encoded, Encoding: "base64"},

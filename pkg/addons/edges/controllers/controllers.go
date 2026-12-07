@@ -34,6 +34,7 @@ import (
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -46,6 +47,7 @@ import (
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/edges/controllers/identity"
 	"github.com/railgrid/railgrid/pkg/addons/edges/controllers/lifecycle"
+	"github.com/railgrid/railgrid/pkg/addons/edges/controllers/sshcredentials"
 	edgescheme "github.com/railgrid/railgrid/pkg/addons/edges/scheme"
 	"github.com/railgrid/railgrid/pkg/addons/edges/tunnel"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/apiexportprovider"
@@ -94,6 +96,10 @@ func run(ctx context.Context, config *rest.Config, conns *tunnel.ConnManager, re
 		defer ready.Attach("controllers", provider)()
 	}
 
+	registryLeases, err := labels.NewRequirement(tunnel.TunnelLeaseLabel, selection.Exists, nil)
+	if err != nil {
+		return fmt.Errorf("registry lease selector: %w", err)
+	}
 	skipNameValidation := true
 	mgr, err := mcmanager.New(config, provider, manager.Options{
 		Scheme:  scheme,
@@ -102,12 +108,11 @@ func run(ctx context.Context, config *rest.Config, conns *tunnel.ConnManager, re
 		// term must skip that check.
 		Controller: ctrlconfig.Controller{SkipNameValidation: &skipNameValidation},
 		Cache: cache.Options{
-			// The local cache serves one thing: the tunnel registry's Leases,
-			// in the add-on workspace, which the lifecycle reconcilers watch.
+			// The local cache serves one thing: the tunnel registry's Leases
+			// (tunnel and presence), in the add-on workspace, which the
+			// lifecycle and registry lease reconcilers watch.
 			ByObject: map[client.Object]cache.ByObject{
-				&coordinationv1.Lease{}: {
-					Label: labels.SelectorFromSet(labels.Set{tunnel.TunnelLeaseLabel: "true"}),
-				},
+				&coordinationv1.Lease{}: {Label: labels.NewSelector().Add(*registryLeases)},
 			},
 		},
 	})
@@ -122,6 +127,14 @@ func run(ctx context.Context, config *rest.Config, conns *tunnel.ConnManager, re
 		if err := lifecycle.SetupWithManager(mgr, kind.GVR, kind.New, conns); err != nil {
 			return fmt.Errorf("%s lifecycle controller: %w", kind.Kind, err)
 		}
+		if _, server := edgesv1alpha1.NewServer(kind.GVR.Resource); server {
+			if err := sshcredentials.SetupWithManager(mgr, kind); err != nil {
+				return fmt.Errorf("%s SSH credentials controller: %w", kind.Kind, err)
+			}
+		}
+	}
+	if err := lifecycle.SetupLeasesWithManager(mgr); err != nil {
+		return fmt.Errorf("registry lease controller: %w", err)
 	}
 	if err := setupUsage(mgr, config); err != nil {
 		return fmt.Errorf("usage: %w", err)

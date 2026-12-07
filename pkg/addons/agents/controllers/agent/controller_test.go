@@ -18,6 +18,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -25,6 +26,7 @@ import (
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -86,10 +88,15 @@ func reconcileAgent(t *testing.T, c client.Client, granted ...permissions) (*age
 		p = granted[0]
 	}
 	r := &Reconciler{Manager: fakes.Manager{C: c}, Permissions: p}
-	res, err := r.Reconcile(context.Background(), mcreconcile.Request{ClusterName: fakes.Cluster,
-		Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: "helper"}}})
-	if err != nil {
-		t.Fatal(err)
+	// The first reconcile of a new Agent only puts its finalizer on.
+	var res reconcile.Result
+	for range 2 {
+		var err error
+		res, err = r.Reconcile(context.Background(), mcreconcile.Request{ClusterName: fakes.Cluster,
+			Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: "helper"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	got := &agentsv1alpha1.Agent{}
 	if err := c.Get(context.Background(), client.ObjectKey{Name: "helper"}, got); err != nil {
@@ -286,5 +293,77 @@ func TestAHarnessAgentWaitsForItsHarness(t *testing.T) {
 		if !ready && (cond.Reason != agentsv1alpha1.ReasonHarnessNotReady || !strings.Contains(cond.Message, "claude")) {
 			t.Errorf("with claude not ready, BackendReady = %+v", cond)
 		}
+	}
+}
+
+// purger records what it was asked to purge, and fails while fail is set.
+type purger struct {
+	purged []string
+	fail   error
+}
+
+func (p *purger) Purge(_ context.Context, cluster string, agent *agentsv1alpha1.Agent) error {
+	if p.fail != nil {
+		return p.fail
+	}
+	p.purged = append(p.purged, cluster+"/"+agent.Name+"/"+string(agent.UID))
+	return nil
+}
+
+// The finalizer is on an Agent before anything else is said about it, so
+// before it can be Ready and anything is written for it; a deleted Agent is
+// let go only once what it left is purged, and a purge that fails holds it.
+func TestAnAgentIsPurgedBeforeItGoes(t *testing.T) {
+	toolConn := &aiv1alpha1.ToolConnection{ObjectMeta: metav1.ObjectMeta{Name: "github"}}
+	agent := modelAgent()
+	c := fakes.Client(agent, readyModel("smart", "openai"), toolConn)
+	p := &purger{}
+	r := &Reconciler{Manager: fakes.Manager{C: c}, Permissions: permissions{}, Purger: p}
+	req := mcreconcile.Request{ClusterName: fakes.Cluster, Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: "helper"}}}
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	got := &agentsv1alpha1.Agent{}
+	if err := c.Get(context.Background(), client.ObjectKey{Name: "helper"}, got); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(got.Finalizers, agentsv1alpha1.AgentFinalizer) || len(got.Status.Conditions) != 0 {
+		t.Fatalf("after the first reconcile: finalizers %v, conditions %v; want the finalizer alone", got.Finalizers, got.Status.Conditions)
+	}
+
+	if err := c.Delete(context.Background(), got); err != nil {
+		t.Fatal(err)
+	}
+	p.fail = errors.New("the database is away")
+	if _, err := r.Reconcile(context.Background(), req); err == nil {
+		t.Fatal("a purge that failed let the agent go")
+	}
+	if err := c.Get(context.Background(), client.ObjectKey{Name: "helper"}, got); err != nil {
+		t.Fatalf("the agent is gone after a failed purge: %v", err)
+	}
+	p.fail = nil
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.purged) != 1 || p.purged[0] != fakes.Cluster+"/helper/agent-uid" {
+		t.Errorf("purged %v; want the agent's incarnation in its workspace", p.purged)
+	}
+	if err := c.Get(context.Background(), client.ObjectKey{Name: "helper"}, got); !apierrors.IsNotFound(err) {
+		t.Errorf("the purged agent is still there: %v", err)
+	}
+}
+
+// The last change an agent made to itself, recorded on it by the tool call,
+// is said on SelfConfigured by the reconciler, with the change's time.
+func TestSelfConfiguredIsProjectedFromTheRecord(t *testing.T) {
+	toolConn := &aiv1alpha1.ToolConnection{ObjectMeta: metav1.ObjectMeta{Name: "github"}}
+	agent := modelAgent()
+	at := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	agent.Annotations = map[string]string{agentsv1alpha1.SelfConfiguredAnnotation: `{"at":"2026-12-06T09:00:00Z","message":"changed its skills, by turn s/t"}`}
+	c := fakes.Client(agent, readyModel("smart", "openai"), toolConn)
+	got, _ := reconcileAgent(t, c)
+	cond := condition(got, agentsv1alpha1.ConditionSelfConfigured)
+	if cond.Status != metav1.ConditionTrue || cond.Message != "changed its skills, by turn s/t" || !cond.LastTransitionTime.Time.Equal(at) {
+		t.Errorf("SelfConfigured = %+v", cond)
 	}
 }
