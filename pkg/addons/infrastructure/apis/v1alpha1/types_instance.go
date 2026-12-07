@@ -265,6 +265,10 @@ const (
 	// already taken on the runtime cluster by an object this add-on did not
 	// write for it. The add-on never adopts an object by name alone.
 	ReasonRuntimeConflict = "RuntimeConflict"
+	// ReasonAddonEndpointUnavailable marks an instance whose Template serves
+	// an add-on to kcp on an installation that cannot issue it a serving
+	// certificate kcp trusts, or hand it the CA of kcp's client certificate.
+	ReasonAddonEndpointUnavailable = "AddonEndpointUnavailable"
 )
 
 // ReasonInstancesRemain marks a deleting Template whose teardown waits for the

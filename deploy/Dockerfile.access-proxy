@@ -1,0 +1,34 @@
+# syntax=docker/dockerfile:1
+#
+# The access gate (railgrid-access-proxy): the infrastructure add-on's
+# templates run it in front of every app they publish. It is one small binary
+# with no credentials and no Kubernetes client, so the image carries nothing
+# else.
+FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
+
+ARG TARGETARCH
+ARG TARGETOS=linux
+# GODEBUG for the go commands that fetch modules (CI: http2client=0);
+# hack/go-retry.sh applies it to those commands only and retries them.
+ARG GO_BUILD_GODEBUG
+
+WORKDIR /workspace
+COPY --chmod=0755 hack/go-retry.sh /usr/local/bin/go-retry
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go-retry go mod download
+
+COPY pkg/addons/infrastructure/access-proxy/ pkg/addons/infrastructure/access-proxy/
+COPY pkg/addons/infrastructure/utils/huborigin/ pkg/addons/infrastructure/utils/huborigin/
+
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go-retry go build \
+    -trimpath -ldflags="-s -w" -o /railgrid-access-proxy ./pkg/addons/infrastructure/access-proxy/
+
+# The gate dials the hub over TLS, so it needs CA roots, which distroless
+# static ships.
+FROM gcr.io/distroless/static:nonroot
+COPY --from=builder /railgrid-access-proxy /railgrid-access-proxy
+# 8080 is the gate container's port in the templates.
+EXPOSE 8080
+USER nonroot:nonroot
+ENTRYPOINT ["/railgrid-access-proxy"]

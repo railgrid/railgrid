@@ -314,6 +314,19 @@ const (
 	RailgridNetworkPhaseStatusField = "railgridNetworkPhase"
 	RailgridNetworkPhaseSetup       = "setup"
 	RailgridNetworkPhaseRuntime     = "runtime"
+
+	// SecretFilesField is the reserved values object whose properties are a
+	// template's secret-file slots: each names a Secret in the workspace's
+	// credentials namespace (only those the export's claim reaches, labelled
+	// for this add-on), which the Instance controller copies beside the
+	// workload as "<instance>-file-<slot>" for the template to mount.
+	SecretFilesField = "secretFiles"
+	// RailgridAddonServingSecretField is the platform-stamped name of the
+	// runtime Secret holding the serving certificate of an Instance that
+	// serves a Railgrid add-on to kcp. A template that declares it gets one:
+	// a certificate for the Instance's exposed hostname, signed by the CA kcp
+	// trusts for add-on endpoints, and the CA of kcp's client certificate.
+	RailgridAddonServingSecretField = "railgridAddonServingSecret"
 	// RailgridLastActivityAnnotation is written to a runtime Instance by the
 	// provider data plane after caller authorization. It is deliberately not
 	// stored in tenant-visible Instance status.
@@ -626,16 +639,16 @@ type TemplateVerbsComponent struct {
 }
 
 // TemplateVerbsExec describes the server-enforced ceilings for a
-// component command execution request. The provider still applies its own
-// hard upper bounds when it serves the contract; these values only reduce
-// those bounds for a particular platform-owned Template.
+// component command execution request. The provider applies its own hard
+// upper bounds when it serves the contract; within them a Template sets what
+// its toolchain needs.
 type TemplateVerbsExec struct {
 	// MaxTimeoutSeconds is the maximum wall-clock duration for one command.
-	// Zero uses the provider default. Values above the provider maximum are
-	// rejected when the Template contract is resolved.
+	// Zero uses the provider default (120). Values above the provider maximum
+	// (600) are rejected when the Template contract is resolved.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
-	// +kubebuilder:validation:Maximum=120
+	// +kubebuilder:validation:Maximum=600
 	MaxTimeoutSeconds int32 `json:"maxTimeoutSeconds,omitempty"`
 
 	// MaxOutputBytes is the combined stdout/stderr response ceiling. Zero uses

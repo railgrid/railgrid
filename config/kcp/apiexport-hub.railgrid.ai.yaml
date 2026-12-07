@@ -3,6 +3,12 @@ kind: APIExport
 metadata:
   name: hub.railgrid.ai
 spec:
+  resources:
+  - group: extensions.railgrid.ai
+    name: addonrequests
+    schema: v261207-f484fffbe.addonrequests.extensions.railgrid.ai
+    storage:
+      crd: {}
   permissionClaims:
   - group: apis.kcp.io
     resource: apibindings

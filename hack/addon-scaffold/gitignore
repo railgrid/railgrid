@@ -1,0 +1,6 @@
+# Tools and binaries the Makefile installs and builds.
+bin/
+# Kubeconfigs and certificates used to run the add-on locally.
+*.kubeconfig
+*.pem
+*.key

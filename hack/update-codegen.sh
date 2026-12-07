@@ -64,16 +64,40 @@ echo "Generating kcp APIResourceSchemas with apigen..."
         --output-dir "${REPO_ROOT}/config/kcp"
 )
 
-# The hub's own export serves no kind, so apigen has nothing to write it from
-# (and prunes it). Every team and add-on workspace binds it: its claims are
-# what let the hub watch each workspace's APIBindings and Token
-# ServiceAccounts through the export's virtual workspace.
+# AddonRequest is of the extensions.railgrid.ai group, but it is made in team
+# workspaces, which do not bind the extensions.railgrid.ai export (add-on
+# workspaces do): it is served by the hub's own export below, which every team
+# workspace binds. apigen puts it into the group's export; it is taken out
+# of there.
+ADDONREQUESTS_SCHEMA="$(grep -m1 '^  name: v[0-9]' "${REPO_ROOT}/config/kcp/apiresourceschema-addonrequests.extensions.railgrid.ai.yaml" | awk '{print $2}')"
+awk '
+    function flush() { if (buf != "" && !drop) printf "%s", buf; buf = ""; drop = 0 }
+    /^  - / { flush(); item = 1 }
+    item && /^    name: addonrequests$/ { drop = 1 }
+    /^[^ ]/ || /^  [^ -]/ { flush(); item = 0; print; next }
+    item { buf = buf $0 "\n"; next }
+    { print }
+    END { flush() }
+' "${REPO_ROOT}/config/kcp/apiexport-extensions.railgrid.ai.yaml" > "${REPO_ROOT}/config/kcp/apiexport-extensions.railgrid.ai.yaml.tmp"
+mv "${REPO_ROOT}/config/kcp/apiexport-extensions.railgrid.ai.yaml.tmp" "${REPO_ROOT}/config/kcp/apiexport-extensions.railgrid.ai.yaml"
+
+# The hub's own export. Every team and add-on workspace binds it: its claims
+# are what let the hub watch each workspace's APIBindings and Token
+# ServiceAccounts through the export's virtual workspace, and it serves
+# AddonRequest, the one kind a team workspace's admins write for the hub.
+# apigen writes no export for it (and prunes it), so it is written here.
 cat > "${REPO_ROOT}/config/kcp/apiexport-hub.railgrid.ai.yaml" <<EOF
 apiVersion: apis.kcp.io/v1alpha2
 kind: APIExport
 metadata:
   name: hub.railgrid.ai
 spec:
+  resources:
+  - group: extensions.railgrid.ai
+    name: addonrequests
+    schema: ${ADDONREQUESTS_SCHEMA}
+    storage:
+      crd: {}
   permissionClaims:
   - group: apis.kcp.io
     resource: apibindings
@@ -174,5 +198,17 @@ for ADDON in edges code infrastructure ai apps agents; do
     done
     rm -f "${DIR}/assets/kcp/apiexport.yaml.bak"
 done
+
+# 7. The quickstart add-on, the one new add-ons start from. It is built on
+#    pkg/addons/sdk/addon, which writes the schemas and the APIExport out of
+#    the CRDs at init: the CRDs are all there is to generate.
+echo "Generating the quickstart add-on API..."
+(
+    cd "${REPO_ROOT}"
+    rm -rf pkg/addons/quickstart/crds
+    "${REPO_ROOT}/${CONTROLLER_GEN}" object paths="./pkg/addons/quickstart/apis/..."
+    "${REPO_ROOT}/${CONTROLLER_GEN}" crd paths="./pkg/addons/quickstart/apis/..." \
+        output:crd:artifacts:config=pkg/addons/quickstart/crds
+)
 
 echo "Codegen complete."

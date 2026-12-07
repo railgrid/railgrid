@@ -222,3 +222,21 @@ func TestCleanupDevTokenResourcesIsExactAndComplete(t *testing.T) {
 		t.Fatal("cleanup did not report complete after matching resources disappeared")
 	}
 }
+
+// Every control-token Job an instance ran is its own, one per agent image,
+// and no other instance's is.
+func TestIsDevTokenJobName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"shop-dev-token":                    true,
+		"shop-dev-token-0123abcd":           true,
+		"shop-dev-token-0123abc":            false,
+		"shop-dev-token-0123abcz":           false,
+		"shop-dev-token-0123abcd-dev-token": false,
+		"shop-2-dev-token-0123abcd":         false,
+		"other-dev-token-0123abcd":          false,
+	} {
+		if got := isDevTokenJobName("shop", name); got != want {
+			t.Errorf("isDevTokenJobName(shop, %s) = %v, want %v", name, got, want)
+		}
+	}
+}

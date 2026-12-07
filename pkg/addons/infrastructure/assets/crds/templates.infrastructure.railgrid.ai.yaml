@@ -581,10 +581,10 @@ spec:
                             maxTimeoutSeconds:
                               description: |-
                                 MaxTimeoutSeconds is the maximum wall-clock duration for one command.
-                                Zero uses the provider default. Values above the provider maximum are
-                                rejected when the Template contract is resolved.
+                                Zero uses the provider default (120). Values above the provider maximum
+                                (600) are rejected when the Template contract is resolved.
                               format: int32
-                              maximum: 120
+                              maximum: 600
                               minimum: 0
                               type: integer
                           type: object

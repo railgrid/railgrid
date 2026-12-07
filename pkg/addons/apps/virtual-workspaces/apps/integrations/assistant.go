@@ -47,6 +47,10 @@ const (
 	ToolCall   = "call_integration_action"
 )
 
+// ActionsNodeVersion is the @railgrid/actions-node release the assistant
+// tells the application to pin: the version in sdk/actions-node/package.json.
+const ActionsNodeVersion = "0.3.0"
+
 // AssistantSource is the integration tools, for one turn of a project
 // (appsassistant.Options.Sources).
 func (s *Server) AssistantSource() appsassistant.Source {
@@ -105,8 +109,10 @@ func instructions(p *appsv1alpha1.Project, baseURL string) string {
 		}
 		fmt.Fprintf(&b, "- %s (%s %s %q, %s add-on, %s environment): %s\n", l.Binding.Name, ref.APIVersion, ref.Kind, ref.Name, l.Binding.Provider, l.Environment, actions)
 	}
-	b.WriteString("\nServer-side application code calls an approved action with `POST <RAILGRID_ACTIONS_BASE_URL>/<alias>` and the body " +
-		"`{\"input\": {\"action\": \"<name>\", \"actionVersion\": \"<version>\", \"input\": {…}}}`, with the bearer read from RAILGRID_ACTIONS_TOKEN_FILE; " +
+	b.WriteString("\nServer-side application code calls an approved action with the pinned dependency `\"@railgrid/actions-node\": \"" + ActionsNodeVersion + "\"`: " +
+		"`createActionsClient().integration('<alias>').invoke('<name>/<version>', {…})` returns the action's result. " +
+		"It sends `POST <RAILGRID_ACTIONS_BASE_URL>/<alias>` with the body " +
+		"`{\"input\": {\"action\": \"<name>\", \"actionVersion\": \"<version>\", \"input\": {…}}}` and the bearer read from RAILGRID_ACTIONS_TOKEN_FILE; " +
 		"the answer's `result` is what the action answered. Never put that token in browser code, and never call another add-on's URL directly.")
 	if baseURL != "" {
 		b.WriteString(" RAILGRID_ACTIONS_BASE_URL is " + baseURL + ".")

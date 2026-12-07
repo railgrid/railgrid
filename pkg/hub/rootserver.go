@@ -49,6 +49,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	"github.com/railgrid/railgrid/pkg/hub/metering"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
@@ -106,6 +107,9 @@ func (s *Server) runRootAPIServer(ctx context.Context, kcpConfig *rest.Config, v
 	if err := frameworkoptions.NewAuthorization().ApplyTo(&recommended.Config, registered); err != nil {
 		return err
 	}
+	// kcp passes Impersonate-* headers through to the hub, and the virtual
+	// workspaces' authorizers would grant them to anyone they serve.
+	recommended.Authorization.Authorizer = virtualworkspace.RefuseImpersonation(recommended.Authorization.Authorizer)
 	if err := frameworkoptions.NewAdmission().ApplyTo(&recommended.Config, registered); err != nil {
 		return err
 	}

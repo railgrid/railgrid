@@ -387,3 +387,57 @@ func TestRequiredAddons(t *testing.T) {
 	wantCode(t, remove(as("lead", "o1:team"), bindings, gadgets), 0)
 	wantCode(t, remove(as("lead", "o1:team"), bindings, "code"), 0)
 }
+
+// A request may name a team workspace its creator administers for the
+// add-on's server; the hub reports where the server's kubeconfig is.
+func TestRequestServerWorkspace(t *testing.T) {
+	e := newEnv(t)
+	people(e)
+	e.kcp.workspace("o1", "other")
+	withServer := func(ws string) *extensionsv1alpha1.Request {
+		r := asking("Widgets")
+		r.Spec.Server = &extensionsv1alpha1.RequestServer{Workspace: ws}
+		return r
+	}
+	for _, tc := range []struct {
+		who, ws string
+		code    int32
+	}{
+		{who: "lead", ws: "other", code: http.StatusForbidden},
+		{who: "owner", ws: "nope", code: http.StatusBadRequest},
+		{who: "owner", ws: "addon-" + uuid.NewString(), code: http.StatusBadRequest},
+		{who: "owner", ws: "Not_A_Name", code: http.StatusBadRequest},
+	} {
+		_, err := e.mgr.requests().Create(as(tc.who, "o1"), withServer(tc.ws), nil, nil)
+		wantCode(t, err, tc.code)
+	}
+	if stored := storedWorkspaces(t, e); len(stored) != 0 {
+		t.Fatalf("a refused request was stored: %v", stored)
+	}
+
+	obj, err := e.mgr.requests().Create(as("lead", "o1"), withServer("team"), nil, nil)
+	wantCode(t, err, 0)
+	got := obj.(*extensionsv1alpha1.Request)
+	if got.Spec.Server == nil || got.Spec.Server.Workspace != "team" || got.Status.Server != nil {
+		t.Fatalf("served: %+v", got)
+	}
+	workspaces := e.kcp.client.TenantsV1alpha1().Workspaces()
+	stored, err := workspaces.Get(context.Background(), got.Name, metav1.GetOptions{})
+	wantCode(t, err, 0)
+	if stored.Spec.AddonServer == nil || stored.Spec.AddonServer.Workspace != "team" {
+		t.Fatalf("stored: %+v", stored.Spec)
+	}
+
+	// What the workspace controller records is what the request reports.
+	e.kcp.join("lead", "o1", got.Name, admin)
+	secret := extensionsv1alpha1.ServerKubeconfigSecretName(got.Name)
+	stored.Status.Conditions = []metav1.Condition{{Type: tenancyv1alpha1.WorkspaceConditionAddonServerKubeconfig, Status: metav1.ConditionTrue, Reason: "Written", Message: secret}}
+	if _, err := workspaces.UpdateStatus(context.Background(), stored, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	obj, err = e.mgr.requests().Get(as("lead", "o1"), got.Name, nil)
+	wantCode(t, err, 0)
+	if s := obj.(*extensionsv1alpha1.Request).Status.Server; s == nil || s.SecretName != secret || s.Message != "" {
+		t.Fatalf("status.server: %+v", s)
+	}
+}

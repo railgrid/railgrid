@@ -59,6 +59,7 @@ import (
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/hub/kcp"
 	"github.com/railgrid/railgrid/pkg/hub/leaderelection"
+	"github.com/railgrid/railgrid/pkg/util/kubeconfig"
 )
 
 const (
@@ -113,11 +114,25 @@ type WorkspaceProvisioner interface {
 	// EnsureAddon creates the Addon of an add-on workspace.
 	EnsureAddon(ctx context.Context, orgUUID, name, displayName string) error
 
+	// EnsureAddonServerToken creates the server identity of an add-on
+	// workspace there and returns its token.
+	EnsureAddonServerToken(ctx context.Context, orgUUID, addon string) (string, error)
+	// WriteAddonServerKubeconfig stores the server's kubeconfig in the
+	// add-on workspace.
+	WriteAddonServerKubeconfig(ctx context.Context, orgUUID, addon string, kubeconfig []byte) error
+	// CopyAddonServerKubeconfig writes it into the team workspace wsUUID,
+	// and RemoveAddonServerKubeconfig deletes it from there.
+	CopyAddonServerKubeconfig(ctx context.Context, orgUUID, wsUUID, addon string, kubeconfig []byte) error
+	RemoveAddonServerKubeconfig(ctx context.Context, orgUUID, wsUUID, addon string) error
+
 	// SyncChildWorkspaceAdmins brings the per-user role bindings in a
 	// workspace to exactly rbacIdentities.
 	SyncChildWorkspaceAdmins(ctx context.Context, orgUUID, wsUUID string, rbacIdentities []string) error
 	// RevokeChildWorkspaceAdmin removes one identity's binding there.
 	RevokeChildWorkspaceAdmin(ctx context.Context, orgUUID, wsUUID, rbacIdentity string) error
+	// SyncChildWorkspaceOwners brings the admin-only role binding of a team
+	// workspace (kcp.WorkspaceAdminRoleName) to exactly rbacIdentities.
+	SyncChildWorkspaceOwners(ctx context.Context, orgUUID, wsUUID string, rbacIdentities []string) error
 }
 
 // Reconciler requests personal organizations, maintains User references and
@@ -127,6 +142,16 @@ type Reconciler struct {
 	client      client.Client
 	apiReader   client.Reader
 	provisioner WorkspaceProvisioner
+	// kubeconfig is what the kubeconfig of an add-on's server is written
+	// from.
+	kubeconfig kubeconfig.Options
+}
+
+// Options configures the controllers.
+type Options struct {
+	// Kubeconfig is what the kubeconfig of an add-on's server is written
+	// from: kcp's public address, and whether it is verified.
+	Kubeconfig kubeconfig.Options
 }
 
 // Index names on the manager's cache.
@@ -135,20 +160,21 @@ const (
 )
 
 // SetupWithManager registers the User, Organization and Workspace controllers.
-func SetupWithManager(mgr manager.Manager, provisioner WorkspaceProvisioner) error {
+func SetupWithManager(mgr manager.Manager, provisioner WorkspaceProvisioner, opts Options) error {
 	r := &Reconciler{
 		client:      mgr.GetClient(),
 		apiReader:   mgr.GetAPIReader(),
 		provisioner: provisioner,
+		kubeconfig:  opts.Kubeconfig,
 	}
 	klog.Info("Registering organization controllers")
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &tenancyv1alpha1.Organization{}, organizationCreatorIndex, organizationCreator); err != nil {
 		return fmt.Errorf("indexing initial workspace creators: %w", err)
 	}
-	opts := controller.Options{MaxConcurrentReconciles: workers}
+	options := controller.Options{MaxConcurrentReconciles: workers}
 	if err := builder.ControllerManagedBy(mgr).
 		Named(controllerName).
-		WithOptions(opts).
+		WithOptions(options).
 		For(&tenancyv1alpha1.User{}).
 		Watches(&tenancyv1alpha1.Organization{}, handler.EnqueueRequestsFromMapFunc(r.mapOrganizationToUser)).
 		Watches(&tenancyv1alpha1.Membership{}, handler.EnqueueRequestsFromMapFunc(mapMembershipToDeletingUser(r))).
@@ -157,7 +183,7 @@ func SetupWithManager(mgr manager.Manager, provisioner WorkspaceProvisioner) err
 	}
 	if err := builder.ControllerManagedBy(mgr).
 		Named("organization-lifecycle").
-		WithOptions(opts).
+		WithOptions(options).
 		For(&tenancyv1alpha1.Organization{}).
 		Watches(&tenancyv1alpha1.User{}, handler.EnqueueRequestsFromMapFunc(r.mapUserToOrganizations)).
 		Watches(&tenancyv1alpha1.UserMembershipIndex{}, handler.EnqueueRequestsFromMapFunc(r.mapUserToOrganizations)).
@@ -167,14 +193,14 @@ func SetupWithManager(mgr manager.Manager, provisioner WorkspaceProvisioner) err
 	}
 	if err := builder.ControllerManagedBy(mgr).
 		Named("workspace-lifecycle").
-		WithOptions(opts).
+		WithOptions(options).
 		For(&tenancyv1alpha1.Workspace{}).
 		Complete(&workspaceReconciler{Reconciler: r}); err != nil {
 		return err
 	}
 	return builder.ControllerManagedBy(mgr).
 		Named("workspace-access").
-		WithOptions(opts).
+		WithOptions(options).
 		For(&tenancyv1alpha1.Workspace{}).
 		Watches(&tenancyv1alpha1.Membership{}, handler.EnqueueRequestsFromMapFunc(r.mapMembershipToWorkspaces)).
 		Watches(&tenancyv1alpha1.User{}, handler.EnqueueRequestsFromMapFunc(r.mapUserToWorkspaces)).

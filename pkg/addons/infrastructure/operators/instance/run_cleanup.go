@@ -18,7 +18,9 @@ package instance
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,8 +34,8 @@ import (
 // The development overlay (utils/backend/kro/devoverlay.go
 // synthesizeControlToken) adds the same control-token resources to EVERY
 // template with a development block, not just the universal coding sandbox:
-// a "<instance>-dev-control" Secret, a "<instance>-dev-token" Job and its
-// pods, all labelled with devLabels(template). The universal sandbox keeps the
+// a "<instance>-dev-control" Secret, a "<instance>-dev-token-<hash>" Job
+// (one per agent image) and its pods, all labelled with devLabels(template). The universal sandbox keeps the
 // Job for the warm cache lifetime; the others give it a 600s TTL. Either way a
 // succeeded Job's pods (or the Job itself) have been observed outliving the
 // runtime CR without ownerReferences, so finalize removes exactly these
@@ -53,10 +55,26 @@ var podsGVR = schema.GroupVersionResource{Version: "v1", Resource: "pods"}
 var jobsGVR = schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}
 var secretsGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 
-// devTokenJobName and devTokenSecretName are the overlay's names for an
-// instance's control-token Job and Secret.
-func devTokenJobName(instanceName string) string    { return instanceName + "-dev-token" }
+// devTokenSecretName is the overlay's name for an instance's control-token
+// Secret.
 func devTokenSecretName(instanceName string) string { return instanceName + "-dev-control" }
+
+// isDevTokenJobName reports whether name is a control-token Job of the
+// instance: "<instance>-dev-token-<hash of its agent image>" (kro.
+// DevTokenJobSuffix), one per agent image the instance ran, or
+// "<instance>-dev-token", the name before the hash.
+func isDevTokenJobName(instanceName, name string) bool {
+	prefix := instanceName + "-dev-token"
+	if name == prefix {
+		return true
+	}
+	hash, ok := strings.CutPrefix(name, prefix+"-")
+	if !ok || len(hash) != 8 {
+		return false
+	}
+	_, err := hex.DecodeString(hash)
+	return err == nil
+}
 
 // cleanupDevTokenPods removes only the control-token Job's pods of this
 // instance. The exact job-name plus template/component/manager labels keep
@@ -73,29 +91,32 @@ func cleanupDevTokenPods(ctx context.Context, runtime dynamic.Interface, templat
 	if templateName == "" || namespace == "" || instanceName == "" {
 		return true, nil
 	}
-	selector := labels.Set{
-		devTokenNameLabel:      templateName,
-		devTokenComponentLabel: devTokenComponent,
-		devTokenManagedByLabel: devTokenManagedBy,
-		devTokenJobNameLabel:   devTokenJobName(instanceName),
-	}.AsSelector().String()
-	pods, err := runtime.Resource(podsGVR).Namespace(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	pods, err := runtime.Resource(podsGVR).Namespace(namespace).List(ctx, metav1.ListOptions{LabelSelector: devTokenSelector(templateName)})
 	if err != nil {
 		return false, fmt.Errorf("list development token pods in %s: %w", namespace, err)
 	}
-	if len(pods.Items) == 0 {
-		return true, nil
-	}
+	done := true
 	for i := range pods.Items {
 		name := pods.Items[i].GetName()
-		if name == "" {
+		if name == "" || !isDevTokenJobName(instanceName, pods.Items[i].GetLabels()[devTokenJobNameLabel]) {
 			continue
 		}
+		done = false
 		if err := runtime.Resource(podsGVR).Namespace(namespace).Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 			return false, fmt.Errorf("delete development token pod %s/%s: %w", namespace, name, err)
 		}
 	}
-	return false, nil
+	return done, nil
+}
+
+// devTokenSelector selects the overlay's control-token objects of a
+// template; the instance is told by name.
+func devTokenSelector(templateName string) string {
+	return labels.Set{
+		devTokenNameLabel:      templateName,
+		devTokenComponentLabel: devTokenComponent,
+		devTokenManagedByLabel: devTokenManagedBy,
+	}.AsSelector().String()
 }
 
 // cleanupDevTokenResources removes the exact control-token resources the
@@ -116,9 +137,22 @@ func cleanupDevTokenResources(ctx context.Context, runtime dynamic.Interface, te
 	if err != nil {
 		return false, err
 	}
-	jobDone, err := cleanupDevTokenResource(ctx, runtime, jobsGVR, templateName, namespace, devTokenJobName(instanceName), "Job")
-	if err != nil {
-		return false, err
+	jobs, err := runtime.Resource(jobsGVR).Namespace(namespace).List(ctx, metav1.ListOptions{LabelSelector: devTokenSelector(templateName)})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return false, fmt.Errorf("list development token Jobs in %s: %w", namespace, err)
+	}
+	jobDone := true
+	if jobs != nil {
+		for i := range jobs.Items {
+			if !isDevTokenJobName(instanceName, jobs.Items[i].GetName()) {
+				continue
+			}
+			done, err := cleanupDevTokenResource(ctx, runtime, jobsGVR, templateName, namespace, jobs.Items[i].GetName(), "Job")
+			if err != nil {
+				return false, err
+			}
+			jobDone = jobDone && done
+		}
 	}
 	secretDone, err := cleanupDevTokenResource(ctx, runtime, secretsGVR, templateName, namespace, devTokenSecretName(instanceName), "Secret")
 	if err != nil {

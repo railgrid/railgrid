@@ -32,9 +32,14 @@ COPY apis/ apis/
 COPY pkg/ pkg/
 COPY --from=portal /workspace/pkg/addons/infrastructure/portal/dist/ pkg/addons/infrastructure/portal/dist/
 
+# The version picks the companion images: a release build defaults the dev
+# agent and the access gate to the ones published under the same tag.
+ARG VERSION=dev
+
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go-retry go build \
-    -trimpath -ldflags="-s -w" -o /railgrid-infrastructure ./pkg/addons/infrastructure/
+    -trimpath -ldflags="-s -w -X github.com/railgrid/railgrid/pkg/version.Version=${VERSION}" \
+    -o /railgrid-infrastructure ./pkg/addons/infrastructure/
 
 FROM gcr.io/distroless/static:nonroot
 COPY --from=builder /railgrid-infrastructure /railgrid-infrastructure

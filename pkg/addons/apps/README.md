@@ -354,7 +354,9 @@ the dev loop `RAILGRID_ACTIONS_EXTERNAL_URL` is the console's address
 (`APPS_ACTIONS_EXTERNAL_URL`), which the kro kind cluster resolves to the host
 (`dev-kro-up`, `hack/dev/coredns.sh --alias`). `GET integrations` reports the
 address, and whether a token that has not expired reached the sandbox. The
-assistant's tools and the `integration-actions` verb mint their own.
+assistant's tools and the `integration-actions` verb mint their own. The
+application calls its actions with `@railgrid/actions-node` (`sdk/actions-node`,
+released from `actions-node/v*` tags), which reads both variables.
 
 **The assistant** gets `list_integrations`, `attach_integration` (no
 action approved by it) and `call_integration_action`, acting for the person
@@ -404,7 +406,9 @@ in to production when they may open it (members, and grants), and to the
 development preview when they are a member: the hub asks for get on the
 Instance itself, which a grant does not give. The assistant's
 `get_project_authentication` and `configure_project_authentication` are the
-verb's, and the bundled `railgrid-auth` skill tells an app what to expect.
+verb's, and the bundled `railgrid-auth` skill tells an app what to expect:
+the app verifies the assertion with `@railgrid/auth-node` (`sdk/auth-node`,
+released from `auth-node/v*` tags), whose pinned version the skill names.
 
 ## Install
 

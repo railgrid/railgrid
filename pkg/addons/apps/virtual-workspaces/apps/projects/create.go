@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/addonrequests"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 )
@@ -372,7 +373,56 @@ func (s *Server) create(ctx context.Context, call verbs.Call, req createProjectR
 	if err := c.Create(ctx, p); err != nil {
 		return nil, err
 	}
+	if selected != nil && selected.Name == addonrequests.Template && s.opts.DevelopmentAddon != nil {
+		if err := s.requestDevelopmentAddon(ctx, call, p, status); err != nil {
+			return nil, err
+		}
+	}
 	return p, nil
+}
+
+// developmentAddonWait bounds how long creation waits for the hub to name a
+// new project's development add-on; it does so on its first pass.
+const developmentAddonWait = 20 * time.Second
+
+// requestDevelopmentAddon asks, as the person creating it, for the
+// development add-on of p, a project of the add-on Template, and hands its
+// kubeconfig to the sandbox. Choosing that Template is asking for it: the
+// project is an add-on, and its sandbox serves it to the project's workspace.
+// When it cannot be had (only a workspace admin may ask), the project is
+// kept and says why (addonrequests.DevelopmentAnnotation); the sandbox then
+// generates, builds and tests, and the assistant can ask later.
+func (s *Server) requestDevelopmentAddon(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, status statusFunc) error {
+	if err := status.emit("Requesting the project's development add-on"); err != nil {
+		return err
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, developmentAddonWait+5*time.Second)
+	ar, failed := s.opts.DevelopmentAddon(waitCtx, call.Cluster, call.Caller, p)
+	cancel()
+	c := call.Workspace.Client
+	for attempt := 0; ; attempt++ {
+		changed, err := addonrequests.Record(p, ar, failed)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			break
+		}
+		err = c.Update(ctx, p)
+		if err == nil {
+			break
+		}
+		if !apierrors.IsConflict(err) || attempt >= 3 {
+			return err
+		}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(p), p); err != nil {
+			return err
+		}
+	}
+	if problem := p.GetAnnotations()[addonrequests.DevelopmentAnnotation]; problem != "" {
+		return status.emit("The project has no development add-on yet: " + problem)
+	}
+	return status.emit("The development add-on " + addonrequests.DevelopmentName(p.Name) + " is asked for; the sandbox serves it once the hub has made it")
 }
 
 // defaultProjectSpec is a new project: private, with an empty memory and a

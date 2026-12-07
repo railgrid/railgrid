@@ -11,6 +11,8 @@ You may obtain a copy of the License at
 package kro
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -613,6 +615,13 @@ func synthesizeDevDeployment(name string, comp infrav1alpha1.TemplateDevelopment
 		})
 	}
 	extraVolumes = append(extraVolumes, map[string]any{"name": "railgrid-dev-exec-tmp", "emptyDir": map[string]any{}})
+	if toolchain, ok := devToolchains[strings.TrimSpace(comp.DevImage)]; ok {
+		volumes, err := toolchain.apply(app, executor)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		extraVolumes = append(extraVolumes, volumes...)
+	}
 	podSpec["containers"] = []any{coordinator, app, executor}
 
 	initContainer := map[string]any{
@@ -731,6 +740,96 @@ func devExecutorResources() map[string]any {
 		"requests": map[string]any{"cpu": "25m", "memory": "32Mi"},
 		"limits":   map[string]any{"cpu": "500m", "memory": "512Mi"},
 	}
+}
+
+// devToolchain is what the sandbox of one toolchain needs beyond what every
+// sandbox gets, keyed by the dev image token a component names. It is the
+// platform's, not the Template's: every Template on that toolchain builds the
+// same way, and a knob per Template would be tenant-facing API surface.
+type devToolchain struct {
+	// cacheMount is where a cache volume shared by the app and the executor
+	// is mounted. Both compile the same source, so one cache serves the
+	// executor's builds and tests and the app's start; it holds nothing the
+	// shared workspace does not already expose to both.
+	cacheMount string
+	// cacheSizeLimit bounds the cache volume.
+	cacheSizeLimit string
+	// env is set in the app and the executor, over any inherited value.
+	env []map[string]any
+	// resources replace the app's and the executor's in development mode:
+	// there they compile, which the production workload never does.
+	resources map[string]any
+}
+
+// devToolchainCacheVolume is the toolchain cache's volume.
+const devToolchainCacheVolume = "railgrid-dev-toolchain-cache"
+
+// devToolchains are the toolchains whose sandboxes need more than the
+// defaults. Go: the official image keeps GOPATH on a root filesystem the
+// sandbox mounts read-only, so the module and build caches move onto the
+// shared cache volume; and a cold build of a Kubernetes-sized dependency graph
+// (the add-on SDK's) takes gigabytes of cache, a few GiB of memory to link,
+// and minutes at half a CPU.
+var devToolchains = map[string]devToolchain{
+	"${railgrid.devImage.go}": {
+		cacheMount:     "/railgrid/cache",
+		cacheSizeLimit: "10Gi",
+		env: []map[string]any{
+			{"name": "GOPATH", "value": "/railgrid/cache/go"},
+			{"name": "GOMODCACHE", "value": "/railgrid/cache/go/pkg/mod"},
+			{"name": "GOCACHE", "value": "/railgrid/cache/go-build"},
+		},
+		resources: map[string]any{
+			"requests": map[string]any{"cpu": "100m", "memory": "256Mi"},
+			"limits":   map[string]any{"cpu": "2", "memory": "3Gi"},
+		},
+	},
+}
+
+// apply gives the app and the executor the toolchain's cache, environment and
+// resources, and returns the volumes the pod needs for them.
+func (tc devToolchain) apply(app, executor map[string]any) ([]any, error) {
+	var volumes []any
+	containers := []map[string]any{app, executor}
+	if tc.cacheMount != "" {
+		for _, c := range containers {
+			mounts, _ := c["volumeMounts"].([]any)
+			if hasMountPath(mounts, tc.cacheMount, false) {
+				return nil, fmt.Errorf("the workload already mounts %s, where the toolchain cache goes", tc.cacheMount)
+			}
+			c["volumeMounts"] = append(mounts, map[string]any{"name": devToolchainCacheVolume, "mountPath": tc.cacheMount})
+		}
+		volumes = append(volumes, map[string]any{"name": devToolchainCacheVolume, "emptyDir": map[string]any{"sizeLimit": tc.cacheSizeLimit}})
+	}
+	for _, c := range containers {
+		set := map[string]bool{}
+		for _, e := range tc.env {
+			name, _ := e["name"].(string)
+			set[name] = true
+		}
+		existing, _ := c["env"].([]any)
+		env := make([]any, 0, len(existing)+len(tc.env))
+		for _, raw := range existing {
+			if entry, _ := raw.(map[string]any); entry != nil {
+				if name, _ := entry["name"].(string); set[name] {
+					continue
+				}
+			}
+			env = append(env, raw)
+		}
+		for _, e := range tc.env {
+			env = append(env, map[string]any{"name": e["name"], "value": e["value"]})
+		}
+		c["env"] = env
+		if tc.resources != nil {
+			resources, err := deepCopyMap(tc.resources)
+			if err != nil {
+				return nil, err
+			}
+			c["resources"] = resources
+		}
+	}
+	return volumes, nil
 }
 
 func devCoordinatorEnv(comp infrav1alpha1.TemplateDevelopmentComponent, workingDir string) []any {
@@ -1040,11 +1139,22 @@ func synthesizeControlToken(templateName, namespace, agentImage string, byID map
 			"id": "railgridDevTokenJob", "includeWhen": include,
 			"template": map[string]any{
 				"apiVersion": "batch/v1", "kind": "Job",
-				"metadata": meta("${schema.spec.name}-dev-token"),
+				"metadata": meta("${schema.spec.name}" + DevTokenJobSuffix(agentImage)),
 				"spec":     jobSpec,
 			},
 		},
 	}, nil
+}
+
+// DevTokenJobSuffix is what follows the instance's name in its control-token
+// Job's name: "-dev-token-" and a hash of the agent image the Job runs. A
+// Job's pod template is immutable, so a Job of the same name could never
+// follow a new agent image: kro's update would be refused and the Instance
+// would fail until the old Job was gone (never, for the universal sandbox,
+// which keeps it). A new image is a new Job; kro removes the old one.
+func DevTokenJobSuffix(agentImage string) string {
+	sum := sha256.Sum256([]byte(agentImage))
+	return "-dev-token-" + hex.EncodeToString(sum[:])[:8]
 }
 
 func devLabels(templateName string) map[string]any {

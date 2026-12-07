@@ -267,7 +267,7 @@ func recoveryGuidance(operation, code string) string {
 	case (operation == toolReplaceFile || operation == toolEditFile) && code == string(workspace.MutationErrorStale):
 		return "The source is stale. Read the complete current file, then retry with its current expectedVersion; edit_file also needs an exact current oldString."
 	case operation == toolEditFile && code == string(workspace.MutationErrorInvalidEditText):
-		return "The edit contains control characters absent from the file. Copy oldString exactly from read_file content, using literal source characters such as < and >. Do not insert control characters or double-escape JSON. This edit changed no files."
+		return "The edit's text is not the file's characters: it holds control characters absent from the file, or it was escaped twice (the two characters \\n or \\t where the file has a line break or tab). Copy oldString exactly from read_file content, with real line breaks and tabs and literal source characters such as < and >; for a change to most of a file use replace_file. This edit changed no files."
 	case operation == toolEditFile && code == string(workspace.MutationErrorTextNotFound):
 		return "oldString did not match the file. Read the relevant source and copy a unique exact substring, including whitespace and punctuation; do not include search line numbers. Retry with that oldString. This edit changed no files."
 	case (operation == toolDeleteFile || operation == toolMoveFile) && code == string(workspace.MutationErrorTargetNotFound):

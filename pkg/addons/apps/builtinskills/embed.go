@@ -25,5 +25,5 @@ import "embed"
 
 // FS is the bundled skill directories.
 //
-//go:embed project-summary railgrid-auth
+//go:embed build-addon project-summary railgrid-auth
 var FS embed.FS

@@ -96,6 +96,11 @@ func Start(ctx context.Context, config *rest.Config, ready *vwhealth.Readiness) 
 		return fmt.Errorf("tenant network policy: %w", err)
 	}
 
+	endpointCA, kcpClientCA, err := addonEndpointTrust()
+	if err != nil {
+		return err
+	}
+
 	instanceConfig := instance.Config{
 		ProviderConfig:       config,
 		APIExportName:        infrav1alpha1.APIExportName,
@@ -105,6 +110,8 @@ func Start(ctx context.Context, config *rest.Config, ready *vwhealth.Readiness) 
 		CodingSandboxEnabled: CodingSandboxEnabled(),
 		NetworkPolicy:        netpol,
 		PrivateAccess:        krobackend.PrivateAccessConfigured(),
+		AddonEndpointCA:      endpointCA,
+		KCPClientCA:          kcpClientCA,
 	}
 	go func() {
 		err := leaderelection.Run(ctx, leaderelection.Options{
@@ -179,6 +186,33 @@ func runTemplates(ctx context.Context, config *rest.Config, backends *backend.Re
 		return fmt.Errorf("template controller: %w", err)
 	}
 	return mgr.Start(ctx)
+}
+
+// addonEndpointTrust is what an Instance that serves an add-on to kcp is
+// given: its serving certificate is issued from the add-on endpoint CA
+// (RAILGRID_ADDON_ENDPOINT_CA_CERT_FILE and _KEY_FILE), which kcp must trust
+// for add-on endpoints, and it believes kcp by the CA of kcp's client
+// certificate, the one this add-on's own server believes kcp by
+// (RAILGRID_INFRASTRUCTURE_KCP_CLIENT_CA_FILE). Unset, no such Instance can
+// run, and each says so; set but unreadable is an error.
+func addonEndpointTrust() (*instance.AddonEndpointCA, []byte, error) {
+	certFile := strings.TrimSpace(os.Getenv("RAILGRID_ADDON_ENDPOINT_CA_CERT_FILE"))
+	keyFile := strings.TrimSpace(os.Getenv("RAILGRID_ADDON_ENDPOINT_CA_KEY_FILE"))
+	var ca *instance.AddonEndpointCA
+	if certFile != "" || keyFile != "" {
+		var err error
+		if ca, err = instance.LoadAddonEndpointCA(certFile, keyFile); err != nil {
+			return nil, nil, err
+		}
+	}
+	var clientCA []byte
+	if path := strings.TrimSpace(os.Getenv("RAILGRID_INFRASTRUCTURE_KCP_CLIENT_CA_FILE")); path != "" {
+		var err error
+		if clientCA, err = os.ReadFile(path); err != nil {
+			return nil, nil, fmt.Errorf("the CA of kcp's client certificate: %w", err)
+		}
+	}
+	return ca, clientCA, nil
 }
 
 // RuntimeCluster is the kro runtime cluster: KRO_KUBECONFIG, else the cluster

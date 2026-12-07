@@ -124,10 +124,17 @@ func createWorkspace(ctx context.Context, client dynamic.Interface, name, typeNa
 			"type": map[string]interface{}{"name": typeName, "path": rootPath},
 		},
 	}}
-	if _, err := client.Resource(workspaceGVR).Create(ctx, ws, metav1.CreateOptions{}); err != nil && !errors.IsAlreadyExists(err) {
-		return false, fmt.Errorf("creating Workspace %s: %w", name, err)
-	}
+	// Read before creating: a create of a Workspace that exists is still
+	// admitted before kcp answers AlreadyExists, and admission is where a
+	// plan's workspace limit is counted (and refused) — an organization at
+	// its limit could never have its existing add-ons parent "ensured".
 	current, err := client.Resource(workspaceGVR).Get(ctx, name, metav1.GetOptions{})
+	if errors.IsNotFound(err) {
+		if _, err := client.Resource(workspaceGVR).Create(ctx, ws, metav1.CreateOptions{}); err != nil && !errors.IsAlreadyExists(err) {
+			return false, fmt.Errorf("creating Workspace %s: %w", name, err)
+		}
+		current, err = client.Resource(workspaceGVR).Get(ctx, name, metav1.GetOptions{})
+	}
 	if err != nil {
 		if errors.IsNotFound(err) {
 			return false, nil
@@ -157,8 +164,13 @@ func ensureWorkspace(ctx context.Context, client dynamic.Interface, name, typeNa
 			},
 		},
 	}
-	if _, err := client.Resource(workspaceGVR).Create(ctx, ws, metav1.CreateOptions{}); err != nil && !errors.IsAlreadyExists(err) {
-		return fmt.Errorf("creating Workspace %s: %w", name, err)
+	// Read first, as createWorkspace does: admission counts every create.
+	if _, err := client.Resource(workspaceGVR).Get(ctx, name, metav1.GetOptions{}); errors.IsNotFound(err) {
+		if _, err := client.Resource(workspaceGVR).Create(ctx, ws, metav1.CreateOptions{}); err != nil && !errors.IsAlreadyExists(err) {
+			return fmt.Errorf("creating Workspace %s: %w", name, err)
+		}
+	} else if err != nil {
+		return fmt.Errorf("reading Workspace %s: %w", name, err)
 	}
 	if err := waitForWorkspaceReady(ctx, client, name); err != nil {
 		return fmt.Errorf("waiting for Workspace %s: %w", name, err)
@@ -278,6 +290,23 @@ func (b *Bootstrapper) DeleteChildWorkspace(ctx context.Context, orgUUID, wsUUID
 			return true, nil
 		} else if err != nil {
 			return false, fmt.Errorf("reading the add-ons workspace of org %s: %w", orgUUID, err)
+		}
+		// The add-on's exports go first (addondrain.go), unless kcp is
+		// removing the workspace already.
+		existing, err := b.GetChildWorkspace(ctx, orgUUID, wsUUID)
+		switch {
+		case errors.IsNotFound(err):
+			return true, nil
+		case err != nil:
+			return false, err
+		case !existing.Terminating:
+			addonClient, err := dynamic.NewForConfig(b.ChildWorkspaceConfig(orgUUID, wsUUID))
+			if err != nil {
+				return false, fmt.Errorf("creating add-on workspace client: %w", err)
+			}
+			if drained, err := drainAddonWorkspace(ctx, addonClient); err != nil || !drained {
+				return false, err
+			}
 		}
 	}
 	parentClient, err := dynamic.NewForConfig(configForPath(b.config, workspaceParentPath(orgUUID, wsUUID)))

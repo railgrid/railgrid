@@ -26,7 +26,7 @@ spec:
       crd: {}
   - group: tenants.railgrid.ai
     name: workspaces
-    schema: v261206-fa6ee3204.workspaces.tenants.railgrid.ai
+    schema: v261206-7f084d54c.workspaces.tenants.railgrid.ai
     storage:
       crd: {}
 status: {}

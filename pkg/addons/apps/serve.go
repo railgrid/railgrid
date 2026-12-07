@@ -38,6 +38,7 @@ import (
 	storememory "github.com/railgrid/railgrid/pkg/addons/apps/store/memory"
 	storepostgres "github.com/railgrid/railgrid/pkg/addons/apps/store/postgres"
 	appsvw "github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps"
+	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/addonflow"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/development"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/projects"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/thumbnail"
@@ -115,6 +116,10 @@ func runServe(ctx context.Context) error {
 	// The project assistant, on every replica: any of them runs the turns
 	// whose lease it holds, and recovers the ones whose worker died.
 
+	// Turning a project into an add-on of the organization, as the person
+	// it is for: its development add-on when it is created, and the
+	// assistant's add-on tools.
+	addonFlow := addonflow.New(addonflow.CallersFor(config))
 	projectAssistant, err := appsassistant.New(appsassistant.Options{
 		Store:       turns,
 		Attachments: uploads,
@@ -123,8 +128,13 @@ func runServe(ctx context.Context) error {
 		Files:       files,
 		// The other add-ons' tools, reached through kcp as the Project.
 		KCP: config,
-		// The project's integrations and their approved actions.
-		Sources: []appsassistant.Source{projectIntegrations.AssistantSource()},
+		// The project's integrations and their approved actions, and
+		// turning the project into an add-on of the organization, as the
+		// session's person.
+		Sources: []appsassistant.Source{
+			projectIntegrations.AssistantSource(),
+			addonFlow.AssistantSource(),
+		},
 	})
 	if err != nil {
 		return err
@@ -180,7 +190,7 @@ func runServe(ctx context.Context) error {
 				Ready:    ready.Check,
 				// Verbs act as the add-on in the workspace they address.
 				Workspaces:  appsverbs.FromClusters(clusters, appsscheme.NewScheme()),
-				Projects:    projects.Options{Files: files},
+				Projects:    projects.Options{Files: files, DevelopmentAddon: addonFlow.DevelopmentAddon},
 				Development: devOpts,
 				Store:       appsStore,
 				Thumbnails:  thumbnails,

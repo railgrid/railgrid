@@ -1,0 +1,34 @@
+# syntax=docker/dockerfile:1
+#
+# The dev agent the infrastructure add-on's dev overlay runs in every
+# development component (pkg/addons/infrastructure/dev-agent). An init
+# container copies the static binary out of this image into the component's
+# own toolchain image (`railgrid-dev-agent --install /railgrid/bin`); the
+# coordinator and the control-token bootstrap Job run it from here. The image
+# is scratch on purpose: one static binary and nothing else. It needs no trust
+# store either, since the only TLS it speaks is to the Kubernetes API, with the
+# ServiceAccount's CA.
+#
+# The agent imports only the standard library and golang.org/x/sys, so the
+# build copies go.mod, go.sum and its own directory, and fetches only what it
+# imports.
+FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
+
+ARG TARGETARCH
+ARG TARGETOS=linux
+# GODEBUG for the go commands that fetch modules (CI: http2client=0);
+# hack/go-retry.sh applies it to those commands only and retries them.
+ARG GO_BUILD_GODEBUG
+
+WORKDIR /workspace
+COPY --chmod=0755 hack/go-retry.sh /usr/local/bin/go-retry
+COPY go.mod go.sum ./
+COPY pkg/addons/infrastructure/dev-agent/ pkg/addons/infrastructure/dev-agent/
+
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go-retry go build \
+    -trimpath -ldflags="-s -w" -o /railgrid-dev-agent ./pkg/addons/infrastructure/dev-agent/
+
+FROM scratch
+COPY --from=builder /railgrid-dev-agent /railgrid-dev-agent
+ENTRYPOINT ["/railgrid-dev-agent"]

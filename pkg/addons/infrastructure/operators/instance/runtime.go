@@ -739,6 +739,9 @@ func (c *Controller) finalize(ctx context.Context, tenantClient client.Client, t
 	if err := c.deleteActionsCredential(ctx, tenant, inst.GetNamespace(), inst.GetName()); err != nil {
 		return ctrl.Result{}, fmt.Errorf("cleanup actions credential: %w", err)
 	}
+	if err := c.deleteAddonFiles(ctx, tenant, inst.GetNamespace(), inst.GetName()); err != nil {
+		return ctrl.Result{}, fmt.Errorf("cleanup secret files and serving certificate: %w", err)
+	}
 	if foreign == nil {
 		if err := c.releaseRuntimeNamespace(ctx, tenantClient, tenant, inst); err != nil {
 			return ctrl.Result{}, fmt.Errorf("releasing runtime namespace: %w", err)

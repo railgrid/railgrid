@@ -34,6 +34,7 @@ package modelprovider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -184,6 +185,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		models, err := r.probe(ctx, provider.Spec, credential)
 		if !provider.Spec.Type.Harness() {
 			status.LastProbeTime = &metav1.Time{Time: r.now()}
+		}
+		if errors.Is(err, probe.ErrAllowanceSpent) {
+			// The provider and the key are fine; it serves nothing on this
+			// credential until the allowance is raised or refills. The models
+			// listed last stay.
+			setReady(status, &provider, aiv1alpha1.ReasonAllowanceSpent, "the provider refuses this credential until its allowance is raised: "+err.Error())
+			result.RequeueAfter = backoff(status, r.now())
+			break
 		}
 		if err != nil {
 			setReady(status, &provider, aiv1alpha1.ReasonProbeFailed, "the provider did not list its models: "+err.Error())

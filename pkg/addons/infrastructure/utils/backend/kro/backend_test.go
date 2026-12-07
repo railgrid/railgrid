@@ -262,8 +262,8 @@ func TestDevImageTokensIncludeUniversalDefaultAndDigestOverride(t *testing.T) {
 }
 
 func TestDevAgentImageDefaultFollowsReleaseVersion(t *testing.T) {
-	original := providerVersion
-	t.Cleanup(func() { providerVersion = original })
+	original := releaseVersion
+	t.Cleanup(func() { releaseVersion = original })
 	t.Setenv("RAILGRID_DEV_AGENT_IMAGE", "")
 
 	for _, tc := range []struct {
@@ -285,18 +285,22 @@ func TestDevAgentImageDefaultFollowsReleaseVersion(t *testing.T) {
 		{"main", DefaultDevAgentImage},
 	} {
 		t.Run(tc.version, func(t *testing.T) {
-			SetProviderVersion(tc.version)
+			SetVersion(tc.version)
 			if got := devImageTokens()[devAgentImageToken]; got != tc.want {
 				t.Fatalf("dev agent default for version %q = %q, want %q", tc.version, got, tc.want)
 			}
 			if got := New(nil).tokens[devAgentImageToken]; got != tc.want {
 				t.Fatalf("backend dev agent token for version %q = %q, want %q", tc.version, got, tc.want)
 			}
+			wantGate := AccessProxyImageRepository + strings.TrimPrefix(tc.want, DevAgentImageRepository)
+			if got := accessGateTokens()[accessProxyImageToken]; got != wantGate {
+				t.Fatalf("access gate default for version %q = %q, want %q", tc.version, got, wantGate)
+			}
 		})
 	}
 
 	// An explicit RAILGRID_DEV_AGENT_IMAGE always wins over the versioned default.
-	SetProviderVersion("v0.1.20")
+	SetVersion("v0.1.20")
 	pinned := DevAgentImageRepository + "@sha256:" + strings.Repeat("c", 64)
 	t.Setenv("RAILGRID_DEV_AGENT_IMAGE", pinned)
 	if got := devImageTokens()[devAgentImageToken]; got != pinned {

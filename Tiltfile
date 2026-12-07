@@ -1,4 +1,7 @@
 # Local dev loop: Dex, the portal dev server and the hub, as plain processes.
+# Start it with `make tilt` (TILT_ARGS="..." for the options below): it creates
+# the kro kind cluster first and runs Tilt against its context, since Tilt
+# refuses local() under a kubectl context it does not know as a dev cluster.
 #
 #   tilt up                      hub with embedded kcp
 #   tilt up -- --external-kcp    hub against a standalone kcp (also started here)
@@ -168,6 +171,10 @@ ADDONS = {
             'INFRASTRUCTURE_ACCESS_HUB_PUBLIC_URL=https://console.127.0.0.1.sslip.io:6443',
             'INFRASTRUCTURE_ACCESS_HUB_URL=https://host.docker.internal:6443',
             'INFRASTRUCTURE_ACCESS_HUB_INSECURE=true',
+            # Development sandboxes run the dev agent built from this
+            # checkout: each start rebuilds it and loads it into the kind
+            # cluster under a tag of its own sources (dev-agent-kind-load).
+            'INFRASTRUCTURE_DEV_AGENT_IMAGE=local',
         ]),
         'resource_deps': [] if no_kro else ['kro'],
     },

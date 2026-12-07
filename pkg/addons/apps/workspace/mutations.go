@@ -113,6 +113,16 @@ func EditTextNotFoundError(path, source, oldString string) *MutationError {
 				fmt.Sprintf("oldString contains control character U+%04X absent from the current file; copy the literal source characters exactly. No files were changed", char))
 		}
 	}
+	// Arguments escaped twice carry the two characters \n (or \t) where the
+	// file has a line break (or tab): say so, since copying "exactly" again
+	// repeats the same mistake.
+	if strings.Contains(oldString, `\n`) || strings.Contains(oldString, `\t`) {
+		unescaped := strings.NewReplacer(`\n`, "\n", `\t`, "\t", `\"`, `"`, `\\`, `\`).Replace(oldString)
+		if unescaped != oldString && strings.Contains(source, unescaped) {
+			return newMutationError(MutationErrorInvalidEditText, path,
+				`oldString has the characters \n or \t where the file has a line break or tab: the edit was escaped twice. Send the text with real line breaks and tabs. No files were changed`)
+		}
+	}
 	return newMutationError(MutationErrorTextNotFound, path, "oldString does not match the current file exactly; copy its text, whitespace, and punctuation exactly. No files were changed")
 }
 

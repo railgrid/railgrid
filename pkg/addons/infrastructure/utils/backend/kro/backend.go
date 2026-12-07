@@ -165,10 +165,25 @@ func resolvePreviewBridgePortalOrigins(hubPublicURL string) (string, string) {
 	return parsed.Scheme + "://" + parsed.Host, source
 }
 
-// DefaultAccessProxyImage backs ${railgrid.accessProxyImage} when
-// RAILGRID_ACCESS_PROXY_IMAGE is unset. Production should pin a digest — the
-// gate fronts every published app.
-const DefaultAccessProxyImage = "ghcr.io/railgrid/railgrid-access-proxy:latest"
+// AccessProxyImageRepository is where a release publishes the access gate
+// (pkg/addons/infrastructure/access-proxy), tagged with the release's version.
+const AccessProxyImageRepository = "ghcr.io/railgrid/railgrid-access-proxy"
+
+// DefaultAccessProxyImage backs ${railgrid.accessProxyImage} in a build that
+// is not a release, when RAILGRID_ACCESS_PROXY_IMAGE is unset. A release build
+// defaults to AccessProxyImageRepository:<version>, see defaultAccessProxyImage.
+// Production should pin a digest: the gate fronts every published app.
+const DefaultAccessProxyImage = AccessProxyImageRepository + ":latest"
+
+// defaultAccessProxyImage is the gate's image when RAILGRID_ACCESS_PROXY_IMAGE
+// is unset: the one published with this release, or :latest in a build that
+// is not one.
+func defaultAccessProxyImage() string {
+	if IsReleaseVersion(releaseVersion) {
+		return AccessProxyImageRepository + ":" + releaseVersion
+	}
+	return DefaultAccessProxyImage
+}
 
 // accessGateTokens resolves the access-gate token family (see rgd.go). The
 // hub URLs may legitimately be empty on hubs that never publish privately;
@@ -177,7 +192,7 @@ const DefaultAccessProxyImage = "ghcr.io/railgrid/railgrid-access-proxy:latest"
 func accessGateTokens() map[string]string {
 	image := strings.TrimSpace(os.Getenv("RAILGRID_ACCESS_PROXY_IMAGE"))
 	if image == "" {
-		image = DefaultAccessProxyImage
+		image = defaultAccessProxyImage()
 	}
 	// The gate reaches the hub where the browser does unless the runtime
 	// cluster has its own way there (RAILGRID_ACCESS_HUB_URL).
@@ -244,9 +259,9 @@ func appPublicPortSuffix(raw string) string {
 	return ""
 }
 
-// DefaultNodeDevImage / DefaultUniversalDevImage / DefaultDevAgentImage back
+// DefaultNodeDevImage / DefaultGoDevImage / DefaultUniversalDevImage / DefaultDevAgentImage back
 // the dev-overlay images when the env knobs are unset, so a stock deployment
-// (and local dev) can run node or universal coding sandboxes out of the box.
+// (and local dev) can run node, go or universal coding sandboxes out of the box.
 // Production should pin digests via RAILGRID_DEV_IMAGE_NODE,
 // RAILGRID_DEV_IMAGE_UNIVERSAL, and RAILGRID_DEV_AGENT_IMAGE (they run tenant code —
 // see docs/app-studio-template-sandboxes.md §9).
@@ -254,11 +269,14 @@ const (
 	// DefaultNodeDevImage is a plain node toolchain image — the dev agent is
 	// injected by init container, so nothing railgrid-specific is baked in
 	// (bookworm, not slim: dev flows need git and the usual build tools).
-	DefaultNodeDevImage      = "docker.io/library/node:22-bookworm"
+	DefaultNodeDevImage = "docker.io/library/node:22-bookworm"
+	// DefaultGoDevImage is the Go toolchain, for add-ons and other Go
+	// services developed in a sandbox, on the same terms as node.
+	DefaultGoDevImage        = "docker.io/library/golang:1.26-bookworm"
 	DefaultUniversalDevImage = "ghcr.io/railgrid/railgrid-universal-dev:latest"
-	// DevAgentImageRepository is where provider-release.yaml publishes the
-	// dev-agent injector, tagged with the infrastructure provider's own
-	// release version (vX.Y.Z) alongside :latest.
+	// DevAgentImageRepository is where a release publishes the dev agent
+	// (pkg/addons/infrastructure/dev-agent), tagged with the release's
+	// version (vX.Y.Z).
 	DevAgentImageRepository = "ghcr.io/railgrid/railgrid-dev-agent"
 	// DefaultDevAgentImage is the dev-agent default for non-release builds
 	// (local `go build`, Tilt, kind side-loading). Release builds default to
@@ -266,24 +284,24 @@ const (
 	DefaultDevAgentImage = DevAgentImageRepository + ":latest"
 )
 
-// providerVersion is the provider binary's own release version, handed over
-// by main (stamped via -ldflags "-X main.buildVersion=vX.Y.Z" by the provider
-// Dockerfile's VERSION build arg). Empty or "dev" for local builds.
-var providerVersion string
+// releaseVersion is the version this binary was built as, handed over by
+// serve (pkg/version.Version, stamped by deploy/Dockerfile.infrastructure's
+// VERSION build arg). Empty or "dev" for local builds.
+var releaseVersion string
 
-// releaseVersionRE matches the versions provider-release.yaml publishes
-// images under (tag providers/infrastructure/vX.Y.Z, optionally with a
-// dot-separated prerelease such as -rc1 / -rc.1). It deliberately rejects
+// releaseVersionRE matches the versions a release publishes images under
+// (the tag vX.Y.Z, optionally with a dot-separated prerelease such as
+// -rc1 / -rc.1). It deliberately rejects
 // `git describe` output (v1.2.3-4-gabcdef, -dirty) so an ad-hoc local build
 // stamped from git never defaults to a registry tag that was never pushed.
 var releaseVersionRE = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$`)
 
-// SetProviderVersion records the running provider's build version. Call it
-// once from main before constructing the backend.
-func SetProviderVersion(version string) { providerVersion = strings.TrimSpace(version) }
+// SetVersion records the version this binary was built as. Call it once
+// before constructing the backend.
+func SetVersion(version string) { releaseVersion = strings.TrimSpace(version) }
 
-// IsReleaseVersion reports whether version is a published provider release
-// (vX.Y.Z[-prerelease]) — i.e. one whose companion images exist in the
+// IsReleaseVersion reports whether version is a published release
+// (vX.Y.Z[-prerelease]), that is, one whose companion images exist in the
 // registry under that exact tag.
 func IsReleaseVersion(version string) bool {
 	return releaseVersionRE.MatchString(version) && !strings.HasSuffix(version, "-dirty")
@@ -293,12 +311,11 @@ func IsReleaseVersion(version string) bool {
 // RAILGRID_DEV_AGENT_IMAGE is unset. A release build pins the dev agent shipped
 // in the SAME release (DevAgentImageRepository:<version>): a mutable :latest
 // combined with the injector's IfNotPresent pull policy would keep whatever
-// :latest a node cached first, so provider upgrades would never reach
-// sandboxes. Non-release builds keep :latest so kind/Tilt flows that
+// :latest a node cached first, so upgrades would never reach sandboxes. Non-release builds keep :latest so kind/Tilt flows that
 // side-load a locally built :latest keep working.
 func defaultDevAgentImage() string {
-	if IsReleaseVersion(providerVersion) {
-		return DevAgentImageRepository + ":" + providerVersion
+	if IsReleaseVersion(releaseVersion) {
+		return DevAgentImageRepository + ":" + releaseVersion
 	}
 	return DefaultDevAgentImage
 }
@@ -312,6 +329,7 @@ func defaultDevAgentImage() string {
 func devImageTokens() map[string]string {
 	out := map[string]string{
 		devImageTokenPrefix + "node}":      DefaultNodeDevImage,
+		devImageTokenPrefix + "go}":        DefaultGoDevImage,
 		devImageTokenPrefix + "universal}": DefaultUniversalDevImage,
 		devAgentImageToken:                 defaultDevAgentImage(),
 	}

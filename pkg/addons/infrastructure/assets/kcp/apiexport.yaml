@@ -54,7 +54,7 @@ spec:
       crd: {}
   - group: infrastructure.railgrid.ai
     name: templates
-    schema: v261206-fa6ee3204a.templates.infrastructure.railgrid.ai
+    schema: v261207-1321f129c.templates.infrastructure.railgrid.ai
     storage:
       virtual:
         reference:

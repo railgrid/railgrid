@@ -1,0 +1,135 @@
+name: Release
+
+# Publishes a platform release: every image a Platform runs and the operator's
+# Helm chart, all under the one version of the tag.
+#
+# Triggered by a `v<X.Y.Z>` tag, cut with `go run ./cmd/release platform`.
+# publish-addon-scaffold.yaml runs on the same tag; the two Node SDKs have
+# release lines and workflows of their own (auth-node/v*, actions-node/v*).
+#
+# The operator resolves a component's image as
+# <registry>/railgrid-<component>:<Platform.spec.version>
+# (pkg/operator/resources/images.go), so every image is pushed under exactly
+# the tag, and under nothing else. That includes the infrastructure add-on's
+# companion images: a release build of the add-on defaults the dev agent and
+# the access gate to the ones published here under its own version
+# (pkg/addons/infrastructure/utils/backend/kro/backend.go), and :latest is
+# left to builds that are not a release. The universal dev image is selected
+# by digest (RAILGRID_DEV_IMAGE_UNIVERSAL); the version tag is where to read
+# that digest from.
+#
+# The chart is pushed last, and only once every image exists: its appVersion
+# is the operator image's tag.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  # `v*` also matches tags that are not versions. Refuse those before anything
+  # is built.
+  meta:
+    name: Check the tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      semver: ${{ steps.tag.outputs.semver }}
+      commit: ${{ steps.tag.outputs.commit }}
+      date: ${{ steps.tag.outputs.date }}
+    steps:
+      - name: Parse the version from the tag
+        id: tag
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "${RELEASE_TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'; then
+            echo "${RELEASE_TAG} is not a release version (vX.Y.Z[-pre])"
+            exit 1
+          fi
+          echo "version=${RELEASE_TAG}"    >> "$GITHUB_OUTPUT"   # v0.4.0 (image tags, chart appVersion)
+          echo "semver=${RELEASE_TAG#v}"   >> "$GITHUB_OUTPUT"   # 0.4.0  (chart version)
+          echo "commit=${GITHUB_SHA::7}"   >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
+
+  images:
+    name: Image railgrid-${{ matrix.name }}
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The platform.
+          - { name: hub,            dockerfile: deploy/Dockerfile.hub }
+          - { name: operator,       dockerfile: deploy/Dockerfile.operator }
+          - { name: dex,            dockerfile: hack/dex/Dockerfile, context: hack/dex }
+          # The core add-ons.
+          - { name: edges,          dockerfile: deploy/Dockerfile.edges }
+          - { name: code,           dockerfile: deploy/Dockerfile.code }
+          - { name: infrastructure, dockerfile: deploy/Dockerfile.infrastructure }
+          - { name: ai,             dockerfile: deploy/Dockerfile.ai }
+          - { name: apps,           dockerfile: deploy/Dockerfile.apps }
+          - { name: agents,         dockerfile: deploy/Dockerfile.agents }
+          # The infrastructure add-on's companion images.
+          - { name: access-proxy,   dockerfile: deploy/Dockerfile.access-proxy }
+          - { name: dev-agent,      dockerfile: deploy/Dockerfile.dev-agent }
+          - { name: universal-dev,  dockerfile: deploy/Dockerfile.universal-dev, context: deploy }
+    steps:
+      - uses: actions/checkout@v4
+
+      # The Go builders cross-compile on the build platform; emulation only
+      # runs the final stages, and the two images without a Go builder.
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context || '.' }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            VERSION=${{ needs.meta.outputs.version }}
+            GIT_COMMIT=${{ needs.meta.outputs.commit }}
+            BUILD_DATE=${{ needs.meta.outputs.date }}
+          tags: ${{ env.REGISTRY }}/${{ github.repository_owner }}/railgrid-${{ matrix.name }}:${{ needs.meta.outputs.version }}
+          cache-from: type=gha,scope=release-${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=release-${{ matrix.name }}
+
+  chart:
+    name: Chart railgrid-operator
+    needs: [meta, images]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+
+      - name: Verify, package and push
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          SEMVER: ${{ needs.meta.outputs.semver }}
+          HELM_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          make lint-operator-chart
+          helm package deploy/charts/railgrid-operator --version "${SEMVER}" --app-version "${VERSION}"
+          printf '%s' "${HELM_PASSWORD}" | helm registry login "${REGISTRY}" --username "${{ github.actor }}" --password-stdin
+          helm push "railgrid-operator-${SEMVER}.tgz" "oci://${REGISTRY}/${{ github.repository_owner }}/charts"

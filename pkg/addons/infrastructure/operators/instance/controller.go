@@ -133,6 +133,12 @@ type Config struct {
 	// Without it an Instance asking for private access reports
 	// AccessReady=False.
 	PrivateAccess bool
+	// AddonEndpointCA issues the serving certificates of Instances that
+	// serve an add-on to kcp, and KCPClientCA is the CA of the client
+	// certificate kcp presents to them (addonfiles.go). Without both, such
+	// an Instance reports SecretsBridged=False.
+	AddonEndpointCA *AddonEndpointCA
+	KCPClientCA     []byte
 }
 
 // Controller reconciles Instances across tenant workspaces.
@@ -372,9 +378,10 @@ func (r *reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	}
 
 	templateName, _, _ := unstructured.NestedString(inst.Object, "spec", "template")
-	c.index.set(req.ClusterName, req.NamespacedName, templateName,
+	c.index.set(req.ClusterName, req.NamespacedName, templateName, append([]string{
 		secretRefName(inst, "imagePullSecretRef"), secretRefName(inst, "oidcBridgeSecretRef"),
-		infrav1alpha1.ActionsCredentialSecretName(req.Name))
+		infrav1alpha1.ActionsCredentialSecretName(req.Name),
+	}, secretFileRefs(inst)...)...)
 
 	if !inst.GetDeletionTimestamp().IsZero() {
 		return c.finalize(ctx, tenantClient, tenant, inst)
@@ -461,6 +468,13 @@ func (r *reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	filesCond, renewServingAt, err := c.bridgeAddonFiles(ctx, tenantClient, tenant, inst, traits.secretFiles, proceed.servingHost)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if filesCond != nil && bridgedCond.status == metav1.ConditionTrue {
+		bridgedCond = filesCond
+	}
 
 	// Materialize / converge the runtime CR and mirror its status.
 	stampedValues, _, _ := unstructured.NestedMap(inst.Object, "spec", "values")
@@ -498,7 +512,27 @@ func (r *reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	}
 
 	log.V(2).Info("instance reconciled", "template", templateName, "ready", ready)
-	return ctrl.Result{RequeueAfter: instanceRequeueAfter(time.Now(), inst.GetCreationTimestamp(), tmpl, runtimeObj)}, nil
+	requeue := instanceRequeueAfter(time.Now(), inst.GetCreationTimestamp(), tmpl, runtimeObj)
+	// The serving certificate's renewal is the other computed deadline: the
+	// certificate is issued again before it ends, and nothing else would
+	// wake the Instance for it.
+	if !renewServingAt.IsZero() {
+		if until := max(time.Until(renewServingAt), time.Second); requeue == 0 || until < requeue {
+			requeue = until
+		}
+	}
+	return ctrl.Result{RequeueAfter: requeue}, nil
+}
+
+// secretFileRefs are the Secret names the Instance's secret-file slots hold,
+// for the index: a change to one of them re-reconciles the Instance.
+func secretFileRefs(inst *unstructured.Unstructured) []string {
+	slots, _, _ := unstructured.NestedStringMap(inst.Object, "spec", "values", infrav1alpha1.SecretFilesField)
+	out := make([]string, 0, len(slots))
+	for _, name := range slots {
+		out = append(out, name)
+	}
+	return out
 }
 
 // desiredNetworkPhase chooses the next controller-owned network phase for a

@@ -38,12 +38,18 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonExport":            schema_railgrid_apis_extensions_v1alpha1_AddonExport(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonList":              schema_railgrid_apis_extensions_v1alpha1_AddonList(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonPage":              schema_railgrid_apis_extensions_v1alpha1_AddonPage(ref),
+		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonRequest":           schema_railgrid_apis_extensions_v1alpha1_AddonRequest(ref),
+		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonRequestList":       schema_railgrid_apis_extensions_v1alpha1_AddonRequestList(ref),
+		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonRequestSpec":       schema_railgrid_apis_extensions_v1alpha1_AddonRequestSpec(ref),
+		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonRequestStatus":     schema_railgrid_apis_extensions_v1alpha1_AddonRequestStatus(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonRequirement":       schema_railgrid_apis_extensions_v1alpha1_AddonRequirement(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonResourceRoute":     schema_railgrid_apis_extensions_v1alpha1_AddonResourceRoute(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonSpec":              schema_railgrid_apis_extensions_v1alpha1_AddonSpec(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonUI":                schema_railgrid_apis_extensions_v1alpha1_AddonUI(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.Request":                schema_railgrid_apis_extensions_v1alpha1_Request(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.RequestList":            schema_railgrid_apis_extensions_v1alpha1_RequestList(ref),
+		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.RequestServer":          schema_railgrid_apis_extensions_v1alpha1_RequestServer(ref),
+		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.RequestServerStatus":    schema_railgrid_apis_extensions_v1alpha1_RequestServerStatus(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.RequestSpec":            schema_railgrid_apis_extensions_v1alpha1_RequestSpec(ref),
 		"github.com/railgrid/railgrid/apis/extensions/v1alpha1.RequestStatus":          schema_railgrid_apis_extensions_v1alpha1_RequestStatus(ref),
 		"github.com/railgrid/railgrid/apis/management/v1alpha1.SecretKeyReference":     schema_railgrid_apis_management_v1alpha1_SecretKeyReference(ref),
@@ -87,6 +93,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.UserSpec":                  schema_railgrid_apis_tenancy_v1alpha1_UserSpec(ref),
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.UserStatus":                schema_railgrid_apis_tenancy_v1alpha1_UserStatus(ref),
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.Workspace":                 schema_railgrid_apis_tenancy_v1alpha1_Workspace(ref),
+		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.WorkspaceAddonServer":      schema_railgrid_apis_tenancy_v1alpha1_WorkspaceAddonServer(ref),
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.WorkspaceList":             schema_railgrid_apis_tenancy_v1alpha1_WorkspaceList(ref),
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.WorkspaceSpec":             schema_railgrid_apis_tenancy_v1alpha1_WorkspaceSpec(ref),
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.WorkspaceStatus":           schema_railgrid_apis_tenancy_v1alpha1_WorkspaceStatus(ref),
@@ -404,6 +411,222 @@ func schema_railgrid_apis_extensions_v1alpha1_AddonPage(ref common.ReferenceCall
 	}
 }
 
+func schema_railgrid_apis_extensions_v1alpha1_AddonRequest(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddonRequest asks, from inside a team workspace, for an add-on of the organization whose server runs in that workspace. It is the stored, kcp-authorized counterpart of Request: Request is served by the hub's extensions virtual workspace to a person's bearer, while an AddonRequest is an object in the team workspace, so whoever kcp lets write there (a workspace admin, or a core add-on acting for one by impersonation) can ask for an add-on without a bearer the hub authenticates.\n\nOnly the workspace's admins may create one (the hub's railgrid:workspace-admin role); members and the workspace's Tokens may not. Its creator is AddonRequestAuthorAnnotation, checked by kcp's admission.\n\nThe hub makes from it what a Request with spec.server naming this workspace makes, under the same rules and with the author as the creator: the add-on workspace and its Addon, the author as its admin, and the server's kubeconfig in this workspace (status.kubeconfigSecret). With spec.bind it binds the add-on here once it is published. Deleting the AddonRequest unbinds it here and removes the add-on workspace; while another workspace binds the add-on, the deletion waits.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref("github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonRequestSpec"),
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref("github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonRequestStatus"),
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonRequestSpec", "github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonRequestStatus", v1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_railgrid_apis_extensions_v1alpha1_AddonRequestList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddonRequestList is a list of AddonRequests.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref("github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonRequest"),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/extensions/v1alpha1.AddonRequest", v1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_railgrid_apis_extensions_v1alpha1_AddonRequestSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddonRequestSpec is what was asked for. The server always runs in the workspace the AddonRequest is in.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"displayName": {
+						SchemaProps: spec.SchemaProps{
+							Description: "DisplayName names the add-on workspace and seeds the Addon's display name.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"bind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Bind asks for the add-on to be bound in this workspace once its server has published it. Setting it back to false unbinds it here.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"displayName"},
+			},
+		},
+	}
+}
+
+func schema_railgrid_apis_extensions_v1alpha1_AddonRequestStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddonRequestStatus is how far the request got.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"observedGeneration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ObservedGeneration is the generation last reconciled.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"phase": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Phase is Provisioning, Ready or Failed. A Failed request is not tried again: delete it and ask again.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"message": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Message says why a request Failed, or what it waits for.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"author": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Author is the platform User the hub took the author annotation for.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"addon": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Addon is the add-on's name: of its workspace, its Addon and its AddonBinding. Chosen by the hub before it makes anything.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"clusterName": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ClusterName is the logical cluster of the add-on workspace, once Ready.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"kubeconfigSecret": {
+						SchemaProps: spec.SchemaProps{
+							Description: "KubeconfigSecret names the Secret, in the default namespace of this workspace, holding the server's kubeconfig under the key \"kubeconfig\". It is labelled for the infrastructure add-on to mount (ServerKubeconfigLabels).",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"binding": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Binding is WaitingForPublication, Binding or Bound for a request with spec.bind, empty otherwise.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"conditions": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"type",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Conditions are Ready and Bound.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1.Condition{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			v1.Condition{}.OpenAPIModelName()},
+	}
+}
+
 func schema_railgrid_apis_extensions_v1alpha1_AddonRequirement(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -702,6 +925,55 @@ func schema_railgrid_apis_extensions_v1alpha1_RequestList(ref common.ReferenceCa
 	}
 }
 
+func schema_railgrid_apis_extensions_v1alpha1_RequestServer(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "RequestServer is where an add-on's server runs.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"workspace": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Workspace is the metadata.name of a team workspace of the request's organization. Whoever creates the request must administer it.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"workspace"},
+			},
+		},
+	}
+}
+
+func schema_railgrid_apis_extensions_v1alpha1_RequestServerStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "RequestServerStatus is how far handing the server its kubeconfig got.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"secretName": {
+						SchemaProps: spec.SchemaProps{
+							Description: "SecretName names the Secret, in the default namespace of the workspace spec.server names, holding the server's kubeconfig under the key \"kubeconfig\". Empty while there is none.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"message": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Message says why there is none.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
 func schema_railgrid_apis_extensions_v1alpha1_RequestSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -717,10 +989,18 @@ func schema_railgrid_apis_extensions_v1alpha1_RequestSpec(ref common.ReferenceCa
 							Format:      "",
 						},
 					},
+					"server": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Server says where the add-on's server runs, for the hub to hand it its kubeconfig there. Only set when the request is created.",
+							Ref:         ref("github.com/railgrid/railgrid/apis/extensions/v1alpha1.RequestServer"),
+						},
+					},
 				},
 				Required: []string{"displayName"},
 			},
 		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/extensions/v1alpha1.RequestServer"},
 	}
 }
 
@@ -752,9 +1032,17 @@ func schema_railgrid_apis_extensions_v1alpha1_RequestStatus(ref common.Reference
 							Format:      "",
 						},
 					},
+					"server": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Server is where the server's kubeconfig is, for a request with spec.server, once the hub has looked at it.",
+							Ref:         ref("github.com/railgrid/railgrid/apis/extensions/v1alpha1.RequestServerStatus"),
+						},
+					},
 				},
 			},
 		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/extensions/v1alpha1.RequestServerStatus"},
 	}
 }
 
@@ -2665,6 +2953,28 @@ func schema_railgrid_apis_tenancy_v1alpha1_Workspace(ref common.ReferenceCallbac
 	}
 }
 
+func schema_railgrid_apis_tenancy_v1alpha1_WorkspaceAddonServer(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "WorkspaceAddonServer is the team workspace an add-on's server runs in.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"workspace": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Workspace is the metadata.name of a team workspace of the same Organization. The hub writes there only while the add-on workspace's creator administers it.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"workspace"},
+			},
+		},
+	}
+}
+
 func schema_railgrid_apis_tenancy_v1alpha1_WorkspaceList(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -2749,10 +3059,18 @@ func schema_railgrid_apis_tenancy_v1alpha1_WorkspaceSpec(ref common.ReferenceCal
 							Format:      "",
 						},
 					},
+					"addonServer": {
+						SchemaProps: spec.SchemaProps{
+							Description: "AddonServer, on an add-on workspace, is where the add-on's server runs: the hub copies the server's kubeconfig there. Set by the hub from the add-on's Request.",
+							Ref:         ref("github.com/railgrid/railgrid/apis/tenancy/v1alpha1.WorkspaceAddonServer"),
+						},
+					},
 				},
 				Required: []string{"displayName"},
 			},
 		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.WorkspaceAddonServer"},
 	}
 }
 
