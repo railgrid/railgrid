@@ -101,8 +101,11 @@ type AddonSpec struct {
 	// UI is the add-on's part of the portal. Unset, the add-on has none and
 	// is used through its API alone.
 	//
-	// Only a core add-on's UI is loaded: it runs as trusted code in the
-	// portal, with the signed-in user's access.
+	// It runs as trusted code in the portal, with the signed-in user's
+	// access. A core add-on's is loaded for everyone. An organization's own
+	// is loaded only where the platform allows it (the hub's
+	// --organization-addon-ui), for its authors, and for the members of a
+	// workspace whose admin approved the build (AddonBinding spec.ui).
 	//
 	// +optional
 	UI *AddonUI `json:"ui,omitempty"`
@@ -142,9 +145,15 @@ type AddonRequirement struct {
 //
 //	/clusters/<add-on workspace>/apis/<group>/<version>/ui/main.js
 //
-// The add-on's workspace binds its own export for that. The portal loads the
-// files from its own origin, at /services/portal/addons/{name}/, which the
-// hub reads from kcp.
+// The add-on's workspace binds its own export for that. The portal loads
+// the files from its own origin, which the hub reads from kcp: a core
+// add-on's at /services/portal/addons/{name}/, an organization's main.js
+// alone at the address its AddonBinding's status.ui.script names.
+//
+// The element's name is the one the console's <script> element carries in
+// its data-railgrid-element attribute, which the script reads from
+// document.currentScript while it runs: it is <railgrid-addon-{name}> for a
+// core add-on, and one per build for an organization's.
 type AddonUI struct {
 	// Group is the API group the export serves "ui" in.
 	//

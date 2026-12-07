@@ -20,8 +20,10 @@ limitations under the License.
 //	apis/v1alpha1/   the API: one kind, Greeting
 //	crds/            its CustomResourceDefinition, generated from the types
 //	controllers/     the reconciler that writes a Greeting's message
-//	main.go          the add-on: its kinds, its one verb, its reconcilers
+//	main.go          the add-on: its kinds, its one verb, its reconcilers, its pages
 //	tools.go         its MCP tools: list_greetings and create_greeting
+//	portal/          its pages in the console: a Vite + Vue micro-frontend,
+//	                 built to portal/dist/main.js and embedded (make portal)
 //
 // It runs anywhere that reaches kcp and that kcp reaches, with the kubeconfig
 // of an add-on workspace:
@@ -36,7 +38,10 @@ limitations under the License.
 //
 // has it say so. Its tools are in the workspace's MCP endpoint, which the
 // hub serves at /services/mcp/clusters/<workspace>/mcp, as
-// <binding>__list_greetings and <binding>__create_greeting.
+// <binding>__list_greetings and <binding>__create_greeting. Its pages are in
+// the console, below the add-on in the workspace's navigation: the list of
+// Greetings, one Greeting with its status and the greet verb, and a form to
+// create one.
 package main
 
 import (
@@ -60,6 +65,21 @@ var crdFiles embed.FS
 
 func crds() fs.FS {
 	files, err := fs.Sub(crdFiles, "crds")
+	if err != nil {
+		panic(err)
+	}
+	return files
+}
+
+// portalDist is the built micro-frontend (portal/dist/main.js). A checkout
+// has only portal/dist/.gitkeep there until the portal is built: the binary
+// then builds and serves, and offers the add-on without pages.
+//
+//go:embed all:portal/dist
+var portalDist embed.FS
+
+func portalFiles() fs.FS {
+	files, err := fs.Sub(portalDist, "portal/dist")
 	if err != nil {
 		panic(err)
 	}
@@ -92,7 +112,13 @@ func greet(w http.ResponseWriter, r *http.Request, call addon.Call) {
 }
 
 func main() {
-	addon.Main(addon.Addon{
+	addon.Main(definition())
+}
+
+// definition is the add-on: everything it is, in one value, which main runs
+// and main_test.go checks installs.
+func definition() addon.Addon {
+	return addon.Addon{
 		Name:        "quickstart",
 		Group:       quickstartv1alpha1.GroupName,
 		Version:     quickstartv1alpha1.Version,
@@ -106,5 +132,17 @@ func main() {
 		},
 		Tools:       tools,
 		Controllers: []func(mcmanager.Manager) error{controllers.SetupGreetings},
-	})
+		// The pages. Paths are below the add-on's own page in the console;
+		// portal/src/routes.ts serves them.
+		UI: &addon.UI{
+			Files: portalFiles(),
+			Pages: []extensionsv1alpha1.AddonPage{
+				{DisplayName: "Greetings", Path: "greetings"},
+			},
+			// A Greeting an assistant cites in a reply links to its page.
+			ResourceRoutes: []extensionsv1alpha1.AddonResourceRoute{
+				{Resource: "greetings", PathTemplate: "greetings/{name}"},
+			},
+		},
+	}
 }

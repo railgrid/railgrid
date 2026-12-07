@@ -144,12 +144,17 @@ func TestGenerateNamesASchemaAfterItsContent(t *testing.T) {
 
 func TestGenerateRefuses(t *testing.T) {
 	for name, opts := range map[string]GenerateOptions{
-		"a verb on a namespaced kind":      {CRDs: widgets("Namespaced", "string"), Verbs: []Verb{{Resource: "widgets", Name: "spin"}}, Endpoint: "widgets"},
-		"a verb on an unknown kind":        {CRDs: widgets("Cluster", "string"), Verbs: []Verb{{Resource: "gadgets", Name: "spin"}}, Endpoint: "widgets"},
-		"a verb with no endpoint":          {CRDs: widgets("Cluster", "string"), Verbs: []Verb{{Resource: "widgets", Name: "spin"}}},
-		"a verb that is no label":          {CRDs: widgets("Cluster", "string"), Verbs: []Verb{{Resource: "widgets", Name: "Spin_Up"}}, Endpoint: "widgets"},
-		"an add-on with no kind":           {CRDs: fstest.MapFS{}},
-		"an MCP endpoint with no endpoint": {CRDs: widgets("Cluster", "string"), MCP: true},
+		"a verb on a namespaced kind":       {CRDs: widgets("Namespaced", "string"), Verbs: []Verb{{Resource: "widgets", Name: "spin"}}, Endpoint: "widgets"},
+		"a verb on an unknown kind":         {CRDs: widgets("Cluster", "string"), Verbs: []Verb{{Resource: "gadgets", Name: "spin"}}, Endpoint: "widgets"},
+		"a verb with no endpoint":           {CRDs: widgets("Cluster", "string"), Verbs: []Verb{{Resource: "widgets", Name: "spin"}}},
+		"a verb that is no label":           {CRDs: widgets("Cluster", "string"), Verbs: []Verb{{Resource: "widgets", Name: "Spin_Up"}}, Endpoint: "widgets"},
+		"an add-on with no kind":            {CRDs: fstest.MapFS{}},
+		"an MCP endpoint with no endpoint":  {CRDs: widgets("Cluster", "string"), MCP: true},
+		"a micro-frontend with no endpoint": {CRDs: widgets("Cluster", "string"), UI: true},
+		"a micro-frontend a kind shadows": {
+			CRDs: fstest.MapFS{"example.dev_ui.yaml": {Data: []byte(strings.NewReplacer("widgets", "ui", "Widget", "UI", "widget", "ui", "%s", "Cluster").Replace(strings.Replace(widgetCRD, "{type: %s}", "{type: string}", 1)))}},
+			UI:   true, Endpoint: "widgets",
+		},
 		"an MCP endpoint a kind shadows": {
 			CRDs: fstest.MapFS{"example.dev_mcp.yaml": {Data: []byte(strings.NewReplacer("widgets", "mcp", "Widget", "Mcp", "widget", "mcp", "%s", "Cluster").Replace(strings.Replace(widgetCRD, "{type: %s}", "{type: string}", 1)))}},
 			MCP:  true, Endpoint: "widgets",
@@ -159,5 +164,65 @@ func TestGenerateRefuses(t *testing.T) {
 		if _, err := Generate(opts); err == nil {
 			t.Errorf("%s: generated", name)
 		}
+	}
+}
+
+// The micro-frontend is exported as the core add-ons export theirs: the
+// workspace resource "ui" of kind UIRequest, forwarded to the add-on's
+// EndpointSlice. An add-on without one exports no "ui".
+func TestGenerateUI(t *testing.T) {
+	resource := func(ui bool) (map[string]any, *unstructured.Unstructured) {
+		t.Helper()
+		files, err := Generate(GenerateOptions{
+			ExportName: "widgets", Group: "example.dev", Version: "v1",
+			CRDs: widgets("Cluster", "string"), UI: ui, Endpoint: "widgets",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		export, err := LoadAPIExport(files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resources, _, _ := unstructured.NestedSlice(export.Object, "spec", "resources")
+		for _, raw := range resources {
+			if entry := raw.(map[string]any); entry["name"] == UIResource {
+				schema, err := readSchema(files, "apiresourceschema-ui.example.dev.yaml")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return entry, schema
+			}
+		}
+		return nil, nil
+	}
+	if entry, _ := resource(false); entry != nil {
+		t.Fatalf("an add-on without a micro-frontend exports %v", entry)
+	}
+	entry, schema := resource(true)
+	if entry == nil {
+		t.Fatal("the export has no ui resource")
+	}
+	if entry["group"] != "example.dev" || entry["schema"] != schema.GetName() {
+		t.Errorf("the ui resource is %v, want group example.dev and schema %s", entry, schema.GetName())
+	}
+	kind, _, _ := unstructured.NestedString(entry, "storage", "virtual", "reference", "kind")
+	name, _, _ := unstructured.NestedString(entry, "storage", "virtual", "reference", "name")
+	if kind != EndpointSliceKind || name != "widgets" {
+		t.Errorf("ui is forwarded to %s %s, want the add-on's EndpointSlice", kind, name)
+	}
+	names, _, _ := unstructured.NestedStringMap(schema.Object, "spec", "names")
+	if names["kind"] != "UIRequest" || names["plural"] != "ui" || names["singular"] != "uirequest" || names["listKind"] != "UIRequestList" {
+		t.Errorf("the ui schema's names are %v, want those of the core add-ons", names)
+	}
+	if scope, _, _ := unstructured.NestedString(schema.Object, "spec", "scope"); scope != "Cluster" {
+		t.Errorf("the ui schema is %s-scoped, want Cluster", scope)
+	}
+	versions, _, _ := unstructured.NestedSlice(schema.Object, "spec", "versions")
+	if len(versions) != 1 || versions[0].(map[string]any)["name"] != "v1" {
+		t.Errorf("the ui schema's versions are %v, want v1", versions)
+	}
+	if !strings.HasPrefix(schema.GetName(), "v") || !strings.HasSuffix(schema.GetName(), ".ui.example.dev") {
+		t.Errorf("the ui schema is named %s", schema.GetName())
 	}
 }

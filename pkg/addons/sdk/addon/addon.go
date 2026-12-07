@@ -15,8 +15,8 @@ limitations under the License.
 */
 
 // Package addon is a whole add-on in one value: its kinds, the verbs it
-// serves on them, the tools of its MCP endpoint and the reconcilers of its
-// objects. Main turns an Addon
+// serves on them, the tools of its MCP endpoint, the reconcilers of its
+// objects and its pages in the console. Main turns an Addon
 // into the add-on's binary:
 //
 //	<name> init --url URL    install the add-on into its workspace
@@ -133,6 +133,9 @@ type Addon struct {
 	// engages every workspace that bound it. They run on one replica at a
 	// time.
 	Controllers []func(mcmanager.Manager) error
+	// UI is the add-on's pages in the console. Nil, it has none and is used
+	// through its API alone. Spec.UI is written from it: leave that unset.
+	UI *UI
 }
 
 // Verb is one verb of the add-on: POST, or any method, on
@@ -169,8 +172,8 @@ func (a Addon) exportName() string {
 }
 
 // forwarded reports whether kcp forwards anything to the add-on's server: a
-// verb or the MCP endpoint.
-func (a Addon) forwarded() bool { return len(a.Verbs) > 0 || len(a.Tools) > 0 }
+// verb, the MCP endpoint or the micro-frontend.
+func (a Addon) forwarded() bool { return len(a.Verbs) > 0 || len(a.Tools) > 0 || a.UI != nil }
 
 func (a Addon) validate() error {
 	if problems := validation.IsDNS1123Label(a.Name); len(problems) > 0 {
@@ -188,6 +191,14 @@ func (a Addon) validate() error {
 	for _, verb := range a.Verbs {
 		if verb.Handle == nil {
 			return fmt.Errorf("add-on %s: verb %s/%s has no handler", a.Name, verb.Resource, verb.Name)
+		}
+	}
+	if a.Spec.UI != nil {
+		return fmt.Errorf("add-on %s: set UI, not Spec.UI: init writes spec.ui from UI", a.Name)
+	}
+	if a.UI != nil {
+		if err := a.UI.validate(); err != nil {
+			return fmt.Errorf("add-on %s: %w", a.Name, err)
 		}
 	}
 	tools := map[string]bool{}
@@ -296,24 +307,24 @@ func (a Addon) Init(ctx context.Context, config *rest.Config, url string) error 
 		return err
 	}
 	log := klog.Background().WithName(a.Name + "-init")
-	var verbs []install.Verb
-	for _, verb := range a.Verbs {
-		verbs = append(verbs, install.Verb{Resource: verb.Resource, Name: verb.Name})
-	}
 	opts := install.Options{Config: config, ExportName: a.exportName(), Requires: a.Spec.Requires}
 	if a.forwarded() {
 		if url == "" {
-			return fmt.Errorf("--url is required: kcp forwards the verbs and tools of this add-on there")
+			return fmt.Errorf("--url is required: kcp forwards the verbs, tools and pages of this add-on there")
 		}
 		opts.PrivateCRDs = []*unstructured.Unstructured{install.EndpointSliceCRD(a.Group, a.Version)}
 		opts.BeforeExport = func(ctx context.Context, client dynamic.Interface) error {
 			return install.PublishEndpoint(ctx, client, a.Group, a.Version, a.Name, url)
 		}
 	}
-	files, err := install.Generate(install.GenerateOptions{
-		ExportName: a.exportName(), Group: a.Group, Version: a.Version,
-		CRDs: a.CRDs, Verbs: verbs, MCP: len(a.Tools) > 0, Endpoint: a.Name, Claims: a.Claims,
-	})
+	ui, err := a.uiSpec()
+	if err != nil {
+		return err
+	}
+	if a.UI != nil && ui == nil {
+		log.Info("The micro-frontend has no " + UIScript + " (the binary was built before its portal): the add-on is offered without pages")
+	}
+	files, err := a.Generate()
 	if err != nil {
 		return err
 	}
@@ -329,6 +340,7 @@ func (a Addon) Init(ctx context.Context, config *rest.Config, url string) error 
 	}
 	spec := a.Spec
 	spec.Export = &extensionsv1alpha1.AddonExport{Name: a.exportName()}
+	spec.UI = ui
 	if err := install.PublishAddon(ctx, client, spec); err != nil {
 		return fmt.Errorf("publishing the Addon: %w", err)
 	}
@@ -336,8 +348,49 @@ func (a Addon) Init(ctx context.Context, config *rest.Config, url string) error 
 	return nil
 }
 
-// Serve runs the add-on until ctx ends: the verbs kcp forwards, and the
-// reconcilers.
+// Generate is what Init installs of the add-on's API: the APIResourceSchemas
+// of its kinds, of its verbs, of its MCP endpoint and of its micro-frontend,
+// and the APIExport naming them (install.Generate). A test that calls it
+// fails where the running add-on would.
+func (a Addon) Generate() (fs.FS, error) {
+	if err := a.validate(); err != nil {
+		return nil, err
+	}
+	var verbs []install.Verb
+	for _, verb := range a.Verbs {
+		verbs = append(verbs, install.Verb{Resource: verb.Resource, Name: verb.Name})
+	}
+	files, err := install.Generate(install.GenerateOptions{
+		ExportName: a.exportName(), Group: a.Group, Version: a.Version,
+		CRDs: a.CRDs, Verbs: verbs, MCP: len(a.Tools) > 0, UI: a.UI != nil, Endpoint: a.Name, Claims: a.Claims,
+	})
+	if err != nil || a.UI == nil || len(a.UI.ResourceRoutes) == 0 {
+		return files, err
+	}
+	// A resource route is the page of one object of the export, in the
+	// add-on's own group: a citation of anything else would link nowhere.
+	export, err := install.LoadAPIExport(files)
+	if err != nil {
+		return nil, err
+	}
+	entries, _, _ := unstructured.NestedSlice(export.Object, "spec", "resources")
+	exported := map[string]bool{}
+	for _, raw := range entries {
+		if entry, ok := raw.(map[string]any); ok && entry["group"] == a.Group {
+			name, _ := entry["name"].(string)
+			exported[name] = true
+		}
+	}
+	for _, route := range a.UI.ResourceRoutes {
+		if !exported[route.Resource] || route.Resource == install.MCPResource || route.Resource == install.UIResource {
+			return nil, fmt.Errorf("add-on %s: UI resource route %s: %s exports no kind of that plural", a.Name, route.Resource, a.Group)
+		}
+	}
+	return files, nil
+}
+
+// Serve runs the add-on until ctx ends: the verbs, tools and pages kcp
+// forwards, and the reconcilers.
 func (a Addon) Serve(ctx context.Context, config *rest.Config) error {
 	if err := a.validate(); err != nil {
 		return err
@@ -375,21 +428,15 @@ func (a Addon) Serve(ctx context.Context, config *rest.Config) error {
 	if port == "" {
 		port = "8080"
 	}
-	var resources []string
-	if len(a.Tools) > 0 {
-		resources = []string{install.MCPResource}
+	if dir := strings.TrimSpace(os.Getenv(EnvUIDir)); dir != "" && a.UI != nil {
+		log.Info("Serving the micro-frontend from disk, read again on every request", "dir", dir)
 	}
 	reviewer := virtualworkspace.NewReviewer(virtualworkspace.ReviewsFromClusters(clusters))
 	server, err := virtualworkspace.New(virtualworkspace.Options{
 		Name: a.Name,
 		Addr: ":" + port,
 		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
-			virtualworkspace.Workspaces(a.Name, a.handler(workspaces.NewDynamic(clusters), reviewer), virtualworkspace.WorkspacesOptions{
-				Group:     a.Group,
-				Resources: resources,
-				Reviewer:  reviewer,
-				Ready:     ready.Check,
-			}),
+			virtualworkspace.Workspaces(a.Name, a.handler(workspaces.NewDynamic(clusters), reviewer), a.workspacesOptions(reviewer, ready.Check)),
 		},
 		CertFile:     certFile,
 		KeyFile:      keyFile,
@@ -399,6 +446,22 @@ func (a Addon) Serve(ctx context.Context, config *rest.Config) error {
 		return err
 	}
 	return server.Run(ctx)
+}
+
+// workspacesOptions is what the add-on's virtual workspace serves besides
+// its verbs: the MCP endpoint and the micro-frontend.
+func (a Addon) workspacesOptions(reviewer *virtualworkspace.Reviewer, ready func() error) virtualworkspace.WorkspacesOptions {
+	var resources []string
+	if len(a.Tools) > 0 {
+		resources = []string{install.MCPResource}
+	}
+	return virtualworkspace.WorkspacesOptions{
+		Group:     a.Group,
+		Resources: resources,
+		UI:        a.uiFiles(),
+		Reviewer:  reviewer,
+		Ready:     ready,
+	}
 }
 
 // handler hands a call to its verb, or to the MCP endpoint. One the add-on
