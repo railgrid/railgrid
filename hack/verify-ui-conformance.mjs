@@ -84,9 +84,29 @@ export const COLOR_TOKENS = Object.freeze(new Set([
   'on-accent',
   'toggle-knob',
   'toggle-knob-border',
+  // Content colors: the user-applied text/background palette (design.foundations.colors).
+  'content-default-text',
+  'content-gray-text',
+  'content-brown-text',
+  'content-orange-text',
+  'content-yellow-text',
+  'content-green-text',
+  'content-blue-text',
+  'content-purple-text',
+  'content-pink-text',
+  'content-red-text',
+  'content-gray-bg',
+  'content-brown-bg',
+  'content-orange-bg',
+  'content-yellow-bg',
+  'content-green-bg',
+  'content-blue-bg',
+  'content-purple-bg',
+  'content-pink-bg',
+  'content-red-bg',
 ]))
 
-const DARK_FALLBACKS = Object.freeze({
+export const DARK_FALLBACKS = Object.freeze({
   'toggle-knob': ['#fff', '#ffffff'],
   'toggle-knob-border': ['#dedee6'],
   surface: ['#0a0b12'],
@@ -120,6 +140,29 @@ const DARK_FALLBACKS = Object.freeze({
   // white on the darker light-theme violet. Both are semantic on-accent
   // fallbacks; accepting them here does not permit either as an ad-hoc color.
   'on-accent': ['#0a0b12', '#fff', '#ffffff'],
+  // Content colors are user data rendered by standalone bundles in either
+  // theme, so a provider may carry a theme-scoped fallback: the dark-base
+  // value under html.dark and the light value in its light rule. Each token
+  // accepts exactly its own two documented values, listed dark first.
+  'content-default-text': ['rgb(233,233,242)', 'rgb(44,44,43)'],
+  'content-gray-text': ['rgb(155,155,155)', 'rgb(125,122,117)'],
+  'content-brown-text': ['rgb(186,133,111)', 'rgb(159,118,90)'],
+  'content-orange-text': ['rgb(199,125,72)', 'rgb(210,123,45)'],
+  'content-yellow-text': ['rgb(202,152,73)', 'rgb(203,148,52)'],
+  'content-green-text': ['rgb(82,158,114)', 'rgb(80,148,110)'],
+  'content-blue-text': ['rgb(94,135,201)', 'rgb(56,125,201)'],
+  'content-purple-text': ['rgb(157,104,211)', 'rgb(154,107,180)'],
+  'content-pink-text': ['rgb(209,87,150)', 'rgb(193,76,138)'],
+  'content-red-text': ['rgb(223,84,82)', 'rgb(207,81,72)'],
+  'content-gray-bg': ['rgb(47,47,47)', 'rgb(240,239,237)'],
+  'content-brown-bg': ['rgb(74,50,40)', 'rgb(245,237,233)'],
+  'content-orange-bg': ['rgb(92,59,35)', 'rgb(251,235,222)'],
+  'content-yellow-bg': ['rgb(86,67,40)', 'rgb(249,243,220)'],
+  'content-green-bg': ['rgb(36,61,48)', 'rgb(232,241,236)'],
+  'content-blue-bg': ['rgb(20,58,78)', 'rgb(229,242,252)'],
+  'content-purple-bg': ['rgb(60,45,73)', 'rgb(243,235,249)'],
+  'content-pink-bg': ['rgb(78,44,60)', 'rgb(250,233,241)'],
+  'content-red-bg': ['rgb(82,46,42)', 'rgb(252,233,231)'],
 })
 
 // Keep this list deliberately small.  A provider's `header`, `form`, `field`,
@@ -833,9 +876,10 @@ function normalizeColor(value) {
     const expanded = hex[1].length <= 4 ? [...hex[1]].map((char) => char + char).join('') : hex[1]
     return `#${expanded}`
   }
-  const rgba = compact.match(/^rgba?\(([^)]+)\)$/)
+  // Comma and space-separated (CSS Color 4) rgb() are the same color.
+  const rgba = value.toLowerCase().trim().match(/^rgba?\(([^)]+)\)$/)
   if (rgba) {
-    const values = rgba[1].split(',').map((value) => Number(value))
+    const values = rgba[1].trim().split(/\s*[\s,/]\s*/).map((value) => Number(value))
     if (values.every((value) => Number.isFinite(value))) return `rgba(${values.map((value) => Number(value.toFixed(4))).join(',')})`
   }
   return compact
@@ -891,6 +935,11 @@ function scanColors(diagnostics, source, masked, starts) {
   for (const declaration of masked.matchAll(declarationRe)) {
     for (const named of declaration[0].matchAll(/\b(?:black|blue|gray|green|grey|orange|purple|red|violet|white|yellow)\b/gi)) {
       if (!RAW_NAMED_COLORS.has(named[0].toLowerCase())) continue
+      // A hyphen joins the word into an identifier (`--color-content-blue-text`,
+      // `blue-grid`), which is not a CSS named color.
+      const before = declaration[0][named.index - 1]
+      const after = declaration[0][named.index + named[0].length]
+      if (before === '-' || after === '-') continue
       addMatch(diagnostics, source, starts, RULES.RAW_COLOR, declaration.index + named.index, named[0], 'named raw color must use a design token')
     }
   }

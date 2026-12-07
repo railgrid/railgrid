@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { RULES, scan } from './verify-ui-conformance.mjs'
+import { COLOR_TOKENS, DARK_FALLBACKS, RULES, scan } from './verify-ui-conformance.mjs'
 
 const BASE_CONFIG = {
   version: 1,
@@ -948,6 +948,41 @@ test('accepts both theme-correct on-accent fallbacks without allowing raw foregr
   assert.equal(rawColors.length, 1)
   assert.equal(rawColors[0].match, '#0a0b12')
   assert.match(rawColors[0].path, /providers\/fixture\/portal\/src\/style\.css$/)
+})
+
+test('accepts theme-scoped content color fallbacks only at their documented values', () => {
+  const fixture = fixtureRepo({
+    'providers/fixture/portal/src/style.css': [
+      '.light { --block-blue: var(--color-content-blue-text, rgb(56 125 201)); }',
+      'html.dark .light { --block-blue: var(--color-content-blue-text, rgb(94, 135, 201)); }',
+      '.wash { background: var(--color-content-blue-bg, rgb(20 58 78)); }',
+      '.swapped { color: var(--color-content-blue-text, rgb(20 58 78)); }',
+      '.raw { color: rgb(56 125 201); }',
+      '.unknown { color: var(--color-content-teal-text, rgb(56 125 201)); }',
+      '',
+    ].join('\n'),
+  })
+  const diagnostics = fixture.run().diagnostics
+  const rawColors = diagnostics.filter((diagnostic) => diagnostic.rule === RULES.RAW_COLOR)
+  assert.deepEqual(rawColors.map((diagnostic) => diagnostic.line), [4, 5, 6])
+  assert.ok(diagnostics.some((diagnostic) => diagnostic.rule === RULES.UNKNOWN_COLOR_TOKEN && diagnostic.match === '--color-content-teal-text'))
+})
+
+test('declares every content color token in both host themes at its accepted fallback values', () => {
+  const host = fs.readFileSync(new URL('../portal/src/assets/main.css', import.meta.url), 'utf8')
+  // `static`: Tailwind drops unreferenced @theme variables, and no host
+  // source references a content color.
+  const dark = host.match(/@theme static\s*\{([\s\S]*?)\n\}/)?.[1] ?? ''
+  const light = host.match(/html\.light\s*\{([\s\S]*?)\n\}/)?.[1] ?? ''
+  const compact = (value) => value.replace(/\s+/g, '')
+  const content = [...COLOR_TOKENS].filter((token) => token.startsWith('content-'))
+  assert.equal(content.length, 19)
+  for (const token of content) {
+    const [darkValue, lightValue] = DARK_FALLBACKS[token] ?? []
+    const declared = (block) => block.match(new RegExp(`--color-${token}:\\s*([^;]+);`))?.[1]
+    assert.equal(compact(declared(dark) ?? ''), darkValue, `${token} dark base`)
+    assert.equal(compact(declared(light) ?? ''), lightValue, `${token} light override`)
+  }
 })
 
 test('accepts current and standalone-compatible muted token fallbacks', () => {

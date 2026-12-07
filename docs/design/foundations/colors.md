@@ -1,5 +1,5 @@
 ---
-{"schema":1,"id":"design.foundations.colors","title":"Color and materials","kind":"token","status":"active","authority":{"design":"normative","implementation":"canonical"},"implementation":{"state":"shipped","notes":"The host and standalone stylesheet authorities expose the shared token vocabulary and dark fallbacks; the conformance scanner records the one accepted text-muted migration value. Material role mapping is an informative review proposal, not a shared material API or proof of product-wide adoption."},"appliesTo":["portal","provider-portals","portalkit","dex"],"owner":"design-system","canonicalSource":[{"path":"docs/design/foundations/colors.md#color-tokens","role":"design"},{"path":"portal/src/assets/main.css","role":"implementation"},{"path":"provider-sdk/portalkit/railgrid-ui.css","role":"implementation"},{"path":"hack/dex/web/static/main.css","role":"implementation"},{"path":"hack/verify-ui-conformance.mjs","role":"implementation"}],"verification":{"state":"partial","checks":[{"kind":"command","ref":"make verify-ui-conformance","status":"passing"},{"kind":"review","ref":"Materials role and product adoption review","status":"pending"}]},"relatedDocuments":[{"id":"design.foundations.geometry","relation":"related"},{"id":"design.components.resource-section-card","relation":"see-also"},{"id":"design.components.menu","relation":"see-also"},{"id":"design.components.confirm-dialog","relation":"see-also"}]}
+{"schema":1,"id":"design.foundations.colors","title":"Color and materials","kind":"token","status":"active","authority":{"design":"normative","implementation":"canonical"},"implementation":{"state":"shipped","notes":"The host and standalone stylesheet authorities expose the shared token vocabulary and dark fallbacks; the conformance scanner records the one accepted text-muted migration value and the theme-scoped content-color fallbacks. Material role mapping is an informative review proposal, not a shared material API or proof of product-wide adoption."},"appliesTo":["portal","provider-portals","portalkit","dex"],"owner":"design-system","canonicalSource":[{"path":"docs/design/foundations/colors.md#color-tokens","role":"design"},{"path":"portal/src/assets/main.css","role":"implementation"},{"path":"provider-sdk/portalkit/railgrid-ui.css","role":"implementation"},{"path":"hack/dex/web/static/main.css","role":"implementation"},{"path":"hack/verify-ui-conformance.mjs","role":"implementation"}],"verification":{"state":"partial","checks":[{"kind":"command","ref":"make verify-ui-conformance","status":"passing"},{"kind":"review","ref":"Materials role and product adoption review","status":"pending"},{"kind":"review","ref":"Content color rendered review in both themes","status":"pending"}]},"relatedDocuments":[{"id":"design.foundations.geometry","relation":"related"},{"id":"design.components.resource-section-card","relation":"see-also"},{"id":"design.components.menu","relation":"see-also"},{"id":"design.components.confirm-dialog","relation":"see-also"}]}
 ---
 
 # Color and materials
@@ -64,6 +64,49 @@ Rules:
   do not establish contrast for translucent fills, images, or local overrides;
   check their composited result separately. The current worst muted cases are
   dark on surface-hover (4.56:1) and light on surface-hover (4.62:1).
+
+## Content colors
+
+Content colors are the named palette a user applies to their own content, such
+as a Notion-style block color in Documents. They are user data, not interface
+state: never use one for an action, a status, a link or other interface text,
+and never use an interface token to render a stored content color. The values
+match Notion's light and dark palettes. `default` text has no stored color; it
+exists so a renderer can name the palette's default ink, and "default"
+background is `transparent`, so it has no token.
+
+| Name | Text dark (base) | Text light | Background dark (base) | Background light |
+|---|---|---|---|---|
+| `default` | `rgb(233,233,242)` | `rgb(44,44,43)` | (none) | (none) |
+| `gray` | `rgb(155,155,155)` | `rgb(125,122,117)` | `rgb(47,47,47)` | `rgb(240,239,237)` |
+| `brown` | `rgb(186,133,111)` | `rgb(159,118,90)` | `rgb(74,50,40)` | `rgb(245,237,233)` |
+| `orange` | `rgb(199,125,72)` | `rgb(210,123,45)` | `rgb(92,59,35)` | `rgb(251,235,222)` |
+| `yellow` | `rgb(202,152,73)` | `rgb(203,148,52)` | `rgb(86,67,40)` | `rgb(249,243,220)` |
+| `green` | `rgb(82,158,114)` | `rgb(80,148,110)` | `rgb(36,61,48)` | `rgb(232,241,236)` |
+| `blue` | `rgb(94,135,201)` | `rgb(56,125,201)` | `rgb(20,58,78)` | `rgb(229,242,252)` |
+| `purple` | `rgb(157,104,211)` | `rgb(154,107,180)` | `rgb(60,45,73)` | `rgb(243,235,249)` |
+| `pink` | `rgb(209,87,150)` | `rgb(193,76,138)` | `rgb(78,44,60)` | `rgb(250,233,241)` |
+| `red` | `rgb(223,84,82)` | `rgb(207,81,72)` | `rgb(82,46,42)` | `rgb(252,233,231)` |
+
+Text tokens are `--color-content-<name>-text`; background tokens are
+`--color-content-<name>-bg`. They follow the same theming as every other
+token: the dark value in `@theme` (a separate `@theme static` block, because
+Tailwind drops an `@theme` variable no host source references and the
+consumers live outside the host build), the light value in `html.light`.
+
+Contrast, measured from these values: every dark text color meets 4.5:1 on
+dark `--color-surface-raised` (lowest: purple, 4.71:1). On white, only light
+`default` meets it; pink is 4.498:1, gray and red 4.27:1, yellow 2.68:1 and
+orange 3.18:1. That is the reason they are restricted to user content.
+Primary text meets 7.8:1 or more on every background in both themes.
+
+A standalone provider bundle may render on a host older than these tokens.
+Unlike interface tokens, its fallback may be theme-scoped: the light value in
+its light rule and the dark value under `html.dark`, for example
+`var(--color-content-blue-text, rgb(56 125 201))` and, under `html.dark`,
+`var(--color-content-blue-text, rgb(94 135 201))`. The conformance scanner
+accepts exactly those two values per token. Rendered adoption has not been
+reviewed beyond the Documents provider.
 
 ## Materials and surface roles
 
