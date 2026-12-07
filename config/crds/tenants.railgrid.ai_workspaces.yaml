@@ -65,6 +65,24 @@ spec:
           spec:
             description: WorkspaceSpec is the desired state of a Workspace.
             properties:
+              addonServer:
+                description: |-
+                  AddonServer, on an add-on workspace, is where the add-on's server
+                  runs: the hub copies the server's kubeconfig there. Set by the hub
+                  from the add-on's Request.
+                properties:
+                  workspace:
+                    description: |-
+                      Workspace is the metadata.name of a team workspace of the same
+                      Organization. The hub writes there only while the add-on workspace's
+                      creator administers it.
+                    type: string
+                required:
+                - workspace
+                type: object
+                x-kubernetes-validations:
+                - message: addonServer is immutable
+                  rule: self == oldSelf
               creator:
                 description: |-
                   Creator is the metadata.name of the User who asked for the workspace.

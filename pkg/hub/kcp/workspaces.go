@@ -279,6 +279,23 @@ func (b *Bootstrapper) DeleteChildWorkspace(ctx context.Context, orgUUID, wsUUID
 		} else if err != nil {
 			return false, fmt.Errorf("reading the add-ons workspace of org %s: %w", orgUUID, err)
 		}
+		// The add-on's exports go first (addondrain.go), unless kcp is
+		// removing the workspace already.
+		existing, err := b.GetChildWorkspace(ctx, orgUUID, wsUUID)
+		switch {
+		case errors.IsNotFound(err):
+			return true, nil
+		case err != nil:
+			return false, err
+		case !existing.Terminating:
+			addonClient, err := dynamic.NewForConfig(b.ChildWorkspaceConfig(orgUUID, wsUUID))
+			if err != nil {
+				return false, fmt.Errorf("creating add-on workspace client: %w", err)
+			}
+			if drained, err := drainAddonWorkspace(ctx, addonClient); err != nil || !drained {
+				return false, err
+			}
+		}
 	}
 	parentClient, err := dynamic.NewForConfig(configForPath(b.config, workspaceParentPath(orgUUID, wsUUID)))
 	if err != nil {

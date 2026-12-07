@@ -1,4 +1,7 @@
 # Local dev loop: Dex, the portal dev server and the hub, as plain processes.
+# Start it with `make tilt` (TILT_ARGS="..." for the options below): it creates
+# the kro kind cluster first and runs Tilt against its context, since Tilt
+# refuses local() under a kubectl context it does not know as a dev cluster.
 #
 #   tilt up                      hub with embedded kcp
 #   tilt up -- --external-kcp    hub against a standalone kcp (also started here)

@@ -85,8 +85,7 @@ func tenantAdminRules() []rbacv1.PolicyRule {
 // it. The Addon itself is created by the hub and goes with the workspace, so
 // neither create nor delete is granted.
 //
-// What is not here is what an add-on with a server of its own needs
-// (addonServerRules): an organization's add-on is an API, stored by kcp.
+// An add-on with a server of its own needs addonServerRules too.
 func addonAuthorRules() []rbacv1.PolicyRule {
 	write := []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"}
 	return []rbacv1.PolicyRule{
@@ -103,19 +102,18 @@ func addonAuthorRules() []rbacv1.PolicyRule {
 	}
 }
 
-// addonServerRules is what a core add-on's workspace adds on top of
-// addonAuthorRules, for an add-on with a server of its own. An API with verbs
-// names where kcp forwards them: an EndpointSlice of the add-on's own group, a
-// kind the add-on defines in its workspace. So its role may define kinds
-// there, and write the endpoint slices of any group: the hub does not know an
-// add-on's group.
+// addonServerRules is what an add-on with a server of its own needs on top
+// of addonAuthorRules. An API with verbs names where kcp forwards them: an
+// EndpointSlice of the add-on's own group, a kind the add-on defines in its
+// workspace. So its role may define kinds there, and write the endpoint
+// slices of any group: the hub does not know an add-on's group.
 //
-// Only a core add-on gets these. Whoever writes such a slice chooses an
-// address kcp dials, with the caller's request and whatever kcp presents
-// there. That is the platform's to decide, not an organization's: the authors
-// of an organization's add-on are its members, and their slice would send
-// every workspace that bound the add-on, and kcp itself, to a server of
-// theirs.
+// Every add-on workspace gets these, an organization's as well as a core
+// one. Whoever writes such a slice chooses an address kcp dials. What kcp
+// sends there is the caller's request and who it is from, and nothing that
+// authenticates to kcp: neither the caller's token nor a credential of its
+// own. The caller is one who chose to call a verb of this add-on, in a
+// workspace whose admins bound it.
 func addonServerRules() []rbacv1.PolicyRule {
 	write := []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"}
 	return []rbacv1.PolicyRule{
@@ -138,9 +136,16 @@ func addonUsageRules() []rbacv1.PolicyRule {
 	}
 }
 
+// orgAddonRules is the tenant-admin role of the workspace of an
+// organization's add-on: what its authors, and the server they run, may do
+// there.
+func orgAddonRules() []rbacv1.PolicyRule {
+	return append(append(tenantAdminRules(), addonAuthorRules()...), addonServerRules()...)
+}
+
 // coreAddonRules is the tenant-admin role of a core add-on's workspace.
 func coreAddonRules() []rbacv1.PolicyRule {
-	return append(append(append(tenantAdminRules(), addonAuthorRules()...), addonServerRules()...), addonUsageRules()...)
+	return append(orgAddonRules(), addonUsageRules()...)
 }
 
 // workspaceAdminRules is the tenant-admin role of the workspace wsUUID of
@@ -150,7 +155,7 @@ func coreAddonRules() []rbacv1.PolicyRule {
 // there.
 func (b *Bootstrapper) workspaceAdminRules(ctx context.Context, orgUUID, wsUUID string) ([]rbacv1.PolicyRule, error) {
 	if IsAddonWorkspace(wsUUID) {
-		return append(tenantAdminRules(), addonAuthorRules()...), nil
+		return orgAddonRules(), nil
 	}
 	bound, err := b.boundAddonRules(ctx, orgUUID, wsUUID)
 	if err != nil {

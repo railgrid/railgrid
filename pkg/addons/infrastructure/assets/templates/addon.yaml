@@ -1,0 +1,315 @@
+apiVersion: infrastructure.railgrid.ai/v1alpha1
+kind: Template
+metadata:
+  name: addon
+spec:
+  displayName: "Add-on"
+  description: "A Railgrid add-on built with the add-on SDK, run inside the platform and registered into its organization: kcp forwards the add-on's verbs and MCP tools to it over end-to-end TLS. One container, its serving certificate issued by the platform."
+  category: Platform
+  version: 0.1.0
+  # Published: the Instance gets a hostname (expose.fqdn), which is where kcp
+  # reaches the add-on. Nothing a browser opens is served there.
+  exposure: public
+  backend: kro
+  sampleValues:
+    name: greetings
+    secretFiles:
+      kubeconfig: greetings-server-kubeconfig
+  agent:
+    usage: |
+      Runs ONE add-on server built with the Railgrid add-on SDK
+      (pkg/addons/sdk/addon; the scaffold is railgrid/scaffold-addon). Its
+      binary is started as `addon run`: it installs the add-on's API into its
+      add-on workspace, publishes the URL kcp reaches it at, and serves.
+
+      BEFORE PROVISIONING: ask for the add-on with an extensions Request whose
+      spec.server.workspace names THIS workspace. The hub then writes the
+      kubeconfig of the add-on server's identity into this workspace's default
+      namespace as Secret <request>-server-kubeconfig. Put that name in
+      secretFiles.kubeconfig.
+
+      INPUTS: name (required); image (the add-on's image, built by the
+      scaffold's workflow as ghcr.io/<owner>/<repo>/addon:sha-<commit>);
+      secretFiles.kubeconfig (required, see above); port (default 8080);
+      expose.hostnamePrefix. The platform stamps expose.fqdn and
+      railgridAddonServingSecret — do not set them.
+
+      WHAT THE PLATFORM WIRES: RAILGRID_ADDON_KUBECONFIG (the kubeconfig
+      above, as a file), RAILGRID_ADDON_URL (https://<host>[:port], the
+      address kcp dials), RAILGRID_ADDON_TLS_CERT_FILE / _KEY_FILE (a
+      certificate for that host from the CA kcp trusts for add-on endpoints)
+      and RAILGRID_ADDON_KCP_CLIENT_CA_FILE (the CA of kcp's client
+      certificate, by which the add-on recognises kcp). The route to the pod is
+      TLS passthrough: the TLS connection is kcp's, end to end.
+
+      DEVELOPMENT MODE (railgridMode: development): the platform runs the Go
+      toolchain against the project workspace with `go run . run`, wired the
+      same way; push source with dev_sync.
+    outputs:
+      - "status.url is the address kcp reaches the add-on at (RAILGRID_ADDON_URL)."
+      - "status.ready — ready replica count of the add-on's Deployment."
+  view:
+    columns:
+      - header: URL
+        value: "${status.url}"
+        type: code
+    detail:
+      - title: Endpoint
+        fields:
+          - label: URL kcp dials
+            value: "${status.url}"
+            type: code
+      - title: Readiness
+        fields:
+          - label: Server
+            path: status.ready
+  instanceCRD:
+    group: infrastructure.railgrid.ai
+    version: v1alpha1
+    resource: addons
+    kind: Addon
+  schema:
+    type: object
+    properties:
+      name:
+        type: string
+        description: "Logical name; the resource-name prefix in the runtime namespace and the default hostname prefix."
+      image:
+        type: string
+        default: ghcr.io/railgrid/scaffold-addon/addon:latest
+        description: "The add-on's image: its binary at /addon, started as `addon run`. The scaffold's workflow publishes ghcr.io/<owner>/<repo>/addon:sha-<commit>; pin one of those. Ignored in development mode."
+      port:
+        type: integer
+        default: 8080
+        minimum: 1024
+        maximum: 65535
+        description: "Port the add-on's server listens on (PORT), serving TLS."
+      # Secret-file slots: each names a Secret in this workspace's default
+      # namespace, labelled railgrid.ai/owner: infrastructure, which the
+      # platform mounts. The hub labels the server kubeconfig it writes so.
+      secretFiles:
+        type: object
+        default: {}
+        properties:
+          kubeconfig:
+            type: string
+            default: ""
+            pattern: "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+            maxLength: 253
+            description: "The Secret holding the add-on server's kubeconfig under the key kubeconfig: <request>-server-kubeconfig, which the hub writes for an extensions Request whose spec.server.workspace is this workspace."
+      expose:
+        type: object
+        default: {}
+        properties:
+          hostnamePrefix:
+            type: string
+            pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+            maxLength: 50
+            description: "Left-most DNS label. Defaults to .name. Final host = <prefix>-<tenantHash>.<appBaseDomain>."
+          fqdn:
+            type: string
+            description: "Computed by the platform — do NOT set. The hostname kcp reaches the add-on at, and the name in its serving certificate."
+      railgridAddonServingSecret:
+        type: string
+        default: pending
+        description: "Computed by the platform — do NOT set. The runtime Secret holding the add-on's serving certificate and the CA of kcp's client certificate."
+    required:
+      - name
+    x-kubernetes-validations:
+      - rule: "self.secretFiles.kubeconfig != ''"
+        message: "secretFiles.kubeconfig must name the Secret holding the add-on server's kubeconfig"
+
+  development:
+    build:
+      workflowPath: .github/workflows/build.yaml
+    # The scaffold the export script writes (hack/export-addon-scaffold.sh).
+    # The repository does not exist yet; the ref is a placeholder until its
+    # first tag.
+    scaffold:
+      repository: https://github.com/railgrid/scaffold-addon
+      ref: v0.1.0
+    components:
+      addon:
+        workspacePath: .
+        imageInput: image
+        devImage: "${railgrid.devImage.go}"
+        workingDir: /workspace
+        startCommand: "go run . run"
+        port: https
+        reload:
+          strategy: process
+          rules:
+            - paths: ["go.mod", "go.sum"]
+              command: "go mod download"
+
+  verbs:
+    runtimeNamespacePath: status.runtimeNamespace
+    tokenSecretPath: status.controlSecretRef
+    endpoints:
+      runtime-status:
+        fromStatus: true
+    components:
+      addon:
+        exec:
+          maxTimeoutSeconds: 120
+          maxOutputBytes: 262144
+        endpoints:
+          sync:
+            servicePath: status.components.addon.controlServiceRef
+            port: control
+            upstreamPath: /sync
+            methods: ["POST"]
+          restart:
+            servicePath: status.components.addon.controlServiceRef
+            port: control
+            upstreamPath: /restart
+            methods: ["POST"]
+          env:
+            servicePath: status.components.addon.controlServiceRef
+            port: control
+            upstreamPath: /env
+            methods: ["POST"]
+          log:
+            servicePath: status.components.addon.controlServiceRef
+            port: control
+            upstreamPath: /logs
+            methods: ["GET"]
+            stream: true
+          process:
+            servicePath: status.components.addon.controlServiceRef
+            port: control
+            upstreamPath: /status
+            methods: ["GET"]
+
+  # Every resource sets namespace: default; the runtime remaps it to the
+  # workspace's runtime namespace.
+  backendConfig:
+    resources:
+      # The graph id follows the dev-overlay convention: component "addon" →
+      # workload id "addonDeployment".
+      - id: addonDeployment
+        template:
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: ${schema.spec.name}
+            namespace: default
+          spec:
+            # One replica: the add-on's reconcilers are leader-elected, its
+            # server is not, and one is what a self-built add-on needs.
+            replicas: 1
+            selector:
+              matchLabels:
+                app: ${schema.spec.name}
+            template:
+              metadata:
+                labels:
+                  app: ${schema.spec.name}
+              spec:
+                automountServiceAccountToken: false
+                containers:
+                  - name: addon
+                    image: ${schema.spec.image}
+                    env:
+                      - name: PORT
+                        value: ${string(schema.spec.port)}
+                      # The address kcp dials: the Instance's host on the
+                      # Gateway's port. `addon run` publishes it.
+                      - name: RAILGRID_ADDON_URL
+                        value: ${"https://" + schema.spec.expose.fqdn + "${railgrid.appPublicPort}"}
+                      - name: RAILGRID_ADDON_KUBECONFIG
+                        value: /var/run/secrets/railgrid/addon-kubeconfig/kubeconfig
+                      - name: RAILGRID_ADDON_TLS_CERT_FILE
+                        value: /var/run/secrets/railgrid/addon-serving/tls.crt
+                      - name: RAILGRID_ADDON_TLS_KEY_FILE
+                        value: /var/run/secrets/railgrid/addon-serving/tls.key
+                      - name: RAILGRID_ADDON_KCP_CLIENT_CA_FILE
+                        value: /var/run/secrets/railgrid/addon-serving/kcp-client-ca.crt
+                    ports:
+                      - name: https
+                        containerPort: ${schema.spec.port}
+                    # Whole-Secret mounts, no subPath: a renewed certificate
+                    # replaces the files in place and the server reloads them.
+                    volumeMounts:
+                      - name: addon-kubeconfig
+                        mountPath: /var/run/secrets/railgrid/addon-kubeconfig
+                        readOnly: true
+                      - name: addon-serving
+                        mountPath: /var/run/secrets/railgrid/addon-serving
+                        readOnly: true
+                    readinessProbe:
+                      httpGet:
+                        scheme: HTTPS
+                        path: /readyz
+                        port: https
+                      periodSeconds: 10
+                    resources:
+                      requests:
+                        cpu: 20m
+                        memory: 64Mi
+                      limits:
+                        memory: 512Mi
+                    securityContext:
+                      runAsNonRoot: true
+                      allowPrivilegeEscalation: false
+                      readOnlyRootFilesystem: true
+                      capabilities:
+                        drop: ["ALL"]
+                volumes:
+                  - name: addon-kubeconfig
+                    secret:
+                      secretName: ${schema.metadata.name}-file-kubeconfig
+                      items:
+                        - key: kubeconfig
+                          path: kubeconfig
+                  - name: addon-serving
+                    secret:
+                      secretName: ${schema.spec.railgridAddonServingSecret}
+      - id: addonService
+        template:
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: ${schema.spec.name}
+            namespace: default
+          spec:
+            type: ClusterIP
+            selector:
+              app: ${schema.spec.name}
+            ports:
+              - name: https
+                port: ${schema.spec.port}
+                targetPort: ${schema.spec.port}
+      # TLS passthrough: the Gateway routes on the SNI name and never
+      # terminates, so the connection the add-on accepts is kcp's own, with
+      # kcp's client certificate on it. A Gateway that terminated TLS would
+      # leave the add-on no way to tell kcp from anyone else.
+      - id: tlsRoute
+        template:
+          apiVersion: gateway.networking.k8s.io/v1
+          kind: TLSRoute
+          metadata:
+            name: ${schema.spec.name}
+            namespace: default
+          spec:
+            parentRefs:
+              - group: gateway.networking.k8s.io
+                kind: Gateway
+                name: ${railgrid.gatewayName}
+                namespace: ${railgrid.gatewayNamespace}
+            hostnames:
+              - ${schema.spec.expose.fqdn}
+            rules:
+              - backendRefs:
+                  - name: ${addonService.metadata.name}
+                    port: ${schema.spec.port}
+        readyWhen:
+          - '${tlsRoute.status.parents.exists(p, p.parentRef.name == "${railgrid.gatewayName}" && p.parentRef.namespace == "${railgrid.gatewayNamespace}" && p.conditions.exists(c, c.type == "Accepted" && c.status == "True") && p.conditions.exists(c, c.type == "ResolvedRefs" && c.status == "True"))}'
+    status:
+      url: ${"https://" + tlsRoute.spec.hostnames[0] + "${railgrid.appPublicPort}"}
+      host: ${tlsRoute.spec.hostnames[0]}
+      ready: ${addonDeployment.status.readyReplicas}
+      runtimeNamespace: ${addonService.metadata.namespace}
+      appServiceRef:
+        name: ${addonService.metadata.name}
+        namespace: ${addonService.metadata.namespace}

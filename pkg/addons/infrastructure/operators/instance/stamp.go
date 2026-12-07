@@ -26,6 +26,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"sort"
 	"strings"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -45,6 +47,10 @@ const (
 	modePlatform = "platform"
 )
 
+// secretFileSlotPattern is what a secret-file slot may be called: a DNS label
+// short enough to end a runtime Secret's name.
+var secretFileSlotPattern = regexp.MustCompile(`^[a-z]([-a-z0-9]{0,30}[a-z0-9])?$`)
+
 // templateTraits is the exposure treatment derived from one Template.
 type templateTraits struct {
 	publishable        bool // exposure public or optional
@@ -55,6 +61,12 @@ type templateTraits struct {
 	hasCredentials     bool // schema declares credentialsSecretName (stampable)
 	hasRailgridCluster bool // schema declares railgridCluster (stampable)
 	hasAccess          bool // schema declares the platform's access input
+	// hasAddonServing: the schema declares railgridAddonServingSecret, so the
+	// Instance serves an add-on to kcp and gets a serving certificate.
+	hasAddonServing bool
+	// secretFiles are the slots the schema declares under secretFiles,
+	// sorted; each is a Secret the bridge copies beside the workload.
+	secretFiles []string
 }
 
 // traitsFor derives the exposure treatment from the Template's effective
@@ -78,6 +90,17 @@ func traitsFor(tmpl *infrav1alpha1.Template) (templateTraits, error) {
 	_, t.hasCredentials = spec.Properties["credentialsSecretName"]
 	_, t.hasRailgridCluster = spec.Properties["railgridCluster"]
 	_, t.hasAccess = spec.Properties[accessField]
+	_, t.hasAddonServing = spec.Properties[infrav1alpha1.RailgridAddonServingSecretField]
+	if files, ok := spec.Properties[infrav1alpha1.SecretFilesField]; ok {
+		for slot := range files.Properties {
+			// A slot is part of a runtime Secret's name; one that cannot be
+			// is not a slot.
+			if secretFileSlotPattern.MatchString(slot) {
+				t.secretFiles = append(t.secretFiles, slot)
+			}
+		}
+		sort.Strings(t.secretFiles)
+	}
 	return t, nil
 }
 
@@ -154,6 +177,9 @@ type exposureOutcome struct {
 	stampedSpec bool
 	// bridgeOIDC is true when the BYO OIDC client secret must be bridged.
 	bridgeOIDC bool
+	// servingHost is the hostname the Instance's add-on is served on, which
+	// its serving certificate is issued for; empty when it serves none.
+	servingHost string
 }
 
 // gateDecision is the pure outcome of the gate matrix for one instance
@@ -239,33 +265,36 @@ func (c *Controller) applyExposure(ctx context.Context, tenantClient client.Clie
 	if !d.stamp {
 		return d.cond, exposureOutcome{}, nil
 	}
-	stamped, err := c.stampValues(ctx, tenantClient, tenant, inst, d.withCredentials, traits.hasRailgridCluster)
+	stamped, err := c.stampValues(ctx, tenantClient, tenant, inst, d.withCredentials, traits.hasRailgridCluster, traits.hasAddonServing)
 	if err != nil {
 		return d.cond, exposureOutcome{}, err
 	}
 	if stamped {
 		return d.cond, exposureOutcome{stampedSpec: true}, nil
 	}
+	out := exposureOutcome{bridgeOIDC: d.bridgeOIDC}
+	if traits.hasAddonServing {
+		// The hostname the certificate names is the one computed here, not
+		// whatever spec.values says: a certificate kcp trusts is only ever
+		// issued for this Instance's own host.
+		if out.servingHost, err = c.instanceHost(tenant, inst); err != nil {
+			return d.cond, exposureOutcome{}, err
+		}
+	}
 	// A PlatformSSOUnsupported outcome must never bridge; the matrix already
 	// encoded that in bridgeOIDC.
-	return d.cond, exposureOutcome{bridgeOIDC: d.bridgeOIDC}, nil
+	return d.cond, out, nil
 }
 
 // stampValues computes the fqdn (and, when requested, railgridCluster and the
 // bridged-Secret name) and writes them into spec.values if not already set.
 // Idempotent: a no-op once everything is stamped. Returns whether an update
 // was written.
-func (c *Controller) stampValues(ctx context.Context, tenantClient client.Client, tenant string, inst *unstructured.Unstructured, withCredentials, withCluster bool) (bool, error) {
-	if c.cfg.BaseDomain == "" {
-		return false, fmt.Errorf("cannot compute the public hostname: RAILGRID_APP_BASE_DOMAIN is not configured on this provider")
-	}
-
-	prefix := nestedString(inst, "spec", "values", "expose", "hostnamePrefix")
+func (c *Controller) stampValues(ctx context.Context, tenantClient client.Client, tenant string, inst *unstructured.Unstructured, withCredentials, withCluster, withServing bool) (bool, error) {
 	curFQDN := nestedString(inst, "spec", "values", "expose", "fqdn")
-
-	fqdn, err := apphost.Host(prefix, inst.GetName(), tenant, c.cfg.BaseDomain)
+	fqdn, err := c.instanceHost(tenant, inst)
 	if err != nil {
-		return false, fmt.Errorf("computing fqdn: %w", err)
+		return false, err
 	}
 
 	curCluster := nestedString(inst, "spec", "values", "railgridCluster")
@@ -274,6 +303,9 @@ func (c *Controller) stampValues(ctx context.Context, tenantClient client.Client
 	current := curFQDN == fqdn && !stampCluster
 	if withCredentials {
 		current = current && nestedString(inst, "spec", "values", "credentialsSecretName") == kro.CredentialsSecretName(inst.GetName())
+	}
+	if withServing {
+		current = current && nestedString(inst, "spec", "values", infrav1alpha1.RailgridAddonServingSecretField) == kro.AddonServingSecretName(inst.GetName())
 	}
 	if current {
 		return false, nil
@@ -291,10 +323,29 @@ func (c *Controller) stampValues(ctx context.Context, tenantClient client.Client
 			return false, fmt.Errorf("set spec.values.credentialsSecretName: %w", err)
 		}
 	}
+	if withServing {
+		if err := unstructured.SetNestedField(inst.Object, kro.AddonServingSecretName(inst.GetName()), "spec", "values", infrav1alpha1.RailgridAddonServingSecretField); err != nil {
+			return false, fmt.Errorf("set spec.values.%s: %w", infrav1alpha1.RailgridAddonServingSecretField, err)
+		}
+	}
 	if err := tenantClient.Update(ctx, inst); err != nil {
 		return false, fmt.Errorf("stamping spec.values: %w", err)
 	}
 	return true, nil
+}
+
+// instanceHost is the public hostname of the Instance's app, computed from
+// its name, its workspace and the installation's base domain.
+func (c *Controller) instanceHost(tenant string, inst *unstructured.Unstructured) (string, error) {
+	if c.cfg.BaseDomain == "" {
+		return "", fmt.Errorf("cannot compute the public hostname: RAILGRID_APP_BASE_DOMAIN is not configured on this provider")
+	}
+	prefix := nestedString(inst, "spec", "values", "expose", "hostnamePrefix")
+	fqdn, err := apphost.Host(prefix, inst.GetName(), tenant, c.cfg.BaseDomain)
+	if err != nil {
+		return "", fmt.Errorf("computing fqdn: %w", err)
+	}
+	return fqdn, nil
 }
 
 func nestedString(u *unstructured.Unstructured, fields ...string) string {

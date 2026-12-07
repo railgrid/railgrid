@@ -244,9 +244,9 @@ func appPublicPortSuffix(raw string) string {
 	return ""
 }
 
-// DefaultNodeDevImage / DefaultUniversalDevImage / DefaultDevAgentImage back
+// DefaultNodeDevImage / DefaultGoDevImage / DefaultUniversalDevImage / DefaultDevAgentImage back
 // the dev-overlay images when the env knobs are unset, so a stock deployment
-// (and local dev) can run node or universal coding sandboxes out of the box.
+// (and local dev) can run node, go or universal coding sandboxes out of the box.
 // Production should pin digests via RAILGRID_DEV_IMAGE_NODE,
 // RAILGRID_DEV_IMAGE_UNIVERSAL, and RAILGRID_DEV_AGENT_IMAGE (they run tenant code —
 // see docs/app-studio-template-sandboxes.md §9).
@@ -254,7 +254,10 @@ const (
 	// DefaultNodeDevImage is a plain node toolchain image — the dev agent is
 	// injected by init container, so nothing railgrid-specific is baked in
 	// (bookworm, not slim: dev flows need git and the usual build tools).
-	DefaultNodeDevImage      = "docker.io/library/node:22-bookworm"
+	DefaultNodeDevImage = "docker.io/library/node:22-bookworm"
+	// DefaultGoDevImage is the Go toolchain, for add-ons and other Go
+	// services developed in a sandbox, on the same terms as node.
+	DefaultGoDevImage        = "docker.io/library/golang:1.26-bookworm"
 	DefaultUniversalDevImage = "ghcr.io/railgrid/railgrid-universal-dev:latest"
 	// DevAgentImageRepository is where provider-release.yaml publishes the
 	// dev-agent injector, tagged with the infrastructure provider's own
@@ -312,6 +315,7 @@ func defaultDevAgentImage() string {
 func devImageTokens() map[string]string {
 	out := map[string]string{
 		devImageTokenPrefix + "node}":      DefaultNodeDevImage,
+		devImageTokenPrefix + "go}":        DefaultGoDevImage,
 		devImageTokenPrefix + "universal}": DefaultUniversalDevImage,
 		devAgentImageToken:                 defaultDevAgentImage(),
 	}

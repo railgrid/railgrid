@@ -43,3 +43,34 @@ const ActionsCredentialKey = "token"
 func ActionsCredentialSecretName(instanceName string) string {
 	return instanceName + ActionsCredentialSuffix
 }
+
+// SecretFileInfix joins an instance's name and a secret-file slot in the name
+// of the runtime Secret that carries the slot's files: the template mounts
+// "${schema.metadata.name}-file-<slot>", the bridge writes the same name.
+const SecretFileInfix = "-file-"
+
+// SecretFileSecretName is the runtime Secret that holds the files of one
+// secret-file slot of an instance (spec.values.secretFiles.<slot>).
+func SecretFileSecretName(instanceName, slot string) string {
+	return instanceName + SecretFileInfix + slot
+}
+
+// AddonServingSuffix ends the name of the runtime Secret that holds the
+// serving certificate of an instance that serves an add-on to kcp.
+const AddonServingSuffix = "-addon-serving"
+
+// AddonServingSecretName is that Secret: the instance's name, then
+// AddonServingSuffix. The instance controller stamps it into
+// spec.values.railgridAddonServingSecret, which the template mounts.
+func AddonServingSecretName(instanceName string) string {
+	return instanceName + AddonServingSuffix
+}
+
+// The keys of the serving Secret, and the names of the files its volume
+// shows: the certificate and key the add-on serves with, and the CA of the
+// client certificate kcp presents when it forwards a request.
+const (
+	AddonServingCertKey     = "tls.crt"
+	AddonServingKeyKey      = "tls.key"
+	AddonServingKCPClientCA = "kcp-client-ca.crt"
+)

@@ -38,6 +38,7 @@ import (
 	storememory "github.com/railgrid/railgrid/pkg/addons/apps/store/memory"
 	storepostgres "github.com/railgrid/railgrid/pkg/addons/apps/store/postgres"
 	appsvw "github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps"
+	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/addonflow"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/development"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/projects"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/thumbnail"
@@ -123,8 +124,13 @@ func runServe(ctx context.Context) error {
 		Files:       files,
 		// The other add-ons' tools, reached through kcp as the Project.
 		KCP: config,
-		// The project's integrations and their approved actions.
-		Sources: []appsassistant.Source{projectIntegrations.AssistantSource()},
+		// The project's integrations and their approved actions, and
+		// turning the project into an add-on of the organization, as the
+		// session's person.
+		Sources: []appsassistant.Source{
+			projectIntegrations.AssistantSource(),
+			addonflow.New(addonflow.CallersFor(config)).AssistantSource(),
+		},
 	})
 	if err != nil {
 		return err

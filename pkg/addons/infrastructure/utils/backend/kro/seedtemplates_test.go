@@ -264,7 +264,7 @@ func TestSeedTemplateBuildWorkflowDeclarations(t *testing.T) {
 			t.Fatalf("read %s: %v", entry.Name(), err)
 		}
 		tmpl := decodeTemplate(t, raw)
-		wantDeclared := tmpl.Name == "application" || tmpl.Name == "simple-webapp"
+		wantDeclared := tmpl.Name == "application" || tmpl.Name == "simple-webapp" || tmpl.Name == "addon"
 		declared := tmpl.Spec.Development != nil && tmpl.Spec.Development.Build != nil
 		if declared != wantDeclared {
 			t.Errorf("template %q build declaration = %t, want %t", tmpl.Name, declared, wantDeclared)

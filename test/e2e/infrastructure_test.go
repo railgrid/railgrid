@@ -135,8 +135,10 @@ func TestInfrastructureAddon(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listing the seeded Templates: %v", err)
 	}
-	if !slices.ContainsFunc(seeded.Items, func(t unstructured.Unstructured) bool { return t.GetName() == "simple-webapp" }) {
-		t.Fatalf("init seeded %d Templates, want simple-webapp among them", len(seeded.Items))
+	for _, want := range []string{"simple-webapp", "addon"} {
+		if !slices.ContainsFunc(seeded.Items, func(t unstructured.Unstructured) bool { return t.GetName() == want }) {
+			t.Fatalf("init seeded %d Templates, want %s among them", len(seeded.Items), want)
+		}
 	}
 
 	// init published the add-on; binding it accepts what it claims.

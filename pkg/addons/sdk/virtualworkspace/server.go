@@ -161,6 +161,7 @@ func New(opts Options) (*Server, error) {
 	if err := authorization.ApplyTo(&recommended.Config, registered); err != nil {
 		return nil, err
 	}
+	recommended.Authorization.Authorizer = RefuseImpersonation(recommended.Authorization.Authorizer)
 	if err := frameworkoptions.NewAdmission().ApplyTo(&recommended.Config, registered); err != nil {
 		return nil, err
 	}

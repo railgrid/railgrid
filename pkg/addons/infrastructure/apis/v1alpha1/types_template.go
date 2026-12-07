@@ -314,6 +314,19 @@ const (
 	RailgridNetworkPhaseStatusField = "railgridNetworkPhase"
 	RailgridNetworkPhaseSetup       = "setup"
 	RailgridNetworkPhaseRuntime     = "runtime"
+
+	// SecretFilesField is the reserved values object whose properties are a
+	// template's secret-file slots: each names a Secret in the workspace's
+	// credentials namespace (only those the export's claim reaches, labelled
+	// for this add-on), which the Instance controller copies beside the
+	// workload as "<instance>-file-<slot>" for the template to mount.
+	SecretFilesField = "secretFiles"
+	// RailgridAddonServingSecretField is the platform-stamped name of the
+	// runtime Secret holding the serving certificate of an Instance that
+	// serves a Railgrid add-on to kcp. A template that declares it gets one:
+	// a certificate for the Instance's exposed hostname, signed by the CA kcp
+	// trusts for add-on endpoints, and the CA of kcp's client certificate.
+	RailgridAddonServingSecretField = "railgridAddonServingSecret"
 	// RailgridLastActivityAnnotation is written to a runtime Instance by the
 	// provider data plane after caller authorization. It is deliberately not
 	// stored in tenant-visible Instance status.

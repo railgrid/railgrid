@@ -18,6 +18,7 @@ case "${job}" in
     make build
     make verify-boilerplate
     make verify-codegen
+    make verify-addon-scaffold
     make vet
     ;;
 

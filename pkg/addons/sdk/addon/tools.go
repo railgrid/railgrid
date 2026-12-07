@@ -1,0 +1,158 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package addon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	authorizationv1 "k8s.io/api/authorization/v1"
+)
+
+// Tool is one tool of the add-on's MCP endpoint: the workspace resource
+//
+//	POST /clusters/<workspace>/apis/<group>/<version>/mcp
+//
+// of every workspace that bound the add-on, which the hub folds into that
+// workspace's own MCP endpoint as <binding>__<tool>.
+//
+// A tool acts as the add-on, like a verb: kcp has let the caller use the
+// add-on's MCP endpoint in the workspace, and nothing more. Whatever else the
+// tool does with the caller's name on it, it asks about first (Call.Allowed),
+// because the add-on may do more there than the caller.
+type Tool struct {
+	// Name is the tool's name: letters, digits, '_', '-' and '.', at most
+	// 64, so the hub's prefix fits within MCP's 128.
+	Name string
+	// Description tells a model what the tool does and when to use it.
+	Description string
+	// InputSchema is the JSON Schema of the tool's arguments, of type
+	// "object": anything that marshals to one, such as a map[string]any or a
+	// json.RawMessage. Nil takes no arguments. Arguments are not checked
+	// against it before Handle runs.
+	InputSchema any
+	// Handle answers one call with the tool's arguments as sent. A result is
+	// returned to the caller as JSON text, a string as itself. An error is
+	// returned to the caller too, as a failed tool call with its message, so
+	// it should say what went wrong in words a model can act on.
+	Handle func(ctx context.Context, call Call, arguments json.RawMessage) (any, error)
+}
+
+var toolNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+
+func (t Tool) validate() error {
+	if !toolNamePattern.MatchString(t.Name) {
+		return fmt.Errorf("tool %q: a name is 1 to 64 letters, digits, '_', '-' or '.'", t.Name)
+	}
+	if t.Handle == nil {
+		return fmt.Errorf("tool %s has no handler", t.Name)
+	}
+	if t.InputSchema == nil {
+		return nil
+	}
+	raw, err := json.Marshal(t.InputSchema)
+	if err != nil {
+		return fmt.Errorf("tool %s: the input schema: %w", t.Name, err)
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(raw, &schema); err != nil || schema["type"] != "object" {
+		return fmt.Errorf("tool %s: the input schema is not a JSON Schema of type \"object\"", t.Name)
+	}
+	return nil
+}
+
+// noArguments is the input schema of a tool that takes none.
+var noArguments = map[string]any{"type": "object"}
+
+// ErrNoReviewer is a Call made outside the add-on's server, which has nobody
+// to ask kcp with.
+var ErrNoReviewer = errors.New("the call has no way to ask kcp about its caller")
+
+// Allowed asks kcp whether the caller may do attrs in the call's workspace,
+// as kcp would decide had they asked it directly. It is a SubjectAccessReview
+// the add-on makes there, as itself; an answer is reused for a few seconds.
+//
+// A tool needs it for anything beyond reaching the add-on: what it does
+// through Workspace, it does with the add-on's rights.
+func (c Call) Allowed(ctx context.Context, attrs authorizationv1.ResourceAttributes) (bool, error) {
+	if c.reviewer == nil {
+		return false, ErrNoReviewer
+	}
+	if c.Caller == nil {
+		return false, nil
+	}
+	return c.reviewer.Allowed(ctx, c.Cluster, c.Caller, attrs)
+}
+
+type callKey struct{}
+
+// mcpHandler serves the add-on's MCP endpoint. Every request gets a server of
+// its own, holding no session, whose tools close over the request's Call:
+// the caller, their workspace, and the add-on's client there.
+func (a Addon) mcpHandler() http.Handler {
+	return mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+		call, ok := r.Context().Value(callKey{}).(Call)
+		if !ok {
+			return nil
+		}
+		return a.toolServer(call)
+	}, &mcp.StreamableHTTPOptions{
+		Stateless: true,
+		// The guard against DNS rebinding is for servers on a developer's
+		// loopback. This one answers only what kcp forwards, with the client
+		// certificate kcp presents.
+		DisableLocalhostProtection: true,
+	})
+}
+
+// toolServer is the add-on's MCP server for one call.
+func (a Addon) toolServer(call Call) *mcp.Server {
+	srv := mcp.NewServer(&mcp.Implementation{Name: a.Name, Version: a.Version}, &mcp.ServerOptions{
+		Instructions: a.Spec.Description,
+	})
+	for _, tool := range a.Tools {
+		schema := tool.InputSchema
+		if schema == nil {
+			schema = noArguments
+		}
+		srv.AddTool(&mcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: schema},
+			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return toolResult(tool.Handle(ctx, call, req.Params.Arguments))
+			})
+	}
+	return srv
+}
+
+// toolResult is what a tool's handler returned, as MCP returns it.
+func toolResult(result any, err error) (*mcp.CallToolResult, error) {
+	if err != nil {
+		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil
+	}
+	if text, ok := result.(string); ok {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return nil, fmt.Errorf("the tool's result is not JSON: %w", err)
+	}
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}, nil
+}

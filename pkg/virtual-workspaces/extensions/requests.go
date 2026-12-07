@@ -20,11 +20,14 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
@@ -43,7 +46,10 @@ var requestsResource = extensionsv1alpha1.Resource("requests")
 //	get     one the caller has access to
 //	create  ask for an add-on workspace; the caller becomes its admin. Open
 //	        to organization admins and, unless the organization restricts
-//	        workspace creation to them, to admins of its team workspaces
+//	        workspace creation to them, to admins of its team workspaces.
+//	        spec.server names a team workspace of the organization the
+//	        caller administers, where the hub keeps the kubeconfig of the
+//	        add-on's server
 //	delete  the request, with the add-on workspace and everything in it
 //	        (admin of that workspace). Refused while a workspace still binds
 //	        the add-on
@@ -98,6 +104,17 @@ func servedRequest(ws *tenancyv1alpha1.Workspace, role string) *extensionsv1alph
 		out.Status.ClusterName = ws.Status.ClusterName
 	case tenancyv1alpha1.WorkspacePhaseFailed:
 		out.Status.Phase = extensionsv1alpha1.RequestPhaseFailed
+	}
+	if server := ws.Spec.AddonServer; server != nil {
+		out.Spec.Server = &extensionsv1alpha1.RequestServer{Workspace: server.Workspace}
+		// The hub records the copy of the server's kubeconfig as a condition
+		// of the add-on workspace: the Secret's name, or why there is none.
+		if c := apimeta.FindStatusCondition(ws.Status.Conditions, tenancyv1alpha1.WorkspaceConditionAddonServerKubeconfig); c != nil {
+			out.Status.Server = &extensionsv1alpha1.RequestServerStatus{Message: c.Message}
+			if c.Status == metav1.ConditionTrue {
+				out.Status.Server = &extensionsv1alpha1.RequestServerStatus{SecretName: c.Message}
+			}
+		}
 	}
 	return out
 }
@@ -202,9 +219,18 @@ func (m *Manager) createRequest(ctx context.Context, req *resource.Request, obj 
 	if !mayRequest(req, org) {
 		return nil, resource.Forbidden(requestsResource, "", "asking for an add-on takes an admin of this organization or of one of its workspaces")
 	}
+	var server *tenancyv1alpha1.WorkspaceAddonServer
+	if in.Spec.Server != nil {
+		if err := m.checkServerWorkspace(ctx, req, in.Spec.Server.Workspace); err != nil {
+			return nil, err
+		}
+		server = &tenancyv1alpha1.WorkspaceAddonServer{Workspace: in.Spec.Server.Workspace}
+	}
 
 	name, err := tenancy.StoreWorkspace(ctx, m.client, org, req.User, in.Spec.DisplayName, tenancyv1alpha1.WorkspaceTypeAddon,
-		kcp.AddonWorkspacePrefix, in.Annotations[tenancyv1alpha1.RequestIDAnnotation])
+		kcp.AddonWorkspacePrefix, in.Annotations[tenancyv1alpha1.RequestIDAnnotation], func(spec *tenancyv1alpha1.WorkspaceSpec) {
+			spec.AddonServer = server
+		})
 	if err != nil {
 		return nil, err
 	}
@@ -220,6 +246,31 @@ func (m *Manager) createRequest(ctx context.Context, req *resource.Request, obj 
 		return nil, err
 	}
 	return servedRequest(ws, tenancyv1alpha1.MembershipRoleAdmin), nil
+}
+
+// checkServerWorkspace refuses a server workspace that is not a team
+// workspace of the request's organization the caller administers. The hub
+// copies the kubeconfig of the add-on's server there, which is the add-on
+// authors' reach: it is for the caller's own workspace only. The workspace
+// controller asks again on every pass, about the request's creator.
+func (m *Manager) checkServerWorkspace(ctx context.Context, req *resource.Request, ws string) error {
+	org := req.Scope.Org
+	if problems := validation.IsDNS1123Label(ws); len(problems) > 0 {
+		return apierrors.NewBadRequest(fmt.Sprintf("spec.server.workspace %q: %s", ws, strings.Join(problems, "; ")))
+	}
+	if kcp.IsAddonWorkspace(ws) {
+		return apierrors.NewBadRequest(fmt.Sprintf("spec.server.workspace %q is an add-on's workspace; the server runs in a team workspace", ws))
+	}
+	if req.WorkspaceRole(org, ws) != tenancyv1alpha1.MembershipRoleAdmin {
+		return resource.Forbidden(requestsResource, "", fmt.Sprintf("spec.server.workspace: you do not administer the workspace %s of this organization", ws))
+	}
+	if _, err := m.ops.GetChildWorkspace(ctx, org, ws); err != nil {
+		if apierrors.IsNotFound(err) {
+			return apierrors.NewBadRequest(fmt.Sprintf("spec.server.workspace: this organization has no workspace %s", ws))
+		}
+		return err
+	}
+	return nil
 }
 
 // settled reports whether the hub is done with an add-on workspace it was

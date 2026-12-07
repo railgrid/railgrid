@@ -41,6 +41,7 @@ import (
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/railgrid/railgrid/pkg/client/clientset/versioned"
+	"github.com/railgrid/railgrid/pkg/hub/controllers/addonrequest"
 	"github.com/railgrid/railgrid/pkg/hub/controllers/addonroles"
 	managementctrl "github.com/railgrid/railgrid/pkg/hub/controllers/management"
 	"github.com/railgrid/railgrid/pkg/hub/controllers/membershipindex"
@@ -371,7 +372,9 @@ func (s *Server) Run(ctx context.Context) error {
 			logger.Error(err, "Creating organization manager failed")
 			return
 		}
-		if err := organization.SetupWithManager(orgMgr, bootstrapper); err != nil {
+		if err := organization.SetupWithManager(orgMgr, bootstrapper, organization.Options{
+			Kubeconfig: kubeconfig.Options{ExternalURL: s.opts.ExternalURL, DevMode: s.opts.DevMode},
+		}); err != nil {
 			logger.Error(err, "Setting up organization bootstrap controller failed")
 			return
 		}
@@ -400,6 +403,18 @@ func (s *Server) Run(ctx context.Context) error {
 		})
 		if err != nil {
 			logger.Error(err, "Creating add-on roles controller failed")
+			return
+		}
+
+		// Add-on requests: an add-on asked for from inside a team workspace
+		// (AddonRequest), made for its author under the extensions API's
+		// rules, watched through the hub.railgrid.ai export.
+		requestsMgr, err := addonrequest.New(extensionsManager, bootstrapper, addonrequest.Options{
+			Hub:     bootstrapper.ControllersConfig(),
+			Tenants: bootstrapper.UsersConfig(),
+		})
+		if err != nil {
+			logger.Error(err, "Creating add-on requests controller failed")
 			return
 		}
 
@@ -444,6 +459,7 @@ func (s *Server) Run(ctx context.Context) error {
 			"organizations":               orgMgr,
 			"membership-index invariants": umiMgr,
 			"add-on roles":                rolesMgr,
+			"add-on requests":             requestsMgr,
 			"management":                  managementMgr,
 		}
 		var wg sync.WaitGroup

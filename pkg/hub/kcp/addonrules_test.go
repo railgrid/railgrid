@@ -39,23 +39,22 @@ func writes(rules []rbacv1.PolicyRule, resource string) bool {
 	return false
 }
 
-// An endpoint slice names an address kcp dials. The authors of an
-// organization's add-on are its members, so their role may neither write one
-// nor define a kind to hold one; a core add-on's may do both.
-func TestOnlyACoreAddonNamesAnEndpoint(t *testing.T) {
-	author := append(tenantAdminRules(), addonAuthorRules()...)
-	for _, resource := range []string{"endpointslices", "endpointslices/status", "customresourcedefinitions"} {
-		if writes(author, resource) {
-			t.Errorf("the authors of an organization's add-on may write %s", resource)
-		}
-		if !writes(coreAddonRules(), resource) {
-			t.Errorf("a core add-on may not write %s", resource)
-		}
-	}
-	// What publishing an API takes stays with the authors.
-	for _, resource := range []string{"apiresourceschemas", "apiexports", "addons"} {
-		if !writes(author, resource) {
-			t.Errorf("the authors of an organization's add-on may not write %s", resource)
+// An add-on with verbs says where kcp forwards them in an endpoint slice of
+// its own group, a kind it defines in its workspace. The authors of an
+// organization's add-on may do both, as a core add-on may: kcp sends such an
+// address nothing that authenticates to kcp.
+func TestAnAddonNamesItsEndpoint(t *testing.T) {
+	for name, rules := range map[string][]rbacv1.PolicyRule{
+		"the authors of an organization's add-on": orgAddonRules(),
+		"a core add-on": coreAddonRules(),
+	} {
+		for _, resource := range []string{
+			"endpointslices", "endpointslices/status", "customresourcedefinitions",
+			"apiresourceschemas", "apiexports", "addons",
+		} {
+			if !writes(rules, resource) {
+				t.Errorf("%s may not write %s", name, resource)
+			}
 		}
 	}
 }
@@ -63,7 +62,7 @@ func TestOnlyACoreAddonNamesAnEndpoint(t *testing.T) {
 // A UsageRecord counts against the limits of the workspace it names, so only
 // a core add-on's role may write one.
 func TestOnlyACoreAddonReportsUsage(t *testing.T) {
-	if writes(append(tenantAdminRules(), addonAuthorRules()...), "usagerecords") {
+	if writes(orgAddonRules(), "usagerecords") {
 		t.Error("the authors of an organization's add-on may write usagerecords")
 	}
 	if !writes(coreAddonRules(), "usagerecords") {

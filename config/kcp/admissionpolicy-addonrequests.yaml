@@ -1,0 +1,45 @@
+# Who made an AddonRequest. The hub takes the creator of the add-on an
+# AddonRequest asks for from its extensions.railgrid.ai/author annotation,
+# so the annotation must be who kcp authenticated: on create it must be the
+# requesting user's username, and nothing may change it after.
+#
+# The policy lives in system:controllers, the workspace of the hub.railgrid.ai
+# export that serves AddonRequest. kcp admits an object of a bound kind with
+# the policies of its export's workspace, not the consumer's, and no tenant
+# writes there.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: addonrequests-author.extensions.railgrid.ai
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["extensions.railgrid.ai"]
+      apiVersions: ["*"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["addonrequests"]
+  validations:
+  - expression: >-
+      request.operation != 'CREATE' ||
+      (has(object.metadata.annotations) &&
+       'extensions.railgrid.ai/author' in object.metadata.annotations &&
+       object.metadata.annotations['extensions.railgrid.ai/author'] == request.userInfo.username)
+    message: metadata.annotations["extensions.railgrid.ai/author"] must be your own username
+    reason: Forbidden
+  - expression: >-
+      request.operation != 'UPDATE' ||
+      ((has(oldObject.metadata.annotations) && 'extensions.railgrid.ai/author' in oldObject.metadata.annotations ?
+          oldObject.metadata.annotations['extensions.railgrid.ai/author'] : '') ==
+       (has(object.metadata.annotations) && 'extensions.railgrid.ai/author' in object.metadata.annotations ?
+          object.metadata.annotations['extensions.railgrid.ai/author'] : ''))
+    message: metadata.annotations["extensions.railgrid.ai/author"] is immutable
+    reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: addonrequests-author.extensions.railgrid.ai
+spec:
+  policyName: addonrequests-author.extensions.railgrid.ai
+  validationActions: ["Deny"]

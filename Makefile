@@ -4,7 +4,7 @@ SHELL := /bin/bash
 	boilerplate verify-boilerplate codegen verify-codegen verify tools certs clean \
 	docker-build-dex run-dex run-postgres test-assistant-postgres run-kcp run-hub run-hub-oidc run-hub-external docker-build-hub ldflags \
 	build-cli build-edges build-edges-portal build-agent docker-build-edges edges-init edges-dev-init run-edges \
-	build-code build-code-portal docker-build-code code-init code-dev-init run-code \
+	build-code build-code-portal docker-build-code code-init code-dev-init run-code build-quickstart \
 	build-infrastructure build-infrastructure-portal docker-build-infrastructure infrastructure-init infrastructure-dev-init run-infrastructure \
 	build-ai build-ai-portal docker-build-ai ai-init ai-dev-init run-ai \
 	build-apps build-apps-portal docker-build-apps apps-init apps-dev-init run-apps \
@@ -64,7 +64,7 @@ all: build
 
 # --- Build ---
 
-build: build-hub build-cli build-edges build-agent build-code build-infrastructure build-ai build-apps build-agents build-operator ## Build all binaries
+build: build-hub build-cli build-edges build-agent build-code build-quickstart build-infrastructure build-ai build-apps build-agents build-operator ## Build all binaries
 
 build-hub: ## Build the hub (no portal embedded; use --portal-dev-url or build-hub-portal)
 	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-hub ./cmd/railgrid-hub/
@@ -103,6 +103,9 @@ build-code-portal: $(CODE_PORTAL)/dist/main.js ## Build the code add-on's micro-
 
 build-code: build-code-portal ## Build the code add-on (init + serve in one binary, micro-frontend embedded)
 	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-code ./pkg/addons/code/
+
+build-quickstart: ## Build the quickstart add-on, the one new add-ons start from (init, serve and run in one binary)
+	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-quickstart ./pkg/addons/quickstart/
 
 # The infrastructure add-on, built the same way.
 INFRASTRUCTURE_PORTAL := pkg/addons/infrastructure/portal
@@ -274,8 +277,8 @@ test-portal: ## Run portal unit tests
 E2E_TIMEOUT ?= 20m
 E2E_FLAGS ?=
 
-e2e: build-hub build-cli build-edges build-agent build-code build-infrastructure build-ai build-apps build-agents ## Run the end-to-end suite against the hub binary (embedded kcp)
-	RAILGRID_HUB_BIN=$(abspath $(BINDIR))/railgrid-hub RAILGRID_EDGES_BIN=$(abspath $(BINDIR))/railgrid-edges RAILGRID_AGENT_BIN=$(abspath $(BINDIR))/railgrid-agent RAILGRID_CODE_BIN=$(abspath $(BINDIR))/railgrid-code RAILGRID_INFRASTRUCTURE_BIN=$(abspath $(BINDIR))/railgrid-infrastructure RAILGRID_AI_BIN=$(abspath $(BINDIR))/railgrid-ai RAILGRID_APPS_BIN=$(abspath $(BINDIR))/railgrid-apps RAILGRID_AGENTS_BIN=$(abspath $(BINDIR))/railgrid-agents RAILGRID_CLI_BIN=$(abspath $(BINDIR))/railgrid go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_TIMEOUT) $(E2E_FLAGS) ./test/e2e/...
+e2e: build-hub build-cli build-edges build-agent build-code build-quickstart build-infrastructure build-ai build-apps build-agents ## Run the end-to-end suite against the hub binary (embedded kcp)
+	RAILGRID_HUB_BIN=$(abspath $(BINDIR))/railgrid-hub RAILGRID_EDGES_BIN=$(abspath $(BINDIR))/railgrid-edges RAILGRID_AGENT_BIN=$(abspath $(BINDIR))/railgrid-agent RAILGRID_CODE_BIN=$(abspath $(BINDIR))/railgrid-code RAILGRID_QUICKSTART_BIN=$(abspath $(BINDIR))/railgrid-quickstart RAILGRID_INFRASTRUCTURE_BIN=$(abspath $(BINDIR))/railgrid-infrastructure RAILGRID_AI_BIN=$(abspath $(BINDIR))/railgrid-ai RAILGRID_APPS_BIN=$(abspath $(BINDIR))/railgrid-apps RAILGRID_AGENTS_BIN=$(abspath $(BINDIR))/railgrid-agents RAILGRID_CLI_BIN=$(abspath $(BINDIR))/railgrid go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_TIMEOUT) $(E2E_FLAGS) ./test/e2e/...
 
 lint: $(GOLANGCI_LINT) ## Run golangci-lint
 	$(GOLANGCI_LINT) run ./...
@@ -306,7 +309,11 @@ verify-codegen: codegen ## Verify codegen is up to date
 		exit 1; \
 	fi
 
-verify: verify-boilerplate verify-codegen verify-operator-chart vet lint build test ## Run all checks
+.PHONY: verify-addon-scaffold
+verify-addon-scaffold: ## Export the add-on scaffold against this checkout; it must build, vet, test and regenerate without a diff
+	./hack/verify-addon-scaffold.sh
+
+verify: verify-boilerplate verify-codegen verify-operator-chart verify-addon-scaffold vet lint build test ## Run all checks
 
 # --- Tools ---
 
@@ -599,7 +606,27 @@ run-infrastructure: build-infrastructure certs ## Run the infrastructure add-on 
 		$(if $(INFRASTRUCTURE_ACCESS_HUB_PUBLIC_URL),RAILGRID_ACCESS_HUB_PUBLIC_URL=$(INFRASTRUCTURE_ACCESS_HUB_PUBLIC_URL)) \
 		$(if $(INFRASTRUCTURE_ACCESS_HUB_URL),RAILGRID_ACCESS_HUB_URL=$(INFRASTRUCTURE_ACCESS_HUB_URL)) \
 		$(if $(INFRASTRUCTURE_ACCESS_HUB_INSECURE),RAILGRID_ACCESS_HUB_INSECURE=$(INFRASTRUCTURE_ACCESS_HUB_INSECURE)) \
+		$(if $(wildcard certs/addon-endpoint-ca.key),RAILGRID_ADDON_ENDPOINT_CA_CERT_FILE=certs/addon-endpoint-ca.crt RAILGRID_ADDON_ENDPOINT_CA_KEY_FILE=certs/addon-endpoint-ca.key) \
 		$(BINDIR)/railgrid-infrastructure serve
+
+# An Instance of the infrastructure add-on's addon Template serves an add-on
+# to kcp, with a certificate the add-on issues it from a CA of its own:
+# certs/addon-endpoint-ca, which `make addon-endpoint-certs` makes. It is not
+# the CA that signs kcp's client certificate (its holder could otherwise be
+# kcp to every add-on), and it may sign only names under DEV_APPS_DOMAIN.
+# kcp must trust it besides certs/addon-ca.crt: start the hub with
+# --kcp-addon-ca-file=certs/addon-endpoint-bundle.crt.
+.PHONY: addon-endpoint-certs
+addon-endpoint-certs: certs ## Generate the CA add-on endpoints on the dev runtime cluster are issued from, and the bundle kcp verifies add-on endpoints against
+	@if ! { [ -s certs/addon-endpoint-ca.crt ] && openssl x509 -in certs/addon-endpoint-ca.crt -noout -checkend 2592000 >/dev/null 2>&1; }; then \
+		set -e; umask 077; \
+		openssl req -x509 -newkey rsa:2048 -nodes -keyout certs/addon-endpoint-ca.key -out certs/addon-endpoint-ca.crt \
+			-days 365 -subj "/CN=railgrid add-on endpoints on $(DEV_APPS_DOMAIN)" \
+			-addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,keyCertSign" \
+			-addext "nameConstraints=critical,permitted;DNS:.$(DEV_APPS_DOMAIN)" 2>/dev/null; \
+		chmod 644 certs/addon-endpoint-ca.crt; \
+	fi
+	@cat certs/addon-ca.crt certs/addon-endpoint-ca.crt > certs/addon-endpoint-bundle.crt
 
 # --- The ai add-on ---
 #
@@ -765,6 +792,19 @@ run-agents: build-agents certs ## Run the agents add-on server with the kubeconf
 		RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) \
 		AGENTS_MCP_APP_APPROVED_DIGESTS='$(AGENTS_MCP_APP_APPROVED_DIGESTS)' \
 		$(BINDIR)/railgrid-agents serve
+
+# Tilt refuses to run local() under a kubectl context it does not recognize as
+# a dev cluster, and the dev loop never uses the developer's own context: every
+# command gets an explicit kubeconfig. So the kro kind cluster is created
+# before Tilt starts and Tilt runs against it; kind-* contexts are trusted.
+# TILT_ARGS passes Tiltfile options (see the Tiltfile header), e.g.
+#   make tilt TILT_ARGS="--switchboard=../switchboard --addons=edges,code"
+TILT_ARGS ?=
+.PHONY: tilt
+tilt: ## Dev loop: create the kro kind cluster and start Tilt against it (TILT_ARGS="..." for Tiltfile options)
+	hack/dev/kind.sh $(DEV_KRO_KIND_CLUSTER) $(DEV_KRO_KUBECONFIG)
+	KUBECONFIG="$(abspath $(DEV_KRO_KUBECONFIG)):$${KUBECONFIG:-$$HOME/.kube/config}" \
+		tilt up --context kind-$(DEV_KRO_KIND_CLUSTER) -- $(TILT_ARGS)
 
 .PHONY: dev-kro-up dev-kro-down dev-kro-apps
 dev-kro-up: ## Dev loop: a kind cluster with upstream kro and a Gateway (Envoy) for the infrastructure add-on's Instances (kubeconfig: DEV_KRO_KUBECONFIG)
