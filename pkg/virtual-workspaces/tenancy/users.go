@@ -206,6 +206,16 @@ func (m *Manager) deleteUser(ctx context.Context, req *resource.Request, name st
 	}
 	for _, e := range req.Rows {
 		if e.WorkspaceUUID == "" && !e.Personal && e.Role == tenancyv1alpha1.MembershipRoleAdmin {
+			// An Organization being deleted is gone for its members from
+			// the moment it is deleted, though its row in their index
+			// stays until the hub has removed it.
+			org, err := m.client.Organizations().Get(ctx, e.OrgUUID, metav1.GetOptions{})
+			if apierrors.IsNotFound(err) || (err == nil && org.DeletionTimestamp != nil) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
 			return apierrors.NewConflict(usersResource, req.User,
 				fmt.Errorf("you administer organization %q; hand it over or delete it first", e.OrgDisplayName))
 		}

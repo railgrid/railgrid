@@ -145,6 +145,17 @@ func TestDeleteOwnAccount(t *testing.T) {
 	wantCode(t, remove(as("alice"), users, SelfName), http.StatusConflict)
 	wantCode(t, remove(as("bob"), users, SelfName), 0)
 
+	// An organization being deleted no longer holds its admin back, though
+	// its row is still in their index.
+	e.user("carol")
+	e.org("leaving", func(o *tenancyv1alpha1.Organization) {
+		now := metav1.Now()
+		o.DeletionTimestamp = &now
+		o.Finalizers = []string{"test"}
+	})
+	e.indexRow("carol", tenancyv1alpha1.MembershipIndexEntry{OrgUUID: "leaving", Role: admin})
+	wantCode(t, remove(as("carol"), users, SelfName), 0)
+
 	_, err := e.client.TenantsV1alpha1().Users().Get(t.Context(), "bob", metav1.GetOptions{})
 	wantCode(t, err, http.StatusNotFound)
 	_, err = e.client.TenantsV1alpha1().Organizations().Get(t.Context(), "personal", metav1.GetOptions{})

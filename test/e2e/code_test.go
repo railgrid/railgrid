@@ -214,6 +214,12 @@ func TestCodeAddon(t *testing.T) {
 			declared, _, _ := unstructured.NestedSlice(export.Object, "spec", "permissionClaims")
 			return len(declared) > 0 && len(applied) == len(declared), nil
 		})
+		// The members' grant on the add-on's API follows the binding: a
+		// member may see the API a moment before they may use it.
+		wait(t, "the members of "+scope+" to be granted the add-on's API", func(ctx context.Context) (bool, error) {
+			_, err := who.cluster(t, cluster).Resource(connectionsGVR).List(ctx, metav1.ListOptions{})
+			return err == nil, err
+		})
 	}
 	bind(alice, scope, teamCluster)
 	// The add-on's workspace is the platform's: using the add-on gives a
