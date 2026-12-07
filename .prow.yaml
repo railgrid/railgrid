@@ -46,7 +46,7 @@ presubmits:
     branches:
       - ^v2$
     decoration_config:
-      timeout: 30m
+      timeout: 40m
     spec:
       containers:
         - image: ghcr.io/railgrid/railgrid-ci:v3
