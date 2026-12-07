@@ -785,15 +785,25 @@ func TestInitSuccessDeploysTheServer(t *testing.T) {
 	h.wantCondition("edges", operatorv1alpha1.PlatformAddonConditionAvailable, metav1.ConditionTrue, ReasonAvailable)
 	h.wantCondition("edges", operatorv1alpha1.ConditionReady, metav1.ConditionTrue, resources.ReasonReady)
 
-	// A steady pass writes nothing and keeps the Job. It asks kcp, which
-	// cannot be watched, and asks for the next pass that does.
+	// A steady pass writes nothing and keeps the Job. kcp, which cannot be
+	// watched, was asked a moment ago: the pass takes that answer, and asks
+	// for the next pass when the recheck is due.
 	asked := h.kcp.calls
 	h.writes = nil
-	if result := h.reconcile("edges"); result.RequeueAfter != workspaceRecheck {
-		t.Fatalf("a steady pass asks for the recheck of kcp in %s, got %v", workspaceRecheck, result)
+	h.now = h.now.Add(time.Minute)
+	if result := h.reconcile("edges"); result.RequeueAfter != workspaceRecheck-time.Minute {
+		t.Fatalf("a steady pass asks for the recheck of kcp in %s, got %v", workspaceRecheck-time.Minute, result)
 	}
 	if len(h.writes) != 0 {
 		t.Fatalf("a pass with nothing to do wrote %v", h.writes)
+	}
+	if h.kcp.calls != asked {
+		t.Fatal("kcp was asked again before the recheck of an initialized add-on was due")
+	}
+	// Once it is due, kcp is asked again.
+	h.now = h.now.Add(workspaceRecheck)
+	if result := h.reconcile("edges"); result.RequeueAfter != workspaceRecheck {
+		t.Fatalf("the recheck asks for the next one in %s, got %v", workspaceRecheck, result)
 	}
 	if h.kcp.calls != asked+1 {
 		t.Fatal("kcp was not asked again for the workspace of an add-on that is initialized")
@@ -1505,21 +1515,6 @@ func TestAgentsPublicListener(t *testing.T) {
 }
 
 func TestWorkspaceKubeconfig(t *testing.T) {
-	for server, want := range map[string]string{
-		"https://kcp:6443/clusters/root":                    "https://kcp:6443/clusters/root:a:b",
-		"https://kcp:6443":                                  "https://kcp:6443/clusters/root:a:b",
-		"https://kcp:6443/":                                 "https://kcp:6443/clusters/root:a:b",
-		"https://example.com/kcp/clusters/root:other:place": "https://example.com/kcp/clusters/root:a:b",
-	} {
-		got, err := workspaceServer(server, "root:a:b")
-		if err != nil || got != want {
-			t.Errorf("workspaceServer(%q) = %q, %v; want %q", server, got, err, want)
-		}
-	}
-	if _, err := workspaceServer("not a url", "root:a"); err == nil {
-		t.Error("a server that is no URL was accepted")
-	}
-
 	// A kubeconfig that names files cannot be mounted elsewhere.
 	config := clientcmdapi.NewConfig()
 	config.Clusters["c"] = &clientcmdapi.Cluster{Server: "https://kcp:6443", CertificateAuthority: "/etc/ca.crt"}

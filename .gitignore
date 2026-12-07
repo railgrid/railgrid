@@ -3,6 +3,7 @@ bin/
 /railgrid
 /railgrid-hub
 /railgrid-agent
+/railgrid-operator
 # `go build` inside providers/quickstart drops the module binary next to main.go
 /providers/quickstart/provider-quickstart
 /providers/quickstart/quickstart

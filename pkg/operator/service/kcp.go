@@ -22,9 +22,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net/url"
-	"strings"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -34,7 +31,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/utils/ptr"
@@ -43,6 +39,7 @@ import (
 
 	managementv1alpha1 "github.com/railgrid/railgrid/apis/management/v1alpha1"
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/operator/kcpadmin"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
 )
 
@@ -66,10 +63,6 @@ var (
 	secretGVR          = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 )
 
-// kcpTimeout bounds one request to kcp: the reconcile worker must not hang on
-// a kcp that does not answer.
-const kcpTimeout = 10 * time.Second
-
 // Workspaces asks the hub, through kcp, for a service's workspace. It is the
 // controller's only call to kcp, behind an interface so that tests need none.
 type Workspaces interface {
@@ -84,7 +77,8 @@ type Workspaces interface {
 	// DeleteWorkspace deletes the SystemWorkspace name if it was created for
 	// owner, and reports whether it is gone; the hub removes the workspace
 	// before it lets the SystemWorkspace go. One that was not created for
-	// owner is left, and is as good as gone here: message says so.
+	// owner is left, and is as good as gone here: gone is true and message
+	// says what was left. A message with gone false says what is waited for.
 	DeleteWorkspace(ctx context.Context, adminKubeconfig []byte, name, owner string) (gone bool, message string, err error)
 }
 
@@ -97,30 +91,8 @@ const CreatedForAnnotation = operatorv1alpha1.GroupName + "/platform-service"
 // kcpWorkspaces is the Workspaces that asks kcp.
 type kcpWorkspaces struct{}
 
-// clients makes a client of one workspace.
-type clients func(workspace string) (dynamic.Interface, error)
-
-// kcpClients are clients of kcp's workspaces as kcp's admin, whose
-// kubeconfig is parsed once for all of them.
-func kcpClients(adminKubeconfig []byte) (clients, error) {
-	config, err := clientcmd.RESTConfigFromKubeConfig(adminKubeconfig)
-	if err != nil {
-		return nil, fmt.Errorf("kcp's admin kubeconfig: %w", err)
-	}
-	config.Timeout = kcpTimeout
-	return func(workspace string) (dynamic.Interface, error) {
-		at := rest.CopyConfig(config)
-		host, err := workspaceServer(config.Host, workspace)
-		if err != nil {
-			return nil, err
-		}
-		at.Host = host
-		return dynamic.NewForConfig(at)
-	}, nil
-}
-
 func (kcpWorkspaces) EnsureWorkspace(ctx context.Context, adminKubeconfig []byte, name, displayName, owner string) (string, bool, string, error) {
-	clients, err := kcpClients(adminKubeconfig)
+	clients, err := kcpadmin.NewClients(adminKubeconfig)
 	if err != nil {
 		return "", false, "", err
 	}
@@ -132,7 +104,7 @@ func (kcpWorkspaces) EnsureWorkspace(ctx context.Context, adminKubeconfig []byte
 }
 
 func (kcpWorkspaces) DeleteWorkspace(ctx context.Context, adminKubeconfig []byte, name, owner string) (bool, string, error) {
-	clients, err := kcpClients(adminKubeconfig)
+	clients, err := kcpadmin.NewClients(adminKubeconfig)
 	if err != nil {
 		return false, "", err
 	}
@@ -140,7 +112,7 @@ func (kcpWorkspaces) DeleteWorkspace(ctx context.Context, adminKubeconfig []byte
 }
 
 // deleteWorkspace is DeleteWorkspace with clients of kcp.
-func deleteWorkspace(ctx context.Context, clients clients, name, owner string) (bool, string, error) {
+func deleteWorkspace(ctx context.Context, clients kcpadmin.Clients, name, owner string) (bool, string, error) {
 	client, err := clients(managementWorkspace)
 	if err != nil {
 		return false, "", err
@@ -154,7 +126,7 @@ func deleteWorkspace(ctx context.Context, clients clients, name, owner string) (
 		// Forbidden is what kcp says in a management workspace that is not
 		// there, where no SystemWorkspace is either, and to a credential it
 		// does not let in: only the parents can tell the two apart.
-		gone, goneErr := workspaceGone(ctx, clients, managementWorkspace)
+		gone, goneErr := kcpadmin.WorkspaceGone(ctx, clients, managementWorkspace)
 		if goneErr != nil {
 			return false, "", goneErr
 		}
@@ -167,7 +139,9 @@ func deleteWorkspace(ctx context.Context, clients clients, name, owner string) (
 		return false, "", fmt.Errorf("reading SystemWorkspace %s: %w", name, err)
 	}
 	if object.GetAnnotations()[CreatedForAnnotation] != owner {
-		return true, fmt.Sprintf("SystemWorkspace %s was not created for PlatformService %s and is left", name, owner), nil
+		return true, fmt.Sprintf("SystemWorkspace %s is not marked as created for PlatformService %s (annotation %s) and is left with its workspace %s: "+
+			"a platform manager created it, or an operator from before deletionPolicy did. Delete it in %s if it is to go",
+			name, owner, CreatedForAnnotation, WorkspacePath(name), managementWorkspace), nil
 	}
 	if object.GetDeletionTimestamp() == nil {
 		err := workspaces.Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: ptr.To(object.GetUID())}})
@@ -179,38 +153,6 @@ func deleteWorkspace(ctx context.Context, clients clients, name, owner string) (
 		}
 	}
 	return false, fmt.Sprintf("SystemWorkspace %s is being deleted: the hub removes %s", name, WorkspacePath(name)), nil
-}
-
-var workspaceGVR = schema.GroupVersionResource{Group: "tenancy.kcp.io", Version: "v1alpha1", Resource: "workspaces"}
-
-// workspaceGone is whether kcp positively says the workspace path is not
-// there: a NotFound of it, or of one of its ancestors, from the parent of
-// that one. A parent that answers Forbidden (kcp's answer in a workspace that
-// does not exist) is asked about in turn by its own parent, up to root,
-// which always answers.
-func workspaceGone(ctx context.Context, clients clients, path string) (bool, error) {
-	for p := path; ; {
-		at := strings.LastIndex(p, ":")
-		if at < 0 {
-			return false, fmt.Errorf("kcp did not say whether workspace %s exists", path)
-		}
-		parent, name := p[:at], p[at+1:]
-		c, err := clients(parent)
-		if err != nil {
-			return false, err
-		}
-		_, err = c.Resource(workspaceGVR).Get(ctx, name, metav1.GetOptions{})
-		switch {
-		case apierrors.IsNotFound(err):
-			return true, nil
-		case apierrors.IsForbidden(err):
-			p = parent
-		case err != nil:
-			return false, fmt.Errorf("reading workspace %s: %w", p, err)
-		default:
-			return false, nil
-		}
-	}
 }
 
 // ensureWorkspace is EnsureWorkspace with client addressing the management
@@ -306,23 +248,6 @@ func fromUnstructured(object *unstructured.Unstructured, into any) error {
 	return runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, into)
 }
 
-// workspaceServer is server addressed at workspace: whatever cluster its path
-// named is replaced by /clusters/<workspace>, and a path before that (a kcp
-// behind a prefix) is kept.
-func workspaceServer(server, workspace string) (string, error) {
-	u, err := url.Parse(server)
-	if err != nil || u.Host == "" {
-		return "", fmt.Errorf("kcp's admin kubeconfig names the server %q, which is not a URL", server)
-	}
-	base := u.Path
-	if at := strings.Index(base, "/clusters/"); at >= 0 {
-		base = base[:at]
-	}
-	u.Path = strings.TrimRight(base, "/") + "/clusters/" + workspace
-	u.RawPath, u.RawQuery, u.Fragment = "", "", ""
-	return u.String(), nil
-}
-
 // serviceKubeconfig is the kubeconfig the service runs with: the server and
 // CA of kcp's admin kubeconfig, which is how the Platform's own pods reach
 // kcp, addressed at the service's workspace, and the token of the
@@ -349,7 +274,7 @@ func serviceKubeconfig(admin []byte, name, token string) ([]byte, error) {
 	if cluster.CertificateAuthority != "" {
 		return nil, errors.New("kcp's admin kubeconfig names a CA file; its CA must be inline")
 	}
-	if cluster.Server, err = workspaceServer(cluster.Server, WorkspacePath(name)); err != nil {
+	if cluster.Server, err = kcpadmin.WorkspaceServer(cluster.Server, WorkspacePath(name)); err != nil {
 		return nil, err
 	}
 	const entry = "kcp"

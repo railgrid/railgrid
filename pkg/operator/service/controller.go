@@ -48,7 +48,10 @@ limitations under the License.
 // deletionPolicy Delete the operator deletes the SystemWorkspace it created
 // (CreatedForAnnotation; one a manager created is left) and releases the
 // PlatformService once the hub has removed it, or once kcp went with the
-// Platform.
+// Platform. The annotation is written when the operator creates the
+// SystemWorkspace and never added to one that is already there: a
+// SystemWorkspace without it, whoever made it, is left, and the deletion
+// says so in a SystemWorkspaceRetained Event on the PlatformService.
 package service
 
 import (
@@ -65,6 +68,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -108,12 +112,19 @@ const (
 // PlatformService waits for its SystemWorkspace to go.
 const ReasonWorkspaceDeleting = "WorkspaceDeleting"
 
+// ReasonWorkspaceRetained is the reason of the Event a deletion with
+// deletionPolicy Delete records when it leaves the SystemWorkspace: one that
+// is not marked as created for the PlatformService.
+const ReasonWorkspaceRetained = "SystemWorkspaceRetained"
+
 // Reconciler is the PlatformService controller.
 type Reconciler struct {
 	client client.Client
 	scheme *runtime.Scheme
 	// kcp asks the hub, through kcp, for a service's workspace.
 	kcp Workspaces
+	// recorder records what a deletion left; nil records nothing.
+	recorder events.EventRecorder
 }
 
 // NewReconciler returns the PlatformService controller.
@@ -129,11 +140,18 @@ func (r *Reconciler) WithWorkspaces(kcp Workspaces) *Reconciler {
 	return r
 }
 
+// WithRecorder has the controller record Events with recorder, and returns
+// the controller.
+func (r *Reconciler) WithRecorder(recorder events.EventRecorder) *Reconciler {
+	r.recorder = recorder
+	return r
+}
+
 // SetupWithManager registers the PlatformService controller with mgr. The
 // Deployment, the Service and the kubeconfig Secret are owned; a Platform
 // becoming Ready reconciles the services of its namespace.
 func SetupWithManager(mgr ctrl.Manager) error {
-	r := NewReconciler(mgr.GetClient(), mgr.GetScheme())
+	r := NewReconciler(mgr.GetClient(), mgr.GetScheme()).WithRecorder(mgr.GetEventRecorder("platformservice"))
 	b := ctrl.NewControllerManagedBy(mgr).
 		Named("platformservice").
 		For(&operatorv1alpha1.PlatformService{}).

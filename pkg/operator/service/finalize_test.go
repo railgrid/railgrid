@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -33,6 +34,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	clienttesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -41,6 +43,7 @@ import (
 
 	managementv1alpha1 "github.com/railgrid/railgrid/apis/management/v1alpha1"
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/operator/kcpadmin"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
 )
 
@@ -127,6 +130,36 @@ func TestServiceDeletionPolicyDelete(t *testing.T) {
 	}
 	if !h.gone("switchboard") {
 		t.Fatal("not released once the SystemWorkspace was gone")
+	}
+}
+
+// TestServiceDeletionSaysWhatDeleteLeft checks that a SystemWorkspace kcp
+// leaves under deletionPolicy Delete (one not marked as created for the
+// service: a manager's, or one from before the annotation) is said in an
+// Event on the PlatformService, and the service released.
+func TestServiceDeletionSaysWhatDeleteLeft(t *testing.T) {
+	service := switchboard()
+	service.Spec.DeletionPolicy = operatorv1alpha1.ServiceDeletionPolicyDelete
+	h := newHarness(t, service, platform(metav1.ConditionTrue), adminKubeconfigSecret(t))
+	recorder := events.NewFakeRecorder(10)
+	h.reconciler.WithRecorder(recorder)
+	h.reconcile("switchboard")
+	h.delete("switchboard")
+
+	h.kcp.deleteDone, h.kcp.deleteLeft = true, "SystemWorkspace switchboard is not marked as created for PlatformService and is left"
+	if _, err := h.reconcileErr("switchboard"); err != nil {
+		t.Fatal(err)
+	}
+	if !h.gone("switchboard") {
+		t.Fatal("not released although the SystemWorkspace is left")
+	}
+	select {
+	case event := <-recorder.Events:
+		if !strings.Contains(event, ReasonWorkspaceRetained) || !strings.Contains(event, "is left") {
+			t.Fatalf("event = %q", event)
+		}
+	default:
+		t.Fatal("a SystemWorkspace left under deletionPolicy Delete was not said in an Event")
 	}
 }
 
@@ -315,7 +348,7 @@ func TestEnsureWorkspaceAppliesTheSpec(t *testing.T) {
 	}
 }
 
-func only(c dynamic.Interface) clients {
+func only(c dynamic.Interface) kcpadmin.Clients {
 	return func(string) (dynamic.Interface, error) { return c, nil }
 }
 
@@ -335,8 +368,8 @@ func TestDeleteWorkspaceTellsForbiddenApart(t *testing.T) {
 		parent  *dynamicfake.FakeDynamicClient
 		wantErr bool
 	}{
-		{name: "no management workspace", parent: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{workspaceGVR: "WorkspaceList"})},
-		{name: "management workspace there", parent: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{workspaceGVR: "WorkspaceList"}, management), wantErr: true},
+		{name: "no management workspace", parent: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{kcpadmin.WorkspaceGVR: "WorkspaceList"})},
+		{name: "management workspace there", parent: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{kcpadmin.WorkspaceGVR: "WorkspaceList"}, management), wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clients := func(workspace string) (dynamic.Interface, error) {

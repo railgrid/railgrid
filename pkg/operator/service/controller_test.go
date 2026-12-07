@@ -56,6 +56,8 @@ type fakeKCP struct {
 	deleted    []string
 	deleteDone bool
 	deleteErr  error
+	// deleteLeft is what it says of a SystemWorkspace it left.
+	deleteLeft string
 }
 
 func (f *fakeKCP) EnsureWorkspace(_ context.Context, _ []byte, name, displayName, owner string) (string, bool, string, error) {
@@ -65,7 +67,10 @@ func (f *fakeKCP) EnsureWorkspace(_ context.Context, _ []byte, name, displayName
 
 func (f *fakeKCP) DeleteWorkspace(_ context.Context, _ []byte, name, owner string) (bool, string, error) {
 	f.deleted = append(f.deleted, name+" for "+owner)
-	return f.deleteDone, "the hub is removing it", f.deleteErr
+	if f.deleteDone {
+		return true, f.deleteLeft, f.deleteErr
+	}
+	return false, "the hub is removing it", f.deleteErr
 }
 
 func testScheme(t *testing.T) *runtime.Scheme {

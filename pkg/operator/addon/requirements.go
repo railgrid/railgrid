@@ -122,11 +122,27 @@ func (r *Reconciler) reconcileRequirements(ctx context.Context, p *pass) (s step
 			"Secret %s has no kcp admin kubeconfig under %q yet", ref.Name, ref.Key)), false, nil
 	}
 
-	// kcp is asked on every pass, and a pass is made at least every
-	// workspaceRecheck: a workspace that is lost after init is noticed then,
-	// not when some other event comes.
+	// Until init has run, kcp is asked on every pass. After that it is asked
+	// once every workspaceRecheck, and a pass is made at least that often: a
+	// workspace that is lost after init is noticed then. The passes in
+	// between (every Secret of the namespace changing makes one) take the
+	// last answer, so that they cost kcp nothing and a kcp that does not
+	// answer holds no worker for them.
 	initialized := addon.Status.InitHash != ""
+	key := client.ObjectKeyFromObject(addon)
+	if !initialized {
+		r.workspaceAsked.Delete(key)
+	} else if asked, ok := r.workspaceAsked.Load(key); ok {
+		if since := r.now().Sub(asked.(time.Time)); since >= 0 && since < workspaceRecheck {
+			s = p.satisfied(condition, "", "")
+			s.after = workspaceRecheck - since
+			return s, false, nil
+		}
+	}
 	state, message, err := r.kcp.Workspace(ctx, p.adminKubeconfig, entry.Workspace())
+	if initialized {
+		r.workspaceAsked.Store(key, r.now())
+	}
 	switch {
 	case initialized && state == WorkspaceGone && err == nil:
 		// kcp says the workspace is not there: what init wrote into it
@@ -137,6 +153,7 @@ func (r *Reconciler) reconcileRequirements(ctx context.Context, p *pass) (s step
 			return step{}, false, err
 		}
 		addon.Status.InitHash = ""
+		r.workspaceAsked.Delete(key)
 		message += ". The add-on was initialized into a workspace that is no longer there; init runs again once it is"
 	case initialized && (err != nil || state != WorkspaceReady):
 		// kcp not answering, or answering what does not say the workspace

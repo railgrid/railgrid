@@ -35,11 +35,13 @@ limitations under the License.
 //     claim for an add-on with durable files and, for a public listener, an
 //     HTTPRoute.
 //
-// Nothing is kept in memory between passes: what a step needs to know later
-// is in status or in an object it created. The one poll is of kcp, which
-// cannot be watched from here: every workspacePoll while the workspace is
-// not there, every workspaceRecheck once it is, so that a workspace that is
-// lost after init is noticed and init runs again when it is back. That
+// What a step needs to know later is in status or in an object it created.
+// The one poll is of kcp, which cannot be watched from here: every
+// workspacePoll while the workspace is not there, every workspaceRecheck
+// once it is, so that a workspace that is lost after init is noticed and
+// init runs again when it is back. When kcp was last asked for an
+// initialized add-on is the one thing kept in memory: the passes between two
+// rechecks do not ask again, and an operator that starts asks once. That
 // recheck is also what brings back, within its interval, what the controller
 // applies and cannot watch: the init Job's ServiceAccount, Role and
 // RoleBinding, the volume claim, and an HTTPRoute when Gateway API was
@@ -80,6 +82,7 @@ package addon
 import (
 	"context"
 	"slices"
+	"sync"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -137,8 +140,14 @@ type Reconciler struct {
 	kcp Workspaces
 	// recorder records what a deletion kept; nil records nothing.
 	recorder events.EventRecorder
-	// now is the clock a failed Job's retry is timed with.
+	// now is the clock a failed Job's retry and the recheck of kcp are
+	// timed with.
 	now func() time.Time
+	// workspaceAsked is when kcp was last asked for the workspace of an
+	// initialized add-on, by the add-on's key: it is asked again once
+	// workspaceRecheck has passed. Kept in memory: an operator that starts
+	// asks for each add-on once.
+	workspaceAsked sync.Map
 }
 
 // NewReconciler returns the PlatformAddon controller. apiReader reads from

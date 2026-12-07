@@ -20,18 +20,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
-	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
+
+	"github.com/railgrid/railgrid/pkg/operator/kcpadmin"
 )
 
 // Workspaces is how the controller reaches an add-on's kcp workspace: its
@@ -71,7 +70,7 @@ const (
 )
 
 var (
-	workspaceGVR          = schema.GroupVersionResource{Group: "tenancy.kcp.io", Version: "v1alpha1", Resource: "workspaces"}
+	workspaceGVR          = kcpadmin.WorkspaceGVR
 	addonGVR              = schema.GroupVersionResource{Group: "extensions.railgrid.ai", Version: "v1alpha1", Resource: "addons"}
 	serviceAccountGVR     = schema.GroupVersionResource{Version: "v1", Resource: "serviceaccounts"}
 	secretGVR             = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
@@ -83,15 +82,11 @@ var (
 // <add-on>-token and a ClusterRoleBinding named after the add-on.
 const serverIdentityNamespace = metav1.NamespaceDefault
 
-// kcpTimeout bounds one request to kcp: the reconcile worker must not hang on
-// a kcp that does not answer.
-const kcpTimeout = 10 * time.Second
-
 // kcpWorkspaces is the Workspaces that asks kcp.
 type kcpWorkspaces struct{}
 
 func (kcpWorkspaces) Workspace(ctx context.Context, adminKubeconfig []byte, workspace string) (WorkspaceState, string, error) {
-	clients, err := kcpClients(adminKubeconfig)
+	clients, err := kcpadmin.NewClients(adminKubeconfig)
 	if err != nil {
 		return WorkspaceNotReady, "", err
 	}
@@ -99,37 +94,15 @@ func (kcpWorkspaces) Workspace(ctx context.Context, adminKubeconfig []byte, work
 }
 
 func (kcpWorkspaces) Unpublish(ctx context.Context, adminKubeconfig []byte, workspace string) error {
-	clients, err := kcpClients(adminKubeconfig)
+	clients, err := kcpadmin.NewClients(adminKubeconfig)
 	if err != nil {
 		return err
 	}
 	return unpublish(ctx, clients, workspace)
 }
 
-// clients makes a client of one workspace.
-type clients func(workspace string) (dynamic.Interface, error)
-
-// kcpClients are clients of kcp's workspaces as the holder of kubeconfig,
-// which is parsed once for all of them.
-func kcpClients(kubeconfig []byte) (clients, error) {
-	config, err := clientcmd.RESTConfigFromKubeConfig(kubeconfig)
-	if err != nil {
-		return nil, fmt.Errorf("kcp's admin kubeconfig: %w", err)
-	}
-	config.Timeout = kcpTimeout
-	return func(workspace string) (dynamic.Interface, error) {
-		at := rest.CopyConfig(config)
-		host, err := workspaceServer(config.Host, workspace)
-		if err != nil {
-			return nil, err
-		}
-		at.Host = host
-		return dynamic.NewForConfig(at)
-	}, nil
-}
-
 // workspaceState is Workspace with clients of kcp.
-func workspaceState(ctx context.Context, clients clients, workspace string) (WorkspaceState, string, error) {
+func workspaceState(ctx context.Context, clients kcpadmin.Clients, workspace string) (WorkspaceState, string, error) {
 	at := strings.LastIndex(workspace, ":")
 	if at < 0 {
 		return WorkspaceNotReady, "", fmt.Errorf("%q is not the path of an add-on workspace", workspace)
@@ -171,38 +144,8 @@ func workspaceState(ctx context.Context, clients clients, workspace string) (Wor
 	return WorkspaceReady, "", nil
 }
 
-// workspaceGone is whether kcp positively says the workspace path is not
-// there: a NotFound of it, or of one of its ancestors, from the parent of
-// that one. A parent that answers Forbidden (kcp's answer in a workspace that
-// does not exist) is asked about in turn by its own parent, up to root,
-// which always answers.
-func workspaceGone(ctx context.Context, clients clients, path string) (bool, error) {
-	for p := path; ; {
-		at := strings.LastIndex(p, ":")
-		if at < 0 {
-			return false, fmt.Errorf("kcp did not say whether workspace %s exists", path)
-		}
-		parent, name := p[:at], p[at+1:]
-		c, err := clients(parent)
-		if err != nil {
-			return false, err
-		}
-		_, err = c.Resource(workspaceGVR).Get(ctx, name, metav1.GetOptions{})
-		switch {
-		case apierrors.IsNotFound(err):
-			return true, nil
-		case apierrors.IsForbidden(err):
-			p = parent
-		case err != nil:
-			return false, fmt.Errorf("reading workspace %s: %w", p, err)
-		default:
-			return false, nil
-		}
-	}
-}
-
 // unpublish is Unpublish with clients of kcp.
-func unpublish(ctx context.Context, clients clients, workspace string) error {
+func unpublish(ctx context.Context, clients kcpadmin.Clients, workspace string) error {
 	name := workspace[strings.LastIndex(workspace, ":")+1:]
 	c, err := clients(workspace)
 	if err != nil {
@@ -213,7 +156,7 @@ func unpublish(ctx context.Context, clients clients, workspace string) error {
 		// Forbidden is what kcp says in a workspace that does not exist, and
 		// to a credential it does not let in: only the first is nothing to
 		// undo, and only the parents can tell.
-		gone, goneErr := workspaceGone(ctx, clients, workspace)
+		gone, goneErr := kcpadmin.WorkspaceGone(ctx, clients, workspace)
 		if goneErr != nil {
 			return goneErr
 		}
@@ -284,23 +227,6 @@ func revokeServer(ctx context.Context, c dynamic.Interface, name, workspace stri
 	return nil
 }
 
-// workspaceServer is server addressed at workspace: whatever cluster its path
-// named is replaced by /clusters/<workspace>, and a path before that (a kcp
-// behind a prefix) is kept.
-func workspaceServer(server, workspace string) (string, error) {
-	u, err := url.Parse(server)
-	if err != nil || u.Host == "" {
-		return "", fmt.Errorf("kcp's admin kubeconfig names the server %q, which is not a URL", server)
-	}
-	base := u.Path
-	if at := strings.Index(base, "/clusters/"); at >= 0 {
-		base = base[:at]
-	}
-	u.Path = strings.TrimRight(base, "/") + "/clusters/" + workspace
-	u.RawPath, u.RawQuery, u.Fragment = "", "", ""
-	return u.String(), nil
-}
-
 // workspaceKubeconfig is kcp's admin kubeconfig addressed at workspace: the
 // one cluster, user and context its current context names, with the server
 // rewritten and the same CA. It also returns that server and CA, which is
@@ -330,7 +256,7 @@ func workspaceKubeconfig(admin []byte, workspace string) (kubeconfig []byte, ser
 		return nil, "", nil, errors.New("kcp's admin kubeconfig names files; its CA and credentials must be inline")
 	}
 	cluster = cluster.DeepCopy()
-	if cluster.Server, err = workspaceServer(cluster.Server, workspace); err != nil {
+	if cluster.Server, err = kcpadmin.WorkspaceServer(cluster.Server, workspace); err != nil {
 		return nil, "", nil, err
 	}
 

@@ -172,6 +172,9 @@ func TestDeletionWithoutKCP(t *testing.T) {
 				h.t.Fatal(err)
 			}
 		}},
+		// A Secret that is missing while the Platform reports kcp says
+		// nothing about what init wrote there.
+		{name: "never initialized, admin kubeconfig gone, Platform there", mutate: removeAdminKubeconfig},
 		{name: "initialized, kcp not reported", initDone: true, mutate: func(h *harness) {
 			p := &operatorv1alpha1.Platform{}
 			h.get(testPlatform, p)
@@ -215,6 +218,7 @@ func TestWorkspaceLostAfterInit(t *testing.T) {
 
 	// An answer that does not say the workspace is gone (Forbidden, a
 	// phase, an Addon not served) takes nothing from an initialized add-on.
+	h.now = h.now.Add(workspaceRecheck)
 	h.kcp.ready, h.kcp.missing = false, "workspace root:railgrid:system:addons:edges is not Ready yet"
 	if result := h.reconcile("edges"); result.RequeueAfter != workspaceRecheck {
 		t.Fatalf("got %v", result)
@@ -224,7 +228,8 @@ func TestWorkspaceLostAfterInit(t *testing.T) {
 		t.Fatal("an answer that does not say the workspace is gone cleared the record of init")
 	}
 
-	// kcp saying it is gone does.
+	// kcp saying it is gone does, at the next recheck.
+	h.now = h.now.Add(workspaceRecheck)
 	h.kcp.gone, h.kcp.missing = true, "kcp has no workspace root:railgrid:system:addons:edges"
 	if result := h.reconcile("edges"); result.RequeueAfter != workspacePoll {
 		t.Fatalf("got %v", result)
@@ -249,6 +254,7 @@ func TestWorkspaceLostAfterInit(t *testing.T) {
 	// kcp not answering does not take an initialized add-on down.
 	h.completeInit("edges")
 	h.reconcile("edges")
+	h.now = h.now.Add(workspaceRecheck)
 	h.kcp.err = errors.New("connection refused")
 	if result := h.reconcile("edges"); result.RequeueAfter != workspaceRecheck {
 		t.Fatalf("got %v", result)

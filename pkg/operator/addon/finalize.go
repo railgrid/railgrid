@@ -23,13 +23,13 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/operator/catalog"
+	"github.com/railgrid/railgrid/pkg/operator/kcpadmin"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
 )
 
@@ -52,14 +52,15 @@ func (r *Reconciler) finalize(ctx context.Context, addon *operatorv1alpha1.Platf
 	}
 	workspace := catalog.Entry{Name: addon.Name}.Workspace()
 
-	admin, gone, err := r.adminKubeconfig(ctx, addon)
-	if errors.Is(err, errNoAdminKubeconfig) && addon.Status.KubeconfigSecretRef == nil {
+	admin, gone, err := kcpadmin.Kubeconfig(ctx, r.client, addon.Namespace, addon.Spec.PlatformRef.Name)
+	if errors.Is(err, kcpadmin.ErrNoKCP) && addon.Status.KubeconfigSecretRef == nil {
 		// Init needs the admin kubeconfig, and none ever succeeded: the
-		// Platform has not had kcp running for this add-on.
+		// Platform has not had kcp running for this add-on. A Secret that
+		// is merely missing or empty says no such thing, and is waited for.
 		gone, err = "the add-on was never initialized and its Platform has no kcp", nil
 	}
 	if err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, fmt.Errorf("%w; the add-on is unpublished once it is there", err)
 	}
 	if gone != "" {
 		ctrl.LoggerFrom(ctx).Info("Releasing the PlatformAddon without unpublishing it: kcp went with its Platform", "reason", gone)
@@ -74,50 +75,6 @@ func (r *Reconciler) finalize(ctx context.Context, addon *operatorv1alpha1.Platf
 	r.event(addon, corev1.EventTypeNormal, ReasonUnpublished,
 		"The add-on's Addon in %s names no APIExport any more and its server's ServiceAccount and token are deleted. %s", workspace, retained(addon))
 	return ctrl.Result{}, r.release(ctx, addon)
-}
-
-// errNoAdminKubeconfig is a Platform that is there and has no admin
-// kubeconfig for kcp yet.
-var errNoAdminKubeconfig = errors.New("no admin kubeconfig for kcp")
-
-// adminKubeconfig is kcp's admin kubeconfig as the add-on's Platform has it.
-// gone, when not empty, says why there is none to be had and kcp went too:
-// the Platform is not there, or it is being deleted and the Secret it names
-// is gone. Those are the cases the finalizer is released without kcp's word.
-// A Platform that is there without the kubeconfig (not yet, or a Secret that
-// is being rotated) is waited for: errNoAdminKubeconfig.
-func (r *Reconciler) adminKubeconfig(ctx context.Context, addon *operatorv1alpha1.PlatformAddon) (kubeconfig []byte, gone string, err error) {
-	platform := &operatorv1alpha1.Platform{}
-	err = r.client.Get(ctx, client.ObjectKey{Namespace: addon.Namespace, Name: addon.Spec.PlatformRef.Name}, platform)
-	if apierrors.IsNotFound(err) {
-		return nil, fmt.Sprintf("Platform %s does not exist", addon.Spec.PlatformRef.Name), nil
-	}
-	if err != nil {
-		return nil, "", err
-	}
-	if platform.Status.KCP == nil || platform.Status.KCP.AdminKubeconfigSecretRef == nil {
-		return nil, "", fmt.Errorf("%w: Platform %s reports none; the add-on is unpublished once it does", errNoAdminKubeconfig, platform.Name)
-	}
-	ref := platform.Status.KCP.AdminKubeconfigSecretRef
-	secret := &corev1.Secret{}
-	err = r.client.Get(ctx, client.ObjectKey{Namespace: addon.Namespace, Name: ref.Name}, secret)
-	if apierrors.IsNotFound(err) {
-		// Gone with a Platform that is going (a namespace being deleted
-		// takes both), kcp went too. With the Platform there, the Secret is
-		// on its way back (rotated, re-applied) and is waited for: an
-		// external kcp outlives it.
-		if !platform.DeletionTimestamp.IsZero() {
-			return nil, fmt.Sprintf("Secret %s with kcp's admin kubeconfig went with Platform %s, which is being deleted", ref.Name, platform.Name), nil
-		}
-		return nil, "", fmt.Errorf("%w: Secret %s does not exist while Platform %s does; the add-on is unpublished once it is back", errNoAdminKubeconfig, ref.Name, platform.Name)
-	}
-	if err != nil {
-		return nil, "", err
-	}
-	if len(secret.Data[ref.Key]) == 0 {
-		return nil, "", fmt.Errorf("%w: Secret %s has none under %q; the add-on is unpublished once it does", errNoAdminKubeconfig, ref.Name, ref.Key)
-	}
-	return secret.Data[ref.Key], "", nil
 }
 
 // retained says what of the add-on a deletion keeps, for its Event.
@@ -136,6 +93,7 @@ func retained(addon *operatorv1alpha1.PlatformAddon) string {
 
 // release removes the operator's finalizer.
 func (r *Reconciler) release(ctx context.Context, addon *operatorv1alpha1.PlatformAddon) error {
+	r.workspaceAsked.Delete(client.ObjectKeyFromObject(addon))
 	if controllerutil.RemoveFinalizer(addon, operatorv1alpha1.Finalizer) {
 		return client.IgnoreNotFound(r.client.Update(ctx, addon))
 	}

@@ -18,6 +18,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -29,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/operator/kcpadmin"
 )
 
 // finalize applies spec.deletionPolicy to a PlatformService being deleted and
@@ -44,8 +46,14 @@ func (r *Reconciler) finalize(ctx context.Context, service *operatorv1alpha1.Pla
 		return ctrl.Result{}, r.release(ctx, service)
 	}
 
-	admin, gone, err := r.adminKubeconfig(ctx, service)
+	admin, gone, err := kcpadmin.Kubeconfig(ctx, r.client, service.Namespace, service.Spec.PlatformRef.Name)
+	if errors.Is(err, kcpadmin.ErrNoKCP) && service.Status.WorkspacePath == "" {
+		// A service that never got as far as its workspace has none to
+		// delete.
+		gone, err = "the service never had a workspace and its Platform has no kcp", nil
+	}
 	if err != nil {
+		err = fmt.Errorf("%w; the SystemWorkspace is deleted once it is there", err)
 		return ctrl.Result{}, r.deleting(ctx, service, err.Error(), err)
 	}
 	if gone != "" {
@@ -61,52 +69,19 @@ func (r *Reconciler) finalize(ctx context.Context, service *operatorv1alpha1.Pla
 		return ctrl.Result{RequeueAfter: workspacePoll}, r.deleting(ctx, service, message, nil)
 	}
 	if message != "" {
+		// Delete was asked for and a SystemWorkspace stays: said where
+		// whoever deleted the PlatformService looks, not only in the log.
 		logger.Info(message)
+		r.event(service, corev1.EventTypeWarning, ReasonWorkspaceRetained, "%s", message)
 	}
 	return ctrl.Result{}, r.release(ctx, service)
 }
 
-// adminKubeconfig is kcp's admin kubeconfig as the service's Platform has
-// it. gone, when not empty, says why there is none to be had and kcp went
-// too: the Platform is not there, or it is being deleted and the Secret it
-// names is gone. A service that never got as far as its workspace has none to
-// delete either. A Platform that is there without the kubeconfig is waited
-// for.
-func (r *Reconciler) adminKubeconfig(ctx context.Context, service *operatorv1alpha1.PlatformService) (kubeconfig []byte, gone string, err error) {
-	platform := &operatorv1alpha1.Platform{}
-	err = r.client.Get(ctx, client.ObjectKey{Namespace: service.Namespace, Name: service.Spec.PlatformRef.Name}, platform)
-	if apierrors.IsNotFound(err) {
-		return nil, fmt.Sprintf("Platform %s does not exist", service.Spec.PlatformRef.Name), nil
+func (r *Reconciler) event(service *operatorv1alpha1.PlatformService, eventType, reason, note string, args ...any) {
+	if r.recorder == nil {
+		return
 	}
-	if err != nil {
-		return nil, "", err
-	}
-	if platform.Status.KCP == nil || platform.Status.KCP.AdminKubeconfigSecretRef == nil {
-		if service.Status.WorkspacePath == "" {
-			return nil, "the service never had a workspace and its Platform has no kcp", nil
-		}
-		return nil, "", fmt.Errorf("platform %s reports no admin kubeconfig for kcp; the SystemWorkspace is deleted once it does", platform.Name)
-	}
-	ref := platform.Status.KCP.AdminKubeconfigSecretRef
-	secret := &corev1.Secret{}
-	err = r.client.Get(ctx, client.ObjectKey{Namespace: service.Namespace, Name: ref.Name}, secret)
-	if apierrors.IsNotFound(err) {
-		// Gone with a Platform that is going (a namespace being deleted
-		// takes both), kcp went too. With the Platform there, the Secret is
-		// on its way back (rotated, re-applied) and is waited for: an
-		// external kcp outlives it.
-		if !platform.DeletionTimestamp.IsZero() {
-			return nil, fmt.Sprintf("Secret %s with kcp's admin kubeconfig went with Platform %s, which is being deleted", ref.Name, platform.Name), nil
-		}
-		return nil, "", fmt.Errorf("secret %s with kcp's admin kubeconfig does not exist while Platform %s does; the SystemWorkspace is deleted once it is back", ref.Name, platform.Name)
-	}
-	if err != nil {
-		return nil, "", err
-	}
-	if len(secret.Data[ref.Key]) == 0 {
-		return nil, "", fmt.Errorf("secret %s has no kcp admin kubeconfig under %q; the SystemWorkspace is deleted once it does", ref.Name, ref.Key)
-	}
-	return secret.Data[ref.Key], "", nil
+	r.recorder.Eventf(service, nil, eventType, reason, "Delete", note, args...)
 }
 
 // deleting reports on WorkspaceReady what a deletion waits for, and returns
