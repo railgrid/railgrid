@@ -55,13 +55,15 @@ presubmits:
           args:
             - hack/ci/prow/job.sh
             - lint
+          # Four workers on a cold cache peak a little over 9Gi; at an 8Gi
+          # limit the pod was OOM killed before it reported anything.
           resources:
             requests:
               cpu: "4"
-              memory: 6Gi
+              memory: 10Gi
             limits:
               cpu: "4"
-              memory: 8Gi
+              memory: 14Gi
 
   # Go unit tests under the race detector.
   - name: pull-railgrid-v2-test

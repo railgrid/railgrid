@@ -48,6 +48,7 @@ import (
 	"k8s.io/apiserver/pkg/authentication/user"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -917,9 +918,13 @@ func TestAHarnessAgentNeedsAHarnessCredential(t *testing.T) {
 
 func (f *fixture) patchRun(name string, mutate func(*agentsv1alpha1.Run)) {
 	f.t.Helper()
-	run := f.run(name)
-	mutate(run)
-	if err := f.client.Update(context.Background(), run); err != nil {
+	// The fixture's controller writes the Run too, from the moment it is
+	// created.
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		run := f.run(name)
+		mutate(run)
+		return f.client.Update(context.Background(), run)
+	}); err != nil {
 		f.t.Fatal(err)
 	}
 }
