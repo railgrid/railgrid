@@ -55,15 +55,20 @@ presubmits:
           args:
             - hack/ci/prow/job.sh
             - lint
-          # Four workers on a cold cache peak a little over 9Gi; at an 8Gi
-          # limit the pod was OOM killed before it reported anything.
+          # Left to itself golangci-lint peaks a little over 9Gi on a cold
+          # cache, whatever the number of workers, and the pod was OOM killed
+          # before it reported anything. Held to 6GiB of heap it collects
+          # sooner and takes about as long.
+          env:
+            - name: GOMEMLIMIT
+              value: 6GiB
           resources:
             requests:
               cpu: "4"
-              memory: 10Gi
+              memory: 6Gi
             limits:
               cpu: "4"
-              memory: 14Gi
+              memory: 8Gi
 
   # Go unit tests under the race detector.
   - name: pull-railgrid-v2-test
