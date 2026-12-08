@@ -28,7 +28,7 @@
   --railgrid-ui-canonical: 1;
   /* This marker covers the core PortalKit recipes only. It advances when a
    * core primitive changes, independently from optional AgentKit recipes. */
-  --railgrid-ui-core-version: 73;
+  --railgrid-ui-core-version: 74;
   --k-toast-bottom-offset: 16px;
   --k-ai-dock-pad: 76px;
   /* Theme-aware elevation shadows: dark base absorbs into deep ink,
@@ -1054,6 +1054,10 @@ html.light .k-menu {
 .k-action-menu__item {
   min-width: 168px;
 }
+.k-action-menu__menu--primary { width: 288px; }
+.k-action-menu__copy { display: grid; gap: 2px; min-inline-size: 0; }
+.k-action-menu__label { color: var(--color-text-primary, #e9e9f2); font-weight: 600; line-height: 1.25; }
+.k-action-menu__description { color: var(--color-text-secondary, #8a8ca6); font-size: 11px; line-height: 1.3; }
 .k-menu-item--accent { color: var(--color-accent, #8b6bff); }
 .k-menu-item--warning { color: var(--color-warning, #f0a63a); }
 .k-menu-item--danger { color: var(--color-danger, #ff5d5d); }

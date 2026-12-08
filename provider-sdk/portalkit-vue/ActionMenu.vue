@@ -485,10 +485,3 @@ onBeforeUnmount(() => {
     </Teleport>
   </div>
 </template>
-
-<style scoped>
-.k-action-menu__menu--primary { width: 288px; }
-.k-action-menu__copy { display: grid; gap: 2px; }
-.k-action-menu__label { color: var(--color-text-primary); font-weight: 600; }
-.k-action-menu__description { color: var(--color-text-secondary); }
-</style>
