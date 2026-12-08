@@ -102,7 +102,7 @@ func testServer(t *testing.T) (http.Handler, *fakeReviews) {
 		ClientCAFile: kcp().CAFile,
 		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
 			Workspaces("things", http.HandlerFunc(answer), WorkspacesOptions{
-				Group: testGroup, Resources: []string{"mcp"},
+				Group: testGroup, Resources: []string{"mcp"}, Endpoints: []string{"notes"},
 				UI: fstest.MapFS{"main.js": {Data: []byte("bundle")}},
 				UIHandlers: map[string]http.Handler{
 					"hello": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -203,6 +203,56 @@ func TestAWorkspaceResource(t *testing.T) {
 	// A collection that is not a workspace resource is not the add-on's.
 	if code, _ := do(t, h, http.MethodGet, "/clusters/"+testCluster+"/apis/"+testGroup+"/v1alpha1/widgets", "alice", nil); code != http.StatusForbidden {
 		t.Fatalf("a collection: %d, want 403", code)
+	}
+}
+
+// An endpoint is a workspace resource whose objects are addressed by name
+// too: the request's verb on the endpoint, by name when there is one, as kcp
+// maps the HTTP method onto it. A watch and anything below an object are
+// not served.
+func TestAnEndpoint(t *testing.T) {
+	h, reviews := testServer(t)
+	base := "/clusters/" + testCluster + "/apis/" + testGroup + "/v1alpha1/notes"
+	for _, c := range []struct {
+		method, path   string
+		name, kubeVerb string
+	}{
+		{http.MethodGet, base + "?q=x&limit=5", "", "list"},
+		{http.MethodPost, base, "", "create"},
+		{http.MethodDelete, base, "", "deletecollection"},
+		{http.MethodGet, base + "/n1", "n1", "get"},
+		{http.MethodPut, base + "/n1", "n1", "update"},
+		{http.MethodPatch, base + "/n1", "n1", "patch"},
+		{http.MethodDelete, base + "/n1", "n1", "delete"},
+	} {
+		reviews.asked = nil
+		code, got := do(t, h, c.method, c.path, "alice", nil)
+		want := Request{Cluster: testCluster, Group: testGroup, Version: "v1alpha1", Resource: "notes", Name: c.name, KubeVerb: c.kubeVerb}
+		if code != http.StatusOK || got.Request != want || got.Caller != "alice" {
+			t.Errorf("%s %s: %d, handed %+v as %q, want %+v", c.method, c.path, code, got.Request, got.Caller, want)
+			continue
+		}
+		if len(reviews.asked) != 1 || reviews.asked[0].Resource != "notes" || reviews.asked[0].Name != c.name || reviews.asked[0].Verb != c.kubeVerb || reviews.asked[0].Subresource != "" {
+			t.Errorf("%s %s: asked kcp %+v, want %s on notes %q", c.method, c.path, reviews.asked, c.kubeVerb, c.name)
+		}
+		if p, err := Path(want); err != nil || p != strings.Split(c.path, "?")[0] {
+			t.Errorf("Path(%+v) = %q, %v; want %s", want, p, err, c.path)
+		}
+	}
+	for _, c := range []struct {
+		method, path, token string
+		want                int
+	}{
+		{http.MethodGet, base, "bob", http.StatusForbidden},
+		{http.MethodGet, base + "/n1", "", http.StatusUnauthorized},
+		{http.MethodGet, base + "?watch=true", "alice", http.StatusForbidden},
+		{http.MethodGet, base + "/n1/more", "alice", http.StatusForbidden},
+		{http.MethodGet, base + "/n1/status", "alice", http.StatusForbidden},
+		{http.MethodGet, base + "/n1/a/b", "alice", http.StatusForbidden},
+	} {
+		if code, _ := do(t, h, c.method, c.path, c.token, nil); code != c.want {
+			t.Errorf("%s %s as %q: %d, want %d", c.method, c.path, c.token, code, c.want)
+		}
 	}
 }
 

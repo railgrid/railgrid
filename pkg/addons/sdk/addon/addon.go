@@ -15,8 +15,9 @@ limitations under the License.
 */
 
 // Package addon is a whole add-on in one value: its kinds, the verbs it
-// serves on them, the tools of its MCP endpoint, the reconcilers of its
-// objects and its pages in the console. Main turns an Addon
+// serves on them, its backend endpoints, the tools of its MCP endpoint, the
+// reconcilers of its objects, what it needs besides kcp (its database) and
+// its pages in the console. Main turns an Addon
 // into the add-on's binary:
 //
 //	<name> init --url URL    install the add-on into its workspace
@@ -49,6 +50,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -125,6 +127,10 @@ type Addon struct {
 	Claims []install.Claim
 	// Verbs are served on the objects of the add-on's cluster-scoped kinds.
 	Verbs []Verb
+	// Endpoints are the add-on's backend endpoints in each workspace that
+	// binds it: workspace resources of its API, for what belongs to the
+	// workspace rather than to one object.
+	Endpoints []Endpoint
 	// Tools are the add-on's MCP endpoint in each workspace that binds it,
 	// which the hub folds into the workspace's own. None, and the add-on
 	// exports no endpoint.
@@ -133,6 +139,9 @@ type Addon struct {
 	// engages every workspace that bound it. They run on one replica at a
 	// time.
 	Controllers []func(mcmanager.Manager) error
+	// Dependencies are what the add-on's server needs besides kcp, such as
+	// its database: started when it serves, and part of its readiness.
+	Dependencies []Dependency
 	// UI is the add-on's pages in the console. Nil, it has none and is used
 	// through its API alone. Spec.UI is written from it: leave that unset.
 	UI *UI
@@ -172,8 +181,10 @@ func (a Addon) exportName() string {
 }
 
 // forwarded reports whether kcp forwards anything to the add-on's server: a
-// verb, the MCP endpoint or the micro-frontend.
-func (a Addon) forwarded() bool { return len(a.Verbs) > 0 || len(a.Tools) > 0 || a.UI != nil }
+// verb, a backend endpoint, the MCP endpoint or the micro-frontend.
+func (a Addon) forwarded() bool {
+	return len(a.Verbs) > 0 || len(a.Endpoints) > 0 || len(a.Tools) > 0 || a.UI != nil
+}
 
 func (a Addon) validate() error {
 	if problems := validation.IsDNS1123Label(a.Name); len(problems) > 0 {
@@ -200,6 +211,23 @@ func (a Addon) validate() error {
 		if err := a.UI.validate(); err != nil {
 			return fmt.Errorf("add-on %s: %w", a.Name, err)
 		}
+	}
+	endpoints := map[string]bool{}
+	for _, endpoint := range a.Endpoints {
+		if err := endpoint.validate(); err != nil {
+			return fmt.Errorf("add-on %s: %w", a.Name, err)
+		}
+		if endpoints[endpoint.Name] {
+			return fmt.Errorf("add-on %s: two endpoints are named %s", a.Name, endpoint.Name)
+		}
+		endpoints[endpoint.Name] = true
+	}
+	dependencies := map[string]bool{}
+	for _, dependency := range a.Dependencies {
+		if dependency == nil || dependency.Name() == "" || dependencies[dependency.Name()] {
+			return fmt.Errorf("add-on %s: every dependency needs a name of its own", a.Name)
+		}
+		dependencies[dependency.Name()] = true
 	}
 	tools := map[string]bool{}
 	for _, tool := range a.Tools {
@@ -310,7 +338,7 @@ func (a Addon) Init(ctx context.Context, config *rest.Config, url string) error 
 	opts := install.Options{Config: config, ExportName: a.exportName(), Requires: a.Spec.Requires}
 	if a.forwarded() {
 		if url == "" {
-			return fmt.Errorf("--url is required: kcp forwards the verbs, tools and pages of this add-on there")
+			return fmt.Errorf("--url is required: kcp forwards the verbs, endpoints, tools and pages of this add-on there")
 		}
 		opts.PrivateCRDs = []*unstructured.Unstructured{install.EndpointSliceCRD(a.Group, a.Version)}
 		opts.BeforeExport = func(ctx context.Context, client dynamic.Interface) error {
@@ -349,7 +377,8 @@ func (a Addon) Init(ctx context.Context, config *rest.Config, url string) error 
 }
 
 // Generate is what Init installs of the add-on's API: the APIResourceSchemas
-// of its kinds, of its verbs, of its MCP endpoint and of its micro-frontend,
+// of its kinds, of its verbs, of its backend endpoints, of its MCP endpoint
+// and of its micro-frontend,
 // and the APIExport naming them (install.Generate). A test that calls it
 // fails where the running add-on would.
 func (a Addon) Generate() (fs.FS, error) {
@@ -360,9 +389,14 @@ func (a Addon) Generate() (fs.FS, error) {
 	for _, verb := range a.Verbs {
 		verbs = append(verbs, install.Verb{Resource: verb.Resource, Name: verb.Name})
 	}
+	var endpoints []string
+	for _, endpoint := range a.Endpoints {
+		endpoints = append(endpoints, endpoint.Name)
+	}
 	files, err := install.Generate(install.GenerateOptions{
 		ExportName: a.exportName(), Group: a.Group, Version: a.Version,
-		CRDs: a.CRDs, Verbs: verbs, MCP: len(a.Tools) > 0, UI: a.UI != nil, Endpoint: a.Name, Claims: a.Claims,
+		CRDs: a.CRDs, Verbs: verbs, MCP: len(a.Tools) > 0, UI: a.UI != nil, Endpoints: endpoints,
+		Endpoint: a.Name, Claims: a.Claims,
 	})
 	if err != nil || a.UI == nil || len(a.UI.ResourceRoutes) == 0 {
 		return files, err
@@ -382,15 +416,15 @@ func (a Addon) Generate() (fs.FS, error) {
 		}
 	}
 	for _, route := range a.UI.ResourceRoutes {
-		if !exported[route.Resource] || route.Resource == install.MCPResource || route.Resource == install.UIResource {
+		if !exported[route.Resource] || route.Resource == install.MCPResource || route.Resource == install.UIResource || slices.Contains(endpoints, route.Resource) {
 			return nil, fmt.Errorf("add-on %s: UI resource route %s: %s exports no kind of that plural", a.Name, route.Resource, a.Group)
 		}
 	}
 	return files, nil
 }
 
-// Serve runs the add-on until ctx ends: the verbs, tools and pages kcp
-// forwards, and the reconcilers.
+// Serve runs the add-on until ctx ends: the verbs, endpoints, tools and
+// pages kcp forwards, the reconcilers, and what they depend on.
 func (a Addon) Serve(ctx context.Context, config *rest.Config) error {
 	if err := a.validate(); err != nil {
 		return err
@@ -402,6 +436,13 @@ func (a Addon) Serve(ctx context.Context, config *rest.Config) error {
 	}
 
 	go metrics.Serve(ctx, metrics.ListenFromEnv())
+	// What the add-on depends on starts with it, kcp or not, and holds its
+	// readiness until it is ready.
+	ready := &vwhealth.Readiness{}
+	for _, dependency := range a.Dependencies {
+		ready.Attach(dependency.Name(), dependency)
+		dependency.Start(ctx)
+	}
 	if err := waitForKCP(ctx, config); err != nil {
 		return err
 	}
@@ -413,7 +454,6 @@ func (a Addon) Serve(ctx context.Context, config *rest.Config) error {
 	if err != nil {
 		return err
 	}
-	ready := &vwhealth.Readiness{}
 	ready.Attach("workspaces", clusters)
 	if len(a.Controllers) > 0 {
 		a.startControllers(ctx, config, scheme, ready)
@@ -449,27 +489,37 @@ func (a Addon) Serve(ctx context.Context, config *rest.Config) error {
 }
 
 // workspacesOptions is what the add-on's virtual workspace serves besides
-// its verbs: the MCP endpoint and the micro-frontend.
+// its verbs: the backend endpoints, the MCP endpoint and the
+// micro-frontend.
 func (a Addon) workspacesOptions(reviewer *virtualworkspace.Reviewer, ready func() error) virtualworkspace.WorkspacesOptions {
 	var resources []string
 	if len(a.Tools) > 0 {
 		resources = []string{install.MCPResource}
 	}
+	var endpoints []string
+	for _, endpoint := range a.Endpoints {
+		endpoints = append(endpoints, endpoint.Name)
+	}
 	return virtualworkspace.WorkspacesOptions{
 		Group:     a.Group,
 		Resources: resources,
+		Endpoints: endpoints,
 		UI:        a.uiFiles(),
 		Reviewer:  reviewer,
 		Ready:     ready,
 	}
 }
 
-// handler hands a call to its verb, or to the MCP endpoint. One the add-on
-// does not serve is a 404, whoever asks.
+// handler hands a call to its verb, its endpoint, or to the MCP endpoint.
+// One the add-on does not serve is a 404, whoever asks.
 func (a Addon) handler(clients *workspaces.Dynamic, reviewer *virtualworkspace.Reviewer) http.Handler {
 	verbs := map[string]Verb{}
 	for _, verb := range a.Verbs {
 		verbs[verb.Resource+"/"+verb.Name] = verb
+	}
+	endpoints := map[string]Endpoint{}
+	for _, endpoint := range a.Endpoints {
+		endpoints[endpoint.Name] = endpoint
 	}
 	var tools http.Handler
 	if len(a.Tools) > 0 {
@@ -485,7 +535,10 @@ func (a Addon) handler(clients *workspaces.Dynamic, reviewer *virtualworkspace.R
 		switch {
 		case req.IsResource() && req.Resource == install.MCPResource && tools != nil:
 			serve = func(call Call) { tools.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callKey{}, call))) }
-		case !req.IsResource():
+		case req.Verb == "" && endpoints[req.Resource].Handle != nil:
+			endpoint := endpoints[req.Resource]
+			serve = func(call Call) { endpoint.Handle(w, r, call) }
+		case req.Verb != "":
 			verb, ok := verbs[req.Resource+"/"+req.Verb]
 			if !ok {
 				http.NotFound(w, r)

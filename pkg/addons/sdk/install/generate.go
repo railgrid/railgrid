@@ -74,6 +74,12 @@ type GenerateOptions struct {
 	// micro-frontend, each object one of its files, which kcp forwards to the
 	// add-on like a verb and the hub reads from the add-on's own workspace.
 	UI bool
+	// Endpoints export a workspace resource in Group for each name: the
+	// add-on's backend endpoints, which kcp forwards to the add-on like its
+	// MCP endpoint, with or without the name of one object
+	// (.../<group>/<version>/<endpoint>[/<name>]). A name is a DNS label that
+	// is no other resource of Group.
+	Endpoints []string
 	// Endpoint names the EndpointSlice of Group that says where kcp forwards
 	// the verbs, the MCP endpoint and the micro-frontend (PublishEndpoint).
 	// Required when there is any of them.
@@ -114,8 +120,8 @@ func Generate(opts GenerateOptions) (fs.FS, error) {
 	if opts.ExportName == "" || opts.Group == "" || opts.Version == "" {
 		return nil, fmt.Errorf("generate: ExportName, Group and Version are required")
 	}
-	if (len(opts.Verbs) > 0 || opts.MCP || opts.UI) && opts.Endpoint == "" {
-		return nil, fmt.Errorf("generate: verbs, an MCP endpoint and a micro-frontend need the EndpointSlice that says where they are served")
+	if (len(opts.Verbs) > 0 || opts.MCP || opts.UI || len(opts.Endpoints) > 0) && opts.Endpoint == "" {
+		return nil, fmt.Errorf("generate: verbs, an MCP endpoint, backend endpoints and a micro-frontend need the EndpointSlice that says where they are served")
 	}
 	out := memFS{}
 	var resources []any
@@ -237,6 +243,23 @@ func Generate(opts GenerateOptions) (fs.FS, error) {
 		}
 		resources = append(resources, map[string]any{
 			"group": opts.Group, "name": UIResource, "schema": schemaName, "storage": virtual,
+		})
+	}
+	endpoints := map[string]bool{}
+	for _, name := range opts.Endpoints {
+		if problems := validation.IsDNS1123Label(name); len(problems) > 0 {
+			return nil, fmt.Errorf("generate: endpoint %q: %s", name, strings.Join(problems, "; "))
+		}
+		if plurals[name] || name == MCPResource || name == UIResource || endpoints[name] {
+			return nil, fmt.Errorf("generate: endpoint %s: %s is another resource of %s already", name, name, opts.Group)
+		}
+		endpoints[name] = true
+		schemaName, err := request(name)
+		if err != nil {
+			return nil, err
+		}
+		resources = append(resources, map[string]any{
+			"group": opts.Group, "name": name, "schema": schemaName, "storage": virtual,
 		})
 	}
 	if len(resources) == 0 {

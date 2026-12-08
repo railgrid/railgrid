@@ -155,6 +155,12 @@ func TestGenerateRefuses(t *testing.T) {
 			CRDs: fstest.MapFS{"example.dev_ui.yaml": {Data: []byte(strings.NewReplacer("widgets", "ui", "Widget", "UI", "widget", "ui", "%s", "Cluster").Replace(strings.Replace(widgetCRD, "{type: %s}", "{type: string}", 1)))}},
 			UI:   true, Endpoint: "widgets",
 		},
+		"a backend endpoint with no endpoint": {CRDs: widgets("Cluster", "string"), Endpoints: []string{"search"}},
+		"a backend endpoint a kind shadows":   {CRDs: widgets("Cluster", "string"), Endpoints: []string{"widgets"}, Endpoint: "widgets"},
+		"a backend endpoint named mcp":        {CRDs: widgets("Cluster", "string"), Endpoints: []string{MCPResource}, Endpoint: "widgets"},
+		"a backend endpoint named ui":         {CRDs: widgets("Cluster", "string"), Endpoints: []string{UIResource}, Endpoint: "widgets"},
+		"a backend endpoint twice":            {CRDs: widgets("Cluster", "string"), Endpoints: []string{"search", "search"}, Endpoint: "widgets"},
+		"a backend endpoint that is no label": {CRDs: widgets("Cluster", "string"), Endpoints: []string{"Search"}, Endpoint: "widgets"},
 		"an MCP endpoint a kind shadows": {
 			CRDs: fstest.MapFS{"example.dev_mcp.yaml": {Data: []byte(strings.NewReplacer("widgets", "mcp", "Widget", "Mcp", "widget", "mcp", "%s", "Cluster").Replace(strings.Replace(widgetCRD, "{type: %s}", "{type: string}", 1)))}},
 			MCP:  true, Endpoint: "widgets",
@@ -225,4 +231,41 @@ func TestGenerateUI(t *testing.T) {
 	if !strings.HasPrefix(schema.GetName(), "v") || !strings.HasSuffix(schema.GetName(), ".ui.example.dev") {
 		t.Errorf("the ui schema is named %s", schema.GetName())
 	}
+}
+
+// A backend endpoint is a workspace resource of the add-on's group, of a
+// kind kcp serves no object of, forwarded to the add-on's EndpointSlice like
+// the MCP endpoint.
+func TestGenerateEndpoints(t *testing.T) {
+	files, err := Generate(GenerateOptions{
+		ExportName: "widgets", Group: "example.dev", Version: "v1",
+		CRDs: widgets("Cluster", "string"), Endpoints: []string{"widget-stats"}, Endpoint: "widgets",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	export, err := LoadAPIExport(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema, err := readSchema(files, "apiresourceschema-widget-stats.example.dev.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind, _, _ := unstructured.NestedString(schema.Object, "spec", "names", "kind"); kind != "WidgetStatsRequest" {
+		t.Errorf("the endpoint's kind is %q, want WidgetStatsRequest", kind)
+	}
+	resources, _, _ := unstructured.NestedSlice(export.Object, "spec", "resources")
+	for _, raw := range resources {
+		entry := raw.(map[string]any)
+		if entry["name"] != "widget-stats" {
+			continue
+		}
+		name, _, _ := unstructured.NestedString(entry, "storage", "virtual", "reference", "name")
+		if entry["group"] != "example.dev" || entry["schema"] != schema.GetName() || name != "widgets" {
+			t.Errorf("the endpoint is exported as %v", entry)
+		}
+		return
+	}
+	t.Fatalf("the export has no widget-stats: %v", resources)
 }
