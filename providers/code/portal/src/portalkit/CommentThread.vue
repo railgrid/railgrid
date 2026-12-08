@@ -19,23 +19,29 @@ export interface CommentReplyItem {
 const props = withDefaults(defineProps<{
   id: string
   authorName: string
+  avatarText?: string
   timestamp?: string | null
   body: string
   anchorLabel?: string
   resolved?: boolean
+  focused?: boolean
   orphaned?: boolean
   replies?: readonly CommentReplyItem[]
+  canReply?: boolean
   canResolve?: boolean
   canDelete?: boolean
   canAskAgent?: boolean
   replyPlaceholder?: string
   busy?: boolean
 }>(), {
+  avatarText: '',
   timestamp: null,
   anchorLabel: '',
   resolved: false,
+  focused: false,
   orphaned: false,
   replies: () => [],
+  canReply: true,
   canResolve: true,
   canDelete: false,
   canAskAgent: false,
@@ -64,10 +70,24 @@ function submitReply(): void {
 </script>
 
 <template>
-  <article class="k-comment-thread" :class="{ 'k-comment-thread--resolved': resolved }">
+  <article
+    class="k-comment-thread"
+    :class="{
+      'k-comment-thread--resolved': resolved,
+      'k-comment-thread--focused': focused,
+    }"
+  >
     <div class="k-comment-thread__head">
-      <span class="k-comment-thread__author">{{ authorName }}</span>
-      <ResourceTimestamp :value="timestamp" label="Commented" />
+      <div class="k-comment-thread__author-group">
+        <span v-if="avatarText" class="k-avatar k-avatar--sm" aria-hidden="true">{{ avatarText }}</span>
+        <span class="k-comment-thread__author">{{ authorName }}</span>
+        <span v-if="timestamp" class="k-comment-thread__meta-time">
+          <ResourceTimestamp :value="timestamp" label="Commented" />
+        </span>
+      </div>
+      <div v-if="$slots['header-actions']" class="k-comment-thread__header-actions">
+        <slot name="header-actions" />
+      </div>
     </div>
 
     <div v-if="anchorLabel || orphaned" class="k-comment-thread__badges">
@@ -83,63 +103,79 @@ function submitReply(): void {
       <span v-if="orphaned" class="k-badge k-badge--label">Target changed</span>
     </div>
 
-    <p class="k-comment-thread__body">{{ body }}</p>
+    <slot name="body">
+      <p v-if="body" class="k-comment-thread__body">{{ body }}</p>
+    </slot>
 
-    <div v-if="replies.length" class="k-comment-thread__replies">
-      <div v-for="item in replies" :key="item.id" class="k-comment-thread__reply">
-        <div class="k-comment-thread__head">
-          <span class="k-comment-thread__author">{{ item.authorName }}</span>
-          <ResourceTimestamp v-if="item.timestamp" :value="item.timestamp" label="Replied" />
-        </div>
-        <p class="k-comment-thread__body">{{ item.body }}</p>
-      </div>
+    <div v-if="$slots.reactions" class="k-comment-thread__reactions">
+      <slot name="reactions" />
     </div>
 
-    <form class="k-comment-thread__composer" @submit.prevent="submitReply">
-      <input
-        v-model="replyDraft"
-        type="text"
-        :placeholder="replyPlaceholder"
-        :disabled="busy"
-        aria-label="Reply to comment"
-      />
-      <button type="submit" class="k-btn k-btn--ghost" :disabled="busy || !replyDraft.trim()">Reply</button>
-    </form>
-
-    <div class="k-comment-thread__actions">
-      <div class="k-comment-thread__action-group">
-        <button
-          v-if="canResolve"
-          type="button"
-          class="k-btn k-btn--ghost"
-          :disabled="busy"
-          @click="emit('toggleResolve', id, !resolved)"
-        >
-          <RotateCcw v-if="resolved" :size="13" aria-hidden="true" />
-          <Check v-else :size="13" aria-hidden="true" />
-          <span>{{ resolved ? 'Reopen' : 'Resolve' }}</span>
-        </button>
-        <button
-          v-if="canAskAgent"
-          type="button"
-          class="k-btn k-btn--text"
-          :disabled="busy"
-          @click="emit('askAgent', id)"
-        >
-          <Sparkles :size="13" aria-hidden="true" />
-          <span>Ask Agent</span>
-        </button>
+    <slot name="replies">
+      <div v-if="replies.length" class="k-comment-thread__replies">
+        <div v-for="item in replies" :key="item.id" class="k-comment-thread__reply">
+          <div class="k-comment-thread__head">
+            <span class="k-comment-thread__author">{{ item.authorName }}</span>
+            <span v-if="item.timestamp" class="k-comment-thread__meta-time">
+              <ResourceTimestamp :value="item.timestamp" label="Replied" />
+            </span>
+          </div>
+          <p class="k-comment-thread__body">{{ item.body }}</p>
+        </div>
       </div>
-      <button
-        v-if="canDelete"
-        type="button"
-        class="k-btn k-btn--text"
-        :disabled="busy"
-        aria-label="Delete comment"
-        @click="emit('delete', id)"
-      >
-        <Trash2 :size="13" aria-hidden="true" />
-      </button>
+    </slot>
+
+    <slot v-if="canReply" name="composer">
+      <form class="k-comment-thread__composer" @submit.prevent="submitReply">
+        <input
+          v-model="replyDraft"
+          type="text"
+          :placeholder="replyPlaceholder"
+          :disabled="busy"
+          aria-label="Reply to comment"
+        />
+        <button type="submit" class="k-btn k-btn--ghost k-btn--sm" :disabled="busy || !replyDraft.trim()">Reply</button>
+      </form>
+    </slot>
+
+    <slot name="extra" />
+
+    <div v-if="canResolve || canAskAgent || canDelete || $slots.actions" class="k-comment-thread__actions">
+      <slot name="actions">
+        <div class="k-comment-thread__action-group">
+          <button
+            v-if="canResolve"
+            type="button"
+            class="k-btn k-btn--ghost k-btn--sm"
+            :disabled="busy"
+            @click="emit('toggleResolve', id, !resolved)"
+          >
+            <RotateCcw v-if="resolved" :size="13" aria-hidden="true" />
+            <Check v-else :size="13" aria-hidden="true" />
+            <span>{{ resolved ? 'Reopen' : 'Resolve' }}</span>
+          </button>
+          <button
+            v-if="canAskAgent"
+            type="button"
+            class="k-btn k-btn--text k-btn--sm"
+            :disabled="busy"
+            @click="emit('askAgent', id)"
+          >
+            <Sparkles :size="13" aria-hidden="true" />
+            <span>Ask Agent</span>
+          </button>
+        </div>
+        <button
+          v-if="canDelete"
+          type="button"
+          class="k-btn k-btn--text k-btn--sm"
+          :disabled="busy"
+          aria-label="Delete comment"
+          @click="emit('delete', id)"
+        >
+          <Trash2 :size="13" aria-hidden="true" />
+        </button>
+      </slot>
     </div>
   </article>
 </template>

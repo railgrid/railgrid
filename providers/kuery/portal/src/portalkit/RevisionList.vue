@@ -48,7 +48,12 @@ ensureRailgridUIStyles()
 
 <template>
   <div class="k-revision-list">
-    <p v-if="!groups.length && !loading" class="k-revision-list__meta">{{ emptyMessage }}</p>
+    <slot name="summary" />
+    <div v-if="loading && !groups.length" class="k-revision-list__loading" role="status">
+      <Loader2 class="k-spin" :size="14" aria-hidden="true" />
+      <span>Loading revisions…</span>
+    </div>
+    <p v-else-if="!groups.length && !loading" class="k-revision-list__meta">{{ emptyMessage }}</p>
     <section v-for="group in groups" :key="group.label" class="k-revision-list__group">
       <div class="k-eyebrow">{{ group.label }}</div>
       <ul class="k-revision-list__items">
@@ -66,25 +71,29 @@ ensureRailgridUIStyles()
             <span>{{ item.authorName }}</span>
             <ResourceTimestamp :value="item.timestamp" label="Saved" />
           </div>
-          <div v-if="!item.current && (item.canPreview !== false || item.canRestore !== false)" class="k-revision-list__actions">
+          <div v-if="$slots['item-details']" class="k-revision-list__details">
+            <slot name="item-details" :item="item" />
+          </div>
+          <div v-if="(!item.current && (item.canPreview !== false || item.canRestore !== false)) || $slots['item-actions']" class="k-revision-list__actions">
             <button
-              v-if="item.canPreview !== false"
+              v-if="!item.current && item.canPreview !== false"
               type="button"
-              class="k-btn k-btn--ghost"
+              class="k-btn k-btn--ghost k-btn--sm"
               @click="emit('preview', item.id)"
             >
               <Eye :size="13" aria-hidden="true" />
               <span>Preview</span>
             </button>
             <button
-              v-if="item.canRestore !== false"
+              v-if="!item.current && item.canRestore !== false"
               type="button"
-              class="k-btn k-btn--ghost"
+              class="k-btn k-btn--ghost k-btn--sm"
               @click="emit('restore', item.id)"
             >
               <RotateCcw :size="13" aria-hidden="true" />
               <span>Restore</span>
             </button>
+            <slot name="item-actions" :item="item" />
           </div>
         </li>
       </ul>
@@ -93,7 +102,7 @@ ensureRailgridUIStyles()
     <button
       v-if="hasMore"
       type="button"
-      class="k-btn k-btn--ghost"
+      class="k-btn k-btn--ghost k-btn--sm"
       :disabled="loading"
       @click="emit('loadMore')"
     >

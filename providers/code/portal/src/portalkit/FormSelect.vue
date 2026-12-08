@@ -29,6 +29,7 @@ const props = withDefaults(defineProps<{
   labelledby?: string
   name?: string
   id?: string
+  size?: 'md' | 'sm'
 }>(), {
   placeholder: 'Select an option',
   disabled: false,
@@ -39,6 +40,7 @@ const props = withDefaults(defineProps<{
   labelledby: undefined,
   name: undefined,
   id: undefined,
+  size: 'md',
 })
 
 const emit = defineEmits<{
@@ -316,7 +318,7 @@ onBeforeUnmount(() => {
   <div
     ref="root"
     class="k-form-select"
-    :class="{ 'is-open': open, 'is-disabled': disabled, 'is-invalid': invalid }"
+    :class="{ 'is-open': open, 'is-disabled': disabled, 'is-invalid': invalid, 'k-form-select--sm': size === 'sm' }"
     data-form-select
   >
     <button
@@ -339,7 +341,7 @@ onBeforeUnmount(() => {
       @keydown="onKeydown"
     >
       <span :id="valueID" class="k-form-select__value" :class="{ 'is-placeholder': !modelValue }">{{ selectedLabel }}</span>
-      <ChevronDown class="k-form-select__chevron" :size="15" :stroke-width="1.75" aria-hidden="true" />
+      <ChevronDown class="k-form-select__chevron" :size="size === 'sm' ? 13 : 15" :stroke-width="1.75" aria-hidden="true" />
     </button>
     <p v-if="invalid && errorMessage" :id="errorID" class="k-form-select__error">
       <span>{{ errorMessage }}</span>

@@ -86,7 +86,7 @@ function onBackdropClick(event: MouseEvent): void {
           >
             <ArrowLeft :size="16" :stroke-width="2" aria-hidden="true" />
           </button>
-          <h2 :id="titleId" class="k-modal-title">{{ activeView === 'subview' ? subviewTitle : title }}</h2>
+          <h2 :id="titleId" class="k-modal__title">{{ activeView === 'subview' ? subviewTitle : title }}</h2>
         </div>
         <button
           ref="closeBtnRef"

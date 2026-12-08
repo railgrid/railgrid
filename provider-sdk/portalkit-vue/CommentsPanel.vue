@@ -13,6 +13,7 @@ export type CommentsFilter = 'open' | 'resolved' | 'all'
 withDefaults(defineProps<{
   filter?: CommentsFilter
   search?: string
+  showFilter?: boolean
   showSearch?: boolean
   openCount?: number
   resolvedCount?: number
@@ -23,6 +24,7 @@ withDefaults(defineProps<{
 }>(), {
   filter: 'open',
   search: '',
+  showFilter: true,
   showSearch: false,
   openCount: 0,
   resolvedCount: 0,
@@ -49,8 +51,9 @@ const filterOptions = [
 
 <template>
   <div class="k-comments-panel">
-    <div class="k-comments-panel__controls">
+    <div v-if="showFilter || canCreate" class="k-comments-panel__controls">
       <SegmentedControl
+        v-if="showFilter"
         :model-value="filter"
         :options="filterOptions"
         ariaLabel="Comment filter"
@@ -59,10 +62,10 @@ const filterOptions = [
       <button
         v-if="canCreate"
         type="button"
-        class="k-btn k-btn--ghost"
+        class="k-btn k-btn--ghost k-btn--sm"
         @click="emit('create')"
       >
-        <Plus :size="14" aria-hidden="true" />
+        <Plus :size="14" :stroke-width="1.75" aria-hidden="true" />
         <span>{{ createLabel }}</span>
       </button>
     </div>
@@ -77,20 +80,28 @@ const filterOptions = [
       @input="emit('update:search', ($event.target as HTMLInputElement).value)"
     />
 
+    <slot name="composer" />
+    <slot name="before-list" />
+
     <div v-if="hasThreads" class="k-comments-panel__list">
       <slot />
     </div>
-    <div v-else class="k-comments-panel__empty">
+    <div v-else-if="!$slots.composer" class="k-comments-panel__empty">
       <span>{{ emptyMessage }}</span>
       <button
         v-if="canCreate"
         type="button"
-        class="k-btn k-btn--primary"
+        class="k-btn k-btn--primary k-btn--sm"
         @click="emit('create')"
       >
-        <Plus :size="14" aria-hidden="true" />
+        <Plus :size="14" :stroke-width="1.75" aria-hidden="true" />
         <span>{{ createLabel }}</span>
       </button>
     </div>
+    <p v-else class="k-comments-panel__empty">
+      <span>{{ emptyMessage }}</span>
+    </p>
+
+    <slot name="after-list" />
   </div>
 </template>
