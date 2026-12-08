@@ -42,16 +42,23 @@ Vue portals because the SFC kit owns those contracts there.
 | Source file | Contract |
 |---|---|
 | `ActionMenu.vue` | [ActionMenu](action-menu.md) |
+| `ColorSwatchPicker.vue` | [editing toolbar](editing-toolbar.md) |
+| `CommentThread.vue` | [anchored comments](../patterns/anchored-comments.md) |
+| `CommentsPanel.vue` | [anchored comments](../patterns/anchored-comments.md) |
 | `confirm.ts` | [modal and confirmation support](confirm-dialog.md) |
 | `ConditionsPanel.vue` | [conditions panel](conditions-panel.md) |
 | `ConfirmDialog.vue` | [modal and confirmation support](confirm-dialog.md) |
 | `CreateGuidance.vue` | [creation guidance](create-guidance.md) |
+| `EditorDock.vue` | [authoring workbench](../patterns/authoring-workbench.md) |
+| `EditorHeader.vue` | [authoring workbench](../patterns/authoring-workbench.md) |
+| `EditorToolbar.vue` | [editing toolbar](editing-toolbar.md) |
 | `FirstRunGuide.vue` | [first-run guide](first-run-guide.md) |
 | `FormSelect.vue` | [form select](form-select.md) |
 | `LayoutSelector.vue` | [layout selector](layout-selector.md) |
 | `layoutPreference.ts` | [layout selector](layout-selector.md) |
 | `useAnchoredPopover.ts` | [dropdown and context menu](menu.md) |
 | `useClipboardFeedback.ts` | [copy control](copy-control.md) |
+| `PresenceStack.vue` | [live collaboration status](../patterns/live-collaboration-status.md) |
 | `ResourceBackLink.vue` | [resource back link](resource-back-link.md) |
 | `ResourceBoard.vue` | [resource board](resource-board.md) |
 | `ResourcePage.vue` | [resource page](resource-page.md) |
@@ -69,8 +76,13 @@ Vue portals because the SFC kit owns those contracts there.
 | `ResourceTableEditButton.vue` | [resource table actions](resource-table-actions.md) |
 | `ResourceTableExpandButton.vue` | [resource table actions](resource-table-actions.md) |
 | `InlineNotification.vue` | [inline notification](inline-notification.md) |
+| `RevisionList.vue` | [revision history](../patterns/revision-history.md) |
+| `SaveStatus.vue` | [live collaboration status](../patterns/live-collaboration-status.md) |
+| `SegmentedControl.vue` | [editing toolbar](editing-toolbar.md) |
+| `ShareDialog.vue` | [authoring workbench](../patterns/authoring-workbench.md) |
 | `StatusBadge.vue` | [status badge](status-badge.md) |
 | `Tabs.vue` | [provider route tabs](tabs.md) |
+| `ToggleButton.vue` | [editing toolbar](editing-toolbar.md) |
 | `ToastHost.vue` | [toast notifications](toast.md) |
 | `toast.ts` | [toast transport](toast.md) |
 | `useDelayedLoading.ts` | [PortalKit support contracts](portalkit-support.md) |
@@ -150,6 +162,7 @@ are canonical in `provider-sdk/agentkit`.
 | `threadPins.ts` | [AI presentation](ai-conversation.md) |
 | `threadReadState.ts` | [AI presentation](ai-conversation.md) |
 | `AIExecutionDetails.vue` | [AI execution details](ai-execution-details.md) |
+| `ProposalReview.vue` | [selection hand-off and proposal review](../ai/selection-handoff-and-proposals.md) |
 | `AIActivityFeed.vue` | [AI presentation](ai-conversation.md) |
 | `AITranscriptActivity.vue` | [AI activity row](ai-action-row.md) |
 | `AIConversationTurn.vue` | [AI presentation](ai-conversation.md) |

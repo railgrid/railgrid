@@ -542,6 +542,12 @@ function pushContext() {
       subPath: props.subPath,
       publishAgentContext: createAgentContextPublisher(isCurrentPageContext,
         context => pageResource.publishAgentContext(resourceSource, resourceScope, context)),
+      requestAgentComposer: (selection, options) => {
+        if (!isCurrentPageContext()) {
+          return { accepted: false, reason: 'Provider context is no longer active.' }
+        }
+        return agentOverlay.submitComposerRequest(providerName, resourceScope, selection, options)
+      },
       publishPageResource: createPageResourcePublisher(providerName, isCurrentPageContext,
         resource => pageResource.publish(resourceSource, resourceScope, resource)),
       ...(providerName === 'agents' ? { agentOverlay: {

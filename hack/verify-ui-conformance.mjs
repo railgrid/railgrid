@@ -30,6 +30,8 @@ export const RULES = Object.freeze({
   COMMON_WIDGET_SELECTOR: 'common-widget-selector',
   CSS_BLOCK_BALANCE: 'css-block-balance',
   SHARED_TABS: 'shared-tabs',
+  NON_SHARED_SPIN: 'non-shared-spin',
+  PROVIDER_ALERT_BANNER: 'provider-alert-banner',
   EXCEPTION_REGISTRY: 'exception-registry',
 })
 
@@ -726,6 +728,31 @@ function scanSharedTabs(diagnostics, source, masked, starts) {
   }
 }
 
+function scanNonSharedSpin(diagnostics, source, masked, starts) {
+  if (!isProviderSource(source) || path.extname(source.path) !== '.vue') return
+  const templateStart = masked.search(/<template\b[^>]*>/i)
+  if (templateStart < 0) return
+  const openEnd = masked.indexOf('>', templateStart) + 1
+  const templateEnd = masked.lastIndexOf('</template')
+  if (templateEnd <= openEnd) return
+  const body = masked.slice(openEnd, templateEnd)
+  for (const attr of body.matchAll(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) {
+    const value = attr[1] ?? attr[2] ?? ''
+    const tokens = value.split(/\s+/).filter(Boolean)
+    if (tokens.includes('spin') && !tokens.includes('k-spin')) {
+      addMatch(diagnostics, source, starts, RULES.NON_SHARED_SPIN, openEnd + attr.index, attr[0], 'use shared .k-spin loader class instead of standalone class="spin"')
+    }
+  }
+}
+
+function hasAlertBannerBoxStyling(block) {
+  const declarations = block.replace(/[^{}]*\{[^{}]*\}/g, ' ')
+  const properties = [...declarations.matchAll(/(?:^|[;\n])\s*([A-Za-z-]+)\s*:/g)].map((match) => match[1].toLowerCase())
+  if (properties.length < 2) return false
+  const visual = new Set(['background', 'background-color', 'border', 'border-color', 'border-left', 'padding', 'color'])
+  return properties.some((property) => visual.has(property))
+}
+
 function scanCssSelectors(diagnostics, source, masked, starts) {
   const regions = cssRegions(source, masked)
   for (const region of regions) {
@@ -747,6 +774,9 @@ function scanCssSelectors(diagnostics, source, masked, starts) {
       const block = closeBrace > openBrace ? region.text.slice(openBrace + 1, closeBrace) : ''
       for (const match of selectorWithoutAtRule.matchAll(/\.([A-Za-z][A-Za-z0-9_-]*)/g)) {
         const className = match[1]
+        if (isProviderSource(source) && /^[A-Za-z][A-Za-z0-9_]*-(?:alert|banner)(?:--[A-Za-z0-9_-]+)?$/.test(className) && hasAlertBannerBoxStyling(block)) {
+          addMatch(diagnostics, source, starts, RULES.PROVIDER_ALERT_BANNER, selectorStart + match.index, `.${className}`, `hand-built alert/banner selector .${className} must use PortalKit InlineNotification`)
+        }
         if (!COMMON_WIDGET_NAMES.has(className) || !hasCanonicalWidgetStyling(block, className)) continue
         addMatch(diagnostics, source, starts, RULES.COMMON_WIDGET_SELECTOR, selectorStart + match.index, `.${className}`, `provider-local common widget selector .${className} must use the canonical k-* vocabulary`)
       }
@@ -1025,6 +1055,7 @@ function scanFile(source) {
   scanRadii(diagnostics, source, masked, starts)
   scanCssBlockBalance(diagnostics, source, starts)
   scanSharedTabs(diagnostics, source, masked, starts)
+  scanNonSharedSpin(diagnostics, source, masked, starts)
   scanCssSelectors(diagnostics, source, masked, starts)
   return diagnostics
 }

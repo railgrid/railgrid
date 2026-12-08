@@ -96,6 +96,9 @@ watch(() => props.actionBusy, busy => { if (!busy) actionRequested.value = false
     >
       {{ actionButtonLabel }}
     </button>
+    <div v-if="$slots.actions" class="k-inline-notification__actions">
+      <slot name="actions" />
+    </div>
     <button
       v-if="dismissible"
       type="button"

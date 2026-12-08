@@ -30,7 +30,30 @@ export interface ProviderAgentContext {
   data?: { [key: string]: ProviderAgentJSONValue }
 }
 
+export interface AgentComposerSelection {
+  resource: ProviderAgentResource
+  revision?: string
+  text?: string
+  label?: string
+  range?: string
+  pageInstructions?: string
+  metadata?: { [key: string]: ProviderAgentJSONValue }
+}
+
+export interface AgentComposerOptions {
+  prompt?: string
+}
+
+export interface AgentComposerResult {
+  accepted: boolean
+  reason?: string
+}
+
 export type PublishAgentContext = (value: ProviderAgentContext | null) => void
+export type RequestAgentComposer = (
+  selection: AgentComposerSelection,
+  options?: AgentComposerOptions,
+) => AgentComposerResult | Promise<AgentComposerResult>
 
 const MAX_UTF8_BYTES = 8192
 const MAX_DEPTH = 8
@@ -212,6 +235,106 @@ export function normalizeProviderAgentContext(value: unknown): ProviderAgentCont
     return Object.freeze(result)
   } catch {
     // Proxies and hostile property traps are malformed input, not host errors.
+    return null
+  }
+}
+
+function boundedSelectionString(
+  properties: ObjectProperties,
+  key: string,
+  maxBytes: number,
+  allowNewlines: boolean,
+): string | undefined | typeof INVALID {
+  if (!properties.has(key)) return undefined
+  const value = properties.get(key)
+  if (typeof value !== 'string' || value.length > maxBytes) return INVALID
+  const controlRe = allowNewlines
+    ? /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u
+    : /[\u0000-\u001f\u007f-\u009f]/u
+  if (controlRe.test(value) || utf8.encode(value).byteLength > maxBytes) return INVALID
+  const trimmed = value.trim()
+  return trimmed || undefined
+}
+
+/**
+ * Validate and freeze a bounded provider selection payload handed off to the
+ * host Workspace Agent composer. Never transfers execution or write authority.
+ */
+export function sanitizeAgentComposerSelection(value: unknown): AgentComposerSelection | null {
+  try {
+    const properties = ownDataProperties(value, 7)
+    if (!properties) return null
+    const allowed = new Set(['resource', 'revision', 'text', 'label', 'range', 'pageInstructions', 'metadata'])
+    if ([...properties.keys()].some(key => !allowed.has(key))) return null
+
+    const resource = validResource(properties.get('resource'))
+    if (!resource) return null
+
+    const result: AgentComposerSelection = { resource }
+    const fields: Array<[keyof Omit<AgentComposerSelection, 'resource' | 'metadata'>, number, boolean]> = [
+      ['revision', 128, false],
+      ['label', 160, false],
+      ['range', 128, false],
+      ['text', 4096, true],
+      ['pageInstructions', 2048, true],
+    ]
+    for (const [key, limit, allowNewlines] of fields) {
+      const sanitized = boundedSelectionString(properties, key, limit, allowNewlines)
+      if (sanitized === INVALID) return null
+      if (sanitized !== undefined) result[key] = sanitized
+    }
+
+    if (properties.has('metadata')) {
+      let nodes = 0
+      const active = new WeakSet<object>()
+      const copyMeta = (input: unknown, depth: number): ProviderAgentJSONValue | typeof INVALID => {
+        nodes++
+        if (nodes > MAX_NODES || depth > MAX_DEPTH) return INVALID
+        if (input === null || typeof input === 'boolean') return input
+        if (typeof input === 'string') {
+          if (input.length > MAX_STRING_BYTES) return INVALID
+          return utf8.encode(input).byteLength <= MAX_STRING_BYTES ? input : INVALID
+        }
+        if (typeof input === 'number') return Number.isFinite(input) ? input : INVALID
+        if (typeof input !== 'object' || active.has(input)) return INVALID
+        active.add(input)
+        try {
+          if (Array.isArray(input)) {
+            if (Object.getPrototypeOf(input) !== Array.prototype || input.length > MAX_ARRAY_ITEMS) return INVALID
+            const out: ProviderAgentJSONValue[] = []
+            for (let i = 0; i < input.length; i++) {
+              const d = Object.getOwnPropertyDescriptor(input, String(i))
+              if (!d || !d.enumerable || !('value' in d)) return INVALID
+              const child = copyMeta(d.value, depth + 1)
+              if (child === INVALID) return INVALID
+              out.push(child)
+            }
+            return out
+          }
+          const entries = ownDataProperties(input, MAX_OBJECT_KEYS)
+          if (!entries) return INVALID
+          const out: { [k: string]: ProviderAgentJSONValue } = {}
+          for (const [k, v] of entries) {
+            const child = copyMeta(v, depth + 1)
+            if (child === INVALID) return INVALID
+            Object.defineProperty(out, k, { value: child, enumerable: true, writable: true, configurable: true })
+          }
+          return out
+        } finally {
+          active.delete(input)
+        }
+      }
+      const copied = copyMeta(properties.get('metadata'), 0)
+      if (copied === INVALID || !copied || Array.isArray(copied) || typeof copied !== 'object') return null
+      result.metadata = copied as { [key: string]: ProviderAgentJSONValue }
+    }
+
+    const serialized = JSON.stringify(result)
+    if (utf8.encode(serialized).byteLength > MAX_UTF8_BYTES) return null
+    Object.freeze(result.resource)
+    if (result.metadata) freezeJSON(result.metadata)
+    return Object.freeze(result)
+  } catch {
     return null
   }
 }

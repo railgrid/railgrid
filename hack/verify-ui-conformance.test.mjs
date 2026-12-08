@@ -1083,3 +1083,16 @@ test('shared Tabs guard also covers host consumers through configured applicatio
   assert.equal(errors.length, 1)
   assert.equal(errors[0].path, 'portal/src/pages/Catalog.vue')
 })
+
+test('catches non-shared class="spin" loaders and provider-prefixed alert/banner recipes', () => {
+  const fixture = fixtureRepo({
+    'providers/fixture/portal/src/View.vue': '<template><i class="spin" /><i class="k-spin" /></template>',
+    'providers/fixture/portal/src/style.css': '.sheets-banner--warning { padding: 8px; background: var(--color-warning-subtle); }\n.documents-alert { border: 1px solid var(--color-danger); color: var(--color-danger); }\n.sheets-banner__row { display: flex; }\n',
+  })
+  const diagnostics = fixture.run().diagnostics
+  const spinErrors = diagnostics.filter(d => d.rule === RULES.NON_SHARED_SPIN)
+  const bannerErrors = diagnostics.filter(d => d.rule === RULES.PROVIDER_ALERT_BANNER)
+  assert.equal(spinErrors.length, 1)
+  assert.match(spinErrors[0].match, /class="spin"/)
+  assert.deepEqual(bannerErrors.map(d => d.match), ['.sheets-banner--warning', '.documents-alert'])
+})

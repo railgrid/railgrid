@@ -2285,6 +2285,19 @@ function sendFromDashboard(event: Event): void {
   void send()
 }
 
+function prefillFromOverlay(event: Event): void {
+  if (!props.overlay) return
+  const prompt = (event as CustomEvent<{ prompt?: unknown }>).detail?.prompt
+  overlayChatsVisible.value = false
+  if (typeof prompt === 'string' && prompt.trim() && prompt.length <= 4000 && !draft.value.trim()) {
+    const clean = prompt.trim()
+    draft.value = clean
+    contentParts.value = [{ type: 'text', text: clean }]
+  }
+  event.preventDefault()
+  void nextTick(() => composer.value?.focus())
+}
+
 async function send(): Promise<void> {
   if (!sessionInputReady.value) return
   const draftText = draft.value.trim()
@@ -3407,6 +3420,7 @@ watch(() => [props.focusNewComposer, sessionInputReady.value, hasModel.value, co
 onMounted(() => {
   mounted = true
   chatHost?.value?.addEventListener('railgrid-overlay-dashboard-send', sendFromDashboard)
+  chatHost?.value?.addEventListener('railgrid-overlay-prefill-composer', prefillFromOverlay)
   chatHost?.value?.addEventListener('railgrid-chat-handoff', offerDraft)
   chatHost?.value?.addEventListener('railgrid-chat-setup', stashSetupDraft)
   chatHost?.value?.addEventListener('railgrid-overlay-focus-composer', focusComposer)
@@ -3423,6 +3437,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   clearArtifactState()
   chatHost?.value?.removeEventListener('railgrid-overlay-dashboard-send', sendFromDashboard)
+  chatHost?.value?.removeEventListener('railgrid-overlay-prefill-composer', prefillFromOverlay)
   chatHost?.value?.removeEventListener('railgrid-chat-handoff', offerDraft)
   chatHost?.value?.removeEventListener('railgrid-chat-setup', stashSetupDraft)
   chatHost?.value?.removeEventListener('railgrid-overlay-focus-composer', focusComposer)

@@ -185,14 +185,20 @@ const bottom = computed(() => `${toastBottomOffsetPx({
 function boundedLabel(value: string, limit: number): string {
   return value.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').trim().slice(0, limit)
 }
-const pageContext = computed(() => JSON.stringify({
-  resource: resourceHint.value,
-  ...(providerContextHint.value ? { providerContext: providerContextHint.value } : {}),
-  workspace: boundedLabel(tenant.activeWorkspace?.displayName || tenant.workspaceUUID || '', 128),
-  provider: typeof route.params.name === 'string' ? boundedLabel(route.params.name, 63) : null,
-  path: route.path.slice(0, 1024),
-  view: route.hash.startsWith('#/') ? route.hash.split('?')[0]!.slice(0, 512) : null,
-}))
+const pageContext = computed(() => {
+  const composerSelection = overlay.activeComposerSelection?.scope === contextScope.value
+    ? overlay.activeComposerSelection.selection
+    : undefined
+  return JSON.stringify({
+    resource: resourceHint.value,
+    ...(providerContextHint.value ? { providerContext: providerContextHint.value } : {}),
+    ...(composerSelection ? { selection: composerSelection } : {}),
+    workspace: boundedLabel(tenant.activeWorkspace?.displayName || tenant.workspaceUUID || '', 128),
+    provider: typeof route.params.name === 'string' ? boundedLabel(route.params.name, 63) : null,
+    path: route.path.slice(0, 1024),
+    view: route.hash.startsWith('#/') ? route.hash.split('?')[0]!.slice(0, 512) : null,
+  })
+})
 const previewPayload = computed(() => pageContextForOverlay(overlay.followContext, pageContext.value))
 const contextLabel = computed(() => {
   const hash = route.hash.startsWith('#/') ? route.hash.slice(2).split('?')[0] : ''
@@ -379,6 +385,46 @@ function openFromDashboard(prompt: string, origin: HTMLElement | null): boolean 
   void nextTick(() => panel.value?.focus())
   return true
 }
+
+function applyComposerPrefill(request: {
+  id: number
+  provider: string
+  scope: string
+  selection: unknown
+  prompt?: string
+}) {
+  if (!visible.value) {
+    return { accepted: false, reason: 'Assistant overlay is not available on this screen.' }
+  }
+  engage()
+  overlay.setMinimized(false)
+  pushOverlayState()
+  if (element) {
+    const prefillEvent = new CustomEvent('railgrid-overlay-prefill-composer', {
+      cancelable: true,
+      detail: { prompt: request.prompt ?? '', selection: request.selection },
+    })
+    element.dispatchEvent(prefillEvent)
+    overlay.consumeComposerRequest?.(request.id)
+    void nextTick(() => panel.value?.focus())
+    return { accepted: true }
+  }
+  overlay.pendingComposerRequest = request as typeof overlay.pendingComposerRequest
+  return { accepted: true }
+}
+
+watch(contextScope, (nextScope, prevScope) => {
+  if (prevScope && nextScope !== prevScope) overlay.clearComposerSelection?.(prevScope)
+})
+
+watchEffect(() => {
+  overlay.composerPrefillHandler = visible.value ? applyComposerPrefill : null
+})
+
+watch([() => element, () => overlay.pendingComposerRequest, visible], ([el, pending, isVisible]) => {
+  if (!el || !pending || !isVisible) return
+  applyComposerPrefill(pending)
+}, { flush: 'post' })
 
 watchEffect(() => {
   overlay.dashboardExpanded = dashboard.value && panelVisible.value

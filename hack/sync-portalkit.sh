@@ -31,7 +31,7 @@ VUE_PORTALS=(
   "providers/infrastructure/portal"
   "providers/kuery/portal"
 )
-VUE_FILES=(ActionMenu.vue confirm.ts ConditionsPanel.vue ConfirmDialog.vue CopyValue.vue CreateGuidance.vue FirstRunGuide.vue FormSelect.vue InlineNotification.vue LayoutSelector.vue LoadingSkeleton.vue layoutPreference.ts ResourceBackLink.vue ResourceBoard.vue ResourcePage.vue ResourceSectionCard.vue ResourceStatCards.vue ResourceTable.vue ResourceTableFilter.vue table.ts ResourceTableActionTooltip.vue ResourceTableActionButton.vue ResourceTableDeleteButton.vue ResourceDeleteFailure.vue ResourceTableEditButton.vue ResourceTableExpandButton.vue ResourceTimestamp.vue timestamp.ts timestampClock.ts StatusBadge.vue Tabs.vue useUserLabels.ts useAnchoredPopover.ts useDelayedLoading.ts useClipboardFeedback.ts)
+VUE_FILES=(ActionMenu.vue confirm.ts ConditionsPanel.vue ConfirmDialog.vue CopyValue.vue CreateGuidance.vue FirstRunGuide.vue FormSelect.vue InlineNotification.vue LayoutSelector.vue LoadingSkeleton.vue layoutPreference.ts ResourceBackLink.vue ResourceBoard.vue ResourcePage.vue ResourceSectionCard.vue ResourceStatCards.vue ResourceTable.vue ResourceTableFilter.vue table.ts ResourceTableActionTooltip.vue ResourceTableActionButton.vue ResourceTableDeleteButton.vue ResourceDeleteFailure.vue ResourceTableEditButton.vue ResourceTableExpandButton.vue ResourceTimestamp.vue timestamp.ts timestampClock.ts StatusBadge.vue Tabs.vue useUserLabels.ts useAnchoredPopover.ts useDelayedLoading.ts useClipboardFeedback.ts ColorSwatchPicker.vue CommentThread.vue CommentsPanel.vue EditorDock.vue EditorHeader.vue EditorToolbar.vue PresenceStack.vue RevisionList.vue SaveStatus.vue SegmentedControl.vue ShareDialog.vue ToggleButton.vue)
 VUE_TOAST_FILES=(ToastHost.vue toast.ts)
 VUE_TOAST_PORTALS=(
   "portal"
@@ -67,7 +67,7 @@ AGENTKIT_VUE_FILES=(
   ModelIDSelector.vue AIOverflowTitle.vue threadPins.ts threadReadState.ts ai.ts modelIDSelection.ts
   AIActivityFeed.vue AITranscriptActivity.vue AIExecutionDetails.vue AIConversationTurn.vue AIConversationStatus.vue AITurnProgress.vue AIPlanDisclosure.vue AIPlanSteps.vue
   useDisclosureScroll.ts conversation.ts AITimestamp.vue clock.ts timestamp.ts turn-work-duration.ts
-  AIConversationComposer.vue AICommandPalette.vue AgentKitAttachmentPreview.vue AgentKitAttachmentTextPreview.vue
+  AIConversationComposer.vue AICommandPalette.vue AgentKitAttachmentPreview.vue AgentKitAttachmentTextPreview.vue ProposalReview.vue
   composer.ts composerAttachments.ts composerSkillsSearch.ts attachmentDrag.ts attachmentDeletion.ts
   useDismissibleAddMenu.ts useAssistantFilePickerFocus.ts AISkillCatalogList.vue AIAttachmentReceipts.vue
 )
@@ -122,7 +122,7 @@ sync_agentkit_vue_file() {
   local dst="$2"
   local name="$3"
   case "$name" in
-    ModelConnectionCard.vue|ModelConnectionForm.vue|ModelCollection.vue|AIModelReasoningPicker.vue|AICommandPalette.vue|AIResourceReferences.vue|AIConversationComposer.vue|AITimestamp.vue|timestamp.ts)
+    ModelConnectionCard.vue|ModelConnectionForm.vue|ModelCollection.vue|AIModelReasoningPicker.vue|AICommandPalette.vue|AIResourceReferences.vue|AIConversationComposer.vue|AITimestamp.vue|ProposalReview.vue|timestamp.ts)
       # Canonical AgentKit resolves core components from the sibling Vue kit.
       # The self-contained portal copy resolves those dependencies from its
       # vendored portalkit directory.
@@ -231,7 +231,7 @@ verify_agentkit_vue_file() {
   local expected
   expected="$(mktemp)"
   case "$name" in
-    ModelConnectionCard.vue|ModelConnectionForm.vue|ModelCollection.vue|AIModelReasoningPicker.vue|AICommandPalette.vue|AIResourceReferences.vue|AIConversationComposer.vue|AITimestamp.vue|timestamp.ts)
+    ModelConnectionCard.vue|ModelConnectionForm.vue|ModelCollection.vue|AIModelReasoningPicker.vue|AICommandPalette.vue|AIResourceReferences.vue|AIConversationComposer.vue|AITimestamp.vue|ProposalReview.vue|timestamp.ts)
       sed 's#\.\./portalkit-vue/#../portalkit/#g' "$src/$name" > "$expected"
       ;;
     *)
