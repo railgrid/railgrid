@@ -14,7 +14,7 @@
 # write each printed file as it is, delete each deleted one.
 generated: $(CONTROLLER_GEN) ## Print what `make generate` would change, writing nothing
 	@set -e; tmp="$$(mktemp -d)"; trap 'rm -r -f -- "$$tmp"' EXIT; \
-	tar --exclude=./$(BINDIR) --exclude=./.git -cf - . | tar -C "$$tmp" -xf -; \
+	tar --exclude=./$(BINDIR) --exclude=./.git --exclude=./portal/node_modules --exclude=./portal/dist -cf - . | tar -C "$$tmp" -xf -; \
 	$(MAKE) -s -C "$$tmp" generate CONTROLLER_GEN="$(abspath $(CONTROLLER_GEN))" >/dev/null; \
 	for f in $$(cd "$$tmp" && find apis crds -type f \( -name 'zz_generated*.go' -o -name '*.yaml' \) | sort); do \
 		cmp -s "$$tmp/$$f" "$$f" || { echo "=== FILE $$f"; cat "$$tmp/$$f"; }; \

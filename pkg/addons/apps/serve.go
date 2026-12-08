@@ -37,10 +37,12 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/apps/store"
 	storememory "github.com/railgrid/railgrid/pkg/addons/apps/store/memory"
 	storepostgres "github.com/railgrid/railgrid/pkg/addons/apps/store/postgres"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/addonrequests"
 	appsvw "github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/addonflow"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/development"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/projects"
+	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/release"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/thumbnail"
 	appsverbs "github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
@@ -119,7 +121,8 @@ func runServe(ctx context.Context) error {
 	// Turning a project into an add-on of the organization, as the person
 	// it is for: its development add-on when it is created, and the
 	// assistant's add-on tools.
-	addonFlow := addonflow.New(addonflow.CallersFor(config))
+	callers := addonrequests.CallersFor(config)
+	addonFlow := addonflow.New(callers)
 	projectAssistant, err := appsassistant.New(appsassistant.Options{
 		Store:       turns,
 		Attachments: uploads,
@@ -189,8 +192,11 @@ func runServe(ctx context.Context) error {
 				Reviewer: virtualworkspace.NewReviewer(virtualworkspace.ReviewsFromClusters(clusters)),
 				Ready:    ready.Check,
 				// Verbs act as the add-on in the workspace they address.
-				Workspaces:  appsverbs.FromClusters(clusters, appsscheme.NewScheme()),
-				Projects:    projects.Options{Files: files, DevelopmentAddon: addonFlow.DevelopmentAddon},
+				Workspaces: appsverbs.FromClusters(clusters, appsscheme.NewScheme()),
+				Projects:   projects.Options{Files: files, DevelopmentAddon: addonFlow.DevelopmentAddon},
+				// A promotion of an add-on project asks for its production
+				// add-on as the person promoting.
+				Release:     release.Options{Callers: callers},
 				Development: devOpts,
 				Store:       appsStore,
 				Thumbnails:  thumbnails,

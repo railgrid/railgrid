@@ -11,6 +11,15 @@ spec:
   # Internal by default, reachable through the proxy verb.
   # Setting expose.enabled publishes it behind oauth2-proxy — never ungated.
   exposure: optional
+  # SearXNG; its search pages are published only when the Instance asks
+  # (expose.enabled).
+  provides:
+    persistence:
+      - name: None
+    compute:
+      - name: PackagedService
+    userInterface:
+      - name: Website
   backend: kro
   sampleValues:
     name: search

@@ -4,12 +4,20 @@ metadata:
   name: redis-cache
 spec:
   displayName: "Redis cache"
-  description: "A Redis instance for caching workloads — StatefulSet + Service; the size knob picks the memory bucket. Ephemeral: data does not survive a restart. Workloads (simple-webapp, worker, cron-job) consume it via connections.cache, which injects REDIS_URL."
+  description: "A Redis key-value cache for workloads — StatefulSet + Service; the size knob picks the memory bucket. Ephemeral: data does not survive a restart. Workloads (simple-webapp, worker, cron-job) consume it via connections.cache, which injects REDIS_URL."
   category: Databases
   version: 0.2.0
   # exposure: what the platform tells callers about reaching an instance.
   # Consumed pod-to-pod on the runtime cluster. No HTTP surface.
   exposure: internal
+  # Redis itself, ephemeral, for other Instances to connect to.
+  provides:
+    persistence:
+      - name: Cache
+    compute:
+      - name: PackagedService
+    userInterface:
+      - name: None
   backend: kro
   sampleValues:
     name: cache

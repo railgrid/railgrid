@@ -18,8 +18,6 @@ package main
 
 import (
 	"testing"
-
-	"github.com/railgrid/railgrid/pkg/addons/sdk/install"
 )
 
 // The add-on installs: what `run` generates from it before it serves is
@@ -28,19 +26,7 @@ import (
 // one of the CRDs in crds/ (doc.go's +groupName), and every verb must be on a
 // cluster-scoped kind of that group, by the plural the CRD declares.
 func TestTheAddonInstalls(t *testing.T) {
-	a := definition()
-	exportName := a.ExportName
-	if exportName == "" {
-		exportName = a.Group
-	}
-	var verbs []install.Verb
-	for _, verb := range a.Verbs {
-		verbs = append(verbs, install.Verb{Resource: verb.Resource, Name: verb.Name})
-	}
-	if _, err := install.Generate(install.GenerateOptions{
-		ExportName: exportName, Group: a.Group, Version: a.Version,
-		CRDs: a.CRDs, Verbs: verbs, MCP: len(a.Tools) > 0, Endpoint: a.Name, Claims: a.Claims,
-	}); err != nil {
+	if _, err := definition().Generate(); err != nil {
 		t.Fatalf("the add-on would not install: %v", err)
 	}
 }

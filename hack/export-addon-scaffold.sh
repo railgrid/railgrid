@@ -15,10 +15,19 @@
 # limitations under the License.
 
 # export-addon-scaffold.sh writes the add-on scaffold: a standalone Go project
-# a new add-on starts from, made of the quickstart add-on.
+# a new add-on starts from, made of the quickstart add-on or one of its
+# flavours.
 #
-#   hack/export-addon-scaffold.sh <out-dir> [--version <v>] [--module <path>] [--local <dir>]
+#   hack/export-addon-scaffold.sh <out-dir> [--flavour <f>] [--version <v>] [--module <path>] [--local <dir>]
 #
+#   --flavour  which add-on the scaffold is made of. Default: base.
+#                base      pkg/addons/quickstart: a kind, a reconciler, a verb,
+#                          MCP tools and pages
+#                database  pkg/addons/quickstart-database: that, with a
+#                          Postgres database (sdk/database)
+#                backend   pkg/addons/quickstart-backend: kinds, a reconciler
+#                          that works with a database, backend endpoints the
+#                          pages call, MCP tools and pages
 #   --version  the github.com/railgrid/railgrid version the scaffold requires:
 #              a tag (v0.4.0) or a commit. Default: this checkout's HEAD.
 #   --module   the scaffold's module path. Default: github.com/railgrid/scaffold-addon.
@@ -26,47 +35,62 @@
 #              For verification only (hack/verify-addon-scaffold.sh); an export
 #              made with it must never be published.
 #
-# The source of truth stays in this repository: pkg/addons/quickstart (built
-# and covered by e2e here) and the templates under hack/addon-scaffold/. The
+# The source of truth stays in this repository: pkg/addons/quickstart and its
+# flavours (built and covered by e2e here) and the templates under
+# hack/addon-scaffold/. The
 # scaffold repository is this script's output, pushed by
 # .github/workflows/publish-addon-scaffold.yaml on a release tag. Nobody edits
 # it by hand.
 #
 # What the export is:
-#   - every file of pkg/addons/quickstart as it is when this runs, with its
-#     import paths moved onto the scaffold's module. The API group
-#     (quickstart.railgrid.ai) is left as it is: renaming it is the first thing
-#     an add-on made from the scaffold does (AGENTS.md says how).
+#   - every file of the flavour's add-on as it is when this runs, with its
+#     import paths moved onto the scaffold's module. The API group is left as
+#     it is: renaming it is the first thing an add-on made from the scaffold
+#     does (AGENTS.md says how).
+#   - its portal/ (the micro-frontend), as hack/compose-addon-portal.sh
+#     writes it: a flavour's pages on the base's frame, with a copy of what
+#     they import of the console's own source (@portal/...) at the same paths
+#     under portal/src/. A standalone repository has no console to import
+#     from; the copy is vendored, and replaced by the next export, never
+#     edited. It comes without node_modules and without a build: portal/dist
+#     holds only .gitkeep, so `go build` works in a fresh clone and the binary
+#     serves no pages until `make portal` builds them.
 #   - a go.mod requiring railgrid at --version, carrying every replace
 #     directive of this repository's go.mod (the kcp forks): replace
 #     directives of a dependency do not apply to the module that requires it.
 #   - the templates in hack/addon-scaffold/, with {{PLACEHOLDERS}} filled in
-#     from this repository (Go version, controller-gen version, ...).
+#     from this repository (Go version, controller-gen version, ...). A
+#     flavour's templates are layered on the base's: hack/addon-scaffold/
+#     flavours/<layer>/ for each layer of the flavour (database: database;
+#     backend: database, then backend), where a file replaces the one of the
+#     same path and a file <path>.append is appended to it. A line
+#     {{PART:<name>}} is replaced by hack/addon-scaffold/parts/<name>.md: the
+#     text the flavours' AGENTS.md share.
 #
 # Needs: go (network access to the module proxy unless everything is in the
-# module cache), git, perl.
+# module cache), git, perl. Building the exported portal needs node and npm.
 
 set -o errexit
 set -o nounset
 set -o pipefail
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-SOURCE="${REPO_ROOT}/pkg/addons/quickstart"
-SOURCE_IMPORT="github.com/railgrid/railgrid/pkg/addons/quickstart"
 TEMPLATES="${REPO_ROOT}/hack/addon-scaffold"
 RAILGRID_MODULE="github.com/railgrid/railgrid"
 
 usage() {
-    echo "usage: $0 <out-dir> [--version <tag or commit>] [--module <module path>] [--local <railgrid checkout>]" >&2
+    echo "usage: $0 <out-dir> [--flavour <base|database|backend>] [--version <tag or commit>] [--module <module path>] [--local <railgrid checkout>]" >&2
     exit 2
 }
 
 OUT=""
+FLAVOUR="base"
 VERSION=""
 MODULE="github.com/railgrid/scaffold-addon"
 LOCAL=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --flavour) FLAVOUR="${2:?--flavour needs a value}"; shift 2 ;;
         --version) VERSION="${2:?--version needs a value}"; shift 2 ;;
         --module) MODULE="${2:?--module needs a value}"; shift 2 ;;
         --local) LOCAL="${2:?--local needs a value}"; shift 2 ;;
@@ -76,6 +100,15 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 [[ -n "${OUT}" ]] || usage
+# The add-on a flavour is made of, and the template layers on the base's.
+case "${FLAVOUR}" in
+    base) SOURCE_NAME="quickstart"; LAYERS=() ;;
+    database) SOURCE_NAME="quickstart-database"; LAYERS=(database) ;;
+    backend) SOURCE_NAME="quickstart-backend"; LAYERS=(database backend) ;;
+    *) echo "unknown flavour ${FLAVOUR}: base, database or backend" >&2; usage ;;
+esac
+SOURCE="${REPO_ROOT}/pkg/addons/${SOURCE_NAME}"
+SOURCE_IMPORT="github.com/railgrid/railgrid/pkg/addons/${SOURCE_NAME}"
 if [[ -n "${LOCAL}" ]]; then
     LOCAL=$(cd "${LOCAL}" && pwd)
 elif [[ -z "${VERSION}" ]]; then
@@ -99,11 +132,13 @@ SOURCE_COMMIT=$(git -C "${REPO_ROOT}" rev-parse HEAD)
 [[ -n "${CONTROLLER_GEN_VERSION}" ]] || { echo "no CONTROLLER_GEN_VER in ${REPO_ROOT}/Makefile" >&2; exit 1; }
 RAILGRID_VERSION_TEXT="${VERSION:-local checkout}"
 
-# 1. The add-on: whatever pkg/addons/quickstart holds now. Build output and
-#    a portal's dependencies are not source.
+# 1. The add-on: whatever its directory holds now, but its pages, which are
+#    composed below. Build output and a portal's dependencies are not source.
 tar -C "${SOURCE}" \
     --exclude='./node_modules' --exclude='*/node_modules' --exclude='./bin' \
+    --exclude='./portal' \
     -cf - . | tar -C "${OUT}" -xf -
+"${REPO_ROOT}/hack/compose-addon-portal.sh" "${FLAVOUR}" "${OUT}/portal"
 
 # Its imports of itself move onto the scaffold's module; its imports of the
 # SDK and of railgrid's APIs stay, served by the required railgrid module.
@@ -117,20 +152,44 @@ if grep -rn --include='*.go' "${SOURCE_IMPORT}" "${OUT}" >/dev/null; then
     exit 1
 fi
 
-# 2. The project's files, from the templates. Dotfiles are kept without their
-#    dot in hack/addon-scaffold/ (gitignore, dockerignore, github/) so that
-#    they do not act on this repository.
+# 2. The project's files, from the templates: the base's, then each layer of
+#    the flavour on top. Dotfiles are kept without their dot in
+#    hack/addon-scaffold/ (gitignore, dockerignore, github/) so that they do
+#    not act on this repository.
+STAGE=$(mktemp -d "${TMPDIR:-/tmp}/addon-templates.XXXXXX")
+trap 'rm -rf "${STAGE:?}"' EXIT
+tar -C "${TEMPLATES}" --exclude='./flavours' --exclude='./parts' -cf - . | tar -C "${STAGE}" -xf -
+for layer in ${LAYERS[@]+"${LAYERS[@]}"}; do
+    [[ -d "${TEMPLATES}/flavours/${layer}" ]] || { echo "no templates for the layer ${layer}" >&2; exit 1; }
+    while IFS= read -r -d '' template; do
+        rel="${template#"${TEMPLATES}/flavours/${layer}"/}"
+        mkdir -p "$(dirname "${STAGE}/${rel}")"
+        case "${rel}" in
+            *.append) cat "${template}" >>"${STAGE}/${rel%.append}" ;;
+            *) cp "${template}" "${STAGE}/${rel}" ;;
+        esac
+    done < <(find "${TEMPLATES}/flavours/${layer}" -type f -print0)
+done
 fill() {
-    sed -e "s|{{MODULE}}|${MODULE}|g" \
+    PARTS="${TEMPLATES}/parts" perl -pe '
+        if (/^\{\{PART:([a-z0-9-]+)\}\}$/) {
+            my $part = "$ENV{PARTS}/$1.md";
+            open(my $fh, "<", $part) or die "export: no part $1 ($part)\n";
+            local $/;
+            $_ = <$fh>;
+            close($fh);
+        }
+    ' "$1" | sed -e "s|{{MODULE}}|${MODULE}|g" \
         -e "s|{{GO_VERSION}}|${GO_VERSION}|g" \
         -e "s|{{GO_IMAGE_VERSION}}|${GO_IMAGE_VERSION}|g" \
         -e "s|{{CONTROLLER_GEN_VERSION}}|${CONTROLLER_GEN_VERSION}|g" \
         -e "s|{{RAILGRID_VERSION}}|${RAILGRID_VERSION_TEXT}|g" \
         -e "s|{{SOURCE_COMMIT}}|${SOURCE_COMMIT}|g" \
-        "$1" >"$2"
+        -e "s|{{FLAVOUR}}|${FLAVOUR}|g" \
+        >"$2"
 }
 while IFS= read -r -d '' template; do
-    rel="${template#"${TEMPLATES}"/}"
+    rel="${template#"${STAGE}"/}"
     case "${rel}" in
         gitignore) dest=".gitignore" ;;
         dockerignore) dest=".dockerignore" ;;
@@ -139,10 +198,10 @@ while IFS= read -r -d '' template; do
     esac
     mkdir -p "$(dirname "${OUT}/${dest}")"
     fill "${template}" "${OUT}/${dest}"
-done < <(find "${TEMPLATES}" -type f -print0)
-if grep -rn '{{[A-Z_]*}}' "${OUT}" --exclude='*.go' >/dev/null; then
+done < <(find "${STAGE}" -type f -print0)
+if grep -rnE '\{\{([A-Z_]*|PART:[^}]*)\}\}' "${OUT}" --exclude='*.go' >/dev/null; then
     echo "unfilled placeholders in the export:" >&2
-    grep -rn '{{[A-Z_]*}}' "${OUT}" --exclude='*.go' >&2
+    grep -rnE '\{\{([A-Z_]*|PART:[^}]*)\}\}' "${OUT}" --exclude='*.go' >&2
     exit 1
 fi
 cp "${REPO_ROOT}/LICENSE" "${OUT}/LICENSE"
@@ -194,4 +253,4 @@ cp "${REPO_ROOT}/LICENSE" "${OUT}/LICENSE"
     gofmt -w .
 )
 
-echo "Exported the add-on scaffold (${MODULE}, railgrid ${RAILGRID_VERSION_TEXT}) to ${OUT}"
+echo "Exported the add-on scaffold, flavour ${FLAVOUR} (${MODULE}, railgrid ${RAILGRID_VERSION_TEXT}) to ${OUT}"

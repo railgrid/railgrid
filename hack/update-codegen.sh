@@ -82,8 +82,9 @@ awk '
 mv "${REPO_ROOT}/config/kcp/apiexport-extensions.railgrid.ai.yaml.tmp" "${REPO_ROOT}/config/kcp/apiexport-extensions.railgrid.ai.yaml"
 
 # The hub's own export. Every team and add-on workspace binds it: its claims
-# are what let the hub watch each workspace's APIBindings and Token
-# ServiceAccounts through the export's virtual workspace, and it serves
+# are what let the hub watch each workspace's APIBindings, the APIExports of
+# each add-on workspace and the Token ServiceAccounts through the export's
+# virtual workspace, and it serves
 # AddonRequest, the one kind a team workspace's admins write for the hub.
 # apigen writes no export for it (and prunes it), so it is written here.
 cat > "${REPO_ROOT}/config/kcp/apiexport-hub.railgrid.ai.yaml" <<EOF
@@ -101,6 +102,12 @@ spec:
   permissionClaims:
   - group: apis.kcp.io
     resource: apibindings
+    verbs:
+    - get
+    - list
+    - watch
+  - group: apis.kcp.io
+    resource: apiexports
     verbs:
     - get
     - list
@@ -210,5 +217,19 @@ echo "Generating the quickstart add-on API..."
     "${REPO_ROOT}/${CONTROLLER_GEN}" crd paths="./pkg/addons/quickstart/apis/..." \
         output:crd:artifacts:config=pkg/addons/quickstart/crds
 )
+
+# 8. The quickstart add-on's flavours: with a database
+#    (pkg/addons/quickstart-database) and with a backend, a controller and a
+#    database (pkg/addons/quickstart-backend). Generated as step 7.
+for FLAVOUR in quickstart-database quickstart-backend; do
+    echo "Generating the ${FLAVOUR} add-on API..."
+    (
+        cd "${REPO_ROOT}"
+        rm -rf "pkg/addons/${FLAVOUR}/crds"
+        "${REPO_ROOT}/${CONTROLLER_GEN}" object paths="./pkg/addons/${FLAVOUR}/apis/..."
+        "${REPO_ROOT}/${CONTROLLER_GEN}" crd paths="./pkg/addons/${FLAVOUR}/apis/..." \
+            output:crd:artifacts:config="pkg/addons/${FLAVOUR}/crds"
+    )
+done
 
 echo "Codegen complete."

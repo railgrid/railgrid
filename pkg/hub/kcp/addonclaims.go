@@ -38,9 +38,9 @@ import (
 // that claims something more later (a kind it reads, the role it writes)
 // reaches a workspace bound before only through this. It runs wherever the
 // workspace's roles are synced (ReconcileWorkspace): on every change to one
-// of the workspace's APIBindings, kcp's update after an export changes
-// included, when a core add-on's export changes, and when a hub starts
-// leading (pkg/hub/controllers/addonroles).
+// of the workspace's APIBindings, when an APIExport changes in the workspace
+// of an add-on it binds, and when a hub starts leading
+// (pkg/hub/controllers/addonroles).
 //
 // Binding an add-on is consenting to what it claims, so a claim it adds is
 // accepted as a new one would be at bind, and one it drops goes.

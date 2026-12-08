@@ -27,6 +27,8 @@ limitations under the License.
 //     (repository.go);
 //   - a production Instance's registry credential is handed to
 //     infrastructure and renewed before it expires (pullcredential.go);
+//   - an add-on project's production Instance is given the kubeconfig the
+//     hub writes for its production add-on, once it has (addon.go);
 //   - the working copy's uncommitted paths are committed to the Repository,
 //     and the commit followed to settlement (commit.go).
 //
@@ -135,8 +137,8 @@ type Reconciler struct {
 }
 
 // SetupWithManager registers the reconciler: a Project, and the Instances,
-// Repositories, RepositoryCommits, RepositoryBuildStatuses and pull
-// credentials that belong to one, wake it.
+// Repositories, RepositoryCommits, RepositoryBuildStatuses, pull
+// credentials and AddonRequests that belong to one, wake it.
 func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	r.clusters = mgr
 	instance := &unstructured.Unstructured{}
@@ -149,6 +151,8 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	build.SetGroupVersionKind(repositoryBuildStatusGVK)
 	secret := &unstructured.Unstructured{}
 	secret.SetGroupVersionKind(secretGVK)
+	addonRequest := &unstructured.Unstructured{}
+	addonRequest.SetGroupVersionKind(addonRequestGVK)
 	return mcbuilder.ControllerManagedBy(mgr).
 		Named("apps-project").
 		// 8 projects are reconciled at once: a slow scaffold fetch or checkout holds one worker, never all.
@@ -158,6 +162,10 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		Watches(repository, projectsOfRepository).
 		Watches(commit, projectsOfRepositoryCommit).
 		Watches(build, mchandler.EnqueueRequestsFromMapFunc(projectOfInstance)).
+		// A project's AddonRequests, labelled for it: the hub writing the
+		// production add-on's kubeconfig is what its production Instance
+		// waits for (addon.go). The export claims them read only.
+		Watches(addonRequest, mchandler.EnqueueRequestsFromMapFunc(projectOfInstance)).
 		// The source Secret of a pull credential (pullcredential.go): one
 		// deleted or changed by hand is handed over again at once. The
 		// claim shows the add-on only the Secrets labelled for it.
@@ -204,7 +212,8 @@ func (r *Reconciler) updateStatus(ctx context.Context, c client.Client, p *appsv
 	}
 }
 
-// projectOfInstance is the Project an Instance is labelled for.
+// projectOfInstance is the Project an object is labelled for: an Instance, a
+// RepositoryBuildStatus, an AddonRequest.
 func projectOfInstance(_ context.Context, obj client.Object) []reconcile.Request {
 	if owner := obj.GetLabels()[bindings.ProjectLabel]; owner != "" {
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: owner}}}
@@ -302,6 +311,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	live := make([]appsv1alpha1.ProjectEnvironmentStatus, 0, len(bound))
 	actions := r.actionsOverlay(string(req.ClusterName), &p)
 	token := &projectToken{minter: r.Tokens, cluster: string(req.ClusterName), project: &p}
+	// The production add-on of an add-on project (addon.go): its kubeconfig
+	// is what the production Instance waits for.
+	addon := observeProductionAddon(ctx, c, &p)
 	for _, env := range bound {
 		statuses := make([]appsv1alpha1.ProjectProviderBindingStatus, 0, len(env.bindings))
 		for _, binding := range env.bindings {
@@ -312,6 +324,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			if err != nil {
 				statuses = append(statuses, bindings.InvalidStatus(binding, err))
 				continue
+			}
+			if addon.status != nil && bindings.IsProduction(env.spec.Name, binding) {
+				name := ""
+				if binding.ResourceRef != nil {
+					name = binding.ResourceRef.Name
+				}
+				if addon.kubeconfig == "" {
+					// The request changing wakes the project once the hub
+					// has written the kubeconfig.
+					addon.configured(name, false)
+					statuses = append(statuses, bindings.StatusOf(binding, nil))
+					continue
+				}
+				if effective, err = withKubeconfig(effective, addon.kubeconfig); err != nil {
+					statuses = append(statuses, bindings.InvalidStatus(binding, err))
+					continue
+				}
 			}
 			obj, err := ensureInstance(ctx, c, &p, effective, bindings.IsDevelopment(env.spec.Name, binding))
 			switch {
@@ -335,6 +364,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 				continue
 			}
 			status := bindings.StatusOf(binding, obj)
+			if addon.status != nil && bindings.IsProduction(env.spec.Name, binding) {
+				addon.configured(obj.GetName(), true)
+			}
 			pull := ensurePullCredential(ctx, cl, &p, binding, obj)
 			if pull.problem != "" {
 				log.Info("Pull credential not handed over", "binding", binding.Name, "problem", pull.problem)
@@ -381,6 +413,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	// on every one.
 	before := p.Status.DeepCopy()
 	p.Status.Environments = bindings.MergeEnvironmentStatuses(p.Status.Environments, live)
+	if addon.status != nil {
+		p.Status.ProductionAddon = addon.status
+	}
 	if p.Status.ObservedGeneration != p.Generation || p.Status.Phase == "" || p.Status.UpdatedAt == nil {
 		now := metav1.Now()
 		p.Status.ObservedGeneration = p.Generation

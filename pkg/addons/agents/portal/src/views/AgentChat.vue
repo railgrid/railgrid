@@ -879,12 +879,19 @@ watch([() => props.api, () => props.name], () => {
 //
 // The workspace home's Agents composer leaves its message for this agent
 // (ctx.takeChatHandoff, taken once) and opens this page: it starts a new chat
-// and is sent as soon as the Agent can answer, as if typed here.
+// and is sent as soon as the Agent can answer, as if typed here. In the
+// console's Agents overlay (compact) the message is an add-on page's
+// askAssistant: it starts a new chat drafted with it, and the person sends
+// it, since a page's code wrote it, not them.
 let handoff = props.threadId ? undefined : props.api.ctx.takeChatHandoff?.(props.name)
 if (handoff) {
   firstSelection = false
   sessionID.value = ''
   draft.value = handoff
+  if (props.compact) {
+    contentParts.value = [{ type: 'text', text: handoff }]
+    handoff = undefined
+  }
 }
 watch([agentReady, sessionInputReady, sending], ([ready, input, busy]) => {
   if (!handoff || !ready || !input || busy) return

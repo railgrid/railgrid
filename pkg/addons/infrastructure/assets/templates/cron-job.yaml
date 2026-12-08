@@ -4,12 +4,21 @@ metadata:
   name: cron-job
 spec:
   displayName: "Scheduled job"
-  description: "A container that runs on a cron schedule and exits — CronJob only, no Service, no URL. Reports, cleanups, periodic syncs."
+  description: "A container that runs on a cron schedule and exits — CronJob only, no Service, no URL. Reports, cleanups, periodic syncs. No database of its own: relational data (Postgres) or a cache comes from a separate database / redis-cache instance via the connections input."
   category: Workloads
   version: 0.3.0
   # exposure: what the platform tells callers about reaching an instance.
   # A schedule, not a server. Nothing to reach.
   exposure: internal
+  # A scheduled run with no URL; data through connections.
+  provides:
+    persistence:
+      - name: DatabaseConnection
+      - name: CacheConnection
+    compute:
+      - name: ScheduledJob
+    userInterface:
+      - name: None
   backend: kro
   # One-click provision defaults for the portal form. busybox's default
   # entrypoint exits 0 immediately, so the sample schedule visibly produces

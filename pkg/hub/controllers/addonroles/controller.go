@@ -24,9 +24,9 @@ limitations under the License.
 // The workspaces are reached through the hub's own export, hub.railgrid.ai
 // in system:controllers, which the `workspace` and `addon` WorkspaceTypes
 // bind into every workspace of theirs (and EnsureHubBinding into one made
-// before they did). It serves no kind; it claims APIBindings and Token
-// ServiceAccounts, so its virtual workspace serves them for every workspace
-// that binds it. A multicluster manager on the export's endpoint slice
+// before they did). It serves no kind; it claims APIBindings, APIExports and
+// Token ServiceAccounts, so its virtual workspace serves them for every
+// workspace that binds it, add-on workspaces included. A multicluster manager on the export's endpoint slice
 // (pkg/addons/sdk/apiexportprovider, as the add-ons use) engages each
 // workspace that binds it, and two controllers watch those kinds in all of
 // them, each with workers enough for the fleet:
@@ -44,8 +44,13 @@ limitations under the License.
 //     Bound, or kcp updating a binding after its export changed (new
 //     resources, new claims);
 //
-//   - a core add-on's APIExport changes, for the workspaces that bound it: a
-//     verb added to an export is not something kcp reports on the binding;
+//   - an add-on's APIExport changes, is created or is deleted, core or an
+//     organization's own, for the workspaces whose add-on binding references
+//     an export in that add-on workspace (bindersOf): a resource or a verb
+//     added to an export, or a claim it adds or drops, is not something kcp
+//     reports on the binding, and an add-on whose API group changed publishes
+//     a new export and deletes the old one, which is what moves its bindings
+//     to the new one (pkg/hub/kcp syncAddonExports);
 //
 //   - any WorkspaceSeed changes, for every workspace;
 //
@@ -66,6 +71,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/kcp-dev/logicalcluster/v3"
 	apisv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	corev1 "k8s.io/api/core/v1"
@@ -136,9 +142,6 @@ type Options struct {
 	Hub *rest.Config
 	// Management addresses system:management, where the WorkspaceSeeds are.
 	Management *rest.Config
-	// CoreAddons addresses the workspace of every core add-on, by name,
-	// where its APIExport is.
-	CoreAddons map[string]*rest.Config
 	// Keys ensures each of the hub's key Secrets in kcp.HubSystemNamespace
 	// of system:controllers, by Secret name; run again whenever one changes
 	// or goes.
@@ -152,9 +155,8 @@ type Controller struct {
 	ops      Ops
 }
 
-// NewScheme is what the controller reads: the bindings and the export
-// endpoint slice of apis.kcp.io, ServiceAccounts, WorkspaceSeeds and the
-// core add-ons' APIExports.
+// NewScheme is what the controller reads: the bindings, the exports and the
+// export endpoint slice of apis.kcp.io, ServiceAccounts and WorkspaceSeeds.
 func NewScheme() *runtime.Scheme {
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
@@ -202,9 +204,26 @@ func New(ops Ops, opts Options) (*Controller, error) {
 		Complete(mcreconcile.Func(c.reconcileTokens)); err != nil {
 		return nil, fmt.Errorf("setting up the workspace tokens controller: %w", err)
 	}
+	// An export's event reconciles the workspaces bound to an export of its
+	// workspace, not the add-on workspace it is in. Its status changes
+	// nothing they are given.
+	exports := mchandler.EventHandlerFunc(func(name multicluster.ClusterName, _ cluster.Cluster) mchandler.EventHandler {
+		return mchandler.TypedEnqueueRequestsFromMapFuncWithClusterPreservation(func(ctx context.Context, _ client.Object) []mcreconcile.Request {
+			var bindings apisv1alpha1.APIBindingList
+			if err := provider.Lister().List(ctx, &bindings, client.HasLabels{extensionsv1alpha1.AddonLabel}); err != nil {
+				klog.FromContext(ctx).Error(err, "Listing the add-on bindings of every workspace", "export cluster", name)
+				return nil
+			}
+			return workspaceRequests(bindersOf(bindings.Items, name))
+		})
+	})
 	b := mcbuilder.ControllerManagedBy(mgr).
 		Named("workspace-roles").
 		Watches(&apisv1alpha1.APIBinding{}, inWorkspace).
+		// An export's status changes for reasons of kcp's own; what the roles
+		// follow is its spec. Its annotations count too: touching one is how an
+		// operator has every workspace bound to the export reconciled again.
+		Watches(&apisv1alpha2.APIExport{}, exports, mcbuilder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
 		WithOptions(crcontroller.TypedOptions[mcreconcile.Request]{MaxConcurrentReconciles: roleWorkers})
 
 	seeds, err := cache.New(opts.Management, cache.Options{Scheme: scheme})
@@ -217,18 +236,6 @@ func New(ops Ops, opts Options) (*Controller, error) {
 	b = b.WatchesRawSource(fanout(seeds, &managementv1alpha1.WorkspaceSeed{}, func(context.Context, client.Object) []multicluster.ClusterName {
 		return provider.Clusters.ClusterNames()
 	}))
-	for name, cfg := range opts.CoreAddons {
-		exports, err := cache.New(cfg, cache.Options{Scheme: scheme})
-		if err != nil {
-			return nil, fmt.Errorf("creating the APIExport cache of add-on %s: %w", name, err)
-		}
-		if err := mgr.GetLocalManager().Add(exports); err != nil {
-			return nil, err
-		}
-		b = b.WatchesRawSource(fanout(exports, &apisv1alpha2.APIExport{}, func(ctx context.Context, _ client.Object) []multicluster.ClusterName {
-			return c.binding(ctx, name)
-		}))
-	}
 	if err := b.Complete(c); err != nil {
 		return nil, fmt.Errorf("setting up the workspace roles controller: %w", err)
 	}
@@ -335,23 +342,39 @@ func pruneSeed(ctx context.Context, check func() error, clusters func() []multic
 	return errors.Join(errs...)
 }
 
-// binding names the workspaces that hold a binding of the core add-on addon,
-// read from the cache the binding watch keeps.
-func (c *Controller) binding(ctx context.Context, addon string) []multicluster.ClusterName {
+// bindersOf names the workspaces among bindings' that hold an add-on binding
+// of an export in the logical cluster export: the workspaces an event of an
+// APIExport there changes. kcp records the cluster of the export a binding
+// references once it has bound it; until then the binding's own events are
+// what reconcile its workspace. It is matched by cluster rather than by
+// export name so that a new export of the add-on (its API group changed)
+// reaches the workspaces still bound to the old one.
+func bindersOf(bindings []apisv1alpha1.APIBinding, export multicluster.ClusterName) []multicluster.ClusterName {
 	var out []multicluster.ClusterName
-	for _, name := range c.provider.Clusters.ClusterNames() {
-		cl, err := c.mgr.GetCluster(ctx, name)
-		if err != nil {
+	seen := map[multicluster.ClusterName]bool{}
+	for i := range bindings {
+		binding := &bindings[i]
+		if binding.Labels[extensionsv1alpha1.AddonLabel] == "" || binding.Status.APIExportClusterName != string(export) {
 			continue
 		}
-		var list apisv1alpha1.APIBindingList
-		if err := cl.GetClient().List(ctx, &list, client.MatchingLabels{extensionsv1alpha1.AddonLabel: addon}); err != nil {
-			klog.FromContext(ctx).Error(err, "Listing the bindings of a core add-on", "addon", addon, "cluster", name)
+		name := multicluster.ClusterName(logicalcluster.From(binding).String())
+		if name == "" || seen[name] {
 			continue
 		}
-		if len(list.Items) > 0 {
-			out = append(out, name)
-		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out
+}
+
+// workspaceRequests is the request each of names is reconciled under.
+func workspaceRequests(names []multicluster.ClusterName) []mcreconcile.Request {
+	out := make([]mcreconcile.Request, 0, len(names))
+	for _, name := range names {
+		out = append(out, mcreconcile.Request{
+			Request:     reconcile.Request{NamespacedName: types.NamespacedName{Name: workspaceKey}},
+			ClusterName: name,
+		})
 	}
 	return out
 }
@@ -360,11 +383,8 @@ func (c *Controller) binding(ctx context.Context, addon string) []multicluster.C
 // there reconciles the workspaces affected names.
 func fanout(c cache.Cache, obj client.Object, affected func(ctx context.Context, obj client.Object) []multicluster.ClusterName) source.TypedSource[mcreconcile.Request] {
 	enqueue := func(ctx context.Context, obj client.Object, q workqueue.TypedRateLimitingInterface[mcreconcile.Request]) {
-		for _, name := range affected(ctx, obj) {
-			q.Add(mcreconcile.Request{
-				Request:     reconcile.Request{NamespacedName: types.NamespacedName{Name: workspaceKey}},
-				ClusterName: name,
-			})
+		for _, req := range workspaceRequests(affected(ctx, obj)) {
+			q.Add(req)
 		}
 	}
 	return source.TypedKind[client.Object, mcreconcile.Request](c, obj, handler.TypedFuncs[client.Object, mcreconcile.Request]{

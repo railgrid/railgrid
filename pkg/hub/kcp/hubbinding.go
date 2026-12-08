@@ -43,8 +43,8 @@ import (
 // through HubExportName: an export of system:controllers that serves no kind
 // and that the `workspace` and `addon` WorkspaceTypes bind into every
 // workspace of theirs. Its claims make its virtual workspace serve each
-// workspace's APIBindings and Token ServiceAccounts, which are the events a
-// workspace is reconciled on. kcp creates a WorkspaceType's default binding
+// workspace's APIBindings, APIExports and Token ServiceAccounts, which are the
+// events a workspace is reconciled on. kcp creates a WorkspaceType's default binding
 // with every claim of the export accepted; ReconcileWorkspace keeps them
 // accepted when the export claims more later. A workspace made before its
 // type carried the binding gets it from EnsureHubBinding, called by whoever
@@ -271,10 +271,12 @@ func splitWorkspacePath(path string) (orgUUID, wsUUID string, ok bool) {
 // ReconcileWorkspace brings what the hub keeps in the workspace of logical
 // cluster cluster to the workspace's objects as they are now: the claims of
 // the hub's binding, then, in a team workspace, the WorkspaceSeeds (applied,
-// and pruned of what they no longer declare), the claims of its add-on
-// bindings and its roles; in an add-on workspace, the authors' role. Tokens
-// are ReconcileWorkspaceTokens'. A cluster that is no workspace of an
-// organization (a core add-on's) has nothing of this, and one that is gone
+// and pruned of what they no longer declare), the exports and the claims of
+// its add-on bindings and its roles; in an add-on workspace, the authors'
+// role and the bindings of the add-ons it requires (syncAddonRequirements).
+// Tokens are ReconcileWorkspaceTokens'. A core add-on's workspace gets the
+// claims of the hub's binding, which is what lets the hub watch its
+// APIExport, and the bindings of what it requires; one that is gone
 // or being deleted gets nothing written. Idempotent; every part is
 // attempted and every failure returned, so a caller retries the whole of it.
 func (b *Bootstrapper) ReconcileWorkspace(ctx context.Context, cluster string) error {
@@ -289,10 +291,6 @@ func (b *Bootstrapper) ReconcileWorkspace(ctx context.Context, cluster string) e
 	if err != nil || gone {
 		return err
 	}
-	orgUUID, wsUUID, ok := splitWorkspacePath(path)
-	if !ok {
-		return nil
-	}
 	claims, err := hubBindingClaims()
 	if err != nil {
 		return err
@@ -300,8 +298,18 @@ func (b *Bootstrapper) ReconcileWorkspace(ctx context.Context, cluster string) e
 	if err := ensureHubBindingClaims(ctx, client, claims); err != nil {
 		return err
 	}
-	if IsAddonWorkspace(wsUUID) {
-		return b.syncWorkspaceRoles(ctx, orgUUID, wsUUID)
+	if _, _, ok := addonWorkspaceOf(path); ok {
+		// An add-on workspace, a core one too: the bindings of the add-ons
+		// it requires, one of which may be what changed.
+		errs := []error{b.syncAddonRequirements(ctx, client, path)}
+		if orgUUID, wsUUID, ok := splitWorkspacePath(path); ok {
+			errs = append(errs, b.syncWorkspaceRoles(ctx, orgUUID, wsUUID))
+		}
+		return errors.Join(errs...)
+	}
+	orgUUID, wsUUID, ok := splitWorkspacePath(path)
+	if !ok {
+		return nil
 	}
 	var errs []error
 	seeds, err := b.ListWorkspaceSeeds(ctx)

@@ -365,28 +365,27 @@ func TestValidateClaimScopes(t *testing.T) {
 }
 
 // A claim on the API of a required add-on gets the identity of its export,
-// read off the binding of that export in the add-on's own workspace. Claims
-// on any other group are left as written.
+// read off the hub's binding of that export in the add-on's own workspace,
+// and the Addon says what it requires, which is what has the hub bind it.
+// Claims on any other group are left as written.
 func TestBindRequirementsWritesTheIdentity(t *testing.T) {
 	ctx := context.Background()
 	bound := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "apis.kcp.io/v1alpha2",
 		"kind":       "APIBinding",
-		"metadata":   map[string]any{"name": "edges"},
+		"metadata":   map[string]any{"name": "edges", "labels": map[string]any{extensionsv1alpha1.RequiredAddonLabel: "edges"}},
 		"status": map[string]any{"boundResources": []any{
 			map[string]any{"group": "edges.railgrid.ai", "resource": "linuxservers", "schema": map[string]any{"identityHash": "abc"}},
 		}},
 	}}
-	cl := exportClient(t, bound)
+	cl := workspaceClient(t, bound, object(addonGVR, "Addon", "code"))
 	export, err := LoadAPIExport(os.DirFS(writeKCPDir(t, strings.Replace(testExportYAML,
 		"  permissionClaims:\n",
 		"  permissionClaims:\n  - group: edges.railgrid.ai\n    resource: linuxservers\n    verbs: [get]\n  - group: edges.railgrid.ai\n    resource: linuxservers/proxy\n    verbs: [create]\n", 1), nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The binding is there already, so the required add-on's workspace is
-	// never reached: a later run of init, with the server's credential.
-	if err := BindRequirements(ctx, nil, cl, export, []extensionsv1alpha1.AddonRequirement{{Name: "edges"}}, nil); err != nil {
+	if err := BindRequirements(ctx, cl, export, []extensionsv1alpha1.AddonRequirement{{Name: "edges"}}); err != nil {
 		t.Fatal(err)
 	}
 	claims, _, _ := unstructured.NestedSlice(export.Object, "spec", "permissionClaims")
@@ -398,5 +397,101 @@ func TestBindRequirementsWritesTheIdentity(t *testing.T) {
 		if got, _ := claim.(map[string]any)["identityHash"].(string); got != want[i] {
 			t.Errorf("claim %v has identity %q, want %q", claim, got, want[i])
 		}
+	}
+	requires, _, _ := unstructured.NestedSlice(get(t, cl, addonGVR, "code").Object, "spec", "requires")
+	if len(requires) != 1 || requires[0].(map[string]any)["name"] != "edges" {
+		t.Fatalf("the Addon requires %v, want edges", requires)
+	}
+}
+
+// A required add-on is bound by the hub: init waits for the binding, never
+// makes one, and does not take an APIBinding of the name the hub did not
+// make for the requirement.
+func TestBindRequirementsWaitsForTheHub(t *testing.T) {
+	ctx := context.Background()
+	timeout := RequirementTimeout
+	RequirementTimeout = time.Second
+	t.Cleanup(func() { RequirementTimeout = timeout })
+	export, err := LoadAPIExport(os.DirFS(writeKCPDir(t, testExportYAML, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requires := []extensionsv1alpha1.AddonRequirement{{Name: "edges"}}
+
+	cl := workspaceClient(t, object(addonGVR, "Addon", "code"))
+	err = BindRequirements(ctx, cl, export, requires)
+	if err == nil || !strings.Contains(err.Error(), "the hub has not bound it here yet") {
+		t.Fatalf("with no binding: got %v, want the wait for the hub to end", err)
+	}
+	if list, _ := cl.Resource(apiBindingGVR).List(ctx, metav1.ListOptions{}); len(list.Items) != 0 {
+		t.Fatalf("init made bindings: %v", list.Items)
+	}
+
+	cl = workspaceClient(t, object(addonGVR, "Addon", "code"), object(apiBindingGVR, "APIBinding", "edges"))
+	if err := BindRequirements(ctx, cl, export, requires); err == nil || !strings.Contains(err.Error(), "not the binding of a required add-on") {
+		t.Fatalf("with an APIBinding of the name the hub did not make: got %v", err)
+	}
+
+	// Without an Addon there is nothing the hub would bind for.
+	if err := BindRequirements(ctx, workspaceClient(t), export, requires); err == nil || !strings.Contains(err.Error(), "has no Addon") {
+		t.Fatalf("with no Addon: got %v", err)
+	}
+}
+
+// A claim on a group that neither a required add-on nor the hub serves is
+// refused with what to add.
+func TestBindRequirementsRefusesAClaimNobodyServes(t *testing.T) {
+	export, err := LoadAPIExport(os.DirFS(writeKCPDir(t, strings.Replace(testExportYAML,
+		"  permissionClaims:\n",
+		"  permissionClaims:\n  - group: edges.railgrid.ai\n    resource: kubernetesclusters\n    verbs: [get]\n", 1), nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = BindRequirements(context.Background(), exportClient(t), export, nil)
+	if err == nil || !strings.Contains(err.Error(), "which no add-on it requires serves: require the add-on that serves edges.railgrid.ai") {
+		t.Fatalf("got %v, want a refusal naming what to require", err)
+	}
+}
+
+// A claim on a kind of the hub's own exports gets the identity of the
+// binding the add-on's WorkspaceType made of that export in its workspace,
+// with no required add-on at all; a binding of anything else is not read.
+func TestBindRequirementsWritesTheHubsIdentity(t *testing.T) {
+	ctx := context.Background()
+	binding := func(name, path, group, resource, identity string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apis.kcp.io/v1alpha2",
+			"kind":       "APIBinding",
+			"metadata":   map[string]any{"name": name},
+			"spec":       map[string]any{"reference": map[string]any{"export": map[string]any{"name": name, "path": path}}},
+			"status": map[string]any{"boundResources": []any{
+				map[string]any{"group": group, "resource": resource, "schema": map[string]any{"identityHash": identity}},
+			}},
+		}}
+	}
+	cl := exportClient(t,
+		binding("hub.railgrid.ai", hubExportsPath, "extensions.railgrid.ai", "addonrequests", "hub-id"),
+		binding("elsewhere", "root:somewhere", "other.railgrid.ai", "things", "other-id"),
+	)
+	export, err := LoadAPIExport(os.DirFS(writeKCPDir(t, strings.Replace(testExportYAML,
+		"  permissionClaims:\n",
+		"  permissionClaims:\n  - group: extensions.railgrid.ai\n    resource: addonrequests\n    verbs: [get]\n  - group: other.railgrid.ai\n    resource: things\n    verbs: [get]\n    identityHash: written\n", 1), nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := BindRequirements(ctx, cl, export, nil); err != nil {
+		t.Fatal(err)
+	}
+	claims, _, _ := unstructured.NestedSlice(export.Object, "spec", "permissionClaims")
+	got := map[string]string{}
+	for _, raw := range claims {
+		claim := raw.(map[string]any)
+		identity, _ := claim["identityHash"].(string)
+		group, _ := claim["group"].(string)
+		resource, _ := claim["resource"].(string)
+		got[group+"/"+resource] = identity
+	}
+	if got["extensions.railgrid.ai/addonrequests"] != "hub-id" || got["other.railgrid.ai/things"] != "written" {
+		t.Errorf("identities %v, want the hub's on addonrequests and the written one on things", got)
 	}
 }

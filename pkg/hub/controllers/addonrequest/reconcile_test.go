@@ -18,11 +18,13 @@ package addonrequest
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -47,6 +49,7 @@ type fakeExtensions struct {
 	bindings  map[string]bool // addon → served
 	bindAs    []string
 	deleteErr error
+	bindErr   error // BindAddon's error once published
 	deleted   []string
 	unbound   []string
 }
@@ -103,6 +106,9 @@ func (f *fakeExtensions) BindAddon(_ context.Context, user, _, _, addon string) 
 	f.bindAs = append(f.bindAs, user)
 	if !f.published {
 		return false, "", nil
+	}
+	if f.bindErr != nil {
+		return true, "", f.bindErr
 	}
 	if _, ok := f.bindings[addon]; !ok {
 		f.bindings[addon] = false
@@ -237,6 +243,20 @@ func TestAddonRequestMakesTheAddonForItsAuthor(t *testing.T) {
 		if who != "alice" {
 			t.Errorf("bound as %q, not the author", who)
 		}
+	}
+
+	// kcp removing the binding (the hub moving it to the add-on's new
+	// export) is waited for without an error: its removal is an event of
+	// the binding.
+	h.ext.bindErr = apierrors.NewConflict(schema.GroupResource{Group: "apis.kcp.io", Resource: "apibindings"}, addonName, fmt.Errorf("the add-on is still being unbound"))
+	ar = h.reconcile(teamCluster, "greetings")
+	if ar.Status.Binding != extensionsv1alpha1.AddonRequestBindingBinding || apimeta.IsStatusConditionTrue(ar.Status.Conditions, extensionsv1alpha1.AddonRequestConditionBound) {
+		t.Errorf("while the old binding goes: %+v", ar.Status)
+	}
+	h.ext.bindErr = nil
+	ar = h.reconcile(teamCluster, "greetings")
+	if ar.Status.Binding != extensionsv1alpha1.AddonRequestBindingBound {
+		t.Errorf("bound again: %+v", ar.Status)
 	}
 
 	// Not binding any more unbinds it here.

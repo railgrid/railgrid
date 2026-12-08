@@ -1,0 +1,21 @@
+
+# The database (sdk/database). The add-on reads RAILGRID_ADDON_DATABASE_URL,
+# which the platform sets in its sandbox and in production. The tests make a
+# schema of their own in RAILGRID_TEST_POSTGRES_URL each and drop it, and are
+# skipped without it. `make postgres` runs a Postgres in Docker for both.
+POSTGRES_IMAGE ?= docker.io/library/postgres:17
+POSTGRES_PORT ?= 15432
+POSTGRES_URL ?= postgres://addon:addon@127.0.0.1:$(POSTGRES_PORT)/addon?sslmode=disable
+
+.PHONY: postgres postgres-stop test-database
+
+postgres: ## Run a Postgres in Docker on $(POSTGRES_PORT) for `make run` and `make test-database`
+	docker run -d --rm --name addon-postgres -p 127.0.0.1:$(POSTGRES_PORT):5432 \
+		-e POSTGRES_USER=addon -e POSTGRES_PASSWORD=addon -e POSTGRES_DB=addon $(POSTGRES_IMAGE)
+	@echo "RAILGRID_ADDON_DATABASE_URL='$(POSTGRES_URL)'"
+
+postgres-stop: ## Stop the Postgres of `make postgres`
+	docker rm -f addon-postgres
+
+test-database: ## Run the Go tests with the database's too, against RAILGRID_TEST_POSTGRES_URL (default: `make postgres`'s)
+	RAILGRID_TEST_POSTGRES_URL='$(or $(RAILGRID_TEST_POSTGRES_URL),$(POSTGRES_URL))' go test ./...

@@ -14,11 +14,16 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package addonflow is the project assistant's tools for turning a project
-// into an add-on of the organization: asking the hub for the add-on
-// (an AddonRequest in the project's workspace), running the image the
-// project built as an Instance of infrastructure's add-on Template, and
-// binding the add-on into the workspace.
+// Package addonflow is the project assistant's tools for a project that is
+// an add-on of the organization: seeing its add-ons (AddonRequests in the
+// project's workspace), asking again for its development add-on when
+// creating the project could not, and choosing which of its add-ons the
+// workspace binds.
+//
+// Shipping is not here. The production add-on is asked for, and its server
+// run on the image the project built for a reviewed commit, by promoting the
+// project like any other (virtual-workspaces/apps/release): there is one way
+// to production, with its checks, its digest pinning and its status.
 //
 // They act for the person whose session it is, and as nobody else: every
 // request goes to kcp in the project's workspace with the add-on
@@ -38,7 +43,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -46,11 +50,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
@@ -60,45 +62,25 @@ import (
 	appsassistant "github.com/railgrid/railgrid/pkg/addons/apps/assistant"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/addonrequests"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
-	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 )
 
 // The tools' names.
 const (
 	ToolList    = "list_addon_requests"
 	ToolRequest = "request_addon"
-	ToolDeploy  = "deploy_addon"
 	ToolBind    = "bind_addon"
 )
 
-var (
-	addonRequestsGVR = extensionsv1alpha1.SchemeGroupVersion.WithResource("addonrequests")
-	instancesGVR     = schema.GroupVersionResource{Group: "infrastructure.railgrid.ai", Version: "v1alpha1", Resource: "instances"}
-)
-
-// Callers hands out clients acting as caller in the workspace of logical
-// cluster cluster.
-type Callers func(cluster string, caller user.Info) (dynamic.Interface, error)
-
-// CallersFor impersonates callers from the add-on's own configuration: its
-// kubeconfig says where kcp is and how to trust it.
-func CallersFor(base *rest.Config) Callers {
-	return func(cluster string, caller user.Info) (dynamic.Interface, error) {
-		config, err := virtualworkspace.CallerConfig(base, cluster, caller)
-		if err != nil {
-			return nil, err
-		}
-		return dynamic.NewForConfig(config)
-	}
-}
+var addonRequestsGVR = addonrequests.GVR
 
 // Server is the tools.
 type Server struct {
-	callers Callers
+	callers addonrequests.Callers
 }
 
 // New builds the tools on callers.
-func New(callers Callers) *Server {
+func New(callers addonrequests.Callers) *Server {
 	return &Server{callers: callers}
 }
 
@@ -116,7 +98,7 @@ func (s *Server) AssistantSource() appsassistant.Source {
 		return []tools.Source{tools.SourceFunc(func(context.Context, tools.TurnInfo) (tools.Set, error) {
 			set := tools.Set{Tools: []tools.Tool{t.list()}, Instructions: []string{instructions}}
 			if !readOnly {
-				set.Tools = append(set.Tools, t.request(), t.deploy(), t.bind())
+				set.Tools = append(set.Tools, t.request(), t.bind())
 			}
 			return set, nil
 		})}
@@ -125,12 +107,11 @@ func (s *Server) AssistantSource() appsassistant.Source {
 
 const instructions = `## Add-ons
 
-A project built from the add-on scaffold (the "addon" Template) is an add-on of the organization: kinds, verbs and MCP tools served by its own server. Follow the build-addon skill.
+A project of an add-on Template ("addon"; "addon-database", with its own PostgreSQL as RAILGRID_ADDON_DATABASE_URL; "addon-backend", the same with backend endpoints and a controller in its scaffold) is an add-on of the organization: native pages, kinds, verbs and MCP tools served by its own server. Follow the build-addon skill.
 
 It has two add-ons. Its DEVELOPMENT add-on ("<project>-dev", shown as "<project> (dev)") is served by the sandbox (` + "`go run . run`" + `, restarted on every change) and bound in this workspace: try every change here. App Studio asks for it when the project is created; when ` +
-	ToolList + ` shows a development problem, ask for it with ` + ToolRequest + ` and development: true. Its PRODUCTION add-on is asked for when the add-on ships: ` +
-	ToolRequest + ` without development, then ` + ToolDeploy + ` runs the built image with its kubeconfig, and the organization's workspaces bind it. Both serve the same API group, so a workspace binds only one: ` +
-	ToolBind + ` refuses one while the other is bound here (unbind that first). Each of those tools asks the person first, and acts as them: only a workspace admin may.`
+	ToolList + ` shows a development problem, ask for it again with ` + ToolRequest + `. Its PRODUCTION add-on ("<project>-prod", shown under the project's name) comes with shipping, which is promoting the project like any other, in the project's Release view: a workspace admin promotes a commit whose build succeeded, App Studio asks for the production add-on as them, and runs the build's image, pinned by digest, as the "<project>-prod" Instance with the add-on's kubeconfig (a database flavour's production database is its own, sized at the first promotion). You do not promote and do not run the image yourself: tell the person to promote. Its server publishes the add-on to the organization's workspaces when it starts. Both add-ons serve the same API group, so a workspace binds only one: this one keeps the development add-on, and ` +
+	ToolBind + ` switches (it refuses one while the other is bound here; unbind that first). ` + ToolRequest + ` and ` + ToolBind + ` ask the person first, and act as them: only a workspace admin may.`
 
 type turnTools struct {
 	s       *Server
@@ -219,29 +200,6 @@ func (t *turnTools) list() tools.Tool {
 	}
 }
 
-var namePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
-
-// slug is a name made of a display name.
-func slug(s string) string {
-	var b strings.Builder
-	dash := false
-	for _, r := range strings.ToLower(s) {
-		switch {
-		case r >= 'a' && r <= 'z' || r >= '0' && r <= '9':
-			b.WriteRune(r)
-			dash = false
-		case !dash && b.Len() > 0:
-			b.WriteByte('-')
-			dash = true
-		}
-	}
-	out := strings.Trim(b.String(), "-")
-	if len(out) > 50 {
-		out = strings.Trim(out[:50], "-")
-	}
-	return out
-}
-
 // developmentView is how far the project's development add-on got, as the
 // project records it.
 type developmentView struct {
@@ -259,11 +217,24 @@ func (t *turnTools) readProject(ctx context.Context) *appsv1alpha1.Project {
 	return &p
 }
 
+// addonTemplate is the add-on Template p runs, read from the workspace's
+// catalog; false when p runs none, or the Template cannot be read.
+func (t *turnTools) addonTemplate(ctx context.Context, p *appsv1alpha1.Project) (templateinfo.Info, bool) {
+	if p == nil || p.Spec.Template == nil || t.projects == nil {
+		return templateinfo.Info{}, false
+	}
+	info, err := templateinfo.Read(ctx, t.projects, p.Spec.Template.Name)
+	if err != nil || !info.Addon {
+		return templateinfo.Info{}, false
+	}
+	return info, true
+}
+
 // development is the project's development add-on; nil for a project of
 // another Template.
 func (t *turnTools) development(ctx context.Context) *developmentView {
 	p := t.readProject(ctx)
-	if p == nil || p.Spec.Template == nil || p.Spec.Template.Name != AddonTemplate {
+	if _, ok := t.addonTemplate(ctx, p); !ok {
 		return nil
 	}
 	return viewOfDevelopment(p)
@@ -285,8 +256,8 @@ func (t *turnTools) requestDevelopment(ctx context.Context, c dynamic.Interface)
 	if p == nil {
 		return "", fmt.Errorf("the project %s cannot be read", t.project)
 	}
-	if p.Spec.Template == nil || p.Spec.Template.Name != AddonTemplate {
-		return "", fmt.Errorf("the project's sandbox is not of the %q Template: it serves no add-on", AddonTemplate)
+	if _, ok := t.addonTemplate(ctx, p); !ok {
+		return "", fmt.Errorf("the project's sandbox does not run an add-on Template (addon, addon-database, addon-backend): it serves no add-on")
 	}
 	ar, failed := addonrequests.EnsureDevelopment(ctx, c, t.person.GetName(), p, developmentWait)
 	for attempt := 0; ; attempt++ {
@@ -341,66 +312,18 @@ func (t *turnTools) refuseBindBeside(ctx context.Context, c dynamic.Interface, s
 func (t *turnTools) request() tools.Tool {
 	return tools.Tool{
 		Name: ToolRequest,
-		Description: "Ask the hub for an add-on of the organization whose server runs in this workspace (creates an AddonRequest, as the person). " +
-			"development: true asks for (or repairs) the project's development add-on, which the sandbox serves and this workspace binds; the other arguments are then ignored. " +
-			"Without it, it asks for the production add-on, which the built image serves (" + ToolDeploy + "). " +
-			"The hub makes the add-on's workspace and writes its server's kubeconfig into this workspace as a Secret; " + ToolList + " shows when it is Ready. " +
-			"The add-on's API becomes available to every workspace of the organization once its server runs. The person approves this first.",
-		Schema: json.RawMessage(`{"type":"object","properties":{` +
-			`"development":{"type":"boolean","description":"Ask for the project's development add-on."},` +
-			`"displayName":{"type":"string","description":"The production add-on's name in the organization's catalog; required without development."},` +
-			`"name":{"type":"string","description":"The AddonRequest's name: lowercase letters, digits and -. Made from displayName when empty."},` +
-			`"bind":{"type":"boolean","description":"Bind the production add-on in this workspace once its server has published it; refused while the development add-on is bound here."}}}`),
+		Description: "Ask the hub again for the project's development add-on, which the sandbox serves and this workspace binds (creates the AddonRequest \"<project>-dev\", as the person), " +
+			"or find the one asked for before and hand its kubeconfig to the sandbox. App Studio asks for it when the project is created; use this when " + ToolList + " shows a development problem. " +
+			"The production add-on is not asked for here: promoting the project asks for it. The person approves this first.",
+		Schema:   json.RawMessage(`{"type":"object","properties":{}}`),
 		Effect:   assistant.ToolWrite,
 		Approval: tools.ApprovalAlways,
-		Exec: func(ctx context.Context, raw json.RawMessage) (string, error) {
-			var args struct {
-				Development bool   `json:"development"`
-				DisplayName string `json:"displayName"`
-				Name        string `json:"name"`
-				Bind        bool   `json:"bind"`
-			}
-			if err := json.Unmarshal(raw, &args); err != nil {
-				return "", fmt.Errorf("arguments: %w", err)
-			}
+		Exec: func(ctx context.Context, _ json.RawMessage) (string, error) {
 			c, err := t.client()
 			if err != nil {
 				return "", err
 			}
-			if args.Development {
-				return t.requestDevelopment(ctx, c)
-			}
-			args.DisplayName = strings.TrimSpace(args.DisplayName)
-			if args.DisplayName == "" {
-				return "", fmt.Errorf("displayName is required")
-			}
-			name := strings.TrimSpace(args.Name)
-			if name == "" {
-				name = slug(args.DisplayName)
-			}
-			if !namePattern.MatchString(name) || len(name) > 63 {
-				return "", fmt.Errorf("name %q: use lowercase letters, digits and -", name)
-			}
-			if args.Bind {
-				if err := t.refuseBindBeside(ctx, c, addonrequests.StageProduction, name); err != nil {
-					return "", err
-				}
-			}
-			// kcp's admission refuses an author annotation that is not the
-			// person's own username.
-			obj, err := addonrequests.New(name, args.DisplayName, t.person.GetName(), addonrequests.StageProduction, args.Bind, t.readProject(ctx))
-			if err != nil {
-				return "", err
-			}
-			created, err := c.Resource(addonRequestsGVR).Create(ctx, obj, metav1.CreateOptions{})
-			if err != nil {
-				return "", refused("asking for the add-on", err)
-			}
-			v, err := viewOf(created)
-			if err != nil {
-				return "", err
-			}
-			return answer(v)
+			return t.requestDevelopment(ctx, c)
 		},
 	}
 }
@@ -411,79 +334,6 @@ func (t *turnTools) get(ctx context.Context, c dynamic.Interface, name string) (
 		return requestView{}, refused("reading the AddonRequest "+name, err)
 	}
 	return viewOf(obj)
-}
-
-func (t *turnTools) deploy() tools.Tool {
-	return tools.Tool{
-		Name: ToolDeploy,
-		Description: "Run the add-on's built image in this workspace as an Instance of the infrastructure \"" + AddonTemplate + "\" Template, " +
-			"wired to the server kubeconfig the hub wrote for the AddonRequest. Run again with a new image to roll it. " +
-			"The AddonRequest must be Ready. The person approves this first.",
-		Schema: json.RawMessage(`{"type":"object","required":["request","image"],"properties":{` +
-			`"request":{"type":"string","description":"The AddonRequest's name."},` +
-			`"image":{"type":"string","description":"The add-on's image, as the project's build workflow published it (pin a sha- tag)."},` +
-			`"instance":{"type":"string","description":"The Instance's name; the AddonRequest's when empty."}}}`),
-		Effect:   assistant.ToolWrite,
-		Approval: tools.ApprovalAlways,
-		Exec: func(ctx context.Context, raw json.RawMessage) (string, error) {
-			var args struct {
-				Request  string `json:"request"`
-				Image    string `json:"image"`
-				Instance string `json:"instance"`
-			}
-			if err := json.Unmarshal(raw, &args); err != nil {
-				return "", fmt.Errorf("arguments: %w", err)
-			}
-			args.Image = strings.TrimSpace(args.Image)
-			if args.Image == "" {
-				return "", fmt.Errorf("image is required")
-			}
-			c, err := t.client()
-			if err != nil {
-				return "", err
-			}
-			v, err := t.get(ctx, c, args.Request)
-			if err != nil {
-				return "", err
-			}
-			if v.Phase != extensionsv1alpha1.AddonRequestPhaseReady || v.KubeconfigSecret == "" {
-				return "", fmt.Errorf("the AddonRequest %s is not Ready yet (phase %q: %s); look again with %s", v.Name, v.Phase, v.Message, ToolList)
-			}
-			name := strings.TrimSpace(args.Instance)
-			if name == "" {
-				name = v.Name
-			}
-			if !namePattern.MatchString(name) {
-				return "", fmt.Errorf("instance %q: use lowercase letters, digits and -", name)
-			}
-			instances := c.Resource(instancesGVR)
-			existing, err := instances.Get(ctx, name, metav1.GetOptions{})
-			switch {
-			case apierrors.IsNotFound(err):
-				obj := AddonInstance(name, args.Image, v.KubeconfigSecret)
-				if _, err := instances.Create(ctx, obj, metav1.CreateOptions{}); err != nil {
-					return "", refused("creating the Instance "+name, err)
-				}
-			case err != nil:
-				return "", refused("reading the Instance "+name, err)
-			default:
-				if template, _, _ := unstructured.NestedString(existing.Object, "spec", "template"); template != AddonTemplate {
-					return "", fmt.Errorf("the Instance %s is of the Template %q, not %q; name another instance", name, template, AddonTemplate)
-				}
-				patch, err := json.Marshal(map[string]any{"spec": map[string]any{"values": AddonValues(name, args.Image, v.KubeconfigSecret)}})
-				if err != nil {
-					return "", err
-				}
-				if _, err := instances.Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
-					return "", refused("updating the Instance "+name, err)
-				}
-			}
-			return answer(map[string]any{
-				"instance": name, "template": AddonTemplate, "image": args.Image, "kubeconfigSecret": v.KubeconfigSecret,
-				"next": "The server publishes the add-on when it first runs; " + ToolBind + " binds it here, and the infrastructure tools show the Instance's state.",
-			})
-		},
-	}
 }
 
 func (t *turnTools) bind() tools.Tool {
@@ -536,7 +386,7 @@ func (t *turnTools) bind() tools.Tool {
 }
 
 // DevelopmentAddon asks, as caller, for the development add-on of p, a
-// project just created from the add-on Template, and answers the request once
+// project just created from an add-on Template, and answers the request once
 // the hub has named the add-on (projects.Options.DevelopmentAddon).
 func (s *Server) DevelopmentAddon(ctx context.Context, cluster string, caller user.Info, p *appsv1alpha1.Project) (*extensionsv1alpha1.AddonRequest, error) {
 	c, err := s.callers(cluster, caller)

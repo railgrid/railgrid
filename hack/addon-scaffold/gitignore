@@ -1,5 +1,10 @@
 # Tools and binaries the Makefile installs and builds.
 bin/
+# The pages' dependencies and build: `make portal` makes them. portal/dist
+# keeps .gitkeep, the directory the binary embeds.
+portal/node_modules/
+portal/dist/*
+!portal/dist/.gitkeep
 # Kubeconfigs and certificates used to run the add-on locally.
 *.kubeconfig
 *.pem

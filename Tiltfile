@@ -153,7 +153,7 @@ ADDONS = {
         'readyz': 'https://localhost:8083/readyz',
     },
     'infrastructure': {
-        'deps': ['pkg/addons/infrastructure', 'pkg/addons/sdk', 'portal/src/portalkit', 'portal/src/addons'],
+        'deps': ['pkg/addons/infrastructure', 'pkg/addons/sdk', 'portal/src/portalkit', 'portal/src/addons', 'deploy/Dockerfile.addon-dev'],
         'ignore': ['pkg/addons/infrastructure/portal/dist', 'pkg/addons/infrastructure/portal/node_modules'],
         'readyz': 'https://localhost:8084/readyz',
         # Instances run on the kro kind cluster below (--no-kro: none, and
@@ -175,6 +175,10 @@ ADDONS = {
             # checkout: each start rebuilds it and loads it into the kind
             # cluster under a tag of its own sources (dev-agent-kind-load).
             'INFRASTRUCTURE_DEV_AGENT_IMAGE=local',
+            # The addon Template's sandboxes (Go and Node) run the image
+            # built from deploy/Dockerfile.addon-dev, loaded the same way
+            # under a tag of its Dockerfile (addon-dev-kind-load).
+            'INFRASTRUCTURE_ADDON_DEV_IMAGE=local',
         ]),
         'resource_deps': [] if no_kro else ['kro'],
     },

@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
@@ -186,5 +187,76 @@ func TestRecord(t *testing.T) {
 	}
 	if changed, _ := Record(p, named, nil); changed {
 		t.Fatal("recording the same request again changed the project")
+	}
+}
+
+// A project's production add-on request is named after the project, within
+// a name's length, and shown under the project's own name.
+func TestProductionNames(t *testing.T) {
+	if got := ProductionName("widgets"); got != "widgets-prod" {
+		t.Errorf("ProductionName = %q", got)
+	}
+	long := strings.Repeat("a", 61) + "-b"
+	if got := ProductionName(long); len(got) > 63 || !strings.HasSuffix(got, "-prod") || strings.Contains(got, "--") {
+		t.Errorf("ProductionName(long) = %q", got)
+	}
+	if got := ProductionDisplayName(project("widgets")); got != "Widgets" {
+		t.Errorf("ProductionDisplayName = %q", got)
+	}
+}
+
+// The production request is made once, as the person, unbound and owned by
+// nobody: a later promotion finds the one recorded, a request labelled for
+// the project before promotions made them is adopted, and a request of the
+// name that is not the project's production one is never taken.
+func TestEnsureProduction(t *testing.T) {
+	ctx := context.Background()
+	p := project("widgets")
+	c := fakeClient(request(t, "widgets-dev", StageDevelopment, "widgets", true, "addon-1"))
+	ar, err := EnsureProduction(ctx, c, "alice", p, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ar.Name != "widgets-prod" || ar.Spec.DisplayName != "Widgets" || ar.Spec.Bind || len(ar.OwnerReferences) != 0 ||
+		ar.Annotations[extensionsv1alpha1.AddonRequestAuthorAnnotation] != "alice" || !IsProductionOf(ar, "widgets") {
+		t.Fatalf("created %+v", ar)
+	}
+	again, err := EnsureProduction(ctx, c, "bob", p, "widgets-prod")
+	if err != nil || again.Name != "widgets-prod" || again.Annotations[extensionsv1alpha1.AddonRequestAuthorAnnotation] != "alice" {
+		t.Fatalf("a later promotion: %+v %v", again, err)
+	}
+	list, _ := c.Resource(GVR).List(ctx, metav1.ListOptions{})
+	if len(list.Items) != 2 {
+		t.Fatalf("%d requests, want the development one and one production one", len(list.Items))
+	}
+
+	adopted := fakeClient(request(t, "widgets-addon", StageProduction, "widgets", false, "addon-7"))
+	if ar, err := EnsureProduction(ctx, adopted, "alice", p, ""); err != nil || ar.Name != "widgets-addon" {
+		t.Fatalf("adopting the project's production request: %+v %v", ar, err)
+	}
+
+	foreign := fakeClient(request(t, "widgets-prod", StageProduction, "gadgets", false, ""))
+	if _, err := EnsureProduction(ctx, foreign, "alice", p, ""); err == nil || !strings.Contains(err.Error(), "not this project's") {
+		t.Fatalf("another project's request: %v", err)
+	}
+}
+
+// Whether the person may ask for an add-on is kcp's answer for them.
+func TestMayRequest(t *testing.T) {
+	for _, allowed := range []bool{true, false} {
+		c := fakeClient()
+		c.PrependReactor("create", "selfsubjectaccessreviews", func(action clienttesting.Action) (bool, runtime.Object, error) {
+			review := action.(clienttesting.CreateAction).GetObject().(*unstructured.Unstructured).DeepCopy()
+			attrs, _, _ := unstructured.NestedStringMap(review.Object, "spec", "resourceAttributes")
+			if attrs["group"] != GVR.Group || attrs["resource"] != "addonrequests" || attrs["verb"] != "create" {
+				t.Errorf("asked about %v", attrs)
+			}
+			_ = unstructured.SetNestedField(review.Object, allowed, "status", "allowed")
+			return true, review, nil
+		})
+		got, err := MayRequest(context.Background(), c)
+		if err != nil || got != allowed {
+			t.Errorf("MayRequest = %v, %v; want %v", got, err, allowed)
+		}
 	}
 }

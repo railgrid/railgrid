@@ -1,3 +1,5 @@
 bin/
 .git/
 .github/
+portal/node_modules/
+portal/dist/

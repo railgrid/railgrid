@@ -274,6 +274,13 @@ const (
 	// services developed in a sandbox, on the same terms as node.
 	DefaultGoDevImage        = "docker.io/library/golang:1.26-bookworm"
 	DefaultUniversalDevImage = "ghcr.io/railgrid/railgrid-universal-dev:latest"
+	// AddonDevImageRepository is where a release publishes the add-on
+	// sandbox's toolchain image (deploy/Dockerfile.addon-dev: Go and Node,
+	// for an add-on and its pages), tagged with the release's version.
+	AddonDevImageRepository = "ghcr.io/railgrid/railgrid-addon-dev"
+	// DefaultAddonDevImage is its default for non-release builds; the dev
+	// loop loads one built from the checkout instead (addon-dev-kind-load).
+	DefaultAddonDevImage = AddonDevImageRepository + ":latest"
 	// DevAgentImageRepository is where a release publishes the dev agent
 	// (pkg/addons/infrastructure/dev-agent), tagged with the release's
 	// version (vX.Y.Z).
@@ -320,6 +327,16 @@ func defaultDevAgentImage() string {
 	return DefaultDevAgentImage
 }
 
+// defaultAddonDevImage is ${railgrid.devImage.addon} when
+// RAILGRID_DEV_IMAGE_ADDON is unset: the image of the same release, for the
+// reason defaultDevAgentImage gives.
+func defaultAddonDevImage() string {
+	if IsReleaseVersion(releaseVersion) {
+		return AddonDevImageRepository + ":" + releaseVersion
+	}
+	return DefaultAddonDevImage
+}
+
 // devImageTokens collects the platform-managed dev-mode images: every
 // RAILGRID_DEV_IMAGE_<TOOLCHAIN> env var becomes ${railgrid.devImage.<toolchain>}
 // (underscores → dashes, lowercased), plus the agent injector image. The node
@@ -331,6 +348,7 @@ func devImageTokens() map[string]string {
 		devImageTokenPrefix + "node}":      DefaultNodeDevImage,
 		devImageTokenPrefix + "go}":        DefaultGoDevImage,
 		devImageTokenPrefix + "universal}": DefaultUniversalDevImage,
+		devImageTokenPrefix + "addon}":     defaultAddonDevImage(),
 		devAgentImageToken:                 defaultDevAgentImage(),
 	}
 	const envPrefix = "RAILGRID_DEV_IMAGE_"

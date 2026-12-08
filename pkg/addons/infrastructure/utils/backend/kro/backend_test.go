@@ -308,6 +308,32 @@ func TestDevAgentImageDefaultFollowsReleaseVersion(t *testing.T) {
 	}
 }
 
+// The add-on sandbox's image follows the release like the dev agent's, and
+// RAILGRID_DEV_IMAGE_ADDON (the dev loop's locally built image) wins.
+func TestAddonDevImageDefaultFollowsReleaseVersion(t *testing.T) {
+	original := releaseVersion
+	t.Cleanup(func() { releaseVersion = original })
+	t.Setenv("RAILGRID_DEV_IMAGE_ADDON", "")
+	token := devImageTokenPrefix + "addon}"
+	for version, want := range map[string]string{
+		"v0.1.20":            AddonDevImageRepository + ":v0.1.20",
+		"v1.2.3-rc.1":        AddonDevImageRepository + ":v1.2.3-rc.1",
+		"":                   DefaultAddonDevImage,
+		"v0.1.20-4-gabcdef1": DefaultAddonDevImage,
+	} {
+		SetVersion(version)
+		if got := devImageTokens()[token]; got != want {
+			t.Errorf("add-on dev image for version %q = %q, want %q", version, got, want)
+		}
+	}
+	SetVersion("v0.1.20")
+	local := AddonDevImageRepository + ":dev-0123456789ab"
+	t.Setenv("RAILGRID_DEV_IMAGE_ADDON", local)
+	if got := devImageTokens()[token]; got != local {
+		t.Errorf("add-on dev image with RAILGRID_DEV_IMAGE_ADDON = %q, want %q", got, local)
+	}
+}
+
 func TestBackendRejectsMutableUniversalImageRegardlessOfGate(t *testing.T) {
 	for _, gate := range []string{"", "false", "true"} {
 		t.Run("gate="+gate, func(t *testing.T) {

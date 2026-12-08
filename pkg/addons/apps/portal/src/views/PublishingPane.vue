@@ -9,6 +9,7 @@ import { AppWindow, Check, ExternalLink, Link2, Loader2, Lock, RefreshCw, Settin
 import AIWorkbenchPane from '@portal/agentkit/AIWorkbenchPane.vue'
 import AIWorkbenchSection from '@portal/agentkit/AIWorkbenchSection.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
+import AddonProductionPanel from '../AddonProductionPanel.vue'
 import { api } from '../api'
 import ProductionForm from '../ProductionForm.vue'
 import ProductionSettingsLoadingShell from '../ProductionSettingsLoadingShell.vue'
@@ -120,6 +121,8 @@ function canPromoteRelease(release: ProjectRelease | null): boolean {
     promotion.value &&
     !promotionError.value &&
     !promotionBusy.value &&
+    // An add-on project is promoted by a workspace admin only.
+    (promotion.value.addon?.mayPromote ?? true) &&
     (productionBinding.value || productionFormValid.value),
   )
 }
@@ -133,6 +136,7 @@ const currentBuildActionDisabledReason = computed(() => {
     return 'No complete image is available for every component yet.'
   }
   if (!promotion.value) return promotionLoading.value ? 'Loading production status before enabling deployment.' : 'Production status is unavailable. Refresh to retry.'
+  if (promotion.value.addon && !promotion.value.addon.mayPromote) return promotion.value.addon.refusal || 'Only an admin of this workspace may promote an add-on project.'
   if (!productionBinding.value && !productionFormValid.value) return 'Fix the highlighted production settings before deploying.'
   return ''
 })
@@ -388,6 +392,14 @@ void lastTarget
           @refresh="refreshProduction"
         />
 
+        <AddonProductionPanel
+          v-if="promotion.addon"
+          :ctx="ctx"
+          :addon="promotion.addon"
+          :instance="promotion.instance"
+          :production="productionBinding"
+        />
+
         <section
           v-if="latestDeployableRelease && (!productionBinding || !latestDeployableRelease.live)"
           class="publishing-release grid gap-x-6 gap-y-4 border-y border-border-subtle py-5"
@@ -429,6 +441,12 @@ void lastTarget
               <div class="py-3">
                 <dt class="flex items-center gap-2 text-[12px] font-medium text-text-primary"><Lock class="h-3.5 w-3.5 text-text-muted" :stroke-width="1.75" aria-hidden="true" />Access</dt>
                 <dd class="mt-1 text-[12px] leading-4 text-text-secondary">A first deployment opens to workspace members only. <button type="button" class="k-btn k-btn--text p-0 text-[12px] font-medium" @click="emit('open-share')">Manage sharing</button> to choose who else can open it.</dd>
+              </div>
+              <div v-if="promotion.addon" class="py-3">
+                <dt class="flex items-center gap-2 text-[12px] font-medium text-text-primary"><Users class="h-3.5 w-3.5 text-text-muted" :stroke-width="1.75" aria-hidden="true" />Production add-on</dt>
+                <dd class="mt-1 text-[12px] leading-4 text-text-secondary">{{ promotion.addon.request
+                  ? `${promotion.addon.displayName} rolls to this release. Workspaces that bind it keep it; members see changed pages once their admin approves them.`
+                  : `Asks, as you, for the production add-on ${promotion.addon.displayName}, offered to the organization's workspaces once its server runs.` }}</dd>
               </div>
               <div class="py-3 pb-0">
                 <dt class="flex items-center gap-2 text-[12px] font-medium text-text-primary"><AppWindow class="h-3.5 w-3.5 text-text-muted" :stroke-width="1.75" aria-hidden="true" />Development</dt>

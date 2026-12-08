@@ -42,6 +42,7 @@ import (
 
 	"github.com/railgrid/railgrid/pkg/client/clientset/versioned"
 	"github.com/railgrid/railgrid/pkg/hub/controllers/addonrequest"
+	"github.com/railgrid/railgrid/pkg/hub/controllers/addonrequirements"
 	"github.com/railgrid/railgrid/pkg/hub/controllers/addonroles"
 	managementctrl "github.com/railgrid/railgrid/pkg/hub/controllers/management"
 	"github.com/railgrid/railgrid/pkg/hub/controllers/membershipindex"
@@ -252,6 +253,7 @@ func (s *Server) Run(ctx context.Context) error {
 	hubKeys := map[string]func(context.Context) error{
 		authentication.IdentityKeysSecretName: identityKeys.Ensure,
 		kcp.TokenMarkKeySecret:                bootstrapper.EnsureTokenMarkKey,
+		kcp.AddonUIKeySecret:                  bootstrapper.EnsureAddonUIKey,
 	}
 	if err := runStartupStepWithRetry(ctx, startupRetryPolicy{
 		Name:      "ensure the hub's keys",
@@ -325,6 +327,14 @@ func (s *Server) Run(ctx context.Context) error {
 	// Extensions virtual workspace: add-on requests, the add-on catalog and
 	// binding an add-on into a workspace.
 	extensionsManager := extensions.NewManager(userClient, bootstrapper)
+	// Organizations' own add-ons' pages, when the platform allows them: the
+	// extensions virtual workspace decides who runs one and hands out the
+	// address, the portal virtual workspace serves it.
+	var organizationAddons *portal.OrganizationAddons
+	if s.opts.OrganizationAddonUI {
+		organizationAddons = portal.NewOrganizationAddons(bootstrapper.OrganizationAddonUI, bootstrapper.AddonUIKey)
+		extensionsManager.WithAddonUI(organizationAddons)
+	}
 
 	// MCP virtual workspace: one endpoint per workspace with the tools of
 	// its add-ons, every request made to kcp as the caller.
@@ -349,7 +359,7 @@ func (s *Server) Run(ctx context.Context) error {
 			WithPlatformServices(managementClientset.ManagementV1alpha1(), bootstrapper))...)
 	virtualWorkspaces = append(virtualWorkspaces, mcpVW)
 	// Portal virtual workspace: the web console.
-	if console, err := portal.NamedVirtualWorkspace(portal.Options{DevURL: s.opts.PortalDevURL, FrameSources: s.opts.PortalFrameSources, AddonUI: bootstrapper.CoreAddonUI}); err != nil {
+	if console, err := portal.NamedVirtualWorkspace(portal.Options{DevURL: s.opts.PortalDevURL, FrameSources: s.opts.PortalFrameSources, AddonUI: bootstrapper.CoreAddonUI, OrganizationAddons: organizationAddons}); err != nil {
 		logger.Info("Portal not available", "reason", err.Error())
 	} else {
 		virtualWorkspaces = append(virtualWorkspaces, console)
@@ -393,12 +403,12 @@ func (s *Server) Run(ctx context.Context) error {
 
 		// Workspace roles: what the hub keeps in each workspace of an
 		// organization (roles, binding claims, seeds, Tokens), reconciled per
-		// workspace from its APIBindings and Token ServiceAccounts, watched
-		// through the hub.railgrid.ai export.
+		// workspace from its APIBindings, the APIExports of the add-ons it
+		// binds and its Token ServiceAccounts, watched through the
+		// hub.railgrid.ai export.
 		rolesMgr, err := addonroles.New(bootstrapper, addonroles.Options{
 			Hub:        bootstrapper.ControllersConfig(),
 			Management: bootstrapper.ManagementConfig(),
-			CoreAddons: bootstrapper.CoreAddonConfigs(),
 			Keys:       hubKeys,
 		})
 		if err != nil {
@@ -415,6 +425,14 @@ func (s *Server) Run(ctx context.Context) error {
 		})
 		if err != nil {
 			logger.Error(err, "Creating add-on requests controller failed")
+			return
+		}
+
+		// Add-on requirements: the exports of the add-ons an add-on requires,
+		// bound in its workspace, watched through its Addon.
+		requirementsMgr, err := addonrequirements.New(bootstrapper, bootstrapper.ControllersConfig())
+		if err != nil {
+			logger.Error(err, "Creating add-on requirements controller failed")
 			return
 		}
 
@@ -460,6 +478,7 @@ func (s *Server) Run(ctx context.Context) error {
 			"membership-index invariants": umiMgr,
 			"add-on roles":                rolesMgr,
 			"add-on requests":             requestsMgr,
+			"add-on requirements":         requirementsMgr,
 			"management":                  managementMgr,
 		}
 		var wg sync.WaitGroup

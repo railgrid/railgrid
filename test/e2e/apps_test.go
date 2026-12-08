@@ -205,7 +205,9 @@ func TestAppsAddon(t *testing.T) {
 	apps := appsInstall(t, appsAddon, appsBinaryEnv, defaultAppsBinary)
 
 	// The claims of apps on the kinds of the add-ons it requires name their
-	// exports by identity, which init learned from its bindings of them.
+	// exports by identity, which init learned from its bindings of them; its
+	// claim on the hub's AddonRequests (the production add-on a promotion
+	// asks for) names the hub's export, which its workspace binds.
 	export, err := kcpAdmin(t, appsWorkspace).Resource(apiExportsGVR).Get(ctx, appsExport, metav1.GetOptions{})
 	if err != nil {
 		t.Fatalf("the apps APIExport: %v", err)
@@ -216,7 +218,7 @@ func TestAppsAddon(t *testing.T) {
 		group, _ := claim["group"].(string)
 		identity, _ := claim["identityHash"].(string)
 		switch group {
-		case "ai.railgrid.ai", "infrastructure.railgrid.ai", "code.railgrid.ai":
+		case "ai.railgrid.ai", "infrastructure.railgrid.ai", "code.railgrid.ai", "extensions.railgrid.ai":
 			if identity == "" {
 				t.Errorf("the claim on %s/%s names no identity", group, claim["resource"])
 			}

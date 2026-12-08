@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -205,6 +206,119 @@ func (s *TemplateSpec) ValidateRailgridAuth() error {
 		}
 	}
 	return nil
+}
+
+// ValidateProvides checks spec.provides: every value of its closed
+// vocabularies, none twice, None alone, and the values the schema can prove
+// held to it. An add-on is what the Instance controller makes of a schema
+// that declares RailgridAddonServingSecretField, so AddonServer is declared
+// exactly when the schema has that input, and the add-on-only values only
+// with it: the declaration and the mechanism cannot disagree. A connection is
+// an input, so declaring one requires it. Returns nil when nothing is
+// declared.
+func (s *TemplateSpec) ValidateProvides() error {
+	p := s.Provides
+	if p == nil {
+		return nil
+	}
+	if err := validateVocabulary("persistence", p.Persistence, func(e TemplatePersistence) PersistenceName { return e.Name }, PersistenceNames, PersistenceNone); err != nil {
+		return err
+	}
+	if err := validateVocabulary("compute", p.Compute, func(e TemplateCompute) ComputeName { return e.Name }, ComputeNames, ""); err != nil {
+		return err
+	}
+	if err := validateVocabulary("userInterface", p.UserInterface, func(e TemplateUserInterface) UserInterfaceName { return e.Name }, UserInterfaceNames, UserInterfaceNone); err != nil {
+		return err
+	}
+
+	properties, err := s.schemaProperties()
+	if err != nil {
+		return fmt.Errorf("spec.provides: %w", err)
+	}
+	_, servesAddon := properties[RailgridAddonServingSecretField]
+	addonServer := p.HasCompute(ComputeAddonServer)
+	switch {
+	case servesAddon && !addonServer:
+		return fmt.Errorf("spec.provides.compute must include %s: spec.schema declares %s, so Instances run an add-on", ComputeAddonServer, RailgridAddonServingSecretField)
+	case addonServer && !servesAddon:
+		return fmt.Errorf("spec.provides.compute declares %s but spec.schema does not declare %s, without which no Instance serves an add-on", ComputeAddonServer, RailgridAddonServingSecretField)
+	}
+	if addonServer && !p.HasPersistence(PersistenceWorkspaceObjects) {
+		return fmt.Errorf("spec.provides.persistence must include %s: every add-on keeps its state as objects of its kinds", PersistenceWorkspaceObjects)
+	}
+	if !addonServer {
+		addonOnly := map[string]bool{
+			string(PersistenceWorkspaceObjects): p.HasPersistence(PersistenceWorkspaceObjects),
+			string(ComputeAddonEndpoints):       p.HasCompute(ComputeAddonEndpoints),
+			string(ComputeBackgroundReconciler): p.HasCompute(ComputeBackgroundReconciler),
+			string(UserInterfaceConsolePages):   p.HasUserInterface(UserInterfaceConsolePages),
+		}
+		for value, declared := range addonOnly {
+			if declared {
+				return fmt.Errorf("spec.provides declares %s, which only an add-on has (compute %s)", value, ComputeAddonServer)
+			}
+		}
+	}
+
+	connections, _ := properties["connections"].(map[string]any)
+	connected, _ := connections["properties"].(map[string]any)
+	for name, input := range map[PersistenceName]string{PersistenceDatabaseConnection: "database", PersistenceCacheConnection: "cache"} {
+		if _, ok := connected[input]; p.HasPersistence(name) && !ok {
+			return fmt.Errorf("spec.provides.persistence declares %s but spec.schema has no connections.%s input", name, input)
+		}
+	}
+	if p.HasUserInterface(UserInterfaceWebsite) && !s.Publishable() {
+		return fmt.Errorf("spec.provides.userInterface declares %s but spec.exposure is %s: nothing is published to open", UserInterfaceWebsite, s.ExposureClass())
+	}
+	return nil
+}
+
+// validateVocabulary checks one list of spec.provides against its closed
+// vocabulary: non-empty, known values only, each once, and none (when the
+// vocabulary has one) alone.
+func validateVocabulary[N ~string, E any](field string, entries []E, name func(E) N, known []N, none N) error {
+	if len(entries) == 0 {
+		return fmt.Errorf("spec.provides.%s must declare at least one value", field)
+	}
+	seen := map[N]bool{}
+	for _, e := range entries {
+		value := name(e)
+		if !slices.Contains(known, value) {
+			return fmt.Errorf("spec.provides.%s value %q is not one of the vocabulary's", field, value)
+		}
+		if seen[value] {
+			return fmt.Errorf("spec.provides.%s declares %q twice", field, value)
+		}
+		seen[value] = true
+	}
+	if none != "" && seen[none] && len(entries) > 1 {
+		return fmt.Errorf("spec.provides.%s: %s cannot be combined with another value", field, none)
+	}
+	return nil
+}
+
+// schemaProperties is spec.schema's top-level properties; nil when the
+// schema declares none.
+func (s *TemplateSpec) schemaProperties() (map[string]any, error) {
+	if s.Schema == nil {
+		return nil, nil
+	}
+	raw := s.Schema.Raw
+	if len(raw) == 0 && s.Schema.Object != nil {
+		var err error
+		if raw, err = json.Marshal(s.Schema.Object); err != nil {
+			return nil, fmt.Errorf("decode spec.schema: %w", err)
+		}
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		return nil, fmt.Errorf("decode spec.schema: %w", err)
+	}
+	properties, _ := schema["properties"].(map[string]any)
+	return properties, nil
 }
 
 var developmentWorkflowPathRE = regexp.MustCompile(`^\.github/workflows/[^/]+\.ya?ml$`)

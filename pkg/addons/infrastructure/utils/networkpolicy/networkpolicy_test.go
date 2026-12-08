@@ -22,6 +22,8 @@ import (
 	"testing"
 
 	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/kro"
 )
@@ -114,8 +116,22 @@ func TestBuild(t *testing.T) {
 	if got := np.Labels[kro.LabelTenant]; got != kro.LabelTenantValue(tenant) {
 		t.Fatalf("tenant label = %q, want %q", got, kro.LabelTenantValue(tenant))
 	}
-	if len(np.Spec.PodSelector.MatchLabels) != 0 || len(np.Spec.PodSelector.MatchExpressions) != 0 {
-		t.Fatalf("podSelector = %v, want every pod", np.Spec.PodSelector)
+	// Every pod but those whose Template governs their ingress itself.
+	wantSelector := metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
+		Key: OwnIngressLabel, Operator: metav1.LabelSelectorOpNotIn, Values: []string{OwnIngressValue},
+	}}}
+	if !reflect.DeepEqual(np.Spec.PodSelector, wantSelector) {
+		t.Fatalf("podSelector = %v, want every pod without %s=%s", np.Spec.PodSelector, OwnIngressLabel, OwnIngressValue)
+	}
+	selector, err := metav1.LabelSelectorAsSelector(&np.Spec.PodSelector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !selector.Matches(labels.Set{"app": "web"}) || !selector.Matches(labels.Set{}) {
+		t.Fatal("the policy does not select an ordinary pod")
+	}
+	if selector.Matches(labels.Set{"app": "notes-db", OwnIngressLabel: OwnIngressValue}) {
+		t.Fatal("the policy selects a pod whose Template governs its ingress")
 	}
 	if !reflect.DeepEqual(np.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}) {
 		t.Fatalf("policyTypes = %v, want Ingress only", np.Spec.PolicyTypes)

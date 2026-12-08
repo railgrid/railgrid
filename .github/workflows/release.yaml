@@ -112,9 +112,122 @@ jobs:
           cache-from: type=gha,scope=release-${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=release-${{ matrix.name }}
 
+  # The add-on sandbox's image carries Go and npm caches warmed on the add-on
+  # scaffolds, one per flavour (deploy/Dockerfile.addon-dev), and this
+  # release's scaffolds are its own exports, what the scaffold repository
+  # publishes for this tag (<tag> for base, <flavour>-<tag> for the others). Caches are per architecture and warming one compiles the scaffold's
+  # dependency graph, which under emulation would take most of an hour: each
+  # architecture is built on a runner of its own, pushed by digest, and the
+  # two digests are joined into the version tag below.
+  addon-dev:
+    name: Image railgrid-addon-dev (${{ matrix.platform }})
+    needs: meta
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { platform: linux/amd64, runner: ubuntu-latest }
+          - { platform: linux/arm64, runner: ubuntu-24.04-arm }
+    env:
+      SCAFFOLD_REPOSITORY: ${{ vars.ADDON_SCAFFOLD_REPOSITORY || 'railgrid/scaffold-addon' }}
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # As publish-addon-scaffold.yaml exports them: requiring the released
+      # module, so the tag must be fetchable through the Go module proxy.
+      - name: Export the scaffolds
+        run: |
+          set -euo pipefail
+          for flavour in base database backend; do
+            hack/export-addon-scaffold.sh "${RUNNER_TEMP}/scaffolds/${flavour}" \
+              --flavour "${flavour}" \
+              --version "${VERSION}" \
+              --module "github.com/${SCAFFOLD_REPOSITORY,,}"
+          done
+
+      # The caches are hit only by projects with these lock files: those of
+      # the scaffolds the add-on Templates pin. A Template pinning this
+      # release's own tag agrees by construction.
+      - name: Check the scaffolds against the add-on Templates' pins
+        run: make verify-addon-dev-scaffold ADDON_DEV_SCAFFOLD_DIR="${RUNNER_TEMP}/scaffolds" RELEASE_TAG="${VERSION}"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: deploy
+          file: deploy/Dockerfile.addon-dev
+          build-contexts: |
+            scaffold-base=${{ runner.temp }}/scaffolds/base
+            scaffold-database=${{ runner.temp }}/scaffolds/database
+            scaffold-backend=${{ runner.temp }}/scaffolds/backend
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ github.repository_owner }}/railgrid-addon-dev,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=release-addon-dev-${{ matrix.runner }}
+          cache-to: type=gha,mode=max,scope=release-addon-dev-${{ matrix.runner }}
+
+      - name: Keep the digest
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/digests"
+          digest="${{ steps.build.outputs.digest }}"
+          touch "${RUNNER_TEMP}/digests/${digest#sha256:}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: addon-dev-digest-${{ matrix.runner }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  addon-dev-manifest:
+    name: Image railgrid-addon-dev
+    needs: [meta, addon-dev]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: addon-dev-digest-*
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag the two architectures as one image
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ github.repository_owner }}/railgrid-addon-dev
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create -t "${IMAGE}:${VERSION}" $(printf "${IMAGE}@sha256:%s " *)
+          docker buildx imagetools inspect "${IMAGE}:${VERSION}"
+
   chart:
     name: Chart railgrid-operator
-    needs: [meta, images]
+    needs: [meta, images, addon-dev-manifest]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

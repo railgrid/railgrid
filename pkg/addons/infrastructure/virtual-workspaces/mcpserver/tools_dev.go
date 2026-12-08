@@ -702,6 +702,7 @@ var devToolchainManifests = map[string]struct {
 	"node":   {Files: []string{"package.json"}, Hint: "add a package.json whose \"dev\" or \"start\" script launches the server on $PORT"},
 	"python": {Files: []string{"requirements.txt", "pyproject.toml", "Pipfile", "setup.py"}, Hint: "add a requirements.txt or pyproject.toml"},
 	"go":     {Files: []string{"go.mod"}, Hint: "add a go.mod at the component root"},
+	"addon":  {Files: []string{"go.mod"}, Hint: "add the add-on's go.mod at the component root (the add-on scaffold has one)"},
 	"ruby":   {Files: []string{"Gemfile"}, Hint: "add a Gemfile at the component root"},
 }
 

@@ -11,6 +11,14 @@ spec:
   # Internal by default, reachable through the proxy verb.
   # Setting expose.enabled publishes it behind oauth2-proxy — never ungated.
   exposure: optional
+  # Chromium and the Playwright MCP server; sessions are not kept.
+  provides:
+    persistence:
+      - name: None
+    compute:
+      - name: PackagedService
+    userInterface:
+      - name: None
   backend: kro
   sampleValues:
     name: browser

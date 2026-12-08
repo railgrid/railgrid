@@ -1,0 +1,51 @@
+/* The add-on's own layout, on top of the console's stylesheet (k-* classes
+ * and tokens), which reaches the element because it renders in the light
+ * DOM. Every rule is under .qs-app so nothing leaks into the console. */
+
+.qs-app {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.qs-app .qs-sections {
+  display: grid;
+  gap: 16px;
+}
+
+.qs-app .qs-facts {
+  display: grid;
+  gap: 8px 16px;
+  grid-template-columns: minmax(0, 10rem) minmax(0, 1fr);
+  margin: 0;
+}
+.qs-app .qs-facts dt {
+  color: var(--color-text-muted, #8587a1);
+  font-size: 12px;
+}
+.qs-app .qs-facts dd {
+  color: var(--color-text-primary, #e9e9f2);
+  font-size: 13px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.qs-app .qs-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.qs-app .qs-field-label {
+  color: var(--color-text-secondary, #8a8ca6);
+  font-size: 12px;
+  font-weight: 500;
+}
+.qs-app .qs-field-error {
+  color: var(--color-danger, #f87171);
+  font-size: 12px;
+}
+
+.qs-app .qs-row-actions {
+  display: flex;
+  justify-content: flex-end;
+}

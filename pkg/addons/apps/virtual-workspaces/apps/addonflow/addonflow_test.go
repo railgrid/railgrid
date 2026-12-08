@@ -23,18 +23,27 @@ import (
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	clienttesting "k8s.io/client-go/testing"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	appsscheme "github.com/railgrid/railgrid/pkg/addons/apps/scheme"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/addonrequests"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 )
 
 const (
@@ -51,10 +60,20 @@ type env struct {
 }
 
 func newEnv(t *testing.T) *env {
+	return newEnvWith(t, nil, "")
+}
+
+// newEnvWith is an env whose turn is of project, read with projects. The hub
+// names an add-on as soon as it is asked for.
+func newEnvWith(t *testing.T, projects client.Client, project string) *env {
 	scheme := runtime.NewScheme()
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, map[schema.GroupVersionResource]string{
 		addonRequestsGVR: "AddonRequestList",
-		instancesGVR:     "InstanceList",
+	})
+	client.PrependReactor("create", "addonrequests", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		obj := action.(clienttesting.CreateAction).GetObject().(*unstructured.Unstructured)
+		_ = unstructured.SetNestedField(obj.Object, "addon-"+obj.GetName(), "status", "addon")
+		return false, nil, nil
 	})
 	e := &env{t: t, client: client}
 	s := New(func(c string, caller user.Info) (dynamic.Interface, error) {
@@ -64,9 +83,9 @@ func newEnv(t *testing.T) *env {
 		e.as = append(e.as, caller.GetName())
 		return client, nil
 	})
-	tt := &turnTools{s: s, cluster: cluster, person: &user.DefaultInfo{Name: person}}
+	tt := &turnTools{s: s, cluster: cluster, person: &user.DefaultInfo{Name: person}, project: project, projects: projects}
 	e.tools = map[string]tools.Tool{}
-	for _, tool := range []tools.Tool{tt.list(), tt.request(), tt.deploy(), tt.bind()} {
+	for _, tool := range []tools.Tool{tt.list(), tt.request(), tt.bind()} {
 		if err := tool.Validate(); err != nil {
 			t.Fatal(err)
 		}
@@ -111,72 +130,102 @@ func TestEffectsAlwaysAsk(t *testing.T) {
 	}
 }
 
-func TestRequestDeployBind(t *testing.T) {
+// There is one way to production, and it is promoting the project: no tool
+// runs an image or asks for the production add-on, and the instructions say
+// to promote.
+func TestNoSecondWayToProduction(t *testing.T) {
 	e := newEnv(t)
-	ctx := context.Background()
+	if len(e.tools) != 3 {
+		t.Errorf("tools %v", e.tools)
+	}
+	for name := range e.tools {
+		if strings.Contains(name, "deploy") {
+			t.Errorf("a deploy tool: %s", name)
+		}
+	}
+	if schema := string(e.tools[ToolRequest].Schema); strings.Contains(schema, "displayName") || strings.Contains(schema, "development") {
+		t.Errorf("%s takes arguments for another add-on: %s", ToolRequest, schema)
+	}
+	if !strings.Contains(instructions, "promoting the project") || strings.Contains(instructions, "deploy_addon") {
+		t.Errorf("the instructions do not send shipping to promotion: %s", instructions)
+	}
+}
 
-	if _, err := e.call(ToolRequest, map[string]any{"displayName": "Greetings Bot!", "bind": true}); err != nil {
-		t.Fatal(err)
-	}
-	ar := e.request("greetings-bot")
-	if ar.Annotations[extensionsv1alpha1.AddonRequestAuthorAnnotation] != person || ar.Spec.DisplayName != "Greetings Bot!" || !ar.Spec.Bind {
-		t.Fatalf("the AddonRequest: %+v", ar)
-	}
+// projectOf is a workspace with project p, of the Template template, in its
+// catalog.
+func projectOf(t *testing.T, p *appsv1alpha1.Project, template *unstructured.Unstructured) client.Client {
+	t.Helper()
+	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper.Add(template.GroupVersionKind(), meta.RESTScopeRoot)
+	mapper.Add(appsv1alpha1.SchemeGroupVersion.WithKind("Project"), meta.RESTScopeRoot)
+	return fake.NewClientBuilder().WithScheme(appsscheme.NewScheme()).WithRESTMapper(mapper).WithObjects(p, template).Build()
+}
 
-	// Not Ready: nothing is deployed.
-	if _, err := e.call(ToolDeploy, map[string]any{"request": "greetings-bot", "image": "ghcr.io/acme/greetings/addon:sha-1"}); err == nil || !strings.Contains(err.Error(), "not Ready") {
-		t.Fatalf("deploying before Ready: %v", err)
+// addonTemplateObject is an add-on Template as the catalog has it: known by
+// the serving-certificate input, a database flavour by its database input.
+func addonTemplateObject(name string, database bool) *unstructured.Unstructured {
+	properties := map[string]any{templateinfo.AddonServingInput: map[string]any{"type": "string"}}
+	if database {
+		properties[templateinfo.DatabaseInput] = map[string]any{"type": "object", "properties": map[string]any{
+			"size": map[string]any{"type": "string", "enum": []any{"small", "medium", "large"}},
+		}}
 	}
+	obj := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"schema": map[string]any{"properties": properties}}}}
+	obj.SetAPIVersion(templateinfo.InstanceAPIVersion)
+	obj.SetKind("Template")
+	obj.SetName(name)
+	return obj
+}
 
-	// The hub made it Ready.
-	ar.Status = extensionsv1alpha1.AddonRequestStatus{Phase: extensionsv1alpha1.AddonRequestPhaseReady, Addon: "addon-1", KubeconfigSecret: "addon-1-server-kubeconfig"}
-	obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(ar)
-	if err != nil {
-		t.Fatal(err)
+// addonProject is a project of an add-on Template with a development
+// sandbox.
+func addonProject(name, template string) *appsv1alpha1.Project {
+	raw, _ := json.Marshal(map[string]any{"name": name + "-dev", "railgridMode": "development"})
+	return &appsv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-" + name)},
+		Spec: appsv1alpha1.ProjectSpec{
+			DisplayName: "Notes",
+			Template:    &appsv1alpha1.ProjectTemplateSpec{Name: template},
+			Environments: []appsv1alpha1.ProjectEnvironmentSpec{{
+				Name: bindings.DevelopmentEnvironment,
+				Bindings: []appsv1alpha1.ProjectProviderBindingSpec{{
+					Name: bindings.DevelopmentBinding, Provider: bindings.DevelopmentProvider,
+					Kind: appsv1alpha1.ProjectBindingKindProviderResource, Values: runtime.RawExtension{Raw: raw},
+				}},
+			}},
+		},
 	}
-	if _, err := e.client.Resource(addonRequestsGVR).Update(ctx, &unstructured.Unstructured{Object: obj}, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
+}
 
-	if _, err := e.call(ToolDeploy, map[string]any{"request": "greetings-bot", "image": "ghcr.io/acme/greetings/addon:sha-1"}); err != nil {
+// request_addon asks, as the person, for the project's development add-on
+// (whatever the add-on Template is called) and hands its kubeconfig to the
+// sandbox; list reports it, and nothing of the database's credentials.
+func TestRequestAsksForTheDevelopmentAddon(t *testing.T) {
+	projects := projectOf(t, addonProject("notes", "team-notes-flavour"), addonTemplateObject("team-notes-flavour", true))
+	e := newEnvWith(t, projects, "notes")
+	if _, err := e.call(ToolRequest, map[string]any{}); err != nil {
 		t.Fatal(err)
 	}
-	inst, err := e.client.Resource(instancesGVR).Get(ctx, "greetings-bot", metav1.GetOptions{})
-	if err != nil {
+	ar := e.request("notes-dev")
+	if ar.Annotations[extensionsv1alpha1.AddonRequestAuthorAnnotation] != person || addonrequests.Stage(ar) != addonrequests.StageDevelopment ||
+		len(ar.OwnerReferences) != 1 || ar.OwnerReferences[0].UID != "uid-notes" {
+		t.Fatalf("the development request %+v", ar)
+	}
+	var p appsv1alpha1.Project
+	if err := projects.Get(context.Background(), client.ObjectKey{Name: "notes"}, &p); err != nil {
 		t.Fatal(err)
 	}
-	template, _, _ := unstructured.NestedString(inst.Object, "spec", "template")
-	image, _, _ := unstructured.NestedString(inst.Object, "spec", "values", "image")
-	secret, _, _ := unstructured.NestedString(inst.Object, "spec", "values", "secretFiles", "kubeconfig")
-	if template != AddonTemplate || image != "ghcr.io/acme/greetings/addon:sha-1" || secret != "addon-1-server-kubeconfig" {
-		t.Fatalf("the Instance: %v", inst.Object["spec"])
+	if got := bindings.DevelopmentSecretFile(&p, addonrequests.KubeconfigSlot); got != extensionsv1alpha1.ServerKubeconfigSecretName("addon-notes-dev") {
+		t.Errorf("the sandbox's kubeconfig %q", got)
 	}
-
-	// A new image rolls the same Instance.
-	if _, err := e.call(ToolDeploy, map[string]any{"request": "greetings-bot", "image": "ghcr.io/acme/greetings/addon:sha-2"}); err != nil {
-		t.Fatal(err)
-	}
-	inst, _ = e.client.Resource(instancesGVR).Get(ctx, "greetings-bot", metav1.GetOptions{})
-	if image, _, _ := unstructured.NestedString(inst.Object, "spec", "values", "image"); image != "ghcr.io/acme/greetings/addon:sha-2" {
-		t.Fatalf("the image after a second deploy: %s", image)
-	}
-
-	if _, err := e.call(ToolBind, map[string]any{"request": "greetings-bot", "bind": false}); err != nil {
-		t.Fatal(err)
-	}
-	if e.request("greetings-bot").Spec.Bind {
-		t.Error("bind=false left it bound")
-	}
-	if _, err := e.call(ToolBind, map[string]any{"request": "greetings-bot"}); err != nil {
-		t.Fatal(err)
-	}
-	if !e.request("greetings-bot").Spec.Bind {
-		t.Error("bind did not bind")
-	}
-
 	out, err := e.call(ToolList, nil)
-	if err != nil || !strings.Contains(out, `"addon":"addon-1"`) {
+	if err != nil || !strings.Contains(out, `"development":{"request":"notes-dev"`) {
 		t.Fatalf("list: %v %s", err, out)
+	}
+	for _, secret := range []string{"password", "uri", "db-credentials"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("list shows %q: %s", secret, out)
+		}
 	}
 	for _, who := range e.as {
 		if who != person {
@@ -185,37 +234,60 @@ func TestRequestDeployBind(t *testing.T) {
 	}
 }
 
+// A project of another Template has no add-on to ask for.
+func TestRequestWithoutAnAddonProject(t *testing.T) {
+	web := addonTemplateObject("web", false)
+	unstructured.RemoveNestedField(web.Object, "spec", "schema", "properties", templateinfo.AddonServingInput)
+	e := newEnvWith(t, projectOf(t, addonProject("shop", "web"), web), "shop")
+	if out, _ := e.call(ToolList, nil); strings.Contains(out, `"development"`) {
+		t.Errorf("a project of another Template reports a development add-on: %s", out)
+	}
+	if _, err := e.call(ToolRequest, map[string]any{}); err == nil || !strings.Contains(err.Error(), "add-on Template") {
+		t.Errorf("asking for a development add-on of another Template's project: %v", err)
+	}
+}
+
 // What kcp refuses the person is said so.
 func TestRefusalIsThePersons(t *testing.T) {
-	e := newEnv(t)
+	projects := projectOf(t, addonProject("notes", "addon"), addonTemplateObject("addon", false))
+	e := newEnvWith(t, projects, "notes")
 	e.client.PrependReactor("create", "addonrequests", func(clienttesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewForbidden(addonRequestsGVR.GroupResource(), "", nil)
 	})
-	_, err := e.call(ToolRequest, map[string]any{"displayName": "Greetings"})
+	_, err := e.call(ToolRequest, map[string]any{})
 	if err == nil || !strings.Contains(err.Error(), "only an admin of this workspace") {
 		t.Fatalf("a refused request: %v", err)
 	}
 }
 
-func TestDeployRefusesAnotherTemplatesInstance(t *testing.T) {
-	e := newEnv(t)
+// bind_addon switches which of the project's add-ons the workspace binds,
+// and refuses the second while the first is bound.
+func TestBindSwitches(t *testing.T) {
+	e := newEnvWith(t, nil, "notes")
 	ctx := context.Background()
-	ar := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": extensionsv1alpha1.SchemeGroupVersion.String(), "kind": "AddonRequest",
-		"metadata": map[string]any{"name": "g"},
-		"status":   map[string]any{"phase": "Ready", "kubeconfigSecret": "s"},
-	}}
-	if _, err := e.client.Resource(addonRequestsGVR).Create(ctx, ar, metav1.CreateOptions{}); err != nil {
+	for _, ar := range []struct {
+		name, stage string
+		bind        bool
+	}{{"notes-dev", addonrequests.StageDevelopment, true}, {"notes-prod", addonrequests.StageProduction, false}} {
+		obj, err := addonrequests.New(ar.name, ar.name, person, ar.stage, ar.bind, addonProject("notes", "addon"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		obj.SetOwnerReferences(nil)
+		if _, err := e.client.Resource(addonRequestsGVR).Create(ctx, obj, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.call(ToolBind, map[string]any{"request": "notes-prod"}); err == nil || !strings.Contains(err.Error(), "notes-dev") {
+		t.Fatalf("binding production beside development: %v", err)
+	}
+	if _, err := e.call(ToolBind, map[string]any{"request": "notes-dev", "bind": false}); err != nil {
 		t.Fatal(err)
 	}
-	other := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": instancesGVR.GroupVersion().String(), "kind": "Instance",
-		"metadata": map[string]any{"name": "g"}, "spec": map[string]any{"template": "database"},
-	}}
-	if _, err := e.client.Resource(instancesGVR).Create(ctx, other, metav1.CreateOptions{}); err != nil {
+	if _, err := e.call(ToolBind, map[string]any{"request": "notes-prod"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.call(ToolDeploy, map[string]any{"request": "g", "image": "x"}); err == nil {
-		t.Fatal("a database Instance was taken for the add-on's")
+	if !e.request("notes-prod").Spec.Bind || e.request("notes-dev").Spec.Bind {
+		t.Error("bind did not switch")
 	}
 }

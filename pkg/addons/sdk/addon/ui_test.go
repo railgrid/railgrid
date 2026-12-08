@@ -1,0 +1,245 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package addon
+
+import (
+	"context"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"testing/fstest"
+
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
+	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/install"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace/vwtest"
+)
+
+const widgetCRD = `apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: widgets.example.dev
+spec:
+  group: example.dev
+  names: {kind: Widget, listKind: WidgetList, plural: widgets, singular: widget}
+  scope: Cluster
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema: {type: object}
+`
+
+func widgetsAddon(ui *UI) Addon {
+	return Addon{
+		Name: "widgets", Group: "example.dev", Version: "v1",
+		CRDs: fstest.MapFS{"example.dev_widgets.yaml": {Data: []byte(widgetCRD)}},
+		UI:   ui,
+	}
+}
+
+var bundle = fstest.MapFS{UIScript: {Data: []byte("customElements.define('x', class extends HTMLElement {})")}}
+
+// What init installs carries the ui resource exactly when the add-on has a
+// UI, and the add-on with one is forwarded to: it needs --url.
+func TestTheUIIsExported(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ui   *UI
+		want bool
+	}{
+		{"without a UI", nil, false},
+		{"with a UI", &UI{Files: bundle}, true},
+	} {
+		a := widgetsAddon(tc.ui)
+		files, err := a.Generate()
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		export, err := install.LoadAPIExport(files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resources, _, _ := unstructured.NestedSlice(export.Object, "spec", "resources")
+		got := false
+		for _, raw := range resources {
+			if raw.(map[string]any)["name"] == install.UIResource {
+				got = true
+			}
+		}
+		if got != tc.want || a.forwarded() != tc.want {
+			t.Errorf("%s: exports ui %v, forwarded %v; want %v", tc.name, got, a.forwarded(), tc.want)
+		}
+	}
+}
+
+// A resource route names a kind of the add-on's own API, by its plural.
+func TestTheUIRoutesNameAnExportedKind(t *testing.T) {
+	routes := func(resource string) Addon {
+		return widgetsAddon(&UI{Files: bundle, ResourceRoutes: []extensionsv1alpha1.AddonResourceRoute{{Resource: resource}}})
+	}
+	if _, err := routes("widgets").Generate(); err != nil {
+		t.Fatalf("a route to widgets: %v", err)
+	}
+	for _, resource := range []string{"widget", "gadgets", install.UIResource} {
+		if _, err := routes(resource).Generate(); err == nil {
+			t.Errorf("a route to %s generated", resource)
+		}
+	}
+}
+
+// spec.ui names the add-on's API, its pages and its routes, and only once
+// there is a main.js the console can load.
+func TestTheUISpec(t *testing.T) {
+	pages := []extensionsv1alpha1.AddonPage{{DisplayName: "Widgets", Path: "widgets"}}
+	routes := []extensionsv1alpha1.AddonResourceRoute{{Resource: "widgets"}}
+	spec, err := widgetsAddon(&UI{Files: bundle, Pages: pages, ResourceRoutes: routes}).uiSpec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec == nil || spec.Group != "example.dev" || spec.Version != "v1" || len(spec.Pages) != 1 || len(spec.ResourceRoutes) != 1 {
+		t.Fatalf("spec.ui is %+v", spec)
+	}
+	// A fresh checkout's embedded portal/dist holds only its placeholder.
+	spec, err = widgetsAddon(&UI{Files: fstest.MapFS{".gitkeep": {}}, Pages: pages}).uiSpec()
+	if err != nil || spec != nil {
+		t.Fatalf("without main.js spec.ui is %+v, %v; want none", spec, err)
+	}
+	if spec, err := widgetsAddon(nil).uiSpec(); err != nil || spec != nil {
+		t.Fatalf("without a UI spec.ui is %+v, %v", spec, err)
+	}
+}
+
+func TestTheUIIsValidated(t *testing.T) {
+	for name, a := range map[string]Addon{
+		"no files":                 widgetsAddon(&UI{}),
+		"a route with no resource": widgetsAddon(&UI{Files: bundle, ResourceRoutes: []extensionsv1alpha1.AddonResourceRoute{{}}}),
+		"a route with no {name}":   widgetsAddon(&UI{Files: bundle, ResourceRoutes: []extensionsv1alpha1.AddonResourceRoute{{Resource: "widgets", PathTemplate: "widgets/all"}}}),
+		"spec.ui written by hand": func() Addon {
+			a := widgetsAddon(&UI{Files: bundle})
+			a.Spec.UI = &extensionsv1alpha1.AddonUI{Group: "example.dev", Version: "v1"}
+			return a
+		}(),
+	} {
+		if err := a.validate(); err == nil {
+			t.Errorf("%s: valid", name)
+		}
+	}
+}
+
+// uiReviews knows every bearer by its name and lets alice read anything.
+type uiReviews struct{}
+
+func (uiReviews) TokenReview(_ context.Context, _ string, review *authenticationv1.TokenReview) error {
+	review.Status = authenticationv1.TokenReviewStatus{Authenticated: true, User: authenticationv1.UserInfo{Username: review.Spec.Token}}
+	return nil
+}
+
+func (uiReviews) SubjectAccessReview(_ context.Context, _ string, review *authorizationv1.SubjectAccessReview) error {
+	review.Status.Allowed = review.Spec.User == "alice"
+	return nil
+}
+
+// uiServer is the add-on's server as kcp reaches it, serving only what
+// workspacesOptions gives it.
+func uiServer(t *testing.T, a Addon) func(file string) (int, string) {
+	t.Helper()
+	certs, err := vwtest.Generate(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewer := virtualworkspace.NewReviewer(uiReviews{})
+	server, err := virtualworkspace.New(virtualworkspace.Options{
+		Name:         a.Name,
+		ClientCAFile: certs.CAFile,
+		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
+			virtualworkspace.Workspaces(a.Name, http.NotFoundHandler(), a.workspacesOptions(reviewer, nil)),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := server.Handler()
+	return func(file string) (int, string) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/clusters/team1/apis/example.dev/v1/ui/"+file, nil)
+		r.Header.Set("Authorization", "Bearer alice")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		body, _ := io.ReadAll(rec.Body)
+		return rec.Code, string(body)
+	}
+}
+
+func TestTheUIIsServed(t *testing.T) {
+	get := uiServer(t, widgetsAddon(&UI{Files: bundle}))
+	want, _ := fs.ReadFile(bundle, UIScript)
+	if code, body := get(UIScript); code != http.StatusOK || body != string(want) {
+		t.Fatalf("main.js: %d %q", code, body)
+	}
+	if code, _ := get("other.js"); code != http.StatusNotFound {
+		t.Fatalf("a file the bundle does not have: %d, want 404", code)
+	}
+
+	// No UI, nothing of ui is served.
+	get = uiServer(t, widgetsAddon(nil))
+	if code, _ := get(UIScript); code == http.StatusOK {
+		t.Fatalf("an add-on without a UI served main.js")
+	}
+}
+
+// RAILGRID_ADDON_UI_DIR replaces the embedded bundle, and a file rebuilt
+// there is served at once, without a new binary.
+func TestTheUIDirectoryOverridesTheBundle(t *testing.T) {
+	dir := t.TempDir()
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, UIScript), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("first build")
+	t.Setenv(EnvUIDir, dir)
+	a := widgetsAddon(&UI{Files: bundle})
+	get := uiServer(t, a)
+	if code, body := get(UIScript); code != http.StatusOK || body != "first build" {
+		t.Fatalf("main.js from the directory: %d %q", code, body)
+	}
+	write("second build, a little longer")
+	if code, body := get(UIScript); code != http.StatusOK || body != "second build, a little longer" {
+		t.Fatalf("main.js after a rebuild: %d %q", code, body)
+	}
+	if spec, err := a.uiSpec(); err != nil || spec == nil {
+		t.Fatalf("spec.ui from the directory: %+v, %v", spec, err)
+	}
+	if err := os.Remove(filepath.Join(dir, UIScript)); err != nil {
+		t.Fatal(err)
+	}
+	if spec, err := a.uiSpec(); err != nil || spec != nil {
+		t.Fatalf("spec.ui with no main.js in the directory: %+v, %v", spec, err)
+	}
+}

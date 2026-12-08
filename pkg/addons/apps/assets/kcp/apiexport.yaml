@@ -253,10 +253,23 @@ spec:
     - watch
     - create
     - delete
+  # The hub's AddonRequests, read only: the production add-on a promotion of
+  # an add-on project asked for (as the person promoting, never as the
+  # add-on), which the Project reconciler follows until the hub has written
+  # the server's kubeconfig the production Instance mounts. They are the
+  # hub's kind, served by its hub.railgrid.ai export, which the add-on's
+  # workspace binds like every add-on workspace: init writes that binding's
+  # identity in (sdk/install.BindRequirements).
+  - group: extensions.railgrid.ai
+    resource: addonrequests
+    verbs:
+    - get
+    - list
+    - watch
   resources:
   - group: apps.ai.railgrid.ai
     name: projects
-    schema: v261206-fa6ee3204a.projects.apps.ai.railgrid.ai
+    schema: v261208-185168fd0e1.projects.apps.ai.railgrid.ai
     storage:
       crd: {}
   - group: apps.ai.railgrid.ai

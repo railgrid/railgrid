@@ -311,6 +311,10 @@ type developmentTemplateView struct {
 	HasScaffold           bool                      `json:"hasScaffold,omitempty"`
 	RailgridAuthSupported bool                      `json:"railgridAuthSupported"`
 	RailgridAuthReason    string                    `json:"railgridAuthReason"`
+	// Provides is what the Template declares it provides: where a project of
+	// it keeps its data, what runs and what a person opens, the same facts
+	// the planning model is given. Absent when the Template declares none.
+	Provides *templateinfo.Provides `json:"provides,omitempty"`
 }
 
 // developmentResourceKind is a kind of runtime object a development
@@ -406,6 +410,7 @@ func listTemplates(ctx context.Context, reader client.Reader) ([]developmentTemp
 			ResourceKinds:         developmentResourceKinds(obj, t),
 			RailgridAuthSupported: t.Auth.Supported,
 			RailgridAuthReason:    t.Auth.Reason,
+			Provides:              t.Provides,
 		}
 		view.DisplayName, _, _ = unstructured.NestedString(obj.Object, "spec", "displayName")
 		view.Description, _, _ = unstructured.NestedString(obj.Object, "spec", "description")

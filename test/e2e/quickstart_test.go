@@ -21,6 +21,8 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,6 +37,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
@@ -180,6 +183,8 @@ func TestQuickstartAddon(t *testing.T) {
 		t.Fatalf("a stranger calling the verb: got %v, want HTTP 403", err)
 	}
 
+	quickstartUI(t, alice, bob, addon, addonCluster)
+
 	// The server's identity is the add-on's, in the add-on's workspace: it
 	// is nobody in the workspace that bound it.
 	if !slices.Contains(catalog(t, alice, scope), "Greetings=bound") {
@@ -187,6 +192,64 @@ func TestQuickstartAddon(t *testing.T) {
 	}
 
 	quickstartTools(t, alice, bob, addon, teamCluster)
+}
+
+// quickstartUI is the add-on's micro-frontend as the hub reads it: the
+// object main.js of the "ui" resource of its API, through kcp, in the
+// add-on's own workspace, which binds its export for that. The hub reads it
+// with kcp's own credential (pkg/hub/kcp/addonui.go); so does this. init
+// named it in the workspace's Addon. The binary is built with its portal
+// (make build-quickstart), so main.js is the bundle, which defines the
+// element the console names.
+func quickstartUI(t *testing.T, alice, bob *caller, addon, addonCluster string) {
+	ctx := t.Context()
+	path := "/clusters/" + addonCluster + "/apis/" + quickstartv1alpha1.GroupName + "/" + quickstartv1alpha1.Version + "/ui/" + sdkaddon.UIScript
+	get := func(config *rest.Config) (int, string, error) {
+		client, err := rest.HTTPClientFor(config)
+		if err != nil {
+			return 0, "", err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, hub.url+path, nil)
+		if err != nil {
+			return 0, "", err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, "", err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body), err
+	}
+	admin, err := clientcmd.BuildConfigFromFlags("", hub.adminKubeconfig)
+	if err != nil {
+		t.Fatalf("loading kcp's admin kubeconfig: %v", err)
+	}
+	wait(t, "the add-on's main.js through kcp in its own workspace", func(context.Context) (bool, error) {
+		code, body, err := get(admin)
+		if err != nil {
+			return false, err
+		}
+		if code != http.StatusOK || !strings.Contains(body, "data-railgrid-element") || !strings.Contains(body, "customElements") {
+			return false, fmt.Errorf("GET %s: %d, %.300s: want the built bundle (was the binary built with its portal?)", path, code, body)
+		}
+		return true, nil
+	})
+	if code, _, err := get(bob.config("")); err == nil && code == http.StatusOK {
+		t.Fatalf("a stranger read the add-on's main.js")
+	}
+
+	current, err := alice.cluster(t, addonCluster).Resource(extensionsv1alpha1.SchemeGroupVersion.WithResource("addons")).Get(ctx, addon, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("reading the add-on's Addon: %v", err)
+	}
+	group, _, _ := unstructured.NestedString(current.Object, "spec", "ui", "group")
+	version, _, _ := unstructured.NestedString(current.Object, "spec", "ui", "version")
+	pages, _, _ := unstructured.NestedSlice(current.Object, "spec", "ui", "pages")
+	routes, _, _ := unstructured.NestedSlice(current.Object, "spec", "ui", "resourceRoutes")
+	if group != quickstartv1alpha1.GroupName || version != quickstartv1alpha1.Version || len(pages) != 1 || len(routes) != 1 {
+		t.Fatalf("the Addon's spec.ui is %v, want the add-on's API, its page and its route", current.Object["spec"])
+	}
 }
 
 // quickstartTools is the add-on's MCP tools, as a workspace's MCP client

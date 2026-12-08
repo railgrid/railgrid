@@ -2,8 +2,17 @@
 #
 # The add-on: one static binary. The image runs `addon run`, which installs
 # the add-on's API into its workspace every time it starts and then serves it,
-# so a new image is a new version of the API. The CRDs it installs are
-# embedded in the binary; the image carries nothing else.
+# so a new image is a new version of the API. The CRDs it installs and the
+# pages it serves (portal/dist, built in the first stage) are embedded in the
+# binary; the image carries nothing else.
+
+FROM --platform=$BUILDPLATFORM docker.io/library/node:22-bookworm-slim AS portal
+
+WORKDIR /portal
+COPY portal/package.json portal/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY portal/ ./
+RUN npm run build
 
 FROM --platform=$BUILDPLATFORM golang:{{GO_IMAGE_VERSION}} AS builder
 
@@ -15,6 +24,7 @@ COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 
 COPY . .
+COPY --from=portal /portal/dist/ ./portal/dist/
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags="-s -w" -o /addon .

@@ -373,7 +373,9 @@ func (s *Server) create(ctx context.Context, call verbs.Call, req createProjectR
 	if err := c.Create(ctx, p); err != nil {
 		return nil, err
 	}
-	if selected != nil && selected.Name == addonrequests.Template && s.opts.DevelopmentAddon != nil {
+	// A Template that runs an add-on (the addon flavours, known by their
+	// schema) makes the project an add-on: it gets its development add-on.
+	if selected != nil && selected.Addon && s.opts.DevelopmentAddon != nil {
 		if err := s.requestDevelopmentAddon(ctx, call, p, status); err != nil {
 			return nil, err
 		}
@@ -386,7 +388,7 @@ func (s *Server) create(ctx context.Context, call verbs.Call, req createProjectR
 const developmentAddonWait = 20 * time.Second
 
 // requestDevelopmentAddon asks, as the person creating it, for the
-// development add-on of p, a project of the add-on Template, and hands its
+// development add-on of p, a project of an add-on Template, and hands its
 // kubeconfig to the sandbox. Choosing that Template is asking for it: the
 // project is an add-on, and its sandbox serves it to the project's workspace.
 // When it cannot be had (only a workspace admin may ask), the project is

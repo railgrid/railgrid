@@ -787,6 +787,16 @@ export interface DevelopmentTemplate {
   // Missing fields from older servers are treated as unsupported.
   railgridAuthSupported?: boolean
   railgridAuthReason?: string
+  // What the template declares a project of it has (spec.provides): values
+  // of the infrastructure API's closed vocabularies, the same facts project
+  // planning uses. Absent when the template declares none.
+  provides?: TemplateProvides
+}
+
+export interface TemplateProvides {
+  persistence: string[]
+  compute: string[]
+  userInterface: string[]
 }
 
 export interface ProjectFileInfo {
@@ -878,6 +888,8 @@ export interface ProjectRelease {
   completedAt?: string
   deployable: boolean
   live: boolean
+  /** A release listed after the one production runs: promoting it rolls production back. */
+  olderThanLive?: boolean
   /** Evidence that keeps an incomplete release disabled in the picker. */
   missing?: string[]
   components?: ProjectBuildComponent[]
@@ -933,6 +945,35 @@ export interface ProjectPromotionReadiness {
   promotable: boolean
   build: ProjectBuildCheck
   production?: ProjectProviderBinding
+  /** Set for a project of an add-on Template: its production add-on. */
+  addon?: ProjectAddonPromotion
+}
+
+// One step of an add-on project's promotion, from the Project's
+// status.productionAddon conditions: done, waiting, failed or pending.
+export interface ProjectAddonPromotionStep {
+  name: string
+  state: 'done' | 'waiting' | 'failed' | 'pending'
+  message?: string
+}
+
+// The production add-on of an add-on project, as the promotion view reports
+// it (virtual-workspaces/apps/release/addon.go).
+export interface ProjectAddonPromotion {
+  request?: string
+  displayName: string
+  author?: string
+  addon?: string
+  phase?: string
+  message?: string
+  kubeconfigSecret?: string
+  steps: ProjectAddonPromotionStep[]
+  mayPromote: boolean
+  refusal?: string
+  databaseSizes?: string[]
+  bindingNote: string
+  pagesNote: string
+  rollbackNote: string
 }
 
 // One of the four project lifecycle checkpoints. The API key remains `ci` for
@@ -965,6 +1006,7 @@ export interface ProjectPromoteResult {
   commitSHA?: string
   releaseID?: string
   components?: ProjectBuildComponent[]
+  addon?: ProjectAddonPromotion
 }
 
 export type ProjectPublishingMode = 'public' | 'restricted'

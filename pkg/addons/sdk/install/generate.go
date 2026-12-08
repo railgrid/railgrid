@@ -70,9 +70,19 @@ type GenerateOptions struct {
 	// MCP endpoint in every workspace that binds it, which kcp forwards to
 	// the add-on like a verb and the hub folds into the workspace's own.
 	MCP bool
+	// UI exports the workspace resource UIResource in Group: the add-on's
+	// micro-frontend, each object one of its files, which kcp forwards to the
+	// add-on like a verb and the hub reads from the add-on's own workspace.
+	UI bool
+	// Endpoints export a workspace resource in Group for each name: the
+	// add-on's backend endpoints, which kcp forwards to the add-on like its
+	// MCP endpoint, with or without the name of one object
+	// (.../<group>/<version>/<endpoint>[/<name>]). A name is a DNS label that
+	// is no other resource of Group.
+	Endpoints []string
 	// Endpoint names the EndpointSlice of Group that says where kcp forwards
-	// the verbs and the MCP endpoint (PublishEndpoint). Required when there
-	// is either.
+	// the verbs, the MCP endpoint and the micro-frontend (PublishEndpoint).
+	// Required when there is any of them.
 	Endpoint string
 	// Claims are added to the two every add-on with a server makes: creating
 	// tokenreviews and subjectaccessreviews, by which it asks kcp who a
@@ -84,6 +94,18 @@ type GenerateOptions struct {
 // exported as: POST /clusters/<cluster>/apis/<group>/<version>/mcp. The hub
 // finds an add-on's tools by this name among the resources a binding serves.
 const MCPResource = "mcp"
+
+// UIResource is the workspace resource an add-on's micro-frontend is
+// exported as: GET /clusters/<cluster>/apis/<group>/<version>/ui/main.js.
+// It is virtualworkspace.UIResource, which serves it.
+const UIResource = "ui"
+
+// uiDescription is the schema description of UIResource's kind, the one the
+// core add-ons' exports carry.
+const uiDescription = `UIRequest is the kind of the "ui" resource: the add-on's micro-frontend,
+each object one of its files (main.js). The add-on's server answers a GET
+with the file; the console reads it through kcp from the add-on's own
+workspace, which binds the export for that.`
 
 // Generate writes what Bootstrap installs, out of an add-on's
 // CustomResourceDefinitions: an APIResourceSchema for each kind and for each
@@ -98,8 +120,8 @@ func Generate(opts GenerateOptions) (fs.FS, error) {
 	if opts.ExportName == "" || opts.Group == "" || opts.Version == "" {
 		return nil, fmt.Errorf("generate: ExportName, Group and Version are required")
 	}
-	if (len(opts.Verbs) > 0 || opts.MCP) && opts.Endpoint == "" {
-		return nil, fmt.Errorf("generate: verbs and an MCP endpoint need the EndpointSlice that says where they are served")
+	if (len(opts.Verbs) > 0 || opts.MCP || opts.UI || len(opts.Endpoints) > 0) && opts.Endpoint == "" {
+		return nil, fmt.Errorf("generate: verbs, an MCP endpoint, backend endpoints and a micro-frontend need the EndpointSlice that says where they are served")
 	}
 	out := memFS{}
 	var resources []any
@@ -211,6 +233,35 @@ func Generate(opts GenerateOptions) (fs.FS, error) {
 			"group": opts.Group, "name": MCPResource, "schema": schemaName, "storage": virtual,
 		})
 	}
+	if opts.UI {
+		if plurals[UIResource] {
+			return nil, fmt.Errorf("generate: the micro-frontend is the resource %s of %s, which a CustomResourceDefinition defines too", UIResource, opts.Group)
+		}
+		schemaName, err := out.addSchema(UIResource, opts.Group, uiSchema(opts.Group, opts.Version))
+		if err != nil {
+			return nil, err
+		}
+		resources = append(resources, map[string]any{
+			"group": opts.Group, "name": UIResource, "schema": schemaName, "storage": virtual,
+		})
+	}
+	endpoints := map[string]bool{}
+	for _, name := range opts.Endpoints {
+		if problems := validation.IsDNS1123Label(name); len(problems) > 0 {
+			return nil, fmt.Errorf("generate: endpoint %q: %s", name, strings.Join(problems, "; "))
+		}
+		if plurals[name] || name == MCPResource || name == UIResource || endpoints[name] {
+			return nil, fmt.Errorf("generate: endpoint %s: %s is another resource of %s already", name, name, opts.Group)
+		}
+		endpoints[name] = true
+		schemaName, err := request(name)
+		if err != nil {
+			return nil, err
+		}
+		resources = append(resources, map[string]any{
+			"group": opts.Group, "name": name, "schema": schemaName, "storage": virtual,
+		})
+	}
 	if len(resources) == 0 {
 		return nil, fmt.Errorf("generate: the add-on exports nothing: no CustomResourceDefinition was found")
 	}
@@ -266,6 +317,29 @@ func (m memFS) addSchema(plural, group string, spec map[string]any) (string, err
 	}
 	m["apiresourceschema-"+plural+"."+group+".yaml"] = file
 	return name, nil
+}
+
+// uiSchema is the spec of UIResource's APIResourceSchema, as apigen writes
+// it for the core add-ons: a kind kcp serves no object of, which only names
+// what is forwarded.
+func uiSchema(group, version string) map[string]any {
+	return map[string]any{
+		"group": group,
+		"names": map[string]any{"kind": "UIRequest", "listKind": "UIRequestList", "plural": UIResource, "singular": "uirequest"},
+		"scope": "Cluster",
+		"versions": []any{map[string]any{
+			"name": version, "served": true, "storage": true, "subresources": map[string]any{},
+			"schema": map[string]any{
+				"description": uiDescription,
+				"type":        "object",
+				"properties": map[string]any{
+					"apiVersion": map[string]any{"type": "string", "description": "APIVersion defines the versioned schema of this representation of an object.\nServers should convert recognized schemas to the latest internal value, and\nmay reject unrecognized values.\nMore info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources"},
+					"kind":       map[string]any{"type": "string", "description": "Kind is a string value representing the REST resource this object represents.\nServers may infer this from the endpoint the client submits requests to.\nCannot be updated.\nIn CamelCase.\nMore info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds"},
+					"metadata":   map[string]any{"type": "object"},
+				},
+			},
+		}},
+	}
 }
 
 // requestKind is the kind of a verb's request: "mint-token" is

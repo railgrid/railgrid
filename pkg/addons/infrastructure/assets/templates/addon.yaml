@@ -4,12 +4,22 @@ metadata:
   name: addon
 spec:
   displayName: "Add-on"
-  description: "A Railgrid add-on built with the add-on SDK, run inside the platform and registered into its organization: kcp forwards the add-on's verbs and MCP tools to it over end-to-end TLS. One container, its serving certificate issued by the platform."
-  category: Platform
+  description: "An add-on of your organization: native pages in the console, kinds, verbs and MCP tools, served by one Go server built with the add-on SDK and reached through kcp over end-to-end TLS. Its data is objects in the workspace (KRM): the kinds it defines, stored by kcp, with no relational database to run. Start here unless the add-on needs a relational database (Postgres) for data that does not fit objects (Add-on with a database), or backend endpoints and background work over that data (Add-on with a backend)."
+  category: Add-ons
   version: 0.1.0
   # Published: the Instance gets a hostname (expose.fqdn), which is where kcp
   # reaches the add-on. Nothing a browser opens is served there.
   exposure: public
+  # The base add-on: state as objects of its kinds, one server with verbs and
+  # tools, pages in the console. addon-database adds a relational database,
+  # addon-backend that plus endpoints and background reconcilers.
+  provides:
+    persistence:
+      - name: WorkspaceObjects
+    compute:
+      - name: AddonServer
+    userInterface:
+      - name: ConsolePages
   backend: kro
   sampleValues:
     name: greetings
@@ -20,14 +30,29 @@ spec:
       Runs ONE add-on server built with the Railgrid add-on SDK
       (pkg/addons/sdk/addon; the scaffold is railgrid/scaffold-addon). Its
       binary is started as `addon run`: it installs the add-on's API into its
-      add-on workspace, publishes the URL kcp reaches it at, and serves.
+      add-on workspace, publishes the URL kcp reaches it at, and serves. Its
+      pages in the console (portal/, built into the binary) are served the
+      same way, through kcp.
 
-      BEFORE PROVISIONING FOR PRODUCTION: ask for the add-on with an
-      AddonRequest in THIS workspace (App Studio: request_addon). The hub then
-      writes the kubeconfig of the add-on server's identity into this
+      PERSISTENCE: objects in the workspace (KRM). What the add-on keeps is
+      objects of the kinds it defines, stored by kcp in each workspace that
+      uses it; there is no relational database. "addon-database" is the same
+      add-on plus a relational database of its own (Postgres) for data that
+      does not fit objects (history, large or queryable collections), reached
+      through its verbs; "addon-backend" has that database too, plus backend
+      endpoints its pages call and a reconciler that derives data into the
+      database in the background.
+
+      PRODUCTION: an Instance in production needs the add-on's kubeconfig.
+      The add-on is asked for with an AddonRequest in THIS workspace; the hub
+      then writes the kubeconfig of the add-on server's identity into this
       workspace's default namespace and names the Secret in the request's
-      status.kubeconfigSecret. Put that name in secretFiles.kubeconfig (App
-      Studio: deploy_addon does).
+      status.kubeconfigSecret, which goes in secretFiles.kubeconfig. An App
+      Studio add-on project does all of this by being promoted, like any
+      project: its promotion asks for the production add-on as the workspace
+      admin who promotes, runs the built image pinned by digest as the
+      "<project>-prod" Instance and gives it that kubeconfig. Do not provision
+      an App Studio project's production Instance by hand.
 
       INPUTS: name (required); image (the add-on's image, built by the
       scaffold's workflow as ghcr.io/<owner>/<repo>/addon:sha-<commit>);
@@ -44,20 +69,28 @@ spec:
       certificate, by which the add-on recognises kcp). The route to the pod is
       TLS passthrough: the TLS connection is kcp's, end to end.
 
-      DEVELOPMENT MODE (railgridMode: development): the platform runs the Go
-      toolchain against the project workspace, wired the same way; push source
-      with dev_sync. The sandbox runs `go run . run`, again on every sync:
-      the add-on re-installs itself, so a changed kind, verb or tool is
-      served within a minute or two. Commands run through exec must not
+      DEVELOPMENT MODE (railgridMode: development): the platform runs Go and
+      Node against the project workspace, wired the same way; push source
+      with dev_sync. The sandbox builds the pages (portal/, `vite build`)
+      and runs `go run . run`, again on every synced Go or CRD change: the
+      add-on re-installs itself, so a changed kind, verb or tool is served
+      within a minute or two. A change under portal/ restarts nothing: a
+      watcher rebuilds portal/dist/main.js and the add-on serves it from
+      disk (RAILGRID_ADDON_UI_DIR), so the console shows the new pages within
+      seconds; a page that does not build is in the runtime logs, and
+      `make portal` through exec shows the typecheck too. Commands run through exec must not
       write source (the dev agent then refuses further commands): generated
       code is printed with `make generated` and written with the file tools.
       App Studio gives an add-on project its own development add-on (an
       AddonRequest "<project>-dev", bound in the project's workspace) and
       sets secretFiles.kubeconfig to its kubeconfig. secretFiles.kubeconfig
-      may be empty: the sandbox then builds and tests but serves nothing. Commands run through exec may
-      take up to 10 minutes (a cold Go build of the SDK's dependencies takes
-      several); the module and build caches are shared by the sandbox's
-      commands and its server.
+      may be empty: the sandbox then builds and tests but serves nothing. The
+      sandbox starts with the module, build and npm caches of the scaffold's
+      own build, so while go.mod and go.sum are the scaffold's a build, vet
+      or test compiles only the add-on's packages (seconds). Commands run
+      through exec may take up to 10 minutes: a new dependency is downloaded
+      and compiled the first time, which for a large one takes several. The
+      caches are shared by the sandbox's commands and its server.
     outputs:
       - "status.url is the address kcp reaches the add-on at (RAILGRID_ADDON_URL)."
       - "status.ready — ready replica count of the add-on's Deployment."
@@ -87,6 +120,10 @@ spec:
       name:
         type: string
         description: "Logical name; the resource-name prefix in the runtime namespace and the default hostname prefix."
+      railgridRedeployRevision:
+        type: string
+        default: initial
+        description: "Computed by the platform — do NOT set. The rollout revision a promotion sets: a new one rolls the server without changing the Instance (or its database)."
       image:
         type: string
         default: ghcr.io/railgrid/scaffold-addon/addon:latest
@@ -143,21 +180,44 @@ spec:
     # published as railgrid/scaffold-addon at a tag.
     scaffold:
       repository: https://github.com/railgrid/scaffold-addon
-      ref: v0.1.1
+      ref: v0.1.4
     components:
       addon:
         workspacePath: .
         imageInput: image
-        devImage: "${railgrid.devImage.go}"
+        # Go and Node: the add-on's binary embeds its pages, a Vite + Vue
+        # build (portal/).
+        devImage: "${railgrid.devImage.addon}"
         workingDir: /workspace
         # The start command writes no source: the sandbox's workspace is the
         # project's working copy, and the dev agent refuses to run anything
         # once a synced file changed under it. Generated code is source too
         # (the scaffold's `make generated` prints it for the file tools).
+        # What it does write is not source: portal/node_modules (never
+        # synced) and portal/dist/main.js (the build; only portal/dist/.gitkeep
+        # is synced, and the build leaves it).
+        #
+        # The pages: built once before the add-on starts, so its install
+        # names them, then rebuilt by `vite build --watch` in the background
+        # on every synced change under portal/, which restarts nothing. The
+        # add-on serves them from portal/dist on disk
+        # (RAILGRID_ADDON_UI_DIR, read on every request), so a page change
+        # needs no Go build. A page that does not build is reported in the
+        # logs; the add-on serves on without it. The watcher is in the
+        # process group the dev agent stops on a restart.
+        #
         # Without a kubeconfig there is no add-on workspace to install into
         # yet: the sandbox builds (warming the caches its commands use), says
         # why it serves nothing, and stays up for builds and tests.
-        startCommand: "if [ -s \"$RAILGRID_ADDON_KUBECONFIG\" ]; then exec go run . run; else echo 'No add-on kubeconfig yet: ask for the development add-on (request_addon with development: true) to serve it. Building and testing work without one.'; go build ./...; exec sleep infinity; fi"
+        startCommand: |-
+          export RAILGRID_ADDON_UI_DIR="$PWD/portal/dist"
+          if [ -f portal/package.json ]; then
+            (cd portal && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npx vite build --logLevel warn && { npx vite build --watch --logLevel warn & }) || echo 'The pages did not build (above); the add-on serves without them until they do.'
+          fi
+          if [ -s "$RAILGRID_ADDON_KUBECONFIG" ]; then exec go run . run; fi
+          echo 'No add-on kubeconfig yet: ask for the development add-on (App Studio: request_addon) to serve it. Building and testing work without one.'
+          go build ./...
+          exec sleep infinity
         port: https
         # Go has no hot reload: a synced Go source or CRD change restarts
         # `go run . run` (a rule that fires restarts the process), and the
@@ -165,6 +225,9 @@ spec:
         # purpose: a failing reload command leaves the sync unapplied and
         # every exec refused, so a change that does not compile must fail in
         # the restarted process (its logs) instead, where exec still works.
+        # A change under portal/ matches no rule and restarts nothing: the
+        # watcher rebuilds the pages. Only new page dependencies reinstall
+        # them and restart.
         reload:
           strategy: process
           rules:
@@ -172,6 +235,8 @@ spec:
               command: "go mod download"
             - paths: ["*.go", "crds/*.yaml"]
               command: "true"
+            - paths: ["portal/package.json", "portal/package-lock.json"]
+              command: "cd portal && npm ci --no-audit --no-fund"
 
   verbs:
     runtimeNamespacePath: status.runtimeNamespace
@@ -236,6 +301,11 @@ spec:
                 app: ${schema.spec.name}
             template:
               metadata:
+                # A promotion's fresh revision rolls the pods even when the
+                # image is the same, and is how the Instance reports which
+                # rollout it observed.
+                annotations:
+                  railgrid.ai/redeploy-revision: ${schema.spec.railgridRedeployRevision}
                 labels:
                   app: ${schema.spec.name}
               spec:

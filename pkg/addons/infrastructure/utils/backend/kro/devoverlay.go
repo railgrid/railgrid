@@ -615,7 +615,8 @@ func synthesizeDevDeployment(name string, comp infrav1alpha1.TemplateDevelopment
 		})
 	}
 	extraVolumes = append(extraVolumes, map[string]any{"name": "railgrid-dev-exec-tmp", "emptyDir": map[string]any{}})
-	if toolchain, ok := devToolchains[strings.TrimSpace(comp.DevImage)]; ok {
+	toolchain, hasToolchain := devToolchains[strings.TrimSpace(comp.DevImage)]
+	if hasToolchain {
 		volumes, err := toolchain.apply(app, executor)
 		if err != nil {
 			return nil, nil, false, err
@@ -652,6 +653,9 @@ func synthesizeDevDeployment(name string, comp infrav1alpha1.TemplateDevelopment
 	}
 	initContainers, _ := podSpec["initContainers"].([]any)
 	initContainers = append(initContainers, initContainer)
+	if hasToolchain && toolchain.seedCache {
+		initContainers = append(initContainers, toolchain.cacheSeedContainer(devImage))
+	}
 	podSpec["initContainers"] = initContainers
 
 	volumes, _ := podSpec["volumes"].([]any)
@@ -754,6 +758,11 @@ type devToolchain struct {
 	cacheMount string
 	// cacheSizeLimit bounds the cache volume.
 	cacheSizeLimit string
+	// seedCache fills the cache volume, before the sandbox starts, with what
+	// the dev image holds at cacheMount: caches warmed when the image was
+	// built, which the volume mounted there hides. An image with nothing
+	// there starts with an empty volume.
+	seedCache bool
 	// env is set in the app and the executor, over any inherited value.
 	env []map[string]any
 	// resources replace the app's and the executor's in development mode:
@@ -770,20 +779,105 @@ const devToolchainCacheVolume = "railgrid-dev-toolchain-cache"
 // shared cache volume; and a cold build of a Kubernetes-sized dependency graph
 // (the add-on SDK's) takes gigabytes of cache, a few GiB of memory to link,
 // and minutes at half a CPU.
+//
+// The add-on toolchain is Go's with Node beside it (an add-on embeds a Vite
+// build of its pages): npm's download cache goes onto the same volume. In 2
+// CPUs and 3Gi a cold `npm ci` and build of the scaffold's pages took 7s
+// and 20Mi of cache (its node_modules, 115Mi, is in the workspace), next to
+// 118s and 2.7Gi for Go's cold build, with no OOM: the profile is Go's.
+//
+// Every add-on project starts as the scaffold its Template pins, so the
+// add-on image (deploy/Dockerfile.addon-dev) carries the module, build and
+// npm caches of the build, vet, test and pages of the three add-on
+// Templates' scaffolds, warmed at the paths below, and its sandbox is seeded
+// with them: a new project compiles only its own packages. Go keys a build cache entry by the absolute directories it
+// compiled, so the image warms them with this profile's environment, in the
+// sandbox's working directory; TestAddonDevImageWarmsWithTheToolchainEnv
+// holds the Dockerfile to it.
 var devToolchains = map[string]devToolchain{
-	"${railgrid.devImage.go}": {
+	"${railgrid.devImage.go}":    goToolchain(),
+	"${railgrid.devImage.addon}": addonToolchain(),
+}
+
+// addonToolchain is Go's profile with npm's cache beside Go's, seeded from
+// the image.
+func addonToolchain() devToolchain {
+	tc := goToolchain(map[string]any{"name": "NPM_CONFIG_CACHE", "value": "/railgrid/cache/npm"})
+	tc.seedCache = true
+	return tc
+}
+
+// devCacheSeedMount is where the seeding init container mounts the cache
+// volume, so that the image's own content at cacheMount stays visible to it.
+const devCacheSeedMount = "/railgrid/cache-volume"
+
+// devCacheSeedScript copies what the image holds at $SEED into the volume at
+// $VOLUME. A volume that already holds something is left as it is: it is this
+// pod's own cache after a restart, and the module cache's read-only files
+// could not be copied over. The copy goes to a staging directory first and
+// each cache moves into place whole, because Go trusts a module directory it
+// finds and a half-copied one would break builds; a copy that fails leaves
+// the caches it had not moved absent, which Go fills as usual. Only the
+// entries are copied: the volume's own directory belongs to the kubelet, and
+// copying its times as well is refused to the sandbox's user. cp -a keeps the
+// module cache read-only, as Go writes it. It has no $( ), which the kubelet
+// would take for a reference to an environment variable.
+const devCacheSeedScript = `[ -d "$SEED" ] || exit 0
+if ls -A "$VOLUME" | grep -q .; then exit 0; fi
+mkdir "$VOLUME/.seeding"
+for entry in "$SEED"/*; do
+  [ -e "$entry" ] || continue
+  cp -a "$entry" "$VOLUME/.seeding/" || exit 1
+done
+for entry in "$VOLUME/.seeding"/*; do
+  [ -e "$entry" ] || continue
+  mv "$entry" "$VOLUME/" || exit 1
+done
+rmdir "$VOLUME/.seeding"`
+
+// cacheSeedContainer copies what the dev image holds at cacheMount into the
+// cache volume (devCacheSeedScript). It runs the dev image, the only place
+// the warmed caches are, with a shell the image has anyway (the dev agent
+// runs the start command with /bin/sh).
+func (tc devToolchain) cacheSeedContainer(devImage string) map[string]any {
+	return map[string]any{
+		"name":            "railgrid-dev-cache-seed",
+		"image":           devImage,
+		"imagePullPolicy": "IfNotPresent",
+		"command":         []any{"/bin/sh", "-c", devCacheSeedScript},
+		"env": []any{
+			map[string]any{"name": "SEED", "value": tc.cacheMount},
+			map[string]any{"name": "VOLUME", "value": devCacheSeedMount},
+		},
+		"volumeMounts": []any{
+			map[string]any{"name": devToolchainCacheVolume, "mountPath": devCacheSeedMount},
+			map[string]any{"name": "railgrid-dev-no-serviceaccount", "mountPath": devServiceAccountDir, "readOnly": true},
+		},
+		// A copy: bounded by the disk, not the CPU, and the page cache it
+		// fills is reclaimable.
+		"resources": map[string]any{
+			"requests": map[string]any{"cpu": "100m", "memory": "64Mi"},
+			"limits":   map[string]any{"cpu": "1", "memory": "512Mi"},
+		},
+		"securityContext": devContainerSecurityContext(true),
+	}
+}
+
+// goToolchain is the Go sandbox's profile, with env added to its own.
+func goToolchain(env ...map[string]any) devToolchain {
+	return devToolchain{
 		cacheMount:     "/railgrid/cache",
 		cacheSizeLimit: "10Gi",
-		env: []map[string]any{
+		env: append([]map[string]any{
 			{"name": "GOPATH", "value": "/railgrid/cache/go"},
 			{"name": "GOMODCACHE", "value": "/railgrid/cache/go/pkg/mod"},
 			{"name": "GOCACHE", "value": "/railgrid/cache/go-build"},
-		},
+		}, env...),
 		resources: map[string]any{
 			"requests": map[string]any{"cpu": "100m", "memory": "256Mi"},
 			"limits":   map[string]any{"cpu": "2", "memory": "3Gi"},
 		},
-	},
+	}
 }
 
 // apply gives the app and the executor the toolchain's cache, environment and

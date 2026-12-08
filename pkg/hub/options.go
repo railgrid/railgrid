@@ -118,6 +118,17 @@ type Options struct {
 	// PortalFrameSources are additional CSP frame-src source expressions
 	// allowed by the portal. Keep this narrow.
 	PortalFrameSources []string
+	// OrganizationAddonUI lets the console open the pages of organizations'
+	// own add-ons. Their micro-frontends run in the console's own document
+	// with everything the signed-in person may do, so who runs one is
+	// decided per person (pkg/virtual-workspaces/extensions,
+	// addonbindingui.go): its authors, and the members of a workspace whose
+	// admin approved the exact build. The console holds one session for all
+	// of a person's organizations, so a person in two organizations runs
+	// one's approved add-on with access that reaches the other: a known,
+	// accepted risk, and why this is off unless --dev-mode is set or it is
+	// turned on explicitly.
+	OrganizationAddonUI bool
 
 	// Embedded kcp options
 	EmbeddedKCP         bool   // Enable embedded kcp server

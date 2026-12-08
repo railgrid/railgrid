@@ -6,12 +6,20 @@ metadata:
     railgrid.ai/platform-owned: "true"
 spec:
   displayName: "Universal coding sandbox"
-  description: "A platform-owned, private coding workspace with bounded source operations and argv-only execution."
+  description: "A platform-owned, private coding workspace with bounded source operations and argv-only execution. Its working copy is files on a volume of the Instance."
   category: Development
   version: 0.1.0
   # The workspace is never published as a hostname. Callers use the instance
   # data plane, which authorizes them against the ordinary flattened Instance.
   exposure: internal
+  # A working copy on a volume and the commands run on it.
+  provides:
+    persistence:
+      - name: Files
+    compute:
+      - name: Sandbox
+    userInterface:
+      - name: None
   backend: kro
   sampleValues:
     name: coding-sandbox

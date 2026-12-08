@@ -244,22 +244,225 @@ resolve in the cluster. The dev loop sets both to the console's URL, which
 CoreDNS in the kro kind cluster answers with the host.
 
 **Development mode.** The project's sandbox runs `go run . run` in
-`${railgrid.devImage.go}` with the same wiring once `secretFiles.kubeconfig`
-is set (App Studio asks for the project's development add-on, an
-AddonRequest `<project>-dev`, when the project is created, and sets it);
-without one it builds and stays up for commands. A synced `*.go` or
+`${railgrid.devImage.addon}` (Go and Node: `deploy/Dockerfile.addon-dev`,
+`ghcr.io/railgrid/railgrid-addon-dev:<release>`; the infrastructure add-on's
+`RAILGRID_DEV_IMAGE_ADDON` overrides it, and the dev loop loads one built
+from the checkout, `make addon-dev-kind-load`) with the same wiring once
+`secretFiles.kubeconfig` is set (App Studio asks for the project's
+development add-on, an AddonRequest `<project>-dev`, when the project is
+created, and sets it); without one it builds and stays up for commands.
+Before it starts the add-on, the start command builds its pages
+(`portal/`: `npm ci` when `node_modules` is missing, `vite build`), starts
+`vite build --watch` in the background and sets `RAILGRID_ADDON_UI_DIR` to
+`portal/dist`, which the SDK serves from disk on every request: a synced
+change under `portal/` fires no reload rule and restarts nothing, and the
+console shows the rebuilt bundle without a Go build. A synced `*.go` or
 `crds/*.yaml` change fires a reload rule whose only effect is restarting
 the process, so the add-on reinstalls its API; the rule runs `true`, since a
-failing reload command leaves the sync unapplied and every exec refused. The
-start command writes no source: the dev agent refuses commands once a
-synced file changed under it, so generated code is printed by the
-scaffold's `make generated` and written as source. The Go toolchain gets
-what the overlay gives every `${railgrid.devImage.go}` sandbox
-(`devToolchains` in `utils/backend/kro/devoverlay.go`): `GOPATH`,
-`GOMODCACHE` and `GOCACHE` on an emptyDir (10Gi) both the app and the
-executor mount, and 2 CPU / 3Gi limits for both; the Template's exec limit
-is 600s, the provider's ceiling. The scaffold is `railgrid/scaffold-addon`
-and its workflow builds the `addon` component's image.
+failing reload command leaves the sync unapplied and every exec refused. A
+changed `portal/package.json` or `package-lock.json` runs `npm ci` and
+restarts. The start command writes no source: the dev agent refuses
+commands once a synced file changed under it, so generated code is printed
+by the scaffold's `make generated` and written as source; `node_modules`
+is never synced and only `portal/dist/.gitkeep` of the build directory is.
+The toolchain gets what the overlay gives a Go sandbox (`devToolchains` in
+`utils/backend/kro/devoverlay.go`): `GOPATH`, `GOMODCACHE`, `GOCACHE` and
+npm's cache on an emptyDir (10Gi) both the app and the executor mount, and
+2 CPU / 3Gi limits for both. Measured in those limits, a cold build of the
+scaffold is 7s for its pages (`npm ci` and the typechecked build) and 118s
+for Go (`go build ./...`, modules downloaded), 2.7Gi of cache, without an
+OOM kill. The Template's exec limit is 600s, the provider's ceiling. The
+scaffold is `railgrid/scaffold-addon` and its workflow builds the `addon`
+component's image, pages included.
+
+Since every project starts as the scaffold its Template pins, the image
+does not leave that cold build to each of them. One image serves the three
+add-on Templates, so it carries the union of the caches of the three
+scaffolds' builds (base, database and backend; the flavours add only
+`github.com/lib/pq` and the SDK's database package to the base's graph) at
+`/railgrid/cache`: 3.0Gi (0.4Gi of modules, 2.6Gi of Go build cache, 20Mi
+of npm's), warmed at image build time by what the sandbox and the assistant
+run on a new project (`go mod download`, `go build ./...`, `go vet ./...`,
+`go test ./...`, the pages, and `go run`'s binary), before and after the
+pages exist, each scaffold in turn in `/workspace` and the base's last. A
+flavour's tests that need a database skip during the build. Go keys a build
+cache entry by the absolute directories it compiled, so the image warms in
+`/workspace` with this profile's `GOPATH`, `GOMODCACHE` and `GOCACHE` and
+the sandbox's user (`TestAddonDevImageWarmsWithTheToolchainEnv` holds the
+Dockerfile to the profile). The cache volume hides the image's copy, so the
+profile adds an init container on the dev image that copies it into the
+volume when the volume is empty (`railgrid-dev-cache-seed`, 15 to 35s on the
+dev loop's kind node, longer while other sandboxes copy too); an image with
+nothing at `/railgrid/cache` starts with an empty volume, as before. A
+project whose `go.mod`, `go.sum` and `portal/package-lock.json` are its
+scaffold's compiles only its own packages: the dev add-on of a base project
+is bound 50 to 100s after the project is created instead of 150s, and the
+first `go vet ./...` or `go test ./...` takes about a second instead of
+21s. A dependency the scaffolds do not have downloads and compiles as
+before, on top of the seeded caches.
+
+The image is warmed on the scaffolds the three Templates pin
+(`spec.development.scaffold`): `make docker-build-addon-dev` and the dev
+loop's `make addon-dev-kind-load` fetch them (`hack/addon-dev-scaffold.sh`)
+and pass each as a build context (`scaffold-base`, `scaffold-database`,
+`scaffold-backend`), and the local image's tag is a digest of the
+Dockerfile, the Go base image and the three scaffolds' lock files. A release
+warms it on its own three exports, one architecture per native runner,
+after `make verify-addon-dev-scaffold` has checked their lock files against
+the Templates' pins.
+
+### What a Template provides
+
+Every Template says, in data and not in prose, what an Instance of it (and a
+project built on it) has: `spec.provides`, three lists of names from closed
+vocabularies (`apis/v1alpha1/types_template.go`, each value documented
+there). It is a statement about the graph, like `spec.exposure`; the graph
+still has to carry what it says. Because every value is an enum, App Studio
+can show the declaration to its planning model and in the New-project catalog
+without passing on anything a Template author wrote.
+
+| Field | Value | Means |
+|-------|-------|-------|
+| `persistence` | `WorkspaceObjects` | objects of the add-on's own kinds (KRM), stored by kcp in each workspace that uses it; every add-on has it |
+| | `RelationalDatabase` | a PostgreSQL of the Instance's own, in its graph on a persistent volume |
+| | `DatabaseConnection` | relational data in a separate `database` Instance, connected through `connections.database` |
+| | `Cache` | a Redis of the Instance's own; not durable |
+| | `CacheConnection` | a separate `redis-cache` Instance, connected through `connections.cache` |
+| | `Files` | files on a volume, when they are what the Instance is for (a coding workspace) |
+| | `None` | nothing kept; stands alone |
+| `compute` | `WebServer` | a web process serving the pages; alone, the whole app |
+| | `BackendTier` | a backend service of its own beside the web process |
+| | `AddonServer` | an add-on server reached through kcp: verbs, assistant tools, status reconcilers |
+| | `AddonEndpoints` | the add-on's backend endpoints (the SDK's `Endpoints`), answers across many objects |
+| | `BackgroundReconciler` | reconcilers that do work of their own when objects change (derive data, plan, sync) |
+| | `Worker` | a long-running process with no URL |
+| | `ScheduledJob` | a container that runs on a schedule and exits |
+| | `PackagedService` | ready-made software run as it is (Postgres, Redis, a browser, a search engine) |
+| | `Sandbox` | a private workspace running commands on synced source |
+| `userInterface` | `ConsolePages` | pages inside the console (add-ons) |
+| | `Website` | its own website on its own URL |
+| | `None` | no pages; stands alone |
+
+```yaml
+spec:
+  exposure: public
+  provides:
+    persistence:
+      - name: WorkspaceObjects
+      - name: RelationalDatabase
+    compute:
+      - name: AddonServer
+    userInterface:
+      - name: ConsolePages
+```
+
+The CRD rejects unknown values and a `None` beside another value; the
+controller (`ValidateProvides`, reason `InvalidSpec`) also holds the
+declaration to the schema: `AddonServer` exactly when the schema declares
+`railgridAddonServingSecret` (what the Instance controller acts on), the
+add-on-only values (`WorkspaceObjects`, `AddonEndpoints`,
+`BackgroundReconciler`, `ConsolePages`) only with it, a connection only with
+its `connections.*` input, `Website` only when the Template is publishable.
+`spec.provides` is optional for a Template an operator adds; readers then
+assume nothing. Every seed Template declares it, and
+`utils/backend/kro/provides_test.go` ties each seed's declaration to its graph
+(a Postgres StatefulSet and the URL wiring for `RelationalDatabase`, a Redis
+one for `Cache`, a CronJob for `ScheduledJob`, an HTTPRoute for `Website`, ...).
+
+| Template | persistence | compute | userInterface |
+|----------|-------------|---------|---------------|
+| `addon` | WorkspaceObjects | AddonServer | ConsolePages |
+| `addon-database` | WorkspaceObjects, RelationalDatabase | AddonServer | ConsolePages |
+| `addon-backend` | WorkspaceObjects, RelationalDatabase | AddonServer, AddonEndpoints, BackgroundReconciler | ConsolePages |
+| `application` | RelationalDatabase | WebServer, BackendTier | Website |
+| `simple-webapp` | DatabaseConnection, CacheConnection | WebServer | Website |
+| `worker` | DatabaseConnection, CacheConnection | Worker | None |
+| `cron-job` | DatabaseConnection, CacheConnection | ScheduledJob | None |
+| `database` | RelationalDatabase | PackagedService | None |
+| `redis-cache` | Cache | PackagedService | None |
+| `browser` | None | PackagedService | None |
+| `searxng` | None | PackagedService | Website |
+| `universal-coding-sandbox` | Files | Sandbox | None |
+
+App Studio's tests fail when two Templates a project can be created from or
+switched to have identical facts (`TestSeedTemplatesAreDistinguishableByFacts`):
+a new Template must say what sets it apart.
+
+### Three add-on Templates
+
+| Template | Instance kind | What it adds | Scaffold |
+|----------|---------------|--------------|----------|
+| `addon` | `Addon` | nothing: its data is objects in the workspace (KRM), its kinds | `scaffold-addon` at `v*` |
+| `addon-database` | `DatabaseAddon` | a relational database (Postgres), reached through its verbs | `scaffold-addon` at `database-v*` |
+| `addon-backend` | `BackendAddon` | the same Postgres, plus backend endpoints and a background reconciler (declared compute) | `scaffold-addon` at `backend-v*` |
+
+All three run one server through kcp on one port: pages, kinds, verbs, MCP
+tools and backend endpoints alike, so the Template exposes nothing else.
+`addon-backend` is `addon-database` at the platform level, the same graph,
+schema and development block; the backend endpoints and the controller are
+the add-on's own code. It exists because a Template names one scaffold.
+Templates are plain files and cannot include one another, so
+`utils/backend/kro/addontemplates_test.go` fails when the add-on wiring of
+the database flavours (inputs and validation, the development component and
+its reload rules, verbs, Service, TLS route, status, and the workload but for
+the database URL) differs from `addon.yaml`'s, or when `addon-backend` and
+`addon-database` differ beyond scaffold, declared compute, names and prose.
+App Studio knows an add-on Template by its schema declaring
+`railgridAddonServingSecret`, as the Instance controller does, not by its
+name; `spec.provides.compute` lists `AddonServer` exactly then.
+
+**The database.** Each Instance of a database flavour has its own Postgres in
+its graph, as the `application` Template does, so a project's development
+sandbox (one Instance, `<project>-dev`) and its production add-on each get
+one, with separate data. A `StatefulSet` `<name>-db` with one
+`ReadWriteOnce` claim (`database.size`: small 1Gi, medium 5Gi, large 20Gi;
+`database.version`: 16 or 17; both fixed once the Instance exists, the
+Template's `railgrid.ai/immutable-inputs`), a Service, and a Secret
+`<name>-db-credentials` whose passwords and URI a Job generates once and
+never rotates; kro sees none of them. The image's own user, `postgres`, is
+the server's superuser: its password (`admin-password`) is read by the
+Postgres container alone. The add-on connects as `addon`, a login role
+with no superuser, `BYPASSRLS`, `CREATEDB` or `CREATEROLE` that owns the
+database `addon`: an owner may create its tables, indexes and policies in
+the `public` schema (which Postgres 15 and later give to the database's
+owner) and enable, force and lift row-level security on them, all the
+SDK's migrations do (`pkg/addons/sdk/database`). Postgres applies no
+row-level security to a superuser, so this is what makes the SDK's
+per-workspace policies hold. A script in the ConfigMap `<name>-db-init`
+creates the role and the database, idempotently, when the image initializes
+an empty volume, on a server listening on its socket only; the readiness
+probe passes on TCP and only once `addon` owns `addon` without those
+attributes, so a half-done initialization shows on the database, not in
+the add-on. The server gets
+`RAILGRID_ADDON_DATABASE_URL` (`postgres://addon:…@<name>-db:5432/addon?sslmode=disable`)
+from that Secret's `uri` key, in both modes; the status names the Secret
+(`databaseSecretRef`), never its values. The commands a development sandbox
+runs through `exec` do not get it: the executor never inherits the server's
+environment. The add-on's workload names the StatefulSet, so kro creates it
+only after Postgres is ready (`pg_isready` over TCP); a restart of the
+database later is the SDK's to wait out.
+
+The database's pods carry `railgrid.ai/ingress-policy: template`, and a
+NetworkPolicy `<name>-db` admits only pods labelled `app: <name>` (the
+add-on's, production's or the sandbox's) on 5432. The workspace-wide
+isolation policy (`RAILGRID_TENANT_NETWORK_POLICY_ENABLED`) selects every pod
+of the namespace except those carrying that label: NetworkPolicies add up,
+and one admitting the whole namespace would undo the narrower one. A Template
+that sets the label must ship a policy selecting the pod
+(`TestSeedTemplatesOwnIngressPodsHaveAPolicy`).
+
+**Data lifetime.** The data survives restarts of either pod, a redeploy of
+the add-on (a new image) and `update_instance`. Deleting the Instance deletes
+it: the StatefulSet's `persistentVolumeClaimRetentionPolicy.whenDeleted:
+Delete` takes the claim with it, and what happens to the volume is the
+storage class's reclaim policy (`Delete` for dynamically provisioned ones).
+A kept claim would greet a recreated Instance, whose Secret has a new
+password, with the old data. For the same reason switching a project's
+Template replaces its sandbox's database. There is no backup: nothing
+snapshots or dumps the database. An add-on that needs its data elsewhere
+exports it itself (a verb), and an operator with access to the runtime
+cluster can `pg_dump` from the Postgres pod or snapshot the volume with the
+cluster's CSI driver.
 
 ## Private apps
 

@@ -253,11 +253,17 @@ func (r *reconciler) syncBinding(ctx context.Context, ar *extensionsv1alpha1.Add
 	}
 	bound := metav1.Condition{Type: extensionsv1alpha1.AddonRequestConditionBound, Status: metav1.ConditionFalse}
 	published, refused, err := r.ext.BindAddon(ctx, ar.Status.Author, org, team, ar.Status.Addon)
-	if err != nil {
+	if err != nil && !apierrors.IsConflict(err) {
 		return ctrl.Result{}, err
 	}
 	var result ctrl.Result
 	switch {
+	case err != nil:
+		// kcp is still removing the workspace's binding of the add-on: an
+		// unbind, or the hub moving it to the add-on's new export. Its
+		// removal is an event of the binding, which reconciles this again.
+		ar.Status.Binding = extensionsv1alpha1.AddonRequestBindingBinding
+		bound.Reason, bound.Message = "Binding", "kcp is removing the add-on's previous binding here; it is bound again once that is done."
 	case refused != "":
 		ar.Status.Binding = ""
 		bound.Reason, bound.Message = "Refused", refused

@@ -175,13 +175,17 @@ func (b *Bootstrapper) workspaceAdminRules(ctx context.Context, orgUUID, wsUUID 
 // syncWorkspaceRoles brings the tenant-admin role of a workspace to
 // workspaceAdminRules and, in a team workspace, the accepted claims of its
 // add-on bindings (syncAddonClaims), the add-on callers' role and binding
-// (syncAddonCallers) and the tools role (see tokens.go) along with it: all
+// (syncAddonCallers), what each add-on's server may use of the others
+// (syncAddonUses) and the tools role (see tokens.go) along with it: all
 // follow the add-ons the workspace has bound. Idempotent; ReconcileWorkspace
 // runs it.
 func (b *Bootstrapper) syncWorkspaceRoles(ctx context.Context, orgUUID, wsUUID string) error {
 	if !IsAddonWorkspace(wsUUID) {
-		// The add-ons' claims first: what they may do follows their exports
-		// like the roles do.
+		// Each add-on bound to the export its Addon names, then the add-ons'
+		// claims: what they may do follows their exports like the roles do.
+		if err := b.syncAddonExports(ctx, orgUUID, wsUUID); err != nil {
+			return err
+		}
 		if err := b.syncAddonClaims(ctx, orgUUID, wsUUID); err != nil {
 			return err
 		}
@@ -201,6 +205,9 @@ func (b *Bootstrapper) syncWorkspaceRoles(ctx context.Context, orgUUID, wsUUID s
 		return nil
 	}
 	if err := b.syncAddonCallers(ctx, orgUUID, wsUUID); err != nil {
+		return err
+	}
+	if err := b.syncAddonUses(ctx, orgUUID, wsUUID); err != nil {
 		return err
 	}
 	return b.syncWorkspaceToolsRole(ctx, orgUUID, wsUUID)

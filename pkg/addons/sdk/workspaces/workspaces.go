@@ -109,9 +109,17 @@ func NewDynamic(clusters Clusters) *Dynamic {
 // workspace that has not bound the export, or is not engaged yet, is an
 // error.
 func (d *Dynamic) For(ctx context.Context, name string) (dynamic.Interface, error) {
+	client, _, err := d.ForConfig(ctx, name)
+	return client, err
+}
+
+// ForConfig is For and the client configuration it is built on: the export's
+// virtual workspace, addressed at the workspace, as the add-on. The
+// configuration is a copy, the caller's to change.
+func (d *Dynamic) ForConfig(ctx context.Context, name string) (dynamic.Interface, *rest.Config, error) {
 	ws, err := d.clusters.GetCluster(ctx, multicluster.ClusterName(name))
 	if err != nil {
-		return nil, fmt.Errorf("workspace %s: %w", name, err)
+		return nil, nil, fmt.Errorf("workspace %s: %w", name, err)
 	}
 	config := ws.GetConfig()
 	d.mu.Lock()
@@ -119,12 +127,12 @@ func (d *Dynamic) For(ctx context.Context, name string) (dynamic.Interface, erro
 	// A workspace engaged again comes with a new config; its client is
 	// rebuilt with it.
 	if cached, ok := d.clients[name]; ok && cached.config == config {
-		return cached.client, nil
+		return cached.client, rest.CopyConfig(config), nil
 	}
 	client, err := dynamic.NewForConfig(config)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	d.clients[name] = dynamicClient{config: config, client: client}
-	return client, nil
+	return client, rest.CopyConfig(config), nil
 }

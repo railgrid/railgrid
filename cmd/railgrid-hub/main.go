@@ -41,6 +41,10 @@ func main() {
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
 
+			// Organizations' add-on pages follow --dev-mode unless set.
+			if !cmd.Flags().Changed("organization-addon-ui") {
+				opts.OrganizationAddonUI = opts.DevMode
+			}
 			server, err := hub.NewServer(opts)
 			if err != nil {
 				return fmt.Errorf("failed to create hub server: %w", err)
@@ -77,6 +81,7 @@ func main() {
 	cmd.Flags().StringVar(&opts.MeteringDefaultPlan, "metering-default-plan", opts.MeteringDefaultPlan, "The metering Plan a new organization starts on, once the metering platform service is installed. The hub only creates an organization's Entitlement; its plan is changed in metering.")
 	cmd.Flags().StringVar(&opts.PortalDevURL, "portal-dev-url", "", "Proxy the portal (/services/portal) to this URL (e.g. http://localhost:3000 for the Vite dev server); takes precedence over the embedded portal build")
 	cmd.Flags().StringSliceVar(&opts.PortalFrameSources, "portal-frame-source", nil, "Additional CSP frame-src source expressions allowed by the portal, e.g. https://*.preview.example.com")
+	cmd.Flags().BoolVar(&opts.OrganizationAddonUI, "organization-addon-ui", false, "Let the console open the pages of organizations' own add-ons, which run in the console's document with the signed-in person's access: for their authors, and for a workspace's members once an admin of it approved the exact build. A person in two organizations runs one organization's add-on with access that reaches the other. Default: on with --dev-mode, off otherwise")
 
 	// Embedded kcp flags
 	cmd.Flags().BoolVar(&opts.EmbeddedKCP, "embedded-kcp", opts.EmbeddedKCP, "Run kcp in-process. The hub needs kcp: set this or --external-kcp-kubeconfig")

@@ -6,6 +6,7 @@ import { api } from './api'
 import { failureReason, track } from './telemetry'
 import type { CreateSetupItem } from './createReadiness'
 import ProjectPromptComposer from './ProjectPromptComposer.vue'
+import { templateProvidesRows } from './templateProvides'
 
 // The wizard owns project preparation and confirmation only. Project creation
 // stays in the create page, which streams it.
@@ -92,6 +93,7 @@ const templateResources = computed(() => (activeTemplate.value?.resourceKinds ??
   const presentation = resourcePresentation.get(resource.kind)
   return { ...resource, icon: presentation?.icon ?? Box, description: presentation?.description }
 }))
+const templateProvides = computed(() => templateProvidesRows(activeTemplate.value?.provides))
 const developmentInstanceKind = computed(() => {
   const kind = activeTemplate.value?.instanceKind
   return kind === 'Instance' ? '' : kind
@@ -455,6 +457,17 @@ onMounted(async () => {
 
             <div id="template-impact" aria-live="polite">
               <template v-if="chosenTemplate">
+                <template v-if="templateProvides.length">
+                  <h3 class="text-[14px] font-semibold">What a project of this template has</h3>
+                  <dl class="mt-2 mb-4 grid gap-2 text-[13px]" aria-label="What the template provides">
+                    <div v-for="row in templateProvides" :key="row.key" class="grid gap-1 sm:grid-cols-[6rem_1fr] sm:items-baseline">
+                      <dt class="text-[12px] font-medium text-text-secondary">{{ row.label }}</dt>
+                      <dd class="flex min-w-0 flex-wrap gap-1.5">
+                        <span v-for="value in row.values" :key="value" class="k-badge k-badge--muted k-badge--label">{{ value }}</span>
+                      </dd>
+                    </div>
+                  </dl>
+                </template>
                 <h3 class="text-[14px] font-semibold">Resources this template creates</h3>
                 <ul class="mt-2 divide-y divide-border-subtle rounded-md border border-border-subtle text-[13px]" aria-label="Template resources">
                   <li class="flex items-center gap-3 rounded-t-md bg-surface px-3 py-2.5">

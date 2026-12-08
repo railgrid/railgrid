@@ -60,7 +60,7 @@ type workspace struct {
 func newWorkspace(t *testing.T, objects ...client.Object) *workspace {
 	t.Helper()
 	mapper := meta.NewDefaultRESTMapper(nil)
-	for _, gvk := range []schema.GroupVersionKind{InstanceGVK, bindings.RepositoryGVK, connectionGVK, appsv1alpha1.SchemeGroupVersion.WithKind("Project")} {
+	for _, gvk := range []schema.GroupVersionKind{InstanceGVK, bindings.RepositoryGVK, connectionGVK, addonRequestGVK, appsv1alpha1.SchemeGroupVersion.WithKind("Project")} {
 		mapper.Add(gvk, meta.RESTScopeRoot)
 	}
 	mapper.Add(corev1.SchemeGroupVersion.WithKind("Secret"), meta.RESTScopeNamespace)

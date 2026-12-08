@@ -1,7 +1,8 @@
 name: Build
 
-# Checks the add-on (generated code up to date, vet, tests), then builds and
-# pushes its image from the Dockerfile. Pushes happen on main (latest +
+# Checks the add-on (generated code up to date, vet, tests, its pages'
+# typecheck and tests), then builds and pushes its image from the Dockerfile,
+# whose first stage builds the pages. Pushes happen on main (latest +
 # sha-<commit>) and on v* tags (<tag> + latest); PRs run the checks only.
 #
 # The image is ghcr.io/<owner>/<repo>/addon. App Studio finds a commit's build
@@ -31,6 +32,15 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+
+      # The pages (portal/): npm's download cache is kept between runs, keyed
+      # by the lockfile; node_modules itself is installed fresh (npm ci).
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: portal/package-lock.json
 
       - name: Generated code is up to date
         run: make verify-generate
@@ -87,6 +97,7 @@ jobs:
           # final image runs per architecture.
           platforms: linux/amd64,linux/arm64
           push: true
+          # The cache holds both stages: the pages' npm ci and the Go build.
           cache-from: type=registry,ref=${{ steps.image.outputs.name }}:buildcache
           cache-to: type=registry,ref=${{ steps.image.outputs.name }}:buildcache,mode=max
           tags: |

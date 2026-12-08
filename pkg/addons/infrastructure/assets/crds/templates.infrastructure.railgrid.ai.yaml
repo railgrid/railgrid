@@ -443,6 +443,107 @@ spec:
                 - resource
                 - version
                 type: object
+              provides:
+                description: |-
+                  Provides declares, in closed vocabularies, what an Instance of this
+                  Template (and a project built on it) has: where it keeps its data, what
+                  runs, and what a person opens. Like Exposure it is a statement about
+                  the resource graph, not a switch: the graph still has to carry what it
+                  says, which ValidateProvides checks against the schema and the seed
+                  Templates' tests check against their graphs. Catalog readers (App
+                  Studio's planner, the New-project catalog) read it instead of guessing
+                  from inputs or prose. Every value is an enum, so what it shows a model
+                  cannot carry instructions; there is no free text here on purpose.
+                  A Template that omits it describes nothing, and readers assume nothing.
+                properties:
+                  compute:
+                    description: Compute is what runs in an Instance.
+                    items:
+                      description: TemplateCompute is one kind of process an Instance
+                        runs.
+                      properties:
+                        name:
+                          description: Name is the kind of compute.
+                          enum:
+                          - WebServer
+                          - BackendTier
+                          - AddonServer
+                          - AddonEndpoints
+                          - BackgroundReconciler
+                          - Worker
+                          - ScheduledJob
+                          - PackagedService
+                          - Sandbox
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    maxItems: 8
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  persistence:
+                    description: Persistence is where an Instance keeps its data.
+                    items:
+                      description: TemplatePersistence is one place an Instance keeps
+                        its data.
+                      properties:
+                        name:
+                          description: Name is the kind of persistence.
+                          enum:
+                          - WorkspaceObjects
+                          - RelationalDatabase
+                          - DatabaseConnection
+                          - Cache
+                          - CacheConnection
+                          - Files
+                          - None
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    maxItems: 8
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                    x-kubernetes-validations:
+                    - message: None cannot be combined with another persistence
+                      rule: '!self.exists(p, p.name == ''None'') || self.size() ==
+                        1'
+                  userInterface:
+                    description: UserInterface is what a person opens.
+                    items:
+                      description: TemplateUserInterface is one thing a person opens.
+                      properties:
+                        name:
+                          description: Name is the kind of user interface.
+                          enum:
+                          - ConsolePages
+                          - Website
+                          - None
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    maxItems: 4
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                    x-kubernetes-validations:
+                    - message: None cannot be combined with another user interface
+                      rule: '!self.exists(u, u.name == ''None'') || self.size() ==
+                        1'
+                required:
+                - compute
+                - persistence
+                - userInterface
+                type: object
               railgridAuth:
                 description: |-
                   RailgridAuth declares that this Template implements the versioned

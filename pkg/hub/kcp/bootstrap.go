@@ -62,6 +62,9 @@ type Bootstrapper struct {
 	transportOnce sync.Once
 	transport     http.RoundTripper
 	transportErr  error
+	// uiKey is the last read of the key of the addresses of organizations'
+	// add-on scripts (addonui.go).
+	uiKey addonUIKey
 }
 
 // NewBootstrapper creates a new bootstrapper from the kcp admin config.

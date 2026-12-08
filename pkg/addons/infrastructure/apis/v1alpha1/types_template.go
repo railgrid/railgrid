@@ -133,6 +133,19 @@ type TemplateSpec struct {
 	// +kubebuilder:validation:Enum=internal;optional;public
 	Exposure TemplateExposure `json:"exposure,omitempty"`
 
+	// Provides declares, in closed vocabularies, what an Instance of this
+	// Template (and a project built on it) has: where it keeps its data, what
+	// runs, and what a person opens. Like Exposure it is a statement about
+	// the resource graph, not a switch: the graph still has to carry what it
+	// says, which ValidateProvides checks against the schema and the seed
+	// Templates' tests check against their graphs. Catalog readers (App
+	// Studio's planner, the New-project catalog) read it instead of guessing
+	// from inputs or prose. Every value is an enum, so what it shows a model
+	// cannot carry instructions; there is no free text here on purpose.
+	// A Template that omits it describes nothing, and readers assume nothing.
+	// +optional
+	Provides *TemplateProvides `json:"provides,omitempty"`
+
 	// Backend names the registered backend implementation that
 	// reconciles instances of this template. The Template controller
 	// validates the backend is registered at admission time
@@ -575,6 +588,208 @@ func (s TemplateSpec) ExposureClass() TemplateExposure {
 // URL — either always (public) or depending on its spec (optional).
 func (s TemplateSpec) Publishable() bool {
 	return s.ExposureClass() != ExposureInternal
+}
+
+// TemplateProvides is what an Instance of a Template has, in three closed
+// vocabularies. Each is a list because a Template can have several of a
+// kind (an add-on keeps objects in the workspace and rows in its own
+// database); a list that holds None holds nothing else. Entries are structs
+// with a name, as Template.status.capabilities are, so a value can gain
+// metadata later without changing the list's shape.
+type TemplateProvides struct {
+	// Persistence is where an Instance keeps its data.
+	// +required
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:XValidation:rule="!self.exists(p, p.name == 'None') || self.size() == 1",message="None cannot be combined with another persistence"
+	Persistence []TemplatePersistence `json:"persistence"`
+
+	// Compute is what runs in an Instance.
+	// +required
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=8
+	Compute []TemplateCompute `json:"compute"`
+
+	// UserInterface is what a person opens.
+	// +required
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=4
+	// +kubebuilder:validation:XValidation:rule="!self.exists(u, u.name == 'None') || self.size() == 1",message="None cannot be combined with another user interface"
+	UserInterface []TemplateUserInterface `json:"userInterface"`
+}
+
+// TemplatePersistence is one place an Instance keeps its data.
+type TemplatePersistence struct {
+	// Name is the kind of persistence.
+	// +required
+	Name PersistenceName `json:"name"`
+}
+
+// PersistenceName is the closed vocabulary of TemplateProvides.Persistence.
+// +kubebuilder:validation:Enum=WorkspaceObjects;RelationalDatabase;DatabaseConnection;Cache;CacheConnection;Files;None
+type PersistenceName string
+
+const (
+	// PersistenceWorkspaceObjects is state kept as objects of the add-on's own
+	// kinds (KRM), stored by kcp in each workspace that uses it: listed,
+	// watched and authorized like any object, with nothing to run or back up
+	// beside the platform. Every add-on has it.
+	PersistenceWorkspaceObjects PersistenceName = "WorkspaceObjects"
+	// PersistenceRelationalDatabase is a PostgreSQL of the Instance's own, in
+	// its graph on a persistent volume, wired to its server; deleting the
+	// Instance deletes the data.
+	PersistenceRelationalDatabase PersistenceName = "RelationalDatabase"
+	// PersistenceDatabaseConnection is relational data kept in a PostgreSQL
+	// that a separate database Instance of the workspace runs, connected
+	// through the connections.database input (DATABASE_URL). The database
+	// outlives this Instance and can be shared.
+	PersistenceDatabaseConnection PersistenceName = "DatabaseConnection"
+	// PersistenceCache is an in-memory key-value store (Redis) of the
+	// Instance's own; its data does not survive a restart.
+	PersistenceCache PersistenceName = "Cache"
+	// PersistenceCacheConnection is a key-value cache that a separate
+	// redis-cache Instance of the workspace runs, connected through the
+	// connections.cache input (REDIS_URL).
+	PersistenceCacheConnection PersistenceName = "CacheConnection"
+	// PersistenceFiles is files on a volume the Instance keeps across
+	// restarts, when they are what the Instance is for (a coding workspace's
+	// working copy). The working copy every development sandbox has is not
+	// this.
+	PersistenceFiles PersistenceName = "Files"
+	// PersistenceNone keeps nothing across a restart.
+	PersistenceNone PersistenceName = "None"
+)
+
+// TemplateCompute is one kind of process an Instance runs.
+type TemplateCompute struct {
+	// Name is the kind of compute.
+	// +required
+	Name ComputeName `json:"name"`
+}
+
+// ComputeName is the closed vocabulary of TemplateProvides.Compute.
+// +kubebuilder:validation:Enum=WebServer;BackendTier;AddonServer;AddonEndpoints;BackgroundReconciler;Worker;ScheduledJob;PackagedService;Sandbox
+type ComputeName string
+
+const (
+	// ComputeWebServer is a web process serving the app's pages on its URL.
+	// Without BackendTier it is the whole app: pages and server logic in one
+	// process.
+	ComputeWebServer ComputeName = "WebServer"
+	// ComputeBackendTier is a backend service of its own beside the web
+	// process, which calls it; it is deployed and scaled as its own tier and
+	// never exposed by itself.
+	ComputeBackendTier ComputeName = "BackendTier"
+	// ComputeAddonServer is one add-on server built with the add-on SDK and
+	// reached through kcp: verbs on the add-on's kinds, assistant (MCP)
+	// tools, and reconcilers that keep each object's status.
+	ComputeAddonServer ComputeName = "AddonServer"
+	// ComputeAddonEndpoints is backend endpoints of the add-on (the add-on
+	// SDK's Endpoints), served through the platform and called by its pages:
+	// answers that span many objects, read from the add-on's own data.
+	ComputeAddonEndpoints ComputeName = "AddonEndpoints"
+	// ComputeBackgroundReconciler is reconcilers that do work of their own
+	// when the add-on's objects change: derive data into its database, plan,
+	// sync. Keeping an object's status is AddonServer's, not this.
+	ComputeBackgroundReconciler ComputeName = "BackgroundReconciler"
+	// ComputeWorker is a long-running process with no URL: a queue consumer,
+	// a bot, a poller.
+	ComputeWorker ComputeName = "Worker"
+	// ComputeScheduledJob is a container that runs on a schedule and exits.
+	ComputeScheduledJob ComputeName = "ScheduledJob"
+	// ComputePackagedService is ready-made software the Template runs as it
+	// is (PostgreSQL, Redis, a headless browser, a search engine), with no
+	// code of a project's own.
+	ComputePackagedService ComputeName = "PackagedService"
+	// ComputeSandbox is a private workspace that runs commands on source
+	// synced into it and serves nothing of its own.
+	ComputeSandbox ComputeName = "Sandbox"
+)
+
+// TemplateUserInterface is one thing a person opens.
+type TemplateUserInterface struct {
+	// Name is the kind of user interface.
+	// +required
+	Name UserInterfaceName `json:"name"`
+}
+
+// UserInterfaceName is the closed vocabulary of
+// TemplateProvides.UserInterface.
+// +kubebuilder:validation:Enum=ConsolePages;Website;None
+type UserInterfaceName string
+
+const (
+	// UserInterfaceConsolePages is pages inside the platform's console,
+	// served by the add-on to the members of the workspaces that use it.
+	UserInterfaceConsolePages UserInterfaceName = "ConsolePages"
+	// UserInterfaceWebsite is a website of the Instance's own on its own URL;
+	// Exposure says whether it is always published or when the Instance
+	// asks.
+	UserInterfaceWebsite UserInterfaceName = "Website"
+	// UserInterfaceNone is no pages: the Instance is used through its verbs,
+	// its connection Secret or the data plane.
+	UserInterfaceNone UserInterfaceName = "None"
+)
+
+// PersistenceNames, ComputeNames and UserInterfaceNames are the closed
+// vocabularies in the order they are documented, which is also the order
+// readers present them in.
+var (
+	PersistenceNames = []PersistenceName{
+		PersistenceWorkspaceObjects, PersistenceRelationalDatabase, PersistenceDatabaseConnection,
+		PersistenceCache, PersistenceCacheConnection, PersistenceFiles, PersistenceNone,
+	}
+	ComputeNames = []ComputeName{
+		ComputeWebServer, ComputeBackendTier, ComputeAddonServer, ComputeAddonEndpoints,
+		ComputeBackgroundReconciler, ComputeWorker, ComputeScheduledJob, ComputePackagedService, ComputeSandbox,
+	}
+	UserInterfaceNames = []UserInterfaceName{UserInterfaceConsolePages, UserInterfaceWebsite, UserInterfaceNone}
+)
+
+// HasPersistence reports whether p declares name; a nil p declares nothing.
+func (p *TemplateProvides) HasPersistence(name PersistenceName) bool {
+	if p == nil {
+		return false
+	}
+	for _, e := range p.Persistence {
+		if e.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// HasCompute reports whether p declares name; a nil p declares nothing.
+func (p *TemplateProvides) HasCompute(name ComputeName) bool {
+	if p == nil {
+		return false
+	}
+	for _, e := range p.Compute {
+		if e.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// HasUserInterface reports whether p declares name; a nil p declares
+// nothing.
+func (p *TemplateProvides) HasUserInterface(name UserInterfaceName) bool {
+	if p == nil {
+		return false
+	}
+	for _, e := range p.UserInterface {
+		if e.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // TemplateVerbs is the declarative contract for an instance's live data

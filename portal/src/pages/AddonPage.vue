@@ -16,33 +16,42 @@ limitations under the License.
 
 <!--
   An add-on's pages. The add-on brings them as a micro-frontend: one script
-  that defines the custom element <railgrid-addon-{name}>, which this page
-  loads, attaches, and keeps told about the workspace through its
+  that defines a custom element (addons/addonScript.ts says which), which
+  this page loads, attaches, and keeps told about the workspace through its
   `railgridContext` property (addons/addonContext.ts).
 
   The script runs as trusted code in this document, with everything the
   portal itself can reach. That is why only an add-on the workspace has bound
-  and the catalog says has pages is ever loaded, and why the hub serves a
-  micro-frontend for the platform's own add-ons only.
+  and the catalog says has pages is ever loaded, and why an organization's
+  own add-on is loaded only when the hub says so for this person (its
+  authors, and the workspace's members once an admin approved the build:
+  addons/organizationAddonUI.ts), from the address it grants, pinned to the
+  build's digest.
 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Loader2 } from 'lucide-vue-next'
 import type { AddonContext, AddonTarget } from '@/addons/addonContext'
 import { createAddonFetch } from '@/addons/addonFetch'
 import { resolveAddonTarget } from '@/addons/addonNavigation'
 import { pointKubeconfigAt, withToken, workspaceSubPath } from '@/addons/addonKubeconfig'
-import { addonTag, loadAddonScript } from '@/addons/addonScript'
+import { buildID, coreAddonScript, isOrganizationAddon, loadAddonScript, organizationAddonScript, type AddonScript } from '@/addons/addonScript'
 import { resourceRouteCatalog } from '@/addons/addonResourceRoutes'
-import { chatHandoffKey, takeChatHandoff } from '@/addons/chatHandoff'
+import { AssistantHandlers, showAssistantPage } from '@/addons/assistantEvents'
+import { assistantDraftKey, chatHandoffKey, offerChatHandoff, takeChatHandoff } from '@/addons/chatHandoff'
+import { POLL_INTERVAL_MS, addonUIStatus, approveAddonUIRequest, buildChange, type AddonUIStatus } from '@/addons/organizationAddonUI'
 import { authFetch } from '@/auth/session'
 import { loadAuth } from '@/auth/token'
 import AppLayout from '@/components/AppLayout.vue'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
+import { addonBindingsURL } from '@/lib/extensionsApi'
 import { kubeconfigURL, statusMessage } from '@/lib/tenancyApi'
+import { confirmDialog } from '@/portalkit/confirm'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
+import { toast } from '@/portalkit/toast'
 import { useAddonsStore } from '@/stores/addons'
+import { AGENTS_ADDON, useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import { useAuthStore } from '@/stores/auth'
 import { useTenantStore } from '@/stores/tenant'
 import { useTerminalSessionsStore } from '@/stores/terminalSessions'
@@ -50,12 +59,16 @@ import { useThemeStore } from '@/stores/theme'
 
 type AddonElement = HTMLElement & { railgridContext: AddonContext | null }
 
+// MAX_ASSISTANT_DRAFT bounds what a page may draft in the assistant.
+const MAX_ASSISTANT_DRAFT = 8000
+
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const tenant = useTenantStore()
 const theme = useThemeStore()
 const addons = useAddonsStore()
+const overlay = useAgentsOverlayStore()
 const terminals = useTerminalSessionsStore()
 const { scopePath } = useScopedNavigation()
 
@@ -67,24 +80,52 @@ const subPath = computed(() => {
 const workspace = computed(() => tenant.activeWorkspace)
 const cluster = computed(() => workspace.value?.clusterName ?? '')
 const addon = computed(() => addons.withPages.find(row => row.name === name.value) ?? null)
+// organization is set for an organization's own add-on: its pages load only
+// as the hub allows them, for this person.
+const organization = computed(() => (isOrganizationAddon(name.value) ? tenant.orgUUID ?? '' : ''))
 // The catalog decides: until it has answered for this workspace nothing loads.
 const catalogReady = computed(() =>
   addons.loaded && !!tenant.orgUUID && !!workspace.value && addons.scope === `${tenant.orgUUID}:${workspace.value.uuid}`)
+const assistantAvailable = computed(() => overlay.available && name.value !== AGENTS_ADDON)
+const userKey = computed(() => auth.user?.userId || auth.user?.email || '')
 
 const mount = ref<HTMLElement | null>(null)
 const loading = ref(false)
 const failure = ref('')
+// gate is the hub's last answer for an organization's add-on (status.ui of
+// the workspace's binding); null for a core add-on.
+const gate = ref<AddonUIStatus | null>(null)
+// shownDigest is the build attached now, for an organization's add-on.
+const shownDigest = ref('')
+const approving = ref(false)
+// buildNotice is announced when a new build replaces the one shown.
+const buildNotice = ref('')
+// attached says the add-on's element is in the page.
+const attached = ref(false)
 let element: AddonElement | null = null
 // epoch ends a context: its fetch refuses once the page has moved on.
 let epoch = 0
 // ended aborts with the epoch, cutting the context's requests still open (a
 // watch) as well as refusing new ones.
 let ended = new AbortController()
+// handlers are the attached element's onAssistantEvent handlers.
+const handlers = new AssistantHandlers()
+let hideFromAssistant: (() => void) | null = null
+
+const approvalWaiting = computed(() => gate.value?.access === 'ApprovalRequired')
+const build = computed(() => buildID(gate.value?.digest ?? '') ?? '')
+// authorNotice: the author sees pages the workspace's members cannot open yet.
+const authorNotice = computed(() => attached.value && !!gate.value && gate.value.author && !gate.value.development && gate.value.canApprove)
 
 function detach() {
   epoch++
   ended.abort(new DOMException('The workspace has changed', 'AbortError'))
   ended = new AbortController()
+  handlers.clear()
+  hideFromAssistant?.()
+  hideFromAssistant = null
+  shownDigest.value = ''
+  attached.value = false
   if (element) {
     element.railgridContext = null
     element.remove()
@@ -135,6 +176,7 @@ function context(current: number): AddonContext {
     subPath: subPath.value,
     fetch: createAddonFetch({
       addon: name.value,
+      organization: organization.value,
       cluster: cluster.value,
       getToken: () => auth.getValidToken(),
       isCurrent: () => current === epoch,
@@ -167,20 +209,58 @@ function context(current: number): AddonContext {
       return true
     },
     resourceRoutes: () => (current === epoch ? resourceRouteCatalog(addons.withPages) : []),
-    takeChatHandoff: agent => (current === epoch && name.value === 'agents'
-      ? takeChatHandoff(chatHandoffKey(clusterName, auth.user?.userId || auth.user?.email || '', agent))
+    takeChatHandoff: agent => (current === epoch && name.value === AGENTS_ADDON
+      ? takeChatHandoff(chatHandoffKey(clusterName, userKey.value, agent))
       : undefined),
+    assistantAvailable: assistantAvailable.value,
+    askAssistant: message => {
+      if (current !== epoch || !assistantAvailable.value || typeof message !== 'string') return
+      const draft = message.slice(0, MAX_ASSISTANT_DRAFT)
+      if (!draft.trim()) return
+      offerChatHandoff(assistantDraftKey(clusterName, userKey.value), draft)
+      overlay.openWithDraft()
+    },
+    onAssistantEvent: handler => (current === epoch ? handlers.add(handler) : () => {}),
+  }
+}
+
+// readUIStatus asks the hub whether this person's console may load the
+// organization's add-on's pages here.
+async function readUIStatus(): Promise<AddonUIStatus> {
+  const org = tenant.orgUUID ?? ''
+  const response = await authFetch(addonBindingsURL(org, workspace.value?.uuid ?? '', name.value))
+  if (!response.ok) {
+    throw new Error((await statusMessage(response)) || `Could not read this add-on's binding (HTTP ${response.status}).`)
+  }
+  return addonUIStatus(await response.json()) ?? {
+    access: 'Unavailable', digest: '', script: '', author: false, development: false, canApprove: false,
+    message: 'The hub did not say whether this add-on\'s pages may open here.',
   }
 }
 
 async function attach() {
   detach()
   failure.value = ''
-  if (!addon.value || !cluster.value || !mount.value) return
+  if (!addon.value || !cluster.value || !mount.value) {
+    gate.value = null
+    return
+  }
   const current = epoch
   loading.value = true
+  let script: AddonScript | null
   try {
-    await loadAddonScript(name.value)
+    if (organization.value) {
+      const status = await readUIStatus()
+      if (current !== epoch) return
+      gate.value = status
+      if (status.access !== 'Allowed') return
+      script = organizationAddonScript(organization.value, name.value, status)
+      if (!script) throw new Error('The hub answered with an address the console does not load add-on pages from.')
+    } else {
+      gate.value = null
+      script = coreAddonScript(name.value)
+    }
+    await loadAddonScript(script)
   } catch (e) {
     if (current !== epoch) return
     failure.value = e instanceof Error ? e.message : 'The add-on\'s interface could not be loaded.'
@@ -189,28 +269,93 @@ async function attach() {
     if (current === epoch) loading.value = false
   }
   if (current !== epoch || !mount.value) return
-  element = document.createElement(addonTag(name.value)) as AddonElement
+  element = document.createElement(script.tag) as AddonElement
   // The context is there before the element is attached, so its first
   // render already knows where it is.
   element.railgridContext = context(current)
   mount.value.appendChild(element)
+  attached.value = true
+  shownDigest.value = gate.value?.digest ?? ''
+  hideFromAssistant = showAssistantPage(name.value, event => current === epoch && handlers.deliver(event))
+}
+
+// poll asks the hub again about an organization's add-on: a new build is
+// loaded and swapped in, a build that may no longer be shown is taken down.
+// A failed ask changes nothing: the page keeps what it shows.
+async function poll() {
+  if (!organization.value || loading.value || approving.value || document.visibilityState !== 'visible') return
+  const current = epoch
+  let status: AddonUIStatus
+  try {
+    status = await readUIStatus()
+  } catch {
+    return
+  }
+  if (current !== epoch || loading.value) return
+  const change = buildChange(shownDigest.value, status)
+  if (change === 'keep' || (change === 'stop' && !attached.value && gate.value?.access === status.access && gate.value?.digest === status.digest)) {
+    gate.value = status
+    return
+  }
+  const replacing = change === 'load' && attached.value
+  await attach()
+  if (replacing && attached.value) buildNotice.value = `Loaded a new version of ${addon.value?.displayName ?? name.value}.`
+}
+
+async function approve() {
+  const status = gate.value
+  const row = addon.value
+  if (!status?.canApprove || !status.digest || !row || !tenant.orgUUID || !workspace.value) return
+  const confirmed = await confirmDialog({
+    title: `Approve ${row.displayName}'s pages?`,
+    message: `Its pages run in this console with the access of whoever opens them. Approving lets the members of ${workspace.value.displayName || 'this workspace'} open this version (${build.value}). A new version needs approval again.`,
+    confirmLabel: 'Approve',
+  })
+  if (!confirmed) return
+  approving.value = true
+  try {
+    const response = await authFetch(addonBindingsURL(tenant.orgUUID, workspace.value.uuid, name.value), approveAddonUIRequest(status.digest))
+    if (!response.ok) {
+      toast('error', (await statusMessage(response)) || `Could not approve ${row.displayName}'s pages (HTTP ${response.status}).`)
+      return
+    }
+    toast('ok', `${row.displayName}'s pages are approved for this workspace.`)
+  } finally {
+    approving.value = false
+  }
+  await attach()
 }
 
 // A different add-on or workspace is a different element and a new context.
 watch([name, cluster, () => addon.value?.name, mount], () => void attach(), { immediate: true, flush: 'post' })
-// The same page moving on (its own routing, the theme) is the same element
-// told again. The fetch stays: it is for the same workspace.
-watch([subPath, () => theme.resolved], () => {
+// The same page moving on (its own routing, the theme, whether the
+// assistant is there) is the same element told again. The fetch stays: it
+// is for the same workspace.
+watch([subPath, () => theme.resolved, assistantAvailable], () => {
   if (element?.railgridContext) {
-    element.railgridContext = { ...element.railgridContext, subPath: subPath.value, theme: theme.resolved }
+    element.railgridContext = { ...element.railgridContext, subPath: subPath.value, theme: theme.resolved, assistantAvailable: assistantAvailable.value }
   }
 })
-onBeforeUnmount(detach)
+
+let pollTimer: ReturnType<typeof setInterval> | undefined
+function onVisibility() {
+  if (document.visibilityState === 'visible') void poll()
+}
+onMounted(() => {
+  pollTimer = setInterval(() => void poll(), POLL_INTERVAL_MS)
+  document.addEventListener('visibilitychange', onVisibility)
+})
+onBeforeUnmount(() => {
+  clearInterval(pollTimer)
+  document.removeEventListener('visibilitychange', onVisibility)
+  detach()
+})
 </script>
 
 <template>
   <AppLayout>
     <div class="addon-page">
+      <p class="sr-only" role="status">{{ buildNotice }}</p>
       <div v-if="!catalogReady && !addons.error" class="flex items-center gap-2 py-10 text-[12px] text-text-muted" role="status">
         <Loader2 class="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
         Loading…
@@ -245,6 +390,57 @@ onBeforeUnmount(detach)
           <Loader2 class="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
           Opening {{ addon.displayName }}…
         </div>
+        <template v-else-if="gate && gate.access !== 'Allowed'">
+          <InlineNotification
+            v-if="gate.access === 'Unavailable'"
+            tone="error"
+            :title="`Could not open ${addon.displayName}`"
+            :message="gate.message"
+            action-label="Retry"
+            @action="attach"
+          />
+          <div v-else class="rounded-lg border border-dashed border-border-default px-4 py-10 text-center">
+            <template v-if="approvalWaiting && gate.canApprove">
+              <h1 class="text-[13px] font-semibold text-text-primary">Approve {{ addon.displayName }}'s pages</h1>
+              <p class="mx-auto mt-1 max-w-md text-[12px] text-text-secondary">
+                {{ gate.message }} Its pages run in this console with the access of whoever opens them, so each version is approved before it opens for this workspace's members.
+              </p>
+              <p class="mt-2 text-[11px] text-text-muted">Version <span class="font-mono">{{ build }}</span></p>
+              <button type="button" class="k-btn k-btn--primary mt-4 text-[12px]" :disabled="approving" :aria-busy="approving" @click="approve">
+                {{ approving ? 'Approving…' : 'Review and approve' }}
+              </button>
+            </template>
+            <template v-else-if="approvalWaiting">
+              <h1 class="text-[13px] font-semibold text-text-primary">{{ addon.displayName }} is waiting for approval</h1>
+              <p class="mx-auto mt-1 max-w-md text-[12px] text-text-secondary">
+                {{ gate.message }} Ask an admin of this workspace to approve it.
+              </p>
+            </template>
+            <template v-else-if="gate.access === 'AuthorsOnly'">
+              <h1 class="text-[13px] font-semibold text-text-primary">{{ addon.displayName }} is in development</h1>
+              <p class="mx-auto mt-1 max-w-md text-[12px] text-text-secondary">
+                Its pages open only for its authors while it is being built. Its API works in this workspace.
+              </p>
+            </template>
+            <template v-else>
+              <h1 class="text-[13px] font-semibold text-text-primary">Pages of organizations' own add-ons are off</h1>
+              <p class="mx-auto mt-1 max-w-md text-[12px] text-text-secondary">
+                This platform does not open pages that organizations build themselves. {{ addon.displayName }}'s API works in this workspace.
+              </p>
+            </template>
+          </div>
+        </template>
+        <InlineNotification
+          v-else-if="authorNotice"
+          class="mb-3"
+          tone="info"
+          title="Only this add-on's authors can open these pages here"
+          message="The workspace's members can open this version once an admin approves it. Each new version needs approval again."
+          action-label="Approve for this workspace"
+          :action-busy="approving"
+          announce="off"
+          @action="approve"
+        />
       </template>
       <!-- The add-on's element is attached here by hand: it is not Vue's. -->
       <div ref="mount" />

@@ -291,6 +291,14 @@ func infrastructure() Entry {
 				Description: "image of the access gate in front of a published app.",
 			},
 			{
+				Name: "RAILGRID_ADDON_ENDPOINT_CA_CERT_FILE", Serve: true, Level: Optional, Source: FromUser,
+				Description: "certificate of the CA that issues the serving certificate of an Instance that serves an add-on to kcp, which kcp must trust for add-on endpoints. Without it and its key no such Instance can run, and each says so.",
+			},
+			{
+				Name: "RAILGRID_ADDON_ENDPOINT_CA_KEY_FILE", Serve: true, Level: Optional, Source: FromUser,
+				Description: "key of the CA in RAILGRID_ADDON_ENDPOINT_CA_CERT_FILE.",
+			},
+			{
 				Name: "RAILGRID_ACCESS_HUB_URL", Serve: true, Level: Optional, Source: FromUser,
 				Description: "hub address the access gate signs a browser in at. Without it (or RAILGRID_HUB_URL) an Instance with access: private is AccessReady=False.",
 			},

@@ -347,3 +347,114 @@ func TestValidateRailgridAuth(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateProvides(t *testing.T) {
+	persistence := func(names ...PersistenceName) []TemplatePersistence {
+		out := make([]TemplatePersistence, 0, len(names))
+		for _, n := range names {
+			out = append(out, TemplatePersistence{Name: n})
+		}
+		return out
+	}
+	compute := func(names ...ComputeName) []TemplateCompute {
+		out := make([]TemplateCompute, 0, len(names))
+		for _, n := range names {
+			out = append(out, TemplateCompute{Name: n})
+		}
+		return out
+	}
+	ui := func(names ...UserInterfaceName) []TemplateUserInterface {
+		out := make([]TemplateUserInterface, 0, len(names))
+		for _, n := range names {
+			out = append(out, TemplateUserInterface{Name: n})
+		}
+		return out
+	}
+	addonSchema := `{"type":"object","properties":{"name":{"type":"string"},"railgridAddonServingSecret":{"type":"string"}}}`
+	appSchema := `{"type":"object","properties":{"name":{"type":"string"},"connections":{"type":"object","properties":{"database":{"type":"string"}}}}}`
+	addon := func() TemplateSpec {
+		return TemplateSpec{
+			Exposure: ExposurePublic,
+			Schema:   &runtime.RawExtension{Raw: []byte(addonSchema)},
+			Provides: &TemplateProvides{
+				Persistence:   persistence(PersistenceWorkspaceObjects),
+				Compute:       compute(ComputeAddonServer),
+				UserInterface: ui(UserInterfaceConsolePages),
+			},
+		}
+	}
+	app := func() TemplateSpec {
+		return TemplateSpec{
+			Exposure: ExposurePublic,
+			Schema:   &runtime.RawExtension{Raw: []byte(appSchema)},
+			Provides: &TemplateProvides{
+				Persistence:   persistence(PersistenceDatabaseConnection),
+				Compute:       compute(ComputeWebServer),
+				UserInterface: ui(UserInterfaceWebsite),
+			},
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		spec    func() TemplateSpec
+		mutate  func(*TemplateSpec)
+		wantErr string
+	}{
+		{name: "nothing declared", spec: func() TemplateSpec { return TemplateSpec{} }},
+		{name: "add-on", spec: addon},
+		{name: "app", spec: app},
+		{name: "unknown value", spec: app, mutate: func(s *TemplateSpec) {
+			s.Provides.Persistence = persistence("Spreadsheet")
+		}, wantErr: `"Spreadsheet" is not one of`},
+		{name: "empty list", spec: app, mutate: func(s *TemplateSpec) { s.Provides.Compute = nil }, wantErr: "compute must declare at least one"},
+		{name: "twice", spec: app, mutate: func(s *TemplateSpec) {
+			s.Provides.Compute = compute(ComputeWebServer, ComputeWebServer)
+		}, wantErr: "twice"},
+		{name: "none with another", spec: app, mutate: func(s *TemplateSpec) {
+			s.Provides.Persistence = persistence(PersistenceNone, PersistenceDatabaseConnection)
+		}, wantErr: "None cannot be combined"},
+		{name: "add-on schema without AddonServer", spec: addon, mutate: func(s *TemplateSpec) {
+			s.Provides.Compute = compute(ComputeWebServer)
+			s.Provides.UserInterface = ui(UserInterfaceWebsite)
+			s.Provides.Persistence = persistence(PersistenceRelationalDatabase)
+		}, wantErr: "must include AddonServer"},
+		{name: "AddonServer without the serving input", spec: app, mutate: func(s *TemplateSpec) {
+			s.Provides.Compute = compute(ComputeAddonServer)
+		}, wantErr: "does not declare railgridAddonServingSecret"},
+		{name: "add-on without its objects", spec: addon, mutate: func(s *TemplateSpec) {
+			s.Provides.Persistence = persistence(PersistenceRelationalDatabase)
+		}, wantErr: "must include WorkspaceObjects"},
+		{name: "console pages on an app", spec: app, mutate: func(s *TemplateSpec) {
+			s.Provides.UserInterface = ui(UserInterfaceConsolePages)
+		}, wantErr: "only an add-on has"},
+		{name: "objects in the workspace on an app", spec: app, mutate: func(s *TemplateSpec) {
+			s.Provides.Persistence = persistence(PersistenceWorkspaceObjects)
+		}, wantErr: "only an add-on has"},
+		{name: "cache connection without the input", spec: app, mutate: func(s *TemplateSpec) {
+			s.Provides.Persistence = persistence(PersistenceCacheConnection)
+		}, wantErr: "no connections.cache input"},
+		{name: "database connection without the input", spec: addon, mutate: func(s *TemplateSpec) {
+			s.Provides.Persistence = persistence(PersistenceWorkspaceObjects, PersistenceDatabaseConnection)
+		}, wantErr: "no connections.database input"},
+		{name: "website on an internal template", spec: app, mutate: func(s *TemplateSpec) {
+			s.Exposure = ExposureInternal
+		}, wantErr: "nothing is published"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := tc.spec()
+			if tc.mutate != nil {
+				tc.mutate(&spec)
+			}
+			err := spec.ValidateProvides()
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("ValidateProvides() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("ValidateProvides() = %v, want error containing %q", err, tc.wantErr)
+			}
+		})
+	}
+}

@@ -45,9 +45,13 @@ type Options struct {
 	DevURL string
 	// FrameSources are additional CSP frame-src source expressions.
 	FrameSources []string
-	// AddonUI resolves where an add-on serves its micro-frontend. Unset, the
-	// console loads none.
+	// AddonUI resolves where a core add-on serves its micro-frontend. Unset,
+	// the console loads none.
 	AddonUI AddonUI
+	// OrganizationAddons serves organizations' own add-ons'
+	// micro-frontends, to the holders of a grant (orgaddons.go). Unset, it
+	// serves none: the platform does not allow them.
+	OrganizationAddons *OrganizationAddons
 }
 
 // NamedVirtualWorkspace returns the portal virtual workspace for the root API
@@ -62,8 +66,10 @@ func NamedVirtualWorkspace(opts Options) (rootapiserver.NamedVirtualWorkspace, e
 }
 
 // New returns the handler serving the console. It answers every path under
-// PathPrefix; the caller mounts it there. Without DevURL the
-// binary must be built with -tags portal_embed.
+// PathPrefix; the caller mounts it there. Without DevURL the binary must be
+// built with -tags portal_embed for the console itself; without either it
+// serves the add-ons' micro-frontends alone, which do not depend on the
+// console's build, and answers anything else with ServiceUnavailable.
 func New(opts Options) (http.Handler, error) {
 	var handler http.Handler
 	if opts.DevURL != "" {
@@ -82,10 +88,17 @@ func New(opts Options) (http.Handler, error) {
 		}
 	} else {
 		dist, err := embeddedDist()
-		if err != nil {
+		switch {
+		case err == nil:
+			handler = spaHandler(dist)
+		case opts.AddonUI == nil && opts.OrganizationAddons == nil:
 			return nil, err
+		default:
+			reason := err.Error()
+			handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, reason, http.StatusServiceUnavailable)
+			})
 		}
-		handler = spaHandler(dist)
 	}
 	if opts.AddonUI != nil {
 		console, addons := handler, addonsHandler(opts.AddonUI)
@@ -97,6 +110,19 @@ func New(opts Options) (http.Handler, error) {
 			console.ServeHTTP(w, r)
 		})
 	}
+	// The prefix is the hub's whether or not the platform allows
+	// organizations' add-ons: the console's router never sees it.
+	console, organizationAddons := handler, http.NotFoundHandler()
+	if opts.OrganizationAddons != nil {
+		organizationAddons = opts.OrganizationAddons.handler()
+	}
+	handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, OrganizationAddonsPrefix) {
+			organizationAddons.ServeHTTP(w, r)
+			return
+		}
+		console.ServeHTTP(w, r)
+	})
 	// The MCP App proxy document has a policy of its own (mcpapp.go).
 	return withMCPAppSandbox(WithSecurityHeaders(handler, opts.FrameSources...)), nil
 }

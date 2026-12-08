@@ -43,6 +43,15 @@ limitations under the License.
 //     which is CNI- and topology-specific (node address, overlay tunnel address,
 //     konnectivity-agent pod).
 //
+// A pod labelled OwnIngressLabel=OwnIngressValue is not selected: its
+// Template ships its own ingress policy for it, and NetworkPolicies add up,
+// so a policy admitting the whole namespace would undo a narrower one. The
+// add-on Templates' databases are such pods: only the add-on's own pod may
+// reach them. Only Templates write pod labels on the runtime cluster, and a
+// pod that opts out without a policy of its own is open, so a Template that
+// sets the label must select the pod with a policy (the seed templates'
+// tests check that every one does).
+//
 // Kubelet probes are not affected: NetworkPolicy implementations admit
 // traffic from the pod's own node. Whether that also covers an apiserver
 // running on that node, or reaching pods through a tunnel, depends on the CNI,
@@ -75,6 +84,12 @@ const (
 	// policy; disabled, it deletes only an object carrying both labels.
 	LabelKey   = "railgrid.ai/network-policy"
 	LabelValue = "tenant-isolation"
+
+	// OwnIngressLabel / OwnIngressValue mark a pod whose ingress its
+	// Template's own NetworkPolicy governs: the isolation policy does not
+	// select it.
+	OwnIngressLabel = "railgrid.ai/ingress-policy"
+	OwnIngressValue = "template"
 
 	// namespaceNameLabel is the immutable label the API server stamps on every
 	// Namespace (Kubernetes 1.22+); selecting on it names one namespace.
@@ -222,8 +237,13 @@ func Build(namespace, tenant string, cfg Config) *networkingv1.NetworkPolicy {
 			Labels:    Labels(tenant),
 		},
 		Spec: networkingv1.NetworkPolicySpec{
-			// Every pod in the namespace, including ones created later.
-			PodSelector: metav1.LabelSelector{},
+			// Every pod in the namespace, including ones created later, but
+			// those whose Template governs their ingress itself.
+			PodSelector: metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
+				Key:      OwnIngressLabel,
+				Operator: metav1.LabelSelectorOpNotIn,
+				Values:   []string{OwnIngressValue},
+			}}},
 			// Ingress only: egress stays governed by the templates' own
 			// policies (the coding sandbox's default-deny egress).
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},

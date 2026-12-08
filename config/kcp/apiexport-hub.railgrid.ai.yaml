@@ -16,6 +16,12 @@ spec:
     - get
     - list
     - watch
+  - group: apis.kcp.io
+    resource: apiexports
+    verbs:
+    - get
+    - list
+    - watch
   - resource: serviceaccounts
     verbs:
     - get

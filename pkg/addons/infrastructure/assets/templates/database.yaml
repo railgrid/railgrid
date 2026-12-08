@@ -8,13 +8,21 @@ metadata:
     railgrid.ai/immutable-inputs: "version"
 spec:
   displayName: "PostgreSQL database"
-  description: "A standalone PostgreSQL database for workloads. StatefulSet + Service + credentials Secret; credentials stay in-cluster and are exposed only as a Secret reference. Workloads (simple-webapp, worker, cron-job) consume it via connections.database, which injects DATABASE_URL."
+  description: "A standalone relational database (PostgreSQL) for workloads, on a persistent volume. StatefulSet + Service + credentials Secret; credentials stay in-cluster and are exposed only as a Secret reference. Workloads (simple-webapp, worker, cron-job) consume it via connections.database, which injects DATABASE_URL."
   category: Databases
   version: 0.1.0
   # exposure: what the platform tells callers about reaching an instance.
   # Consumed pod-to-pod on the runtime cluster via status.connectionSecretRef.
   # No HTTP surface at all, so no spec.verbs either.
   exposure: internal
+  # Postgres itself, for other Instances to connect to.
+  provides:
+    persistence:
+      - name: RelationalDatabase
+    compute:
+      - name: PackagedService
+    userInterface:
+      - name: None
   backend: kro
   sampleValues:
     name: todo-db

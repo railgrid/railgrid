@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261206-0eef8fd59.addons.extensions.railgrid.ai
+  name: v261207-185168fd0.addons.extensions.railgrid.ai
 spec:
   group: extensions.railgrid.ai
   names:
@@ -123,8 +123,11 @@ spec:
                 UI is the add-on's part of the portal. Unset, the add-on has none and
                 is used through its API alone.
 
-                Only a core add-on's UI is loaded: it runs as trusted code in the
-                portal, with the signed-in user's access.
+                It runs as trusted code in the portal, with the signed-in user's
+                access. A core add-on's is loaded for everyone. An organization's own
+                is loaded only where the platform allows it (the hub's
+                --organization-addon-ui), for its authors, and for the members of a
+                workspace whose admin approved the build (AddonBinding spec.ui).
               properties:
                 group:
                   description: Group is the API group the export serves "ui" in.

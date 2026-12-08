@@ -64,6 +64,32 @@ type fakeKCP struct {
 	// refusal is what the workspace controller records for a stored add-on
 	// Workspace kcp refuses; empty provisions it.
 	refusal string
+
+	// development names the org/addon asked for as development add-ons.
+	development map[string]bool
+	// approvals is the approved digest of an add-on's micro-frontend and
+	// who approved it, per org/workspace → addon.
+	approvals map[string]map[string][2]string
+}
+
+func (f *fakeKCP) IsDevelopmentAddon(_ context.Context, org, name string) (bool, error) {
+	return f.development[org+"/"+name], nil
+}
+
+func (f *fakeKCP) SetAddonUIApproval(ctx context.Context, org, ws, addon, digest, by string) error {
+	if _, err := f.GetAddonBinding(ctx, org, ws, addon); err != nil {
+		return err
+	}
+	key := org + "/" + ws
+	if f.approvals[key] == nil {
+		f.approvals[key] = map[string][2]string{}
+	}
+	if digest == "" {
+		delete(f.approvals[key], addon)
+		return nil
+	}
+	f.approvals[key][addon] = [2]string{digest, by}
+	return nil
 }
 
 func (f *fakeKCP) CoreAddons() []string { return f.core }
@@ -115,7 +141,11 @@ func (f *fakeKCP) GetAddonBinding(_ context.Context, org, ws, addon string) (*kc
 	if !bound {
 		return nil, apierrors.NewNotFound(addonBindingsResource, addon)
 	}
-	return &kcp.AddonBinding{Addon: addon, Export: export, UID: types.UID("binding-uid-" + addon), ResourceVersion: "1", Bound: true}, nil
+	approval := f.approvals[org+"/"+ws][addon]
+	return &kcp.AddonBinding{
+		Addon: addon, Export: export, UID: types.UID("binding-uid-" + addon), ResourceVersion: "1", Bound: true,
+		UIApprovedDigest: approval[0], UIApprovedBy: approval[1],
+	}, nil
 }
 
 func (f *fakeKCP) ListAddonBindings(ctx context.Context, org, ws string) ([]kcp.AddonBinding, error) {
@@ -209,6 +239,9 @@ func newEnv(t *testing.T) *env {
 		addons:     map[string]*extensionsv1alpha1.Addon{},
 		exports:    map[string]map[string]bool{},
 		bindings:   map[string]map[string]string{},
+
+		development: map[string]bool{},
+		approvals:   map[string]map[string][2]string{},
 	}
 	// The workspace controller, as far as the stored Workspace shows it.
 	client.PrependReactor("create", "workspaces", func(action clienttesting.Action) (bool, runtime.Object, error) {
