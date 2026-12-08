@@ -28,7 +28,7 @@
   --railgrid-ui-canonical: 1;
   /* This marker covers the core PortalKit recipes only. It advances when a
    * core primitive changes, independently from optional AgentKit recipes. */
-  --railgrid-ui-core-version: 74;
+  --railgrid-ui-core-version: 75;
   --k-toast-bottom-offset: 16px;
   --k-ai-dock-pad: 76px;
   /* Theme-aware elevation shadows: dark base absorbs into deep ink,

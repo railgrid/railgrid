@@ -126,7 +126,7 @@ onBeforeUnmount(() => {
         <ul v-else class="k-presence__list">
           <li v-for="viewer in viewers" :key="viewer.id" class="k-presence__row">
             <span>{{ viewer.name }}</span>
-            <span v-if="viewer.isSelf" class="k-badge k-badge--label">You</span>
+            <span v-if="viewer.isSelf && viewer.name.trim().toLowerCase() !== 'you'" class="k-badge k-badge--label">You</span>
             <span v-else-if="viewer.location" class="k-presence__meta">{{ viewer.location }}</span>
           </li>
         </ul>
