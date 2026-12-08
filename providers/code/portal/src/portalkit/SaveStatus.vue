@@ -5,7 +5,7 @@
 -->
 <script setup lang="ts">
 import { computed } from 'vue'
-import { AlertTriangle, Check, Eye, Loader2, Wifi, WifiOff } from 'lucide-vue-next'
+import { AlertTriangle, Check, Eye, Loader2, WifiOff } from 'lucide-vue-next'
 import { ensureRailgridUIStyles } from '../portalkit/styles'
 
 export type SaveStatusState =
@@ -41,8 +41,8 @@ const defaultLabels: Record<SaveStatusState, string> = {
   saved: 'Saved',
   saving: 'Saving…',
   unsaved: 'Unsaved',
-  live: 'Live editing',
-  'viewing-live': 'Viewing live',
+  live: 'Saved',
+  'viewing-live': 'View only',
   reconnecting: 'Reconnecting…',
   offline: 'Offline',
   'view-only': 'View only',
@@ -54,7 +54,6 @@ const resolvedLabel = computed(() => props.label.trim() || defaultLabels[props.s
 const toneClass = computed(() => {
   if (props.state === 'error') return 'k-save-status--danger'
   if (props.state === 'conflict' || props.state === 'offline' || props.state === 'reconnecting') return 'k-save-status--warning'
-  if (props.state === 'live' || props.state === 'viewing-live') return 'k-save-status--accent'
   return ''
 })
 const spinning = computed(() => props.state === 'saving' || props.state === 'reconnecting')
@@ -65,9 +64,8 @@ const spinning = computed(() => props.state === 'saving' || props.state === 'rec
     <Loader2 v-if="spinning" class="k-spin" :size="13" :stroke-width="2" aria-hidden="true" />
     <AlertTriangle v-else-if="state === 'error' || state === 'conflict'" :size="13" :stroke-width="2" aria-hidden="true" />
     <WifiOff v-else-if="state === 'offline'" :size="13" :stroke-width="2" aria-hidden="true" />
-    <Wifi v-else-if="state === 'live' || state === 'viewing-live'" :size="13" :stroke-width="2" aria-hidden="true" />
-    <Eye v-else-if="state === 'view-only'" :size="13" :stroke-width="2" aria-hidden="true" />
-    <Check v-else-if="state === 'saved'" :size="13" :stroke-width="2" aria-hidden="true" />
+    <Eye v-else-if="state === 'view-only' || state === 'viewing-live'" :size="13" :stroke-width="2" aria-hidden="true" />
+    <Check v-else-if="state === 'saved' || state === 'live'" :size="13" :stroke-width="2" aria-hidden="true" />
     <span>{{ resolvedLabel }}</span>
     <button
       v-if="actionLabel"

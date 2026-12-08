@@ -28,7 +28,7 @@
   --railgrid-ui-canonical: 1;
   /* This marker covers the core PortalKit recipes only. It advances when a
    * core primitive changes, independently from optional AgentKit recipes. */
-  --railgrid-ui-core-version: 72;
+  --railgrid-ui-core-version: 73;
   --k-toast-bottom-offset: 16px;
   --k-ai-dock-pad: 76px;
   /* Theme-aware elevation shadows: dark base absorbs into deep ink,
@@ -44,9 +44,9 @@
   --k-layer-toast: 2147483001;
 }
 html.light {
-  --k-shadow-sm: 0 2px 8px color-mix(in srgb, var(--color-text-primary, #111320) 8%, transparent);
-  --k-shadow-md: 0 8px 24px color-mix(in srgb, var(--color-text-primary, #111320) 12%, transparent);
-  --k-shadow-lg: 0 12px 32px color-mix(in srgb, var(--color-text-primary, #111320) 16%, transparent);
+  --k-shadow-sm: 0 2px 8px color-mix(in srgb, var(--color-text-primary, #e9e9f2) 8%, transparent);
+  --k-shadow-md: 0 8px 24px color-mix(in srgb, var(--color-text-primary, #e9e9f2) 12%, transparent);
+  --k-shadow-lg: 0 12px 32px color-mix(in srgb, var(--color-text-primary, #e9e9f2) 16%, transparent);
 }
 
 /* Static headings receive programmatic focus after navigation or a wizard
@@ -426,6 +426,7 @@ html.light .k-card {
  * centered icon control. ResourceBackLink opts into this recipe with its
  * iconOnly prop so ordinary resource back links retain their text treatment. */
 .k-back-action--icon-only {
+  box-sizing: border-box;
   align-self: center;
   inline-size: 32px;
   block-size: 32px;
@@ -3992,6 +3993,11 @@ html.light .k-popover {
   min-inline-size: 0;
 }
 .k-editor-header__right { flex-wrap: wrap; justify-content: flex-end; }
+.k-editor-header__left > .k-back-action {
+  align-self: center;
+  margin-block-end: 0;
+  line-height: 1.25;
+}
 .k-editor-header__divider {
   inline-size: 1px;
   block-size: 16px;
@@ -4160,10 +4166,11 @@ html.light .k-segmented__btn.is-active {
   align-items: center;
   gap: 5px;
   padding: 2px 6px;
-  border-radius: 3px;
-  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, Menlo, monospace);
+  border-radius: 4px;
+  font-family: inherit;
   font-size: 12px;
-  line-height: 1.2;
+  font-weight: 500;
+  line-height: 1.25;
   color: var(--color-text-secondary, #8a8ca6);
   white-space: nowrap;
 }
