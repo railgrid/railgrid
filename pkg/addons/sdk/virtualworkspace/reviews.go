@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -102,10 +103,25 @@ func (r *Reviewer) Authenticate(ctx context.Context, cluster, token string) (use
 	return who, nil
 }
 
+// WarrantExtra is the extra attribute in which kcp attaches a warrant to an
+// identity: the permissions of another subject, evaluated beside its own.
+const WarrantExtra = "authorization.kcp.io/warrant"
+
 // Allowed reports whether who may do attrs in the workspace cluster.
+//
+// It is asked about who alone, without any warrant who carries. An export's
+// virtual workspace forwards a call of the add-on that claims a verb as that
+// add-on's identity with a warrant of kcp's own: a ServiceAccount of the
+// workspace in system:kcp:admin, which is how the virtual workspace reaches
+// the claimed object. Reviewed with it, any such call would be allowed
+// anything in the workspace. Without it, the add-on is allowed what the
+// workspace grants its identity: what it claimed (pkg/hub/kcp addonuses.go).
 func (r *Reviewer) Allowed(ctx context.Context, cluster string, who user.Info, attrs authorizationv1.ResourceAttributes) (bool, error) {
 	extra := map[string]authorizationv1.ExtraValue{}
 	for name, values := range who.GetExtra() {
+		if strings.EqualFold(name, WarrantExtra) {
+			continue
+		}
 		extra[name] = values
 	}
 	spec := authorizationv1.SubjectAccessReviewSpec{

@@ -19,6 +19,7 @@ package modelprovider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -37,6 +38,7 @@ import (
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
 
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/ai/probe"
 	aischeme "github.com/railgrid/railgrid/pkg/addons/ai/scheme"
 )
 
@@ -137,6 +139,26 @@ func TestReconcileProbeFailure(t *testing.T) {
 	}}
 	requeue, got := reconcileOnce(t, r, c)
 	if cond := ready(got); cond == nil || cond.Reason != aiv1alpha1.ReasonProbeFailed || !strings.Contains(cond.Message, "401") || requeue != backoffInitial {
+		t.Fatalf("Ready = %+v, requeue %s", cond, requeue)
+	}
+	if !slices.Equal(got.Status.Models, []string{"a"}) {
+		t.Fatalf("models = %v, want the last listing kept", got.Status.Models)
+	}
+}
+
+// A spent allowance is its own reason, backs off like a failure and keeps
+// the models listed last.
+func TestReconcileAllowanceSpent(t *testing.T) {
+	p := provider(aiv1alpha1.ModelProviderOpenAICompatible)
+	p.Status.Models = []string{"a"}
+	c := fake.NewClientBuilder().WithScheme(aischeme.NewScheme()).WithStatusSubresource(&aiv1alpha1.ModelProvider{}).
+		WithObjects(p, key(map[string]string{"apiKey": "sk-1"})).Build()
+	r := &Reconciler{Manager: fakeManager{c: c}, Probe: func(context.Context, aiv1alpha1.ModelProviderSpec, string) ([]string, error) {
+		return nil, fmt.Errorf("GET http://gw/v1/models answered 402 Payment Required: %w", probe.ErrAllowanceSpent)
+	}}
+	requeue, got := reconcileOnce(t, r, c)
+	if cond := ready(got); cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != aiv1alpha1.ReasonAllowanceSpent ||
+		!strings.Contains(cond.Message, "allowance") || requeue != backoffInitial {
 		t.Fatalf("Ready = %+v, requeue %s", cond, requeue)
 	}
 	if !slices.Equal(got.Status.Models, []string{"a"}) {

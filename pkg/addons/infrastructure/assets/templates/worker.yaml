@@ -4,12 +4,21 @@ metadata:
   name: worker
 spec:
   displayName: "Background worker"
-  description: "A long-running background process — Deployment only, no Service, no URL. Queue consumers, bots, pollers. Development-capable: can back an App Studio project with a hot-reload dev process."
+  description: "A long-running background process — Deployment only, no Service, no URL. Queue consumers, bots, pollers. No database of its own: relational data (Postgres) or a cache comes from a separate database / redis-cache instance via the connections input. Development-capable: can back an App Studio project with a hot-reload dev process."
   category: Workloads
   version: 0.2.0
   # exposure: what the platform tells callers about reaching an instance.
   # A background consumer. Reachable only through its verbs.
   exposure: internal
+  # A background process with no URL; data through connections.
+  provides:
+    persistence:
+      - name: DatabaseConnection
+      - name: CacheConnection
+    compute:
+      - name: Worker
+    userInterface:
+      - name: None
   backend: kro
   # One-click provision defaults for the portal form. nginx is a stand-in
   # long-running process that always starts; a real worker replaces it.

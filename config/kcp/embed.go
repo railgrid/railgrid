@@ -41,9 +41,10 @@ var RailgridWorkspaceFS embed.FS
 var SystemWorkspaceFS embed.FS
 
 // ExportsFS holds the generated APIResourceSchemas and APIExports, applied to
-// root:railgrid:system:controllers.
+// root:railgrid:system:controllers, and the admission policies kcp applies
+// from there to the kinds those exports serve.
 //
-//go:embed apiresourceschema-*.yaml apiexport-*.yaml
+//go:embed apiresourceschema-*.yaml apiexport-*.yaml admissionpolicy-*.yaml
 var ExportsFS embed.FS
 
 // WorkspaceTypesFS holds the WorkspaceTypes, applied to root:railgrid after

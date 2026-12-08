@@ -46,6 +46,8 @@ import (
 //   - the per-user role bindings, projected from the Memberships: every
 //     member of the Workspace and every admin of its Organization is bound,
 //     and any other binding the hub made there is removed;
+//   - for an add-on workspace, its server's identity and kubeconfig, and the
+//     copy of that in the team workspace its server runs in (addonserver.go);
 //   - status: phase and logical cluster.
 //
 // A deleted Workspace keeps its finalizer until kcp has removed its
@@ -73,6 +75,11 @@ func (r *workspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			return ctrl.Result{}, nil
 		}
 		if !orgGoing {
+			// The copy of an add-on server's kubeconfig lives in another
+			// workspace, which outlives this one.
+			if err := r.removeAddonServerCopy(ctx, &ws); err != nil {
+				return ctrl.Result{}, err
+			}
 			gone, err := r.provisioner.DeleteChildWorkspace(ctx, orgName, ws.Name)
 			if err != nil {
 				return ctrl.Result{}, fmt.Errorf("deleting the kcp workspace: %w", err)
@@ -188,6 +195,11 @@ func (r *workspaceReconciler) provision(ctx context.Context, ws *tenancyv1alpha1
 	if err := r.syncAccess(ctx, ws); err != nil {
 		return "", false, err
 	}
+	// After the creator is admitted: a request with a server is Ready once
+	// the server's kubeconfig is where it asked for it.
+	if err := r.syncAddonServer(ctx, ws, existing.ClusterName); err != nil {
+		return "", false, err
+	}
 	return existing.ClusterName, true, nil
 }
 
@@ -197,7 +209,17 @@ func (r *Reconciler) syncAccess(ctx context.Context, ws *tenancyv1alpha1.Workspa
 	if err != nil {
 		return err
 	}
-	return r.provisioner.SyncChildWorkspaceAdmins(ctx, ws.Spec.Organization, ws.Name, identities)
+	if err := r.provisioner.SyncChildWorkspaceAdmins(ctx, ws.Spec.Organization, ws.Name, identities); err != nil {
+		return err
+	}
+	if kcp.IsAddonWorkspace(ws.Name) {
+		return nil
+	}
+	admins, err := r.adminIdentities(ctx, ws)
+	if err != nil {
+		return err
+	}
+	return r.provisioner.SyncChildWorkspaceOwners(ctx, ws.Spec.Organization, ws.Name, admins)
 }
 
 // accessReconciler keeps the role bindings of Ready workspaces in step with
@@ -222,7 +244,12 @@ func (r *accessReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if org.DeletionTimestamp != nil {
 		return ctrl.Result{}, nil
 	}
-	return ctrl.Result{}, r.syncAccess(ctx, &ws)
+	if err := r.syncAccess(ctx, &ws); err != nil {
+		return ctrl.Result{}, err
+	}
+	// Whether an add-on's server keeps its kubeconfig in a team workspace
+	// follows who administers that workspace.
+	return ctrl.Result{}, r.syncAddonServer(ctx, &ws, ws.Status.ClusterName)
 }
 
 // admitCreator makes the Workspace's creator its admin, once.
@@ -320,7 +347,8 @@ func (r *Reconciler) mapMembershipToWorkspaces(ctx context.Context, obj client.O
 		return nil
 	}
 	if m.Spec.Workspace != "" {
-		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: m.Spec.Workspace}}}
+		return append([]reconcile.Request{{NamespacedName: types.NamespacedName{Name: m.Spec.Workspace}}},
+			r.addonServersIn(ctx, m.Spec.Organization, m.Spec.Workspace)...)
 	}
 	return r.organizationWorkspaces(ctx, m.Spec.Organization)
 }

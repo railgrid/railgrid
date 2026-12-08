@@ -83,7 +83,8 @@ func newEnv(t *testing.T, opts Options, objects ...client.Object) *env {
 		mapper.Add(gvk, meta.RESTScopeRoot)
 	}
 	mapper.Add(corev1.SchemeGroupVersion.WithKind("Secret"), meta.RESTScopeNamespace)
-	c := fake.NewClientBuilder().WithScheme(appsscheme.NewScheme()).WithRESTMapper(mapper).WithObjects(objects...).Build()
+	c := fake.NewClientBuilder().WithScheme(appsscheme.NewScheme()).WithRESTMapper(mapper).WithObjects(objects...).
+		WithStatusSubresource(&appsv1alpha1.Project{}).Build()
 	e := &env{t: t, client: c}
 	// The code add-on's mint verb, as the export's virtual workspace serves it.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

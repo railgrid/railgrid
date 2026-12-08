@@ -27,6 +27,7 @@ import (
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/hub/kcp"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/portal"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/tenancy"
 )
@@ -54,6 +55,24 @@ type Ops interface {
 	// The organization's workspaces, team and add-on.
 	ListChildWorkspaces(ctx context.Context, orgUUID string) ([]string, error)
 	GetChildWorkspace(ctx context.Context, orgUUID, wsUUID string) (*kcp.ChildWorkspace, error)
+
+	// What decides who runs an organization's add-on's micro-frontend:
+	// whether it was asked for as a development add-on, and the approval a
+	// workspace admin recorded on the workspace's binding.
+	IsDevelopmentAddon(ctx context.Context, orgUUID, name string) (bool, error)
+	SetAddonUIApproval(ctx context.Context, orgUUID, wsUUID, addon, digest, by string) error
+}
+
+// AddonUI reads organizations' add-on micro-frontends and hands out the
+// addresses the console loads them from.
+//
+// Implemented by *pkg/virtual-workspaces/portal.OrganizationAddons.
+type AddonUI interface {
+	// Bundle is the add-on's main.js as it is now; nil when it has none.
+	Bundle(ctx context.Context, orgUUID, name string) (*portal.AddonBundle, error)
+	// ScriptPath is where the console loads the bundle of that digest from,
+	// for a short while.
+	ScriptPath(ctx context.Context, orgUUID, name, digest string) (string, error)
 }
 
 // Manager holds what every resource needs.
@@ -65,12 +84,23 @@ type Manager struct {
 	// awaitBudget is how long a create waits for the hub to provision what
 	// it stored (tenancy.AwaitBudget).
 	awaitBudget time.Duration
+	// ui serves organizations' add-on micro-frontends; nil when the platform
+	// does not allow them.
+	ui AddonUI
 }
 
 // NewManager builds a Manager. client must target the workspace holding the
 // tenancy objects.
 func NewManager(client tenancyclient.TenantsV1alpha1Interface, ops Ops) *Manager {
 	return &Manager{client: client, ops: ops, awaitBudget: tenancy.AwaitBudget}
+}
+
+// WithAddonUI lets the console load organizations' own add-ons'
+// micro-frontends, under the rules of AddonBinding status.ui
+// (addonbindingui.go). Without it the platform allows none.
+func (m *Manager) WithAddonUI(ui AddonUI) *Manager {
+	m.ui = ui
+	return m
 }
 
 func (m *Manager) newStorage(gr schema.GroupResource, singular string, newObj, newList func() runtime.Object, columns []resource.Column, ops resource.Operations) *resource.Storage {

@@ -153,6 +153,11 @@ func run(m *testing.M) int {
 		"--kcp-addon-client-key-file=" + hub.addons.ClientKeyFile,
 		"--kcp-addon-ca-file=" + hub.addons.CAFile,
 		"--core-addons=" + edgesAddon + "," + codeAddon + "," + infrastructureAddon + "," + aiAddon + "," + appsAddon + "," + agentsAddon,
+		// The tests share the hub and a handful of accounts, and most make an
+		// organization of their own: far more than a person's free ones, and
+		// more than the default overall cap too.
+		"--default-orgs-per-user=1000",
+		"--free-orgs-per-user=1000",
 		"--dev-mode",
 		"-v=2",
 	}

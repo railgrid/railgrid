@@ -37,9 +37,12 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/apps/store"
 	storememory "github.com/railgrid/railgrid/pkg/addons/apps/store/memory"
 	storepostgres "github.com/railgrid/railgrid/pkg/addons/apps/store/postgres"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/addonrequests"
 	appsvw "github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps"
+	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/addonflow"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/development"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/projects"
+	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/release"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/thumbnail"
 	appsverbs "github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
@@ -115,6 +118,11 @@ func runServe(ctx context.Context) error {
 	// The project assistant, on every replica: any of them runs the turns
 	// whose lease it holds, and recovers the ones whose worker died.
 
+	// Turning a project into an add-on of the organization, as the person
+	// it is for: its development add-on when it is created, and the
+	// assistant's add-on tools.
+	callers := addonrequests.CallersFor(config)
+	addonFlow := addonflow.New(callers)
 	projectAssistant, err := appsassistant.New(appsassistant.Options{
 		Store:       turns,
 		Attachments: uploads,
@@ -123,8 +131,13 @@ func runServe(ctx context.Context) error {
 		Files:       files,
 		// The other add-ons' tools, reached through kcp as the Project.
 		KCP: config,
-		// The project's integrations and their approved actions.
-		Sources: []appsassistant.Source{projectIntegrations.AssistantSource()},
+		// The project's integrations and their approved actions, and
+		// turning the project into an add-on of the organization, as the
+		// session's person.
+		Sources: []appsassistant.Source{
+			projectIntegrations.AssistantSource(),
+			addonFlow.AssistantSource(),
+		},
 	})
 	if err != nil {
 		return err
@@ -179,8 +192,11 @@ func runServe(ctx context.Context) error {
 				Reviewer: virtualworkspace.NewReviewer(virtualworkspace.ReviewsFromClusters(clusters)),
 				Ready:    ready.Check,
 				// Verbs act as the add-on in the workspace they address.
-				Workspaces:  appsverbs.FromClusters(clusters, appsscheme.NewScheme()),
-				Projects:    projects.Options{Files: files},
+				Workspaces: appsverbs.FromClusters(clusters, appsscheme.NewScheme()),
+				Projects:   projects.Options{Files: files, DevelopmentAddon: addonFlow.DevelopmentAddon},
+				// A promotion of an add-on project asks for its production
+				// add-on as the person promoting.
+				Release:     release.Options{Callers: callers},
 				Development: devOpts,
 				Store:       appsStore,
 				Thumbnails:  thumbnails,

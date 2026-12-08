@@ -121,6 +121,17 @@ func edgeAgentDirs() []string {
 	return dirs
 }
 
+// companionDirs are the infrastructure add-on's directories that belong to
+// the dev agent and the access gate, which are other binaries, run in a
+// tenant's pods, with variables of their own that the kro backend sets.
+func companionDirs() []string {
+	var dirs []string
+	for _, dir := range []string{"dev-agent", "access-proxy"} {
+		dirs = append(dirs, filepath.Join(addonDir("infrastructure"), dir))
+	}
+	return dirs
+}
+
 func TestNames(t *testing.T) {
 	want := []string{"edges", "code", "infrastructure", "ai", "apps", "agents"}
 	if got := Names(); !slices.Equal(got, want) {
@@ -311,8 +322,11 @@ func TestAddonVariablesAreInTheCatalog(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			entry, _ := Get(name)
 			var skip []string
-			if name == "edges" {
+			switch name {
+			case "edges":
 				skip = edgeAgentDirs()
+			case "infrastructure":
+				skip = companionDirs()
 			}
 			found := 0
 			for path, text := range goSource(t, skip, addonDir(name)) {

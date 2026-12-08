@@ -1,0 +1,109 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package projects
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apiserver/pkg/authentication/user"
+
+	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/addonrequests"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
+)
+
+// addonPreviewTemplate is an add-on Template as the catalog has it: one
+// component serving on a port, known as an add-on by its serving-certificate
+// input; a database flavour has a database input and declares a relational
+// database beside its objects in the workspace.
+func addonPreviewTemplate(name string, database bool) *unstructured.Unstructured {
+	obj := previewTemplate(name, nil)
+	properties := map[string]any{
+		templateinfo.AddonServingInput: map[string]any{"type": "string"},
+		bindings.SecretFilesField:      map[string]any{"type": "object", "properties": map[string]any{"kubeconfig": map[string]any{"type": "string"}}},
+	}
+	if database {
+		properties[templateinfo.DatabaseInput] = map[string]any{"type": "object", "properties": map[string]any{
+			"size": map[string]any{"type": "string", "enum": []any{"small", "medium", "large"}},
+		}}
+	}
+	_ = unstructured.SetNestedMap(obj.Object, properties, "spec", "schema", "properties")
+	persistence := []any{map[string]any{"name": "WorkspaceObjects"}}
+	if database {
+		persistence = append(persistence, map[string]any{"name": "RelationalDatabase"})
+	}
+	_ = unstructured.SetNestedMap(obj.Object, map[string]any{
+		"persistence":   persistence,
+		"compute":       []any{map[string]any{"name": "AddonServer"}},
+		"userInterface": []any{map[string]any{"name": "ConsolePages"}},
+	}, "spec", "provides")
+	return obj
+}
+
+// Creating a project from any add-on Template asks for its development
+// add-on and hands the sandbox its kubeconfig; the Template is recognised by
+// its schema, not its name. A project of another Template asks for none.
+func TestCreateProjectOfAnAddonTemplateAsksForItsDevelopmentAddon(t *testing.T) {
+	f := newFixture(t, addonPreviewTemplate("addon-database", true), addonPreviewTemplate("in-house-addon", false), previewTemplate("web", nil))
+	var asked []string
+	f.server.opts.DevelopmentAddon = func(_ context.Context, cluster string, caller user.Info, p *appsv1alpha1.Project) (*extensionsv1alpha1.AddonRequest, error) {
+		asked = append(asked, p.Name)
+		ar := &extensionsv1alpha1.AddonRequest{}
+		ar.Name = addonrequests.DevelopmentName(p.Name)
+		ar.Status.Addon = "addon-" + p.Name
+		return ar, nil
+	}
+
+	for _, template := range []string{"addon-database", "in-house-addon"} {
+		p := createProject(t, f, map[string]any{"displayName": "Notes " + template, "templateName": template, "repositoryMode": "none"})
+		if got := bindings.DevelopmentSecretFile(p, addonrequests.KubeconfigSlot); got != extensionsv1alpha1.ServerKubeconfigSecretName("addon-"+p.Name) {
+			t.Errorf("%s: the sandbox's kubeconfig is %q", template, got)
+		}
+	}
+	createProject(t, f, map[string]any{"displayName": "Shop", "templateName": "web", "repositoryMode": "none"})
+	if len(asked) != 2 || asked[0] == "shop" || asked[1] == "shop" {
+		t.Fatalf("development add-ons asked for %v, want the two add-on projects only", asked)
+	}
+
+	var listed struct {
+		Templates []developmentTemplateView `json:"templates"`
+	}
+	result(t, f.call(http.MethodGet, "studios", "studio", "development-templates", "", "", nil), &listed)
+	// The catalog shows what each Template declares it provides, and
+	// nothing for one that declares nothing.
+	got := map[string]string{}
+	for _, tmpl := range listed.Templates {
+		raw, _ := json.Marshal(tmpl.Provides)
+		got[tmpl.Name] = string(raw)
+	}
+	want := map[string]string{
+		"addon-database": `{"persistence":["WorkspaceObjects","RelationalDatabase"],"compute":["AddonServer"],"userInterface":["ConsolePages"]}`,
+		"in-house-addon": `{"persistence":["WorkspaceObjects"],"compute":["AddonServer"],"userInterface":["ConsolePages"]}`,
+		"web":            `null`,
+	}
+	for name, w := range want {
+		if got[name] != w {
+			t.Errorf("%s listed as providing %s, want %s", name, got[name], w)
+		}
+	}
+}

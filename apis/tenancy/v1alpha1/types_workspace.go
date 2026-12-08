@@ -48,6 +48,12 @@ const (
 	// was made its admin. It happens once: a creator removed later is not
 	// added back.
 	WorkspaceConditionCreatorAdmitted = "CreatorAdmitted"
+
+	// WorkspaceConditionAddonServerKubeconfig records, on an add-on
+	// workspace with spec.addonServer, whether the kubeconfig of the
+	// add-on's server is in the workspace that names: True with the Secret's
+	// name as the message, False with why not.
+	WorkspaceConditionAddonServerKubeconfig = "AddonServerKubeconfig"
 )
 
 // +genclient
@@ -105,6 +111,20 @@ type WorkspaceSpec struct {
 	// The hub makes them its admin once. Set by the hub.
 	// +optional
 	Creator string `json:"creator,omitempty"`
+	// AddonServer, on an add-on workspace, is where the add-on's server
+	// runs: the hub copies the server's kubeconfig there. Set by the hub
+	// from the add-on's Request.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="addonServer is immutable"
+	AddonServer *WorkspaceAddonServer `json:"addonServer,omitempty"`
+}
+
+// WorkspaceAddonServer is the team workspace an add-on's server runs in.
+type WorkspaceAddonServer struct {
+	// Workspace is the metadata.name of a team workspace of the same
+	// Organization. The hub writes there only while the add-on workspace's
+	// creator administers it.
+	Workspace string `json:"workspace"`
 }
 
 // WorkspaceStatus is the observed state of a Workspace.

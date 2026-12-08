@@ -17,8 +17,8 @@ limitations under the License.
 package authentication
 
 // Railgrid Auth: an app's own sign-in of its users, through the access gate
-// in front of it. The gate (railgrid-access-proxy, v1's image, unchanged)
-// keeps the protocol it had:
+// in front of it, through the gate (railgrid-access-proxy,
+// pkg/addons/infrastructure/access-proxy):
 //
 //  1. The app links to the gate's /__railgrid/auth/login. The gate sends the
 //     browser to PathAppIdentityAuthorize with the Instance, the app's

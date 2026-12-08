@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 
@@ -73,36 +72,15 @@ func (b *Bootstrapper) CoreAddons() []string { return b.coreAddons }
 // CoreAddonUI says where the console reads the micro-frontend of the core
 // add-on name from: the "ui" resource of its export, in the add-on's own
 // workspace (which binds the export), read as the hub. nil for any other
-// name, and for a core add-on that is not published or has no UI: the portal
-// runs an add-on's UI as its own code, so only the platform's own add-ons get
-// one.
+// name, and for a core add-on that is not published or has no UI. The files
+// are served to anyone, like the console's own: the platform's add-ons run
+// for everyone. An organization's own add-on runs only for whom the
+// extensions virtual workspace grants it (OrganizationAddonUI, addonui.go).
 func (b *Bootstrapper) CoreAddonUI(ctx context.Context, name string) (*portal.AddonUIFiles, error) {
 	if !slices.Contains(b.coreAddons, name) {
 		return nil, nil
 	}
-	addon, err := b.GetAddon(ctx, "", name)
-	if errors.IsNotFound(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	ui := addon.Spec.UI
-	if addon.Spec.Export == nil || ui == nil {
-		return nil, nil
-	}
-	if len(validation.IsDNS1123Subdomain(ui.Group)) > 0 || len(validation.IsDNS1123Label(ui.Version)) > 0 {
-		return nil, fmt.Errorf("add-on %s names its UI in %q %q, which is no API", name, ui.Group, ui.Version)
-	}
-	base, err := url.Parse(configForPath(b.config, addonPath("", name)).Host)
-	if err != nil {
-		return nil, err
-	}
-	transport, err := b.kcpTransport()
-	if err != nil {
-		return nil, err
-	}
-	return &portal.AddonUIFiles{URL: base.JoinPath("apis", ui.Group, ui.Version, "ui"), Transport: transport}, nil
+	return b.addonUIFiles(ctx, "", name)
 }
 
 // kcpTransport is the hub's own round tripper to kcp, made once.
@@ -113,7 +91,9 @@ func (b *Bootstrapper) kcpTransport() (http.RoundTripper, error) {
 
 // ensureCoreAddons creates the workspace of every core add-on, with what the
 // hub keeps in any add-on workspace: the `default` namespace, the authors'
-// role and the Addon. Installing the add-on into it is the add-on's own
+// role, the Addon and the hub's binding (EnsureHubBinding: one made before
+// the WorkspaceType carried it has none, and the hub would not see its
+// APIExport change). Installing the add-on into it is the add-on's own
 // `init`, run by whoever operates the platform. Idempotent.
 func (b *Bootstrapper) ensureCoreAddons(ctx context.Context) error {
 	if len(b.coreAddons) == 0 {
@@ -130,6 +110,10 @@ func (b *Bootstrapper) ensureCoreAddons(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	hubClaims, err := hubBindingClaims()
+	if err != nil {
+		return err
+	}
 	for _, name := range b.coreAddons {
 		if err := ensureWorkspace(ctx, parent, name, "addon"); err != nil {
 			return err
@@ -140,6 +124,9 @@ func (b *Bootstrapper) ensureCoreAddons(ctx context.Context) error {
 			return err
 		}
 		if err := ensureDefaultNamespace(ctx, workspace); err != nil {
+			return fmt.Errorf("core add-on %s: %w", name, err)
+		}
+		if err := ensureHubBinding(ctx, workspace, hubClaims); err != nil {
 			return fmt.Errorf("core add-on %s: %w", name, err)
 		}
 		if err := ensureTenantAdminRole(ctx, workspace, coreAddonRules()); err != nil {
@@ -231,6 +218,11 @@ type AddonBinding struct {
 	CreatedAt       metav1.Time
 	// Bound reports that kcp serves the add-on's API in the workspace.
 	Bound bool
+	// UIApprovedDigest is the digest of the add-on's main.js a workspace
+	// admin approved for the workspace, and UIApprovedBy who did
+	// (AddonUIApprovedDigestAnnotation).
+	UIApprovedDigest string
+	UIApprovedBy     string
 }
 
 func addonBindingFrom(binding *unstructured.Unstructured) AddonBinding {
@@ -243,6 +235,9 @@ func addonBindingFrom(binding *unstructured.Unstructured) AddonBinding {
 		ResourceVersion: binding.GetResourceVersion(),
 		CreatedAt:       binding.GetCreationTimestamp(),
 		Bound:           phase == string(apisv1alpha2.APIBindingPhaseBound),
+
+		UIApprovedDigest: binding.GetAnnotations()[extensionsv1alpha1.AddonUIApprovedDigestAnnotation],
+		UIApprovedBy:     binding.GetAnnotations()[extensionsv1alpha1.AddonUIApprovedByAnnotation],
 	}
 }
 
@@ -260,11 +255,22 @@ func (b *Bootstrapper) EnsureAddonBinding(ctx context.Context, orgUUID, wsUUID, 
 	if err != nil {
 		return fmt.Errorf("creating workspace client: %w", err)
 	}
-	claims, err := b.addonClaims(ctx, orgUUID, addon, export)
+	binding, err := b.addonBinding(ctx, orgUUID, addon, export)
 	if err != nil {
 		return err
 	}
-	binding, err := toUnstructured(&apisv1alpha2.APIBinding{
+	return createAddonBinding(ctx, client, binding)
+}
+
+// addonBinding is the APIBinding of the add-on addon of organization orgUUID
+// to its APIExport export, named after the add-on, with the export's claims
+// accepted as they are now.
+func (b *Bootstrapper) addonBinding(ctx context.Context, orgUUID, addon, export string) (*unstructured.Unstructured, error) {
+	claims, err := b.addonClaims(ctx, orgUUID, addon, export)
+	if err != nil {
+		return nil, err
+	}
+	return toUnstructured(&apisv1alpha2.APIBinding{
 		TypeMeta: metav1.TypeMeta{APIVersion: apisv1alpha2.SchemeGroupVersion.String(), Kind: "APIBinding"},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:   addon,
@@ -277,20 +283,23 @@ func (b *Bootstrapper) EnsureAddonBinding(ctx context.Context, orgUUID, wsUUID, 
 			PermissionClaims: claims,
 		},
 	})
-	if err != nil {
-		return err
-	}
+}
+
+// createAddonBinding creates binding in the workspace client addresses. One
+// of the name that is there already is taken as it is, unless kcp is still
+// removing it: that one would take this bind with it.
+func createAddonBinding(ctx context.Context, client dynamic.Interface, binding *unstructured.Unstructured) error {
+	name := binding.GetName()
 	if _, err := client.Resource(apiBindingGVR).Create(ctx, binding, metav1.CreateOptions{}); err != nil {
 		if !errors.IsAlreadyExists(err) {
-			return fmt.Errorf("creating APIBinding %s: %w", addon, err)
+			return fmt.Errorf("creating APIBinding %s: %w", name, err)
 		}
-		// One that kcp is still removing would take this bind with it.
-		existing, err := client.Resource(apiBindingGVR).Get(ctx, addon, metav1.GetOptions{})
+		existing, err := client.Resource(apiBindingGVR).Get(ctx, name, metav1.GetOptions{})
 		if err != nil && !errors.IsNotFound(err) {
 			return err
 		}
 		if err != nil || existing.GetDeletionTimestamp() != nil {
-			return errors.NewConflict(apiBindingGVR.GroupResource(), addon, fmt.Errorf("the add-on is still being unbound; try again in a moment"))
+			return errors.NewConflict(apiBindingGVR.GroupResource(), name, fmt.Errorf("the add-on is still being unbound; try again in a moment"))
 		}
 	}
 	return nil
@@ -322,9 +331,9 @@ func (b *Bootstrapper) addonClaims(ctx context.Context, orgUUID, addon, export s
 // these a bound API would be served and nobody could use it.
 //
 // The rules are read off the APIExports as they are now, whenever the
-// workspace is reconciled: on every change to one of its APIBindings, which
-// kcp updates when the export it references changes, and when a core
-// add-on's export changes (pkg/hub/controllers/addonroles).
+// workspace is reconciled: on every change to one of its APIBindings, and on
+// every change of an APIExport in the workspace of an add-on it binds
+// (pkg/hub/controllers/addonroles).
 func (b *Bootstrapper) boundAddonRules(ctx context.Context, orgUUID, wsUUID string) ([]rbacv1.PolicyRule, error) {
 	client, err := dynamic.NewForConfig(b.ChildWorkspaceConfig(orgUUID, wsUUID))
 	if err != nil {
@@ -419,17 +428,26 @@ func (b *Bootstrapper) ListAddonBindings(ctx context.Context, orgUUID, wsUUID st
 // DeleteAddonBinding removes the team workspace's binding of addon, and with
 // it the add-on's API and every object of it in that workspace. Idempotent on
 // NotFound. The grants that went with the binding follow it out when the
-// workspace is reconciled (pkg/hub/controllers/addonroles).
+// workspace is reconciled (pkg/hub/controllers/addonroles). A binding the
+// hub is moving to the add-on's new export (syncAddonExports) is already
+// being removed; unbinding it cancels the new one.
 func (b *Bootstrapper) DeleteAddonBinding(ctx context.Context, orgUUID, wsUUID, addon string) error {
-	if _, err := b.GetAddonBinding(ctx, orgUUID, wsUUID, addon); err != nil {
-		if errors.IsNotFound(err) {
-			return nil
-		}
-		return err
-	}
 	client, err := dynamic.NewForConfig(b.ChildWorkspaceConfig(orgUUID, wsUUID))
 	if err != nil {
 		return fmt.Errorf("creating workspace client: %w", err)
+	}
+	binding, err := client.Resource(apiBindingGVR).Get(ctx, addon, metav1.GetOptions{})
+	if errors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if binding.GetLabels()[extensionsv1alpha1.AddonLabel] != addon {
+		return nil
+	}
+	if binding.GetDeletionTimestamp() != nil {
+		return releaseAddonBinding(ctx, client, binding)
 	}
 	if err := client.Resource(apiBindingGVR).Delete(ctx, addon, metav1.DeleteOptions{}); err != nil && !errors.IsNotFound(err) {
 		return err

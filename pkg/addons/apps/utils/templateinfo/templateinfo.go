@@ -16,14 +16,16 @@ limitations under the License.
 
 // Package templateinfo is what the apps add-on reads off an infrastructure
 // Template: the development components a project's files are routed to and
-// run in, the production inputs a release fills, and whether the Template's
-// URL has an access input the add-on may set. It reads the Template
-// unstructured, as the add-on, through the export's claim on templates.
+// run in, the production inputs a release fills, whether the Template's
+// URL has an access input the add-on may set, and what the Template declares
+// it provides. It reads the Template unstructured, as the add-on, through the
+// export's claim on templates.
 package templateinfo
 
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -31,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
+	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
 )
 
 // The kind every Template's Instances are, whatever the Template.
@@ -40,6 +43,20 @@ const (
 	InstanceResource   = "instances"
 	templateKind       = "Template"
 )
+
+// AddonServingInput is the input the infrastructure add-on stamps a Railgrid
+// add-on's serving certificate into. A Template whose schema declares it runs
+// an add-on kcp reaches (the infrastructure Instance controller recognises it
+// by the same input), whatever the Template is called: the add-on Templates
+// are "addon", "addon-database" and "addon-backend", and an operator may add
+// others.
+const AddonServingInput = "railgridAddonServingSecret"
+
+// DatabaseInput is the object input of a Template that runs a relational
+// database of its own for each Instance; its size field picks the storage.
+// What a Template provides is its spec.provides, not this input: the input
+// is read only for the sizes a request may ask for.
+const DatabaseInput = "database"
 
 // ImmutableInputsAnnotation lists, comma separated, the production inputs
 // that cannot change once a production Instance exists.
@@ -82,6 +99,67 @@ type Info struct {
 	// BuildWorkflowPath is the repository workflow that builds the
 	// production images, when the Template names one.
 	BuildWorkflowPath string
+	// Addon is a Template whose Instances run a Railgrid add-on: its schema
+	// declares AddonServingInput, which is what the infrastructure Instance
+	// controller acts on. The infrastructure API refuses a Template whose
+	// spec.provides says otherwise (compute AddonServer exactly when the
+	// schema declares the input), so Addon and Provides agree.
+	Addon bool
+	// DatabaseSizes are the sizes the Template's database input takes;
+	// empty when it has no such input.
+	DatabaseSizes []string
+	// Provides is what the Template declares it provides; nil when it
+	// declares nothing.
+	Provides *Provides
+}
+
+// Provides is a Template's spec.provides as the add-on shows it, to people
+// in the catalog and to the planning model: each list holds values of the
+// infrastructure API's closed vocabularies only, in the vocabulary's order.
+// A value outside the vocabulary (a Template that never passed the API's
+// validation) is dropped rather than passed on, so nothing but those enums
+// reaches a prompt.
+type Provides struct {
+	Persistence   []infrav1alpha1.PersistenceName   `json:"persistence"`
+	Compute       []infrav1alpha1.ComputeName       `json:"compute"`
+	UserInterface []infrav1alpha1.UserInterfaceName `json:"userInterface"`
+}
+
+// HasCompute reports whether p declares name; a nil p declares nothing.
+func (p *Provides) HasCompute(name infrav1alpha1.ComputeName) bool {
+	return p != nil && slices.Contains(p.Compute, name)
+}
+
+// readProvides reads spec.provides; nil when the Template declares none.
+func readProvides(obj *unstructured.Unstructured) *Provides {
+	if _, found, _ := unstructured.NestedMap(obj.Object, "spec", "provides"); !found {
+		return nil
+	}
+	return &Provides{
+		Persistence:   vocabularyList(obj, "persistence", infrav1alpha1.PersistenceNames),
+		Compute:       vocabularyList(obj, "compute", infrav1alpha1.ComputeNames),
+		UserInterface: vocabularyList(obj, "userInterface", infrav1alpha1.UserInterfaceNames),
+	}
+}
+
+// vocabularyList is the names of spec.provides.<field> that vocabulary
+// holds, each once, in vocabulary order; never nil, so an empty list is
+// shown as one.
+func vocabularyList[N ~string](obj *unstructured.Unstructured, field string, vocabulary []N) []N {
+	entries, _, _ := unstructured.NestedSlice(obj.Object, "spec", "provides", field)
+	declared := map[N]bool{}
+	for _, raw := range entries {
+		entry, _ := raw.(map[string]any)
+		name, _ := entry["name"].(string)
+		declared[N(name)] = true
+	}
+	out := []N{}
+	for _, value := range vocabulary {
+		if declared[value] {
+			out = append(out, value)
+		}
+	}
+	return out
 }
 
 // Read reads the Template name as reader sees it.
@@ -104,7 +182,7 @@ func FromUnstructured(obj *unstructured.Unstructured) (Info, error) {
 	if obj == nil {
 		return Info{}, fmt.Errorf("template is nil")
 	}
-	info := Info{Name: obj.GetName()}
+	info := Info{Name: obj.GetName(), Provides: readProvides(obj)}
 	schema, found, err := unstructured.NestedMap(obj.Object, "spec", "schema")
 	if err != nil {
 		return Info{}, fmt.Errorf("template %q spec.schema is malformed: %w", info.Name, err)
@@ -112,6 +190,13 @@ func FromUnstructured(obj *unstructured.Unstructured) (Info, error) {
 	if found {
 		info.ProductionSchema = schema
 		info.PreviewAccessModes = PreviewAccessModes(schema)
+		_, info.Addon, _ = unstructured.NestedFieldNoCopy(schema, "properties", AddonServingInput)
+		sizes, _, _ := unstructured.NestedSlice(schema, "properties", DatabaseInput, "properties", "size", "enum")
+		for _, size := range sizes {
+			if s, ok := size.(string); ok {
+				info.DatabaseSizes = append(info.DatabaseSizes, s)
+			}
+		}
 	}
 	for _, path := range strings.Split(obj.GetAnnotations()[ImmutableInputsAnnotation], ",") {
 		if path = strings.TrimSpace(path); path != "" {

@@ -23,11 +23,13 @@ import (
 // The roles the hub keeps in a team workspace (tenant-admin, workspace-tools,
 // addon-callers) follow the add-ons it has bound: each bound export's
 // resources become rules. So do the claims each add-on binding accepts: they
-// are the export's (syncAddonClaims). They are written per workspace by
-// ReconcileWorkspace (hubbinding.go), which pkg/hub/controllers/addonroles
-// runs whenever an APIBinding of the workspace changes (kcp updates a
-// binding when its export changes), when a core add-on's export changes, and
-// once for every workspace when a hub starts leading.
+// are the export's (syncAddonClaims), and so does the export a binding
+// references: the one its Addon names (syncAddonExports). They are written
+// per workspace by ReconcileWorkspace (hubbinding.go), which
+// pkg/hub/controllers/addonroles runs whenever an APIBinding of the workspace
+// changes, whenever an APIExport changes in the workspace of an add-on it
+// binds (core or the organization's own), and once for every workspace when
+// a hub starts leading.
 
 // CoreAddonConfigs returns a rest.Config for the workspace of every core
 // add-on, by add-on name: where each one's APIExport lives.

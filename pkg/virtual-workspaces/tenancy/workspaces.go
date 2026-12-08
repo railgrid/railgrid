@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -243,8 +244,9 @@ func NewWorkspace(org *tenancyv1alpha1.Organization, name, creator, displayName,
 // RequestIDAnnotation on what the caller sent) it is derived from the ID, the
 // caller and the organization, so a retried create finds the workspace the
 // first attempt stored instead of storing a second one; the same ID used for
-// something else is a Conflict.
-func StoreWorkspace(ctx context.Context, client tenancyclient.WorkspacesGetter, org *tenancyv1alpha1.Organization, creator, displayName, workspaceType, prefix, requestID string) (string, error) {
+// something else is a Conflict. mutate completes the Workspace's spec, for
+// what only one kind of workspace has.
+func StoreWorkspace(ctx context.Context, client tenancyclient.WorkspacesGetter, org *tenancyv1alpha1.Organization, creator, displayName, workspaceType, prefix, requestID string, mutate ...func(*tenancyv1alpha1.WorkspaceSpec)) (string, error) {
 	id, replayable, err := parseRequestID(requestID)
 	if err != nil {
 		return "", err
@@ -253,7 +255,11 @@ func StoreWorkspace(ctx context.Context, client tenancyclient.WorkspacesGetter, 
 	if replayable {
 		name = prefix + workspaceNameForRequest(creator, org.Name, id)
 	}
-	_, err = client.Workspaces().Create(ctx, NewWorkspace(org, name, creator, displayName, workspaceType), metav1.CreateOptions{})
+	desired := NewWorkspace(org, name, creator, displayName, workspaceType)
+	for _, m := range mutate {
+		m(&desired.Spec)
+	}
+	_, err = client.Workspaces().Create(ctx, desired, metav1.CreateOptions{})
 	if err == nil {
 		return name, nil
 	}
@@ -264,8 +270,7 @@ func StoreWorkspace(ctx context.Context, client tenancyclient.WorkspacesGetter, 
 	if err != nil {
 		return "", err
 	}
-	if existing.Spec.Organization != org.Name || existing.Spec.Creator != creator || existing.Spec.DisplayName != displayName ||
-		existing.Spec.Type != workspaceType || existing.DeletionTimestamp != nil {
+	if !equality.Semantic.DeepEqual(existing.Spec, desired.Spec) || existing.DeletionTimestamp != nil {
 		return "", apierrors.NewConflict(workspacesResource, name, errors.New("this request ID was already used for a different workspace"))
 	}
 	return name, nil

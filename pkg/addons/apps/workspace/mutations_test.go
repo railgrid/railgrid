@@ -269,3 +269,16 @@ func TestFileStoreDeleteBoundsSourceBeforeMutation(t *testing.T) {
 		t.Fatal("oversized target disappeared after rejected delete")
 	}
 }
+
+// An edit whose arguments were escaped twice carries \n where the file has a
+// line break; it is told so, not told to copy the text "exactly" again.
+func TestEditTextNotFoundNamesDoubleEscaping(t *testing.T) {
+	source := "package main\n\nfunc main() {\n\tprintln(\"hi\")\n}\n"
+	got := EditTextNotFoundError("main.go", source, `func main() {\n\tprintln(\"hi\")\n}`)
+	if got.Code != MutationErrorInvalidEditText || !strings.Contains(got.Error(), "escaped twice") {
+		t.Fatalf("double-escaped oldString: %v (%s)", got, got.Code)
+	}
+	if got := EditTextNotFoundError("main.go", source, "func other() {"); got.Code != MutationErrorTextNotFound {
+		t.Fatalf("absent oldString: %s, want %s", got.Code, MutationErrorTextNotFound)
+	}
+}

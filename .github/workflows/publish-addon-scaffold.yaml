@@ -1,0 +1,147 @@
+name: Publish add-on scaffold
+
+# Publishes the add-on scaffold, a standalone Go project new add-ons start
+# from, to its own read-only repository (railgrid/scaffold-addon), tagged the
+# same as the railgrid release it was made from.
+#
+# The scaffold is an OUTPUT. Its source of truth stays here: the quickstart
+# add-on (pkg/addons/quickstart, built and covered by e2e) and the templates in
+# hack/addon-scaffold/. hack/export-addon-scaffold.sh writes it; this workflow
+# replaces the scaffold repository's whole tree with that export, commits it on
+# main and tags it. Nobody edits the scaffold repository by hand: whatever is
+# there is overwritten by the next release.
+#
+# The export requires github.com/railgrid/railgrid at the release tag, so the
+# tag must be fetchable through the Go module proxy when this runs (it is, for
+# a public repository, once pushed). Pull requests do not run this workflow:
+# `make verify-addon-scaffold` (Prow's build job) checks the export against
+# the PR's own tree.
+#
+# Configuration (nothing here has been created yet):
+#   vars.ADDON_SCAFFOLD_REPOSITORY  owner/name of the scaffold repository;
+#                                   default railgrid/scaffold-addon. The
+#                                   scaffold's Go module path is
+#                                   github.com/<that>.
+#   secrets.ADDON_SCAFFOLD_DEPLOY_KEY
+#                                   an SSH private key whose public half is a
+#                                   *write* deploy key on that repository. (A
+#                                   token would need the `workflow` scope: the
+#                                   export contains .github/workflows/.)
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to (re)publish the scaffold for, e.g. v0.4.0. It must not exist in the scaffold repository yet.
+        required: true
+      dry_run:
+        description: Export and show what would be pushed, without pushing.
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# One publish per tag at a time; never cancel a push half-way.
+concurrency:
+  group: publish-addon-scaffold-${{ github.event.inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+env:
+  TARGET_REPOSITORY: ${{ vars.ADDON_SCAFFOLD_REPOSITORY || 'railgrid/scaffold-addon' }}
+  TARGET_BRANCH: main
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true' }}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the release
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: Check the tag
+        run: |
+          set -euo pipefail
+          # github.com/railgrid/railgrid has no /vN suffix, so the Go module
+          # proxy serves it only at v0.x and v1.x tags.
+          if [[ ! "${TAG}" =~ ^v[01]\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::${TAG} is not a v0/v1 semver tag; the scaffold cannot require github.com/railgrid/railgrid at it"
+            exit 1
+          fi
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Verify the scaffold against this tree
+        run: make verify-addon-scaffold
+
+      - name: Export the scaffold
+        run: |
+          set -euo pipefail
+          hack/export-addon-scaffold.sh "${RUNNER_TEMP}/scaffold" \
+            --version "${TAG}" \
+            --module "github.com/${TARGET_REPOSITORY,,}"
+          # The exported go.mod requires the released module; build it once
+          # more that way, as a user of the scaffold will.
+          (cd "${RUNNER_TEMP}/scaffold" && go build ./... && go vet ./...)
+
+      - name: Set up SSH deploy key
+        if: env.DRY_RUN != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          install -m 600 /dev/null ~/.ssh/id_scaffold
+          echo "${{ secrets.ADDON_SCAFFOLD_DEPLOY_KEY }}" > ~/.ssh/id_scaffold
+          ssh-keyscan -t rsa,ecdsa,ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
+          cat > ~/.ssh/config <<'EOF'
+          Host github.com
+            HostName github.com
+            User git
+            IdentityFile ~/.ssh/id_scaffold
+            IdentitiesOnly yes
+          EOF
+          chmod 600 ~/.ssh/config
+
+      - name: Commit the export onto the scaffold repository
+        run: |
+          set -euo pipefail
+          target="${RUNNER_TEMP}/target"
+          if [[ "${DRY_RUN}" == "true" ]]; then
+            git init -q -b "${TARGET_BRANCH}" "${target}"
+          else
+            git clone -q "git@github.com:${TARGET_REPOSITORY}.git" "${target}"
+          fi
+          cd "${target}"
+          if git rev-parse -q --verify "refs/remotes/origin/${TARGET_BRANCH}" >/dev/null; then
+            git checkout -q -B "${TARGET_BRANCH}" "origin/${TARGET_BRANCH}"
+          else
+            # A new, empty repository: the first commit starts the branch.
+            git symbolic-ref HEAD "refs/heads/${TARGET_BRANCH}"
+          fi
+          # The scaffold repository is the export, nothing else.
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a "${RUNNER_TEMP}/scaffold/." .
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q --allow-empty \
+            -m "Add-on scaffold for railgrid ${TAG}" \
+            -m "Exported from ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/$(git -C "${GITHUB_WORKSPACE}" rev-parse HEAD) by hack/export-addon-scaffold.sh. Do not edit this repository; change pkg/addons/quickstart or hack/addon-scaffold/ there."
+          git tag -a "${TAG}" -m "Add-on scaffold for railgrid ${TAG}"
+          git show --stat --format='%H%n%s' HEAD
+
+      - name: Push
+        if: env.DRY_RUN != 'true'
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/target"
+          # No --force: the branch only moves forward, and an existing tag
+          # (scaffolds are consumed pinned by tag) makes the push fail loudly.
+          git push origin "refs/heads/${TARGET_BRANCH}:refs/heads/${TARGET_BRANCH}" "refs/tags/${TAG}:refs/tags/${TAG}"

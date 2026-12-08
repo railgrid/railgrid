@@ -172,6 +172,15 @@ func TestClaims(t *testing.T) {
 		if _, ok := claim["identityHash"]; ok {
 			t.Errorf("the claim on %s/%s carries an identityHash: init writes it from the binding of the required add-on", group, resource)
 		}
+		// The hub's own kinds are served by the hub's exports, which every
+		// add-on workspace binds: AddonRequests, read only, are the one the
+		// add-on claims (the production add-on a promotion asked for).
+		if group == "extensions.railgrid.ai" {
+			if resource != "addonrequests" || !slices.Equal(verbs, []string{"get", "list", "watch"}) {
+				t.Errorf("the hub claim %s/%s: %v, want addonrequests read only", group, resource, verbs)
+			}
+			continue
+		}
 		if strings.HasSuffix(group, ".railgrid.ai") && !required[group] {
 			t.Errorf("the APIExport claims %s/%s of an add-on it does not require", group, resource)
 		}

@@ -1,0 +1,37 @@
+{
+  "name": "@railgrid/actions-node",
+  "version": "0.3.0",
+  "description": "Server-side client for a Railgrid App Studio project's approved integration actions",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/railgrid/railgrid.git",
+    "directory": "pkg/addons/apps/sdk/actions-node"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs",
+      "default": "./index.mjs"
+    }
+  },
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "README.md"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "test": "node test.mjs",
+    "test:install": "node install-test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

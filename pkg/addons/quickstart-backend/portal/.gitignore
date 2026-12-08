@@ -1,0 +1,5 @@
+# The build: make build-quickstart-backend-portal writes dist/main.js here, which the
+# binary embeds. The scaffold's portal/.gitignore is the frame's
+# (hack/compose-addon-portal.sh), not this one.
+dist/*
+!dist/.gitkeep

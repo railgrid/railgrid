@@ -62,6 +62,11 @@ const (
 // harness, which runs elsewhere.
 var claudeCodeAliases = []string{"haiku", "opus", "sonnet"}
 
+// ErrAllowanceSpent is wrapped by a listing the provider refused with 402
+// Payment Required: the key is valid, but its allowance or credit is used up.
+// That is not a broken provider, and the caller says so differently.
+var ErrAllowanceSpent = errors.New("the credential's allowance or credit is used up")
+
 // EnvAllowPrivateEndpoints names the add-on's opt-in to providers at loopback
 // and private addresses ("true"): a model server on the same machine or
 // network, as in development and e2e. Without it such a base URL is refused
@@ -279,6 +284,8 @@ func get(ctx context.Context, client *http.Client, endpoint, suffix string, quer
 			hint = "; check the key"
 		case http.StatusNotFound:
 			hint = "; check the base URL"
+		case http.StatusPaymentRequired:
+			return fmt.Errorf("%s answered %s: %w", where, resp.Status, ErrAllowanceSpent)
 		}
 		return fmt.Errorf("%s answered %s%s", where, resp.Status, hint)
 	}

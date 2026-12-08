@@ -262,8 +262,8 @@ func TestDevImageTokensIncludeUniversalDefaultAndDigestOverride(t *testing.T) {
 }
 
 func TestDevAgentImageDefaultFollowsReleaseVersion(t *testing.T) {
-	original := providerVersion
-	t.Cleanup(func() { providerVersion = original })
+	original := releaseVersion
+	t.Cleanup(func() { releaseVersion = original })
 	t.Setenv("RAILGRID_DEV_AGENT_IMAGE", "")
 
 	for _, tc := range []struct {
@@ -285,22 +285,52 @@ func TestDevAgentImageDefaultFollowsReleaseVersion(t *testing.T) {
 		{"main", DefaultDevAgentImage},
 	} {
 		t.Run(tc.version, func(t *testing.T) {
-			SetProviderVersion(tc.version)
+			SetVersion(tc.version)
 			if got := devImageTokens()[devAgentImageToken]; got != tc.want {
 				t.Fatalf("dev agent default for version %q = %q, want %q", tc.version, got, tc.want)
 			}
 			if got := New(nil).tokens[devAgentImageToken]; got != tc.want {
 				t.Fatalf("backend dev agent token for version %q = %q, want %q", tc.version, got, tc.want)
 			}
+			wantGate := AccessProxyImageRepository + strings.TrimPrefix(tc.want, DevAgentImageRepository)
+			if got := accessGateTokens()[accessProxyImageToken]; got != wantGate {
+				t.Fatalf("access gate default for version %q = %q, want %q", tc.version, got, wantGate)
+			}
 		})
 	}
 
 	// An explicit RAILGRID_DEV_AGENT_IMAGE always wins over the versioned default.
-	SetProviderVersion("v0.1.20")
+	SetVersion("v0.1.20")
 	pinned := DevAgentImageRepository + "@sha256:" + strings.Repeat("c", 64)
 	t.Setenv("RAILGRID_DEV_AGENT_IMAGE", pinned)
 	if got := devImageTokens()[devAgentImageToken]; got != pinned {
 		t.Fatalf("dev agent with explicit override = %q, want %q", got, pinned)
+	}
+}
+
+// The add-on sandbox's image follows the release like the dev agent's, and
+// RAILGRID_DEV_IMAGE_ADDON (the dev loop's locally built image) wins.
+func TestAddonDevImageDefaultFollowsReleaseVersion(t *testing.T) {
+	original := releaseVersion
+	t.Cleanup(func() { releaseVersion = original })
+	t.Setenv("RAILGRID_DEV_IMAGE_ADDON", "")
+	token := devImageTokenPrefix + "addon}"
+	for version, want := range map[string]string{
+		"v0.1.20":            AddonDevImageRepository + ":v0.1.20",
+		"v1.2.3-rc.1":        AddonDevImageRepository + ":v1.2.3-rc.1",
+		"":                   DefaultAddonDevImage,
+		"v0.1.20-4-gabcdef1": DefaultAddonDevImage,
+	} {
+		SetVersion(version)
+		if got := devImageTokens()[token]; got != want {
+			t.Errorf("add-on dev image for version %q = %q, want %q", version, got, want)
+		}
+	}
+	SetVersion("v0.1.20")
+	local := AddonDevImageRepository + ":dev-0123456789ab"
+	t.Setenv("RAILGRID_DEV_IMAGE_ADDON", local)
+	if got := devImageTokens()[token]; got != local {
+		t.Errorf("add-on dev image with RAILGRID_DEV_IMAGE_ADDON = %q, want %q", got, local)
 	}
 }
 

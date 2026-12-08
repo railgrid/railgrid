@@ -2,9 +2,19 @@
 // The host sets it before the element is attached and again whenever any of
 // it changes. It is the element's whole view of the portal: the bundle reads
 // nothing else of the host's.
+//
+// The bundle is one classic script, main.js, that defines one custom element
+// under the name the console gives it in the data-railgrid-element attribute
+// of its <script> element (addonScript.ts says how, and why). The same
+// contract holds for a core add-on and for an organization's own: an
+// organization's add-on is loaded only for whom the hub allows it (its
+// authors, and the members of a workspace whose admin approved the build;
+// organizationAddonUI.ts), from the address the hub grants, and gets this
+// same context.
 
 import type { AddonFetch } from './addonFetch'
 import type { AddonResourceRoutes } from './addonResourceRoutes'
+import type { AssistantEventHandler } from './assistantEvents'
 import type { AddonOverlay } from './overlayContext'
 
 export interface AddonContext {
@@ -55,10 +65,29 @@ export interface AddonContext {
   // the console holds now. Optional: an older host has none, and citations
   // render as plain names.
   resourceRoutes?: () => readonly AddonResourceRoutes[]
-  // takeChatHandoff takes, once, a message another console surface (the
-  // workspace home's Agents composer) left for this agent's chat, to send in
-  // a new chat (chatHandoff.ts). Optional, and only the agents add-on's.
+  // takeChatHandoff takes, once, a message another console surface left for
+  // the agents add-on's chat (chatHandoff.ts): on its chat page, the
+  // workspace home's Agents composer's, to send in a new chat; in the Agents
+  // overlay, an add-on page's askAssistant, to draft. Optional, and only the
+  // agents add-on's.
   takeChatHandoff?: (agent: string) => string | undefined
+  // assistantAvailable says askAssistant opens the Agents overlay: the
+  // workspace has bound the agents add-on, and this is not its own page.
+  // The host sets a new context when it changes.
+  assistantAvailable?: boolean
+  // askAssistant opens the Agents overlay over this page with message
+  // drafted in its composer, for the person to read and send (it is never
+  // sent for them). The message is held in memory, for 30 seconds, and
+  // taken once. A no-op when assistantAvailable is false.
+  askAssistant?: (message: string) => void
+  // onAssistantEvent registers a handler for what the assistant does to
+  // this page: { type: 'resource', resource, name, path } when the person
+  // opens, from the Agents overlay, an object of this add-on (by its
+  // resource routes) while this page is showing. A handler that shows the
+  // object itself returns true, and the console does not navigate; else
+  // the console goes to `path` below basePath as usual. Returns the
+  // function that removes the handler; the context's end removes them all.
+  onAssistantEvent?: (handler: AssistantEventHandler) => () => void
   // overlay is set when the element is mounted as the console's Agents
   // overlay over another page rather than as the add-on's own page
   // (overlayContext.ts). Optional, and only the agents add-on's.

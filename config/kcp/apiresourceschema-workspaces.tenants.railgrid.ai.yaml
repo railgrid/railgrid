@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261206-fa6ee3204.workspaces.tenants.railgrid.ai
+  name: v261206-7f084d54c.workspaces.tenants.railgrid.ai
 spec:
   group: tenants.railgrid.ai
   names:
@@ -61,6 +61,24 @@ spec:
         spec:
           description: WorkspaceSpec is the desired state of a Workspace.
           properties:
+            addonServer:
+              description: |-
+                AddonServer, on an add-on workspace, is where the add-on's server
+                runs: the hub copies the server's kubeconfig there. Set by the hub
+                from the add-on's Request.
+              properties:
+                workspace:
+                  description: |-
+                    Workspace is the metadata.name of a team workspace of the same
+                    Organization. The hub writes there only while the add-on workspace's
+                    creator administers it.
+                  type: string
+              required:
+              - workspace
+              type: object
+              x-kubernetes-validations:
+              - message: addonServer is immutable
+                rule: self == oldSelf
             creator:
               description: |-
                 Creator is the metadata.name of the User who asked for the workspace.

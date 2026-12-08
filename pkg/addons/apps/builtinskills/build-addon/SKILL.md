@@ -1,0 +1,223 @@
+---
+name: build-addon
+description: Build a Railgrid add-on (its own kinds, verbs, MCP tools and pages, optionally a database and backend endpoints) on the add-on SDK, try it live in this workspace through its development add-on, then ship it as the organization's add-on.
+---
+
+An add-on is an API of the organization: kinds that workspaces bind, verbs on
+them, MCP tools, reconcilers, and pages in the console (`portal/`, a Vite +
+Vue micro-frontend embedded in the binary), all served by one Go binary built
+on `github.com/railgrid/railgrid/pkg/addons/sdk/addon`. This project is one when
+it was created from one of the add-on Templates: its source is a flavour of
+the add-on scaffold, and its `AGENTS.md` (always loaded) has the exact
+steps for that flavour. If the project has no `main.go` with an
+`addon.Addon` value, it is not an add-on project: tell the person to create
+a new project from an add-on Template instead of converting this one.
+
+## Which Template
+
+Each starts from a working add-on with pages in the console; choose by what
+the add-on keeps and does. The last two columns are what each Template
+declares in `spec.provides` (the words App Studio's planner and the
+New-project catalog use):
+
+| Template | Starts from | Choose it when | persistence | compute |
+|----------|-------------|----------------|-------------|---------|
+| `addon` ("Add-on") | a kind, a reconciler, a verb, MCP tools | everything it keeps fits objects in the workspace (KRM): what users manage, with a status | WorkspaceObjects | AddonServer |
+| `addon-database` ("Add-on with a database") | that, and a relational database (Postgres) of its own (`migrations/`, rows read and written through verbs on their object) | it also keeps rows: history, entries, collections too large or too queried to be objects | WorkspaceObjects, RelationalDatabase | AddonServer |
+| `addon-backend` ("Add-on with a backend") | that, and a reconciler that derives rows from the kinds, and backend endpoints its pages and tools call | it answers questions across the workspace (search, reports, "who is on call") from data it derives | WorkspaceObjects, RelationalDatabase | AddonServer, AddonEndpoints, BackgroundReconciler |
+
+All three declare userInterface ConsolePages.
+
+What users manage is always a kind, in every flavour: objects in the
+workspace (KRM), with kcp as their system of record, watched, authorized and
+visible to the assistant. The relational database is only for what does not
+fit an object. A project cannot switch Templates:
+for another flavour, start a new project.
+
+## 0. How to work
+
+- **Do the whole conversion in one turn.** Rename, types, registration,
+  generation, reconciler, `main.go`, tools, checks: all of it, then report
+  once. Do not stop between steps to ask whether to continue. Ask only for
+  what the person must decide (API group, what a kind means), and ask it
+  before you start.
+- **Done means:** none of the example's names left (AGENTS.md, contract 2,
+  lists them: `Greeting`, `Guestbook` or `Rota`, and the rest) outside
+  `AGENTS.md` and the vendored `portal/src/portalkit`, `portal/src/addons`,
+  `portal/src/lib` (search for them, fix every hit, pages included),
+  `make generated` prints only `=== END`, `make portal` and
+  `make portal-test` pass (when the project has `portal/`), and
+  `go build ./...`, `go vet ./...`, `go test ./...` pass
+  through `exec_command` (`go test` checks the add-on would install: same
+  API group in `groupversion_info.go` and `doc.go`, verbs on the CRD's
+  plural, set with `+kubebuilder:resource:path=<plural>`). Then confirm the
+  development add-on serves it (section 3).
+- **A rejected file edit changed nothing.** Read the file again and redo it
+  (`replace_file` for larger changes); never report an edit that failed as
+  done.
+- **Generated files:** never write, edit or delete
+  `apis/*/zz_generated.deepcopy.go` or `crds/*.yaml` from your own knowledge.
+  Run `exec_command ["make","generated"]` and write exactly what it prints
+  (AGENTS.md, "Generate"). If make answers "No rule to make target
+  'generated'" (a project from an earlier scaffold), first add it: read this
+  skill's resource `generated.mk`, create it unchanged as `generated.mk` in
+  the project root, and add the line `include generated.mk` to the
+  `Makefile` after the `generate` target. Never run a command that writes project files in
+  the sandbox (`make generate`, `go mod tidy`, `gofmt -w`): the sandbox then
+  refuses every further command.
+- **Slow first build:** the first `go build` or `make generated` downloads
+  and compiles the SDK's dependencies; give `exec_command` a
+  `timeoutSeconds` of up to 600.
+- **Sandbox not ready:** if `exec_command` says the runtime is not ready or
+  not synced, say so once, wait, and retry. Do not improvise around it.
+
+- **Pages:** every request through `ctx.fetch` (`portal/src/api.ts`), only
+  the console's components (`@portal/portalkit/...`, `k-*` classes), never
+  edit the vendored directories, never write `portal/dist` or
+  `portal/node_modules` (build output; the sandbox's watcher rebuilds the
+  pages on every sync). AGENTS.md, "Pages", has the rules and how to add a
+  page; its "Turn ... into your kind" renames them.
+
+## 1. Design before code
+
+Agree with the person, in a few lines, on:
+
+- the API group (a DNS name they own, never `*.railgrid.ai`) and the add-on name;
+- each kind: what its `spec` asks for, what its `status` reports;
+- each verb: the one action it takes on one object;
+- each MCP tool: what an assistant in a bound workspace asks it;
+- with a database: each table, and the object each row belongs to;
+- with a backend: each endpoint, the question about the workspace it answers;
+- the pages: a list and a detail page per kind (as the example's pages do),
+  which verbs get a button, what "Ask the assistant" asks.
+
+Keep it minimal: one kind is usually enough to start. Then build it all
+(section 0).
+
+## 2. Rules that are not negotiable
+
+1. **Verbs only on cluster-scoped kinds** (`+kubebuilder:resource:scope=Cluster`).
+2. **Reconcilers, not loops.** No tickers, sleeps, goroutines or in-memory
+   queues over objects. React to watches; `RequeueAfter` only to pace an
+   external system that cannot be watched, or to back off a failure.
+3. **State in `status`.** Progress, external IDs, last error,
+   `observedGeneration`, a `Ready` condition. Nothing durable in memory or files.
+4. **The add-on acts as itself.** It never holds a caller's credential. It
+   reaches its own kinds in bound workspaces and what it declares in `Claims`
+   or `Uses`, nothing more. Ask for the least that works.
+5. **Authorize the caller before acting.** kcp checked that a verb's caller
+   may call it, but an MCP tool only that the caller may reach the endpoint:
+   call `call.Allowed(...)` for what the tool is about to do, and refuse
+   otherwise.
+6. **No routes, no manifests.** The SDK serves only the declared verbs,
+   endpoints, tools and pages, all through kcp; the binary installs the API
+   from `crds/`.
+7. **Rows belong to a workspace and to an object** (database flavours).
+   Every table has a `workspace` column; every statement goes through
+   `db.Workspace(call.Cluster)` (or `req.ClusterName`) with `$1` the
+   workspace. Rows are keyed by their object's uid and deleted by its
+   reconciler before its finalizer goes.
+8. **Never edit an applied migration.** A schema change is a new file in
+   `migrations/` with the next number; the add-on refuses to start when an
+   applied one changed.
+
+## 2a. Building on another add-on
+
+"Track my edges' CPU and memory", "open a pull request when ...": an add-on
+that reads another add-on's kinds or calls its verbs declares it in `Uses` in
+`main.go` (AGENTS.md, "Using another add-on"), one `addon.Use` per add-on:
+its name (`edges`, or an organization's `addon-...`), its API group, and each
+kind or `<plural>/<verb>` with the Kubernetes verbs used (`get` for a GET,
+`create` for a POST). That is the requirement and the claims at once; init
+refuses a claim on a group nothing required serves, and says what to add.
+
+- A workspace binds the add-on only next to what it uses. Binding it there is
+  what lets its server read those kinds and call those verbs there, as
+  itself; a claim added later applies on the next init, with no re-bind.
+- Its kinds: a reconciler's `cl.GetClient()` (unstructured) or
+  `dynamic.NewForConfig(cl.GetConfig())`; a verb's `call.Workspace`. Its
+  verbs: `verbcall.Call` / `verbcall.Do` with `cl.GetConfig()` or
+  `call.Config`.
+- Edges: `pkg/addons/sdk/edges`. `Uses: []addon.Use{edges.UseKubernetesClusters()}`;
+  list `edges.KubernetesClusters`, then `edges.KubernetesConfig(cfg, name)`
+  is a `rest.Config` of that cluster's Kubernetes API through the edges
+  add-on's `k8s` verb: node capacity and allocatable from `Nodes().List`,
+  usage from `metrics.k8s.io` when the cluster serves it (404 is "no
+  metrics-server"). An edge cluster cannot be watched from here: reconcile a
+  kind of yours with `RequeueAfter` (a minute), keep the latest sample in its
+  `status`, store the history in the database flavour's table, and record a
+  502 (no agent connected) in a condition.
+
+## 3. Try it live: the development add-on
+
+The project has two add-ons, and they are separate:
+
+- **development** (`<project>-dev`, "<project> (dev)" in the catalog): served
+  by the sandbox (`go run . run`), bound in THIS workspace. App Studio asked
+  for it when the project was created. Every synced Go, CRD or migration
+  change restarts it and it re-installs its API (and applies new
+  migrations), so a minute or two after your change the new kinds, verbs,
+  endpoints and tools are served here. A database flavour's development
+  add-on has a development database of its own; commands run through
+  `exec_command` do not see it, so its tests are skipped there: try the
+  change through the add-on.
+- **production**: served by the image the project's workflow builds, for the
+  organization's other workspaces (section 4).
+
+`list_addon_requests` shows both, and the project's `development` entry. If
+it reports a `problem` (none asked for, or refused), call
+`request_addon({})`; the person approves it (only a
+workspace admin may). It hands the kubeconfig to the sandbox, which then
+serves the add-on and the hub binds it here.
+
+Check a change: create one object of the kind in this workspace and read
+its `status`, call a verb or an endpoint, or use the MCP tools
+`<binding>__<tool>`. If
+nothing happens, read the runtime logs (`get_runtime_logs`): a compile error
+or an install error is there. The pages are under the development add-on
+in the console's navigation, for the project's authors: a page change is
+there seconds after its sync (no restart); a page that does not build is in
+the runtime logs, and `make portal` shows its type errors.
+
+## 4. Ship it: promote, like any project
+
+Shipping an add-on is promoting the project, in its Publishing tab, exactly
+as for any App Studio project. You do not promote and there is no tool that
+runs an image: tell the person what to do and what will happen.
+
+1. Commit. The scaffold's workflow builds the image
+   `ghcr.io/<owner>/<repo>/addon:sha-<commit>`; the Publishing tab offers the
+   commit once that build succeeded, pinned by its digest.
+2. A workspace admin deploys it (the tab refuses anyone else, and says so):
+   only an admin may ask for an add-on, and its server runs with their
+   authority. The first promotion asks the hub, as them, for the production
+   add-on `<project>-prod`, shown in the catalog under the project's name; a
+   database flavour's production database is made then, with the size the
+   deployment configuration chose (`database.size`, fixed after the first
+   deployment). App Studio runs the image as the Instance `<project>-prod`
+   once the hub has written the add-on server's kubeconfig; the tab shows
+   each step and what it waits for. The server applies its migrations,
+   installs the API and publishes the add-on to the organization's
+   workspaces when it starts.
+3. Every later promotion of a new commit rolls the same Instance to that
+   commit's digest; the data stays. Promoting an OLDER release than the one
+   in production is a rollback: the older server re-installs its older API
+   (fields only the newer one has are no longer served) and serves on over
+   a database whose newer migrations it does not know. There is no
+   down-migration; the promotion is refused until the person accepts that.
+4. Pages: the add-on's authors see a new build of its pages at once. Members
+   of each workspace that binds it see the new build only once an admin of
+   that workspace has approved it on the add-on's page there. Nobody
+   approves for another workspace.
+5. Binding: this workspace keeps the development add-on bound; other
+   workspaces bind the production one from their Add-ons page. Both serve
+   the same API group, so a workspace binds only one: to use the production
+   add-on here, unbind the development one first
+   (`bind_addon({"request": "<project>-dev", "bind": false})`), then
+   `bind_addon({"request": "<project>-prod"})`; `bind_addon` refuses otherwise.
+
+Deleting an AddonRequest unbinds its add-on here and removes it; it waits
+while another workspace still binds it. Deleting the project deletes its
+development add-on and its production Instance (so the production add-on's
+server stops), never the production add-on itself: delete its AddonRequest
+for that.

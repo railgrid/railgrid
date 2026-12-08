@@ -19,6 +19,7 @@ package probe
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -102,6 +103,21 @@ func TestModelsOpenAI(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "echo") || strings.Contains(err.Error(), "sk-") {
 		t.Fatalf("err %q carries what the provider answered or the key", err)
+	}
+}
+
+// A 402 is a spent allowance, not a broken provider: the error says so in a
+// way the caller can tell apart.
+func TestModelsAllowanceSpent(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusPaymentRequired)
+		_, _ = w.Write([]byte(`{"error":{"code":"insufficient_quota"}}`))
+	}))
+	defer server.Close()
+
+	_, err := Models(context.Background(), NewHTTPClient(true), spec(aiv1alpha1.ModelProviderOpenAICompatible, server.URL), "sk-1")
+	if !errors.Is(err, ErrAllowanceSpent) || !strings.Contains(err.Error(), "402") {
+		t.Fatalf("err = %v, want ErrAllowanceSpent with the status", err)
 	}
 }
 

@@ -32,11 +32,18 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+
+	krobackend "github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/backend/kro"
+	"github.com/railgrid/railgrid/pkg/version"
 )
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	// A release build runs the dev agent and the access gate published under
+	// its own tag.
+	krobackend.SetVersion(version.Version)
 
 	command, args := "serve", []string(nil)
 	if len(os.Args) > 1 {

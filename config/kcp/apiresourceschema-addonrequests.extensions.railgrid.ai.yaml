@@ -1,0 +1,200 @@
+apiVersion: apis.kcp.io/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: v261207-f484fffbe.addonrequests.extensions.railgrid.ai
+spec:
+  group: extensions.railgrid.ai
+  names:
+    kind: AddonRequest
+    listKind: AddonRequestList
+    plural: addonrequests
+    singular: addonrequest
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.displayName
+      name: DisplayName
+      type: string
+    - jsonPath: .status.addon
+      name: Addon
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.binding
+      name: Binding
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      description: |-
+        AddonRequest asks, from inside a team workspace, for an add-on of the
+        organization whose server runs in that workspace. It is the stored,
+        kcp-authorized counterpart of Request: Request is served by the hub's
+        extensions virtual workspace to a person's bearer, while an AddonRequest is
+        an object in the team workspace, so whoever kcp lets write there (a
+        workspace admin, or a core add-on acting for one by impersonation) can ask
+        for an add-on without a bearer the hub authenticates.
+
+        Only the workspace's admins may create one (the hub's
+        railgrid:workspace-admin role); members and the workspace's Tokens may
+        not. Its creator is AddonRequestAuthorAnnotation, checked by kcp's
+        admission.
+
+        The hub makes from it what a Request with spec.server naming this
+        workspace makes, under the same rules and with the author as the creator:
+        the add-on workspace and its Addon, the author as its admin, and the
+        server's kubeconfig in this workspace (status.kubeconfigSecret). With
+        spec.bind it binds the add-on here once it is published. Deleting the
+        AddonRequest unbinds it here and removes the add-on workspace; while
+        another workspace binds the add-on, the deletion waits.
+      properties:
+        apiVersion:
+          description: |-
+            APIVersion defines the versioned schema of this representation of an object.
+            Servers should convert recognized schemas to the latest internal value, and
+            may reject unrecognized values.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+          type: string
+        kind:
+          description: |-
+            Kind is a string value representing the REST resource this object represents.
+            Servers may infer this from the endpoint the client submits requests to.
+            Cannot be updated.
+            In CamelCase.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+          type: string
+        metadata:
+          type: object
+        spec:
+          description: |-
+            AddonRequestSpec is what was asked for. The server always runs in the
+            workspace the AddonRequest is in.
+          properties:
+            bind:
+              description: |-
+                Bind asks for the add-on to be bound in this workspace once its server
+                has published it. Setting it back to false unbinds it here.
+              type: boolean
+            displayName:
+              description: |-
+                DisplayName names the add-on workspace and seeds the Addon's display
+                name.
+              maxLength: 128
+              minLength: 1
+              type: string
+              x-kubernetes-validations:
+              - message: spec.displayName is immutable
+                rule: self == oldSelf
+          required:
+          - displayName
+          type: object
+        status:
+          description: AddonRequestStatus is how far the request got.
+          properties:
+            addon:
+              description: |-
+                Addon is the add-on's name: of its workspace, its Addon and its
+                AddonBinding. Chosen by the hub before it makes anything.
+              type: string
+            author:
+              description: Author is the platform User the hub took the author annotation
+                for.
+              type: string
+            binding:
+              description: |-
+                Binding is WaitingForPublication, Binding or Bound for a request with
+                spec.bind, empty otherwise.
+              type: string
+            clusterName:
+              description: |-
+                ClusterName is the logical cluster of the add-on workspace, once
+                Ready.
+              type: string
+            conditions:
+              description: Conditions are Ready and Bound.
+              items:
+                description: Condition contains details for one aspect of the current
+                  state of this API Resource.
+                properties:
+                  lastTransitionTime:
+                    description: |-
+                      lastTransitionTime is the last time the condition transitioned from one status to another.
+                      This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                    format: date-time
+                    type: string
+                  message:
+                    description: |-
+                      message is a human readable message indicating details about the transition.
+                      This may be an empty string.
+                    maxLength: 32768
+                    type: string
+                  observedGeneration:
+                    description: |-
+                      observedGeneration represents the .metadata.generation that the condition was set based upon.
+                      For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                      with respect to the current state of the instance.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  reason:
+                    description: |-
+                      reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                      Producers of specific condition types may define expected values and meanings for this field,
+                      and whether the values are considered a guaranteed API.
+                      The value should be a CamelCase string.
+                      This field may not be empty.
+                    maxLength: 1024
+                    minLength: 1
+                    pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                    type: string
+                  status:
+                    description: status of the condition, one of True, False, Unknown.
+                    enum:
+                    - "True"
+                    - "False"
+                    - Unknown
+                    type: string
+                  type:
+                    description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                    maxLength: 316
+                    pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                    type: string
+                required:
+                - lastTransitionTime
+                - message
+                - reason
+                - status
+                - type
+                type: object
+              type: array
+              x-kubernetes-list-map-keys:
+              - type
+              x-kubernetes-list-type: map
+            kubeconfigSecret:
+              description: |-
+                KubeconfigSecret names the Secret, in the default namespace of this
+                workspace, holding the server's kubeconfig under the key "kubeconfig".
+                It is labelled for the infrastructure add-on to mount
+                (ServerKubeconfigLabels).
+              type: string
+            message:
+              description: Message says why a request Failed, or what it waits for.
+              type: string
+            observedGeneration:
+              description: ObservedGeneration is the generation last reconciled.
+              format: int64
+              type: integer
+            phase:
+              description: |-
+                Phase is Provisioning, Ready or Failed. A Failed request is not tried
+                again: delete it and ask again.
+              type: string
+          type: object
+      type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

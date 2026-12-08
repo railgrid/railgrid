@@ -9,12 +9,20 @@
 //   /clusters/<cluster>/                 the workspace the page is open in, in
 //                                        kcp: the add-on's kinds there, and the
 //                                        verbs it serves on them
-//   /services/portal/addons/<add-on>/    the bundle's own files
+//   /services/portal/addons/<add-on>/    the bundle's own files: a core
+//                                        add-on's
+//   /services/portal/organization-addons/<organization>/<add-on>/
+//                                        an organization's own add-on's
+//                                        (main.js alone, at a granted
+//                                        address: addonScript.ts)
 
 export type AddonFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
 export interface AddonFetchOptions {
   addon: string
+  // organization is set for an organization's own add-on: its files are
+  // below that organization's address, not the core add-ons'.
+  organization?: string
   // cluster is the kcp logical cluster of the workspace the context was made
   // for. A context is for one workspace; switching makes a new one.
   cluster: string
@@ -40,8 +48,11 @@ export class AddonFetchDeniedError extends Error {
 
 // addonFetchPrefixes are the path prefixes one add-on may reach in one
 // workspace. Each ends in "/", so a prefix never matches a sibling.
-export function addonFetchPrefixes(addon: string, cluster: string): string[] {
-  return [`/clusters/${encodeURIComponent(cluster)}/`, `/services/portal/addons/${encodeURIComponent(addon)}/`]
+export function addonFetchPrefixes(addon: string, cluster: string, organization = ''): string[] {
+  const files = organization
+    ? `/services/portal/organization-addons/${encodeURIComponent(organization)}/${encodeURIComponent(addon)}/`
+    : `/services/portal/addons/${encodeURIComponent(addon)}/`
+  return [`/clusters/${encodeURIComponent(cluster)}/`, files]
 }
 
 // plainPathname is the URL's path, or null for one whose segments could mean
@@ -62,10 +73,10 @@ function plainPathname(url: URL): string | null {
   return pathname
 }
 
-export function isAddonFetchAllowed(url: URL, origin: string, addon: string, cluster: string): boolean {
+export function isAddonFetchAllowed(url: URL, origin: string, addon: string, cluster: string, organization = ''): boolean {
   if (!addon || !cluster || url.origin !== origin) return false
   const pathname = plainPathname(url)
-  return pathname !== null && addonFetchPrefixes(addon, cluster).some(prefix => pathname.startsWith(prefix))
+  return pathname !== null && addonFetchPrefixes(addon, cluster, organization).some(prefix => pathname.startsWith(prefix))
 }
 
 // joinSignals is one signal that aborts when any of signals does. It is
@@ -102,7 +113,7 @@ export function createAddonFetch(options: AddonFetchOptions): AddonFetch {
   return async (input, init) => {
     assertCurrent()
     const url = requestURL(input, origin)
-    if (!isAddonFetchAllowed(url, origin, options.addon, options.cluster)) {
+    if (!isAddonFetchAllowed(url, origin, options.addon, options.cluster, options.organization)) {
       throw new AddonFetchDeniedError(options.addon, url.toString())
     }
     // A refresh is a round trip; the workspace may have changed under it.

@@ -245,6 +245,12 @@ func applyDevelopmentTemplate(p *appsv1alpha1.Project, t template) error {
 		kept := env.Bindings[:0]
 		for _, existing := range env.Bindings {
 			if strings.TrimSpace(existing.Name) == bindings.DevelopmentBinding && existing.Kind != appsv1alpha1.ProjectBindingKindProviderReference {
+				// The Secrets the sandbox was handed (the development
+				// add-on's kubeconfig) stay with it while the new Template
+				// takes secret files too.
+				if binding, err = keepSecretFiles(existing, binding, t); err != nil {
+					return err
+				}
 				continue
 			}
 			kept = append(kept, existing)
@@ -263,6 +269,34 @@ func applyDevelopmentTemplate(p *appsv1alpha1.Project, t template) error {
 	return nil
 }
 
+// keepSecretFiles carries the secret files of the development binding old
+// into next, when t declares secret files.
+func keepSecretFiles(old, next appsv1alpha1.ProjectProviderBindingSpec, t template) (appsv1alpha1.ProjectProviderBindingSpec, error) {
+	properties, _ := t.ProductionSchema["properties"].(map[string]any)
+	if _, ok := properties[bindings.SecretFilesField]; !ok {
+		return next, nil
+	}
+	oldValues, err := bindings.Values(old)
+	if err != nil {
+		return next, nil
+	}
+	files, _ := oldValues[bindings.SecretFilesField].(map[string]any)
+	if len(files) == 0 {
+		return next, nil
+	}
+	values, err := bindings.Values(next)
+	if err != nil {
+		return next, err
+	}
+	values[bindings.SecretFilesField] = files
+	raw, err := json.Marshal(values)
+	if err != nil {
+		return next, err
+	}
+	next.Values.Raw = raw
+	return next, nil
+}
+
 // developmentTemplateView is one entry of development-templates.
 type developmentTemplateView struct {
 	Name                  string                    `json:"name"`
@@ -277,6 +311,10 @@ type developmentTemplateView struct {
 	HasScaffold           bool                      `json:"hasScaffold,omitempty"`
 	RailgridAuthSupported bool                      `json:"railgridAuthSupported"`
 	RailgridAuthReason    string                    `json:"railgridAuthReason"`
+	// Provides is what the Template declares it provides: where a project of
+	// it keeps its data, what runs and what a person opens, the same facts
+	// the planning model is given. Absent when the Template declares none.
+	Provides *templateinfo.Provides `json:"provides,omitempty"`
 }
 
 // developmentResourceKind is a kind of runtime object a development
@@ -372,6 +410,7 @@ func listTemplates(ctx context.Context, reader client.Reader) ([]developmentTemp
 			ResourceKinds:         developmentResourceKinds(obj, t),
 			RailgridAuthSupported: t.Auth.Supported,
 			RailgridAuthReason:    t.Auth.Reason,
+			Provides:              t.Provides,
 		}
 		view.DisplayName, _, _ = unstructured.NestedString(obj.Object, "spec", "displayName")
 		view.Description, _, _ = unstructured.NestedString(obj.Object, "spec", "description")

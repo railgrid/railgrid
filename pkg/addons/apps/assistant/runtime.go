@@ -55,10 +55,13 @@ const (
 )
 
 const (
-	execMaxTimeoutSeconds = 120
+	// execMaxTimeoutSeconds is the infrastructure add-on's ceiling: a cold
+	// build of a compiled toolchain's dependencies takes minutes. A
+	// Template's own exec limit, which may be lower, still applies.
+	execMaxTimeoutSeconds = 600
 	// execWait bounds how long one call keeps asking for a run that is
-	// still going.
-	execWait = 5 * time.Minute
+	// still going: longer than the longest run.
+	execWait = execMaxTimeoutSeconds*time.Second + time.Minute
 	// execPoll is how long it waits between asks.
 	execPoll = time.Second
 	// execMaxOutput bounds the run's answer read.

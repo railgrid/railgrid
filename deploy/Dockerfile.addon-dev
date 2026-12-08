@@ -1,0 +1,95 @@
+# syntax=docker/dockerfile:1
+#
+# The add-on sandbox's toolchain image: the addon Template's development
+# component runs on it, selected by ${railgrid.devImage.addon} (the
+# infrastructure add-on's RAILGRID_DEV_IMAGE_ADDON, defaulting to this image
+# at the release's version). An add-on is a Go binary that embeds a Vite +
+# Vue micro-frontend, so the sandbox builds both: the Go toolchain of the
+# golang image, and node and npm copied from the node image of the same
+# Debian release. The dev agent is copied in by the dev overlay's init
+# container, as into any other development image.
+#
+# Besides the toolchains it carries their caches, warmed on the add-on
+# scaffolds: every add-on project starts as the scaffold its Template pins,
+# so its first build would otherwise compile the same dependency graph (kcp,
+# Kubernetes) from nothing, minutes at the sandbox's two CPUs. One image
+# serves the three add-on Templates, so the caches hold the union of the
+# three scaffolds' builds, each a build context of its own (docker build
+# --build-context scaffold-<flavour>=<dir>, flavour base, database and
+# backend): `make docker-build-addon-dev` passes the ones the Templates pin,
+# a release its own exports.
+#
+# Both bases are build inputs so a release can pin them by digest: this image
+# runs tenant source.
+ARG GO_IMAGE=docker.io/library/golang:1.26-bookworm
+ARG NODE_IMAGE=docker.io/library/node:22-bookworm
+
+FROM ${NODE_IMAGE} AS node
+
+FROM ${GO_IMAGE} AS toolchain
+
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && node --version && npm --version && go version \
+    && install -d -o 1000 -g 1000 /workspace /railgrid /railgrid/cache
+
+# The caches are warmed by what a sandbox runs on a new project: its start
+# command (the pages, then `go run . run`) and what the assistant runs through
+# exec (build, vet, test), before and after the pages exist, since the binary
+# embeds them. A Go build cache entry is keyed by the absolute directories
+# of the packages compiled, so the scaffold sits where the sandbox's working
+# copy is (/workspace) and the module cache where the sandbox keeps it, with
+# the user, Go and environment the sandbox has: the overlay's add-on
+# toolchain profile (devToolchains in the infrastructure add-on's
+# devoverlay.go, which a test there holds to these values). `go run . --help`
+# exits at once; what it leaves is the linked binary, which `go run` caches.
+FROM toolchain AS warm
+USER 1000:1000
+WORKDIR /workspace
+COPY --from=scaffold-database --chown=1000:1000 . /tmp/scaffolds/database
+COPY --from=scaffold-backend --chown=1000:1000 . /tmp/scaffolds/backend
+COPY --from=scaffold-base --chown=1000:1000 . /tmp/scaffolds/base
+ENV GOPATH=/railgrid/cache/go \
+    GOMODCACHE=/railgrid/cache/go/pkg/mod \
+    GOCACHE=/railgrid/cache/go-build \
+    NPM_CONFIG_CACHE=/railgrid/cache/npm \
+    HOME=/tmp
+# Each scaffold in turn takes /workspace, the base's last. The scaffolds' own
+# .dockerignore, which applies to their contexts too, leaves out
+# portal/dist; a new project has it, holding only an empty .gitkeep, and the
+# binary embeds it. A flavour's tests that need a database skip without one.
+RUN set -e; \
+    for flavour in database backend base; do \
+        echo "== warming on the ${flavour} scaffold"; \
+        find /workspace -mindepth 1 -maxdepth 1 -exec rm -rf {} +; \
+        cp -a "/tmp/scaffolds/${flavour}/." /workspace/; \
+        cd /workspace; \
+        mkdir -p portal/dist && : >portal/dist/.gitkeep; \
+        go mod download; \
+        go build ./...; \
+        go vet ./...; \
+        go test ./...; \
+        (cd portal && npm ci --no-audit --no-fund && npm run build); \
+        go build ./...; \
+        go vet ./...; \
+        go test ./...; \
+        go run . --help >/dev/null 2>&1 || true; \
+    done; \
+    du -sh /railgrid/cache/*
+
+FROM toolchain
+
+# The warmed caches, at the paths the sandbox uses. A sandbox mounts its own
+# cache volume there (the root filesystem is read-only), which hides these:
+# the overlay seeds that volume from them before the sandbox starts. Without
+# them (an image built otherwise) the volume starts empty.
+COPY --from=warm --chown=1000:1000 /railgrid/cache /railgrid/cache
+
+# The overlay runs the sandbox as 1000:1000 with HOME and the caches on its
+# own volumes (devToolchains in the infrastructure add-on's devoverlay.go);
+# the numeric user keeps runAsNonRoot checkable without the overlay.
+USER 1000:1000
+WORKDIR /workspace
+CMD ["sleep", "infinity"]

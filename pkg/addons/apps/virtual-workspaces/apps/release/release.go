@@ -43,9 +43,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/dynamic"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/addonrequests"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/buildrun"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/pullcredential"
@@ -71,13 +73,18 @@ type validationError struct{ msg string }
 func (e *validationError) Error() string { return e.msg }
 
 // Options configures the release verbs.
-type Options struct{}
+type Options struct {
+	// Callers acts as the person who promotes, in the project's workspace:
+	// the promotion of an add-on project asks for its production add-on as
+	// them (addon.go). Nil refuses to promote an add-on project.
+	Callers addonrequests.Callers
+}
 
-type server struct{}
+type server struct{ opts Options }
 
 // Table is the release verbs on projects.
-func Table(Options) verbs.Table {
-	s := &server{}
+func Table(opts Options) verbs.Table {
+	s := &server{opts: opts}
 	return verbs.Table{verbs.ProjectsResource: {
 		"promote":   verbs.Post(s.promote),
 		"promotion": verbs.Get(s.promotion),
@@ -199,6 +206,9 @@ func productionBindingFor(p *appsv1alpha1.Project, info templateinfo.Info, image
 	merged["name"] = name
 	merged["railgridMode"] = "production"
 	merged[redeployRevisionField] = rolloutRevision
+	if info.Addon {
+		dropAddonKubeconfig(merged)
+	}
 	if err := validateValue(info.ProductionSchema, merged, "production settings"); err != nil {
 		return appsv1alpha1.ProjectProviderBindingSpec{}, &validationError{err.Error()}
 	}
@@ -219,11 +229,14 @@ func productionBindingFor(p *appsv1alpha1.Project, info templateinfo.Info, image
 
 // PromoteRequest is the promotion form: the production inputs, and
 // optionally a release to promote (its commit and the releaseID releases
-// gave it).
+// gave it). AcknowledgeRollback is the person's acceptance of what promoting
+// an add-on's older release does (addonRollbackNote): without it, that
+// promotion is refused.
 type PromoteRequest struct {
-	Values    map[string]any `json:"values,omitempty"`
-	CommitSHA *string        `json:"commitSHA,omitempty"`
-	ReleaseID *string        `json:"releaseID,omitempty"`
+	Values              map[string]any `json:"values,omitempty"`
+	CommitSHA           *string        `json:"commitSHA,omitempty"`
+	ReleaseID           *string        `json:"releaseID,omitempty"`
+	AcknowledgeRollback bool           `json:"acknowledgeRollback,omitempty"`
 }
 
 // PromoteResponse is the rollout the promotion started.
@@ -234,6 +247,9 @@ type PromoteResponse struct {
 	CommitSHA       string           `json:"commitSHA,omitempty"`
 	ReleaseID       string           `json:"releaseID,omitempty"`
 	Components      []BuildComponent `json:"components,omitempty"`
+	// Addon is the production add-on of an add-on project, as the
+	// promotion left it; the reconciler takes it from there.
+	Addon *AddonPromotion `json:"addon,omitempty"`
 }
 
 func (s *server) promote(w http.ResponseWriter, r *http.Request, call verbs.Call) {
@@ -272,6 +288,19 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 	if p.Spec.Template == nil || strings.TrimSpace(p.Spec.Template.Name) == "" {
 		return PromoteResponse{}, &validationError{"project has no template to promote; select a template and build first"}
 	}
+	info, err := templateinfo.Read(ctx, c, p.Spec.Template.Name)
+	if err != nil {
+		return PromoteResponse{}, err
+	}
+	// An add-on's promoter is checked first, before anything is read or
+	// written for the release: one who may not ask for an add-on here may
+	// not run one with the authority of the person who did.
+	var callers dynamic.Interface
+	if info.Addon {
+		if callers, err = s.mayPromoteAddon(ctx, call); err != nil {
+			return PromoteResponse{}, err
+		}
+	}
 	// The images were built from git: promoting over uncommitted changes
 	// would run production on code nobody is looking at any more.
 	if !commitSelected && p.Status.Workspace != nil && len(p.Status.Workspace.UncommittedPaths) > 0 {
@@ -279,10 +308,7 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 			"the workspace has %d uncommitted file(s); commit them (or wait for the automatic sync) and rebuild before promoting", len(p.Status.Workspace.UncommittedPaths))}
 	}
 
-	var (
-		check BuildCheck
-		err   error
-	)
+	var check BuildCheck
 	if commitSelected {
 		selected := strings.TrimSpace(*req.CommitSHA)
 		if _, err := commitForSHA(ctx, c, repositoryRef(p), selected); err != nil {
@@ -298,10 +324,6 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 	if check.Status != "built" {
 		return PromoteResponse{}, &validationError{"project is not ready to promote: " + check.Note}
 	}
-	info, err := templateinfo.Read(ctx, c, p.Spec.Template.Name)
-	if err != nil {
-		return PromoteResponse{}, err
-	}
 	images := make(map[string]string, len(check.Components))
 	for _, comp := range check.Components {
 		if comp.ImageInput != "" && comp.Image != "" {
@@ -316,10 +338,27 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 		return PromoteResponse{}, &validationError{"release evidence is stale or does not match the current immutable package digests; refresh release history and retry"}
 	}
 
+	if info.Addon && commitSelected && !req.AcknowledgeRollback {
+		rollback, err := isRollback(ctx, c, p, check.CommitSHA)
+		if err != nil {
+			return PromoteResponse{}, err
+		}
+		if rollback {
+			return PromoteResponse{}, &validationError{addonRollbackNote + " Promote it again with acknowledgeRollback to go ahead."}
+		}
+	}
+
 	rolloutRevision := uuid.NewString()
 	binding, err := productionBindingFor(p, info, images, promotionValues(p, req.Values), rolloutRevision)
 	if err != nil {
 		return PromoteResponse{}, err
+	}
+	// The production add-on, asked for as the caller and recorded on the
+	// project, before the binding that waits for it is written.
+	if info.Addon {
+		if err := ensureProductionAddon(ctx, call, callers, p); err != nil {
+			return PromoteResponse{}, err
+		}
 	}
 	// The images are in the Connection's registry, private by default: a
 	// release production cannot pull is not promoted. The credential is
@@ -339,14 +378,19 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 	if err := c.Update(ctx, next); err != nil {
 		return PromoteResponse{}, err
 	}
-	return PromoteResponse{
+	resp := PromoteResponse{
 		Environment:     productionEnvironment,
 		Instance:        productionInstanceName(p),
 		RolloutRevision: rolloutRevision,
 		CommitSHA:       check.CommitSHA,
 		ReleaseID:       releaseID,
 		Components:      check.Components,
-	}, nil
+	}
+	if info.Addon {
+		resp.Addon = addonPromotionView(next, info)
+		resp.Addon.MayPromote = true
+	}
+	return resp, nil
 }
 
 // ensurePullSecret mints a pull credential for the project's Connection
@@ -416,6 +460,9 @@ type PromotionResponse struct {
 	Promotable                bool                                       `json:"promotable"`
 	Build                     BuildCheck                                 `json:"build"`
 	Production                *appsv1alpha1.ProjectProviderBindingStatus `json:"production,omitempty"`
+	// Addon is set for a project of an add-on Template: its production
+	// add-on and where its promotion is.
+	Addon *AddonPromotion `json:"addon,omitempty"`
 }
 
 func (s *server) promotion(w http.ResponseWriter, r *http.Request, call verbs.Call) {
@@ -444,6 +491,14 @@ func (s *server) promotion(w http.ResponseWriter, r *http.Request, call verbs.Ca
 		}
 		resp.ProductionSchema = info.ProductionSchema
 		resp.ImmutableProductionInputs = immutableInputPaths(info)
+		if info.Addon {
+			resp.Addon = addonPromotionView(p, info)
+			if _, err := s.mayPromoteAddon(ctx, call); err != nil {
+				resp.Addon.Refusal = verbs.AsError(err).Message
+			} else {
+				resp.Addon.MayPromote = true
+			}
+		}
 	}
 	// The CI run explains missing images and never overrides them. The
 	// reconciler asks for it and mirrors it; this only reads.
@@ -520,19 +575,22 @@ func observedRolloutRevision(instance *unstructured.Unstructured) string {
 // Release is one commit as a release: its images, whether it can be
 // deployed, and whether production runs it.
 type Release struct {
-	Name        string           `json:"name,omitempty"`
-	Phase       string           `json:"phase,omitempty"`
-	Branch      string           `json:"branch,omitempty"`
-	CommitSHA   string           `json:"commitSHA,omitempty"`
-	CommitURL   string           `json:"commitURL,omitempty"`
-	Message     string           `json:"message,omitempty"`
-	CreatedAt   *time.Time       `json:"createdAt,omitempty"`
-	CompletedAt *time.Time       `json:"completedAt,omitempty"`
-	ReleaseID   string           `json:"releaseID,omitempty"`
-	Deployable  bool             `json:"deployable"`
-	Live        bool             `json:"live"`
-	Missing     []string         `json:"missing"`
-	Components  []BuildComponent `json:"components"`
+	Name        string     `json:"name,omitempty"`
+	Phase       string     `json:"phase,omitempty"`
+	Branch      string     `json:"branch,omitempty"`
+	CommitSHA   string     `json:"commitSHA,omitempty"`
+	CommitURL   string     `json:"commitURL,omitempty"`
+	Message     string     `json:"message,omitempty"`
+	CreatedAt   *time.Time `json:"createdAt,omitempty"`
+	CompletedAt *time.Time `json:"completedAt,omitempty"`
+	ReleaseID   string     `json:"releaseID,omitempty"`
+	Deployable  bool       `json:"deployable"`
+	Live        bool       `json:"live"`
+	// OlderThanLive is a release listed after the one production runs:
+	// promoting it rolls production back.
+	OlderThanLive bool             `json:"olderThanLive,omitempty"`
+	Missing       []string         `json:"missing"`
+	Components    []BuildComponent `json:"components"`
 }
 
 // ReleasesResponse is the project's releases, newest first.
@@ -603,6 +661,11 @@ func projectReleases(ctx context.Context, reader client.Reader, p *appsv1alpha1.
 			release.Live = release.Deployable && runsInProduction(p, release.Components)
 		}
 		resp.Items = append(resp.Items, release)
+	}
+	live := false
+	for i := range resp.Items {
+		resp.Items[i].OlderThanLive = live && resp.Items[i].Deployable
+		live = live || resp.Items[i].Live
 	}
 	return resp, nil
 }

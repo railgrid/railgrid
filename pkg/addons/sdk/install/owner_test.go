@@ -144,48 +144,6 @@ func TestSchemasAreOwnedAndPruned(t *testing.T) {
 	get(t, cl, apiResourceSchemaGVR, "v0.stale.code.railgrid.ai")
 }
 
-// TestRequirementBindingsArePruned checks that the binding of an add-on that
-// is no longer required goes, and the others stay, labelled and owned.
-func TestRequirementBindingsArePruned(t *testing.T) {
-	ctx := context.Background()
-	binding := func(name string, labelled bool) *unstructured.Unstructured {
-		b := object(apiBindingGVR, "APIBinding", name)
-		if labelled {
-			b.SetLabels(map[string]string{RequiredAddonLabel: name})
-		}
-		b.Object["status"] = map[string]any{"boundResources": []any{
-			map[string]any{"group": name + ".railgrid.ai", "resource": "things", "schema": map[string]any{"identityHash": name + "-id"}},
-		}}
-		return b
-	}
-	// edges was bound by an SDK that did not label its bindings yet, ai is
-	// no longer required, and the self-binding is not a requirement's.
-	cl := workspaceClient(t, binding("edges", false), binding("ai", true), object(apiBindingGVR, "APIBinding", "code.providers.railgrid.ai"))
-	export, err := LoadAPIExport(os.DirFS(writeKCPDir(t, testExportYAML, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := BindRequirements(ctx, nil, cl, export, []extensionsv1alpha1.AddonRequirement{{Name: "edges"}}, testOwner); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := cl.Resource(apiBindingGVR).Get(ctx, "ai", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("the binding of an add-on no longer required was kept: %v", err)
-	}
-	edges := get(t, cl, apiBindingGVR, "edges")
-	if edges.GetLabels()[RequiredAddonLabel] != "edges" || !owns(testOwner, edges) {
-		t.Fatalf("the binding of a required add-on is %v, owners %v", edges.GetLabels(), edges.GetOwnerReferences())
-	}
-	get(t, cl, apiBindingGVR, "code.providers.railgrid.ai")
-
-	// No requirement left: every binding of one goes.
-	if err := BindRequirements(ctx, nil, cl, export, nil, testOwner); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := cl.Resource(apiBindingGVR).Get(ctx, "edges", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("the binding of edges outlived the requirement: %v", err)
-	}
-}
-
 // TestSelfBindingFollowsTheExportInPlace checks that the self-binding is not
 // written when its claims are the export's, and that a claim whose selector
 // changed is dropped and accepted again, since kcp does not let an accepted

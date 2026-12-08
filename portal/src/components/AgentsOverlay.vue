@@ -33,7 +33,9 @@ import type { AddonContext, AddonTarget } from '@/addons/addonContext'
 import { createAddonFetch } from '@/addons/addonFetch'
 import { resolveAddonTarget } from '@/addons/addonNavigation'
 import { resourceRouteCatalog } from '@/addons/addonResourceRoutes'
-import { addonTag, loadAddonScript } from '@/addons/addonScript'
+import { coreAddonScript, loadAddonScript } from '@/addons/addonScript'
+import { offerAssistantEvent } from '@/addons/assistantEvents'
+import { assistantDraftKey, takeChatHandoff } from '@/addons/chatHandoff'
 import type { AddonOverlay } from '@/addons/overlayContext'
 import { pageResource, type PageContext } from '@/addons/pageContext'
 import { portalRoutePath } from '@/portalkit/navigation'
@@ -90,6 +92,17 @@ function resolveTarget(target: AddonTarget) {
   const resolved = resolveAddonTarget(target, name => addons.withPages.some(row => row.name === name))
   if (!resolved) return null
   return { path: scopePath(resolved.path), query: resolved.query, hash: resolved.hash }
+}
+
+// shownByPage offers an object the person opens from the overlay to the
+// add-on page in view, when it is that add-on's (addons/assistantEvents.ts).
+// true: the page showed it, and the console stays where it is.
+function shownByPage(target: AddonTarget): boolean {
+  if (!('addon' in target) || route.name !== 'addon' || route.params.addon !== target.addon) return false
+  const path = (target.path ?? '').replace(/^\/+/, '')
+  const resource = pageResource(target.addon, path, resourceRouteCatalog(addons.withPages))
+  if (!resource) return false
+  return offerAssistantEvent(target.addon, { type: 'resource', resource: resource.resource, name: resource.name, path })
 }
 
 // pageContext is what the person is looking at now: the console's route,
@@ -154,10 +167,16 @@ function context(current: number): AddonContext {
       if (current !== epoch) return false
       const location = resolveTarget(target)
       if (!location) return false
+      if (shownByPage(target)) return true
       void (options?.replace ? router.replace(location) : router.push(location))
       return true
     },
     resourceRoutes: () => (current === epoch ? resourceRouteCatalog(addons.withPages) : []),
+    // An add-on page's askAssistant: drafted in whichever agent's chat the
+    // overlay shows.
+    takeChatHandoff: () => (current === epoch
+      ? takeChatHandoff(assistantDraftKey(cluster.value, auth.user?.userId || auth.user?.email || ''))
+      : undefined),
     overlay: overlayContext,
   }
 }
@@ -169,7 +188,7 @@ async function attach() {
   const current = epoch
   loading.value = true
   try {
-    await loadAddonScript(AGENTS_ADDON)
+    await loadAddonScript(coreAddonScript(AGENTS_ADDON))
   } catch (e) {
     if (current !== epoch) return
     failure.value = e instanceof Error ? e.message : 'The Agents panel could not be loaded.'
@@ -178,12 +197,14 @@ async function attach() {
     if (current === epoch) loading.value = false
   }
   if (current !== epoch || !mount.value) return
-  element = document.createElement(addonTag(AGENTS_ADDON)) as AddonElement
+  element = document.createElement(coreAddonScript(AGENTS_ADDON).tag) as AddonElement
   element.railgridContext = context(current)
   mount.value.appendChild(element)
 }
 
-watch([() => overlay.open, offered, cluster, mount], () => void attach(), { flush: 'post' })
+// A draft offered while the panel is open opens it afresh: the chat takes a
+// draft when it starts.
+watch([() => overlay.open, () => overlay.drafts, offered, cluster, mount], () => void attach(), { flush: 'post' })
 // The chosen agent and the theme are the same element told again.
 watch([() => overlay.agent, () => theme.resolved], () => {
   if (element?.railgridContext) element.railgridContext = context(epoch)

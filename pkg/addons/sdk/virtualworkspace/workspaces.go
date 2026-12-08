@@ -47,6 +47,14 @@ type WorkspacesOptions struct {
 	// to one object (mcp). A request for a collection that is not one of
 	// them is refused.
 	Resources []string
+	// Endpoints are the add-on's backend endpoints: workspace resources like
+	// Resources, whose objects are addressed by name too, as kcp forwards
+	// them: GET, POST, PUT, PATCH and DELETE on
+	// .../<group>/<version>/<endpoint> and .../<endpoint>/<name>. A
+	// subresource of one (<endpoint>/<name>/<more>) and a watch are refused:
+	// kcp forwards only the subresources an export declares, and status and
+	// scale, which an endpoint has none of.
+	Endpoints []string
 	// UI is the add-on's micro-frontend. Set, the files at its root are
 	// served as the objects of the workspace resource UIResource, which the
 	// APIExport has to serve like mcp: GET .../<group>/<version>/ui/main.js.
@@ -75,6 +83,7 @@ const UIResource = "ui"
 //
 //	/clusters/<cluster>/apis/<group>/<version>/<resource>/<name>/<verb>[/<tail>]
 //	/clusters/<cluster>/apis/<group>/<version>/<resource>
+//	/clusters/<cluster>/apis/<group>/<version>/<endpoint>[/<name>]
 //	/clusters/<cluster>/apis/<group>/<version>/ui/<file>
 //
 // kcp forwards a virtual storage entry of an APIExport to
@@ -86,11 +95,14 @@ const UIResource = "ui"
 // request (see Authorize) before h runs. h reads what it serves with
 // RequestFrom and who asked with genericapirequest.UserFrom.
 func Workspaces(name string, h http.Handler, opts WorkspacesOptions) rootapiserver.NamedVirtualWorkspace {
-	resources := map[string]bool{}
+	resources, endpoints := map[string]bool{}, map[string]bool{}
 	for _, r := range opts.Resources {
 		resources[r] = true
 	}
-	w := &workspaces{group: opts.Group, resources: resources, ui: opts.UI, uiHandlers: opts.UIHandlers, reviewer: opts.Reviewer}
+	for _, e := range opts.Endpoints {
+		endpoints[e] = true
+	}
+	w := &workspaces{group: opts.Group, resources: resources, endpoints: endpoints, ui: opts.UI, uiHandlers: opts.UIHandlers, reviewer: opts.Reviewer}
 	ready := opts.Ready
 	if ready == nil {
 		ready = func() error { return nil }
@@ -112,6 +124,7 @@ func Workspaces(name string, h http.Handler, opts WorkspacesOptions) rootapiserv
 type workspaces struct {
 	group      string
 	resources  map[string]bool
+	endpoints  map[string]bool
 	ui         fs.FS
 	uiHandlers map[string]http.Handler
 	reviewer   *Reviewer
@@ -154,6 +167,9 @@ func (w *workspaces) resolveRootPath(ctx context.Context, match framework.PathMa
 //     verb on that subresource, and get on the object itself, since a verb is
 //     a way to reach the object;
 //   - a workspace resource: the request's Kubernetes verb on the resource;
+//   - an endpoint, or one object of it: the request's Kubernetes verb on the
+//     endpoint, by that name when there is one; a watch, and anything below
+//     one of its objects, is not served;
 //   - a file of the micro-frontend: get on that object of UIResource.
 //
 // Anything else is not the add-on's to serve and is refused.
@@ -165,7 +181,7 @@ func (w *workspaces) Authorize(ctx context.Context, a authorizer.Attributes) (au
 	}
 	var checks []authorizationv1.ResourceAttributes
 	switch {
-	case a.GetName() != "" && a.GetSubresource() != "":
+	case a.GetName() != "" && a.GetSubresource() != "" && !w.endpoints[a.GetResource()]:
 		checks = []authorizationv1.ResourceAttributes{
 			{Group: a.GetAPIGroup(), Version: a.GetAPIVersion(), Resource: a.GetResource(), Subresource: a.GetSubresource(), Name: a.GetName(), Verb: a.GetVerb()},
 			{Group: a.GetAPIGroup(), Version: a.GetAPIVersion(), Resource: a.GetResource(), Name: a.GetName(), Verb: "get"},
@@ -173,6 +189,10 @@ func (w *workspaces) Authorize(ctx context.Context, a authorizer.Attributes) (au
 	case a.GetName() == "" && a.GetSubresource() == "" && w.resources[a.GetResource()]:
 		checks = []authorizationv1.ResourceAttributes{
 			{Group: a.GetAPIGroup(), Version: a.GetAPIVersion(), Resource: a.GetResource(), Verb: a.GetVerb()},
+		}
+	case a.GetSubresource() == "" && w.endpoints[a.GetResource()] && a.GetVerb() != "watch":
+		checks = []authorizationv1.ResourceAttributes{
+			{Group: a.GetAPIGroup(), Version: a.GetAPIVersion(), Resource: a.GetResource(), Name: a.GetName(), Verb: a.GetVerb()},
 		}
 	case w.servesUI() && a.GetResource() == UIResource && a.GetName() != "" && a.GetSubresource() == "" && a.GetVerb() == "get":
 		checks = []authorizationv1.ResourceAttributes{
@@ -215,7 +235,9 @@ type Request struct {
 	Group    string
 	Version  string
 	Resource string
-	// Name is the object a verb is on; empty for a workspace resource.
+	// Name is the object a verb is on, or the object of an endpoint a
+	// request names; empty for a workspace resource and an endpoint's
+	// collection.
 	Name string
 	// Verb is the add-on's verb (the subresource); empty for a workspace
 	// resource.
@@ -284,7 +306,10 @@ func (w *workspaces) serve(h http.Handler) http.Handler {
 			serveFile(rw, r, w.ui, req.Name)
 			return
 		}
-		if info.Namespace != "" || req.Group != w.group || (req.Name == "") != (req.Verb == "") {
+		// An endpoint's object is a name without a verb; anywhere else a name
+		// comes with the verb on it.
+		endpoint := w.endpoints[req.Resource] && req.Verb == "" && req.Tail == ""
+		if info.Namespace != "" || req.Group != w.group || (!endpoint && (req.Name == "") != (req.Verb == "")) {
 			http.NotFound(rw, r)
 			return
 		}
@@ -323,15 +348,19 @@ func validSegment(s string) bool {
 }
 
 // Path is the path of a verb, or with no Name and Verb of a workspace
-// resource, relative to kcp: what a caller sends, and what kcp forwards.
+// resource, or with a Name and no Verb of one object of an endpoint, relative
+// to kcp: what a caller sends, and what kcp forwards.
 func Path(r Request) (string, error) {
 	if !IsClusterID(r.Cluster) || !validSegment(r.Group) || !validSegment(r.Version) || !validSegment(r.Resource) {
 		return "", fmt.Errorf("invalid request %+v", r)
 	}
 	base := strings.Join([]string{"", "clusters", r.Cluster, "apis", r.Group, r.Version, r.Resource}, "/")
-	if r.IsResource() {
-		if r.Tail != "" {
+	if r.Verb == "" {
+		if r.Tail != "" || (r.Name != "" && !validSegment(r.Name)) {
 			return "", fmt.Errorf("invalid request %+v", r)
+		}
+		if r.Name != "" {
+			return base + "/" + r.Name, nil
 		}
 		return base, nil
 	}

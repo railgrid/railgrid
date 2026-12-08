@@ -31,8 +31,10 @@ import (
 	"k8s.io/klog/v2"
 )
 
-// AddonsPrefix is where the console loads add-ons' micro-frontends from:
-// AddonsPrefix + "<add-on>/main.js". It is part of the console's own origin
+// AddonsPrefix is where the console loads the core add-ons'
+// micro-frontends from: AddonsPrefix + "<add-on>/main.js". An
+// organization's own add-on is served elsewhere, to a grant
+// (OrganizationAddonsPrefix). It is part of the console's own origin
 // and path, so the console's Content-Security-Policy ('self') covers it and
 // no other address ever has to be allowed to run script there.
 const AddonsPrefix = PathPrefix + "/addons/"

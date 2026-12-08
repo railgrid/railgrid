@@ -654,6 +654,11 @@ var toolchainManifests = map[string]struct {
 		Files: []string{"Gemfile"},
 		Hint:  "commit a Gemfile at the component root",
 	},
+	"addon": {
+		Label: "Add-on (Go and Node)",
+		Files: []string{"go.mod"},
+		Hint:  "commit the add-on's go.mod at the component root (the add-on scaffold has one)",
+	},
 }
 
 // validateToolchains refuses a sync whose files cannot run in their

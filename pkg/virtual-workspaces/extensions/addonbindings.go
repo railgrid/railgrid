@@ -47,6 +47,10 @@ var addonBindingsResource = extensionsv1alpha1.Resource("addonbindings")
 //	delete  unbind (workspace admin), unless another bound add-on requires
 //	        it: the add-on's API leaves the workspace, and so does every
 //	        object of it there
+//	update  approve, or withdraw the approval of, the build of an
+//	        organization add-on's micro-frontend the hub serves now
+//	        (workspace admin; spec.ui, addonbindingui.go). A get answers
+//	        with what the caller's console may load of it (status.ui)
 //
 // An AddonBinding is never stored: it is the kcp APIBinding in the workspace,
 // which tenants can read but not write. The hub writes it so that using an
@@ -73,6 +77,7 @@ func (m *Manager) addonBindings() *resource.Storage {
 			List:   m.listAddonBindings,
 			Get:    m.getAddonBinding,
 			Create: m.createAddonBinding,
+			Update: m.updateAddonBinding,
 			Delete: m.deleteAddonBinding,
 		})
 }
@@ -89,6 +94,9 @@ func servedAddonBinding(binding *kcp.AddonBinding) *extensionsv1alpha1.AddonBind
 	}
 	if binding.Bound {
 		out.Status.Phase = extensionsv1alpha1.AddonBindingPhaseBound
+	}
+	if binding.UIApprovedDigest != "" {
+		out.Spec.UI = &extensionsv1alpha1.AddonBindingUI{ApprovedDigest: binding.UIApprovedDigest, ApprovedBy: binding.UIApprovedBy}
 	}
 	return out
 }
@@ -119,7 +127,11 @@ func (m *Manager) getAddonBinding(ctx context.Context, req *resource.Request, na
 	if err != nil {
 		return nil, err
 	}
-	return servedAddonBinding(binding), nil
+	out := servedAddonBinding(binding)
+	if out.Status.UI, err = m.addonUIStatus(ctx, req, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (m *Manager) createAddonBinding(ctx context.Context, req *resource.Request, obj runtime.Object) (runtime.Object, error) {

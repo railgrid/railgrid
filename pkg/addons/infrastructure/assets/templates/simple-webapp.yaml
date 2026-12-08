@@ -4,12 +4,22 @@ metadata:
   name: simple-webapp
 spec:
   displayName: "Simple web app"
-  description: "A single-container web app on a public URL — Deployment + Service + HTTPRoute. No backend tiers; connects to a separate database / redis-cache instance via the connections input. Development-capable: can back an App Studio project with a hot-reload dev server."
+  description: "A single-container web app on a public URL — Deployment + Service + HTTPRoute. No backend tier and no database of its own: relational data (Postgres) or a cache comes from a separate database / redis-cache instance, connected via the connections input. Development-capable: can back an App Studio project with a hot-reload dev server."
   category: Workloads
   version: 0.3.0
   # exposure: what the platform tells callers about reaching an instance.
   # Every instance is published; App Studio's preview depends on it.
   exposure: public
+  # One web process; relational data or a cache only through a connection to
+  # a separate database or redis-cache Instance.
+  provides:
+    persistence:
+      - name: DatabaseConnection
+      - name: CacheConnection
+    compute:
+      - name: WebServer
+    userInterface:
+      - name: Website
   backend: kro
   # One-click provision defaults for the portal form. nginx serves its welcome
   # page on port 80, so "Provision → see it working" needs zero external setup.

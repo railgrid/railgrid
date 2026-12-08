@@ -19,62 +19,62 @@ package install
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/rest"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 )
 
-// The workspaces add-ons live in, as the hub lays them out
-// (pkg/hub/kcp/paths.go): a core add-on under coreAddonsPath, an
-// organization's own next to its other add-ons, each named with
-// orgAddonPrefix.
-const (
-	coreAddonsPath = "root:railgrid:system:addons"
-	orgAddonPrefix = "addon-"
-)
+// RequirementTimeout bounds the wait for the hub to bind a required add-on.
+var RequirementTimeout = 2 * time.Minute
 
-// BindRequirements binds, in the add-on's own workspace, the APIExport of
-// every add-on it requires, and writes the identity of each into the
+// BindRequirements says, in the workspace's Addon, which add-ons this one
+// requires, waits for the hub to bind the export of each of them in the
+// add-on's own workspace, and writes the identity of each into the
 // permission claims of export on the API groups that export serves.
 //
 // A claim on a kind of another APIExport names that export by its identity
-// hash, which kcp keeps in the export's status, in the required add-on's
-// workspace. Binding the export is how the add-on learns it: kcp checks that
-// init's credential may `bind` it, and records the identity of every resource
-// it binds in the binding's status. So apiexport.yaml claims the other
-// add-on's kinds and verbs with no identityHash, and init fills it in. The
-// first run reads which export to bind from the required add-on's Addon, so
-// its credential must also read that.
+// hash, which kcp records on a binding of the export. Binding a required
+// add-on's export takes the right to `bind` it, in a workspace an author of
+// this add-on need not reach (a core add-on's is the platform's), so the hub
+// makes the binding for whatever the Addon's spec.requires names: a published
+// core add-on, or a published add-on of the same organization
+// (pkg/hub/kcp/addonrequirements.go). It is named after the required add-on,
+// labelled extensionsv1alpha1.RequiredAddonLabel with its name, accepts none
+// of its claims, and goes once the add-on is no longer required. init needs
+// no credential beyond its own workspace for any of it.
 //
-// The binding is named after the required add-on, labelled RequiredAddonLabel
-// with its name, owned by owner, and accepts none of its claims. It stays
-// while the add-on is required: a later run of init, with the server's own
-// credential, reads the identity from it again and reaches nothing outside
-// the add-on's workspace. A binding of an add-on no longer required is
-// deleted.
+// A claim on a group neither a required add-on nor the hub serves is refused
+// with what to add: kcp would refuse the export for its missing identity, and
+// an add-on serving it would never be bound here.
 //
-// cl addresses the add-on's workspace, as config does; config also reaches the
-// required add-ons' workspaces, to read the APIExport each Addon names.
-func BindRequirements(ctx context.Context, config *rest.Config, cl dynamic.Interface, export *unstructured.Unstructured, requires []extensionsv1alpha1.AddonRequirement, owner *metav1.OwnerReference) error {
-	if err := pruneRequirementBindings(ctx, cl, requires); err != nil {
+// cl addresses the add-on's workspace.
+func BindRequirements(ctx context.Context, cl dynamic.Interface, export *unstructured.Unstructured, requires []extensionsv1alpha1.AddonRequirement) error {
+	if len(requires) > 0 {
+		if err := DeclareRequirements(ctx, cl, requires); err != nil {
+			return err
+		}
+	}
+	// The hub's kinds an add-on may claim (an AddonRequest, say) are served
+	// by the hub's exports, which the add-on's WorkspaceType binds into its
+	// workspace already: their identity is read off those bindings.
+	identities, err := hubIdentities(ctx, cl)
+	if err != nil {
 		return err
 	}
-	if len(requires) == 0 {
-		return nil
-	}
-	identities := map[schema.GroupResource]string{}
 	required := map[string]string{}
 	for _, requirement := range requires {
-		bound, err := ensureRequirementBinding(ctx, config, cl, requirement.Name, owner)
+		bound, err := requirementIdentities(ctx, cl, requirement.Name)
 		if err != nil {
 			return fmt.Errorf("required add-on %s: %w", requirement.Name, err)
 		}
@@ -99,126 +99,146 @@ func BindRequirements(ctx context.Context, config *rest.Config, cl dynamic.Inter
 		// kinds of one group under different identities.
 		group, _ := claim["group"].(string)
 		resource, _ := claim["resource"].(string)
-		resource, _, _ = strings.Cut(resource, "/")
-		if identity, ok := identities[schema.GroupResource{Group: group, Resource: resource}]; ok {
+		plural, _, _ := strings.Cut(resource, "/")
+		if identity, ok := identities[schema.GroupResource{Group: group, Resource: plural}]; ok {
 			claim["identityHash"] = identity
+			continue
 		}
+		if hash, _ := claim["identityHash"].(string); hash != "" || builtinGroup(group) {
+			continue
+		}
+		if name, ok := required[group]; ok {
+			return fmt.Errorf("APIExport %s claims %s of %s, which the required add-on %s does not serve", export.GetName(), resource, group, name)
+		}
+		return fmt.Errorf("APIExport %s claims %s of %s, which no add-on it requires serves: require the add-on that serves %s (addon.Use, or spec.requires)", export.GetName(), resource, group, group)
 	}
 	return unstructured.SetNestedSlice(export.Object, claims, "spec", "permissionClaims")
 }
 
-// RequiredAddonLabel marks the APIBinding, in an add-on's workspace, of an
-// add-on it requires, with that add-on's name: BindRequirements made it, and
-// deletes it once the add-on is no longer required.
-const RequiredAddonLabel = "extensions.railgrid.ai/required-addon"
+// builtinGroup reports whether group is one of Kubernetes' or kcp's own,
+// whose kinds a claim names without an identity.
+func builtinGroup(group string) bool {
+	return group == "" || strings.HasSuffix(group, ".k8s.io") || group == "apis.kcp.io"
+}
 
-// pruneRequirementBindings deletes the bindings BindRequirements made for
-// add-ons that requires no longer names.
-func pruneRequirementBindings(ctx context.Context, cl dynamic.Interface, requires []extensionsv1alpha1.AddonRequirement) error {
-	required := map[string]bool{}
-	for _, requirement := range requires {
-		required[requirement.Name] = true
-	}
-	bindings, err := cl.Resource(apiBindingGVR).List(ctx, metav1.ListOptions{LabelSelector: RequiredAddonLabel})
+// DeclareRequirements writes requires into spec.requires of the workspace's
+// Addon, which is what has the hub bind them here. Unchanged, it writes
+// nothing.
+func DeclareRequirements(ctx context.Context, cl dynamic.Interface, requires []extensionsv1alpha1.AddonRequirement) error {
+	path, err := workspacePathOf(ctx, cl)
 	if err != nil {
-		return fmt.Errorf("listing the bindings of required add-ons: %w", err)
+		return fmt.Errorf("resolving the workspace's Addon: %w", err)
 	}
-	for i := range bindings.Items {
-		binding := &bindings.Items[i]
-		if required[binding.GetLabels()[RequiredAddonLabel]] {
-			continue
+	name := path[strings.LastIndex(path, ":")+1:]
+	addon, err := cl.Resource(addonGVR).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return fmt.Errorf("workspace %s has no Addon %q to require other add-ons with: the hub binds what an add-on's Addon requires", path, name)
+	}
+	if err != nil {
+		return fmt.Errorf("reading Addon %s: %w", name, err)
+	}
+	var desired []any
+	for _, requirement := range requires {
+		entry, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&requirement)
+		if err != nil {
+			return err
 		}
-		if err := cl.Resource(apiBindingGVR).Delete(ctx, binding.GetName(), metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("deleting APIBinding %s of an add-on no longer required: %w", binding.GetName(), err)
-		}
+		desired = append(desired, entry)
+	}
+	current, _, _ := unstructured.NestedSlice(addon.Object, "spec", "requires")
+	if reflect.DeepEqual(current, desired) {
+		return nil
+	}
+	if err := unstructured.SetNestedSlice(addon.Object, desired, "spec", "requires"); err != nil {
+		return err
+	}
+	if _, err := cl.Resource(addonGVR).Update(ctx, addon, metav1.UpdateOptions{}); err != nil {
+		return fmt.Errorf("writing the requirements of Addon %s: %w", name, err)
 	}
 	return nil
 }
 
-// ensureRequirementBinding binds the export of the add-on name in the
-// workspace cl addresses, unless it is bound there already, and returns the
-// identity of each resource the binding brings.
-func ensureRequirementBinding(ctx context.Context, config *rest.Config, cl dynamic.Interface, name string, owner *metav1.OwnerReference) (map[schema.GroupResource]string, error) {
-	existing, err := cl.Resource(apiBindingGVR).Get(ctx, name, metav1.GetOptions{})
-	switch {
-	case apierrors.IsNotFound(err):
-		err = bindRequirement(ctx, config, cl, name, owner)
-	case err == nil:
-		err = mark(ctx, cl, apiBindingGVR, existing, owner, map[string]string{RequiredAddonLabel: name})
-	}
+// hubExportsPath is the workspace of the hub's own exports.
+const hubExportsPath = "root:railgrid:system:controllers"
+
+// hubIdentities is the identity of every resource the add-on's workspace
+// binds from the hub's own exports.
+func hubIdentities(ctx context.Context, cl dynamic.Interface) (map[schema.GroupResource]string, error) {
+	list, err := cl.Resource(apiBindingGVR).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("listing the workspace's bindings: %w", err)
 	}
 	identities := map[schema.GroupResource]string{}
-	err = wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, time.Minute, true, func(ctx context.Context) (bool, error) {
-		binding, err := cl.Resource(apiBindingGVR).Get(ctx, name, metav1.GetOptions{})
-		if err != nil {
-			return false, err
+	for i := range list.Items {
+		binding := &list.Items[i]
+		if path, _, _ := unstructured.NestedString(binding.Object, "spec", "reference", "export", "path"); path != hubExportsPath {
+			continue
 		}
-		resources, _, _ := unstructured.NestedSlice(binding.Object, "status", "boundResources")
-		for _, raw := range resources {
-			resource, _ := raw.(map[string]any)
-			group, _ := resource["group"].(string)
-			plural, _ := resource["resource"].(string)
-			identity, _, _ := unstructured.NestedString(resource, "schema", "identityHash")
-			if identity != "" {
-				identities[schema.GroupResource{Group: group, Resource: plural}] = identity
-			}
+		for resource, identity := range boundIdentities(binding) {
+			identities[resource] = identity
 		}
-		return len(identities) > 0, nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("waiting for kcp to bind its APIExport in this workspace: %w", err)
 	}
 	return identities, nil
 }
 
-// bindRequirement creates the binding of the required add-on name's export:
-// the one its Addon names, in its workspace.
-func bindRequirement(ctx context.Context, config *rest.Config, cl dynamic.Interface, name string, owner *metav1.OwnerReference) error {
-	own, err := workspacePathOf(ctx, cl)
+// boundIdentities is the identity of each resource binding brings.
+func boundIdentities(binding *unstructured.Unstructured) map[schema.GroupResource]string {
+	identities := map[schema.GroupResource]string{}
+	resources, _, _ := unstructured.NestedSlice(binding.Object, "status", "boundResources")
+	for _, raw := range resources {
+		resource, _ := raw.(map[string]any)
+		group, _ := resource["group"].(string)
+		plural, _ := resource["resource"].(string)
+		if identity, _, _ := unstructured.NestedString(resource, "schema", "identityHash"); identity != "" {
+			identities[schema.GroupResource{Group: group, Resource: plural}] = identity
+		}
+	}
+	return identities
+}
+
+// requirementIdentities waits for the hub's binding of the required add-on
+// name in the workspace cl addresses, and returns the identity of each
+// resource it brings.
+func requirementIdentities(ctx context.Context, cl dynamic.Interface, name string) (map[schema.GroupResource]string, error) {
+	var identities map[schema.GroupResource]string
+	var last string
+	err := wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, RequirementTimeout, true, func(ctx context.Context) (bool, error) {
+		binding, err := cl.Resource(apiBindingGVR).Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			last = "the hub has not bound it here yet"
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if binding.GetLabels()[extensionsv1alpha1.RequiredAddonLabel] != name {
+			return false, fmt.Errorf("the APIBinding %s here is not the binding of a required add-on", name)
+		}
+		identities = boundIdentities(binding)
+		last = bindingProblem(binding)
+		return len(identities) > 0, nil
+	})
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("waiting for the hub to bind its APIExport in this workspace (%s): the hub binds a published core add-on, or a published add-on of this organization, once the Addon requires it: %w", last, err)
 	}
-	path := coreAddonsPath + ":" + name
-	if strings.HasPrefix(name, orgAddonPrefix) {
-		path = own[:strings.LastIndex(own, ":")] + ":" + name
+	return identities, nil
+}
+
+// bindingProblem is what kcp says keeps binding from being bound, or that it
+// has not said yet.
+func bindingProblem(binding *unstructured.Unstructured) string {
+	conditions, _, _ := unstructured.NestedSlice(binding.Object, "status", "conditions")
+	var messages []string
+	for _, raw := range conditions {
+		condition, _ := raw.(map[string]any)
+		if status, _ := condition["status"].(string); status == "False" {
+			if message, _ := condition["message"].(string); message != "" && !slices.Contains(messages, message) {
+				messages = append(messages, message)
+			}
+		}
 	}
-	there := rest.CopyConfig(config)
-	host := there.Host
-	if i := strings.Index(host, "/clusters/"); i >= 0 {
-		host = host[:i]
+	if len(messages) == 0 {
+		return "kcp has not bound it yet"
 	}
-	there.Host = strings.TrimSuffix(host, "/") + "/clusters/" + path
-	addons, err := dynamic.NewForConfig(there)
-	if err != nil {
-		return err
-	}
-	addon, err := addons.Resource(extensionsv1alpha1.SchemeGroupVersion.WithResource("addons")).Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
-		return fmt.Errorf("no Addon %s in %s that this kubeconfig may read", name, path)
-	}
-	if err != nil {
-		return fmt.Errorf("reading its Addon in %s: %w", path, err)
-	}
-	export, _, _ := unstructured.NestedString(addon.Object, "spec", "export", "name")
-	if export == "" {
-		return fmt.Errorf("it names no APIExport yet: run its init first")
-	}
-	binding := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": apiBindingGVR.GroupVersion().String(),
-		"kind":       "APIBinding",
-		"metadata": map[string]any{
-			"name":   name,
-			"labels": map[string]any{RequiredAddonLabel: name},
-		},
-		"spec": map[string]any{
-			"reference": map[string]any{"export": map[string]any{"path": path, "name": export}},
-		},
-	}}
-	withOwner(binding, owner)
-	if _, err := cl.Resource(apiBindingGVR).Create(ctx, binding, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("binding APIExport %s of %s in this workspace: %w", export, path, err)
-	}
-	return nil
+	return strings.Join(messages, "; ")
 }

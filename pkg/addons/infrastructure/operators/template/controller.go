@@ -185,6 +185,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			infrav1alpha1.ReasonInvalidSpec, err.Error())
 		return r.writeStatus(ctx, &tmpl, patchBase)
 	}
+	// What the Template says it provides is shown to people and models as
+	// fact, so a declaration its schema contradicts is refused like any
+	// other invalid spec.
+	if err := tmpl.Spec.ValidateProvides(); err != nil {
+		setCondition(&tmpl, infrav1alpha1.ConditionReady, metav1.ConditionFalse,
+			infrav1alpha1.ReasonInvalidSpec, err.Error())
+		return r.writeStatus(ctx, &tmpl, patchBase)
+	}
 	if err := railgridauth.Validate(&tmpl); err != nil {
 		setCondition(&tmpl, infrav1alpha1.ConditionReady, metav1.ConditionFalse,
 			infrav1alpha1.ReasonInvalidRailgridAuth, err.Error())

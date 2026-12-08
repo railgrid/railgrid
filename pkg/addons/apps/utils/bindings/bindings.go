@@ -60,6 +60,65 @@ func IsDevelopment(environment string, binding appsv1alpha1.ProjectProviderBindi
 		strings.TrimSpace(binding.Provider) == DevelopmentProvider
 }
 
+// SecretFilesField is a Template's secret-file slots: each names a Secret
+// of the workspace the infrastructure add-on mounts into the Instance.
+const SecretFilesField = "secretFiles"
+
+// SetDevelopmentSecretFile names secret in the slot of p's development
+// binding's secret files. It reports whether that changed p, and fails when
+// p has no development binding.
+func SetDevelopmentSecretFile(p *appsv1alpha1.Project, slot, secret string) (bool, error) {
+	for i := range p.Spec.Environments {
+		env := &p.Spec.Environments[i]
+		for j := range env.Bindings {
+			binding := &env.Bindings[j]
+			if !IsDevelopment(env.Name, *binding) || binding.Kind != appsv1alpha1.ProjectBindingKindProviderResource {
+				continue
+			}
+			values, err := Values(*binding)
+			if err != nil {
+				return false, err
+			}
+			files, _ := values[SecretFilesField].(map[string]any)
+			if files == nil {
+				files = map[string]any{}
+			}
+			if current, _ := files[slot].(string); current == secret {
+				return false, nil
+			}
+			files[slot] = secret
+			values[SecretFilesField] = files
+			updated, err := withValues(*binding, values)
+			if err != nil {
+				return false, err
+			}
+			*binding = updated
+			return true, nil
+		}
+	}
+	return false, fmt.Errorf("project %s has no development sandbox", p.Name)
+}
+
+// DevelopmentSecretFile is the Secret named in the slot of p's development
+// binding's secret files; empty when none is.
+func DevelopmentSecretFile(p *appsv1alpha1.Project, slot string) string {
+	for _, env := range p.Spec.Environments {
+		for _, binding := range env.Bindings {
+			if !IsDevelopment(env.Name, binding) {
+				continue
+			}
+			values, err := Values(binding)
+			if err != nil {
+				return ""
+			}
+			files, _ := values[SecretFilesField].(map[string]any)
+			secret, _ := files[slot].(string)
+			return secret
+		}
+	}
+	return ""
+}
+
 const (
 	// AccessField is the Template input that decides who reaches an
 	// Instance's URL. Templates that expose a URL declare it; templates that

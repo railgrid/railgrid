@@ -1,0 +1,744 @@
+apiVersion: infrastructure.railgrid.ai/v1alpha1
+kind: Template
+metadata:
+  name: addon-backend
+  annotations:
+    # The database's volume is made from the StatefulSet's claim template,
+    # which Kubernetes does not let change, and a Postgres major upgrade is a
+    # dump and restore, not an in-place operation: update_instance refuses
+    # both.
+    railgrid.ai/immutable-inputs: "database.size,database.version"
+# The runtime is addon-database's, word for word: the backend endpoints and
+# the controller are the add-on's own code, served by the same server on the
+# same port through kcp, so they need nothing of the platform the database
+# flavour does not have. What differs is the scaffold a project starts from,
+# what the Template declares it provides (the endpoints and the reconciler
+# the scaffold starts with) and how it is described. addontemplates_test.go
+# fails when the two graphs, schemas or development blocks differ, and when
+# the add-on wiring here and addon.yaml's do.
+spec:
+  displayName: "Add-on with a backend"
+  description: "The full add-on: native pages in the console, kinds and verbs with its state as objects in the workspace (KRM), plus a relational database of its own (Postgres on a persistent volume, RAILGRID_ADDON_DATABASE_URL), backend endpoints the pages call for answers across many objects, and a reconciler that derives data into the database in the background. One Go server serves all of it through kcp. Choose it when the add-on does work of its own: syncs, plans, anything that reacts to changes."
+  category: Add-ons
+  version: 0.1.0
+  # Published: the Instance gets a hostname (expose.fqdn), which is where kcp
+  # reaches the add-on. Nothing a browser opens is served there, and the
+  # database is not published at all.
+  exposure: public
+  # The same runtime as addon-database; what differs is what the scaffold
+  # starts the add-on with: backend endpoints and a reconciler that does
+  # database work.
+  provides:
+    persistence:
+      - name: WorkspaceObjects
+      - name: RelationalDatabase
+    compute:
+      - name: AddonServer
+      - name: AddonEndpoints
+      - name: BackgroundReconciler
+    userInterface:
+      - name: ConsolePages
+  backend: kro
+  sampleValues:
+    name: tickets
+    secretFiles:
+      kubeconfig: tickets-server-kubeconfig
+  agent:
+    usage: |
+      Runs ONE add-on server built with the Railgrid add-on SDK
+      (pkg/addons/sdk/addon; the scaffold is railgrid/scaffold-addon at the
+      backend-* tags) and ITS OWN relational database (Postgres). The
+      scaffold starts the add-on with backend endpoints its pages call and a
+      reconciler that derives data from its kinds into the database; both are
+      the server's own code, so everything the add-on serves (pages, kinds,
+      verbs, MCP tools, backend endpoints) goes through kcp on one port,
+      exactly as for the "addon" Template. At the platform level this
+      Template IS "addon-database": the same graph, database and inputs; the
+      scaffold, and so what it declares it provides, differs.
+
+      PERSISTENCE: objects in the workspace (KRM) AND a relational database
+      (Postgres). Like every add-on it keeps its state as objects of its
+      kinds, stored by kcp; the database holds what the reconciler derives
+      from them and the endpoints answer from. Choose "addon" when objects
+      are enough, "addon-database" when the add-on keeps rows of its own
+      reached through verbs, this one when it does work of its own: answers
+      across many objects, background work when objects change.
+
+      THE DATABASE: Postgres in this Instance's graph (a StatefulSet with one
+      PersistentVolumeClaim, a Service, a credentials Secret). The server
+      gets RAILGRID_ADDON_DATABASE_URL, a postgres:// URI with a password the
+      platform generated, from that Secret: it is never in the values, the
+      status or the pod spec. It connects as the role "addon", which owns
+      the database "addon" (its migrations create what they need) and is
+      no superuser, so the SDK's per-workspace row-level security applies
+      to it; the server's superuser is not the add-on's. Only the add-on's
+      own pod can reach the
+      database (a NetworkPolicy); nothing outside the runtime cluster can.
+      The add-on's server starts only once Postgres answers, and the SDK's
+      readiness fails, saying so, while it does not. The data survives
+      restarts, redeploys (a promotion of a new commit) and
+      update_instance; deleting the Instance deletes the database and its
+      volume. There is no platform backup: dump the data through the add-on
+      itself (a verb that exports it) before deleting the Instance.
+
+      PRODUCTION: an Instance in production needs the add-on's kubeconfig.
+      The add-on is asked for with an AddonRequest in THIS workspace; the hub
+      then writes the kubeconfig of the add-on server's identity into this
+      workspace's default namespace and names the Secret in the request's
+      status.kubeconfigSecret, which goes in secretFiles.kubeconfig. An App
+      Studio add-on project does all of this by being promoted, like any
+      project: its promotion asks for the production add-on as the workspace
+      admin who promotes, runs the built image pinned by digest as the
+      "<project>-prod" Instance and gives it that kubeconfig. Do not provision
+      an App Studio project's production Instance by hand.
+
+      INPUTS: name (required); image (the add-on's image, built by the
+      scaffold's workflow as ghcr.io/<owner>/<repo>/addon:sha-<commit>);
+      secretFiles.kubeconfig (required in production, see above); port
+      (default 8080); database.size (small 1Gi, medium 5Gi, large 20Gi;
+      default small) and database.version (16 or 17; default 16), both fixed
+      once the Instance exists; expose.hostnamePrefix. The platform stamps
+      expose.fqdn and railgridAddonServingSecret — do not set them.
+
+      WHAT THE PLATFORM WIRES: RAILGRID_ADDON_DATABASE_URL (above),
+      RAILGRID_ADDON_KUBECONFIG (the kubeconfig above, as a file),
+      RAILGRID_ADDON_URL (https://<host>[:port], the address kcp dials),
+      RAILGRID_ADDON_TLS_CERT_FILE / _KEY_FILE (a certificate for that host
+      from the CA kcp trusts for add-on endpoints) and
+      RAILGRID_ADDON_KCP_CLIENT_CA_FILE (the CA of kcp's client certificate,
+      by which the add-on recognises kcp). The route to the pod is TLS
+      passthrough: the TLS connection is kcp's, end to end.
+
+      DEVELOPMENT MODE (railgridMode: development): as for the "addon"
+      Template — Go and Node against the project workspace, `go run . run`
+      restarted on every synced Go or CRD change, pages rebuilt from portal/
+      without a restart — with a development database of its own, separate
+      from production's and wired the same way. Commands run through exec do
+      NOT see RAILGRID_ADDON_DATABASE_URL (the executor never inherits the
+      server's environment); the add-on's own server does. App Studio gives
+      an add-on project its own development add-on (an AddonRequest
+      "<project>-dev") and sets secretFiles.kubeconfig to its kubeconfig.
+      Commands run through exec may take up to 10 minutes.
+    outputs:
+      - "status.url is the address kcp reaches the add-on at (RAILGRID_ADDON_URL)."
+      - "status.ready — ready replica count of the add-on's Deployment."
+      - "status.databaseReady — ready replica count of the Postgres StatefulSet."
+      - "status.databaseSecretRef — the runtime Secret '<name>-db-credentials' the server's RAILGRID_ADDON_DATABASE_URL comes from (key uri); its values are never surfaced."
+  view:
+    columns:
+      - header: URL
+        value: "${status.url}"
+        type: code
+      - header: Postgres
+        path: spec.database.version
+        type: badge
+    detail:
+      - title: Endpoint
+        fields:
+          - label: URL kcp dials
+            value: "${status.url}"
+            type: code
+      - title: Database
+        fields:
+          - label: Postgres version
+            path: spec.database.version
+            type: badge
+          - label: Storage
+            path: spec.database.size
+            type: badge
+          - label: Credentials secret
+            path: status.databaseSecretRef.name
+            type: code
+      - title: Readiness
+        fields:
+          - label: Server
+            path: status.ready
+          - label: Database
+            path: status.databaseReady
+  instanceCRD:
+    group: infrastructure.railgrid.ai
+    version: v1alpha1
+    resource: backendaddons
+    kind: BackendAddon
+  schema:
+    type: object
+    properties:
+      name:
+        type: string
+        description: "Logical name; the resource-name prefix in the runtime namespace and the default hostname prefix."
+      railgridRedeployRevision:
+        type: string
+        default: initial
+        description: "Computed by the platform — do NOT set. The rollout revision a promotion sets: a new one rolls the server without changing the Instance (or its database)."
+      image:
+        type: string
+        default: ghcr.io/railgrid/scaffold-addon/addon:latest
+        description: "The add-on's image: its binary at /addon, started as `addon run`. The scaffold's workflow publishes ghcr.io/<owner>/<repo>/addon:sha-<commit>; pin one of those. Ignored in development mode."
+      port:
+        type: integer
+        default: 8080
+        minimum: 1024
+        maximum: 65535
+        description: "Port the add-on's server listens on (PORT), serving TLS."
+      # Secret-file slots: each names a Secret in this workspace's default
+      # namespace, labelled railgrid.ai/owner: infrastructure, which the
+      # platform mounts. The hub labels the server kubeconfig it writes so.
+      secretFiles:
+        type: object
+        default: {}
+        properties:
+          kubeconfig:
+            type: string
+            default: ""
+            pattern: "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+            maxLength: 253
+            description: "The Secret holding the add-on server's kubeconfig under the key kubeconfig: the one an AddonRequest in this workspace names in status.kubeconfigSecret once Ready."
+      expose:
+        type: object
+        default: {}
+        properties:
+          hostnamePrefix:
+            type: string
+            pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+            maxLength: 50
+            description: "Left-most DNS label. Defaults to .name. Final host = <prefix>-<tenantHash>.<appBaseDomain>."
+          fqdn:
+            type: string
+            description: "Computed by the platform — do NOT set. The hostname kcp reaches the add-on at, and the name in its serving certificate."
+      railgridAddonServingSecret:
+        type: string
+        default: pending
+        description: "Computed by the platform — do NOT set. The runtime Secret holding the add-on's serving certificate and the CA of kcp's client certificate."
+      # default: {} so an omitted database object is instantiated and its
+      # nested defaults apply: the graph reads both fields unconditionally.
+      database:
+        type: object
+        default: {}
+        properties:
+          size:
+            type: string
+            enum: ["small", "medium", "large"]
+            default: "small"
+            description: "The database's persistent volume: small 1Gi, medium 5Gi, large 20Gi. Fixed once the Instance exists."
+          version:
+            type: string
+            enum: ["16", "17"]
+            default: "16"
+            description: "PostgreSQL major version. Fixed once the Instance exists: a major upgrade is a dump and restore into a new Instance."
+    required:
+      - name
+    # The kubeconfig is only required when the instance runs the add-on's
+    # server: production mode. A project's development sandbox exists before
+    # the add-on is asked for, so it starts without one: it builds and tests,
+    # and serves once the Secret is named.
+    x-kubernetes-validations:
+      - rule: "(has(self.railgridMode) && self.railgridMode == 'development') || (has(self.secretFiles) && has(self.secretFiles.kubeconfig) && self.secretFiles.kubeconfig != '')"
+        message: "secretFiles.kubeconfig must name the Secret holding the add-on server's kubeconfig (required in production mode)"
+
+  development:
+    build:
+      workflowPath: .github/workflows/build.yaml
+    # The scaffold's backend flavour (hack/export-addon-scaffold.sh),
+    # published as railgrid/scaffold-addon at a backend-* tag.
+    scaffold:
+      repository: https://github.com/railgrid/scaffold-addon
+      ref: backend-v0.1.1
+    components:
+      addon:
+        workspacePath: .
+        imageInput: image
+        # Go and Node: the add-on's binary embeds its pages, a Vite + Vue
+        # build (portal/).
+        devImage: "${railgrid.devImage.addon}"
+        workingDir: /workspace
+        # The start command, the reload rules and why they are what they are:
+        # addon.yaml. They are kept identical to it.
+        startCommand: |-
+          export RAILGRID_ADDON_UI_DIR="$PWD/portal/dist"
+          if [ -f portal/package.json ]; then
+            (cd portal && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npx vite build --logLevel warn && { npx vite build --watch --logLevel warn & }) || echo 'The pages did not build (above); the add-on serves without them until they do.'
+          fi
+          if [ -s "$RAILGRID_ADDON_KUBECONFIG" ]; then exec go run . run; fi
+          echo 'No add-on kubeconfig yet: ask for the development add-on (App Studio: request_addon) to serve it. Building and testing work without one.'
+          go build ./...
+          exec sleep infinity
+        port: https
+        reload:
+          strategy: process
+          rules:
+            - paths: ["go.mod", "go.sum"]
+              command: "go mod download"
+            - paths: ["*.go", "crds/*.yaml"]
+              command: "true"
+            - paths: ["portal/package.json", "portal/package-lock.json"]
+              command: "cd portal && npm ci --no-audit --no-fund"
+
+  verbs:
+    runtimeNamespacePath: status.runtimeNamespace
+    tokenSecretPath: status.controlSecretRef
+    endpoints:
+      runtime-status:
+        fromStatus: true
+    components:
+      addon:
+        exec:
+          # A cold `go build` or `go test` of the SDK's dependency graph takes
+          # minutes; the provider's ceiling.
+          maxTimeoutSeconds: 600
+          maxOutputBytes: 262144
+        endpoints:
+          sync:
+            servicePath: status.components.addon.controlServiceRef
+            port: control
+            upstreamPath: /sync
+            methods: ["POST"]
+          restart:
+            servicePath: status.components.addon.controlServiceRef
+            port: control
+            upstreamPath: /restart
+            methods: ["POST"]
+          env:
+            servicePath: status.components.addon.controlServiceRef
+            port: control
+            upstreamPath: /env
+            methods: ["POST"]
+          log:
+            servicePath: status.components.addon.controlServiceRef
+            port: control
+            upstreamPath: /logs
+            methods: ["GET"]
+            stream: true
+          process:
+            servicePath: status.components.addon.controlServiceRef
+            port: control
+            upstreamPath: /status
+            methods: ["GET"]
+
+  # Every resource sets namespace: default; the runtime remaps it to the
+  # workspace's runtime namespace. The database resources carry no
+  # includeWhen: the development overlay replaces only the add-on's workload,
+  # so a development Instance runs the same Postgres, with its own data.
+  backendConfig:
+    resources:
+      # ───────────────────── Postgres ─────────────────────
+      # The credentials Secret. The non-sensitive fields are set here; the
+      # pwgen Job below fills the password and the full URI, once. kro never
+      # sees either.
+      - id: dbCredentials
+        template:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: ${schema.spec.name}-db-credentials
+            namespace: default
+          stringData:
+            host: ${schema.spec.name}-db
+            port: "5432"
+            user: addon
+            dbname: addon
+      - id: dbPwgenAccount
+        template:
+          apiVersion: v1
+          kind: ServiceAccount
+          metadata:
+            name: ${schema.spec.name}-db-pwgen
+            namespace: default
+      # The generator may read and patch the one Secret it fills, no other.
+      - id: dbPwgenRole
+        template:
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: Role
+          metadata:
+            name: ${schema.spec.name}-db-pwgen
+            namespace: default
+          rules:
+            - apiGroups: [""]
+              resources: ["secrets"]
+              resourceNames: ["${dbCredentials.metadata.name}"]
+              verbs: ["get", "patch"]
+      - id: dbPwgenBinding
+        template:
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: RoleBinding
+          metadata:
+            name: ${schema.spec.name}-db-pwgen
+            namespace: default
+          roleRef:
+            apiGroup: rbac.authorization.k8s.io
+            kind: Role
+            name: ${dbPwgenRole.metadata.name}
+          subjects:
+            - kind: ServiceAccount
+              name: ${dbPwgenAccount.metadata.name}
+              namespace: default
+      # Mints, once, the password of the server's superuser (admin-password,
+      # which only the Postgres pod reads) and the password and URI of the
+      # add-on's own role (password, uri): it does nothing when they are
+      # there, so a re-reconcile never rotates them under the data. The URI
+      # says sslmode=disable because the in-cluster Postgres serves no TLS;
+      # the NetworkPolicy below is what keeps the connection private.
+      - id: dbPwgen
+        template:
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: ${schema.spec.name}-db-pwgen
+            namespace: default
+          spec:
+            backoffLimit: 5
+            ttlSecondsAfterFinished: 600
+            template:
+              spec:
+                serviceAccountName: ${dbPwgenAccount.metadata.name}
+                restartPolicy: OnFailure
+                containers:
+                  - name: pwgen
+                    image: bitnami/kubectl
+                    command:
+                      - /bin/sh
+                      - -c
+                      - |
+                        set -eu
+                        SECRET="${dbCredentials.metadata.name}"
+                        if [ -z "$(kubectl get secret "$SECRET" -o jsonpath='{.data.password}' 2>/dev/null)" ]; then
+                          PW="$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 32)"
+                          ADMIN="$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 32)"
+                          kubectl patch secret "$SECRET" --type merge \
+                            -p "{\"stringData\":{\"admin-password\":\"$ADMIN\",\"password\":\"$PW\",\"uri\":\"postgres://addon:$PW@${schema.spec.name}-db:5432/addon?sslmode=disable\"}}"
+                          echo "generated database credentials for $SECRET"
+                        else
+                          echo "database credentials already present for $SECRET"
+                        fi
+      # The add-on's role. The image's own user (POSTGRES_USER) is a
+      # superuser, and Postgres applies no row-level security to a
+      # superuser or a BYPASSRLS role, which the SDK's per-workspace policies
+      # rely on (pkg/addons/sdk/database). So the server's superuser stays
+      # the server's, and the add-on gets a login role of its own that owns
+      # the addon database: the owner may create its tables, indexes and
+      # policies in its public schema (Postgres 15 and later give the public
+      # schema to the database's owner) and enable, force and lift
+      # row-level security on them, which is all its migrations do. The
+      # image runs this once, when it initializes an empty volume, on a
+      # server that listens on its socket only: the readiness probe below
+      # passes on TCP, so nothing reaches the database before the role does.
+      # The volume and the role live and die together; the statements are
+      # idempotent all the same.
+      - id: dbInit
+        template:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: ${schema.spec.name}-db-init
+            namespace: default
+          data:
+            addon-role.sh: |
+              #!/bin/sh
+              set -eu
+              psql -v ON_ERROR_STOP=1 -v pw="$ADDON_PASSWORD" --username "$POSTGRES_USER" --dbname postgres <<'SQL'
+              SELECT format('CREATE ROLE addon LOGIN PASSWORD %L', :'pw')
+                WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'addon') \gexec
+              ALTER ROLE addon LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+              SELECT 'CREATE DATABASE addon OWNER addon'
+                WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'addon') \gexec
+              ALTER DATABASE addon OWNER TO addon;
+              SQL
+      - id: dbStatefulSet
+        template:
+          apiVersion: apps/v1
+          kind: StatefulSet
+          metadata:
+            name: ${schema.spec.name}-db
+            namespace: default
+          spec:
+            serviceName: ${schema.spec.name}-db
+            replicas: 1
+            # The volume is the Instance's: kro deletes the StatefulSet with
+            # the Instance, and this deletes the claim with it. Kept, a
+            # claim kro does not own would outlive the Instance and greet a
+            # recreated one (with a new password) with the old data.
+            persistentVolumeClaimRetentionPolicy:
+              whenDeleted: Delete
+              whenScaled: Retain
+            selector:
+              matchLabels:
+                app: ${schema.spec.name}-db
+            template:
+              metadata:
+                labels:
+                  app: ${schema.spec.name}-db
+                  # The workspace-wide isolation policy admits every pod of
+                  # the namespace; this pod's ingress is the dbNetworkPolicy
+                  # below alone (utils/networkpolicy).
+                  railgrid.ai/ingress-policy: template
+              spec:
+                automountServiceAccountToken: false
+                containers:
+                  - name: postgres
+                    image: postgres:${schema.spec.database.version}
+                    env:
+                      # The server's superuser: administration only. Its
+                      # password is read here and nowhere else.
+                      - name: POSTGRES_USER
+                        value: postgres
+                      - name: POSTGRES_PASSWORD
+                        valueFrom:
+                          secretKeyRef:
+                            name: ${dbCredentials.metadata.name}
+                            key: admin-password
+                      # The add-on's role's password, for dbInit's script.
+                      - name: ADDON_PASSWORD
+                        valueFrom:
+                          secretKeyRef:
+                            name: ${dbCredentials.metadata.name}
+                            key: password
+                      # PGDATA in a subdirectory, so the volume's root (which
+                      # may hold lost+found) does not trip initdb.
+                      - name: PGDATA
+                        value: /var/lib/postgresql/data/pgdata
+                    ports:
+                      - name: postgres
+                        containerPort: 5432
+                    # Ready once the server accepts TCP connections (during
+                    # initialization the image runs a socket-only server,
+                    # which this does not count) and the add-on's role and
+                    # database exist as dbInit made them: an initialization
+                    # that failed half way shows here, not in the add-on.
+                    # The add-on waits for it (below).
+                    readinessProbe:
+                      exec:
+                        command:
+                          - /bin/sh
+                          - -c
+                          - >-
+                            pg_isready -q -h 127.0.0.1 -p 5432 -U postgres &&
+                            psql -qtAX -U postgres -d addon -c "SELECT 1 FROM pg_roles r JOIN pg_database d ON d.datdba = r.oid WHERE d.datname = 'addon' AND r.rolname = 'addon' AND NOT r.rolsuper AND NOT r.rolbypassrls" | grep -qx 1
+                      periodSeconds: 5
+                      failureThreshold: 3
+                    resources:
+                      requests:
+                        cpu: 50m
+                        memory: 128Mi
+                      limits:
+                        memory: 1Gi
+                    volumeMounts:
+                      - name: data
+                        mountPath: /var/lib/postgresql/data
+                      - name: init
+                        mountPath: /docker-entrypoint-initdb.d
+                        readOnly: true
+                volumes:
+                  - name: init
+                    configMap:
+                      name: ${dbInit.metadata.name}
+                      defaultMode: 0555
+            volumeClaimTemplates:
+              - metadata:
+                  name: data
+                spec:
+                  accessModes: ["ReadWriteOnce"]
+                  resources:
+                    requests:
+                      storage: '${schema.spec.database.size == "small" ? "1Gi" : (schema.spec.database.size == "medium" ? "5Gi" : "20Gi")}'
+        # Ready when every replica of the current generation is: the add-on's
+        # workload depends on this resource, so kro creates it only then.
+        readyWhen:
+          - >-
+            ${dbStatefulSet.status.observedGeneration == dbStatefulSet.metadata.generation &&
+            dbStatefulSet.status.readyReplicas == dbStatefulSet.spec.replicas}
+      - id: dbService
+        template:
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: ${schema.spec.name}-db
+            namespace: default
+          spec:
+            type: ClusterIP
+            selector:
+              app: ${schema.spec.name}-db
+            ports:
+              - name: postgres
+                port: 5432
+                targetPort: 5432
+      # Only the add-on's own pods (production's, or the development
+      # sandbox, which keeps the label) reach the database, and only on its
+      # port.
+      - id: dbNetworkPolicy
+        template:
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: ${schema.spec.name}-db
+            namespace: default
+          spec:
+            podSelector:
+              matchLabels:
+                app: ${schema.spec.name}-db
+            policyTypes: [Ingress]
+            ingress:
+              - from:
+                  - podSelector:
+                      matchLabels:
+                        app: ${schema.spec.name}
+                ports:
+                  - protocol: TCP
+                    port: 5432
+
+      # ───────────────────── The add-on ─────────────────────
+      # The graph id follows the dev-overlay convention: component "addon" →
+      # workload id "addonDeployment".
+      - id: addonDeployment
+        template:
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: ${schema.spec.name}
+            namespace: default
+            annotations:
+              # Names the database, and so makes this workload depend on it:
+              # kro creates the add-on (and the development overlay's copy)
+              # once Postgres is ready, never before.
+              railgrid.ai/database: ${dbStatefulSet.metadata.name}
+          spec:
+            # One replica: the add-on's reconcilers are leader-elected, its
+            # server is not, and one is what a self-built add-on needs.
+            replicas: 1
+            selector:
+              matchLabels:
+                app: ${schema.spec.name}
+            template:
+              metadata:
+                # A promotion's fresh revision rolls the pods even when the
+                # image is the same, and is how the Instance reports which
+                # rollout it observed.
+                annotations:
+                  railgrid.ai/redeploy-revision: ${schema.spec.railgridRedeployRevision}
+                labels:
+                  app: ${schema.spec.name}
+              spec:
+                automountServiceAccountToken: false
+                containers:
+                  - name: addon
+                    image: ${schema.spec.image}
+                    env:
+                      - name: PORT
+                        value: ${string(schema.spec.port)}
+                      # The address kcp dials: the Instance's host on the
+                      # Gateway's port. `addon run` publishes it.
+                      - name: RAILGRID_ADDON_URL
+                        value: ${"https://" + schema.spec.expose.fqdn + "${railgrid.appPublicPort}"}
+                      - name: RAILGRID_ADDON_KUBECONFIG
+                        value: /var/run/secrets/railgrid/addon-kubeconfig/kubeconfig
+                      - name: RAILGRID_ADDON_TLS_CERT_FILE
+                        value: /var/run/secrets/railgrid/addon-serving/tls.crt
+                      - name: RAILGRID_ADDON_TLS_KEY_FILE
+                        value: /var/run/secrets/railgrid/addon-serving/tls.key
+                      - name: RAILGRID_ADDON_KCP_CLIENT_CA_FILE
+                        value: /var/run/secrets/railgrid/addon-serving/kcp-client-ca.crt
+                      # The URI of the add-on's own role (no superuser, no
+                      # BYPASSRLS: row-level security applies to it),
+                      # password included: from the Secret, never written
+                      # into the pod spec.
+                      - name: RAILGRID_ADDON_DATABASE_URL
+                        valueFrom:
+                          secretKeyRef:
+                            name: ${dbCredentials.metadata.name}
+                            key: uri
+                    ports:
+                      - name: https
+                        containerPort: ${schema.spec.port}
+                    # Whole-Secret mounts, no subPath: a renewed certificate
+                    # replaces the files in place and the server reloads them.
+                    volumeMounts:
+                      - name: addon-kubeconfig
+                        mountPath: /var/run/secrets/railgrid/addon-kubeconfig
+                        readOnly: true
+                      - name: addon-serving
+                        mountPath: /var/run/secrets/railgrid/addon-serving
+                        readOnly: true
+                    readinessProbe:
+                      httpGet:
+                        scheme: HTTPS
+                        path: /readyz
+                        port: https
+                      periodSeconds: 10
+                    resources:
+                      requests:
+                        cpu: 20m
+                        memory: 64Mi
+                      limits:
+                        memory: 512Mi
+                    securityContext:
+                      runAsNonRoot: true
+                      allowPrivilegeEscalation: false
+                      readOnlyRootFilesystem: true
+                      capabilities:
+                        drop: ["ALL"]
+                volumes:
+                  - name: addon-kubeconfig
+                    secret:
+                      secretName: ${schema.metadata.name}-file-kubeconfig
+                      # Unnamed in a development sandbox that has no add-on
+                      # yet; production validation requires it.
+                      optional: ${schema.spec.secretFiles.kubeconfig == ""}
+                      items:
+                        - key: kubeconfig
+                          path: kubeconfig
+                  - name: addon-serving
+                    secret:
+                      secretName: ${schema.spec.railgridAddonServingSecret}
+                      # Nothing is served without a kubeconfig, so a sandbox
+                      # without one does not wait for a certificate either.
+                      optional: ${schema.spec.secretFiles.kubeconfig == ""}
+      - id: addonService
+        template:
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: ${schema.spec.name}
+            namespace: default
+          spec:
+            type: ClusterIP
+            selector:
+              app: ${schema.spec.name}
+            ports:
+              - name: https
+                port: ${schema.spec.port}
+                targetPort: ${schema.spec.port}
+      # TLS passthrough: the Gateway routes on the SNI name and never
+      # terminates, so the connection the add-on accepts is kcp's own, with
+      # kcp's client certificate on it. A Gateway that terminated TLS would
+      # leave the add-on no way to tell kcp from anyone else.
+      - id: tlsRoute
+        template:
+          apiVersion: gateway.networking.k8s.io/v1
+          kind: TLSRoute
+          metadata:
+            name: ${schema.spec.name}
+            namespace: default
+          spec:
+            parentRefs:
+              - group: gateway.networking.k8s.io
+                kind: Gateway
+                name: ${railgrid.gatewayName}
+                namespace: ${railgrid.gatewayNamespace}
+            hostnames:
+              - ${schema.spec.expose.fqdn}
+            rules:
+              - backendRefs:
+                  - name: ${addonService.metadata.name}
+                    port: ${schema.spec.port}
+        readyWhen:
+          - '${tlsRoute.status.parents.exists(p, p.parentRef.name == "${railgrid.gatewayName}" && p.parentRef.namespace == "${railgrid.gatewayNamespace}" && p.conditions.exists(c, c.type == "Accepted" && c.status == "True") && p.conditions.exists(c, c.type == "ResolvedRefs" && c.status == "True"))}'
+    status:
+      url: ${"https://" + tlsRoute.spec.hostnames[0] + "${railgrid.appPublicPort}"}
+      host: ${tlsRoute.spec.hostnames[0]}
+      ready: ${addonDeployment.status.readyReplicas}
+      runtimeNamespace: ${addonService.metadata.namespace}
+      appServiceRef:
+        name: ${addonService.metadata.name}
+        namespace: ${addonService.metadata.namespace}
+      databaseReady: ${dbStatefulSet.status.readyReplicas}
+      databaseSecretRef:
+        name: ${dbCredentials.metadata.name}
+        namespace: ${dbCredentials.metadata.namespace}

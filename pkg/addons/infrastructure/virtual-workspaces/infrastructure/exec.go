@@ -49,10 +49,11 @@ const (
 )
 
 const (
-	// These are provider ceilings. A TemplateVerbsExec may lower each
-	// value, but can never raise it.
+	// These are provider ceilings. A TemplateVerbsExec may raise the
+	// timeout up to the maximum (a compiled toolchain's cold build takes
+	// minutes) and lower the output, but never go past either.
 	ExecDefaultTimeoutSeconds = 120
-	ExecMaxTimeoutSeconds     = 120
+	ExecMaxTimeoutSeconds     = 600
 	ExecDefaultOutputBytes    = 256 << 10
 	ExecMaxOutputBytes        = 256 << 10
 

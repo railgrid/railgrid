@@ -17,8 +17,8 @@ limitations under the License.
 package authentication
 
 // App access: the platform's sign-in in front of a private app, the
-// infrastructure add-on's access gate (railgrid-access-proxy). The gate
-// speaks v1's protocol, which is kept as it was so its image is unchanged:
+// infrastructure add-on's access gate (railgrid-access-proxy,
+// pkg/addons/infrastructure/access-proxy). The protocol:
 //
 //  1. A browser without a gate session is sent to PathAppAuthorize with the
 //     Instance (cluster, group, resource, name), the gate's callback as
@@ -79,8 +79,8 @@ import (
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/portal"
 )
 
-// The app access routes. The two under /auth/apps are the gate's, fixed by
-// its image: it appends them to the hub URL it is given, PathPrefix.
+// The app access routes. The two under /auth/apps are the gate's: it appends
+// them to the hub origin it is given (WithRootAppPaths serves them there).
 const (
 	PathAppAuthorize = PathPrefix + "/auth/apps/authorize"
 	PathAppExchange  = PathPrefix + "/auth/apps/exchange"

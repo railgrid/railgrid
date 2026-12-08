@@ -37,8 +37,10 @@ import (
 	"context"
 	"time"
 
+	"k8s.io/apiserver/pkg/authentication/user"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/scaffold"
@@ -70,6 +72,11 @@ type Options struct {
 	ModelReader func(ctx context.Context, call verbs.Call) (client.Reader, error)
 	// PlanModel builds the client a plan is asked of; nil is model.New.
 	PlanModel func(resolve.Settings) (PlanModel, error)
+	// DevelopmentAddon asks, as caller, for the development add-on of a
+	// project created from the add-on Template, and answers the request once
+	// the hub has named the add-on (utils/addonrequests EnsureDevelopment).
+	// Nil asks for none: the sandbox then serves nothing.
+	DevelopmentAddon func(ctx context.Context, cluster string, caller user.Info, p *appsv1alpha1.Project) (*extensionsv1alpha1.AddonRequest, error)
 }
 
 // Server answers the verbs.

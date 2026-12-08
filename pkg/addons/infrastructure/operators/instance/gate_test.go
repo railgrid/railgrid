@@ -10,6 +10,7 @@ package instance
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -165,7 +166,7 @@ func TestTraitsFor(t *testing.T) {
 		t.Fatalf("traitsFor(searxng): %v", err)
 	}
 	want := templateTraits{publishable: true, optionalExposure: true, hasFQDN: true, hasOIDC: true, gateRequired: true, hasCredentials: true}
-	if tr != want {
+	if !reflect.DeepEqual(tr, want) {
 		t.Errorf("searxng traits = %+v, want %+v", tr, want)
 	}
 
@@ -188,7 +189,7 @@ func TestTraitsFor(t *testing.T) {
 		t.Fatalf("traitsFor(application): %v", err)
 	}
 	want = templateTraits{publishable: true, hasFQDN: true, hasOIDC: true, hasCredentials: true, hasRailgridCluster: true}
-	if tr != want {
+	if !reflect.DeepEqual(tr, want) {
 		t.Errorf("application traits = %+v, want %+v", tr, want)
 	}
 
@@ -201,7 +202,7 @@ func TestTraitsFor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("traitsFor(worker): %v", err)
 	}
-	if tr != (templateTraits{}) {
+	if !reflect.DeepEqual(tr, templateTraits{}) {
 		t.Errorf("worker traits = %+v, want zero", tr)
 	}
 }

@@ -14,9 +14,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Gives the dev runtime cluster the Gateway an Instance's HTTPRoutes attach
-# to: Envoy Gateway, and one HTTPS Gateway for *.<domain> with a self-signed
-# certificate kept in <state dir>. Run it again to bring it up to date.
+# Gives the dev runtime cluster the Gateway an Instance's routes attach to:
+# Envoy Gateway, and one Gateway on <port> with two listeners. HTTPS
+# terminates TLS for *.<domain> with a self-signed certificate kept in
+# <state dir> (an app's HTTPRoute); TLS passes the connection through
+# untouched to an add-on's TLSRoute, whose server holds its own certificate
+# and must see kcp's client certificate. Both share the port: Envoy picks the
+# listener by the SNI name, a TLSRoute's exact host before the wildcard.
+# Run it again to bring it up to date.
 #
 #   gateway.sh <kubeconfig> <namespace> <gateway> <domain> <port> <state dir>
 
@@ -95,6 +100,18 @@ spec:
       allowedRoutes:
         namespaces:
           from: All
+    # No hostname: it may not repeat the HTTPS listener's on the same port,
+    # and each TLSRoute names its own host.
+    - name: addons
+      port: $port
+      protocol: TLS
+      tls:
+        mode: Passthrough
+      allowedRoutes:
+        namespaces:
+          from: All
+        kinds:
+          - kind: TLSRoute
 YAML
 "${kubectl[@]}" -n "$namespace" wait "gateway/$gateway" --for=condition=Programmed --timeout=5m >/dev/null
 

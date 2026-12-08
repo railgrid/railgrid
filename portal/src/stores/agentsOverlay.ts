@@ -106,9 +106,20 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     if (available.value) open.value = true
   }
 
+  // drafts counts the drafts offered to the overlay (an add-on page's
+  // askAssistant, chatHandoff.ts): each one opens the overlay afresh, so
+  // the chat takes it even when the panel was already open.
+  const drafts = ref(0)
+
+  function openWithDraft(): void {
+    if (!available.value) return
+    drafts.value++
+    open.value = true
+  }
+
   function close(): void {
     open.value = false
   }
 
-  return { open, agent, agents, agentsScope, agentsLoading, agentsError, scope, cluster, available, select, loadAgents, openOverlay, close }
+  return { open, drafts, agent, agents, agentsScope, agentsLoading, agentsError, scope, cluster, available, select, loadAgents, openOverlay, openWithDraft, close }
 })

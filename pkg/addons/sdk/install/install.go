@@ -25,7 +25,8 @@ limitations under the License.
 //
 // Every step is idempotent. What an earlier run wrote that the add-on no
 // longer ships is pruned: an APIResourceSchema the files and the APIExport no
-// longer name, the binding of an add-on no longer required.
+// longer name. The bindings of the add-ons it requires are the hub's, made
+// for the Addon's spec.requires (BindRequirements).
 //
 // The schemas, the APIExport, the endpoint slice, the self-binding and the
 // bindings of required add-ons are owned by the workspace's Addon
@@ -101,9 +102,9 @@ type Options struct {
 	Files fs.FS
 
 	// Requires is the add-ons this one requires: its Addon's spec.requires.
-	// Their exports are bound in the add-on's workspace, and the claims of
-	// the APIExport on their API groups get their identities
-	// (BindRequirements).
+	// The hub binds their exports in the add-on's workspace once the Addon
+	// says so, and the claims of the APIExport on their API groups get their
+	// identities (BindRequirements).
 	Requires []extensionsv1alpha1.AddonRequirement
 
 	// BeforeExport runs after the schemas and the private CRDs are in place and
@@ -114,7 +115,8 @@ type Options struct {
 }
 
 // Bootstrap runs the full provider workspace bootstrap idempotently:
-// private CRDs → schemas → the exports of the required add-ons, bound →
+// private CRDs → schemas → the exports of the required add-ons, bound by the
+// hub →
 // BeforeExport → APIExport → schemas no longer used, pruned →
 // APIExportEndpointSlice → the add-on's workspace binding its own export.
 // Safe to re-run.
@@ -166,7 +168,7 @@ func Bootstrap(ctx context.Context, opts Options) error {
 	if err := ApplySchemas(ctx, cl, opts.Files, owner); err != nil {
 		return fmt.Errorf("install: apply schemas: %w", err)
 	}
-	if err := BindRequirements(ctx, opts.Config, cl, export, opts.Requires, owner); err != nil {
+	if err := BindRequirements(ctx, cl, export, opts.Requires); err != nil {
 		return fmt.Errorf("install: %w", err)
 	}
 	if err := ValidateClaimScopes(export); err != nil {

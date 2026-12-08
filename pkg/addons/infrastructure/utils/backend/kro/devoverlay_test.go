@@ -538,6 +538,32 @@ func TestDevOverlayOrdinaryControlTokenJobKeepsShortTTL(t *testing.T) {
 	}
 }
 
+// A Job's pod template is immutable: the control-token Job runs the agent
+// image, so a new agent image must be a new Job, not an update kro's apply
+// would have refused. Its name carries the image's hash.
+func TestDevOverlayControlTokenJobFollowsTheAgentImage(t *testing.T) {
+	jobName := func(agentImage string) string {
+		tokens := devTestTokens()
+		tokens[devAgentImageToken] = agentImage
+		rgd, err := buildRGD(devTestTemplate(t), tokens)
+		if err != nil {
+			t.Fatalf("build RGD: %v", err)
+		}
+		name, _, _ := unstructured.NestedString(rgdResources(t, rgd)["railgridDevTokenJob"], "template", "metadata", "name")
+		return name
+	}
+	first, second := jobName("example.com/agent:one"), jobName("example.com/agent:two")
+	if first == second {
+		t.Fatalf("both agent images name the Job %q", first)
+	}
+	if want := "${schema.spec.name}" + DevTokenJobSuffix("example.com/agent:one"); first != want {
+		t.Fatalf("Job name = %q, want %q", first, want)
+	}
+	if again := jobName("example.com/agent:one"); again != first {
+		t.Fatalf("the same image names the Job %q, then %q", first, again)
+	}
+}
+
 func TestDevOverlayControlTokenBootstrapIsScopedAndHardened(t *testing.T) {
 	tmpl := devTestTemplate(t)
 	tmpl.Name = infrav1alpha1.UniversalCodingSandboxTemplateName

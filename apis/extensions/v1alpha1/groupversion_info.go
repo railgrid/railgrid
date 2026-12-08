@@ -52,6 +52,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&AddonList{},
 		&AddonBinding{},
 		&AddonBindingList{},
+		&AddonRequest{},
+		&AddonRequestList{},
 	)
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
 	return nil

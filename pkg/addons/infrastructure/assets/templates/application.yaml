@@ -9,12 +9,21 @@ metadata:
     railgrid.ai/immutable-inputs: "database.size,database.version"
 spec:
   displayName: "3-tier application (web, backend, database)"
-  description: "A 3-tier app — frontend + backend + Postgres — served through the platform access gate. spec.access chooses public or invite-only (kcp RBAC) reachability; the backend and database are never separately exposed."
+  description: "A 3-tier app — frontend + backend + a relational database of its own (Postgres) — served through the platform access gate. spec.access chooses public or invite-only (kcp RBAC) reachability; the backend and database are never separately exposed."
   category: Workloads
   version: 0.1.0
   # Every instance is exposed through its embedded access gate on one public
   # URL; spec.access (public|private) chooses who can reach it.
   exposure: public
+  # A web tier and a backend tier, with a relational database of its own.
+  provides:
+    persistence:
+      - name: RelationalDatabase
+    compute:
+      - name: WebServer
+      - name: BackendTier
+    userInterface:
+      - name: Website
   backend: kro
   # Versioned integration contract consumed by App Studio. This declares the
   # template's auth wiring; it does not certify the app's own authorization.
@@ -39,7 +48,8 @@ spec:
   agent:
     usage: |
       Deploys a 3-tier web app on ONE public URL: UI at `/`, API at `/api/*`, and a
-      managed PostgreSQL database. Choose this to ship a containerized web app with
+      relational database of its own (PostgreSQL, in this Instance's graph;
+      deleting the Instance deletes the data). Choose this to ship a containerized web app with
       a relational DB behind a single endpoint when you can supply both images.
       For a frontend-only or single-container app with no API tier and no database
       (a static site, an SPA, a self-contained server), prefer the simple-webapp

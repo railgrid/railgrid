@@ -57,6 +57,10 @@ const (
 	ReasonSecretIncomplete = "SecretIncomplete"
 	// ReasonProbeFailed: the provider did not answer the model listing.
 	ReasonProbeFailed = "ProbeFailed"
+	// ReasonAllowanceSpent: the provider refused the model listing with 402
+	// Payment Required; the credential is valid but its allowance or credit
+	// is used up.
+	ReasonAllowanceSpent = "AllowanceSpent"
 	// ReasonProviderNotFound: a Model names a ModelProvider that is not there.
 	ReasonProviderNotFound = "ProviderNotFound"
 	// ReasonProviderNotReady: a Model's ModelProvider is not Ready.

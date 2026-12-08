@@ -18,6 +18,7 @@ package kcp
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
@@ -135,7 +136,7 @@ func TestHubBindingKcpMadeIsNotRewritten(t *testing.T) {
 	if *updates != 0 {
 		t.Errorf("the hub's binding was rewritten %d times", *updates)
 	}
-	if c := storedClaims(t, client); len(c) != 2 || c[1].DefaultSelector == nil && c[0].DefaultSelector == nil {
+	if c := storedClaims(t, client); len(c) != len(claims) || !slices.ContainsFunc(c, func(c apisv1alpha2.AcceptablePermissionClaim) bool { return c.DefaultSelector != nil }) {
 		t.Errorf("claims = %+v, want the export's defaultSelector kept", c)
 	}
 	if err := ensureHubBinding(context.Background(), client, claims); err != nil {
@@ -155,7 +156,7 @@ func TestHubBindingKcpMadeIsNotRewritten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b := decodeBinding(t, made); len(b.Spec.PermissionClaims) != 2 || b.Spec.Reference.Export.Name != HubExportName {
+	if b := decodeBinding(t, made); len(b.Spec.PermissionClaims) != len(claims) || b.Spec.Reference.Export.Name != HubExportName {
 		t.Errorf("made %+v", b.Spec)
 	}
 }

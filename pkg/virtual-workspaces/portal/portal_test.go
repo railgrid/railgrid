@@ -66,6 +66,16 @@ func TestNewWithoutBuildOrDevURLFails(t *testing.T) {
 	if _, err := New(Options{}); err == nil {
 		t.Fatal("expected an error when no console is available")
 	}
+	// The add-ons' micro-frontends do not depend on the console's build.
+	handler, err := New(Options{AddonUI: func(context.Context, string) (*AddonUIFiles, error) { return nil, nil }})
+	if err != nil {
+		t.Fatalf("with add-ons to serve: %v", err)
+	}
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://kcp"+PathPrefix+"/", nil))
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("the console without a build: %d, want 503", recorder.Code)
+	}
 }
 
 // An add-on's micro-frontend is read from kcp, as the hub, and served from

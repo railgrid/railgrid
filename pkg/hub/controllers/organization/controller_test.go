@@ -19,6 +19,7 @@ package organization
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"sync"
 	"testing"
@@ -62,10 +63,19 @@ type fakeKCP struct {
 	notReady bool
 	// keepDeleting leaves a deleted workspace in kcp, still going.
 	keepDeleting bool
+	// serverTokens are the add-on server tokens issued, by org/addon;
+	// serverConfigs the kubeconfigs stored in an add-on workspace, by
+	// org/addon; serverCopies their copies, by org/ws/addon.
+	serverTokens, serverConfigs, serverCopies map[string]string
+	// copyTaken makes a copy find a Secret of its name that is not the hub's.
+	copyTaken bool
+	// owners are the identities of the admin-only binding, by org/ws.
+	owners map[string][]string
 }
 
 func newFakeKCP(t *testing.T) *fakeKCP {
-	return &fakeKCP{t: t, orgs: map[string]bool{}, workspaces: map[string]bool{}, deleting: map[string]bool{}, addons: map[string]string{}, bindings: map[string][]string{}, hubBound: map[string]bool{}}
+	return &fakeKCP{t: t, orgs: map[string]bool{}, workspaces: map[string]bool{}, deleting: map[string]bool{}, addons: map[string]string{}, bindings: map[string][]string{}, hubBound: map[string]bool{},
+		serverTokens: map[string]string{}, serverConfigs: map[string]string{}, serverCopies: map[string]string{}}
 }
 
 func (f *fakeKCP) requireFinalizer(obj client.Object, name, finalizer string) {
@@ -163,6 +173,48 @@ func (f *fakeKCP) EnsureAddon(_ context.Context, org, name, displayName string) 
 	return nil
 }
 
+func (f *fakeKCP) EnsureAddonServerToken(_ context.Context, org, addon string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.workspaces[org+"/"+addon] {
+		f.t.Errorf("the server identity of %s/%s was asked for before its workspace existed", org, addon)
+	}
+	if f.serverTokens[org+"/"+addon] == "" {
+		f.serverTokens[org+"/"+addon] = "token-" + addon
+	}
+	return f.serverTokens[org+"/"+addon], nil
+}
+
+func (f *fakeKCP) WriteAddonServerKubeconfig(_ context.Context, org, addon string, kubeconfig []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.serverConfigs[org+"/"+addon] = string(kubeconfig)
+	return nil
+}
+
+func (f *fakeKCP) CopyAddonServerKubeconfig(_ context.Context, org, ws, addon string, kubeconfig []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.copyTaken {
+		return &kcp.KubeconfigSecretRefused{}
+	}
+	f.serverCopies[org+"/"+ws+"/"+addon] = string(kubeconfig)
+	return nil
+}
+
+func (f *fakeKCP) RemoveAddonServerKubeconfig(_ context.Context, org, ws, addon string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.serverCopies, org+"/"+ws+"/"+addon)
+	return nil
+}
+
+func (f *fakeKCP) copies() map[string]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.serverCopies)
+}
+
 func (f *fakeKCP) SyncChildWorkspaceAdmins(_ context.Context, org, ws string, ids []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -174,6 +226,22 @@ func (f *fakeKCP) SyncChildWorkspaceAdmins(_ context.Context, org, ws string, id
 	}
 	f.bindings[org+"/"+ws] = append([]string(nil), ids...)
 	return nil
+}
+
+func (f *fakeKCP) SyncChildWorkspaceOwners(_ context.Context, org, ws string, ids []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.owners == nil {
+		f.owners = map[string][]string{}
+	}
+	f.owners[org+"/"+ws] = append([]string(nil), ids...)
+	return nil
+}
+
+func (f *fakeKCP) ownersOf(org, ws string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.owners[org+"/"+ws]...)
 }
 
 func (f *fakeKCP) RevokeChildWorkspaceAdmin(_ context.Context, org, ws, id string) error {
@@ -597,6 +665,11 @@ func TestWorkspaceProvisionsAndProjectsAccess(t *testing.T) {
 	}
 	if got := h.kcp.bound("o1", "w1"); fmt.Sprint(got) != fmt.Sprint([]string{"railgrid:alice", "railgrid:bob", "railgrid:dave"}) {
 		t.Errorf("bound: %v", got)
+	}
+	// Only the admins hold the admin-only role: the creator and the
+	// organization's admin, not the workspace's member.
+	if got := h.kcp.ownersOf("o1", "w1"); fmt.Sprint(got) != fmt.Sprint([]string{"railgrid:alice", "railgrid:bob"}) {
+		t.Errorf("owners: %v", got)
 	}
 
 	// The creator removed after that stays removed.

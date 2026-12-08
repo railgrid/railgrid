@@ -493,6 +493,82 @@ type ProjectStatus struct {
 	// then waits for the next revision.
 	// +optional
 	Thumbnail *ProjectThumbnailStatus `json:"thumbnail,omitempty"`
+
+	// ProductionAddon is the production add-on of a project of an add-on
+	// Template: the AddonRequest its first promotion asked for, as the
+	// person who promoted, and how far the promotion got wiring it to the
+	// production Instance. Later promotions reuse it. The project does not
+	// own it: deleting the project leaves the add-on, which other workspaces
+	// may have bound.
+	// +optional
+	ProductionAddon *ProjectProductionAddonStatus `json:"productionAddon,omitempty"`
+}
+
+// The conditions of a project's production add-on
+// (ProjectProductionAddonStatus), in the order a promotion passes them.
+const (
+	// ProductionAddonRequested says whether the AddonRequest is there and
+	// the hub took it up.
+	ProductionAddonRequested = "Requested"
+	// ProductionAddonKubeconfigReady says whether the hub has written the
+	// add-on server's kubeconfig into this workspace.
+	ProductionAddonKubeconfigReady = "KubeconfigReady"
+	// ProductionAddonInstanceConfigured says whether the production Instance
+	// was given that kubeconfig: until then the reconciler leaves it alone,
+	// because an add-on Template refuses production without one.
+	ProductionAddonInstanceConfigured = "InstanceConfigured"
+)
+
+// ProjectProductionAddonStatus is the project's production add-on, as the
+// reconciler last read its AddonRequest.
+type ProjectProductionAddonStatus struct {
+	// Request is the AddonRequest in this workspace.
+	// +kubebuilder:validation:MaxLength=63
+	Request string `json:"request"`
+
+	// RequestUID is the incarnation of the AddonRequest the promotion made or
+	// adopted.
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	RequestUID string `json:"requestUID,omitempty"`
+
+	// DisplayName is the add-on's name in the organization's catalog.
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	DisplayName string `json:"displayName,omitempty"`
+
+	// Author is the username of the person whose promotion asked for it: an
+	// author of the add-on, for whom its pages always load.
+	// +optional
+	// +kubebuilder:validation:MaxLength=256
+	Author string `json:"author,omitempty"`
+
+	// Addon is the add-on's name, which the hub chose.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Addon string `json:"addon,omitempty"`
+
+	// Phase is the AddonRequest's: Provisioning, Ready or Failed.
+	// +optional
+	// +kubebuilder:validation:MaxLength=32
+	Phase string `json:"phase,omitempty"`
+
+	// Message is the AddonRequest's.
+	// +optional
+	// +kubebuilder:validation:MaxLength=1024
+	Message string `json:"message,omitempty"`
+
+	// KubeconfigSecret is the Secret, in this workspace, holding the add-on
+	// server's kubeconfig, once the hub has written it.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	KubeconfigSecret string `json:"kubeconfigSecret,omitempty"`
+
+	// Conditions are Requested, KubeconfigReady and InstanceConfigured.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
 // ProjectThumbnailStatus is a thumbnail capture that failed.
