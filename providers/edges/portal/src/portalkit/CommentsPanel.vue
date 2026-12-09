@@ -4,7 +4,7 @@
   `make sync-portalkit`.
 -->
 <script setup lang="ts">
-import { Plus } from 'lucide-vue-next'
+import { ChevronRight, Plus } from 'lucide-vue-next'
 import { ensureRailgridUIStyles } from '../portalkit/styles'
 import SegmentedControl from './SegmentedControl.vue'
 
@@ -17,6 +17,7 @@ withDefaults(defineProps<{
   showSearch?: boolean
   openCount?: number
   resolvedCount?: number
+  resolvedExpanded?: boolean
   emptyMessage?: string
   canCreate?: boolean
   createLabel?: string
@@ -28,6 +29,7 @@ withDefaults(defineProps<{
   showSearch: false,
   openCount: 0,
   resolvedCount: 0,
+  resolvedExpanded: false,
   emptyMessage: 'Select content or choose New comment to start a discussion.',
   canCreate: true,
   createLabel: 'New comment',
@@ -37,6 +39,7 @@ withDefaults(defineProps<{
 const emit = defineEmits<{
   'update:filter': [value: CommentsFilter]
   'update:search': [value: string]
+  'update:resolvedExpanded': [value: boolean]
   create: []
 }>()
 
@@ -86,7 +89,7 @@ const filterOptions = [
     <div v-if="hasThreads" class="k-comments-panel__list">
       <slot />
     </div>
-    <div v-else-if="!$slots.composer" class="k-comments-panel__empty">
+    <div v-else-if="!resolvedCount && !$slots.composer" class="k-comments-panel__empty">
       <span>{{ emptyMessage }}</span>
       <button
         v-if="canCreate"
@@ -98,9 +101,32 @@ const filterOptions = [
         <span>{{ createLabel }}</span>
       </button>
     </div>
-    <p v-else class="k-comments-panel__empty">
+    <p v-else-if="!resolvedCount" class="k-comments-panel__empty">
       <span>{{ emptyMessage }}</span>
     </p>
+
+    <div v-if="resolvedCount > 0 && $slots.resolved" class="k-comments-panel__resolved-section">
+      <button
+        type="button"
+        class="k-comments-panel__resolved-toggle"
+        :aria-expanded="resolvedExpanded ? 'true' : 'false'"
+        @click="emit('update:resolvedExpanded', !resolvedExpanded)"
+      >
+        <span class="k-comments-panel__resolved-label">
+          <span>Resolved</span>
+          <span class="k-comments-panel__resolved-count">{{ resolvedCount }}</span>
+        </span>
+        <ChevronRight
+          :size="15"
+          class="k-comments-panel__resolved-chevron"
+          :class="{ 'is-expanded': resolvedExpanded }"
+          aria-hidden="true"
+        />
+      </button>
+      <div v-if="resolvedExpanded" class="k-comments-panel__resolved-list">
+        <slot name="resolved" />
+      </div>
+    </div>
 
     <slot name="after-list" />
   </div>
