@@ -112,17 +112,7 @@ async function remove(model: Model) {
     <header class="k-resource-page__header">
       <div class="k-resource-page__heading">
         <h2 class="k-resource-page__title">Models</h2>
-        <p class="k-resource-page__subtitle">Connect and manage the models agents and apps in this workspace use.</p>
-      </div>
-    </header>
-
-    <InlineNotification v-if="actionError" tone="error" :message="actionError" dismissible @dismiss="actionError = null" />
-    <InlineNotification v-if="models.error.value" :tone="models.loaded.value ? 'warning' : 'error'" :message="models.loaded.value ? `Showing the last successful results. ${models.error.value}` : models.error.value" action-label="Retry" action-busy-label="Retrying…" :action-busy="models.loading.value" @action="models.reload" />
-
-    <header class="k-resource-page__header" aria-labelledby="available-models-title">
-      <div class="k-resource-page__heading">
-        <h3 id="available-models-title" class="k-resource-page__title">Available models</h3>
-        <p class="k-resource-page__subtitle">Assign models to agents. Each model shows the provider connection it is served from. The default is used where nothing names a model.</p>
+        <p class="k-resource-page__subtitle">Assign models to agents and apps. Each model shows the provider connection it is served from; the default is used where nothing names a model.</p>
       </div>
       <div v-if="!showFirstRun" class="k-resource-page__header-side">
         <div class="k-resource-page__actions">
@@ -130,6 +120,9 @@ async function remove(model: Model) {
         </div>
       </div>
     </header>
+
+    <InlineNotification v-if="actionError" tone="error" :message="actionError" dismissible @dismiss="actionError = null" />
+    <InlineNotification v-if="models.error.value" :tone="models.loaded.value ? 'warning' : 'error'" :message="models.loaded.value ? `Showing the last successful results. ${models.error.value}` : models.error.value" action-label="Retry" action-busy-label="Retrying…" :action-busy="models.loading.value" @action="models.reload" />
 
     <FirstRunGuide v-if="showFirstRun" title="Connect a provider to add models" description="Bring an API key to connect a provider once, then reuse it across models for your agents." :steps="[]">
       <template #icon><Cpu :stroke-width="1.75" aria-hidden="true" /></template>

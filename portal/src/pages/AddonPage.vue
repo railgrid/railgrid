@@ -43,6 +43,7 @@ import { chatHandoffKey, takeChatHandoff } from '@/addons/chatHandoff'
 import { POLL_INTERVAL_MS, addonUIStatus, approveAddonUIRequest, buildChange, type AddonUIStatus } from '@/addons/organizationAddonUI'
 import { authFetch } from '@/auth/session'
 import { loadAuth } from '@/auth/token'
+import AddonLogo from '@/components/AddonLogo.vue'
 import AppLayout from '@/components/AppLayout.vue'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
 import { addonBindingsURL } from '@/lib/extensionsApi'
@@ -104,6 +105,8 @@ const buildNotice = ref('')
 const attached = ref(false)
 const fullBleed = ref(false)
 const isFullBleed = computed(() => attached.value && fullBleed.value)
+const gateBlocked = computed(() => !!gate.value && gate.value.access !== 'Allowed')
+const showAddonHeader = computed(() => catalogReady.value && !!addon.value && !isFullBleed.value && !gateBlocked.value)
 let element: AddonElement | null = null
 // epoch ends a context: its fetch refuses once the page has moved on.
 let epoch = 0
@@ -383,6 +386,10 @@ onBeforeUnmount(() => {
         <router-link :to="scopePath('/addons')" class="k-btn k-btn--ghost mt-4 text-[12px]">Go to add-ons</router-link>
       </div>
       <template v-else>
+        <header v-if="showAddonHeader" class="mb-4 flex items-center gap-2.5">
+          <AddonLogo :logo="addon.logo" active />
+          <h1 class="min-w-0 truncate text-base font-semibold text-text-primary">{{ addon.displayName }}</h1>
+        </header>
         <InlineNotification
           v-if="failure"
           tone="error"
