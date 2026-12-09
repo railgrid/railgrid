@@ -22,7 +22,7 @@ const { useAgentOverlayStore, overlayPreferenceKey } = await vite.ssrLoadModule(
 const { useAuthStore } = await vite.ssrLoadModule('/src/stores/auth.ts')
 const { useTenantStore } = await vite.ssrLoadModule('/src/stores/tenant.ts')
 const { usePageResourceStore } = await vite.ssrLoadModule('/src/stores/pageResource.ts')
-const { normalizeProviderAgentContext } = await vite.ssrLoadModule('/src/portalkit/agent-context.ts')
+const { normalizeProviderAgentContext, sanitizeAgentComposerSelection } = await vite.ssrLoadModule('/src/portalkit/agent-context.ts')
 test.after(() => vite.close())
 
 test('selection and context preference are isolated by user, organization and workspace', () => {
@@ -280,4 +280,49 @@ test('account choices migrate, fail closed on read errors, and survive stale tab
     globalThis.fetch = nativeFetch
     values.clear()
   }
+})
+
+test('submitComposerRequest validates selection payloads and queues/delivers composer prefill', () => {
+  values.clear()
+  setActivePinia(createPinia())
+  const auth = useAuthStore(), tenant = useTenantStore(), overlay = useAgentOverlayStore()
+  auth.user = { userId: 'alice' }
+  tenant.orgUUID = 'org-a'; tenant.workspaceUUID = 'workspace-a'
+
+  const valid = sanitizeAgentComposerSelection({
+    resource: { apiVersion: 'sheets.railgrid.ai/v1alpha1', kind: 'Workbook', name: 'expense-tracker' },
+    range: 'Expenses!D6:D10',
+    text: '1450.00',
+  })
+  assert.equal(valid?.resource.name, 'expense-tracker')
+  assert.equal(sanitizeAgentComposerSelection({ resource: { apiVersion: 'bad', kind: 'x', name: 'Y' } }), null)
+
+  assert.deepEqual(overlay.submitComposerRequest('sheets', 'scope-1', { resource: { apiVersion: 'sheets.railgrid.ai/v1alpha1', kind: 'Workbook', name: 'expense-tracker' } }), {
+    accepted: false,
+    reason: 'Select a workspace assistant in Models first.',
+  })
+
+  overlay.select('scout')
+  overlay.setMinimized(true)
+  const queued = overlay.submitComposerRequest('sheets', 'scope-1', valid, { prompt: 'Summarize D6:D10' })
+  assert.deepEqual(queued, { accepted: true })
+  assert.equal(overlay.open, true)
+  assert.equal(overlay.minimized, false)
+  assert.equal(overlay.pendingComposerRequest?.prompt, 'Summarize D6:D10')
+  assert.equal(overlay.activeComposerSelection?.selection.range, 'Expenses!D6:D10')
+
+  overlay.consumeComposerRequest(overlay.pendingComposerRequest.id)
+  assert.equal(overlay.pendingComposerRequest, null)
+
+  const handled = []
+  overlay.composerPrefillHandler = req => {
+    handled.push(req)
+    return { accepted: true }
+  }
+  const direct = overlay.submitComposerRequest('documents', 'scope-2', valid, { prompt: 'Check wording' })
+  assert.deepEqual(direct, { accepted: true })
+  assert.equal(handled.length, 1)
+  assert.equal(handled[0].provider, 'documents')
+  overlay.clearComposerSelection('scope-2')
+  assert.equal(overlay.activeComposerSelection, null)
 })

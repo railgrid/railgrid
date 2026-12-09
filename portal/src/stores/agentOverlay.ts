@@ -3,6 +3,12 @@ import { defineStore } from 'pinia'
 import { authFetch } from '@/auth/session'
 import { authSessionRevision } from '@/auth/token'
 import { toast } from '@/portalkit/toast'
+import {
+  sanitizeAgentComposerSelection,
+  type AgentComposerOptions,
+  type AgentComposerResult,
+  type AgentComposerSelection,
+} from '@/portalkit/agent-context'
 import { useAuthStore } from './auth'
 import { useTenantStore } from './tenant'
 
@@ -43,6 +49,22 @@ export const useAgentOverlayStore = defineStore('agent-overlay', () => {
   const sidePanelClosing = ref(false)
   const settingsOpen = ref(false)
   const followContext = ref(true)
+  let composerRequestSerial = 0
+  const activeComposerSelection = shallowRef<{ scope: string; selection: AgentComposerSelection } | null>(null)
+  const pendingComposerRequest = shallowRef<{
+    id: number
+    provider: string
+    scope: string
+    selection: AgentComposerSelection
+    prompt?: string
+  } | null>(null)
+  const composerPrefillHandler = shallowRef<((request: {
+    id: number
+    provider: string
+    scope: string
+    selection: AgentComposerSelection
+    prompt?: string
+  }) => AgentComposerResult) | null>(null)
   // Runtime only: the mounted assistant reports an active conversation. A
   // full page load would drop it, so automatic reloads defer to the user.
   const conversationOpen = ref(false)
@@ -268,5 +290,37 @@ export const useAgentOverlayStore = defineStore('agent-overlay', () => {
     save({ method: 'PATCH', settings: { followContext: value } })
   }
   function setConversationOpen(value: boolean): void { conversationOpen.value = value }
-  return { defaultAgentLoading, preferencesLoading, preferencesSaving, personalAgent, configure, setDefaultAgent, dashboardSubmit, dashboardExpanded, dashboardPreparing, sidePanelClosing, setSidePanelClosing, sidePanelWidth, sidePanelFullscreen, setSidePanel, selectedAgent, open, minimized, chatLauncherVisible, setChatLauncherVisible, setMinimized, closeForNavigation, setSettingsOpen, settingsOpen, followContext, preferenceKey, select, setFollowContext, conversationOpen, setConversationOpen }
+  function submitComposerRequest(
+    provider: string,
+    scope: string,
+    rawSelection: unknown,
+    options?: AgentComposerOptions,
+  ): AgentComposerResult {
+    const selection = sanitizeAgentComposerSelection(rawSelection)
+    if (!selection) {
+      return { accepted: false, reason: 'Selection payload is invalid or exceeds size limits.' }
+    }
+    if (!selectedAgent.value) {
+      return { accepted: false, reason: 'Select a workspace assistant in Models first.' }
+    }
+    const rawPrompt = typeof options?.prompt === 'string' ? options.prompt.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, ' ').trim().slice(0, 4000) : undefined
+    const prompt = rawPrompt || undefined
+    const id = ++composerRequestSerial
+    const request = Object.freeze({ id, provider, scope, selection, ...(prompt ? { prompt } : {}) })
+    activeComposerSelection.value = Object.freeze({ scope, selection })
+    minimized.value = false
+    open.value = true
+    if (composerPrefillHandler.value) {
+      return composerPrefillHandler.value(request)
+    }
+    pendingComposerRequest.value = request
+    return { accepted: true }
+  }
+  function consumeComposerRequest(id: number): void {
+    if (pendingComposerRequest.value?.id === id) pendingComposerRequest.value = null
+  }
+  function clearComposerSelection(scope?: string): void {
+    if (!scope || activeComposerSelection.value?.scope === scope) activeComposerSelection.value = null
+  }
+  return { defaultAgentLoading, preferencesLoading, preferencesSaving, personalAgent, configure, setDefaultAgent, dashboardSubmit, dashboardExpanded, dashboardPreparing, sidePanelClosing, setSidePanelClosing, sidePanelWidth, sidePanelFullscreen, setSidePanel, selectedAgent, open, minimized, chatLauncherVisible, setChatLauncherVisible, setMinimized, closeForNavigation, setSettingsOpen, settingsOpen, followContext, preferenceKey, select, setFollowContext, conversationOpen, setConversationOpen, activeComposerSelection, pendingComposerRequest, composerPrefillHandler, submitComposerRequest, consumeComposerRequest, clearComposerSelection }
 })

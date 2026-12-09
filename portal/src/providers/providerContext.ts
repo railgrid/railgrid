@@ -1,5 +1,5 @@
 import type { PublishPageResource } from '@/portalkit/page-context'
-import type { PublishAgentContext } from '@/portalkit/agent-context'
+import type { PublishAgentContext, RequestAgentComposer } from '@/portalkit/agent-context'
 import { createProviderFetch, type ProviderFetch, type ProviderFetchScope } from './providerFetch'
 
 // The railgridContext shape the host pushes onto a provider's custom element.
@@ -84,6 +84,7 @@ export interface ProviderContextFields {
   agentThreadReturn?: AgentThreadReturn
   publishPageResource?: PublishPageResource
   publishAgentContext?: PublishAgentContext
+  requestAgentComposer?: RequestAgentComposer
   agentOverlay?: AgentOverlayControl
   track?: (name: string, props?: Record<string, string>) => void
   subPath?: string

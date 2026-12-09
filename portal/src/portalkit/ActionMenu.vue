@@ -5,8 +5,8 @@
      ActionMenu owns the compact overflow trigger and menu keyboard behavior.
      Callers own the action mutation and map the emitted id to their behavior. -->
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
-import { ChevronDown, Ellipsis, Loader2, Plus } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, type Component } from 'vue'
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Loader2, Plus } from 'lucide-vue-next'
 import { ensureRailgridUIStyles } from '../portalkit/styles'
 import { useAnchoredPopover, usePopupHosting } from './useAnchoredPopover'
 
@@ -20,6 +20,11 @@ export interface ActionMenuItem {
   tone?: ActionMenuTone
   disabled?: boolean
   busy?: boolean
+  icon?: Component
+  shortcut?: string
+  checked?: boolean
+  section?: string
+  children?: readonly ActionMenuItem[]
 }
 
 const props = withDefaults(defineProps<{
@@ -71,14 +76,17 @@ const {
 } = useAnchoredPopover({ width: props.primaryMenu ? 288 : 180, gap: 5, align: 'end' })
 const { host: popupHost, modalPopover, reset: resetPopupHost, promote: promotePopup } = usePopupHosting(trigger)
 const activeIndex = ref(-1)
+const submenuStack = ref<{ id: string; label: string; items: readonly ActionMenuItem[] }[]>([])
+const currentSubmenu = computed(() => submenuStack.value[submenuStack.value.length - 1] ?? null)
+const visibleItems = computed<readonly ActionMenuItem[]>(() => currentSubmenu.value?.items ?? props.items)
 
-const selectableIndexes = computed(() => props.items.reduce<number[]>((indexes, item, index) => {
+const selectableIndexes = computed(() => visibleItems.value.reduce<number[]>((indexes, item, index) => {
   if (!item.disabled && !item.busy) indexes.push(index)
   return indexes
 }, []))
 
 function isSelectable(index: number): boolean {
-  const item = props.items[index]
+  const item = visibleItems.value[index]
   return !!item && !item.disabled && !item.busy
 }
 
@@ -92,7 +100,7 @@ function lastSelectableIndex(): number {
 }
 
 function menuItems(): HTMLButtonElement[] {
-  return panelRef.value ? [...panelRef.value.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')] : []
+  return panelRef.value ? [...panelRef.value.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemcheckbox"]')] : []
 }
 
 function focusItem(index: number): void {
@@ -102,6 +110,7 @@ function focusItem(index: number): void {
 
 function openMenu(index = firstSelectableIndex()): void {
   if (unavailable.value || open.value || !props.items.length) return
+  submenuStack.value = []
   resetPopupHost()
   open.value = true
   activeIndex.value = index
@@ -117,6 +126,7 @@ function openMenu(index = firstSelectableIndex()): void {
 function closeMenu(restoreFocus = false): void {
   if (!open.value) return
   closePopover()
+  submenuStack.value = []
   activeIndex.value = -1
   if (restoreFocus) trigger.value?.focus()
 }
@@ -141,9 +151,37 @@ function onPrimary(): void {
   emit('primary')
 }
 
+function findItemByID(items: readonly ActionMenuItem[], id: string): ActionMenuItem | undefined {
+  for (const candidate of items) {
+    if (candidate.id === id) return candidate
+    if (candidate.children?.length) {
+      const nested = findItemByID(candidate.children, id)
+      if (nested) return nested
+    }
+  }
+  return undefined
+}
+
+function openSubmenu(item: ActionMenuItem): void {
+  if (!item.children?.length) return
+  submenuStack.value = [...submenuStack.value, { id: item.id, label: item.label, items: item.children }]
+  focusItem(firstSelectableIndex())
+}
+
+function exitSubmenu(): boolean {
+  if (!submenuStack.value.length) return false
+  submenuStack.value = submenuStack.value.slice(0, -1)
+  focusItem(firstSelectableIndex())
+  return true
+}
+
 function select(id: string): void {
-  const item = props.items.find(candidate => candidate.id === id)
+  const item = visibleItems.value.find(candidate => candidate.id === id) ?? findItemByID(props.items, id)
   if (!item || unavailable.value || item.disabled || item.busy) return
+  if (item.children?.length) {
+    openSubmenu(item)
+    return
+  }
   closeMenu()
   // Restore focus before notifying the caller. A caller may synchronously
   // open a dialog, which must capture the still-connected trigger as its
@@ -153,12 +191,12 @@ function select(id: string): void {
 }
 
 function selectActive(): void {
-  const item = props.items[activeIndex.value]
+  const item = visibleItems.value[activeIndex.value]
   if (item) select(item.id)
 }
 
 function moveActive(direction: 1 | -1): void {
-  const count = props.items.length
+  const count = visibleItems.value.length
   if (count === 0 || selectableIndexes.value.length === 0) return
 
   let index = activeIndex.value
@@ -172,11 +210,11 @@ function moveActive(direction: 1 | -1): void {
 }
 
 function matchAction(key: string): boolean {
-  const count = props.items.length
+  const count = visibleItems.value.length
   const prefix = key.toLocaleLowerCase()
   for (let offset = 1; offset <= count; offset += 1) {
     const index = (activeIndex.value + offset) % count
-    if (isSelectable(index) && props.items[index].label.trimStart().toLocaleLowerCase().startsWith(prefix)) {
+    if (isSelectable(index) && visibleItems.value[index].label.trimStart().toLocaleLowerCase().startsWith(prefix)) {
       focusItem(index)
       return true
     }
@@ -215,7 +253,20 @@ function handleMenuKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape') {
     event.preventDefault()
     event.stopPropagation()
-    closeMenu(true)
+    if (!exitSubmenu()) closeMenu(true)
+    return
+  }
+  if (event.key === 'ArrowLeft' && submenuStack.value.length) {
+    event.preventDefault()
+    exitSubmenu()
+    return
+  }
+  if (event.key === 'ArrowRight') {
+    const item = visibleItems.value[activeIndex.value]
+    if (item?.children?.length && !item.disabled && !item.busy) {
+      event.preventDefault()
+      openSubmenu(item)
+    }
     return
   }
   if (event.key === 'Tab') {
@@ -259,8 +310,8 @@ function closeFromOutsideFocus(event: FocusEvent): void {
 
 function startsDangerGroup(index: number): boolean {
   return index > 0
-    && props.items[index]?.tone === 'danger'
-    && props.items[index - 1]?.tone !== 'danger'
+    && visibleItems.value[index]?.tone === 'danger'
+    && visibleItems.value[index - 1]?.tone !== 'danger'
 }
 
 function focusTrigger(): void {
@@ -365,13 +416,25 @@ onBeforeUnmount(() => {
         :aria-labelledby="triggerID"
         @keydown="handleMenuKeydown"
       >
-        <template v-for="(item, index) in items" :key="item.id">
+        <button
+          v-if="currentSubmenu"
+          type="button"
+          class="k-action-menu__submenu-header"
+          @click="exitSubmenu"
+        >
+          <ChevronLeft :size="14" aria-hidden="true" />
+          <span>{{ currentSubmenu.label }}</span>
+        </button>
+        <template v-for="(item, index) in visibleItems" :key="item.id">
           <div v-if="item.separatorBefore || startsDangerGroup(index)" class="k-menu-sep" role="separator" aria-hidden="true" />
+          <div v-if="item.section" class="k-action-menu__section">{{ item.section }}</div>
           <button
             type="button"
             class="k-menu-item k-action-menu__item"
             :class="item.tone ? `k-menu-item--${item.tone}` : undefined"
+            v-if="typeof item.checked !== 'boolean'"
             role="menuitem"
+            :aria-haspopup="item.children?.length ? 'menu' : undefined"
             :aria-label="item.description ? item.label : undefined"
             :aria-describedby="item.description ? `${menuID}-description-${index}` : undefined"
             :disabled="item.disabled || item.busy"
@@ -382,21 +445,43 @@ onBeforeUnmount(() => {
             @click="select(item.id)"
           >
             <Loader2 v-if="item.busy" class="k-action-menu__busy" :size="14" :stroke-width="1.75" aria-hidden="true" />
+            <component :is="item.icon" v-else-if="item.icon" class="k-action-menu__icon" :size="14" :stroke-width="1.75" aria-hidden="true" />
             <span v-if="item.description" class="k-action-menu__copy">
               <span class="k-action-menu__label">{{ item.label }}</span>
               <span :id="`${menuID}-description-${index}`" class="k-action-menu__description">{{ item.description }}</span>
             </span>
             <span v-else>{{ item.label }}</span>
+            <span v-if="item.shortcut" class="k-action-menu__shortcut">{{ item.shortcut }}</span>
+            <ChevronRight v-if="item.children?.length" class="k-action-menu__chevron" :size="14" aria-hidden="true" />
+          </button>
+          <button
+            v-else
+            type="button"
+            class="k-menu-item k-action-menu__item"
+            :class="item.tone ? `k-menu-item--${item.tone}` : undefined"
+            role="menuitemcheckbox"
+            :aria-checked="item.checked"
+            :aria-label="item.description ? item.label : undefined"
+            :aria-describedby="item.description ? `${menuID}-description-${index}` : undefined"
+            :disabled="item.disabled || item.busy"
+            :aria-disabled="item.disabled || item.busy ? 'true' : undefined"
+            :aria-busy="item.busy ? 'true' : undefined"
+            :tabindex="index === activeIndex && isSelectable(index) ? 0 : -1"
+            @focus="activeIndex = index"
+            @click="select(item.id)"
+          >
+            <Loader2 v-if="item.busy" class="k-action-menu__busy" :size="14" :stroke-width="1.75" aria-hidden="true" />
+            <Check v-else class="k-action-menu__check" :class="{ 'k-action-menu__check--empty': !item.checked }" :size="14" :stroke-width="2" aria-hidden="true" />
+            <component :is="item.icon" v-if="item.icon && !item.busy" class="k-action-menu__icon" :size="14" :stroke-width="1.75" aria-hidden="true" />
+            <span v-if="item.description" class="k-action-menu__copy">
+              <span class="k-action-menu__label">{{ item.label }}</span>
+              <span :id="`${menuID}-description-${index}`" class="k-action-menu__description">{{ item.description }}</span>
+            </span>
+            <span v-else>{{ item.label }}</span>
+            <span v-if="item.shortcut" class="k-action-menu__shortcut">{{ item.shortcut }}</span>
           </button>
         </template>
       </div>
     </Teleport>
   </div>
 </template>
-
-<style scoped>
-.k-action-menu__menu--primary { width: 288px; }
-.k-action-menu__copy { display: grid; gap: 2px; }
-.k-action-menu__label { color: var(--color-text-primary); font-weight: 600; }
-.k-action-menu__description { color: var(--color-text-secondary); }
-</style>

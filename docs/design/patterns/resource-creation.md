@@ -285,6 +285,16 @@ All Provider launch paths require current Workspace bindings and enabled, ready
 transitive prerequisites. Retained stale binding data may display status, but
 cannot enable the launch action.
 
+### Create-then-name workplace content
+
+Zero-decision workplace content resources (documents, spreadsheets, and slide
+decks created without prerequisites, secrets, or multi-field setup forms) may
+create immediately as **Untitled** and open directly into the authoring workbench
+with the title focused inline (`Enter` commits, `Escape` cancels). Offer an
+undoable discard or move-to-trash action when an untitled item is left empty.
+Templates, workspace imports, and access-restricted or protected creation flows
+remain on focused route-owned or dialog-owned creation surfaces.
+
 Members choosing individual project work never see Provider enable controls in
 onboarding. Ready tools open directly from the goal step. Missing or unavailable
 tools lead to an administrator handoff with a copyable request and an always

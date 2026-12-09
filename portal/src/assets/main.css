@@ -88,6 +88,39 @@
   --color-toggle-knob-border: #dedee6;
 }
 
+/* Content colors, dark base. `static` because no host source uses them:
+ * Tailwind drops an unreferenced @theme variable, and providers that render
+ * user content (Documents) consume them from outside the host build. */
+@theme static {
+  /* Content colors: the named text and background palette a user applies to
+   * their own content (Notion-style rich-text block colors). They are user
+   * data, not UI state, so they never stand in for accent/success/warning/
+   * danger or any interface role. Dark text colors keep at least 4.5:1 on the
+   * raised surface; most light text colors do not (they match Notion's light
+   * palette), so never use them for interface text. Primary text stays
+   * readable on every background in both themes. "default" text equals
+   * text-primary in dark. See design.foundations.colors. */
+  --color-content-default-text: rgb(233, 233, 242);
+  --color-content-gray-text: rgb(155, 155, 155);
+  --color-content-brown-text: rgb(186, 133, 111);
+  --color-content-orange-text: rgb(199, 125, 72);
+  --color-content-yellow-text: rgb(202, 152, 73);
+  --color-content-green-text: rgb(82, 158, 114);
+  --color-content-blue-text: rgb(94, 135, 201);
+  --color-content-purple-text: rgb(157, 104, 211);
+  --color-content-pink-text: rgb(209, 87, 150);
+  --color-content-red-text: rgb(223, 84, 82);
+  --color-content-gray-bg: rgb(47, 47, 47);
+  --color-content-brown-bg: rgb(74, 50, 40);
+  --color-content-orange-bg: rgb(92, 59, 35);
+  --color-content-yellow-bg: rgb(86, 67, 40);
+  --color-content-green-bg: rgb(36, 61, 48);
+  --color-content-blue-bg: rgb(20, 58, 78);
+  --color-content-purple-bg: rgb(60, 45, 73);
+  --color-content-pink-bg: rgb(78, 44, 60);
+  --color-content-red-bg: rgb(82, 46, 42);
+}
+
 /* ── Light override (sharpened light — same shapes, glow becomes shadow) ── */
 html.light {
   --color-surface: #f1f1f6;
@@ -115,6 +148,26 @@ html.light {
   --color-surface-base: #f1f1f6;
   --color-text-error: #b22a32;
   --color-on-accent: #ffffff;
+  /* Content colors (see the dark base). */
+  --color-content-default-text: rgb(44, 44, 43);
+  --color-content-gray-text: rgb(125, 122, 117);
+  --color-content-brown-text: rgb(159, 118, 90);
+  --color-content-orange-text: rgb(210, 123, 45);
+  --color-content-yellow-text: rgb(203, 148, 52);
+  --color-content-green-text: rgb(80, 148, 110);
+  --color-content-blue-text: rgb(56, 125, 201);
+  --color-content-purple-text: rgb(154, 107, 180);
+  --color-content-pink-text: rgb(193, 76, 138);
+  --color-content-red-text: rgb(207, 81, 72);
+  --color-content-gray-bg: rgb(240, 239, 237);
+  --color-content-brown-bg: rgb(245, 237, 233);
+  --color-content-orange-bg: rgb(251, 235, 222);
+  --color-content-yellow-bg: rgb(249, 243, 220);
+  --color-content-green-bg: rgb(232, 241, 236);
+  --color-content-blue-bg: rgb(229, 242, 252);
+  --color-content-purple-bg: rgb(243, 235, 249);
+  --color-content-pink-bg: rgb(250, 233, 241);
+  --color-content-red-bg: rgb(252, 233, 231);
 }
 
 body {

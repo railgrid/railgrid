@@ -152,8 +152,8 @@ test('ActionMenu keyboard paths activate, wrap, restore focus, and dismiss', () 
   assert.match(menuHandler, /focusItem\(lastSelectableIndex\(\)\)/)
   assert.match(menuHandler, /moveActive\(1\)/)
   assert.match(menuHandler, /moveActive\(-1\)/)
-  assert.match(component, /const selectableIndexes = computed\(\(\) => props\.items\.reduce<number\[\]>/)
-  assert.match(component, /const count = props\.items\.length[\s\S]*?\(index \+ direction \+ count\) % count/)
+  assert.match(component, /const selectableIndexes = computed\(\(\) => visibleItems\.value\.reduce<number\[\]>/)
+  assert.match(component, /const count = visibleItems\.value\.length[\s\S]*?\(index \+ direction \+ count\) % count/)
 
   assert.match(menuHandler, /event\.key === 'Enter' \|\| event\.key === ' ' \|\| event\.key === 'Spacebar'/)
   assert.match(menuHandler, /event\.preventDefault\(\)[\s\S]*?selectActive\(\)/)
@@ -629,4 +629,12 @@ test('split primary action closes the menu, respects busy/disabled, and keeps Es
     assert.equal(focused, true)
     assert.deepEqual(emitted, [['primary']])
   } finally { scope.stop() }
+})
+
+test('ActionMenu supports submenus, checked items, section headers, and shortcut hints', () => {
+  assert.match(component, /interface ActionMenuItem[\s\S]*checked\?: boolean[\s\S]*section\?: string[\s\S]*children\?: readonly ActionMenuItem\[\]/)
+  assert.match(component, /role="menuitemcheckbox"/)
+  assert.match(component, /k-action-menu__section/)
+  assert.match(component, /k-action-menu__shortcut/)
+  assert.match(component, /k-action-menu__submenu-header/)
 })

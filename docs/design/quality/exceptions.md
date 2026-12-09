@@ -17,6 +17,7 @@ technical boundaries, not a debt baseline:
 | Kuery graph `RELATION_METADATA` colors | Semantic edge palette, not UI chrome |
 | Decorative blurred accent orbs (`blur-[140px]` circles on login/404) | Ambient ground texture below the glow rule's radar |
 | Dex auth pages under `hack/dex/web/static/` | Fixed-dark standalone pages pin a local `--railgrid-*` namespace; Dex's light theme hook is retained only for its URL contract and contains no light palette |
+| Authored content canvases (slide stage, document page body, spreadsheet cells) | Inside a bounded content canvas, user-chosen fonts (canvas-only Manrope and Noto faces), user colors, and slide paper white in dark mode are user data, not UI chrome. Slides retains paper-white default slides in dark mode because decks rely on fixed layouts and backgrounds; Documents and Sheets adapt their default canvas background to `html.dark` and `html.light`. Surrounding chrome (selection rings, handles, comment pins, toolbars, and docks) stays on Violet Circuit tokens |
 
 The checked-in registry is `hack/ui-conformance-exceptions.json`. Every entry
 names one rule, exact repository-relative path, line, column, and source

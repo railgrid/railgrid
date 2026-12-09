@@ -38,9 +38,16 @@ guidance must not be reported as globally shipped.
 - [Components](components/) document reusable UI contracts and their current
   implementation status, including every distributed PortalKit asset.
 - [Patterns](patterns/) document page, read, creation, navigation, and form
-  composition that cuts across components.
+  composition that cuts across components, including draft contracts for
+  [authoring workbenches](patterns/authoring-workbench.md),
+  [live collaboration status](patterns/live-collaboration-status.md),
+  [anchored comments](patterns/anchored-comments.md), and
+  [revision history](patterns/revision-history.md).
+- [Components](components/) also holds the draft
+  [editing toolbar](components/editing-toolbar.md) contract.
 - [AI UX](ai/) documents conversation, autonomy, run, and evidence/status
-  contracts, plus explicitly unshipped gaps.
+  contracts, plus explicitly unshipped gaps such as
+  [selection hand-off and proposal review](ai/selection-handoff-and-proposals.md).
 - [Content](content/) documents product-language and UI-copy contracts with
   their implementation evidence.
 - [Accessibility](accessibility/) documents interaction and accessibility
