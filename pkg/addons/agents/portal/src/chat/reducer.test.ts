@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Item, Request, SessionEvent, Turn } from '../types'
-import { activeTurn, applyEvent, applyItems, attachmentsOf, emptyChatState, latestTurn, pendingRequests, project, type ChatState } from './reducer'
+import { activeTurn, applyEvent, applyItems, applySnapshot, attachmentsOf, emptyChatState, latestTurn, pendingRequests, project, type ChatState } from './reducer'
 
 const S = 's1'
 let seq = 0
@@ -295,5 +295,36 @@ describe('reducer', () => {
     applyItems(state, [item('in', 't1', 'user_message', 'completed', { content: 'scheduled task' })])
     const messages = project(state, { runIDs: new Map([['t1', 'run-42']]) })
     expect(messages.every(m => m.runID === 'run-42')).toBe(true)
+  })
+
+  it('hydrates completed turns, usage, duration, and eventSeq from snapshot', () => {
+    itemSeq = 0
+    const state = emptyChatState(S)
+    applySnapshot(state, {
+      session: {
+        id: S, createdBy: 'alice', visibility: 'private', eventSeq: 120, itemSeq: 2, createdAt: at(1), updatedAt: at(5),
+      },
+      items: [
+        item('in-1', 't1', 'user_message', 'completed', { content: 'check' }),
+        item('out-1', 't1', 'agent_message', 'completed', { content: 'all good', phase: 'final' }),
+      ],
+      turns: [
+        turn('t1', 'completed', { workedMS: 2450, usage: { inputTokens: 800, outputTokens: 90, usdMicros: 0 } }),
+      ],
+      requests: [],
+      eventSeq: 120,
+    })
+    expect(state.lastSeq).toBe(120)
+    expect(activeTurn(state)).toBeUndefined()
+    const msgs = project(state)
+    expect(msgs[1]).toMatchObject({
+      content: 'all good',
+      streaming: false,
+      usage: { inputTokens: 800, outputTokens: 90 },
+      progress: { status: 'completed', durationMS: 2450 },
+    })
+    // Replaying or receiving stale non-terminal turn update after snapshot never flips activeTurn back on.
+    applyEvent(state, { sessionID: S, seq: 121, type: 'turn.started', turnID: 't1', data: { turn: turn('t1', 'running') }, createdAt: at(6) })
+    expect(activeTurn(state)).toBeUndefined()
   })
 })

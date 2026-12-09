@@ -369,6 +369,19 @@ func (e *Engine) Items(ctx context.Context, scope assistant.Scope, viewer assist
 	return e.cfg.Store.ListItems(ctx, scope.Cluster, id, opts)
 }
 
+// Snapshot atomically reads a session's transcript page, turn metadata, pending
+// requests, active-turn extension events, and consistent journal EventSeq.
+func (e *Engine) Snapshot(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, id string, opts store.ListOptions) (assistant.SessionSnapshot, error) {
+	snap, err := e.cfg.Store.SessionSnapshot(ctx, scope, viewer, id, opts)
+	if err != nil {
+		return assistant.SessionSnapshot{}, err
+	}
+	for i := range snap.Turns {
+		snap.Turns[i] = view(snap.Turns[i])
+	}
+	return snap, nil
+}
+
 // Events returns up to limit journal events after the sequence.
 func (e *Engine) Events(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, id string, after int64, limit int) ([]assistant.Event, error) {
 	if _, err := e.cfg.Store.GetSession(ctx, scope, viewer, id); err != nil {

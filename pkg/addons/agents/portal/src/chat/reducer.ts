@@ -17,7 +17,7 @@
 // any point and the result tested.
 
 import type {
-  AgentQuestion, ChatMessage, ChatProgress, ChatTraceBlock, DelegatedCall, Item, PendingApproval, Request, Session, SessionEvent, ToolCall, Turn,
+  AgentQuestion, ChatMessage, ChatProgress, ChatTraceBlock, DelegatedCall, Item, PendingApproval, Request, Session, SessionEvent, SessionSnapshot, ToolCall, Turn,
   TurnStatus, Usage,
 } from '../types'
 import type { AITurnProgressStatus } from '@portal/agentkit/conversation'
@@ -63,8 +63,20 @@ function dropUndefined<T extends object>(value: T): Partial<T> {
   return out
 }
 
+function isTerminalTurnStatus(status: TurnStatus | undefined): boolean {
+  return status === 'completed' || status === 'failed' || status === 'interrupted'
+}
+
 function upsertTurn(state: ChatState, turn: Turn): void {
   const prev = state.turns.get(turn.id)
+  if (prev) {
+    if (typeof prev.revision === 'number' && typeof turn.revision === 'number' && prev.revision > 0 && turn.revision > 0 && turn.revision < prev.revision) {
+      return
+    }
+    if (isTerminalTurnStatus(prev.status) && !isTerminalTurnStatus(turn.status)) {
+      return
+    }
+  }
   state.turns.set(turn.id, prev ? { ...prev, ...dropUndefined(turn) } : turn)
 }
 
@@ -100,6 +112,20 @@ export function applyTurn(state: ChatState, turn: Turn): ChatState {
 export function applyRequests(state: ChatState, requests: readonly Request[]): ChatState {
   for (const request of requests) upsertRequest(state, request)
   if (requests.length) state.version++
+  return state
+}
+
+// applySnapshot folds an atomic session snapshot (session, turns, items,
+// pending requests, and eventSeq) in one pass.
+export function applySnapshot(state: ChatState, snapshot: SessionSnapshot): ChatState {
+  if (snapshot.session) state.session = snapshot.session
+  for (const turn of snapshot.turns ?? []) upsertTurn(state, turn)
+  for (const item of snapshot.items ?? []) upsertItem(state, item)
+  for (const request of snapshot.requests ?? []) upsertRequest(state, request)
+  if (typeof snapshot.eventSeq === 'number' && snapshot.eventSeq > state.lastSeq) {
+    state.lastSeq = snapshot.eventSeq
+  }
+  state.version++
   return state
 }
 

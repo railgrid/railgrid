@@ -114,12 +114,30 @@ type Session struct {
 	Settings     json.RawMessage `json:"settings,omitempty"`
 	RuntimeState json.RawMessage `json:"runtimeState,omitempty"`
 	Archived     bool            `json:"archived,omitempty"`
+	// ActiveTurnID and ActiveTurnStatus name the turn currently in flight
+	// (queued, running, or waiting), empty when the session is idle.
+	ActiveTurnID     string     `json:"activeTurnID,omitempty"`
+	ActiveTurnStatus TurnStatus `json:"activeTurnStatus,omitempty"`
 	// EventSeq and ItemSeq are the last sequence numbers allocated in the
 	// journal and the transcript. The store owns them.
 	EventSeq  int64     `json:"eventSeq"`
 	ItemSeq   int64     `json:"itemSeq"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// SessionSnapshot is an atomic read of a session's transcript, its turns,
+// pending requests, active-turn extension events (e.g. x.apps.plan), and the
+// journal sequence EventSeq they are consistent through. A client applies the
+// snapshot and opens events?afterSequence=EventSeq to follow only live changes
+// with zero historical replay.
+type SessionSnapshot struct {
+	Session  Session   `json:"session"`
+	Items    []Item    `json:"items"`
+	Turns    []Turn    `json:"turns"`
+	Requests []Request `json:"requests"`
+	Events   []Event   `json:"events,omitempty"`
+	EventSeq int64     `json:"eventSeq"`
 }
 
 // TurnStatus is where a turn is in its life.

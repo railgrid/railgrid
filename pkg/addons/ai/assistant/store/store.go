@@ -142,6 +142,14 @@ type Store interface {
 	UpdateItem(ctx context.Context, item assistant.Item) (assistant.Item, error)
 	// ListItems pages the transcript in sequence order.
 	ListItems(ctx context.Context, cluster, sessionID string, opts ListOptions) ([]assistant.Item, error)
+	// SessionSnapshot reads the session, one page of items (with any unpruned
+	// item.delta events folded onto in_progress items), the turns for those
+	// items plus any active turn, pending requests for the session, and any
+	// active-turn extension events (type starting with "x.") at a single
+	// consistent EventSeq. When both opts.After and opts.Before are zero, it
+	// returns the newest Limit items in ascending sequence order; otherwise
+	// opts.After or opts.Before pages as in ListItems.
+	SessionSnapshot(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, id string, opts ListOptions) (assistant.SessionSnapshot, error)
 	// Transcript is what the model is sent: the latest compaction item
 	// followed by every item after the sequence it summarizes through, or the
 	// whole transcript when nothing was compacted.

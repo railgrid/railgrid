@@ -39,36 +39,72 @@ function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
+// Coalesce burst events at ~60Hz with setTimeout rather than requestAnimationFrame
+// so background tabs keep flushing terminal events and queued follow-ups.
+function scheduleFrame(fn: () => void): () => void {
+  const id = setTimeout(fn, 16)
+  return () => clearTimeout(id)
+}
+
 // followSession runs until signal aborts or a fatal error.
 export async function followSession(opts: FollowOptions, signal: AbortSignal): Promise<void> {
   const backoff = opts.backoff?.length ? opts.backoff : DEFAULT_BACKOFF
   const sleep = opts.sleep ?? defaultSleep
   let attempt = 0
-  opts.onStatus?.('connecting')
-  while (!signal.aborted) {
-    try {
-      const onOpen = () => {
-        attempt = 0
-        opts.onStatus?.('live')
-      }
-      for await (const event of opts.open(opts.state.lastSeq, signal, onOpen)) {
-        const before = opts.state.version
-        applyEvent(opts.state, event)
-        if (opts.state.version !== before) opts.onChange(opts.state)
-      }
-      if (signal.aborted) break
-      // The server ended the stream: open it again at once the first time.
-      opts.onStatus?.('reconnecting')
-    } catch (error) {
-      if (signal.aborted) break
-      if (opts.fatal?.(error)) {
-        opts.onStatus?.('closed', error)
-        return
-      }
-      opts.onStatus?.('reconnecting', error)
+  let dirty = false
+  let cancelScheduled: (() => void) | null = null
+  const flush = () => {
+    if (cancelScheduled) {
+      cancelScheduled()
+      cancelScheduled = null
     }
-    await sleep(backoff[Math.min(attempt, backoff.length - 1)], signal)
-    attempt++
+    if (!dirty || signal.aborted) return
+    dirty = false
+    opts.onChange(opts.state)
   }
-  opts.onStatus?.('closed')
+  const scheduleNotify = () => {
+    dirty = true
+    if (cancelScheduled) return
+    cancelScheduled = scheduleFrame(() => {
+      cancelScheduled = null
+      flush()
+    })
+  }
+  opts.onStatus?.('connecting')
+  try {
+    while (!signal.aborted) {
+      try {
+        const onOpen = () => {
+          attempt = 0
+          opts.onStatus?.('live')
+        }
+        for await (const event of opts.open(opts.state.lastSeq, signal, onOpen)) {
+          const before = opts.state.version
+          applyEvent(opts.state, event)
+          if (opts.state.version !== before) scheduleNotify()
+        }
+        flush()
+        if (signal.aborted) break
+        // The server ended the stream: open it again at once the first time.
+        opts.onStatus?.('reconnecting')
+      } catch (error) {
+        flush()
+        if (signal.aborted) break
+        if (opts.fatal?.(error)) {
+          opts.onStatus?.('closed', error)
+          return
+        }
+        opts.onStatus?.('reconnecting', error)
+      }
+      await sleep(backoff[Math.min(attempt, backoff.length - 1)], signal)
+      attempt++
+    }
+    opts.onStatus?.('closed')
+  } finally {
+    if (cancelScheduled) {
+      cancelScheduled()
+      cancelScheduled = null
+    }
+    dirty = false
+  }
 }

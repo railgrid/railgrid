@@ -64,6 +64,7 @@ func Run(t *testing.T, newStore Factory) {
 		{"TurnsWatch", testTurnsWatch},
 		{"Items", testItems},
 		{"ItemsTranscript", testItemsTranscript},
+		{"SessionSnapshot", testSessionSnapshot},
 		{"Events", testEvents},
 		{"EventsDeltaPruning", testEventsDeltaPruning},
 		{"EventsConcurrentAppend", testEventsConcurrentAppend},
@@ -825,6 +826,95 @@ func testItemsTranscript(t *testing.T, s store.Store) {
 	wantErr(t, err, store.ErrInvalid)
 	_, err = s.AppendItem(ctx(t), assistant.Item{Cluster: c, SessionID: sess.ID, Type: assistant.ItemCompaction})
 	wantErr(t, err, store.ErrInvalid)
+}
+
+func testSessionSnapshot(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	c := scope.Cluster
+
+	// Completed turn with usage and workedMS.
+	tr1 := turn(t, s, sess)
+	tr1.Status = assistant.TurnCompleted
+	tr1.WorkedMS = 1234
+	tr1.Usage = assistant.Usage{InputTokens: 100, OutputTokens: 50, USDMicros: 200}
+	tr1 = must(s.UpdateTurn(ctx(t), tr1))
+	must(s.AppendItem(ctx(t), assistant.Item{Cluster: c, SessionID: sess.ID, TurnID: tr1.ID, ID: "u1", Type: assistant.ItemUserMessage, Role: "user", Status: assistant.ItemCompleted, Content: "hello"}))
+	must(s.AppendItem(ctx(t), assistant.Item{Cluster: c, SessionID: sess.ID, TurnID: tr1.ID, ID: "a1", Type: assistant.ItemAgentMessage, Role: "assistant", Phase: assistant.PhaseFinal, Status: assistant.ItemCompleted, Content: "hi there"}))
+	must(s.AppendEvent(ctx(t), assistant.Event{Cluster: c, SessionID: sess.ID, TurnID: tr1.ID, Type: assistant.EventTurnCompleted}))
+
+	// Active turn with in_progress streaming item + unpruned deltas, pending request, and extension events.
+	tr2 := turn(t, s, sess)
+	tr2.Status = assistant.TurnRunning
+	tr2 = must(s.UpdateTurn(ctx(t), tr2))
+	must(s.AppendItem(ctx(t), assistant.Item{Cluster: c, SessionID: sess.ID, TurnID: tr2.ID, ID: "u2", Type: assistant.ItemUserMessage, Role: "user", Status: assistant.ItemCompleted, Content: "work"}))
+	must(s.AppendItem(ctx(t), assistant.Item{Cluster: c, SessionID: sess.ID, TurnID: tr2.ID, ID: "a2", Type: assistant.ItemAgentMessage, Role: "assistant", Status: assistant.ItemInProgress, Content: "hel"}))
+	must(s.AppendEvent(ctx(t), assistant.Event{Cluster: c, SessionID: sess.ID, TurnID: tr2.ID, ItemID: "a2", Type: assistant.EventItemDelta, Data: json.RawMessage(`{"delta":"lo "}`)}))
+	must(s.AppendEvent(ctx(t), assistant.Event{Cluster: c, SessionID: sess.ID, TurnID: tr2.ID, ItemID: "a2", Type: assistant.EventItemDelta, Data: json.RawMessage(`{"delta":"world"}`)}))
+	must(s.AppendEvent(ctx(t), assistant.Event{Cluster: c, SessionID: sess.ID, TurnID: tr2.ID, Type: "x.apps.plan", Data: json.RawMessage(`{"steps":[{"label":"s1"}]}`)}))
+	must(s.AppendEvent(ctx(t), assistant.Event{Cluster: c, SessionID: sess.ID, TurnID: tr2.ID, Type: "x.apps.plan", Data: json.RawMessage(`{"steps":[{"label":"s2"}]}`)}))
+	must(s.CreateRequest(ctx(t), assistant.Request{
+		Scope: scope, ID: "req-1", SessionID: sess.ID, TurnID: tr2.ID, Kind: assistant.RequestApproval, Prompt: "approve?", State: assistant.RequestPending,
+	}))
+
+	// Private session isolation.
+	if _, err := s.SessionSnapshot(ctx(t), scope, bob, sess.ID, store.ListOptions{}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("bob snapshot err = %v, want ErrNotFound", err)
+	}
+
+	// ListSessions / GetSession expose active turn while active.
+	listed := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{}))
+	if len(listed.Sessions) != 1 || listed.Sessions[0].ActiveTurnID != tr2.ID || listed.Sessions[0].ActiveTurnStatus != assistant.TurnRunning {
+		t.Fatalf("listed session active turn = %+v", listed.Sessions)
+	}
+
+	snap := must(s.SessionSnapshot(ctx(t), scope, alice, sess.ID, store.ListOptions{Limit: 100}))
+	if snap.EventSeq != 5 || snap.Session.ActiveTurnID != tr2.ID || snap.Session.ActiveTurnStatus != assistant.TurnRunning {
+		t.Fatalf("unexpected snapshot session/seq: seq=%d sess=%+v", snap.EventSeq, snap.Session)
+	}
+	if len(snap.Items) != 4 || snap.Items[3].ID != "a2" || snap.Items[3].Content != "hello world" {
+		t.Fatalf("unexpected snapshot items (delta fold): %+v", snap.Items)
+	}
+	if len(snap.Turns) != 2 || snap.Turns[0].ID != tr1.ID || snap.Turns[0].WorkedMS != 1234 || snap.Turns[1].ID != tr2.ID {
+		t.Fatalf("unexpected snapshot turns: %+v", snap.Turns)
+	}
+	if len(snap.Requests) != 1 || snap.Requests[0].ID != "req-1" {
+		t.Fatalf("unexpected snapshot requests: %+v", snap.Requests)
+	}
+	if len(snap.Events) != 1 || snap.Events[0].Type != "x.apps.plan" || !bytes.Contains(snap.Events[0].Data, []byte("s2")) {
+		t.Fatalf("unexpected snapshot extension events: %+v", snap.Events)
+	}
+
+	// When both After and Before are zero, SessionSnapshot returns the newest Limit items
+	// in ascending sequence order (with deltas folded onto in_progress items).
+	must(s.AppendItem(ctx(t), assistant.Item{Cluster: c, SessionID: sess.ID, TurnID: tr2.ID, ID: "u3", Type: assistant.ItemNotice, Role: "assistant", Status: assistant.ItemCompleted, Content: "note"}))
+	tailSnap := must(s.SessionSnapshot(ctx(t), scope, alice, sess.ID, store.ListOptions{Limit: 3}))
+	if len(tailSnap.Items) != 3 || tailSnap.Items[0].ID != "u2" || tailSnap.Items[1].ID != "a2" || tailSnap.Items[1].Content != "hello world" || tailSnap.Items[2].ID != "u3" {
+		t.Fatalf("newest-N snapshot items = %+v, want [u2, a2(folded), u3]", tailSnap.Items)
+	}
+	// Explicit Before/After still paginate in sequence order.
+	beforeSnap := must(s.SessionSnapshot(ctx(t), scope, alice, sess.ID, store.ListOptions{Before: 4, Limit: 2}))
+	if len(beforeSnap.Items) != 2 || beforeSnap.Items[0].ID != "a1" || beforeSnap.Items[1].ID != "u2" {
+		t.Fatalf("before snapshot items = %+v, want [a1, u2]", beforeSnap.Items)
+	}
+	afterSnap := must(s.SessionSnapshot(ctx(t), scope, alice, sess.ID, store.ListOptions{After: 1, Limit: 2}))
+	if len(afterSnap.Items) != 2 || afterSnap.Items[0].ID != "a1" || afterSnap.Items[1].ID != "u2" {
+		t.Fatalf("after snapshot items = %+v, want [a1, u2]", afterSnap.Items)
+	}
+
+	// Events appended after snapshot EventSeq are returned cleanly by ListEvents.
+	afterEv := must(s.AppendEvent(ctx(t), assistant.Event{Cluster: c, SessionID: sess.ID, TurnID: tr2.ID, Type: assistant.EventUsage}))
+	tail := must(s.ListEvents(ctx(t), c, sess.ID, snap.EventSeq, 0))
+	if len(tail) != 1 || tail[0].Seq != afterEv.Seq {
+		t.Fatalf("tail after snapshot = %+v", tail)
+	}
+
+	// Completing the active turn clears ActiveTurnID/ActiveTurnStatus on GetSession & ListSessions.
+	finish(t, s, tr2)
+	gotSess := must(s.GetSession(ctx(t), scope, alice, sess.ID))
+	if gotSess.ActiveTurnID != "" || gotSess.ActiveTurnStatus != "" {
+		t.Fatalf("completed session still reports active turn: %+v", gotSess)
+	}
 }
 
 // Events.
