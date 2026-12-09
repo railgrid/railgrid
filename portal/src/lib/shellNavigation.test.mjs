@@ -24,11 +24,16 @@ const addons = [
 test('the add-ons a person works in come first, then the ones those are built on', () => {
   const groups = nav.addonNavGroups(addons, scope)
   assert.deepEqual(groups.map(g => [g.key, g.items.map(i => i.label)]), [
-    ['apps', ['Agents', 'App Studio']],
+    ['apps', ['Studio']],
     ['platform', ['AI', 'Code', 'Edges']],
   ])
+  assert.deepEqual(groups[0].items[0].children, [
+    { label: 'Agents', to: '/org/ws/studio/agents' },
+    { label: 'Projects', to: '/org/ws/studio/projects' },
+    { label: 'Activity', to: '/org/ws/studio/activity' },
+  ])
   // A requirement the workspace has not bound groups nothing.
-  assert.deepEqual(nav.addonNavGroups([addons[2], addons[4]], scope).map(g => [g.key, g.items.map(i => i.label)]), [['apps', ['App Studio', 'Edges']]])
+  assert.deepEqual(nav.addonNavGroups([addons[2], addons[4]], scope).map(g => [g.key, g.items.map(i => i.label)]), [['apps', ['Studio', 'Edges']]])
   // Alone, an add-on others would build on is simply an add-on.
   assert.deepEqual(nav.addonNavGroups([addons[1]], scope).map(g => g.key), ['apps'])
   assert.deepEqual(nav.addonNavGroups([], scope), [])

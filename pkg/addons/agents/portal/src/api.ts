@@ -419,9 +419,9 @@ export class ApiClient {
   }
 
   sessions = (agent: string, opts: { archived?: boolean; limit?: number; continue?: string } = {}) => this.chat<SessionsPage>(agent, 'sessions', opts)
-  createSession = (agent: string, input: { id?: string; title?: string; visibility?: 'private' | 'shared'; model?: string } = {}) =>
+  createSession = (agent: string, input: { id?: string; title?: string; visibility?: 'private' | 'shared'; model?: string; settings?: Record<string, unknown> } = {}) =>
     this.chat<Session>(agent, 'create-session', input)
-  editSession = (agent: string, input: { sessionID: string; title?: string; model?: string; archived?: boolean }) =>
+  editSession = (agent: string, input: { sessionID: string; title?: string; model?: string; settings?: Record<string, unknown>; archived?: boolean }) =>
     this.chat<Session>(agent, 'edit-session', input)
   discardSession = (agent: string, sessionID: string) => this.chat<Record<string, never>>(agent, 'discard-session', { sessionID })
   items = async (agent: string, input: { sessionID: string; after?: number; before?: number; limit?: number }) =>

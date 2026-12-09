@@ -35,6 +35,8 @@ spec:
     resourceRoutes:
     - resource: agents
       pathTemplate: "agents/{name}/chat"
+    - resource: projects
+      pathTemplate: "projects/{name}"
     - resource: runs
       pathTemplate: "activity/{name}"
     - resource: channels
@@ -42,6 +44,8 @@ spec:
     # Its sections, listed below the add-on in the console's navigation. The
     # add-on itself opens the agents.
     pages:
+    - displayName: Projects
+      path: projects
     - displayName: Activity
       path: activity
     - displayName: Channels

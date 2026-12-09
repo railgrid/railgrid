@@ -19,6 +19,7 @@ export interface NavItem {
   label: string
   to: string
   icon?: unknown
+  iconName?: 'studio'
   exact?: boolean
   /** An add-on's logo, an inline image, shown in place of an icon. */
   logo?: string
@@ -67,8 +68,33 @@ export function addonNavGroups(addons: readonly NavAddon[], scope: (path: string
     const children = (addon.pages ?? []).map(page => ({ label: page.displayName, to: scope(`${base}/${page.path}`) }))
     return { label: addon.displayName, to: scope(base), ...(addon.logo ? { logo: addon.logo } : {}), ...(children.length ? { children } : {}) }
   }
+  const appItems: NavItem[] = []
+  let studioAdded = false
+  for (const addon of addons) {
+    if (required.has(addon.name)) continue
+    if (addon.name === 'apps' || addon.name === 'agents') {
+      if (!studioAdded) {
+        const agentsAddon = addons.find(a => a.name === 'agents')
+        const children: NavItem[] = []
+        if (agentsAddon) {
+          children.push({ label: 'Agents', to: scope('/studio/agents') })
+          children.push({ label: 'Projects', to: scope('/studio/projects') })
+          for (const page of agentsAddon.pages ?? []) {
+            if (page.path === 'projects' || page.path === 'agents') continue
+            children.push({ label: page.displayName, to: scope(`/studio/${page.path}`) })
+          }
+        } else {
+          children.push({ label: 'Projects', to: scope('/studio/projects') })
+        }
+        appItems.push({ label: 'Studio', to: scope('/studio'), iconName: 'studio', children })
+        studioAdded = true
+      }
+      continue
+    }
+    appItems.push(item(addon))
+  }
   const groups: NavGroup[] = [
-    { key: 'apps', items: addons.filter(addon => !required.has(addon.name)).map(item) },
+    { key: 'apps', items: appItems },
     { key: 'platform', items: addons.filter(addon => required.has(addon.name)).map(item) },
   ]
   return groups.filter(group => group.items.length > 0)

@@ -1,0 +1,327 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"k8s.io/apiserver/pkg/authentication/user"
+	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
+	"k8s.io/client-go/rest"
+
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
+)
+
+type testCallers struct {
+	baseURL string
+	mu      sync.Mutex
+	callers []string
+}
+
+func (c *testCallers) Config(cluster string, caller user.Info) (*rest.Config, error) {
+	c.mu.Lock()
+	if caller != nil {
+		c.callers = append(c.callers, caller.GetName())
+	}
+	c.mu.Unlock()
+	bearer := "anon-token"
+	if caller != nil && caller.GetName() != "" {
+		bearer = "token-for-" + caller.GetName()
+	}
+	return &rest.Config{
+		Host:        c.baseURL + "/clusters/" + cluster,
+		BearerToken: bearer,
+	}, nil
+}
+
+func connectTestMCP(t *testing.T, handler http.Handler, cluster, callerName string) (*mcp.ClientSession, context.Context) {
+	t.Helper()
+	wrapped := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{Cluster: cluster})
+		ctx = genericapirequest.WithUser(ctx, &user.DefaultInfo{Name: callerName})
+		handler.ServeHTTP(w, r.WithContext(ctx))
+	})
+	srv := httptest.NewServer(wrapped)
+	t.Cleanup(srv.Close)
+
+	ctx := t.Context()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0.1.0"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: srv.URL}, nil)
+	if err != nil {
+		t.Fatalf("connect MCP client: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return session, ctx
+}
+
+func TestAppsMCPToolsAndWorkflow(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		studioExists   bool
+		files          = map[string]struct{ content, version string }{
+			"package.json": {content: `{"name":"todo-app","version":"0.0.1"}`, version: "v1"},
+		}
+		lastAuthHeader string
+		lastCreateBody map[string]any
+		deletedPath    string
+	)
+
+	kcpStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		lastAuthHeader = r.Header.Get("Authorization")
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		p := strings.TrimPrefix(r.URL.Path, "/clusters/c1")
+		switch {
+		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/studios/studio":
+			mu.Lock()
+			ok := studioExists
+			mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "status": "Failure", "reason": "NotFound", "code": 404, "message": "not found"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "apps.ai.railgrid.ai/v1alpha1", "kind": "Studio", "metadata": map[string]any{"name": "studio"}})
+		case r.Method == http.MethodPost && p == "/apis/apps.ai.railgrid.ai/v1alpha1/studios":
+			mu.Lock()
+			studioExists = true
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "apps.ai.railgrid.ai/v1alpha1", "kind": "Studio", "metadata": map[string]any{"name": "studio"}})
+		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/studios/studio/development-templates":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": map[string]any{
+					"templates": []map[string]any{
+						{"name": "nodejs-starter", "displayName": "Node.js Web App", "browserPreview": true, "hasScaffold": true},
+					},
+				},
+			})
+		case r.Method == http.MethodPost && p == "/apis/apps.ai.railgrid.ai/v1alpha1/studios/studio/create-project":
+			raw, _ := io.ReadAll(r.Body)
+			var env struct {
+				Input map[string]any `json:"input"`
+			}
+			_ = json.Unmarshal(raw, &env)
+			mu.Lock()
+			lastCreateBody = env.Input
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": map[string]any{
+					"name":        env.Input["name"],
+					"displayName": env.Input["displayName"],
+					"template":    env.Input["templateName"],
+					"phase":       "Ready",
+				},
+			})
+		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/projects/todo-app/files":
+			mu.Lock()
+			list := make([]map[string]any, 0, len(files))
+			for path, f := range files {
+				list = append(list, map[string]any{"path": path, "size": len(f.content)})
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"files": list}})
+		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/projects/todo-app/files-content":
+			filePath := r.URL.Query().Get("path")
+			mu.Lock()
+			f, ok := files[filePath]
+			mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "NotFound", "message": "not found"}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": map[string]any{
+					"path":    filePath,
+					"content": f.content,
+					"version": f.version,
+					"size":    len(f.content),
+				},
+			})
+		case r.Method == http.MethodPut && p == "/apis/apps.ai.railgrid.ai/v1alpha1/projects/todo-app/files-content":
+			filePath := r.URL.Query().Get("path")
+			raw, _ := io.ReadAll(r.Body)
+			var env struct {
+				Input struct {
+					Content string `json:"content"`
+				} `json:"input"`
+			}
+			_ = json.Unmarshal(raw, &env)
+			mu.Lock()
+			_, existed := files[filePath]
+			if !existed && r.Header.Get("If-None-Match") != "*" {
+				mu.Unlock()
+				w.WriteHeader(http.StatusPreconditionRequired)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "PreconditionRequired", "message": "missing If-None-Match"}})
+				return
+			}
+			if existed && r.Header.Get("If-Match") != `"`+files[filePath].version+`"` {
+				mu.Unlock()
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "Conflict", "message": "version mismatch"}})
+				return
+			}
+			nextVer := "v2"
+			files[filePath] = struct{ content, version string }{content: env.Input.Content, version: nextVer}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": map[string]any{
+					"path":    filePath,
+					"content": env.Input.Content,
+					"version": nextVer,
+					"size":    len(env.Input.Content),
+					"created": !existed,
+				},
+			})
+		case r.Method == http.MethodDelete && p == "/apis/apps.ai.railgrid.ai/v1alpha1/projects/todo-app/files-content":
+			filePath := r.URL.Query().Get("path")
+			mu.Lock()
+			deletedPath = filePath
+			delete(files, filePath)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"path": filePath, "deleted": true}})
+		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/projects/forbidden-proj/view":
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "status": "Failure", "reason": "Forbidden", "code": 403, "message": "projects.apps.ai.railgrid.ai \"forbidden-proj\" is forbidden"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "NotFound", "message": "unhandled " + r.Method + " " + p}})
+		}
+	}))
+	defer kcpStub.Close()
+
+	callers := &testCallers{baseURL: kcpStub.URL}
+	session, ctx := connectTestMCP(t, NewHandler(callers), "c1", "system:serviceaccount:default:agent-ws")
+
+	toolsRes, err := session.ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	readOnly := map[string]bool{}
+	for _, tool := range toolsRes.Tools {
+		readOnly[tool.Name] = tool.Annotations != nil && tool.Annotations.ReadOnlyHint
+	}
+	for _, wantRead := range []string{"list_projects", "get_project", "list_templates", "list_files", "read_file", "development_status", "development_logs", "list_checkpoints", "list_guides", "read_guide"} {
+		if !readOnly[wantRead] {
+			t.Errorf("expected read-only tool %s to set ReadOnlyHint=true", wantRead)
+		}
+	}
+	for _, wantWrite := range []string{"create_project", "write_file", "edit_file", "delete_file", "sync_development", "restart_development", "promote_project"} {
+		ro, ok := readOnly[wantWrite]
+		if !ok {
+			t.Fatalf("missing write tool %s", wantWrite)
+		}
+		if ro {
+			t.Errorf("expected write tool %s to set ReadOnlyHint=false", wantWrite)
+		}
+	}
+
+	// Guides work directly off embedded FS.
+	guidesRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "list_guides", Arguments: map[string]any{}})
+	if err != nil || guidesRes.IsError {
+		t.Fatalf("list_guides failed: err=%v res=%+v", err, guidesRes)
+	}
+	readGuideRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "read_guide", Arguments: map[string]any{"path": "railgrid-auth/SKILL.md"}})
+	if err != nil || readGuideRes.IsError {
+		t.Fatalf("read_guide failed: err=%v res=%+v", err, readGuideRes)
+	}
+
+	// create_project ensures Studio, picks preview template, carries caller bearer.
+	createRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "create_project",
+		Arguments: map[string]any{
+			"name":        "todo-app",
+			"displayName": "Todo App",
+			"prompt":      "Make a simple todo app",
+		},
+	})
+	if err != nil || createRes.IsError {
+		t.Fatalf("create_project failed: err=%v res=%+v", err, createRes)
+	}
+	mu.Lock()
+	if !studioExists {
+		t.Errorf("expected Studio/studio to be created automatically")
+	}
+	if lastCreateBody["templateName"] != "nodejs-starter" {
+		t.Errorf("expected default preview template nodejs-starter, got %v", lastCreateBody["templateName"])
+	}
+	if lastAuthHeader != "Bearer token-for-system:serviceaccount:default:agent-ws" {
+		t.Errorf("expected caller bearer forwarded, got %q", lastAuthHeader)
+	}
+	mu.Unlock()
+
+	// write_file (create) -> edit_file (update existing) -> delete_file
+	writeRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "write_file",
+		Arguments: map[string]any{
+			"project": "todo-app",
+			"path":    "src/index.html",
+			"content": "<h1>Hello</h1>",
+		},
+	})
+	if err != nil || writeRes.IsError {
+		t.Fatalf("write_file failed: err=%v res=%+v", err, writeRes)
+	}
+	editRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "edit_file",
+		Arguments: map[string]any{
+			"project":   "todo-app",
+			"path":      "src/index.html",
+			"oldString": "Hello",
+			"newString": "Todo List",
+		},
+	})
+	if err != nil || editRes.IsError {
+		t.Fatalf("edit_file failed: err=%v res=%+v", err, editRes)
+	}
+	mu.Lock()
+	gotHTML := files["src/index.html"].content
+	mu.Unlock()
+	if gotHTML != "<h1>Todo List</h1>" {
+		t.Fatalf("expected updated content, got %q", gotHTML)
+	}
+	delRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "delete_file",
+		Arguments: map[string]any{
+			"project": "todo-app",
+			"path":    "src/index.html",
+		},
+	})
+	if err != nil || delRes.IsError || deletedPath != "src/index.html" {
+		t.Fatalf("delete_file failed: err=%v res=%+v deleted=%q", err, delRes, deletedPath)
+	}
+
+	// Caller RBAC 403 propagates clearly.
+	forbRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "get_project",
+		Arguments: map[string]any{"project": "forbidden-proj"},
+	})
+	if err == nil && (forbRes == nil || !forbRes.IsError) {
+		t.Fatalf("expected forbidden-proj error, got err=%v res=%+v", err, forbRes)
+	}
+}

@@ -524,6 +524,7 @@ export interface Session {
   title?: string
   runtime?: string
   model?: string
+  settings?: { project?: string; [key: string]: unknown }
   archived?: boolean
   activeTurnID?: string
   activeTurnStatus?: TurnStatus

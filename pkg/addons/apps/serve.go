@@ -45,6 +45,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/release"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/thumbnail"
 	appsverbs "github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
+	appsmcp "github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/mcpserver"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/metrics"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
@@ -181,6 +182,12 @@ func runServe(ctx context.Context) error {
 		Conversations: projectAssistant.Conversations(),
 	})
 
+	// The workspace's MCP server, acting strictly as the caller.
+	mcpCallers, err := appsmcp.CallersFor(config)
+	if err != nil {
+		return err
+	}
+
 	// The add-on's server is a virtual-workspace root API server, like the
 	// hub's: what kcp forwards is authenticated and authorized there, in the
 	// workspace it is for, before a verb is served.
@@ -203,6 +210,8 @@ func runServe(ctx context.Context) error {
 				Assistant:   projectAssistant,
 				// A project's integrations with other add-ons' objects.
 				Integrations: projectIntegrations,
+				// The workspace's MCP resource.
+				MCP: appsmcp.NewHandler(mcpCallers),
 				// The micro-frontend, the workspace's ui resource.
 				UI: portalFiles(),
 			}).VirtualWorkspace(),

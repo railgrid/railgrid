@@ -1,29 +1,30 @@
-// The add-on's own routing: what follows the console's page for it
-// (ctx.subPath). v1 routed on location.hash; the v2 console hands the
-// add-on a path, so a session that v1 carried as ?thread= is a segment here.
+// The consolidated Studio add-on's routing (agents + projects):
 //
-//   '' | 'agents'                                 agents
+//   '' | 'agents'                                 agents directory
+//   'projects'                                    projects directory
+//   'projects/<name>[/<tab>]'                     project thread + enriched workbench
 //   'create/agent[/<template>]'                   new agent, from a template
 //   'agents/<name>[/chat[/<session>]]'            the agent's chat
-//   'agents/<name>/config|automation|runs'        the agent's other tabs
+//   'agents/<name>/projects/<project>/new'        new chat pre-bound to project
+//   'agents/<name>/config|automation|runs|...'    the agent's/project's workbench tabs
 //   'agents/<name>/runs/<run>'                    one run, in the agent
 //   'agents/<name>/schedules/create'              new schedule (also triggers)
 //   'agents/<name>/schedules/<name>/edit'         edit a schedule (also triggers)
-//   'activity'                                    run history
-//   'activity/<run>'                              one run
-//   'inbox'                                       approvals and questions
+//   'activity' | 'inbox'                          run history / approvals
 //   'channels' | 'create/channel[/<type>]' | 'channels/<name>'
 //   'webhooks' | 'create/webhook' | 'webhooks/<name>'
 
-export type MenuKey = 'agents' | 'activity' | 'channels' | 'webhooks'
+export type MenuKey = 'agents' | 'projects' | 'activity' | 'channels' | 'webhooks'
 export type ActivityTab = 'runs' | 'inbox'
-export type AgentTab = 'chat' | 'config' | 'automation' | 'runs'
+export type AgentTab = 'chat' | 'config' | 'automation' | 'runs' | 'preview' | 'code' | 'publishing' | 'history'
+export type ProjectRouteTab = 'preview' | 'code' | 'publishing' | 'history'
 export type CreateResource = 'agent' | 'channel' | 'webhook'
 export type AutomationResource = 'schedule' | 'trigger'
 
 export type Route =
   | { kind: 'menu'; menu: MenuKey; activityTab?: ActivityTab }
-  | { kind: 'agent'; name: string; tab: AgentTab; runID?: string; threadID?: string }
+  | { kind: 'agent'; name: string; tab: AgentTab; runID?: string; threadID?: string; newProject?: string }
+  | { kind: 'project'; name: string; tab?: ProjectRouteTab }
   | { kind: 'run'; id: string }
   | { kind: 'edit'; resource: 'channel' | 'webhook'; name: string }
   | { kind: 'create'; resource: CreateResource; type?: string }
@@ -31,7 +32,8 @@ export type Route =
   | { kind: 'automation'; resource: AutomationResource; agent: string; action: 'edit'; name: string }
 
 export const DEFAULT_ROUTE: Route = { kind: 'menu', menu: 'agents' }
-const AGENT_TABS: AgentTab[] = ['chat', 'config', 'automation', 'runs']
+const AGENT_TABS: AgentTab[] = ['chat', 'config', 'automation', 'runs', 'preview', 'code', 'publishing', 'history']
+const PROJECT_TABS: ProjectRouteTab[] = ['preview', 'code', 'publishing', 'history']
 
 function decode(segment: string): string {
   try {
@@ -51,7 +53,15 @@ export function parseRoute(subPath: string | null | undefined): Route {
     if (second === 'channel' && parts.length <= 3) return { kind: 'create', resource: 'channel', ...(third ? { type: third } : {}) }
     return DEFAULT_ROUTE
   }
+  if (head === 'projects') {
+    if (!second) return { kind: 'menu', menu: 'projects' }
+    const tab = third && PROJECT_TABS.includes(third as ProjectRouteTab) ? third as ProjectRouteTab : undefined
+    return { kind: 'project', name: second, ...(tab ? { tab } : {}) }
+  }
   if (head === 'agents' && second) {
+    if (third === 'projects' && fourth && fifth === 'new' && parts.length === 5) {
+      return { kind: 'agent', name: second, tab: 'chat', newProject: fourth }
+    }
     if ((third === 'schedules' || third === 'triggers') && fourth === 'create' && parts.length === 4) {
       return { kind: 'automation', resource: third === 'schedules' ? 'schedule' : 'trigger', agent: second, action: 'create' }
     }
@@ -74,13 +84,15 @@ export function parseRoute(subPath: string | null | undefined): Route {
 
 const enc = encodeURIComponent
 
-// pathFor is the subPath of a route, what ctx.navigate takes.
 export function pathFor(route: Route): string {
   switch (route.kind) {
     case 'agent':
+      if (route.newProject) return `agents/${enc(route.name)}/projects/${enc(route.newProject)}/new`
       if (route.tab === 'runs' && route.runID) return `agents/${enc(route.name)}/runs/${enc(route.runID)}`
       if (route.tab === 'chat' && route.threadID) return `agents/${enc(route.name)}/chat/${enc(route.threadID)}`
       return `agents/${enc(route.name)}/${route.tab}`
+    case 'project':
+      return route.tab ? `projects/${enc(route.name)}/${route.tab}` : `projects/${enc(route.name)}`
     case 'run':
       return `activity/${enc(route.id)}`
     case 'edit':
@@ -99,12 +111,13 @@ export function pathFor(route: Route): string {
   }
 }
 
-// activeMenu is which top tab lights up for a route.
 export function activeMenu(route: Route): MenuKey {
   switch (route.kind) {
     case 'agent':
     case 'automation':
       return 'agents'
+    case 'project':
+      return 'projects'
     case 'run':
       return 'activity'
     case 'edit':

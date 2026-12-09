@@ -39,6 +39,7 @@ func TestExportedVerbsAreTheServedVerbs(t *testing.T) {
 		t.Fatal(err)
 	}
 	exported := []string{}
+	exportedResources := []string{}
 	for _, entry := range resources {
 		resource := entry.(map[string]any)
 		name, _ := resource["name"].(string)
@@ -47,10 +48,7 @@ func TestExportedVerbsAreTheServedVerbs(t *testing.T) {
 		}
 		reference, _, _ := unstructured.NestedMap(resource, "storage", "virtual", "reference")
 		if !strings.Contains(name, "/") {
-			// The one workspace resource is the micro-frontend.
-			if name != virtualworkspace.UIResource {
-				t.Errorf("the APIExport forwards the workspace resource %s, and the server serves none", name)
-			}
+			exportedResources = append(exportedResources, name)
 		} else {
 			exported = append(exported, name)
 		}
@@ -61,6 +59,10 @@ func TestExportedVerbsAreTheServedVerbs(t *testing.T) {
 				break
 			}
 		}
+	}
+	slices.Sort(exportedResources)
+	if want := []string{appsvw.ResourceMCP, virtualworkspace.UIResource}; !slices.Equal(exportedResources, want) {
+		t.Errorf("the APIExport forwards the workspace resources %v, want %v", exportedResources, want)
 	}
 	served := []string{}
 	for resource, verbs := range appsvw.Served() {

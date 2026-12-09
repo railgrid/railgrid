@@ -56,6 +56,12 @@ export const routes = [
     component: () => import('@/pages/AddonCatalogPage.vue'),
   },
   {
+    // The consolidated Studio workspace (Apps + Agents + Chat).
+    path: WORKSPACE_ROUTE + '/studio/:section(.*)*',
+    name: 'studio',
+    component: () => import('@/pages/StudioPage.vue'),
+  },
+  {
     // An add-on's pages. Everything after the add-on's name is its own.
     path: WORKSPACE_ROUTE + '/addons/:addon([a-z0-9-]+)/:subPath(.*)*',
     name: 'addon',

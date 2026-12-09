@@ -1,0 +1,366 @@
+// Consolidated Studio bridge to apps.ai.railgrid.ai/v1alpha1 resources and
+// verbs through the console's scoped fetch (ctx.fetch). Gracefully reports
+// availability=false when the workspace has not bound the apps capability.
+
+import { createKubeClient, isKubeNotFound, kubeVerbPath, type KubeClient, type KubeObject, type KubeResourceRef } from '@portal/portalkit/kube'
+import type { RailgridContext } from './types'
+
+export const APPS_GROUP = 'apps.ai.railgrid.ai'
+export const APPS_VERSION = 'v1alpha1'
+export const STUDIO_NAME = 'studio'
+
+export const APPS_R: { projects: KubeResourceRef; studios: KubeResourceRef } = {
+  projects: { group: APPS_GROUP, version: APPS_VERSION, resource: 'projects' },
+  studios: { group: APPS_GROUP, version: APPS_VERSION, resource: 'studios' },
+}
+
+export interface ProjectCommit {
+  commitSHA?: string
+  shortSHA?: string
+  message?: string
+  author?: string
+  committedAt?: string
+  status?: string
+}
+
+export interface ProjectSummary {
+  name: string
+  uid?: string
+  displayName: string
+  description?: string
+  phase?: string
+  deleting?: boolean
+  template?: string
+  createdAt: string
+  updatedAt?: string
+  productionURL?: string
+  previewURL?: string
+}
+
+export interface ProjectCR extends KubeObject {
+  metadata: KubeObject['metadata'] & {
+    name: string
+    uid?: string
+    creationTimestamp?: string
+    deletionTimestamp?: string
+  }
+  spec?: {
+    displayName?: string
+    description?: string
+    template?: { name?: string }
+    repository?: { repositoryRef?: string; name?: string; connectionRef?: string }
+    sharing?: { visibility?: string; accessMode?: string }
+    model?: string
+  }
+  status?: {
+    phase?: string
+    updatedAt?: string
+    previewURL?: string
+    productionURL?: string
+    model?: string
+    conditions?: Array<{ type: string; status: string; reason?: string; message?: string }>
+  }
+}
+
+export interface ProjectView extends ProjectSummary {
+  sourceRevision?: number
+  repository?: {
+    ref?: string
+    branch?: string
+    commits?: ProjectCommit[]
+  }
+  sharing?: { visibility?: string; accessMode?: string; publicURL?: string; railgridAuth?: boolean }
+}
+
+export interface ProjectFileEntry {
+  path: string
+  name?: string
+  dir?: boolean
+  size?: number
+  version?: string
+}
+
+export interface ProjectFileList {
+  files: ProjectFileEntry[]
+}
+
+export interface ProjectFileContent {
+  path: string
+  content: string
+  encoding?: string
+  size?: number
+  version?: string
+  binary?: boolean
+}
+
+export interface ProjectCheckpoints {
+  commits?: ProjectCommit[]
+  sourceRevision?: number
+}
+
+export interface ProjectRestoreResult {
+  commitSHA?: string
+  written?: string[]
+  deleted?: string[]
+}
+
+export interface ProjectRelease {
+  id: string
+  commitSHA?: string
+  version?: string
+  live?: boolean
+  createdAt?: string
+  status?: string
+}
+
+export interface ProjectPromotion {
+  production?: {
+    url?: string
+    status?: string
+    outputs?: { url?: string }
+  }
+  railgridAuth?: boolean
+  customDomain?: string
+  edgeAvailable?: boolean
+  commitSHA?: string
+}
+
+export interface ProjectPromoteResult {
+  releaseID?: string
+  url?: string
+  status?: string
+}
+
+export interface ProjectPreviewAccess {
+  mode: 'private' | 'public' | 'restricted' | string
+  previewURL?: string
+  productionURL?: string
+}
+
+export interface DevelopmentPreviewAuthorization {
+  ready?: boolean
+  previewURL?: string
+  message?: string
+}
+
+export function projectSummaryFromCR(cr: ProjectCR): ProjectSummary {
+  return {
+    name: cr.metadata.name,
+    uid: cr.metadata.uid,
+    displayName: cr.spec?.displayName?.trim() || cr.metadata.name,
+    description: cr.spec?.description,
+    phase: cr.status?.phase,
+    deleting: Boolean(cr.metadata.deletionTimestamp),
+    template: cr.spec?.template?.name,
+    createdAt: cr.metadata.creationTimestamp ?? '',
+    updatedAt: cr.status?.updatedAt,
+    previewURL: cr.status?.previewURL,
+    productionURL: cr.status?.productionURL,
+  }
+}
+
+export function projectStatusTag(project: Pick<ProjectSummary, 'phase' | 'productionURL' | 'deleting'>): { label: string; tone: 'success' | 'warning' | 'neutral' } {
+  if (project.deleting) return { label: 'DELETING', tone: 'warning' }
+  if (project.productionURL || project.phase?.toLowerCase() === 'live' || project.phase?.toLowerCase() === 'ready') {
+    return project.productionURL ? { label: 'LIVE', tone: 'success' } : { label: 'DEV', tone: 'warning' }
+  }
+  return { label: 'DEV', tone: 'warning' }
+}
+
+function appsClient(ctx: RailgridContext): KubeClient {
+  return createKubeClient({ fetch: ctx.fetch, cluster: ctx.cluster, fieldManager: 'railgrid-agents-studio' })
+}
+
+interface Envelope<T> {
+  result?: T
+  error?: { code?: string; message?: string }
+}
+
+function parseVerbResponse<T>(status: number, text: string, statusText = ''): T {
+  let body: (Envelope<T> & { message?: string }) | undefined
+  if (text.trim()) {
+    try {
+      body = JSON.parse(text) as Envelope<T> & { message?: string }
+    } catch {
+      if (status < 200 || status >= 300) throw new Error(text.trim() || statusText || `HTTP ${status}`)
+      throw new Error('Unexpected non-JSON response from apps API')
+    }
+  }
+  if (status < 200 || status >= 300) {
+    throw new Error(body?.error?.message || body?.message || text.trim() || statusText || `HTTP ${status}`)
+  }
+  if (body && typeof body === 'object' && ('result' in body || 'error' in body)) {
+    if (body.error) throw new Error(body.error.message || body.error.code || 'Apps request failed')
+    return body.result as T
+  }
+  return body as T
+}
+
+async function callVerb<T>(
+  ctx: RailgridContext,
+  resource: 'projects' | 'studios',
+  name: string,
+  verbName: string,
+  opts: { method?: 'GET' | 'POST'; input?: unknown; query?: Record<string, string | number | boolean | undefined> } = {},
+): Promise<T> {
+  const path = kubeVerbPath(ctx.cluster, APPS_R[resource], name, verbName, { query: opts.query })
+  const method = opts.method ?? (opts.input === undefined ? 'GET' : 'POST')
+  const headers: Record<string, string> = { Accept: 'application/json' }
+  let body: string | undefined
+  if (opts.input !== undefined && method !== 'GET') {
+    headers['Content-Type'] = 'application/json'
+    body = JSON.stringify({ input: opts.input })
+  }
+  const res = await ctx.fetch(path, { method, headers, body, cache: 'no-store' })
+  const text = await res.text()
+  return parseVerbResponse<T>(res.status, text, res.statusText)
+}
+
+const ensuredStudios = new Set<string>()
+
+export async function ensureStudio(ctx: RailgridContext): Promise<void> {
+  if (!ctx?.cluster || ensuredStudios.has(ctx.cluster)) return
+  const client = appsClient(ctx)
+  try {
+    await client.get(APPS_R.studios, STUDIO_NAME)
+    ensuredStudios.add(ctx.cluster)
+    return
+  } catch {
+    // Try creating when absent.
+  }
+  try {
+    await client.create(APPS_R.studios, {
+      apiVersion: `${APPS_GROUP}/${APPS_VERSION}`,
+      kind: 'Studio',
+      metadata: { name: STUDIO_NAME },
+      spec: {},
+    } as never)
+    ensuredStudios.add(ctx.cluster)
+  } catch {
+    // Verb call below surfaces binding/readiness errors if still unavailable.
+  }
+}
+
+export function isAppsUnavailableError(err: unknown): boolean {
+  const status = (err as { status?: number } | null)?.status
+  if (status === 404 || status === 503 || isKubeNotFound(err)) return true
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase()
+  return (
+    msg.includes('could not find the requested resource') ||
+    msg.includes('no matches for kind') ||
+    msg.includes('404') ||
+    msg.includes('serviceunavailable')
+  )
+}
+
+export async function listProjects(ctx: RailgridContext): Promise<{ items: ProjectSummary[]; available: boolean }> {
+  try {
+    const crList = await appsClient(ctx).listAll<ProjectCR>(APPS_R.projects)
+    const items = crList
+      .map(projectSummaryFromCR)
+      .sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt))
+    return { items, available: true }
+  } catch (err) {
+    if (isAppsUnavailableError(err)) return { items: [], available: false }
+    throw err
+  }
+}
+
+export async function getProjectObject(ctx: RailgridContext, name: string): Promise<ProjectCR> {
+  return appsClient(ctx).get<ProjectCR>(APPS_R.projects, name)
+}
+
+export async function getProjectView(ctx: RailgridContext, name: string): Promise<ProjectView> {
+  return callVerb<ProjectView>(ctx, 'projects', name, 'view')
+}
+
+export async function createProject(
+  ctx: RailgridContext,
+  body: { name?: string; displayName?: string; description?: string; prompt?: string; templateName?: string },
+): Promise<ProjectView> {
+  await ensureStudio(ctx)
+  return callVerb<ProjectView>(ctx, 'studios', STUDIO_NAME, 'create-project', {
+    method: 'POST',
+    input: body,
+  })
+}
+
+export async function updateProjectDetails(
+  ctx: RailgridContext,
+  name: string,
+  details: { displayName: string; description?: string },
+  uid?: string,
+): Promise<ProjectCR> {
+  return appsClient(ctx).patch<ProjectCR>(APPS_R.projects, name, {
+    ...(uid ? { metadata: { uid } } : {}),
+    spec: { displayName: details.displayName, description: details.description ?? '' },
+  }, { type: 'merge' })
+}
+
+export async function deleteProject(ctx: RailgridContext, name: string, uid?: string): Promise<void> {
+  await appsClient(ctx).delete(APPS_R.projects, name, uid ? { preconditions: { uid } } : undefined)
+}
+
+export async function authorizeDevelopmentPreview(ctx: RailgridContext, name: string): Promise<DevelopmentPreviewAuthorization> {
+  return callVerb<DevelopmentPreviewAuthorization>(ctx, 'projects', name, 'authorize-development-preview', {
+    method: 'POST',
+    input: {},
+  })
+}
+
+export async function getPreviewAccess(ctx: RailgridContext, name: string): Promise<ProjectPreviewAccess> {
+  return callVerb<ProjectPreviewAccess>(ctx, 'projects', name, 'preview')
+}
+
+export async function setPreviewAccess(
+  ctx: RailgridContext,
+  name: string,
+  mode: 'private' | 'public' | 'restricted',
+): Promise<ProjectPreviewAccess> {
+  return callVerb<ProjectPreviewAccess>(ctx, 'projects', name, 'preview', {
+    method: 'POST',
+    input: { mode },
+  })
+}
+
+export async function listProjectFiles(ctx: RailgridContext, name: string): Promise<ProjectFileList> {
+  return callVerb<ProjectFileList>(ctx, 'projects', name, 'files')
+}
+
+export async function readProjectFile(ctx: RailgridContext, name: string, path: string): Promise<ProjectFileContent> {
+  return callVerb<ProjectFileContent>(ctx, 'projects', name, 'files-content', { query: { path } })
+}
+
+export async function getProjectCheckpoints(ctx: RailgridContext, name: string): Promise<ProjectCheckpoints> {
+  return callVerb<ProjectCheckpoints>(ctx, 'projects', name, 'checkpoints')
+}
+
+export async function restoreProjectCheckpoint(
+  ctx: RailgridContext,
+  name: string,
+  commitSHA: string,
+  expectedSourceRevision: number,
+): Promise<ProjectRestoreResult> {
+  return callVerb<ProjectRestoreResult>(ctx, 'projects', name, 'restore-workspace', {
+    method: 'POST',
+    input: { commitSHA, expectedSourceRevision },
+  })
+}
+
+export async function getPromotion(ctx: RailgridContext, name: string): Promise<ProjectPromotion> {
+  return callVerb<ProjectPromotion>(ctx, 'projects', name, 'promotion')
+}
+
+export async function listReleases(ctx: RailgridContext, name: string): Promise<ProjectRelease[]> {
+  const res = await callVerb<{ items?: ProjectRelease[] }>(ctx, 'projects', name, 'releases')
+  return res?.items ?? []
+}
+
+export async function promoteProject(ctx: RailgridContext, name: string, commitSHA?: string): Promise<ProjectPromoteResult> {
+  const input: Record<string, unknown> = {}
+  if (commitSHA?.trim()) input.commitSHA = commitSHA.trim()
+  return callVerb<ProjectPromoteResult>(ctx, 'projects', name, 'promote', {
+    method: 'POST',
+    input,
+  })
+}

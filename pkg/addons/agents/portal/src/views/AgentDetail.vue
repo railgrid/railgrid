@@ -12,23 +12,29 @@ import { confirmDialog } from '@portal/portalkit/confirm'
 import AIConversationIdentity from '@portal/agentkit/AIConversationIdentity.vue'
 import AIWorkspace from '@portal/agentkit/AIWorkspace.vue'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
-import { computed, ref, watch } from 'vue'
-import { Bot, PanelRight, Trash2 } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { AppWindow, Bot, ChevronDown, PanelRight, Plus, Share2, Trash2, Unlink } from 'lucide-vue-next'
 import type { ApiClient } from '../api'
 import { mutate } from '../mutate'
+import { getSessionProjectCache, latestSessionForProject } from '../projectAffinity'
+import { projectStatusTag } from '../projectsApi'
 import { pathFor, type AgentTab, type Route } from '../routes'
 import {
   activateAgentWorkbenchTab,
   closeAgentWorkbenchTab,
   createDefaultAgentWorkbenchState,
+  enrichWorkbenchForProject,
+  isProjectWorkbenchTab,
   openAgentWorkbenchLauncher,
   openAgentWorkbenchTab,
   reorderAgentWorkbenchTab,
   selectAgentWorkbenchLauncherTab,
+  stripProjectWorkbenchTabs,
   type AgentWorkbenchBuiltInTab,
   type AgentWorkbenchState,
   type AgentWorkbenchTabDropPlacement,
   type AgentWorkbenchTabKind,
+  type ProjectBuiltInTab,
 } from '../agent-workbench'
 import type { AppStore } from '../store'
 import { isReady } from '../types'
@@ -44,6 +50,13 @@ import AgentWorkbenchHeader from './AgentWorkbenchHeader.vue'
 import AgentWorkbenchLauncher from './AgentWorkbenchLauncher.vue'
 import AgentsWorkbenchSection from './AgentsWorkbenchSection.vue'
 import RunDetail from './RunDetail.vue'
+import ProjectPreviewPane from './projects/ProjectPreviewPane.vue'
+import ProjectCodePane from './projects/ProjectCodePane.vue'
+import ProjectPublishingPane from './projects/ProjectPublishingPane.vue'
+import ProjectHistoryPane from './projects/ProjectHistoryPane.vue'
+import ProjectIntegrationsPane from './projects/ProjectIntegrationsPane.vue'
+import ProjectSettingsPane from './projects/ProjectSettingsPane.vue'
+import ProjectShareDialog from './projects/ProjectShareDialog.vue'
 
 type WorkbenchTab = AgentWorkbenchTabKind
 type NavMode = 'push' | 'replace'
@@ -61,10 +74,28 @@ const props = defineProps<{
   tab: AgentTab
   runId?: string
   threadId?: string
+  initialProject?: string
+  newInProject?: string
   automationCreateOpen?: boolean
 }>()
 const emit = defineEmits<{ navigate: [route: Route, mode?: NavMode] }>()
 const revision = useStoreRevision(() => props.store)
+const chatView = ref<{ startNewChat: () => void; setSessionProject: (projectName: string | null) => Promise<void> } | null>(null)
+const projectsList = computed(() => { revision.value; return props.store.projects.data })
+const activeSessionID = ref(props.threadId || '')
+const pendingProject = ref(props.newInProject || props.initialProject || '')
+const sessionProjectName = ref('')
+const projectRefreshTick = ref(0)
+const resolvedInitialThreadID = ref<string | undefined>(props.initialProject || props.newInProject ? '' : props.threadId)
+const resolvingProjectEntry = ref(Boolean(props.initialProject && !props.newInProject))
+const affinityPopoverOpen = ref(false)
+const shareDialogOpen = ref(false)
+const activeProjectName = computed(() => sessionProjectName.value || pendingProject.value || '')
+const activeProject = computed(() => activeProjectName.value ? props.store.project(activeProjectName.value) : undefined)
+const activeProjectTag = computed(() => {
+  if (!activeProjectName.value) return null
+  return activeProject.value ? projectStatusTag(activeProject.value) : { label: 'DEV', tone: 'warning' as const }
+})
 const { captureAuthority, authorityIsCurrent } = useAuthorityGuard(() => props.store, () => props.api)
 const deleteBusy = ref(false)
 const deleteButton = ref<HTMLButtonElement | null>(null)
@@ -126,18 +157,151 @@ function workbenchTabFor(tab: AgentTab): AgentWorkbenchBuiltInTab | null {
   return tab === 'chat' ? null : tab
 }
 
-const initialTab = workbenchTabFor(props.tab) ?? (props.automationCreateOpen ? 'automation' : null)
+const initialTab = workbenchTabFor(props.tab) ?? (props.automationCreateOpen ? 'automation' : (props.initialProject || props.newInProject ? 'preview' : null))
 const workbenchExplicitlyOpened = ref(initialTab !== null)
 const workspaceCompact = ref(isMobileViewport())
 function initialWorkbenchOpen(): boolean {
   return initialTab !== null || (!workspaceCompact.value && keepWorkbenchOpen.value)
 }
 const workspaceOpen = ref(initialWorkbenchOpen())
-const workbench = ref<AgentWorkbenchState>(initialTab ? openAgentWorkbenchTab(createDefaultAgentWorkbenchState(), initialTab) : createDefaultAgentWorkbenchState())
+const defaultBaseState = createDefaultAgentWorkbenchState()
+const workbench = ref<AgentWorkbenchState>(
+  props.initialProject || props.newInProject
+    ? enrichWorkbenchForProject(defaultBaseState, (initialTab && isProjectWorkbenchTab(initialTab) ? initialTab : 'preview') as ProjectBuiltInTab)
+    : initialTab
+      ? openAgentWorkbenchTab(defaultBaseState, initialTab)
+      : defaultBaseState,
+)
 const configMounted = ref(initialTab === 'config' || initialTab === 'automation' || workspaceOpen.value)
 const runsMounted = ref(initialTab === 'runs')
 const skillsMounted = ref(false)
 const workbenchTab = computed(() => workbench.value.activeTabID)
+
+async function resolveProjectEntryThread(): Promise<void> {
+  if (props.newInProject) {
+    resolvingProjectEntry.value = false
+    pendingProject.value = props.newInProject
+    resolvedInitialThreadID.value = ''
+    return
+  }
+  if (!props.initialProject) {
+    resolvingProjectEntry.value = false
+    resolvedInitialThreadID.value = props.threadId
+    return
+  }
+  resolvingProjectEntry.value = true
+  pendingProject.value = props.initialProject
+  resolvedInitialThreadID.value = ''
+  try {
+    const page = await props.api.sessions(props.name, { limit: 100 })
+    const latest = latestSessionForProject(props.api.cluster, props.name, props.initialProject, page.items)
+    if (latest) {
+      resolvedInitialThreadID.value = latest
+      activeSessionID.value = latest
+      pendingProject.value = ''
+    } else {
+      resolvedInitialThreadID.value = ''
+      activeSessionID.value = ''
+    }
+  } catch {
+    resolvedInitialThreadID.value = ''
+  } finally {
+    resolvingProjectEntry.value = false
+  }
+}
+
+watch([() => props.initialProject, () => props.newInProject, () => props.threadId], () => {
+  if (props.newInProject) {
+    pendingProject.value = props.newInProject
+    resolvedInitialThreadID.value = ''
+    chatView.value?.startNewChat()
+  } else if (props.initialProject) {
+    void resolveProjectEntryThread()
+  } else {
+    resolvedInitialThreadID.value = props.threadId
+  }
+}, { immediate: true })
+
+watch(activeProjectName, (next, prev) => {
+  if (next && next !== prev) {
+    const targetTab = (isProjectWorkbenchTab(workbench.value.activeTabID)
+      ? workbench.value.activeTabID
+      : 'preview') as ProjectBuiltInTab
+    workbench.value = enrichWorkbenchForProject(workbench.value, targetTab)
+    workspaceOpen.value = true
+    workbenchExplicitlyOpened.value = true
+  } else if (!next && prev) {
+    workbench.value = stripProjectWorkbenchTabs(workbench.value)
+    if (!keepWorkbenchOpen.value) {
+      workspaceOpen.value = false
+      workbenchExplicitlyOpened.value = false
+    }
+  }
+})
+
+function onSessionChange(info: { id: string; title: string }): void {
+  activeSessionID.value = info.id
+  if (resolvingProjectEntry.value) return
+  if (info.id && pendingProject.value) {
+    const boundHere = getSessionProjectCache(props.api.cluster, props.name, info.id) || sessionProjectName.value
+    if (boundHere) {
+      pendingProject.value = ''
+    } else if (!props.newInProject && resolvedInitialThreadID.value === info.id) {
+      pendingProject.value = ''
+    }
+  }
+}
+
+function onSessionProject(projectName: string): void {
+  sessionProjectName.value = projectName
+  if (projectName) pendingProject.value = ''
+}
+
+function onProjectBound(projectName: string): void {
+  sessionProjectName.value = projectName
+  pendingProject.value = ''
+  workbench.value = enrichWorkbenchForProject(workbench.value, 'preview')
+  workspaceOpen.value = true
+  workbenchExplicitlyOpened.value = true
+  affinityPopoverOpen.value = false
+  if (projectName && !props.store.project(projectName)) {
+    void props.store.refresh('projects')
+  }
+}
+
+function onProjectUpdated(_projectName: string): void {
+  projectRefreshTick.value++
+}
+
+function startThreadInProject(projectName: string): void {
+  affinityPopoverOpen.value = false
+  sessionProjectName.value = ''
+  pendingProject.value = projectName
+  resolvedInitialThreadID.value = ''
+  chatView.value?.startNewChat()
+  workbench.value = enrichWorkbenchForProject(workbench.value, 'preview')
+  workspaceOpen.value = true
+  workbenchExplicitlyOpened.value = true
+}
+
+function unlinkActiveProject(): void {
+  affinityPopoverOpen.value = false
+  if (activeSessionID.value) {
+    void chatView.value?.setSessionProject(null)
+  }
+  sessionProjectName.value = ''
+  pendingProject.value = ''
+  workbench.value = stripProjectWorkbenchTabs(workbench.value)
+  if (!keepWorkbenchOpen.value) workspaceOpen.value = false
+}
+
+function closeAffinityOnDocClick(event: MouseEvent): void {
+  if (!affinityPopoverOpen.value) return
+  const target = event.target as HTMLElement | null
+  if (!target?.closest('[data-affinity-control]')) affinityPopoverOpen.value = false
+}
+onMounted(() => document.addEventListener('click', closeAffinityOnDocClick))
+onBeforeUnmount(() => document.removeEventListener('click', closeAffinityOnDocClick))
 
 watch(workbenchStorageKey, () => {
   keepWorkbenchOpen.value = preferredWorkbenchOpen()
@@ -151,15 +315,22 @@ function ensureWorkbenchSurfaceMounted(tab: AgentWorkbenchTabKind): void {
   if (tab === 'skills') skillsMounted.value = true
 }
 
-// routeTab is the address a workbench tab has; Tools and Skills have none
-// of their own and keep the agent's chat address.
+// routeTab is the address a workbench tab has; Project tabs (unless entered via
+// /projects/<name>), Tools, and Skills keep the agent's chat address.
 function routeTab(tab: AgentWorkbenchTabKind): AgentTab {
-  return tab === 'config' || tab === 'automation' || tab === 'runs' ? tab : 'chat'
+  if (tab === 'config' || tab === 'automation' || tab === 'runs') {
+    return tab
+  }
+  return 'chat'
 }
 function navigateToTab(tab: AgentWorkbenchTabKind): void {
+  if (props.initialProject && (tab === 'preview' || tab === 'code' || tab === 'publishing' || tab === 'history')) {
+    navigate({ kind: 'project', name: props.initialProject, tab })
+    return
+  }
   const target = routeTab(tab)
   if (target === props.tab && !props.runId) return
-  navigate({ kind: 'agent', name: props.name, tab: target, ...(target === 'chat' && props.threadId ? { threadID: props.threadId } : {}) })
+  navigate({ kind: 'agent', name: props.name, tab: target, ...(target === 'chat' && (activeSessionID.value || props.threadId) ? { threadID: activeSessionID.value || props.threadId } : {}) })
 }
 
 watch([() => props.tab, () => props.automationCreateOpen, () => props.runId], ([tab, createOpen], [previousTab]) => {
@@ -345,14 +516,22 @@ async function remove(): Promise<void> {
           >
             <template #conversation>
               <AgentChat
+                ref="chatView"
                 class="agents-conversation-page"
                 :store="store"
                 :api="api"
                 :name="name"
-                :thread-id="threadId"
+                :thread-id="resolvedInitialThreadID"
+                :projects="projectsList"
+                :pending-project="pendingProject || undefined"
                 :readiness="readiness"
                 :conversation-hidden="workspaceOpen && workspaceCompact"
                 @not-ready="rearmReadiness"
+                @session-change="onSessionChange"
+                @session-project="onSessionProject"
+                @project-bound="onProjectBound"
+                @project-updated="onProjectUpdated"
+                @create-in-project="startThreadInProject"
                 @navigate="handleChildNavigate"
                 @open-skills="openSkillsTab"
               >
@@ -382,6 +561,38 @@ async function remove(): Promise<void> {
                   </AIConversationIdentity>
                 </template>
                 <template #actions>
+                  <div v-if="activeProjectName" class="agents-affinity-wrap" data-affinity-control>
+                    <button
+                      type="button"
+                      class="agents-affinity-pill"
+                      :aria-expanded="affinityPopoverOpen ? 'true' : 'false'"
+                      @click.stop="affinityPopoverOpen = !affinityPopoverOpen"
+                    >
+                      <AppWindow :size="13" :stroke-width="1.75" aria-hidden="true" />
+                      <span>{{ activeProjectName }}</span>
+                      <span v-if="activeProjectTag" class="agents-affinity-pill__status" :class="`is-${activeProjectTag.tone}`">{{ activeProjectTag.label }}</span>
+                      <ChevronDown :size="12" :stroke-width="2" aria-hidden="true" />
+                    </button>
+                    <div v-if="affinityPopoverOpen" class="k-menu agents-affinity-menu" role="menu">
+                      <button type="button" class="k-menu-item" role="menuitem" @click="startThreadInProject(activeProjectName)">
+                        <Plus :size="13" :stroke-width="1.75" aria-hidden="true" />
+                        New thread in {{ activeProjectName }}
+                      </button>
+                      <button type="button" class="k-menu-item" role="menuitem" @click="unlinkActiveProject">
+                        <Unlink :size="13" :stroke-width="1.75" aria-hidden="true" />
+                        Unlink from this thread
+                      </button>
+                    </div>
+                  </div>
+                  <button
+                    v-if="activeProjectName"
+                    type="button"
+                    class="k-btn k-btn--secondary k-btn--sm agents-share-btn"
+                    @click="shareDialogOpen = true"
+                  >
+                    <Share2 :size="13" :stroke-width="1.75" aria-hidden="true" />
+                    <span>Share</span>
+                  </button>
                   <StatusBadge v-if="notReady && readiness.state === 'blocked'" class="agents-agent-status" :status="notReady" tone="warning" :title="notReadyMessage || notReady" />
                   <button
                     class="k-icon-action agents-workbench-toggle"
@@ -425,7 +636,25 @@ async function remove(): Promise<void> {
               />
             </template>
             <template #workbench>
-              <AgentWorkbench :active="workbenchTab">
+              <AgentWorkbench :active="workbenchTab" :has-project="!!activeProjectName">
+                <template v-if="activeProjectName" #preview>
+                  <ProjectPreviewPane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'preview'" :refresh-tick="projectRefreshTick" @open-tab="selectWorkbenchTab($event as WorkbenchTab)" />
+                </template>
+                <template v-if="activeProjectName" #code>
+                  <ProjectCodePane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'code'" :refresh-tick="projectRefreshTick" />
+                </template>
+                <template v-if="activeProjectName" #publishing>
+                  <ProjectPublishingPane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'publishing'" @open-share="shareDialogOpen = true" @promoted="store.refresh('projects')" />
+                </template>
+                <template v-if="activeProjectName" #history>
+                  <ProjectHistoryPane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'history'" :refresh-tick="projectRefreshTick" />
+                </template>
+                <template v-if="activeProjectName" #integrations>
+                  <ProjectIntegrationsPane :store="store" :api="api" :project-name="activeProjectName" />
+                </template>
+                <template v-if="activeProjectName" #project-settings>
+                  <ProjectSettingsPane :store="store" :api="api" :project-name="activeProjectName" @unlink="unlinkActiveProject" @deleted="unlinkActiveProject" />
+                </template>
                 <template #config>
                   <AgentConfig v-if="configMounted" :store="store" :api="api" :name="name" workbench-sections :automation-active="workspaceOpen && workbenchTab === 'automation'" @navigate="handleChildNavigate">
                     <template #destructive-actions>
@@ -470,11 +699,24 @@ async function remove(): Promise<void> {
                   <AgentSkillsWorkbench v-if="skillsMounted" :store="store" :api="api" :name="name" :active="workspaceOpen && workbenchTab === 'skills'" />
                 </template>
                 <template #launcher>
-                  <AgentWorkbenchLauncher :tabs="workbench.tabs" :active="workbenchTab === 'launcher'" @select="selectWorkbenchLauncherTab" />
+                  <AgentWorkbenchLauncher
+                    :tabs="workbench.tabs"
+                    :active="workbenchTab === 'launcher'"
+                    :project-name="activeProjectName || undefined"
+                    :agent-name="title"
+                    @select="selectWorkbenchLauncherTab"
+                  />
                 </template>
               </AgentWorkbench>
             </template>
           </AIWorkspace>
+          <ProjectShareDialog
+            v-if="activeProjectName"
+            :open="shareDialogOpen"
+            :api="api"
+            :project-name="activeProjectName"
+            @close="shareDialogOpen = false"
+          />
         </div>
       </template>
     </ResourcePage>

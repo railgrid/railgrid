@@ -5,13 +5,18 @@ describe('routes', () => {
   const cases: [string, Route][] = [
     ['', { kind: 'menu', menu: 'agents' }],
     ['agents', { kind: 'menu', menu: 'agents' }],
+    ['projects', { kind: 'menu', menu: 'projects' }],
+    ['projects/pto-tracker', { kind: 'project', name: 'pto-tracker' }],
+    ['projects/pto-tracker/publishing', { kind: 'project', name: 'pto-tracker', tab: 'publishing' }],
     ['create/agent', { kind: 'create', resource: 'agent' }],
     ['create/agent/researcher', { kind: 'create', resource: 'agent', type: 'researcher' }],
     ['create/channel/telegram', { kind: 'create', resource: 'channel', type: 'telegram' }],
     ['create/webhook', { kind: 'create', resource: 'webhook' }],
     ['agents/helper/chat', { kind: 'agent', name: 'helper', tab: 'chat' }],
     ['agents/helper/chat/s-1', { kind: 'agent', name: 'helper', tab: 'chat', threadID: 's-1' }],
+    ['agents/helper/projects/pto-tracker/new', { kind: 'agent', name: 'helper', tab: 'chat', newProject: 'pto-tracker' }],
     ['agents/helper/config', { kind: 'agent', name: 'helper', tab: 'config' }],
+    ['agents/helper/preview', { kind: 'agent', name: 'helper', tab: 'preview' }],
     ['agents/helper/runs/r-1', { kind: 'agent', name: 'helper', tab: 'runs', runID: 'r-1' }],
     ['agents/helper/schedules/create', { kind: 'automation', resource: 'schedule', agent: 'helper', action: 'create' }],
     ['agents/helper/triggers/on-push/edit', { kind: 'automation', resource: 'trigger', agent: 'helper', action: 'edit', name: 'on-push' }],
@@ -40,5 +45,6 @@ describe('routes', () => {
     expect(activeMenu(parseRoute('activity/r-1'))).toBe('activity')
     expect(activeMenu(parseRoute('channels/x'))).toBe('channels')
     expect(activeMenu(parseRoute('agents/a/schedules/create'))).toBe('agents')
+    expect(activeMenu(parseRoute('projects/pto-tracker'))).toBe('projects')
   })
 })

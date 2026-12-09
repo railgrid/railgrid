@@ -29,8 +29,18 @@ import RenameChatDialog from '@portal/agentkit/AIConversationRenameDialog.vue'
 import AIConversationStatus from '@portal/agentkit/AIConversationStatus.vue'
 import AIPrimaryAction from '@portal/agentkit/AIPrimaryAction.vue'
 import AITranscript from '@portal/agentkit/AITranscript.vue'
-import type { AIConversationItem, AIPrimaryActionState } from '@portal/agentkit/ai'
+import type { AIConversationGroup, AIConversationItem, AIPrimaryActionState } from '@portal/agentkit/ai'
 import type { AgentKitAttachmentReceipt, AgentKitComposerPart } from '@portal/agentkit/composer'
+import { pageContextEnvelope } from '@portal/addons/pageContext'
+import { projectStatusTag, type ProjectSummary } from '../projectsApi'
+import {
+  extractProjectFromPageContext,
+  extractProjectFromToolItem,
+  projectFromSession,
+  resolveSessionProject,
+  setSessionProjectCache,
+  takeProjectPromptHandoff,
+} from '../projectAffinity'
 import { readAssistantThreadPins, removeAssistantThreadPin, toggleAssistantThreadPin } from '@portal/agentkit/threadPins'
 import {
   markAssistantThreadRead, markAssistantThreadUnread, reconcileAssistantThreadReadState, removeAssistantThreadReadState,
@@ -66,8 +76,8 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // the composer waits for it. not-ready: a turn was refused as not ready.
 // pageContext, in the console's Agents overlay, is what the person is looking
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
-const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; compact?: boolean; chatsOpen?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': []; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string }] }>()
+const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; compact?: boolean; chatsOpen?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': []; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string] }>()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
 const { captureAuthority, authorityIsCurrent } = useAuthorityGuard(() => props.store, () => props.api)
@@ -97,6 +107,13 @@ async function loadSessions(): Promise<void> {
     const page = await authority.api.sessions(name, { limit: 100 })
     if (serial !== sessionsSerial || !authorityIsCurrent(authority) || props.name !== name) return
     sessions.value = [...page.items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    for (const s of sessions.value) {
+      const pName = projectFromSession(s)
+      if (pName) {
+        persistedProjectBySession.set(s.id, pName)
+        setSessionProjectCache(authority.api.cluster, name, s.id, pName)
+      }
+    }
     sessionsError.value = null
     sessionsHasSnapshot.value = true
   } catch (error) {
@@ -138,10 +155,14 @@ function closeFollow(): void {
   follow = null
 }
 
+const seenProjectToolItems = new Set<string>()
+const persistedProjectBySession = new Map<string, string>()
+
 function clearTransientState(): void {
   optimistic.value = []
   runIDs.value = new Map()
   approvalBusy.value = {}
+  seenProjectToolItems.clear()
 }
 
 function startFollow(api: ApiClient, name: string, id: string, state: ChatState, controller: AbortController): void {
@@ -174,8 +195,13 @@ function openSession(id: string): void {
     sessionHydrated.value = true
     messagesHasSnapshot.value = true
     followStatus.value = 'closed'
+    emit('session-project', props.pendingProject || '')
     return
   }
+  const existingSession = sessions.value.find(item => item.id === id)
+  const knownProject = resolveSessionProject(props.api.cluster, props.name, existingSession) ?? ''
+  if (knownProject) persistedProjectBySession.set(id, knownProject)
+  emit('session-project', knownProject)
   const controller = new AbortController()
   follow = controller
   followStatus.value = 'connecting'
@@ -201,6 +227,15 @@ function openSession(id: string): void {
         clearTransientState()
       }
       applySnapshot(state, snapshot)
+      // Seed seen tool items BEFORE tail-only SSE starts so historical items
+      // never fire live edit-session calls or creation toasts on reload.
+      let snapshotToolProject = ''
+      for (const item of snapshot.items) {
+        if (item.type !== 'tool_call' || item.status !== 'completed') continue
+        seenProjectToolItems.add(item.id)
+        const sig = extractProjectFromToolItem(item)
+        if (sig) snapshotToolProject = sig.project
+      }
       if (snapshot.session?.id) {
         const index = sessions.value.findIndex(item => item.id === snapshot.session!.id)
         if (index >= 0) {
@@ -211,6 +246,20 @@ function openSession(id: string): void {
             activeTurnStatus: snapshot.session.activeTurnStatus || undefined,
           })
         }
+      }
+      const fromSnapshotSession = projectFromSession(snapshot.session)
+      const currentSession = sessions.value.find(item => item.id === id)
+      const boundProject = fromSnapshotSession
+        || resolveSessionProject(api.cluster, name, currentSession)
+        || snapshotToolProject
+        || extractProjectFromPageContext(snapshot.items)
+        || ''
+      if (boundProject) {
+        setSessionProjectCache(api.cluster, name, id, boundProject)
+        persistedProjectBySession.set(id, boundProject)
+        emit('session-project', boundProject)
+      } else {
+        emit('session-project', '')
       }
       chat.value = state
       sessionHydrated.value = true
@@ -288,7 +337,92 @@ watch(() => { chatVersion.value; return chat.value?.session }, session => {
   if (!session) return
   const index = sessions.value.findIndex(item => item.id === session.id)
   if (index >= 0) sessions.value.splice(index, 1, { ...sessions.value[index], ...session })
+  const pName = projectFromSession(session)
+  if (pName) {
+    setSessionProjectCache(props.api.cluster, props.name, session.id, pName)
+    if (session.id === sessionID.value) emit('session-project', pName)
+  }
 })
+
+async function setSessionProject(targetSessionID: string, projectName: string | null): Promise<void> {
+  const clean = projectName?.trim() || ''
+  if (!targetSessionID) return
+  if (persistedProjectBySession.get(targetSessionID) === clean) {
+    if (targetSessionID === sessionID.value) emit('session-project', clean)
+    return
+  }
+  const agentName = props.name
+  const cluster = props.api.cluster
+  const index = sessions.value.findIndex(item => item.id === targetSessionID)
+  const existing = index >= 0 ? sessions.value[index] : undefined
+  if ((projectFromSession(existing) || '') === clean) {
+    persistedProjectBySession.set(targetSessionID, clean)
+    setSessionProjectCache(cluster, agentName, targetSessionID, clean || null)
+    if (targetSessionID === sessionID.value) emit('session-project', clean)
+    return
+  }
+  persistedProjectBySession.set(targetSessionID, clean)
+  setSessionProjectCache(cluster, agentName, targetSessionID, clean || null)
+  const nextSettings: Record<string, unknown> = { ...(existing?.settings ?? {}) }
+  if (clean) nextSettings.project = clean
+  else delete nextSettings.project
+  if (existing && index >= 0) {
+    sessions.value.splice(index, 1, { ...existing, settings: nextSettings })
+  }
+  if (targetSessionID === sessionID.value) {
+    emit('session-project', clean)
+  }
+  try {
+    const updated = await props.api.editSession(agentName, {
+      sessionID: targetSessionID,
+      settings: nextSettings,
+    })
+    const updatedIdx = sessions.value.findIndex(item => item.id === targetSessionID)
+    if (updatedIdx >= 0) sessions.value.splice(updatedIdx, 1, updated)
+  } catch {
+    // Keep local optimistic affinity even if edit-session fails transiently.
+  }
+}
+
+watch([chatVersion, sessionID, activeSession], ([_ver, id, currentSession]) => {
+  if (!id || !sessionHydrated.value) return
+  const state = chat.value
+  const fromSession = resolveSessionProject(props.api.cluster, props.name, currentSession)
+  if (fromSession) {
+    emit('session-project', fromSession)
+  }
+  if (!state || state.sessionID !== id) return
+
+  let liveSignalProject = ''
+  let liveCreated = false
+  let liveMutated = false
+  for (const item of state.items.values()) {
+    if (item.type !== 'tool_call' || item.status !== 'completed') continue
+    if (seenProjectToolItems.has(item.id)) continue
+    seenProjectToolItems.add(item.id)
+    const sig = extractProjectFromToolItem(item)
+    if (!sig) continue
+    liveSignalProject = sig.project
+    if (sig.created) liveCreated = true
+    if (sig.mutated) liveMutated = true
+  }
+
+  if (liveSignalProject) {
+    const currentlyBound = resolveSessionProject(props.api.cluster, props.name, currentSession)
+    if (currentlyBound !== liveSignalProject) {
+      void setSessionProject(id, liveSignalProject)
+      emit('project-bound', liveSignalProject)
+      void props.store.refresh('projects')
+      if (liveCreated) {
+        toast('ok', `Created project "${liveSignalProject}" and enriched workbench.`)
+      }
+    }
+    if (liveMutated) {
+      void props.store.refresh('projects')
+      emit('project-updated', liveSignalProject)
+    }
+  }
+}, { immediate: true })
 // A turn ending changes what the rail shows (its time) and may link a run.
 watch(() => turn.value?.id, (current, previous) => {
   if (previous && !current) {
@@ -323,6 +457,11 @@ watch(sessionsHasSnapshot, has => {
   // another tab (agents/<name>/config), which a chat address would close.
   if (!has || !firstSelection) return
   firstSelection = false
+  if (props.pendingProject && !props.threadId) {
+    sessionID.value = ''
+    openSession('')
+    return
+  }
   if (!props.threadId && !sessionID.value && sessions.value.length) {
     sessionID.value = sessions.value[0].id
     openSession(sessionID.value)
@@ -341,12 +480,9 @@ function createConversation(): void {
   closeMobileRail()
   if (props.compact) emit('update:chatsOpen', false)
   firstSelection = false
+  sessionID.value = ''
+  openSession('')
   if (props.threadId) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat' })
-  else {
-    // The most recent chat was opened without an address of its own.
-    sessionID.value = ''
-    openSession('')
-  }
   focusComposer()
 }
 
@@ -357,19 +493,73 @@ function isTurnSpinning(status?: TurnStatus): boolean {
 }
 
 const sessionRailScope = computed(() => ['agents', props.api.cluster, user.value?.id || user.value?.email || '', props.name].join(':'))
+const railGroups = computed<AIConversationGroup[]>(() => {
+  const groups = new Map<string, AIConversationGroup>()
+  const boundNames = new Set<string>()
+  for (const s of sessions.value) {
+    const pName = resolveSessionProject(props.api.cluster, props.name, s)
+    if (pName) boundNames.add(pName)
+  }
+  if (props.pendingProject) boundNames.add(props.pendingProject)
+  for (const project of props.projects ?? []) {
+    if (!boundNames.has(project.name) && !(props.projects?.length)) continue
+    const tag = projectStatusTag(project)
+    groups.set(project.name, {
+      key: project.name,
+      label: project.name,
+      status: tag.label,
+      statusTone: tag.tone,
+    })
+  }
+  for (const bound of boundNames) {
+    if (!groups.has(bound)) {
+      groups.set(bound, { key: bound, label: bound, status: 'DEV', statusTone: 'warning' })
+    }
+  }
+  return Array.from(groups.values())
+})
 const conversationItems = computed<AIConversationItem[]>(() => {
-  const items = sessions.value.map(session => ({
-    id: session.id,
-    title: sessionLabel(session),
-    status: (session.id === chat.value?.sessionID
-      ? isTurnSpinning(turn.value?.status)
-      : isTurnSpinning(session.activeTurnStatus))
-      ? 'active'
-      : undefined,
-    createdAt: session.createdAt,
-    updatedAt: session.updatedAt,
-  }))
-  if (!sessionID.value) items.unshift({ id: '', title: 'New chat', status: undefined, createdAt: '', updatedAt: '' })
+  const projectByName = new Map((props.projects ?? []).map(p => [p.name, p]))
+  const items: AIConversationItem[] = sessions.value.map(session => {
+    const projectKey = resolveSessionProject(props.api.cluster, props.name, session)
+    const project = projectKey ? projectByName.get(projectKey) : undefined
+    const tag = project ? projectStatusTag(project) : undefined
+    return {
+      id: session.id,
+      title: sessionLabel(session),
+      status: (session.id === chat.value?.sessionID
+        ? isTurnSpinning(turn.value?.status)
+        : isTurnSpinning(session.activeTurnStatus))
+        ? 'active'
+        : undefined,
+      createdAt: session.createdAt,
+      updatedAt: session.updatedAt,
+      ...(projectKey ? {
+        groupKey: projectKey,
+        groupLabel: projectKey,
+        groupStatus: tag?.label ?? 'DEV',
+        groupStatusTone: tag?.tone ?? 'warning',
+      } : {}),
+    }
+  })
+  if (!sessionID.value) {
+    const pKey = props.pendingProject
+    const project = pKey ? projectByName.get(pKey) : undefined
+    const tag = project ? projectStatusTag(project) : undefined
+    items.unshift({
+      id: '',
+      title: pKey ? `New ${pKey} chat` : 'New chat',
+      status: undefined,
+      createdAt: '',
+      updatedAt: '',
+      ...(pKey ? {
+        groupKey: pKey,
+        groupLabel: pKey,
+        groupStatus: tag?.label ?? 'DEV',
+        groupStatusTone: tag?.tone ?? 'warning',
+      } : {}),
+    })
+  }
   return items
 })
 const unreadSessionIDs = ref<string[]>([])
@@ -727,18 +917,43 @@ async function send(): Promise<void> {
   sending.value = true
   draft.value = ''
   atBottom.value = true
+  let authorityAfterNav = authority
   let session = sessionID.value
+  let newlyCreatedSession = false
+  let turnContent = outgoing
   try {
     if (!session) {
-      const created = await authority.api.createSession(name, { id: scope, title: content.slice(0, 80) })
+      const created = await authority.api.createSession(name, {
+        id: scope,
+        title: content.slice(0, 80),
+        ...(props.pendingProject ? { settings: { project: props.pendingProject } } : {}),
+      })
       if (!authorityIsCurrent(authority)) return
       session = created.id
+      newlyCreatedSession = true
+      if (props.pendingProject) {
+        setSessionProjectCache(authority.api.cluster, name, session, props.pendingProject)
+        emit('session-project', props.pendingProject)
+      }
       sessions.value = [created, ...sessions.value.filter(s => s.id !== created.id)]
       // Follow the new session before the turn starts, so nothing is missed.
       sessionID.value = session
       openSession(session)
       firstSelection = false
       emit('navigate', { kind: 'agent', name, tab: 'chat', threadID: session }, 'replace')
+      authorityAfterNav = captureAuthority()
+    }
+    const existingSession = sessions.value.find(s => s.id === session)
+    const boundProjectForContext = resolveSessionProject(authority.api.cluster, name, existingSession)
+      || (newlyCreatedSession ? props.pendingProject || '' : '')
+    if (boundProjectForContext && !props.pageContext) {
+      turnContent += pageContextEnvelope({
+        workspace: authority.api.cluster,
+        addon: 'agents',
+        path: `/studio/projects/${encodeURIComponent(boundProjectForContext)}`,
+        view: `projects/${encodeURIComponent(boundProjectForContext)}`,
+        resource: { group: 'apps.ai.railgrid.ai', version: 'v1alpha1', resource: 'projects', name: boundProjectForContext },
+      })
     }
     // The sent message shows its files from their receipts.
     if (files.length) {
@@ -746,14 +961,15 @@ async function send(): Promise<void> {
       for (const receipt of files) map.set(receipt.id, receipt)
       receipts.value = map
     }
-    optimistic.value = [...optimistic.value, pending]
+    const optimisticOutgoing = turnContent === outgoing ? pending : { ...pending, content: turnContent }
+    optimistic.value = [...optimistic.value, optimisticOutgoing]
     scrollToBottom()
-    const started = await authority.api.turn(name, { sessionID: session, content: outgoing, clientRequestID: requestID, ...(ids.length ? { attachments: ids } : {}) })
+    const started = await authority.api.turn(name, { sessionID: session, content: turnContent, clientRequestID: requestID, ...(ids.length ? { attachments: ids } : {}) })
     // The turn took the files: they are the session's now, not the
     // composer's to delete.
     requestComposer?.commitAttachments(ids, scope, owner)
     writeChatDraft(draftAtSend, { content: '', contentParts: [] })
-    if (!authorityIsCurrent(authority) || sessionID.value !== session) return
+    if (!authorityIsCurrent(authorityAfterNav) || sessionID.value !== session) return
     contentParts.value = []
     attachmentsPending.value = false
     optimistic.value = optimistic.value.map(m => m.id === pending.id ? { ...m, turnID: started.id } : m)
@@ -992,7 +1208,9 @@ watch([() => props.api, () => props.name], () => {
 // console's Agents overlay (compact) the message is an add-on page's
 // askAssistant: it starts a new chat drafted with it, and the person sends
 // it, since a page's code wrote it, not them.
-let handoff = props.threadId ? undefined : props.api.ctx.takeChatHandoff?.(props.name)
+let handoff = props.threadId
+  ? undefined
+  : (props.api.ctx.takeChatHandoff?.(props.name) || takeProjectPromptHandoff(props.api.cluster, props.pendingProject))
 const pendingAutoSend = ref(false)
 if (handoff) {
   firstSelection = false
@@ -1043,6 +1261,7 @@ defineExpose({
   startNewChat: createConversation,
   applyDraft,
   sendPrompt,
+  setSessionProject: (projectName: string | null) => setSessionProject(sessionID.value, projectName),
 })
 
 onMounted(() => {
@@ -1126,6 +1345,7 @@ onBeforeUnmount(() => {
           ref="conversationRail"
           :panel-id="domID('agents-conversation-rail')"
           :threads="conversationItems"
+          :groups="compact ? undefined : railGroups"
           :active-thread-i-d="sessionID"
           :selecting-thread-i-d="selectingSessionID"
           :loading="sessionsLoading && !sessionsHasSnapshot"
@@ -1138,6 +1358,7 @@ onBeforeUnmount(() => {
           @set-unread="setSessionUnread"
           @select="id => selectConversation(id)"
           @create="createConversation"
+          @create-in-group="projectKey => emit('create-in-project', projectKey)"
           @delete="deleteSession"
           @archive="archiveSession"
           @rename="startRename($event)"

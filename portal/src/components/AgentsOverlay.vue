@@ -95,6 +95,7 @@ const onAppsWorkspace = computed(() => {
   if (head.startsWith('~')) return head === '~projects' && !!second
   return true
 })
+const onStudioPage = computed(() => route.name === 'studio')
 const selectedOrOnlyAgent = computed(() => overlay.agent || (overlay.agents.length === 1 ? overlay.agents[0].name : null))
 const onSameAgentChat = computed(() => !!activeAgentsChatAgent.value && activeAgentsChatAgent.value === selectedOrOnlyAgent.value)
 const onFullScreenChatPage = computed(() => !!activeAgentsChatAgent.value || onAppsWorkspace.value)
@@ -124,6 +125,7 @@ const offered = computed(() =>
   overlay.available &&
   !gettingStartedFocused.value &&
   !onSameAgentChat.value &&
+  !onStudioPage.value &&
   (!onFullScreenChatPage.value || !mobileLayout.value),
 )
 const panelVisible = computed(() => offered.value && overlay.open)
