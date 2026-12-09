@@ -44,7 +44,7 @@ function act(checkpoint: ProjectCheckpoint) {
   emit('remediate', checkpoint)
 }
 
-watch(() => [props.project.name, props.project.uid, props.refreshKey] as const, () => { void load() }, { immediate: true })
+watch([() => props.project.name, () => props.project.uid, () => props.refreshKey] as const, () => { void load() }, { immediate: true })
 onBeforeUnmount(() => { unmounted = true })
 </script>
 

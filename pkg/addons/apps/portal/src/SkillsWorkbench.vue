@@ -1,5 +1,6 @@
 <script lang="ts">
 import type { RailgridContext as SkillsRailgridContext } from './types'
+import { contextFingerprint } from './format'
 
 export interface AssistantSkillsRequestScope {
   serial: number
@@ -19,7 +20,7 @@ export function assistantSkillsRequestIsCurrent(
 ): boolean {
   return scope.serial === currentSerial &&
     scope.projectName === currentProjectName &&
-    scope.ctx === currentContext
+    contextFingerprint(scope.ctx) === contextFingerprint(currentContext)
 }
 </script>
 
@@ -105,7 +106,7 @@ watch(() => [props.skills, props.warnings] as const, ([skills, warnings]) => {
   }
 }, { deep: true })
 
-watch(() => [props.projectName, props.ctx] as const, () => {
+watch([() => props.projectName, () => contextFingerprint(props.ctx)] as const, () => {
   catalogScopeGeneration++
   detailLoadSerial++
   catalogRequestSerial++
@@ -154,7 +155,7 @@ watch(catalogFailure, async (error, previous) => {
   const scopeGeneration = catalogScopeGeneration
   const failureGeneration = catalogFailureGeneration
   const projectName = props.projectName
-  const requestContext = props.ctx
+  const requestFingerprint = contextFingerprint(props.ctx)
   const selectedID = selectedSkillID.value
   await nextTick()
   if (
@@ -162,7 +163,7 @@ watch(catalogFailure, async (error, previous) => {
     failureGeneration !== catalogFailureGeneration ||
     catalogFailure.value ||
     props.projectName !== projectName ||
-    props.ctx !== requestContext ||
+    contextFingerprint(props.ctx) !== requestFingerprint ||
     selectedSkillID.value !== selectedID ||
     !focusWasLost()
   ) return
@@ -297,6 +298,7 @@ async function loadDetail(skill: ProjectAssistantSkill) {
   if (!skillID) return
   const projectName = props.projectName
   const requestContext = props.ctx
+  const requestFingerprint = contextFingerprint(requestContext)
   const serial = ++detailLoadSerial
   detailLoading.value = true
   try {
@@ -310,7 +312,7 @@ async function loadDetail(skill: ProjectAssistantSkill) {
         restoreFocus &&
         serial === detailLoadSerial &&
         props.projectName === projectName &&
-        props.ctx === requestContext &&
+        contextFingerprint(props.ctx) === requestFingerprint &&
         selectedSkillID.value === skillID &&
         focusWasLost()
       ) detailCloseRef.value?.focus({ preventScroll: true })
@@ -319,7 +321,7 @@ async function loadDetail(skill: ProjectAssistantSkill) {
     if (
       serial !== detailLoadSerial ||
       props.projectName !== projectName ||
-      props.ctx !== requestContext ||
+      contextFingerprint(props.ctx) !== requestFingerprint ||
       selectedSkillID.value !== skillID
     ) return
     detailError.value = friendlyError(error, 'Could not load this skill detail.')
@@ -392,7 +394,7 @@ async function retryDetailCatalog() {
 async function toggleSelectedSkill() {
   const skill = selectedSkill.value
   const projectName = props.projectName
-  const requestContext = props.ctx
+  const requestFingerprint = contextFingerprint(props.ctx)
   if (!skill || !projectName || actionBusy.value || selectedSkillUnverified.value) return
   const serial = ++activationRequestSerial
   actionBusy.value = true
@@ -400,7 +402,7 @@ async function toggleSelectedSkill() {
   clearFeedback()
   try {
     const updated = await api.setAssistantSkillActivation(props.ctx, props.projectName, skill.id, skill.enabled === false)
-    if (serial !== activationRequestSerial || props.projectName !== projectName || props.ctx !== requestContext) return
+    if (serial !== activationRequestSerial || props.projectName !== projectName || contextFingerprint(props.ctx) !== requestFingerprint) return
     const successMessage = skill.enabled === false ? 'Skill enabled for future turns.' : 'Skill disabled for future turns.'
     if (updated.id === skill.id && typeof updated.enabled === 'boolean') {
       localSkills.value = localSkills.value.map(item => item.id === skill.id ? { ...item, enabled: updated.enabled } : item)
@@ -409,7 +411,7 @@ async function toggleSelectedSkill() {
     statusMessage.value = successMessage
     await refreshCatalog(skill.id, { preserveDetail: true })
   } catch (error) {
-    if (serial === activationRequestSerial && props.projectName === projectName && props.ctx === requestContext) {
+    if (serial === activationRequestSerial && props.projectName === projectName && contextFingerprint(props.ctx) === requestFingerprint) {
       managementError.value = friendlyError(error, 'Could not update skill activation.')
     }
   } finally {

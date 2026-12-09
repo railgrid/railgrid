@@ -10,23 +10,30 @@
 // person picks an element, writes a note, and the annotation waits in the
 // assistant composer (../annotations.ts) with the picture of the element the
 // add-on takes (annotation-capture), for their next message.
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { AppWindow, ChevronRight, Loader2, MousePointerClick, RotateCcw, ScrollText, Square } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { AppWindow, ChevronRight, Loader2, MousePointerClick, RotateCcw, ScrollText, Square, Trash2 } from 'lucide-vue-next'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { api, type DevelopmentPreviewAuthorization } from '../api'
 import DevelopmentPreviewToolbar from '../DevelopmentPreviewToolbar.vue'
 import { errorText } from '../format'
-import { developmentPreviewDisplayPhase } from '../previewState'
+import { developmentPreviewDisplayPhase, developmentPreviewShouldRefreshOnWake } from '../previewState'
 import { appendLogText, developmentStatusSummary, type LogBuffer, emptyLogBuffer } from '../development'
 import type { Project, ProjectSourceChange, RailgridContext } from '../types'
-import { PreviewBridgeController, type PreviewBridgeAnnotationSelection, type PreviewBridgeConnectionState } from '../previewBridge'
+import {
+  PreviewBridgeController,
+  type PreviewBridgeAnnotationPinHover,
+  type PreviewBridgeAnnotationPinSelection,
+  type PreviewBridgeAnnotationRect,
+  type PreviewBridgeAnnotationSelection,
+  type PreviewBridgeConnectionState,
+} from '../previewBridge'
 import {
   addAnnotation, annotationFromSelection, annotationKey, annotationLabel, captured, MAX_ANNOTATION_COMMENT, MAX_ANNOTATIONS,
-  projectAnnotations, setProjectAnnotations,
+  projectAnnotations, removeAnnotation, setProjectAnnotations, updateComment,
 } from '../annotations'
 
-const props = defineProps<{ ctx: RailgridContext; project: Project }>()
+const props = defineProps<{ ctx: RailgridContext; project: Project; assistantBusy?: boolean; refreshRevision?: number }>()
 const emit = defineEmits<{ refreshed: [project: Project] }>()
 
 const AUTH_RETRY_MS = 2_000
@@ -50,6 +57,11 @@ let frameWaitTimer: number | undefined
 let unmounted = false
 
 const previewURL = computed(() => (authorization.value?.ready ? authorization.value.previewURL ?? '' : ''))
+const providerLabel = computed(() => {
+  const devEnv = props.project.environments?.find(env => env.name === 'development' || env.mode === 'development') ?? props.project.environments?.[0]
+  const provider = devEnv?.bindings?.find(binding => binding.provider)?.provider?.trim()
+  return provider || props.project.template || 'App Studio'
+})
 const readinessMessage = computed(() => (authorization.value && !authorization.value.ready ? authorization.value.message || '' : ''))
 const phase = computed(() => developmentPreviewDisplayPhase({
   previewURL: previewURL.value,
@@ -122,33 +134,106 @@ function handleFrameLoad() {
   window.clearTimeout(frameWaitTimer)
   // Every document the frame loads is a new bridge to connect to.
   annotationDraft.value = null
+  hoveredPin.value = null
   void bridge.connect(props.project.name)
 }
 
 // ---- annotating the preview -------------------------------------------------------
 
+const frameContainerRef = ref<HTMLElement | null>(null)
 const frameRef = ref<HTMLIFrameElement | null>(null)
 const bridgeState = ref<PreviewBridgeConnectionState>('disabled')
 const annotating = ref(false)
-const annotationDraft = ref<{ selection: PreviewBridgeAnnotationSelection; comment: string } | null>(null)
+const annotationDraft = ref<{
+  selection: PreviewBridgeAnnotationSelection
+  comment: string
+  editingID?: string
+  anchorRect?: PreviewBridgeAnnotationRect
+} | null>(null)
+const hoveredPin = ref<{ id: string; comment: string; label: string; x: number; y: number } | null>(null)
 const annotationError = ref<string | null>(null)
 const annotationInput = ref<HTMLTextAreaElement | null>(null)
 const annotationScope = computed(() => annotationKey(props.ctx.cluster, props.project.name))
 const pendingAnnotations = computed(() => projectAnnotations(annotationScope.value).drafts)
 const annotationAvailable = computed(() => bridgeState.value === 'connected' && !!previewURL.value)
 
+function anchoredPositionStyle(rect: PreviewBridgeAnnotationRect | undefined, width = 360, height = 210): Record<string, string> {
+  if (!rect) return {}
+  const box = frameContainerRef.value?.getBoundingClientRect()
+  const maxWidth = box?.width || 640
+  const maxHeight = box?.height || 480
+  if (maxWidth < 400) return {}
+  const margin = 12
+  const left = Math.max(margin, Math.min(rect.x, maxWidth - width - margin))
+  const below = rect.y + rect.height + 8
+  const top = below + height <= maxHeight - margin ? below : Math.max(margin, rect.y - height - 8)
+  return { left: `${Math.round(left)}px`, top: `${Math.round(top)}px`, right: 'auto', bottom: 'auto' }
+}
+
+const annotationDraftStyle = computed(() => anchoredPositionStyle(annotationDraft.value?.anchorRect ?? annotationDraft.value?.selection.target.rect))
+
+function handlePinHover(hover: PreviewBridgeAnnotationPinHover) {
+  if (!hover.active || annotationDraft.value) {
+    if (!hover.active && hoveredPin.value?.id === hover.id) hoveredPin.value = null
+    return
+  }
+  const match = pendingAnnotations.value.find(draft => draft.annotation.id === hover.id)
+  if (!match) {
+    hoveredPin.value = null
+    return
+  }
+  const box = frameContainerRef.value?.getBoundingClientRect()
+  const maxWidth = box?.width || 640
+  const maxHeight = box?.height || 480
+  const x = Math.max(12, Math.min(hover.rect.x, maxWidth - 260))
+  const y = Math.max(12, Math.min(hover.rect.y + hover.rect.height + 6, maxHeight - 84))
+  hoveredPin.value = {
+    id: match.annotation.id,
+    comment: match.annotation.comment,
+    label: annotationLabel(match.annotation),
+    x: Math.round(x),
+    y: Math.round(y),
+  }
+}
+
+function handlePinSelect(selection: PreviewBridgeAnnotationPinSelection) {
+  hoveredPin.value = null
+  annotationError.value = null
+  const match = pendingAnnotations.value.find(draft => draft.annotation.id === selection.id)
+  if (!match) return
+  annotationDraft.value = {
+    selection: {
+      documentID: match.annotation.documentID,
+      pagePath: selection.pagePath,
+      viewport: selection.viewport,
+      target: match.annotation.target,
+      ...(match.annotation.anchor ? { anchor: match.annotation.anchor } : {}),
+    },
+    comment: match.annotation.comment,
+    editingID: match.annotation.id,
+    anchorRect: selection.rect,
+  }
+  void nextTick(() => annotationInput.value?.focus())
+}
+
 const bridge = new PreviewBridgeController({
   getFrame: () => frameRef.value,
   onState: (state) => {
     bridgeState.value = state
-    if (state !== 'connected') annotating.value = false
+    if (state !== 'connected') {
+      annotating.value = false
+      hoveredPin.value = null
+    }
   },
   onAnnotationMode: (active) => { annotating.value = active },
   onAnnotation: (selection) => {
+    hoveredPin.value = null
     annotationError.value = null
-    annotationDraft.value = { selection, comment: '' }
+    annotationDraft.value = { selection, comment: '', anchorRect: selection.target.rect }
     void nextTick(() => annotationInput.value?.focus())
   },
+  onAnnotationPinHover: handlePinHover,
+  onAnnotationPinSelect: handlePinSelect,
 })
 
 function toggleAnnotation() {
@@ -176,6 +261,11 @@ async function saveAnnotation() {
   const comment = draft?.comment.trim() ?? ''
   if (!draft || !comment) return
   const scope = annotationScope.value
+  if (draft.editingID) {
+    setProjectAnnotations(scope, updateComment(projectAnnotations(scope), draft.editingID, comment))
+    annotationDraft.value = null
+    return
+  }
   const name = props.project.name
   const annotation = annotationFromSelection(draft.selection, comment)
   setProjectAnnotations(scope, addAnnotation(projectAnnotations(scope), annotation))
@@ -189,6 +279,13 @@ async function saveAnnotation() {
   } catch (e) {
     setProjectAnnotations(scope, captured(projectAnnotations(scope), annotation.id, { error: errorText(e, 'The picture could not be taken.') }))
   }
+}
+
+function deleteDraftAnnotation() {
+  const editingID = annotationDraft.value?.editingID
+  if (!editingID) return
+  setProjectAnnotations(annotationScope.value, removeAnnotation(projectAnnotations(annotationScope.value), editingID))
+  annotationDraft.value = null
 }
 
 // The bridge numbers the pending annotations on the page.
@@ -347,18 +444,68 @@ watch(logsOpen, (open) => {
   } else stopLogs()
 })
 
-watch(() => [props.project.name, props.project.uid, props.project.template] as const, () => {
+const pendingAutoSync = ref(false)
+let autoSyncTimer: number | undefined
+
+function clearAutoSync() {
+  window.clearTimeout(autoSyncTimer)
+  autoSyncTimer = undefined
+}
+
+watch(() => props.refreshRevision, (revision, previous) => {
+  if (revision && revision !== previous && props.project.template) {
+    pendingAutoSync.value = true
+  }
+})
+
+watch([pendingAutoSync, () => Boolean(props.assistantBusy), () => props.project.template], ([pending, busy, template]) => {
+  clearAutoSync()
+  if (!pending || busy || !template || unmounted) return
+  autoSyncTimer = window.setTimeout(() => {
+    autoSyncTimer = undefined
+    if (unmounted || props.assistantBusy || !props.project.template || syncBusy.value) return
+    pendingAutoSync.value = false
+    void syncPreview()
+  }, 800)
+})
+
+function handleVisibilityChange() {
+  if (document.visibilityState !== 'visible' || unmounted) return
+  if (developmentPreviewShouldRefreshOnWake({
+    previewURL: previewURL.value,
+    authorizationError: authorizationError.value || '',
+    documentState: bridgeState.value,
+    frameVisible: frameVisible.value,
+    recoveryExhausted: frameWaitExceeded.value,
+    needsAuthorization: Boolean(props.project.template),
+    authorizing: authorizing.value,
+  })) {
+    void authorize({ force: true })
+  }
+}
+
+watch([() => props.project.name, () => props.project.uid, () => props.project.template] as const, () => {
   authorization.value = null
   runtimeStatus.value = null
+  hoveredPin.value = null
+  annotationDraft.value = null
+  pendingAutoSync.value = false
+  clearAutoSync()
   stopLogs()
   logsOpen.value = false
   void authorize({ force: true })
 }, { immediate: true })
 
+onMounted(() => {
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+})
+
 onBeforeUnmount(() => {
   bridge.destroy()
   unmounted = true
   clearAuthRetry()
+  clearAutoSync()
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
   window.clearTimeout(frameWaitTimer)
   stopLogs()
 })
@@ -367,13 +514,13 @@ onBeforeUnmount(() => {
 <template>
   <div class="flex h-full min-h-[420px] flex-col">
     <DevelopmentPreviewToolbar
-      provider="App Studio"
+      :provider="providerLabel"
       :phase="phase"
       :annotation-mode="annotating"
       :annotation-available="annotationAvailable"
-      :annotation-disabled="!annotationAvailable"
+      :annotation-disabled="!annotationAvailable || !!props.assistantBusy"
       :sync-busy="syncBusy"
-      :sync-disabled="syncBusy || !project.template"
+      :sync-disabled="syncBusy || !project.template || !!props.assistantBusy"
       :open-disabled="!previewURL"
       open-label="Open in browser"
       @annotate="toggleAnnotation"
@@ -460,7 +607,7 @@ onBeforeUnmount(() => {
       <MousePointerClick class="h-3.5 w-3.5 text-accent" :stroke-width="1.75" aria-hidden="true" />
       Click an element in the preview to annotate it. Press Escape to stop.
     </div>
-    <div v-if="previewURL" class="relative min-h-[360px] flex-1 overflow-hidden bg-surface">
+    <div v-if="previewURL" ref="frameContainerRef" class="relative min-h-[360px] flex-1 overflow-hidden bg-surface">
       <iframe
         ref="frameRef"
         :key="frameKey"
@@ -473,10 +620,20 @@ onBeforeUnmount(() => {
         :inert="!frameVisible"
         @load="handleFrameLoad"
       />
+      <div
+        v-if="hoveredPin && !annotationDraft"
+        class="pointer-events-none absolute z-10 max-w-[240px] rounded-md border border-border-default bg-surface-raised px-2.5 py-1.5 text-[11px] shadow-md"
+        :style="{ left: `${hoveredPin.x}px`, top: `${hoveredPin.y}px` }"
+        role="tooltip"
+      >
+        <div class="truncate font-medium text-text-secondary">{{ hoveredPin.label }}</div>
+        <div class="mt-0.5 line-clamp-2 break-words text-text-primary">{{ hoveredPin.comment }}</div>
+      </div>
       <form
         v-if="annotationDraft"
         class="absolute inset-x-3 bottom-3 z-10 grid gap-2 rounded-lg border border-border-default bg-surface-raised p-3 shadow-lg sm:left-auto sm:w-[360px]"
-        aria-label="Annotate element"
+        :style="annotationDraftStyle"
+        :aria-label="annotationDraft.editingID ? 'Edit annotation' : 'Annotate element'"
         @submit.prevent="saveAnnotation"
         @keydown.esc.prevent="cancelAnnotation"
       >
@@ -495,9 +652,18 @@ onBeforeUnmount(() => {
           placeholder="What should change here?"
           @keydown.enter.exact.prevent="saveAnnotation"
         />
-        <div class="flex justify-end gap-2">
+        <div class="flex items-center justify-end gap-2">
+          <button
+            v-if="annotationDraft.editingID"
+            type="button"
+            class="k-btn k-btn--ghost k-btn--sm mr-auto text-danger hover:bg-danger-subtle"
+            @click="deleteDraftAnnotation"
+          >
+            <Trash2 class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
+            Delete
+          </button>
           <button type="button" class="k-btn k-btn--ghost k-btn--sm" @click="cancelAnnotation">Cancel</button>
-          <button type="submit" class="k-btn k-btn--primary k-btn--sm" :disabled="!annotationDraft.comment.trim()">Add to message</button>
+          <button type="submit" class="k-btn k-btn--primary k-btn--sm" :disabled="!annotationDraft.comment.trim()">{{ annotationDraft.editingID ? 'Save annotation' : 'Add to message' }}</button>
         </div>
       </form>
       <div v-if="!frameVisible && frameWaitExceeded" class="absolute inset-0 flex items-center justify-center bg-surface p-6 text-center">

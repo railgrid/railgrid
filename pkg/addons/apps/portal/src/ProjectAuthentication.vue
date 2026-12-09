@@ -66,10 +66,10 @@ function isCurrent(current: number, key: string): boolean {
   return current === generation && key === contextKey()
 }
 
-function clearFeedback() {
+function clearFeedback(options: { keepGrantsError?: boolean } = {}) {
   error.value = ''
   errorSource.value = null
-  grantsError.value = ''
+  if (!options.keepGrantsError) grantsError.value = ''
   notice.value = ''
 }
 
@@ -98,7 +98,7 @@ async function load() {
 
 async function loadGrants(force = false) {
   const currentState = state.value
-  if (!currentState?.enabled || grantsLoading.value || (grantsLoaded.value && !force)) return
+  if (!currentState?.enabled || saving.value || grantsLoading.value || (grantsLoaded.value && !force)) return
   if (!shouldLoadAuthenticationGrants(currentState.environments)) {
     grantsLoaded.value = true
     return
@@ -166,7 +166,7 @@ async function configure() {
 
   saving.value = true
   operation.value = enable ? 'enable' : 'disable'
-  clearFeedback()
+  clearFeedback({ keepGrantsError: true })
   try {
     const result = await api.configureAuthentication(props.ctx, props.project.name, enable)
     if (isCurrent(current, key)) {
@@ -201,7 +201,7 @@ async function approve() {
   const key = contextKey()
   saving.value = true
   operation.value = 'approve'
-  clearFeedback()
+  clearFeedback({ keepGrantsError: true })
   try {
     const result = await shareGrant(props.ctx, props.project.name, 'authentication-grants', submittedUser, productionAppID.value)
     if (isCurrent(current, key)) {
@@ -230,7 +230,7 @@ async function revoke(grant: ProjectPublishingGrant) {
   saving.value = true
   operation.value = 'revoke'
   operationGrantName.value = grant.name
-  clearFeedback()
+  clearFeedback({ keepGrantsError: true })
   try {
     await revokeGrant(props.ctx, grant.name)
     if (isCurrent(current, key)) {
@@ -337,7 +337,7 @@ onBeforeUnmount(() => { generation++ })
       <p
         v-if="state.enabled && supportNotice"
         :role="supportIsError ? 'alert' : 'status'"
-        class="max-w-[70ch] text-[12px] leading-5 text-text-muted"
+        class="max-w-[70ch] text-[12px] leading-5"
         :class="supportIsError ? 'text-danger' : 'text-text-muted'"
       >{{ supportNotice }}</p>
 

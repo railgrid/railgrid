@@ -270,15 +270,42 @@ export function toolLabel(name: string): string {
 export function pendingRequestView(request: Request): PendingRequest {
   if (request.kind === 'input') {
     const prompt = request.prompt?.trim() || 'The assistant needs more information.'
+    const payload = record(request.payload)
+    const rawQuestions = Array.isArray(payload.questions) ? payload.questions : []
+    const parsedQuestions: NonNullable<PendingRequest['questions']> = []
+    for (let index = 0; index < rawQuestions.length; index++) {
+      const q = record(rawQuestions[index])
+      const text = typeof q.question === 'string' ? q.question.trim() : ''
+      if (!text) continue
+      const id = typeof q.id === 'string' && q.id.trim() ? q.id.trim() : `q${index + 1}`
+      const header = typeof q.header === 'string' && q.header.trim() ? q.header.trim() : undefined
+      const options = Array.isArray(q.options)
+        ? q.options
+          .map(o => record(o))
+          .filter(o => typeof o.label === 'string' && o.label.trim())
+          .map(o => ({
+            label: (o.label as string).trim(),
+            ...(typeof o.description === 'string' && o.description.trim() ? { description: o.description.trim() } : {}),
+          }))
+        : undefined
+      parsedQuestions.push({
+        id,
+        ...(header ? { header } : {}),
+        question: text,
+        ...(options?.length ? { options } : {}),
+        ...(typeof q.isOther === 'boolean' ? { isOther: q.isOther } : { isOther: true }),
+      })
+    }
     return {
       requestID: request.id, turnID: request.turnID, kind: 'follow_up',
       title: 'Clarification needed',
       description: 'App Studio needs a little more information before continuing.',
-      questions: [{ id: 'answer', question: prompt, isOther: true }],
+      questions: parsedQuestions.length ? parsedQuestions : [{ id: 'answer', question: prompt, isOther: true }],
     }
   }
   const p = approvalPayload(request)
   const exec = execOfApproval(p)
+  const execDisclosureInvalid = baseTool(p.tool) === 'exec_command' && !exec
   const target = targetOfApproval(p)
   return {
     requestID: request.id, turnID: request.turnID, kind: 'permission',
@@ -287,6 +314,7 @@ export function pendingRequestView(request: Request): PendingRequest {
     ...(p.tool ? { tool: p.tool } : {}),
     ...(target ? { target } : {}),
     ...(exec ? { exec } : {}),
+    ...(execDisclosureInvalid ? { execDisclosureInvalid: true } : {}),
   }
 }
 

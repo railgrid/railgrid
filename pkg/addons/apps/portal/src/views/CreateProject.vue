@@ -55,9 +55,11 @@ const modelsLoaded = ref(false)
 const modelsLoading = ref(false)
 const modelsError = ref('')
 const createWithGit = ref(false)
+const gitChoiceTouched = ref(false)
 const reviewedGitConnection = ref('')
 const createGitError = ref('')
 const creating = ref(false)
+let unmounted = false
 const creationSteps = ref<string[]>([])
 const creationError = ref('')
 const CODE_CONNECTIONS_URL = computed(() => addonPageHref(props.ctx, 'code', 'connections'))
@@ -100,6 +102,10 @@ async function loadReadiness() {
     if (owner !== contextFingerprint(props.ctx)) return
     if (gitResult.status === 'fulfilled') {
       readiness.value = gitResult.value
+      if (gitConnectionReady(readiness.value) && !reviewedGitConnection.value) {
+        reviewedGitConnection.value = readiness.value.gitConnection.connectionRef || ''
+        if (!gitChoiceTouched.value) createWithGit.value = true
+      }
     } else {
       readinessError.value = errorText(gitResult.reason, 'Could not check the Git connection.')
     }
@@ -119,9 +125,11 @@ async function loadReadiness() {
 
 function createProjectFromPrompt() {
   if (!canStartProjectFromPrompt.value || busy.value) return
+  gitChoiceTouched.value = false
   createWithGit.value = gitConnectionReady(readiness.value)
   reviewedGitConnection.value = readiness.value?.gitConnection.connectionRef || ''
   createGitError.value = ''
+  creationSteps.value = []
   creationError.value = ''
   wizardOpen.value = true
 }
@@ -133,6 +141,8 @@ function applyLandingStarterPrompt(starter: LandingStarterPrompt) {
 
 async function onWizardCancel() {
   creationAbort?.abort()
+  creationSteps.value = []
+  creationError.value = ''
   wizardOpen.value = false
   await nextTick()
   promptRef.value?.focus()
@@ -245,29 +255,39 @@ function toggleLandingImport() {
 async function importRepositoryProject() {
   const repositoryRef = importSelectedRepository.value
   if (!repositoryRef || importBusy.value) return
+  const owner = contextFingerprint(props.ctx)
   importBusy.value = true
   importError.value = null
   try {
     const project = await api.createProject(props.ctx, { existingRepositoryRef: repositoryRef })
+    if (unmounted || owner !== contextFingerprint(props.ctx)) return
     importSelectedRepository.value = ''
     closeLandingImportPopover()
     emit('created', project, '')
   } catch (e) {
+    if (unmounted || owner !== contextFingerprint(props.ctx)) return
     importError.value = errorText(e)
   } finally {
-    importBusy.value = false
+    if (!unmounted && owner === contextFingerprint(props.ctx)) importBusy.value = false
   }
 }
 
 watch(() => contextFingerprint(props.ctx), () => {
   creationAbort?.abort()
   wizardOpen.value = false
+  creationSteps.value = []
+  creationError.value = ''
   readiness.value = null
   models.value = []
   modelsLoaded.value = false
   modelsError.value = ''
+  importSerial += 1
   importRepositories.value = []
   importRepositoriesHasSnapshot.value = false
+  importRepositoriesError.value = null
+  importError.value = null
+  importSelectedRepository.value = ''
+  landingImportOpen.value = false
   void loadReadiness()
 }, { immediate: true })
 
@@ -278,6 +298,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   creationAbort?.abort()
   document.removeEventListener('pointerdown', handleLandingImportOutside, true)
   document.removeEventListener('keydown', handleLandingImportEscape, true)
@@ -296,6 +317,7 @@ onBeforeUnmount(() => {
           <NewProjectWizard
             :ctx="props.ctx"
             :initial-prompt="prompt"
+            :creating="creating"
             :disabled="creating || !canStartProjectFromPrompt || setupBlocked"
             :disabled-reason="creating ? 'Creating project…' : !llmConfigured && modelsLoaded ? 'Configure a ready model in the AI add-on before creating a project.' : ''"
             :setup-items="setupItems"
@@ -311,7 +333,7 @@ onBeforeUnmount(() => {
             <template #repository-options>
               <div class="grid min-w-0 gap-2 text-[12px]">
                 <label class="k-checkbox-hit flex items-center gap-2 text-text-primary">
-                  <input v-model="createWithGit" type="checkbox" class="k-checkbox" :disabled="creating || !reviewedGitConnection" />
+                  <input v-model="createWithGit" type="checkbox" class="k-checkbox" :disabled="creating || !reviewedGitConnection" @change="gitChoiceTouched = true" />
                   Create a private Git repository (recommended)
                 </label>
                 <p class="text-text-secondary">{{ createWithGit ? 'Project source will be saved to a new private repository.' : 'Start without Git. Connect a repository later in project settings.' }}</p>
@@ -320,7 +342,7 @@ onBeforeUnmount(() => {
                 <div v-if="createGitError || !reviewedGitConnection" class="flex flex-wrap gap-2">
                   <a :href="CODE_CONNECTIONS_URL" target="_blank" rel="noopener noreferrer" class="app-studio-touch-target k-btn k-btn--ghost no-underline">Connect Git</a>
                   <button type="button" class="app-studio-touch-target k-btn k-btn--ghost" :disabled="creating || readinessLoading" @click="onWizardSetupRetry">Check again</button>
-                  <button v-if="createWithGit" type="button" class="app-studio-touch-target k-btn k-btn--ghost" :disabled="creating" @click="createWithGit = false; createGitError = ''">Continue without Git</button>
+                  <button v-if="createWithGit" type="button" class="app-studio-touch-target k-btn k-btn--ghost" :disabled="creating" @click="gitChoiceTouched = true; createWithGit = false; createGitError = ''">Continue without Git</button>
                 </div>
               </div>
             </template>

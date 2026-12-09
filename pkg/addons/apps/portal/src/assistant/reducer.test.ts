@@ -382,3 +382,73 @@ describe('attachments', () => {
     expect(project(filesOnly)[0]).toMatchObject({ role: 'user', content: '', attachments: ['att-3'] })
   })
 })
+
+describe('pendingRequestView', () => {
+  it('flags invalid exec_command approval disclosures', () => {
+    const invalidView = pendingRequestView({
+      id: 'req-bad',
+      sessionID: S,
+      turnID: 't1',
+      kind: 'approval',
+      state: 'pending',
+      payload: {
+        tool: 'apps.exec_command',
+        args: { workdir: '../escape', timeoutSeconds: 999 },
+        reason: 'Run a command',
+      },
+      createdAt: at(1),
+    })
+    expect(invalidView.kind).toBe('permission')
+    expect(invalidView.exec).toBeUndefined()
+    expect(invalidView.execDisclosureInvalid).toBe(true)
+
+    const validView = pendingRequestView({
+      id: 'req-good',
+      sessionID: S,
+      turnID: 't1',
+      kind: 'approval',
+      state: 'pending',
+      payload: {
+        tool: 'apps.exec_command',
+        args: { argv: ['npm', 'test'], workdir: '.', timeoutSeconds: 30, component: 'web' },
+        reason: 'Run tests',
+      },
+      createdAt: at(2),
+    })
+    expect(validView.execDisclosureInvalid).toBeUndefined()
+    expect(validView.exec).toMatchObject({ argv: ['npm', 'test'], component: 'web', workdir: '.', timeoutSeconds: 30 })
+  })
+
+  it('parses structured questions and options from input requests', () => {
+    const view = pendingRequestView({
+      id: 'req-input',
+      sessionID: S,
+      turnID: 't1',
+      kind: 'input',
+      state: 'pending',
+      prompt: 'Fallback prompt',
+      payload: {
+        questions: [
+          {
+            id: 'auth',
+            header: 'Auth',
+            question: 'Which auth provider?',
+            options: [{ label: 'Railgrid Auth', description: 'Built-in auth' }, { label: 'None' }],
+            isOther: true,
+          },
+        ],
+      },
+      createdAt: at(3),
+    })
+    expect(view.kind).toBe('follow_up')
+    expect(view.questions).toEqual([
+      {
+        id: 'auth',
+        header: 'Auth',
+        question: 'Which auth provider?',
+        options: [{ label: 'Railgrid Auth', description: 'Built-in auth' }, { label: 'None' }],
+        isOther: true,
+      },
+    ])
+  })
+})

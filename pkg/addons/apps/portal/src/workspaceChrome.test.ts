@@ -4,6 +4,20 @@ import createProjectSource from './views/CreateProject.vue?raw'
 import projectListSource from './views/ProjectList.vue?raw'
 import projectWorkspaceSource from './views/ProjectWorkspace.vue?raw'
 import assistantWorkbenchSource from './assistant/AssistantWorkbench.vue?raw'
+import historyPaneSource from './views/HistoryPane.vue?raw'
+import publishingPaneSource from './views/PublishingPane.vue?raw'
+import releasePipelineSource from './ReleasePipeline.vue?raw'
+import providersPaneSource from './views/ProvidersPane.vue?raw'
+import studioSettingsSource from './views/StudioSettings.vue?raw'
+import previewPaneSource from './views/PreviewPane.vue?raw'
+import codeExplorerSource from './CodeExplorer.vue?raw'
+import skillsWorkbenchSource from './SkillsWorkbench.vue?raw'
+import newProjectWizardSource from './NewProjectWizard.vue?raw'
+import projectSettingsPaneSource from './views/ProjectSettingsPane.vue?raw'
+import projectShareSource from './ProjectShare.vue?raw'
+import projectShareDialogSource from './ProjectShareDialog.vue?raw'
+import projectAuthSource from './ProjectAuthentication.vue?raw'
+import reviewRequestSource from './assistant/ReviewRequest.vue?raw'
 
 type NodeProcess = { getBuiltinModule?: (name: string) => { readFileSync: (path: URL, encoding: string) => string } }
 const nodeFs = (globalThis as { process?: NodeProcess }).process?.getBuiltinModule?.('node:fs')
@@ -55,5 +69,50 @@ describe('App Studio workspace chrome and entry wiring', () => {
     expect(createProjectSource).toContain(':setup-items="setupItems"')
     expect(createProjectSource).toContain('@setup-action="onWizardSetupAction"')
     expect(createProjectSource).toContain('No ready model configured')
+  })
+
+  it('enforces overlay z-index tokens, 0-project Tabs, and Round 2 bug/regression invariants', () => {
+    expect(styleSource).toContain('--k-ai-model-picker-z: var(--k-layer-menu, 1000)')
+    expect(styleSource).toContain('--k-ai-tooltip-layer: calc(var(--k-layer-menu, 1000) + 10)')
+    expect(appSource).toContain("v-if=\"route.kind !== 'create' || hasProjects === false\"")
+
+    expect(historyPaneSource).toContain('let refreshSerial = 0')
+    expect(historyPaneSource).toContain('let restoreSerial = 0')
+    expect(historyPaneSource).toContain('if (restored && !unmounted && name === props.project.name) void refresh()')
+
+    expect(publishingPaneSource).toContain("key.includes('template')")
+    expect(publishingPaneSource).toContain('(promotion.value.addon?.mayPromote ?? true)')
+    expect(publishingPaneSource).toContain("(productionBinding?.phase ?? '').toLowerCase() === 'ready'")
+    expect(publishingPaneSource).toMatch(/try\s*\{[\s\S]*await Promise\.allSettled\(\[loadPromotionStatus\(true\), loadReleases\(\)\]\)\s*\}\s*catch/)
+    expect(releasePipelineSource).toContain('--pipeline-steps')
+    expect(releasePipelineSource).not.toContain('repeat(5')
+
+    expect(providersPaneSource).toMatch(/watch\(authority,\s*\(\)\s*=>\s*\{\s*serial \+= 1\s*loading\.value = false/)
+    expect(studioSettingsSource).toContain(':disabled="saving || !!loadError || (!dirty && !!studio)"')
+
+    expect(codeExplorerSource).toContain('[() => props.projectName, () => contextFingerprint(props.ctx)]')
+    expect(codeExplorerSource).toContain('showFileViewer()')
+    expect(skillsWorkbenchSource).toContain('[() => props.projectName, () => contextFingerprint(props.ctx)]')
+    expect(projectWorkspaceSource).toContain('[() => props.name, () => contextFingerprint(props.ctx)]')
+    expect(newProjectWizardSource).toContain('() => contextFingerprint(props.ctx)')
+    expect(newProjectWizardSource).toContain(':disabled="creating"')
+
+    expect(projectSettingsPaneSource).toContain('select.value = previewDesired.value')
+    expect(projectSettingsPaneSource).toContain(':disabled="deleting || !project.uid"')
+    expect(projectShareSource).toContain('if (firstLoad || shareMode.value === wasSavedShareMode)')
+    expect(projectShareSource).toContain("toast('ok'")
+    expect(projectShareDialogSource).toContain("if (props.previewSavedMode === 'public')")
+    expect(projectShareDialogSource).toContain('setDialogEnvironment')
+    expect(projectAuthSource).toContain('keepGrantsError: true')
+    expect(projectAuthSource).toContain('if (!currentState?.enabled || saving.value || grantsLoading.value')
+
+    expect(assistantWorkbenchSource).toContain(':disabled="composerShowsStop ? stopping : !canSend || !hasComposerContent"')
+    expect(assistantWorkbenchSource).toContain(':disabled="messageStreaming || sending || !projectReady"')
+    expect(assistantWorkbenchSource).toContain('api.items(id, { limit: 500 })')
+    expect(assistantWorkbenchSource).toContain('saveThreadDraft')
+    expect(reviewRequestSource).toContain(':disabled="busy === \'deny\' || execInvalid"')
+    expect(previewPaneSource).toContain('onAnnotationPinHover: handlePinHover')
+    expect(previewPaneSource).toContain('onAnnotationPinSelect: handlePinSelect')
+    expect(previewPaneSource).toContain('developmentPreviewShouldRefreshOnWake')
   })
 })

@@ -32,7 +32,7 @@ function stepStatusLabel(step: ReleasePipelineView['steps'][number]): string {
     class="grid gap-3"
     aria-label="Release pipeline"
   >
-    <ol class="release-pipeline-steps m-0 grid list-none gap-2 p-0" role="list">
+    <ol class="release-pipeline-steps m-0 grid list-none gap-2 p-0" :style="{ '--pipeline-steps': pipeline.steps.length }" role="list">
       <li
         v-for="step in pipeline.steps"
         :key="step.key"
@@ -106,7 +106,7 @@ function stepStatusLabel(step: ReleasePipelineView['steps'][number]): string {
 
 <style scoped>
 @container ai-workbench-pane (min-width: 34rem) {
-  .release-pipeline-steps { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .release-pipeline-steps { grid-template-columns: repeat(var(--pipeline-steps, 4), minmax(0, 1fr)); }
   .release-pipeline-step {
     grid-template-columns: minmax(0, 1fr);
     border-inline-start-width: 0;

@@ -27,7 +27,7 @@ const hasFullBleed = computed(() => typeof props.ctx?.setFullBleed === 'function
 const workspaceActive = computed(() => contextUsable.value && route.value.kind === 'project')
 
 watch(
-  () => [props.ctx, workspaceActive.value] as const,
+  [() => props.ctx, () => workspaceActive.value] as const,
   ([currentCtx, active]) => { currentCtx?.setFullBleed?.(active) },
   { immediate: true, flush: 'sync' },
 )
@@ -110,7 +110,7 @@ const surfaceKey = computed(() => {
     />
     <div v-else class="flex min-h-full w-full flex-col gap-4">
       <Tabs
-        v-if="route.kind !== 'create'"
+        v-if="route.kind !== 'create' || hasProjects === false"
         :tabs="sectionTabs"
         :active="route.kind === 'studio-settings' ? 'settings' : 'projects'"
         aria-label="App Studio sections"

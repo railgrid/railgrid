@@ -283,6 +283,7 @@ export interface PendingRequest {
   tool?: string
   target?: string
   exec?: ExecDisclosure
+  execDisclosureInvalid?: boolean
   questions?: FollowUpQuestion[]
 }
 

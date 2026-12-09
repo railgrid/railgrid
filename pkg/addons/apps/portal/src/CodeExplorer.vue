@@ -42,6 +42,7 @@ import {
 } from 'lucide-vue-next'
 import type { RailgridContext, ProjectFileInfo, ProjectFileContent, ProjectFileWriteResult } from './types'
 import { api, isProjectFileRequestError } from './api'
+import { contextFingerprint } from './format'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
 import { selectedProjectFileDeleteVersion } from './projectFileControls'
@@ -301,7 +302,7 @@ function handleTreeKeydown(event: KeyboardEvent, row: Row, index: number) {
 }
 
 function isCurrentProject(projectName: string, ctx: RailgridContext | null): boolean {
-  return props.projectName === projectName && props.ctx === ctx
+  return props.projectName === projectName && contextFingerprint(props.ctx) === contextFingerprint(ctx)
 }
 
 async function loadTree() {
@@ -774,7 +775,7 @@ watch(content, (next) => {
 })
 
 watch(
-  () => [props.projectName, props.ctx] as const,
+  [() => props.projectName, () => contextFingerprint(props.ctx)] as const,
   () => {
     workspaceRefreshSerial++
     treeRequestSerial++
@@ -812,7 +813,20 @@ watch(rows, (visibleRows) => {
 watch(
   () => [props.openPath, props.openRevision] as const,
   ([path]) => {
-    if (path && props.projectName) void openFile(path)
+    if (!path || !props.projectName) return
+    const parent = projectFileParentDir(path)
+    if (parent) {
+      const next = new Set(collapsed.value)
+      let dir = parent
+      while (dir) {
+        next.delete(dir)
+        dir = projectFileParentDir(dir)
+      }
+      collapsed.value = next
+    }
+    activeTreePath.value = path
+    showFileViewer()
+    void openFile(path)
   },
   { immediate: true },
 )

@@ -28,6 +28,7 @@ const tools = computed(() => providerTools(props.providers?.length ? props.provi
 
 watch(authority, () => {
   serial += 1
+  loading.value = false
   loaded.value = []
   catalogLoaded.value = false
   error.value = null

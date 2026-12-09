@@ -217,20 +217,27 @@ async function requestDeleteProject(project: Project) {
   deletingProjectUID.value = project.uid ?? ''
   projectDeletionError.value = null
   projectDeletionRetry.value = null
+  const owner = fingerprint()
   try {
     await api.deleteProject(props.ctx, project.name, project.uid ?? '')
+    if (unmounted || owner !== fingerprint()) return
     projectDeletion.acknowledge(operation)
     projects.value = projects.value.filter((item) => !sameProjectIdentity(project, item))
     emit('loaded', projects.value.length)
     pruneThumbnails()
     toast('ok', `Deleted ${project.displayName || project.name}. Cleanup continues in the background.`)
-    void api.awaitProjectDeleted(props.ctx, project.name, project.uid ?? '').then(() => load({ quiet: true })).catch(() => {})
+    void api.awaitProjectDeleted(props.ctx, project.name, project.uid ?? '').then(() => {
+      if (!unmounted && owner === fingerprint()) void load({ quiet: true })
+    }).catch(() => {})
   } catch (e) {
+    if (unmounted || owner !== fingerprint()) return
     projectDeletionError.value = `Could not delete ${project.displayName || project.name}: ${errorText(e)}`
     projectDeletionRetry.value = () => { void requestDeleteProject(project) }
   } finally {
-    deletingProjectName.value = ''
-    deletingProjectUID.value = ''
+    if (!unmounted && owner === fingerprint()) {
+      deletingProjectName.value = ''
+      deletingProjectUID.value = ''
+    }
   }
 }
 

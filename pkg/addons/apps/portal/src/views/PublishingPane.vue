@@ -42,7 +42,7 @@ const checkpointsKey = ref(0)
 
 function remediate(checkpoint: { key: string; remediation?: { tool?: string } }) {
   const key = `${checkpoint.key} ${checkpoint.remediation?.tool ?? ''}`.toLowerCase()
-  if (key.includes('repo') || key.includes('git')) emit('open-settings')
+  if (key.includes('repo') || key.includes('git') || key.includes('template')) emit('open-settings')
   else if (key.includes('preview') || key.includes('develop')) emit('open-tab', 'preview')
   else if (key.includes('commit') || key.includes('history')) emit('open-tab', 'history')
   else void refreshProduction()
@@ -141,11 +141,12 @@ const currentBuildActionDisabledReason = computed(() => {
   return ''
 })
 const canRedeployCurrentProduction = computed(() => Boolean(
-  productionBinding.value && currentProductionRelease.value && promotion.value && !promotionError.value && !promotionBusy.value && productionFormValid.value,
+  productionBinding.value && currentProductionRelease.value && promotion.value && !promotionError.value && !promotionBusy.value && (promotion.value.addon?.mayPromote ?? true) && productionFormValid.value,
 ))
 const productionSettingsActionDisabledReason = computed(() => {
   if (!productionBinding.value) return 'Deploy to production before saving deployment configuration.'
   if (promotionError.value) return 'Production status is unavailable. Check again before redeploying.'
+  if (promotion.value?.addon && !promotion.value.addon.mayPromote) return promotion.value.addon.refusal || 'Only an admin of this workspace may promote an add-on project.'
   if (!currentProductionRelease.value) return 'The current production release is unavailable. Refresh Publishing to retry.'
   if (!productionFormValid.value) return 'Fix the highlighted deployment configuration before redeploying.'
   return ''
@@ -308,13 +309,14 @@ async function promoteToProd(applyProductionValues = false, requestedRelease: Pr
     lastTarget = beginPromotionPoll(result)
     pollState = lastTarget
     promotionFeedback.value = promotionAcceptedFeedback(result)
+    await Promise.allSettled([loadPromotionStatus(true), loadReleases()])
   } catch (e) {
+    if (unmounted || name !== props.project.name) return
     promotionFeedback.value = null
     promotionError.value = errorText(e)
   } finally {
     promotionBusy.value = false
   }
-  await Promise.allSettled([loadPromotionStatus(true), loadReleases()])
 }
 
 function openProductionDeployReview(release: ProjectRelease | null) {
@@ -340,7 +342,7 @@ function redeployCurrentProduction() {
   void promoteToProd(true, currentProductionRelease.value)
 }
 
-watch(() => [props.project.name, props.project.uid] as const, () => {
+watch([() => props.project.name, () => props.project.uid] as const, () => {
   clearPoll()
   promotion.value = null
   releases.value = []
@@ -489,7 +491,7 @@ void lastTarget
 
         <p v-if="!latestDeployableRelease && currentBuildActionDisabledReason" class="border-t border-border-subtle pt-3 text-[12px] leading-5 text-text-secondary" role="status">{{ currentBuildActionDisabledReason }}</p>
 
-        <div v-if="productionURL && releasePipeline.state === 'production_ready'" class="grid gap-3 border-t border-border-subtle pt-4">
+        <div v-if="productionURL && ((productionBinding?.phase ?? '').toLowerCase() === 'ready' || releasePipeline.state === 'production_ready')" class="grid gap-3 border-t border-border-subtle pt-4">
           <div class="flex min-w-0 items-center gap-2">
             <Link2 class="h-4 w-4 shrink-0 text-text-muted" :stroke-width="1.75" aria-hidden="true" />
             <a :href="productionURL" target="_blank" rel="noopener noreferrer" class="app-studio-touch-target inline-flex min-w-0 items-center truncate font-mono text-[13px] font-medium text-accent hover:underline">{{ productionURL }}</a>

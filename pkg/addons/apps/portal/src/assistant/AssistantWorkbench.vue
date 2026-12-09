@@ -26,6 +26,7 @@ import { isValidTimestamp } from '@portal/agentkit/timestamp'
 import { useTurnWorkDuration } from '@portal/agentkit/turn-work-duration'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
+import { toast } from '@portal/portalkit/toast'
 import { addonPageHref, errorMessage, followAddonLink, ProjectAPIRequestError } from '../api/client'
 import { heldMessageDue, initialMessageStep, isNotReadyAnswer, MAX_HELD_REFUSALS, notReadyText, type ProjectReadiness } from '../projectReadiness'
 import ApprovalModePicker from './ApprovalModePicker.vue'
@@ -42,7 +43,7 @@ import { createAssistantClient, newClientID, type AssistantClient } from './clie
 import { followSession, type FollowStatus } from './follow'
 import { renderUserText } from './markdown'
 import {
-  activePlan, activeTurn, applyTurn, canContinue, changedPaths, emptyState, latestTurn, mergeOptimistic, pendingRequests,
+  activePlan, activeTurn, applyItems, applyTurn, canContinue, changedPaths, emptyState, latestTurn, mergeOptimistic, pendingRequests,
   pendingRequestView, project as projectState, settledOptimistic, workingLabel, type AssistantState, type OptimisticMessage,
 } from './reducer'
 import {
@@ -174,8 +175,14 @@ async function loadSessions(): Promise<void> {
 }
 
 function selectSession(id: string): void {
+  const prev = activeSessionID.value
+  if (prev !== id) {
+    saveThreadDraft(prev)
+    expandedTurns.value = new Set()
+  }
   activeSessionID.value = id
   writeFocus(id)
+  if (prev !== id) restoreThreadDraft(id)
   openSession(id)
 }
 
@@ -235,7 +242,9 @@ async function archiveThread(id: string): Promise<void> {
   threadError.value = ''
   try {
     await api.archiveSession(id)
+    deleteThreadDraft(id)
     dropSession(id)
+    toast('ok', 'Thread archived.')
     void nextTick(() => {
       if (activeSessionID.value) threadRailRef.value?.focusThread?.(activeSessionID.value)
     })
@@ -264,7 +273,9 @@ async function discardThread(id: string): Promise<void> {
   threadError.value = ''
   try {
     await api.discardSession(id)
+    deleteThreadDraft(id)
     dropSession(id)
+    toast('ok', 'Thread discarded.')
     void nextTick(() => {
       if (activeSessionID.value) threadRailRef.value?.focusThread?.(activeSessionID.value)
     })
@@ -316,6 +327,8 @@ const optimistic = ref<OptimisticMessage[]>([])
 // events past it are live, the ones before a replay.
 let openedAtSeq = 0
 let follow: AbortController | null = null
+const sessionHydrated = ref(false)
+const openTargetSeq = ref(0)
 
 function closeFollow(): void {
   follow?.abort()
@@ -331,6 +344,8 @@ function openSession(id: string): void {
   stopRequested.value = false
   stopError.value = ''
   queue.value = []
+  sessionHydrated.value = false
+  openTargetSeq.value = 0
   if (!id) {
     assistant.value = null
     followStatus.value = 'closed'
@@ -344,8 +359,23 @@ function openSession(id: string): void {
   assistant.value = state
   version.value++
   openedAtSeq = sessions.value.find(s => s.id === id)?.eventSeq ?? 0
+  openTargetSeq.value = openedAtSeq
   const controller = new AbortController()
   follow = controller
+  void Promise.allSettled([api.items(id, { limit: 500 }), api.activeTurn(id)])
+    .then(([itemsResult, activeResult]) => {
+      if (follow !== controller || assistant.value !== state) return
+      if (itemsResult.status === 'fulfilled') {
+        applyItems(state, itemsResult.value)
+        sessionHydrated.value = true
+      }
+      if (activeResult.status === 'fulfilled' && activeResult.value.turn) {
+        applyTurn(state, activeResult.value.turn, activeResult.value.requests)
+      }
+      if (itemsResult.status === 'fulfilled' || (activeResult.status === 'fulfilled' && activeResult.value.turn)) {
+        version.value++
+      }
+    })
   void followSession({
     state,
     open: (after, signal, onOpen) => watchLive(api.events(id, after, signal, onOpen), state),
@@ -397,8 +427,8 @@ const loaded = computed(() => {
   if (!activeSessionID.value) return true
   const state = assistant.value
   if (!state) return false
-  const session = activeSession.value
-  return state.lastSeq >= (session?.eventSeq ?? 0) || (followStatus.value === 'live' && (session?.eventSeq ?? 0) === 0)
+  if (sessionHydrated.value) return true
+  return followStatus.value === 'live' && (openTargetSeq.value === 0 || state.lastSeq >= openTargetSeq.value)
 })
 watch([loaded, activeSessionID, loadError], ([isLoaded, currentID, err]) => {
   if (!selectingThreadID.value) return
@@ -416,8 +446,9 @@ const pending = computed<PendingRequest | undefined>(() => {
   return first ? pendingRequestView(first) : undefined
 })
 const messageStreaming = computed(() => !!activeTurnNow.value)
+const stopping = computed(() => stopRequested.value || Boolean(activeTurnNow.value?.cancelRequested))
 const conversationWorkingLabel = computed(() => workingLabel(activeTurnNow.value, {
-  stopping: stopRequested.value,
+  stopping: stopping.value,
   reconnecting: followStatus.value === 'reconnecting',
   waitingOn: pending.value ? (pending.value.kind === 'permission' ? 'approval' : 'input') : undefined,
 }))
@@ -482,6 +513,15 @@ async function loadModels(): Promise<void> {
   if (list.status === 'fulfilled') models.value = list.value
   if (fallback.status === 'fulfilled') defaultModel.value = fallback.value
   skills.value = skillList.status === 'fulfilled' ? skillList.value : []
+  if (pendingDraftSkillIDs.length) {
+    const resolved = skills.value.filter(skill => pendingDraftSkillIDs.includes(skill.id))
+    selectedSkills.value = resolved
+    pendingDraftSkillIDs = []
+    if (resolved.length) {
+      const nonSkillParts = composerParts.value.filter(part => part.type !== 'skill')
+      composerParts.value = [...nonSkillParts, ...resolved.map(skill => ({ type: 'skill' as const, skillID: skill.id }))]
+    }
+  }
   modelsLoaded.value = true
 }
 
@@ -564,6 +604,90 @@ const composerError = ref('')
 const stopRequested = ref(false)
 const stopError = ref('')
 const continueBusy = ref(false)
+
+interface ThreadDraft {
+  prompt: string
+  selectedSkillIDs: string[]
+  responseMode: ResponseMode
+}
+
+const threadDrafts = new Map<string, ThreadDraft>()
+let pendingDraftSkillIDs: string[] = []
+let restoringDraft = false
+
+function draftKey(sessionID: string): string {
+  return `railgrid:apps:assistant-draft:v1:${scopeKey.value}:${sessionID || 'new'}`
+}
+
+function readThreadDraft(sessionID: string): ThreadDraft | null {
+  const key = draftKey(sessionID)
+  const cached = threadDrafts.get(key)
+  if (cached) return cached
+  try {
+    const raw = globalThis.sessionStorage?.getItem(key)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<ThreadDraft>
+    const mode: ResponseMode = parsed.responseMode === 'plan' || parsed.responseMode === 'review' ? parsed.responseMode : 'default'
+    const draft: ThreadDraft = {
+      prompt: typeof parsed.prompt === 'string' ? parsed.prompt : '',
+      selectedSkillIDs: Array.isArray(parsed.selectedSkillIDs) ? parsed.selectedSkillIDs.filter((id): id is string => typeof id === 'string') : [],
+      responseMode: mode,
+    }
+    threadDrafts.set(key, draft)
+    return draft
+  } catch {
+    return null
+  }
+}
+
+function deleteThreadDraft(sessionID: string): void {
+  const key = draftKey(sessionID)
+  threadDrafts.delete(key)
+  try { globalThis.sessionStorage?.removeItem(key) } catch { /* storage blocked */ }
+}
+
+function saveThreadDraft(sessionID: string): void {
+  const skillIDs = pendingDraftSkillIDs.length ? [...pendingDraftSkillIDs] : selectedSkills.value.map(skill => skill.id)
+  if (!prompt.value && !skillIDs.length && responseMode.value === 'default') {
+    deleteThreadDraft(sessionID)
+    return
+  }
+  const key = draftKey(sessionID)
+  const draft: ThreadDraft = { prompt: prompt.value, selectedSkillIDs: skillIDs, responseMode: responseMode.value }
+  threadDrafts.set(key, draft)
+  try { globalThis.sessionStorage?.setItem(key, JSON.stringify(draft)) } catch { /* storage blocked */ }
+}
+
+function restoreThreadDraft(sessionID: string): void {
+  restoringDraft = true
+  try {
+    const draft = readThreadDraft(sessionID)
+    const nextPrompt = draft?.prompt ?? ''
+    prompt.value = nextPrompt
+    responseMode.value = draft?.responseMode ?? 'default'
+    const skillIDs = draft?.selectedSkillIDs ?? []
+    let resolvedSkills: AgentKitSkill[] = []
+    if (skillIDs.length && skills.value.length) {
+      resolvedSkills = skills.value.filter(skill => skillIDs.includes(skill.id))
+      selectedSkills.value = resolvedSkills
+      pendingDraftSkillIDs = []
+    } else {
+      selectedSkills.value = []
+      pendingDraftSkillIDs = [...skillIDs]
+    }
+    const attachmentParts = composerParts.value.filter(part => part.type === 'attachment')
+    const textParts: AgentKitComposerPart[] = nextPrompt ? [{ type: 'text', text: nextPrompt }] : []
+    const skillParts: AgentKitComposerPart[] = resolvedSkills.map(skill => ({ type: 'skill', skillID: skill.id }))
+    composerParts.value = [...textParts, ...skillParts, ...attachmentParts]
+  } finally {
+    void nextTick(() => { restoringDraft = false })
+  }
+}
+
+watch([prompt, () => selectedSkills.value.map(skill => skill.id).join(','), responseMode], () => {
+  if (restoringDraft) return
+  saveThreadDraft(activeSessionID.value)
+})
 
 const commands: AgentKitSlashCommand[] = [
   { id: 'skill', label: 'Skill', description: 'Attach a project skill to this turn' },
@@ -670,7 +794,8 @@ const queueingEnabled = ref(readQueueingEnabled())
 const steeringID = ref('')
 
 const canSend = computed(() => !!client.value && projectReady.value && modelConfigured.value && !sending.value && !threadMutationBusy.value && !attachmentsPending.value)
-const composerShowsStop = computed(() => messageStreaming.value && !prompt.value.trim())
+const hasComposerContent = computed(() => Boolean(prompt.value.trim() || (!messageStreaming.value && (annotations.value.drafts.length > 0 || composerAttachments().length > 0))))
+const composerShowsStop = computed(() => messageStreaming.value && (stopping.value || !prompt.value.trim()))
 const placeholder = computed(() => !projectReady.value ? (readiness.value.state === 'blocked' ? 'The assistant cannot answer yet' : 'The project is getting ready…') : messageStreaming.value ? 'Add a follow-up…' : 'Message this project')
 
 function selectResponseMode(mode: string): void {
@@ -678,12 +803,14 @@ function selectResponseMode(mode: string): void {
 }
 
 function updateSelectedSkills(value: AgentKitSkill[]): void {
+  pendingDraftSkillIDs = []
   selectedSkills.value = value
 }
 
 function submitComposer(state?: AgentKitComposerState, intent: 'queue' | 'steer' = 'queue'): void {
   if (state) {
     prompt.value = state.content
+    pendingDraftSkillIDs = []
     selectedSkills.value = state.skills
   }
   void sendMessage(intent)
@@ -698,7 +825,9 @@ function clearComposer(): void {
   prompt.value = ''
   composerParts.value = []
   selectedSkills.value = []
+  pendingDraftSkillIDs = []
   attachmentsPending.value = false
+  deleteThreadDraft(activeSessionID.value)
 }
 
 function actor(): string {
@@ -707,8 +836,10 @@ function actor(): string {
 
 async function sendMessage(intent: 'queue' | 'steer' = 'queue'): Promise<boolean> {
   const pendingAnnotations = annotations.value
-  // A message of annotations alone asks for them to be addressed.
-  const content = prompt.value.trim() || (pendingAnnotations.drafts.length ? 'Address my preview annotations.' : '')
+  const files = composerAttachments()
+  // A message of annotations or attachments alone supplies a concise fallback text.
+  const content = prompt.value.trim()
+    || (pendingAnnotations.drafts.length ? 'Address my preview annotations.' : (!activeTurnNow.value && files.length ? 'See attached files.' : ''))
   const api = client.value
   if (!api || !content || sending.value || !projectReady.value) return false
   composerError.value = ''
@@ -720,7 +851,6 @@ async function sendMessage(intent: 'queue' | 'steer' = 'queue'): Promise<boolean
     composerError.value = 'Wait for the annotation pictures to be taken, or remove those annotations.'
     return false
   }
-  const files = composerAttachments()
   const running = activeTurnNow.value
   if (running && pendingAnnotations.drafts.length) {
     composerError.value = 'Annotations are sent with a new message. Wait for the current response to finish, or stop it, then send.'
@@ -780,6 +910,7 @@ async function ensureSession(api: AssistantClient): Promise<string> {
   })
   upsertSession(session)
   draftModel.value = ''
+  deleteThreadDraft('')
   selectSession(session.id)
   return session.id
 }
@@ -902,7 +1033,7 @@ function toggleQueueing(): void {
 async function stopTurn(): Promise<void> {
   const api = client.value
   const turn = activeTurnNow.value
-  if (!api || !turn || stopRequested.value) return
+  if (!api || !turn || stopping.value) return
   stopRequested.value = true
   stopError.value = ''
   try {
@@ -1087,7 +1218,7 @@ function releaseInitial(): void {
   emit('initial-message')
 }
 
-watch(() => [props.initialMessage, sessionsLoaded.value && modelsLoaded.value && !!client.value, projectReady.value] as const, ([message, loaded, ready]) => {
+watch([() => props.initialMessage, () => sessionsLoaded.value && modelsLoaded.value && !!client.value, () => projectReady.value] as const, ([message, loaded, ready]) => {
   if (initialMessageStep({ message, taken: initialTaken, loaded, ready }) === 'idle') return
   const content = message?.trim() ?? ''
   initialTaken = true
@@ -1116,7 +1247,7 @@ async function sendHeldInitial(content: string): Promise<void> {
   releaseInitial()
 }
 
-watch(() => [heldInitial.value, projectReady.value, sending.value] as const, ([held, ready, busy]) => {
+watch([() => heldInitial.value, () => projectReady.value, () => sending.value] as const, ([held, ready, busy]) => {
   if (heldMessageDue({ held, ready, sending: busy, refusals: heldRefusals })) void sendHeldInitial(held)
 }, { immediate: true })
 
@@ -1127,6 +1258,10 @@ watch(clientKey, key => {
   sessions.value = []
   assistant.value = null
   activeSessionID.value = ''
+  expandedTurns.value = new Set()
+  threadDrafts.clear()
+  pendingDraftSkillIDs = []
+  restoreThreadDraft('')
   client.value = key ? createAssistantClient(liveCtx, props.project) : null
   if (!client.value) return
   receipts.value = new Map()
@@ -1479,7 +1614,7 @@ defineExpose({
                   <ApprovalModePicker
                     :mode="approvalMode"
                     :busy="approvalModeLoading || approvalModeSaving"
-                    :disabled="messageStreaming || sending"
+                    :disabled="messageStreaming || sending || !projectReady"
                     :overlay-target="overlayTarget"
                     @select="selectApprovalMode"
                   />
@@ -1501,18 +1636,18 @@ defineExpose({
             </template>
             <template #primary>
               <AIPrimaryAction
-                :state="composerShowsStop ? (stopRequested ? 'stopping' : 'stop') : 'send'"
+                :state="composerShowsStop ? (stopping ? 'stopping' : 'stop') : 'send'"
                 :type="composerShowsStop ? 'button' : 'submit'"
-                :disabled="composerShowsStop ? stopRequested : !canSend || !prompt.trim()"
+                :disabled="composerShowsStop ? stopping : !canSend || !hasComposerContent"
                 :title="composerShowsStop
-                  ? stopRequested ? 'Stop requested' : 'Stop generating'
+                  ? stopping ? 'Stop requested' : 'Stop generating'
                   : !projectReady ? 'Send (the project is getting ready)'
                   : !modelConfigured ? 'Choose a model before sending'
                   : messageStreaming
                     ? queueingEnabled ? 'Queue message · Command+Enter to steer now' : 'Steer now · Queueing is off'
                     : 'Send'"
                 :aria-label="composerShowsStop
-                  ? stopRequested ? 'Stop requested' : 'Stop generating'
+                  ? stopping ? 'Stop requested' : 'Stop generating'
                   : !projectReady ? 'Send (the project is getting ready)'
                   : !modelConfigured ? 'Choose a model before sending'
                   : messageStreaming ? queueingEnabled ? 'Queue message' : 'Steer now'

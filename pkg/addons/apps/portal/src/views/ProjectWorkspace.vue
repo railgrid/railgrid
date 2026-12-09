@@ -255,6 +255,7 @@ const draggedTabID = ref('')
 const dragOverTabID = ref('')
 const dragOverPlacement = ref<WorkbenchTabDropPlacement>('before')
 const codeExplorerRefreshRevision = ref(0)
+const previewRefreshRevision = ref(0)
 
 const activeWorkbenchTab = computed(() => workbench.value.tabs.find((tab) => tab.id === workbench.value.activeTabID) ?? null)
 
@@ -508,6 +509,7 @@ watch(() => activeWorkbenchTab.value?.kind, (kind) => { if (kind === 'skills' &&
 
 function onAssistantFileChanged() {
   codeExplorerRefreshRevision.value += 1
+  previewRefreshRevision.value += 1
   void load({ quiet: true })
 }
 
@@ -528,7 +530,7 @@ watch(() => props.tab, (tab) => {
   if (!workbenchVisible.value) toggleWorkbenchPane()
 })
 
-watch(() => [props.name, contextFingerprint(props.ctx)] as const, () => {
+watch([() => props.name, () => contextFingerprint(props.ctx)] as const, () => {
   project.value = null
   projectObject.value = null
   error.value = null
@@ -810,7 +812,7 @@ const backHref = computed(() => `${(props.ctx.basePath ?? '').replace(/\/+$/, ''
               :id="workbenchTabPanelID(activeWorkbenchTab)"
               :aria-labelledby="workbenchTabControlID(activeWorkbenchTab)"
             >
-              <PreviewPane :ctx="ctx" :project="project" @refreshed="applyProject" />
+              <PreviewPane :ctx="ctx" :project="project" :assistant-busy="assistantBusy" :refresh-revision="previewRefreshRevision" @refreshed="applyProject" />
             </div>
             <div
               v-else-if="activeWorkbenchTab.kind === 'code'"
@@ -855,7 +857,7 @@ const backHref = computed(() => `${(props.ctx.basePath ?? '').replace(/\/+$/, ''
               :id="workbenchTabPanelID(activeWorkbenchTab)"
               :aria-labelledby="workbenchTabControlID(activeWorkbenchTab)"
             >
-              <HistoryPane :ctx="ctx" :project="project" :assistant-busy="assistantBusy" @refreshed="applyProject" @open-settings="openTab('settings')" @restored="codeExplorerRefreshRevision += 1" />
+              <HistoryPane :ctx="ctx" :project="project" :assistant-busy="assistantBusy" @refreshed="applyProject" @open-settings="openTab('settings')" @restored="codeExplorerRefreshRevision += 1; previewRefreshRevision += 1" />
             </div>
             <div
               v-else-if="activeWorkbenchTab.kind === 'providers'"
