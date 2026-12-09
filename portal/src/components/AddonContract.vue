@@ -23,7 +23,8 @@ limitations under the License.
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { Blocks, Loader2, Trash2, Upload } from 'lucide-vue-next'
+import { Loader2, Trash2, Upload } from 'lucide-vue-next'
+import AddonLogo from '@/components/AddonLogo.vue'
 import { authFetch } from '@/auth/session'
 import {
   addonRow, addonURL, apiExportsURL, LOGO_MAX_LENGTH, LOGO_TYPES, logoSource, names, patchAddonRequest, requestsURL,
@@ -214,10 +215,7 @@ watch(() => [props.workspace.uuid, cluster.value], () => { void load() }, { imme
 
     <form v-else class="mt-4 grid gap-4 sm:grid-cols-2" @submit.prevent="save">
       <div class="sm:col-span-2 flex items-center gap-3">
-        <span class="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border-subtle bg-surface">
-          <img v-if="form.logo" :src="form.logo" alt="" class="h-full w-full object-contain" />
-          <Blocks v-else class="h-6 w-6 text-text-muted" :stroke-width="1.5" aria-hidden="true" />
-        </span>
+        <AddonLogo :logo="form.logo" size="lg" active />
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2">
             <label class="k-btn k-btn--ghost cursor-pointer text-[12px]">
