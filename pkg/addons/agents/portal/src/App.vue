@@ -121,7 +121,10 @@ watch(
   },
   { immediate: true },
 )
-onBeforeUnmount(stopFollowing)
+onBeforeUnmount(() => {
+  stopFollowing()
+  props.ctx?.setFullBleed?.(false)
+})
 
 function go(next: Route, mode: 'push' | 'replace' = 'push') {
   props.ctx?.navigate(pathFor(next), mode === 'replace' ? { replace: true } : undefined)
@@ -156,6 +159,12 @@ const workspaceRoute = computed(() => {
   if (automationCreateRoute.value) return { kind: 'agent' as const, name: automationCreateRoute.value.agent, tab: 'automation' as const, runID: undefined, threadID: undefined }
   return null
 })
+const workspaceActive = computed(() => contextUsable.value && !props.ctx?.overlay && !!workspaceRoute.value)
+watch(
+  () => [props.ctx, workspaceActive.value] as const,
+  ([currentCtx, active]) => { currentCtx?.setFullBleed?.(active) },
+  { immediate: true, flush: 'sync' },
+)
 
 const routeSurfaceKey = computed(() => {
   const current = route.value

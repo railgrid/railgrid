@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { readFileSync } from 'node:fs'
+import ts from 'typescript'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+
+const source = readFileSync(new URL('./AddonPage.vue', import.meta.url), 'utf8')
+const script = source.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
+const templateStart = source.indexOf('<template>')
+const templateEnd = source.lastIndexOf('</template>')
+const template = templateStart >= 0 && templateEnd > templateStart ? source.slice(templateStart, templateEnd + 11) : ''
+
+const compiled = ts.transpileModule(script.replace(/^import .*$/gm, ''), {
+  compilerOptions: { target: ts.ScriptTarget.ES2020 },
+}).outputText
+
+function setup() {
+  let active = true
+  const route = { params: { addon: 'apps', subPath: ['my-app'] } }
+  const addons = {
+    loaded: true,
+    loading: false,
+    error: '',
+    scope: 'org-1:ws-1',
+    withPages: [{ name: 'apps', displayName: 'App Studio' }],
+    load: async () => {},
+  }
+  const tenant = {
+    orgUUID: 'org-1',
+    activeWorkspace: { uuid: 'ws-1', clusterName: 'c-1' },
+  }
+  const auth = {
+    user: { userId: 'u-1', email: 'admin@example.com' },
+    getValidToken: async () => 'token',
+  }
+  const router = {
+    resolve: target => ({ href: typeof target === 'string' ? target : target.path }),
+    push: async () => {},
+    replace: async () => {},
+  }
+  const mountNode = { appendChild() {} }
+
+  const state = new Function(
+    'ref', 'computed', 'watch', 'onMounted', 'onBeforeUnmount',
+    'useRoute', 'useRouter', 'useAuthStore', 'useTenantStore', 'useThemeStore',
+    'useAddonsStore', 'useAgentsOverlayStore', 'useTerminalSessionsStore', 'useScopedNavigation',
+    'isOrganizationAddon', 'coreAddonScript', 'organizationAddonScript', 'loadAddonScript',
+    'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog',
+    'AssistantHandlers', 'showAssistantPage', 'chatHandoffKey', 'takeChatHandoff',
+    'assistantDraftKey', 'offerChatHandoff', 'POLL_INTERVAL_MS',
+    'addonUIStatus', 'approveAddonUIRequest', 'buildChange', 'buildID',
+    'authFetch', 'loadAuth', 'kubeconfigURL', 'statusMessage', 'addonBindingsURL',
+    'workspaceSubPath', 'pointKubeconfigAt', 'withToken', 'confirmDialog', 'toast',
+    'AGENTS_ADDON', 'document', 'window', 'setInterval', 'clearInterval',
+    `${compiled}
+    return { attached, fullBleed, isFullBleed, context, detach, getEpoch: () => epoch }`,
+  )(
+    ref, computed, () => {}, () => {}, () => {},
+    () => route, () => router, () => auth, () => tenant, () => ({ resolved: 'dark' }),
+    () => addons, () => ({ available: false, openWithDraft() {} }), () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
+    () => false, () => ({ tag: 'railgrid-addon-apps' }), () => null, async () => {},
+    () => async () => new Response(), () => null, () => [],
+    class { clear() {} add() { return () => {} } deliver() {} }, () => () => {}, () => 'k', () => undefined,
+    () => 'd', () => {}, 5000,
+    () => null, () => ({}), () => 'keep', () => '',
+    async () => new Response(), () => null, () => '', async () => '', () => '',
+    () => '', () => null, t => t, async () => true, () => {},
+    'agents', { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => mountNode }, {}, () => 1, () => {},
+  )
+  return { ...state, dispose: () => { active = false; state.detach() } }
+}
+
+test('AddonPage wires fullBleed into AppLayout and flex height chain', () => {
+  assert.match(template, /<AppLayout\s+:full-bleed="isFullBleed">/)
+  assert.match(template, /class="addon-page"\s+:class="isFullBleed \? 'flex h-full min-h-0 min-w-0 flex-col' : ''"/)
+  assert.match(template, /<div ref="mount"\s+:class="isFullBleed \? 'flex h-full min-h-0 min-w-0 flex-1 flex-col' : ''"/)
+})
+
+test('setFullBleed toggles full-bleed only while attached and current epoch matches', () => {
+  const page = setup()
+  const ctx1 = page.context(page.getEpoch())
+
+  // Not attached yet: stays false even if called before attach finishes.
+  ctx1.setFullBleed(true)
+  assert.equal(page.fullBleed.value, true)
+  assert.equal(page.isFullBleed.value, false)
+
+  // Once attached, isFullBleed becomes true.
+  page.attached.value = true
+  assert.equal(page.isFullBleed.value, true)
+
+  // Detaching resets fullBleed and advances epoch so stale contexts cannot re-enable it.
+  page.detach()
+  assert.equal(page.attached.value, false)
+  assert.equal(page.fullBleed.value, false)
+  assert.equal(page.isFullBleed.value, false)
+
+  page.attached.value = true
+  ctx1.setFullBleed(true)
+  assert.equal(page.isFullBleed.value, false)
+
+  const ctx2 = page.context(page.getEpoch())
+  ctx2.setFullBleed(true)
+  assert.equal(page.isFullBleed.value, true)
+  ctx2.setFullBleed(false)
+  assert.equal(page.isFullBleed.value, false)
+})
