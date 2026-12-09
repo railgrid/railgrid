@@ -66,8 +66,8 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // the composer waits for it. not-ready: a turn was refused as not ready.
 // pageContext, in the console's Agents overlay, is what the person is looking
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
-const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; compact?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': []; 'not-ready': [message: string] }>()
+const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; compact?: boolean; chatsOpen?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': []; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string }] }>()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
 const { captureAuthority, authorityIsCurrent } = useAuthorityGuard(() => props.store, () => props.api)
@@ -108,15 +108,19 @@ async function loadSessions(): Promise<void> {
 function retrySessions(): void { void loadSessions() }
 
 const activeSession = computed(() => sessions.value.find(session => session.id === sessionID.value))
-const activeSessionLabel = computed(() => {
-  const title = chat.value?.session?.title || activeSession.value?.title
-  return sessionID.value ? sessionLabel({ id: sessionID.value, title }) : 'New chat'
-})
 
 // ---- the open session's journal ------------------------------------------------
 
 const chat = shallowRef<ChatState | null>(null)
 const chatVersion = ref(0)
+const activeSessionLabel = computed(() => {
+  chatVersion.value
+  const title = chat.value?.session?.title || activeSession.value?.title
+  return sessionID.value ? sessionLabel({ id: sessionID.value, title }) : 'New chat'
+})
+watch([sessionID, activeSessionLabel], ([id, title]) => {
+  emit('session-change', { id, title })
+}, { immediate: true })
 const followStatus = ref<FollowStatus>('closed')
 const loadError = ref('')
 const messagesHasSnapshot = ref(false)
@@ -254,13 +258,15 @@ watch(sessionsHasSnapshot, has => {
 
 function selectConversation(id: string, mode: 'push' | 'replace' = 'push'): void {
   closeMobileRail()
+  if (props.compact) emit('update:chatsOpen', false)
   firstSelection = false
-  if (id !== sessionID.value) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat', threadID: id }, mode)
+  if (id !== sessionID.value) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat', threadID: id || undefined }, mode)
   focusComposer()
 }
 
 function createConversation(): void {
   closeMobileRail()
+  if (props.compact) emit('update:chatsOpen', false)
   firstSelection = false
   if (props.threadId) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat' })
   else {
@@ -398,7 +404,7 @@ async function deleteSession(id = sessionID.value): Promise<void> {
 
 // ---- mobile and desktop rail -------------------------------------------------------
 
-interface ConversationRailHandle { openAndFocus?: () => void; toggle?: (returnFocus?: HTMLElement | null) => void; expanded?: boolean }
+interface ConversationRailHandle { open?: () => void; openAndFocus?: () => void; toggle?: (returnFocus?: HTMLElement | null) => void; expanded?: boolean }
 const mobileRailOpen = ref(false)
 const mobileRailTrigger = ref<HTMLButtonElement | null>(null)
 const conversationRail = ref<ConversationRailHandle | null>(null)
@@ -431,6 +437,13 @@ function toggleDesktopRail(event: MouseEvent): void {
   })
 }
 function handleRailShellEscape(event: KeyboardEvent): void {
+  if (props.compact && props.chatsOpen) {
+    event.preventDefault()
+    event.stopPropagation()
+    emit('update:chatsOpen', false)
+    focusComposer()
+    return
+  }
   if (!mobileRailOpen.value) return
   event.preventDefault()
   event.stopPropagation()
@@ -439,6 +452,14 @@ function handleRailShellEscape(event: KeyboardEvent): void {
 function syncMobileRailViewport(): void {
   if (mobileRailOpen.value && !isNarrowViewport()) mobileRailOpen.value = false
 }
+
+watch(
+  [() => props.compact, () => props.chatsOpen, conversationRail],
+  ([isCompact, open, rail]) => {
+    if (isCompact && open && rail) rail.open?.()
+  },
+  { immediate: true, flush: 'post' },
+)
 
 // ---- the model ---------------------------------------------------------------------
 
@@ -479,10 +500,15 @@ const userKey = computed(() => user.value?.id || user.value?.email || '')
 const composerOwnerKey = computed(() => JSON.stringify([props.api.cluster, userKey.value, props.name]))
 const currentDraftKey = computed(() => draftKey(props.api.cluster, userKey.value, props.name, sessionID.value))
 let draftLoading = false
+let skipNextDraftKeyLoad = false
 watch(currentDraftKey, key => {
   // A send in flight keeps what it is sending: the new session it created
   // has no draft of its own yet.
   if (sending.value) return
+  if (skipNextDraftKeyLoad) {
+    skipNextDraftKeyLoad = false
+    return
+  }
   draftLoading = true
   const saved = readChatDraft(key)
   draft.value = saved.content
@@ -884,6 +910,7 @@ watch([() => props.api, () => props.name], () => {
 // askAssistant: it starts a new chat drafted with it, and the person sends
 // it, since a page's code wrote it, not them.
 let handoff = props.threadId ? undefined : props.api.ctx.takeChatHandoff?.(props.name)
+const pendingAutoSend = ref(false)
 if (handoff) {
   firstSelection = false
   sessionID.value = ''
@@ -891,13 +918,49 @@ if (handoff) {
   if (props.compact) {
     contentParts.value = [{ type: 'text', text: handoff }]
     handoff = undefined
+  } else {
+    pendingAutoSend.value = true
+    handoff = undefined
   }
 }
-watch([agentReady, sessionInputReady, sending], ([ready, input, busy]) => {
-  if (!handoff || !ready || !input || busy) return
-  handoff = undefined
+watch([pendingAutoSend, agentReady, sessionInputReady, sending], ([pending, ready, input, busy]) => {
+  if (!pending || !ready || !input || busy) return
+  pendingAutoSend.value = false
   void send()
 }, { immediate: true })
+
+function applyDraft(text: string): void {
+  if (props.compact) emit('update:chatsOpen', false)
+  firstSelection = false
+  pendingAutoSend.value = false
+  attachmentsPending.value = false
+  if (props.threadId) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat' }, 'replace')
+  if (sessionID.value) skipNextDraftKeyLoad = true
+  sessionID.value = ''
+  openSession('')
+  draft.value = text
+  contentParts.value = [{ type: 'text', text }]
+  focusComposer()
+}
+
+function sendPrompt(text: string): void {
+  if (props.compact) emit('update:chatsOpen', false)
+  firstSelection = false
+  attachmentsPending.value = false
+  if (props.threadId) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat' }, 'replace')
+  if (sessionID.value) skipNextDraftKeyLoad = true
+  sessionID.value = ''
+  openSession('')
+  draft.value = text
+  contentParts.value = [{ type: 'text', text }]
+  pendingAutoSend.value = true
+}
+
+defineExpose({
+  startNewChat: createConversation,
+  applyDraft,
+  sendPrompt,
+})
 
 onMounted(() => {
   window.addEventListener('resize', syncMobileRailViewport)
@@ -964,13 +1027,13 @@ onBeforeUnmount(() => {
 
     <AIConversationLayout v-show="!conversationHidden" class="agents-chat" aria-label="Agent conversation">
       <div
-        v-if="!compact"
+        v-if="!compact || chatsOpen"
         class="agents-conversation-rail-shell"
-        :class="{ 'is-open': mobileRailOpen }"
+        :class="{ 'is-open': mobileRailOpen, 'agents-conversation-rail-shell--overlay': compact && chatsOpen }"
         @keydown.capture.esc="handleRailShellEscape"
       >
         <button
-          v-if="mobileRailOpen"
+          v-if="!compact && mobileRailOpen"
           class="agents-mobile-rail-backdrop"
           type="button"
           aria-label="Close conversations"
@@ -986,10 +1049,10 @@ onBeforeUnmount(() => {
           :capabilities="{ create: true, rename: true, pin: true, unread: true, archive: true, delete: true }"
           :pinned-thread-i-ds="pinnedSessionIDs"
           :unread-thread-i-ds="unreadSessionIDs"
-          :storage-scope="sessionRailScope"
+          :storage-scope="compact ? '' : sessionRailScope"
           delete-label="Delete chat"
           @set-unread="setSessionUnread"
-          @select="id => id ? selectConversation(id) : undefined"
+          @select="id => selectConversation(id)"
           @create="createConversation"
           @delete="deleteSession"
           @archive="archiveSession"
@@ -998,7 +1061,7 @@ onBeforeUnmount(() => {
         />
       </div>
 
-      <div class="agents-chat-main">
+      <div v-show="!(compact && chatsOpen)" class="agents-chat-main">
         <div class="agents-chat-workspace">
           <section class="agents-conversation-column" aria-label="Conversation and composer">
             <InlineNotification

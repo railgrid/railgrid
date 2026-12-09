@@ -7,18 +7,32 @@
 // read as the signed-in person.
 
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { authFetch } from '@/auth/session'
 import { useAddonsStore } from './addons'
+import { useAuthStore } from './auth'
 import { useTenantStore } from './tenant'
 
 export const AGENTS_ADDON = 'agents'
 const AGENTS_API = 'apis/agents.ai.railgrid.ai/v1alpha1/agents'
 const STORAGE_PREFIX = 'railgrid:agents-overlay:agent:'
+const STORAGE_WIDTH_KEY = 'railgrid:agents-overlay:width'
+const DEFAULT_PANEL_WIDTH = 440
 
 export interface AgentChoice {
   name: string
   displayName: string
+}
+
+export interface OverlayDraft {
+  id: number
+  text: string
+}
+
+export interface OverlaySend {
+  id: number
+  agent: string
+  text: string
 }
 
 function storageKey(scope: string): string {
@@ -41,9 +55,29 @@ function writeChoice(scope: string, name: string): void {
   }
 }
 
+function readPanelWidth(): number {
+  try {
+    const raw = Number(localStorage.getItem(STORAGE_WIDTH_KEY))
+    return Number.isFinite(raw) && raw >= 320 ? Math.round(raw) : DEFAULT_PANEL_WIDTH
+  } catch {
+    return DEFAULT_PANEL_WIDTH
+  }
+}
+
+function writePanelWidth(width: number): void {
+  try {
+    if (Number.isFinite(width) && width >= 320) {
+      localStorage.setItem(STORAGE_WIDTH_KEY, String(Math.round(width)))
+    }
+  } catch {
+    // Storage is optional for panel geometry.
+  }
+}
+
 export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
   const tenant = useTenantStore()
   const addons = useAddonsStore()
+  const auth = useAuthStore()
 
   const open = ref(false)
   const choices = ref<Record<string, string>>({})
@@ -51,10 +85,28 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
   const agentsScope = ref('')
   const agentsLoading = ref(false)
   const agentsError = ref('')
+  const panelWidthPref = ref(readPanelWidth())
+  const sidePanelWidth = ref(0)
+  const sidePanelFullscreen = ref(false)
+  const sidePanelClosing = ref(false)
+  const chatLauncherVisible = ref(false)
+  const overlayFailed = ref(false)
+  const pendingDraft = ref<OverlayDraft | null>(null)
+  const pendingSend = ref<OverlaySend | null>(null)
+  const dashboardOrigin = shallowRef<HTMLElement | null>(null)
   let generation = 0
+  let promptSeq = 0
 
   // scope is the workspace, as "<organization>:<workspace>".
   const scope = computed(() => tenant.orgUUID && tenant.activeWorkspace ? `${tenant.orgUUID}:${tenant.activeWorkspace.uuid}` : '')
+  const userKey = computed(() => auth.user?.userId || auth.user?.email || '')
+  const choiceScope = computed(() => (scope.value ? (userKey.value ? `${userKey.value}:${scope.value}` : scope.value) : ''))
+
+  watch([scope, userKey], () => {
+    pendingDraft.value = null
+    pendingSend.value = null
+    dashboardOrigin.value = null
+  })
   const cluster = computed(() => tenant.activeWorkspace?.clusterName ?? '')
   // available: the catalog has answered for this workspace, and it has bound
   // the agents add-on with pages.
@@ -62,16 +114,39 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     addons.withPages.some(row => row.name === AGENTS_ADDON))
 
   const agent = computed<string | null>(() => {
-    const key = scope.value
+    const key = choiceScope.value
     if (!key) return null
-    return choices.value[key] ?? readChoice(key)
+    const stored = choices.value[key] ?? readChoice(key)
+    if (stored) return stored
+    // Fall back once to legacy workspace-only keys when no user-scoped choice exists yet.
+    return scope.value && key !== scope.value ? readChoice(scope.value) : null
   })
 
   function select(name: string): void {
-    const key = scope.value
+    const key = choiceScope.value
     if (!key || !name) return
     choices.value = { ...choices.value, [key]: name }
     writeChoice(key, name)
+  }
+
+  function setPanelWidthPref(width: number): void {
+    if (!Number.isFinite(width) || width < 320) return
+    const rounded = Math.round(width)
+    panelWidthPref.value = rounded
+    writePanelWidth(rounded)
+  }
+
+  function setSidePanel(width: number, fullscreen = false): void {
+    sidePanelWidth.value = width > 0 ? Math.round(width) : 0
+    sidePanelFullscreen.value = fullscreen
+  }
+
+  function setSidePanelClosing(closing: boolean): void {
+    sidePanelClosing.value = closing
+  }
+
+  function setChatLauncherVisible(visible: boolean): void {
+    chatLauncherVisible.value = visible
   }
 
   // loadAgents lists the workspace's agents, as the signed-in person.
@@ -106,20 +181,65 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     if (available.value) open.value = true
   }
 
-  // drafts counts the drafts offered to the overlay (an add-on page's
-  // askAssistant, chatHandoff.ts): each one opens the overlay afresh, so
-  // the chat takes it even when the panel was already open.
-  const drafts = ref(0)
-
-  function openWithDraft(): void {
+  function openWithDraft(text?: string): void {
     if (!available.value) return
-    drafts.value++
+    if (typeof text === 'string' && text.trim()) {
+      pendingDraft.value = { id: ++promptSeq, text }
+    }
     open.value = true
+  }
+
+  function sendFromDashboard(agentName: string, text: string, origin: HTMLElement | null): boolean {
+    if (!available.value || overlayFailed.value || !agentName || !text.trim()) return false
+    select(agentName)
+    dashboardOrigin.value = origin
+    pendingSend.value = { id: ++promptSeq, agent: agentName, text }
+    open.value = true
+    return true
+  }
+
+  function consumeDraft(id: number): void {
+    if (pendingDraft.value?.id === id) pendingDraft.value = null
+  }
+
+  function consumeSend(id: number): void {
+    if (pendingSend.value?.id === id) pendingSend.value = null
   }
 
   function close(): void {
     open.value = false
   }
 
-  return { open, drafts, agent, agents, agentsScope, agentsLoading, agentsError, scope, cluster, available, select, loadAgents, openOverlay, openWithDraft, close }
+  return {
+    open,
+    agent,
+    agents,
+    agentsScope,
+    agentsLoading,
+    agentsError,
+    panelWidthPref,
+    sidePanelWidth,
+    sidePanelFullscreen,
+    sidePanelClosing,
+    chatLauncherVisible,
+    overlayFailed,
+    pendingDraft,
+    pendingSend,
+    dashboardOrigin,
+    scope,
+    cluster,
+    available,
+    select,
+    setPanelWidthPref,
+    setSidePanel,
+    setSidePanelClosing,
+    setChatLauncherVisible,
+    loadAgents,
+    openOverlay,
+    openWithDraft,
+    sendFromDashboard,
+    consumeDraft,
+    consumeSend,
+    close,
+  }
 })

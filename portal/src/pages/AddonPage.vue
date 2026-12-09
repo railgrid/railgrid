@@ -39,7 +39,7 @@ import { pointKubeconfigAt, withToken, workspaceSubPath } from '@/addons/addonKu
 import { buildID, coreAddonScript, isOrganizationAddon, loadAddonScript, organizationAddonScript, type AddonScript } from '@/addons/addonScript'
 import { resourceRouteCatalog } from '@/addons/addonResourceRoutes'
 import { AssistantHandlers, showAssistantPage } from '@/addons/assistantEvents'
-import { assistantDraftKey, chatHandoffKey, offerChatHandoff, takeChatHandoff } from '@/addons/chatHandoff'
+import { chatHandoffKey, takeChatHandoff } from '@/addons/chatHandoff'
 import { POLL_INTERVAL_MS, addonUIStatus, approveAddonUIRequest, buildChange, type AddonUIStatus } from '@/addons/organizationAddonUI'
 import { authFetch } from '@/auth/session'
 import { loadAuth } from '@/auth/token'
@@ -220,8 +220,7 @@ function context(current: number): AddonContext {
       if (current !== epoch || !assistantAvailable.value || typeof message !== 'string') return
       const draft = message.slice(0, MAX_ASSISTANT_DRAFT)
       if (!draft.trim()) return
-      offerChatHandoff(assistantDraftKey(clusterName, userKey.value), draft)
-      overlay.openWithDraft()
+      overlay.openWithDraft(draft)
     },
     onAssistantEvent: handler => (current === epoch ? handlers.add(handler) : () => {}),
     setFullBleed: value => {
