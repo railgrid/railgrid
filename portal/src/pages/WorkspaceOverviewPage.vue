@@ -21,12 +21,12 @@ const organizationName = computed(() => tenant.activeOrg?.displayName?.trim() ||
 
 <template>
   <AppLayout>
-    <div class="space-y-5">
+    <div v-if="workspace && isAddon" class="space-y-5">
       <WorkspaceControlHeader
         :workspace-name="workspaceName"
         :organization-name="organizationName"
-        :status="workspace?.clusterName ? 'Ready' : 'Provisioning'"
-        :status-tone="workspace?.clusterName ? 'success' : 'warning'"
+        :status="workspace.clusterName ? 'Ready' : 'Provisioning'"
+        :status-tone="workspace.clusterName ? 'success' : 'warning'"
       >
         <template #actions>
           <router-link :to="scopePath('/settings/workspaces')" class="k-btn k-btn--ghost text-[12px]">
@@ -40,11 +40,15 @@ const organizationName = computed(() => tenant.activeOrg?.displayName?.trim() ||
         </template>
       </WorkspaceControlHeader>
 
-      <!-- The Agents composer, where the workspace has bound the agents add-on. -->
-      <DashboardAgentComposer v-if="workspace && !isAddon" />
+      <AddonContract v-if="tenant.orgUUID" :orgUUID="tenant.orgUUID" :workspace="workspace" />
+    </div>
+
+    <div v-else-if="workspace" class="space-y-6">
+      <DashboardAgentComposer />
       <!-- The organization's usage against its plan, where the platform meters it. -->
-      <DashboardUsageTile v-if="workspace && !isAddon" />
-      <AddonContract v-if="workspace && tenant.orgUUID && isAddon" :orgUUID="tenant.orgUUID" :workspace="workspace" />
+      <div class="mx-auto w-full max-w-[42.5rem]">
+        <DashboardUsageTile />
+      </div>
     </div>
   </AppLayout>
 </template>
