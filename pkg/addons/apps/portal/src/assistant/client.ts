@@ -59,7 +59,9 @@ export interface AssistantClient {
   renameSession(sessionID: string, title: string): Promise<Session>
   archiveSession(sessionID: string): Promise<Session>
   discardSession(sessionID: string): Promise<void>
-  items(sessionID: string, opts?: { after?: number; before?: number; limit?: number }): Promise<Item[]>
+  // snapshot fetches a page of the session's transcript and consistent journal
+  // metadata (newest `limit` items when neither `after` nor `before` is set,
+  // or cursor-paged in ascending order when `before` or `after` is provided).
   snapshot(sessionID: string, opts?: { after?: number; before?: number; limit?: number; signal?: AbortSignal }): Promise<SessionSnapshot>
   events(sessionID: string, afterSequence: number, signal: AbortSignal, onOpen?: () => void): AsyncGenerator<SessionEvent>
   activeTurn(sessionID: string): Promise<TurnView>
@@ -114,10 +116,6 @@ export function createAssistantClient(ctx: AssistantContext, project: string): A
         eventSeq: typeof res?.eventSeq === 'number' ? res.eventSeq : 0,
       }
     },
-    items: async (sessionID, opts = {}) =>
-      (await sessionVerb<{ items?: Item[] }>(ctx, sessionID, 'items', {
-        query: { after: opts.after || undefined, before: opts.before || undefined, limit: opts.limit || undefined },
-      }))?.items ?? [],
     async *events(sessionID, afterSequence, signal, onOpen) {
       const response = await rawVerb(ctx, 'sessions', sessionID, 'events', {
         query: { afterSequence: afterSequence > 0 ? afterSequence : undefined },

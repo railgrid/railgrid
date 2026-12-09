@@ -196,6 +196,9 @@ type editSessionInput struct {
 	Archived  *bool           `json:"archived,omitempty"`
 }
 
+// itemsInput configures the "items" snapshot verb: omitting both After and
+// Before returns the newest Limit items in ascending sequence order; setting
+// Before or After pages older or newer items in ascending order.
 type itemsInput struct {
 	SessionID string `json:"sessionID"`
 	After     int64  `json:"after,omitempty"`

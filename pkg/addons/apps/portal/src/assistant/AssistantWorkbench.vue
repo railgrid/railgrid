@@ -40,11 +40,12 @@ import AssistantReply from './AssistantReply.vue'
 import { citedObjectsFromItems, indexCitedObjects, type RenderResourceCitationsOptions } from '@portal/agentkit/resourceCitations'
 import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalog'
 import { createAssistantClient, newClientID, type AssistantClient } from './client'
-import { followSession, type FollowStatus } from './follow'
+import { followSession, loadWithRetry, type FollowStatus } from './follow'
 import { renderUserText } from './markdown'
 import {
-  activePlan, activeTurn, applySnapshot, applyTurn, canContinue, changedPaths, emptyState, latestTurn, mergeOptimistic, pendingRequests,
-  pendingRequestView, project as projectState, settledOptimistic, workingLabel, type AssistantState, type OptimisticMessage,
+  activePlan, activeTurn, applyHistoryPage, applySnapshot, applyTurn, canContinue, changedPaths, emptyState, latestTurn, mergeOptimistic,
+  oldestItemSeq, pendingRequests, pendingRequestView, project as projectState, settledOptimistic, workingLabel, type AssistantState,
+  type OptimisticMessage,
 } from './reducer'
 import {
   ASSISTANT_MESSAGE_QUEUE_MAX_CONTENT_LENGTH, ASSISTANT_MESSAGE_QUEUE_MAX_ITEMS, readQueueingEnabled, writeQueueingEnabled,
@@ -333,19 +334,33 @@ const loadError = ref('')
 const optimistic = ref<OptimisticMessage[]>([])
 // openedAtSeq is how far the journal went when the session was opened:
 // events past it are live, the ones before a replay.
+const SNAPSHOT_LIMIT = 1000
 let openedAtSeq = 0
 let follow: AbortController | null = null
+let earlierController: AbortController | null = null
 const sessionHydrated = ref(false)
 const openTargetSeq = ref(0)
+const hasEarlierMessages = ref(false)
+const loadingEarlier = ref(false)
+const earlierError = ref('')
+
+const isFatalStreamError = (error: unknown): boolean =>
+  error instanceof ProjectAPIRequestError && (error.status === 404 || error.status === 403 || error.status === 400)
 
 function closeFollow(): void {
   follow?.abort()
   follow = null
+  earlierController?.abort()
+  earlierController = null
+  loadingEarlier.value = false
 }
 
 function clearTransientSessionState(): void {
   optimistic.value = []
   loadError.value = ''
+  earlierError.value = ''
+  hasEarlierMessages.value = false
+  loadingEarlier.value = false
   requestError.value = ''
   requestAnswers.value = {}
   stopRequested.value = false
@@ -368,8 +383,49 @@ function startFollow(api: AssistantClient, id: string, state: AssistantState, co
         if (error) loadError.value = errorMessage(error)
       }
     },
-    fatal: error => error instanceof ProjectAPIRequestError && (error.status === 404 || error.status === 403 || error.status === 400),
+    fatal: isFatalStreamError,
   }, controller.signal)
+}
+
+async function loadEarlierMessages(): Promise<void> {
+  const api = client.value
+  const state = assistant.value
+  const sid = state?.sessionID
+  if (!api || !state || !sid || sid !== activeSessionID.value || loadingEarlier.value || !hasEarlierMessages.value) return
+  const before = oldestItemSeq(state)
+  if (before <= 1) {
+    hasEarlierMessages.value = false
+    return
+  }
+  earlierController?.abort()
+  const controller = new AbortController()
+  earlierController = controller
+  loadingEarlier.value = true
+  earlierError.value = ''
+  try {
+    const page = await api.snapshot(sid, { before, limit: SNAPSHOT_LIMIT, signal: controller.signal })
+    if (earlierController !== controller || assistant.value !== state || activeSessionID.value !== sid) return
+    const el = messagesRef.value
+    const prevHeight = el?.scrollHeight ?? 0
+    const prevTop = el?.scrollTop ?? 0
+    stickToBottom = false
+    applyHistoryPage(state, page)
+    const nextOldest = oldestItemSeq(state)
+    hasEarlierMessages.value = page.items.length >= SNAPSHOT_LIMIT && nextOldest > 1 && nextOldest < before
+    version.value++
+    await nextTick()
+    if (el && messagesRef.value === el && assistant.value === state) {
+      el.scrollTop = prevTop + (el.scrollHeight - prevHeight)
+    }
+  } catch (err) {
+    if (earlierController !== controller || controller.signal.aborted || assistant.value !== state) return
+    earlierError.value = `Could not load earlier messages: ${errorMessage(err)}`
+  } finally {
+    if (earlierController === controller) {
+      earlierController = null
+      loadingEarlier.value = false
+    }
+  }
 }
 
 function openSession(id: string): void {
@@ -406,14 +462,32 @@ function openSession(id: string): void {
     version.value++
   }
   void loadApprovalMode(id)
-  void api.snapshot(id, { limit: 1000, signal: controller.signal }).then(
+  void loadWithRetry({
+    load: signal => api.snapshot(id, { limit: SNAPSHOT_LIMIT, signal }),
+    fatal: isFatalStreamError,
+    onStatus: (status, error) => {
+      if (follow !== controller) return
+      followStatus.value = status
+      if (error && (status === 'reconnecting' || status === 'closed')) {
+        if (!eagerState && assistant.value?.sessionID !== id) {
+          clearTransientSessionState()
+          assistant.value = emptyState(id)
+          version.value++
+        }
+        loadError.value = errorMessage(error)
+      }
+    },
+  }, controller.signal).then(
     snapshot => {
       if (follow !== controller) return
+      loadError.value = ''
       const state = eagerState && assistant.value === eagerState ? eagerState : emptyState(id)
       if (!eagerState || assistant.value !== eagerState) {
         clearTransientSessionState()
       }
       applySnapshot(state, snapshot)
+      const oldest = oldestItemSeq(state)
+      hasEarlierMessages.value = snapshot.items.length >= SNAPSHOT_LIMIT && oldest > 1
       if (snapshot.session?.id) {
         upsertSession({
           ...snapshot.session,
@@ -429,8 +503,8 @@ function openSession(id: string): void {
       startFollow(api, id, state, controller)
     },
     error => {
-      if (follow !== controller) return
-      if (!eagerState) {
+      if (follow !== controller || controller.signal.aborted) return
+      if (!eagerState && assistant.value?.sessionID !== id) {
         clearTransientSessionState()
         assistant.value = emptyState(id)
       }
@@ -1497,6 +1571,19 @@ defineExpose({
               </div>
             </div>
             <AITranscript v-else>
+              <div v-if="hasEarlierMessages || earlierError" class="flex flex-col items-center gap-1 pb-2">
+                <button
+                  v-if="hasEarlierMessages"
+                  type="button"
+                  class="app-studio-touch-target inline-flex items-center gap-1.5 rounded-md border border-border-subtle bg-surface-raised px-3 py-1 text-[12px] font-medium text-text-secondary transition hover:border-accent/30 hover:text-text-primary disabled:cursor-wait disabled:opacity-60"
+                  :disabled="loadingEarlier"
+                  @click="loadEarlierMessages"
+                >
+                  <Loader2 v-if="loadingEarlier" class="k-spin h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
+                  {{ loadingEarlier ? 'Loading earlier messages…' : 'Load earlier messages' }}
+                </button>
+                <p v-if="earlierError" class="text-[11px] text-danger" role="alert">{{ earlierError }}</p>
+              </div>
               <AIConversationTurn
                 v-for="message in messages"
                 :key="message.id"

@@ -108,7 +108,10 @@ describe('App Studio workspace chrome and entry wiring', () => {
 
     expect(assistantWorkbenchSource).toContain(':disabled="composerShowsStop ? stopping : !canSend || !hasComposerContent"')
     expect(assistantWorkbenchSource).toContain(':disabled="messageStreaming || sending || !projectReady"')
-    expect(assistantWorkbenchSource).toContain('api.snapshot(id, { limit: 1000, signal: controller.signal })')
+    expect(assistantWorkbenchSource).toContain('const SNAPSHOT_LIMIT = 1000')
+    expect(assistantWorkbenchSource).toContain('api.snapshot(id, { limit: SNAPSHOT_LIMIT, signal })')
+    expect(assistantWorkbenchSource).toContain('loadWithRetry(')
+    expect(assistantWorkbenchSource).toContain('loadEarlierMessages')
     expect(assistantWorkbenchSource).toContain('showTranscriptLoading')
     expect(assistantWorkbenchSource).toContain('activeTurnStatus: snapshot.session.activeTurnStatus || undefined')
     expect(assistantWorkbenchSource).toContain('saveThreadDraft')

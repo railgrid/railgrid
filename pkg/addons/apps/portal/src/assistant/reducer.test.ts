@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Item, Request, SessionEvent, Turn } from './types'
 import {
-  activePlan, activeTurn, applyEvent, applyItems, applySnapshot, canContinue, changedPaths, emptyState, mergeOptimistic, pendingRequests,
-  pendingRequestView, project, settledOptimistic, workingLabel, type AssistantState,
+  activePlan, activeTurn, applyEvent, applyHistoryPage, applyItems, applySnapshot, canContinue, changedPaths, emptyState,
+  mergeOptimistic, oldestItemSeq, pendingRequests, pendingRequestView, project, settledOptimistic, workingLabel, type AssistantState,
 } from './reducer'
 
 const S = 's-abc'
@@ -503,5 +503,32 @@ describe('snapshot hydration', () => {
     expect(state.lastSeq).toBe(55)
     expect(activeTurn(state)?.id).toBe('t2')
     expect(activePlan(state)?.plan.steps.map(s => s.status)).toEqual(['completed', 'in_progress'])
+  })
+
+  it('prepends older history pages via applyHistoryPage without overwriting lastSeq', () => {
+    const state = emptyState(S)
+    applySnapshot(state, {
+      items: [
+        item('in-2', 't2', 'user_message', 'completed', { seq: 11, content: 'Second' }),
+        item('out-2', 't2', 'agent_message', 'completed', { seq: 12, content: 'Second reply', phase: 'final' }),
+      ],
+      turns: [turn('t2', 'completed')],
+      requests: [],
+      eventSeq: 50,
+    })
+    expect(oldestItemSeq(state)).toBe(11)
+
+    applyHistoryPage(state, {
+      items: [
+        item('in-1', 't1', 'user_message', 'completed', { seq: 9, content: 'First' }),
+        item('out-1', 't1', 'agent_message', 'completed', { seq: 10, content: 'First reply', phase: 'final' }),
+      ],
+      turns: [turn('t1', 'completed')],
+      requests: [],
+      eventSeq: 99,
+    })
+    expect(oldestItemSeq(state)).toBe(9)
+    expect(state.lastSeq).toBe(50)
+    expect(project(state).map(m => m.content)).toEqual(['First', 'First reply', 'Second', 'Second reply'])
   })
 })

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionEvent } from './types'
-import { followSession, type FollowStatus } from './follow'
+import { followSession, loadWithRetry, type FollowStatus } from './follow'
 import { applySnapshot, emptyState, project } from './reducer'
 
 const ev = (seq: number, type: string, data: unknown): SessionEvent => ({
@@ -57,5 +57,47 @@ describe('followSession', () => {
     expect(changes).toBe(1)
     expect(project(state).map(m => m.content)).toEqual(['hi', 'done'])
     expect(statuses.at(-1)).toBe('closed')
+  })
+})
+
+describe('loadWithRetry', () => {
+  it('retries transient errors with backoff before resolving', async () => {
+    const delays: number[] = []
+    const statuses: FollowStatus[] = []
+    let attempts = 0
+    const result = await loadWithRetry({
+      load: async () => {
+        attempts++
+        if (attempts < 3) throw new Error(`transient ${attempts}`)
+        return 'ok'
+      },
+      fatal: () => false,
+      backoff: [10, 20],
+      onStatus: s => statuses.push(s),
+      sleep: async ms => { delays.push(ms) },
+    }, new AbortController().signal)
+    expect(result).toBe('ok')
+    expect(attempts).toBe(3)
+    expect(delays).toEqual([10, 20])
+    expect(statuses).toEqual(['connecting', 'reconnecting', 'reconnecting'])
+  })
+
+  it('stops immediately on fatal errors and respects abort during backoff', async () => {
+    let slept = false
+    const fatalStatuses: FollowStatus[] = []
+    await expect(loadWithRetry({
+      load: async () => { throw Object.assign(new Error('not found'), { status: 404 }) },
+      fatal: e => (e as { status?: number }).status === 404,
+      onStatus: s => fatalStatuses.push(s),
+      sleep: async () => { slept = true },
+    }, new AbortController().signal)).rejects.toThrow('not found')
+    expect(slept).toBe(false)
+    expect(fatalStatuses).toEqual(['connecting', 'closed'])
+
+    const controller = new AbortController()
+    await expect(loadWithRetry({
+      load: async () => { throw new Error('network') },
+      sleep: async () => { controller.abort() },
+    }, controller.signal)).rejects.toBeDefined()
   })
 })

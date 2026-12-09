@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Item, Request, SessionEvent, Turn } from '../types'
-import { activeTurn, applyEvent, applyItems, applySnapshot, attachmentsOf, emptyChatState, latestTurn, pendingRequests, project, type ChatState } from './reducer'
+import { activeTurn, applyEvent, applyHistoryPage, applyItems, applySnapshot, attachmentsOf, emptyChatState, latestTurn, oldestItemSeq, pendingRequests, project, type ChatState } from './reducer'
 
 const S = 's1'
 let seq = 0
@@ -326,5 +326,33 @@ describe('reducer', () => {
     // Replaying or receiving stale non-terminal turn update after snapshot never flips activeTurn back on.
     applyEvent(state, { sessionID: S, seq: 121, type: 'turn.started', turnID: 't1', data: { turn: turn('t1', 'running') }, createdAt: at(6) })
     expect(activeTurn(state)).toBeUndefined()
+  })
+
+  it('prepends older history pages via applyHistoryPage without modifying lastSeq', () => {
+    itemSeq = 10
+    const state = emptyChatState(S)
+    applySnapshot(state, {
+      items: [
+        item('in-2', 't2', 'user_message', 'completed', { seq: 11, content: 'Newer' }),
+        item('out-2', 't2', 'agent_message', 'completed', { seq: 12, content: 'Newer reply', phase: 'final' }),
+      ],
+      turns: [turn('t2', 'completed')],
+      requests: [],
+      eventSeq: 40,
+    })
+    expect(oldestItemSeq(state)).toBe(11)
+
+    applyHistoryPage(state, {
+      items: [
+        item('in-1', 't1', 'user_message', 'completed', { seq: 9, content: 'Older' }),
+        item('out-1', 't1', 'agent_message', 'completed', { seq: 10, content: 'Older reply', phase: 'final' }),
+      ],
+      turns: [turn('t1', 'completed')],
+      requests: [],
+      eventSeq: 88,
+    })
+    expect(oldestItemSeq(state)).toBe(9)
+    expect(state.lastSeq).toBe(40)
+    expect(project(state).map(m => m.content)).toEqual(['Older', 'Older reply', 'Newer', 'Newer reply'])
   })
 })

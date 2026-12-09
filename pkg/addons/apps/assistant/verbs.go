@@ -651,7 +651,9 @@ func queryInt(r *http.Request, name string) (int64, error) {
 	return v, nil
 }
 
-// items is the transcript snapshot, ?after=, ?before=, ?limit=, with the action
+// items is the transcript snapshot, ?after=, ?before=, ?limit=: omitting both
+// after and before returns the newest limit items in ascending sequence order,
+// while setting before or after pages older or newer items, with the action
 // feed's payloads on its tool items, plus turns, pending requests, active-turn
 // extension events, and the consistent journal eventSeq.
 func (a *Assistant) items(w http.ResponseWriter, r *http.Request, call verbs.Call) {

@@ -46,6 +46,39 @@ function scheduleFrame(fn: () => void): () => void {
   return () => clearTimeout(id)
 }
 
+export interface LoadRetryOptions<T> {
+  load: (signal: AbortSignal) => Promise<T>
+  onStatus?: (status: FollowStatus, error?: unknown) => void
+  fatal?: (error: unknown) => boolean
+  backoff?: number[]
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>
+}
+
+// loadWithRetry retries transient snapshot/initial fetch failures with the same
+// backoff and fatal predicate as followSession, stopping immediately on abort
+// or fatal errors (400/403/404).
+export async function loadWithRetry<T>(opts: LoadRetryOptions<T>, signal: AbortSignal): Promise<T> {
+  const backoff = opts.backoff?.length ? opts.backoff : DEFAULT_BACKOFF
+  const sleep = opts.sleep ?? defaultSleep
+  let attempt = 0
+  opts.onStatus?.('connecting')
+  while (!signal.aborted) {
+    try {
+      return await opts.load(signal)
+    } catch (error) {
+      if (signal.aborted) throw error
+      if (opts.fatal?.(error)) {
+        opts.onStatus?.('closed', error)
+        throw error
+      }
+      opts.onStatus?.('reconnecting', error)
+      await sleep(backoff[Math.min(attempt, backoff.length - 1)], signal)
+      attempt++
+    }
+  }
+  throw signal.reason ?? new Error('aborted')
+}
+
 // followSession runs until signal aborts or a fatal error.
 export async function followSession(opts: FollowOptions, signal: AbortSignal): Promise<void> {
   const backoff = opts.backoff?.length ? opts.backoff : DEFAULT_BACKOFF
