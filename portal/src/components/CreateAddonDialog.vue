@@ -109,15 +109,15 @@ onBeforeUnmount(() => {
       :aria-labelledby="`${id}-title`"
       :aria-describedby="`${id}-description`"
       @keydown="containModalTab"
-      @cancel.prevent="close"
+      @cancel.prevent="!busy && close()"
     >
       <form @submit.prevent="submit">
         <h2 :id="`${id}-title`" class="k-modal__title">Create add-on</h2>
-        <p :id="`${id}-description`" class="break-words text-sm text-text-secondary">
+        <p :id="`${id}-description`" class="break-words text-[12px] text-text-secondary">
           You get a workspace of your own in {{ orgName }} to publish an API from. Workspaces of the
           organization can bind it once it is published.
         </p>
-        <label :for="`${id}-name`" class="mb-2 mt-5 block text-sm font-medium text-text-primary">Add-on name</label>
+        <label :for="`${id}-name`" class="mb-1.5 mt-4 block text-[12px] font-medium text-text-primary">Add-on name</label>
         <input
           :id="`${id}-name`"
           v-model="name"
@@ -131,13 +131,13 @@ onBeforeUnmount(() => {
           :readonly="busy"
           :aria-describedby="error ? `${id}-error` : undefined"
         />
-        <p v-if="error" :id="`${id}-error`" role="alert" class="mt-4 text-sm text-danger">{{ error }}</p>
-        <p v-else-if="busy" role="status" aria-live="polite" class="mt-4 flex items-center gap-2 text-sm text-text-secondary">
+        <p v-if="error" :id="`${id}-error`" role="alert" class="mt-3 text-[12px] text-danger">{{ error }}</p>
+        <p v-else-if="busy" role="status" aria-live="polite" class="mt-3 flex items-center gap-2 text-[12px] text-text-secondary">
           <Loader2 class="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
           Preparing the add-on's workspace…
         </p>
         <div class="k-modal__actions">
-          <button type="button" class="k-btn k-btn--secondary" @click="close">Cancel</button>
+          <button type="button" class="k-btn k-btn--ghost" :disabled="busy" @click="close">Cancel</button>
           <button type="submit" class="k-btn k-btn--primary" :disabled="busy || !name.trim()">
             {{ busy ? 'Creating…' : 'Create add-on' }}
           </button>
