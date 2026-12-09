@@ -22,7 +22,7 @@ function setup() {
     loading: false,
     error: '',
     scope: 'org-1:ws-1',
-    withPages: [{ name: 'apps', displayName: 'App Studio' }],
+    withPages: [{ name: 'apps', displayName: 'App Studio', logo: '', exportName: 'apps.providers.railgrid.ai' }],
     load: async () => {},
   }
   const tenant = {
@@ -51,9 +51,10 @@ function setup() {
     'addonUIStatus', 'approveAddonUIRequest', 'buildChange', 'buildID',
     'authFetch', 'loadAuth', 'kubeconfigURL', 'statusMessage', 'addonBindingsURL',
     'workspaceSubPath', 'pointKubeconfigAt', 'withToken', 'confirmDialog', 'toast',
+    'AddonLogo',
     'AGENTS_ADDON', 'document', 'window', 'setInterval', 'clearInterval',
     `${compiled}
-    return { attached, fullBleed, isFullBleed, context, detach, getEpoch: () => epoch }`,
+    return { attached, fullBleed, isFullBleed, gate, showAddonHeader, context, detach, getEpoch: () => epoch }`,
   )(
     ref, computed, () => {}, () => {}, () => {},
     () => route, () => router, () => auth, () => tenant, () => ({ resolved: 'dark' }),
@@ -65,6 +66,7 @@ function setup() {
     () => null, () => ({}), () => 'keep', () => '',
     async () => new Response(), () => null, () => '', async () => '', () => '',
     () => '', () => null, t => t, async () => true, () => {},
+    {},
     'agents', { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => mountNode }, {}, () => 1, () => {},
   )
   return { ...state, dispose: () => { active = false; state.detach() } }
@@ -104,4 +106,26 @@ test('setFullBleed toggles full-bleed only while attached and current epoch matc
   assert.equal(page.isFullBleed.value, true)
   ctx2.setFullBleed(false)
   assert.equal(page.isFullBleed.value, false)
+})
+
+test('AddonPage renders host header when non-full-bleed and allowed, hiding it for fullBleed and blocked gates', () => {
+  assert.match(template, /<header v-if="showAddonHeader"[\s\S]*<AddonLogo :logo="addon\.logo" active \/>[\s\S]*<h1[\s\S]*\{\{\s*addon\.displayName\s*\}\}/)
+  assert.doesNotMatch(template, /<StatusBadge\b/)
+  assert.doesNotMatch(template, /addon\.exportName/)
+
+  const page = setup()
+  assert.equal(page.showAddonHeader.value, true)
+
+  page.attached.value = true
+  page.fullBleed.value = true
+  assert.equal(page.showAddonHeader.value, false)
+
+  page.fullBleed.value = false
+  assert.equal(page.showAddonHeader.value, true)
+
+  page.gate.value = { access: 'ApprovalRequired' }
+  assert.equal(page.showAddonHeader.value, false)
+
+  page.gate.value = { access: 'Allowed' }
+  assert.equal(page.showAddonHeader.value, true)
 })

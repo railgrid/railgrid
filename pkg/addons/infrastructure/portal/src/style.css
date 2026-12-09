@@ -14,6 +14,13 @@ railgrid-addon-infrastructure {
   color: var(--color-text-primary, #e9e9f2);
 }
 
+railgrid-addon-infrastructure .app {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
 railgrid-addon-infrastructure .page {
   display: flex;
   flex-direction: column;
