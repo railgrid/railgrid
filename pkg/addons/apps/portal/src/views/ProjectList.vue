@@ -23,7 +23,7 @@ import { pathFor } from '../routes'
 import type { Project, RailgridContext } from '../types'
 
 const props = defineProps<{ ctx: RailgridContext }>()
-const emit = defineEmits<{ open: [name: string]; create: [] }>()
+const emit = defineEmits<{ open: [name: string]; create: []; loaded: [count: number] }>()
 
 const PROJECTS_LAYOUT_PREFERENCE_KEY = 'railgrid:portal:app-studio:projects-layout'
 const THUMBNAIL_REFRESH_INITIAL_DELAY_MS = 3_000
@@ -134,6 +134,7 @@ async function load(options: { quiet?: boolean } = {}) {
     listed.sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt))
     projects.value = projectDeletion.reconcile(owner, listed)
     projectsLoaded.value = true
+    emit('loaded', projects.value.length)
     projectListStale.value = false
     error.value = null
     pruneThumbnails()
@@ -220,6 +221,7 @@ async function requestDeleteProject(project: Project) {
     await api.deleteProject(props.ctx, project.name, project.uid ?? '')
     projectDeletion.acknowledge(operation)
     projects.value = projects.value.filter((item) => !sameProjectIdentity(project, item))
+    emit('loaded', projects.value.length)
     pruneThumbnails()
     toast('ok', `Deleted ${project.displayName || project.name}. Cleanup continues in the background.`)
     void api.awaitProjectDeleted(props.ctx, project.name, project.uid ?? '').then(() => load({ quiet: true })).catch(() => {})

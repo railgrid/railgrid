@@ -98,7 +98,9 @@ onMounted(() => { overlayReady.value = true })
 const liveCtx = new Proxy({} as AssistantContext, { get: (_target, key) => (props.ctx as unknown as Record<PropertyKey, unknown> | null)?.[key] })
 const clientKey = computed(() => props.ctx?.cluster && typeof props.ctx.fetch === 'function' && props.project ? `${props.ctx.cluster}/${props.project}` : '')
 const client = shallowRef<AssistantClient | null>(null)
-const scopeKey = computed(() => `${props.ctx?.cluster ?? ''}/${props.project}`)
+const userScope = computed(() => props.ctx?.user?.id || props.ctx?.user?.email || 'anon')
+const scopeKey = computed(() => `${props.ctx?.cluster ?? ''}/${userScope.value}/${props.project}`)
+const threadRailRef = ref<InstanceType<typeof AIConversationRail> | null>(null)
 
 // ---- sessions (the thread rail) ----------------------------------------------
 
@@ -181,7 +183,6 @@ function selectThread(id: string): void {
   if (id === activeSessionID.value) return
   selectingThreadID.value = id
   selectSession(id)
-  selectingThreadID.value = ''
 }
 
 // createThread opens a new, empty thread: the session is created with its
@@ -206,16 +207,24 @@ async function saveRename(title: string): Promise<void> {
   const api = client.value
   const target = renameTarget.value
   if (!api || !target) return
+  const targetID = target.id
   renameBusy.value = true
   renameError.value = ''
   try {
-    upsertSession(await api.renameSession(target.id, title))
+    upsertSession(await api.renameSession(targetID, title))
     renameTarget.value = null
+    void nextTick(() => threadRailRef.value?.focusThread?.(targetID))
   } catch (err) {
     renameError.value = errorMessage(err)
   } finally {
     renameBusy.value = false
   }
+}
+
+function closeRenameDialog(): void {
+  const targetID = renameTarget.value?.id
+  renameTarget.value = null
+  if (targetID) void nextTick(() => threadRailRef.value?.focusThread?.(targetID))
 }
 
 async function archiveThread(id: string): Promise<void> {
@@ -227,8 +236,12 @@ async function archiveThread(id: string): Promise<void> {
   try {
     await api.archiveSession(id)
     dropSession(id)
+    void nextTick(() => {
+      if (activeSessionID.value) threadRailRef.value?.focusThread?.(activeSessionID.value)
+    })
   } catch (err) {
     threadError.value = `Could not archive the thread: ${errorMessage(err)}`
+    void nextTick(() => threadRailRef.value?.focusThread?.(id))
   } finally {
     threadActioningID.value = ''
     threadMutationBusy.value = false
@@ -252,8 +265,12 @@ async function discardThread(id: string): Promise<void> {
   try {
     await api.discardSession(id)
     dropSession(id)
+    void nextTick(() => {
+      if (activeSessionID.value) threadRailRef.value?.focusThread?.(activeSessionID.value)
+    })
   } catch (err) {
     threadError.value = `Could not discard the thread: ${errorMessage(err)}`
+    void nextTick(() => threadRailRef.value?.focusThread?.(id))
   } finally {
     threadActioningID.value = ''
     threadMutationBusy.value = false
@@ -382,6 +399,12 @@ const loaded = computed(() => {
   if (!state) return false
   const session = activeSession.value
   return state.lastSeq >= (session?.eventSeq ?? 0) || (followStatus.value === 'live' && (session?.eventSeq ?? 0) === 0)
+})
+watch([loaded, activeSessionID, loadError], ([isLoaded, currentID, err]) => {
+  if (!selectingThreadID.value) return
+  if (isLoaded || currentID !== selectingThreadID.value || err) {
+    selectingThreadID.value = ''
+  }
 })
 
 const activeTurnNow = computed(() => { version.value; return assistant.value ? activeTurn(assistant.value) : undefined })
@@ -1115,14 +1138,23 @@ watch(clientKey, key => {
 }, { immediate: true })
 
 onBeforeUnmount(closeFollow)
+
+defineExpose({
+  toggleThreadPanel: () => threadRailRef.value?.toggle(),
+  closeThreadPanel: () => threadRailRef.value?.close(),
+  previewThreadPanel: () => threadRailRef.value?.previewEnter(),
+  closeThreadPanelPreview: () => threadRailRef.value?.previewLeave(),
+  threadRailExpanded: computed(() => Boolean(threadRailRef.value?.expanded)),
+  threadRailLayoutWidth: computed(() => Number(threadRailRef.value?.layoutWidth ?? 0)),
+  activeThreadTitle: computed(() => activeSession.value?.title?.trim() || 'New thread'),
+  canRenameActiveThread: computed(() => Boolean(activeSession.value) && !threadMutationBusy.value),
+  renameActiveThread: () => { if (activeSession.value) renameThread(activeSession.value.id) },
+  busy: computed(() => messageStreaming.value || sending.value),
+})
 </script>
 
 <template>
   <div class="app-studio-assistant relative flex h-full min-h-0 flex-col">
-    <!-- Overlays (menus, dialogs) are teleported here, inside the add-on's
-         element where its scoped styles apply. It comes first so it exists
-         before anything teleports into it. -->
-    <div :id="overlayID" class="app-studio-assistant-overlay" />
     <AIConversationRenameDialog
       v-if="renameTarget && overlayReady"
       :title="renameTarget.title || ''"
@@ -1132,10 +1164,11 @@ onBeforeUnmount(closeFollow)
       input-label="Thread title"
       :overlay-target="overlayTarget"
       @save="saveRename"
-      @close="renameTarget = null"
+      @close="closeRenameDialog"
     />
     <AIConversationLayout v-if="overlayReady" class="relative flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
       <AIConversationRail
+        ref="threadRailRef"
         :default-anchored="false"
         :threads="threads"
         :active-thread-i-d="activeSessionID"
@@ -1491,5 +1524,9 @@ onBeforeUnmount(closeFollow)
         </form>
       </section>
     </AIConversationLayout>
+    <!-- Overlays (menus, dialogs) are teleported here after the rail/workspace
+         so equal-layer overlays never paint beneath the thread rail.
+         overlayReady turns true on mount after this target is in the DOM. -->
+    <div :id="overlayID" class="app-studio-assistant-overlay" />
   </div>
 </template>

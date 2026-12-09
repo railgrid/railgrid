@@ -101,8 +101,13 @@ details[open] > summary .landing-prompt-chevron {
 
 /* The custom element owns this target; teleported overlays should not add a
    layout box to the provider while remaining descendants of the scoped root. */
-.app-studio-overlay-root {
+.app-studio-overlay-root,
+.app-studio-assistant-overlay {
   display: contents;
+}
+
+.app-studio-starter-prompts {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
 }
 
 /* The preview toolbar sits at the top of a scroll container. Keep its shared

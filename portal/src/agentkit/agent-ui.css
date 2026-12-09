@@ -1286,7 +1286,7 @@ button.k-workbench-tab {
 
 .k-ai-conversation-rail {
   position: relative;
-  z-index: var(--k-layer-menu, 1000);
+  z-index: calc(var(--k-layer-menu, 1000) - 10);
   /* Let row flex parents establish the rail's cross-axis size. A percentage
    * height resolves to zero when the caller's content-sized frame has no
    * definite height, leaving the absolutely positioned panel invisible. */
@@ -1388,7 +1388,7 @@ button.k-workbench-tab {
 .k-ai-conversation-rail__resize { position: absolute; inset: 0 0 0 auto; z-index: 3; display: none; width: 6px; cursor: col-resize; background: transparent; }
 .k-ai-conversation-rail__resize:hover,
 .k-ai-conversation-rail__resize:focus-visible { background: color-mix(in srgb, var(--color-accent, #8b6bff) 40%, transparent); outline: none; }
-.k-ai-conversation-rail__context-menu { position: fixed; z-index: var(--k-layer-menu, 1000); width: min(192px, calc(100vw - 16px)); max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow-y: auto; border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, .07)); border-radius: 6px; background: var(--color-surface-raised, #111320); padding: 4px; box-shadow: 0 16px 36px color-mix(in srgb, var(--color-surface, #0a0b12) 70%, transparent); }
+.k-ai-conversation-rail__context-menu { position: fixed; z-index: calc(var(--k-layer-menu, 1000) + 1); width: min(192px, calc(100vw - 16px)); max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow-y: auto; border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, .07)); border-radius: 6px; background: var(--color-surface-raised, #111320); padding: 4px; box-shadow: 0 16px 36px color-mix(in srgb, var(--color-surface, #0a0b12) 70%, transparent); }
 .k-ai-conversation-rail__menu-item { display: flex; width: 100%; min-height: 32px; align-items: center; gap: 8px; border: 0; border-radius: 4px; background: transparent; padding: 6px 8px; color: var(--color-text-secondary, #8a8ca6); font-size: 12px; text-align: left; }
 .k-ai-conversation-rail__menu-item svg { width: 14px; height: 14px; flex: none; }
 .k-ai-conversation-rail__menu-item:hover,

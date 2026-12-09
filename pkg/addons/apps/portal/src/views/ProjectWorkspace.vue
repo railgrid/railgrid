@@ -6,7 +6,7 @@
 // and the open tab's panel. Hidden, the workbench gives the conversation the
 // whole width; on a narrow screen one pane shows at a time.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
-import { AppWindow, ArrowLeft, Code2, GitBranch, GripVertical, History, LayoutGrid, Link2, Loader2, PanelRight, Rocket, Settings2, Sparkles, Users } from 'lucide-vue-next'
+import { AppWindow, ArrowLeft, Code2, GitBranch, GripVertical, History, LayoutGrid, Link2, Loader2, PanelLeft, PanelRight, Rocket, Settings2, Sparkles, Users } from 'lucide-vue-next'
 import AIConversationIdentity from '@portal/agentkit/AIConversationIdentity.vue'
 import AIPaneDivider from '@portal/agentkit/AIPaneDivider.vue'
 import AIWorkbenchLauncher from '@portal/agentkit/AIWorkbenchLauncher.vue'
@@ -406,11 +406,18 @@ let splitPointerID: number | null = null
 let splitTarget: HTMLElement | null = null
 let splitObserver: ResizeObserver | undefined
 
-const renderedSplitWidth = computed(() => clampSplitPercentForWidth(splitWidth.value, splitRegionWidth.value, CONVERSATION_BASE_MIN_WIDTH))
-const splitMinimumPercent = computed(() => splitMinimumPercentForWidth(splitRegionWidth.value, CONVERSATION_BASE_MIN_WIDTH))
+const assistantRef = ref<InstanceType<typeof AssistantWorkbench> | null>(null)
+const threadRailExpanded = computed(() => Boolean(assistantRef.value?.threadRailExpanded))
+const conversationMinimumWidth = computed(() => CONVERSATION_BASE_MIN_WIDTH + (assistantRef.value?.threadRailLayoutWidth ?? 0))
+const assistantBusy = computed(() => Boolean(assistantRef.value?.busy))
+const activeThreadTitle = computed(() => assistantRef.value?.activeThreadTitle || 'New thread')
+const canRenameActiveThread = computed(() => Boolean(assistantRef.value?.canRenameActiveThread))
+
+const renderedSplitWidth = computed(() => clampSplitPercentForWidth(splitWidth.value, splitRegionWidth.value, conversationMinimumWidth.value))
+const splitMinimumPercent = computed(() => splitMinimumPercentForWidth(splitRegionWidth.value, conversationMinimumWidth.value))
 const conversationPaneStyle = computed(() => ({
   '--conversation-split-basis': workbenchVisible.value ? `${renderedSplitWidth.value}%` : '100%',
-  '--conversation-min-width': `${CONVERSATION_BASE_MIN_WIDTH}px`,
+  '--conversation-min-width': `${conversationMinimumWidth.value}px`,
 }))
 
 function syncSplitRegion() {
@@ -438,7 +445,7 @@ function resizeWorkspace(event: PointerEvent) {
   const rect = splitRegionRef.value?.getBoundingClientRect()
   if (!rect) return
   splitRegionWidth.value = rect.width
-  const pct = splitPercentFromPointer(event.clientX, rect, CONVERSATION_BASE_MIN_WIDTH)
+  const pct = splitPercentFromPointer(event.clientX, rect, conversationMinimumWidth.value)
   if (pct !== null) splitWidth.value = pct
 }
 
@@ -460,8 +467,8 @@ function stopResize() {
 function handleResizeKeydown(event: KeyboardEvent) {
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
   const width = splitRegionRef.value?.getBoundingClientRect().width ?? splitRegionWidth.value
-  const minimum = splitMinimumPercentForWidth(width, CONVERSATION_BASE_MIN_WIDTH)
-  const current = clampSplitPercentForWidth(splitWidth.value, width, CONVERSATION_BASE_MIN_WIDTH)
+  const minimum = splitMinimumPercentForWidth(width, conversationMinimumWidth.value)
+  const current = clampSplitPercentForWidth(splitWidth.value, width, conversationMinimumWidth.value)
   const step = event.shiftKey ? 8 : 2
   const next = event.key === 'Home' ? minimum : event.key === 'End' ? SPLIT_MAX_PERCENT : current + (event.key === 'ArrowRight' ? step : -step)
   splitWidth.value = Math.min(SPLIT_MAX_PERCENT, Math.max(minimum, next))
@@ -596,6 +603,23 @@ const backHref = computed(() => `${(props.ctx.basePath ?? '').replace(/\/+$/, ''
         :class="['workbench-conversation-pane', workbenchVisible ? 'hidden workbench-conversation-entering' : 'flex workbench-conversation-leaving', splitResizing ? 'transition-none' : '']"
       >
         <header data-app-studio-titlebar class="k-ai-conversation-header flex h-14 shrink-0 items-center gap-2 border-b border-border-subtle bg-surface-raised px-3">
+          <button
+            type="button"
+            class="app-studio-touch-target flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-text-muted transition hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+            title="Toggle thread side panel"
+            aria-label="Toggle thread side panel"
+            :aria-expanded="threadRailExpanded"
+            aria-controls="app-studio-thread-rail"
+            data-app-studio-thread-rail-toggle
+            @click="assistantRef?.toggleThreadPanel()"
+            @keydown.esc.stop.prevent="assistantRef?.closeThreadPanel()"
+            @pointerenter="assistantRef?.previewThreadPanel()"
+            @pointerleave="assistantRef?.closeThreadPanelPreview()"
+            @focusin="assistantRef?.previewThreadPanel()"
+            @focusout="assistantRef?.closeThreadPanelPreview()"
+          >
+            <PanelLeft class="h-4 w-4" :stroke-width="1.75" aria-hidden="true" />
+          </button>
           <ResourceBackLink class="k-ai-conversation-back" icon-only :href="backHref" aria-label="Back to projects" title="Back to projects" @back="emit('back')" />
           <div class="k-ai-conversation-header__divider" aria-hidden="true" />
           <AIConversationIdentity class="min-w-0 flex-1">
@@ -604,11 +628,24 @@ const backHref = computed(() => `${(props.ctx.basePath ?? '').replace(/\/+$/, ''
             </template>
             <template #title>
               <div v-if="!project" class="shimmer h-3.5 w-32 rounded bg-surface-overlay" aria-hidden="true" />
-              <span v-else class="truncate text-[13px] font-semibold text-text-primary">{{ project.displayName || project.name }}</span>
+              <button
+                v-else
+                type="button"
+                class="app-studio-touch-target flex max-w-full min-w-0 items-center rounded-sm text-left text-[13px] font-semibold text-text-primary transition hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-60"
+                :disabled="!canRenameActiveThread"
+                :title="canRenameActiveThread ? `Rename thread: ${activeThreadTitle}` : undefined"
+                aria-label="Rename thread"
+                data-app-studio-thread-title-rename
+                @click="assistantRef?.renameActiveThread()"
+              >
+                <span class="truncate">{{ activeThreadTitle }}</span>
+              </button>
             </template>
             <template #context>
               <div v-if="!project" class="shimmer h-2.5 w-48 rounded bg-surface-overlay" aria-hidden="true" />
               <div v-else class="flex min-w-0 items-center gap-1.5 truncate text-[11px] text-text-muted">
+                <span class="truncate">{{ project.displayName || project.name }}</span>
+                <span aria-hidden="true">·</span>
                 <span class="truncate">{{ project.phase || 'Pending' }}</span>
                 <span v-if="project.repository?.ref" class="app-studio-titlebar-git flex min-w-0 items-center gap-1.5">
                   <span aria-hidden="true">·</span>
@@ -654,6 +691,7 @@ const backHref = computed(() => `${(props.ctx.basePath ?? '').replace(/\/+$/, ''
         <LoadingSkeleton v-else-if="!project" class="mx-auto w-full max-w-[720px] p-6" label="Loading conversation history…" />
         <div v-else class="relative min-h-0 flex-1">
           <AssistantWorkbench
+            ref="assistantRef"
             :key="`${project.name}:${project.uid ?? ''}`"
             :project="project.name"
             :ctx="ctx"
@@ -817,7 +855,7 @@ const backHref = computed(() => `${(props.ctx.basePath ?? '').replace(/\/+$/, ''
               :id="workbenchTabPanelID(activeWorkbenchTab)"
               :aria-labelledby="workbenchTabControlID(activeWorkbenchTab)"
             >
-              <HistoryPane :ctx="ctx" :project="project" @refreshed="applyProject" @open-settings="openTab('settings')" @restored="codeExplorerRefreshRevision += 1" />
+              <HistoryPane :ctx="ctx" :project="project" :assistant-busy="assistantBusy" @refreshed="applyProject" @open-settings="openTab('settings')" @restored="codeExplorerRefreshRevision += 1" />
             </div>
             <div
               v-else-if="activeWorkbenchTab.kind === 'providers'"
@@ -844,7 +882,7 @@ const backHref = computed(() => `${(props.ctx.basePath ?? '').replace(/\/+$/, ''
               :id="workbenchTabPanelID(activeWorkbenchTab)"
               :aria-labelledby="workbenchTabControlID(activeWorkbenchTab)"
             >
-              <ProjectSettingsPane :ctx="ctx" :project="project" :project-object="projectObject" @refreshed="applyProject" @object-updated="onProjectObjectUpdated" @deleted="emit('deleted')" />
+              <ProjectSettingsPane :ctx="ctx" :project="project" :project-object="projectObject" :assistant-busy="assistantBusy" @refreshed="applyProject" @reload-object="readProjectObject" @object-updated="onProjectObjectUpdated" @deleted="emit('deleted')" />
             </div>
           </template>
           <div v-if="loading && project" class="sr-only" role="status"><Loader2 aria-hidden="true" />Refreshing project…</div>
