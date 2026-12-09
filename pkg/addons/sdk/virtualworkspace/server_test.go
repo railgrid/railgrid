@@ -74,7 +74,7 @@ func (f *fakeReviews) SubjectAccessReview(_ context.Context, _ string, review *a
 	f.mu.Lock()
 	f.asked = append(f.asked, *review.Spec.ResourceAttributes)
 	f.mu.Unlock()
-	review.Status.Allowed = review.Spec.User == "alice" && review.Spec.ResourceAttributes.Group == testGroup
+	review.Status.Allowed = review.Spec.User == "alice" && (review.Spec.ResourceAttributes.Group == testGroup || review.Spec.ResourceAttributes.Group == "more.railgrid.ai")
 	return nil
 }
 
@@ -307,5 +307,36 @@ func TestWhatIsNotTheAddonsIsRefused(t *testing.T) {
 		if code, _ := do(t, h, http.MethodPost, path, "alice", nil); code == http.StatusOK {
 			t.Errorf("%s was served", path)
 		}
+	}
+}
+
+func TestMultipleGroupsShareOneServer(t *testing.T) {
+	reviews := &fakeReviews{}
+	answer := func(w http.ResponseWriter, r *http.Request) {
+		req, _ := RequestFrom(r.Context())
+		_ = json.NewEncoder(w).Encode(seen{Request: req})
+	}
+	const secondGroup = "more.railgrid.ai"
+	server, err := New(Options{
+		Name:         "multi",
+		ClientCAFile: kcp().CAFile,
+		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
+			Workspaces("things", http.HandlerFunc(answer), WorkspacesOptions{
+				Group: testGroup, Resources: []string{"mcp"}, Reviewer: NewReviewer(reviews),
+			}),
+			Workspaces("more", http.HandlerFunc(answer), WorkspacesOptions{
+				Group: secondGroup, Resources: []string{"mcp"}, Reviewer: NewReviewer(reviews),
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := server.Handler()
+	if code, got := do(t, h, http.MethodPost, "/clusters/"+testCluster+"/apis/"+testGroup+"/v1alpha1/mcp", "alice", nil); code != http.StatusOK || got.Request.Group != testGroup {
+		t.Fatalf("first group: %d %+v", code, got.Request)
+	}
+	if code, got := do(t, h, http.MethodPost, "/clusters/"+testCluster+"/apis/"+secondGroup+"/v1alpha1/mcp", "alice", nil); code != http.StatusOK || got.Request.Group != secondGroup {
+		t.Fatalf("second group: %d %+v", code, got.Request)
 	}
 }

@@ -161,19 +161,37 @@ func TestSkillCatalog(t *testing.T) {
 	w := f.as(t, "alice", http.MethodGet, "agents", "helper", "skill-catalog", "", "", nil, "")
 	var catalog skillCatalogResponse
 	_ = json.Unmarshal(w.Body.Bytes(), &catalog)
-	if w.Code != http.StatusOK || len(catalog.Skills) != 2 || catalog.CatalogDigest == "" {
+	if w.Code != http.StatusOK || len(catalog.Skills) != 6 || catalog.CatalogDigest == "" {
 		t.Fatalf("catalog: %d %s", w.Code, w.Body)
 	}
 	enabled := map[string]bool{}
-	id := ""
+	ids := map[string]string{}
 	for _, s := range catalog.Skills {
-		enabled[s.Name] = s.Enabled
-		if s.Name == "deploy" {
-			id = s.ID
+		enabled[s.ID] = s.Enabled
+		ids[s.ID] = s.ID
+	}
+	for _, wantEnabled := range []string{"system:build-app", "system:build-addon", "system:project-summary", "system:railgrid-auth", "workspace:deploy"} {
+		if !enabled[wantEnabled] {
+			t.Errorf("expected %s enabled in catalog; enabled=%v", wantEnabled, enabled)
 		}
 	}
-	if !enabled["deploy"] || enabled["review"] {
-		t.Errorf("enabled = %v", enabled)
+	if enabled["workspace:review"] {
+		t.Errorf("expected workspace:review disabled in catalog; enabled=%v", enabled)
+	}
+	id := ids["workspace:deploy"]
+
+	w = f.as(t, "alice", http.MethodGet, "agents", "helper", "skill-detail", "", "skillID=system:build-app", nil, "")
+	var buildAppDetail struct {
+		skillView
+		Instructions string `json:"instructions"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &buildAppDetail)
+	if w.Code != http.StatusOK || !strings.Contains(buildAppDetail.Instructions, "simple-webapp") {
+		t.Errorf("system:build-app detail: %d %s", w.Code, w.Body)
+	}
+	w = f.as(t, "alice", http.MethodGet, "agents", "helper", "skill-detail", "", "skillID=system:build-app&resource=templates.md", nil, "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "simple-webapp") {
+		t.Errorf("system:build-app resource templates.md: %d %s", w.Code, w.Body)
 	}
 
 	w = f.as(t, "alice", http.MethodGet, "agents", "helper", "skill-detail", "", "skillID="+id, nil, "")

@@ -153,7 +153,25 @@ func TestPermissionsReady(t *testing.T) {
 			if (res.RequeueAfter != 0) != tc.requeue {
 				t.Errorf("RequeueAfter = %v, want a requeue: %v", res.RequeueAfter, tc.requeue)
 			}
-			if want := []string{"models/smart", "toolconnections/github", "apibindings/"}; !slices.Equal(asked, want) {
+			if want := []string{
+				"models/smart",
+				"toolconnections/github",
+				"apibindings/",
+				"mcp/",
+				"projects/checkpoints/",
+				"projects/development-logs/",
+				"projects/development-status/",
+				"projects/files-content/",
+				"projects/files/",
+				"projects/",
+				"projects/promote/",
+				"projects/restart-development/",
+				"projects/sync-development/",
+				"projects/view/",
+				"studios/",
+				"studios/create-project/",
+				"studios/development-templates/",
+			}; !slices.Equal(asked, want) {
 				t.Errorf("asked about %v, want what the agent names %v", asked, want)
 			}
 		})
@@ -172,11 +190,27 @@ func TestUses(t *testing.T) {
 		t.Fatal(err)
 	}
 	rules := workloadidentity.Rules(grants)
-	want := []rbacv1.PolicyRule{
+	projectRules := []rbacv1.PolicyRule{
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"mcp"}, Verbs: []string{"create", "list"}},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/checkpoints"}, Verbs: []string{"get"}},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/development-logs"}, Verbs: []string{"get"}},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/development-status"}, Verbs: []string{"get"}},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/files-content"}, Verbs: []string{"delete", "get", "update"}},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/files"}, Verbs: []string{"get"}},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects"}, Verbs: []string{"get", "list"}},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/promote"}, Verbs: []string{"create"}},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/restart-development"}, Verbs: []string{"create"}},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/sync-development"}, Verbs: []string{"create"}},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/view"}, Verbs: []string{"get"}},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"studios"}, Verbs: []string{"create", "get"}},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"studios/create-project"}, Verbs: []string{"create"}},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"studios/development-templates"}, Verbs: []string{"get"}},
+	}
+	want := append([]rbacv1.PolicyRule{
 		{APIGroups: []string{"ai.railgrid.ai"}, Resources: []string{"models"}, ResourceNames: []string{"cheap", "smart", "spare"}, Verbs: []string{"use"}},
 		{APIGroups: []string{"ai.railgrid.ai"}, Resources: []string{"toolconnections"}, ResourceNames: []string{"github", "slack"}, Verbs: []string{"use"}},
 		{APIGroups: []string{"apis.kcp.io"}, Resources: []string{"apibindings"}, Verbs: []string{"get", "list"}},
-	}
+	}, projectRules...)
 	if !equality.Semantic.DeepEqual(rules, want) {
 		t.Errorf("rules = %+v, want %+v", rules, want)
 	}
@@ -193,13 +227,15 @@ func TestUses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want = []rbacv1.PolicyRule{
+	want = append([]rbacv1.PolicyRule{
 		{APIGroups: []string{"ai.railgrid.ai"}, Resources: []string{"models"}, ResourceNames: []string{"sonnet"}, Verbs: []string{"use"}},
 		{APIGroups: []string{"ai.railgrid.ai"}, Resources: []string{"toolconnections"}, ResourceNames: []string{"gh"}, Verbs: []string{"use"}},
 		{APIGroups: []string{"apis.kcp.io"}, Resources: []string{"apibindings"}, Verbs: []string{"get", "list"}},
-		{APIGroups: []string{"edges.railgrid.ai"}, Resources: []string{"linuxservers"}, ResourceNames: []string{"box"}, Verbs: []string{"get"}},
-		{APIGroups: []string{"edges.railgrid.ai"}, Resources: []string{"linuxservers/harness"}, ResourceNames: []string{"box"}, Verbs: []string{"create", "get", "update"}},
-	}
+	}, projectRules...)
+	want = append(want,
+		rbacv1.PolicyRule{APIGroups: []string{"edges.railgrid.ai"}, Resources: []string{"linuxservers"}, ResourceNames: []string{"box"}, Verbs: []string{"get"}},
+		rbacv1.PolicyRule{APIGroups: []string{"edges.railgrid.ai"}, Resources: []string{"linuxservers/harness"}, ResourceNames: []string{"box"}, Verbs: []string{"create", "get", "update"}},
+	)
 	if rules := workloadidentity.Rules(grants); !equality.Semantic.DeepEqual(rules, want) {
 		t.Errorf("harness rules = %+v, want %+v", rules, want)
 	}

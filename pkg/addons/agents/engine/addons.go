@@ -32,6 +32,7 @@ import (
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 )
 
 // The tools of the other add-ons bound in an Agent's workspace.
@@ -47,8 +48,10 @@ import (
 // each one, so an agent reaches what the workspace's people granted its
 // ServiceAccount and nothing else. Its tools are named <add-on>__<tool>.
 //
-// The agents add-on's own mcp resource is left out: run_agent from inside a
-// turn would be delegation, which agents do not do.
+// The agents add-on's own agents.ai.railgrid.ai mcp resource is left out:
+// run_agent from inside a turn would be delegation, which agents do not do.
+// Its folded apps.ai.railgrid.ai mcp resource IS included with prefix "apps"
+// so agents can create and build App Studio projects.
 
 // mcpResource is the name of an add-on's MCP endpoint resource.
 const mcpResource = "mcp"
@@ -104,34 +107,33 @@ func (d *addonEndpoints) sources(ctx context.Context, cluster string, token func
 	}
 	var out []tools.Source
 	for _, b := range bindings {
-		for _, group := range b.groups {
-			version, err := d.version(ctx, cluster, group, bearer)
-			if err != nil {
-				out = append(out, failing(fmt.Errorf("the %s add-on's tools: %w", b.addon, err)))
-				continue
-			}
-			out = append(out, tools.MCP{
-				Prefix:     b.addon,
-				Endpoint:   tools.WorkspaceMCPEndpoint(d.base.String(), cluster, group, version),
-				Token:      func(context.Context) (string, error) { return bearer, nil },
-				HTTPClient: d.client,
-				// An add-on the agent may not use is not offered, and that is
-				// no failure: its mcp is a person's grant.
-				ForbiddenIsNone: true,
-			})
+		version, err := d.version(ctx, cluster, b.group, bearer)
+		if err != nil {
+			out = append(out, failing(fmt.Errorf("the %s add-on's tools: %w", b.prefix, err)))
+			continue
 		}
+		out = append(out, tools.MCP{
+			Prefix:     b.prefix,
+			Endpoint:   tools.WorkspaceMCPEndpoint(d.base.String(), cluster, b.group, version),
+			Token:      func(context.Context) (string, error) { return bearer, nil },
+			HTTPClient: d.client,
+			// An add-on the agent may not use is not offered, and that is
+			// no failure: its mcp is a person's grant.
+			ForbiddenIsNone: true,
+		})
 	}
 	return out
 }
 
-// boundAddon is one add-on binding of the workspace with an MCP endpoint.
+// boundAddon is one MCP endpoint of a bound add-on in the workspace.
 type boundAddon struct {
-	addon  string
-	groups []string
+	prefix string
+	group  string
 }
 
 // bindings lists the workspace's bound add-ons that serve an mcp resource,
-// but this one.
+// leaving out agents.ai.railgrid.ai's own delegation endpoint while keeping
+// the folded apps.ai.railgrid.ai project endpoint under prefix "apps".
 func (d *addonEndpoints) bindings(ctx context.Context, cluster, bearer string) ([]boundAddon, error) {
 	var list struct {
 		Items []struct {
@@ -160,21 +162,30 @@ func (d *addonEndpoints) bindings(ctx context.Context, cluster, bearer string) (
 	}
 	var out []boundAddon
 	for _, item := range list.Items {
-		if item.Status.Phase != "Bound" || item.Spec.Reference.Export.Name == agentsv1alpha1.APIExportName {
+		if item.Status.Phase != "Bound" {
 			continue
 		}
-		b := boundAddon{addon: item.Metadata.Name}
+		isSelf := item.Spec.Reference.Export.Name == agentsv1alpha1.APIExportName
 		for _, r := range item.Status.BoundResources {
-			if r.Resource == mcpResource {
-				b.groups = append(b.groups, r.Group)
+			if r.Resource != mcpResource {
+				continue
 			}
-		}
-		if len(b.groups) > 0 {
-			sort.Strings(b.groups)
-			out = append(out, b)
+			if isSelf && r.Group == agentsv1alpha1.GroupName {
+				continue
+			}
+			prefix := item.Metadata.Name
+			if isSelf && r.Group == appsv1alpha1.GroupName {
+				prefix = appsv1alpha1.Owner
+			}
+			out = append(out, boundAddon{prefix: prefix, group: r.Group})
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].addon < out[j].addon })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].prefix != out[j].prefix {
+			return out[i].prefix < out[j].prefix
+		}
+		return out[i].group < out[j].group
+	})
 	return out, nil
 }
 

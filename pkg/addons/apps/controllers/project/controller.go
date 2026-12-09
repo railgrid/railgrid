@@ -53,6 +53,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -128,6 +129,12 @@ type Reconciler struct {
 	// add-on's checkout verb as the add-on (utils/codecommit).
 	Checkout func(ctx context.Context, req codecommit.CheckoutRequest) (codecommit.Checkout, error)
 
+	// SkipInfraWatch and SkipCodeWatch omit watches on optional add-on kinds
+	// (infrastructure.railgrid.ai / code.railgrid.ai) when those add-ons are
+	// not installed on the platform.
+	SkipInfraWatch bool
+	SkipCodeWatch  bool
+
 	clusters virtualworkspace.Clusters
 
 	// skipNotices is the last notice of files left uncommitted, per
@@ -153,15 +160,11 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	secret.SetGroupVersionKind(secretGVK)
 	addonRequest := &unstructured.Unstructured{}
 	addonRequest.SetGroupVersionKind(addonRequestGVK)
-	return mcbuilder.ControllerManagedBy(mgr).
+	b := mcbuilder.ControllerManagedBy(mgr).
 		Named("apps-project").
 		// 8 projects are reconciled at once: a slow scaffold fetch or checkout holds one worker, never all.
 		WithOptions(controller.TypedOptions[mcreconcile.Request]{MaxConcurrentReconciles: 8}).
 		For(&appsv1alpha1.Project{}).
-		Watches(instance, mchandler.EnqueueRequestsFromMapFunc(projectOfInstance)).
-		Watches(repository, projectsOfRepository).
-		Watches(commit, projectsOfRepositoryCommit).
-		Watches(build, mchandler.EnqueueRequestsFromMapFunc(projectOfInstance)).
 		// A project's AddonRequests, labelled for it: the hub writing the
 		// production add-on's kubeconfig is what its production Instance
 		// waits for (addon.go). The export claims them read only.
@@ -169,8 +172,16 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		// The source Secret of a pull credential (pullcredential.go): one
 		// deleted or changed by hand is handed over again at once. The
 		// claim shows the add-on only the Secrets labelled for it.
-		Watches(secret, mchandler.EnqueueRequestsFromMapFunc(projectOwning)).
-		Complete(r)
+		Watches(secret, mchandler.EnqueueRequestsFromMapFunc(projectOwning))
+	if !r.SkipInfraWatch {
+		b = b.Watches(instance, mchandler.EnqueueRequestsFromMapFunc(projectOfInstance))
+	}
+	if !r.SkipCodeWatch {
+		b = b.Watches(repository, projectsOfRepository).
+			Watches(commit, projectsOfRepositoryCommit).
+			Watches(build, mchandler.EnqueueRequestsFromMapFunc(projectOfInstance))
+	}
+	return b.Complete(r)
 }
 
 // projectOwning is the Project an object names as its owner.
@@ -344,6 +355,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			}
 			obj, err := ensureInstance(ctx, c, &p, effective, bindings.IsDevelopment(env.spec.Name, binding))
 			switch {
+			case kindUnavailable(err):
+				statuses = append(statuses, bindings.InvalidStatus(binding, fmt.Errorf("infrastructure add-on is not enabled in this workspace")))
+				continue
 			case apierrors.IsInvalid(err) || bindings.IsInvalid(err) || isForeign(err):
 				// The spec is wrong, not the world: only a spec change (or the
 				// foreign object going, which wakes the project) helps.
@@ -397,7 +411,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	// What no binding asks for any more goes: an Instance of a binding
 	// removed or renamed, and a pull credential no binding names.
 	if keep, ok := bindingObjectNames(&p); ok {
-		if err := pruneInstances(ctx, c, &p, keep); err != nil {
+		if err := pruneInstances(ctx, c, &p, keep); err != nil && !kindUnavailable(err) {
 			log.Info("Stale Instances not pruned; retrying", "err", err.Error())
 			retry = true
 		}
@@ -432,11 +446,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	// be had is a condition, and the Repository changing wakes the project.
 	claimed, err := ensureRepository(ctx, c, &p)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("repository: %w", err)
+		if !kindUnavailable(err) {
+			return ctrl.Result{}, fmt.Errorf("repository: %w", err)
+		}
+		claimed = unclaimed("CodeUnavailable", "The code add-on is not enabled in this workspace")
 	}
 	repo, err := projectRepository(ctx, c, &p)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("repository: %w", err)
+		if !kindUnavailable(err) {
+			return ctrl.Result{}, fmt.Errorf("repository: %w", err)
+		}
+		repo = nil
 	}
 
 	// The working copy seeded with what the project was created with: the
@@ -452,8 +472,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	// The CI run of the current commit, for promotion.
 	build, err := r.reconcileBuild(ctx, c, &p)
 	if err != nil {
-		log.Info("Build status not observed; retrying", "err", err.Error())
-		retry = true
+		if !kindUnavailable(err) {
+			log.Info("Build status not observed; retrying", "err", err.Error())
+			retry = true
+		} else {
+			build = buildResult{set: true}
+		}
 	}
 	if err := r.updateStatus(ctx, c, &p, func(status *appsv1alpha1.ProjectStatus) {
 		claimed.apply(status, p.Generation)
@@ -491,6 +515,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		}
 	}
 	return ctrl.Result{RequeueAfter: requeueAfter}, nil
+}
+
+// kindUnavailable reports whether an error indicates an optional add-on's kind
+// is not served or accessible in the workspace (e.g. infrastructure or code
+// is not bound there).
+func kindUnavailable(err error) bool {
+	return apimeta.IsNoMatchError(err) || apierrors.IsForbidden(err)
 }
 
 // projectRepository is the project's Repository, or nil when it names none

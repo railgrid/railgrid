@@ -194,6 +194,9 @@ func (m *Manager) requirementsBound(ctx context.Context, orgUUID, wsUUID string,
 	}
 	var missing []string
 	for _, requirement := range addon.Spec.Requires {
+		if requirement.Optional {
+			continue
+		}
 		if !slices.ContainsFunc(bindings, func(b kcp.AddonBinding) bool { return b.Addon == requirement.Name }) {
 			missing = append(missing, m.addonDisplayName(ctx, orgUUID, requirement.Name))
 		}
@@ -224,7 +227,7 @@ func (m *Manager) notRequired(ctx context.Context, orgUUID, wsUUID, name string)
 		if err != nil {
 			return err
 		}
-		if slices.ContainsFunc(addon.Spec.Requires, func(r extensionsv1alpha1.AddonRequirement) bool { return r.Name == name }) {
+		if slices.ContainsFunc(addon.Spec.Requires, func(r extensionsv1alpha1.AddonRequirement) bool { return !r.Optional && r.Name == name }) {
 			dependents = append(dependents, addon.Spec.DisplayName)
 		}
 	}

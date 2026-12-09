@@ -112,8 +112,9 @@ type AddonSpec struct {
 
 	// Requires names the add-ons this one builds on: it reads or calls
 	// their APIs, as itself, in the workspaces that bind it. A workspace
-	// binds it only where every one of them is bound, and unbinds none of
-	// them while it is bound.
+	// binds it only where every non-optional one of them is bound, and unbinds
+	// none of those while it is bound; optional requirements are used when
+	// present and skipped gracefully when absent.
 	//
 	// Its APIExport claims what it uses of theirs; init binds each of them
 	// in the add-on's own workspace, which is where those claims learn the
@@ -136,6 +137,13 @@ type AddonRequirement struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
 	Name string `json:"name"`
+
+	// Optional marks this requirement as an optional capability: workspaces
+	// may bind and unbind the add-on independently of this capability, and
+	// init/hub tolerate its absence when it is not installed on the platform.
+	//
+	// +optional
+	Optional bool `json:"optional,omitempty"`
 }
 
 // AddonUI says which API of the add-on's export serves its micro-frontend: a

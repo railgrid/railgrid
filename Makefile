@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 
-.PHONY: all build build-hub build-hub-portal build-portal dev-portal test test-portal e2e lint fix-lint vet \
+.PHONY: all build build-hub build-hub-portal build-portal dev-portal preview-portal test test-portal e2e lint fix-lint vet \
 	boilerplate verify-boilerplate codegen verify-codegen verify tools certs clean \
 	docker-build-dex run-dex run-postgres test-assistant-postgres test-addon-database run-kcp run-hub run-hub-oidc run-hub-external docker-build-hub ldflags \
 	build-cli build-edges build-edges-portal build-agent docker-build-edges edges-init edges-dev-init run-edges \
@@ -268,8 +268,12 @@ build-hub-portal: build-portal ## Build the hub with the portal embedded
 	cp -r portal/dist pkg/virtual-workspaces/portal/dist
 	go build $(GOFLAGS) -tags portal_embed -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-hub ./cmd/railgrid-hub/
 
+PORTAL_PORT ?= 3000
 dev-portal: ## Run the portal Vite dev server (http://localhost:3000)
 	cd portal && npm run dev -- $(ARGS)
+
+preview-portal: ## Build and serve the production portal bundle with vite preview (127.0.0.1:$(PORTAL_PORT))
+	cd portal && npm run build && npx vite preview --host 127.0.0.1 --port $(PORTAL_PORT) --strictPort
 
 docker-build-hub: ## Build the railgrid-hub container image
 	docker build -f deploy/Dockerfile.hub \
@@ -475,13 +479,17 @@ $(KCP):
 # Public DNS answers every *.127.0.0.1.sslip.io name with 127.0.0.1, so the
 # default address needs no /etc/hosts entry.
 DEV_URL ?= https://console.127.0.0.1.sslip.io:6443
+HUB_LISTEN_ADDR ?= :9443
 HUB_BACKEND_URL ?= https://127.0.0.1:9443
+KCP_SECURE_PORT ?= 6443
+KCP_SHARD_URL ?= $(DEV_URL)
+IDP_BROWSER_AUTH_URL ?=
 PORTAL_DEV_URL ?= http://localhost:3000
 STATIC_AUTH_TOKEN ?= dev-token
 KCP_DATA_DIR ?= .kcp
 KCP_MAPPINGS := $(abspath $(KCP_DATA_DIR))/hub-mappings.yaml
 # The add-ons the dev hub runs for every organization (see "The edges add-on").
-CORE_ADDONS ?= edges,code,infrastructure,ai,apps,agents
+CORE_ADDONS ?= edges,code,infrastructure,ai,agents
 # The dev runtime cluster's apps (DEV_APPS_*), which the console frames: an
 # App Studio project's preview.
 PORTAL_FRAME_SOURCE ?= https://*.apps.127.0.0.1.sslip.io:10443
@@ -489,6 +497,7 @@ PORTAL_FRAME_SOURCE ?= https://*.apps.127.0.0.1.sslip.io:10443
 HUB_FLAGS_BASE := \
 	--serving-cert-file=certs/apiserver.crt \
 	--serving-key-file=certs/apiserver.key \
+	--listen-addr=$(HUB_LISTEN_ADDR) \
 	--backend-url=$(HUB_BACKEND_URL) \
 	--external-url=$(DEV_URL) \
 	--portal-dev-url=$(PORTAL_DEV_URL) \
@@ -502,10 +511,11 @@ HUB_FLAGS_BASE := \
 # Instance of the addon Template) reaches it too; there the console's name
 # resolves to the host (dev-kro-up's CoreDNS alias).
 HUB_FLAGS_KCP_EMBEDDED := --embedded-kcp --kcp-root-dir=$(KCP_DATA_DIR) \
+	--kcp-secure-port=$(KCP_SECURE_PORT) \
 	--kcp-tls-cert-file=certs/apiserver.crt --kcp-tls-key-file=certs/apiserver.key \
 	--kcp-addon-client-cert-file=certs/kcp-addon-client.crt --kcp-addon-client-key-file=certs/kcp-addon-client.key \
 	--kcp-addon-ca-file=certs/addon-endpoint-bundle.crt \
-	--kcp-shard-external-url=$(DEV_URL) --kcp-shard-virtual-workspace-url=$(DEV_URL)
+	--kcp-shard-external-url=$(KCP_SHARD_URL) --kcp-shard-virtual-workspace-url=$(KCP_SHARD_URL)
 
 # Metering's enforcement webhook and audit sink are kcp startup configuration
 # (`make metering-dev-config` writes it): embedded kcp gets it when it is
@@ -533,6 +543,7 @@ HUB_FLAGS_STATIC = --static-auth-token=$(STATIC_AUTH_TOKEN) --management-users=$
 HUB_FLAGS_OIDC := \
 	--management-users=$(OIDC_MANAGEMENT_USERS) \
 	--idp-issuer-url=https://localhost:5554/dex \
+	$(if $(IDP_BROWSER_AUTH_URL),--idp-browser-auth-url=$(IDP_BROWSER_AUTH_URL)) \
 	--idp-client-id=railgrid \
 	--idp-ca-file=certs/apiserver.crt
 
@@ -543,7 +554,7 @@ certs: ## Generate the dev certificates: the self-signed serving certificate, an
 		openssl req -x509 -newkey rsa:2048 -nodes \
 			-keyout certs/apiserver.key -out certs/apiserver.crt \
 			-days 365 -subj "/CN=localhost" \
-			-addext "subjectAltName=DNS:localhost,DNS:*.127.0.0.1.sslip.io,IP:127.0.0.1"; \
+			-addext "subjectAltName=DNS:localhost,DNS:*.127.0.0.1.sslip.io,DNS:console.dev.kyrosos.com,IP:127.0.0.1"; \
 	fi
 	@if ! { [ -s certs/addon-ca.crt ] && [ -s certs/kcp-addon-client.crt ] && [ -s certs/addon-serving.crt ] && \
 		openssl x509 -in certs/addon-serving.crt -noout -checkend 86400 >/dev/null 2>&1; }; then \
@@ -1007,6 +1018,9 @@ AGENTS_KUBECONFIG ?= $(KCP_DATA_DIR)/agents.kubeconfig
 AGENTS_WORKSPACE := root:railgrid:system:addons:agents
 AGENTS_PUBLIC_PORT ?= 8093
 AGENTS_PUBLIC_URL ?= http://localhost:$(AGENTS_PUBLIC_PORT)
+AGENTS_WORKSPACE_ROOT ?= $(abspath $(KCP_DATA_DIR))/apps-workspaces
+AGENTS_BLOB_DIR ?= $(abspath $(KCP_DATA_DIR))/apps-blobs
+AGENTS_PREVIEW_INSECURE ?= true
 # The MCP App HTML an operator reviewed, by ToolConnection name and exact
 # SHA-256, as JSON ({"reports":["<sha256>"]}); empty shows no app view.
 AGENTS_MCP_APP_APPROVED_DIGESTS ?=
@@ -1024,7 +1038,9 @@ agents-dev-init: build-agents ## Dev loop: install the agents core add-on as kcp
 run-agents: build-agents certs ## Run the agents add-on server with the kubeconfig agents-init wrote, on the dev Postgres
 	$(call ADDON_SERVING,AGENTS) RAILGRID_PROVIDER_KUBECONFIG=$(AGENTS_KUBECONFIG) AGENTS_DATABASE_URL='$(POSTGRES_URL)' \
 		AGENTS_PUBLIC_ADDR=127.0.0.1:$(AGENTS_PUBLIC_PORT) AGENTS_PUBLIC_URL=$(AGENTS_PUBLIC_URL) \
-		RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) \
+		AGENTS_WORKSPACE_ROOT=$(AGENTS_WORKSPACE_ROOT) AGENTS_BLOB_DIR=$(AGENTS_BLOB_DIR) \
+		RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) RAILGRID_ACTIONS_EXTERNAL_URL=$(DEV_URL) \
+		RAILGRID_AGENTS_PREVIEW_INSECURE_SKIP_TLS_VERIFY=$(AGENTS_PREVIEW_INSECURE) \
 		AGENTS_MCP_APP_APPROVED_DIGESTS='$(AGENTS_MCP_APP_APPROVED_DIGESTS)' \
 		$(BINDIR)/railgrid-agents serve
 
@@ -1049,7 +1065,7 @@ dev-kro-up: ## Dev loop: a kind cluster with upstream kro and a Gateway (Envoy) 
 		-f https://github.com/kubernetes-sigs/gateway-api/releases/download/$(GATEWAY_API_VERSION)/standard-install.yaml
 	@# helm installs a chart's CRDs only the first time; apply them so a
 	@# version bump upgrades them too.
-	helm show crds $(KRO_CHART) --version $(KRO_CHART_VERSION) | kubectl --kubeconfig=$(DEV_KRO_KUBECONFIG) apply --server-side -f -
+	helm show crds $(KRO_CHART) --version $(KRO_CHART_VERSION) | sed -n '/^---$$/,$$p' | kubectl --kubeconfig=$(DEV_KRO_KUBECONFIG) apply --server-side -f -
 	helm upgrade --install kro $(KRO_CHART) --version $(KRO_CHART_VERSION) \
 		--kubeconfig=$(DEV_KRO_KUBECONFIG) --namespace $(KRO_NAMESPACE) --create-namespace --wait --timeout 5m
 	hack/dev/gateway.sh $(DEV_KRO_KUBECONFIG) $(DEV_APPS_GATEWAY_NAMESPACE) $(DEV_APPS_GATEWAY) \

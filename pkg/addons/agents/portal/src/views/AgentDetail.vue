@@ -210,15 +210,20 @@ async function resolveProjectEntryThread(): Promise<void> {
   }
 }
 
-watch([() => props.initialProject, () => props.newInProject, () => props.threadId], () => {
+watch([() => props.initialProject, () => props.newInProject, () => props.threadId, () => props.tab], () => {
   if (props.newInProject) {
     pendingProject.value = props.newInProject
     resolvedInitialThreadID.value = ''
     chatView.value?.startNewChat()
   } else if (props.initialProject) {
     void resolveProjectEntryThread()
-  } else {
+  } else if (props.threadId) {
     resolvedInitialThreadID.value = props.threadId
+    activeSessionID.value = props.threadId
+  } else if (props.tab !== 'chat' && activeSessionID.value) {
+    resolvedInitialThreadID.value = activeSessionID.value
+  } else {
+    resolvedInitialThreadID.value = undefined
   }
 }, { immediate: true })
 
@@ -376,7 +381,14 @@ function onWorkspaceCompactChange(compact: boolean): void {
 function closeWorkbench(): void {
   workbenchExplicitlyOpened.value = false
   workspaceOpen.value = false
-  if (props.tab !== 'chat') navigate({ kind: 'agent', name: props.name, tab: 'chat' })
+  if (props.tab !== 'chat') {
+    navigate({
+      kind: 'agent',
+      name: props.name,
+      tab: 'chat',
+      ...(activeSessionID.value ? { threadID: activeSessionID.value } : {}),
+    })
+  }
 }
 
 function selectWorkbenchTab(tab: WorkbenchTab): void {

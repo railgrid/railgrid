@@ -32,6 +32,7 @@ import (
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 )
 
 // NewScheme returns the scheme. It panics on a registration error, which is a
@@ -44,5 +45,6 @@ func NewScheme() *runtime.Scheme {
 	utilruntime.Must(apiskcpv1alpha2.AddToScheme(s))
 	utilruntime.Must(aiv1alpha1.AddToScheme(s))
 	utilruntime.Must(agentsv1alpha1.AddToScheme(s))
+	utilruntime.Must(appsv1alpha1.AddToScheme(s))
 	return s
 }

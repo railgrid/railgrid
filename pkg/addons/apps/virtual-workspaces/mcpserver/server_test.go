@@ -246,9 +246,21 @@ func TestAppsMCPToolsAndWorkflow(t *testing.T) {
 	if err != nil || guidesRes.IsError {
 		t.Fatalf("list_guides failed: err=%v res=%+v", err, guidesRes)
 	}
+	guidesJSON, _ := json.Marshal(guidesRes)
+	if !strings.Contains(string(guidesJSON), "build-app/SKILL.md") || !strings.Contains(string(guidesJSON), "build-app/templates.md") {
+		t.Errorf("expected list_guides to include build-app docs, got %s", guidesJSON)
+	}
 	readGuideRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "read_guide", Arguments: map[string]any{"path": "railgrid-auth/SKILL.md"}})
 	if err != nil || readGuideRes.IsError {
 		t.Fatalf("read_guide failed: err=%v res=%+v", err, readGuideRes)
+	}
+	readBuildAppRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "read_guide", Arguments: map[string]any{"path": "build-app/SKILL.md"}})
+	if err != nil || readBuildAppRes.IsError {
+		t.Fatalf("read_guide(build-app/SKILL.md) failed: err=%v res=%+v", err, readBuildAppRes)
+	}
+	readTemplatesRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "read_guide", Arguments: map[string]any{"path": "build-app/templates.md"}})
+	if err != nil || readTemplatesRes.IsError {
+		t.Fatalf("read_guide(build-app/templates.md) failed: err=%v res=%+v", err, readTemplatesRes)
 	}
 
 	// create_project ensures Studio, picks preview template, carries caller bearer.
@@ -323,5 +335,58 @@ func TestAppsMCPToolsAndWorkflow(t *testing.T) {
 	})
 	if err == nil && (forbRes == nil || !forbRes.IsError) {
 		t.Fatalf("expected forbidden-proj error, got err=%v res=%+v", err, forbRes)
+	}
+}
+
+func TestPickDefaultTemplatePrefersWebAppOverAddon(t *testing.T) {
+	kcpStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		p := strings.TrimPrefix(r.URL.Path, "/clusters/c1")
+		switch {
+		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/studios/studio":
+			_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "apps.ai.railgrid.ai/v1alpha1", "kind": "Studio", "metadata": map[string]any{"name": "studio"}})
+		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/studios/studio/development-templates":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": map[string]any{
+					"templates": []map[string]any{
+						{"name": "addon", "displayName": "Add-on", "browserPreview": true, "hasScaffold": true},
+						{"name": "application", "displayName": "Application", "browserPreview": true, "hasScaffold": true},
+						{"name": "simple-webapp", "displayName": "Simple Webapp", "browserPreview": true, "hasScaffold": true},
+					},
+				},
+			})
+		case r.Method == http.MethodPost && p == "/apis/apps.ai.railgrid.ai/v1alpha1/studios/studio/create-project":
+			raw, _ := io.ReadAll(r.Body)
+			var env struct {
+				Input map[string]any `json:"input"`
+			}
+			_ = json.Unmarshal(raw, &env)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": map[string]any{
+					"name":     env.Input["name"],
+					"template": env.Input["templateName"],
+					"phase":    "Ready",
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer kcpStub.Close()
+
+	session, ctx := connectTestMCP(t, NewHandler(&testCallers{baseURL: kcpStub.URL}), "c1", "alice")
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "create_project",
+		Arguments: map[string]any{
+			"name":        "meow-mail",
+			"displayName": "Meow Mail",
+		},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("create_project failed: err=%v res=%+v", err, res)
+	}
+	resJSON, _ := json.Marshal(res)
+	if !strings.Contains(string(resJSON), `"template":"simple-webapp"`) {
+		t.Fatalf("expected simple-webapp over addon, got %s", resJSON)
 	}
 }

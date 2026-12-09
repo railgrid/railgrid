@@ -1,0 +1,1103 @@
+apiVersion: apis.kcp.io/v1alpha1
+kind: APIResourceSchema
+metadata:
+  name: v261208-185168fd0e1.projects.apps.ai.railgrid.ai
+spec:
+  group: apps.ai.railgrid.ai
+  names:
+    categories:
+    - railgrid
+    kind: Project
+    listKind: ProjectList
+    plural: projects
+    shortNames:
+    - proj
+    singular: project
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.displayName
+      name: DisplayName
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.model
+      name: Model
+      type: string
+    - jsonPath: .status.conditions[?(@.type=='Ready')].status
+      name: Ready
+      type: string
+    - jsonPath: .status.updatedAt
+      name: Updated
+      type: date
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      description: |-
+        Project is one application in App Studio: the template its development
+        sandbox runs, the repository its source is in, the environments it runs
+        in, and the identity it acts as.
+      properties:
+        apiVersion:
+          description: |-
+            APIVersion defines the versioned schema of this representation of an object.
+            Servers should convert recognized schemas to the latest internal value, and
+            may reject unrecognized values.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+          type: string
+        kind:
+          description: |-
+            Kind is a string value representing the REST resource this object represents.
+            Servers may infer this from the endpoint the client submits requests to.
+            Cannot be updated.
+            In CamelCase.
+            More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+          type: string
+        metadata:
+          type: object
+        spec:
+          description: ProjectSpec is what the project's people ask for.
+          properties:
+            authentication:
+              description: |-
+                Authentication turns on Railgrid sign-in inside the application. It is
+                independent of sharing and never grants membership of anything.
+              properties:
+                enabled:
+                  description: Enabled configures Railgrid sign-in in development
+                    and production.
+                  type: boolean
+              type: object
+            description:
+              description: Description is a short project summary.
+              maxLength: 2048
+              type: string
+            displayName:
+              description: DisplayName is the human-readable project title.
+              maxLength: 128
+              minLength: 1
+              type: string
+            environments:
+              description: |-
+                Environments are where the project runs, each backed by Instances of
+                other add-ons (bindings). The add-on converges the Instances; the
+                add-on that serves them runs them.
+              items:
+                description: ProjectEnvironmentSpec is one place the project runs.
+                properties:
+                  autoDeploy:
+                    description: AutoDeploy deploys an artifact environment on every
+                      build.
+                    type: boolean
+                  bindings:
+                    description: Bindings are what the environment runs on.
+                    items:
+                      description: |-
+                        ProjectProviderBindingSpec is one object of another add-on an environment
+                        runs on or uses.
+                      properties:
+                        allowedActions:
+                          description: |-
+                            AllowedActions are the actions of a providerReference the project may
+                            call (ProjectProviderActionSpec).
+                          items:
+                            description: |-
+                              ProjectProviderActionSpec is one versioned action of another add-on a
+                              generated application may call through the project. The declaration is an
+                              allow-list: an action not declared, of another version, or revoked is
+                              refused before anything is called.
+                            properties:
+                              grantedAt:
+                                description: GrantedAt is when the server recorded
+                                  the grant.
+                                format: date-time
+                                type: string
+                              grantedBy:
+                                description: GrantedBy is who granted it, as the server
+                                  recorded them.
+                                type: string
+                              name:
+                                description: Name is the action's name (query_table,
+                                  say).
+                                maxLength: 63
+                                minLength: 1
+                                type: string
+                              revoked:
+                                description: Revoked closes the action and keeps its
+                                  history.
+                                type: boolean
+                              revokedAt:
+                                description: RevokedAt is when the server recorded
+                                  the revocation.
+                                format: date-time
+                                type: string
+                              revokedBy:
+                                description: RevokedBy is who revoked it, as the server
+                                  recorded them.
+                                type: string
+                              schemaDigest:
+                                description: |-
+                                  SchemaDigest is the exact action schema the person granting it
+                                  reviewed. A grant without one is never accepted.
+                                maxLength: 71
+                                minLength: 71
+                                pattern: ^sha256:[a-f0-9]{64}$
+                                type: string
+                              version:
+                                description: Version is the action's contract version
+                                  (v1, say).
+                                maxLength: 32
+                                minLength: 1
+                                type: string
+                            required:
+                            - name
+                            - schemaDigest
+                            - version
+                            type: object
+                          type: array
+                        imagePullSecretRef:
+                          description: |-
+                            ImagePullSecretRef names the add-on's own Secret in this workspace
+                            holding the registry credential the bound Instance pulls its image
+                            with. Promotion writes it. The reconciler hands its contents to
+                            infrastructure's image-pull-credential verb, which stores its own copy,
+                            and names that copy on the Instance: each add-on's Secret claim reaches
+                            only the Secrets labelled for it.
+
+                            Unset, the Instance pulls from a public registry.
+                          properties:
+                            name:
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        kind:
+                          description: ProjectBindingKind says whether the project
+                            owns what a binding names.
+                          enum:
+                          - providerResource
+                          - providerReference
+                          type: string
+                        name:
+                          maxLength: 63
+                          minLength: 1
+                          type: string
+                        provider:
+                          description: Provider names the add-on that serves the object.
+                          maxLength: 63
+                          minLength: 1
+                          type: string
+                        resourceRef:
+                          description: |-
+                            ResourceRef is the object: its kind, recorded in full when the binding
+                            is written, so the reconciler needs nothing else to address it.
+                          properties:
+                            apiVersion:
+                              type: string
+                            kind:
+                              type: string
+                            name:
+                              type: string
+                            resource:
+                              type: string
+                          type: object
+                        values:
+                          description: Values are the object's inputs, opaque to this
+                            add-on.
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
+                      required:
+                      - kind
+                      - name
+                      - provider
+                      type: object
+                    type: array
+                  mode:
+                    description: Mode is how the environment gets its code. Empty
+                      means artifact.
+                    type: string
+                  name:
+                    description: Name identifies the environment (development, production).
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                  promotion:
+                    description: Promotion is how changes move into this environment.
+                    type: string
+                required:
+                - name
+                type: object
+              type: array
+            memory:
+              description: Memory is durable context the assistant considers for this
+                project.
+              properties:
+                constraints:
+                  items:
+                    type: string
+                  type: array
+                goals:
+                  items:
+                    type: string
+                  type: array
+                requirements:
+                  items:
+                    type: string
+                  type: array
+              type: object
+            model:
+              description: |-
+                Model names the ai.railgrid.ai Model the project's assistant runs on
+                when a session picks none. Empty lets the add-on choose: the Studio's
+                defaultModel, else the workspace's default Model, else the oldest
+                Ready one (status.model).
+              maxLength: 253
+              type: string
+            repository:
+              description: Repository is the code Repository the project's source
+                is in.
+              properties:
+                adopted:
+                  description: |-
+                    Adopted marks a binding to a Repository that existed before the
+                    project (an import). The reconciler creates the Repository only for a
+                    binding that is not adopted, and never deletes an adopted one.
+                  type: boolean
+                connectionRef:
+                  description: ConnectionRef names the code Connection the Repository
+                    is created with.
+                  maxLength: 253
+                  type: string
+                name:
+                  description: Name is the repository's name on the git host.
+                  maxLength: 253
+                  type: string
+                repositoryRef:
+                  description: RepositoryRef names the Repository in the same workspace.
+                  maxLength: 253
+                  minLength: 1
+                  type: string
+              required:
+              - repositoryRef
+              type: object
+            sharing:
+              description: |-
+                Sharing is who may reach the project's preview and its published app.
+                An empty policy is private.
+              properties:
+                preview:
+                  description: |-
+                    Preview is who may reach the development preview. Private needs a
+                    sign-in and access to the workspace; public is anyone with the URL.
+                  properties:
+                    mode:
+                      description: Mode is the preview's visibility. Empty means private.
+                      enum:
+                      - private
+                      - public
+                      type: string
+                  type: object
+                publishing:
+                  description: Publishing is who may reach the published app.
+                  properties:
+                    mode:
+                      description: Mode is the channel's visibility. Empty means private.
+                      enum:
+                      - private
+                      - shared
+                      - public
+                      type: string
+                  type: object
+              type: object
+            template:
+              description: |-
+                Template names the infrastructure Template whose Instance is the
+                project's development sandbox. Empty means the project has no
+                development environment yet: one has to be chosen before sync, preview
+                or logs work.
+              properties:
+                name:
+                  description: Name is the Template's name in the catalog ("application",
+                    say).
+                  maxLength: 253
+                  minLength: 1
+                  type: string
+              required:
+              - name
+              type: object
+          required:
+          - displayName
+          type: object
+        status:
+          description: ProjectStatus is what the add-on observed.
+          properties:
+            build:
+              description: |-
+                Build is the CI run of the project's current commit, as the code
+                add-on last reported it. It explains missing images; the images
+                decide whether a release is built.
+              properties:
+                commitSHA:
+                  description: CommitSHA is the commit the run was looked up for.
+                  maxLength: 64
+                  type: string
+                error:
+                  description: Error says why the run could not be read; empty when
+                    it was.
+                  maxLength: 1024
+                  type: string
+                failedLookups:
+                  description: |-
+                    FailedLookups counts the lookups of this commit that failed in a row,
+                    which back off the next one.
+                  format: int32
+                  minimum: 0
+                  type: integer
+                observedAt:
+                  description: ObservedAt is when the answer arrived.
+                  format: date-time
+                  type: string
+                request:
+                  description: Request is the RepositoryBuildStatus in flight, empty
+                    when none is.
+                  maxLength: 253
+                  type: string
+                requestedAt:
+                  description: |-
+                    RequestedAt is when the run of this commit was first asked for: a run
+                    the git host has not registered yet is asked about again until a bound
+                    after it.
+                  format: date-time
+                  type: string
+                run:
+                  description: Run is the answer; nil until one arrived.
+                  properties:
+                    conclusion:
+                      maxLength: 64
+                      type: string
+                    found:
+                      type: boolean
+                    headSHA:
+                      maxLength: 64
+                      type: string
+                    jobs:
+                      items:
+                        description: ProjectBuildRunJob is one job of a CI run.
+                        properties:
+                          conclusion:
+                            maxLength: 64
+                            type: string
+                          failureLog:
+                            description: FailureLog is the end of a failed job's log,
+                              bounded.
+                            maxLength: 16384
+                            type: string
+                          name:
+                            maxLength: 253
+                            type: string
+                          status:
+                            maxLength: 64
+                            type: string
+                        type: object
+                      maxItems: 64
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    runID:
+                      format: int64
+                      type: integer
+                    status:
+                      maxLength: 64
+                      type: string
+                    url:
+                      maxLength: 2048
+                      type: string
+                  required:
+                  - found
+                  type: object
+                workflow:
+                  description: Workflow is the workflow file the answer is of.
+                  maxLength: 253
+                  type: string
+              type: object
+            conditions:
+              description: |-
+                Conditions say whether the project's assistant can take a turn:
+                IdentityReady, ModelAssigned, PermissionsReady and their conjunction,
+                Ready.
+              items:
+                description: Condition contains details for one aspect of the current
+                  state of this API Resource.
+                properties:
+                  lastTransitionTime:
+                    description: |-
+                      lastTransitionTime is the last time the condition transitioned from one status to another.
+                      This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                    format: date-time
+                    type: string
+                  message:
+                    description: |-
+                      message is a human readable message indicating details about the transition.
+                      This may be an empty string.
+                    maxLength: 32768
+                    type: string
+                  observedGeneration:
+                    description: |-
+                      observedGeneration represents the .metadata.generation that the condition was set based upon.
+                      For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                      with respect to the current state of the instance.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  reason:
+                    description: |-
+                      reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                      Producers of specific condition types may define expected values and meanings for this field,
+                      and whether the values are considered a guaranteed API.
+                      The value should be a CamelCase string.
+                      This field may not be empty.
+                    maxLength: 1024
+                    minLength: 1
+                    pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                    type: string
+                  status:
+                    description: status of the condition, one of True, False, Unknown.
+                    enum:
+                    - "True"
+                    - "False"
+                    - Unknown
+                    type: string
+                  type:
+                    description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                    maxLength: 316
+                    pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                    type: string
+                required:
+                - lastTransitionTime
+                - message
+                - reason
+                - status
+                - type
+                type: object
+              type: array
+              x-kubernetes-list-map-keys:
+              - type
+              x-kubernetes-list-type: map
+            development:
+              description: |-
+                Development is the development sandbox's sync of the working copy, as
+                its reconciler last left it.
+              properties:
+                components:
+                  description: |-
+                    Components are the per-component offsets between the working copy's
+                    revision and the one its development agent numbers: an agent also
+                    stamps revisions on syncs from elsewhere. They only grow.
+                  items:
+                    description: |-
+                      ProjectDevelopmentComponentStatus is one development component's revision
+                      offset.
+                    properties:
+                      name:
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                      revisionOffset:
+                        description: |-
+                          RevisionOffset is added to the working copy's revision to number a
+                          sync for this component's agent.
+                        format: int64
+                        minimum: 0
+                        type: integer
+                    required:
+                    - name
+                    type: object
+                  maxItems: 64
+                  type: array
+                  x-kubernetes-list-map-keys:
+                  - name
+                  x-kubernetes-list-type: map
+                instance:
+                  description: Instance is the development Instance synced, by name.
+                  maxLength: 253
+                  type: string
+                instanceUID:
+                  description: 'InstanceUID is its incarnation: a replaced sandbox
+                    is synced again.'
+                  maxLength: 128
+                  type: string
+                lastSyncError:
+                  description: |-
+                    LastSyncError is why the last sync of the current revision failed;
+                    empty once one succeeded.
+                  maxLength: 2048
+                  type: string
+                lastSyncTime:
+                  description: LastSyncTime is when a sync last ended, either way.
+                  format: date-time
+                  type: string
+                observedSyncRequest:
+                  description: |-
+                    ObservedSyncRequest is the last sync request
+                    (ProjectSyncRequestAnnotation) a sync was run for.
+                  maxLength: 64
+                  type: string
+                refusedRevision:
+                  description: |-
+                    RefusedRevision is a revision the sandbox refused for what was sent:
+                    it is not sent again until the working copy changes or a sync is asked
+                    for.
+                  format: int64
+                  minimum: 0
+                  type: integer
+                syncedRevision:
+                  description: |-
+                    SyncedRevision is the working copy's source revision every
+                    development component was last synced to.
+                  format: int64
+                  minimum: 0
+                  type: integer
+              type: object
+            environments:
+              description: Environments is the observed state of each environment's
+                bindings.
+              items:
+                description: ProjectEnvironmentStatus is one environment as observed.
+                properties:
+                  bindings:
+                    items:
+                      description: ProjectProviderBindingStatus is one binding's object
+                        as observed.
+                      properties:
+                        name:
+                          type: string
+                        outputs:
+                          additionalProperties:
+                            type: string
+                          type: object
+                        phase:
+                          type: string
+                        previewURL:
+                          type: string
+                        provider:
+                          type: string
+                        url:
+                          type: string
+                      type: object
+                    type: array
+                  mode:
+                    description: ProjectEnvironmentMode is how an environment gets
+                      its code.
+                    type: string
+                  name:
+                    type: string
+                  phase:
+                    type: string
+                type: object
+              type: array
+            model:
+              description: |-
+                Model is the Model the project's assistant runs on when a session
+                picks none: spec.model, else the one the add-on chose. Empty while
+                the workspace has no usable Model (ModelAssigned says so).
+              type: string
+            observedGeneration:
+              description: ObservedGeneration is the generation UpdatedAt was stamped
+                for.
+              format: int64
+              type: integer
+            phase:
+              description: Phase is Ready once the reconciler has observed the project.
+              type: string
+            productionAddon:
+              description: |-
+                ProductionAddon is the production add-on of a project of an add-on
+                Template: the AddonRequest its first promotion asked for, as the
+                person who promoted, and how far the promotion got wiring it to the
+                production Instance. Later promotions reuse it. The project does not
+                own it: deleting the project leaves the add-on, which other workspaces
+                may have bound.
+              properties:
+                addon:
+                  description: Addon is the add-on's name, which the hub chose.
+                  maxLength: 253
+                  type: string
+                author:
+                  description: |-
+                    Author is the username of the person whose promotion asked for it: an
+                    author of the add-on, for whom its pages always load.
+                  maxLength: 256
+                  type: string
+                conditions:
+                  description: Conditions are Requested, KubeconfigReady and InstanceConfigured.
+                  items:
+                    description: Condition contains details for one aspect of the
+                      current state of this API Resource.
+                    properties:
+                      lastTransitionTime:
+                        description: |-
+                          lastTransitionTime is the last time the condition transitioned from one status to another.
+                          This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                        format: date-time
+                        type: string
+                      message:
+                        description: |-
+                          message is a human readable message indicating details about the transition.
+                          This may be an empty string.
+                        maxLength: 32768
+                        type: string
+                      observedGeneration:
+                        description: |-
+                          observedGeneration represents the .metadata.generation that the condition was set based upon.
+                          For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                          with respect to the current state of the instance.
+                        format: int64
+                        minimum: 0
+                        type: integer
+                      reason:
+                        description: |-
+                          reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                          Producers of specific condition types may define expected values and meanings for this field,
+                          and whether the values are considered a guaranteed API.
+                          The value should be a CamelCase string.
+                          This field may not be empty.
+                        maxLength: 1024
+                        minLength: 1
+                        pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                        type: string
+                      status:
+                        description: status of the condition, one of True, False,
+                          Unknown.
+                        enum:
+                        - "True"
+                        - "False"
+                        - Unknown
+                        type: string
+                      type:
+                        description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                        maxLength: 316
+                        pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                        type: string
+                    required:
+                    - lastTransitionTime
+                    - message
+                    - reason
+                    - status
+                    - type
+                    type: object
+                  type: array
+                  x-kubernetes-list-map-keys:
+                  - type
+                  x-kubernetes-list-type: map
+                displayName:
+                  description: DisplayName is the add-on's name in the organization's
+                    catalog.
+                  maxLength: 128
+                  type: string
+                kubeconfigSecret:
+                  description: |-
+                    KubeconfigSecret is the Secret, in this workspace, holding the add-on
+                    server's kubeconfig, once the hub has written it.
+                  maxLength: 253
+                  type: string
+                message:
+                  description: Message is the AddonRequest's.
+                  maxLength: 1024
+                  type: string
+                phase:
+                  description: 'Phase is the AddonRequest''s: Provisioning, Ready
+                    or Failed.'
+                  maxLength: 32
+                  type: string
+                request:
+                  description: Request is the AddonRequest in this workspace.
+                  maxLength: 63
+                  type: string
+                requestUID:
+                  description: |-
+                    RequestUID is the incarnation of the AddonRequest the promotion made or
+                    adopted.
+                  maxLength: 128
+                  type: string
+              required:
+              - request
+              type: object
+            seed:
+              description: |-
+                Seed is what the reconciler laid into the working copy the project was
+                created with: a Template's scaffold, or an imported Repository's tree.
+              properties:
+                commitSHA:
+                  description: CommitSHA is the commit the import loaded.
+                  maxLength: 64
+                  type: string
+                importing:
+                  description: |-
+                    Importing is an import under way, recorded before the tree is written:
+                    a pass that finds the working copy written and this set knows the
+                    import landed, though its own record of it did not.
+                  properties:
+                    commitSHA:
+                      maxLength: 64
+                      type: string
+                    repositoryUID:
+                      maxLength: 128
+                      type: string
+                  required:
+                  - repositoryUID
+                  type: object
+                repositoryUID:
+                  description: |-
+                    RepositoryUID is the incarnation of the adopted Repository whose tree
+                    was imported.
+                  maxLength: 128
+                  type: string
+                template:
+                  description: |-
+                    Template is the Template whose scaffold (or, for an import, build
+                    workflow) was seeded, or found not to be needed.
+                  maxLength: 253
+                  type: string
+              type: object
+            serviceAccount:
+              description: |-
+                ServiceAccount is the project's workload identity: a ServiceAccount in
+                this workspace, owned by the Project. The add-on grants it `use` on the
+                Models the project runs on (PermissionsReady); anything else is RBAC
+                the workspace's people grant it.
+              properties:
+                name:
+                  type: string
+                namespace:
+                  type: string
+              required:
+              - name
+              - namespace
+              type: object
+            thumbnail:
+              description: |-
+                Thumbnail is set while the picture of the preview's revision cannot be
+                taken: the thumbnail reconciler retries a few times, backing off, and
+                then waits for the next revision.
+              properties:
+                attempts:
+                  description: Attempts is how many captures of it failed.
+                  format: int32
+                  minimum: 0
+                  type: integer
+                failedRevision:
+                  description: FailedRevision is the preview revision whose picture
+                    failed.
+                  format: int64
+                  minimum: 0
+                  type: integer
+                lastAttemptAt:
+                  description: LastAttemptAt is when it was last tried.
+                  format: date-time
+                  type: string
+                lastError:
+                  description: LastError says why the last one failed.
+                  maxLength: 1024
+                  type: string
+              type: object
+            updatedAt:
+              description: |-
+                UpdatedAt is when the reconciler last saw the spec change, whoever
+                changed it. The project list is ordered by it.
+              format: date-time
+              type: string
+            workspace:
+              description: |-
+                Workspace is the ledger of the project's working copy: its monotonic
+                source revision, the paths that differ from the last commit, the
+                RepositoryCommit in flight and the receipt that settles it. It is the
+                add-on's own state about a project it owns, so it is here rather than
+                on the code add-on's objects.
+              properties:
+                lastPreviewCheckpoint:
+                  description: |-
+                    LastPreviewCheckpoint is the source revision last synchronized to every
+                    development component.
+                  properties:
+                    runID:
+                      maxLength: 253
+                      type: string
+                    sourceRevision:
+                      format: int64
+                      minimum: 1
+                      type: integer
+                    threadID:
+                      maxLength: 253
+                      type: string
+                  required:
+                  - sourceRevision
+                  type: object
+                lastSourceChange:
+                  description: LastSourceChange is the session and turn that wrote
+                    this revision.
+                  properties:
+                    runID:
+                      maxLength: 253
+                      type: string
+                    sourceRevision:
+                      format: int64
+                      minimum: 1
+                      type: integer
+                    threadID:
+                      maxLength: 253
+                      type: string
+                  required:
+                  - sourceRevision
+                  type: object
+                pendingCommit:
+                  description: |-
+                    PendingCommit is a RepositoryCommit the code add-on accepted and has
+                    not finished. It is followed by name, never sent again.
+                  properties:
+                    attributions:
+                      description: |-
+                        Attributions group the committed paths by the turn that produced
+                        them. A path in none of them has no single author.
+                      items:
+                        description: |-
+                          ProjectCommitAttribution is the paths of a pending commit one turn
+                          produced.
+                        properties:
+                          paths:
+                            items:
+                              maxLength: 1024
+                              type: string
+                            maxItems: 1024
+                            type: array
+                          runID:
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                          threadID:
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - paths
+                        - runID
+                        - threadID
+                        type: object
+                      maxItems: 1024
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    blockedAt:
+                      description: BlockedAt is when the intent became blocked.
+                      format: date-time
+                      type: string
+                    blockedMessage:
+                      description: BlockedMessage says why, for a person.
+                      maxLength: 512
+                      type: string
+                    blockedReason:
+                      description: |-
+                        BlockedReason is set while replaying the intent is refused for good,
+                        or while its failed RepositoryCommit waits out a retry cooldown.
+                      maxLength: 64
+                      type: string
+                    branch:
+                      description: Branch is the commit's target branch.
+                      maxLength: 255
+                      type: string
+                    bundleDigest:
+                      description: BundleDigest pins the staged payload's contents.
+                      maxLength: 96
+                      type: string
+                    bundleRef:
+                      description: BundleRef names the staged commit payload in the
+                        code add-on.
+                      maxLength: 253
+                      type: string
+                    explicitDeletionsVerified:
+                      description: ExplicitDeletionsVerified marks a bundle built
+                        from SourceDeletions.
+                      type: boolean
+                    message:
+                      description: Message is the commit message, kept across retries.
+                      maxLength: 512
+                      type: string
+                    name:
+                      description: Name is the RepositoryCommit, once the commit verb
+                        returned one.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    paths:
+                      description: Paths are the paths the commit carried, deletions
+                        included.
+                      items:
+                        maxLength: 1024
+                        type: string
+                      maxItems: 1024
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    repositoryRef:
+                      description: RepositoryRef is the Repository the commit targets.
+                      maxLength: 253
+                      type: string
+                    repositoryUID:
+                      description: RepositoryUID pins the Repository's incarnation.
+                      maxLength: 253
+                      type: string
+                    requestID:
+                      description: RequestID identifies the commit intent, so it is
+                        replayed safely.
+                      maxLength: 128
+                      type: string
+                    requestedAt:
+                      description: RequestedAt is when the commit was asked for.
+                      format: date-time
+                      type: string
+                    retryToken:
+                      description: |-
+                        RetryToken is the last retry token consumed for this intent, so a
+                        stale retry annotation does not wake it again and again.
+                      maxLength: 160
+                      type: string
+                    sourceRevision:
+                      description: SourceRevision is the revision the commit's bytes
+                        were captured at.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    workspaceDigest:
+                      description: |-
+                        WorkspaceDigest binds Paths to the bytes they had when the commit was
+                        sent: settlement clears only a path that still digests the same, so an
+                        edit made after the commit left stays dirty.
+                      maxLength: 128
+                      type: string
+                  type: object
+                settlement:
+                  description: |-
+                    Settlement is the cleanup a landed commit still owes the ledger,
+                    recorded before the dirty set is cleared so a process that dies half
+                    way finishes without committing again.
+                  properties:
+                    paths:
+                      description: Paths are the committed paths to clear from the
+                        dirty set.
+                      items:
+                        maxLength: 1024
+                        type: string
+                      maxItems: 1024
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    recordedAt:
+                      description: RecordedAt is when the commit was seen to have
+                        landed.
+                      format: date-time
+                      type: string
+                    workspaceDigest:
+                      description: |-
+                        WorkspaceDigest is the digest Paths must still have for the settlement
+                        to apply.
+                      maxLength: 128
+                      minLength: 1
+                      type: string
+                  required:
+                  - workspaceDigest
+                  type: object
+                sourceDeletions:
+                  description: |-
+                    SourceDeletions are removals from the working copy at their source
+                    revision. Each stays until both the development sync and git have
+                    accounted for it, or the path is written again.
+                  items:
+                    description: ProjectSourceDeletion is an intentional removal from
+                      the working copy.
+                    properties:
+                      path:
+                        maxLength: 1024
+                        minLength: 1
+                        type: string
+                      sourceRevision:
+                        format: int64
+                        minimum: 1
+                        type: integer
+                    required:
+                    - path
+                    - sourceRevision
+                    type: object
+                  maxItems: 1024
+                  type: array
+                  x-kubernetes-list-map-keys:
+                  - path
+                  x-kubernetes-list-type: map
+                sourceMutationID:
+                  description: |-
+                    SourceMutationID is the source write that owns SourceRevision, so a
+                    writer can resolve a lost status write without taking another writer's
+                    revision for its own.
+                  maxLength: 64
+                  type: string
+                sourcePathAttributions:
+                  description: |-
+                    SourcePathAttributions keep, for each uncommitted path, the last turn
+                    that alone changed it. An entry with no session or turn is a path whose
+                    author is unknown or mixed, and is never guessed.
+                  items:
+                    description: |-
+                      ProjectSourcePathAttribution is the turn that last changed one path. An
+                      empty ThreadID and RunID mean the path has no single assistant author.
+                    properties:
+                      path:
+                        description: Path is a normalized project-relative path.
+                        maxLength: 1024
+                        minLength: 1
+                        type: string
+                      runID:
+                        maxLength: 253
+                        type: string
+                      sourceRevision:
+                        description: SourceRevision is the revision the path's bytes
+                          last changed at.
+                        format: int64
+                        minimum: 0
+                        type: integer
+                      threadID:
+                        maxLength: 253
+                        type: string
+                    required:
+                    - path
+                    type: object
+                  maxItems: 1024
+                  type: array
+                  x-kubernetes-list-map-keys:
+                  - path
+                  x-kubernetes-list-type: map
+                sourceRevision:
+                  description: |-
+                    SourceRevision is the monotonic revision of the working copy, which the
+                    development sandbox fences on; it never goes backwards. A working copy
+                    never written has none, read as revision 1.
+                  format: int64
+                  minimum: 0
+                  type: integer
+                uncommittedPaths:
+                  description: |-
+                    UncommittedPaths are the working-copy paths that differ from the last
+                    commit, sorted. A deletion also has a SourceDeletions entry. A project
+                    is at most 500 files, so a whole-tree replacement is at most 1000
+                    paths.
+                  items:
+                    maxLength: 1024
+                    type: string
+                  maxItems: 1024
+                  type: array
+                  x-kubernetes-list-type: atomic
+              type: object
+          type: object
+      type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

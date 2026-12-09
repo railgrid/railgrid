@@ -64,6 +64,11 @@ export interface ProjectCR extends KubeObject {
 
 export interface ProjectView extends ProjectSummary {
   sourceRevision?: number
+  setup?: {
+    state?: string
+    line?: string
+    condition?: string
+  }
   repository?: {
     ref?: string
     branch?: string

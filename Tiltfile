@@ -31,6 +31,33 @@ cfg = config.parse()
 external_kcp = cfg.get('external-kcp', False)
 no_kro = cfg.get('no-kro', False)
 
+dev_url = os.getenv('DEV_URL', 'https://console.127.0.0.1.sslip.io:6443')
+kcp_secure_port = os.getenv('KCP_SECURE_PORT', '6443')
+kcp_data_dir = os.getenv('KCP_DATA_DIR', '.kcp')
+portal_dev_url = os.getenv('PORTAL_DEV_URL', 'http://localhost:3000')
+portal_mode = os.getenv('PORTAL_MODE', 'dev')
+dev_apps_domain = os.getenv('DEV_APPS_DOMAIN', 'apps.127.0.0.1.sslip.io')
+infra_app_public_port = os.getenv('INFRASTRUCTURE_APP_PUBLIC_PORT', '10443')
+infra_hub_public_url = os.getenv('INFRASTRUCTURE_ACCESS_HUB_PUBLIC_URL', dev_url)
+infra_hub_url = os.getenv('INFRASTRUCTURE_ACCESS_HUB_URL', 'https://host.docker.internal:' + kcp_secure_port)
+infra_dev_agent_image = os.getenv('INFRASTRUCTURE_DEV_AGENT_IMAGE', 'local')
+infra_addon_dev_image = os.getenv('INFRASTRUCTURE_ADDON_DEV_IMAGE', 'local')
+
+infra_args = []
+if not no_kro:
+    infra_args = [
+        'INFRASTRUCTURE_KRO_KUBECONFIG=%s/kro-kind.kubeconfig' % kcp_data_dir,
+        'INFRASTRUCTURE_APP_BASE_DOMAIN=%s' % dev_apps_domain,
+        'INFRASTRUCTURE_GATEWAY_NAME=railgrid-apps',
+        'INFRASTRUCTURE_GATEWAY_NAMESPACE=envoy-gateway-system',
+        'INFRASTRUCTURE_ACCESS_HUB_PUBLIC_URL=%s' % infra_hub_public_url,
+        'INFRASTRUCTURE_ACCESS_HUB_URL=%s' % infra_hub_url,
+        'INFRASTRUCTURE_ACCESS_HUB_INSECURE=true',
+        'INFRASTRUCTURE_DEV_AGENT_IMAGE=%s' % infra_dev_agent_image,
+        'INFRASTRUCTURE_APP_PUBLIC_PORT=%s' % (infra_app_public_port if infra_app_public_port and infra_app_public_port != 'none' else ''),
+        'INFRASTRUCTURE_ADDON_DEV_IMAGE=%s' % (infra_addon_dev_image if infra_addon_dev_image and infra_addon_dev_image != 'off' else ''),
+    ]
+
 # Every resource sets allow_parallel: Tilt otherwise runs local resources one
 # at a time, and the hub would queue behind an add-on's build.
 def ready(url):
@@ -57,13 +84,24 @@ local_resource(
     labels = ['railgrid'],
 )
 
-local_resource(
-    'portal',
-    serve_cmd = 'make dev-portal',
-    readiness_probe = ready('http://localhost:3000/services/portal/'),
-    allow_parallel = True,
-    labels = ['railgrid'],
-)
+if portal_mode == 'preview':
+    local_resource(
+        'portal',
+        serve_cmd = 'make preview-portal',
+        deps = ['portal/src', 'portal/index.html', 'portal/package.json', 'portal/vite.config.ts'],
+        ignore = ['portal/dist', 'portal/node_modules'],
+        readiness_probe = ready(portal_dev_url + '/services/portal/'),
+        allow_parallel = True,
+        labels = ['railgrid'],
+    )
+else:
+    local_resource(
+        'portal',
+        serve_cmd = 'make dev-portal',
+        readiness_probe = ready(portal_dev_url + '/services/portal/'),
+        allow_parallel = True,
+        labels = ['railgrid'],
+    )
 
 hub_deps = ['dex']
 
@@ -148,8 +186,8 @@ local_resource(
     # restart kcp under everyone.
     ignore = ['pkg/addons', 'pkg/cli', 'cmd/railgrid'],
     resource_deps = hub_deps,
-    readiness_probe = ready('https://localhost:9443/readyz'),
-    links = ['https://console.127.0.0.1.sslip.io:6443/services/portal/'],
+    readiness_probe = ready('https://localhost:%s/readyz' % kcp_secure_port),
+    links = [dev_url + '/services/portal/'],
     allow_parallel = True,
     labels = ['railgrid'],
 )
@@ -191,27 +229,7 @@ ADDONS = {
         # Instances run on the kro kind cluster below (--no-kro: none, and
         # every verb answers 503), and their apps are served by its Gateway
         # (dev-kro-up, the Makefile's DEV_APPS_*).
-        'args': '' if no_kro else ' '.join([
-            'INFRASTRUCTURE_KRO_KUBECONFIG=.kcp/kro-kind.kubeconfig',
-            'INFRASTRUCTURE_APP_BASE_DOMAIN=apps.127.0.0.1.sslip.io',
-            'INFRASTRUCTURE_GATEWAY_NAME=railgrid-apps',
-            'INFRASTRUCTURE_GATEWAY_NAMESPACE=envoy-gateway-system',
-            'INFRASTRUCTURE_APP_PUBLIC_PORT=10443',
-            # A private app's gate signs a browser in at the console; from
-            # the kind cluster it reaches kcp, where the hub is mounted, on
-            # the host, whose certificate is the dev one.
-            'INFRASTRUCTURE_ACCESS_HUB_PUBLIC_URL=https://console.127.0.0.1.sslip.io:6443',
-            'INFRASTRUCTURE_ACCESS_HUB_URL=https://host.docker.internal:6443',
-            'INFRASTRUCTURE_ACCESS_HUB_INSECURE=true',
-            # Development sandboxes run the dev agent built from this
-            # checkout: each start rebuilds it and loads it into the kind
-            # cluster under a tag of its own sources (dev-agent-kind-load).
-            'INFRASTRUCTURE_DEV_AGENT_IMAGE=local',
-            # The addon Template's sandboxes (Go and Node) run the image
-            # built from deploy/Dockerfile.addon-dev, loaded the same way
-            # under a tag of its Dockerfile (addon-dev-kind-load).
-            'INFRASTRUCTURE_ADDON_DEV_IMAGE=local',
-        ]),
+        'args': ' '.join(infra_args),
         'resource_deps': [] if no_kro else ['kro'],
     },
     'ai': {
@@ -219,24 +237,14 @@ ADDONS = {
         'ignore': ['pkg/addons/ai/portal/dist', 'pkg/addons/ai/portal/node_modules'],
         'readyz': 'https://localhost:8085/readyz',
     },
-    # App Studio. It requires ai, infrastructure and code: its init binds
-    # them in its own workspace, so theirs runs first, and its server calls
-    # their verbs.
-    'apps': {
-        'deps': ['pkg/addons/apps', 'pkg/addons/sdk', 'pkg/addons/ai/assistant', 'pkg/addons/ai/resolve', 'portal/src/portalkit', 'portal/src/agentkit', 'portal/src/addons'],
-        'ignore': ['pkg/addons/apps/portal/dist', 'pkg/addons/apps/portal/node_modules'],
-        'readyz': 'https://localhost:8087/readyz',
-        'requires': ['ai', 'infrastructure', 'code'],
-        'resource_deps': ['postgres'],
-    },
-    # Agents. It requires ai and edges, and keeps its turns and records in
-    # the dev Postgres. Its public listener (webhooks, chat services) is on
-    # localhost:8093.
+    # Unified Agents (consolidated Studio + Projects + Agents engine). It
+    # optionally claims ai, edges, infrastructure, and code, and keeps its
+    # turns, workspaces, and records in dev Postgres and disk.
     'agents': {
-        'deps': ['pkg/addons/agents', 'pkg/addons/sdk', 'pkg/addons/ai/assistant', 'portal/src/portalkit', 'portal/src/agentkit', 'portal/src/addons'],
-        'ignore': ['pkg/addons/agents/portal/dist', 'pkg/addons/agents/portal/node_modules'],
+        'deps': ['pkg/addons/agents', 'pkg/addons/apps', 'pkg/addons/sdk', 'pkg/addons/ai/assistant', 'portal/src/portalkit', 'portal/src/agentkit', 'portal/src/addons'],
+        'ignore': ['pkg/addons/agents/portal/dist', 'pkg/addons/agents/portal/node_modules', 'pkg/addons/apps/portal/dist', 'pkg/addons/apps/portal/node_modules'],
         'readyz': 'https://localhost:8089/readyz',
-        'requires': ['ai', 'edges'],
+        'requires': ['ai', 'edges', 'infrastructure', 'code'],
         'resource_deps': ['postgres'],
     },
 }

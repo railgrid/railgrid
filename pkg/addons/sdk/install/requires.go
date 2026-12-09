@@ -38,6 +38,10 @@ import (
 // RequirementTimeout bounds the wait for the hub to bind a required add-on.
 var RequirementTimeout = 2 * time.Minute
 
+// OptionalRequirementTimeout bounds the wait for the hub to bind an optional
+// requirement before init treats it as absent on the platform.
+var OptionalRequirementTimeout = 15 * time.Second
+
 // BindRequirements says, in the workspace's Addon, which add-ons this one
 // requires, waits for the hub to bind the export of each of them in the
 // add-on's own workspace, and writes the identity of each into the
@@ -53,6 +57,10 @@ var RequirementTimeout = 2 * time.Minute
 // labelled extensionsv1alpha1.RequiredAddonLabel with its name, accepts none
 // of its claims, and goes once the add-on is no longer required. init needs
 // no credential beyond its own workspace for any of it.
+//
+// An optional requirement that is absent on the platform (or not published yet
+// within OptionalRequirementTimeout) is skipped cleanly, and unresolved claims
+// targeting groups not served by any bound add-on are pruned from export.
 //
 // A claim on a group neither a required add-on nor the hub serves is refused
 // with what to add: kcp would refuse the export for its missing identity, and
@@ -73,9 +81,18 @@ func BindRequirements(ctx context.Context, cl dynamic.Interface, export *unstruc
 		return err
 	}
 	required := map[string]string{}
+	hasMissingOptional := false
 	for _, requirement := range requires {
-		bound, err := requirementIdentities(ctx, cl, requirement.Name)
+		timeout := RequirementTimeout
+		if requirement.Optional {
+			timeout = OptionalRequirementTimeout
+		}
+		bound, err := requirementIdentitiesTimeout(ctx, cl, requirement.Name, timeout)
 		if err != nil {
+			if requirement.Optional {
+				hasMissingOptional = true
+				continue
+			}
 			return fmt.Errorf("required add-on %s: %w", requirement.Name, err)
 		}
 		for resource, identity := range bound {
@@ -90,6 +107,7 @@ func BindRequirements(ctx context.Context, cl dynamic.Interface, export *unstruc
 	if err != nil {
 		return fmt.Errorf("reading the permission claims of APIExport %s: %w", export.GetName(), err)
 	}
+	kept := make([]any, 0, len(claims))
 	for _, raw := range claims {
 		claim, ok := raw.(map[string]any)
 		if !ok {
@@ -102,17 +120,22 @@ func BindRequirements(ctx context.Context, cl dynamic.Interface, export *unstruc
 		plural, _, _ := strings.Cut(resource, "/")
 		if identity, ok := identities[schema.GroupResource{Group: group, Resource: plural}]; ok {
 			claim["identityHash"] = identity
+			kept = append(kept, claim)
 			continue
 		}
 		if hash, _ := claim["identityHash"].(string); hash != "" || builtinGroup(group) {
+			kept = append(kept, claim)
 			continue
 		}
 		if name, ok := required[group]; ok {
 			return fmt.Errorf("APIExport %s claims %s of %s, which the required add-on %s does not serve", export.GetName(), resource, group, name)
 		}
+		if hasMissingOptional {
+			continue
+		}
 		return fmt.Errorf("APIExport %s claims %s of %s, which no add-on it requires serves: require the add-on that serves %s (addon.Use, or spec.requires)", export.GetName(), resource, group, group)
 	}
-	return unstructured.SetNestedSlice(export.Object, claims, "spec", "permissionClaims")
+	return unstructured.SetNestedSlice(export.Object, kept, "spec", "permissionClaims")
 }
 
 // builtinGroup reports whether group is one of Kubernetes' or kcp's own,
@@ -200,9 +223,13 @@ func boundIdentities(binding *unstructured.Unstructured) map[schema.GroupResourc
 // name in the workspace cl addresses, and returns the identity of each
 // resource it brings.
 func requirementIdentities(ctx context.Context, cl dynamic.Interface, name string) (map[schema.GroupResource]string, error) {
+	return requirementIdentitiesTimeout(ctx, cl, name, RequirementTimeout)
+}
+
+func requirementIdentitiesTimeout(ctx context.Context, cl dynamic.Interface, name string, timeout time.Duration) (map[schema.GroupResource]string, error) {
 	var identities map[schema.GroupResource]string
 	var last string
-	err := wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, RequirementTimeout, true, func(ctx context.Context) (bool, error) {
+	err := wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, timeout, true, func(ctx context.Context) (bool, error) {
 		binding, err := cl.Resource(apiBindingGVR).Get(ctx, name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			last = "the hub has not bound it here yet"

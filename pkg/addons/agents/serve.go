@@ -34,6 +34,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/agents/inbound"
 	"github.com/railgrid/railgrid/pkg/addons/agents/internal/inboundtoken"
 	"github.com/railgrid/railgrid/pkg/addons/agents/mcpapps"
+	agentprojects "github.com/railgrid/railgrid/pkg/addons/agents/projects"
 	"github.com/railgrid/railgrid/pkg/addons/agents/repository"
 	agentsscheme "github.com/railgrid/railgrid/pkg/addons/agents/scheme"
 	"github.com/railgrid/railgrid/pkg/addons/agents/store"
@@ -135,6 +136,16 @@ func runServe(ctx context.Context) error {
 	defer eng.Close()
 	go eng.RunRecovery(ctx, recoveryInterval)
 
+	// Folded Project module (files, templates, sandbox, publishing, releases,
+	// project MCP tools): shares this add-on's manager, turn engine, and
+	// process without running any second assistant engine.
+	projMod, err := agentprojects.Open(ctx, log, config, clusters)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = projMod.Close() }()
+	projCtrlOpts := projMod.ControllerOptions(true, true)
+
 	// What people write on a Channel, from the public listener or the
 	// Discord gateway: commands answered at once, anything else a Run.
 	receiver := &chat.Receiver{Store: own, Turns: turns, Engine: eng, Key: key}
@@ -145,6 +156,7 @@ func runServe(ctx context.Context) error {
 	controllers.Start(ctx, config, controllers.Options{
 		Store: own, Turns: turns, Engine: eng, PublicURL: publicURL, Key: key, Ready: ready,
 		Gateway: &discord.Gateway{Chat: receiver}, Repositories: repos, Purger: eng, Grants: signIn,
+		Projects: &projCtrlOpts,
 	})
 
 	public := &http.Server{
@@ -176,12 +188,13 @@ func runServe(ctx context.Context) error {
 	// hub's: what kcp forwards is authenticated and authorized there, in the
 	// workspace it is for, before a verb, the MCP endpoint or the
 	// micro-frontend's files are served.
+	reviewer := virtualworkspace.NewReviewer(virtualworkspace.ReviewsFromClusters(clusters))
 	server, err := virtualworkspace.New(virtualworkspace.Options{
 		Name: addonName,
 		Addr: ":" + envOr("PORT", "8089"),
 		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
 			agentsvw.New(agentsvw.Options{
-				Reviewer:      virtualworkspace.NewReviewer(virtualworkspace.ReviewsFromClusters(clusters)),
+				Reviewer:      reviewer,
 				Clusters:      clusters,
 				Store:         own,
 				Turns:         turns,
@@ -197,6 +210,7 @@ func runServe(ctx context.Context) error {
 				UI:            portalFiles(),
 				Ready:         ready.Check,
 			}).VirtualWorkspace(),
+			projMod.VirtualWorkspace(reviewer, ready.Check),
 		},
 		CertFile: os.Getenv("RAILGRID_AGENTS_TLS_CERT_FILE"),
 		KeyFile:  os.Getenv("RAILGRID_AGENTS_TLS_KEY_FILE"),

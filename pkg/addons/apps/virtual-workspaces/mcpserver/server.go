@@ -48,11 +48,12 @@ import (
 const serverInstructions = `Use these tools to build and manage Railgrid App Studio projects (apps.ai.railgrid.ai) in the user's workspace.
 Workflow guidelines:
 - Never ask the user for a workspace or cluster ID; tenant identity comes from your bearer token.
+- If you do not already have system:build-app loaded via agent skills, call read_guide("build-app/SKILL.md") (and list_guides) before creating or modifying an app project.
 - If the user's request is vague (for example, "I want to create an app" without saying what it does), ask what the app should do first. Only call create_project once you understand what to build and can choose a clean, descriptive kebab-case project slug (such as "todo-app" or "expense-hub") and display name.
-- Call list_templates first (or let create_project select an available preview template) before creating a project.
-- After creating or opening a project, inspect its files with list_files and read_file, and implement the application directly inside the project using edit_file, write_file, and delete_file rather than pasting standalone HTML/code blocks into chat.
-- Use development_status, development_logs, and sync_development to inspect and verify the live development sandbox.
-- Consult list_guides and read_guide (such as railgrid-auth or project-summary) whenever integrating Railgrid platform capabilities.`
+- Call list_templates first and pass templateName explicitly on create_project: pick "simple-webapp" for client-side SPAs, landing pages, or single-container web apps; pick "application" for full-stack web apps with a backend API and managed PostgreSQL; use "addon*" templates ONLY when explicitly asked to build a Railgrid platform add-on (and consult build-addon/SKILL.md).
+- After creating or opening a project, inspect its files with list_files and read_file (starting with AGENTS.md and package.json), and implement the application directly inside the project using edit_file, write_file, and delete_file rather than pasting standalone HTML/code blocks into chat.
+- Use sync_development, development_status, and development_logs (and restart_development if needed) to sync and verify the live development sandbox.
+- Consult list_guides and read_guide (such as build-app/SKILL.md, railgrid-auth/SKILL.md, build-addon/SKILL.md, or project-summary/SKILL.md) whenever building apps or integrating Railgrid platform capabilities.`
 
 // NewHandler returns the stateless streamable-HTTP MCP handler for the apps
 // add-on's mcp resource. Each request builds a server bound to the caller's
@@ -138,7 +139,7 @@ type createProjectInput struct {
 	Name           string `json:"name" jsonschema:"clean kebab-case project slug (e.g. todo-app, expense-hub)"`
 	DisplayName    string `json:"displayName" jsonschema:"human-readable title for the project"`
 	Description    string `json:"description,omitempty" jsonschema:"short description of what the app does"`
-	TemplateName   string `json:"templateName,omitempty" jsonschema:"optional template name from list_templates; defaults to an available preview template"`
+	TemplateName   string `json:"templateName,omitempty" jsonschema:"template name from list_templates: pass 'simple-webapp' (SPA / single-container web app) or 'application' (full-stack web + api + Postgres) for web apps, or 'addon*' only for Railgrid add-ons; if omitted, defaults to a web app preview template"`
 	Prompt         string `json:"prompt,omitempty" jsonschema:"initial application goal or specification"`
 	RepositoryMode string `json:"repositoryMode,omitempty" jsonschema:"auto (default), create, or none"`
 }
@@ -452,7 +453,7 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "create_project",
 		Title:       "Create App Studio project",
-		Description: "Create a new App Studio project from an available development template and initialize its working copy.",
+		Description: "Create a new App Studio project from list_templates (use templateName='simple-webapp' or 'application' for web apps, or 'addon*' only for Railgrid add-ons) and initialize its working copy.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in createProjectInput) (*mcp.CallToolResult, map[string]any, error) {
 		name := strings.TrimSpace(in.Name)
 		displayName := strings.TrimSpace(in.DisplayName)
@@ -779,6 +780,23 @@ func pickDefaultTemplate(ctx context.Context, cfg *rest.Config, client *http.Cli
 	}
 	if len(out.Templates) == 0 {
 		return "", errors.New("no App Studio templates are available in this workspace")
+	}
+	for _, preferred := range []string{"simple-webapp", "application"} {
+		for _, t := range out.Templates {
+			if t.Name == preferred {
+				return t.Name, nil
+			}
+		}
+	}
+	for _, t := range out.Templates {
+		if !strings.HasPrefix(t.Name, "addon") && t.BrowserPreview && t.HasScaffold {
+			return t.Name, nil
+		}
+	}
+	for _, t := range out.Templates {
+		if !strings.HasPrefix(t.Name, "addon") && t.BrowserPreview {
+			return t.Name, nil
+		}
 	}
 	for _, t := range out.Templates {
 		if t.BrowserPreview && t.HasScaffold {

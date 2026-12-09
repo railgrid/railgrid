@@ -57,6 +57,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 
@@ -239,52 +240,54 @@ func EnsureSelfBinding(ctx context.Context, cl dynamic.Interface, export *unstru
 		},
 	}}
 	withOwner(desired, owner)
-	existing, err := cl.Resource(apiBindingGVR).Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		if _, err := cl.Resource(apiBindingGVR).Create(ctx, desired, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("binding APIExport %s in its own workspace: %w", name, err)
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		existing, err := cl.Resource(apiBindingGVR).Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			if _, err := cl.Resource(apiBindingGVR).Create(ctx, desired, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+				return fmt.Errorf("binding APIExport %s in its own workspace: %w", name, err)
+			}
+			return nil
 		}
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("reading APIBinding %s: %w", name, err)
-	}
-
-	current, _, err := unstructured.NestedSlice(existing.Object, "spec", "permissionClaims")
-	if err != nil {
-		return fmt.Errorf("reading the permission claims of APIBinding %s: %w", name, err)
-	}
-	same, reselected := compareClaims(current, claims)
-	if same && owns(owner, existing) == (owner != nil) {
-		return nil
-	}
-	write := func(claims []any) error {
-		if err := unstructured.SetNestedSlice(existing.Object, claims, "spec", "permissionClaims"); err != nil {
-			return err
-		}
-		withOwner(existing, owner)
-		updated, err := cl.Resource(apiBindingGVR).Update(ctx, existing, metav1.UpdateOptions{})
 		if err != nil {
-			return err
+			return fmt.Errorf("reading APIBinding %s: %w", name, err)
 		}
-		existing = updated
-		return nil
-	}
-	if len(reselected) > 0 {
-		kept := make([]any, 0, len(current))
-		for _, claim := range current {
-			if !reselected[claimKeyOf(claim)] {
-				kept = append(kept, claim)
+
+		current, _, err := unstructured.NestedSlice(existing.Object, "spec", "permissionClaims")
+		if err != nil {
+			return fmt.Errorf("reading the permission claims of APIBinding %s: %w", name, err)
+		}
+		same, reselected := compareClaims(current, claims)
+		if same && owns(owner, existing) == (owner != nil) {
+			return nil
+		}
+		write := func(claims []any) error {
+			if err := unstructured.SetNestedSlice(existing.Object, claims, "spec", "permissionClaims"); err != nil {
+				return err
+			}
+			withOwner(existing, owner)
+			updated, err := cl.Resource(apiBindingGVR).Update(ctx, existing, metav1.UpdateOptions{})
+			if err != nil {
+				return err
+			}
+			existing = updated
+			return nil
+		}
+		if len(reselected) > 0 {
+			kept := make([]any, 0, len(current))
+			for _, claim := range current {
+				if !reselected[claimKeyOf(claim)] {
+					kept = append(kept, claim)
+				}
+			}
+			if err := write(kept); err != nil {
+				return fmt.Errorf("dropping the claims of APIBinding %s whose selector changed: %w", name, err)
 			}
 		}
-		if err := write(kept); err != nil {
-			return fmt.Errorf("dropping the claims of APIBinding %s whose selector changed: %w", name, err)
+		if err := write(claims); err != nil {
+			return fmt.Errorf("updating APIBinding %s: %w", name, err)
 		}
-	}
-	if err := write(claims); err != nil {
-		return fmt.Errorf("updating APIBinding %s: %w", name, err)
-	}
-	return nil
+		return nil
+	})
 }
 
 // claimKey is what kcp keys a binding's claims by.
@@ -384,10 +387,26 @@ func ApplySchemas(ctx context.Context, cl dynamic.Interface, files fs.FS, owner 
 	if err != nil {
 		return err
 	}
+	existingByName := map[string]*unstructured.Unstructured{}
+	if existingList, err := cl.Resource(apiResourceSchemaGVR).List(ctx, metav1.ListOptions{}); err == nil {
+		for i := range existingList.Items {
+			item := &existingList.Items[i]
+			existingByName[item.GetName()] = item
+		}
+	}
 	for _, name := range names {
 		u, err := readSchema(files, name)
 		if err != nil {
 			return err
+		}
+		if existing, ok := existingByName[u.GetName()]; ok {
+			if owner == nil || owns(owner, existing) {
+				continue
+			}
+			if err := mark(ctx, cl, apiResourceSchemaGVR, existing, owner, nil); err != nil {
+				return fmt.Errorf("marking schema %s: %w", u.GetName(), err)
+			}
+			continue
 		}
 		withOwner(u, owner)
 		_, err = cl.Resource(apiResourceSchemaGVR).Create(ctx, u, metav1.CreateOptions{})
@@ -590,6 +609,12 @@ func ApplyAPIExport(ctx context.Context, cl dynamic.Interface, export *unstructu
 	if err != nil {
 		return fmt.Errorf("reading spec.resources on APIExport %s: %w", exportName, err)
 	}
+	existingSchemas := map[string]bool{}
+	if existingList, listErr := cl.Resource(apiResourceSchemaGVR).List(ctx, metav1.ListOptions{}); listErr == nil {
+		for i := range existingList.Items {
+			existingSchemas[existingList.Items[i].GetName()] = true
+		}
+	}
 	for _, resource := range resources {
 		entry, ok := resource.(map[string]any)
 		if !ok {
@@ -601,8 +626,8 @@ func ApplyAPIExport(ctx context.Context, cl dynamic.Interface, export *unstructu
 		// any other; an export whose verb schema is missing is a half-run
 		// codegen.
 		name, _ := entry["schema"].(string)
-		if name == "" {
-			continue // a virtual-storage entry references no APIResourceSchema
+		if name == "" || existingSchemas[name] {
+			continue // a virtual-storage entry references no APIResourceSchema, or already observed
 		}
 		if err := waitForResourceExists(ctx, cl, apiResourceSchemaGVR, name); err != nil {
 			return fmt.Errorf("APIExport %s references APIResourceSchema %s, which is not in this workspace: %w", exportName, name, err)
@@ -644,6 +669,10 @@ func ApplyAPIExport(ctx context.Context, cl dynamic.Interface, export *unstructu
 	desired.SetResourceVersion(existing.GetResourceVersion())
 	desired.SetOwnerReferences(existing.GetOwnerReferences())
 	withOwner(desired, owner)
+	if equality.Semantic.DeepEqual(existing.Object["spec"], desired.Object["spec"]) &&
+		equality.Semantic.DeepEqual(existing.GetOwnerReferences(), desired.GetOwnerReferences()) {
+		return nil
+	}
 	if _, err := cl.Resource(apiExportGVR).Update(ctx, desired, metav1.UpdateOptions{}); err != nil {
 		return fmt.Errorf("updating APIExport %s: %w", exportName, err)
 	}

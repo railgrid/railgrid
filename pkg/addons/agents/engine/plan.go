@@ -33,6 +33,7 @@ import (
 	modelruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/model"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
+	"github.com/railgrid/railgrid/pkg/addons/apps/builtinskills"
 )
 
 // ErrHarnessUnavailable is a turn of a Harness agent on an add-on that runs
@@ -86,9 +87,7 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 		plan.Hydrate = a.hooks.Attachments.Hydrate(scope, tc.Turn.Actor)
 		add(a.hooks.Attachments.ReadTool())
 	}
-	if len(tp.Skills) > 0 {
-		add(tools.Skills{Reader: tp.Workspace, Names: tp.Skills})
-	}
+	add(tools.Skills{Reader: tp.Workspace, Names: tp.Skills, SystemFS: builtinskills.FS})
 	web := tools.Web{Workspace: ws, FetchClient: a.fetchClient}
 	var connections []tools.Source
 	for _, name := range tp.ToolConnections {
