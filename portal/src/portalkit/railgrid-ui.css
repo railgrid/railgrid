@@ -28,7 +28,7 @@
   --railgrid-ui-canonical: 1;
   /* This marker covers the core PortalKit recipes only. It advances when a
    * core primitive changes, independently from optional AgentKit recipes. */
-  --railgrid-ui-core-version: 79;
+  --railgrid-ui-core-version: 80;
   --k-toast-bottom-offset: 16px;
   --k-ai-dock-pad: 76px;
   /* Theme-aware elevation shadows: dark base absorbs into deep ink,
@@ -4439,7 +4439,7 @@ html.light .k-segmented__btn.is-active {
   gap: 6px;
   margin-top: 8px;
   padding-top: 8px;
-  border-top: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.08));
+  border-top: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
 }
 .k-comments-panel__resolved-toggle {
   display: flex;
@@ -4458,7 +4458,7 @@ html.light .k-segmented__btn.is-active {
   transition: background-color 120ms ease, color 120ms ease;
 }
 .k-comments-panel__resolved-toggle:hover {
-  background: var(--color-surface-hover, rgba(255, 255, 255, 0.09));
+  background: var(--color-surface-hover, #1e2033);
   color: var(--color-text-primary, #e9e9f2);
 }
 .k-comments-panel__resolved-label { display: inline-flex; align-items: center; gap: 6px; }
@@ -4492,11 +4492,11 @@ html.light .k-segmented__btn.is-active {
   right: 8px;
   bottom: 0;
   height: 1px;
-  background: var(--color-border-subtle, rgba(255, 255, 255, 0.06));
+  background: var(--color-border-subtle, rgba(255, 255, 255, 0.07));
   pointer-events: none;
 }
 .k-comment-thread:hover {
-  background: color-mix(in srgb, var(--color-surface-hover, rgba(255, 255, 255, 0.06)) 65%, transparent);
+  background: color-mix(in srgb, var(--color-surface-hover, #1e2033) 65%, transparent);
 }
 .k-comment-thread--focused {
   background: color-mix(in srgb, var(--color-accent, #8b6bff) 6%, var(--color-surface-raised, #111320));
@@ -4559,7 +4559,7 @@ html.light .k-segmented__btn.is-active {
   min-height: 12px;
   margin-bottom: -10px;
   border-radius: 1px;
-  background: var(--color-border-default, rgba(255, 255, 255, 0.12));
+  background: var(--color-border-default, rgba(255, 255, 255, 0.11));
 }
 .k-comment-thread__content {
   position: relative;
@@ -4625,7 +4625,7 @@ html.light .k-segmented__btn.is-active {
 }
 .k-comment-thread__icon-btn:hover,
 .k-comment-thread__icon-btn.is-active {
-  background: var(--color-surface-hover, rgba(255, 255, 255, 0.1));
+  background: var(--color-surface-hover, #1e2033);
   color: var(--color-text-primary, #e9e9f2);
 }
 
@@ -4641,9 +4641,9 @@ html.light .k-segmented__btn.is-active {
   align-items: center;
   gap: 4px;
   padding: 2px 7px;
-  border-radius: 999px;
-  border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.1));
-  background: var(--color-surface-raised, rgba(255, 255, 255, 0.04));
+  border-radius: 4px;
+  border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
+  background: var(--color-surface-raised, #111320);
   color: var(--color-text-secondary, #8a8ca6);
   font: inherit;
   font-size: 11px;
@@ -4664,9 +4664,9 @@ html.light .k-segmented__btn.is-active {
   align-items: center;
   gap: 4px;
   padding: 5px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.12));
-  background: var(--color-surface-overlay, #1b1d29);
+  border-radius: 6px;
+  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
+  background: var(--color-surface-overlay, #171927);
   box-shadow: var(--k-shadow-md);
 }
 .k-comment-thread__emoji-choice {
@@ -4685,7 +4685,7 @@ html.light .k-segmented__btn.is-active {
 }
 .k-comment-thread__emoji-choice:hover,
 .k-comment-thread__emoji-choice.is-active {
-  background: var(--color-surface-hover, rgba(255, 255, 255, 0.1));
+  background: var(--color-surface-hover, #1e2033);
   transform: scale(1.08);
 }
 
@@ -4699,8 +4699,8 @@ html.light .k-segmented__btn.is-active {
   gap: 2px;
   padding: 4px;
   border-radius: 10px;
-  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.12));
-  background: var(--color-surface-overlay, #1b1d29);
+  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
+  background: var(--color-surface-overlay, #171927);
   box-shadow: var(--k-shadow-md);
 }
 .k-comment-thread__menu-item {
@@ -4718,10 +4718,10 @@ html.light .k-segmented__btn.is-active {
   cursor: pointer;
 }
 .k-comment-thread__menu-item:hover {
-  background: var(--color-surface-hover, rgba(255, 255, 255, 0.08));
+  background: var(--color-surface-hover, #1e2033);
 }
 .k-comment-thread__menu-item--danger {
-  color: var(--color-danger, #f26d7d);
+  color: var(--color-danger, #ff5d5d);
 }
 
 .k-comment-thread__edit-form { display: grid; gap: 6px; margin-top: 2px; }
@@ -4734,8 +4734,8 @@ html.light .k-segmented__btn.is-active {
   align-items: center;
   gap: 6px;
   padding: 3px 4px 3px 12px;
-  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.12));
-  border-radius: 999px;
+  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
+  border-radius: 6px;
   background: var(--color-surface, #0a0b12);
 }
 .k-comment-thread__reply-pill:focus-within {
@@ -4762,12 +4762,12 @@ html.light .k-segmented__btn.is-active {
   border: 0;
   border-radius: 999px;
   background: var(--color-accent, #8b6bff);
-  color: #ffffff;
+  color: var(--color-on-accent, #ffffff);
   cursor: pointer;
   transition: opacity 120ms ease;
 }
 .k-comment-thread__send-btn:disabled {
-  background: var(--color-surface-hover, rgba(255, 255, 255, 0.14));
+  background: var(--color-surface-hover, #1e2033);
   color: var(--color-text-muted, #8587a1);
   cursor: default;
 }
@@ -4804,7 +4804,7 @@ html.light .k-segmented__btn.is-active {
 }
 .k-revision-list__entry.is-clickable { cursor: pointer; }
 .k-revision-list__entry:hover {
-  background: color-mix(in srgb, var(--color-surface-hover, rgba(255, 255, 255, 0.06)) 65%, transparent);
+  background: color-mix(in srgb, var(--color-surface-hover, #1e2033) 65%, transparent);
 }
 .k-revision-list__entry.is-current,
 .k-revision-list__entry.is-active {
@@ -4822,14 +4822,14 @@ html.light .k-segmented__btn.is-active {
 .k-revision-list__toggle {
   padding: 0;
   border: 0;
-  border-radius: 999px;
+  border-radius: 4px;
   background: transparent;
   color: var(--color-text-secondary, #8a8ca6);
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
 }
 .k-revision-list__toggle:hover {
-  background: var(--color-surface-hover, rgba(255, 255, 255, 0.1));
+  background: var(--color-surface-hover, #1e2033);
   color: var(--color-text-primary, #e9e9f2);
 }
 .k-revision-list__chevron { transition: transform 140ms ease; }
@@ -4900,7 +4900,7 @@ html.light .k-segmented__btn.is-active {
 }
 .k-revision-list__more:hover,
 .k-revision-list__entry.is-menu-open .k-revision-list__more {
-  background: var(--color-surface-hover, rgba(255, 255, 255, 0.1));
+  background: var(--color-surface-hover, #1e2033);
   color: var(--color-text-primary, #e9e9f2);
 }
 .k-revision-list__menu {
@@ -4913,8 +4913,8 @@ html.light .k-segmented__btn.is-active {
   gap: 2px;
   padding: 4px;
   border-radius: 10px;
-  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.12));
-  background: var(--color-surface-overlay, #1b1d29);
+  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
+  background: var(--color-surface-overlay, #171927);
   box-shadow: var(--k-shadow-md);
 }
 .k-revision-list__menu-item {
@@ -4933,12 +4933,12 @@ html.light .k-segmented__btn.is-active {
   cursor: pointer;
 }
 .k-revision-list__menu-item:hover {
-  background: var(--color-surface-hover, rgba(255, 255, 255, 0.08));
+  background: var(--color-surface-hover, #1e2033);
 }
 .k-revision-list__children {
   margin-inline-start: 18px;
   padding-inline-start: 12px;
-  border-inline-start: 1.5px solid var(--color-border-subtle, rgba(255, 255, 255, 0.08));
+  border-inline-start: 1.5px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
 }
 .k-revision-list__entry--child { padding: 6px 8px; }
 .k-revision-list__entry--child .k-revision-list__time { font-size: 12.5px; }
