@@ -3,7 +3,7 @@
 // sections (Projects, and Settings where v1 had Setup), the create page, and
 // the project workspace. Routing is the console's: the page reads
 // ctx.subPath and moves with ctx.navigate (routes.ts).
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Folder, Settings } from 'lucide-vue-next'
 import ConfirmDialog from '@portal/portalkit/ConfirmDialog.vue'
 import { resolveConfirm } from '@portal/portalkit/confirm'
@@ -23,6 +23,15 @@ const props = defineProps<{ ctx: RailgridContext | null; host?: HTMLElement }>()
 const contextUsable = computed(() => !!props.ctx?.cluster && typeof props.ctx.fetch === 'function')
 const route = computed<Route>(() => parseRoute(props.ctx?.subPath))
 const ctx = computed(() => props.ctx as RailgridContext)
+const hasFullBleed = computed(() => typeof props.ctx?.setFullBleed === 'function')
+const workspaceActive = computed(() => contextUsable.value && route.value.kind === 'project')
+
+watch(
+  () => [props.ctx, workspaceActive.value] as const,
+  ([currentCtx, active]) => { currentCtx?.setFullBleed?.(active) },
+  { immediate: true, flush: 'sync' },
+)
+onBeforeUnmount(() => { props.ctx?.setFullBleed?.(false) })
 
 // A change of workspace or user is a new authority: every page remounts and
 // an open confirmation is refused.
@@ -82,11 +91,11 @@ const surfaceKey = computed(() => {
   <div v-else-if="!contextUsable" class="k-card">
     <p class="muted" role="status">Select an organization and workspace to use App Studio.</p>
   </div>
-  <div v-else class="app-studio-root min-h-0 bg-surface text-text-primary">
+  <div v-else class="app-studio-root min-h-0 bg-surface text-text-primary" :class="{ 'flex h-full flex-col': workspaceActive && hasFullBleed }">
     <ProjectWorkspace
       v-if="route.kind === 'project'"
       :key="surfaceKey"
-      class="app-studio-workspace-surface"
+      :class="hasFullBleed ? 'h-full min-h-0 flex-1' : 'app-studio-workspace-surface'"
       :ctx="ctx"
       :name="route.name"
       :tab="route.tab"

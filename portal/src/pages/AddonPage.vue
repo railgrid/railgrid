@@ -102,6 +102,8 @@ const approving = ref(false)
 const buildNotice = ref('')
 // attached says the add-on's element is in the page.
 const attached = ref(false)
+const fullBleed = ref(false)
+const isFullBleed = computed(() => attached.value && fullBleed.value)
 let element: AddonElement | null = null
 // epoch ends a context: its fetch refuses once the page has moved on.
 let epoch = 0
@@ -126,6 +128,7 @@ function detach() {
   hideFromAssistant = null
   shownDigest.value = ''
   attached.value = false
+  fullBleed.value = false
   if (element) {
     element.railgridContext = null
     element.remove()
@@ -221,6 +224,10 @@ function context(current: number): AddonContext {
       overlay.openWithDraft()
     },
     onAssistantEvent: handler => (current === epoch ? handlers.add(handler) : () => {}),
+    setFullBleed: value => {
+      if (current !== epoch) return
+      fullBleed.value = Boolean(value)
+    },
   }
 }
 
@@ -353,8 +360,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <AppLayout>
-    <div class="addon-page">
+  <AppLayout :full-bleed="isFullBleed">
+    <div class="addon-page" :class="isFullBleed ? 'flex h-full min-h-0 min-w-0 flex-col' : ''">
       <p class="sr-only" role="status">{{ buildNotice }}</p>
       <div v-if="!catalogReady && !addons.error" class="flex items-center gap-2 py-10 text-[12px] text-text-muted" role="status">
         <Loader2 class="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
@@ -432,7 +439,7 @@ onBeforeUnmount(() => {
         </template>
         <InlineNotification
           v-else-if="authorNotice"
-          class="mb-3"
+          :class="isFullBleed ? 'mx-4 mt-3 mb-2 shrink-0 sm:mx-8' : 'mb-3'"
           tone="info"
           title="Only this add-on's authors can open these pages here"
           message="The workspace's members can open this version once an admin approves it. Each new version needs approval again."
@@ -443,7 +450,7 @@ onBeforeUnmount(() => {
         />
       </template>
       <!-- The add-on's element is attached here by hand: it is not Vue's. -->
-      <div ref="mount" />
+      <div ref="mount" :class="isFullBleed ? 'flex h-full min-h-0 min-w-0 flex-1 flex-col' : ''" />
     </div>
   </AppLayout>
 </template>

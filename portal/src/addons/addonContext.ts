@@ -92,6 +92,11 @@ export interface AddonContext {
   // overlay over another page rather than as the add-on's own page
   // (overlayContext.ts). Optional, and only the agents add-on's.
   overlay?: AddonOverlay
+  // setFullBleed asks the console to give this add-on's page the full
+  // viewport content area (no outer scrollbars or page padding), for
+  // split-pane workbenches and chat surfaces. Optional: an older host has
+  // none. Resets to false when the page detaches.
+  setFullBleed?: (fullBleed: boolean) => void
 }
 
 // ConsolePage is a console page an add-on may link to: the workspace's home
