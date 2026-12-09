@@ -493,7 +493,7 @@ HUB_FLAGS_BASE := \
 	--external-url=$(DEV_URL) \
 	--portal-dev-url=$(PORTAL_DEV_URL) \
 	--portal-frame-source=$(PORTAL_FRAME_SOURCE) \
-	--core-addons=$(CORE_ADDONS) \
+	--core-addons=$(CORE_ADDONS)$(EXTRA_CORE_ADDONS:%=,%) \
 	--dev-mode -v 2
 
 # kcp publishes its shard's URL in every APIExportEndpointSlice, which is
@@ -844,6 +844,52 @@ AI_ALLOW_PRIVATE_ENDPOINTS ?= true
 run-ai: build-ai certs ## Run the ai add-on server with the kubeconfig ai-init wrote
 	$(call ADDON_SERVING,AI) RAILGRID_PROVIDER_KUBECONFIG=$(AI_KUBECONFIG) RAILGRID_AI_ALLOW_PRIVATE_ENDPOINTS=$(AI_ALLOW_PRIVATE_ENDPOINTS) $(BINDIR)/railgrid-ai serve
 
+# --- Add-ons of another repository ---
+#
+# An add-on made from the scaffold lives in a repository of its own, under
+# addons/<name>/ of a checkout, ADDONS_REPO_DIR (railgrid/providers keeps the
+# private ones so). The dev loop runs one as a core add-on, as it runs edges
+# and code: the hub keeps a workspace for each name in EXTRA_CORE_ADDONS
+# (comma-separated, on top of CORE_ADDONS), `repo-addon-dev-init` installs the
+# add-on there as kcp's admin and binds it in the dev user's workspaces, and
+# `run-repo-addon` serves it with the kubeconfig the install wrote, so it runs
+# as the identity an add-on's server has and not as the admin.
+#
+#   make run-hub-oidc EXTRA_CORE_ADDONS=planner
+#   make repo-addon-dev-init REPO_ADDON=planner
+#   make run-repo-addon REPO_ADDON=planner
+#
+# Each add-on needs a port of its own, REPO_ADDON_PORT; its metrics are on
+# 1<port>. Tilt does all of it for every add-on it finds (Tiltfile, "Add-ons
+# of another repository").
+ADDONS_REPO_DIR ?= ../providers
+EXTRA_CORE_ADDONS ?=
+REPO_ADDON ?=
+REPO_ADDON_PORT ?= 8190
+REPO_ADDON_DIR = $(ADDONS_REPO_DIR)/addons/$(REPO_ADDON)
+REPO_ADDON_URL = https://localhost:$(REPO_ADDON_PORT)
+REPO_ADDON_KUBECONFIG = $(abspath $(KCP_DATA_DIR))/$(REPO_ADDON).kubeconfig
+
+.PHONY: build-repo-addon repo-addon-dev-init run-repo-addon
+build-repo-addon: ## Build the add-on REPO_ADDON of the checkout ADDONS_REPO_DIR, its pages too
+	@test -n "$(REPO_ADDON)" || { echo "set REPO_ADDON to the add-on's name"; exit 1; }
+	@test -f "$(REPO_ADDON_DIR)/main.go" || { echo "no add-on at $(REPO_ADDON_DIR): set ADDONS_REPO_DIR to a checkout that has addons/$(REPO_ADDON)"; exit 1; }
+	$(MAKE) -C "$(REPO_ADDON_DIR)" build
+
+repo-addon-dev-init: build-repo-addon ## Dev loop: install REPO_ADDON as a core add-on as kcp's admin and bind it in the dev user's workspaces (needs the hub with Dex and the name in EXTRA_CORE_ADDONS)
+	@umask 077; kubectl --kubeconfig=$(KCP_DATA_DIR)/admin.kubeconfig config view --minify --flatten --context=root \
+		| sed 's|/clusters/root$$|/clusters/root:railgrid:system:addons:$(REPO_ADDON)|' > $(KCP_DATA_DIR)/$(REPO_ADDON)-admin.kubeconfig
+	RAILGRID_ADDON_KUBECONFIG=$(abspath $(KCP_DATA_DIR))/$(REPO_ADDON)-admin.kubeconfig \
+		"$(REPO_ADDON_DIR)/bin/addon" init --url=$(REPO_ADDON_URL) --write-kubeconfig=$(REPO_ADDON_KUBECONFIG)
+	DEV_URL=$(DEV_URL) hack/dev/addon.sh bind $(REPO_ADDON)
+
+run-repo-addon: build-repo-addon certs ## Run REPO_ADDON's server with the kubeconfig repo-addon-dev-init wrote, on localhost:REPO_ADDON_PORT
+	cd "$(REPO_ADDON_DIR)" && RAILGRID_ADDON_KUBECONFIG=$(REPO_ADDON_KUBECONFIG) RAILGRID_ADDON_URL=$(REPO_ADDON_URL) PORT=$(REPO_ADDON_PORT) \
+		RAILGRID_METRICS_LISTEN=127.0.0.1:1$(REPO_ADDON_PORT) \
+		RAILGRID_ADDON_TLS_CERT_FILE=$(abspath certs/addon-serving.crt) RAILGRID_ADDON_TLS_KEY_FILE=$(abspath certs/addon-serving.key) \
+		RAILGRID_ADDON_KCP_CLIENT_CA_FILE=$(abspath certs/addon-ca.crt) \
+		bin/addon serve
+
 # --- Switchboard (a platform service) ---
 #
 # Not an add-on and not in this repository: a model gateway that gives every
@@ -988,6 +1034,7 @@ run-agents: build-agents certs ## Run the agents add-on server with the kubeconf
 # before Tilt starts and Tilt runs against it; kind-* contexts are trusted.
 # TILT_ARGS passes Tiltfile options (see the Tiltfile header), e.g.
 #   make tilt TILT_ARGS="--switchboard=../switchboard --addons=edges,code"
+#   make tilt TILT_ARGS="--addons-repo=../providers"
 TILT_ARGS ?=
 .PHONY: tilt
 tilt: ## Dev loop: create the kro kind cluster and start Tilt against it (TILT_ARGS="..." for Tiltfile options)

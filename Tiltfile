@@ -13,6 +13,9 @@
 #                               --switchboard=off for none)
 #   tilt up -- --metering=DIR    contrib-metering from the checkout at DIR
 #                               (default: the one found; --metering=off for none)
+#   tilt up -- --addons-repo=DIR the add-ons under addons/ of the checkout at DIR
+#                               (default: the one found, see "Add-ons of another
+#                               repository"; --addons-repo=off for none)
 #
 # kcp is the entry point. Open
 # https://console.127.0.0.1.sslip.io:6443/services/portal/ and sign in as
@@ -23,6 +26,7 @@ config.define_string_list('addons')
 config.define_bool('no-kro')
 config.define_string('switchboard')
 config.define_string('metering')
+config.define_string('addons-repo')
 cfg = config.parse()
 external_kcp = cfg.get('external-kcp', False)
 no_kro = cfg.get('no-kro', False)
@@ -96,6 +100,34 @@ if metering:
     )
     hub_deps.append('metering-config')
 
+# Add-ons of another repository (see below, after the add-ons of this one)
+# run as core add-ons, and the hub keeps a workspace for a core add-on only if
+# it is started knowing its name. So they are found before the hub: the
+# checkout is --addons-repo=DIR, else ADDONS_REPO_DIR, else a directory
+# `providers` beside this checkout or beside the checkout this worktree is
+# kept in, and its add-ons are the directories under addons/ with a main.go.
+# A checkout on a branch without addons/ has none, and nothing is added.
+def addons_repo():
+    asked = cfg.get('addons-repo', '')
+    if asked == 'off':
+        return '', []
+    candidates = [asked, os.getenv('ADDONS_REPO_DIR', '')]
+    directory = config.main_dir
+    for _ in range(5):
+        directory = os.path.dirname(directory)
+        candidates.append(os.path.join(directory, 'providers'))
+    for candidate in candidates:
+        if candidate and os.path.exists(os.path.join(candidate, 'addons')):
+            found = os.path.abspath(candidate)
+            mains = str(local('ls %s/addons/*/main.go 2>/dev/null || true' % shlex.quote(found), quiet = True, echo_off = True)).split()
+            return found, sorted([os.path.basename(os.path.dirname(m)) for m in mains])
+    if asked:
+        fail('no checkout with add-ons (addons/<name>/main.go) at %s' % asked)
+    return '', []
+
+addons_repo_dir, repo_addons = addons_repo()
+hub_args = ' EXTRA_CORE_ADDONS=' + ','.join(repo_addons) if repo_addons else ''
+
 if external_kcp:
     local_resource(
         'kcp',
@@ -110,7 +142,7 @@ if external_kcp:
 # code. Add-ons are not part of it.
 local_resource(
     'hub',
-    serve_cmd = 'make run-hub-external' if external_kcp else 'make run-hub-oidc',
+    serve_cmd = ('make run-hub-external' if external_kcp else 'make run-hub-oidc') + hub_args,
     deps = ['cmd', 'pkg', 'apis', 'config', 'go.mod'],
     # The command line is not part of the hub either: editing it must not
     # restart kcp under everyone.
@@ -256,6 +288,51 @@ for name in addons:
         ignore = addon.get('ignore', []),
         resource_deps = [name + '-init'] + addon.get('resource_deps', []) + requires,
         readiness_probe = ready(addon['readyz']),
+        allow_parallel = True,
+        labels = ['addons'],
+    )
+
+# --- Add-ons of another repository ---
+#
+# The add-ons found above (addons_repo), each made from the scaffold in a
+# directory of its own: railgrid/providers keeps the private ones so. They run
+# as the add-ons of this repository do, with the same two resources:
+# `<name>-init` builds the add-on, installs it into its core add-on workspace
+# as kcp's admin and binds it in the dev user's workspaces, and `<name>` is
+# its server, running as the identity the install made for it. Each gets the
+# next port from 8190.
+#
+# What an add-on requires is read from its source (`Addon: "<name>"` in an
+# addon.Use): those inits run before its own, whether the required add-on is
+# one of this repository or of that one. A required add-on that is not
+# running here (--addons=) fails the init, which says so.
+def repo_addon_requires(name):
+    source = os.path.join(addons_repo_dir, 'addons', name)
+    found = str(local(
+        "grep -rhoE --include='*.go' --exclude-dir=portal 'Addon:[[:space:]]*\"[a-z0-9-]+\"' %s | cut -d'\"' -f2 | sort -u || true" % shlex.quote(source),
+        quiet = True, echo_off = True)).split()
+    return [r for r in found if r != name and (r in addons or r in repo_addons)]
+
+for index, name in enumerate(repo_addons):
+    if name in ADDONS:
+        fail('%s/addons/%s is named like an add-on of this repository' % (addons_repo_dir, name))
+    source = os.path.join(addons_repo_dir, 'addons', name)
+    args = 'REPO_ADDON=%s REPO_ADDON_PORT=%d ADDONS_REPO_DIR=%s' % (name, 8190 + index, shlex.quote(addons_repo_dir))
+    requires = repo_addon_requires(name)
+    local_resource(
+        name + '-init',
+        cmd = 'make repo-addon-dev-init ' + args,
+        resource_deps = ['hub'] + [r + '-init' for r in requires],
+        allow_parallel = True,
+        labels = ['addons'],
+    )
+    local_resource(
+        name,
+        serve_cmd = 'make run-repo-addon ' + args,
+        deps = [source],
+        ignore = [os.path.join(source, d) for d in ['bin', 'portal/dist', 'portal/node_modules']],
+        resource_deps = [name + '-init'] + requires,
+        readiness_probe = ready('https://localhost:%d/readyz' % (8190 + index)),
         allow_parallel = True,
         labels = ['addons'],
     )
