@@ -42,7 +42,7 @@ import { toast } from '@portal/portalkit/toast'
 import { aiPageHref, ApiError, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
 import { followSession, type FollowStatus } from '../chat/follow'
-import { activeTurn, applyItems, applyRequests, applyTurn, emptyChatState, latestTurn, project, type ChatState } from '../chat/reducer'
+import { activeTurn, applyItems, applyRequests, applySnapshot, applyTurn, emptyChatState, latestTurn, project, type ChatState } from '../chat/reducer'
 import {
   authorLabel, canContinue, draftKey, draftReceipts, mergeOptimistic, newRequestID, newSessionID, readChatDraft, replyText,
   sendableContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft, type OptimisticMessage,
@@ -54,7 +54,7 @@ import ChatTitleControl from '../components/ChatTitleControl.vue'
 import { inboxResolutionFailureMessage, type FailureRecoveryTarget } from '../failure-presentation'
 import type { Route } from '../routes'
 import type { AppStore } from '../store'
-import { pendingIsQuestion, sessionLabel, type ChatMessage, type InputCapabilities, type QuestionReply, type Session } from '../types'
+import { pendingIsQuestion, sessionLabel, type ChatMessage, type InputCapabilities, type QuestionReply, type Session, type TurnStatus } from '../types'
 import { useAgentDOMID, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 import ChatMessageView from './ChatMessage.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
@@ -83,7 +83,9 @@ const sessionsError = ref<string | null>(null)
 const sessionsHasSnapshot = ref(false)
 // The selected session: the route's, or '' for a new chat not yet created.
 const sessionID = ref(props.threadId || '')
+const selectingSessionID = ref('')
 const deletingSessionID = ref('')
+const sessionHydrated = ref(false)
 let sessionsSerial = 0
 
 async function loadSessions(): Promise<void> {
@@ -115,7 +117,8 @@ const chat = shallowRef<ChatState | null>(null)
 const chatVersion = ref(0)
 const activeSessionLabel = computed(() => {
   chatVersion.value
-  const title = chat.value?.session?.title || activeSession.value?.title
+  const chatID = chat.value?.session?.id ?? chat.value?.sessionID
+  const title = (chatID === sessionID.value ? chat.value?.session?.title : undefined) || activeSession.value?.title
   return sessionID.value ? sessionLabel({ id: sessionID.value, title }) : 'New chat'
 })
 watch([sessionID, activeSessionLabel], ([id, title]) => {
@@ -135,26 +138,13 @@ function closeFollow(): void {
   follow = null
 }
 
-function openSession(id: string): void {
-  closeFollow()
+function clearTransientState(): void {
   optimistic.value = []
   runIDs.value = new Map()
-  loadError.value = ''
   approvalBusy.value = {}
-  if (!id) {
-    chat.value = null
-    messagesHasSnapshot.value = true
-    followStatus.value = 'closed'
-    return
-  }
-  const state = emptyChatState(id)
-  chat.value = state
-  chatVersion.value++
-  messagesHasSnapshot.value = false
-  const controller = new AbortController()
-  follow = controller
-  const api = props.api
-  const name = props.name
+}
+
+function startFollow(api: ApiClient, name: string, id: string, state: ChatState, controller: AbortController): void {
   void followSession({
     state,
     open: (after, signal, onOpen) => api.events(name, id, after, signal, onOpen),
@@ -171,6 +161,77 @@ function openSession(id: string): void {
     },
     fatal: error => isNotFound(error) || isForbidden(error) || (error instanceof ApiError && error.status === 400),
   }, controller.signal)
+}
+
+function openSession(id: string): void {
+  closeFollow()
+  loadError.value = ''
+  sessionHydrated.value = false
+  if (!id) {
+    clearTransientState()
+    selectingSessionID.value = ''
+    chat.value = null
+    sessionHydrated.value = true
+    messagesHasSnapshot.value = true
+    followStatus.value = 'closed'
+    return
+  }
+  const controller = new AbortController()
+  follow = controller
+  followStatus.value = 'connecting'
+  const api = props.api
+  const name = props.name
+  const keepPreviousVisible = Boolean(chat.value && chat.value.sessionID !== id)
+  let eagerState: ChatState | null = null
+  if (!keepPreviousVisible) {
+    clearTransientState()
+    selectingSessionID.value = ''
+    eagerState = emptyChatState(id)
+    chat.value = eagerState
+    chatVersion.value++
+    messagesHasSnapshot.value = false
+  } else {
+    selectingSessionID.value = id
+  }
+  void api.snapshot(name, { sessionID: id, limit: 1000 }, controller.signal).then(
+    snapshot => {
+      if (follow !== controller) return
+      const state = eagerState && chat.value === eagerState ? eagerState : emptyChatState(id)
+      if (!eagerState || chat.value !== eagerState) {
+        clearTransientState()
+      }
+      applySnapshot(state, snapshot)
+      if (snapshot.session?.id) {
+        const index = sessions.value.findIndex(item => item.id === snapshot.session!.id)
+        if (index >= 0) {
+          sessions.value.splice(index, 1, {
+            ...sessions.value[index],
+            ...snapshot.session,
+            activeTurnID: snapshot.session.activeTurnID || undefined,
+            activeTurnStatus: snapshot.session.activeTurnStatus || undefined,
+          })
+        }
+      }
+      chat.value = state
+      sessionHydrated.value = true
+      messagesHasSnapshot.value = true
+      selectingSessionID.value = ''
+      chatVersion.value++
+      startFollow(api, name, id, state, controller)
+    },
+    error => {
+      if (follow !== controller) return
+      if (!eagerState) {
+        clearTransientState()
+      }
+      chat.value = emptyChatState(id)
+      chatVersion.value++
+      messagesHasSnapshot.value = false
+      selectingSessionID.value = ''
+      loadError.value = (error as Error).message
+      followStatus.value = 'closed'
+    },
+  )
   void loadRunLinks(id)
 }
 
@@ -193,7 +254,9 @@ async function loadRunLinks(id: string): Promise<void> {
 
 const loaded = computed(() => {
   chatVersion.value
-  return !sessionID.value || sessionLoaded(chat.value, activeSession.value, followStatus.value === 'live')
+  if (!sessionID.value) return true
+  if (chat.value?.sessionID !== sessionID.value) return false
+  return sessionHydrated.value || sessionLoaded(chat.value, activeSession.value, followStatus.value === 'live')
 })
 watch(loaded, value => { if (value) messagesHasSnapshot.value = true }, { immediate: true })
 
@@ -232,6 +295,16 @@ watch(() => turn.value?.id, (current, previous) => {
     void loadSessions()
     if (sessionID.value) void loadRunLinks(sessionID.value)
   }
+})
+watch([() => chat.value?.sessionID ?? '', sessionHydrated, () => turn.value?.id ?? '', () => turn.value?.status ?? ''], ([id, hydrated, turnID, status]) => {
+  if (!id || id !== sessionID.value || !hydrated) return
+  const index = sessions.value.findIndex(item => item.id === id)
+  if (index < 0) return
+  const current = sessions.value[index]
+  const nextID = turnID || undefined
+  const nextStatus = (status || undefined) as TurnStatus | undefined
+  if (current.activeTurnID === nextID && current.activeTurnStatus === nextStatus) return
+  sessions.value.splice(index, 1, { ...current, activeTurnID: nextID, activeTurnStatus: nextStatus })
 })
 
 // ---- the route ----------------------------------------------------------------
@@ -279,12 +352,20 @@ function createConversation(): void {
 
 // ---- rail: pins, unread, rename, archive, delete -------------------------------
 
+function isTurnSpinning(status?: TurnStatus): boolean {
+  return status === 'queued' || status === 'running'
+}
+
 const sessionRailScope = computed(() => ['agents', props.api.cluster, user.value?.id || user.value?.email || '', props.name].join(':'))
 const conversationItems = computed<AIConversationItem[]>(() => {
   const items = sessions.value.map(session => ({
     id: session.id,
     title: sessionLabel(session),
-    status: session.id === sessionID.value && turn.value ? 'active' : undefined,
+    status: (session.id === chat.value?.sessionID
+      ? isTurnSpinning(turn.value?.status)
+      : isTurnSpinning(session.activeTurnStatus))
+      ? 'active'
+      : undefined,
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
   }))
@@ -353,7 +434,7 @@ async function saveRename(title: string, target = renameTarget.value): Promise<v
     const session = await authority.api.editSession(name, { sessionID: target.id, title: title.trim() })
     if (!authorityIsCurrent(authority) || props.name !== name) return
     const index = sessions.value.findIndex(item => item.id === target.id)
-    if (index >= 0) sessions.value.splice(index, 1, session)
+    if (index >= 0) sessions.value.splice(index, 1, { ...sessions.value[index], ...session })
     if (renameTarget.value === target) cancelRename()
   } catch (error) {
     if (authorityIsCurrent(authority) && renameTarget.value === target) renameError.value = `Could not rename chat: ${(error as Error).message}`
@@ -593,7 +674,7 @@ function foreignAttachments(message: ChatMessage): number {
 
 const agentSkills = computed(() => (agent.value?.spec.skills ?? []).map(skill => skill.name))
 
-const sessionInputReady = computed(() => !sessionID.value || messagesHasSnapshot.value)
+const sessionInputReady = computed(() => !sessionID.value || (messagesHasSnapshot.value && !selectingSessionID.value && chat.value?.sessionID === sessionID.value))
 const composerHasActiveRun = computed(() => !!turn.value)
 const composerStopping = computed(() => stopping.value || !!turn.value?.cancelRequested)
 const primaryActionState = computed<AIPrimaryActionState>(() => {
@@ -734,12 +815,13 @@ async function steer(content: string): Promise<void> {
 
 async function stopActiveRun(): Promise<void> {
   const active = turn.value
-  if (!active || composerStopping.value) return
+  const sid = chat.value?.sessionID
+  if (!active || composerStopping.value || !sid || sid !== sessionID.value || selectingSessionID.value) return
   const authority = captureAuthority()
   stopping.value = true
   try {
-    const result = await authority.api.interrupt(props.name, { sessionID: sessionID.value, turnID: active.id })
-    if (authorityIsCurrent(authority) && chat.value && result) {
+    const result = await authority.api.interrupt(props.name, { sessionID: sid, turnID: active.id })
+    if (authorityIsCurrent(authority) && chat.value?.sessionID === sid && result) {
       applyTurn(chat.value, result)
       chatVersion.value++
     }
@@ -755,12 +837,13 @@ async function stopActiveRun(): Promise<void> {
 const continueOffered = computed(() => canContinue(latest.value, turn.value))
 async function continueTurn(): Promise<void> {
   const last = latest.value
-  if (!last || continuing.value) return
+  const sid = chat.value?.sessionID
+  if (!last || continuing.value || !sid || sid !== sessionID.value || selectingSessionID.value) return
   const authority = captureAuthority()
   continuing.value = true
   try {
-    const started = await authority.api.continueTurn(props.name, { sessionID: sessionID.value, turnID: last.id, clientRequestID: newRequestID() })
-    if (authorityIsCurrent(authority) && chat.value && started) {
+    const started = await authority.api.continueTurn(props.name, { sessionID: sid, turnID: last.id, clientRequestID: newRequestID() })
+    if (authorityIsCurrent(authority) && chat.value?.sessionID === sid && started) {
       applyTurn(chat.value, started)
       chatVersion.value++
     }
@@ -788,17 +871,17 @@ const dockedQuestion = computed(() => dockedInterrupt.value && pendingIsQuestion
 const dockedApproval = computed(() => dockedInterrupt.value && !pendingIsQuestion(dockedInterrupt.value) ? dockedInterrupt.value : undefined)
 
 async function resolveApproval(inboxID: string, decision: 'approve' | 'deny' | 'answer', response?: QuestionReply): Promise<void> {
-  if (approvalBusy.value[inboxID]) return
+  const sid = chat.value?.sessionID
+  if (approvalBusy.value[inboxID] || !sid || sid !== sessionID.value || selectingSessionID.value) return
   const authority = captureAuthority()
-  const session = sessionID.value
   approvalBusy.value = { ...approvalBusy.value, [inboxID]: decision }
   try {
     const input = decision === 'answer'
-      ? { sessionID: session, requestID: inboxID, answer: replyText(response) }
-      : { sessionID: session, requestID: inboxID, approved: decision === 'approve' }
+      ? { sessionID: sid, requestID: inboxID, answer: replyText(response) }
+      : { sessionID: sid, requestID: inboxID, approved: decision === 'approve' }
     const request = await authority.api.respond(props.name, input)
-    if (!authorityIsCurrent(authority) || sessionID.value !== session) return
-    if (chat.value && request) {
+    if (!authorityIsCurrent(authority) || sessionID.value !== sid) return
+    if (chat.value?.sessionID === sid && request) {
       applyRequests(chat.value, [request])
       chatVersion.value++
     }
@@ -1044,6 +1127,7 @@ onBeforeUnmount(() => {
           :panel-id="domID('agents-conversation-rail')"
           :threads="conversationItems"
           :active-thread-i-d="sessionID"
+          :selecting-thread-i-d="selectingSessionID"
           :loading="sessionsLoading && !sessionsHasSnapshot"
           :actioning-thread-i-d="deletingSessionID"
           :capabilities="{ create: true, rename: true, pin: true, unread: true, archive: true, delete: true }"
@@ -1201,7 +1285,7 @@ onBeforeUnmount(() => {
                 {{ continuing ? 'Continuing…' : latest?.status === 'failed' ? 'Retry from where it failed' : 'Continue' }}
               </button>
             </div>
-            <div v-if="!sessionInputReady" class="k-ai-composer-dock">
+            <div v-if="!sessionInputReady && !loadError" class="k-ai-composer-dock">
               <p class="muted agents-composer-readiness" role="status" aria-live="polite">Loading conversation…</p>
             </div>
             <form class="agents-composer k-ai-composer-dock" @submit.prevent="send">

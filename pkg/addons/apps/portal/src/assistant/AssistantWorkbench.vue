@@ -43,14 +43,14 @@ import { createAssistantClient, newClientID, type AssistantClient } from './clie
 import { followSession, type FollowStatus } from './follow'
 import { renderUserText } from './markdown'
 import {
-  activePlan, activeTurn, applyItems, applyTurn, canContinue, changedPaths, emptyState, latestTurn, mergeOptimistic, pendingRequests,
+  activePlan, activeTurn, applySnapshot, applyTurn, canContinue, changedPaths, emptyState, latestTurn, mergeOptimistic, pendingRequests,
   pendingRequestView, project as projectState, settledOptimistic, workingLabel, type AssistantState, type OptimisticMessage,
 } from './reducer'
 import {
   ASSISTANT_MESSAGE_QUEUE_MAX_CONTENT_LENGTH, ASSISTANT_MESSAGE_QUEUE_MAX_ITEMS, readQueueingEnabled, writeQueueingEnabled,
   type QueuedAssistantMessage,
 } from './queue'
-import type { ApprovalMode, AssistantContext, AttachmentReceipt, Item, ModelObject, PendingRequest, ResponseMode, Session, SessionEvent, Usage, ViewMessage } from './types'
+import type { ApprovalMode, AssistantContext, AttachmentReceipt, Item, ModelObject, PendingRequest, ResponseMode, Session, SessionEvent, TurnStatus, Usage, ViewMessage } from './types'
 
 const props = defineProps<{
   // project is the Project's name.
@@ -117,6 +117,10 @@ const renameTarget = ref<Session | null>(null)
 const renameBusy = ref(false)
 const renameError = ref('')
 
+function isTurnSpinning(status?: TurnStatus): boolean {
+  return status === 'queued' || status === 'running'
+}
+
 const activeSession = computed(() => sessions.value.find(session => session.id === activeSessionID.value))
 const threads = computed<AIConversationItem[]>(() => [...sessions.value]
   .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
@@ -125,7 +129,11 @@ const threads = computed<AIConversationItem[]>(() => [...sessions.value]
     title: session.title?.trim() || 'New thread',
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
-    status: session.id === activeSessionID.value && activeTurnNow.value ? 'active' : 'idle',
+    status: (session.id === assistant.value?.sessionID
+      ? isTurnSpinning(activeTurnNow.value?.status)
+      : isTurnSpinning(session.activeTurnStatus))
+      ? 'active'
+      : 'idle',
   })))
 
 function focusKey(): string {
@@ -335,8 +343,7 @@ function closeFollow(): void {
   follow = null
 }
 
-function openSession(id: string): void {
-  closeFollow()
+function clearTransientSessionState(): void {
   optimistic.value = []
   loadError.value = ''
   requestError.value = ''
@@ -344,38 +351,9 @@ function openSession(id: string): void {
   stopRequested.value = false
   stopError.value = ''
   queue.value = []
-  sessionHydrated.value = false
-  openTargetSeq.value = 0
-  if (!id) {
-    assistant.value = null
-    followStatus.value = 'closed'
-    version.value++
-    approvalMode.value = draftApprovalMode.value
-    return
-  }
-  const api = client.value
-  if (!api) return
-  const state = emptyState(id)
-  assistant.value = state
-  version.value++
-  openedAtSeq = sessions.value.find(s => s.id === id)?.eventSeq ?? 0
-  openTargetSeq.value = openedAtSeq
-  const controller = new AbortController()
-  follow = controller
-  void Promise.allSettled([api.items(id, { limit: 500 }), api.activeTurn(id)])
-    .then(([itemsResult, activeResult]) => {
-      if (follow !== controller || assistant.value !== state) return
-      if (itemsResult.status === 'fulfilled') {
-        applyItems(state, itemsResult.value)
-        sessionHydrated.value = true
-      }
-      if (activeResult.status === 'fulfilled' && activeResult.value.turn) {
-        applyTurn(state, activeResult.value.turn, activeResult.value.requests)
-      }
-      if (itemsResult.status === 'fulfilled' || (activeResult.status === 'fulfilled' && activeResult.value.turn)) {
-        version.value++
-      }
-    })
+}
+
+function startFollow(api: AssistantClient, id: string, state: AssistantState, controller: AbortController): void {
   void followSession({
     state,
     open: (after, signal, onOpen) => watchLive(api.events(id, after, signal, onOpen), state),
@@ -386,11 +364,81 @@ function openSession(id: string): void {
       if (follow !== controller) return
       followStatus.value = status
       if (status === 'live') loadError.value = ''
-      else if (error && (status === 'closed' || state.lastSeq === 0)) loadError.value = errorMessage(error)
+      else if (status === 'closed' || !sessionHydrated.value) {
+        if (error) loadError.value = errorMessage(error)
+      }
     },
     fatal: error => error instanceof ProjectAPIRequestError && (error.status === 404 || error.status === 403 || error.status === 400),
   }, controller.signal)
+}
+
+function openSession(id: string): void {
+  closeFollow()
+  sessionHydrated.value = false
+  openTargetSeq.value = 0
+  loadError.value = ''
+  if (!id) {
+    selectingThreadID.value = ''
+    clearTransientSessionState()
+    assistant.value = null
+    followStatus.value = 'closed'
+    version.value++
+    approvalMode.value = draftApprovalMode.value
+    return
+  }
+  const api = client.value
+  if (!api) {
+    selectingThreadID.value = ''
+    return
+  }
+  const controller = new AbortController()
+  follow = controller
+  // When starting from empty (or a new thread created on first send), create
+  // the session state synchronously so concurrent startTurn writes attach to it.
+  // When switching between existing threads, keep the previous thread mounted
+  // until the snapshot lands to avoid blank/flicker frames.
+  const keepPreviousVisible = Boolean(assistant.value && assistant.value.sessionID !== id)
+  let eagerState: AssistantState | null = null
+  if (!keepPreviousVisible) {
+    clearTransientSessionState()
+    eagerState = emptyState(id)
+    assistant.value = eagerState
+    version.value++
+  }
   void loadApprovalMode(id)
+  void api.snapshot(id, { limit: 1000, signal: controller.signal }).then(
+    snapshot => {
+      if (follow !== controller) return
+      const state = eagerState && assistant.value === eagerState ? eagerState : emptyState(id)
+      if (!eagerState || assistant.value !== eagerState) {
+        clearTransientSessionState()
+      }
+      applySnapshot(state, snapshot)
+      if (snapshot.session?.id) {
+        upsertSession({
+          ...snapshot.session,
+          activeTurnID: snapshot.session.activeTurnID || undefined,
+          activeTurnStatus: snapshot.session.activeTurnStatus || undefined,
+        })
+      }
+      openedAtSeq = snapshot.eventSeq
+      openTargetSeq.value = snapshot.eventSeq
+      assistant.value = state
+      sessionHydrated.value = true
+      version.value++
+      startFollow(api, id, state, controller)
+    },
+    error => {
+      if (follow !== controller) return
+      if (!eagerState) {
+        clearTransientSessionState()
+        assistant.value = emptyState(id)
+      }
+      loadError.value = errorMessage(error)
+      followStatus.value = 'closed'
+      version.value++
+    },
+  )
 }
 
 // watchLive passes the journal through, telling the shell about working-copy
@@ -426,10 +474,11 @@ const loaded = computed(() => {
   version.value
   if (!activeSessionID.value) return true
   const state = assistant.value
-  if (!state) return false
+  if (!state || state.sessionID !== activeSessionID.value) return false
   if (sessionHydrated.value) return true
   return followStatus.value === 'live' && (openTargetSeq.value === 0 || state.lastSeq >= openTargetSeq.value)
 })
+const showTranscriptLoading = computed(() => !loaded.value && !loadError.value && (!assistant.value || assistant.value.sessionID === activeSessionID.value))
 watch([loaded, activeSessionID, loadError], ([isLoaded, currentID, err]) => {
   if (!selectingThreadID.value) return
   if (isLoaded || currentID !== selectingThreadID.value || err) {
@@ -458,6 +507,16 @@ watch(() => activeTurnNow.value?.id, (now, before) => {
   if (now) return
   stopRequested.value = false
   if (before && queue.value.length && !sending.value) void sendQueued()
+})
+watch([() => assistant.value?.sessionID ?? '', sessionHydrated, () => activeTurnNow.value?.id ?? '', () => activeTurnNow.value?.status ?? ''], ([id, hydrated, turnID, status]) => {
+  if (!id || id !== activeSessionID.value || !hydrated) return
+  const idx = sessions.value.findIndex(s => s.id === id)
+  if (idx < 0) return
+  const current = sessions.value[idx]
+  const nextID = turnID || undefined
+  const nextStatus = (status || undefined) as TurnStatus | undefined
+  if (current.activeTurnID === nextID && current.activeTurnStatus === nextStatus) return
+  sessions.value = sessions.value.map((item, i) => i === idx ? { ...item, activeTurnID: nextID, activeTurnStatus: nextStatus } : item)
 })
 
 // ---- scrolling ------------------------------------------------------------------
@@ -793,7 +852,7 @@ const queue = ref<QueuedAssistantMessage[]>([])
 const queueingEnabled = ref(readQueueingEnabled())
 const steeringID = ref('')
 
-const canSend = computed(() => !!client.value && projectReady.value && modelConfigured.value && !sending.value && !threadMutationBusy.value && !attachmentsPending.value)
+const canSend = computed(() => !!client.value && projectReady.value && modelConfigured.value && loaded.value && !loadError.value && !selectingThreadID.value && !sending.value && !threadMutationBusy.value && !attachmentsPending.value)
 const hasComposerContent = computed(() => Boolean(prompt.value.trim() || (!messageStreaming.value && (annotations.value.drafts.length > 0 || composerAttachments().length > 0))))
 const composerShowsStop = computed(() => messageStreaming.value && (stopping.value || !prompt.value.trim()))
 const placeholder = computed(() => !projectReady.value ? (readiness.value.state === 'blocked' ? 'The assistant cannot answer yet' : 'The project is getting ready…') : messageStreaming.value ? 'Add a follow-up…' : 'Message this project')
@@ -1033,12 +1092,13 @@ function toggleQueueing(): void {
 async function stopTurn(): Promise<void> {
   const api = client.value
   const turn = activeTurnNow.value
-  if (!api || !turn || stopping.value) return
+  const sid = assistant.value?.sessionID
+  if (!api || !turn || stopping.value || !sid || sid !== activeSessionID.value || selectingThreadID.value) return
   stopRequested.value = true
   stopError.value = ''
   try {
-    const updated = await api.interrupt(activeSessionID.value, turn.id)
-    if (assistant.value) {
+    const updated = await api.interrupt(sid, turn.id)
+    if (assistant.value?.sessionID === sid) {
       applyTurn(assistant.value, updated)
       version.value++
     }
@@ -1051,12 +1111,13 @@ async function stopTurn(): Promise<void> {
 async function continueTurn(): Promise<void> {
   const api = client.value
   const turn = continuable.value
-  if (!api || !turn || continueBusy.value) return
+  const sid = assistant.value?.sessionID
+  if (!api || !turn || continueBusy.value || !sid || sid !== activeSessionID.value || selectingThreadID.value) return
   continueBusy.value = true
   composerError.value = ''
   try {
-    const next = await api.continueTurn(activeSessionID.value, { turnID: turn.id, clientUserMessageID: newClientID() })
-    if (assistant.value) {
+    const next = await api.continueTurn(sid, { turnID: turn.id, clientUserMessageID: newClientID() })
+    if (assistant.value?.sessionID === sid) {
       applyTurn(assistant.value, next)
       version.value++
     }
@@ -1096,7 +1157,8 @@ function updateAnswer(_request: PendingRequest, questionID: string, value: strin
 
 async function submitAnswer(request: PendingRequest): Promise<void> {
   const api = client.value
-  if (!api || requestBusy.value) return
+  const sid = assistant.value?.sessionID
+  if (!api || requestBusy.value || !sid || sid !== activeSessionID.value || selectingThreadID.value) return
   const questions = request.questions ?? []
   const answer = questions.length === 1
     ? (requestAnswers.value[questions[0].id] ?? '').trim()
@@ -1104,7 +1166,7 @@ async function submitAnswer(request: PendingRequest): Promise<void> {
   requestBusy.value = true
   requestError.value = ''
   try {
-    await api.answer(activeSessionID.value, { turnID: request.turnID, requestID: request.requestID, answer })
+    await api.answer(sid, { turnID: request.turnID, requestID: request.requestID, answer })
   } catch (err) {
     requestError.value = errorMessage(err)
   } finally {
@@ -1114,11 +1176,12 @@ async function submitAnswer(request: PendingRequest): Promise<void> {
 
 async function decideRequest(request: PendingRequest, decision: 'allow' | 'deny'): Promise<void> {
   const api = client.value
-  if (!api || requestBusy.value) return
+  const sid = assistant.value?.sessionID
+  if (!api || requestBusy.value || !sid || sid !== activeSessionID.value || selectingThreadID.value) return
   requestBusy.value = decision
   requestError.value = ''
   try {
-    await api.approve(activeSessionID.value, { turnID: request.turnID, requestID: request.requestID, approved: decision === 'allow' })
+    await api.approve(sid, { turnID: request.turnID, requestID: request.requestID, approved: decision === 'allow' })
   } catch (err) {
     requestError.value = errorMessage(err)
   } finally {
@@ -1258,6 +1321,10 @@ watch(clientKey, key => {
   sessions.value = []
   assistant.value = null
   activeSessionID.value = ''
+  selectingThreadID.value = ''
+  sessionHydrated.value = false
+  loadError.value = ''
+  followStatus.value = 'closed'
   expandedTurns.value = new Set()
   threadDrafts.clear()
   pendingDraftSkillIDs = []
@@ -1349,12 +1416,20 @@ defineExpose({
       <section class="flex min-h-[360px] min-w-0 flex-1 flex-col md:min-h-0 md:min-w-[360px]">
         <div
           v-if="threadError || loadError"
-          class="mx-3 mt-3 rounded-lg border border-danger/30 bg-danger-subtle p-3 text-[12px] text-danger"
+          class="mx-3 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger-subtle p-3 text-[12px] text-danger"
           role="alert"
           aria-live="assertive"
           aria-atomic="true"
         >
-          {{ threadError || loadError }}
+          <span>{{ threadError || loadError }}</span>
+          <button
+            v-if="loadError && !threadError && activeSessionID"
+            type="button"
+            class="app-studio-touch-target shrink-0 rounded-md border border-danger/30 bg-surface px-2.5 py-1 text-[11px] font-medium text-danger transition hover:bg-danger/10"
+            @click="openSession(activeSessionID)"
+          >
+            Retry
+          </button>
         </div>
         <div class="relative min-h-0 flex-1">
           <div
@@ -1370,7 +1445,8 @@ defineExpose({
               <History class="h-3.5 w-3.5 text-accent" :stroke-width="1.75" aria-hidden="true" />
               Reconnecting to the conversation…
             </div>
-            <LoadingSkeleton v-if="!loaded" class="mx-auto w-full max-w-[720px] py-6" label="Loading conversation history…" />
+            <LoadingSkeleton v-if="showTranscriptLoading" class="mx-auto w-full max-w-[720px] py-6" label="Loading conversation history…" />
+            <div v-else-if="!loaded && loadError" class="min-h-full" />
             <div v-else-if="messages.length === 0" class="flex min-h-full items-center justify-center py-6">
               <div class="w-full max-w-[720px] rounded-lg border border-border-subtle bg-surface-raised/70 p-4">
                 <div v-if="!projectReady" class="flex items-start gap-3" data-app-studio-setup>
@@ -1599,7 +1675,7 @@ defineExpose({
                 :skills="skills"
                 :selected-skills="selectedSkills"
                 :commands="commands"
-                :disabled="!client || threadMutationBusy || !projectReady"
+                :disabled="!client || threadMutationBusy || Boolean(selectingThreadID) || !loaded || Boolean(loadError) || !projectReady"
                 :submitting="sending"
                 :active-run="messageStreaming"
                 :queueing-enabled="queueingEnabled"

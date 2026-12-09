@@ -23,9 +23,11 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -101,6 +103,15 @@ func (s *Store) session(scope assistant.Scope, id string) *assistant.Session {
 	return session
 }
 
+func (s *Store) cloneSessionWithActiveTurn(session assistant.Session) assistant.Session {
+	out := cloneSession(session)
+	if active := s.activeTurn(session.Scope.Cluster, session.ID); active != nil {
+		out.ActiveTurnID = active.ID
+		out.ActiveTurnStatus = active.Status
+	}
+	return out
+}
+
 func (s *Store) GetSession(_ context.Context, scope assistant.Scope, viewer assistant.Viewer, id string) (assistant.Session, error) {
 	if err := storeutil.Scope(scope); err != nil {
 		return assistant.Session{}, err
@@ -111,7 +122,7 @@ func (s *Store) GetSession(_ context.Context, scope assistant.Scope, viewer assi
 	if session == nil || !viewer.CanSee(*session) {
 		return assistant.Session{}, fmt.Errorf("session %s: %w", id, store.ErrNotFound)
 	}
-	return cloneSession(*session), nil
+	return s.cloneSessionWithActiveTurn(*session), nil
 }
 
 func (s *Store) ListSessions(_ context.Context, scope assistant.Scope, viewer assistant.Viewer, opts store.ListSessionsOptions) (store.SessionPage, error) {
@@ -150,7 +161,7 @@ func (s *Store) ListSessions(_ context.Context, scope assistant.Scope, viewer as
 			page.Continue = storeutil.EncodeCursor(last.UpdatedAt, last.ID)
 			break
 		}
-		page.Sessions = append(page.Sessions, cloneSession(session))
+		page.Sessions = append(page.Sessions, s.cloneSessionWithActiveTurn(session))
 	}
 	return page, nil
 }
@@ -503,13 +514,8 @@ func (s *Store) UpdateItem(_ context.Context, item assistant.Item) (assistant.It
 	return assistant.Item{}, fmt.Errorf("item %s: %w", item.ID, store.ErrNotFound)
 }
 
-func (s *Store) ListItems(_ context.Context, cluster, sessionID string, opts store.ListOptions) ([]assistant.Item, error) {
-	if err := storeutil.Required("cluster", cluster, "session id", sessionID); err != nil {
-		return nil, err
-	}
+func (s *Store) listItemsLocked(cluster, sessionID string, opts store.ListOptions) []assistant.Item {
 	limit := store.ClampLimit(opts.Limit)
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	all := s.items[key{cluster, sessionID}]
 	var out []assistant.Item
 	if opts.Before > 0 {
@@ -517,13 +523,139 @@ func (s *Store) ListItems(_ context.Context, cluster, sessionID string, opts sto
 		for _, item := range all[max(0, end-limit):end] {
 			out = append(out, cloneItem(*item))
 		}
-		return out, nil
+		return out
 	}
 	start := sort.Search(len(all), func(i int) bool { return all[i].Seq > opts.After })
 	for _, item := range all[start:min(len(all), start+limit)] {
 		out = append(out, cloneItem(*item))
 	}
-	return out, nil
+	return out
+}
+
+func (s *Store) ListItems(_ context.Context, cluster, sessionID string, opts store.ListOptions) ([]assistant.Item, error) {
+	if err := storeutil.Required("cluster", cluster, "session id", sessionID); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.listItemsLocked(cluster, sessionID, opts), nil
+}
+
+func (s *Store) SessionSnapshot(_ context.Context, scope assistant.Scope, viewer assistant.Viewer, id string, opts store.ListOptions) (assistant.SessionSnapshot, error) {
+	if err := storeutil.Scope(scope); err != nil {
+		return assistant.SessionSnapshot{}, err
+	}
+	if err := storeutil.Required("session id", id); err != nil {
+		return assistant.SessionSnapshot{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session := s.session(scope, id)
+	if session == nil || !viewer.CanSee(*session) {
+		return assistant.SessionSnapshot{}, fmt.Errorf("session %s: %w", id, store.ErrNotFound)
+	}
+	snapSess := s.cloneSessionWithActiveTurn(*session)
+	var items []assistant.Item
+	if opts.After == 0 && opts.Before == 0 {
+		limit := store.ClampLimit(opts.Limit)
+		all := s.items[key{scope.Cluster, id}]
+		items = make([]assistant.Item, 0, min(limit, len(all)))
+		for _, item := range all[max(0, len(all)-limit):] {
+			items = append(items, cloneItem(*item))
+		}
+	} else {
+		items = s.listItemsLocked(scope.Cluster, id, opts)
+	}
+	if items == nil {
+		items = []assistant.Item{}
+	}
+
+	turnIDs := map[string]bool{}
+	if snapSess.ActiveTurnID != "" {
+		turnIDs[snapSess.ActiveTurnID] = true
+	}
+	inProgress := map[string]int{}
+	for i := range items {
+		if items[i].TurnID != "" {
+			turnIDs[items[i].TurnID] = true
+		}
+		if items[i].Status == assistant.ItemInProgress {
+			inProgress[items[i].ID] = i
+		}
+	}
+
+	sessionEvents := s.events[key{scope.Cluster, id}]
+	if len(inProgress) > 0 {
+		for _, ev := range sessionEvents {
+			if ev.Type != assistant.EventItemDelta {
+				continue
+			}
+			idx, ok := inProgress[ev.ItemID]
+			if !ok {
+				continue
+			}
+			var payload struct {
+				Delta string `json:"delta"`
+			}
+			if len(ev.Data) > 0 && json.Unmarshal(ev.Data, &payload) == nil && payload.Delta != "" {
+				items[idx].Content += payload.Delta
+			}
+		}
+	}
+
+	turns := []assistant.Turn{}
+	if len(turnIDs) > 0 {
+		for _, tr := range s.turns {
+			if tr.Cluster == scope.Cluster && tr.SessionID == id && turnIDs[tr.ID] {
+				turns = append(turns, cloneTurn(*tr))
+			}
+		}
+		sort.Slice(turns, func(i, j int) bool {
+			if !turns[i].CreatedAt.Equal(turns[j].CreatedAt) {
+				return turns[i].CreatedAt.Before(turns[j].CreatedAt)
+			}
+			return turns[i].ID < turns[j].ID
+		})
+	}
+
+	requests := []assistant.Request{}
+	for _, req := range s.requests {
+		if req.Scope.Cluster == scope.Cluster && req.SessionID == id && req.State == assistant.RequestPending {
+			requests = append(requests, cloneRequest(*req))
+		}
+	}
+	sort.Slice(requests, func(i, j int) bool {
+		if !requests[i].CreatedAt.Equal(requests[j].CreatedAt) {
+			return requests[i].CreatedAt.Before(requests[j].CreatedAt)
+		}
+		return requests[i].ID < requests[j].ID
+	})
+
+	var extEvents []assistant.Event
+	if snapSess.ActiveTurnID != "" {
+		latestByType := map[assistant.EventType]assistant.Event{}
+		for _, ev := range sessionEvents {
+			if ev.TurnID == snapSess.ActiveTurnID && strings.HasPrefix(string(ev.Type), "x.") {
+				latestByType[ev.Type] = cloneEvent(*ev)
+			}
+		}
+		if len(latestByType) > 0 {
+			extEvents = make([]assistant.Event, 0, len(latestByType))
+			for _, ev := range latestByType {
+				extEvents = append(extEvents, ev)
+			}
+			sort.Slice(extEvents, func(i, j int) bool { return extEvents[i].Seq < extEvents[j].Seq })
+		}
+	}
+
+	return assistant.SessionSnapshot{
+		Session:  snapSess,
+		Items:    items,
+		Turns:    turns,
+		Requests: requests,
+		Events:   extEvents,
+		EventSeq: snapSess.EventSeq,
+	}, nil
 }
 
 func (s *Store) Transcript(_ context.Context, cluster, sessionID string) ([]assistant.Item, error) {

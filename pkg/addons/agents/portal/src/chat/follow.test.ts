@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionEvent } from '../types'
 import { followSession, type FollowStatus } from './follow'
-import { emptyChatState, project } from './reducer'
+import { applySnapshot, emptyChatState, project } from './reducer'
 
 const ev = (seq: number, type: string, data: unknown): SessionEvent => ({ sessionID: 's', seq, type, data, createdAt: '2026-12-05T10:00:00Z' })
 
@@ -65,5 +65,39 @@ describe('followSession', () => {
     expect(calls).toBe(3)
     expect(delays).toEqual([10, 20])
     expect(statuses).toEqual(['connecting', 'reconnecting', 'reconnecting', 'closed'])
+  })
+
+  it('starts at snapshot eventSeq and batches burst notifications once per burst', async () => {
+    const state = emptyChatState('s')
+    applySnapshot(state, { items: [], turns: [], requests: [], eventSeq: 25 })
+    const opened: number[] = []
+    let changes = 0
+    const controller = new AbortController()
+    const events: SessionEvent[] = [
+      ev(26, 'turn.started', { turn: { id: 't2', sessionID: 's', actor: 'a', status: 'running', createdAt: 'x' } }),
+      ev(27, 'item.completed', { item: { sessionID: 's', seq: 1, id: 'u2', turnID: 't2', type: 'user_message', status: 'completed', content: 'hey', createdAt: 'x', updatedAt: 'x' } }),
+      ev(28, 'turn.completed', { turn: { id: 't2', sessionID: 's', actor: 'a', status: 'completed', createdAt: 'x' } }),
+    ]
+    let sent = false
+    await followSession({
+      state,
+      open: (after, _signal, onOpen) => {
+        opened.push(after)
+        return (async function* () {
+          if (sent) {
+            controller.abort()
+            return
+          }
+          sent = true
+          onOpen()
+          yield* events
+        })()
+      },
+      onChange: () => { changes++ },
+      sleep: async () => {},
+    }, controller.signal)
+    expect(opened).toEqual([25, 28])
+    expect(state.lastSeq).toBe(28)
+    expect(changes).toBe(1)
   })
 })

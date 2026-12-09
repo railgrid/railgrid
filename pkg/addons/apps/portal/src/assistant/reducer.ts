@@ -25,7 +25,7 @@ import { actionOfItem, isRecord } from './actionFeed'
 import { parseAssistantExecDisclosure } from './execDisclosure'
 import { parseAssistantPlan } from './plan'
 import type {
-  ActionRow, ExecDisclosure, Item, PendingRequest, Plan, Request, Session, SessionEvent, TraceBlock, Turn, TurnStatus, Usage, ViewMessage,
+  ActionRow, ExecDisclosure, Item, PendingRequest, Plan, Request, Session, SessionEvent, SessionSnapshot, TraceBlock, Turn, TurnStatus, Usage, ViewMessage,
 } from './types'
 
 export const PLAN_EVENT = 'x.apps.plan'
@@ -72,8 +72,20 @@ function upsertItem(state: AssistantState, item: Item): void {
   if (request) upsertRequest(state, request)
 }
 
+function isTerminalTurnStatus(status: TurnStatus | undefined): boolean {
+  return status === 'completed' || status === 'failed' || status === 'interrupted'
+}
+
 function upsertTurn(state: AssistantState, turn: Turn): void {
   const prev = state.turns.get(turn.id)
+  if (prev) {
+    if (typeof prev.revision === 'number' && typeof turn.revision === 'number' && prev.revision > 0 && turn.revision > 0 && turn.revision < prev.revision) {
+      return
+    }
+    if (isTerminalTurnStatus(prev.status) && !isTerminalTurnStatus(turn.status)) {
+      return
+    }
+  }
   state.turns.set(turn.id, prev ? { ...prev, ...dropEmpty(turn) } : turn)
 }
 
@@ -103,6 +115,27 @@ export function applyItems(state: AssistantState, items: readonly Item[]): Assis
 export function applyTurn(state: AssistantState, turn: Turn, requests: readonly Request[] = []): AssistantState {
   upsertTurn(state, turn)
   for (const request of requests) upsertRequest(state, request)
+  state.version++
+  return state
+}
+
+// applySnapshot folds an atomic session snapshot (session, items, turns,
+// pending requests, active-turn extension events, and eventSeq) in one pass.
+export function applySnapshot(state: AssistantState, snapshot: SessionSnapshot): AssistantState {
+  if (snapshot.session) state.session = snapshot.session
+  for (const turn of snapshot.turns ?? []) upsertTurn(state, turn)
+  for (const item of snapshot.items ?? []) upsertItem(state, item)
+  for (const request of snapshot.requests ?? []) upsertRequest(state, request)
+  for (const event of snapshot.events ?? []) {
+    if (event.type === PLAN_EVENT) {
+      const plan = parseAssistantPlan(record(event.data))
+      const turnID = event.turnID || activeTurn(state)?.id
+      if (plan && turnID) state.plans.set(turnID, plan)
+    }
+  }
+  if (typeof snapshot.eventSeq === 'number' && snapshot.eventSeq > state.lastSeq) {
+    state.lastSeq = snapshot.eventSeq
+  }
   state.version++
   return state
 }

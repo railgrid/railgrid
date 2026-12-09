@@ -298,11 +298,18 @@ func (h *handler) verb(name string) verbFunc {
 			if err := decode(raw, &in); err != nil {
 				return nil, err
 			}
-			items, err := e.Items(ctx, c.scope, c.viewer, in.SessionID, store.ListOptions{After: in.After, Before: in.Before, Limit: in.Limit})
+			snap, err := e.Snapshot(ctx, c.scope, c.viewer, in.SessionID, store.ListOptions{After: in.After, Before: in.Before, Limit: in.Limit})
 			if err != nil {
 				return nil, err
 			}
-			return map[string]any{"items": nonNil(items)}, nil
+			return map[string]any{
+				"session":  snap.Session,
+				"items":    nonNil(snap.Items),
+				"turns":    nonNil(snap.Turns),
+				"requests": nonNil(snap.Requests),
+				"events":   nonNil(snap.Events),
+				"eventSeq": snap.EventSeq,
+			}, nil
 		}
 	case Turn:
 		return func(ctx context.Context, c *request, raw json.RawMessage) (any, error) {
