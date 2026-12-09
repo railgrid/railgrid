@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { gettingStartedFocused } from '@/composables/gettingStartedFocus'
+import { useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import { useTerminalSessionsStore, type TerminalSession } from '@/stores/terminalSessions'
 import { useLayoutInsets } from '@/composables/useLayoutInsets'
 import TerminalInstance from './TerminalInstance.vue'
@@ -19,6 +21,7 @@ import {
 } from 'lucide-vue-next'
 
 const store = useTerminalSessionsStore()
+const agentsOverlay = useAgentsOverlayStore()
 const insets = useLayoutInsets()
 const tabRefs = new Map<string, HTMLButtonElement>()
 
@@ -363,6 +366,7 @@ onUnmounted(() => {
 <template>
   <div
     v-if="store.isVisible && store.sessions.length > 0"
+    :inert="!gettingStartedFocused && agentsOverlay.sidePanelFullscreen"
     class="terminal-dock fixed z-40 flex flex-col border-t border-border-default bg-surface-raised shadow-[0_-8px_24px_-8px_rgba(0,0,0,0.5)]"
     :class="{ 'rounded-t-xl': !store.panelState.isFullscreen }"
     :style="panelStyle"

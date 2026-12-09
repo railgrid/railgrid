@@ -25,6 +25,14 @@ export interface AddonOverlay {
   // pageContext is what the person is looking at now (pageContext.ts), read
   // when a message is sent; null when there is nothing to say.
   pageContext: () => PageContext | null
-  // close closes the overlay. The element is detached with it.
+  // close closes the overlay. The element stays mounted for this workspace.
   close: () => void
+  // pendingDraft is a draft offered by an add-on page's askAssistant while the
+  // overlay is mounted; consumeDraft clears it once applied.
+  pendingDraft?: { id: number; text: string } | null
+  consumeDraft?: (id: number) => void
+  // pendingSend is a prompt submitted from the workspace home composer to
+  // start and immediately send a new chat inside the overlay.
+  pendingSend?: { id: number; agent: string; text: string } | null
+  consumeSend?: (id: number) => void
 }

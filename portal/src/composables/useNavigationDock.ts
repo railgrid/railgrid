@@ -107,8 +107,8 @@ function loadDockState(): DockState {
   return { mode: 'left', x: -1, y: -1 }
 }
 
-export function useNavigationDock(sidebarExpanded: Ref<boolean>): NavigationDock {
-  const viewportWidth = () => window.innerWidth
+export function useNavigationDock(sidebarExpanded: Ref<boolean>, reservedRight: Ref<number> = ref(0)): NavigationDock {
+  const viewportWidth = () => Math.max(0, window.innerWidth - reservedRight.value)
   const floatRef = ref<HTMLElement | null>(null)
   const dockedRef = ref<HTMLElement | null>(null)
   const isDragging = ref(false)
@@ -356,6 +356,7 @@ export function useNavigationDock(sidebarExpanded: Ref<boolean>): NavigationDock
   }
   watch(dockedRef, observeDock)
   watch(floatRef, observeFloatingDock)
+  watch(reservedRight, scheduleFloatingDockClamp)
 
   // Claimed in setup so this instance is the live inset writer before the
   // outgoing page's deferred onUnmounted release runs (see useLayoutInsets).
@@ -399,12 +400,12 @@ export function useNavigationDock(sidebarExpanded: Ref<boolean>): NavigationDock
 
   const floatStyle = computed<StyleValue>(() => {
     if (isDragging.value) {
-      return { left: `${dragPos.value.x}px`, top: `${dragPos.value.y}px`, maxWidth: 'calc(100vw - 32px)' }
+      return { left: `${dragPos.value.x}px`, top: `${dragPos.value.y}px`, maxWidth: `calc(100vw - ${reservedRight.value}px - 32px)` }
     }
     if (dockState.value.mode === 'float' && dockState.value.x >= 0) {
-      return { left: `${dockState.value.x}px`, top: `${dockState.value.y}px`, maxWidth: 'calc(100vw - 32px)' }
+      return { left: `${dockState.value.x}px`, top: `${dockState.value.y}px`, maxWidth: `calc(100vw - ${reservedRight.value}px - 32px)` }
     }
-    return { left: '50%', maxWidth: 'calc(100vw - 32px)' }
+    return { left: `calc((100% - ${reservedRight.value}px) / 2)`, maxWidth: `calc(100vw - ${reservedRight.value}px - 32px)` }
   })
 
   const layoutClass = computed(() => {
@@ -429,8 +430,11 @@ export function useNavigationDock(sidebarExpanded: Ref<boolean>): NavigationDock
   watchEffect(() => {
     layoutInsets.set({
       left: layoutInsetsStyle.value['--app-inset-left'],
-      right: layoutInsetsStyle.value['--app-inset-right'],
+      right: reservedRight.value ? `calc(${layoutInsetsStyle.value['--app-inset-right']} + ${reservedRight.value}px)` : layoutInsetsStyle.value['--app-inset-right'],
       bottom: layoutInsetsStyle.value['--app-inset-bottom'],
+      navigationTop: isHorizontalDock.value && dockState.value.mode === 'top' ? `${dockHeight.value}px` : '0px',
+      navigationRight: layoutInsetsStyle.value['--app-inset-right'],
+      navigationWidth: isVerticalDock.value ? (sidebarExpanded.value ? 240 : 56) : 0,
     })
   })
 

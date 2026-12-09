@@ -1,0 +1,263 @@
+import ts from 'typescript'
+import { computed, nextTick, reactive, ref, shallowRef, watch } from 'vue'
+import { describe, expect, it, vi } from 'vitest'
+import overlaySource from './AgentOverlay.vue?raw'
+import chatSource from './AgentChat.vue?raw'
+import { pathFor } from '../routes'
+
+const overlayScript = overlaySource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
+const overlayTemplate = overlaySource.match(/<template>([\s\S]*?)<\/template>/)?.[1] ?? ''
+const compiledOverlay = ts.transpileModule(overlayScript.replace(/^import .*$/gm, ''), {
+  compilerOptions: { target: ts.ScriptTarget.ES2020 },
+}).outputText
+
+function mountOverlay(initialAgent = 'helper') {
+  const overlayCtrl = reactive({
+    agent: initialAgent,
+    pendingDraft: null as { id: number; text: string } | null,
+    pendingSend: null as { id: number; agent: string; text: string } | null,
+    selectAgent: vi.fn((name: string) => { overlayCtrl.agent = name }),
+    pageContext: () => null,
+    close: vi.fn(),
+    consumeDraft: vi.fn((id: number) => {
+      if (overlayCtrl.pendingDraft?.id === id) overlayCtrl.pendingDraft = null
+    }),
+    consumeSend: vi.fn((id: number) => {
+      if (overlayCtrl.pendingSend?.id === id) overlayCtrl.pendingSend = null
+    }),
+  })
+  const props = reactive({
+    store: {
+      agents: {
+        data: [
+          { metadata: { name: 'helper' }, spec: { displayName: 'Helper' } },
+          { metadata: { name: 'builder' }, spec: { displayName: 'Builder' } },
+        ],
+        hasSnapshot: true,
+        loaded: true,
+      },
+      refreshAll: async () => {},
+    },
+    api: {},
+    ctx: {
+      overlay: overlayCtrl,
+      hrefFor: (t: { addon: string; path?: string }) => `/org-1/ws-1/addons/${t.addon}/${t.path ?? ''}`,
+      navigateTo: () => true,
+    },
+  })
+  const chatSpies = {
+    applyDraft: vi.fn(),
+    sendPrompt: vi.fn(),
+    startNewChat: vi.fn(),
+  }
+
+  class FakeElement {
+    closest(_selector: string): FakeElement | null { return null }
+  }
+
+  const wrapped = new Function(
+    'computed', 'nextTick', 'onMounted', 'ref', 'watch', 'Element',
+    'ArrowLeft', 'MessageSquare', 'PanelRightClose', 'SquarePen',
+    'addonTargetHref', 'followAddonTarget', 'pageContextEnvelope',
+    'ActionMenu', 'LoadingSkeleton', 'pathFor', 'AgentChat', 'defineProps', 'chatSpiesArg',
+    `${compiledOverlay}
+    chatRef.value = chatSpiesArg
+    return { agent, threadID, fullTarget, chatsOpen, onSessionChange, onOverlayKeydown }`,
+  )(
+    computed, nextTick, () => {}, ref, watch, FakeElement,
+    {}, {}, {}, {},
+    (_ctx: unknown, t: { addon: string; path?: string }) => `/org-1/ws-1/addons/${t.addon}/${t.path ?? ''}`,
+    () => {}, () => '',
+    {}, {}, pathFor, {}, () => props, chatSpies,
+  )
+
+  return { ...wrapped, overlayCtrl, chatSpies, FakeElement }
+}
+
+function mountChatDraftLogic() {
+  const keySlice = chatSource.match(/const draftScope =[\s\S]*?(?=\n\/\/ ---- attachments)/)?.[0] ?? ''
+  const exposeSlice = chatSource.match(/function applyDraft\(text: string\): void[\s\S]*?(?=\ndefineExpose)/)?.[0] ?? ''
+  expect(keySlice).toContain('skipNextDraftKeyLoad')
+  expect(exposeSlice).toContain('if (sessionID.value) skipNextDraftKeyLoad = true')
+
+  const compiled = ts.transpileModule(`${keySlice}\n${exposeSlice}`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 },
+  }).outputText
+
+  const emit = vi.fn()
+  const sessionID = ref('session-1')
+  const pendingSessionID = ref('pending-1')
+  const user = ref({ id: 'u-1', email: 'a@example.com' })
+  const props = reactive({ api: { cluster: 'c-1' }, name: 'helper', compact: true, threadId: 'session-1' })
+  const sending = ref(false)
+  const draft = ref('old draft')
+  const contentParts = ref<Array<{ type: string; text?: string }>>([])
+  const attachmentsPending = ref(true)
+  const pendingAutoSend = ref(false)
+  let firstSelection = true
+  const openSession = vi.fn()
+  const focusComposer = vi.fn()
+  const savedDrafts: Record<string, { content: string; contentParts: Array<{ type: string; text?: string }> }> = {
+    'c-1:u-1:helper:new': { content: 'stale saved draft', contentParts: [{ type: 'text', text: 'stale saved draft' }] },
+    'c-1:u-1:helper:session-1': { content: 'old draft', contentParts: [] },
+    'c-1:u-1:helper:session-2': { content: 'second session draft', contentParts: [] },
+  }
+
+  const result = new Function(
+    'computed', 'watch', 'ref', 'props', 'emit',
+    'sessionID', 'pendingSessionID', 'user', 'draftKey',
+    'sending', 'draft', 'contentParts', 'attachmentsPending',
+    'readChatDraft', 'writeChatDraft', 'pendingAutoSend',
+    'firstSelection', 'openSession', 'focusComposer',
+    `${compiled}
+    return { applyDraft, sendPrompt, sessionID, draft, contentParts, pendingAutoSend, attachmentsPending }`,
+  )(
+    computed, watch, ref, props, emit,
+    sessionID, pendingSessionID, user,
+    (cluster: string, u: string, name: string, sid: string) => `${cluster}:${u}:${name}:${sid || 'new'}`,
+    sending, draft, contentParts, attachmentsPending,
+    (k: string) => savedDrafts[k] ?? { content: '', contentParts: [] },
+    (k: string, v: { content: string; contentParts: Array<{ type: string; text?: string }> }) => { savedDrafts[k] = v },
+    pendingAutoSend, firstSelection, openSession, focusComposer,
+  )
+
+  return { ...result, openSession, focusComposer }
+}
+
+function mountChatSessionLabelLogic() {
+  const sessionSlice = chatSource.match(/const activeSession = computed[\s\S]*?(?=\nconst followStatus)/)?.[0] ?? ''
+  expect(sessionSlice).toContain('const chat = shallowRef')
+  expect(sessionSlice).toContain('chatVersion.value')
+
+  const compiled = ts.transpileModule(sessionSlice, {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 },
+  }).outputText
+
+  const sessions = ref([{ id: 's-1', title: 'Initial title' }])
+  const sessionID = ref('s-1')
+  const emit = vi.fn()
+  const result = new Function(
+    'computed', 'ref', 'shallowRef', 'watch',
+    'sessions', 'sessionID', 'sessionLabel', 'emit', 'emptyChatState',
+    `${compiled}
+    return { chat, chatVersion, activeSessionLabel }`,
+  )(
+    computed, ref, shallowRef, watch,
+    sessions, sessionID,
+    (info: { id: string; title?: string }) => info.title || info.id,
+    emit,
+    () => ({}),
+  )
+
+  return { ...result, sessions, sessionID, emit }
+}
+
+describe('AgentOverlay', () => {
+  it('syncs threadID from session-change into fullTarget for Open in Agents', () => {
+    const view = mountOverlay()
+    expect(view.fullTarget.value.path).toBe('agents/helper/chat')
+
+    view.onSessionChange({ id: 'thread-42', title: 'Investigate cluster' })
+    expect(view.threadID.value).toBe('thread-42')
+    expect(view.fullTarget.value.path).toBe('agents/helper/chat/thread-42')
+
+    view.onSessionChange({ id: '', title: 'New chat' })
+    expect(view.threadID.value).toBeUndefined()
+    expect(view.fullTarget.value.path).toBe('agents/helper/chat')
+  })
+
+  it('uses distinct icons for opening vs closing the chats drawer', () => {
+    expect(overlayTemplate).toContain('<ArrowLeft v-if="chatsOpen"')
+    expect(overlayTemplate).toContain('<MessageSquare v-else')
+  })
+
+  it('aborts pendingSend/pendingDraft dispatch if agent changes during nextTick', async () => {
+    const view = mountOverlay('helper')
+    view.overlayCtrl.pendingSend = { id: 1, agent: 'helper', text: 'From home' }
+    await Promise.resolve()
+    // Switch agent before nextTick resolves inside the async watcher.
+    view.overlayCtrl.agent = 'builder'
+    await nextTick()
+    expect(view.chatSpies.sendPrompt).not.toHaveBeenCalled()
+
+    view.overlayCtrl.pendingDraft = { id: 2, text: 'Draft prompt' }
+    await Promise.resolve()
+    view.overlayCtrl.agent = 'helper'
+    await nextTick()
+    expect(view.chatSpies.applyDraft).not.toHaveBeenCalled()
+  })
+
+  it('closes chatsOpen on Escape inside the overlay without bubbling to panel close, unless from a menu/dialog', () => {
+    const view = mountOverlay('helper')
+    view.chatsOpen.value = true
+
+    const menuTarget = new view.FakeElement()
+    menuTarget.closest = (sel: string) => (sel.includes('[role="menu"]') ? menuTarget : null)
+    const menuEvent = {
+      defaultPrevented: false,
+      target: menuTarget,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as KeyboardEvent
+    view.onOverlayKeydown(menuEvent)
+    expect(view.chatsOpen.value).toBe(true)
+    expect(menuEvent.preventDefault).not.toHaveBeenCalled()
+
+    const headerEvent = {
+      defaultPrevented: false,
+      target: new view.FakeElement(),
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as KeyboardEvent
+    view.onOverlayKeydown(headerEvent)
+    expect(view.chatsOpen.value).toBe(false)
+    expect(headerEvent.preventDefault).toHaveBeenCalled()
+    expect(headerEvent.stopPropagation).toHaveBeenCalled()
+  })
+
+  it('keeps all overlay header controls at least 44px tall on coarse pointers', async () => {
+    const fsSpec = ['node', 'fs'].join(':')
+    const { readFileSync } = await import(/* @vite-ignore */ fsSpec) as { readFileSync: (p: URL, enc: string) => string }
+    const styleSource = readFileSync(new URL('../style.css', import.meta.url), 'utf8')
+    expect(styleSource).toMatch(/@media\s*\(pointer:\s*coarse\),\s*\(any-pointer:\s*coarse\)\s*\{[\s\S]*\.agents-overlay__icon-btn\s*\{[\s\S]*min-height:\s*44px[\s\S]*\.agents-overlay__new-chat\s*\{[\s\S]*min-height:\s*44px[\s\S]*\.agents-overlay__select\s*\{[\s\S]*min-height:\s*44px/)
+  })
+})
+
+describe('AgentChat overlay handoff guards', () => {
+  it('preserves sendPrompt and applyDraft text when resetting from an active session and does not arm the skip flag when already on a new chat', async () => {
+    const chat = mountChatDraftLogic()
+
+    // Switching away from session-1 must not let currentDraftKey clobber sendPrompt text.
+    chat.sendPrompt('Deploy my app')
+    await nextTick()
+    expect(chat.sessionID.value).toBe('')
+    expect(chat.draft.value).toBe('Deploy my app')
+    expect(chat.contentParts.value).toEqual([{ type: 'text', text: 'Deploy my app' }])
+    expect(chat.pendingAutoSend.value).toBe(true)
+    expect(chat.attachmentsPending.value).toBe(false)
+
+    // Already on sessionID === '': applyDraft must NOT arm skipNextDraftKeyLoad for later switches.
+    chat.applyDraft('Inspect logs')
+    await nextTick()
+    expect(chat.draft.value).toBe('Inspect logs')
+    expect(chat.pendingAutoSend.value).toBe(false)
+
+    chat.sessionID.value = 'session-2'
+    await nextTick()
+    expect(chat.draft.value).toBe('second session draft')
+  })
+
+  it('initializes chat before immediate session-change watch and configures overlay conversation rail cleanly', () => {
+    const labelState = mountChatSessionLabelLogic()
+    expect(labelState.emit).toHaveBeenCalledWith('session-change', { id: 's-1', title: 'Initial title' })
+
+    labelState.chat.value = { session: { id: 's-1', title: 'Renamed live' } }
+    labelState.chatVersion.value += 1
+    expect(labelState.activeSessionLabel.value).toBe('Renamed live')
+
+    expect(chatSource).toContain(":storage-scope=\"compact ? '' : sessionRailScope\"")
+    expect(chatSource).toContain('if (isCompact && open && rail) rail.open?.()')
+    expect(chatSource).toContain('@select="id => selectConversation(id)"')
+    expect(chatSource).toContain("threadID: id || undefined")
+  })
+})

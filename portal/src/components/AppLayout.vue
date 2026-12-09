@@ -6,6 +6,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useTenantStore } from '@/stores/tenant'
 import { useAddonsStore } from '@/stores/addons'
+import { useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import { useTerminalSessionsStore } from '@/stores/terminalSessions'
 import { useSidebarExpansion } from '@/composables/useSidebarExpansion'
 import { useNavigationDock } from '@/composables/useNavigationDock'
@@ -123,16 +124,28 @@ onUnmounted(() => {
   clearWorkspaceTransitionTimer()
 })
 
-// The terminal dock sits over the bottom of the page; the page ends above it.
+// The terminal dock sits over the bottom of the page; the page ends above it,
+// and the Agents side panel reserves the right edge of the main canvas.
+const agentsOverlay = useAgentsOverlayStore()
 const terminalStore = useTerminalSessionsStore()
 const mainStyle = computed(() => {
-  if (!terminalStore.isVisible || terminalStore.sessions.length === 0 || terminalStore.panelState.isFullscreen) return undefined
-  const height = terminalStore.panelState.isMinimized ? 40 : terminalStore.panelState.height
-  return { paddingBottom: `${height + 16}px` }
+  if (gettingStartedFocused.value) return undefined
+  const terminalVisible = terminalStore.isVisible && terminalStore.sessions.length > 0 && !terminalStore.panelState.isFullscreen
+  const terminalHeight = terminalVisible ? (terminalStore.panelState.isMinimized ? 44 : terminalStore.panelState.height) + 16 : 0
+  const launcherReserve = !layoutProps.fullBleed && agentsOverlay.chatLauncherVisible ? 64 : 0
+  const paddingBottom = terminalHeight + launcherReserve
+  return {
+    ...(agentsOverlay.sidePanelWidth ? { marginRight: `${agentsOverlay.sidePanelWidth}px` } : {}),
+    ...(paddingBottom > 0 ? { paddingBottom: `${paddingBottom}px` } : {}),
+  }
 })
 
 const mainClass = computed(() => [
   'relative z-10 min-h-0 min-w-0 flex-1',
+  {
+    'railgrid-shell-main--chat-closing': agentsOverlay.sidePanelClosing,
+    'railgrid-shell-main--chat-launcher': agentsOverlay.chatLauncherVisible,
+  },
   layoutProps.fullBleed ? 'overflow-hidden p-0' : 'overflow-y-auto px-4 py-5 sm:px-8',
 ])
 
@@ -373,7 +386,10 @@ const {
   onDragStart,
   onDragHandleKeydown,
   resetDockPos,
-} = useNavigationDock(computed(() => !narrow.value && sidebarExpanded.value))
+} = useNavigationDock(
+  computed(() => !narrow.value && sidebarExpanded.value),
+  computed(() => gettingStartedFocused.value ? 0 : agentsOverlay.sidePanelWidth),
+)
 
 async function toggleSidebarAndFocus() {
   clearSidebarHoverTimers()
@@ -473,16 +489,16 @@ const contextStatus = computed<ContextStatus>(() => {
     <span :id="dockHintId" class="sr-only">{{ dockHintText }}</span>
     <!-- Edge snap hint overlays -->
     <Transition name="fade">
-      <div v-if="!gettingStartedFocused && nearEdge === 'left'" :class="sidebarExpanded ? 'w-60' : 'w-14'" class="absolute inset-y-0 left-0 z-[60] rounded-r-xl bg-accent/10 border-r border-accent/40" />
+      <div v-if="!gettingStartedFocused && nearEdge === 'left'" :class="sidebarExpanded ? 'w-60' : 'w-14'" class="absolute inset-y-0 left-0 z-[999] rounded-r-xl bg-accent/10 border-r border-accent/40" />
     </Transition>
     <Transition name="fade">
-      <div v-if="!gettingStartedFocused && nearEdge === 'right'" :class="sidebarExpanded ? 'w-60' : 'w-14'" class="absolute inset-y-0 right-0 z-[60] rounded-l-xl bg-accent/10 border-l border-accent/40" />
+      <div v-if="!gettingStartedFocused && nearEdge === 'right'" :class="sidebarExpanded ? 'w-60' : 'w-14'" class="absolute inset-y-0 right-0 z-[999] rounded-l-xl bg-accent/10 border-l border-accent/40" />
     </Transition>
     <Transition name="fade">
-      <div v-if="!gettingStartedFocused && nearEdge === 'top'" class="absolute inset-x-0 top-0 z-[60] h-11 rounded-b-xl bg-accent/10 border-b border-accent/40" />
+      <div v-if="!gettingStartedFocused && nearEdge === 'top'" class="absolute inset-x-0 top-0 z-[999] h-11 rounded-b-xl bg-accent/10 border-b border-accent/40" />
     </Transition>
     <Transition name="fade">
-      <div v-if="!gettingStartedFocused && nearEdge === 'bottom'" class="absolute inset-x-0 bottom-0 z-[60] h-11 rounded-t-xl bg-accent/10 border-t border-accent/40" />
+      <div v-if="!gettingStartedFocused && nearEdge === 'bottom'" class="absolute inset-x-0 bottom-0 z-[999] h-11 rounded-t-xl bg-accent/10 border-t border-accent/40" />
     </Transition>
 
     <!-- VERTICAL SIDEBAR (left or right)
@@ -838,6 +854,7 @@ const contextStatus = computed<ContextStatus>(() => {
     <!-- Main content -->
     <main
       class="railgrid-shell-main"
+      :inert="!gettingStartedFocused && agentsOverlay.sidePanelFullscreen"
       :class="mainClass"
       :style="mainStyle"
     >
@@ -892,7 +909,7 @@ const contextStatus = computed<ContextStatus>(() => {
     <div
       v-if="!gettingStartedFocused && showFloat"
       ref="floatRef"
-      class="fixed z-50 select-none"
+      class="railgrid-shell-floating fixed z-50 select-none"
       :class="{
         'bottom-4 left-1/2 -translate-x-1/2': isDefaultFloat,
         'cursor-grabbing': isDragging,
@@ -978,6 +995,18 @@ const contextStatus = computed<ContextStatus>(() => {
 </template>
 
 <style scoped>
+/* The page's scrollbar sits beside the docked chat. Remove that native scroll
+   layer during dismissal so it cannot linger at the old panel boundary. */
+.railgrid-shell-main--chat-closing {
+  overflow: hidden;
+  scrollbar-gutter: stable;
+}
+
+/* Leave room beside the composer for the floating launcher. */
+.railgrid-shell-main--chat-launcher {
+  --k-ai-dock-pad: 12px 72px 12px 16px;
+}
+
 .fade-enter-active,
 .fade-leave-active {
   transition: opacity 0.15s ease;
@@ -1019,8 +1048,13 @@ const contextStatus = computed<ContextStatus>(() => {
   flex: none;
 }
 
-.railgrid-shell-aside {
+.railgrid-shell-aside,
+.railgrid-shell-horizontal,
+.railgrid-shell-floating {
   z-index: calc(var(--k-layer-menu, 1000) - 2);
+}
+
+.railgrid-shell-aside {
   background-color: var(--color-surface-raised);
 }
 

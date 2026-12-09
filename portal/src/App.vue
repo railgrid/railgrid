@@ -11,6 +11,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { SESSION_EXPIRED_EVENT } from '@/auth/session'
 import { useLayoutInsets } from '@/composables/useLayoutInsets'
 import { toastBottomOffsetPx } from '@/composables/useToastBottomOffset'
+import { useTerminalSessionsStore } from '@/stores/terminalSessions'
 import ControlPlaneProvisioning from '@/components/ControlPlaneProvisioning.vue'
 import PkConfirmDialog from '@/portalkit/ConfirmDialog.vue'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
@@ -22,6 +23,7 @@ const routeContext = useRouteContextStore()
 
 const auth = useAuthStore()
 const tenant = useTenantStore()
+const terminal = useTerminalSessionsStore()
 const layoutInsets = useLayoutInsets()
 const route = useRoute()
 const scopeBlocked = computed(() => routeContext.blocksRoute(route.path, !!route.meta.public))
@@ -62,8 +64,16 @@ const showTenantErrorInline = computed(() => {
 
 // ToastHost teleports its visual stack to <body>, outside AppLayout's DOM
 // subtree. Publish the shell clearance at the document root so the host
-// follows a bottom navigation dock.
-const toastBottomOffset = computed(() => `${toastBottomOffsetPx(gettingStartedFocused.value ? '0px' : layoutInsets.bottom)}px`)
+// follows a bottom navigation dock and the persistent TerminalDock.
+const terminalExposed = computed(() => hasPortalSession.value && !scopeBlocked.value && !showProvisioning.value && !gettingStartedFocused.value)
+const toastBottomOffset = computed(() => `${toastBottomOffsetPx({
+  navigationBottom: gettingStartedFocused.value ? '0px' : layoutInsets.bottom,
+  terminalVisible: terminalExposed.value && terminal.isVisible,
+  terminalSessionCount: terminal.sessions.length,
+  terminalHeight: terminal.panelState.height,
+  terminalMinimized: terminal.panelState.isMinimized,
+  terminalFullscreen: terminal.panelState.isFullscreen,
+})}px`)
 
 watchEffect(() => {
   if (typeof document === 'undefined') return

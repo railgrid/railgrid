@@ -17,8 +17,9 @@ limitations under the License.
 <!--
   The workspace home's Agents composer (v1's dashboard composer and its
   "Go to" shortcuts). Shown where the workspace has bound the agents add-on.
-  A message is handed to the chosen agent's chat page (addons/chatHandoff.ts),
-  which starts a new chat with it; the console navigates there. Focusing the
+  Submitting expands the Agents side panel on Workspace Home and starts a new
+  chat with the prompt (falling back to the dedicated chat page through
+  addons/chatHandoff.ts if the overlay bundle could not load). Focusing the
   empty composer offers shortcuts to the workspace's add-on pages.
 -->
 <script setup lang="ts">
@@ -110,14 +111,20 @@ function choose(event: Event) {
   if (name) overlay.select(name)
 }
 
-// send hands the message to the agent's chat page, which starts a new chat
-// with it, and goes there.
+// send expands the Agents side panel on the workspace home and sends the
+// message in a new chat; falls back to the dedicated chat page if the overlay
+// bundle could not load.
 async function send() {
   const prompt = draft.value.trim()
   const name = agent.value
   if (!prompt || !name || sending.value || !overlay.cluster) return
   sending.value = true
   try {
+    if (overlay.sendFromDashboard(name, prompt, input.value)) {
+      shortcutsRequested.value = false
+      draft.value = ''
+      return
+    }
     const key = chatHandoffKey(overlay.cluster, auth.user?.userId || auth.user?.email || '', name)
     offerChatHandoff(key, prompt)
     shortcutsRequested.value = false
@@ -126,6 +133,15 @@ async function send() {
   } finally {
     sending.value = false
   }
+}
+
+function onComposerFocus(event: FocusEvent) {
+  const target = event.currentTarget as HTMLElement | null
+  if (target?.dataset.suppressShortcuts === 'true') {
+    delete target.dataset.suppressShortcuts
+    return
+  }
+  shortcutsRequested.value = true
 }
 
 function submitWithEnter(event: KeyboardEvent) {
@@ -163,7 +179,7 @@ function submitWithEnter(event: KeyboardEvent) {
           maxlength="4000"
           rows="2"
           :aria-controls="shortcuts.length ? 'dashboard-workspace-shortcuts' : undefined"
-          @focus="shortcutsRequested = true"
+          @focus="onComposerFocus"
           @click="shortcutsRequested = true"
           @keydown.down.exact="focusFirstShortcut"
           @keydown.enter.exact="submitWithEnter"
