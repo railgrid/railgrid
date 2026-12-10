@@ -515,6 +515,45 @@ func TestFederatedMCPDoesNotFollowRedirects(t *testing.T) {
 	}
 }
 
+func TestFederatedMCPResponseSizeLimitReturnsClearError(t *testing.T) {
+	edges := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "edges", Version: "v1"}, nil)
+	mcpsdk.AddTool(edges, &mcpsdk.Tool{Name: "huge", Description: "Return oversized payload"}, func(_ context.Context, _ *mcpsdk.CallToolRequest, _ echoInput) (*mcpsdk.CallToolResult, echoOutput, error) {
+		return nil, echoOutput{Echo: strings.Repeat("a", 4096)}, nil
+	})
+	edgesHandler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return edges }, &mcpsdk.StreamableHTTPOptions{Stateless: true, DisableLocalhostProtection: true})
+
+	mux := http.NewServeMux()
+	base := "/clusters/" + testCluster
+	mux.HandleFunc(base+"/apis/apis.kcp.io/v1alpha2/apibindings", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[{"metadata":{"name":"edges","labels":{"extensions.railgrid.ai/addon":"edges"}},"spec":{"reference":{"export":{"name":"edges.railgrid.ai"}}},"status":{"phase":"Bound","boundResources":[{"group":"edges.railgrid.ai","resource":"mcp"}]}}]}`))
+	})
+	mux.HandleFunc(base+"/apis/edges.railgrid.ai", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"preferredVersion":{"version":"v1alpha1"}}`))
+	})
+	mux.HandleFunc(base+"/apis/edges.railgrid.ai/v1alpha1/mcp", edgesHandler.ServeHTTP)
+
+	kcpSrv := httptest.NewServer(mux)
+	defer kcpSrv.Close()
+	h, err := New(Options{KCP: &rest.Config{Host: kcpSrv.URL + "/clusters/root"}, DiscoveryTTL: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.maxBodyBytes = 1024
+	hub := httptest.NewServer(h)
+	t.Cleanup(hub.Close)
+
+	session, err := connect(t, hub.URL+Path(testCluster), alice)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	_, err = session.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "edges__huge", Arguments: map[string]any{"text": "hi"}})
+	if err == nil || !strings.Contains(err.Error(), "exceeded 1024 byte limit") {
+		t.Fatalf("expected explicit byte-limit error, got %v", err)
+	}
+}
+
 func mustJSON(t *testing.T, v any) []byte {
 	t.Helper()
 	raw, err := json.Marshal(v)

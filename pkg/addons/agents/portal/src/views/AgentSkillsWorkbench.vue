@@ -52,10 +52,10 @@ let mutationSerial = 0
 
 const agent = computed(() => { revision.value; return props.store.agent(props.name) })
 // The agent names Skills by their name, which the catalog calls packagePath.
-// Bundled system/add-on skills (scope === 'system') are enabled whenever
+// Bundled platform/add-on skills (scope === 'system' | 'addon') are enabled whenever
 // the agent can reach them and cannot be toggled off per-agent.
 const enabledNames = computed(() => new Set((agent.value?.spec.skills || []).map(item => item.name)))
-const isEnabled = (skill: AgentSkill) => skill.scope === 'system' ? Boolean(skill.enabled) : enabledNames.value.has(skill.packagePath)
+const isEnabled = (skill: AgentSkill) => skill.scope === 'workspace' ? enabledNames.value.has(skill.packagePath) : Boolean(skill.enabled)
 const enabledCount = computed(() => catalogHasSnapshot.value
   ? catalog.value.skills.filter(isEnabled).length + missingSkillNames.value.length + unverifiedEnabledNames.value.length
   : enabledNames.value.size)
@@ -211,6 +211,7 @@ watch([() => props.name, () => props.api], () => {
       <ResourceSectionCard :title="selected.name" :description="selected.description">
         <template #actions>
           <StatusBadge v-if="selected.scope === 'system'" class="agents-badge" status="Built-in" tone="muted" />
+          <StatusBadge v-else-if="selected.scope === 'addon'" class="agents-badge" status="Add-on" tone="muted" />
           <button
             v-else-if="selected.scope === 'workspace'"
             type="button"
@@ -225,7 +226,7 @@ watch([() => props.name, () => props.api], () => {
           <span v-else class="k-badge k-badge--muted k-badge--label">Bundled</span>
         </template>
         <p class="agents-hint">
-          {{ selected.scope === 'system' ? 'Built-in skill' : selected.scope === 'workspace' ? 'Workspace skill' : 'Provider skill' }}{{ selected.editable ? '' : ' · Read-only' }}
+          {{ selected.scope === 'system' ? 'Built-in skill' : selected.scope === 'addon' ? 'Add-on skill' : selected.scope === 'workspace' ? 'Workspace skill' : 'Project skill' }}{{ selected.editable ? '' : ' · Read-only' }}
           <span aria-hidden="true"> · </span>
           <code class="break-all" :title="selected.id">{{ selected.packageName || selected.packagePath }}</code>
           <template v-if="selected.version"> · version {{ selected.version }}</template>
@@ -329,6 +330,7 @@ watch([() => props.name, () => props.api], () => {
             <code>{{ skill.packagePath }}</code>
           </div>
           <StatusBadge v-if="skill.scope === 'system'" class="agents-badge shrink-0" status="Built-in" tone="muted" />
+          <StatusBadge v-else-if="skill.scope === 'addon'" class="agents-badge shrink-0" status="Add-on" tone="muted" />
           <button
             v-else-if="skill.scope === 'workspace'"
             type="button"

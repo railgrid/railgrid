@@ -38,6 +38,16 @@ describe('AgentSkillsWorkbench built-in skills', () => {
               editable: false,
             },
             {
+              id: 'addon:worksuite-slides',
+              name: 'worksuite-slides',
+              description: 'Author decks.',
+              scope: 'addon',
+              packagePath: 'worksuite/worksuite-slides',
+              packageName: 'worksuite-slides',
+              enabled: true,
+              editable: false,
+            },
+            {
               id: 'workspace:deploy',
               name: 'deploy',
               description: 'Deploy safely.',
@@ -85,17 +95,20 @@ describe('AgentSkillsWorkbench built-in skills', () => {
     )
 
     await new Promise(resolve => setTimeout(resolve, 0))
-    expect(result.enabledCount.value).toBe(1)
+    expect(result.enabledCount.value).toBe(2)
     expect(result.availableSkills.value.map((s: { id: string }) => s.id)).toEqual(['workspace:deploy'])
     expect(result.isEnabled(result.catalog.value.skills[0])).toBe(true)
-    expect(result.isEnabled(result.catalog.value.skills[1])).toBe(false)
+    expect(result.isEnabled(result.catalog.value.skills[1])).toBe(true)
+    expect(result.isEnabled(result.catalog.value.skills[2])).toBe(false)
 
     result.openSkill(result.catalog.value.skills[0])
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(props.api.skillDetail).toHaveBeenCalledWith('workspace-assistant', 'system:build-app')
     expect(result.detail.value?.instructions).toContain('simple-webapp')
     expect(workbenchTemplate).toContain('v-if="skill.scope === \'system\'"')
+    expect(workbenchTemplate).toContain('v-else-if="skill.scope === \'addon\'"')
     expect(workbenchTemplate).toContain('v-if="selected.scope === \'system\'"')
+    expect(workbenchTemplate).toContain("'Add-on skill'")
     expect(workbenchTemplate).toContain("'Built-in skill'")
   })
 })

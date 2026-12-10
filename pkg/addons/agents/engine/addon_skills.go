@@ -49,7 +49,7 @@ import (
 
 const (
 	addonSkillURIPrefix         = addon.SkillURIScheme + "://"
-	addonSkillOpenTimeout       = 20 * time.Second
+	addonSkillOpenTimeout       = 5 * time.Second
 	loadSkillToolName           = "load_skill"
 	readSkillResourceName       = "read_skill_resource"
 	maxTurnWorkspaceSkill       = 8
@@ -113,16 +113,27 @@ func (d *addonEndpoints) skillSources(ctx context.Context, cluster, bearer strin
 		return nil, nil
 	}
 
+	type cachedAddonSkillSource struct {
+		source skills.Source
+	}
 	type endpointResult struct {
 		source skills.Source
 	}
 	results := make([]endpointResult, len(targets))
 	sem := make(chan struct{}, maxAddonSkillWorkers)
 	var wg sync.WaitGroup
+	tokenHash := tokenCacheKey(bearer)
 	for i, target := range targets {
 		wg.Add(1)
 		go func(idx int, t addonTarget) {
 			defer wg.Done()
+			cacheKey := cluster + "\x00" + t.addonName + "\x00" + t.group + "\x00" + tokenHash
+			if d.skillsCache != nil {
+				if cached, ok := d.skillsCache.Get(cacheKey); ok {
+					results[idx].source = cached.(cachedAddonSkillSource).source
+					return
+				}
+			}
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
@@ -134,18 +145,31 @@ func (d *addonEndpoints) skillSources(ctx context.Context, cluster, bearer strin
 			defer cancel()
 			version, err := d.version(subCtx, cluster, t.group, bearer)
 			if err != nil {
-				results[idx].source = newMemSkillSource(nil, []skills.Warning{{
-					Scope:       skills.ScopeSystem,
+				src := newMemSkillSource(t.addonName, nil, []skills.Warning{{
+					Scope:       skills.ScopeAddon,
 					PackagePath: t.addonName,
 					Code:        "addon_skill_unavailable",
 					Message:     fmt.Sprintf("bundled skills from %s could not be resolved", t.addonName),
 				}})
+				results[idx].source = src
+				if d.skillsCache != nil && ctx.Err() == nil && subCtx.Err() == nil {
+					d.skillsCache.Add(cacheKey, cachedAddonSkillSource{source: src}, addonSkillsFailTTL)
+				}
 				return
 			}
 			endpoint := tools.WorkspaceMCPEndpoint(d.base.String(), cluster, t.group, version)
-			files, warnings := d.readAddonSkillFiles(subCtx, endpoint, t.addonName, bearer)
+			files, warnings, unavailable := d.readAddonSkillFiles(subCtx, endpoint, t.addonName, bearer)
+			var src skills.Source
 			if len(files) > 0 || len(warnings) > 0 {
-				results[idx].source = newMemSkillSource(files, warnings)
+				src = newMemSkillSource(t.addonName, files, warnings)
+				results[idx].source = src
+			}
+			if d.skillsCache != nil && ctx.Err() == nil && subCtx.Err() == nil {
+				ttl := addonSkillsTTL
+				if unavailable {
+					ttl = addonSkillsFailTTL
+				}
+				d.skillsCache.Add(cacheKey, cachedAddonSkillSource{source: src}, ttl)
 			}
 		}(i, target)
 	}
@@ -170,12 +194,16 @@ type memSkillPkg struct {
 	resources map[string][]byte
 }
 
-func newMemSkillSource(files map[string][]byte, warnings []skills.Warning) skills.Source {
+func newMemSkillSource(addonName string, files map[string][]byte, warnings []skills.Warning) skills.Source {
 	pkgs := map[string]memSkillPkg{}
+	prefix := strings.Trim(strings.TrimSpace(addonName), "/")
 	for rel, data := range files {
 		pkg, fileRel, ok := strings.Cut(rel, "/")
 		if !ok || pkg == "" || fileRel == "" {
 			continue
+		}
+		if prefix != "" {
+			pkg = prefix + "/" + pkg
 		}
 		entry := pkgs[pkg]
 		if entry.resources == nil {
@@ -191,7 +219,7 @@ func newMemSkillSource(files map[string][]byte, warnings []skills.Warning) skill
 	return &memSkillSource{packages: pkgs, warnings: warnings}
 }
 
-func (s *memSkillSource) Scope() skills.Scope { return skills.ScopeSystem }
+func (s *memSkillSource) Scope() skills.Scope { return skills.ScopeAddon }
 
 func (s *memSkillSource) List(ctx context.Context, maxPackages int) (skills.PackageList, error) {
 	if err := ctx.Err(); err != nil {
@@ -265,7 +293,7 @@ func (s *memSkillSource) ReadResource(ctx context.Context, packagePath, resource
 	}, nil
 }
 
-func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addonName, bearer string) (map[string][]byte, []skills.Warning) {
+func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addonName, bearer string) (map[string][]byte, []skills.Warning, bool) {
 	httpClient := &http.Client{}
 	if d.client != nil {
 		copied := *d.client
@@ -283,20 +311,20 @@ func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addo
 	}, nil)
 	if err != nil {
 		if refused.seen.Load() {
-			return nil, nil
+			return nil, nil, false
 		}
 		return nil, []skills.Warning{{
-			Scope:       skills.ScopeSystem,
+			Scope:       skills.ScopeAddon,
 			PackagePath: addonName,
 			Code:        "addon_skill_unavailable",
 			Message:     fmt.Sprintf("bundled skills from %s could not be loaded", addonName),
-		}}
+		}}, true
 	}
 	defer func() { _ = session.Close() }()
 
 	initRes := session.InitializeResult()
 	if initRes == nil || initRes.Capabilities == nil || initRes.Capabilities.Resources == nil {
-		return nil, nil
+		return nil, nil, false
 	}
 
 	var warnings []skills.Warning
@@ -306,19 +334,19 @@ func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addo
 	for res, err := range session.Resources(ctx, nil) {
 		if err != nil {
 			if refused.seen.Load() {
-				return nil, nil
+				return nil, nil, false
 			}
 			return nil, []skills.Warning{{
-				Scope:       skills.ScopeSystem,
+				Scope:       skills.ScopeAddon,
 				PackagePath: addonName,
 				Code:        "addon_skill_unavailable",
 				Message:     fmt.Sprintf("bundled skills from %s could not be listed", addonName),
-			}}
+			}}, true
 		}
 		inspected++
 		if inspected > maxAddonSkillInspected {
 			warnings = append(warnings, skills.Warning{
-				Scope:       skills.ScopeSystem,
+				Scope:       skills.ScopeAddon,
 				PackagePath: addonName,
 				Code:        "addon_skill_limit",
 				Message:     fmt.Sprintf("bundled skills from %s reached the resource inspection limit", addonName),
@@ -334,7 +362,7 @@ func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addo
 		seen[res.URI] = true
 		if len(uris) >= maxAddonSkillURIs {
 			warnings = append(warnings, skills.Warning{
-				Scope:       skills.ScopeSystem,
+				Scope:       skills.ScopeAddon,
 				PackagePath: addonName,
 				Code:        "addon_skill_limit",
 				Message:     fmt.Sprintf("bundled skills from %s reached the resource listing limit", addonName),
@@ -344,7 +372,7 @@ func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addo
 		uris = append(uris, res.URI)
 	}
 	if len(uris) == 0 {
-		return nil, warnings
+		return nil, warnings, false
 	}
 	sort.Strings(uris)
 	files := make(map[string][]byte, len(uris))
@@ -357,7 +385,7 @@ func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addo
 		got, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
 		if err != nil || len(got.Contents) == 0 {
 			warnings = append(warnings, skills.Warning{
-				Scope:       skills.ScopeSystem,
+				Scope:       skills.ScopeAddon,
 				PackagePath: addonName,
 				Code:        "addon_skill_read_failed",
 				Message:     fmt.Sprintf("bundled skill file %q from %s could not be read", rel, addonName),
@@ -382,7 +410,7 @@ func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addo
 		}
 		if oversized {
 			warnings = append(warnings, skills.Warning{
-				Scope:       skills.ScopeSystem,
+				Scope:       skills.ScopeAddon,
 				PackagePath: addonName,
 				Code:        "resource_too_large",
 				Message:     fmt.Sprintf("bundled skill file %q from %s exceeds size limit", rel, addonName),
@@ -394,7 +422,7 @@ func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addo
 		}
 		if totalBytes+buf.Len() > maxAddonSkillAggregateBytes {
 			warnings = append(warnings, skills.Warning{
-				Scope:       skills.ScopeSystem,
+				Scope:       skills.ScopeAddon,
 				PackagePath: addonName,
 				Code:        "addon_skill_aggregate_limit",
 				Message:     fmt.Sprintf("bundled skills from %s reached the aggregate size limit", addonName),
@@ -404,7 +432,7 @@ func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addo
 		totalBytes += buf.Len()
 		files[rel] = []byte(buf.String())
 	}
-	return files, warnings
+	return files, warnings, false
 }
 
 func validSkillHost(host string) bool {
@@ -459,17 +487,41 @@ type limitedBodyRoundTripper struct {
 
 func (l *limitedBodyRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := l.base.RoundTrip(r)
-	if err != nil || resp == nil || resp.Body == nil {
+	if err != nil || resp == nil || resp.Body == nil || l.maxBytes <= 0 {
 		return resp, err
 	}
-	resp.Body = struct {
-		io.Reader
-		io.Closer
-	}{
-		Reader: io.LimitReader(resp.Body, l.maxBytes),
-		Closer: resp.Body,
-	}
+	resp.Body = &limitedSkillBodyReadCloser{body: resp.Body, remaining: l.maxBytes, limit: l.maxBytes}
 	return resp, nil
+}
+
+type limitedSkillBodyReadCloser struct {
+	body      io.ReadCloser
+	remaining int64
+	limit     int64
+}
+
+func (r *limitedSkillBodyReadCloser) Read(p []byte) (int, error) {
+	if r.remaining <= 0 {
+		var probe [1]byte
+		n, err := r.body.Read(probe[:])
+		if n > 0 {
+			return 0, fmt.Errorf("upstream add-on skill response exceeded %d byte limit", r.limit)
+		}
+		if err != nil {
+			return 0, err
+		}
+		return 0, io.EOF
+	}
+	if int64(len(p)) > r.remaining {
+		p = p[:r.remaining]
+	}
+	n, err := r.body.Read(p)
+	r.remaining -= int64(n)
+	return n, err
+}
+
+func (r *limitedSkillBodyReadCloser) Close() error {
+	return r.body.Close()
 }
 
 type forbiddenCheck struct {
@@ -613,14 +665,23 @@ func (s agentSkillsSource) Open(ctx context.Context, _ tools.TurnInfo) (tools.Se
 	}
 
 	lookupActiveBundled := func(key string) (skills.Entry, bool) {
-		entry, err := bundledSnap.Get(key)
-		if err != nil {
-			return skills.Entry{}, false
+		if entry, err := bundledSnap.Get(key); err == nil {
+			if _, overridden := loadedWS[entry.Name]; overridden {
+				return skills.Entry{}, false
+			}
+			return entry, true
 		}
-		if _, overridden := loadedWS[entry.Name]; overridden {
-			return skills.Entry{}, false
+		// Platform built-ins (system:<name>) win unqualified lookups even if a
+		// bound add-on also bundles a skill with the same short name.
+		if trimmed := strings.TrimSpace(key); trimmed != "" && !strings.Contains(trimmed, ":") {
+			if entry, err := bundledSnap.Get(string(skills.ScopeSystem) + ":" + trimmed); err == nil {
+				if _, overridden := loadedWS[entry.Name]; overridden {
+					return skills.Entry{}, false
+				}
+				return entry, true
+			}
 		}
-		return entry, true
+		return skills.Entry{}, false
 	}
 
 	outTools := []tools.Tool{}

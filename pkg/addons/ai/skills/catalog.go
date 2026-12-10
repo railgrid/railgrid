@@ -185,7 +185,7 @@ func (c *Catalog) loadCandidate(ctx context.Context, source Source, packageEntry
 		Scope:         source.Scope(),
 		PackagePath:   packagePath,
 		Enabled:       true,
-		Editable:      source.Scope() != ScopeSystem,
+		Editable:      source.Scope() != ScopeSystem && source.Scope() != ScopeAddon,
 		Version:       contentDigest,
 		Content:       parsed.Content,
 		ContentDigest: contentDigest,
@@ -194,7 +194,7 @@ func (c *Catalog) loadCandidate(ctx context.Context, source Source, packageEntry
 	if packageEntry.EnabledSet {
 		entry.Enabled = packageEntry.Enabled
 	}
-	if source.Scope() == ScopeSystem {
+	if source.Scope() == ScopeSystem || source.Scope() == ScopeAddon {
 		entry.Editable = false
 		if !packageEntry.EnabledSet {
 			entry.Enabled = true
@@ -325,6 +325,10 @@ func buildSnapshotAliases(snapshot *Snapshot) {
 		snapshot.byName[entry.QualifiedName] = index
 		scopeName := string(entry.Scope) + ":" + entry.Name
 		addAlias(scopeName, index)
+		if entry.Scope == ScopeAddon && entry.PackagePath != "" {
+			addAlias(entry.PackagePath, index)
+			addAlias(string(entry.Scope)+":"+entry.PackagePath, index)
+		}
 	}
 	nameCounts := make(map[string]int)
 	for _, entry := range snapshot.Entries {
@@ -447,10 +451,12 @@ func appendBoundedWarnings(warnings, additions []Warning, max int) []Warning {
 }
 
 func normalizedScope(scope Scope) Scope {
-	if scope == ScopeProject || scope == ScopeWorkspace {
+	switch scope {
+	case ScopeAddon, ScopeProject, ScopeWorkspace:
 		return scope
+	default:
+		return ScopeSystem
 	}
-	return ScopeSystem
 }
 
 func publicWarningPath(path string) string {

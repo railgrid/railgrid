@@ -33,8 +33,8 @@ func NewActivationSource(source Source, activations map[string]Activation, disab
 	if source == nil {
 		return nil, errors.New("skill source cannot be nil")
 	}
-	if source.Scope() != ScopeSystem {
-		return nil, fmt.Errorf("activation source requires a system source, got %q", source.Scope())
+	if source.Scope() != ScopeSystem && source.Scope() != ScopeAddon {
+		return nil, fmt.Errorf("activation source requires a system or addon source, got %q", source.Scope())
 	}
 	return newActivationSource(source, activations, disableAll, false)
 }
@@ -48,8 +48,8 @@ func NewOptInSource(source Source, activations map[string]Activation, disableAll
 	if source == nil {
 		return nil, errors.New("skill source cannot be nil")
 	}
-	if source.Scope() == ScopeSystem {
-		return nil, errors.New("an opt-in source cannot be a system source")
+	if source.Scope() == ScopeSystem || source.Scope() == ScopeAddon {
+		return nil, fmt.Errorf("an opt-in source cannot be a %s source", source.Scope())
 	}
 	return newActivationSource(source, activations, disableAll, true)
 }
