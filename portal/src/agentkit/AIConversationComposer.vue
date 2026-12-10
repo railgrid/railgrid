@@ -32,6 +32,7 @@ import {
   type AssistantAttachmentStatus,
 } from './composerAttachments'
 import { dragCarriesFiles, droppedFiles } from './attachmentDrag'
+import { createSkillIconSVG, resolveSkillVisual } from './skillIcons'
 import { useDismissibleAddMenu } from './useDismissibleAddMenu'
 import { useAnchoredPopover } from '../portalkit/useAnchoredPopover'
 import { useAssistantFilePickerFocus } from './useAssistantFilePickerFocus'
@@ -324,27 +325,13 @@ function createChip(part: Exclude<AgentKitComposerPart, { type: 'text' | 'annota
   const label = document.createElement('span')
   label.textContent = chipLabel(part)
   if (part.type === 'skill') {
+    const skillMeta = localSkills.value.find((skill) => skill.id === part.skillID)
+      ?? props.skills.find((skill) => skill.id === part.skillID)
+      ?? { id: part.skillID, name: label.textContent || part.skillID }
+    const visual = resolveSkillVisual(skillMeta)
     chip.className = 'assistant-composer-chip assistant-composer-chip--skill'
-    const svgNS = 'http://www.w3.org/2000/svg'
-    const svg = document.createElementNS(svgNS, 'svg')
-    svg.setAttribute('viewBox', '0 0 24 24')
-    svg.setAttribute('width', '14')
-    svg.setAttribute('height', '14')
-    svg.setAttribute('fill', 'none')
-    svg.setAttribute('stroke', 'currentColor')
-    svg.setAttribute('stroke-width', '1.75')
-    svg.setAttribute('stroke-linecap', 'round')
-    svg.setAttribute('stroke-linejoin', 'round')
-    svg.setAttribute('aria-hidden', 'true')
-    for (const d of [
-      'M12 7v14',
-      'M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z',
-    ]) {
-      const path = document.createElementNS(svgNS, 'path')
-      path.setAttribute('d', d)
-      svg.append(path)
-    }
-    icon.append(svg)
+    if (visual.colorful) icon.classList.add('assistant-composer-chip-icon--colorful')
+    icon.append(createSkillIconSVG(visual, 14))
     label.className = 'assistant-composer-chip-label'
   } else {
     chip.className = 'assistant-composer-chip k-agentkit-touch-target inline-flex max-w-full cursor-default select-none items-center gap-1 rounded-sm border border-accent/30 bg-accent/10 px-1.5 py-0.5 align-baseline text-[11px] leading-4 text-accent'

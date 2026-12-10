@@ -1714,6 +1714,7 @@ onBeforeUnmount(() => {
                     :attachment-receipts="messageReceipts(message)"
                     :foreign-attachments="foreignAttachments(message)"
                     :skill-labels="skillLabels"
+                    :skill-catalog="skillCatalog?.skills"
                     :load-attachment="loadChatAttachment"
                     :resource-citations="resourceCitations"
                     :load-mcp-app="loadMcpApp"

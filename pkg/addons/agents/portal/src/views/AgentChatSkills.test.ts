@@ -173,12 +173,13 @@ describe('AgentChat /skill command palette integration', () => {
     expect(chatSource).not.toContain('Skills it can load:')
     expect(chatSource).toContain('@manage-skills="emit(\'open-skills\')"')
     expect(chatSource).toContain(':skill-labels="skillLabels"')
+    expect(chatSource).toContain(':skill-catalog="skillCatalog?.skills"')
     expect(chatSource).toContain('sendableInlineContent(')
 
     expect(chatMessageSource).not.toContain('agents-message-skills')
     expect(chatMessageSource).not.toContain('agents-message-skill-chip')
     expect(chatMessageSource).toContain('agents-inline-skill')
-    expect(chatMessageSource).toContain('agents-inline-skill__icon')
+    expect(chatMessageSource).toContain('<AISkillIcon')
   })
 
   it('projects inline skill tokens inside sent user bubbles and falls back cleanly for legacy skill arrays', () => {

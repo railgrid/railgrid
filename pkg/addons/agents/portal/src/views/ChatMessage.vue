@@ -9,9 +9,10 @@
 // references listed under the message. v1's page context, inline MCP apps
 // and charts are gone: the v2 engine records none of them.
 import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue'
-import { BookOpen, Download, MapPin } from 'lucide-vue-next'
+import { Download, MapPin } from 'lucide-vue-next'
 import AIAttachmentReceipts from '@portal/agentkit/AIAttachmentReceipts.vue'
 import AIConversationTurn from '@portal/agentkit/AIConversationTurn.vue'
+import AISkillIcon from '@portal/agentkit/AISkillIcon.vue'
 import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
 import AITimestamp from '@portal/agentkit/AITimestamp.vue'
 import AITranscriptActivity from '@portal/agentkit/AITranscriptActivity.vue'
@@ -54,6 +55,8 @@ const props = withDefaults(defineProps<{
   foreignAttachments?: number
   /** Maps skill id/name -> display label for skill chips on sent messages. */
   skillLabels?: Record<string, string>
+  /** Catalog metadata used for inline skill icons and descriptions. */
+  skillCatalog?: ReadonlyArray<{ id: string; name: string; description?: string; scope?: string; icon?: string }>
   loadAttachment?: (receipt: AgentKitAttachmentReceipt, signal: AbortSignal) => Promise<Blob>
   /** Evidence and routes for resource citations; absent disables them. */
   resourceCitations?: RenderResourceCitationsOptions
@@ -176,6 +179,25 @@ const userInlineParts = computed<Array<{ type: 'text'; text: string } | { type: 
 })
 
 const userHasBubbleContent = computed(() => Boolean(userText.value.trim() || userInlineParts.value.length))
+
+const mounted_skillCatalogByID = computed(() => {
+  const map = new Map<string, { id: string; name: string; description?: string; scope?: string; icon?: string }>()
+  for (const entry of props.skillCatalog ?? []) {
+    if (entry.id) map.set(entry.id, entry)
+    if (entry.name && !map.has(entry.name)) map.set(entry.name, entry)
+  }
+  return map
+})
+
+function resolveSkillMeta(skillID: string): { id: string; name: string; description?: string; scope?: string; icon?: string } {
+  return mounted_skillCatalogByID.value.get(skillID) ?? { id: skillID, name: resolveSkillLabel(skillID) }
+}
+
+function resolveSkillTitle(skillID: string): string {
+  const meta = resolveSkillMeta(skillID)
+  const label = resolveSkillLabel(skillID)
+  return meta.description ? `${label} — ${meta.description}` : label
+}
 
 const root = ref<HTMLElement | null>(null)
 const expanded = ref(new Set<string>())
@@ -546,7 +568,7 @@ onBeforeUnmount(() => { mounted = false })
         </div>
       </div>
       <div v-else-if="message.role === 'user' && userHasBubbleContent" class="agents-user-content">
-        <div v-if="userInlineParts.length" class="agents-body"><template v-for="(part, index) in userInlineParts" :key="index"><span v-if="part.type === 'skill'" class="agents-inline-skill" :title="resolveSkillLabel(part.skillID)"><BookOpen :size="14" :stroke-width="1.75" class="agents-inline-skill__icon" aria-hidden="true" /><span class="agents-inline-skill__label">{{ resolveSkillLabel(part.skillID) }}</span></span><template v-else>{{ part.text }}</template></template></div>
+        <div v-if="userInlineParts.length" class="agents-body"><template v-for="(part, index) in userInlineParts" :key="index"><span v-if="part.type === 'skill'" class="agents-inline-skill" :title="resolveSkillTitle(part.skillID)"><AISkillIcon :skill="resolveSkillMeta(part.skillID)" :size="14" class="agents-inline-skill__icon" /><span class="agents-inline-skill__label">{{ resolveSkillLabel(part.skillID) }}</span></span><template v-else>{{ part.text }}</template></template></div>
         <div v-else class="agents-body">{{ userText }}</div>
         <p v-if="userPageContext" class="agents-page-context" :title="`Sent from ${userPageContext.path} in ${userPageContext.workspace}`">
           <MapPin :size="12" aria-hidden="true" />

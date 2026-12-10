@@ -137,7 +137,7 @@ async function loadAgentSkills(clusterName: string, agentName: string): Promise<
       return
     }
     const payload = (await response.json()) as {
-      skills?: Array<{ id?: string; name?: string; description?: string; scope?: string; enabled?: boolean }>
+      skills?: Array<{ id?: string; name?: string; description?: string; scope?: string; icon?: string; enabled?: boolean }>
       inputCapabilities?: { skills?: boolean }
     }
     if (serial !== skillCatalogSerial || overlay.cluster !== clusterName || agent.value !== agentName) return
@@ -150,6 +150,7 @@ async function loadAgentSkills(clusterName: string, agentName: string): Promise<
           name: skill.name || skill.id!,
           description: skill.description || '',
           scope: skill.scope === 'system' ? 'system' : 'workspace',
+          ...(typeof skill.icon === 'string' && skill.icon ? { icon: skill.icon } : {}),
           enabled: true,
         }))
       : []

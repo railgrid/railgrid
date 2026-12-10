@@ -13,6 +13,7 @@ export interface AgentKitSkill {
   name: string
   description: string
   scope: string
+  icon?: string
   enabled?: boolean
   editable?: boolean
   packagePath?: string

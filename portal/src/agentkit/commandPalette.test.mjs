@@ -20,6 +20,7 @@ async function loadTS(file) {
 }
 
 const composer = await loadTS('composer.ts')
+const skillIcons = await loadTS('skillIcons.ts')
 const paletteSource = await readFile(path.join(here, 'AICommandPalette.vue'), 'utf8')
 const composerSource = await readFile(path.join(here, 'AIConversationComposer.vue'), 'utf8')
 const popoverSource = await readFile(path.join(here, '../portalkit/useAnchoredPopover.ts'), 'utf8')
@@ -31,7 +32,22 @@ test('assistantSlashToken supports colons, underscores, digits, and hyphens for 
   assert.equal(composer.consumeAssistantSlashToken('run /system:build'), 'run ')
 })
 
-test('AICommandPalette supports directSkillsMode, compact single-line rows, top popover anchoring, and footer outside listbox', () => {
+test('resolveSkillVisual maps build-addon, build-app, and railgrid-auth to colorful Railgrid icon and assigns distinct monochrome presets', () => {
+  for (const id of ['system:build-addon', 'system:build-app', 'system:railgrid-auth', 'build-app']) {
+    assert.deepEqual(skillIcons.resolveSkillVisual({ id, scope: 'system' }), {
+      preset: 'railgrid',
+      colorful: true,
+      badge: 'Railgrid',
+      sourceLabel: 'Railgrid · Built-in',
+    })
+  }
+  assert.equal(skillIcons.resolveSkillVisual({ id: 'workspace:automation', scope: 'workspace' }).preset, 'clock')
+  assert.equal(skillIcons.resolveSkillVisual({ id: 'workspace:mcp-helper', scope: 'workspace' }).preset, 'wrench')
+  assert.equal(skillIcons.resolveSkillVisual({ id: 'workspace:custom', scope: 'workspace' }).preset, 'book')
+  assert.equal(skillIcons.resolveSkillVisual({ id: 'workspace:custom', scope: 'workspace', icon: 'rocket' }).preset, 'rocket')
+})
+
+test('AICommandPalette supports directSkillsMode, per-skill icons, hover detail card, top popover anchoring, and footer outside listbox', () => {
   assert.match(popoverSource, /placement\?: 'bottom' \| 'top'/)
   assert.match(popoverSource, /matchTriggerWidth\?: boolean/)
 
@@ -39,7 +55,9 @@ test('AICommandPalette supports directSkillsMode, compact single-line rows, top 
   assert.match(paletteSource, /placement: 'top', matchTriggerWidth: true/)
   assert.match(paletteSource, /view\.value = directSkillsMode\.value \? 'skills' : 'commands'/)
   assert.match(paletteSource, /if \(view\.value === 'skills' && directSkillsMode\.value\) return emit\('close'\)/)
-  assert.match(paletteSource, /<BookOpen class="h-3\.5 w-3\.5 shrink-0 text-text-muted"/)
+  assert.match(paletteSource, /<AISkillIcon :skill="skill" :size="15"/)
+  assert.match(paletteSource, /class="k-ai-command-palette-preview"/)
+  assert.match(paletteSource, /function updatePreviewPosition\(\)/)
   assert.match(paletteSource, /<\/div>\s*<footer v-if="view === 'skills' && manageSkillsLabel"/)
 
   assert.match(composerSource, /:anchor="rootRef"/)
@@ -47,11 +65,12 @@ test('AICommandPalette supports directSkillsMode, compact single-line rows, top 
   assert.match(composerSource, /@manage-skills="emit\('manageSkills'\)"/)
 })
 
-test('AIConversationComposer renders skill tokens cleanly inline with muted icon and no @ prefix', async () => {
+test('AIConversationComposer uses shared skill icon helper with inline styling and no @ prefix', async () => {
   const cssSource = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
   assert.match(composerSource, /chip\.className = 'assistant-composer-chip assistant-composer-chip--skill'/)
   assert.doesNotMatch(composerSource, /chipKind\(part\) === 'skill' \? '@'/)
-  assert.match(composerSource, /M12 7v14/)
+  assert.match(composerSource, /createSkillIconSVG\(visual, 14\)/)
   assert.match(cssSource, /\.assistant-composer-chip--skill\s*\{/)
-  assert.match(cssSource, /\.assistant-composer-chip--skill \.assistant-composer-chip-icon\s*\{/)
+  assert.match(cssSource, /\.k-ai-command-palette-preview\s*\{/)
+  assert.match(cssSource, /\.k-ai-skill-icon\s*\{/)
 })
