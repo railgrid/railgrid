@@ -104,23 +104,10 @@ export function resolveSkillVisual(
 export const SKILL_ICON_SPECS: Record<SkillIconPreset, SkillIconSpec> = {
   railgrid: {
     fill: 'none',
-    stroke: 'none',
+    stroke: 'var(--color-accent, #8b6bff)',
+    strokeWidth: '2.25',
     shapes: [
-      { tag: 'path', attrs: { d: 'M12 2 L20.66 7 L12 12 L3.34 7 Z', fill: '#38bdf8' } },
-      { tag: 'path', attrs: { d: 'M3.34 7 L12 12 L12 22 L3.34 17 Z', fill: '#8b6bff' } },
-      { tag: 'path', attrs: { d: 'M20.66 7 L20.66 17 L12 22 L12 12 Z', fill: '#2fd6a0' } },
-      {
-        tag: 'path',
-        attrs: {
-          d: 'M12 7.5 L15.9 9.75 L15.9 14.25 L12 16.5 L8.1 14.25 L8.1 9.75 Z',
-          fill: 'var(--color-surface-raised, #111320)',
-          'fill-opacity': '0.38',
-          stroke: '#ffffff',
-          'stroke-opacity': '0.72',
-          'stroke-width': '1.2',
-          'stroke-linejoin': 'round',
-        },
-      },
+      { tag: 'path', attrs: { d: 'M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z' } },
     ],
   },
   book: {
