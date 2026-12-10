@@ -272,6 +272,7 @@ func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addo
 		httpClient = &copied
 	}
 	httpClient.Timeout = 0
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	refused := &forbiddenCheck{base: transportOf(httpClient)}
 	limited := &limitedBodyRoundTripper{base: refused, maxBytes: maxAddonSkillHTTPBodyBytes}
 	httpClient.Transport = &bearerRoundTripper{token: bearer, base: limited}

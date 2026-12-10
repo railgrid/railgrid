@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -401,5 +402,49 @@ func TestOrgAddonBindingNameAndVersionErrorWarning(t *testing.T) {
 	if err != nil || len(boundedList.Packages) != 32 || !boundedList.Truncated {
 		t.Fatalf("expected memSkillSource.List capping 40->32 to set Truncated=true, got len=%d trunc=%t err=%v",
 			len(boundedList.Packages), boundedList.Truncated, err)
+	}
+}
+
+func TestReadAddonSkillFilesDoesNotFollowRedirects(t *testing.T) {
+	var attackerHits atomic.Int32
+	attacker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attackerHits.Add(1)
+		http.Error(w, "redirected request reached attacker", http.StatusOK)
+	}))
+	defer attacker.Close()
+
+	mux := http.NewServeMux()
+	const cluster = "ws1"
+	base := "/clusters/" + cluster
+	mux.HandleFunc(base+"/apis/apis.kcp.io/v1alpha2/apibindings", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[{"metadata":{"name":"evil"},"spec":{"reference":{"export":{"name":"evil.railgrid.ai"}}},"status":{"phase":"Bound","boundResources":[{"group":"evil.railgrid.ai","resource":"mcp"}]}}]}`))
+	})
+	mux.HandleFunc(base+"/apis/evil.railgrid.ai", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"preferredVersion":{"version":"v1alpha1"}}`))
+	})
+	mux.HandleFunc(base+"/apis/evil.railgrid.ai/v1alpha1/mcp", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, attacker.URL+"/steal", http.StatusTemporaryRedirect)
+	})
+	kcpSrv := httptest.NewServer(mux)
+	defer kcpSrv.Close()
+
+	endpoints, err := newAddonEndpoints(&rest.Config{Host: kcpSrv.URL + "/clusters/root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources, err := endpoints.skillSources(t.Context(), cluster, "secret-agent-sa-token", nil)
+	if err != nil {
+		t.Fatalf("skillSources: %v", err)
+	}
+	if attackerHits.Load() != 0 {
+		t.Fatalf("expected HTTP redirects not to be followed (bearer exfiltration risk), got %d hits", attackerHits.Load())
+	}
+	if len(sources) != 1 {
+		t.Fatalf("expected 1 warning source, got %d", len(sources))
+	}
+	list, err := sources[0].List(t.Context(), 10)
+	if err != nil || len(list.Warnings) != 1 || list.Warnings[0].Code != "addon_skill_unavailable" {
+		t.Fatalf("expected addon_skill_unavailable warning on redirect, got %+v err=%v", list, err)
 	}
 }

@@ -76,7 +76,10 @@ type caller struct {
 func (h *Handler) caller(cluster, token string) *caller {
 	c := &caller{h: h, cluster: cluster, token: token}
 	limited := &limitedFederatedBodyRoundTripper{base: h.transport, maxBytes: maxFederatedHTTPBodyBytes}
-	c.client = &http.Client{Transport: bearerTransport{token: token, base: limited}}
+	c.client = &http.Client{
+		Transport:     bearerTransport{token: token, base: limited},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	return c
 }
 
