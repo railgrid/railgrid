@@ -78,9 +78,9 @@ func connectTestMCP(t *testing.T, handler http.Handler, cluster, callerName stri
 
 func TestAppsMCPToolsAndWorkflow(t *testing.T) {
 	var (
-		mu             sync.Mutex
-		studioExists   bool
-		files          = map[string]struct{ content, version string }{
+		mu           sync.Mutex
+		studioExists bool
+		files        = map[string]struct{ content, version string }{
 			"package.json": {content: `{"name":"todo-app","version":"0.0.1"}`, version: "v1"},
 		}
 		lastAuthHeader string

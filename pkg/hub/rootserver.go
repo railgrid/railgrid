@@ -180,17 +180,8 @@ func (s *Server) secureServingOptions() (*genericoptions.SecureServingOptionsWit
 	return serving, nil
 }
 
-// requestAuthenticator identifies callers by asking kcp: a bearer token is
-// checked with a TokenReview, so the hub accepts exactly the credentials kcp
-// does and holds none of its own. A request without a credential is anonymous.
-//
-// The authentication and portal virtual workspaces are for people who have no
-// credential yet, so a token sent to them is not checked at all. That keeps
-// the static-token login behind its own rate limiter instead of turning every
-// guess into a TokenReview. The MCP virtual workspace relays the caller's
-// bearer to kcp on every request and acts on kcp's answer, so a token sent to
-// it is not checked here either: kcp checks it, in the workspace it is for,
-// which is also what lets a workspace ServiceAccount's token work there.
+// isAnonymousVirtualWorkspacePath reports whether path targets a virtual
+// workspace that does not authenticate callers with kcp TokenReviews here.
 func isAnonymousVirtualWorkspacePath(path string) bool {
 	return builder.HasPathPrefix(path, authentication.PathPrefix) ||
 		builder.HasPathPrefix(path, portal.PathPrefix) ||
@@ -247,6 +238,17 @@ func withoutAnonymousHTTP2Close(next http.Handler) http.Handler {
 	})
 }
 
+// requestAuthenticator identifies callers by asking kcp: a bearer token is
+// checked with a TokenReview, so the hub accepts exactly the credentials kcp
+// does and holds none of its own. A request without a credential is anonymous.
+//
+// The authentication and portal virtual workspaces are for people who have no
+// credential yet, so a token sent to them is not checked at all. That keeps
+// the static-token login behind its own rate limiter instead of turning every
+// guess into a TokenReview. The MCP virtual workspace relays the caller's
+// bearer to kcp on every request and acts on kcp's answer, so a token sent to
+// it is not checked here either: kcp checks it, in the workspace it is for,
+// which is also what lets a workspace ServiceAccount's token work there.
 func requestAuthenticator(kcpConfig *rest.Config) (authenticator.Request, error) {
 	client, err := kubernetes.NewForConfig(kcpConfig)
 	if err != nil {

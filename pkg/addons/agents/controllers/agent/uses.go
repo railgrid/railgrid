@@ -23,15 +23,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
-	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/workloadidentity"
 )
 
 // Uses is what an Agent's ServiceAccount is granted (workloadidentity
 // Options.Uses): `use` on every Model and ToolConnection the Agent names,
-// the folded App Studio MCP endpoint and its Project/Studio resources and
-// verbs, and for a harness Agent its edge and the harness verb on it. It reads
-// the Agent alone.
+// `FindAddons`, its harness edge, delegates, and opt-in self-configuration. It
+// reads the Agent alone. Using another add-on's tools (including
+// apps.ai.railgrid.ai's mcp, projects/*, and studios/*) stays a person's grant
+// (such as railgrid:workspace-tools or a project-scoped role written with the
+// user's own credentials, per pkg/addons/sdk/workloadidentity).
 func Uses(_ context.Context, _ client.Reader, owner workloadidentity.Owner) ([]workloadidentity.Grant, error) {
 	agent, ok := owner.(*agentsv1alpha1.Agent)
 	if !ok {
@@ -43,7 +44,6 @@ func Uses(_ context.Context, _ client.Reader, owner workloadidentity.Owner) ([]w
 		// A turn offers the tools of the add-ons bound in the workspace.
 		workloadidentity.FindAddons,
 	}
-	grants = append(grants, projectGrants()...)
 	if h := agent.Spec.Runtime.Harness; h != nil {
 		if kind, ok := harnessEdges[h.EdgeRef.Kind]; ok {
 			// The turn reaches the edge as the Agent: a verb is answered
@@ -58,27 +58,4 @@ func Uses(_ context.Context, _ client.Reader, owner workloadidentity.Owner) ([]w
 	grants = append(grants, delegationGrants(agent)...)
 	grants = append(grants, selfConfigurationGrants(agent)...)
 	return grants, nil
-}
-
-// projectGrants gives every Agent's ServiceAccount access to the folded
-// apps.ai.railgrid.ai MCP endpoint and the Project/Studio resources and verbs
-// invoked by its tools so workspace assistants and agents can build and manage
-// apps seamlessly inside the consolidated add-on.
-func projectGrants() []workloadidentity.Grant {
-	return []workloadidentity.Grant{
-		{Group: appsv1alpha1.GroupName, Resource: "mcp", Verbs: []string{"create", "list"}, Every: true},
-		{Group: appsv1alpha1.GroupName, Resource: "projects", Verbs: []string{"get", "list"}, Every: true},
-		{Group: appsv1alpha1.GroupName, Resource: "projects/checkpoints", Verbs: []string{"get"}, Every: true},
-		{Group: appsv1alpha1.GroupName, Resource: "projects/development-logs", Verbs: []string{"get"}, Every: true},
-		{Group: appsv1alpha1.GroupName, Resource: "projects/development-status", Verbs: []string{"get"}, Every: true},
-		{Group: appsv1alpha1.GroupName, Resource: "projects/files", Verbs: []string{"get"}, Every: true},
-		{Group: appsv1alpha1.GroupName, Resource: "projects/files-content", Verbs: []string{"get", "update", "delete"}, Every: true},
-		{Group: appsv1alpha1.GroupName, Resource: "projects/promote", Verbs: []string{"create"}, Every: true},
-		{Group: appsv1alpha1.GroupName, Resource: "projects/restart-development", Verbs: []string{"create"}, Every: true},
-		{Group: appsv1alpha1.GroupName, Resource: "projects/sync-development", Verbs: []string{"create"}, Every: true},
-		{Group: appsv1alpha1.GroupName, Resource: "projects/view", Verbs: []string{"get"}, Every: true},
-		{Group: appsv1alpha1.GroupName, Resource: "studios", Verbs: []string{"get", "create"}, Every: true},
-		{Group: appsv1alpha1.GroupName, Resource: "studios/create-project", Verbs: []string{"create"}, Every: true},
-		{Group: appsv1alpha1.GroupName, Resource: "studios/development-templates", Verbs: []string{"get"}, Every: true},
-	}
 }

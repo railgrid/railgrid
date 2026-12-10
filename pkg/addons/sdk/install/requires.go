@@ -18,6 +18,7 @@ package install
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -58,9 +59,11 @@ var OptionalRequirementTimeout = 15 * time.Second
 // of its claims, and goes once the add-on is no longer required. init needs
 // no credential beyond its own workspace for any of it.
 //
-// An optional requirement that is absent on the platform (or not published yet
-// within OptionalRequirementTimeout) is skipped cleanly, and unresolved claims
-// targeting groups not served by any bound add-on are pruned from export.
+// An optional requirement that is absent on the platform (no APIBinding created
+// by the hub within OptionalRequirementTimeout) is skipped cleanly, and only
+// unresolved claims whose API group belongs to an absent optional requirement
+// are pruned from export. Once the hub creates the binding, init waits up to
+// RequirementTimeout for kcp to finish binding it.
 //
 // A claim on a group neither a required add-on nor the hub serves is refused
 // with what to add: kcp would refuse the export for its missing identity, and
@@ -81,16 +84,12 @@ func BindRequirements(ctx context.Context, cl dynamic.Interface, export *unstruc
 		return err
 	}
 	required := map[string]string{}
-	hasMissingOptional := false
+	missingOptional := map[string]bool{}
 	for _, requirement := range requires {
-		timeout := RequirementTimeout
-		if requirement.Optional {
-			timeout = OptionalRequirementTimeout
-		}
-		bound, err := requirementIdentitiesTimeout(ctx, cl, requirement.Name, timeout)
+		bound, err := requirementIdentities(ctx, cl, requirement.Name, requirement.Optional)
 		if err != nil {
-			if requirement.Optional {
-				hasMissingOptional = true
+			if requirement.Optional && errors.Is(err, errOptionalRequirementAbsent) {
+				missingOptional[requirement.Name] = true
 				continue
 			}
 			return fmt.Errorf("required add-on %s: %w", requirement.Name, err)
@@ -130,12 +129,22 @@ func BindRequirements(ctx context.Context, cl dynamic.Interface, export *unstruc
 		if name, ok := required[group]; ok {
 			return fmt.Errorf("APIExport %s claims %s of %s, which the required add-on %s does not serve", export.GetName(), resource, group, name)
 		}
-		if hasMissingOptional {
+		if matchesMissingOptional(group, missingOptional) {
 			continue
 		}
 		return fmt.Errorf("APIExport %s claims %s of %s, which no add-on it requires serves: require the add-on that serves %s (addon.Use, or spec.requires)", export.GetName(), resource, group, group)
 	}
 	return unstructured.SetNestedSlice(export.Object, kept, "spec", "permissionClaims")
+}
+
+// matchesMissingOptional reports whether API group belongs to an optional
+// requirement that was absent on the platform.
+func matchesMissingOptional(group string, missing map[string]bool) bool {
+	if len(missing) == 0 || group == "" {
+		return false
+	}
+	label, _, _ := strings.Cut(group, ".")
+	return missing[label] || missing["addon-"+label]
 }
 
 // builtinGroup reports whether group is one of Kubernetes' or kcp's own,
@@ -219,19 +228,24 @@ func boundIdentities(binding *unstructured.Unstructured) map[schema.GroupResourc
 	return identities
 }
 
+// errOptionalRequirementAbsent marks an optional required add-on that has no
+// APIBinding created by the hub within OptionalRequirementTimeout.
+var errOptionalRequirementAbsent = errors.New("optional requirement absent")
+
 // requirementIdentities waits for the hub's binding of the required add-on
 // name in the workspace cl addresses, and returns the identity of each
 // resource it brings.
-func requirementIdentities(ctx context.Context, cl dynamic.Interface, name string) (map[schema.GroupResource]string, error) {
-	return requirementIdentitiesTimeout(ctx, cl, name, RequirementTimeout)
-}
-
-func requirementIdentitiesTimeout(ctx context.Context, cl dynamic.Interface, name string, timeout time.Duration) (map[schema.GroupResource]string, error) {
+func requirementIdentities(ctx context.Context, cl dynamic.Interface, name string, optional bool) (map[schema.GroupResource]string, error) {
 	var identities map[schema.GroupResource]string
 	var last string
-	err := wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, timeout, true, func(ctx context.Context) (bool, error) {
+	seenBinding := false
+	absentDeadline := time.Now().Add(OptionalRequirementTimeout)
+	err := wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, RequirementTimeout, true, func(ctx context.Context) (bool, error) {
 		binding, err := cl.Resource(apiBindingGVR).Get(ctx, name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
+			if optional && !seenBinding && time.Now().After(absentDeadline) {
+				return false, errOptionalRequirementAbsent
+			}
 			last = "the hub has not bound it here yet"
 			return false, nil
 		}
@@ -241,11 +255,15 @@ func requirementIdentitiesTimeout(ctx context.Context, cl dynamic.Interface, nam
 		if binding.GetLabels()[extensionsv1alpha1.RequiredAddonLabel] != name {
 			return false, fmt.Errorf("the APIBinding %s here is not the binding of a required add-on", name)
 		}
+		seenBinding = true
 		identities = boundIdentities(binding)
 		last = bindingProblem(binding)
 		return len(identities) > 0, nil
 	})
 	if err != nil {
+		if errors.Is(err, errOptionalRequirementAbsent) {
+			return nil, errOptionalRequirementAbsent
+		}
 		return nil, fmt.Errorf("waiting for the hub to bind its APIExport in this workspace (%s): the hub binds a published core add-on, or a published add-on of this organization, once the Addon requires it: %w", last, err)
 	}
 	return identities, nil

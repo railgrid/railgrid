@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261207-185168fd0.addons.extensions.railgrid.ai
+  name: v261210-5e7b22123.addons.extensions.railgrid.ai
 spec:
   group: extensions.railgrid.ai
   names:
@@ -93,8 +93,9 @@ spec:
               description: |-
                 Requires names the add-ons this one builds on: it reads or calls
                 their APIs, as itself, in the workspaces that bind it. A workspace
-                binds it only where every one of them is bound, and unbinds none of
-                them while it is bound.
+                binds it only where every non-optional one of them is bound, and unbinds
+                none of those while it is bound; optional requirements are used when
+                present and skipped gracefully when absent.
 
                 Its APIExport claims what it uses of theirs; init binds each of them
                 in the add-on's own workspace, which is where those claims learn the
@@ -110,6 +111,12 @@ spec:
                     maxLength: 63
                     minLength: 1
                     type: string
+                  optional:
+                    description: |-
+                      Optional marks this requirement as an optional capability: workspaces
+                      may bind and unbind the add-on independently of this capability, and
+                      init/hub tolerate its absence when it is not installed on the platform.
+                    type: boolean
                 required:
                 - name
                 type: object
