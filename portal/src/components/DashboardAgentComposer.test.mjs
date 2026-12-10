@@ -121,8 +121,8 @@ function mountComposer({
     'AIComposer', 'AIPrimaryAction', 'AIConversationComposer', 'AIAgentModelMenu',
     'detectAIModelBrand',
     'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel',
-    'authFetch', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
-    'useScopedNavigation', 'useAddonsStore', 'useAgentsOverlayStore', 'useAuthStore',
+    'authFetch', 'coreAddonScript', 'loadAddonScript', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
+    'useScopedNavigation', 'AGENTS_ADDON', 'useAgentsOverlayStore', 'useAddonsStore', 'useAuthStore',
     `${composerSFC.compiled}
     return { greeting, userName, actions, collapsed, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, input, canSend, send, openManageSkills, onActionClick, closeOverlay }`,
   )(
@@ -131,7 +131,7 @@ function mountComposer({
     {}, {}, {}, {},
     detectAIModelBrand,
     effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel,
-    authFetchMock, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills, contentParts, modelPrefs) => {
+    authFetchMock, name => ({ tag: `railgrid-addon-${name}` }), async () => {}, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills, contentParts, modelPrefs) => {
       handoffs.push({
         key,
         prompt,
@@ -143,7 +143,7 @@ function mountComposer({
     },
     ensureWorkspaceAgent,
     () => ({ scopePath: p => `/org-1/ws-1${p}` }),
-    () => addons, () => overlay, () => auth,
+    'agents', () => overlay, () => addons, () => auth,
   )
   return { auth, addons, overlay, pushed, handoffs, fetchedURLs, selectedAgents, getOverlayOpened: () => overlayOpened, getEnsureCalls: () => ensureCalls, ...res }
 }
@@ -214,7 +214,9 @@ test('Option 2 DashboardAgentComposer submits every Home prompt straight into Ag
   assert.match(composerSFC.template, /<AIConversationComposer/)
   assert.match(composerSFC.template, /<h1 id="dashboard-agent-heading"/)
   assert.match(composerSFC.template, /id="dashboard-agent-composer"/)
-  assert.match(overviewSFC.template, /<div v-else-if="workspace"[\s\S]*<DashboardAgentComposer \/>/)
+  assert.match(overviewSFC.template, /<AppLayout :full-bleed="Boolean\(workspace && !isAddon\)"/)
+  assert.match(overviewSFC.template, /<div v-else-if="workspace" class="workspace-home-surface"[\s\S]*<DashboardAgentComposer \/>/)
+  assert.match(overviewSFC.source, /\.workspace-home-surface\b/)
 })
 
 test('Option 2 DashboardAgentComposer bootstraps a default Workspace Assistant when workspace has 0 agents', async () => {

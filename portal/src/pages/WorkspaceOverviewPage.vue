@@ -20,7 +20,7 @@ const organizationName = computed(() => tenant.activeOrg?.displayName?.trim() ||
 </script>
 
 <template>
-  <AppLayout>
+  <AppLayout :full-bleed="Boolean(workspace && !isAddon)">
     <div v-if="workspace && isAddon" class="space-y-5">
       <WorkspaceControlHeader
         :workspace-name="workspaceName"
@@ -43,10 +43,19 @@ const organizationName = computed(() => tenant.activeOrg?.displayName?.trim() ||
       <AddonContract v-if="tenant.orgUUID" :orgUUID="tenant.orgUUID" :workspace="workspace" />
     </div>
 
-    <div v-else-if="workspace">
+    <div v-else-if="workspace" class="workspace-home-surface">
       <DashboardAgentComposer />
       <!-- The organization's usage against its plan, where the platform meters it. -->
-      <DashboardUsageTile class="mx-auto mt-6 w-full max-w-[51.25rem]" />
+      <DashboardUsageTile class="mx-auto my-6 w-full max-w-[51.25rem] px-4" />
     </div>
   </AppLayout>
 </template>
+
+<style scoped>
+.workspace-home-surface {
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  background: color-mix(in srgb, var(--color-surface-raised, #111320) 70%, var(--color-surface, #0a0b12));
+}
+</style>

@@ -53,11 +53,12 @@ import {
   reasoningOptionsForModel,
 } from '@/agentkit/modelReasoning'
 import { authFetch } from '@/auth/session'
+import { coreAddonScript, loadAddonScript } from '@/addons/addonScript'
 import { chatHandoffKey, offerChatHandoff } from '@/addons/chatHandoff'
 import { ensureWorkspaceAgent } from '@/addons/studioAgentBootstrap'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
+import { AGENTS_ADDON, useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import { useAddonsStore } from '@/stores/addons'
-import { useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
@@ -65,6 +66,10 @@ const auth = useAuthStore()
 const addons = useAddonsStore()
 const overlay = useAgentsOverlayStore()
 const { scopePath } = useScopedNavigation()
+
+watch(() => overlay.available, available => {
+  if (available) void loadAddonScript(coreAddonScript(AGENTS_ADDON)).catch(() => {})
+}, { immediate: true })
 
 const markGradientId = `rg-home-mark-${useId()}`
 const input = ref<InstanceType<typeof AIConversationComposer> | null>(null)
@@ -524,7 +529,7 @@ async function send() {
                   :commands="composerCommands"
                   :attachments-available="false"
                   :disabled="sending"
-                  :submitting="sending"
+                  :submitting="false"
                   :queueing-enabled="false"
                   :manage-skills-label="skillsAvailable ? 'Manage skills' : undefined"
                   placeholder="Ask about apps, edges, or infrastructure…"
@@ -584,8 +589,8 @@ async function send() {
 .dashboard-home {
   display: flex;
   flex-direction: column;
-  inline-size: min(100%, var(--k-ai-conversation-content-width, 51.25rem));
-  min-block-size: max(26rem, calc(100dvh - 2.5rem));
+  inline-size: 100%;
+  min-block-size: 100%;
   margin-inline: auto;
   padding-block: 0;
 }
@@ -593,7 +598,8 @@ async function send() {
   justify-content: flex-start;
   gap: 1rem;
   min-block-size: 0;
-  padding-block: 0.5rem 1.5rem;
+  max-inline-size: var(--k-ai-conversation-content-width, 51.25rem);
+  padding: 0.75rem 1rem 1.5rem;
 }
 .dashboard-home__collapse {
   display: grid;
@@ -614,12 +620,21 @@ async function send() {
   flex-direction: column;
   gap: 0.75rem;
   margin-top: auto;
+  width: 100%;
+  padding: 0 16px 12px;
+}
+.dashboard-home__dock > * {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: var(--k-ai-conversation-content-width, 51.25rem);
+  margin-inline: auto;
 }
 .dashboard-home--collapsed .dashboard-home__dock {
   margin-top: 0;
+  padding: 0;
 }
 .dashboard-home__collapse--composer {
-  margin: -18px;
+  margin: -4px;
 }
 .dashboard-home__collapse.is-collapsed {
   grid-template-rows: 0fr;
@@ -635,7 +650,7 @@ async function send() {
   flex-direction: column;
   align-items: center;
   text-align: center;
-  padding-block: 2rem;
+  padding: 2rem 1rem;
 }
 .dashboard-home__mark {
   width: 3.25rem;
@@ -658,29 +673,10 @@ async function send() {
   outline-offset: -2px;
 }
 .dashboard-home__composer-wrap {
-  padding: 18px;
+  padding: 4px;
 }
 .dashboard-composer {
   display: block;
-}
-.dashboard-composer :deep(.k-ai-composer) {
-  background: var(--color-surface-raised);
-  border-color: var(--color-border-default);
-  box-shadow:
-    0 1px 2px color-mix(in srgb, var(--color-text-primary) 5%, transparent),
-    0 6px 18px color-mix(in srgb, var(--color-text-primary) 4%, transparent);
-}
-.dashboard-composer :deep(.k-ai-composer:not([aria-disabled="true"]):focus-within) {
-  border-color: color-mix(in srgb, var(--color-accent, #8b6bff) 50%, transparent);
-}
-.dashboard-composer :deep(.k-ai-model-menu__trigger) {
-  background: var(--color-surface);
-  border-color: var(--color-border-subtle);
-}
-.dashboard-composer :deep(.k-ai-model-menu__trigger:hover:not(:disabled)),
-.dashboard-composer :deep(.k-ai-model-menu__trigger[aria-expanded="true"]) {
-  background: var(--color-surface-hover);
-  border-color: var(--color-border-default);
 }
 .dashboard-composer :deep(.assistant-rich-composer) {
   max-height: 11rem;

@@ -551,13 +551,23 @@ function selectComposeAgent(next: string): void {
 const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1280)
 const narrowViewport = computed(() => viewportWidth.value < 1280)
 const mobileViewport = computed(() => viewportWidth.value < 768)
+const reducedMotion = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+  ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  : false
+const initialDesktopAgentHandoff = viewportWidth.value >= 768 && Boolean(props.agent && !props.threadId) && !reducedMotion
+const railOpen = ref(viewportWidth.value >= 768 && !initialDesktopAgentHandoff)
 function onResize(): void {
   viewportWidth.value = window.innerWidth
 }
-onMounted(() => window.addEventListener('resize', onResize))
+onMounted(() => {
+  window.addEventListener('resize', onResize)
+  if (initialDesktopAgentHandoff) {
+    requestAnimationFrame(() => {
+      if (viewportWidth.value >= 768) railOpen.value = true
+    })
+  }
+})
 onBeforeUnmount(() => window.removeEventListener('resize', onResize))
-
-const railOpen = ref(viewportWidth.value >= 768)
 watch(railOpen, open => {
   if (!open) filterMenuOpen.value = false
 })

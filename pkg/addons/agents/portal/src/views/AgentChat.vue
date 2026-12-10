@@ -163,6 +163,10 @@ const followStatus = ref<FollowStatus>('closed')
 const loadError = ref('')
 const messagesHasSnapshot = ref(false)
 const optimistic = ref<OptimisticMessage[]>([])
+type PendingHandoff = { text: string; skills: string[]; contentParts?: AgentKitComposerPart[] }
+const pendingHandoff = ref<PendingHandoff | null>(null)
+const handoffOptimistic = ref<OptimisticMessage | null>(null)
+const handoffSending = ref(false)
 const runIDs = ref(new Map<string, string>())
 const SNAPSHOT_LIMIT = 1000
 let follow: AbortController | null = null
@@ -413,7 +417,12 @@ const projected = computed<ChatMessage[]>(() => {
   chatVersion.value
   return chat.value ? project(chat.value, { runIDs: runIDs.value }) : []
 })
-const messages = computed<ChatMessage[]>(() => mergeOptimistic(projected.value, optimistic.value))
+const messages = computed<ChatMessage[]>(() => {
+  const extra = handoffOptimistic.value && projected.value.length === 0 && optimistic.value.length === 0
+    ? [handoffOptimistic.value]
+    : optimistic.value
+  return mergeOptimistic(projected.value, extra)
+})
 // Resource citations resolve against the objects this conversation's tool
 // calls read (their items' sources) and the add-ons' resource routes, which
 // the console hands over: rendering reads nothing.
@@ -595,6 +604,10 @@ function createConversation(): void {
   closeMobileRail()
   if (props.compact) emit('update:chatsOpen', false)
   firstSelection = false
+  pendingAutoSend.value = false
+  pendingAutoSendWaitsSkills.value = false
+  pendingHandoff.value = null
+  handoffOptimistic.value = null
   draftModel.value = ''
   draftReasoningEffortByModel.value = {}
   modelSaveError.value = ''
@@ -1257,15 +1270,17 @@ function focusComposer(atEnd = false): void {
   void nextTick(() => composer.value?.focus(atEnd))
 }
 
-async function send(): Promise<void> {
-  const text = draft.value
-  const files = draftAttachments.value
-  const skills = draftSkills.value
-  const inlineParts = inlineMessageParts(contentParts.value)
+async function submitMessage(handoff?: PendingHandoff): Promise<void> {
+  const isHandoff = Boolean(handoff)
+  const text = handoff ? handoff.text : draft.value
+  const files = handoff ? [] : draftAttachments.value
+  const skills = handoff ? handoff.skills : draftSkills.value
+  const rawParts = handoff ? (handoff.contentParts ?? []) : contentParts.value
+  const inlineParts = inlineMessageParts(rawParts)
   const labelForSkill = (skillID: string) =>
     skillLabels.value[skillID] || (skillID.includes(':') ? skillID.slice(skillID.indexOf(':') + 1) : skillID)
   const content = inlineParts
-    ? sendableInlineContent(contentParts.value, text, files, labelForSkill)
+    ? sendableInlineContent(rawParts, text, files, labelForSkill)
     : sendableContent(text, files, [])
   if (!content || sending.value || attachmentsPending.value || !sessionInputReady.value || !agentReady.value) return
   if (composerHasActiveRun.value) {
@@ -1301,7 +1316,8 @@ async function send(): Promise<void> {
   const draftAtSend = currentDraftKey.value
   const requestComposer = composer.value
   sending.value = true
-  draft.value = ''
+  handoffSending.value = isHandoff
+  if (!isHandoff) draft.value = ''
   atBottom.value = true
   let session = sessionID.value
   let newlyCreatedSession = false
@@ -1366,6 +1382,8 @@ async function send(): Promise<void> {
       for (const receipt of files) map.set(receipt.id, receipt)
       receipts.value = map
     }
+    handoffOptimistic.value = null
+    pendingHandoff.value = null
     const optimisticOutgoing = turnContent === outgoing ? pending : { ...pending, content: turnContent }
     optimistic.value = [...optimistic.value, optimisticOutgoing]
     scrollToBottom()
@@ -1382,7 +1400,7 @@ async function send(): Promise<void> {
     requestComposer?.commitAttachments(ids, scope, owner)
     writeChatDraft(draftAtSend, { content: '', contentParts: [] })
     if (!authorityIsCurrent(authority, { ignoreRoute: newlyCreatedSession }) || props.name !== name || sessionID.value !== session) return
-    contentParts.value = []
+    if (!isHandoff) contentParts.value = []
     attachmentsPending.value = false
     optimistic.value = optimistic.value.map(m => m.id === pending.id ? { ...m, turnID: started.id } : m)
     if (chat.value) {
@@ -1390,28 +1408,41 @@ async function send(): Promise<void> {
       chatVersion.value++
     }
   } catch (error) {
+    handoffOptimistic.value = null
+    pendingHandoff.value = null
     // Not ready after all: the refusal takes the composer's line and the
     // page follows the Agent again; nothing failed, the message waits. The
     // console hands a new context when a first message's session is
     // navigated to, so this holds for the same agent, not the same client.
     if (isNotReadyAnswer(error) && props.name === name) {
       optimistic.value = optimistic.value.filter(m => m.id !== pending.id)
-      if (!draft.value) draft.value = text
+      if (!draft.value) {
+        draft.value = text
+        if (isHandoff) contentParts.value = rawParts
+      }
       emit('not-ready', notReadyText(error))
       return
     }
     if (!authorityIsCurrent(authority, { ignoreRoute: newlyCreatedSession }) || props.name !== name || (session && sessionID.value !== session)) return
     optimistic.value = optimistic.value.filter(m => m.id !== pending.id)
-    if (!draft.value) draft.value = text
+    if (!draft.value) {
+      draft.value = text
+      if (isHandoff) contentParts.value = rawParts
+    }
     toast('error', error instanceof ApiError && error.code === 'turn_active'
       ? 'The agent is already working in this chat. Your message is back in the composer.'
       : `Could not send: ${(error as Error).message}`)
   } finally {
     sending.value = false
+    handoffSending.value = false
     // The new session's draft key now holds what is left in the composer.
     if (sessionID.value) writeChatDraft(currentDraftKey.value, { content: draft.value, contentParts: contentParts.value })
     focusComposer()
   }
+}
+
+function send(): Promise<void> {
+  return submitMessage()
 }
 
 async function steer(content: string): Promise<void> {
@@ -1527,11 +1558,15 @@ async function resolveApproval(inboxID: string, decision: 'approve' | 'deny' | '
 
 // ---- status line ---------------------------------------------------------------------
 
-const conversationWorkingLabel = computed(() => workingLabel(turn.value, {
-  stopping: composerStopping.value,
-  reconnecting: followStatus.value === 'reconnecting',
-  waitingOn: dockedInterrupt.value ? (pendingIsQuestion(dockedInterrupt.value) ? 'question' : 'approval') : undefined,
-}))
+const conversationWorkingLabel = computed(() => {
+  const label = workingLabel(turn.value, {
+    stopping: composerStopping.value,
+    reconnecting: followStatus.value === 'reconnecting',
+    waitingOn: dockedInterrupt.value ? (pendingIsQuestion(dockedInterrupt.value) ? 'question' : 'approval') : undefined,
+  })
+  if (label) return label
+  return handoffOptimistic.value ? 'Starting…' : ''
+})
 const runLinkMessageIDs = computed(() => {
   const owners = new Map<string, string>()
   for (const message of messages.value) {
@@ -1656,7 +1691,6 @@ const pendingPrimedFocus = ref(false)
 if (handoffPayload) {
   firstSelection = false
   sessionID.value = ''
-  draft.value = handoffPayload.text
   if (handoffPayload.model) draftModel.value = handoffPayload.model
   if (handoffPayload.reasoningEffortByModel) {
     draftReasoningEffortByModel.value = normalizeReasoningEffortMap(handoffPayload.reasoningEffortByModel)
@@ -1668,21 +1702,51 @@ if (handoffPayload) {
         ...(handoffPayload.text ? [{ type: 'text' as const, text: handoffPayload.text }] : []),
       ]
   if (props.compact) {
+    draft.value = handoffPayload.text
     contentParts.value = handedParts
     handoffPayload = undefined
   } else {
-    contentParts.value = handedParts
-    pendingAutoSendWaitsSkills.value = handoffPayload.skills.length > 0
+    const handedSkills = [...handoffPayload.skills]
+    const inlineHanded = inlineMessageParts(handedParts)
+    const fallbackContent = handoffPayload.text || handedSkills.map(id => `/${id.includes(':') ? id.slice(id.indexOf(':') + 1) : id}`).join(' ')
+    pendingHandoff.value = {
+      text: handoffPayload.text,
+      skills: handedSkills,
+      contentParts: handedParts,
+    }
+    handoffOptimistic.value = {
+      id: 'u-handoff-pending',
+      content: fallbackContent,
+      createdAt: new Date().toISOString(),
+      actorID: user.value?.email || user.value?.id,
+      attachments: [],
+      ...(handedSkills.length ? { skills: handedSkills } : {}),
+      ...(inlineHanded?.length ? { contentParts: inlineHanded } : {}),
+    }
+    pendingAutoSendWaitsSkills.value = handedSkills.length > 0
     pendingAutoSend.value = true
     handoffPayload = undefined
   }
 }
+watch(() => readiness.value.state, state => {
+  if (state !== 'blocked' || !pendingHandoff.value) return
+  const stalled = pendingHandoff.value
+  pendingAutoSend.value = false
+  pendingAutoSendWaitsSkills.value = false
+  pendingHandoff.value = null
+  handoffOptimistic.value = null
+  if (!draft.value) {
+    draft.value = stalled.text
+    if (stalled.contentParts?.length) contentParts.value = stalled.contentParts
+  }
+})
 watch([pendingAutoSend, pendingAutoSendWaitsSkills, skillCatalogSettled, agentReady, sessionInputReady, sending], ([pending, waitSkills, settled, ready, input, busy]) => {
   if (!pending || !ready || !input || busy) return
   if (waitSkills && !settled) return
+  const payload = pendingHandoff.value
   pendingAutoSend.value = false
   pendingAutoSendWaitsSkills.value = false
-  void send()
+  void submitMessage(payload ?? undefined)
 }, { immediate: true })
 watch([pendingPrimedFocus, agentReady, sessionInputReady], ([wantFocus, ready, input]) => {
   if (!wantFocus || !ready || !input) return
@@ -1907,7 +1971,7 @@ onBeforeUnmount(() => {
                     @recovery="navigateForFailure"
                   />
                 </template>
-                <LoadingSkeleton v-if="sessionID && !messagesHasSnapshot && !loadError" label="Loading conversation…" />
+                <LoadingSkeleton v-if="sessionID && !messagesHasSnapshot && !loadError && messages.length === 0" label="Loading conversation…" />
                 <section
                   v-if="messagesHasSnapshot && messages.length === 0 && agent && !agentReady"
                   class="agents-chat-welcome agents-chat-setup-state"
@@ -1995,7 +2059,7 @@ onBeforeUnmount(() => {
             </div>
             <form class="agents-composer k-ai-composer-dock" @submit.prevent="send">
               <p
-                v-if="agent && !agentReady"
+                v-if="agent && !agentReady && (readiness.state === 'blocked' || !handoffOptimistic)"
                 :id="domID('agents-composer-readiness')"
                 class="agents-composer-readiness agents-composer-waiting"
                 :class="{ 'is-blocked': readiness.state === 'blocked' }"
@@ -2035,7 +2099,7 @@ onBeforeUnmount(() => {
                     :commands="composerCommands"
                     :manage-skills-label="skillsAvailable && !compact ? 'Manage skills' : undefined"
                     :active-run="composerHasActiveRun"
-                    :submitting="sending"
+                    :submitting="sending && !handoffSending"
                     :placeholder="placeholder"
                     :disabled="!sessionInputReady || !agentReady || steerUnsupported"
                     @update:model-value="draft = $event"
