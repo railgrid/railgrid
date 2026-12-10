@@ -175,6 +175,10 @@ type Entry struct {
 	// manifest declares them: their init runs before its own, and their
 	// servers before its server.
 	Requires []string
+	// OptionalRequires names add-ons that this one enhances when present:
+	// ordered before this add-on when installed together, without requiring
+	// them to be installed.
+	OptionalRequires []string
 	// Database is the add-on's database, nil when it has none.
 	Database *Database
 	// RuntimeCluster says the add-on runs workloads on a kro runtime
@@ -394,6 +398,7 @@ func Names() []string {
 func (e Entry) clone() Entry {
 	e.Listeners = slices.Clone(e.Listeners)
 	e.Requires = slices.Clone(e.Requires)
+	e.OptionalRequires = slices.Clone(e.OptionalRequires)
 	e.DataDirs = slices.Clone(e.DataDirs)
 	e.Settings = slices.Clone(e.Settings)
 	e.Config = slices.Clone(e.Config)
@@ -413,11 +418,12 @@ var entries = load()
 func load() []Entry {
 	out := definitions()
 	for i := range out {
-		requires, err := manifestRequires(out[i].Name)
+		requires, optional, err := manifestRequires(out[i].Name)
 		if err != nil {
 			panic(fmt.Sprintf("operator catalog: %v", err))
 		}
 		out[i].Requires = requires
+		out[i].OptionalRequires = optional
 		out[i].Settings = append(commonSettings(out[i]), out[i].Settings...)
 	}
 	return out

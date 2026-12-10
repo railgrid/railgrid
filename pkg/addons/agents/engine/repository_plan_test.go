@@ -61,8 +61,7 @@ func TestAHarnessRepositoryRunGetsItsCloneSource(t *testing.T) {
 	prep := &preparer{}
 	f.hooks.Repositories = prep
 	base := strings.Repeat("a", 40)
-	run := createRun(t, f, "helper-repo-1", agentsv1alpha1.RunTriggerAPI, "fix the build", nil)
-	f.patchRun(run.Name, func(r *agentsv1alpha1.Run) {
+	run := createRun(t, f, "helper-repo-1", agentsv1alpha1.RunTriggerAPI, "fix the build", nil, func(r *agentsv1alpha1.Run) {
 		r.Spec.Repository = &agentsv1alpha1.RunRepository{RepositoryRef: "app", BaseCommit: base}
 	})
 	f.reconcileRun(run.Name)

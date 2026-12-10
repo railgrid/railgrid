@@ -102,9 +102,8 @@ func Open(ctx context.Context, log logr.Logger, config *rest.Config, clusters wo
 		return nil, err
 	}
 	devOpts := development.Options{
-		SourceTree: development.FileStoreTree(files),
-		PreviewInsecureSkipTLSVerify: os.Getenv("RAILGRID_AGENTS_PREVIEW_INSECURE_SKIP_TLS_VERIFY") == "true" ||
-			os.Getenv("RAILGRID_APPS_PREVIEW_INSECURE_SKIP_TLS_VERIFY") == "true",
+		SourceTree:                   development.FileStoreTree(files),
+		PreviewInsecureSkipTLSVerify: os.Getenv("RAILGRID_AGENTS_PREVIEW_INSECURE_SKIP_TLS_VERIFY") == "true",
 	}
 	dev := development.New(devOpts)
 	thumbs := thumbnail.New(thumbnail.Options{
@@ -232,9 +231,6 @@ func (s *verbServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func openStore(ctx context.Context, log logr.Logger) (store.Store, error) {
 	dsn := strings.TrimSpace(os.Getenv("AGENTS_DATABASE_URL"))
 	if dsn == "" {
-		dsn = strings.TrimSpace(os.Getenv("APPS_DATABASE_URL"))
-	}
-	if dsn == "" {
 		log.Info("AGENTS_DATABASE_URL is not set: project thumbnails are kept in memory and lost on restart")
 		return storememory.New(), nil
 	}
@@ -247,9 +243,6 @@ func openStore(ctx context.Context, log logr.Logger) (store.Store, error) {
 
 func openWorkingCopies(log logr.Logger) *workspace.FileStore {
 	root := strings.TrimSpace(os.Getenv("AGENTS_WORKSPACE_ROOT"))
-	if root == "" {
-		root = strings.TrimSpace(os.Getenv("APPS_WORKSPACE_ROOT"))
-	}
 	if root == "" {
 		root = filepath.Join(os.TempDir(), "railgrid-agents-workspaces")
 	}

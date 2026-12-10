@@ -451,8 +451,20 @@ func agents() Entry {
 			Description: "directory of the file blob store.",
 		},
 		{
+			Name: "AGENTS_WORKSPACE_ROOT", Serve: true, Level: Recommended, Source: FromOperator, Default: "a directory under the temporary one",
+			Description: "directory of the projects' working copies: a volume.",
+		},
+		{
 			Name: ExternalURLEnv, Serve: true, Level: Recommended, Source: FromOperator,
 			Description: "kcp's public address, as an edge reaches it: where a harness agent finds its own self-configuration tools. Unset, a harness gets none.",
+		},
+		{
+			Name: ActionsExternalURLEnv, Serve: true, Level: Recommended, Source: FromOperator,
+			Description: "kcp's public address, as an application a project generated reaches it from its sandbox on a runtime cluster to call its approved actions. An https URL. Unset, the application is told no address and cannot call them.",
+		},
+		{
+			Name: "RAILGRID_AGENTS_PREVIEW_INSECURE_SKIP_TLS_VERIFY", Serve: true, Level: Optional, Source: FromConfig, Default: "false",
+			Description: "true lets the preview probe accept a certificate it cannot verify: a runtime Gateway with a self-signed one. Otherwise a preview there is never reported ready.",
 		},
 	}
 	return Entry{
@@ -471,6 +483,7 @@ func agents() Entry {
 		},
 		DataDirs: []DataDir{
 			{Env: "AGENTS_BLOB_DIR", Subdir: "blobs", Durable: true, Description: "chat attachments of the file blob store"},
+			{Env: "AGENTS_WORKSPACE_ROOT", Subdir: "workspaces", Durable: true, Description: "the projects' working copies"},
 		},
 		Replicas: Replicas{
 			Needs: []EnvCondition{
@@ -483,6 +496,7 @@ func agents() Entry {
 		Config: append([]ConfigKey{
 			{Key: "publicURL", Env: "AGENTS_PUBLIC_URL", Type: String},
 			{Key: "blobStore", Env: "AGENTS_BLOB_STORE", Type: String, Enum: storeKinds},
+			{Key: "previewInsecureSkipTLSVerify", Env: "RAILGRID_AGENTS_PREVIEW_INSECURE_SKIP_TLS_VERIFY", Type: Bool},
 		}, s3Config("AGENTS")...),
 	}
 }

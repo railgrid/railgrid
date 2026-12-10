@@ -23,7 +23,16 @@ import (
 func Order(names []string) ([]string, error) {
 	return order(names, func(name string) ([]string, bool) {
 		entry, ok := Get(name)
-		return entry.Requires, ok
+		if !ok {
+			return nil, false
+		}
+		deps := slices.Clone(entry.Requires)
+		for _, opt := range entry.OptionalRequires {
+			if slices.Contains(names, opt) && !slices.Contains(deps, opt) {
+				deps = append(deps, opt)
+			}
+		}
+		return deps, true
 	})
 }
 

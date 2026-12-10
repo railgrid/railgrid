@@ -52,15 +52,19 @@ func Manifest(name string) (*extensionsv1alpha1.Addon, error) {
 	return addon, nil
 }
 
-// manifestRequires is spec.requires of the add-on's manifest, in its order.
-func manifestRequires(name string) ([]string, error) {
+// manifestRequires is spec.requires of the add-on's manifest, split into
+// required and optional add-on names, each in its manifest order.
+func manifestRequires(name string) (required, optional []string, err error) {
 	addon, err := Manifest(name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var requires []string
 	for _, requirement := range addon.Spec.Requires {
-		requires = append(requires, requirement.Name)
+		if requirement.Optional {
+			optional = append(optional, requirement.Name)
+		} else {
+			required = append(required, requirement.Name)
+		}
 	}
-	return requires, nil
+	return required, optional, nil
 }
