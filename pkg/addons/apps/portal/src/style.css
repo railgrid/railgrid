@@ -90,19 +90,24 @@ details[open] > summary .landing-prompt-chevron {
   /* Shared layer order for App Studio overlays. Components should consume
      these tokens instead of introducing one-off numeric z-index values. */
   --app-studio-z-dropdown: 20;
-  --k-ai-model-picker-z: var(--app-studio-z-dropdown);
+  --k-ai-model-picker-z: var(--k-layer-menu, 1000);
   --app-studio-z-menu: 30;
   --app-studio-z-modal-backdrop: calc(var(--k-layer-modal, 2147483000) - 1);
   --app-studio-z-modal: var(--k-layer-modal, 2147483000);
   --app-studio-z-toast: 60;
   --app-studio-z-tooltip: 70;
-  --k-ai-tooltip-layer: var(--app-studio-z-tooltip);
+  --k-ai-tooltip-layer: calc(var(--k-layer-menu, 1000) + 10);
 }
 
 /* The custom element owns this target; teleported overlays should not add a
    layout box to the provider while remaining descendants of the scoped root. */
-.app-studio-overlay-root {
+.app-studio-overlay-root,
+.app-studio-assistant-overlay {
   display: contents;
+}
+
+.app-studio-starter-prompts {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
 }
 
 /* The preview toolbar sits at the top of a scroll container. Keep its shared

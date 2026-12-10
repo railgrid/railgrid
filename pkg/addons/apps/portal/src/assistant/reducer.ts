@@ -25,7 +25,7 @@ import { actionOfItem, isRecord } from './actionFeed'
 import { parseAssistantExecDisclosure } from './execDisclosure'
 import { parseAssistantPlan } from './plan'
 import type {
-  ActionRow, ExecDisclosure, Item, PendingRequest, Plan, Request, Session, SessionEvent, TraceBlock, Turn, TurnStatus, Usage, ViewMessage,
+  ActionRow, ExecDisclosure, Item, PendingRequest, Plan, Request, Session, SessionEvent, SessionSnapshot, TraceBlock, Turn, TurnStatus, Usage, ViewMessage,
 } from './types'
 
 export const PLAN_EVENT = 'x.apps.plan'
@@ -72,8 +72,20 @@ function upsertItem(state: AssistantState, item: Item): void {
   if (request) upsertRequest(state, request)
 }
 
+function isTerminalTurnStatus(status: TurnStatus | undefined): boolean {
+  return status === 'completed' || status === 'failed' || status === 'interrupted'
+}
+
 function upsertTurn(state: AssistantState, turn: Turn): void {
   const prev = state.turns.get(turn.id)
+  if (prev) {
+    if (typeof prev.revision === 'number' && typeof turn.revision === 'number' && prev.revision > 0 && turn.revision > 0 && turn.revision < prev.revision) {
+      return
+    }
+    if (isTerminalTurnStatus(prev.status) && !isTerminalTurnStatus(turn.status)) {
+      return
+    }
+  }
   state.turns.set(turn.id, prev ? { ...prev, ...dropEmpty(turn) } : turn)
 }
 
@@ -103,6 +115,48 @@ export function applyItems(state: AssistantState, items: readonly Item[]): Assis
 export function applyTurn(state: AssistantState, turn: Turn, requests: readonly Request[] = []): AssistantState {
   upsertTurn(state, turn)
   for (const request of requests) upsertRequest(state, request)
+  state.version++
+  return state
+}
+
+// oldestItemSeq is the lowest item sequence in state, or 0 if none.
+export function oldestItemSeq(state: AssistantState): number {
+  let minSeq = 0
+  for (const item of state.items.values()) {
+    if (item.seq > 0 && (minSeq === 0 || item.seq < minSeq)) minSeq = item.seq
+  }
+  return minSeq
+}
+
+// applyHistoryPage folds an older snapshot page (`before=<seq>`) without
+// touching lastSeq, active requests, plans, or session metadata so concurrent
+// live SSE events remain intact.
+export function applyHistoryPage(state: AssistantState, snapshot: SessionSnapshot): AssistantState {
+  const turns = snapshot.turns ?? []
+  const items = snapshot.items ?? []
+  for (const turn of turns) upsertTurn(state, turn)
+  for (const item of items) upsertItem(state, item)
+  if (turns.length || items.length) state.version++
+  return state
+}
+
+// applySnapshot folds an atomic session snapshot (session, items, turns,
+// pending requests, active-turn extension events, and eventSeq) in one pass.
+export function applySnapshot(state: AssistantState, snapshot: SessionSnapshot): AssistantState {
+  if (snapshot.session) state.session = snapshot.session
+  for (const turn of snapshot.turns ?? []) upsertTurn(state, turn)
+  for (const item of snapshot.items ?? []) upsertItem(state, item)
+  for (const request of snapshot.requests ?? []) upsertRequest(state, request)
+  for (const event of snapshot.events ?? []) {
+    if (event.type === PLAN_EVENT) {
+      const plan = parseAssistantPlan(record(event.data))
+      const turnID = event.turnID || activeTurn(state)?.id
+      if (plan && turnID) state.plans.set(turnID, plan)
+    }
+  }
+  if (typeof snapshot.eventSeq === 'number' && snapshot.eventSeq > state.lastSeq) {
+    state.lastSeq = snapshot.eventSeq
+  }
   state.version++
   return state
 }
@@ -270,15 +324,42 @@ export function toolLabel(name: string): string {
 export function pendingRequestView(request: Request): PendingRequest {
   if (request.kind === 'input') {
     const prompt = request.prompt?.trim() || 'The assistant needs more information.'
+    const payload = record(request.payload)
+    const rawQuestions = Array.isArray(payload.questions) ? payload.questions : []
+    const parsedQuestions: NonNullable<PendingRequest['questions']> = []
+    for (let index = 0; index < rawQuestions.length; index++) {
+      const q = record(rawQuestions[index])
+      const text = typeof q.question === 'string' ? q.question.trim() : ''
+      if (!text) continue
+      const id = typeof q.id === 'string' && q.id.trim() ? q.id.trim() : `q${index + 1}`
+      const header = typeof q.header === 'string' && q.header.trim() ? q.header.trim() : undefined
+      const options = Array.isArray(q.options)
+        ? q.options
+          .map(o => record(o))
+          .filter(o => typeof o.label === 'string' && o.label.trim())
+          .map(o => ({
+            label: (o.label as string).trim(),
+            ...(typeof o.description === 'string' && o.description.trim() ? { description: o.description.trim() } : {}),
+          }))
+        : undefined
+      parsedQuestions.push({
+        id,
+        ...(header ? { header } : {}),
+        question: text,
+        ...(options?.length ? { options } : {}),
+        ...(typeof q.isOther === 'boolean' ? { isOther: q.isOther } : { isOther: true }),
+      })
+    }
     return {
       requestID: request.id, turnID: request.turnID, kind: 'follow_up',
       title: 'Clarification needed',
       description: 'App Studio needs a little more information before continuing.',
-      questions: [{ id: 'answer', question: prompt, isOther: true }],
+      questions: parsedQuestions.length ? parsedQuestions : [{ id: 'answer', question: prompt, isOther: true }],
     }
   }
   const p = approvalPayload(request)
   const exec = execOfApproval(p)
+  const execDisclosureInvalid = baseTool(p.tool) === 'exec_command' && !exec
   const target = targetOfApproval(p)
   return {
     requestID: request.id, turnID: request.turnID, kind: 'permission',
@@ -287,6 +368,7 @@ export function pendingRequestView(request: Request): PendingRequest {
     ...(p.tool ? { tool: p.tool } : {}),
     ...(target ? { target } : {}),
     ...(exec ? { exec } : {}),
+    ...(execDisclosureInvalid ? { execDisclosureInvalid: true } : {}),
   }
 }
 

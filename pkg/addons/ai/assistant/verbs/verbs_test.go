@@ -313,13 +313,25 @@ func TestTurnRespondCompleteOverTheWire(t *testing.T) {
 		}
 	}
 
-	var items struct{ Items []assistant.Item }
+	var items struct {
+		Session  assistant.Session
+		Items    []assistant.Item
+		Turns    []assistant.Turn
+		Requests []assistant.Request
+		EventSeq int64
+	}
 	if _, code := invoke(t, srv, "alice", verbs.Items, map[string]any{"sessionID": session.ID}, &items); code != "" {
 		t.Fatalf("items: %s", code)
 	}
 	last := items.Items[len(items.Items)-1]
 	if last.Type != assistant.ItemAgentMessage || last.Content != "it is deployed" || last.Phase != assistant.PhaseFinal {
 		t.Fatalf("last item %+v", last)
+	}
+	if items.Session.ID != session.ID || items.EventSeq == 0 || len(items.Turns) != 1 || items.Turns[0].Status != assistant.TurnCompleted {
+		t.Fatalf("items snapshot metadata missing: seq=%d turns=%+v sess=%+v", items.EventSeq, items.Turns, items.Session)
+	}
+	if len(items.Turns[0].Checkpoint) != 0 {
+		t.Fatalf("items snapshot leaked turn checkpoint: %s", items.Turns[0].Checkpoint)
 	}
 }
 
@@ -370,6 +382,88 @@ func TestWireErrors(t *testing.T) {
 	}
 	if code := streamStatus(t, srv, "bob", session.ID); code != http.StatusNotFound {
 		t.Fatalf("bob's stream: %d", code)
+	}
+}
+
+func TestItemsVerbSnapshotAndCursorPagination(t *testing.T) {
+	var deploys atomic.Int32
+	s := &script{steps: []func() llm.Response{
+		func() llm.Response { return llm.Response{Content: "first answer"} },
+		func() llm.Response { return llm.Response{Content: "second answer"} },
+	}}
+	srv := server(t, s, &deploys)
+
+	var session assistant.Session
+	if status, code := invoke(t, srv, "alice", verbs.CreateSession, map[string]any{"title": "paging"}, &session); code != "" {
+		t.Fatalf("create-session: %d %s", status, code)
+	}
+
+	for i, content := range []string{"prompt 1", "prompt 2"} {
+		var started struct{ Turn assistant.Turn }
+		if status, code := invoke(t, srv, "alice", verbs.Turn, map[string]any{
+			"sessionID": session.ID, "content": content, "clientRequestID": fmt.Sprintf("req-%d", i+1),
+		}, &started); code != "" {
+			t.Fatalf("turn %d: %d %s", i+1, status, code)
+		}
+		// Wait for each turn to finish before starting the next.
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			var st struct{ Turn assistant.Turn }
+			if status, code := invoke(t, srv, "alice", verbs.TurnStatus, map[string]any{
+				"sessionID": session.ID, "turnID": started.Turn.ID,
+			}, &st); code != "" {
+				t.Fatalf("turn-status %d: %d %s", i+1, status, code)
+			}
+			if !st.Turn.Status.Active() {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("turn %d timed out", i+1)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	type snapshotResp struct {
+		Session  assistant.Session   `json:"session"`
+		Items    []assistant.Item    `json:"items"`
+		Turns    []assistant.Turn    `json:"turns"`
+		Requests []assistant.Request `json:"requests"`
+		EventSeq int64               `json:"eventSeq"`
+	}
+
+	// Default (no cursor) returns the newest Limit items in ascending seq order.
+	var tail snapshotResp
+	if status, code := invoke(t, srv, "alice", verbs.Items, map[string]any{"sessionID": session.ID, "limit": 2}, &tail); code != "" {
+		t.Fatalf("items tail: %d %s", status, code)
+	}
+	if len(tail.Items) != 2 || tail.Items[0].Content != "prompt 2" || tail.Items[1].Content != "second answer" || tail.Items[0].Seq >= tail.Items[1].Seq {
+		t.Fatalf("default snapshot items = %+v, want [prompt 2, second answer] ascending", tail.Items)
+	}
+	if tail.Session.ID != session.ID || tail.EventSeq == 0 || len(tail.Turns) == 0 || len(tail.Turns[0].Checkpoint) != 0 {
+		t.Fatalf("unexpected snapshot metadata: seq=%d turns=%+v sess=%+v", tail.EventSeq, tail.Turns, tail.Session)
+	}
+
+	// Before returns the older page immediately preceding tail.Items[0].Seq in ascending order.
+	var older snapshotResp
+	if status, code := invoke(t, srv, "alice", verbs.Items, map[string]any{
+		"sessionID": session.ID, "before": tail.Items[0].Seq, "limit": 2,
+	}, &older); code != "" {
+		t.Fatalf("items before: %d %s", status, code)
+	}
+	if len(older.Items) != 2 || older.Items[0].Content != "prompt 1" || older.Items[1].Content != "first answer" || older.Items[0].Seq >= older.Items[1].Seq {
+		t.Fatalf("before items = %+v, want [prompt 1, first answer] ascending", older.Items)
+	}
+
+	// After returns the next page in ascending order.
+	var newer snapshotResp
+	if status, code := invoke(t, srv, "alice", verbs.Items, map[string]any{
+		"sessionID": session.ID, "after": older.Items[0].Seq, "limit": 2,
+	}, &newer); code != "" {
+		t.Fatalf("items after: %d %s", status, code)
+	}
+	if len(newer.Items) != 2 || newer.Items[0].Content != "first answer" || newer.Items[1].Content != "prompt 2" || newer.Items[0].Seq >= newer.Items[1].Seq {
+		t.Fatalf("after items = %+v, want [first answer, prompt 2] ascending", newer.Items)
 	}
 }
 

@@ -26,6 +26,7 @@ import { isValidTimestamp } from '@portal/agentkit/timestamp'
 import { useTurnWorkDuration } from '@portal/agentkit/turn-work-duration'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
+import { toast } from '@portal/portalkit/toast'
 import { addonPageHref, errorMessage, followAddonLink, ProjectAPIRequestError } from '../api/client'
 import { heldMessageDue, initialMessageStep, isNotReadyAnswer, MAX_HELD_REFUSALS, notReadyText, type ProjectReadiness } from '../projectReadiness'
 import ApprovalModePicker from './ApprovalModePicker.vue'
@@ -39,17 +40,18 @@ import AssistantReply from './AssistantReply.vue'
 import { citedObjectsFromItems, indexCitedObjects, type RenderResourceCitationsOptions } from '@portal/agentkit/resourceCitations'
 import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalog'
 import { createAssistantClient, newClientID, type AssistantClient } from './client'
-import { followSession, type FollowStatus } from './follow'
+import { followSession, loadWithRetry, type FollowStatus } from './follow'
 import { renderUserText } from './markdown'
 import {
-  activePlan, activeTurn, applyTurn, canContinue, changedPaths, emptyState, latestTurn, mergeOptimistic, pendingRequests,
-  pendingRequestView, project as projectState, settledOptimistic, workingLabel, type AssistantState, type OptimisticMessage,
+  activePlan, activeTurn, applyHistoryPage, applySnapshot, applyTurn, canContinue, changedPaths, emptyState, latestTurn, mergeOptimistic,
+  oldestItemSeq, pendingRequests, pendingRequestView, project as projectState, settledOptimistic, workingLabel, type AssistantState,
+  type OptimisticMessage,
 } from './reducer'
 import {
   ASSISTANT_MESSAGE_QUEUE_MAX_CONTENT_LENGTH, ASSISTANT_MESSAGE_QUEUE_MAX_ITEMS, readQueueingEnabled, writeQueueingEnabled,
   type QueuedAssistantMessage,
 } from './queue'
-import type { ApprovalMode, AssistantContext, AttachmentReceipt, Item, ModelObject, PendingRequest, ResponseMode, Session, SessionEvent, Usage, ViewMessage } from './types'
+import type { ApprovalMode, AssistantContext, AttachmentReceipt, Item, ModelObject, PendingRequest, ResponseMode, Session, SessionEvent, TurnStatus, Usage, ViewMessage } from './types'
 
 const props = defineProps<{
   // project is the Project's name.
@@ -98,7 +100,9 @@ onMounted(() => { overlayReady.value = true })
 const liveCtx = new Proxy({} as AssistantContext, { get: (_target, key) => (props.ctx as unknown as Record<PropertyKey, unknown> | null)?.[key] })
 const clientKey = computed(() => props.ctx?.cluster && typeof props.ctx.fetch === 'function' && props.project ? `${props.ctx.cluster}/${props.project}` : '')
 const client = shallowRef<AssistantClient | null>(null)
-const scopeKey = computed(() => `${props.ctx?.cluster ?? ''}/${props.project}`)
+const userScope = computed(() => props.ctx?.user?.id || props.ctx?.user?.email || 'anon')
+const scopeKey = computed(() => `${props.ctx?.cluster ?? ''}/${userScope.value}/${props.project}`)
+const threadRailRef = ref<InstanceType<typeof AIConversationRail> | null>(null)
 
 // ---- sessions (the thread rail) ----------------------------------------------
 
@@ -114,6 +118,10 @@ const renameTarget = ref<Session | null>(null)
 const renameBusy = ref(false)
 const renameError = ref('')
 
+function isTurnSpinning(status?: TurnStatus): boolean {
+  return status === 'queued' || status === 'running'
+}
+
 const activeSession = computed(() => sessions.value.find(session => session.id === activeSessionID.value))
 const threads = computed<AIConversationItem[]>(() => [...sessions.value]
   .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
@@ -122,7 +130,11 @@ const threads = computed<AIConversationItem[]>(() => [...sessions.value]
     title: session.title?.trim() || 'New thread',
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
-    status: session.id === activeSessionID.value && activeTurnNow.value ? 'active' : 'idle',
+    status: (session.id === assistant.value?.sessionID
+      ? isTurnSpinning(activeTurnNow.value?.status)
+      : isTurnSpinning(session.activeTurnStatus))
+      ? 'active'
+      : 'idle',
   })))
 
 function focusKey(): string {
@@ -172,8 +184,14 @@ async function loadSessions(): Promise<void> {
 }
 
 function selectSession(id: string): void {
+  const prev = activeSessionID.value
+  if (prev !== id) {
+    saveThreadDraft(prev)
+    expandedTurns.value = new Set()
+  }
   activeSessionID.value = id
   writeFocus(id)
+  if (prev !== id) restoreThreadDraft(id)
   openSession(id)
 }
 
@@ -181,7 +199,6 @@ function selectThread(id: string): void {
   if (id === activeSessionID.value) return
   selectingThreadID.value = id
   selectSession(id)
-  selectingThreadID.value = ''
 }
 
 // createThread opens a new, empty thread: the session is created with its
@@ -206,16 +223,24 @@ async function saveRename(title: string): Promise<void> {
   const api = client.value
   const target = renameTarget.value
   if (!api || !target) return
+  const targetID = target.id
   renameBusy.value = true
   renameError.value = ''
   try {
-    upsertSession(await api.renameSession(target.id, title))
+    upsertSession(await api.renameSession(targetID, title))
     renameTarget.value = null
+    void nextTick(() => threadRailRef.value?.focusThread?.(targetID))
   } catch (err) {
     renameError.value = errorMessage(err)
   } finally {
     renameBusy.value = false
   }
+}
+
+function closeRenameDialog(): void {
+  const targetID = renameTarget.value?.id
+  renameTarget.value = null
+  if (targetID) void nextTick(() => threadRailRef.value?.focusThread?.(targetID))
 }
 
 async function archiveThread(id: string): Promise<void> {
@@ -226,9 +251,15 @@ async function archiveThread(id: string): Promise<void> {
   threadError.value = ''
   try {
     await api.archiveSession(id)
+    deleteThreadDraft(id)
     dropSession(id)
+    toast('ok', 'Thread archived.')
+    void nextTick(() => {
+      if (activeSessionID.value) threadRailRef.value?.focusThread?.(activeSessionID.value)
+    })
   } catch (err) {
     threadError.value = `Could not archive the thread: ${errorMessage(err)}`
+    void nextTick(() => threadRailRef.value?.focusThread?.(id))
   } finally {
     threadActioningID.value = ''
     threadMutationBusy.value = false
@@ -251,9 +282,15 @@ async function discardThread(id: string): Promise<void> {
   threadError.value = ''
   try {
     await api.discardSession(id)
+    deleteThreadDraft(id)
     dropSession(id)
+    toast('ok', 'Thread discarded.')
+    void nextTick(() => {
+      if (activeSessionID.value) threadRailRef.value?.focusThread?.(activeSessionID.value)
+    })
   } catch (err) {
     threadError.value = `Could not discard the thread: ${errorMessage(err)}`
+    void nextTick(() => threadRailRef.value?.focusThread?.(id))
   } finally {
     threadActioningID.value = ''
     threadMutationBusy.value = false
@@ -297,38 +334,41 @@ const loadError = ref('')
 const optimistic = ref<OptimisticMessage[]>([])
 // openedAtSeq is how far the journal went when the session was opened:
 // events past it are live, the ones before a replay.
+const SNAPSHOT_LIMIT = 1000
 let openedAtSeq = 0
 let follow: AbortController | null = null
+let earlierController: AbortController | null = null
+const sessionHydrated = ref(false)
+const openTargetSeq = ref(0)
+const hasEarlierMessages = ref(false)
+const loadingEarlier = ref(false)
+const earlierError = ref('')
+
+const isFatalStreamError = (error: unknown): boolean =>
+  error instanceof ProjectAPIRequestError && (error.status === 404 || error.status === 403 || error.status === 400)
 
 function closeFollow(): void {
   follow?.abort()
   follow = null
+  earlierController?.abort()
+  earlierController = null
+  loadingEarlier.value = false
 }
 
-function openSession(id: string): void {
-  closeFollow()
+function clearTransientSessionState(): void {
   optimistic.value = []
   loadError.value = ''
+  earlierError.value = ''
+  hasEarlierMessages.value = false
+  loadingEarlier.value = false
   requestError.value = ''
   requestAnswers.value = {}
   stopRequested.value = false
   stopError.value = ''
   queue.value = []
-  if (!id) {
-    assistant.value = null
-    followStatus.value = 'closed'
-    version.value++
-    approvalMode.value = draftApprovalMode.value
-    return
-  }
-  const api = client.value
-  if (!api) return
-  const state = emptyState(id)
-  assistant.value = state
-  version.value++
-  openedAtSeq = sessions.value.find(s => s.id === id)?.eventSeq ?? 0
-  const controller = new AbortController()
-  follow = controller
+}
+
+function startFollow(api: AssistantClient, id: string, state: AssistantState, controller: AbortController): void {
   void followSession({
     state,
     open: (after, signal, onOpen) => watchLive(api.events(id, after, signal, onOpen), state),
@@ -339,11 +379,140 @@ function openSession(id: string): void {
       if (follow !== controller) return
       followStatus.value = status
       if (status === 'live') loadError.value = ''
-      else if (error && (status === 'closed' || state.lastSeq === 0)) loadError.value = errorMessage(error)
+      else if (status === 'closed' || !sessionHydrated.value) {
+        if (error) loadError.value = errorMessage(error)
+      }
     },
-    fatal: error => error instanceof ProjectAPIRequestError && (error.status === 404 || error.status === 403 || error.status === 400),
+    fatal: isFatalStreamError,
   }, controller.signal)
+}
+
+async function loadEarlierMessages(): Promise<void> {
+  const api = client.value
+  const state = assistant.value
+  const sid = state?.sessionID
+  if (!api || !state || !sid || sid !== activeSessionID.value || loadingEarlier.value || !hasEarlierMessages.value) return
+  const before = oldestItemSeq(state)
+  if (before <= 1) {
+    hasEarlierMessages.value = false
+    return
+  }
+  earlierController?.abort()
+  const controller = new AbortController()
+  earlierController = controller
+  loadingEarlier.value = true
+  earlierError.value = ''
+  try {
+    const page = await api.snapshot(sid, { before, limit: SNAPSHOT_LIMIT, signal: controller.signal })
+    if (earlierController !== controller || assistant.value !== state || activeSessionID.value !== sid) return
+    const el = messagesRef.value
+    const prevHeight = el?.scrollHeight ?? 0
+    const prevTop = el?.scrollTop ?? 0
+    stickToBottom = false
+    applyHistoryPage(state, page)
+    const nextOldest = oldestItemSeq(state)
+    hasEarlierMessages.value = page.items.length >= SNAPSHOT_LIMIT && nextOldest > 1 && nextOldest < before
+    version.value++
+    await nextTick()
+    if (el && messagesRef.value === el && assistant.value === state) {
+      el.scrollTop = prevTop + (el.scrollHeight - prevHeight)
+    }
+  } catch (err) {
+    if (earlierController !== controller || controller.signal.aborted || assistant.value !== state) return
+    earlierError.value = `Could not load earlier messages: ${errorMessage(err)}`
+  } finally {
+    if (earlierController === controller) {
+      earlierController = null
+      loadingEarlier.value = false
+    }
+  }
+}
+
+function openSession(id: string): void {
+  closeFollow()
+  sessionHydrated.value = false
+  openTargetSeq.value = 0
+  loadError.value = ''
+  if (!id) {
+    selectingThreadID.value = ''
+    clearTransientSessionState()
+    assistant.value = null
+    followStatus.value = 'closed'
+    version.value++
+    approvalMode.value = draftApprovalMode.value
+    return
+  }
+  const api = client.value
+  if (!api) {
+    selectingThreadID.value = ''
+    return
+  }
+  const controller = new AbortController()
+  follow = controller
+  // When starting from empty (or a new thread created on first send), create
+  // the session state synchronously so concurrent startTurn writes attach to it.
+  // When switching between existing threads, keep the previous thread mounted
+  // until the snapshot lands to avoid blank/flicker frames.
+  const keepPreviousVisible = Boolean(assistant.value && assistant.value.sessionID !== id)
+  let eagerState: AssistantState | null = null
+  if (!keepPreviousVisible) {
+    clearTransientSessionState()
+    eagerState = emptyState(id)
+    assistant.value = eagerState
+    version.value++
+  }
   void loadApprovalMode(id)
+  void loadWithRetry({
+    load: signal => api.snapshot(id, { limit: SNAPSHOT_LIMIT, signal }),
+    fatal: isFatalStreamError,
+    onStatus: (status, error) => {
+      if (follow !== controller) return
+      followStatus.value = status
+      if (error && (status === 'reconnecting' || status === 'closed')) {
+        if (!eagerState && assistant.value?.sessionID !== id) {
+          clearTransientSessionState()
+          assistant.value = emptyState(id)
+          version.value++
+        }
+        loadError.value = errorMessage(error)
+      }
+    },
+  }, controller.signal).then(
+    snapshot => {
+      if (follow !== controller) return
+      loadError.value = ''
+      const state = eagerState && assistant.value === eagerState ? eagerState : emptyState(id)
+      if (!eagerState || assistant.value !== eagerState) {
+        clearTransientSessionState()
+      }
+      applySnapshot(state, snapshot)
+      const oldest = oldestItemSeq(state)
+      hasEarlierMessages.value = snapshot.items.length >= SNAPSHOT_LIMIT && oldest > 1
+      if (snapshot.session?.id) {
+        upsertSession({
+          ...snapshot.session,
+          activeTurnID: snapshot.session.activeTurnID || undefined,
+          activeTurnStatus: snapshot.session.activeTurnStatus || undefined,
+        })
+      }
+      openedAtSeq = snapshot.eventSeq
+      openTargetSeq.value = snapshot.eventSeq
+      assistant.value = state
+      sessionHydrated.value = true
+      version.value++
+      startFollow(api, id, state, controller)
+    },
+    error => {
+      if (follow !== controller || controller.signal.aborted) return
+      if (!eagerState && assistant.value?.sessionID !== id) {
+        clearTransientSessionState()
+        assistant.value = emptyState(id)
+      }
+      loadError.value = errorMessage(error)
+      followStatus.value = 'closed'
+      version.value++
+    },
+  )
 }
 
 // watchLive passes the journal through, telling the shell about working-copy
@@ -379,9 +548,16 @@ const loaded = computed(() => {
   version.value
   if (!activeSessionID.value) return true
   const state = assistant.value
-  if (!state) return false
-  const session = activeSession.value
-  return state.lastSeq >= (session?.eventSeq ?? 0) || (followStatus.value === 'live' && (session?.eventSeq ?? 0) === 0)
+  if (!state || state.sessionID !== activeSessionID.value) return false
+  if (sessionHydrated.value) return true
+  return followStatus.value === 'live' && (openTargetSeq.value === 0 || state.lastSeq >= openTargetSeq.value)
+})
+const showTranscriptLoading = computed(() => !loaded.value && !loadError.value && (!assistant.value || assistant.value.sessionID === activeSessionID.value))
+watch([loaded, activeSessionID, loadError], ([isLoaded, currentID, err]) => {
+  if (!selectingThreadID.value) return
+  if (isLoaded || currentID !== selectingThreadID.value || err) {
+    selectingThreadID.value = ''
+  }
 })
 
 const activeTurnNow = computed(() => { version.value; return assistant.value ? activeTurn(assistant.value) : undefined })
@@ -393,8 +569,9 @@ const pending = computed<PendingRequest | undefined>(() => {
   return first ? pendingRequestView(first) : undefined
 })
 const messageStreaming = computed(() => !!activeTurnNow.value)
+const stopping = computed(() => stopRequested.value || Boolean(activeTurnNow.value?.cancelRequested))
 const conversationWorkingLabel = computed(() => workingLabel(activeTurnNow.value, {
-  stopping: stopRequested.value,
+  stopping: stopping.value,
   reconnecting: followStatus.value === 'reconnecting',
   waitingOn: pending.value ? (pending.value.kind === 'permission' ? 'approval' : 'input') : undefined,
 }))
@@ -404,6 +581,16 @@ watch(() => activeTurnNow.value?.id, (now, before) => {
   if (now) return
   stopRequested.value = false
   if (before && queue.value.length && !sending.value) void sendQueued()
+})
+watch([() => assistant.value?.sessionID ?? '', sessionHydrated, () => activeTurnNow.value?.id ?? '', () => activeTurnNow.value?.status ?? ''], ([id, hydrated, turnID, status]) => {
+  if (!id || id !== activeSessionID.value || !hydrated) return
+  const idx = sessions.value.findIndex(s => s.id === id)
+  if (idx < 0) return
+  const current = sessions.value[idx]
+  const nextID = turnID || undefined
+  const nextStatus = (status || undefined) as TurnStatus | undefined
+  if (current.activeTurnID === nextID && current.activeTurnStatus === nextStatus) return
+  sessions.value = sessions.value.map((item, i) => i === idx ? { ...item, activeTurnID: nextID, activeTurnStatus: nextStatus } : item)
 })
 
 // ---- scrolling ------------------------------------------------------------------
@@ -459,6 +646,15 @@ async function loadModels(): Promise<void> {
   if (list.status === 'fulfilled') models.value = list.value
   if (fallback.status === 'fulfilled') defaultModel.value = fallback.value
   skills.value = skillList.status === 'fulfilled' ? skillList.value : []
+  if (pendingDraftSkillIDs.length) {
+    const resolved = skills.value.filter(skill => pendingDraftSkillIDs.includes(skill.id))
+    selectedSkills.value = resolved
+    pendingDraftSkillIDs = []
+    if (resolved.length) {
+      const nonSkillParts = composerParts.value.filter(part => part.type !== 'skill')
+      composerParts.value = [...nonSkillParts, ...resolved.map(skill => ({ type: 'skill' as const, skillID: skill.id }))]
+    }
+  }
   modelsLoaded.value = true
 }
 
@@ -541,6 +737,90 @@ const composerError = ref('')
 const stopRequested = ref(false)
 const stopError = ref('')
 const continueBusy = ref(false)
+
+interface ThreadDraft {
+  prompt: string
+  selectedSkillIDs: string[]
+  responseMode: ResponseMode
+}
+
+const threadDrafts = new Map<string, ThreadDraft>()
+let pendingDraftSkillIDs: string[] = []
+let restoringDraft = false
+
+function draftKey(sessionID: string): string {
+  return `railgrid:apps:assistant-draft:v1:${scopeKey.value}:${sessionID || 'new'}`
+}
+
+function readThreadDraft(sessionID: string): ThreadDraft | null {
+  const key = draftKey(sessionID)
+  const cached = threadDrafts.get(key)
+  if (cached) return cached
+  try {
+    const raw = globalThis.sessionStorage?.getItem(key)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<ThreadDraft>
+    const mode: ResponseMode = parsed.responseMode === 'plan' || parsed.responseMode === 'review' ? parsed.responseMode : 'default'
+    const draft: ThreadDraft = {
+      prompt: typeof parsed.prompt === 'string' ? parsed.prompt : '',
+      selectedSkillIDs: Array.isArray(parsed.selectedSkillIDs) ? parsed.selectedSkillIDs.filter((id): id is string => typeof id === 'string') : [],
+      responseMode: mode,
+    }
+    threadDrafts.set(key, draft)
+    return draft
+  } catch {
+    return null
+  }
+}
+
+function deleteThreadDraft(sessionID: string): void {
+  const key = draftKey(sessionID)
+  threadDrafts.delete(key)
+  try { globalThis.sessionStorage?.removeItem(key) } catch { /* storage blocked */ }
+}
+
+function saveThreadDraft(sessionID: string): void {
+  const skillIDs = pendingDraftSkillIDs.length ? [...pendingDraftSkillIDs] : selectedSkills.value.map(skill => skill.id)
+  if (!prompt.value && !skillIDs.length && responseMode.value === 'default') {
+    deleteThreadDraft(sessionID)
+    return
+  }
+  const key = draftKey(sessionID)
+  const draft: ThreadDraft = { prompt: prompt.value, selectedSkillIDs: skillIDs, responseMode: responseMode.value }
+  threadDrafts.set(key, draft)
+  try { globalThis.sessionStorage?.setItem(key, JSON.stringify(draft)) } catch { /* storage blocked */ }
+}
+
+function restoreThreadDraft(sessionID: string): void {
+  restoringDraft = true
+  try {
+    const draft = readThreadDraft(sessionID)
+    const nextPrompt = draft?.prompt ?? ''
+    prompt.value = nextPrompt
+    responseMode.value = draft?.responseMode ?? 'default'
+    const skillIDs = draft?.selectedSkillIDs ?? []
+    let resolvedSkills: AgentKitSkill[] = []
+    if (skillIDs.length && skills.value.length) {
+      resolvedSkills = skills.value.filter(skill => skillIDs.includes(skill.id))
+      selectedSkills.value = resolvedSkills
+      pendingDraftSkillIDs = []
+    } else {
+      selectedSkills.value = []
+      pendingDraftSkillIDs = [...skillIDs]
+    }
+    const attachmentParts = composerParts.value.filter(part => part.type === 'attachment')
+    const textParts: AgentKitComposerPart[] = nextPrompt ? [{ type: 'text', text: nextPrompt }] : []
+    const skillParts: AgentKitComposerPart[] = resolvedSkills.map(skill => ({ type: 'skill', skillID: skill.id }))
+    composerParts.value = [...textParts, ...skillParts, ...attachmentParts]
+  } finally {
+    void nextTick(() => { restoringDraft = false })
+  }
+}
+
+watch([prompt, () => selectedSkills.value.map(skill => skill.id).join(','), responseMode], () => {
+  if (restoringDraft) return
+  saveThreadDraft(activeSessionID.value)
+})
 
 const commands: AgentKitSlashCommand[] = [
   { id: 'skill', label: 'Skill', description: 'Attach a project skill to this turn' },
@@ -646,8 +926,9 @@ const queue = ref<QueuedAssistantMessage[]>([])
 const queueingEnabled = ref(readQueueingEnabled())
 const steeringID = ref('')
 
-const canSend = computed(() => !!client.value && projectReady.value && modelConfigured.value && !sending.value && !threadMutationBusy.value && !attachmentsPending.value)
-const composerShowsStop = computed(() => messageStreaming.value && !prompt.value.trim())
+const canSend = computed(() => !!client.value && projectReady.value && modelConfigured.value && loaded.value && !loadError.value && !selectingThreadID.value && !sending.value && !threadMutationBusy.value && !attachmentsPending.value)
+const hasComposerContent = computed(() => Boolean(prompt.value.trim() || (!messageStreaming.value && (annotations.value.drafts.length > 0 || composerAttachments().length > 0))))
+const composerShowsStop = computed(() => messageStreaming.value && (stopping.value || !prompt.value.trim()))
 const placeholder = computed(() => !projectReady.value ? (readiness.value.state === 'blocked' ? 'The assistant cannot answer yet' : 'The project is getting ready…') : messageStreaming.value ? 'Add a follow-up…' : 'Message this project')
 
 function selectResponseMode(mode: string): void {
@@ -655,12 +936,14 @@ function selectResponseMode(mode: string): void {
 }
 
 function updateSelectedSkills(value: AgentKitSkill[]): void {
+  pendingDraftSkillIDs = []
   selectedSkills.value = value
 }
 
 function submitComposer(state?: AgentKitComposerState, intent: 'queue' | 'steer' = 'queue'): void {
   if (state) {
     prompt.value = state.content
+    pendingDraftSkillIDs = []
     selectedSkills.value = state.skills
   }
   void sendMessage(intent)
@@ -675,7 +958,9 @@ function clearComposer(): void {
   prompt.value = ''
   composerParts.value = []
   selectedSkills.value = []
+  pendingDraftSkillIDs = []
   attachmentsPending.value = false
+  deleteThreadDraft(activeSessionID.value)
 }
 
 function actor(): string {
@@ -684,8 +969,10 @@ function actor(): string {
 
 async function sendMessage(intent: 'queue' | 'steer' = 'queue'): Promise<boolean> {
   const pendingAnnotations = annotations.value
-  // A message of annotations alone asks for them to be addressed.
-  const content = prompt.value.trim() || (pendingAnnotations.drafts.length ? 'Address my preview annotations.' : '')
+  const files = composerAttachments()
+  // A message of annotations or attachments alone supplies a concise fallback text.
+  const content = prompt.value.trim()
+    || (pendingAnnotations.drafts.length ? 'Address my preview annotations.' : (!activeTurnNow.value && files.length ? 'See attached files.' : ''))
   const api = client.value
   if (!api || !content || sending.value || !projectReady.value) return false
   composerError.value = ''
@@ -697,7 +984,6 @@ async function sendMessage(intent: 'queue' | 'steer' = 'queue'): Promise<boolean
     composerError.value = 'Wait for the annotation pictures to be taken, or remove those annotations.'
     return false
   }
-  const files = composerAttachments()
   const running = activeTurnNow.value
   if (running && pendingAnnotations.drafts.length) {
     composerError.value = 'Annotations are sent with a new message. Wait for the current response to finish, or stop it, then send.'
@@ -757,6 +1043,7 @@ async function ensureSession(api: AssistantClient): Promise<string> {
   })
   upsertSession(session)
   draftModel.value = ''
+  deleteThreadDraft('')
   selectSession(session.id)
   return session.id
 }
@@ -879,12 +1166,13 @@ function toggleQueueing(): void {
 async function stopTurn(): Promise<void> {
   const api = client.value
   const turn = activeTurnNow.value
-  if (!api || !turn || stopRequested.value) return
+  const sid = assistant.value?.sessionID
+  if (!api || !turn || stopping.value || !sid || sid !== activeSessionID.value || selectingThreadID.value) return
   stopRequested.value = true
   stopError.value = ''
   try {
-    const updated = await api.interrupt(activeSessionID.value, turn.id)
-    if (assistant.value) {
+    const updated = await api.interrupt(sid, turn.id)
+    if (assistant.value?.sessionID === sid) {
       applyTurn(assistant.value, updated)
       version.value++
     }
@@ -897,12 +1185,13 @@ async function stopTurn(): Promise<void> {
 async function continueTurn(): Promise<void> {
   const api = client.value
   const turn = continuable.value
-  if (!api || !turn || continueBusy.value) return
+  const sid = assistant.value?.sessionID
+  if (!api || !turn || continueBusy.value || !sid || sid !== activeSessionID.value || selectingThreadID.value) return
   continueBusy.value = true
   composerError.value = ''
   try {
-    const next = await api.continueTurn(activeSessionID.value, { turnID: turn.id, clientUserMessageID: newClientID() })
-    if (assistant.value) {
+    const next = await api.continueTurn(sid, { turnID: turn.id, clientUserMessageID: newClientID() })
+    if (assistant.value?.sessionID === sid) {
       applyTurn(assistant.value, next)
       version.value++
     }
@@ -942,7 +1231,8 @@ function updateAnswer(_request: PendingRequest, questionID: string, value: strin
 
 async function submitAnswer(request: PendingRequest): Promise<void> {
   const api = client.value
-  if (!api || requestBusy.value) return
+  const sid = assistant.value?.sessionID
+  if (!api || requestBusy.value || !sid || sid !== activeSessionID.value || selectingThreadID.value) return
   const questions = request.questions ?? []
   const answer = questions.length === 1
     ? (requestAnswers.value[questions[0].id] ?? '').trim()
@@ -950,7 +1240,7 @@ async function submitAnswer(request: PendingRequest): Promise<void> {
   requestBusy.value = true
   requestError.value = ''
   try {
-    await api.answer(activeSessionID.value, { turnID: request.turnID, requestID: request.requestID, answer })
+    await api.answer(sid, { turnID: request.turnID, requestID: request.requestID, answer })
   } catch (err) {
     requestError.value = errorMessage(err)
   } finally {
@@ -960,11 +1250,12 @@ async function submitAnswer(request: PendingRequest): Promise<void> {
 
 async function decideRequest(request: PendingRequest, decision: 'allow' | 'deny'): Promise<void> {
   const api = client.value
-  if (!api || requestBusy.value) return
+  const sid = assistant.value?.sessionID
+  if (!api || requestBusy.value || !sid || sid !== activeSessionID.value || selectingThreadID.value) return
   requestBusy.value = decision
   requestError.value = ''
   try {
-    await api.approve(activeSessionID.value, { turnID: request.turnID, requestID: request.requestID, approved: decision === 'allow' })
+    await api.approve(sid, { turnID: request.turnID, requestID: request.requestID, approved: decision === 'allow' })
   } catch (err) {
     requestError.value = errorMessage(err)
   } finally {
@@ -1064,7 +1355,7 @@ function releaseInitial(): void {
   emit('initial-message')
 }
 
-watch(() => [props.initialMessage, sessionsLoaded.value && modelsLoaded.value && !!client.value, projectReady.value] as const, ([message, loaded, ready]) => {
+watch([() => props.initialMessage, () => sessionsLoaded.value && modelsLoaded.value && !!client.value, () => projectReady.value] as const, ([message, loaded, ready]) => {
   if (initialMessageStep({ message, taken: initialTaken, loaded, ready }) === 'idle') return
   const content = message?.trim() ?? ''
   initialTaken = true
@@ -1093,7 +1384,7 @@ async function sendHeldInitial(content: string): Promise<void> {
   releaseInitial()
 }
 
-watch(() => [heldInitial.value, projectReady.value, sending.value] as const, ([held, ready, busy]) => {
+watch([() => heldInitial.value, () => projectReady.value, () => sending.value] as const, ([held, ready, busy]) => {
   if (heldMessageDue({ held, ready, sending: busy, refusals: heldRefusals })) void sendHeldInitial(held)
 }, { immediate: true })
 
@@ -1104,6 +1395,14 @@ watch(clientKey, key => {
   sessions.value = []
   assistant.value = null
   activeSessionID.value = ''
+  selectingThreadID.value = ''
+  sessionHydrated.value = false
+  loadError.value = ''
+  followStatus.value = 'closed'
+  expandedTurns.value = new Set()
+  threadDrafts.clear()
+  pendingDraftSkillIDs = []
+  restoreThreadDraft('')
   client.value = key ? createAssistantClient(liveCtx, props.project) : null
   if (!client.value) return
   receipts.value = new Map()
@@ -1115,14 +1414,23 @@ watch(clientKey, key => {
 }, { immediate: true })
 
 onBeforeUnmount(closeFollow)
+
+defineExpose({
+  toggleThreadPanel: () => threadRailRef.value?.toggle(),
+  closeThreadPanel: () => threadRailRef.value?.close(),
+  previewThreadPanel: () => threadRailRef.value?.previewEnter(),
+  closeThreadPanelPreview: () => threadRailRef.value?.previewLeave(),
+  threadRailExpanded: computed(() => Boolean(threadRailRef.value?.expanded)),
+  threadRailLayoutWidth: computed(() => Number(threadRailRef.value?.layoutWidth ?? 0)),
+  activeThreadTitle: computed(() => activeSession.value?.title?.trim() || 'New thread'),
+  canRenameActiveThread: computed(() => Boolean(activeSession.value) && !threadMutationBusy.value),
+  renameActiveThread: () => { if (activeSession.value) renameThread(activeSession.value.id) },
+  busy: computed(() => messageStreaming.value || sending.value),
+})
 </script>
 
 <template>
   <div class="app-studio-assistant relative flex h-full min-h-0 flex-col">
-    <!-- Overlays (menus, dialogs) are teleported here, inside the add-on's
-         element where its scoped styles apply. It comes first so it exists
-         before anything teleports into it. -->
-    <div :id="overlayID" class="app-studio-assistant-overlay" />
     <AIConversationRenameDialog
       v-if="renameTarget && overlayReady"
       :title="renameTarget.title || ''"
@@ -1132,10 +1440,11 @@ onBeforeUnmount(closeFollow)
       input-label="Thread title"
       :overlay-target="overlayTarget"
       @save="saveRename"
-      @close="renameTarget = null"
+      @close="closeRenameDialog"
     />
     <AIConversationLayout v-if="overlayReady" class="relative flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
       <AIConversationRail
+        ref="threadRailRef"
         :default-anchored="false"
         :threads="threads"
         :active-thread-i-d="activeSessionID"
@@ -1181,12 +1490,20 @@ onBeforeUnmount(closeFollow)
       <section class="flex min-h-[360px] min-w-0 flex-1 flex-col md:min-h-0 md:min-w-[360px]">
         <div
           v-if="threadError || loadError"
-          class="mx-3 mt-3 rounded-lg border border-danger/30 bg-danger-subtle p-3 text-[12px] text-danger"
+          class="mx-3 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger-subtle p-3 text-[12px] text-danger"
           role="alert"
           aria-live="assertive"
           aria-atomic="true"
         >
-          {{ threadError || loadError }}
+          <span>{{ threadError || loadError }}</span>
+          <button
+            v-if="loadError && !threadError && activeSessionID"
+            type="button"
+            class="app-studio-touch-target shrink-0 rounded-md border border-danger/30 bg-surface px-2.5 py-1 text-[11px] font-medium text-danger transition hover:bg-danger/10"
+            @click="openSession(activeSessionID)"
+          >
+            Retry
+          </button>
         </div>
         <div class="relative min-h-0 flex-1">
           <div
@@ -1202,7 +1519,8 @@ onBeforeUnmount(closeFollow)
               <History class="h-3.5 w-3.5 text-accent" :stroke-width="1.75" aria-hidden="true" />
               Reconnecting to the conversation…
             </div>
-            <LoadingSkeleton v-if="!loaded" class="mx-auto w-full max-w-[720px] py-6" label="Loading conversation history…" />
+            <LoadingSkeleton v-if="showTranscriptLoading" class="mx-auto w-full max-w-[720px] py-6" label="Loading conversation history…" />
+            <div v-else-if="!loaded && loadError" class="min-h-full" />
             <div v-else-if="messages.length === 0" class="flex min-h-full items-center justify-center py-6">
               <div class="w-full max-w-[720px] rounded-lg border border-border-subtle bg-surface-raised/70 p-4">
                 <div v-if="!projectReady" class="flex items-start gap-3" data-app-studio-setup>
@@ -1253,6 +1571,19 @@ onBeforeUnmount(closeFollow)
               </div>
             </div>
             <AITranscript v-else>
+              <div v-if="hasEarlierMessages || earlierError" class="flex flex-col items-center gap-1 pb-2">
+                <button
+                  v-if="hasEarlierMessages"
+                  type="button"
+                  class="app-studio-touch-target inline-flex items-center gap-1.5 rounded-md border border-border-subtle bg-surface-raised px-3 py-1 text-[12px] font-medium text-text-secondary transition hover:border-accent/30 hover:text-text-primary disabled:cursor-wait disabled:opacity-60"
+                  :disabled="loadingEarlier"
+                  @click="loadEarlierMessages"
+                >
+                  <Loader2 v-if="loadingEarlier" class="k-spin h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
+                  {{ loadingEarlier ? 'Loading earlier messages…' : 'Load earlier messages' }}
+                </button>
+                <p v-if="earlierError" class="text-[11px] text-danger" role="alert">{{ earlierError }}</p>
+              </div>
               <AIConversationTurn
                 v-for="message in messages"
                 :key="message.id"
@@ -1431,7 +1762,7 @@ onBeforeUnmount(closeFollow)
                 :skills="skills"
                 :selected-skills="selectedSkills"
                 :commands="commands"
-                :disabled="!client || threadMutationBusy || !projectReady"
+                :disabled="!client || threadMutationBusy || Boolean(selectingThreadID) || !loaded || Boolean(loadError) || !projectReady"
                 :submitting="sending"
                 :active-run="messageStreaming"
                 :queueing-enabled="queueingEnabled"
@@ -1446,7 +1777,7 @@ onBeforeUnmount(closeFollow)
                   <ApprovalModePicker
                     :mode="approvalMode"
                     :busy="approvalModeLoading || approvalModeSaving"
-                    :disabled="messageStreaming || sending"
+                    :disabled="messageStreaming || sending || !projectReady"
                     :overlay-target="overlayTarget"
                     @select="selectApprovalMode"
                   />
@@ -1468,18 +1799,18 @@ onBeforeUnmount(closeFollow)
             </template>
             <template #primary>
               <AIPrimaryAction
-                :state="composerShowsStop ? (stopRequested ? 'stopping' : 'stop') : 'send'"
+                :state="composerShowsStop ? (stopping ? 'stopping' : 'stop') : 'send'"
                 :type="composerShowsStop ? 'button' : 'submit'"
-                :disabled="composerShowsStop ? stopRequested : !canSend || !prompt.trim()"
+                :disabled="composerShowsStop ? stopping : !canSend || !hasComposerContent"
                 :title="composerShowsStop
-                  ? stopRequested ? 'Stop requested' : 'Stop generating'
+                  ? stopping ? 'Stop requested' : 'Stop generating'
                   : !projectReady ? 'Send (the project is getting ready)'
                   : !modelConfigured ? 'Choose a model before sending'
                   : messageStreaming
                     ? queueingEnabled ? 'Queue message · Command+Enter to steer now' : 'Steer now · Queueing is off'
                     : 'Send'"
                 :aria-label="composerShowsStop
-                  ? stopRequested ? 'Stop requested' : 'Stop generating'
+                  ? stopping ? 'Stop requested' : 'Stop generating'
                   : !projectReady ? 'Send (the project is getting ready)'
                   : !modelConfigured ? 'Choose a model before sending'
                   : messageStreaming ? queueingEnabled ? 'Queue message' : 'Steer now'
@@ -1491,5 +1822,9 @@ onBeforeUnmount(closeFollow)
         </form>
       </section>
     </AIConversationLayout>
+    <!-- Overlays (menus, dialogs) are teleported here after the rail/workspace
+         so equal-layer overlays never paint beneath the thread rail.
+         overlayReady turns true on mount after this target is in the DOM. -->
+    <div :id="overlayID" class="app-studio-assistant-overlay" />
   </div>
 </template>

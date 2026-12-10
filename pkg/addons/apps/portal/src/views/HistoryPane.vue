@@ -2,7 +2,7 @@
 // The workbench's History tab: v1's ProjectHistory (the repository's commit
 // list, its selection, and restoring the working copy to one commit with
 // restore-workspace, fenced by the source revision the page read).
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { api } from '../api'
 import ProjectHistory from '../ProjectHistory.vue'
@@ -18,7 +18,25 @@ const refreshing = ref(false)
 const restoreBusy = ref(false)
 const error = ref<string | null>(null)
 const feedback = ref<string | null>(null)
-let serial = 0
+let refreshSerial = 0
+let restoreSerial = 0
+let unmounted = false
+
+onBeforeUnmount(() => {
+  unmounted = true
+  refreshSerial += 1
+  restoreSerial += 1
+})
+
+watch([() => props.project.name, () => props.project.uid] as const, () => {
+  refreshSerial += 1
+  restoreSerial += 1
+  selectedCommitSHA.value = ''
+  refreshing.value = false
+  restoreBusy.value = false
+  error.value = null
+  feedback.value = null
+})
 
 const commits = computed(() => props.project.repository?.commits ?? [])
 const selectedEntry = computed(() => selectedHistoryCommit(commits.value, selectedCommitSHA.value))
@@ -37,17 +55,17 @@ watch(commits, (next) => { selectedCommitSHA.value = reconcileHistorySelection(s
 async function refresh() {
   const name = props.project.name
   if (refreshing.value || restoreBusy.value) return
-  const current = ++serial
+  const current = ++refreshSerial
   refreshing.value = true
   error.value = null
   try {
     const project = await api.getProject(props.ctx, name)
-    if (current !== serial || name !== props.project.name) return
+    if (current !== refreshSerial || unmounted || name !== props.project.name) return
     emit('refreshed', project)
   } catch (e) {
-    if (current === serial) error.value = errorText(e)
+    if (current === refreshSerial && !unmounted && name === props.project.name) error.value = errorText(e)
   } finally {
-    if (current === serial) refreshing.value = false
+    if (current === refreshSerial && !unmounted) refreshing.value = false
   }
 }
 
@@ -63,25 +81,27 @@ async function restore() {
     confirmLabel: 'Restore files',
     danger: true,
   })
-  if (!confirmed || name !== props.project.name) return
-  const current = ++serial
+  if (!confirmed || unmounted || name !== props.project.name) return
+  const current = ++restoreSerial
   restoreBusy.value = true
   error.value = null
   feedback.value = null
+  let restored = false
   try {
     const result = await api.restoreWorkspace(props.ctx, name, commitSHA, expectedSourceRevision)
-    if (current !== serial || name !== props.project.name) return
+    if (current !== restoreSerial || unmounted || name !== props.project.name) return
     const written = result.written?.length ?? 0
     const deleted = result.deleted?.length ?? 0
     const restoredSHA = result.commitSHA?.trim() || commitSHA
     feedback.value = `Restored project files to ${restoredSHA.slice(0, 7)}: ${written} written, ${deleted} removed. Development sync is queued.`
     emit('restored')
-    void refresh()
+    restored = true
   } catch (e) {
-    if (current === serial) error.value = errorText(e)
+    if (current === restoreSerial && !unmounted && name === props.project.name) error.value = errorText(e)
   } finally {
-    if (current === serial) restoreBusy.value = false
+    if (current === restoreSerial) restoreBusy.value = false
   }
+  if (restored && !unmounted && name === props.project.name) void refresh()
 }
 </script>
 

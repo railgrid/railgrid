@@ -5,6 +5,7 @@
 // through sharing.ts as the person signed in.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
+import { toast } from '@portal/portalkit/toast'
 import { api } from './api'
 import { errorText } from './format'
 import ProjectShareDialog from './ProjectShareDialog.vue'
@@ -67,9 +68,11 @@ async function load(options: { quiet?: boolean } = {}) {
   ])
   if (current !== generation || owner !== key()) return
   const firstLoad = publishing.value === null
+  const wasSavedShareMode = publishingSelection(publishing.value)
   if (pub.status === 'fulfilled') {
     publishing.value = pub.value
-    if (firstLoad || !busy.value) shareMode.value = publishingSelection(pub.value)
+    // Preserve an unsaved Production sharing mode draft during background polling.
+    if (firstLoad || shareMode.value === wasSavedShareMode) shareMode.value = publishingSelection(pub.value)
   }
   if (access.status === 'fulfilled') {
     const wasSaved = previewSavedMode.value
@@ -125,6 +128,7 @@ function save() {
       if (!ok) return
     }
     publishing.value = await sharingApi.publish(props.ctx, props.project.name, shareMode.value)
+    toast('ok', 'Production sharing updated.')
     schedulePoll()
   })
 }
@@ -141,6 +145,7 @@ function savePreview() {
       if (!ok) return
     }
     previewAccess.value = await api.setPreviewAccess(props.ctx, props.project.name, previewMode.value)
+    toast('ok', 'Preview sharing updated.')
     schedulePoll()
   })
 }
@@ -149,12 +154,14 @@ function invite(email: string) {
   void act('invite', email, async () => {
     const grants = await shareGrant(props.ctx, props.project.name, 'publishing-grants', email)
     if (publishing.value) publishing.value = { ...publishing.value, grants }
+    toast('ok', `Shared production with ${email}.`)
   })
 }
 
 function previewInvite(email: string) {
   void act('invite', email, async () => {
     previewGrants.value = await shareGrant(props.ctx, props.project.name, 'preview-grants', email)
+    toast('ok', `Shared preview with ${email}.`)
   })
 }
 
@@ -162,6 +169,7 @@ function revoke(grant: string) {
   void act('revoke', grant, async () => {
     await revokeGrant(props.ctx, grant)
     if (publishing.value) publishing.value = { ...publishing.value, grants: (publishing.value.grants ?? []).filter((g) => g.name !== grant) }
+    toast('ok', 'Production access removed.')
   })
 }
 
@@ -169,6 +177,7 @@ function previewRevoke(grant: string) {
   void act('revoke', grant, async () => {
     await revokeGrant(props.ctx, grant)
     previewGrants.value = previewGrants.value.filter((g) => g.name !== grant)
+    toast('ok', 'Preview access removed.')
   })
 }
 
@@ -186,24 +195,41 @@ function disable() {
     const result = await sharingApi.unpublish(props.ctx, props.project.name)
     publishing.value = result
     const remaining = (result.grants ?? []).filter((g) => !g.revoked)
-    if (remaining.length > 0) {
-      const removeThem = await confirmDialog({
-        title: `Also remove access for ${remaining.length} ${remaining.length === 1 ? 'person' : 'people'}?`,
-        message: `${remaining.map((g) => g.email || g.user).join('\n')}\n\nKeep them to restore their access if you share Production again; until removed, they can still open it.`,
-        confirmLabel: 'Remove their access',
-        cancelLabel: 'Keep',
-        danger: true,
-      })
-      if (removeThem) {
-        for (const grant of remaining) await revokeGrant(props.ctx, grant.name)
+    let revokeFailed = false
+    try {
+      if (remaining.length > 0) {
+        const removeThem = await confirmDialog({
+          title: `Also remove access for ${remaining.length} ${remaining.length === 1 ? 'person' : 'people'}?`,
+          message: `${remaining.map((g) => g.email || g.user).join('\n')}\n\nKeep them to restore their access if you share Production again; until removed, they can still open it.`,
+          confirmLabel: 'Remove their access',
+          cancelLabel: 'Keep',
+          danger: true,
+        })
+        if (removeThem) {
+          for (const grant of remaining) {
+            try {
+              await revokeGrant(props.ctx, grant.name)
+              if (publishing.value) publishing.value = { ...publishing.value, grants: (publishing.value.grants ?? []).filter((g) => g.name !== grant.name) }
+            } catch (e) {
+              revokeFailed = true
+              throw e
+            }
+          }
+        }
+      }
+      if (!revokeFailed) toast('ok', 'Production external access disabled.')
+    } finally {
+      try {
+        publishing.value = await sharingApi.getPublishing(props.ctx, props.project.name)
+        shareMode.value = publishingSelection(publishing.value)
+      } catch {
+        // Ignore refresh error after partial disable/revoke; original error surfaces if any.
       }
     }
-    publishing.value = await sharingApi.getPublishing(props.ctx, props.project.name)
-    shareMode.value = publishingSelection(publishing.value)
   })
 }
 
-watch(() => [props.open, key()] as const, ([open]) => {
+watch([() => props.open, () => key()] as const, ([open]) => {
   if (open) {
     generation++
     publishing.value = null

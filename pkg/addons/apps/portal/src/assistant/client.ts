@@ -18,7 +18,7 @@ import {
   R, kubeClient, parseFailure, projectVerbPath, rawVerb, readSSE, requireFetch, sessionVerb, STUDIO_NAME, ProjectAPIRequestError, unwrapEnvelope,
 } from '../api/client'
 import type {
-  ApprovalMode, AssistantContext, AttachmentReceipt, CatalogSkill, Item, ModelObject, Request, Session, SessionEvent, Turn,
+  ApprovalMode, AssistantContext, AttachmentReceipt, CatalogSkill, Item, ModelObject, Request, Session, SessionEvent, SessionSnapshot, Turn,
 } from './types'
 
 // ATTACHMENTS is App Studio's attachments verb on projects.
@@ -59,7 +59,10 @@ export interface AssistantClient {
   renameSession(sessionID: string, title: string): Promise<Session>
   archiveSession(sessionID: string): Promise<Session>
   discardSession(sessionID: string): Promise<void>
-  items(sessionID: string, opts?: { after?: number; before?: number; limit?: number }): Promise<Item[]>
+  // snapshot fetches a page of the session's transcript and consistent journal
+  // metadata (newest `limit` items when neither `after` nor `before` is set,
+  // or cursor-paged in ascending order when `before` or `after` is provided).
+  snapshot(sessionID: string, opts?: { after?: number; before?: number; limit?: number; signal?: AbortSignal }): Promise<SessionSnapshot>
   events(sessionID: string, afterSequence: number, signal: AbortSignal, onOpen?: () => void): AsyncGenerator<SessionEvent>
   activeTurn(sessionID: string): Promise<TurnView>
   turn(sessionID: string, input: { content: string; clientUserMessageID: string; collaborationMode?: 'default' | 'plan'; skills?: string[]; attachments?: string[]; annotations?: PreviewAnnotation[] }): Promise<Turn>
@@ -99,10 +102,20 @@ export function createAssistantClient(ctx: AssistantContext, project: string): A
     archiveSession: async sessionID =>
       (await sessionVerb<{ session: Session }>(ctx, sessionID, 'edit', { input: { archived: true } })).session,
     discardSession: async sessionID => { await sessionVerb(ctx, sessionID, 'discard', { input: {} }) },
-    items: async (sessionID, opts = {}) =>
-      (await sessionVerb<{ items?: Item[] }>(ctx, sessionID, 'items', {
+    snapshot: async (sessionID, opts = {}) => {
+      const res = await sessionVerb<Partial<SessionSnapshot>>(ctx, sessionID, 'items', {
         query: { after: opts.after || undefined, before: opts.before || undefined, limit: opts.limit || undefined },
-      }))?.items ?? [],
+        signal: opts.signal,
+      })
+      return {
+        session: res?.session,
+        items: res?.items ?? [],
+        turns: res?.turns ?? [],
+        requests: res?.requests ?? [],
+        events: res?.events ?? [],
+        eventSeq: typeof res?.eventSeq === 'number' ? res.eventSeq : 0,
+      }
+    },
     async *events(sessionID, afterSequence, signal, onOpen) {
       const response = await rawVerb(ctx, 'sessions', sessionID, 'events', {
         query: { afterSequence: afterSequence > 0 ? afterSequence : undefined },

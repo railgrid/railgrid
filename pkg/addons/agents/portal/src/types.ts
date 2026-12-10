@@ -525,10 +525,21 @@ export interface Session {
   runtime?: string
   model?: string
   archived?: boolean
+  activeTurnID?: string
+  activeTurnStatus?: TurnStatus
   eventSeq: number
   itemSeq: number
   createdAt: string
   updatedAt: string
+}
+
+export interface SessionSnapshot {
+  session?: Session
+  items: Item[]
+  turns: Turn[]
+  requests: Request[]
+  events?: SessionEvent[]
+  eventSeq: number
 }
 
 export interface Turn {
@@ -540,6 +551,7 @@ export interface Turn {
   mode?: string
   status: TurnStatus
   parentTurnID?: string
+  revision?: number
   cancelRequested?: boolean
   usage?: Usage
   result?: unknown

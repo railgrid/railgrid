@@ -184,7 +184,7 @@ onBeforeUnmount(() => {
         <InlineNotification v-if="saveError || saveStatus" :tone="saveError ? 'error' : 'success'" :message="saveError || saveStatus || ''" />
         <div class="flex flex-wrap justify-end gap-2">
           <button type="button" class="k-btn k-btn--ghost" :disabled="saving || !dirty" @click="resetDraft">Discard changes</button>
-          <button type="submit" class="k-btn k-btn--primary" :disabled="saving || (!dirty && !!studio)">
+          <button type="submit" class="k-btn k-btn--primary" :disabled="saving || !!loadError || (!dirty && !!studio)">
             <Loader2 v-if="saving" class="h-4 w-4 animate-spin" :stroke-width="1.75" />
             <Check v-else class="h-4 w-4" :stroke-width="1.75" />
             {{ studio ? 'Save settings' : 'Create Studio' }}

@@ -14,17 +14,17 @@ const compiled = ts.transpileModule(script.replace(/^import .*$/gm, ''), {
   compilerOptions: { target: ts.ScriptTarget.ES2020 },
 }).outputText
 
-function setup() {
+function setup(overrides = {}) {
   let active = true
-  const route = { params: { addon: 'apps', subPath: ['my-app'] } }
-  const addons = {
-    loaded: true,
+  const route = ref({ params: { addon: overrides?.addon ?? 'apps', subPath: overrides?.subPath ?? ['my-app'] } })
+  const addons = ref({
+    loaded: overrides?.loaded ?? true,
     loading: false,
     error: '',
     scope: 'org-1:ws-1',
     withPages: [{ name: 'apps', displayName: 'App Studio', logo: '', exportName: 'apps.providers.railgrid.ai' }],
     load: async () => {},
-  }
+  })
   const tenant = {
     orgUUID: 'org-1',
     activeWorkspace: { uuid: 'ws-1', clusterName: 'c-1' },
@@ -54,11 +54,11 @@ function setup() {
     'AddonLogo',
     'AGENTS_ADDON', 'document', 'window', 'setInterval', 'clearInterval',
     `${compiled}
-    return { attached, fullBleed, isFullBleed, gate, showAddonHeader, context, detach, getEpoch: () => epoch }`,
+    return { attached, fullBleed, pendingFullBleed, isFullBleed, loading, failure, gate, showAddonHeader, context, detach, getEpoch: () => epoch }`,
   )(
     ref, computed, () => {}, () => {}, () => {},
-    () => route, () => router, () => auth, () => tenant, () => ({ resolved: 'dark' }),
-    () => addons, () => ({ available: false, openWithDraft() {} }), () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
+    () => route.value, () => router, () => auth, () => tenant, () => ({ resolved: 'dark' }),
+    () => addons.value, () => ({ available: false, openWithDraft() {} }), () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     () => false, () => ({ tag: 'railgrid-addon-apps' }), () => null, async () => {},
     () => async () => new Response(), () => null, () => [],
     class { clear() {} add() { return () => {} } deliver() {} }, () => () => {}, () => 'k', () => undefined,
@@ -128,4 +128,34 @@ test('AddonPage renders host header when non-full-bleed and allowed, hiding it f
 
   page.gate.value = { access: 'Allowed' }
   assert.equal(page.showAddonHeader.value, true)
+})
+
+test('AddonPage enables full-bleed skeleton before mount on App Studio project routes only', () => {
+  const preCatalog = setup({ addon: 'apps', subPath: ['my-app'], loaded: false })
+  assert.equal(preCatalog.pendingFullBleed.value, true)
+  assert.equal(preCatalog.isFullBleed.value, true)
+  assert.equal(preCatalog.showAddonHeader.value, false)
+
+  const loadingResourceRoute = setup({ addon: 'apps', subPath: ['~projects', 'my-app'], loaded: true })
+  loadingResourceRoute.loading.value = true
+  assert.equal(loadingResourceRoute.pendingFullBleed.value, true)
+  assert.equal(loadingResourceRoute.isFullBleed.value, true)
+  assert.equal(loadingResourceRoute.showAddonHeader.value, false)
+
+  loadingResourceRoute.failure.value = 'Network failed'
+  assert.equal(loadingResourceRoute.pendingFullBleed.value, false)
+  assert.equal(loadingResourceRoute.isFullBleed.value, false)
+
+  loadingResourceRoute.failure.value = ''
+  loadingResourceRoute.gate.value = { access: 'ApprovalRequired' }
+  assert.equal(loadingResourceRoute.pendingFullBleed.value, false)
+  assert.equal(loadingResourceRoute.isFullBleed.value, false)
+
+  for (const subPath of [[], ['~new'], ['~settings'], ['~models']]) {
+    const nonProject = setup({ addon: 'apps', subPath, loaded: true })
+    nonProject.loading.value = true
+    assert.equal(nonProject.pendingFullBleed.value, false)
+    assert.equal(nonProject.isFullBleed.value, false)
+    assert.equal(nonProject.showAddonHeader.value, true)
+  }
 })

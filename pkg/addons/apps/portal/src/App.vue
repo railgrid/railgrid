@@ -27,7 +27,7 @@ const hasFullBleed = computed(() => typeof props.ctx?.setFullBleed === 'function
 const workspaceActive = computed(() => contextUsable.value && route.value.kind === 'project')
 
 watch(
-  () => [props.ctx, workspaceActive.value] as const,
+  [() => props.ctx, () => workspaceActive.value] as const,
   ([currentCtx, active]) => { currentCtx?.setFullBleed?.(active) },
   { immediate: true, flush: 'sync' },
 )
@@ -36,8 +36,10 @@ onBeforeUnmount(() => { props.ctx?.setFullBleed?.(false) })
 // A change of workspace or user is a new authority: every page remounts and
 // an open confirmation is refused.
 const authorityEpoch = ref(0)
+const hasProjects = ref<boolean | undefined>(undefined)
 watch(() => contextFingerprint(props.ctx), () => {
   resolveConfirm(false)
+  hasProjects.value = undefined
   authorityEpoch.value += 1
 })
 
@@ -67,6 +69,7 @@ function selectSection(id: string) {
 const firstMessage = ref<{ project: string; content: string } | null>(null)
 
 function onCreated(project: Project, prompt: string) {
+  hasProjects.value = true
   const content = prompt.trim()
   firstMessage.value = content ? { project: project.name, content } : null
   go({ kind: 'project', name: project.name })
@@ -107,14 +110,14 @@ const surfaceKey = computed(() => {
     />
     <div v-else class="flex min-h-full w-full flex-col gap-4">
       <Tabs
-        v-if="route.kind !== 'create'"
+        v-if="route.kind !== 'create' || hasProjects === false"
         :tabs="sectionTabs"
         :active="route.kind === 'studio-settings' ? 'settings' : 'projects'"
         aria-label="App Studio sections"
         @select="selectSection"
       />
-      <ProjectList v-if="route.kind === 'projects'" :key="surfaceKey" :ctx="ctx" @open="go({ kind: 'project', name: $event })" @create="go({ kind: 'create' })" />
-      <CreateProject v-else-if="route.kind === 'create'" :key="surfaceKey" :ctx="ctx" @back="go({ kind: 'projects' })" @created="onCreated" />
+      <ProjectList v-if="route.kind === 'projects'" :key="surfaceKey" :ctx="ctx" @open="go({ kind: 'project', name: $event })" @create="go({ kind: 'create' })" @loaded="(count) => { hasProjects = count > 0 }" />
+      <CreateProject v-else-if="route.kind === 'create'" :key="surfaceKey" :ctx="ctx" :has-projects="hasProjects" @back="go({ kind: 'projects' })" @created="onCreated" />
       <StudioSettings v-else-if="route.kind === 'studio-settings'" :key="surfaceKey" :ctx="ctx" />
     </div>
     <ConfirmDialog />

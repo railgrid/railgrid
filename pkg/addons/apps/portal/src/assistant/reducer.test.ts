@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Item, Request, SessionEvent, Turn } from './types'
 import {
-  activePlan, activeTurn, applyEvent, applyItems, canContinue, changedPaths, emptyState, mergeOptimistic, pendingRequests,
-  pendingRequestView, project, settledOptimistic, workingLabel, type AssistantState,
+  activePlan, activeTurn, applyEvent, applyHistoryPage, applyItems, applySnapshot, canContinue, changedPaths, emptyState,
+  mergeOptimistic, oldestItemSeq, pendingRequests, pendingRequestView, project, settledOptimistic, workingLabel, type AssistantState,
 } from './reducer'
 
 const S = 's-abc'
@@ -380,5 +380,155 @@ describe('attachments', () => {
       ev('item.completed', { item: item('in-t2', 't2', 'user_message', 'completed', { data: { attachments: ['att-3'] } }) }),
     ])
     expect(project(filesOnly)[0]).toMatchObject({ role: 'user', content: '', attachments: ['att-3'] })
+  })
+})
+
+describe('pendingRequestView', () => {
+  it('flags invalid exec_command approval disclosures', () => {
+    const invalidView = pendingRequestView({
+      id: 'req-bad',
+      sessionID: S,
+      turnID: 't1',
+      kind: 'approval',
+      state: 'pending',
+      payload: {
+        tool: 'apps.exec_command',
+        args: { workdir: '../escape', timeoutSeconds: 999 },
+        reason: 'Run a command',
+      },
+      createdAt: at(1),
+    })
+    expect(invalidView.kind).toBe('permission')
+    expect(invalidView.exec).toBeUndefined()
+    expect(invalidView.execDisclosureInvalid).toBe(true)
+
+    const validView = pendingRequestView({
+      id: 'req-good',
+      sessionID: S,
+      turnID: 't1',
+      kind: 'approval',
+      state: 'pending',
+      payload: {
+        tool: 'apps.exec_command',
+        args: { argv: ['npm', 'test'], workdir: '.', timeoutSeconds: 30, component: 'web' },
+        reason: 'Run tests',
+      },
+      createdAt: at(2),
+    })
+    expect(validView.execDisclosureInvalid).toBeUndefined()
+    expect(validView.exec).toMatchObject({ argv: ['npm', 'test'], component: 'web', workdir: '.', timeoutSeconds: 30 })
+  })
+
+  it('parses structured questions and options from input requests', () => {
+    const view = pendingRequestView({
+      id: 'req-input',
+      sessionID: S,
+      turnID: 't1',
+      kind: 'input',
+      state: 'pending',
+      prompt: 'Fallback prompt',
+      payload: {
+        questions: [
+          {
+            id: 'auth',
+            header: 'Auth',
+            question: 'Which auth provider?',
+            options: [{ label: 'Railgrid Auth', description: 'Built-in auth' }, { label: 'None' }],
+            isOther: true,
+          },
+        ],
+      },
+      createdAt: at(3),
+    })
+    expect(view.kind).toBe('follow_up')
+    expect(view.questions).toEqual([
+      {
+        id: 'auth',
+        header: 'Auth',
+        question: 'Which auth provider?',
+        options: [{ label: 'Railgrid Auth', description: 'Built-in auth' }, { label: 'None' }],
+        isOther: true,
+      },
+    ])
+  })
+})
+
+describe('snapshot hydration', () => {
+  it('folds completed turns, usage, workedMS, active plans, and eventSeq without activeTurn flash', () => {
+    const state = emptyState(S)
+    applySnapshot(state, {
+      session: {
+        id: S, createdBy: 'alice', visibility: 'private', eventSeq: 721, itemSeq: 4, createdAt: at(0), updatedAt: at(10),
+      },
+      items: [
+        item('in-1', 't1', 'user_message', 'completed', { content: 'Build' }),
+        item('out-1', 't1', 'agent_message', 'completed', { content: 'Done', phase: 'final' }),
+      ],
+      turns: [
+        turn('t1', 'completed', { workedMS: 5120, usage: { inputTokens: 1500, outputTokens: 250, usdMicros: 0 } }),
+      ],
+      requests: [],
+      eventSeq: 721,
+    })
+
+    expect(state.lastSeq).toBe(721)
+    expect(activeTurn(state)).toBeUndefined()
+    expect(workingLabel(activeTurn(state))).toBe('')
+    const view = project(state)
+    expect(view[1]).toMatchObject({ status: 'completed', streaming: false, workedMS: 5120, usage: { inputTokens: 1500, outputTokens: 250 } })
+
+    // Replaying or receiving an older seq <= 721 must be ignored.
+    applyEvent(state, ev('turn.started', { turn: turn('t1', 'running') }, { seq: 2, turnID: 't1' }))
+    expect(activeTurn(state)).toBeUndefined()
+    // Even if a stale event arrived past lastSeq with lower revision/non-terminal status, terminal status wins.
+    applyEvent(state, ev('turn.started', { turn: turn('t1', 'running', { startedAt: at(1) }) }, { seq: 722, turnID: 't1' }))
+    expect(activeTurn(state)).toBeUndefined()
+  })
+
+  it('restores active-turn plan from snapshot events', () => {
+    const state = emptyState(S)
+    applySnapshot(state, {
+      items: [
+        item('in-1', 't2', 'user_message', 'completed', { content: 'Plan it' }),
+      ],
+      turns: [
+        turn('t2', 'running'),
+      ],
+      requests: [],
+      events: [
+        ev('x.apps.plan', { steps: [{ content: 'Read', status: 'completed' }, { content: 'Edit', status: 'in_progress' }] }, { seq: 50, turnID: 't2' }),
+      ],
+      eventSeq: 55,
+    })
+    expect(state.lastSeq).toBe(55)
+    expect(activeTurn(state)?.id).toBe('t2')
+    expect(activePlan(state)?.plan.steps.map(s => s.status)).toEqual(['completed', 'in_progress'])
+  })
+
+  it('prepends older history pages via applyHistoryPage without overwriting lastSeq', () => {
+    const state = emptyState(S)
+    applySnapshot(state, {
+      items: [
+        item('in-2', 't2', 'user_message', 'completed', { seq: 11, content: 'Second' }),
+        item('out-2', 't2', 'agent_message', 'completed', { seq: 12, content: 'Second reply', phase: 'final' }),
+      ],
+      turns: [turn('t2', 'completed')],
+      requests: [],
+      eventSeq: 50,
+    })
+    expect(oldestItemSeq(state)).toBe(11)
+
+    applyHistoryPage(state, {
+      items: [
+        item('in-1', 't1', 'user_message', 'completed', { seq: 9, content: 'First' }),
+        item('out-1', 't1', 'agent_message', 'completed', { seq: 10, content: 'First reply', phase: 'final' }),
+      ],
+      turns: [turn('t1', 'completed')],
+      requests: [],
+      eventSeq: 99,
+    })
+    expect(oldestItemSeq(state)).toBe(9)
+    expect(state.lastSeq).toBe(50)
+    expect(project(state).map(m => m.content)).toEqual(['First', 'First reply', 'Second', 'Second reply'])
   })
 })

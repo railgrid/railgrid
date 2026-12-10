@@ -14,6 +14,7 @@ import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import ResourceDeleteFailure from '@portal/portalkit/ResourceDeleteFailure.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
+import { toast } from '@portal/portalkit/toast'
 import { api, type ModelCR, type ProjectCR } from '../api'
 import { addonPageHref, followAddonLink } from '../api/client'
 import GitConnectionSettings from '../GitConnectionSettings.vue'
@@ -39,18 +40,22 @@ const settingsStatus = ref<string | null>(null)
 
 async function saveProjectSettings() {
   if (!props.project.uid || !name.value.trim()) return
+  const targetName = props.project.name
+  const targetUID = props.project.uid
   saving.value = true
   settingsError.value = null
   settingsStatus.value = null
   try {
-    const project = await api.updateProjectDetails(props.ctx, props.project.name, { displayName: name.value.trim(), description: description.value.trim() }, props.project.uid)
-    if (unmounted) return
+    const project = await api.updateProjectDetails(props.ctx, targetName, { displayName: name.value.trim(), description: description.value.trim() }, targetUID)
+    if (unmounted || targetName !== props.project.name || targetUID !== props.project.uid) return
     emit('refreshed', project)
     settingsStatus.value = 'Project details saved.'
+    toast('ok', 'Project details saved.')
   } catch (e) {
+    if (unmounted || targetName !== props.project.name || targetUID !== props.project.uid) return
     settingsError.value = errorText(e, 'Could not save the project.')
   } finally {
-    saving.value = false
+    if (!unmounted && targetName === props.project.name && targetUID === props.project.uid) saving.value = false
   }
 }
 
@@ -92,20 +97,24 @@ async function changeProjectModel(event: Event) {
   const next = select.value
   select.value = chosenModel.value
   if (next === chosenModel.value || modelBusy.value || !props.project.uid) return
+  const targetName = props.project.name
+  const targetUID = props.project.uid
   modelBusy.value = true
   modelError.value = null
   modelStatus.value = null
   try {
-    const object = await api.setProjectModel(props.ctx, props.project.name, next, props.project.uid)
-    if (unmounted) return
+    const object = await api.setProjectModel(props.ctx, targetName, next, targetUID)
+    if (unmounted || targetName !== props.project.name || targetUID !== props.project.uid) return
     emit('object-updated', object)
     modelStatus.value = next
       ? `The project now runs on ${next}. The assistant waits until the project may use it.`
       : 'The project’s model is assigned automatically again.'
+    toast('ok', next ? `Project model set to ${next}.` : 'Project model set to Automatic.')
   } catch (e) {
+    if (unmounted || targetName !== props.project.name || targetUID !== props.project.uid) return
     modelError.value = errorText(e, 'Could not change the project’s model.')
   } finally {
-    modelBusy.value = false
+    if (!unmounted && targetName === props.project.name && targetUID === props.project.uid) modelBusy.value = false
   }
 }
 
@@ -127,15 +136,24 @@ const templateError = ref<string | null>(null)
 const templateStatus = ref<string | null>(null)
 const selectedTemplate = computed(() => templates.value.find((template) => template.name === props.project.template) ?? null)
 
+let templatesSerial = 0
+let templateSaveSerial = 0
+
 async function loadTemplates() {
+  const serial = ++templatesSerial
+  const targetName = props.project.name
+  const targetUID = props.project.uid
   templatesLoading.value = true
   templatesError.value = null
   try {
-    templates.value = await api.listDevelopmentTemplates(props.ctx)
+    const list = await api.listDevelopmentTemplates(props.ctx)
+    if (serial !== templatesSerial || unmounted || targetName !== props.project.name || targetUID !== props.project.uid) return
+    templates.value = list
   } catch (e) {
+    if (serial !== templatesSerial || unmounted || targetName !== props.project.name || targetUID !== props.project.uid) return
     templatesError.value = errorText(e, 'Could not load templates.')
   } finally {
-    templatesLoading.value = false
+    if (serial === templatesSerial && !unmounted) templatesLoading.value = false
   }
 }
 
@@ -144,27 +162,36 @@ async function changeDevelopmentTemplate(event: Event) {
   const template = select.value
   select.value = props.project.template ?? ''
   if (!template || template === props.project.template || templateBusy.value) return
+  const targetName = props.project.name
+  const targetUID = props.project.uid
   const confirmed = await confirmDialog({
     title: `Switch to the "${template}" template?`,
     message: 'The current development instance will be replaced (your code stays in the workspace and git).',
     confirmLabel: 'Switch',
   })
-  if (!confirmed) return
+  if (!confirmed || unmounted || targetName !== props.project.name || targetUID !== props.project.uid) return
+  const serial = ++templateSaveSerial
   templateBusy.value = true
   templateError.value = null
   templateStatus.value = null
   try {
-    const result = await api.setProjectTemplate(props.ctx, props.project.name, template)
+    const result = await api.setProjectTemplate(props.ctx, targetName, template)
+    if (serial !== templateSaveSerial || unmounted || targetName !== props.project.name || targetUID !== props.project.uid) return
     try {
-      emit('refreshed', await api.getProject(props.ctx, props.project.name))
+      const updated = await api.getProject(props.ctx, targetName)
+      if (serial !== templateSaveSerial || unmounted || targetName !== props.project.name || targetUID !== props.project.uid) return
+      emit('refreshed', updated)
     } catch {
+      if (serial !== templateSaveSerial || unmounted || targetName !== props.project.name || targetUID !== props.project.uid) return
       emit('refreshed', { ...props.project, template: result.template })
     }
     templateStatus.value = `Development environment is switching to the ${result.template} template.`
+    toast('ok', `Switched template to ${result.template}.`)
   } catch (e) {
+    if (serial !== templateSaveSerial || unmounted || targetName !== props.project.name || targetUID !== props.project.uid) return
     templateError.value = errorText(e)
   } finally {
-    templateBusy.value = false
+    if (serial === templateSaveSerial && !unmounted) templateBusy.value = false
   }
 }
 
@@ -181,37 +208,53 @@ const previewSummary = computed(() => {
   return previewDesired.value === 'public' ? 'Anyone with link' : 'Restricted'
 })
 let previewTimer: number | undefined
+let previewAccessSerial = 0
 
 async function loadPreviewAccess() {
+  const serial = ++previewAccessSerial
+  const targetName = props.project.name
+  const targetUID = props.project.uid
   try {
-    previewAccess.value = await api.getPreviewAccess(props.ctx, props.project.name)
+    const access = await api.getPreviewAccess(props.ctx, targetName)
+    if (serial !== previewAccessSerial || unmounted || targetName !== props.project.name || targetUID !== props.project.uid) return
+    previewAccess.value = access
     previewAccessError.value = null
     window.clearTimeout(previewTimer)
-    if (!unmounted && previewAccess.value && previewAccess.value.converged === false) {
+    if (!unmounted && access && access.converged === false) {
       previewTimer = window.setTimeout(() => { void loadPreviewAccess() }, 4000)
     }
   } catch (e) {
+    if (serial !== previewAccessSerial || unmounted || targetName !== props.project.name || targetUID !== props.project.uid) return
     previewAccessError.value = errorText(e, 'Could not read preview access.')
   }
 }
 
-async function changePreviewAccess(mode: string) {
-  const requested = mode === 'public' ? 'public' : 'private'
+async function changePreviewAccess(event: Event) {
+  const select = event.target as HTMLSelectElement
+  const requested = select.value === 'public' ? 'public' : 'private'
+  select.value = previewDesired.value
   if (requested === previewDesired.value || previewAccessBusy.value) return
+  const targetName = props.project.name
+  const targetUID = props.project.uid
   if (requested === 'public' && !(await confirmDialog({
     title: 'Make development preview public?',
     message: 'Anyone with the URL will be able to access this mutable app and any data it exposes. This does not grant access to the project or workspace.',
     confirmLabel: 'Make public',
   }))) return
+  if (unmounted || targetName !== props.project.name || targetUID !== props.project.uid) return
   previewAccessBusy.value = true
   previewAccessError.value = null
   try {
-    previewAccess.value = await api.setPreviewAccess(props.ctx, props.project.name, requested)
+    const updated = await api.setPreviewAccess(props.ctx, targetName, requested)
+    if (unmounted || targetName !== props.project.name || targetUID !== props.project.uid) return
+    previewAccess.value = updated
+    toast('ok', requested === 'public' ? 'Preview access set to Anyone with link.' : 'Preview access restricted to workspace members.')
     void loadPreviewAccess()
   } catch (e) {
+    if (unmounted || targetName !== props.project.name || targetUID !== props.project.uid) return
     previewAccessError.value = errorText(e)
   } finally {
-    previewAccessBusy.value = false
+    if (!unmounted && targetName === props.project.name && targetUID === props.project.uid) previewAccessBusy.value = false
   }
 }
 
@@ -228,19 +271,27 @@ const memorySummary = computed(() => {
   return count ? `${count} item${count === 1 ? '' : 's'}` : 'Empty'
 })
 
+let memorySerial = 0
+
 async function saveMemory() {
-  if (!props.project.uid) return
+  const targetName = props.project.name
+  const targetUID = props.project.uid
+  if (!targetUID) return
+  const serial = ++memorySerial
   memorySaving.value = true
   memoryError.value = null
   memoryStatus.value = null
   try {
-    const project = await api.updateProjectMemory(props.ctx, props.project.name, memoryFromDrafts(memoryDrafts.value), props.project.uid)
+    const project = await api.updateProjectMemory(props.ctx, targetName, memoryFromDrafts(memoryDrafts.value), targetUID)
+    if (serial !== memorySerial || unmounted || targetName !== props.project.name || targetUID !== props.project.uid) return
     emit('refreshed', project)
     memoryStatus.value = 'Memory saved. The assistant reads it on its next turn.'
+    toast('ok', 'Project memory saved.')
   } catch (e) {
+    if (serial !== memorySerial || unmounted || targetName !== props.project.name || targetUID !== props.project.uid) return
     memoryError.value = errorText(e)
   } finally {
-    memorySaving.value = false
+    if (serial === memorySerial && !unmounted) memorySaving.value = false
   }
 }
 
@@ -264,27 +315,43 @@ const deleteError = ref<string | null>(null)
 const deleteButton = ref<HTMLButtonElement | null>(null)
 
 async function requestDelete() {
-  if (deleting.value || !props.project.uid) return
+  const targetName = props.project.name
+  const targetDisplayName = props.project.displayName || targetName
+  const targetUID = props.project.uid
+  if (deleting.value || !targetUID) return
   const confirmed = await confirmDialog({
     title: 'Delete project?',
-    message: `Delete ${props.project.displayName || props.project.name}? This removes the App Studio project, its development and production instances, and its conversation history.${props.project.repository?.ref ? ' The connected Git repository is released, not deleted.' : ' No Git repository contains an external copy of its source.'}`,
+    message: `Delete ${targetDisplayName}? This removes the App Studio project, its development and production instances, and its conversation history.${props.project.repository?.ref ? ' The connected Git repository is released, not deleted.' : ' No Git repository contains an external copy of its source.'}`,
     confirmLabel: 'Delete project',
     danger: true,
   })
-  if (!confirmed) return
+  if (!confirmed || unmounted || targetName !== props.project.name || targetUID !== props.project.uid) return
   deleting.value = true
   deleteError.value = null
   try {
-    await api.deleteProject(props.ctx, props.project.name, props.project.uid)
+    await api.deleteProject(props.ctx, targetName, targetUID)
+    if (unmounted || targetName !== props.project.name || targetUID !== props.project.uid) return
+    toast('ok', `Deleted ${targetDisplayName}.`)
     emit('deleted')
   } catch (e) {
-    deleteError.value = `Could not delete ${props.project.displayName || props.project.name}: ${errorText(e)}`
+    if (unmounted || targetName !== props.project.name || targetUID !== props.project.uid) return
+    deleteError.value = `Could not delete ${targetDisplayName}: ${errorText(e)}`
   } finally {
-    deleting.value = false
+    if (!unmounted && targetName === props.project.name && targetUID === props.project.uid) deleting.value = false
   }
 }
 
-watch(() => [props.project.name, props.project.uid] as const, () => {
+watch([() => props.project.name, () => props.project.uid] as const, () => {
+  window.clearTimeout(previewTimer)
+  previewTimer = undefined
+  templatesSerial += 1
+  templateSaveSerial += 1
+  previewAccessSerial += 1
+  memorySerial += 1
+  templateBusy.value = false
+  previewAccessBusy.value = false
+  memorySaving.value = false
+  deleting.value = false
   name.value = props.project.displayName
   description.value = props.project.description ?? ''
   memoryDrafts.value = memoryToDrafts(props.project.memory)
@@ -406,7 +473,7 @@ onBeforeUnmount(() => {
               class="k-input appearance-none pl-9 pr-9 disabled:cursor-not-allowed disabled:opacity-60"
               aria-describedby="development-preview-access-hint"
               :disabled="previewAccessBusy || !previewConverged || assistantBusy"
-              @change="changePreviewAccess(($event.target as HTMLSelectElement).value)"
+              @change="changePreviewAccess($event)"
             >
               <option value="private">Restricted</option>
               <option value="public">Anyone with link</option>
@@ -485,7 +552,7 @@ onBeforeUnmount(() => {
         : 'Remove this App Studio project. No Git repository contains an external copy of its source.'"
     >
       <template #actions>
-        <button ref="deleteButton" type="button" class="k-btn k-btn--danger-solid" :aria-busy="deleting || undefined" :disabled="deleting" @click="requestDelete">
+        <button ref="deleteButton" type="button" class="k-btn k-btn--danger-solid" :aria-busy="deleting || undefined" :disabled="deleting || !project.uid" @click="requestDelete">
           <Loader2 v-if="deleting" class="h-4 w-4 animate-spin" :stroke-width="1.75" aria-hidden="true" />
           <Trash2 v-else class="h-4 w-4" :stroke-width="1.75" aria-hidden="true" />
           {{ deleting ? 'Deleting…' : 'Delete project' }}

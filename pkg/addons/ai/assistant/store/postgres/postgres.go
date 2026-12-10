@@ -251,6 +251,12 @@ const activeStatuses = `('queued', 'running', 'waiting')`
 const sessionColumns = `cluster, id, owner_kind, owner_name, owner_uid, created_by, visibility, title, runtime, model,
 	settings, runtime_state, archived, event_seq, item_seq, created_at, updated_at`
 
+const sessionSelectColumns = `s.cluster, s.id, s.owner_kind, s.owner_name, s.owner_uid, s.created_by, s.visibility, s.title, s.runtime, s.model,
+	s.settings, s.runtime_state, s.archived, s.event_seq, s.item_seq, s.created_at, s.updated_at,
+	COALESCE(at.id, ''), COALESCE(at.status, '')`
+
+const sessionActiveTurnJoin = `LEFT JOIN assistant_turns at ON at.cluster = s.cluster AND at.session_id = s.id AND at.status IN ` + activeStatuses
+
 func scanSession(row scanner) (assistant.Session, error) {
 	var s assistant.Session
 	var settings, runtimeState []byte
@@ -262,16 +268,31 @@ func scanSession(row scanner) (assistant.Session, error) {
 	return s, err
 }
 
+func scanSessionWithActiveTurn(row scanner) (assistant.Session, error) {
+	var s assistant.Session
+	var settings, runtimeState []byte
+	var activeTurnStatus string
+	err := row.Scan(&s.Scope.Cluster, &s.ID, &s.Scope.OwnerKind, &s.Scope.Owner, &s.Scope.OwnerUID, &s.CreatedBy,
+		&s.Visibility, &s.Title, &s.Runtime, &s.Model, &settings, &runtimeState, &s.Archived,
+		&s.EventSeq, &s.ItemSeq, &s.CreatedAt, &s.UpdatedAt, &s.ActiveTurnID, &activeTurnStatus)
+	s.ActiveTurnStatus = assistant.TurnStatus(activeTurnStatus)
+	s.Settings, s.RuntimeState = settings, runtimeState
+	s.CreatedAt, s.UpdatedAt = s.CreatedAt.UTC(), s.UpdatedAt.UTC()
+	return s, err
+}
+
 // ownerMatch is the WHERE clause that pins a row to a scope, for parameters
 // $1..$4.
 const ownerMatch = `cluster = $1 AND owner_kind = $2 AND owner_name = $3 AND owner_uid = $4`
+const sOwnerMatch = `s.cluster = $1 AND s.owner_kind = $2 AND s.owner_name = $3 AND s.owner_uid = $4`
 
 func scopeArgs(scope assistant.Scope, more ...any) []any {
 	return append([]any{scope.Cluster, scope.OwnerKind, scope.Owner, scope.OwnerUID}, more...)
 }
 
-// visibleTo is the viewer filter for parameters $5 (system) and $6 (user).
-const visibleTo = `($5 OR visibility = 'shared' OR created_by = $6)`
+// sVisibleTo is the viewer filter on aliased assistant_sessions rows (s) for
+// parameters $5 (system) and $6 (user).
+const sVisibleTo = `($5 OR s.visibility = 'shared' OR s.created_by = $6)`
 
 func (s *Store) CreateSession(ctx context.Context, session assistant.Session) (assistant.Session, error) {
 	session, err := storeutil.Session(session)
@@ -298,9 +319,10 @@ func (s *Store) GetSession(ctx context.Context, scope assistant.Scope, viewer as
 	if err := storeutil.Scope(scope); err != nil {
 		return assistant.Session{}, err
 	}
-	session, err := scanSession(s.db.QueryRowContext(ctx, `
-		SELECT `+sessionColumns+` FROM assistant_sessions
-		WHERE `+ownerMatch+` AND `+visibleTo+` AND id = $7`,
+	session, err := scanSessionWithActiveTurn(s.db.QueryRowContext(ctx, `
+		SELECT `+sessionSelectColumns+` FROM assistant_sessions s
+		`+sessionActiveTurnJoin+`
+		WHERE `+sOwnerMatch+` AND `+sVisibleTo+` AND s.id = $7`,
 		scopeArgs(scope, viewer.System, viewer.User, id)...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return assistant.Session{}, fmt.Errorf("session %s: %w", id, store.ErrNotFound)
@@ -325,11 +347,12 @@ func (s *Store) ListSessions(ctx context.Context, scope assistant.Scope, viewer 
 		}
 		afterTime, afterID = at, id
 	}
-	sessions, err := queryAll(ctx, s.db, scanSession, `
-		SELECT `+sessionColumns+` FROM assistant_sessions
-		WHERE `+ownerMatch+` AND `+visibleTo+` AND archived = $7
-		  AND ($8::timestamptz IS NULL OR (updated_at, id) < ($8::timestamptz, $9))
-		ORDER BY updated_at DESC, id DESC
+	sessions, err := queryAll(ctx, s.db, scanSessionWithActiveTurn, `
+		SELECT `+sessionSelectColumns+` FROM assistant_sessions s
+		`+sessionActiveTurnJoin+`
+		WHERE `+sOwnerMatch+` AND `+sVisibleTo+` AND s.archived = $7
+		  AND ($8::timestamptz IS NULL OR (s.updated_at, s.id) < ($8::timestamptz, $9))
+		ORDER BY s.updated_at DESC, s.id DESC
 		LIMIT $10`,
 		scopeArgs(scope, viewer.System, viewer.User, opts.Archived, afterTime, afterID, limit+1)...)
 	if err != nil {
@@ -737,30 +760,180 @@ func (s *Store) UpdateItem(ctx context.Context, item assistant.Item) (assistant.
 	return saved, nil
 }
 
-func (s *Store) ListItems(ctx context.Context, cluster, sessionID string, opts store.ListOptions) ([]assistant.Item, error) {
-	if err := storeutil.Required("cluster", cluster, "session id", sessionID); err != nil {
-		return nil, err
-	}
+func listItems(ctx context.Context, q querier, cluster, sessionID string, opts store.ListOptions) ([]assistant.Item, error) {
 	limit := store.ClampLimit(opts.Limit)
-	var items []assistant.Item
-	var err error
 	if opts.Before > 0 {
-		items, err = queryAll(ctx, s.db, scanItem, `
+		return queryAll(ctx, q, scanItem, `
 			SELECT `+itemColumns+` FROM (
 				SELECT `+itemColumns+` FROM assistant_items
 				WHERE cluster = $1 AND session_id = $2 AND seq < $3
 				ORDER BY seq DESC LIMIT $4
 			) page ORDER BY seq`, cluster, sessionID, opts.Before, limit)
-	} else {
-		items, err = queryAll(ctx, s.db, scanItem, `
-			SELECT `+itemColumns+` FROM assistant_items
-			WHERE cluster = $1 AND session_id = $2 AND seq > $3
-			ORDER BY seq LIMIT $4`, cluster, sessionID, opts.After, limit)
 	}
+	return queryAll(ctx, q, scanItem, `
+		SELECT `+itemColumns+` FROM assistant_items
+		WHERE cluster = $1 AND session_id = $2 AND seq > $3
+		ORDER BY seq LIMIT $4`, cluster, sessionID, opts.After, limit)
+}
+
+func (s *Store) ListItems(ctx context.Context, cluster, sessionID string, opts store.ListOptions) ([]assistant.Item, error) {
+	if err := storeutil.Required("cluster", cluster, "session id", sessionID); err != nil {
+		return nil, err
+	}
+	items, err := listItems(ctx, s.db, cluster, sessionID, opts)
 	if err != nil {
 		return nil, fmt.Errorf("list items: %w", err)
 	}
 	return items, nil
+}
+
+func (s *Store) SessionSnapshot(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, id string, opts store.ListOptions) (assistant.SessionSnapshot, error) {
+	if err := storeutil.Scope(scope); err != nil {
+		return assistant.SessionSnapshot{}, err
+	}
+	if err := storeutil.Required("session id", id); err != nil {
+		return assistant.SessionSnapshot{}, err
+	}
+	var snap assistant.SessionSnapshot
+	err := s.inTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, func(tx *sql.Tx) error {
+		sess, err := scanSessionWithActiveTurn(tx.QueryRowContext(ctx, `
+			SELECT `+sessionSelectColumns+` FROM assistant_sessions s
+			`+sessionActiveTurnJoin+`
+			WHERE `+sOwnerMatch+` AND `+sVisibleTo+` AND s.id = $7`,
+			scopeArgs(scope, viewer.System, viewer.User, id)...))
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("session %s: %w", id, store.ErrNotFound)
+		}
+		if err != nil {
+			return err
+		}
+
+		var items []assistant.Item
+		if opts.After == 0 && opts.Before == 0 {
+			limit := store.ClampLimit(opts.Limit)
+			items, err = queryAll(ctx, tx, scanItem, `
+				SELECT `+itemColumns+` FROM (
+					SELECT `+itemColumns+` FROM assistant_items
+					WHERE cluster = $1 AND session_id = $2
+					ORDER BY seq DESC LIMIT $3
+				) page ORDER BY seq`, scope.Cluster, id, limit)
+		} else {
+			items, err = listItems(ctx, tx, scope.Cluster, id, opts)
+		}
+		if err != nil {
+			return err
+		}
+		if items == nil {
+			items = []assistant.Item{}
+		}
+
+		seenTurns := map[string]bool{}
+		var turnIDs []string
+		if sess.ActiveTurnID != "" {
+			seenTurns[sess.ActiveTurnID] = true
+			turnIDs = append(turnIDs, sess.ActiveTurnID)
+		}
+		inProgress := map[string]int{}
+		var inProgressIDs []string
+		for i := range items {
+			if items[i].TurnID != "" && !seenTurns[items[i].TurnID] {
+				seenTurns[items[i].TurnID] = true
+				turnIDs = append(turnIDs, items[i].TurnID)
+			}
+			if items[i].Status == assistant.ItemInProgress {
+				if _, ok := inProgress[items[i].ID]; !ok {
+					inProgress[items[i].ID] = i
+					inProgressIDs = append(inProgressIDs, items[i].ID)
+				}
+			}
+		}
+
+		if len(inProgressIDs) > 0 {
+			rows, err := tx.QueryContext(ctx, `
+				SELECT item_id, data FROM assistant_events
+				WHERE cluster = $1 AND session_id = $2 AND type = 'item.delta' AND item_id = ANY($3)
+				ORDER BY seq`, scope.Cluster, id, pq.Array(inProgressIDs))
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var itemID string
+				var raw []byte
+				if err := rows.Scan(&itemID, &raw); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				idx, ok := inProgress[itemID]
+				if !ok || len(raw) == 0 {
+					continue
+				}
+				var payload struct {
+					Delta string `json:"delta"`
+				}
+				if json.Unmarshal(raw, &payload) == nil && payload.Delta != "" {
+					items[idx].Content += payload.Delta
+				}
+			}
+			if err := rows.Close(); err != nil {
+				return err
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+		}
+
+		turns := []assistant.Turn{}
+		if len(turnIDs) > 0 {
+			turns, err = queryAll(ctx, tx, scanTurn, `
+				SELECT `+turnColumns+` FROM assistant_turns
+				WHERE cluster = $1 AND session_id = $2 AND id = ANY($3)
+				ORDER BY created_at, id`, scope.Cluster, id, pq.Array(turnIDs))
+			if err != nil {
+				return err
+			}
+			if turns == nil {
+				turns = []assistant.Turn{}
+			}
+		}
+
+		requests, err := queryAll(ctx, tx, scanRequest, `
+			SELECT `+requestColumns+` FROM assistant_requests
+			WHERE cluster = $1 AND session_id = $2 AND state = 'pending'
+			ORDER BY created_at, id`, scope.Cluster, id)
+		if err != nil {
+			return err
+		}
+		if requests == nil {
+			requests = []assistant.Request{}
+		}
+
+		var extEvents []assistant.Event
+		if sess.ActiveTurnID != "" {
+			extEvents, err = queryAll(ctx, tx, scanEvent, `
+				SELECT `+eventColumns+` FROM (
+					SELECT DISTINCT ON (type) `+eventColumns+` FROM assistant_events
+					WHERE cluster = $1 AND session_id = $2 AND turn_id = $3 AND type LIKE 'x.%'
+					ORDER BY type, seq DESC
+				) latest ORDER BY seq`, scope.Cluster, id, sess.ActiveTurnID)
+			if err != nil {
+				return err
+			}
+		}
+
+		snap = assistant.SessionSnapshot{
+			Session:  sess,
+			Items:    items,
+			Turns:    turns,
+			Requests: requests,
+			Events:   extEvents,
+			EventSeq: sess.EventSeq,
+		}
+		return nil
+	})
+	if err != nil {
+		return assistant.SessionSnapshot{}, wrap("session snapshot", err)
+	}
+	return snap, nil
 }
 
 func (s *Store) Transcript(ctx context.Context, cluster, sessionID string) ([]assistant.Item, error) {

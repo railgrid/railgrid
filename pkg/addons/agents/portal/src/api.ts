@@ -19,7 +19,7 @@ import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
 import type { AgentTemplate } from './agent-template'
 import type {
   Agent, AgentSkillCatalog, AgentSkillDetail, AttachmentList, Channel, EdgeServer, InboxItem, Item, LinuxServer, Model, ModelProvider,
-  Request, Run, RunArtifactData, RunArtifactReceipt, RunRepository, RunTrace, RunVerbResult, Schedule, Session, SessionEvent, Skill, SkillResourceRange, ToolConnection, Trigger,
+  Request, Run, RunArtifactData, RunArtifactReceipt, RunRepository, RunTrace, RunVerbResult, Schedule, Session, SessionEvent, SessionSnapshot, Skill, SkillResourceRange, ToolConnection, Trigger,
   TriggerFilterVerdict, Turn, Webhook, WebhookDelivery, WebhookDeliveryPage, WebhookRunResult, RailgridContext,
 } from './types'
 import { readSSE } from './chat/sse'
@@ -424,8 +424,19 @@ export class ApiClient {
   editSession = (agent: string, input: { sessionID: string; title?: string; model?: string; archived?: boolean }) =>
     this.chat<Session>(agent, 'edit-session', input)
   discardSession = (agent: string, sessionID: string) => this.chat<Record<string, never>>(agent, 'discard-session', { sessionID })
-  items = async (agent: string, input: { sessionID: string; after?: number; before?: number; limit?: number }) =>
-    (await this.chat<{ items?: Item[] }>(agent, 'items', input)).items ?? []
+  // snapshot fetches an atomic session snapshot (the newest `limit` items when
+  // neither `after` nor `before` is set, or cursor-paged in ascending order).
+  snapshot = async (agent: string, input: { sessionID: string; after?: number; before?: number; limit?: number }, signal?: AbortSignal): Promise<SessionSnapshot> => {
+    const res = await this.chat<Partial<SessionSnapshot>>(agent, 'items', input, signal)
+    return {
+      session: res?.session,
+      items: res?.items ?? [],
+      turns: res?.turns ?? [],
+      requests: res?.requests ?? [],
+      events: res?.events ?? [],
+      eventSeq: typeof res?.eventSeq === 'number' ? res.eventSeq : 0,
+    }
+  }
   turn = async (agent: string, input: { sessionID: string; content: string; clientRequestID?: string; attachments?: string[] }) =>
     (await this.chat<{ turn: Turn }>(agent, 'turn', input)).turn
   steer = async (agent: string, input: { sessionID: string; content: string; turnID?: string; clientRequestID?: string }) =>

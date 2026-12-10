@@ -24,6 +24,7 @@ const emit = defineEmits<{
 }>()
 
 const followUp = computed(() => props.request.kind === 'follow_up')
+const execInvalid = computed(() => !followUp.value && Boolean(props.request.execDisclosureInvalid))
 const questions = computed(() => props.request.questions ?? [])
 // A follow-up with one free-text question asks it as the card's own text.
 const singleQuestion = computed(() => followUp.value && questions.value.length === 1 && !questions.value[0].options?.length ? questions.value[0] : undefined)
@@ -54,6 +55,7 @@ function submit(): void {
 }
 function decide(decision: 'allow' | 'deny'): void {
   if (props.busy) return
+  if (decision === 'allow' && execInvalid.value) return
   emit('decide', props.request, decision)
 }
 </script>
@@ -107,6 +109,9 @@ function decide(decision: 'allow' | 'deny'): void {
       </fieldset>
     </div>
     <AssistantExecDetails v-else-if="!followUp && request.exec" :exec="request.exec" variant="approval" />
+    <div v-else-if="execInvalid" class="rounded-md border border-danger/30 bg-danger-subtle px-2.5 py-2 text-[12px] text-danger" role="alert">
+      Command details are missing or invalid. Deny this request and ask the assistant to try again.
+    </div>
     <div v-else-if="!followUp && request.tool" class="flex min-w-0 items-center gap-2 text-[12px] text-text-secondary">
       <span class="font-medium text-text-primary">{{ toolLabel(request.tool) }}</span>
       <span v-if="request.target" class="min-w-0 truncate font-mono text-[11px] text-text-muted" :title="request.target">{{ request.target }}</span>
@@ -129,10 +134,10 @@ function decide(decision: 'allow' | 'deny'): void {
         <button
           type="button"
           class="k-btn k-btn--primary"
-          :disabled="busy === 'deny'"
-          :aria-disabled="(busy === true || busy === 'allow') || undefined"
+          :disabled="busy === 'deny' || execInvalid"
+          :aria-disabled="(busy === true || busy === 'allow' || execInvalid) || undefined"
           :aria-busy="(busy === true || busy === 'allow') || undefined"
-          title="Allow"
+          :title="execInvalid ? 'Command details are missing or invalid' : 'Allow'"
           @click="decide('allow')"
         >
           <Loader2 v-if="busy === 'allow'" class="h-3.5 w-3.5 animate-spin" :stroke-width="1.75" aria-hidden="true" />

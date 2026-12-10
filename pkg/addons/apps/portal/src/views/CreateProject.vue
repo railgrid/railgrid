@@ -16,13 +16,14 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Compon
 import { ArrowLeft, ArrowRight, BarChart3, Braces, Check, ClipboardList, GitBranch, Loader2 } from 'lucide-vue-next'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
-import { api } from '../api'
+import { api, type ModelCR } from '../api'
 import { addonPageHref, followAddonLink } from '../api/client'
 import NewProjectWizard from '../NewProjectWizard.vue'
 import ProjectPromptComposer from '../ProjectPromptComposer.vue'
-import { gitConnectionReady, type ProjectCreateReadiness } from '../createReadiness'
+import { createSetupItems, gitConnectionReady, type ProjectCreateReadiness } from '../createReadiness'
 import { CREATION_PENDING_MESSAGE } from '../createProject'
 import { contextFingerprint, errorText, isMissingCodeConnectionError } from '../format'
+import { modelReady } from '../models'
 import type { ImportRepository, Project, RailgridContext } from '../types'
 
 const props = defineProps<{ ctx: RailgridContext; hasProjects?: boolean }>()
@@ -49,13 +50,25 @@ const wizardOpen = ref(false)
 const readiness = ref<ProjectCreateReadiness | null>(null)
 const readinessLoading = ref(false)
 const readinessError = ref('')
+const models = ref<ModelCR[]>([])
+const modelsLoaded = ref(false)
+const modelsLoading = ref(false)
+const modelsError = ref('')
 const createWithGit = ref(false)
+const gitChoiceTouched = ref(false)
 const reviewedGitConnection = ref('')
 const createGitError = ref('')
 const creating = ref(false)
+let unmounted = false
 const creationSteps = ref<string[]>([])
 const creationError = ref('')
 const CODE_CONNECTIONS_URL = computed(() => addonPageHref(props.ctx, 'code', 'connections'))
+const MODELS_URL = computed(() => addonPageHref(props.ctx, 'ai', 'models'))
+const llmConfigured = computed(() => modelsLoaded.value && models.value.some(modelReady))
+const setupItems = computed(() => (modelsLoaded.value && !modelsError.value
+  ? createSetupItems({ readiness: readiness.value, llmConfigured: llmConfigured.value, checkingGit: readinessLoading.value })
+  : []))
+const setupBlocked = computed(() => (modelsLoaded.value && !llmConfigured.value) || Boolean(modelsError.value))
 let creationAbort: AbortController | null = null
 
 // The landing's import popover.
@@ -78,24 +91,45 @@ const canStartProjectFromPrompt = computed(() => prompt.value.trim().length > 0)
 async function loadReadiness() {
   readinessLoading.value = true
   readinessError.value = ''
+  modelsLoading.value = true
+  modelsError.value = ''
   const owner = contextFingerprint(props.ctx)
   try {
-    const result = await api.getProjectCreateReadiness(props.ctx)
+    const [gitResult, modelsResult] = await Promise.allSettled([
+      api.getProjectCreateReadiness(props.ctx),
+      api.listModels(props.ctx),
+    ])
     if (owner !== contextFingerprint(props.ctx)) return
-    readiness.value = result
-  } catch (e) {
-    if (owner !== contextFingerprint(props.ctx)) return
-    readinessError.value = errorText(e, 'Could not check the Git connection.')
+    if (gitResult.status === 'fulfilled') {
+      readiness.value = gitResult.value
+      if (gitConnectionReady(readiness.value) && !reviewedGitConnection.value) {
+        reviewedGitConnection.value = readiness.value.gitConnection.connectionRef || ''
+        if (!gitChoiceTouched.value) createWithGit.value = true
+      }
+    } else {
+      readinessError.value = errorText(gitResult.reason, 'Could not check the Git connection.')
+    }
+    if (modelsResult.status === 'fulfilled') {
+      models.value = modelsResult.value
+      modelsLoaded.value = true
+    } else {
+      modelsError.value = errorText(modelsResult.reason, 'Could not check configured models.')
+    }
   } finally {
-    readinessLoading.value = false
+    if (owner === contextFingerprint(props.ctx)) {
+      readinessLoading.value = false
+      modelsLoading.value = false
+    }
   }
 }
 
 function createProjectFromPrompt() {
   if (!canStartProjectFromPrompt.value || busy.value) return
+  gitChoiceTouched.value = false
   createWithGit.value = gitConnectionReady(readiness.value)
   reviewedGitConnection.value = readiness.value?.gitConnection.connectionRef || ''
   createGitError.value = ''
+  creationSteps.value = []
   creationError.value = ''
   wizardOpen.value = true
 }
@@ -107,6 +141,8 @@ function applyLandingStarterPrompt(starter: LandingStarterPrompt) {
 
 async function onWizardCancel() {
   creationAbort?.abort()
+  creationSteps.value = []
+  creationError.value = ''
   wizardOpen.value = false
   await nextTick()
   promptRef.value?.focus()
@@ -120,6 +156,14 @@ async function onWizardSetupRetry() {
     createGitError.value = ''
   } else if (createWithGit.value) {
     createGitError.value = readiness.value?.gitConnection.message || 'The Git connection is not ready.'
+  }
+}
+
+function onWizardSetupAction(action: 'setup-llm') {
+  if (action !== 'setup-llm') return
+  const navigated = props.ctx.navigateTo?.({ addon: 'ai', path: 'models' })
+  if (!navigated && MODELS_URL.value) {
+    window.open(MODELS_URL.value, '_blank', 'noopener,noreferrer')
   }
 }
 
@@ -211,26 +255,39 @@ function toggleLandingImport() {
 async function importRepositoryProject() {
   const repositoryRef = importSelectedRepository.value
   if (!repositoryRef || importBusy.value) return
+  const owner = contextFingerprint(props.ctx)
   importBusy.value = true
   importError.value = null
   try {
     const project = await api.createProject(props.ctx, { existingRepositoryRef: repositoryRef })
+    if (unmounted || owner !== contextFingerprint(props.ctx)) return
     importSelectedRepository.value = ''
     closeLandingImportPopover()
     emit('created', project, '')
   } catch (e) {
+    if (unmounted || owner !== contextFingerprint(props.ctx)) return
     importError.value = errorText(e)
   } finally {
-    importBusy.value = false
+    if (!unmounted && owner === contextFingerprint(props.ctx)) importBusy.value = false
   }
 }
 
 watch(() => contextFingerprint(props.ctx), () => {
   creationAbort?.abort()
   wizardOpen.value = false
+  creationSteps.value = []
+  creationError.value = ''
   readiness.value = null
+  models.value = []
+  modelsLoaded.value = false
+  modelsError.value = ''
+  importSerial += 1
   importRepositories.value = []
   importRepositoriesHasSnapshot.value = false
+  importRepositoriesError.value = null
+  importError.value = null
+  importSelectedRepository.value = ''
+  landingImportOpen.value = false
   void loadReadiness()
 }, { immediate: true })
 
@@ -241,6 +298,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   creationAbort?.abort()
   document.removeEventListener('pointerdown', handleLandingImportOutside, true)
   document.removeEventListener('keydown', handleLandingImportEscape, true)
@@ -251,7 +309,7 @@ onBeforeUnmount(() => {
   <div>
     <main class="flex min-h-0 flex-1 justify-center py-4">
       <section class="w-full" :class="!wizardOpen ? 'max-w-[860px]' : 'max-w-[760px]'">
-        <button type="button" class="k-btn k-btn--ghost k-back-action mb-4" :disabled="busy" @click="emit('back')">
+        <button v-if="props.hasProjects !== false" type="button" class="k-btn k-btn--ghost k-back-action mb-4" :disabled="busy" @click="emit('back')">
           <ArrowLeft class="h-3.5 w-3.5" :stroke-width="1.75" /> Projects
         </button>
 
@@ -259,19 +317,23 @@ onBeforeUnmount(() => {
           <NewProjectWizard
             :ctx="props.ctx"
             :initial-prompt="prompt"
-            :disabled="creating || !canStartProjectFromPrompt"
-            :disabled-reason="creating ? 'Creating project…' : ''"
+            :creating="creating"
+            :disabled="creating || !canStartProjectFromPrompt || setupBlocked"
+            :disabled-reason="creating ? 'Creating project…' : !llmConfigured && modelsLoaded ? 'Configure a ready model in the AI add-on before creating a project.' : ''"
+            :setup-items="setupItems"
+            :setup-error="modelsError"
             :creation-error="creationError"
             :code-connections-url="CODE_CONNECTIONS_URL"
-            :setup-loading="readinessLoading"
+            :setup-loading="readinessLoading || modelsLoading"
             @create="onWizardCreate"
             @cancel="onWizardCancel"
+            @setup-action="onWizardSetupAction"
             @retry-setup="onWizardSetupRetry"
           >
             <template #repository-options>
               <div class="grid min-w-0 gap-2 text-[12px]">
                 <label class="k-checkbox-hit flex items-center gap-2 text-text-primary">
-                  <input v-model="createWithGit" type="checkbox" class="k-checkbox" :disabled="creating || !reviewedGitConnection" />
+                  <input v-model="createWithGit" type="checkbox" class="k-checkbox" :disabled="creating || !reviewedGitConnection" @change="gitChoiceTouched = true" />
                   Create a private Git repository (recommended)
                 </label>
                 <p class="text-text-secondary">{{ createWithGit ? 'Project source will be saved to a new private repository.' : 'Start without Git. Connect a repository later in project settings.' }}</p>
@@ -280,7 +342,7 @@ onBeforeUnmount(() => {
                 <div v-if="createGitError || !reviewedGitConnection" class="flex flex-wrap gap-2">
                   <a :href="CODE_CONNECTIONS_URL" target="_blank" rel="noopener noreferrer" class="app-studio-touch-target k-btn k-btn--ghost no-underline">Connect Git</a>
                   <button type="button" class="app-studio-touch-target k-btn k-btn--ghost" :disabled="creating || readinessLoading" @click="onWizardSetupRetry">Check again</button>
-                  <button v-if="createWithGit" type="button" class="app-studio-touch-target k-btn k-btn--ghost" :disabled="creating" @click="createWithGit = false; createGitError = ''">Continue without Git</button>
+                  <button v-if="createWithGit" type="button" class="app-studio-touch-target k-btn k-btn--ghost" :disabled="creating" @click="gitChoiceTouched = true; createWithGit = false; createGitError = ''">Continue without Git</button>
                 </div>
               </div>
             </template>
@@ -391,6 +453,14 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </header>
+          <InlineNotification
+            v-if="modelsLoaded && !llmConfigured && !modelsError"
+            tone="warning"
+            title="No ready model configured"
+            message="Configure a ready model in the AI add-on before creating a project."
+          >
+            <a :href="MODELS_URL" class="app-studio-touch-target inline-block font-medium underline underline-offset-2" @click="followAddonLink(props.ctx, 'ai', 'models', $event)">Open AI Models</a>
+          </InlineNotification>
           <label for="landing-project-prompt" class="sr-only">Describe what you want to build</label>
           <ProjectPromptComposer ref="promptRef" v-model="prompt" input-id="landing-project-prompt" :disabled="busy" @submit="createProjectFromPrompt">
             <template #actions>

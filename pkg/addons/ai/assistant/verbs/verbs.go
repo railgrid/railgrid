@@ -196,6 +196,9 @@ type editSessionInput struct {
 	Archived  *bool           `json:"archived,omitempty"`
 }
 
+// itemsInput configures the "items" snapshot verb: omitting both After and
+// Before returns the newest Limit items in ascending sequence order; setting
+// Before or After pages older or newer items in ascending order.
 type itemsInput struct {
 	SessionID string `json:"sessionID"`
 	After     int64  `json:"after,omitempty"`
@@ -298,11 +301,18 @@ func (h *handler) verb(name string) verbFunc {
 			if err := decode(raw, &in); err != nil {
 				return nil, err
 			}
-			items, err := e.Items(ctx, c.scope, c.viewer, in.SessionID, store.ListOptions{After: in.After, Before: in.Before, Limit: in.Limit})
+			snap, err := e.Snapshot(ctx, c.scope, c.viewer, in.SessionID, store.ListOptions{After: in.After, Before: in.Before, Limit: in.Limit})
 			if err != nil {
 				return nil, err
 			}
-			return map[string]any{"items": nonNil(items)}, nil
+			return map[string]any{
+				"session":  snap.Session,
+				"items":    nonNil(snap.Items),
+				"turns":    nonNil(snap.Turns),
+				"requests": nonNil(snap.Requests),
+				"events":   nonNil(snap.Events),
+				"eventSeq": snap.EventSeq,
+			}, nil
 		}
 	case Turn:
 		return func(ctx context.Context, c *request, raw json.RawMessage) (any, error) {

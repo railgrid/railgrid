@@ -104,8 +104,25 @@ const buildNotice = ref('')
 // attached says the add-on's element is in the page.
 const attached = ref(false)
 const fullBleed = ref(false)
-const isFullBleed = computed(() => attached.value && fullBleed.value)
 const gateBlocked = computed(() => !!gate.value && gate.value.access !== 'Allowed')
+
+function expectsFullBleed(addonName: string, path: string): boolean {
+  if (addonName !== 'apps') return false
+  const [head, second] = path.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean)
+  if (!head) return false
+  if (head === '~projects') return Boolean(second)
+  return !head.startsWith('~')
+}
+
+const pendingFullBleed = computed(() =>
+  !attached.value &&
+  !failure.value &&
+  !gateBlocked.value &&
+  !addons.error &&
+  (!catalogReady.value || (!!addon.value && loading.value)) &&
+  expectsFullBleed(name.value, subPath.value),
+)
+const isFullBleed = computed(() => (attached.value && fullBleed.value) || pendingFullBleed.value)
 const showAddonHeader = computed(() => catalogReady.value && !!addon.value && !isFullBleed.value && !gateBlocked.value)
 let element: AddonElement | null = null
 // epoch ends a context: its fetch refuses once the page has moved on.
@@ -365,7 +382,31 @@ onBeforeUnmount(() => {
   <AppLayout :full-bleed="isFullBleed">
     <div class="addon-page" :class="isFullBleed ? 'flex h-full min-h-0 min-w-0 flex-col' : ''">
       <p class="sr-only" role="status">{{ buildNotice }}</p>
-      <div v-if="!catalogReady && !addons.error" class="flex items-center gap-2 py-10 text-[12px] text-text-muted" role="status">
+      <div v-if="!catalogReady && !addons.error && pendingFullBleed" class="flex h-full min-h-0 flex-1 overflow-hidden bg-surface-raised/70" role="status" aria-busy="true">
+        <span class="sr-only">Loading…</span>
+        <div class="flex min-h-0 flex-1 flex-col border-r border-border-subtle">
+          <div class="flex h-14 shrink-0 items-center gap-3 border-b border-border-subtle bg-surface-raised px-3">
+            <div class="shimmer h-6 w-6 rounded bg-surface-overlay" aria-hidden="true" />
+            <div class="shimmer h-3.5 w-36 rounded bg-surface-overlay" aria-hidden="true" />
+          </div>
+          <div class="flex-1 p-6">
+            <div class="mx-auto grid max-w-[720px] gap-3">
+              <div class="shimmer h-4 w-2/3 rounded bg-surface-overlay" aria-hidden="true" />
+              <div class="shimmer h-4 w-1/2 rounded bg-surface-overlay" aria-hidden="true" />
+            </div>
+          </div>
+        </div>
+        <div class="hidden min-h-0 w-[44%] flex-col md:flex">
+          <div class="flex h-14 shrink-0 items-center gap-2 border-b border-border-subtle px-3">
+            <div class="shimmer h-6 w-20 rounded bg-surface-overlay" aria-hidden="true" />
+            <div class="shimmer h-6 w-16 rounded bg-surface-overlay" aria-hidden="true" />
+          </div>
+          <div class="flex-1 p-4">
+            <div class="shimmer h-full w-full rounded-lg bg-surface-overlay/50" aria-hidden="true" />
+          </div>
+        </div>
+      </div>
+      <div v-else-if="!catalogReady && !addons.error" class="flex items-center gap-2 py-10 text-[12px] text-text-muted" role="status">
         <Loader2 class="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
         Loading…
       </div>
@@ -399,6 +440,30 @@ onBeforeUnmount(() => {
           :action-busy="loading"
           @action="attach"
         />
+        <div v-else-if="loading && pendingFullBleed" class="flex h-full min-h-0 flex-1 overflow-hidden bg-surface-raised/70" role="status" aria-busy="true">
+          <span class="sr-only">Opening {{ addon.displayName }}…</span>
+          <div class="flex min-h-0 flex-1 flex-col border-r border-border-subtle">
+            <div class="flex h-14 shrink-0 items-center gap-3 border-b border-border-subtle bg-surface-raised px-3">
+              <div class="shimmer h-6 w-6 rounded bg-surface-overlay" aria-hidden="true" />
+              <div class="shimmer h-3.5 w-36 rounded bg-surface-overlay" aria-hidden="true" />
+            </div>
+            <div class="flex-1 p-6">
+              <div class="mx-auto grid max-w-[720px] gap-3">
+                <div class="shimmer h-4 w-2/3 rounded bg-surface-overlay" aria-hidden="true" />
+                <div class="shimmer h-4 w-1/2 rounded bg-surface-overlay" aria-hidden="true" />
+              </div>
+            </div>
+          </div>
+          <div class="hidden min-h-0 w-[44%] flex-col md:flex">
+            <div class="flex h-14 shrink-0 items-center gap-2 border-b border-border-subtle px-3">
+              <div class="shimmer h-6 w-20 rounded bg-surface-overlay" aria-hidden="true" />
+              <div class="shimmer h-6 w-16 rounded bg-surface-overlay" aria-hidden="true" />
+            </div>
+            <div class="flex-1 p-4">
+              <div class="shimmer h-full w-full rounded-lg bg-surface-overlay/50" aria-hidden="true" />
+            </div>
+          </div>
+        </div>
         <div v-else-if="loading" class="flex items-center gap-2 py-10 text-[12px] text-text-muted" role="status">
           <Loader2 class="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
           Opening {{ addon.displayName }}…

@@ -651,8 +651,11 @@ func queryInt(r *http.Request, name string) (int64, error) {
 	return v, nil
 }
 
-// items is the transcript, ?after=, ?before=, ?limit=, with the action
-// feed's payloads on its tool items.
+// items is the transcript snapshot, ?after=, ?before=, ?limit=: omitting both
+// after and before returns the newest limit items in ascending sequence order,
+// while setting before or after pages older or newer items, with the action
+// feed's payloads on its tool items, plus turns, pending requests, active-turn
+// extension events, and the consistent journal eventSeq.
 func (a *Assistant) items(w http.ResponseWriter, r *http.Request, call verbs.Call) {
 	a.get(w, r, call, func(ctx context.Context, s session) (any, error) {
 		var opts assistantstore.ListOptions
@@ -668,15 +671,34 @@ func (a *Assistant) items(w http.ResponseWriter, r *http.Request, call verbs.Cal
 			return nil, err
 		}
 		opts.Limit = int(limit)
-		items, err := a.engine.Items(ctx, s.scope, s.viewer, s.id, opts)
+		snap, err := a.engine.Snapshot(ctx, s.scope, s.viewer, s.id, opts)
 		if err != nil {
 			return nil, err
 		}
-		out := make([]assistant.Item, 0, len(items))
-		for _, it := range items {
-			out = append(out, feed.Item(it))
+		outItems := make([]assistant.Item, 0, len(snap.Items))
+		for _, it := range snap.Items {
+			outItems = append(outItems, feed.Item(it))
 		}
-		return map[string]any{"items": out}, nil
+		outEvents := make([]assistant.Event, 0, len(snap.Events))
+		for _, ev := range snap.Events {
+			outEvents = append(outEvents, feed.Event(ev))
+		}
+		turns := snap.Turns
+		if turns == nil {
+			turns = []assistant.Turn{}
+		}
+		requests := snap.Requests
+		if requests == nil {
+			requests = []assistant.Request{}
+		}
+		return map[string]any{
+			"session":  snap.Session,
+			"items":    outItems,
+			"turns":    turns,
+			"requests": requests,
+			"events":   outEvents,
+			"eventSeq": snap.EventSeq,
+		}, nil
 	})
 }
 

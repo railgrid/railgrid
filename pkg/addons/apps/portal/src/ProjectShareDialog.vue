@@ -95,6 +95,7 @@ const emit = defineEmits<{
 }>()
 
 const inviteEmail = ref('')
+const pendingInviteChannel = ref<ShareChannel | null>(null)
 const productionCopyState = ref<'idle' | 'copied' | 'error'>('idle')
 const previewCopyState = ref<'idle' | 'copied' | 'error'>('idle')
 const initialMode = ref(props.mode)
@@ -148,8 +149,8 @@ const canInvitePreview = computed(() => (
 function invitePreviewByEmail() {
   const email = previewInviteEmail.value.trim()
   if (!canInvitePreview.value || !email) return
+  pendingInviteChannel.value = 'preview'
   emit('preview-invite', email)
-  previewInviteEmail.value = ''
 }
 
 const link = computed(() => props.productionURL.trim() || props.publication?.url?.trim() || '')
@@ -208,7 +209,7 @@ const productionAudienceSummary = computed(() => {
 })
 const previewAudienceSummary = computed(() => {
   if (props.previewUnverified) return 'Could not confirm access'
-  if (props.previewMode === 'public') return 'Anyone with the link'
+  if (props.previewSavedMode === 'public') return 'Anyone with the link'
   const guestCount = previewActiveGrants.value.length
   return guestCount === 0 ? 'Workspace members only' : `Workspace members + ${guestCount} invited ${guestCount === 1 ? 'person' : 'people'}`
 })
@@ -276,8 +277,34 @@ function savePreviewAccess() {
 function inviteByEmail() {
   const email = inviteEmail.value.trim()
   if (!canInvite.value || !email) return
+  pendingInviteChannel.value = 'production'
   emit('invite', email)
-  inviteEmail.value = ''
+}
+
+watch(() => props.busy, (busy, wasBusy) => {
+  if (!wasBusy || busy) return
+  const channel = pendingInviteChannel.value
+  pendingInviteChannel.value = null
+  if (!channel || props.error) return
+  if (channel === 'production') inviteEmail.value = ''
+  else previewInviteEmail.value = ''
+})
+
+let inertWorkspace: HTMLElement | null = null
+let workspaceWasInert = false
+
+function setDialogEnvironment(active: boolean) {
+  if (active) {
+    if (!inertWorkspace) {
+      inertWorkspace = document.querySelector<HTMLElement>('[data-app-studio-workspace]')
+      workspaceWasInert = inertWorkspace?.inert ?? false
+      if (inertWorkspace) inertWorkspace.inert = true
+    }
+    return
+  }
+  if (inertWorkspace && !workspaceWasInert) inertWorkspace.inert = false
+  inertWorkspace = null
+  workspaceWasInert = false
 }
 
 async function focusDialog() {
@@ -286,14 +313,17 @@ async function focusDialog() {
 }
 
 watch(() => props.open, (open) => {
+  setDialogEnvironment(open)
   if (open) {
     initialMode.value = props.mode
     modeTouched.value = false
+    pendingInviteChannel.value = null
     editingChannel.value = props.loading ? null : defaultEditingChannel()
     void focusDialog()
   } else {
     inviteEmail.value = ''
     previewInviteEmail.value = ''
+    pendingInviteChannel.value = null
     productionCopyState.value = 'idle'
     previewCopyState.value = 'idle'
     modeTouched.value = false
@@ -337,7 +367,7 @@ watch(() => props.loadState, (state, previous) => {
   })
 }, { flush: 'pre' })
 
-watch(() => [props.published, props.publication?.mode] as const, ([published, publicationMode]) => {
+watch([() => props.published, () => props.publication?.mode] as const, ([published, publicationMode]) => {
   if (!props.open || props.loading || !modeTouched.value) return
   if (published && publicationMode === selectedMode.value) {
     initialMode.value = selectedMode.value
@@ -392,7 +422,10 @@ function handleKeydown(event: KeyboardEvent) {
   if (focusable.length === 0) return
   const first = focusable[0]
   const last = focusable[focusable.length - 1]
-  if (event.shiftKey && document.activeElement === first) {
+  if (!dialogRef.value?.contains(document.activeElement)) {
+    event.preventDefault()
+    ;(event.shiftKey ? last : first).focus()
+  } else if (event.shiftKey && document.activeElement === first) {
     event.preventDefault()
     last.focus()
   } else if (!event.shiftKey && document.activeElement === last) {
@@ -403,10 +436,16 @@ function handleKeydown(event: KeyboardEvent) {
 
 onMounted(() => {
   document.addEventListener('keydown', handleKeydown)
-  if (props.open) void focusDialog()
+  if (props.open) {
+    setDialogEnvironment(true)
+    void focusDialog()
+  }
 })
 
-onBeforeUnmount(() => document.removeEventListener('keydown', handleKeydown))
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', handleKeydown)
+  setDialogEnvironment(false)
+})
 </script>
 
 <template>
@@ -725,14 +764,20 @@ onBeforeUnmount(() => document.removeEventListener('keydown', handleKeydown))
                     <span class="text-[11px] font-medium text-text-secondary">Share by email</span>
                     <div class="flex flex-wrap items-center gap-2">
                       <input v-model="previewInviteEmail" type="email" class="k-input min-w-0 flex-1 font-mono text-[12px]" placeholder="name@company.com" aria-label="Share the Preview by email" :disabled="busy || loading || !previewSavedRestricted" @keyup.enter="invitePreviewByEmail">
-                      <button type="button" class="app-studio-touch-target inline-flex h-9 items-center rounded-md border border-accent bg-accent/15 px-3 text-[12px] font-semibold text-accent transition hover:bg-accent/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-60" :disabled="!canInvitePreview" @click="invitePreviewByEmail">Share</button>
+                      <button type="button" class="app-studio-touch-target inline-flex h-9 items-center gap-1.5 rounded-md border border-accent bg-accent/15 px-3 text-[12px] font-semibold text-accent transition hover:bg-accent/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-60" :disabled="!canInvitePreview" @click="invitePreviewByEmail">
+                        <Loader2 v-if="inviteBusy" class="h-3.5 w-3.5 k-spin" :stroke-width="1.75" aria-hidden="true" />
+                        {{ inviteBusy ? 'Sharing…' : 'Share' }}
+                      </button>
                     </div>
                     <p class="text-[11px] leading-4 text-text-muted">They sign in with this email. It does not add them to the workspace.</p>
                   </div>
                   <ul v-if="previewActiveGrants.length" class="grid gap-1.5">
                     <li v-for="grant in previewActiveGrants" :key="grant.name" class="flex items-center justify-between gap-2 rounded-md border border-border-subtle px-2.5 py-2 text-[12px]">
                       <span class="min-w-0 truncate font-mono text-text-primary" :title="grant.user">{{ grantLabel(grant) }}</span>
-                      <button type="button" class="app-studio-touch-target shrink-0 text-[11px] font-medium text-danger hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50" :disabled="busy" @click="emit('preview-revoke', grant.name)">Revoke</button>
+                      <button type="button" class="app-studio-touch-target shrink-0 text-[11px] font-medium text-danger hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50" :disabled="busy" @click="emit('preview-revoke', grant.name)">
+                        <Loader2 v-if="revokeBusy(grant.name)" class="mr-1 inline-block h-3.5 w-3.5 k-spin align-[-0.15em]" :stroke-width="1.75" aria-hidden="true" />
+                        {{ revokeBusy(grant.name) ? 'Revoking…' : 'Revoke' }}
+                      </button>
                     </li>
                   </ul>
                   <p v-else class="text-[11px] text-text-muted">No one else yet. Workspace members already have access.</p>

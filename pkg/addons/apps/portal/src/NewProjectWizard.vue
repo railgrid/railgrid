@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { ArrowRight, Box, Database, ExternalLink, FileCog, Loader2, Network, RefreshCw, Route, Server, Workflow } from 'lucide-vue-next'
 import type { DevelopmentTemplate, RailgridContext, ProjectPlan } from './types'
 import { api } from './api'
+import { contextFingerprint } from './format'
 import { failureReason, track } from './telemetry'
 import type { CreateSetupItem } from './createReadiness'
 import ProjectPromptComposer from './ProjectPromptComposer.vue'
@@ -33,6 +34,7 @@ const props = defineProps<{
   authCompatibleOnly?: boolean
   creationError?: string
   creationChecking?: boolean
+  creating?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -119,21 +121,21 @@ function invalidatePlanRequest() {
 async function loadCompatibleTemplateCatalog() {
   if (!props.authCompatibleOnly) return
   const serial = ++catalogRequestSerial
-  const ctx = props.ctx
+  const owner = contextFingerprint(props.ctx)
   compatibleCatalogLoading.value = true
   compatibleCatalogError.value = ''
   compatibleTemplateCatalog.value = []
   compatibleTemplateChoice.value = ''
   try {
-    const templates = await api.listDevelopmentTemplates(ctx)
-    if (serial !== catalogRequestSerial || !props.authCompatibleOnly || props.ctx !== ctx) return
+    const templates = await api.listDevelopmentTemplates(props.ctx)
+    if (serial !== catalogRequestSerial || !props.authCompatibleOnly || contextFingerprint(props.ctx) !== owner) return
     compatibleTemplateCatalog.value = templates
     compatibleTemplateChoice.value = templates.find(isVerifiedAuthTemplate)?.name ?? ''
   } catch (e) {
-    if (serial !== catalogRequestSerial || props.ctx !== ctx) return
+    if (serial !== catalogRequestSerial || contextFingerprint(props.ctx) !== owner) return
     compatibleCatalogError.value = e instanceof Error ? e.message : 'Could not check which templates support Railgrid Auth.'
   } finally {
-    if (serial === catalogRequestSerial && props.ctx === ctx) compatibleCatalogLoading.value = false
+    if (serial === catalogRequestSerial && contextFingerprint(props.ctx) === owner) compatibleCatalogLoading.value = false
   }
 }
 
@@ -243,7 +245,7 @@ watch(
 )
 
 watch(
-  () => props.ctx,
+  () => contextFingerprint(props.ctx),
   () => {
     invalidatePlanRequest()
     planning.value = false
@@ -412,7 +414,7 @@ onMounted(async () => {
               <p class="break-words">{{ error }}</p>
             </div>
             <div class="flex flex-wrap gap-2">
-              <button type="button" class="app-studio-touch-target k-btn k-btn--ghost" @click="back">Edit request</button>
+              <button type="button" class="app-studio-touch-target k-btn k-btn--ghost" :disabled="creating" @click="back">Edit request</button>
               <button type="button" class="app-studio-touch-target k-btn k-btn--primary" :disabled="!canPlan" @click="runPlan">Try again</button>
             </div>
           </div>
@@ -556,7 +558,7 @@ onMounted(async () => {
           <span v-else class="text-[12px] text-text-secondary">Nothing is created until you confirm.</span>
         </div>
         <div class="flex flex-wrap justify-end gap-2">
-          <button type="button" class="app-studio-touch-target k-btn k-btn--ghost" @click="back">Edit request</button>
+          <button type="button" class="app-studio-touch-target k-btn k-btn--ghost" :disabled="creating" @click="back">Edit request</button>
           <button
             type="button"
             class="app-studio-touch-target k-btn k-btn--primary"
