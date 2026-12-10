@@ -54,8 +54,11 @@ import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
 import { aiPageHref, ApiError, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
-import { followSession, type FollowStatus } from '../chat/follow'
-import { activeTurn, applyItems, applyRequests, applySnapshot, applyTurn, emptyChatState, latestTurn, project, type ChatState } from '../chat/reducer'
+import { followSession, loadWithRetry, type FollowStatus } from '../chat/follow'
+import {
+  activeTurn, applyHistoryPage, applyItems, applyRequests, applySnapshot, applyTurn, emptyChatState, latestTurn, oldestItemSeq,
+  project, type ChatState,
+} from '../chat/reducer'
 import {
   authorLabel, canContinue, draftKey, draftReceipts, mergeOptimistic, newRequestID, newSessionID, readChatDraft, replyText,
   sendableContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft, type OptimisticMessage,
@@ -153,13 +156,24 @@ const loadError = ref('')
 const messagesHasSnapshot = ref(false)
 const optimistic = ref<OptimisticMessage[]>([])
 const runIDs = ref(new Map<string, string>())
+const SNAPSHOT_LIMIT = 1000
 let follow: AbortController | null = null
+let earlierController: AbortController | null = null
+const hasEarlierMessages = ref(false)
+const loadingEarlier = ref(false)
+const earlierError = ref('')
 // Declared before the route watcher below opens a session (which clears it).
 const approvalBusy = ref<Record<string, 'approve' | 'deny' | 'answer'>>({})
+
+const isFatalStreamError = (error: unknown): boolean =>
+  isNotFound(error) || isForbidden(error) || (error instanceof ApiError && error.status === 400)
 
 function closeFollow(): void {
   follow?.abort()
   follow = null
+  earlierController?.abort()
+  earlierController = null
+  loadingEarlier.value = false
 }
 
 const seenProjectToolItems = new Set<string>()
@@ -170,6 +184,9 @@ function clearTransientState(): void {
   runIDs.value = new Map()
   approvalBusy.value = {}
   seenProjectToolItems.clear()
+  hasEarlierMessages.value = false
+  loadingEarlier.value = false
+  earlierError.value = ''
 }
 
 function startFollow(api: ApiClient, name: string, id: string, state: ChatState, controller: AbortController): void {
@@ -187,8 +204,51 @@ function startFollow(api: ApiClient, name: string, id: string, state: ChatState,
       else if (status === 'closed' && error) loadError.value = (error as Error).message
       else if (status === 'reconnecting' && error && !messagesHasSnapshot.value) loadError.value = (error as Error).message
     },
-    fatal: error => isNotFound(error) || isForbidden(error) || (error instanceof ApiError && error.status === 400),
+    fatal: isFatalStreamError,
   }, controller.signal)
+}
+
+async function loadEarlierMessages(): Promise<void> {
+  const api = props.api
+  const name = props.name
+  const state = chat.value
+  const sid = state?.sessionID
+  if (!state || !sid || sid !== sessionID.value || loadingEarlier.value || !hasEarlierMessages.value) return
+  const before = oldestItemSeq(state)
+  if (before <= 1) {
+    hasEarlierMessages.value = false
+    return
+  }
+  earlierController?.abort()
+  const controller = new AbortController()
+  earlierController = controller
+  loadingEarlier.value = true
+  earlierError.value = ''
+  try {
+    const page = await api.snapshot(name, { sessionID: sid, before, limit: SNAPSHOT_LIMIT }, controller.signal)
+    if (earlierController !== controller || chat.value !== state || sessionID.value !== sid || props.name !== name) return
+    const el = log.value
+    const prevHeight = el?.scrollHeight ?? 0
+    const prevTop = el?.scrollTop ?? 0
+    atBottom.value = false
+    applyHistoryPage(state, page)
+    const nextOldest = oldestItemSeq(state)
+    hasEarlierMessages.value = page.items.length >= SNAPSHOT_LIMIT && nextOldest > 1 && nextOldest < before
+    chatVersion.value++
+    await nextTick()
+    if (el && log.value === el && chat.value === state) {
+      el.scrollTop = prevTop + (el.scrollHeight - prevHeight)
+      followedScrollTop = el.scrollTop
+    }
+  } catch (error) {
+    if (earlierController !== controller || controller.signal.aborted || chat.value !== state) return
+    earlierError.value = `Could not load earlier messages: ${(error as Error).message}`
+  } finally {
+    if (earlierController === controller) {
+      earlierController = null
+      loadingEarlier.value = false
+    }
+  }
 }
 
 function openSession(id: string): void {
@@ -227,9 +287,27 @@ function openSession(id: string): void {
   } else {
     selectingSessionID.value = id
   }
-  void api.snapshot(name, { sessionID: id, limit: 1000 }, controller.signal).then(
+  void loadWithRetry({
+    load: signal => api.snapshot(name, { sessionID: id, limit: SNAPSHOT_LIMIT }, signal),
+    fatal: isFatalStreamError,
+    onStatus: (status, error) => {
+      if (follow !== controller) return
+      followStatus.value = status
+      if (error && (status === 'reconnecting' || status === 'closed')) {
+        if (!eagerState && chat.value?.sessionID !== id) {
+          clearTransientState()
+          chat.value = emptyChatState(id)
+          chatVersion.value++
+        }
+        messagesHasSnapshot.value = false
+        selectingSessionID.value = ''
+        loadError.value = (error as Error).message
+      }
+    },
+  }, controller.signal).then(
     snapshot => {
       if (follow !== controller) return
+      loadError.value = ''
       const state = eagerState && chat.value === eagerState ? eagerState : emptyChatState(id)
       if (!eagerState || chat.value !== eagerState) {
         clearTransientState()
@@ -244,6 +322,8 @@ function openSession(id: string): void {
         const sig = extractProjectFromToolItem(item)
         if (sig) snapshotToolProject = sig.project
       }
+      const oldest = oldestItemSeq(state)
+      hasEarlierMessages.value = snapshot.items.length >= SNAPSHOT_LIMIT && oldest > 1
       if (snapshot.session?.id) {
         const index = sessions.value.findIndex(item => item.id === snapshot.session!.id)
         if (index >= 0) {
@@ -259,7 +339,7 @@ function openSession(id: string): void {
       const currentSession = sessions.value.find(item => item.id === id)
       const unlinked = isSessionProjectUnlinked(api.cluster, name, snapshot.session ?? currentSession)
       const boundProject = fromSnapshotSession
-        || resolveSessionProject(api.cluster, name, currentSession)
+        || resolveSessionProject(api.cluster, name, currentSession ?? snapshot.session)
         || (!unlinked ? (snapshotToolProject || extractProjectFromPageContext(snapshot.items)) : '')
         || ''
       if (boundProject) {
@@ -281,12 +361,12 @@ function openSession(id: string): void {
       startFollow(api, name, id, state, controller)
     },
     error => {
-      if (follow !== controller) return
-      if (!eagerState) {
+      if (follow !== controller || controller.signal.aborted) return
+      if (!eagerState && chat.value?.sessionID !== id) {
         clearTransientState()
+        chat.value = emptyChatState(id)
+        chatVersion.value++
       }
-      chat.value = emptyChatState(id)
-      chatVersion.value++
       messagesHasSnapshot.value = false
       selectingSessionID.value = ''
       loadError.value = (error as Error).message
@@ -1457,6 +1537,19 @@ onBeforeUnmount(() => {
               @scroll="onScroll"
             >
               <AITranscript>
+                <div v-if="hasEarlierMessages || earlierError" class="agents-load-earlier">
+                  <button
+                    v-if="hasEarlierMessages"
+                    type="button"
+                    class="k-btn k-btn--ghost k-btn--sm"
+                    :disabled="loadingEarlier"
+                    @click="loadEarlierMessages"
+                  >
+                    <Loader2 v-if="loadingEarlier" class="k-spin" :size="14" :stroke-width="1.75" aria-hidden="true" />
+                    {{ loadingEarlier ? 'Loading earlier messages…' : 'Load earlier messages' }}
+                  </button>
+                  <p v-if="earlierError" class="agents-chat-rename-error" role="alert">{{ earlierError }}</p>
+                </div>
                 <template v-for="message in messages" :key="message.id">
                   <ChatMessageView
                     :message="message"
@@ -1657,4 +1750,5 @@ onBeforeUnmount(() => {
 .agents-chat-rename-error { color: var(--color-text-error); font-size: 12px; }
 .agents-continue-dock { display: flex; justify-content: center; padding-block: 4px; }
 .agents-continue-dock .k-btn { display: inline-flex; align-items: center; gap: 6px; }
+.agents-load-earlier { display: flex; flex-direction: column; align-items: center; gap: 4px; padding-block: 4px 8px; }
 </style>

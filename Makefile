@@ -1070,6 +1070,11 @@ dev-kro-up: ## Dev loop: a kind cluster with upstream kro and a Gateway (Envoy) 
 		--kubeconfig=$(DEV_KRO_KUBECONFIG) --namespace $(KRO_NAMESPACE) --create-namespace --wait --timeout 5m
 	hack/dev/gateway.sh $(DEV_KRO_KUBECONFIG) $(DEV_APPS_GATEWAY_NAMESPACE) $(DEV_APPS_GATEWAY) \
 		$(DEV_APPS_DOMAIN) $(DEV_APPS_PORT) $(KCP_DATA_DIR)/apps-gateway-tls
+	@# On Linux Docker Engine, kind nodes do not resolve host.docker.internal
+	@# automatically (unlike Docker Desktop). Define it in CoreDNS using the
+	@# kind bridge gateway IP when missing so both the console alias and
+	@# INFRASTRUCTURE_ACCESS_HUB_URL reach the host.
+	hack/dev/coredns.sh $(DEV_KRO_KUBECONFIG) --host-gateway $(DEV_KRO_KIND_CLUSTER)
 	@# Public DNS answers the console's name with loopback; inside the
 	@# cluster it is the host's, where an app calls its project's actions.
 	hack/dev/coredns.sh $(DEV_KRO_KUBECONFIG) --alias $(word 1,$(subst :, ,$(patsubst https://%,%,$(DEV_URL)))) host.docker.internal

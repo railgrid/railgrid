@@ -424,8 +424,8 @@ export class ApiClient {
   editSession = (agent: string, input: { sessionID: string; title?: string; model?: string; settings?: Record<string, unknown>; archived?: boolean }) =>
     this.chat<Session>(agent, 'edit-session', input)
   discardSession = (agent: string, sessionID: string) => this.chat<Record<string, never>>(agent, 'discard-session', { sessionID })
-  items = async (agent: string, input: { sessionID: string; after?: number; before?: number; limit?: number }) =>
-    (await this.chat<{ items?: Item[] }>(agent, 'items', input)).items ?? []
+  // snapshot fetches an atomic session snapshot (the newest `limit` items when
+  // neither `after` nor `before` is set, or cursor-paged in ascending order).
   snapshot = async (agent: string, input: { sessionID: string; after?: number; before?: number; limit?: number }, signal?: AbortSignal): Promise<SessionSnapshot> => {
     const res = await this.chat<Partial<SessionSnapshot>>(agent, 'items', input, signal)
     return {

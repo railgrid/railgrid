@@ -290,8 +290,8 @@ func scopeArgs(scope assistant.Scope, more ...any) []any {
 	return append([]any{scope.Cluster, scope.OwnerKind, scope.Owner, scope.OwnerUID}, more...)
 }
 
-// visibleTo is the viewer filter for parameters $5 (system) and $6 (user).
-const visibleTo = `($5 OR visibility = 'shared' OR created_by = $6)`
+// sVisibleTo is the viewer filter on aliased assistant_sessions rows (s) for
+// parameters $5 (system) and $6 (user).
 const sVisibleTo = `($5 OR s.visibility = 'shared' OR s.created_by = $6)`
 
 func (s *Store) CreateSession(ctx context.Context, session assistant.Session) (assistant.Session, error) {

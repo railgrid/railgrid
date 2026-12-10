@@ -113,7 +113,7 @@ type Session struct {
 	// the runtime keeps between turns. Both are opaque to the store.
 	Settings     json.RawMessage `json:"settings,omitempty"`
 	RuntimeState json.RawMessage `json:"runtimeState,omitempty"`
-	Archived bool `json:"archived,omitempty"`
+	Archived     bool            `json:"archived,omitempty"`
 	// ActiveTurnID and ActiveTurnStatus name the turn currently in flight
 	// (queued, running, or waiting), empty when the session is idle.
 	ActiveTurnID     string     `json:"activeTurnID,omitempty"`

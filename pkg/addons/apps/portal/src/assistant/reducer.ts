@@ -119,6 +119,27 @@ export function applyTurn(state: AssistantState, turn: Turn, requests: readonly 
   return state
 }
 
+// oldestItemSeq is the lowest item sequence in state, or 0 if none.
+export function oldestItemSeq(state: AssistantState): number {
+  let minSeq = 0
+  for (const item of state.items.values()) {
+    if (item.seq > 0 && (minSeq === 0 || item.seq < minSeq)) minSeq = item.seq
+  }
+  return minSeq
+}
+
+// applyHistoryPage folds an older snapshot page (`before=<seq>`) without
+// touching lastSeq, active requests, plans, or session metadata so concurrent
+// live SSE events remain intact.
+export function applyHistoryPage(state: AssistantState, snapshot: SessionSnapshot): AssistantState {
+  const turns = snapshot.turns ?? []
+  const items = snapshot.items ?? []
+  for (const turn of turns) upsertTurn(state, turn)
+  for (const item of items) upsertItem(state, item)
+  if (turns.length || items.length) state.version++
+  return state
+}
+
 // applySnapshot folds an atomic session snapshot (session, items, turns,
 // pending requests, active-turn extension events, and eventSeq) in one pass.
 export function applySnapshot(state: AssistantState, snapshot: SessionSnapshot): AssistantState {

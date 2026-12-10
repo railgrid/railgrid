@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionEvent } from '../types'
-import { followSession, type FollowStatus } from './follow'
+import { followSession, loadWithRetry, type FollowStatus } from './follow'
 import { applySnapshot, emptyChatState, project } from './reducer'
 
 const ev = (seq: number, type: string, data: unknown): SessionEvent => ({ sessionID: 's', seq, type, data, createdAt: '2026-12-05T10:00:00Z' })
@@ -99,5 +99,44 @@ describe('followSession', () => {
     expect(opened).toEqual([25, 28])
     expect(state.lastSeq).toBe(28)
     expect(changes).toBe(1)
+  })
+})
+
+describe('loadWithRetry', () => {
+  it('retries transient failures with backoff and stops immediately on fatal errors or abort', async () => {
+    const delays: number[] = []
+    const statuses: FollowStatus[] = []
+    let attempts = 0
+    const res = await loadWithRetry({
+      load: async () => {
+        attempts++
+        if (attempts < 3) throw new Error('503')
+        return 'hydrated'
+      },
+      fatal: () => false,
+      backoff: [15, 30],
+      onStatus: s => statuses.push(s),
+      sleep: async ms => { delays.push(ms) },
+    }, new AbortController().signal)
+    expect(res).toBe('hydrated')
+    expect(delays).toEqual([15, 30])
+    expect(statuses).toEqual(['connecting', 'reconnecting', 'reconnecting'])
+
+    let sleptOnFatal = false
+    const fatalStatuses: FollowStatus[] = []
+    await expect(loadWithRetry({
+      load: async () => { throw Object.assign(new Error('forbidden'), { status: 403 }) },
+      fatal: e => (e as { status?: number }).status === 403,
+      onStatus: s => fatalStatuses.push(s),
+      sleep: async () => { sleptOnFatal = true },
+    }, new AbortController().signal)).rejects.toThrow('forbidden')
+    expect(sleptOnFatal).toBe(false)
+    expect(fatalStatuses).toEqual(['connecting', 'closed'])
+
+    const controller = new AbortController()
+    await expect(loadWithRetry({
+      load: async () => { throw new Error('offline') },
+      sleep: async () => { controller.abort() },
+    }, controller.signal)).rejects.toBeDefined()
   })
 })
