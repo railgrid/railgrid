@@ -19,6 +19,7 @@ package addon
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,7 +44,8 @@ const (
 	// ReasonPlatformNotReady: the Platform is not Ready, so kcp may not be
 	// running.
 	ReasonPlatformNotReady = "PlatformNotReady"
-	// ReasonRequiredAddonsNotAvailable: an add-on this one requires is not
+	// ReasonRequiredAddonsNotAvailable: an add-on this one requires (or an
+	// installed optional add-on waited on before initial init) is not
 	// installed for the Platform, or not Available yet.
 	ReasonRequiredAddonsNotAvailable = "RequiredAddonsNotAvailable"
 	// ReasonRuntimeClusterNotFound and ReasonRuntimeClusterNotReady: the
@@ -99,11 +101,17 @@ func (r *Reconciler) reconcileRequirements(ctx context.Context, p *pass) (s step
 		return p.unsatisfied(condition, ReasonPlatformNotReady, fmt.Sprintf("Platform %s reports no admin kubeconfig for kcp", platform.Name)), false, nil
 	}
 
-	if missing, err := r.missingRequirements(ctx, p); err != nil {
+	if missingRequired, waitingOptional, err := r.missingRequirements(ctx, p); err != nil {
 		return step{}, false, err
-	} else if len(missing) > 0 {
+	} else if len(missingRequired) > 0 {
+		allMissing := make([]string, 0, len(missingRequired)+len(waitingOptional))
+		allMissing = append(allMissing, missingRequired...)
+		allMissing = append(allMissing, waitingOptional...)
 		return p.unsatisfied(condition, ReasonRequiredAddonsNotAvailable, fmt.Sprintf(
-			"The %s add-on requires %s: %s", addon.Name, strings.Join(entry.Requires, ", "), strings.Join(missing, "; "))), false, nil
+			"The %s add-on requires %s: %s", addon.Name, strings.Join(entry.Requires, ", "), strings.Join(allMissing, "; "))), false, nil
+	} else if len(waitingOptional) > 0 {
+		return p.unsatisfied(condition, ReasonRequiredAddonsNotAvailable, fmt.Sprintf(
+			"The %s add-on is waiting for optional add-ons: %s", addon.Name, strings.Join(waitingOptional, "; "))), false, nil
 	}
 
 	if blocked, err := r.resolveRuntimeCluster(ctx, p); err != nil || blocked != nil {
@@ -203,35 +211,64 @@ func readyAtGeneration(conditions []metav1.Condition, generation int64) (message
 	return "", true
 }
 
-// missingRequirements says, for each add-on the entry requires, what keeps it
-// from being counted on: it is not installed for this Platform, or its
-// server is not Available.
-func (r *Reconciler) missingRequirements(ctx context.Context, p *pass) ([]string, error) {
-	if len(p.entry.Requires) == 0 {
-		return nil, nil
+// missingRequirements says, for each required add-on (and each installed
+// optional add-on before initial init), what keeps it from being counted on,
+// and records published optional add-ons on the same Platform in p.optionalAvailable.
+func (r *Reconciler) missingRequirements(ctx context.Context, p *pass) (missingRequired, waitingOptional []string, err error) {
+	if len(p.entry.Requires) == 0 && len(p.entry.OptionalRequires) == 0 {
+		return nil, nil, nil
 	}
 	var addons operatorv1alpha1.PlatformAddonList
 	if err := r.client.List(ctx, &addons, client.InNamespace(p.addon.Namespace)); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var missing []string
-	for _, name := range p.entry.Requires {
-		var found *operatorv1alpha1.PlatformAddon
+	findAddon := func(name string) *operatorv1alpha1.PlatformAddon {
 		for i := range addons.Items {
 			if addons.Items[i].Name == name && addons.Items[i].Spec.PlatformRef.Name == p.addon.Spec.PlatformRef.Name {
-				found = &addons.Items[i]
+				return &addons.Items[i]
 			}
 		}
+		return nil
+	}
+	for _, name := range p.entry.Requires {
+		found := findAddon(name)
 		switch {
 		case found == nil:
-			missing = append(missing, fmt.Sprintf("there is no PlatformAddon %s for Platform %s", name, p.addon.Spec.PlatformRef.Name))
+			missingRequired = append(missingRequired, fmt.Sprintf("there is no PlatformAddon %s for Platform %s", name, p.addon.Spec.PlatformRef.Name))
 		case !found.DeletionTimestamp.IsZero():
-			missing = append(missing, fmt.Sprintf("PlatformAddon %s is being deleted", name))
+			missingRequired = append(missingRequired, fmt.Sprintf("PlatformAddon %s is being deleted", name))
 		case !meta.IsStatusConditionTrue(found.Status.Conditions, operatorv1alpha1.PlatformAddonConditionAvailable):
-			missing = append(missing, fmt.Sprintf("PlatformAddon %s is not Available yet", name))
+			missingRequired = append(missingRequired, fmt.Sprintf("PlatformAddon %s is not Available yet", name))
 		}
 	}
-	return missing, nil
+	alreadyInitialized := p.addon.Status.InitHash != ""
+	for _, name := range p.entry.OptionalRequires {
+		found := findAddon(name)
+		if found == nil {
+			continue
+		}
+		if !alreadyInitialized {
+			if !found.DeletionTimestamp.IsZero() {
+				continue
+			}
+			if !meta.IsStatusConditionTrue(found.Status.Conditions, operatorv1alpha1.PlatformAddonConditionAvailable) {
+				waitingOptional = append(waitingOptional, fmt.Sprintf("PlatformAddon %s is not Available yet", name))
+				continue
+			}
+			p.optionalAvailable = append(p.optionalAvailable, name)
+			continue
+		}
+		// Keep an already-initialized add-on unblocked while an optional
+		// dependency installs or restarts, and track published exports so
+		// init reruns once a new optional export is ready or a deleted one goes away.
+		if meta.IsStatusConditionTrue(found.Status.Conditions, operatorv1alpha1.PlatformAddonConditionAvailable) ||
+			meta.IsStatusConditionTrue(found.Status.Conditions, operatorv1alpha1.PlatformAddonConditionInitialized) ||
+			found.Status.InitHash != "" {
+			p.optionalAvailable = append(p.optionalAvailable, name)
+		}
+	}
+	slices.Sort(p.optionalAvailable)
+	return missingRequired, waitingOptional, nil
 }
 
 // resolveRuntimeCluster finds the RuntimeCluster of an add-on that runs on
