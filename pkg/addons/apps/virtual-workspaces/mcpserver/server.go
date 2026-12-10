@@ -53,7 +53,7 @@ Workflow guidelines:
 - Call list_templates first and pass templateName explicitly on create_project: pick "simple-webapp" for client-side SPAs, landing pages, or single-container web apps; pick "application" for full-stack web apps with a backend API and managed PostgreSQL; use "addon*" templates ONLY when explicitly asked to build a Railgrid platform add-on (and consult build-addon/SKILL.md).
 - After creating or opening a project, inspect its files with list_files and read_file (starting with AGENTS.md and package.json), and implement the application directly inside the project using edit_file, write_file, and delete_file rather than pasting standalone HTML/code blocks into chat.
 - Use sync_development, development_status, and development_logs (and restart_development if needed) to sync and verify the live development sandbox.
-- Consult list_guides and read_guide (such as build-app/SKILL.md, railgrid-auth/SKILL.md, build-addon/SKILL.md, or project-summary/SKILL.md) whenever building apps or integrating Railgrid platform capabilities.`
+- Consult list_guides and read_guide (such as build-app/SKILL.md, railgrid-auth/SKILL.md, build-addon/SKILL.md, or grill-me/SKILL.md) whenever building apps or integrating Railgrid platform capabilities.`
 
 // NewHandler returns the stateless streamable-HTTP MCP handler for the apps
 // add-on's mcp resource. Each request builds a server bound to the caller's
@@ -423,7 +423,7 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_guides",
 		Title:       "List App Studio guides",
-		Description: "List built-in App Studio guides and skill documents (such as railgrid-auth and project-summary).",
+		Description: "List built-in App Studio guides and skill documents (such as railgrid-auth and grill-me).",
 		Annotations: readOnly,
 	}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, listGuidesOutput, error) {
 		guides, err := listBuiltinGuides()

@@ -167,7 +167,7 @@ session without a title is titled after its first turn by its model, in one
 small bounded call (`assistant/title.go`), else by its first line.
 
 A message's `skills` are qualified ids of the project's catalog
-(`system:project-summary`, `workspace:deploy`), checked against it: every
+(`system:grill-me`, `workspace:deploy`), checked against it: every
 skill the project has on is listed in the turn's system prompt, a picked one
 is there whole, and `load_skill` and `read_skill_resource` read the others
 (`assistant/skills.go`).

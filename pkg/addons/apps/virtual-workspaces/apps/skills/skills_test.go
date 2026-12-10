@@ -213,7 +213,7 @@ func (f *fixture) uncommitted() []string {
 func TestCatalog(t *testing.T) {
 	f := newFixture(t, existing(t, "deploy", "---\nname: deploy\ndescription: Ship it\n---\nsteps"))
 	got := f.list()
-	for id, enabled := range map[string]bool{"system:project-summary": true, "system:railgrid-auth": true, "workspace:deploy": false} {
+	for id, enabled := range map[string]bool{"system:grill-me": true, "system:railgrid-auth": true, "workspace:deploy": false} {
 		view, ok := got[id]
 		if !ok || view.Enabled != enabled || view.Editable != strings.HasPrefix(id, "workspace:") {
 			t.Errorf("%s: %+v (listed %v), want enabled %v", id, view, ok, enabled)
@@ -349,8 +349,8 @@ func TestUpdateAndDelete(t *testing.T) {
 func TestActivation(t *testing.T) {
 	f := newFixture(t, existing(t, "deploy", "---\nname: deploy\ndescription: Ship it\n---\nsteps"))
 	var detail detailView
-	result(t, f.call(http.MethodPost, "skills-activation", "", "", map[string]any{"id": "system:project-summary", "enabled": false}), &detail)
-	if detail.Enabled || detail.ID != "system:project-summary" {
+	result(t, f.call(http.MethodPost, "skills-activation", "", "", map[string]any{"id": "system:grill-me", "enabled": false}), &detail)
+	if detail.Enabled || detail.ID != "system:grill-me" {
 		t.Errorf("bundled %+v", detail)
 	}
 	result(t, f.call(http.MethodPost, "skills-activation", "", "", map[string]any{"id": "workspace:deploy", "enabled": true}), &detail)
@@ -358,7 +358,7 @@ func TestActivation(t *testing.T) {
 		t.Errorf("workspace %+v", detail)
 	}
 	got := f.list()
-	if got["system:project-summary"].Enabled || !got["workspace:deploy"].Enabled || !got["system:railgrid-auth"].Enabled {
+	if got["system:grill-me"].Enabled || !got["workspace:deploy"].Enabled || !got["system:railgrid-auth"].Enabled {
 		t.Errorf("catalog %+v", got)
 	}
 	failure(t, f.call(http.MethodPost, "skills-activation", "", "", map[string]any{"id": "deploy", "enabled": true}), http.StatusForbidden)
@@ -384,7 +384,7 @@ func TestActivation(t *testing.T) {
 func TestWithoutWorkingCopies(t *testing.T) {
 	f := newFixture(t, existing(t, "deploy", "---\nname: deploy\ndescription: Ship it\n---\nsteps"))
 	f.table = New(Options{}).Table()
-	if got := f.list(); !got["system:project-summary"].Enabled || got["workspace:deploy"].Enabled {
+	if got := f.list(); !got["system:grill-me"].Enabled || got["workspace:deploy"].Enabled {
 		t.Errorf("catalog %+v", got)
 	}
 	failure(t, f.call(http.MethodPost, "skills-create", "", "", notes()), http.StatusNotImplemented)
