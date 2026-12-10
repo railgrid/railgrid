@@ -365,6 +365,17 @@ onBeforeUnmount(() => {
   font-weight: 500;
 }
 
+.workspace-overflow-row:hover .workspace-overflow-pin,
+.workspace-overflow-row:focus-within .workspace-overflow-pin {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .workspace-overflow-pin {
+    opacity: 1;
+  }
+}
+
 @media (pointer: coarse) {
   .workspace-overflow-trigger,
   .workspace-overflow-row {
