@@ -117,8 +117,8 @@ function mountComposer({
   }
   const res = new Function(
     'computed', 'nextTick', 'ref', 'useId', 'watch', 'useRouter',
-    'ArrowUpRight', 'Bot', 'Boxes', 'FileText', 'GitBranch', 'Hexagon', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal',
-    'AIPrimaryAction', 'AIConversationComposer', 'AIAgentModelMenu',
+    'ArrowUpRight', 'Bot', 'Boxes', 'FileText', 'GitBranch', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal',
+    'AIComposer', 'AIPrimaryAction', 'AIConversationComposer', 'AIAgentModelMenu',
     'detectAIModelBrand',
     'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel',
     'authFetch', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
@@ -127,8 +127,8 @@ function mountComposer({
     return { greeting, userName, actions, collapsed, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, input, canSend, send, openManageSkills, onActionClick, closeOverlay }`,
   )(
     computed, nextTick, ref, () => 'test-id', watch, () => ({ push: async to => { pushed.push(to) } }),
-    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
-    {}, {}, {},
+    {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
+    {}, {}, {}, {},
     detectAIModelBrand,
     effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel,
     authFetchMock, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills, contentParts, modelPrefs) => {
@@ -207,8 +207,11 @@ test('Option 2 DashboardAgentComposer submits every Home prompt straight into Ag
   assert.equal(focused, 1)
 
   assert.doesNotMatch(composerSFC.template, /<select/)
+  assert.doesNotMatch(composerSFC.template, /Railgrid Studio · New Thread/)
+  assert.match(composerSFC.template, /<AIComposer/)
+  assert.match(composerSFC.template, /<template #editor>/)
+  assert.match(composerSFC.template, /<template #primary>/)
   assert.match(composerSFC.template, /<AIConversationComposer/)
-  assert.match(composerSFC.template, /Railgrid Studio · New Thread/)
   assert.match(composerSFC.template, /<h1 id="dashboard-agent-heading"/)
   assert.match(composerSFC.template, /id="dashboard-agent-composer"/)
   assert.match(overviewSFC.template, /<div v-else-if="workspace"[\s\S]*<DashboardAgentComposer \/>/)

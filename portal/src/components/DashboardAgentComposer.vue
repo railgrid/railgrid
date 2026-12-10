@@ -33,13 +33,13 @@ import {
   Boxes,
   FileText,
   GitBranch,
-  Hexagon,
   Network,
   PanelsTopLeft,
   Presentation,
   Table,
   Terminal,
 } from 'lucide-vue-next'
+import AIComposer from '@/agentkit/AIComposer.vue'
 import AIPrimaryAction from '@/agentkit/AIPrimaryAction.vue'
 import AIConversationComposer from '@/agentkit/AIConversationComposer.vue'
 import AIAgentModelMenu, { type AIAgentMenuChoice, type AIModelMenuChoice } from '@/agentkit/AIAgentModelMenu.vue'
@@ -508,52 +508,61 @@ async function send() {
     >
       <div class="dashboard-home__composer-wrap">
         <form class="dashboard-composer" @submit.prevent="send">
-          <AIConversationComposer
-            id="dashboard-agent-composer"
-            ref="input"
-            :model-value="draft"
-            :content-parts="contentParts"
-            :skills="enabledSkills"
-            :selected-skills="selectedSkills"
-            :commands="composerCommands"
-            :attachments-available="false"
+          <AIComposer
+            :class="{ 'k-ai-composer--adaptive': !showHomeUnifiedMenu }"
             :disabled="sending"
-            :submitting="sending"
-            :queueing-enabled="false"
-            :manage-skills-label="skillsAvailable ? 'Manage skills' : undefined"
-            placeholder="Ask about apps, edges, or infrastructure…"
-            @update:model-value="draft = $event"
-            @update:content-parts="contentParts = $event"
-            @update:selected-skills="selectedSkills = $event"
-            @manage-skills="openManageSkills"
-            @submit="send"
           >
-            <template #controls>
-              <span class="flex min-w-0 items-center gap-1.5 text-[12px] text-text-secondary">
-                <Hexagon class="h-3.5 w-3.5 shrink-0 text-accent" :stroke-width="1.75" aria-hidden="true" />
-                <span class="truncate font-medium text-text-secondary">Railgrid Studio · New Thread</span>
-              </span>
-            </template>
-            <template #actions>
-              <AIAgentModelMenu
-                v-if="showHomeUnifiedMenu"
-                :agents="homeAgentChoices"
-                :selected-agent="agent"
-                :agent-label="agentLabel"
-                :can-switch-agent="homeAgentChoices.length > 1"
-                :models="homeMenuModels"
-                :selected-model-i-d="selectedModelID"
-                :harness-label="activeAgentChoice?.runtimeType === 'Harness' ? 'Harness' : ''"
-                :configure-label="agent ? 'Configure agent' : ''"
+            <template #editor>
+              <AIConversationComposer
+                id="dashboard-agent-composer"
+                ref="input"
+                :model-value="draft"
+                :content-parts="contentParts"
+                :skills="enabledSkills"
+                :selected-skills="selectedSkills"
+                :commands="composerCommands"
+                :attachments-available="false"
                 :disabled="sending"
-                @select-agent="selectHomeAgent"
-                @select-model="selectHomeModel"
-                @select-model-effort="selectHomeModelAndEffort"
-                @configure="openConfigureAgent"
-              />
-              <AIPrimaryAction type="submit" :disabled="!canSend" :loading="sending" />
+                :submitting="sending"
+                :queueing-enabled="false"
+                :manage-skills-label="skillsAvailable ? 'Manage skills' : undefined"
+                placeholder="Ask about apps, edges, or infrastructure…"
+                @update:model-value="draft = $event"
+                @update:content-parts="contentParts = $event"
+                @update:selected-skills="selectedSkills = $event"
+                @manage-skills="openManageSkills"
+                @submit="send"
+              >
+                <template v-if="showHomeUnifiedMenu" #actions>
+                  <AIAgentModelMenu
+                    :agents="homeAgentChoices"
+                    :selected-agent="agent"
+                    :agent-label="agentLabel"
+                    :can-switch-agent="homeAgentChoices.length > 1"
+                    :models="homeMenuModels"
+                    :selected-model-i-d="selectedModelID"
+                    :harness-label="activeAgentChoice?.runtimeType === 'Harness' ? 'Harness' : ''"
+                    :configure-label="agent ? 'Configure agent' : ''"
+                    :disabled="sending"
+                    @select-agent="selectHomeAgent"
+                    @select-model="selectHomeModel"
+                    @select-model-effort="selectHomeModelAndEffort"
+                    @configure="openConfigureAgent"
+                  />
+                </template>
+              </AIConversationComposer>
             </template>
-          </AIConversationComposer>
+            <template #primary>
+              <AIPrimaryAction
+                state="send"
+                type="submit"
+                aria-label="Send"
+                title="Send"
+                :disabled="!canSend"
+                :loading="sending"
+              />
+            </template>
+          </AIComposer>
         </form>
         <p v-if="sendError" role="alert" class="mt-2 text-[12px] text-danger">{{ sendError }}</p>
         <p v-else-if="overlay.agentsError" role="status" class="mt-2 text-[12px] text-text-secondary">{{ overlay.agentsError }}</p>
@@ -634,47 +643,14 @@ async function send() {
   padding: 18px;
 }
 .dashboard-composer {
-  display: flex;
-  flex-direction: column;
-  padding: 0.25rem 0.25rem 0.35rem;
-  border: 1px solid var(--color-border-default);
-  border-radius: 4px;
-  background: var(--color-surface-raised);
-  transition: border-color 150ms ease, box-shadow 150ms ease;
-}
-.dashboard-composer :deep(.k-ai-composer__controls--flow) {
-  margin: 4px 8px 6px;
+  display: block;
 }
 .dashboard-composer :deep(.assistant-rich-composer) {
-  min-height: 2.75rem;
   max-height: 11rem;
   overflow-y: auto;
 }
-.dashboard-composer:focus-within {
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 1px var(--color-accent), 0 0 16px var(--color-accent-glow);
-}
-.dashboard-composer-agent {
-  max-inline-size: 100%;
-  min-block-size: 1.75rem;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--color-text-secondary);
-  font: inherit;
-  font-weight: 500;
-  cursor: pointer;
-}
-.dashboard-composer-agent:hover {
-  color: var(--color-text-primary);
-}
-.dashboard-composer-agent:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
 @media (prefers-reduced-motion: reduce) {
-  .dashboard-home__collapse,
-  .dashboard-composer {
+  .dashboard-home__collapse {
     transition: none;
   }
 }
