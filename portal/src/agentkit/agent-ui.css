@@ -7,7 +7,7 @@
  */
 :root {
   --railgrid-agent-ui-canonical: 1;
-  --railgrid-agent-ui-version: 69;
+  --railgrid-agent-ui-version: 70;
   --k-ai-composer-action-reserve: 60px; /* 44px touch action + 8px inset + 8px gap. */
   --k-ai-conversation-content-width: 820px;
   --k-ai-pane-enter-duration: 280ms;
@@ -2217,16 +2217,16 @@ button.k-workbench-tab {
 .k-ai-model-menu__trigger {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   max-width: 100%;
-  height: 30px;
-  padding: 0 10px;
+  height: 26px;
+  padding: 0 8px;
   border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, .09));
   border-radius: 9999px;
   background: color-mix(in srgb, var(--color-surface-raised, #111320) 78%, transparent);
   color: var(--color-text-primary, #e9e9f2);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1;
   cursor: pointer;
   transition: background-color 120ms ease, border-color 120ms ease;
@@ -2258,8 +2258,8 @@ button.k-workbench-tab {
   white-space: nowrap;
 }
 .k-ai-model-menu__chev {
-  width: 13px;
-  height: 13px;
+  width: 12px;
+  height: 12px;
   flex: none;
   color: var(--color-text-muted, #8587a1);
   transition: transform 140ms ease;
@@ -2268,8 +2268,8 @@ button.k-workbench-tab {
   transform: rotate(180deg);
 }
 .k-ai-model-menu__spinner {
-  width: 13px;
-  height: 13px;
+  width: 12px;
+  height: 12px;
   flex: none;
   color: var(--color-accent, #8b6bff);
   animation: k-ai-plan-spin .9s linear infinite;
@@ -2301,9 +2301,9 @@ button.k-workbench-tab {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  padding: 6px;
+  padding: 4px;
   border: 1px solid var(--color-border-default, var(--color-border-subtle, rgba(255, 255, 255, .12)));
-  border-radius: 14px;
+  border-radius: 10px;
   background: var(--color-surface-raised, #111320);
   color: var(--color-text-primary, #e9e9f2);
   box-shadow: 0 14px 36px color-mix(in srgb, var(--color-surface, #0a0b12) 55%, transparent);
@@ -2313,14 +2313,14 @@ button.k-workbench-tab {
   overflow-y: auto;
 }
 .k-ai-model-menu__submenu {
-  gap: 2px;
+  gap: 0;
   max-height: min(60dvh, 320px);
   overflow-y: auto;
 }
 .k-ai-model-menu__section {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 0;
 }
 .k-ai-model-menu__section-title,
 .k-ai-model-menu__submenu-head {
@@ -2328,8 +2328,9 @@ button.k-workbench-tab {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 6px 10px 4px;
-  font-size: 12px;
+  padding: 3px 8px 2px;
+  font-size: 11px;
+  line-height: 15px;
   font-weight: 500;
   color: var(--color-text-muted, #8587a1);
 }
@@ -2341,12 +2342,12 @@ button.k-workbench-tab {
 .k-ai-model-menu__list {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 0;
 }
 .k-ai-model-menu__model-wrap {
   display: flex;
   align-items: center;
-  border-radius: 8px;
+  border-radius: 6px;
   transition: background-color 110ms ease;
 }
 .k-ai-model-menu__model-wrap:hover,
@@ -2357,18 +2358,18 @@ button.k-workbench-tab {
 .k-ai-model-menu__footer {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   min-width: 0;
-  min-height: 34px;
-  padding: 6px 10px;
+  min-height: 26px;
+  padding: 3px 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 6px;
   background: transparent;
   color: var(--color-text-primary, #e9e9f2);
   font: inherit;
-  font-size: 13px;
-  line-height: 18px;
+  font-size: 12px;
+  line-height: 16px;
   text-align: left;
   cursor: pointer;
   transition: background-color 110ms ease;
@@ -2394,11 +2395,11 @@ button.k-workbench-tab {
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 28px;
-  height: 28px;
-  margin-inline-end: 4px;
+  width: 22px;
+  height: 22px;
+  margin-inline-end: 2px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 5px;
   background: transparent;
   color: var(--color-text-muted, #8587a1);
   cursor: pointer;
@@ -2418,7 +2419,7 @@ button.k-workbench-tab {
   white-space: nowrap;
 }
 .k-ai-model-menu__row-meta {
-  font-size: 12.5px;
+  font-size: 11.5px;
   color: var(--color-text-muted, #8587a1);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2440,23 +2441,23 @@ button.k-workbench-tab {
 }
 .k-ai-model-menu__divider {
   height: 1px;
-  margin: 5px 4px;
+  margin: 4px 2px;
   background: var(--color-border-subtle, rgba(255, 255, 255, .08));
 }
 .k-ai-model-menu__subhead {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 6px 6px;
+  gap: 6px;
+  padding: 2px 4px 4px;
   border-bottom: 1px solid var(--color-border-subtle, rgba(255, 255, 255, .08));
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 .k-ai-model-menu__back {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 22px;
+  height: 22px;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -2468,7 +2469,7 @@ button.k-workbench-tab {
   color: var(--color-text-primary, #e9e9f2);
 }
 .k-ai-model-menu__subhead-title {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--color-text-primary, #e9e9f2);
   overflow: hidden;

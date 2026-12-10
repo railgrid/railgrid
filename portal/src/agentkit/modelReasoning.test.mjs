@@ -89,5 +89,5 @@ test('AIAgentModelMenu and brand icon provide unified agent, model, and hover th
   assert.match(iconSource, /linearGradient/)
   assert.match(cssSource, /\.k-ai-model-menu__panel/)
   assert.match(cssSource, /\.k-ai-model-menu__submenu/)
-  assert.match(stylesSource, /AGENT_UI_VERSION = 69/)
+  assert.match(stylesSource, /AGENT_UI_VERSION = 70/)
 })

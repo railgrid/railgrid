@@ -66,8 +66,8 @@ const menuID = `agent-model-menu-${useId().replace(/:/g, '')}`
 const panelID = `${menuID}-panel`
 const submenuID = `${menuID}-submenu`
 const { open, triggerRef, panelRef, panelStyle, close, toggle } = useAnchoredPopover({
-  width: 328,
-  gap: 8,
+  width: 280,
+  gap: 6,
   align: 'end',
   placement: 'top',
 })
@@ -152,10 +152,10 @@ function updateSubmenuPosition(): void {
     submenuVisible.value = false
     return
   }
-  const SUBMENU_WIDTH = 208
-  const GAP = 6
+  const SUBMENU_WIDTH = 168
+  const GAP = 4
   const MARGIN = 12
-  const ESTIMATED_HEIGHT = Math.max(160, (model.effortOptions.length + 2) * 34 + 28)
+  const ESTIMATED_HEIGHT = Math.max(128, (model.effortOptions.length + 2) * 26 + 20)
   const rightSpace = window.innerWidth - panelRect.right - GAP - MARGIN
   const leftSpace = panelRect.left - GAP - MARGIN
   let left: number | null = null
@@ -168,7 +168,7 @@ function updateSubmenuPosition(): void {
   const rowEl = document.getElementById(`${menuID}-model-${model.id}`)
   const rowTop = rowEl?.getBoundingClientRect().top ?? panelRect.top
   const maxTop = Math.max(MARGIN, window.innerHeight - ESTIMATED_HEIGHT - MARGIN)
-  const top = Math.max(MARGIN, Math.min(rowTop - 6, maxTop))
+  const top = Math.max(MARGIN, Math.min(rowTop - 4, maxTop))
   submenuStyle.value = {
     top: `${Math.round(top)}px`,
     left: `${Math.round(left)}px`,
@@ -287,7 +287,7 @@ onBeforeUnmount(() => {
       data-testid="agent-model-menu-trigger"
       @click="canOpen && toggle()"
     >
-      <AIProviderBrandIcon :brand="triggerBrand" :size="14" class="k-ai-model-menu__trigger-icon" />
+      <AIProviderBrandIcon :brand="triggerBrand" :size="13" class="k-ai-model-menu__trigger-icon" />
       <span class="k-ai-model-menu__trigger-primary">{{ triggerPrimaryText }}</span>
       <span v-if="triggerSecondaryText" class="k-ai-model-menu__trigger-secondary">{{ triggerSecondaryText }}</span>
       <LoaderCircle v-if="saving && !open" class="k-ai-model-menu__spinner" aria-hidden="true" />
@@ -320,7 +320,7 @@ onBeforeUnmount(() => {
               aria-label="Back to model list"
               @click="inlineEffortModelID = ''"
             >
-              <ArrowLeft :size="14" :stroke-width="1.8" aria-hidden="true" />
+              <ArrowLeft :size="12" :stroke-width="1.8" aria-hidden="true" />
             </button>
             <span class="k-ai-model-menu__subhead-title">{{ inlineEffortModel.name }} · Thinking effort</span>
           </header>
@@ -336,7 +336,7 @@ onBeforeUnmount(() => {
               <span class="k-ai-model-menu__row-label">Model default</span>
               <span v-if="inlineEffortModel.defaultEffortLabel" class="k-ai-model-menu__row-meta">{{ inlineEffortModel.defaultEffortLabel }}</span>
               <span class="k-ai-model-menu__row-tail">
-                <Check v-if="!inlineEffortModel.effort" :size="14" :stroke-width="2" aria-hidden="true" />
+                <Check v-if="!inlineEffortModel.effort" :size="12" :stroke-width="2" aria-hidden="true" />
               </span>
             </button>
             <button
@@ -351,7 +351,7 @@ onBeforeUnmount(() => {
             >
               <span class="k-ai-model-menu__row-label">{{ opt.label }}</span>
               <span class="k-ai-model-menu__row-tail">
-                <Check v-if="inlineEffortModel.effort === opt.value" :size="14" :stroke-width="2" aria-hidden="true" />
+                <Check v-if="inlineEffortModel.effort === opt.value" :size="12" :stroke-width="2" aria-hidden="true" />
               </span>
             </button>
           </div>
@@ -373,13 +373,13 @@ onBeforeUnmount(() => {
                 @mouseenter="hoveredModelID = ''"
                 @click="chooseAgent(ag)"
               >
-                <AIProviderBrandIcon :brand="ag.brand" :size="15" class="k-ai-model-menu__row-icon" />
+                <AIProviderBrandIcon :brand="ag.brand" :size="13" class="k-ai-model-menu__row-icon" />
                 <span class="k-ai-model-menu__row-label">{{ ag.displayName }}</span>
                 <span v-if="ag.defaultModelLabel || ag.runtimeType === 'Harness'" class="k-ai-model-menu__row-meta">
                   {{ ag.defaultModelLabel || 'Harness' }}
                 </span>
                 <span class="k-ai-model-menu__row-tail">
-                  <Check v-if="ag.name === selectedAgent" :size="14" :stroke-width="2" aria-hidden="true" />
+                  <Check v-if="ag.name === selectedAgent" :size="12" :stroke-width="2" aria-hidden="true" />
                 </span>
               </button>
             </div>
@@ -408,14 +408,14 @@ onBeforeUnmount(() => {
                   @click="chooseModel(m)"
                   @keydown.right.prevent="desktopViewport ? hoverModelRow(m) : openInlineEffort(m)"
                 >
-                  <AIProviderBrandIcon :brand="m.brand" :size="15" class="k-ai-model-menu__row-icon" />
+                  <AIProviderBrandIcon :brand="m.brand" :size="13" class="k-ai-model-menu__row-icon" />
                   <span class="k-ai-model-menu__row-label">{{ m.name }}</span>
                   <span class="k-ai-model-menu__row-meta">{{ modelEffortLabel(m) }}</span>
                   <span v-if="m.resetRequired" class="k-ai-model-menu__pill" title="Saved thinking effort is not supported by this model">
                     Reset
                   </span>
                   <span class="k-ai-model-menu__row-tail">
-                    <Check v-if="m.id === selectedModelID" :size="14" :stroke-width="2" aria-hidden="true" />
+                    <Check v-if="m.id === selectedModelID" :size="12" :stroke-width="2" aria-hidden="true" />
                   </span>
                 </button>
                 <button
@@ -428,7 +428,7 @@ onBeforeUnmount(() => {
                   @mouseenter="hoverModelRow(m)"
                   @click.stop="desktopViewport ? hoverModelRow(m) : openInlineEffort(m)"
                 >
-                  <ChevronRight :size="14" :stroke-width="1.8" aria-hidden="true" />
+                  <ChevronRight :size="12" :stroke-width="1.8" aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -448,9 +448,9 @@ onBeforeUnmount(() => {
               @mouseenter="hoveredModelID = ''"
               @click="handleConfigure"
             >
-              <SlidersHorizontal :size="14" :stroke-width="1.75" class="k-ai-model-menu__row-icon" aria-hidden="true" />
+              <SlidersHorizontal :size="12" :stroke-width="1.75" class="k-ai-model-menu__row-icon" aria-hidden="true" />
               <span class="k-ai-model-menu__row-label">{{ configureLabel }}</span>
-              <ChevronRight :size="14" :stroke-width="1.8" class="k-ai-model-menu__row-tail" aria-hidden="true" />
+              <ChevronRight :size="12" :stroke-width="1.8" class="k-ai-model-menu__row-tail" aria-hidden="true" />
             </button>
           </template>
         </template>
@@ -474,7 +474,7 @@ onBeforeUnmount(() => {
             class="k-ai-model-menu__info"
             :title="flyoutModel.defaultEffortLabel ? `Model CR default: ${flyoutModel.defaultEffortLabel}` : 'Controls how deeply this model reasons before responding.'"
           >
-            <Info :size="13" :stroke-width="1.75" aria-hidden="true" />
+            <Info :size="12" :stroke-width="1.75" aria-hidden="true" />
           </span>
         </div>
         <button
@@ -489,7 +489,7 @@ onBeforeUnmount(() => {
           <span class="k-ai-model-menu__row-label">Model default</span>
           <span v-if="flyoutModel.defaultEffortLabel" class="k-ai-model-menu__row-meta">{{ flyoutModel.defaultEffortLabel }}</span>
           <span class="k-ai-model-menu__row-tail">
-            <Check v-if="!flyoutModel.effort" :size="14" :stroke-width="2" aria-hidden="true" />
+            <Check v-if="!flyoutModel.effort" :size="12" :stroke-width="2" aria-hidden="true" />
           </span>
         </button>
         <button
@@ -505,7 +505,7 @@ onBeforeUnmount(() => {
         >
           <span class="k-ai-model-menu__row-label">{{ opt.label }}</span>
           <span class="k-ai-model-menu__row-tail">
-            <Check v-if="flyoutModel.effort === opt.value" :size="14" :stroke-width="2" aria-hidden="true" />
+            <Check v-if="flyoutModel.effort === opt.value" :size="12" :stroke-width="2" aria-hidden="true" />
           </span>
         </button>
       </aside>
