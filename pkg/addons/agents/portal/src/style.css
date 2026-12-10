@@ -2122,9 +2122,6 @@ railgrid-addon-agents .agents-page-context-btn.is-pinned {
   box-shadow: 0 12px 32px color-mix(in srgb, #000 30%, transparent);
   font-size: 12px;
   line-height: 1.35;
-  pointer-events: none;
-}
-.agents-page-context-popover.is-pinned {
   pointer-events: auto;
 }
 .agents-page-context-popover__head {

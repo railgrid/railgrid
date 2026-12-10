@@ -203,13 +203,8 @@ const root = ref<HTMLElement | null>(null)
 
 const contextBtnRef = ref<HTMLElement | null>(null)
 const contextPopoverRef = ref<HTMLElement | null>(null)
-const contextPopoverHover = ref(false)
-const contextPopoverPinned = ref(false)
+const contextPopoverOpen = ref(false)
 const contextPopoverStyle = ref<Record<string, string> | null>(null)
-
-const contextPopoverOpen = computed(() =>
-  Boolean(userPageContext.value && (contextPopoverHover.value || contextPopoverPinned.value)),
-)
 
 const contextHeading = computed(() =>
   userPageContext.value?.resource?.resource === 'projects' ? 'Project context' : 'Sent from',
@@ -245,28 +240,17 @@ function positionContextPopover(): void {
   }
 }
 
-function openContextHover(): void {
-  positionContextPopover()
-  contextPopoverHover.value = true
-}
-
-function closeContextHover(): void {
-  contextPopoverHover.value = false
-}
-
-function toggleContextPinned(): void {
-  if (contextPopoverPinned.value) {
-    contextPopoverPinned.value = false
-    contextPopoverHover.value = false
+function toggleContextPopover(): void {
+  if (contextPopoverOpen.value) {
+    contextPopoverOpen.value = false
     return
   }
   positionContextPopover()
-  contextPopoverPinned.value = true
+  contextPopoverOpen.value = true
 }
 
 function closeContextPopover(): void {
-  contextPopoverHover.value = false
-  contextPopoverPinned.value = false
+  contextPopoverOpen.value = false
 }
 
 function onContextDocPointerDown(event: PointerEvent): void {
@@ -286,7 +270,7 @@ function onContextDocKeydown(event: KeyboardEvent): void {
 
 watch(contextPopoverOpen, open => {
   if (typeof document === 'undefined') return
-  if (open) {
+  if (open && userPageContext.value) {
     positionContextPopover()
     document.addEventListener('pointerdown', onContextDocPointerDown, true)
     document.addEventListener('keydown', onContextDocKeydown, true)
@@ -296,7 +280,9 @@ watch(contextPopoverOpen, open => {
   }
 })
 
-watch(() => props.message.id, closeContextPopover)
+watch([() => props.message.id, userPageContext], ([, nextCtx]) => {
+  if (!nextCtx || contextPopoverOpen.value) closeContextPopover()
+})
 
 onBeforeUnmount(() => {
   if (typeof document !== 'undefined') {
@@ -550,7 +536,7 @@ onBeforeUnmount(() => { mounted = false })
     ref="root"
     class="agents-msg"
     :data-message-id="message.id"
-    :class="[message.role, { 'is-context-pinned': contextPopoverPinned }]"
+    :class="[message.role, { 'is-context-pinned': contextPopoverOpen }]"
     :aria-live="announce && !stoppedTurn ? 'polite' : undefined"
     :aria-atomic="announce ? 'false' : undefined"
   >
@@ -724,16 +710,13 @@ onBeforeUnmount(() => { mounted = false })
           ref="contextBtnRef"
           type="button"
           class="k-ai-message-copy k-ai-message-hover-action agents-page-context-btn"
-          :class="{ 'is-pinned': contextPopoverPinned }"
+          :class="{ 'is-pinned': contextPopoverOpen }"
           :aria-expanded="contextPopoverOpen ? 'true' : 'false'"
           aria-haspopup="dialog"
           aria-label="Message location context"
+          :title="contextPopoverOpen ? 'Hide message context' : 'Show message context'"
           data-testid="message-context-btn"
-          @mouseenter="openContextHover"
-          @mouseleave="closeContextHover"
-          @focus="openContextHover"
-          @blur="closeContextHover"
-          @click.stop="toggleContextPinned"
+          @click.stop="toggleContextPopover"
         >
           <MapPin :size="13" :stroke-width="1.75" aria-hidden="true" />
         </button>
@@ -745,7 +728,6 @@ onBeforeUnmount(() => { mounted = false })
         v-if="contextPopoverOpen && userPageContext && contextPopoverStyle"
         ref="contextPopoverRef"
         class="agents-page-context-popover"
-        :class="{ 'is-pinned': contextPopoverPinned }"
         :style="contextPopoverStyle"
         role="dialog"
         aria-label="Message context details"
