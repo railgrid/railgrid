@@ -53,7 +53,7 @@ func (allow) Allowed(context.Context, string, client.Object, authorizationv1.Res
 // server would after kcp let it through.
 func selfConfigServer(t *testing.T, c client.Client, turns assistantstore.Store, caller string) string {
 	t.Helper()
-	h := NewHandlerWithSelfConfig(nil, SelfConfigOptions{Clusters: fakes.Manager{C: c}, Review: allow{}, Turns: turns})
+	h := NewHandlerWithSelfConfig(nil, SelfConfigOptions{Clusters: fakes.Manager{C: c}, Review: allow{}, Turns: turns}, nil)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{Cluster: fakes.Cluster, Group: agentsv1alpha1.GroupName, Version: agentsv1alpha1.Version, Resource: ResourceName})
 		ctx = genericapirequest.WithUser(ctx, &user.DefaultInfo{Name: caller})

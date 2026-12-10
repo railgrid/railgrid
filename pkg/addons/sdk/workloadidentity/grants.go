@@ -45,6 +45,53 @@ type Grant struct {
 	// workspace resource (the agents add-on's mcp, for a harness agent that
 	// configures itself through it).
 	Every bool
+	// Role binds an existing ClusterRole of the workspace to the owner's
+	// ServiceAccount instead of granting rules: a ClusterRoleBinding of its
+	// own, named after the ServiceAccount and the role, kept like the
+	// owner's role and binding. It is for a role the hub keeps in step with
+	// the workspace (WorkspaceAccess), whose rules the add-on neither knows
+	// nor writes. A Grant with Role set grants nothing else.
+	Role string
+}
+
+// WorkspaceAccessRoleName is the ClusterRole the hub keeps in every team
+// workspace with read access to the add-ons bound there: get, list and
+// watch on every kind of each, and the call of its mcp endpoint, plus what
+// finding them takes. It is what an assistant needs to see and debug the
+// workspace it runs in, and nothing that changes it: an add-on checks each
+// tool call as the caller, so a tool that writes is refused to an identity
+// that holds only this.
+const WorkspaceAccessRoleName = "railgrid:workspace-access"
+
+// WorkspaceAccess binds WorkspaceAccessRoleName to the owner's identity.
+var WorkspaceAccess = Grant{Role: WorkspaceAccessRoleName}
+
+// RoleBindingName is the ClusterRoleBinding that binds role to the
+// ServiceAccount name: the name, a dash, and the role with every character
+// a name may not have replaced by a dash.
+func RoleBindingName(name, role string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(role) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	return name + "-" + strings.Trim(b.String(), "-.")
+}
+
+// roles is the roles the grants bind, sorted, once each.
+func roles(grants []Grant) []string {
+	var out []string
+	for _, g := range grants {
+		if g.Role != "" && !slices.Contains(out, g.Role) {
+			out = append(out, g.Role)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // FindAddons lets an owner's identity find the add-ons its workspace has
@@ -77,6 +124,9 @@ func Rules(grants []Grant) []rbacv1.PolicyRule {
 	names := map[key]map[string]bool{}
 	every := map[key]bool{}
 	for _, g := range grants {
+		if g.Role != "" {
+			continue
+		}
 		verbs := slices.Clone(g.Verbs)
 		slices.Sort(verbs)
 		verbs = slices.Compact(verbs)
@@ -132,8 +182,17 @@ func (r *Reconciler) grant(ctx context.Context, c client.Client, owner Owner, na
 		return err
 	}
 	subjects := []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: Namespace, Name: name}}
+	if err := r.bind(ctx, c, owner, name, name, subjects); err != nil {
+		return err
+	}
+	return r.bindRoles(ctx, c, owner, name, roles(grants), subjects)
+}
+
+// bind keeps the ClusterRoleBinding name of the owner, giving ClusterRole
+// role to subjects and nobody else.
+func (r *Reconciler) bind(ctx context.Context, c client.Client, owner Owner, name, role string, subjects []rbacv1.Subject) error {
 	binding := &rbacv1.ClusterRoleBinding{
-		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: name},
+		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role},
 		Subjects: subjects,
 	}
 	return r.keep(ctx, c, owner, "ClusterRoleBinding", name, binding, func(existing client.Object) bool {
@@ -150,6 +209,41 @@ func (r *Reconciler) grant(ctx context.Context, c client.Client, owner Owner, na
 		have.Subjects = subjects
 		return true
 	})
+}
+
+// bindRoles keeps one ClusterRoleBinding per role the grants bind
+// (RoleBindingName), giving the role to subjects. A binding the owner no
+// longer asks for is emptied, not deleted: the add-on deletes nothing, and
+// a binding with no subject grants nothing. kcp's garbage collector takes
+// it with the owner.
+func (r *Reconciler) bindRoles(ctx context.Context, c client.Client, owner Owner, name string, wanted []string, subjects []rbacv1.Subject) error {
+	bindings := map[string]string{}
+	for _, role := range wanted {
+		bindings[RoleBindingName(name, role)] = role
+	}
+	var list rbacv1.ClusterRoleBindingList
+	if err := c.List(ctx, &list, client.MatchingLabels{OwnerLabel: r.addonName}); err != nil {
+		return fmt.Errorf("listing the ClusterRoleBindings of %s: %w", owner.GetName(), err)
+	}
+	for i := range list.Items {
+		have := &list.Items[i]
+		if !ownedBy(have, owner) || have.Name == name {
+			continue
+		}
+		if _, keep := bindings[have.Name]; keep || len(have.Subjects) == 0 {
+			continue
+		}
+		have.Subjects = nil
+		if err := c.Update(ctx, have); err != nil {
+			return fmt.Errorf("emptying ClusterRoleBinding %s: %w", have.Name, err)
+		}
+	}
+	for _, role := range wanted {
+		if err := r.bind(ctx, c, owner, RoleBindingName(name, role), role, subjects); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // keep creates want, a ClusterRole or ClusterRoleBinding of the owner named

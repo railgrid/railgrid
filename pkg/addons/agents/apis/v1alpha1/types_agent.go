@@ -117,6 +117,16 @@ type AgentSpec struct {
 	// +optional
 	Tools AgentTools `json:"tools,omitempty"`
 
+	// WorkspaceAccess lets the agent see the workspace it is in and use the
+	// tools of the add-ons bound there: its ServiceAccount is bound to the
+	// workspace's railgrid:workspace-access role, which the hub keeps in
+	// step with the bound add-ons (get, list and watch on every kind of
+	// each, and the call of each one's mcp endpoint). Defaults to true. Off,
+	// the agent reaches only what people grant its ServiceAccount.
+	// +optional
+	// +kubebuilder:default=true
+	WorkspaceAccess *bool `json:"workspaceAccess,omitempty"`
+
 	// Memory configures long-term memory.
 	// +optional
 	Memory AgentMemory `json:"memory,omitempty"`
@@ -620,6 +630,12 @@ func (s *AgentSpec) Grant(background bool) ToolGrant {
 // off.
 func (s *AgentSpec) MemoryEnabled() bool {
 	return s.Memory.Enabled == nil || *s.Memory.Enabled
+}
+
+// WorkspaceAccessEnabled reports whether the agent is bound to the
+// workspace's access role (spec.workspaceAccess, on by default).
+func (s *AgentSpec) WorkspaceAccessEnabled() bool {
+	return s.WorkspaceAccess == nil || *s.WorkspaceAccess
 }
 
 // PrimaryChannel is the agent's default channel: the one marked primary,

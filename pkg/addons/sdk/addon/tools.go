@@ -28,6 +28,7 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 
 	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/readtools"
 )
 
 // Tool is one tool of the add-on's MCP endpoint: the workspace resource
@@ -121,10 +122,27 @@ func (c Call) Allowed(ctx context.Context, attrs authorizationv1.ResourceAttribu
 
 type callKey struct{}
 
+// kinds is what the add-on's CustomResourceDefinitions define in its group:
+// the kinds its read tools are generated for (readtools).
+func (a Addon) kinds() ([]readtools.Kind, error) {
+	return readtools.KindsFromCRDs(a.CRDs, a.Group, a.Version)
+}
+
+// servesMCP reports whether the add-on has an MCP endpoint: tools of its
+// own, bundled skills, or kinds to generate read tools for, which every add-on
+// with a kind has.
+func (a Addon) servesMCP() (bool, error) {
+	if len(a.Tools) > 0 || a.Skills != nil {
+		return true, nil
+	}
+	kinds, err := a.kinds()
+	return len(kinds) > 0, err
+}
+
 // mcpHandler serves the add-on's MCP endpoint. Every request gets a server of
 // its own, holding no session, whose tools close over the request's Call:
 // the caller, their workspace, and the add-on's client there.
-func (a Addon) mcpHandler() http.Handler {
+func (a Addon) mcpHandler(kinds []readtools.Kind) http.Handler {
 	var cachedSkills []skillResourceEntry
 	if a.Skills != nil {
 		cachedSkills, _ = collectSkillResources(a.Name, a.Skills)
@@ -134,7 +152,7 @@ func (a Addon) mcpHandler() http.Handler {
 		if !ok {
 			return nil
 		}
-		return a.toolServerWithSkills(call, cachedSkills)
+		return a.toolServerWithSkills(call, kinds, cachedSkills)
 	}, &mcp.StreamableHTTPOptions{
 		Stateless: true,
 		// The guard against DNS rebinding is for servers on a developer's
@@ -144,13 +162,20 @@ func (a Addon) mcpHandler() http.Handler {
 	})
 }
 
-func (a Addon) toolServerWithSkills(call Call, cachedSkills []skillResourceEntry) *mcp.Server {
+// toolServerWithSkills is the add-on's MCP server for one call: the read tools
+// of its kinds first, then its own (one of the same name taking the generated
+// one's place), and its bundled skills. The read tools read as the add-on, so
+// each one asks kcp whether the caller may (Call.Allowed) before it does.
+func (a Addon) toolServerWithSkills(call Call, kinds []readtools.Kind, cachedSkills []skillResourceEntry) *mcp.Server {
 	instructions := a.MCPInstructions
 	if instructions == "" {
 		instructions = a.Spec.Description
 	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: a.Name, Version: a.Version}, &mcp.ServerOptions{
 		Instructions: instructions,
+	})
+	readtools.Register(srv, kinds, func(context.Context) (readtools.Reader, error) {
+		return readtools.Reader{Client: call.Workspace, Allowed: call.Allowed}, nil
 	})
 	for _, tool := range a.Tools {
 		schema := tool.InputSchema

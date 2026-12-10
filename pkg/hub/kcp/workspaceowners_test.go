@@ -85,7 +85,7 @@ func TestWorkspaceOwnersFollowTheAdmins(t *testing.T) {
 // may ask for an add-on.
 func TestOnlyTheAdminRoleGrantsAddonRequests(t *testing.T) {
 	for name, rules := range map[string][]rbacv1.PolicyRule{
-		"tenant-admin": tenantAdminRules(), "workspace-tools": workspaceToolsRules(nil), "add-on authors": orgAddonRules(),
+		"tenant-admin": tenantAdminRules(), "workspace-tools": workspaceToolsRules(nil), "workspace-access": workspaceAccessRules(nil), "add-on authors": orgAddonRules(),
 	} {
 		for _, rule := range rules {
 			if slices.Contains(rule.Resources, "addonrequests") || (slices.Contains(rule.APIGroups, "extensions.railgrid.ai") && slices.Contains(rule.Resources, "*")) {

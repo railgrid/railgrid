@@ -90,6 +90,39 @@ type GenerateOptions struct {
 	Claims []Claim
 }
 
+// ReadCRDs reads the CustomResourceDefinitions in fsys, one YAML file each
+// (.yaml or .yml), in file name order. Subdirectories are not read. A file
+// that is not a CustomResourceDefinition is an error.
+func ReadCRDs(fsys fs.FS) ([]*apiextensionsv1.CustomResourceDefinition, error) {
+	entries, err := fs.ReadDir(fsys, ".")
+	if err != nil {
+		return nil, fmt.Errorf("reading the CustomResourceDefinitions: %w", err)
+	}
+	var crds []*apiextensionsv1.CustomResourceDefinition
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || (!strings.HasSuffix(name, ".yaml") && !strings.HasSuffix(name, ".yml")) {
+			continue
+		}
+		raw, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			return nil, err
+		}
+		crd := &apiextensionsv1.CustomResourceDefinition{}
+		if err := yaml.Unmarshal(raw, crd); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		if crd.Kind != "CustomResourceDefinition" || crd.Spec.Names.Plural == "" {
+			return nil, fmt.Errorf("%s is not a CustomResourceDefinition", name)
+		}
+		if crd.Name == "" {
+			crd.Name = name
+		}
+		crds = append(crds, crd)
+	}
+	return crds, nil
+}
+
 // MCPResource is the workspace resource an add-on's MCP endpoint is
 // exported as: POST /clusters/<cluster>/apis/<group>/<version>/mcp. The hub
 // finds an add-on's tools by this name among the resources a binding serves.
@@ -130,26 +163,12 @@ func Generate(opts GenerateOptions) (fs.FS, error) {
 	exported, plurals := map[string]bool{}, map[string]bool{}
 
 	if opts.CRDs != nil {
-		entries, err := fs.ReadDir(opts.CRDs, ".")
+		crds, err := ReadCRDs(opts.CRDs)
 		if err != nil {
-			return nil, fmt.Errorf("generate: reading the CustomResourceDefinitions: %w", err)
+			return nil, fmt.Errorf("generate: %w", err)
 		}
-		for _, entry := range entries {
-			name := entry.Name()
-			if entry.IsDir() || (!strings.HasSuffix(name, ".yaml") && !strings.HasSuffix(name, ".yml")) {
-				continue
-			}
-			raw, err := fs.ReadFile(opts.CRDs, name)
-			if err != nil {
-				return nil, fmt.Errorf("generate: %w", err)
-			}
-			crd := &apiextensionsv1.CustomResourceDefinition{}
-			if err := yaml.Unmarshal(raw, crd); err != nil {
-				return nil, fmt.Errorf("generate: %s: %w", name, err)
-			}
-			if crd.Kind != "CustomResourceDefinition" || crd.Spec.Names.Plural == "" {
-				return nil, fmt.Errorf("generate: %s is not a CustomResourceDefinition", name)
-			}
+		for _, crd := range crds {
+			name := crd.Name
 			if crd.Spec.Names.Kind == EndpointSliceKind {
 				// Where the server is: of the add-on's workspace, not of its API.
 				continue

@@ -29,6 +29,7 @@ import (
 	infravw "github.com/railgrid/railgrid/pkg/addons/infrastructure/virtual-workspaces/infrastructure"
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/virtual-workspaces/mcpserver"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/metrics"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/readtools"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/vwhealth"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/workspaces"
@@ -88,6 +89,10 @@ func runServe(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	kinds, err := readtools.KindsFromExport(assets, "assets/kcp/apiexport.yaml", infrav1alpha1.GroupName, infrav1alpha1.Version)
+	if err != nil {
+		return fmt.Errorf("the add-on's kinds: %w", err)
+	}
 	// A browser sign-in to a private app is the hub's, asked for as the
 	// add-on on kcp's address, where the hub is mounted.
 	handoffs, err := infravw.NewHubHandoffs(config)
@@ -109,7 +114,7 @@ func runServe(ctx context.Context) error {
 				Runtime:    runtime,
 				Executor:   executor,
 				Handoffs:   handoffs,
-				MCP:        mcpserver.NewHandler(mcpserver.Deps{Tenant: callers, Verbs: callers}),
+				MCP:        mcpserver.NewHandler(mcpserver.Deps{Tenant: callers, Verbs: callers, Kinds: kinds}),
 				UI:         portalFiles(),
 				Ready:      ready.Check,
 			}).VirtualWorkspace(),

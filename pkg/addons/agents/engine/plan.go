@@ -180,7 +180,7 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 			t, _, err := tp.Token(ctx)
 			return t, err
 		}
-		for _, src := range a.addons.sources(ctx, scope.Cluster, token) {
+		for _, src := range a.addons.sources(ctx, scope.Cluster, tp.Agent.Spec.WorkspaceAccessEnabled(), token) {
 			add(src)
 		}
 	}

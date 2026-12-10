@@ -18,8 +18,8 @@ import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { toast } from '@portal/portalkit/toast'
 import AIWorkbenchPane from '@portal/agentkit/AIWorkbenchPane.vue'
 import { computed, reactive, ref, watch } from 'vue'
-import { Check, ChevronRight, Circle, ExternalLink, KeyRound, Plus, Send, Star, Trash2, X } from 'lucide-vue-next'
-import { aiPageHref, edgesPageHref, errorMessage, followAddonLink, isForbidden, type AgentAccess, type ApiClient } from '../api'
+import { Check, ChevronRight, Circle, ExternalLink, Plus, Send, Star, Trash2, X } from 'lucide-vue-next'
+import { aiPageHref, edgesPageHref, errorMessage, followAddonLink, type AgentAccess, type ApiClient } from '../api'
 import { serviceAccountSubject, subjectLabel, useGrantName, type Grant, type UseResource } from '../access'
 import ConfigSaveFeedback, { type ConfigSaveStatus } from '../components/ConfigSaveFeedback.vue'
 import SecretHandoff from '../components/SecretHandoff.vue'
@@ -103,7 +103,8 @@ const maxNotes = ref('')
 const channels = ref<ChannelRow[]>([])
 const channelError = ref('')
 const slackRequestURL = ref('')
-const workspaceTools = ref(true)
+// spec.workspaceAccess as the server has it: the toggle writes it at once.
+const workspaceAccess = computed(() => agent.value?.spec.workspaceAccess !== false)
 const formHydrated = ref(false)
 const executionSettingsOpen = ref(false)
 let rowKey = 0
@@ -621,16 +622,15 @@ async function revokeUse(resource: UseResource, name: string, grant: Grant): Pro
   }
 }
 
-async function revokeOwn(kind: 'edge' | 'workspaceTools'): Promise<void> {
+async function revokeOwn(kind: 'edge'): Promise<void> {
   const target = agent.value
   if (!target || revoking.value) return
   const authority = captureAuthority()
   revoking.value = kind
   try {
-    if (kind === 'edge') await authority.api.revokeEdge(target.metadata.name)
-    else await authority.api.revokeWorkspaceTools(target.metadata.name)
+    await authority.api.revokeEdge(target.metadata.name)
     if (!authorityIsCurrent(authority)) return
-    toast('ok', kind === 'edge' ? 'Removed the agent\'s access to its machine.' : 'Removed the workspace-tools role from the agent.')
+    toast('ok', 'Removed the agent\'s access to its machine.')
     await loadAccess()
   } catch (e) {
     if (authorityIsCurrent(authority)) toast('error', `Could not revoke: ${errorMessage(e)}`)
@@ -640,28 +640,12 @@ async function revokeOwn(kind: 'edge' | 'workspaceTools'): Promise<void> {
 }
 
 // The add-on grants the agent's ServiceAccount the use of the Models and
-// ToolConnections it names, and its machine, itself (PermissionsReady says
-// when); the workspace-tools role is the one thing left to a person.
-async function grantAccess(): Promise<void> {
-  const target = agent.value
-  if (!target || !workspaceTools.value || saveState.identity.status === 'pending') return
-  const authority = captureAuthority()
-  saveState.identity.status = 'pending'
-  saveState.identity.error = ''
-  try {
-    const written = await authority.api.grantAccess(target, { models: [], toolConnections: [], workspaceTools: true })
-    if (!authorityIsCurrent(authority)) return
-    saveState.identity.status = 'saved'
-    toast('ok', `Bound ${target.spec.displayName || target.metadata.name} to the workspace tools (${written.join(', ')}).`)
-    void authority.store.refresh('agents')
-    void loadAccess()
-  } catch (e) {
-    if (!authorityIsCurrent(authority)) return
-    saveState.identity.status = 'error'
-    saveState.identity.error = isForbidden(e)
-      ? `You may not bind this. kcp only lets you grant what you hold yourself: you need the railgrid:workspace-tools role and the right to write ClusterRoleBindings. ${errorMessage(e)}`
-      : `Could not bind the workspace tools. ${errorMessage(e)}`
-  }
+// ToolConnections it names, its machine, and the workspace-access role
+// while spec.workspaceAccess is on, itself (PermissionsReady says when). The
+// toggle writes the spec; the binding follows.
+async function setWorkspaceAccess(enabled: boolean): Promise<void> {
+  if (!agent.value || workspaceAccess.value === enabled) return
+  await save('identity', { workspaceAccess: enabled }, 'workspace access', () => { void loadAccess() })
 }
 
 const conditionList = computed(() => orderedConditions(agent.value?.status?.conditions))
@@ -942,20 +926,18 @@ const conditionList = computed(() => orderedConditions(agent.value?.status?.cond
                 <td><button v-if="access.edge" type="button" class="k-btn k-btn--ghost k-btn--sm" :disabled="!!revoking" :aria-busy="revoking === 'edge' || undefined" :aria-label="`Revoke access to ${grantEdge}`" @click="revokeOwn('edge')">{{ revoking === 'edge' ? 'Revoking…' : 'Revoke' }}</button></td>
               </tr>
               <tr>
-                <th scope="row">Other add-ons’ tools <span class="agents-permission-note">railgrid:workspace-tools</span></th>
-                <td><code v-if="access.workspaceTools">bound</code><span v-else class="muted">Not bound</span></td>
-                <td><button v-if="access.workspaceTools" type="button" class="k-btn k-btn--ghost k-btn--sm" :disabled="!!revoking" :aria-busy="revoking === 'workspaceTools' || undefined" aria-label="Revoke the workspace-tools role" @click="revokeOwn('workspaceTools')">{{ revoking === 'workspaceTools' ? 'Revoking…' : 'Revoke' }}</button></td>
+                <th scope="row">Workspace access <span class="agents-permission-note">railgrid:workspace-access</span></th>
+                <td><code v-if="access.workspaceAccess">bound</code><span v-else-if="workspaceAccess" class="agents-permission-note">Binding…</span><span v-else class="muted">Off</span></td>
+                <td></td>
               </tr>
             </tbody>
           </table>
         </div>
         <p class="agents-hint">The agents add-on grants the agent the <code>use</code> of the models and tool connections it names<template v-if="grantEdge">, and its machine {{ grantEdge }}</template>, itself; the chat opens once that is done.
           <template v-if="missingUses.length"> Not granted yet: {{ missingUses.map(use => use.name).join(', ') }}.</template></p>
-        <label class="agents-check k-checkbox-hit"><input v-model="workspaceTools" class="k-checkbox" type="checkbox" /> Also let it find and call the other add-ons’ tools (<code>railgrid:workspace-tools</code>)</label>
-        <div class="agents-form-actions">
-          <button class="k-btn k-btn--primary" type="button" :disabled="saveState.identity.status === 'pending' || !workspaceTools" :aria-busy="saveState.identity.status === 'pending' ? 'true' : undefined" @click="grantAccess"><KeyRound :stroke-width="1.75" aria-hidden="true" /> {{ saveState.identity.status === 'pending' ? 'Binding…' : 'Bind workspace tools' }}</button>
-          <ConfigSaveFeedback :id="domID('agent-identity-save-feedback')" action="access" :status="saveState.identity.status" :error="saveState.identity.error" />
-        </div>
+        <label class="agents-check k-checkbox-hit"><input class="k-checkbox" type="checkbox" :checked="workspaceAccess" :disabled="saveState.identity.status === 'pending'" @change="setWorkspaceAccess(($event.target as HTMLInputElement).checked)" /> Workspace access: let it read everything in this workspace and use the bound add-ons’ tools (<code>railgrid:workspace-access</code>)</label>
+        <p class="agents-hint">On by default. The role reads every kind of the bound add-ons and calls their tools; a tool that writes is still checked by its add-on. Off, the agent reaches only what people grant its ServiceAccount.</p>
+        <ConfigSaveFeedback :id="domID('agent-identity-save-feedback')" action="workspace access" :status="saveState.identity.status" :error="saveState.identity.error" />
       </template>
     </AgentsWorkbenchSection>
 

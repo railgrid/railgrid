@@ -147,23 +147,19 @@ describe('identity', () => {
       if (call.method === 'GET') return json({ metadata: { name: 'x' } })
       return json(call.body)
     })
-    const written = await api.grantAccess(agent, { models: ['gpt'], toolConnections: ['github'], workspaceTools: true })
-    expect(written).toEqual(['ai-use-model-gpt', 'ai-use-toolconnection-github', 'agent-helper-workspace-tools'])
+    const written = await api.grantAccess(agent, { models: ['gpt'], toolConnections: ['github'] })
+    expect(written).toEqual(['ai-use-model-gpt', 'ai-use-toolconnection-github'])
     const writes = calls.filter(c => c.method !== 'GET')
     expect(writes.map(c => [c.method, c.url.split('?')[0]])).toEqual([
       ['POST', '/clusters/c1/apis/rbac.authorization.k8s.io/v1/clusterroles'],
       ['POST', '/clusters/c1/apis/rbac.authorization.k8s.io/v1/clusterrolebindings'],
       ['PUT', '/clusters/c1/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/ai-use-toolconnection-github'],
-      ['PATCH', '/clusters/c1/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/agent-helper-workspace-tools'],
     ])
     const role = writes[0].body as { metadata: { name: string; labels: Record<string, string>; ownerReferences?: unknown }; rules: unknown[] }
     expect(role.metadata).toEqual({ name: 'ai-use-model-gpt', labels: { 'ai.railgrid.ai/use-grant': 'true' } })
     expect(role.rules).toEqual([{ apiGroups: ['ai.railgrid.ai'], resources: ['models'], resourceNames: ['gpt'], verbs: ['use'] }])
     expect((writes[1].body as { subjects: unknown[] }).subjects).toEqual([sa])
     expect((writes[2].body as { subjects: unknown[] }).subjects).toEqual([existing.subjects[0], sa])
-    const tools = writes[3].body as { roleRef: { name: string }; metadata: { ownerReferences: unknown[] } }
-    expect(tools.roleRef.name).toBe('railgrid:workspace-tools')
-    expect(tools.metadata.ownerReferences).toEqual([{ apiVersion: 'agents.ai.railgrid.ai/v1alpha1', kind: 'Agent', name: 'helper', uid: 'u1' }])
   })
 
   it('reads what the agent holds and revokes it from the shared binding', async () => {
@@ -178,7 +174,7 @@ describe('identity', () => {
     })
     const access = await api.agentAccess(agent)
     expect(access.uses.map(use => [use.name, use.grants.map(g => g.binding)])).toEqual([['gpt', ['ai-use-model-gpt']], ['github', []]])
-    expect(access.workspaceTools).toBe(false)
+    expect(access.workspaceAccess).toBe(false)
     await api.revokeUse('models', 'gpt', 'ai-use-model-gpt', sa)
     // The last subject leaves: the shared binding and role go, as the ai page does it.
     expect(calls.filter(c => c.method === 'DELETE').map(c => c.url.split('?')[0])).toEqual([
