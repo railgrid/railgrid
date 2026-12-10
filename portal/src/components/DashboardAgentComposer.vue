@@ -42,8 +42,9 @@ import {
 } from 'lucide-vue-next'
 import AIPrimaryAction from '@/agentkit/AIPrimaryAction.vue'
 import AIConversationComposer from '@/agentkit/AIConversationComposer.vue'
-import AIModelReasoningPicker from '@/agentkit/AIModelReasoningPicker.vue'
+import AIAgentModelMenu, { type AIAgentMenuChoice, type AIModelMenuChoice } from '@/agentkit/AIAgentModelMenu.vue'
 import type { AgentKitComposerPart, AgentKitSkill, AgentKitSlashCommand } from '@/agentkit/composer'
+import { detectAIModelBrand } from '@/agentkit/modelBrand'
 import {
   effectiveEffortForModel,
   isUnsupportedReasoningEffort,
@@ -142,42 +143,63 @@ const agent = computed(() => {
 })
 const activeAgentChoice = computed(() => overlay.agents.find(a => a.name === agent.value))
 const agentLabel = computed(() => activeAgentChoice.value?.displayName || agent.value || 'Railgrid Studio')
-const pickerModels = computed(() => {
+const homeAgentChoices = computed<AIAgentMenuChoice[]>(() =>
+  overlay.agents.map(ag => {
+    const modelCR = ag.defaultModel ? workspaceModels.value.find(m => m.metadata?.name === ag.defaultModel) : undefined
+    const providerName = modelCR?.spec?.providerRef?.name
+    const provider = providerName ? workspaceModelProviders.value.find(p => p.metadata?.name === providerName) : undefined
+    return {
+      name: ag.name,
+      displayName: ag.displayName || ag.name,
+      runtimeType: ag.runtimeType,
+      defaultModelLabel: modelCR?.spec?.displayName?.trim() || ag.defaultModel || '',
+      brand: detectAIModelBrand({
+        providerType: provider?.spec?.type,
+        modelID: modelCR?.spec?.model,
+        modelName: ag.defaultModel,
+      }),
+    }
+  }),
+)
+const homeMenuModels = computed<AIModelMenuChoice[]>(() => {
   if (!activeAgentChoice.value || activeAgentChoice.value.runtimeType === 'Harness') return []
   const allowed = activeAgentChoice.value.models ?? []
   const defaultName = activeAgentChoice.value.defaultModel || allowed[0] || ''
   return allowed.map(id => {
     const modelCR = workspaceModels.value.find(m => m.metadata?.name === id)
+    const providerName = modelCR?.spec?.providerRef?.name
+    const provider = providerName ? workspaceModelProviders.value.find(p => p.metadata?.name === providerName) : undefined
+    const modelID = modelCR?.spec?.model || id
+    const effortOptions = reasoningOptionsForModel({ providerType: provider?.spec?.type, modelID })
+    const effort = effectiveEffortForModel(draftReasoningEffortByModel.value, id)
+    const baseline = modelCR?.spec?.reasoningEffort?.trim()
     return {
       id,
       name: modelCR?.spec?.displayName?.trim() || id,
-      model: modelCR?.spec?.model || id,
+      model: modelID,
+      brand: detectAIModelBrand({ providerType: provider?.spec?.type, modelID, modelName: id }),
       default: id === defaultName,
+      defaultEffortLabel: baseline ? reasoningEffortLabel(baseline) : '',
+      effort,
+      effortOptions,
+      resetRequired: isUnsupportedReasoningEffort(effort, effortOptions),
     }
   })
 })
+const pickerModels = computed(() => homeMenuModels.value)
 const showModelReasoningPicker = computed(() => pickerModels.value.length > 0)
+const showHomeUnifiedMenu = computed(() => showModelReasoningPicker.value || homeAgentChoices.value.length > 0)
 const selectedModelID = computed(() => {
   const chosen = draftModel.value.trim()
   if (chosen && pickerModels.value.some(m => m.id === chosen)) return chosen
   return activeAgentChoice.value?.defaultModel || pickerModels.value[0]?.id || ''
 })
-const selectedModelCR = computed(() => workspaceModels.value.find(m => m.metadata?.name === selectedModelID.value))
-const selectedProviderType = computed(() => {
-  const providerName = selectedModelCR.value?.spec?.providerRef?.name
-  if (!providerName) return ''
-  return workspaceModelProviders.value.find(p => p.metadata?.name === providerName)?.spec?.type ?? ''
-})
-const selectedEffortOptions = computed(() => reasoningOptionsForModel({
-  providerType: selectedProviderType.value,
-  modelID: selectedModelCR.value?.spec?.model || selectedModelID.value,
-}))
-const selectedEffort = computed(() => effectiveEffortForModel(draftReasoningEffortByModel.value, selectedModelID.value))
-const selectedModelDefaultEffortLabel = computed(() => {
-  const baseline = selectedModelCR.value?.spec?.reasoningEffort?.trim()
-  return baseline ? reasoningEffortLabel(baseline) : ''
-})
-const effortResetRequired = computed(() => isUnsupportedReasoningEffort(selectedEffort.value, selectedEffortOptions.value))
+
+function selectHomeAgent(agentName: string): void {
+  const clean = agentName.trim()
+  if (!clean || clean === agent.value) return
+  overlay.select(clean)
+}
 
 function selectHomeModel(id: string): void {
   const clean = id.trim()
@@ -185,14 +207,20 @@ function selectHomeModel(id: string): void {
   draftModel.value = clean === (activeAgentChoice.value?.defaultModel || '') ? '' : clean
 }
 
-function updateHomeEffort(effort: string): void {
-  const modelID = selectedModelID.value
-  if (!modelID) return
+function selectHomeModelAndEffort(detail: { modelID: string; effort: string }): void {
+  const cleanID = detail.modelID.trim()
+  if (!cleanID || !pickerModels.value.some(m => m.id === cleanID)) return
+  draftModel.value = cleanID === (activeAgentChoice.value?.defaultModel || '') ? '' : cleanID
   const next = { ...draftReasoningEffortByModel.value }
-  const clean = effort.trim()
-  if (clean) next[modelID] = clean
-  else delete next[modelID]
+  const cleanEffort = detail.effort.trim()
+  if (cleanEffort) next[cleanID] = cleanEffort
+  else delete next[cleanID]
   draftReasoningEffortByModel.value = normalizeReasoningEffortMap(next)
+}
+
+function openConfigureAgent(): void {
+  if (!agent.value) return
+  void router.push(scopePath(`/addons/agents/agents/${encodeURIComponent(agent.value)}/config`))
 }
 
 watch(agent, (next, prev) => {
@@ -507,19 +535,21 @@ async function send() {
               </span>
             </template>
             <template #actions>
-              <AIModelReasoningPicker
-                v-if="showModelReasoningPicker"
-                compact
-                :models="pickerModels"
-                :selected-i-d="selectedModelID"
-                :effort="selectedEffort"
-                :effort-options="selectedEffortOptions"
-                :default-effort-label="selectedModelDefaultEffortLabel"
-                :model-selection-disabled="pickerModels.length <= 1"
+              <AIAgentModelMenu
+                v-if="showHomeUnifiedMenu"
+                :agents="homeAgentChoices"
+                :selected-agent="agent"
+                :agent-label="agentLabel"
+                :can-switch-agent="homeAgentChoices.length > 1"
+                :models="homeMenuModels"
+                :selected-model-i-d="selectedModelID"
+                :harness-label="activeAgentChoice?.runtimeType === 'Harness' ? 'Harness' : ''"
+                :configure-label="agent ? 'Configure agent' : ''"
                 :disabled="sending"
-                :reset-required="effortResetRequired"
-                @select="selectHomeModel"
-                @update:effort="updateHomeEffort"
+                @select-agent="selectHomeAgent"
+                @select-model="selectHomeModel"
+                @select-model-effort="selectHomeModelAndEffort"
+                @configure="openConfigureAgent"
               />
               <AIPrimaryAction type="submit" :disabled="!canSend" :loading="sending" />
             </template>

@@ -24,11 +24,12 @@ import AIConversationLayout from '@portal/agentkit/AIConversationLayout.vue'
 import AIConversationRail from '@portal/agentkit/AIConversationRail.vue'
 import RenameChatDialog from '@portal/agentkit/AIConversationRenameDialog.vue'
 import AIConversationStatus from '@portal/agentkit/AIConversationStatus.vue'
-import AIModelReasoningPicker from '@portal/agentkit/AIModelReasoningPicker.vue'
+import AIAgentModelMenu, { type AIAgentMenuChoice, type AIModelMenuChoice } from '@portal/agentkit/AIAgentModelMenu.vue'
 import AIPrimaryAction from '@portal/agentkit/AIPrimaryAction.vue'
 import AITranscript from '@portal/agentkit/AITranscript.vue'
 import type { AIConversationGroup, AIConversationItem, AIPrimaryActionState } from '@portal/agentkit/ai'
 import type { AgentKitAttachmentReceipt, AgentKitComposerPart, AgentKitSkill, AgentKitSlashCommand } from '@portal/agentkit/composer'
+import { detectAIModelBrand } from '@portal/agentkit/modelBrand'
 import {
   effectiveEffortForModel,
   isUnsupportedReasoningEffort,
@@ -88,8 +89,8 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // the composer waits for it. not-ready: a turn was refused as not ready.
 // pageContext, in the console's Agents overlay, is what the person is looking
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
-const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; pendingFolder?: string; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': []; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string] }>()
+const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; pendingFolder?: string; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': []; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -876,19 +877,36 @@ const agentModelNames = computed<string[]>(() => {
   }
   return names
 })
-const pickerModels = computed(() =>
+const sessionEffortMap = computed(() =>
+  sessionID.value
+    ? normalizeReasoningEffortMap(effectiveActiveSession.value?.settings?.reasoningEffortByModel)
+    : draftReasoningEffortByModel.value,
+)
+const menuModels = computed<AIModelMenuChoice[]>(() =>
   agentModelNames.value.map(id => {
     const modelCR = modelSlice.value.data.find(m => m.metadata.name === id)
+    const providerName = modelCR?.spec.providerRef?.name
+    const provider = providerName ? modelProviderSlice.value.data.find(p => p.metadata.name === providerName) : undefined
+    const modelID = modelCR?.spec.model || id
+    const effortOptions = reasoningOptionsForModel({ providerType: provider?.spec.type, modelID })
+    const effort = effectiveEffortForModel(sessionEffortMap.value, id)
+    const baseline = modelCR?.spec.reasoningEffort?.trim()
     return {
       id,
       name: modelCR?.spec.displayName?.trim() || id,
-      model: modelCR?.spec.model || id,
+      model: modelID,
+      brand: detectAIModelBrand({ providerType: provider?.spec.type, modelID, modelName: id }),
       default: id === agentDefaultModelName.value,
+      defaultEffortLabel: baseline ? reasoningEffortLabel(baseline) : '',
+      effort,
+      effortOptions,
+      resetRequired: isUnsupportedReasoningEffort(effort, effortOptions),
     }
   }),
 )
-const showModelReasoningPicker = computed(() => !harnessBacked.value && pickerModels.value.length > 0)
-const hasComposerActions = computed(() => Boolean(slots['composer-actions']) || showModelReasoningPicker.value)
+const showModelReasoningPicker = computed(() => !harnessBacked.value && menuModels.value.length > 0)
+const showUnifiedModelMenu = computed(() => showModelReasoningPicker.value || Boolean(props.agentChoices?.length))
+const hasComposerActions = computed(() => Boolean(slots['composer-actions']) || showUnifiedModelMenu.value)
 const selectedModelID = computed(() => {
   const chosen = sessionID.value
     ? (effectiveActiveSession.value?.model ?? '').trim()
@@ -896,27 +914,10 @@ const selectedModelID = computed(() => {
   if (chosen && agentModelNames.value.includes(chosen)) return chosen
   return agentDefaultModelName.value || agentModelNames.value[0] || ''
 })
-const selectedModelCR = computed(() => modelSlice.value.data.find(m => m.metadata.name === selectedModelID.value))
-const selectedProviderType = computed(() => {
-  const providerName = selectedModelCR.value?.spec.providerRef?.name
-  if (!providerName) return ''
-  return modelProviderSlice.value.data.find(p => p.metadata.name === providerName)?.spec.type ?? ''
+const harnessDisplayLabel = computed(() => {
+  if (!harnessBacked.value) return ''
+  return agent.value?.spec.runtime.harness?.modelRef?.name?.trim() || 'Harness'
 })
-const selectedEffortOptions = computed(() => reasoningOptionsForModel({
-  providerType: selectedProviderType.value,
-  modelID: selectedModelCR.value?.spec.model || selectedModelID.value,
-}))
-const selectedModelDefaultEffortLabel = computed(() => {
-  const baseline = selectedModelCR.value?.spec.reasoningEffort?.trim()
-  return baseline ? reasoningEffortLabel(baseline) : ''
-})
-const sessionEffortMap = computed(() =>
-  sessionID.value
-    ? normalizeReasoningEffortMap(effectiveActiveSession.value?.settings?.reasoningEffortByModel)
-    : draftReasoningEffortByModel.value,
-)
-const selectedEffort = computed(() => effectiveEffortForModel(sessionEffortMap.value, selectedModelID.value))
-const effortResetRequired = computed(() => isUnsupportedReasoningEffort(selectedEffort.value, selectedEffortOptions.value))
 
 function applyUpdatedSessionRecord(updated: Session): void {
   const idx = sessions.value.findIndex(item => item.id === updated.id)
@@ -957,16 +958,17 @@ async function selectSessionModel(modelID: string): Promise<void> {
   }
 }
 
-async function updateSessionEffort(effort: string): Promise<void> {
-  const modelID = selectedModelID.value
-  if (!modelID) return
-  const cleanEffort = effort.trim()
+async function selectModelAndEffort(detail: { modelID: string; effort: string }): Promise<void> {
+  const cleanModel = detail.modelID.trim()
+  if (!cleanModel || !agentModelNames.value.includes(cleanModel)) return
+  const cleanEffort = detail.effort.trim()
   modelSaveError.value = ''
   const nextEffortMap = { ...sessionEffortMap.value }
-  if (cleanEffort) nextEffortMap[modelID] = cleanEffort
-  else delete nextEffortMap[modelID]
+  if (cleanEffort) nextEffortMap[cleanModel] = cleanEffort
+  else delete nextEffortMap[cleanModel]
   const normalizedEfforts = normalizeReasoningEffortMap(nextEffortMap)
   if (!sessionID.value) {
+    draftModel.value = cleanModel === agentDefaultModelName.value ? '' : cleanModel
     draftReasoningEffortByModel.value = normalizedEfforts
     lastModelSaveAction.value = null
     return
@@ -977,11 +979,12 @@ async function updateSessionEffort(effort: string): Promise<void> {
   const nextSettings: Record<string, unknown> = { ...(effectiveActiveSession.value?.settings ?? {}) }
   if (Object.keys(normalizedEfforts).length) nextSettings.reasoningEffortByModel = normalizedEfforts
   else delete nextSettings.reasoningEffortByModel
-  lastModelSaveAction.value = () => updateSessionEffort(cleanEffort)
+  lastModelSaveAction.value = () => selectModelAndEffort({ modelID: cleanModel, effort: cleanEffort })
   modelSaving.value = true
   try {
     const updated = await authority.api.editSession(targetAgent, {
       sessionID: targetSessionID,
+      model: cleanModel,
       settings: nextSettings,
     })
     if (!authorityIsCurrent(authority) || props.name !== targetAgent || sessionID.value !== targetSessionID) return
@@ -989,7 +992,7 @@ async function updateSessionEffort(effort: string): Promise<void> {
     lastModelSaveAction.value = null
   } catch (error) {
     if (!authorityIsCurrent(authority) || props.name !== targetAgent || sessionID.value !== targetSessionID) return
-    modelSaveError.value = `Could not save thinking effort: ${(error as Error).message}`
+    modelSaveError.value = `Could not save model preferences: ${(error as Error).message}`
   } finally {
     if (sessionID.value === targetSessionID && props.name === targetAgent) modelSaving.value = false
   }
@@ -2043,21 +2046,23 @@ onBeforeUnmount(() => {
                   >
                     <template v-if="hasComposerActions" #actions>
                       <slot name="composer-actions" />
-                      <AIModelReasoningPicker
-                        v-if="showModelReasoningPicker"
-                        compact
-                        :models="pickerModels"
-                        :selected-i-d="selectedModelID"
-                        :effort="selectedEffort"
-                        :effort-options="selectedEffortOptions"
-                        :default-effort-label="selectedModelDefaultEffortLabel"
-                        :model-selection-disabled="pickerModels.length <= 1"
+                      <AIAgentModelMenu
+                        v-if="showUnifiedModelMenu"
+                        :agents="agentChoices"
+                        :selected-agent="agentChoices?.length ? name : ''"
+                        :agent-label="agentChoices?.length ? (agent?.spec.displayName?.trim() || name) : ''"
+                        :can-switch-agent="Boolean(canSwitchAgent && agentChoices?.length)"
+                        :models="menuModels"
+                        :selected-model-i-d="selectedModelID"
+                        :harness-label="harnessBacked ? harnessDisplayLabel : ''"
+                        :configure-label="!compact ? 'Configure agent' : ''"
                         :disabled="!sessionInputReady || !agentReady || sending || composerHasActiveRun"
                         :saving="modelSaving"
                         :save-error="modelSaveError"
-                        :reset-required="effortResetRequired"
-                        @select="selectSessionModel"
-                        @update:effort="updateSessionEffort"
+                        @select-agent="emit('select-agent', $event)"
+                        @select-model="selectSessionModel"
+                        @select-model-effort="selectModelAndEffort"
+                        @configure="openConfig"
                         @retry="retryModelSave"
                       />
                     </template>

@@ -2,6 +2,8 @@ import ts from 'typescript'
 import { computed, ref } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import chatSource from './AgentChat.vue?raw'
+import threadsSource from './ThreadsWorkspace.vue?raw'
+import { detectAIModelBrand } from '@portal/agentkit/modelBrand'
 import {
   effectiveEffortForModel,
   isUnsupportedReasoningEffort,
@@ -80,18 +82,18 @@ function setupModelPicker(options: {
   const state = new Function(
     'computed', 'ref', 'revision', 'props', 'propsProxy', 'slots', 'agent', 'harnessBacked',
     'sessionID', 'sessions', 'activeSession', 'chat', 'chatVersion',
-    'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel',
+    'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel', 'detectAIModelBrand',
     'captureAuthority', 'authorityIsCurrent',
     `${compiled.replace(/props\./g, 'propsProxy.')}
     return {
-      draftModel, draftReasoningEffortByModel, pickerModels, showModelReasoningPicker, hasComposerActions,
-      selectedModelID, selectedEffortOptions, selectedModelDefaultEffortLabel, selectedEffort,
-      selectSessionModel, updateSessionEffort, modelSaveError, retryModelSave,
+      draftModel, draftReasoningEffortByModel, menuModels, showModelReasoningPicker, showUnifiedModelMenu, harnessDisplayLabel, hasComposerActions,
+      selectedModelID,
+      selectSessionModel, selectModelAndEffort, modelSaveError, retryModelSave,
     }`,
   )(
     computed, ref, revision, props, propsProxy, slots, agent, harnessBacked,
     sessionID, sessions, activeSession, chat, chatVersion,
-    effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel,
+    effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel, detectAIModelBrand,
     () => ({ api: { editSession } }), () => true,
   )
 
@@ -99,49 +101,56 @@ function setupModelPicker(options: {
 }
 
 describe('AgentChat per-thread model and reasoning effort picker', () => {
-  it('wires AIModelReasoningPicker into AgentChat composer #actions and hides for Harness agents', () => {
-    expect(chatSource).toContain('<AIModelReasoningPicker')
-    expect(chatSource).toContain('@select="selectSessionModel"')
-    expect(chatSource).toContain('@update:effort="updateSessionEffort"')
+  it('wires AIAgentModelMenu into AgentChat composer #actions and hides models for Harness agents', () => {
+    expect(chatSource).toContain('<AIAgentModelMenu')
+    expect(chatSource).toContain('@select-model-effort="selectModelAndEffort"')
+    expect(chatSource).toContain('@select-agent="emit(\'select-agent\', $event)"')
+    expect(chatSource).not.toContain('<AIModelReasoningPicker')
+
+    expect(threadsSource).toContain(':agent-choices="composerAgentChoices"')
+    expect(threadsSource).toContain(':can-switch-agent="!activeSessionID"')
+    expect(threadsSource).toContain('@select-agent="selectComposeAgent"')
+    expect(threadsSource).not.toContain('agents-composer-agent-picker')
 
     const harness = setupModelPicker({ runtimeType: 'Harness' })
     expect(harness.showModelReasoningPicker.value).toBe(false)
-    expect(harness.pickerModels.value).toEqual([])
+    expect(harness.menuModels.value).toEqual([])
+    expect(harness.harnessDisplayLabel.value).toBe('Harness')
   })
 
-  it('scopes pickerModels to Agent CR models and selects provider/model-aware effort stops', () => {
+  it('scopes menuModels with brand metadata to Agent CR models and selects provider/model-aware effort stops', () => {
     const s = setupModelPicker()
-    expect(s.showModelReasoningPicker.value).toBe(true)
-    expect(s.pickerModels.value.map((m: { id: string }) => m.id)).toEqual(['gpt-primary', 'claude-sonnet'])
+    expect(s.showUnifiedModelMenu.value).toBe(true)
+    expect(s.menuModels.value.map((m: { id: string; brand: string | null }) => ({ id: m.id, brand: m.brand }))).toEqual([
+      { id: 'gpt-primary', brand: 'openai' },
+      { id: 'claude-sonnet', brand: 'anthropic' },
+    ])
     expect(s.selectedModelID.value).toBe('gpt-primary')
-    expect(s.selectedModelDefaultEffortLabel.value).toBe('Medium')
-    expect(s.selectedEffortOptions.value.map((o: { value: string }) => o.value)).toEqual(['minimal', 'low', 'medium', 'high', 'xhigh'])
+    const gptChoice = s.menuModels.value.find((m: { id: string }) => m.id === 'gpt-primary')
+    expect(gptChoice?.defaultEffortLabel).toBe('Medium')
+    expect(gptChoice?.effortOptions.map((o: { value: string }) => o.value)).toEqual(['minimal', 'low', 'medium', 'high', 'xhigh'])
   })
 
-  it('preserves existing session settings (project/folder) when saving per-thread effort and model', async () => {
+  it('preserves existing session settings (project/folder) when atomically saving model and effort', async () => {
     const s = setupModelPicker({
       sessionID: 'sess-1',
       sessionModel: 'gpt-primary',
       sessionSettings: { project: 'my-app', folder: 'work' },
     })
 
-    await s.selectSessionModel('claude-sonnet')
+    await s.selectModelAndEffort({ modelID: 'claude-sonnet', effort: 'max' })
+    expect(s.editSession).toHaveBeenCalledTimes(1)
     expect(s.editSession).toHaveBeenLastCalledWith('helper', {
       sessionID: 'sess-1',
       model: 'claude-sonnet',
-    })
-    expect(s.selectedModelID.value).toBe('claude-sonnet')
-    expect(s.selectedEffortOptions.value.map((o: { value: string }) => o.value)).toEqual(['low', 'medium', 'high', 'max'])
-
-    await s.updateSessionEffort('max')
-    expect(s.editSession).toHaveBeenLastCalledWith('helper', {
-      sessionID: 'sess-1',
       settings: {
         project: 'my-app',
         folder: 'work',
         reasoningEffortByModel: { 'claude-sonnet': 'max' },
       },
     })
-    expect(s.selectedEffort.value).toBe('max')
+    expect(s.selectedModelID.value).toBe('claude-sonnet')
+    const claudeChoice = s.menuModels.value.find((m: { id: string }) => m.id === 'claude-sonnet')
+    expect(claudeChoice?.effort).toBe('max')
   })
 })

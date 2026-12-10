@@ -17,8 +17,10 @@ import {
   SquarePen,
   X,
 } from 'lucide-vue-next'
+import { type AIAgentMenuChoice } from '@portal/agentkit/AIAgentModelMenu.vue'
 import AIConversationIdentity from '@portal/agentkit/AIConversationIdentity.vue'
 import AIWorkspace from '@portal/agentkit/AIWorkspace.vue'
+import { detectAIModelBrand } from '@portal/agentkit/modelBrand'
 import { ensureAgentUIStyles } from '@portal/agentkit/styles'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
@@ -516,8 +518,7 @@ function startNewProjectThread(projectName: string): void {
   }
 }
 
-function chooseComposeAgent(event: Event): void {
-  const next = (event.target as HTMLSelectElement).value
+function selectComposeAgent(next: string): void {
   if (!next) return
   const prev = activeAgent.value
   if (!activeSessionID.value && prev && prev !== next) {
@@ -838,6 +839,34 @@ const providerByEntryKey = computed(() => {
   return map
 })
 
+const composerAgentChoices = computed<AIAgentMenuChoice[]>(() => {
+  revision.value
+  const models = props.store.models.data ?? []
+  const providers = props.store.modelProviders.data ?? []
+  return agentsList.value.map(ag => {
+    const isHarness = ag.spec.runtime.type === 'Harness'
+    const defaultModelName = isHarness
+      ? (ag.spec.runtime.harness?.modelRef?.name?.trim() ?? '')
+      : (ag.spec.runtime.model?.modelRef?.name?.trim() ?? '')
+    const modelCR = defaultModelName ? models.find(m => m.metadata.name === defaultModelName) : undefined
+    const provider = modelCR?.spec.providerRef?.name
+      ? providers.find(p => p.metadata.name === modelCR.spec.providerRef.name)
+      : undefined
+    return {
+      name: ag.metadata.name,
+      displayName: ag.spec.displayName || ag.metadata.name,
+      runtimeType: isHarness ? 'Harness' : 'Model',
+      defaultModelLabel: modelCR?.spec.displayName?.trim() || defaultModelName,
+      brand: detectAIModelBrand({
+        providerType: provider?.spec.type,
+        modelID: modelCR?.spec.model,
+        modelName: defaultModelName,
+        baseURL: provider?.spec.baseURL,
+      }),
+    }
+  })
+})
+
 function entryTooltip(entry: AggregateThread): string {
   const brand = providerByEntryKey.value.get(`${entry.agentName}:${entry.session.id}`)
   const parts = [sessionLabel(entry.session), entry.agentDisplayName]
@@ -883,8 +912,11 @@ function isGroupExpanded(key: string): boolean {
           :pending-folder="pendingFolder || undefined"
           :projects="projectsList"
           :readiness="readiness"
+          :agent-choices="composerAgentChoices"
+          :can-switch-agent="!activeSessionID"
           hide-rail
           @not-ready="rearmReadiness"
+          @select-agent="selectComposeAgent"
           @session-change="onSessionChange"
           @session-created="onSessionCreated"
           @session-project="onSessionProject"
@@ -1247,30 +1279,6 @@ function isGroupExpanded(key: string): boolean {
             >
               <PanelRight :stroke-width="1.75" aria-hidden="true" />
             </button>
-          </template>
-          <template #composer-actions>
-            <div v-if="!activeSessionID" class="agents-composer-agent-picker" title="Choose agent for this thread">
-              <Bot :size="14" :stroke-width="1.75" class="agents-composer-agent-picker__icon" aria-hidden="true" />
-              <select
-                class="agents-composer-agent-picker__select"
-                :value="activeAgent"
-                aria-label="Choose agent for new thread"
-                @change="chooseComposeAgent"
-              >
-                <option v-for="ag in agentsList" :key="ag.metadata.name" :value="ag.metadata.name">
-                  {{ ag.spec.displayName || ag.metadata.name }}
-                </option>
-              </select>
-              <ChevronDown :size="12" :stroke-width="1.75" class="agents-composer-agent-picker__chev" aria-hidden="true" />
-            </div>
-            <span
-              v-else
-              class="agents-composer-agent-badge"
-              :title="`Thread belongs to ${activeAgentDisplayName}. Start a new thread to switch agents.`"
-            >
-              <Bot :size="14" :stroke-width="1.75" class="agents-composer-agent-picker__icon" aria-hidden="true" />
-              <span class="agents-composer-agent-badge__label">{{ activeAgentDisplayName }}</span>
-            </span>
           </template>
         </AgentChat>
         <div v-else-if="agentsLoadError" class="agents-threads-empty-workspace" role="status">

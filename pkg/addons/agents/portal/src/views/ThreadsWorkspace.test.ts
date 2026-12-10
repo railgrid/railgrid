@@ -12,10 +12,10 @@ const activeAgentSlice = workspaceSource.match(
   /const activeAgent = computed[\s\S]*?(?=\nasync function assignSessionFolder)/,
 )?.[0] ?? ''
 const navSlice = workspaceSource.match(
-  /const chatRef =[\s\S]*?(?=\nfunction chooseComposeAgent)/,
+  /const chatRef =[\s\S]*?(?=\nfunction selectComposeAgent)/,
 )?.[0] ?? ''
 const chooseSlice = workspaceSource.match(
-  /function chooseComposeAgent[\s\S]*?(?=\n\/\/ ---- responsive)/,
+  /function selectComposeAgent[\s\S]*?(?=\n\/\/ ---- responsive)/,
 )?.[0] ?? ''
 const workbenchSlice = workspaceSource.match(
   /function handleChatNavigate[\s\S]*?(?=\nwatch\(\(\) => props\.threadId)/,
@@ -68,7 +68,7 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
     return {
       agentFilter, filterMenuOpen, filterBtnRef, chooseAgentFilter,
       activeAgent, activeProjectName, pendingFolder, pendingProject, sessionProjectName,
-      startNewThread, startNewProjectThread, chooseComposeAgent, chatRef,
+      startNewThread, startNewProjectThread, selectComposeAgent, chatRef,
     }`,
   )(
     computed, ref, watch,
@@ -89,8 +89,8 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(s.composeAgent.value).toBe('another-bot')
     expect(s.activeAgent.value).toBe('another-bot')
 
-    // Switching composer dropdown when no thread is open must switch activeAgent.
-    s.chooseComposeAgent({ target: { value: 'general-assistant' } } as unknown as Event)
+    // Switching agent via unified composer menu when no thread is open must switch activeAgent.
+    s.selectComposeAgent('general-assistant')
     expect(s.composeAgent.value).toBe('general-assistant')
     expect(s.activeAgent.value).toBe('general-assistant')
 
@@ -331,7 +331,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       ],
     }, memStorage)
 
-    s.chooseComposeAgent({ target: { value: 'another-bot' } } as unknown as Event)
+    s.selectComposeAgent('another-bot')
     expect(s.composeAgent.value).toBe('another-bot')
     expect(readChatDraft(targetKey, memStorage)).toEqual({
       content: 'deploy the app',
@@ -342,7 +342,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     })
     // Existing draft on destination must not be overwritten.
     writeChatDraft(sourceKey, { content: 'override attempt', contentParts: [{ type: 'skill', skillID: 'system:build-app' }] }, memStorage)
-    s.chooseComposeAgent({ target: { value: 'general-assistant' } } as unknown as Event)
+    s.selectComposeAgent('general-assistant')
     expect(readChatDraft(sourceKey, memStorage).content).toBe('override attempt')
   })
 })

@@ -31,6 +31,12 @@ const {
   reasoningEffortLabel,
   reasoningOptionsForModel,
 } = modelReasoningMod.exports
+const modelBrandSource = readFileSync(new URL('../agentkit/modelBrand.ts', import.meta.url), 'utf8')
+const modelBrandMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(modelBrandSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(modelBrandMod, modelBrandMod.exports)
+const { detectAIModelBrand } = modelBrandMod.exports
 
 function mountComposer({
   displayName = '',
@@ -112,16 +118,18 @@ function mountComposer({
   const res = new Function(
     'computed', 'nextTick', 'ref', 'useId', 'watch', 'useRouter',
     'ArrowUpRight', 'Bot', 'Boxes', 'FileText', 'GitBranch', 'Hexagon', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal',
-    'AIPrimaryAction', 'AIConversationComposer', 'AIModelReasoningPicker',
+    'AIPrimaryAction', 'AIConversationComposer', 'AIAgentModelMenu',
+    'detectAIModelBrand',
     'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel',
     'authFetch', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
     'useScopedNavigation', 'useAddonsStore', 'useAgentsOverlayStore', 'useAuthStore',
     `${composerSFC.compiled}
-    return { greeting, userName, actions, collapsed, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, pickerModels, showModelReasoningPicker, selectedModelID, selectedEffortOptions, selectedEffort, selectedModelDefaultEffortLabel, selectHomeModel, updateHomeEffort, input, canSend, send, openManageSkills, onActionClick, closeOverlay }`,
+    return { greeting, userName, actions, collapsed, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, input, canSend, send, openManageSkills, onActionClick, closeOverlay }`,
   )(
     computed, nextTick, ref, () => 'test-id', watch, () => ({ push: async to => { pushed.push(to) } }),
     {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
     {}, {}, {},
+    detectAIModelBrand,
     effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel,
     authFetchMock, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills, contentParts, modelPrefs) => {
       handoffs.push({
@@ -264,17 +272,26 @@ test('Home DashboardAgentComposer scopes model+effort picker to Agent models, ad
   const mounted = mountComposer({ email: 'craig@railgrid.ai' })
   await new Promise(resolve => setTimeout(resolve, 10))
 
+  assert.match(composerSFC.template, /<AIAgentModelMenu/)
+  assert.doesNotMatch(composerSFC.template, /<AIModelReasoningPicker/)
+  assert.equal(mounted.showHomeUnifiedMenu.value, true)
   assert.equal(mounted.showModelReasoningPicker.value, true)
+  assert.deepEqual(mounted.homeMenuModels.value.map(m => ({ id: m.id, brand: m.brand })), [
+    { id: 'gpt-primary', brand: 'openai' },
+    { id: 'claude-sonnet', brand: 'anthropic' },
+  ])
   assert.deepEqual(mounted.pickerModels.value.map(m => m.id), ['gpt-primary', 'claude-sonnet'])
   assert.equal(mounted.selectedModelID.value, 'gpt-primary')
-  assert.equal(mounted.selectedModelDefaultEffortLabel.value, 'Medium')
-  assert.deepEqual(mounted.selectedEffortOptions.value.map(o => o.value), ['minimal', 'low', 'medium', 'high', 'xhigh'])
+  const gptChoice = mounted.homeMenuModels.value.find(m => m.id === 'gpt-primary')
+  assert.equal(gptChoice?.defaultEffortLabel, 'Medium')
+  assert.deepEqual(gptChoice?.effortOptions.map(o => o.value), ['minimal', 'low', 'medium', 'high', 'xhigh'])
 
-  mounted.selectHomeModel('claude-sonnet')
+  mounted.selectHomeModelAndEffort({ modelID: 'claude-sonnet', effort: 'max' })
   assert.equal(mounted.selectedModelID.value, 'claude-sonnet')
-  assert.deepEqual(mounted.selectedEffortOptions.value.map(o => o.value), ['low', 'medium', 'high', 'max'])
+  const claudeChoice = mounted.homeMenuModels.value.find(m => m.id === 'claude-sonnet')
+  assert.deepEqual(claudeChoice?.effortOptions.map(o => o.value), ['low', 'medium', 'high', 'max'])
+  assert.equal(claudeChoice?.effort, 'max')
 
-  mounted.updateHomeEffort('max')
   mounted.draft.value = 'Plan our release'
   await mounted.send()
 
@@ -284,4 +301,35 @@ test('Home DashboardAgentComposer scopes model+effort picker to Agent models, ad
     model: 'claude-sonnet',
     reasoningEffortByModel: { 'claude-sonnet': 'max' },
   })
+})
+
+test('Home DashboardAgentComposer supports agent switching and Configure agent navigation in unified menu', () => {
+  const mounted = mountComposer({
+    email: 'craig@railgrid.ai',
+    initialAgents: [
+      {
+        name: 'general-assistant',
+        displayName: 'General Assistant',
+        runtimeType: 'Model',
+        defaultModel: 'gpt-primary',
+        models: ['gpt-primary'],
+      },
+      {
+        name: 'codex-bot',
+        displayName: 'Codex Bot',
+        runtimeType: 'Harness',
+        defaultModel: 'claude-sonnet',
+      },
+    ],
+  })
+
+  assert.deepEqual(mounted.homeAgentChoices.value.map(a => ({ name: a.name, brand: a.brand, runtimeType: a.runtimeType })), [
+    { name: 'general-assistant', brand: 'openai', runtimeType: 'Model' },
+    { name: 'codex-bot', brand: 'anthropic', runtimeType: 'Harness' },
+  ])
+  mounted.selectHomeAgent('codex-bot')
+  assert.deepEqual(mounted.selectedAgents, ['codex-bot'])
+
+  mounted.openConfigureAgent()
+  assert.equal(mounted.pushed.at(-1), '/org-1/ws-1/addons/agents/agents/general-assistant/config')
 })
