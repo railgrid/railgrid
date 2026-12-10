@@ -341,10 +341,29 @@ export function attachmentsOf(item: Item): string[] | undefined {
   return ids.length ? ids : undefined
 }
 
+// skillsOf extracts the skill ids a person's message carried in data.skills.
+export function skillsOf(item: Item): string[] | undefined {
+  const list = record(item.data).skills
+  if (!Array.isArray(list)) return undefined
+  const seen = new Set<string>()
+  const ids: string[] = []
+  for (const entry of list) {
+    if (typeof entry !== 'string') continue
+    const trimmed = entry.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    ids.push(trimmed)
+    if (ids.length >= 8) break
+  }
+  return ids.length ? ids : undefined
+}
+
 function userMessage(item: Item, fields: Omit<ChatMessage, 'id' | 'role' | 'content' | 'createdAt' | 'tools'>): ChatMessage {
   const message: ChatMessage = { id: item.id, role: 'user', content: item.content ?? '', createdAt: item.createdAt, tools: [], ...fields }
   const attachments = attachmentsOf(item)
   if (attachments) message.attachments = attachments
+  const skills = skillsOf(item)
+  if (skills) message.skills = skills
   return message
 }
 
@@ -399,7 +418,7 @@ export function project(state: ChatState, opts: ProjectOptions = {}): ChatMessag
 
   const out: ChatMessage[] = []
   for (const item of loose) {
-    if (item.type === 'user_message' && (item.content || attachmentsOf(item))) out.push(userMessage(item, {}))
+    if (item.type === 'user_message' && (item.content || attachmentsOf(item) || skillsOf(item))) out.push(userMessage(item, {}))
   }
   for (const { key: turnID } of order) {
     out.push(...projectTurn(state, turnID, byTurn.get(turnID) ?? [], opts))
@@ -422,7 +441,7 @@ function projectTurn(state: ChatState, turnID: string, items: Item[], opts: Proj
           steers.push({ id: item.id, role: 'user', content: item.content ?? '', createdAt: item.createdAt, turnID, steer: true, tools: [], actorID: turn?.actor })
         } else if (!sawInput) {
           sawInput = true
-          if (item.content || attachmentsOf(item)) out.push(userMessage(item, { turnID, runID, actorID: turn?.actor }))
+          if (item.content || attachmentsOf(item) || skillsOf(item)) out.push(userMessage(item, { turnID, runID, actorID: turn?.actor }))
         }
         break
       case 'agent_message':

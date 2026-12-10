@@ -1,6 +1,7 @@
 import ts from 'typescript'
 import { computed, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
+import { draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import workspaceSource from './ThreadsWorkspace.vue?raw'
 import chatSource from './AgentChat.vue?raw'
 
@@ -27,11 +28,11 @@ const compiled = ts.transpileModule(
 
 function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) {
   const props = reactive<{
-    api: { cluster: string }
+    api: { cluster: string; ctx: { user: { id: string } } }
     agent?: string
     threadId?: string
   }>({
-    api: { cluster: 'c-1' },
+    api: { cluster: 'c-1', ctx: { user: { id: 'u-1' } } },
     ...initial,
   })
   const agentsList = ref([
@@ -62,6 +63,7 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
     'props', 'agentsList', 'projectsList', 'activeEntries', 'settledEntries', 'selectedEntry',
     'defaultAgentName', 'composeAgent', 'userPickedComposeAgent', 'lastUsedAgentKey', 'railOpen', 'narrowViewport',
     'emit', 'resolveSessionProject', 'takePendingProjectHandoff', 'takeNewProjectDraftHandoff', 'agentReadyToMount',
+    'draftKey', 'readChatDraft', 'writeChatDraft',
     `${compiled}
     return {
       agentFilter, filterMenuOpen, filterBtnRef, chooseAgentFilter,
@@ -73,6 +75,7 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
     props, agentsList, projectsList, activeEntries, settledEntries, selectedEntry,
     defaultAgentName, composeAgent, userPickedComposeAgent, lastUsedAgentKey, railOpen, narrowViewport,
     emit, () => '', takePendingProjectHandoff, takeNewProjectDraftHandoff, agentReadyToMount,
+    draftKey, readChatDraft, writeChatDraft,
   )
   state.chatRef.value = chatRefValue
 
@@ -302,5 +305,44 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     s.startNewThread()
     expect(s.pendingProject.value).toBe('')
     expect(s.activeProjectName.value).toBe('')
+  })
+
+  it('transfers unsent text and skills across agents while dropping attachments and respecting existing drafts', () => {
+    const storeMap = new Map<string, string>()
+    const memStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    Object.defineProperty(globalThis, 'localStorage', { value: memStorage, configurable: true })
+
+    const s = setupThreadsState({ agent: 'general-assistant' })
+    const sourceKey = draftKey('c-1', 'u-1', 'general-assistant', '')
+    const targetKey = draftKey('c-1', 'u-1', 'another-bot', '')
+    writeChatDraft(sourceKey, {
+      content: 'deploy the app',
+      contentParts: [
+        { type: 'skill', skillID: 'workspace:deploy' },
+        { type: 'text', text: 'deploy the app' },
+        {
+          type: 'attachment',
+          attachment: { id: 'att-1', filename: 'a.txt', contentType: 'text/plain', sizeBytes: 4, sha256: 'abc', createdAt: '2026-12-10T00:00:00Z' },
+        },
+      ],
+    }, memStorage)
+
+    s.chooseComposeAgent({ target: { value: 'another-bot' } } as unknown as Event)
+    expect(s.composeAgent.value).toBe('another-bot')
+    expect(readChatDraft(targetKey, memStorage)).toEqual({
+      content: 'deploy the app',
+      contentParts: [
+        { type: 'skill', skillID: 'workspace:deploy' },
+        { type: 'text', text: 'deploy the app' },
+      ],
+    })
+    // Existing draft on destination must not be overwritten.
+    writeChatDraft(sourceKey, { content: 'override attempt', contentParts: [{ type: 'skill', skillID: 'system:build-app' }] }, memStorage)
+    s.chooseComposeAgent({ target: { value: 'general-assistant' } } as unknown as Event)
+    expect(readChatDraft(sourceKey, memStorage).content).toBe('override attempt')
   })
 })

@@ -64,6 +64,7 @@ import {
   type AggregateThread,
 } from '../threadFolders'
 import { sessionLabel, type Session } from '../types'
+import { draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import { useAgentReadiness } from '../vue/agentReadiness'
 import { useAgentDOMID, useStoreRevision } from '../vue/runtime'
 import Activity from './Activity.vue'
@@ -518,6 +519,27 @@ function startNewProjectThread(projectName: string): void {
 function chooseComposeAgent(event: Event): void {
   const next = (event.target as HTMLSelectElement).value
   if (!next) return
+  const prev = activeAgent.value
+  if (!activeSessionID.value && prev && prev !== next) {
+    const userID = props.api.ctx.user?.id || props.api.ctx.user?.email || ''
+    const sourceKey = draftKey(props.api.cluster, userID, prev, '')
+    const targetKey = draftKey(props.api.cluster, userID, next, '')
+    if (sourceKey && targetKey) {
+      const sourceDraft = readChatDraft(sourceKey)
+      const targetDraft = readChatDraft(targetKey)
+      const sourceHasTransferable = Boolean(sourceDraft.content.trim()) || sourceDraft.contentParts.some(part => part.type === 'skill')
+      const targetHasDraft = Boolean(targetDraft.content.trim()) || targetDraft.contentParts.some(part => part.type === 'attachment' || part.type === 'skill')
+      if (sourceHasTransferable && !targetHasDraft) {
+        writeChatDraft(targetKey, {
+          content: sourceDraft.content,
+          contentParts: sourceDraft.contentParts.filter(part => part.type === 'text' || part.type === 'skill'),
+        })
+        if (!sourceDraft.contentParts.some(part => part.type === 'attachment')) {
+          writeChatDraft(sourceKey, { content: '', contentParts: [] })
+        }
+      }
+    }
+  }
   userPickedComposeAgent.value = true
   composeAgent.value = next
   try { localStorage.setItem(lastUsedAgentKey.value, next) } catch { /* ignore */ }

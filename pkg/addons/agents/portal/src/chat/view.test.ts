@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatMessage, Turn } from '../types'
 import { emptyChatState } from './reducer'
-import { authorLabel, canContinue, draftKey, draftReceipts, mergeOptimistic, readChatDraft, replyText, sendableContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft } from './view'
+import { authorLabel, canContinue, draftKey, draftReceipts, draftSkillIDs, mergeOptimistic, readChatDraft, replyText, sendableContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft } from './view'
 
 const user = (id: string, turnID?: string, steer = false): ChatMessage => ({ id, role: 'user', content: id, turnID, steer, tools: [] })
 const turn = (status: Turn['status'], extra: Partial<Turn> = {}): Turn => ({ id: 't', sessionID: 's', actor: 'a', status, createdAt: 'x', ...extra })
@@ -80,14 +80,26 @@ describe('drafts', () => {
     expect(map.size).toBe(0)
   })
 
-  it('keeps attachment receipts and drops what a v2 message cannot carry', () => {
+  it('keeps attachment receipts and skill parts while dropping unsupported parts', () => {
     const map = new Map<string, string>()
     const storage = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => { map.set(k, v) }, removeItem: (k: string) => { map.delete(k) } }
     const key = draftKey('c', 'u', 'helper', 's1')
-    writeChatDraft(key, { content: '', contentParts: [{ type: 'skill', skillID: 'x' }, { type: 'attachment', attachment: receipt }] }, storage)
+    writeChatDraft(key, {
+      content: '',
+      contentParts: [
+        { type: 'skill', skillID: ' workspace:deploy ' },
+        { type: 'skill', skillID: 'workspace:deploy' },
+        { type: 'resource', resourceIndex: 0 },
+        { type: 'attachment', attachment: receipt },
+      ],
+    }, storage)
     const draft = readChatDraft(key, storage)
-    expect(draft.contentParts).toEqual([{ type: 'attachment', attachment: receipt }])
+    expect(draft.contentParts).toEqual([
+      { type: 'skill', skillID: 'workspace:deploy' },
+      { type: 'attachment', attachment: receipt },
+    ])
     expect(draftReceipts(draft.contentParts)).toEqual([receipt])
+    expect(draftSkillIDs(draft.contentParts)).toEqual(['workspace:deploy'])
     map.set(key, '{"content":1,"contentParts":[{"type":"attachment","attachment":{"id":"x"}}]}')
     expect(readChatDraft(key, storage)).toEqual({ content: '', contentParts: [] })
     map.set(key, 'not json')
@@ -96,16 +108,18 @@ describe('drafts', () => {
 })
 
 describe('sendableContent', () => {
-  it('sends the text, or names the files of a message without any', () => {
+  it('sends the text, or names the files or skills of a message without any', () => {
     expect(sendableContent('  hi  ', [receipt])).toBe('hi')
     expect(sendableContent('', [receipt, { ...receipt, id: 'b', filename: 'b.png' }])).toBe('Attached: notes.md, b.png')
+    expect(sendableContent('', [], ['deploy', 'build-app'])).toBe('Use skill: deploy, build-app')
     expect(sendableContent(' ', [])).toBe('')
   })
 })
 
 describe('optimistic messages', () => {
-  it('show the files they carry until the journal has them', () => {
-    const merged = mergeOptimistic([], [{ id: 'u-1', content: 'see', createdAt: '', attachments: ['att-1'] }])
+  it('show the files and skills they carry until the journal has them', () => {
+    const merged = mergeOptimistic([], [{ id: 'u-1', content: 'see', createdAt: '', attachments: ['att-1'], skills: ['workspace:deploy'] }])
     expect(merged[0].attachments).toEqual(['att-1'])
+    expect(merged[0].skills).toEqual(['workspace:deploy'])
   })
 })

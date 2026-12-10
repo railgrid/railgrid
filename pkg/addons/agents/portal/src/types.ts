@@ -702,6 +702,9 @@ export interface ChatMessage {
   // attachments are the ids of the files a person's message carried (the
   // user message item's data.attachments).
   attachments?: string[]
+  // skills are the ids/names of the skills pinned to a user turn
+  // (the user message item's data.skills).
+  skills?: string[]
   createdAt?: string
   error?: string
   turnID?: string

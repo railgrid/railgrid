@@ -30,7 +30,7 @@ import AIConversationStatus from '@portal/agentkit/AIConversationStatus.vue'
 import AIPrimaryAction from '@portal/agentkit/AIPrimaryAction.vue'
 import AITranscript from '@portal/agentkit/AITranscript.vue'
 import type { AIConversationGroup, AIConversationItem, AIPrimaryActionState } from '@portal/agentkit/ai'
-import type { AgentKitAttachmentReceipt, AgentKitComposerPart } from '@portal/agentkit/composer'
+import type { AgentKitAttachmentReceipt, AgentKitComposerPart, AgentKitSkill, AgentKitSlashCommand } from '@portal/agentkit/composer'
 import { pageContextEnvelope } from '@portal/addons/pageContext'
 import { projectStatusTag, type ProjectSummary } from '../projectsApi'
 import {
@@ -60,7 +60,7 @@ import {
   project, type ChatState,
 } from '../chat/reducer'
 import {
-  authorLabel, canContinue, draftKey, draftReceipts, mergeOptimistic, newRequestID, newSessionID, readChatDraft, replyText,
+  authorLabel, canContinue, draftKey, draftReceipts, draftSkillIDs, mergeOptimistic, newRequestID, newSessionID, readChatDraft, replyText,
   sendableContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft, type OptimisticMessage,
 } from '../chat/view'
 import AgentRichComposer from '../components/AgentRichComposer.vue'
@@ -70,7 +70,7 @@ import ChatTitleControl from '../components/ChatTitleControl.vue'
 import { inboxResolutionFailureMessage, type FailureRecoveryTarget } from '../failure-presentation'
 import type { Route } from '../routes'
 import type { AppStore } from '../store'
-import { pendingIsQuestion, sessionLabel, type ChatMessage, type InputCapabilities, type QuestionReply, type Session, type TurnStatus } from '../types'
+import { pendingIsQuestion, sessionLabel, type AgentSkillCatalog, type ChatMessage, type InputCapabilities, type QuestionReply, type Session, type TurnStatus } from '../types'
 import { useAgentDOMID, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 import ChatMessageView from './ChatMessage.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
@@ -967,9 +967,104 @@ function foreignAttachments(message: ChatMessage): number {
   return (message.attachments ?? []).filter(id => !receipts.value.has(id)).length
 }
 
-// ---- skills (read-only: the agent's configuration) --------------------------
+// ---- skills (enabled catalog + per-turn /skill selection) -------------------
 
 const agentSkills = computed(() => (agent.value?.spec.skills ?? []).map(skill => skill.name))
+const agentSkillsKey = computed(() => agentSkills.value.join(','))
+const harnessBacked = computed(() => agent.value?.spec?.runtime?.type === 'Harness')
+
+const skillCatalog = ref<AgentSkillCatalog | null>(null)
+const skillCatalogAgent = ref('')
+let skillCatalogSerial = 0
+
+async function loadSkillCatalog(): Promise<void> {
+  const serial = ++skillCatalogSerial
+  const authority = captureAuthority()
+  const name = props.name
+  if (!name) return
+  try {
+    const catalog = await authority.api.skillCatalog(name)
+    if (serial !== skillCatalogSerial || !authorityIsCurrent(authority, { ignoreRoute: true }) || props.name !== name) return
+    skillCatalog.value = catalog
+    skillCatalogAgent.value = name
+  } catch {
+    if (serial !== skillCatalogSerial || props.name !== name) return
+    skillCatalog.value = null
+    skillCatalogAgent.value = ''
+  }
+}
+
+watch([() => props.api, () => props.name], () => {
+  skillCatalog.value = null
+  skillCatalogAgent.value = ''
+})
+watch([() => props.api, () => props.name, agentSkillsKey], () => {
+  void loadSkillCatalog()
+}, { immediate: true })
+
+const skillInputCapabilities = computed(() =>
+  skillCatalogAgent.value === props.name ? skillCatalog.value?.inputCapabilities : undefined,
+)
+const skillsAvailable = computed(() =>
+  !harnessBacked.value && skillInputCapabilities.value?.skills !== false,
+)
+const skillsUnavailableReason = computed(() =>
+  (!skillsAvailable.value ? skillInputCapabilities.value?.reason : '') || '',
+)
+const enabledComposerSkills = computed<AgentKitSkill[]>(() => {
+  if (!skillsAvailable.value || skillCatalogAgent.value !== props.name) return []
+  return (skillCatalog.value?.skills ?? [])
+    .filter(skill => skill.enabled)
+    .map(skill => ({
+      id: skill.id,
+      name: skill.name,
+      description: skill.description || '',
+      scope: skill.scope === 'system' ? 'system' : 'workspace',
+      enabled: true,
+    }))
+})
+const composerCommands = computed<AgentKitSlashCommand[]>(() =>
+  skillsAvailable.value
+    ? [{ id: 'skill', label: 'Skill', description: 'Attach an enabled skill to this turn' }]
+    : [],
+)
+const skillLabels = computed<Record<string, string>>(() => {
+  if (skillCatalogAgent.value !== props.name || !skillCatalog.value) return {}
+  const map: Record<string, string> = {}
+  for (const skill of skillCatalog.value.skills) {
+    map[skill.id] = skill.name
+    if (!(skill.name in map)) map[skill.name] = skill.name
+  }
+  return map
+})
+const selectedComposerSkills = computed<AgentKitSkill[]>(() => {
+  const byID = new Map(enabledComposerSkills.value.map(skill => [skill.id, skill]))
+  return draftSkillIDs(contentParts.value).map(id => byID.get(id) ?? {
+    id,
+    name: skillLabels.value[id] || (id.includes(':') ? id.slice(id.indexOf(':') + 1) : id),
+    description: '',
+    scope: 'workspace',
+    enabled: true,
+  })
+})
+
+watch([() => props.name, skillCatalogAgent, skillCatalog, skillsAvailable, harnessBacked, contentParts], () => {
+  if (draftLoading || sending.value) return
+  const ids = draftSkillIDs(contentParts.value)
+  if (!ids.length) return
+  if (harnessBacked.value || skillInputCapabilities.value?.skills === false) {
+    contentParts.value = contentParts.value.filter(part => part.type !== 'skill')
+    toast('info', skillsUnavailableReason.value || 'Selected skills were removed because this agent does not support inline skill selection.')
+    return
+  }
+  if (skillCatalogAgent.value !== props.name || !skillCatalog.value) return
+  const enabled = new Set(enabledComposerSkills.value.map(skill => skill.id))
+  const removed = ids.filter(id => !enabled.has(id))
+  if (!removed.length) return
+  const removedLabels = removed.map(id => skillLabels.value[id] || (id.includes(':') ? id.slice(id.indexOf(':') + 1) : id))
+  contentParts.value = contentParts.value.filter(part => part.type !== 'skill' || enabled.has(part.skillID.trim()))
+  toast('info', `Removed skill${removedLabels.length === 1 ? '' : 's'} not enabled for ${props.name}: ${removedLabels.join(', ')}`)
+}, { deep: true })
 
 const sessionInputReady = computed(() => !sessionID.value || (messagesHasSnapshot.value && !selectingSessionID.value && chat.value?.sessionID === sessionID.value))
 const composerHasActiveRun = computed(() => !!turn.value)
@@ -982,8 +1077,8 @@ const composerHelp = computed(() => composerHasActiveRun.value
   ? 'Send to steer the agent while it works.'
   : 'Enter to send · Shift+Enter for a new line')
 const draftAttachments = computed(() => draftReceipts(contentParts.value))
-const composerHasContent = computed(() => Boolean(draft.value.trim()) || draftAttachments.value.length > 0)
-const harnessBacked = computed(() => agent.value?.spec?.runtime?.type === 'Harness')
+const draftSkills = computed(() => draftSkillIDs(contentParts.value))
+const composerHasContent = computed(() => Boolean(draft.value.trim()) || draftAttachments.value.length > 0 || draftSkills.value.length > 0)
 // A harness turn drops steering messages (README, Known gaps of the runtime).
 const steerUnsupported = computed(() => composerHasActiveRun.value && harnessBacked.value)
 const placeholder = computed(() => !agentReady.value
@@ -999,12 +1094,18 @@ function focusComposer(atEnd = false): void {
 async function send(): Promise<void> {
   const text = draft.value
   const files = draftAttachments.value
-  const content = sendableContent(text, files)
+  const skills = draftSkills.value
+  const selectedNames = selectedComposerSkills.value.map(skill => skill.name || skill.id)
+  const content = sendableContent(text, files, selectedNames)
   if (!content || sending.value || attachmentsPending.value || !sessionInputReady.value || !agentReady.value) return
   if (composerHasActiveRun.value) {
-    // A steer is text only: the files wait for the next message.
+    // A steer is text only: files and pinned skills wait for the next message.
     if (files.length) {
       toast('info', 'Files are sent with a new message. Wait for the agent to finish, or stop it, then send.')
+      return
+    }
+    if (skills.length) {
+      toast('info', 'Skills cannot be added while steering an active turn. Wait for the agent to finish, or stop it, then send.')
       return
     }
     return steer(content)
@@ -1016,7 +1117,14 @@ async function send(): Promise<void> {
   // The page context goes with the message, read now; the chat shows it as
   // a chip, not as text.
   const outgoing = content + (props.pageContext?.() ?? '')
-  const pending: OptimisticMessage = { id: `u-${requestID}`, content: outgoing, createdAt: new Date().toISOString(), actorID: user.value?.email || user.value?.id, attachments: ids }
+  const pending: OptimisticMessage = {
+    id: `u-${requestID}`,
+    content: outgoing,
+    createdAt: new Date().toISOString(),
+    actorID: user.value?.email || user.value?.id,
+    attachments: ids,
+    ...(skills.length ? { skills } : {}),
+  }
   const scope = draftScope.value
   const owner = composerOwnerKey.value
   const draftAtSend = currentDraftKey.value
@@ -1083,7 +1191,13 @@ async function send(): Promise<void> {
     const optimisticOutgoing = turnContent === outgoing ? pending : { ...pending, content: turnContent }
     optimistic.value = [...optimistic.value, optimisticOutgoing]
     scrollToBottom()
-    const started = await authority.api.turn(name, { sessionID: session, content: turnContent, clientRequestID: requestID, ...(ids.length ? { attachments: ids } : {}) })
+    const started = await authority.api.turn(name, {
+      sessionID: session,
+      content: turnContent,
+      clientRequestID: requestID,
+      ...(ids.length ? { attachments: ids } : {}),
+      ...(skills.length ? { skills } : {}),
+    })
     // The turn took the files: they are the session's now, not the
     // composer's to delete.
     requestComposer?.commitAttachments(ids, scope, owner)
@@ -1561,6 +1675,7 @@ onBeforeUnmount(() => {
                     :approval-busy="message.approval ? approvalBusy[message.approval.inboxID] : undefined"
                     :attachment-receipts="messageReceipts(message)"
                     :foreign-attachments="foreignAttachments(message)"
+                    :skill-labels="skillLabels"
                     :load-attachment="loadChatAttachment"
                     :resource-citations="resourceCitations"
                     :load-mcp-app="loadMcpApp"
@@ -1693,6 +1808,10 @@ onBeforeUnmount(() => {
                     :model-value="draft"
                     :content-parts="contentParts"
                     :attachments-available="!attachmentsUnavailable"
+                    :skills="enabledComposerSkills"
+                    :selected-skills="selectedComposerSkills"
+                    :commands="composerCommands"
+                    :manage-skills-label="skillsAvailable && !compact ? 'Manage skills' : undefined"
                     :active-run="composerHasActiveRun"
                     :submitting="sending"
                     :placeholder="placeholder"
@@ -1700,6 +1819,7 @@ onBeforeUnmount(() => {
                     @update:model-value="draft = $event"
                     @update:content-parts="contentParts = $event"
                     @update:attachments-pending="attachmentsPending = $event"
+                    @manage-skills="emit('open-skills')"
                     @submit="send"
                   >
                     <template v-if="$slots['composer-actions']" #actions>
@@ -1729,13 +1849,9 @@ onBeforeUnmount(() => {
                     :disabled="!sessionInputReady || !agentReady || !composerHasContent || attachmentsPending || sending || steerUnsupported"
                   />
                 </template>
-                <template v-if="attachmentsUnavailable || agentSkills.length" #help>
+                <template v-if="attachmentsUnavailable || (!skillsAvailable && skillsUnavailableReason)" #help>
                   <span v-if="attachmentsUnavailable" class="agents-composer-note" role="status"><Paperclip :size="12" :stroke-width="1.75" aria-hidden="true" /> {{ attachmentsUnavailable }}</span>
-                  <span v-if="agentSkills.length" class="agents-composer-note agents-composer-skills">
-                    <BookOpen :size="12" :stroke-width="1.75" aria-hidden="true" />
-                    <span>Skills it can load: {{ agentSkills.join(', ') }}</span>
-                    <button type="button" class="k-btn k-btn--text k-btn--sm" @click="emit('open-skills')">Manage</button>
-                  </span>
+                  <span v-if="!skillsAvailable && skillsUnavailableReason && skillsUnavailableReason !== attachmentsUnavailable" class="agents-composer-note" role="status"><BookOpen :size="12" :stroke-width="1.75" aria-hidden="true" /> {{ skillsUnavailableReason }}</span>
                 </template>
               </AIComposer>
             </form>

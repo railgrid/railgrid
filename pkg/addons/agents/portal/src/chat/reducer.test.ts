@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Item, Request, SessionEvent, Turn } from '../types'
-import { activeTurn, applyEvent, applyHistoryPage, applyItems, applySnapshot, attachmentsOf, emptyChatState, latestTurn, oldestItemSeq, pendingRequests, project, type ChatState } from './reducer'
+import { activeTurn, applyEvent, applyHistoryPage, applyItems, applySnapshot, attachmentsOf, emptyChatState, latestTurn, oldestItemSeq, pendingRequests, project, skillsOf, type ChatState } from './reducer'
 
 const S = 's1'
 let seq = 0
@@ -354,5 +354,25 @@ describe('reducer', () => {
     expect(oldestItemSeq(state)).toBe(9)
     expect(state.lastSeq).toBe(40)
     expect(project(state).map(m => m.content)).toEqual(['Older', 'Older reply', 'Newer', 'Newer reply'])
+  })
+
+  it('extracts deduplicated data.skills (max 8) onto projected user messages', () => {
+    itemSeq = 0
+    const state = emptyChatState(S)
+    applySnapshot(state, {
+      items: [
+        item('in-1', 't1', 'user_message', 'completed', {
+          content: '',
+          data: { skills: [' workspace:deploy ', 'workspace:deploy', '', 'system:build-app', 's3', 's4', 's5', 's6', 's7', 's8', 's9'] },
+        }),
+      ],
+      turns: [turn('t1', 'completed')],
+      requests: [],
+      eventSeq: 1,
+    })
+    expect(skillsOf(state.items.get('in-1')!)).toEqual(['workspace:deploy', 'system:build-app', 's3', 's4', 's5', 's6', 's7', 's8'])
+    const msgs = project(state)
+    expect(msgs[0].role).toBe('user')
+    expect(msgs[0].skills).toEqual(['workspace:deploy', 'system:build-app', 's3', 's4', 's5', 's6', 's7', 's8'])
   })
 })

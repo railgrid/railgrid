@@ -9,7 +9,7 @@
 // references listed under the message. v1's page context, inline MCP apps
 // and charts are gone: the v2 engine records none of them.
 import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue'
-import { Download, MapPin } from 'lucide-vue-next'
+import { BookOpen, Download, MapPin } from 'lucide-vue-next'
 import AIAttachmentReceipts from '@portal/agentkit/AIAttachmentReceipts.vue'
 import AIConversationTurn from '@portal/agentkit/AIConversationTurn.vue'
 import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
@@ -52,6 +52,8 @@ const props = withDefaults(defineProps<{
   attachmentReceipts?: AgentKitAttachmentReceipt[]
   /** How many of its files someone else uploaded: only their uploader may read them. */
   foreignAttachments?: number
+  /** Maps skill id/name -> display label for skill chips on sent messages. */
+  skillLabels?: Record<string, string>
   loadAttachment?: (receipt: AgentKitAttachmentReceipt, signal: AbortSignal) => Promise<Blob>
   /** Evidence and routes for resource citations; absent disables them. */
   resourceCitations?: RenderResourceCitationsOptions
@@ -384,8 +386,14 @@ onBeforeUnmount(() => { mounted = false })
       :bubble="message.role === 'user' && userHasBubbleContent && message.questionPrompt === undefined"
       :aria-label="message.role === 'user' ? `Message from ${messageAuthor}` : 'Assistant message'"
     >
-      <template v-if="message.role === 'user' && (attachmentReceipts.length || foreignAttachments)" #before>
-        <div class="agents-message-attachments">
+      <template v-if="message.role === 'user' && (attachmentReceipts.length || foreignAttachments || message.skills?.length)" #before>
+        <div v-if="message.skills?.length" class="agents-message-skills" role="list" aria-label="Skills">
+          <span v-for="skillID in message.skills" :key="skillID" class="agents-message-skill-chip" role="listitem">
+            <BookOpen :size="11" :stroke-width="1.75" aria-hidden="true" />
+            <span>{{ skillLabels?.[skillID] || (skillID.includes(':') ? skillID.slice(skillID.indexOf(':') + 1) : skillID) }}</span>
+          </span>
+        </div>
+        <div v-if="attachmentReceipts.length || foreignAttachments" class="agents-message-attachments">
           <AIAttachmentReceipts :attachments="attachmentReceipts" :load-attachment="loadAttachment" />
           <div v-if="attachmentReceipts.length && loadAttachment" class="agents-message-attachment-actions" role="group" aria-label="Download attachments">
             <button

@@ -18,6 +18,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -87,7 +88,19 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 		plan.Hydrate = a.hooks.Attachments.Hydrate(scope, tc.Turn.Actor)
 		add(a.hooks.Attachments.ReadTool())
 	}
-	add(tools.Skills{Reader: tp.Workspace, Names: tp.Skills, SystemFS: builtinskills.FS})
+	var turnData struct {
+		Skills []string `json:"skills"`
+	}
+	if len(tc.Input.Data) > 0 {
+		_ = json.Unmarshal(tc.Input.Data, &turnData)
+	}
+	add(tools.Skills{
+		Reader:      tp.Workspace,
+		Names:       tp.Skills,
+		SystemFS:    builtinskills.FS,
+		Progressive: true,
+		Selected:    turnData.Skills,
+	})
 	web := tools.Web{Workspace: ws, FetchClient: a.fetchClient}
 	var connections []tools.Source
 	for _, name := range tp.ToolConnections {
