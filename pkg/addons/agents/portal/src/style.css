@@ -2098,9 +2098,47 @@ railgrid-addon-agents .agents-chat-commands dd { margin: 0; color: var(--color-t
   railgrid-addon-agents .agents-chat-commands dd { margin-bottom: 8px; }
 }
 
-/* The page a message was sent from, in the console's Agents overlay. */
-railgrid-addon-agents .agents-page-context { display: flex; align-items: center; gap: 4px; margin: 6px 0 0; font-size: 11px; color: var(--color-text-muted); min-width: 0; }
-railgrid-addon-agents .agents-page-context span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Message location context hover trigger + teleported info popover. */
+railgrid-addon-agents .agents-page-context-btn.is-open {
+  opacity: 1;
+  background: var(--color-surface-hover);
+  color: var(--color-text-primary);
+}
+.agents-page-context-popover {
+  position: fixed;
+  z-index: var(--k-layer-modal, 2147483000);
+  box-sizing: border-box;
+  display: grid;
+  gap: 4px;
+  padding: 9px 11px;
+  border: 1px solid var(--color-border-default, rgba(255, 255, 255, .12));
+  border-radius: 10px;
+  background: var(--color-surface-raised, #111320);
+  color: var(--color-text-primary, #e9e9f2);
+  box-shadow: 0 12px 32px color-mix(in srgb, #000 30%, transparent);
+  font-size: 12px;
+  line-height: 1.35;
+}
+.agents-page-context-popover__head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-text-muted, #8587a1);
+}
+.agents-page-context-popover__primary {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--color-text-primary, #e9e9f2);
+  overflow-wrap: anywhere;
+}
+.agents-page-context-popover__path {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--color-text-muted, #8587a1);
+  overflow-wrap: anywhere;
+}
 
 /* The console's Agents overlay: one agent's chat in the console's panel. */
 railgrid-addon-agents .agents-overlay { display: flex; flex-direction: column; height: 100%; min-height: 0; }

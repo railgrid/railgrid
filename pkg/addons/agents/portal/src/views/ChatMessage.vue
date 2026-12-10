@@ -200,6 +200,126 @@ function resolveSkillTitle(skillID: string): string {
 }
 
 const root = ref<HTMLElement | null>(null)
+
+const contextBtnRef = ref<HTMLElement | null>(null)
+const contextPopoverRef = ref<HTMLElement | null>(null)
+const contextPopoverHover = ref(false)
+const contextPopoverPinned = ref(false)
+const contextPopoverStyle = ref<Record<string, string> | null>(null)
+let contextCloseTimer: ReturnType<typeof setTimeout> | undefined
+
+const contextPopoverOpen = computed(() =>
+  Boolean(userPageContext.value && (contextPopoverHover.value || contextPopoverPinned.value)),
+)
+
+const contextHeading = computed(() =>
+  userPageContext.value?.resource?.resource === 'projects' ? 'Project context' : 'Sent from',
+)
+
+const contextPrimaryLabel = computed(() => {
+  const ctx = userPageContext.value
+  if (!ctx) return ''
+  if (ctx.resource?.resource === 'projects') return ctx.resource.name
+  return `${ctx.addon ? `${ctx.addon} · ` : ''}${ctx.label}`
+})
+
+function cancelContextClose(): void {
+  if (contextCloseTimer !== undefined) {
+    clearTimeout(contextCloseTimer)
+    contextCloseTimer = undefined
+  }
+}
+
+function positionContextPopover(): void {
+  const btn = contextBtnRef.value
+  if (!btn || typeof window === 'undefined') return
+  const rect = btn.getBoundingClientRect()
+  const WIDTH = 256
+  const MARGIN = 10
+  const GAP = 6
+  const left = Math.max(MARGIN, Math.min(rect.right - WIDTH, window.innerWidth - WIDTH - MARGIN))
+  if (rect.top > 120) {
+    contextPopoverStyle.value = {
+      left: `${Math.round(left)}px`,
+      bottom: `${Math.round(window.innerHeight - rect.top + GAP)}px`,
+      width: `${WIDTH}px`,
+    }
+  } else {
+    contextPopoverStyle.value = {
+      left: `${Math.round(left)}px`,
+      top: `${Math.round(rect.bottom + GAP)}px`,
+      width: `${WIDTH}px`,
+    }
+  }
+}
+
+function openContextHover(): void {
+  cancelContextClose()
+  positionContextPopover()
+  contextPopoverHover.value = true
+}
+
+function scheduleContextClose(): void {
+  cancelContextClose()
+  contextCloseTimer = setTimeout(() => {
+    contextCloseTimer = undefined
+    contextPopoverHover.value = false
+  }, 140)
+}
+
+function toggleContextPinned(): void {
+  cancelContextClose()
+  if (contextPopoverPinned.value) {
+    contextPopoverPinned.value = false
+    contextPopoverHover.value = false
+    return
+  }
+  positionContextPopover()
+  contextPopoverPinned.value = true
+}
+
+function closeContextPopover(): void {
+  cancelContextClose()
+  contextPopoverHover.value = false
+  contextPopoverPinned.value = false
+}
+
+function onContextDocPointerDown(event: PointerEvent): void {
+  if (!contextPopoverOpen.value) return
+  const target = event.target as Node | null
+  if (!target) return
+  if (contextBtnRef.value?.contains(target) || contextPopoverRef.value?.contains(target)) return
+  closeContextPopover()
+}
+
+function onContextDocKeydown(event: KeyboardEvent): void {
+  if (!contextPopoverOpen.value || event.key !== 'Escape') return
+  event.preventDefault()
+  event.stopPropagation()
+  closeContextPopover()
+}
+
+watch(contextPopoverOpen, open => {
+  if (typeof document === 'undefined') return
+  if (open) {
+    positionContextPopover()
+    document.addEventListener('pointerdown', onContextDocPointerDown, true)
+    document.addEventListener('keydown', onContextDocKeydown, true)
+  } else {
+    document.removeEventListener('pointerdown', onContextDocPointerDown, true)
+    document.removeEventListener('keydown', onContextDocKeydown, true)
+  }
+})
+
+watch(() => props.message.id, closeContextPopover)
+
+onBeforeUnmount(() => {
+  cancelContextClose()
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('pointerdown', onContextDocPointerDown, true)
+    document.removeEventListener('keydown', onContextDocKeydown, true)
+  }
+})
 const expanded = ref(new Set<string>())
 const progressChoice = ref<boolean>()
 const progressExpanded = computed(() => progressChoice.value ?? (progressIsActive(progressStatus.value) || stoppedTurn.value))
@@ -570,10 +690,6 @@ onBeforeUnmount(() => { mounted = false })
       <div v-else-if="message.role === 'user' && userHasBubbleContent" class="agents-user-content">
         <div v-if="userInlineParts.length" class="agents-body"><template v-for="(part, index) in userInlineParts" :key="index"><span v-if="part.type === 'skill'" class="agents-inline-skill" :title="resolveSkillTitle(part.skillID)"><AISkillIcon :skill="resolveSkillMeta(part.skillID)" :size="14" class="agents-inline-skill__icon" /><span class="agents-inline-skill__label">{{ resolveSkillLabel(part.skillID) }}</span></span><template v-else>{{ part.text }}</template></template></div>
         <div v-else class="agents-body">{{ userText }}</div>
-        <p v-if="userPageContext" class="agents-page-context" :title="`Sent from ${userPageContext.path} in ${userPageContext.workspace}`">
-          <MapPin :size="12" aria-hidden="true" />
-          <span>From {{ userPageContext.addon ? `${userPageContext.addon} · ` : '' }}{{ userPageContext.label }}</span>
-        </p>
       </div>
 
       <McpAppView
@@ -619,7 +735,46 @@ onBeforeUnmount(() => { mounted = false })
         </div>
         <span v-if="message.role === 'user'" class="k-ai-message-metadata k-ai-message-author">{{ message.steer ? `${messageAuthor} · sent while working` : messageAuthor }}</span>
         <AITimestamp v-if="isValidTimestamp(messageCreatedAt)" :value="messageCreatedAt" />
+        <button
+          v-if="message.role === 'user' && userPageContext"
+          ref="contextBtnRef"
+          type="button"
+          class="k-ai-message-copy k-ai-message-hover-action agents-page-context-btn"
+          :class="{ 'is-open': contextPopoverOpen }"
+          :aria-expanded="contextPopoverOpen ? 'true' : 'false'"
+          aria-haspopup="dialog"
+          aria-label="Message location context"
+          data-testid="message-context-btn"
+          @mouseenter="openContextHover"
+          @mouseleave="scheduleContextClose"
+          @focus="openContextHover"
+          @blur="scheduleContextClose"
+          @click.stop="toggleContextPinned"
+        >
+          <MapPin :size="13" :stroke-width="1.75" aria-hidden="true" />
+        </button>
       </template>
     </AIConversationTurn>
+
+    <Teleport to="body">
+      <aside
+        v-if="contextPopoverOpen && userPageContext && contextPopoverStyle"
+        ref="contextPopoverRef"
+        class="agents-page-context-popover"
+        :style="contextPopoverStyle"
+        role="dialog"
+        aria-label="Message context details"
+        data-testid="message-context-popover"
+        @mouseenter="cancelContextClose"
+        @mouseleave="scheduleContextClose"
+      >
+        <div class="agents-page-context-popover__head">
+          <MapPin :size="12" :stroke-width="1.75" aria-hidden="true" />
+          <span>{{ contextHeading }}</span>
+        </div>
+        <div class="agents-page-context-popover__primary">{{ contextPrimaryLabel }}</div>
+        <div class="agents-page-context-popover__path">{{ userPageContext.path }}</div>
+      </aside>
+    </Teleport>
   </div>
 </template>
