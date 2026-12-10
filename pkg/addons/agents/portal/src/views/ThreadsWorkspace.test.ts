@@ -365,17 +365,21 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(workspaceSource).toContain('toggleAssistantThreadPin')
     expect(workspaceSource).toContain('discardSession')
     expect(workspaceSource).toContain('applyExternalSessionUpdate')
+    expect(workspaceSource).toContain('@open-context-menu="openRowContextMenu(entry, $event)"')
+    expect(workspaceSource).toContain(':anchor-point="menuAnchorPoint"')
 
     expect(chatSource).toContain('applyExternalSessionUpdate: (updated: Session) => applyUpdatedSessionRecord(updated)')
 
     expect(railItemSource).toContain('data-testid="thread-quick-archive"')
     expect(railItemSource).toContain('data-testid="thread-row-menu-btn"')
     expect(railItemSource).toContain('aria-label="Rename thread"')
+    expect(railItemSource).toContain('@contextmenu="onContextMenu"')
 
     expect(rowMenuSource).toContain('<Teleport to="body">')
     expect(rowMenuSource).toContain('Move to…')
     expect(rowMenuSource).toContain('Copy transcript')
     expect(rowMenuSource).toContain('Mark Unread')
+    expect(rowMenuSource).toContain('anchorPoint')
     expect(rowMenuSource).toMatch(/function handleAction\([\s\S]*?action\(\)\s*\n\s*close\(\)/)
 
     expect(hoverCardSource).toContain('<Teleport to="body">')

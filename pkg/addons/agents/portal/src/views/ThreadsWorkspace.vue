@@ -378,6 +378,7 @@ const groupedActive = computed(() => {
 
 const menuEntryKey = ref('')
 const menuAnchorEl = ref<HTMLElement | null>(null)
+const menuAnchorPoint = ref<{ x: number; y: number } | null>(null)
 const renamingKey = ref('')
 const actioningKey = ref('')
 const menuEntry = computed<AggregateThread | null>(() => {
@@ -430,17 +431,26 @@ function startRowHover(entry: AggregateThread, rowEl: HTMLElement): void {
 function openRowMenu(entry: AggregateThread, anchor: HTMLElement): void {
   clearHoverCard()
   const key = threadKey(entry.agentName, entry.session.id)
-  if (menuEntryKey.value === key) {
+  if (menuEntryKey.value === key && !menuAnchorPoint.value) {
     closeRowMenu()
     return
   }
   menuEntryKey.value = key
   menuAnchorEl.value = anchor
+  menuAnchorPoint.value = null
+}
+
+function openRowContextMenu(entry: AggregateThread, payload: { anchor: HTMLElement; point: { x: number; y: number } }): void {
+  clearHoverCard()
+  menuEntryKey.value = threadKey(entry.agentName, entry.session.id)
+  menuAnchorEl.value = payload.anchor
+  menuAnchorPoint.value = payload.point
 }
 
 function closeRowMenu(): void {
   menuEntryKey.value = ''
   menuAnchorEl.value = null
+  menuAnchorPoint.value = null
 }
 
 onBeforeUnmount(() => {
@@ -1520,6 +1530,7 @@ function isGroupExpanded(key: string): boolean {
                           @select="selectThread(entry)"
                           @quick-archive="toggleArchiveThread(entry)"
                           @open-menu="openRowMenu(entry, $event)"
+                          @open-context-menu="openRowContextMenu(entry, $event)"
                           @hover-start="startRowHover(entry, $event)"
                           @hover-end="clearHoverCard"
                           @rename-save="saveInlineRename(entry, $event)"
@@ -1574,6 +1585,7 @@ function isGroupExpanded(key: string): boolean {
                           @select="selectThread(entry)"
                           @quick-archive="toggleArchiveThread(entry)"
                           @open-menu="openRowMenu(entry, $event)"
+                          @open-context-menu="openRowContextMenu(entry, $event)"
                           @hover-start="startRowHover(entry, $event)"
                           @hover-end="clearHoverCard"
                           @rename-save="saveInlineRename(entry, $event)"
@@ -1619,6 +1631,7 @@ function isGroupExpanded(key: string): boolean {
                           @select="selectThread(entry)"
                           @quick-archive="toggleArchiveThread(entry)"
                           @open-menu="openRowMenu(entry, $event)"
+                          @open-context-menu="openRowContextMenu(entry, $event)"
                           @hover-start="startRowHover(entry, $event)"
                           @hover-end="clearHoverCard"
                           @rename-save="saveInlineRename(entry, $event)"
@@ -1822,6 +1835,7 @@ function isGroupExpanded(key: string): boolean {
     <ThreadRowMenu
       :open="Boolean(menuEntry)"
       :anchor-el="menuAnchorEl"
+      :anchor-point="menuAnchorPoint"
       :entry="menuEntry"
       :pinned="Boolean(menuEntry && pinnedKeySet.has(threadKey(menuEntry.agentName, menuEntry.session.id)))"
       :unread="Boolean(menuEntry && unreadKeySet.has(threadKey(menuEntry.agentName, menuEntry.session.id)))"

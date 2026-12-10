@@ -24,6 +24,7 @@ const emit = defineEmits<{
   select: []
   'quick-archive': []
   'open-menu': [anchor: HTMLElement]
+  'open-context-menu': [payload: { anchor: HTMLElement; point: { x: number; y: number } }]
   'hover-start': [rowEl: HTMLElement]
   'hover-end': []
   'rename-save': [title: string]
@@ -71,6 +72,18 @@ function openMenu(): void {
   if (!menuBtnRef.value) return
   emit('open-menu', menuBtnRef.value)
 }
+
+function onContextMenu(event: MouseEvent): void {
+  if (props.renaming) return
+  const anchor = menuBtnRef.value ?? rowRef.value
+  if (!anchor) return
+  event.preventDefault()
+  event.stopPropagation()
+  emit('open-context-menu', {
+    anchor,
+    point: { x: event.clientX, y: event.clientY },
+  })
+}
 </script>
 
 <template>
@@ -86,6 +99,7 @@ function openMenu(): void {
     }"
     @mouseenter="onMouseEnter"
     @mouseleave="emit('hover-end')"
+    @contextmenu="onContextMenu"
   >
     <div v-if="renaming" class="agents-threads-item__rename-wrap" @click.stop>
       <input

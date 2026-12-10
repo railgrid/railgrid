@@ -26,6 +26,7 @@ import type { AggregateThread } from '../threadFolders'
 const props = defineProps<{
   open: boolean
   anchorEl: HTMLElement | null
+  anchorPoint?: { x: number; y: number } | null
   entry: AggregateThread | null
   pinned: boolean
   unread: boolean
@@ -89,19 +90,30 @@ function hoverSubmenu(kind: SubmenuKind): void {
 }
 
 function updatePanelPosition(): void {
-  if (!props.open || !props.anchorEl || typeof window === 'undefined') return
-  const anchorRect = props.anchorEl.getBoundingClientRect()
+  if (!props.open || typeof window === 'undefined') return
   const MENU_WIDTH = 204
   const MARGIN = 10
   const GAP = 6
   const ESTIMATED_HEIGHT = 276
-  const spaceRight = window.innerWidth - anchorRect.right - GAP - MARGIN
-  let left = anchorRect.right + GAP
-  if (spaceRight < MENU_WIDTH) {
-    left = Math.max(MARGIN, Math.min(anchorRect.left, window.innerWidth - MENU_WIDTH - MARGIN))
+  let left: number
+  let top: number
+  if (props.anchorPoint) {
+    left = props.anchorPoint.x + 2
+    if (left + MENU_WIDTH + MARGIN > window.innerWidth) {
+      left = Math.max(MARGIN, props.anchorPoint.x - MENU_WIDTH - 2)
+    }
+    top = props.anchorPoint.y + 2
+  } else {
+    if (!props.anchorEl) return
+    const anchorRect = props.anchorEl.getBoundingClientRect()
+    const spaceRight = window.innerWidth - anchorRect.right - GAP - MARGIN
+    left = anchorRect.right + GAP
+    if (spaceRight < MENU_WIDTH) {
+      left = Math.max(MARGIN, Math.min(anchorRect.left, window.innerWidth - MENU_WIDTH - MARGIN))
+    }
+    top = anchorRect.top
+    if (spaceRight < MENU_WIDTH) top = anchorRect.bottom + 4
   }
-  let top = anchorRect.top
-  if (spaceRight < MENU_WIDTH) top = anchorRect.bottom + 4
   const maxTop = Math.max(MARGIN, window.innerHeight - ESTIMATED_HEIGHT - MARGIN)
   top = Math.max(MARGIN, Math.min(top, maxTop))
   panelStyle.value = {
@@ -149,7 +161,9 @@ function updateSubmenuPosition(): void {
   submenuVisible.value = true
 }
 
-watch(() => [props.open, props.anchorEl, props.entry?.session.id] as const, async ([open]) => {
+watch(
+  () => [props.open, props.anchorEl, props.anchorPoint?.x, props.anchorPoint?.y, props.entry?.session.id] as const,
+  async ([open]) => {
   if (!open) {
     cancelSubmenuClose()
     activeSubmenu.value = ''
