@@ -4,7 +4,26 @@ import { describe, expect, it, vi } from 'vitest'
 import richComposerSource from '../components/AgentRichComposer.vue?raw'
 import chatMessageSource from './ChatMessage.vue?raw'
 import chatSource from './AgentChat.vue?raw'
-import { draftSkillIDs, sendableContent } from '../chat/view'
+import { draftSkillIDs, inlineMessageParts, sendableContent, sendableInlineContent } from '../chat/view'
+import { splitPageContext } from '@portal/addons/pageContext'
+
+const userInlineSlice = chatMessageSource.match(
+  /\/\/ A message sent from the console's Agents overlay[\s\S]*?(?=\nconst root = ref)/,
+)?.[0] ?? ''
+const compiledUserInline = ts.transpileModule(userInlineSlice, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText
+
+function evalChatMessageInline(message: Record<string, unknown>, skillLabels: Record<string, string> = {}) {
+  const props = { message, skillLabels }
+  return new Function(
+    'computed', 'props', 'splitPageContext',
+    `${compiledUserInline}
+    return { userText: userText.value, userInlineParts: userInlineParts.value, userHasBubbleContent: userHasBubbleContent.value }`,
+  )(computed, props, splitPageContext) as {
+    userText: string
+    userInlineParts: Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }>
+    userHasBubbleContent: boolean
+  }
+}
 
 const skillsSection = chatSource.match(
   /\/\/ ---- skills \(enabled catalog \+ per-turn \/skill selection\) -------------------[\s\S]*?(?=\nfunction focusComposer)/,
@@ -146,7 +165,7 @@ describe('AgentChat /skill command palette integration', () => {
     expect(s.toasts[0]?.kind).toBe('info')
   })
 
-  it('wires AgentRichComposer, Manage skills action, ChatMessage skill chips, and removes read-only skills footer', () => {
+  it('wires AgentRichComposer, Manage skills action, ChatMessage inline skill tokens, and removes #before skill pills', () => {
     expect(richComposerSource).toContain(':skills="skills"')
     expect(richComposerSource).toContain(':commands="commands"')
     expect(richComposerSource).toContain('@manage-skills="emit(\'manageSkills\')"')
@@ -154,8 +173,61 @@ describe('AgentChat /skill command palette integration', () => {
     expect(chatSource).not.toContain('Skills it can load:')
     expect(chatSource).toContain('@manage-skills="emit(\'open-skills\')"')
     expect(chatSource).toContain(':skill-labels="skillLabels"')
+    expect(chatSource).toContain('sendableInlineContent(')
 
-    expect(chatMessageSource).toContain('agents-message-skills')
-    expect(chatMessageSource).toContain('agents-message-skill-chip')
+    expect(chatMessageSource).not.toContain('agents-message-skills')
+    expect(chatMessageSource).not.toContain('agents-message-skill-chip')
+    expect(chatMessageSource).toContain('agents-inline-skill')
+    expect(chatMessageSource).toContain('agents-inline-skill__icon')
+  })
+
+  it('projects inline skill tokens inside sent user bubbles and falls back cleanly for legacy skill arrays', () => {
+    const inline = evalChatMessageInline({
+      id: 'm1',
+      role: 'user',
+      content: 'how does grill-me work?',
+      skills: ['system:grill-me'],
+      contentParts: [
+        { type: 'text', text: 'how does ' },
+        { type: 'skill', skillID: 'system:grill-me' },
+        { type: 'text', text: ' work?' },
+      ],
+    }, { 'system:grill-me': 'grill-me' })
+    expect(inline.userHasBubbleContent).toBe(true)
+    expect(inline.userInlineParts).toEqual([
+      { type: 'text', text: 'how does ' },
+      { type: 'skill', skillID: 'system:grill-me' },
+      { type: 'text', text: ' work?' },
+    ])
+
+    const legacySkillOnly = evalChatMessageInline({
+      id: 'm2',
+      role: 'user',
+      content: 'Use skill: deploy',
+      skills: ['workspace:deploy'],
+    }, { 'workspace:deploy': 'deploy' })
+    expect(legacySkillOnly.userHasBubbleContent).toBe(true)
+    expect(legacySkillOnly.userInlineParts).toEqual([
+      { type: 'skill', skillID: 'workspace:deploy' },
+    ])
+
+    const legacyWithText = evalChatMessageInline({
+      id: 'm3',
+      role: 'user',
+      content: 'ship staging',
+      skills: ['workspace:deploy'],
+    }, { 'workspace:deploy': 'deploy' })
+    expect(legacyWithText.userInlineParts).toEqual([
+      { type: 'skill', skillID: 'workspace:deploy' },
+      { type: 'text', text: ' ship staging' },
+    ])
+
+    const handoffParts = [
+      { type: 'text' as const, text: 'how does ' },
+      { type: 'skill' as const, skillID: 'system:grill-me' },
+      { type: 'text' as const, text: ' work?' },
+    ]
+    expect(inlineMessageParts(handoffParts)).toEqual(handoffParts)
+    expect(sendableInlineContent(handoffParts, 'how does  work?', [], id => id.replace(/^[^:]+:/, ''))).toBe('how does grill-me work?')
   })
 })

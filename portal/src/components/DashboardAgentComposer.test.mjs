@@ -86,7 +86,14 @@ function mountComposer({
   )(
     computed, nextTick, ref, () => 'test-id', watch, () => ({ push: async to => { pushed.push(to) } }),
     {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
-    {}, {}, authFetchMock, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills) => { handoffs.push(skills?.length ? { key, prompt, skills } : { key, prompt }) },
+    {}, {}, authFetchMock, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills, contentParts) => {
+      handoffs.push({
+        key,
+        prompt,
+        ...(skills?.length ? { skills } : {}),
+        ...(contentParts?.length ? { contentParts } : {}),
+      })
+    },
     ensureWorkspaceAgent,
     () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     () => addons, () => overlay, () => auth,
@@ -179,14 +186,26 @@ test('Home DashboardAgentComposer loads active agent skills, hands off selected 
   assert.deepEqual(mounted.composerCommands.value.map(c => c.id), ['skill'])
 
   mounted.selectedSkills.value = [{ id: 'workspace:deploy', name: 'deploy', description: 'Deploy services.', scope: 'workspace', enabled: true }]
+  mounted.contentParts.value = [
+    { type: 'text', text: 'run ' },
+    { type: 'skill', skillID: 'workspace:deploy' },
+    { type: 'text', text: ' now' },
+  ]
+  mounted.draft.value = 'run  now'
   assert.equal(mounted.canSend.value, true)
   await mounted.send()
   assert.deepEqual(mounted.handoffs[0], {
     key: 'c-1:u-1:general-assistant',
-    prompt: '',
+    prompt: 'run  now',
     skills: ['workspace:deploy'],
+    contentParts: [
+      { type: 'text', text: 'run ' },
+      { type: 'skill', skillID: 'workspace:deploy' },
+      { type: 'text', text: ' now' },
+    ],
   })
   assert.deepEqual(mounted.selectedSkills.value, [])
+  assert.deepEqual(mounted.contentParts.value, [])
 
   mounted.openManageSkills()
   assert.equal(mounted.pushed.at(-1), '/org-1/ws-1/addons/agents/general-assistant/skills')

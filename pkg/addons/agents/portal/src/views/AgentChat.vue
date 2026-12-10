@@ -60,8 +60,9 @@ import {
   project, type ChatState,
 } from '../chat/reducer'
 import {
-  authorLabel, canContinue, draftKey, draftReceipts, draftSkillIDs, mergeOptimistic, newRequestID, newSessionID, readChatDraft, replyText,
-  sendableContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft, type OptimisticMessage,
+  authorLabel, canContinue, draftKey, draftReceipts, draftSkillIDs, inlineMessageParts, mergeOptimistic, newRequestID, newSessionID,
+  readChatDraft, replyText, sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft,
+  type OptimisticMessage,
 } from '../chat/view'
 import AgentRichComposer from '../components/AgentRichComposer.vue'
 import AgentApprovalCard from '../components/AgentApprovalCard.vue'
@@ -1099,8 +1100,12 @@ async function send(): Promise<void> {
   const text = draft.value
   const files = draftAttachments.value
   const skills = draftSkills.value
-  const selectedNames = selectedComposerSkills.value.map(skill => skill.name || skill.id)
-  const content = sendableContent(text, files, selectedNames)
+  const inlineParts = inlineMessageParts(contentParts.value)
+  const labelForSkill = (skillID: string) =>
+    skillLabels.value[skillID] || (skillID.includes(':') ? skillID.slice(skillID.indexOf(':') + 1) : skillID)
+  const content = inlineParts
+    ? sendableInlineContent(contentParts.value, text, files, labelForSkill)
+    : sendableContent(text, files, [])
   if (!content || sending.value || attachmentsPending.value || !sessionInputReady.value || !agentReady.value) return
   if (composerHasActiveRun.value) {
     // A steer is text only: files and pinned skills wait for the next message.
@@ -1128,6 +1133,7 @@ async function send(): Promise<void> {
     actorID: user.value?.email || user.value?.id,
     attachments: ids,
     ...(skills.length ? { skills } : {}),
+    ...(inlineParts?.length ? { contentParts: inlineParts } : {}),
   }
   const scope = draftScope.value
   const owner = composerOwnerKey.value
@@ -1201,6 +1207,7 @@ async function send(): Promise<void> {
       clientRequestID: requestID,
       ...(ids.length ? { attachments: ids } : {}),
       ...(skills.length ? { skills } : {}),
+      ...(inlineParts?.length ? { data: { contentParts: inlineParts } } : {}),
     })
     // The turn took the files: they are the session's now, not the
     // composer's to delete.
@@ -1448,8 +1455,16 @@ watch([() => props.api, () => props.name], () => {
 const rawHandoffPayload = props.threadId
   ? undefined
   : props.api.ctx.takeChatHandoffPayload?.(props.name)
-let handoffPayload: { text: string; skills: string[] } | undefined = rawHandoffPayload
-  ? { text: rawHandoffPayload.text ?? '', skills: rawHandoffPayload.skills ?? [] }
+let handoffPayload: {
+  text: string
+  skills: string[]
+  contentParts?: Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }>
+} | undefined = rawHandoffPayload
+  ? {
+      text: rawHandoffPayload.text ?? '',
+      skills: rawHandoffPayload.skills ?? [],
+      ...(rawHandoffPayload.contentParts?.length ? { contentParts: rawHandoffPayload.contentParts } : {}),
+    }
   : (() => {
     const legacy = props.threadId
       ? undefined
@@ -1463,10 +1478,12 @@ if (handoffPayload) {
   firstSelection = false
   sessionID.value = ''
   draft.value = handoffPayload.text
-  const handedParts: AgentKitComposerPart[] = [
-    ...handoffPayload.skills.map(skillID => ({ type: 'skill' as const, skillID })),
-    ...(handoffPayload.text ? [{ type: 'text' as const, text: handoffPayload.text }] : []),
-  ]
+  const handedParts: AgentKitComposerPart[] = handoffPayload.contentParts?.length
+    ? handoffPayload.contentParts
+    : [
+        ...handoffPayload.skills.map(skillID => ({ type: 'skill' as const, skillID })),
+        ...(handoffPayload.text ? [{ type: 'text' as const, text: handoffPayload.text }] : []),
+      ]
   if (props.compact) {
     contentParts.value = handedParts
     handoffPayload = undefined

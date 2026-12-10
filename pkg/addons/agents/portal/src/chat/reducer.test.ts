@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Item, Request, SessionEvent, Turn } from '../types'
-import { activeTurn, applyEvent, applyHistoryPage, applyItems, applySnapshot, attachmentsOf, emptyChatState, latestTurn, oldestItemSeq, pendingRequests, project, skillsOf, type ChatState } from './reducer'
+import { activeTurn, applyEvent, applyHistoryPage, applyItems, applySnapshot, attachmentsOf, contentPartsOf, emptyChatState, latestTurn, oldestItemSeq, pendingRequests, project, skillsOf, type ChatState } from './reducer'
 
 const S = 's1'
 let seq = 0
@@ -444,5 +444,40 @@ describe('reducer', () => {
     const msgs = project(state)
     expect(msgs[0].role).toBe('user')
     expect(msgs[0].skills).toEqual(['workspace:deploy', 'system:build-app', 's3', 's4', 's5', 's6', 's7', 's8'])
+  })
+
+  it('extracts inline data.contentParts onto projected user messages', () => {
+    itemSeq = 0
+    const state = emptyChatState(S)
+    applySnapshot(state, {
+      items: [
+        item('in-1', 't1', 'user_message', 'completed', {
+          content: 'how does grill-me work?',
+          data: {
+            skills: ['system:grill-me'],
+            contentParts: [
+              { type: 'text', text: 'how does ' },
+              { type: 'skill', skillID: ' system:grill-me ' },
+              { type: 'text', text: ' work?' },
+              { type: 'attachment', attachment: { id: 'ignored' } },
+            ],
+          },
+        }),
+      ],
+      turns: [turn('t1', 'completed')],
+      requests: [],
+      eventSeq: 1,
+    })
+    expect(contentPartsOf(state.items.get('in-1')!)).toEqual([
+      { type: 'text', text: 'how does ' },
+      { type: 'skill', skillID: 'system:grill-me' },
+      { type: 'text', text: ' work?' },
+    ])
+    const msgs = project(state)
+    expect(msgs[0].contentParts).toEqual([
+      { type: 'text', text: 'how does ' },
+      { type: 'skill', skillID: 'system:grill-me' },
+      { type: 'text', text: ' work?' },
+    ])
   })
 })

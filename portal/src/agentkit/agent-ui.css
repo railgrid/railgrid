@@ -7,7 +7,7 @@
  */
 :root {
   --railgrid-agent-ui-canonical: 1;
-  --railgrid-agent-ui-version: 66;
+  --railgrid-agent-ui-version: 67;
   --k-ai-composer-action-reserve: 60px; /* 44px touch action + 8px inset + 8px gap. */
   --k-ai-conversation-content-width: 820px;
   --k-ai-pane-enter-duration: 280ms;
@@ -2093,4 +2093,48 @@ button.k-workbench-tab {
 @media (hover: none), (any-pointer: coarse) {
   .k-ai-resource-references__trigger,
   .k-ai-resource-chip { min-height: 44px; min-width: 44px; }
+}
+
+/* ── Inline skill token in composer ──────────────────────────── */
+.assistant-composer-chip--skill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 0 3px;
+  margin-inline: 1px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-primary);
+  font: inherit;
+  font-weight: 500;
+  line-height: inherit;
+  vertical-align: baseline;
+  cursor: default;
+  user-select: none;
+  transition: background-color 120ms ease;
+}
+.assistant-composer-chip--skill:hover,
+.assistant-composer-chip--skill:focus-visible {
+  background: color-mix(in srgb, var(--color-text-primary) 9%, transparent);
+}
+.assistant-composer-chip--skill:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+.assistant-composer-chip--skill .assistant-composer-chip-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--color-text-muted);
+}
+.assistant-composer-chip--skill .assistant-composer-chip-label {
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

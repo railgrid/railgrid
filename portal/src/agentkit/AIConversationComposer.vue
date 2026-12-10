@@ -313,7 +313,6 @@ function createChip(part: Exclude<AgentKitComposerPart, { type: 'text' | 'annota
   if (part.type === 'skill') chip.dataset.skillID = part.skillID
   if (part.type === 'resource') chip.dataset.resourceIndex = String(part.resourceIndex)
   chip.contentEditable = 'false'
-  chip.className = 'assistant-composer-chip k-agentkit-touch-target inline-flex max-w-full cursor-default select-none items-center gap-1 rounded-sm border border-accent/30 bg-accent/10 px-1.5 py-0.5 align-baseline text-[11px] leading-4 text-accent'
   chip.setAttribute('role', 'button')
   chip.setAttribute('tabindex', '0')
   chip.title = `Remove ${chipKind(part)} ${chipLabel(part)}`
@@ -322,10 +321,36 @@ function createChip(part: Exclude<AgentKitComposerPart, { type: 'text' | 'annota
   chip.addEventListener('keydown', handleChipKeydown)
   const icon = document.createElement('span')
   icon.className = 'assistant-composer-chip-icon'
-  icon.textContent = chipKind(part) === 'skill' ? '@' : '#'
   const label = document.createElement('span')
-  label.className = 'assistant-composer-chip-label max-w-48 truncate font-mono'
   label.textContent = chipLabel(part)
+  if (part.type === 'skill') {
+    chip.className = 'assistant-composer-chip assistant-composer-chip--skill'
+    const svgNS = 'http://www.w3.org/2000/svg'
+    const svg = document.createElementNS(svgNS, 'svg')
+    svg.setAttribute('viewBox', '0 0 24 24')
+    svg.setAttribute('width', '14')
+    svg.setAttribute('height', '14')
+    svg.setAttribute('fill', 'none')
+    svg.setAttribute('stroke', 'currentColor')
+    svg.setAttribute('stroke-width', '1.75')
+    svg.setAttribute('stroke-linecap', 'round')
+    svg.setAttribute('stroke-linejoin', 'round')
+    svg.setAttribute('aria-hidden', 'true')
+    for (const d of [
+      'M12 7v14',
+      'M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z',
+    ]) {
+      const path = document.createElementNS(svgNS, 'path')
+      path.setAttribute('d', d)
+      svg.append(path)
+    }
+    icon.append(svg)
+    label.className = 'assistant-composer-chip-label'
+  } else {
+    chip.className = 'assistant-composer-chip k-agentkit-touch-target inline-flex max-w-full cursor-default select-none items-center gap-1 rounded-sm border border-accent/30 bg-accent/10 px-1.5 py-0.5 align-baseline text-[11px] leading-4 text-accent'
+    icon.textContent = '#'
+    label.className = 'assistant-composer-chip-label max-w-48 truncate font-mono'
+  }
   chip.append(icon, label)
   return chip
 }
@@ -1048,6 +1073,15 @@ function replaceSlashWithPart(part: Exclude<AgentKitComposerPart, { type: 'text'
   }
   const chip = createChip(part)
   if (start === undefined || end === undefined || !replaceOffsets(start, end, chip)) return
+  if (part.type === 'skill') {
+    const afterOffset = start + segmentText(chip).length
+    const nextChar = visibleTextFromDOM().slice(afterOffset, afterOffset + 1)
+    if (!nextChar || !/\s/.test(nextChar)) {
+      chip.after(document.createTextNode(' '))
+      setCaretOffset(afterOffset + 1, true)
+      saveSelection()
+    }
+  }
   emitState()
   closePalette()
 }

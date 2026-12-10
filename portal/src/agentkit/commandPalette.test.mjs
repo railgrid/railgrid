@@ -46,3 +46,12 @@ test('AICommandPalette supports directSkillsMode, compact single-line rows, top 
   assert.match(composerSource, /manageSkillsLabel\?: string/)
   assert.match(composerSource, /@manage-skills="emit\('manageSkills'\)"/)
 })
+
+test('AIConversationComposer renders skill tokens cleanly inline with muted icon and no @ prefix', async () => {
+  const cssSource = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
+  assert.match(composerSource, /chip\.className = 'assistant-composer-chip assistant-composer-chip--skill'/)
+  assert.doesNotMatch(composerSource, /chipKind\(part\) === 'skill' \? '@'/)
+  assert.match(composerSource, /M12 7v14/)
+  assert.match(cssSource, /\.assistant-composer-chip--skill\s*\{/)
+  assert.match(cssSource, /\.assistant-composer-chip--skill \.assistant-composer-chip-icon\s*\{/)
+})

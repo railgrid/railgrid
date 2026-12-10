@@ -242,7 +242,7 @@ async function send() {
     overlay.select(targetName)
     const key = chatHandoffKey(overlay.cluster, auth.user?.userId || auth.user?.email || '', targetName)
     if (skillIDs.length) {
-      offerChatHandoff(key, prompt, Date.now(), skillIDs)
+      offerChatHandoff(key, prompt, Date.now(), skillIDs, contentParts.value)
     } else {
       offerChatHandoff(key, prompt)
     }

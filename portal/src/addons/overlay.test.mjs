@@ -89,4 +89,25 @@ test('a handoff is taken once, by its own key, within its time', () => {
     text: '',
     skills: ['workspace:deploy'],
   })
+
+  handoff.offerChatHandoff(
+    key,
+    'how does  work?',
+    1000,
+    ['system:grill-me'],
+    [
+      { type: 'text', text: 'how does ' },
+      { type: 'skill', skillID: ' system:grill-me ' },
+      { type: 'text', text: ' work?' },
+    ],
+  )
+  assert.deepEqual(handoff.takeChatHandoffPayload(key, 1000), {
+    text: 'how does  work?',
+    skills: ['system:grill-me'],
+    contentParts: [
+      { type: 'text', text: 'how does ' },
+      { type: 'skill', skillID: 'system:grill-me' },
+      { type: 'text', text: ' work?' },
+    ],
+  })
 })

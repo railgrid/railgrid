@@ -140,7 +140,42 @@ const questionReplies = computed(() => {
 const userParts = computed(() => props.message.role === 'user' ? splitPageContext(props.message.content) : { text: '' })
 const userText = computed(() => userParts.value.text)
 const userPageContext = computed(() => userParts.value.context)
-const userHasBubbleContent = computed(() => Boolean(userText.value.trim()))
+
+function resolveSkillLabel(skillID: string): string {
+  return props.skillLabels?.[skillID] || (skillID.includes(':') ? skillID.slice(skillID.indexOf(':') + 1) : skillID)
+}
+
+const userInlineParts = computed<Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }>>(() => {
+  if (props.message.role !== 'user' || props.message.questionPrompt !== undefined) return []
+  const stored = props.message.contentParts
+  if (stored?.some(part => part.type === 'skill')) {
+    const out: Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }> = []
+    for (const part of stored) {
+      if (part.type === 'skill') {
+        out.push({ type: 'skill', skillID: part.skillID })
+      } else if (part.type === 'text') {
+        const clean = splitPageContext(part.text).text
+        if (clean) out.push({ type: 'text', text: clean })
+      }
+    }
+    return out
+  }
+  const legacySkills = props.message.skills
+  if (!legacySkills?.length) return []
+  const out: Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }> = []
+  legacySkills.forEach((skillID, index) => {
+    if (index > 0) out.push({ type: 'text', text: ' ' })
+    out.push({ type: 'skill', skillID })
+  })
+  const trimmedText = userText.value.trim()
+  const syntheticSkillPrompt = `Use skill: ${legacySkills.map(resolveSkillLabel).join(', ')}`
+  if (trimmedText && trimmedText !== syntheticSkillPrompt) {
+    out.push({ type: 'text', text: ` ${trimmedText}` })
+  }
+  return out
+})
+
+const userHasBubbleContent = computed(() => Boolean(userText.value.trim() || userInlineParts.value.length))
 
 const root = ref<HTMLElement | null>(null)
 const expanded = ref(new Set<string>())
@@ -401,13 +436,7 @@ onBeforeUnmount(() => { mounted = false })
       :bubble="message.role === 'user' && (userHasBubbleContent || message.questionPrompt !== undefined)"
       :aria-label="message.role === 'user' ? `Message from ${messageAuthor}` : 'Assistant message'"
     >
-      <template v-if="message.role === 'user' && (attachmentReceipts.length || foreignAttachments || message.skills?.length)" #before>
-        <div v-if="message.skills?.length" class="agents-message-skills" role="list" aria-label="Skills">
-          <span v-for="skillID in message.skills" :key="skillID" class="agents-message-skill-chip" role="listitem">
-            <BookOpen :size="11" :stroke-width="1.75" aria-hidden="true" />
-            <span>{{ skillLabels?.[skillID] || (skillID.includes(':') ? skillID.slice(skillID.indexOf(':') + 1) : skillID) }}</span>
-          </span>
-        </div>
+      <template v-if="message.role === 'user' && (attachmentReceipts.length || foreignAttachments)" #before>
         <div v-if="attachmentReceipts.length || foreignAttachments" class="agents-message-attachments">
           <AIAttachmentReceipts :attachments="attachmentReceipts" :load-attachment="loadAttachment" />
           <div v-if="attachmentReceipts.length && loadAttachment" class="agents-message-attachment-actions" role="group" aria-label="Download attachments">
@@ -517,7 +546,8 @@ onBeforeUnmount(() => { mounted = false })
         </div>
       </div>
       <div v-else-if="message.role === 'user' && userHasBubbleContent" class="agents-user-content">
-        <div class="agents-body">{{ userText }}</div>
+        <div v-if="userInlineParts.length" class="agents-body"><template v-for="(part, index) in userInlineParts" :key="index"><span v-if="part.type === 'skill'" class="agents-inline-skill" :title="resolveSkillLabel(part.skillID)"><BookOpen :size="14" :stroke-width="1.75" class="agents-inline-skill__icon" aria-hidden="true" /><span class="agents-inline-skill__label">{{ resolveSkillLabel(part.skillID) }}</span></span><template v-else>{{ part.text }}</template></template></div>
+        <div v-else class="agents-body">{{ userText }}</div>
         <p v-if="userPageContext" class="agents-page-context" :title="`Sent from ${userPageContext.path} in ${userPageContext.workspace}`">
           <MapPin :size="12" aria-hidden="true" />
           <span>From {{ userPageContext.addon ? `${userPageContext.addon} · ` : '' }}{{ userPageContext.label }}</span>

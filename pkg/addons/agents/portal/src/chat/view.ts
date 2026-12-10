@@ -18,6 +18,7 @@ export interface OptimisticMessage {
   turnID?: string
   attachments?: string[]
   skills?: string[]
+  contentParts?: AgentKitComposerPart[]
 }
 
 // mergeOptimistic appends the sent messages the journal has not shown yet.
@@ -40,6 +41,7 @@ export function mergeOptimistic(messages: readonly ChatMessage[], pending: reado
       tools: [],
       ...(message.attachments?.length ? { attachments: message.attachments } : {}),
       ...(message.skills?.length ? { skills: message.skills } : {}),
+      ...(message.contentParts?.length ? { contentParts: message.contentParts } : {}),
     })
   }
   return out
@@ -207,6 +209,72 @@ export function sendableContent(text: string, receipts: readonly AgentKitAttachm
   if (receipts.length) return `Attached: ${receipts.map(receipt => receipt.filename).join(', ')}`
   if (skillLabels.length) return `Use skill: ${skillLabels.join(', ')}`
   return trimmed
+}
+
+// inlineMessageParts extracts validated inline text and skill parts when a
+// message carries at least one inline skill token, trimming outer whitespace.
+export function inlineMessageParts(parts: readonly AgentKitComposerPart[]): AgentKitComposerPart[] | undefined {
+  if (!Array.isArray(parts) || !parts.length) return undefined
+  const seenSkills = new Set<string>()
+  const out: AgentKitComposerPart[] = []
+  for (const part of parts.slice(0, MAX_DRAFT_PARTS)) {
+    if (!part || typeof part !== 'object') continue
+    if (part.type === 'text' && typeof part.text === 'string' && part.text.length > 0) {
+      const prev = out[out.length - 1]
+      if (prev?.type === 'text') prev.text += part.text
+      else out.push({ type: 'text', text: part.text.slice(0, MAX_DRAFT_CHARS) })
+      continue
+    }
+    if (part.type === 'skill' && typeof part.skillID === 'string') {
+      const skillID = part.skillID.trim()
+      if (!skillID || seenSkills.has(skillID) || seenSkills.size >= MAX_DRAFT_SKILLS) continue
+      seenSkills.add(skillID)
+      out.push({ type: 'skill', skillID })
+    }
+  }
+  if (!out.some(part => part.type === 'skill')) return undefined
+  if (out[0]?.type === 'text') {
+    const trimmedStart = out[0].text.replace(/^\s+/, '')
+    if (trimmedStart) out[0] = { type: 'text', text: trimmedStart }
+    else out.shift()
+  }
+  const lastIndex = out.length - 1
+  if (lastIndex >= 0 && out[lastIndex]?.type === 'text') {
+    const trimmedEnd = out[lastIndex].text.replace(/\s+$/, '')
+    if (trimmedEnd) out[lastIndex] = { type: 'text', text: trimmedEnd }
+    else out.pop()
+  }
+  return out.some(part => part.type === 'skill') ? out : undefined
+}
+
+// sendableInlineContent builds natural LLM-readable text when inline skill
+// tokens sit inside a sentence (e.g. "how does grill-me work?"), falling back
+// to sendableContent when no prose or no inline skills are present.
+export function sendableInlineContent(
+  parts: readonly AgentKitComposerPart[],
+  text: string,
+  receipts: readonly AgentKitAttachmentReceipt[],
+  resolveSkillLabel: (skillID: string) => string,
+): string {
+  const inline = inlineMessageParts(parts)
+  if (!inline) return sendableContent(text, receipts, [])
+  const hasProse = inline.some(part => part.type === 'text' && part.text.trim().length > 0)
+  const skillLabels = inline.flatMap(part => (part.type === 'skill' ? [resolveSkillLabel(part.skillID)] : []))
+  if (!hasProse) return sendableContent('', receipts, skillLabels)
+  let out = ''
+  for (const part of inline) {
+    if (part.type === 'text') {
+      const chunk = part.text
+      if (out && !/\s$/.test(out) && chunk && !/^[\s.,!?;:)\]}]/.test(chunk)) out += ' '
+      out += chunk
+    } else if (part.type === 'skill') {
+      const label = resolveSkillLabel(part.skillID).trim()
+      if (!label) continue
+      if (out && !/\s$/.test(out)) out += ' '
+      out += label
+    }
+  }
+  return out.trim()
 }
 
 // newSessionID is a session id made in the browser for a chat not created

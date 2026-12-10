@@ -11,15 +11,21 @@
 //     and the person reads it and sends it. A page's code wrote it, not the
 //     person, so it is never sent for them.
 
+export type ChatHandoffInlinePart =
+  | { type: 'text'; text: string }
+  | { type: 'skill'; skillID: string }
+
 export interface ChatHandoffPayload {
   text: string
   skills?: string[]
+  contentParts?: ChatHandoffInlinePart[]
 }
 
 const TTL_MS = 30_000
 const MAX_HANDOFF_SKILLS = 8
+const MAX_HANDOFF_PARTS = 64
 
-let pending: { key: string; draft: string; skills?: string[]; expires: number } | null = null
+let pending: { key: string; draft: string; skills?: string[]; contentParts?: ChatHandoffInlinePart[]; expires: number } | null = null
 
 export function chatHandoffKey(cluster: string, user: string, agent: string): string {
   return JSON.stringify([cluster, user, agent])
@@ -45,10 +51,46 @@ function normalizeHandoffSkills(skills?: readonly string[]): string[] | undefine
   return out.length ? out : undefined
 }
 
-export function offerChatHandoff(key: string, draft: string, now = Date.now(), skills?: readonly string[]): void {
+function normalizeHandoffParts(parts?: readonly unknown[]): ChatHandoffInlinePart[] | undefined {
+  if (!Array.isArray(parts) || !parts.length) return undefined
+  const seenSkills = new Set<string>()
+  const out: ChatHandoffInlinePart[] = []
+  for (const raw of parts.slice(0, MAX_HANDOFF_PARTS)) {
+    if (!raw || typeof raw !== 'object') continue
+    const candidate = raw as Record<string, unknown>
+    if (candidate.type === 'text' && typeof candidate.text === 'string' && candidate.text.length > 0) {
+      const prev = out[out.length - 1]
+      if (prev?.type === 'text') prev.text += candidate.text
+      else out.push({ type: 'text', text: candidate.text })
+      continue
+    }
+    if (candidate.type === 'skill' && typeof candidate.skillID === 'string') {
+      const skillID = candidate.skillID.trim()
+      if (!skillID || seenSkills.has(skillID) || seenSkills.size >= MAX_HANDOFF_SKILLS) continue
+      seenSkills.add(skillID)
+      out.push({ type: 'skill', skillID })
+    }
+  }
+  return out.some(part => part.type === 'skill') ? out : undefined
+}
+
+export function offerChatHandoff(
+  key: string,
+  draft: string,
+  now = Date.now(),
+  skills?: readonly string[],
+  contentParts?: readonly unknown[],
+): void {
   const normalizedSkills = normalizeHandoffSkills(skills)
-  pending = draft.trim() || normalizedSkills?.length
-    ? { key, draft, ...(normalizedSkills ? { skills: normalizedSkills } : {}), expires: now + TTL_MS }
+  const normalizedParts = normalizeHandoffParts(contentParts)
+  pending = draft.trim() || normalizedSkills?.length || normalizedParts?.length
+    ? {
+        key,
+        draft,
+        ...(normalizedSkills ? { skills: normalizedSkills } : {}),
+        ...(normalizedParts ? { contentParts: normalizedParts } : {}),
+        expires: now + TTL_MS,
+      }
     : null
 }
 
@@ -61,6 +103,7 @@ export function takeChatHandoffPayload(key: string, now = Date.now()): ChatHando
   return {
     text: value.draft,
     ...(value.skills?.length ? { skills: value.skills } : {}),
+    ...(value.contentParts?.length ? { contentParts: value.contentParts } : {}),
   }
 }
 

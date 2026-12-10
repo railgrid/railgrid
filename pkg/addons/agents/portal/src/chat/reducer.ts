@@ -20,6 +20,7 @@ import type {
   AgentQuestion, ChatMessage, ChatProgress, ChatTraceBlock, DelegatedCall, Item, PendingApproval, Request, Session, SessionEvent, SessionSnapshot, ToolCall, Turn,
   TurnStatus, Usage,
 } from '../types'
+import type { AgentKitComposerPart } from '@portal/agentkit/composer'
 import type { AITurnProgressStatus } from '@portal/agentkit/conversation'
 
 export interface ChatState {
@@ -378,12 +379,40 @@ export function skillsOf(item: Item): string[] | undefined {
   return ids.length ? ids : undefined
 }
 
+// contentPartsOf extracts validated inline text/skill parts recorded on
+// data.contentParts so sent user bubbles preserve inline skill positions.
+export function contentPartsOf(item: Item): AgentKitComposerPart[] | undefined {
+  const list = record(item.data).contentParts
+  if (!Array.isArray(list)) return undefined
+  const seenSkills = new Set<string>()
+  const out: AgentKitComposerPart[] = []
+  for (const entry of list.slice(0, 64)) {
+    if (!entry || typeof entry !== 'object') continue
+    const candidate = entry as Record<string, unknown>
+    if (candidate.type === 'text' && typeof candidate.text === 'string' && candidate.text.length > 0) {
+      const prev = out[out.length - 1]
+      if (prev?.type === 'text') prev.text += candidate.text
+      else out.push({ type: 'text', text: candidate.text })
+      continue
+    }
+    if (candidate.type === 'skill' && typeof candidate.skillID === 'string') {
+      const skillID = candidate.skillID.trim()
+      if (!skillID || seenSkills.has(skillID) || seenSkills.size >= 8) continue
+      seenSkills.add(skillID)
+      out.push({ type: 'skill', skillID })
+    }
+  }
+  return out.some(part => part.type === 'skill') ? out : undefined
+}
+
 function userMessage(item: Item, fields: Omit<ChatMessage, 'id' | 'role' | 'content' | 'createdAt' | 'tools'>): ChatMessage {
   const message: ChatMessage = { id: item.id, role: 'user', content: item.content ?? '', createdAt: item.createdAt, tools: [], ...fields }
   const attachments = attachmentsOf(item)
   if (attachments) message.attachments = attachments
   const skills = skillsOf(item)
   if (skills) message.skills = skills
+  const contentParts = contentPartsOf(item)
+  if (contentParts) message.contentParts = contentParts
   return message
 }
 

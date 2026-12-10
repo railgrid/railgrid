@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatMessage, Turn } from '../types'
 import { emptyChatState } from './reducer'
-import { authorLabel, canContinue, draftKey, draftReceipts, draftSkillIDs, mergeOptimistic, readChatDraft, replyText, sendableContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft } from './view'
+import {
+  authorLabel, canContinue, draftKey, draftReceipts, draftSkillIDs, inlineMessageParts, mergeOptimistic, readChatDraft, replyText,
+  sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft,
+} from './view'
 
 const user = (id: string, turnID?: string, steer = false): ChatMessage => ({ id, role: 'user', content: id, turnID, steer, tools: [] })
 const turn = (status: Turn['status'], extra: Partial<Turn> = {}): Turn => ({ id: 't', sessionID: 's', actor: 'a', status, createdAt: 'x', ...extra })
@@ -114,12 +117,50 @@ describe('sendableContent', () => {
     expect(sendableContent('', [], ['deploy', 'build-app'])).toBe('Use skill: deploy, build-app')
     expect(sendableContent(' ', [])).toBe('')
   })
+
+  it('builds natural inline sentences and extracts inline contentParts when skills are embedded', () => {
+    const parts = [
+      { type: 'text' as const, text: '  how does ' },
+      { type: 'skill' as const, skillID: 'system:grill-me' },
+      { type: 'text' as const, text: ' work?  ' },
+    ]
+    expect(inlineMessageParts(parts)).toEqual([
+      { type: 'text', text: 'how does ' },
+      { type: 'skill', skillID: 'system:grill-me' },
+      { type: 'text', text: ' work?' },
+    ])
+    expect(inlineMessageParts([{ type: 'text', text: 'only text' }])).toBeUndefined()
+
+    const labelOf = (id: string) => (id.includes(':') ? id.slice(id.indexOf(':') + 1) : id)
+    expect(sendableInlineContent(parts, 'how does  work?', [], labelOf)).toBe('how does grill-me work?')
+    expect(sendableInlineContent(
+      [{ type: 'text', text: 'what is' }, { type: 'skill', skillID: 'system:grill-me' }, { type: 'text', text: '?' }],
+      'what is?',
+      [],
+      labelOf,
+    )).toBe('what is grill-me?')
+    expect(sendableInlineContent(
+      [{ type: 'skill', skillID: 'system:grill-me' }, { type: 'text', text: ' ' }],
+      ' ',
+      [],
+      labelOf,
+    )).toBe('Use skill: grill-me')
+  })
 })
 
 describe('optimistic messages', () => {
-  it('show the files and skills they carry until the journal has them', () => {
-    const merged = mergeOptimistic([], [{ id: 'u-1', content: 'see', createdAt: '', attachments: ['att-1'], skills: ['workspace:deploy'] }])
+  it('show the files, skills, and inline contentParts they carry until the journal has them', () => {
+    const inline = [{ type: 'text' as const, text: 'how does ' }, { type: 'skill' as const, skillID: 'system:grill-me' }, { type: 'text' as const, text: ' work?' }]
+    const merged = mergeOptimistic([], [{
+      id: 'u-1',
+      content: 'how does grill-me work?',
+      createdAt: '',
+      attachments: ['att-1'],
+      skills: ['system:grill-me'],
+      contentParts: inline,
+    }])
     expect(merged[0].attachments).toEqual(['att-1'])
-    expect(merged[0].skills).toEqual(['workspace:deploy'])
+    expect(merged[0].skills).toEqual(['system:grill-me'])
+    expect(merged[0].contentParts).toEqual(inline)
   })
 })

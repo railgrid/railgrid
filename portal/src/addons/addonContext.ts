@@ -72,8 +72,12 @@ export interface AddonContext {
   // agents add-on's.
   takeChatHandoff?: (agent: string) => string | undefined
   // takeChatHandoffPayload takes, once, a message plus optional pinned skills
-  // left by another console surface (e.g. Home DashboardAgentComposer).
-  takeChatHandoffPayload?: (agent: string) => { text: string; skills?: string[] } | undefined
+  // and inline content parts left by another console surface (e.g. Home DashboardAgentComposer).
+  takeChatHandoffPayload?: (agent: string) => {
+    text: string
+    skills?: string[]
+    contentParts?: Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }>
+  } | undefined
   // assistantAvailable says askAssistant opens the Agents overlay: the
   // workspace has bound the agents add-on, and this is not its own page.
   // The host sets a new context when it changes.
