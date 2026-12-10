@@ -645,6 +645,25 @@ async function send() {
 .dashboard-composer {
   display: block;
 }
+.dashboard-composer :deep(.k-ai-composer) {
+  background: var(--color-surface-raised);
+  border-color: var(--color-border-default);
+  box-shadow:
+    0 1px 2px color-mix(in srgb, var(--color-text-primary) 5%, transparent),
+    0 6px 18px color-mix(in srgb, var(--color-text-primary) 4%, transparent);
+}
+.dashboard-composer :deep(.k-ai-composer:not([aria-disabled="true"]):focus-within) {
+  border-color: color-mix(in srgb, var(--color-accent, #8b6bff) 50%, transparent);
+}
+.dashboard-composer :deep(.k-ai-model-menu__trigger) {
+  background: var(--color-surface);
+  border-color: var(--color-border-subtle);
+}
+.dashboard-composer :deep(.k-ai-model-menu__trigger:hover:not(:disabled)),
+.dashboard-composer :deep(.k-ai-model-menu__trigger[aria-expanded="true"]) {
+  background: var(--color-surface-hover);
+  border-color: var(--color-border-default);
+}
 .dashboard-composer :deep(.assistant-rich-composer) {
   max-height: 11rem;
   overflow-y: auto;
