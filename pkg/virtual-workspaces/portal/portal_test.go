@@ -18,6 +18,7 @@ package portal
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -168,6 +169,45 @@ func TestAddonUI(t *testing.T) {
 	}
 	if code := get(http.MethodPost, AddonsPrefix+"edges/main.js").Code; code != http.StatusMethodNotAllowed {
 		t.Errorf("POST = %d, want 405", code)
+	}
+}
+
+func TestDevURLZeroLengthBody(t *testing.T) {
+	t.Parallel()
+	var seenBody string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read upstream body: %v", err)
+		}
+		seenBody = string(b)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	t.Cleanup(upstream.Close)
+
+	handler, err := New(Options{DevURL: upstream.URL})
+	if err != nil {
+		t.Fatalf("New(DevURL): %v", err)
+	}
+
+	// Zero-length non-nil body (as HTTP/2 server requests deliver) succeeds.
+	req := httptest.NewRequest(http.MethodGet, "https://kcp"+PathPrefix+"/assets/app.js", io.NopCloser(strings.NewReader("")))
+	req.ProtoMajor = 2
+	req.ContentLength = 0
+	req.GetBody = nil
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "ok" {
+		t.Fatalf("zero-length GET = %d %q, want 200 ok", rec.Code, rec.Body.String())
+	}
+
+	// Non-empty body still streams through.
+	postReq := httptest.NewRequest(http.MethodPost, "https://kcp"+PathPrefix+"/api", strings.NewReader("hello"))
+	postRec := httptest.NewRecorder()
+	handler.ServeHTTP(postRec, postReq)
+	if postRec.Code != http.StatusOK || seenBody != "hello" {
+		t.Fatalf("POST = %d body=%q, want 200 hello", postRec.Code, seenBody)
 	}
 }
 

@@ -84,6 +84,9 @@ func New(opts Options) (http.Handler, error) {
 				r.Out.URL.Scheme = target.Scheme
 				r.Out.URL.Host = target.Host
 				r.Out.Host = target.Host
+				if r.In.ContentLength == 0 {
+					r.Out.Body = http.NoBody
+				}
 			},
 		}
 	} else {

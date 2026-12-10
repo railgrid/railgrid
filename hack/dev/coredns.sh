@@ -36,11 +36,28 @@ if [[ "$2" == "--alias" ]]; then
   [[ $# -eq 4 ]] || usage
   name="$3" target="$4"
   [[ "$name" =~ ^[a-z0-9.-]+$ && "$target" =~ ^[a-z0-9.-]+$ ]] || { echo "invalid alias: $name -> $target" >&2; exit 1; }
+  if [[ "$target" == "host.docker.internal" && "$(uname -s)" == "Linux" ]] && command -v docker >/dev/null 2>&1; then
+    gw="$(docker network inspect kind -f '{{range .IPAM.Config}}{{if .Gateway}}{{.Gateway}}{{"\n"}}{{end}}{{end}}' 2>/dev/null | grep -E '^[0-9]+(\.[0-9]+){3}$' | head -n 1 || true)"
+    if [[ -n "$gw" ]]; then
+      target="$gw"
+    fi
+  fi
   start="    # railgrid-alias-$name"
   end="    # railgrid-alias-$name-end"
-  block="$start
+  if [[ "$target" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
+    escaped_name="${name//./\\.}"
+    block="$start
+    template IN A {
+        match ^$escaped_name\\.\$
+        answer \"{{ .Name }} 60 IN A $target\"
+        fallthrough
+    }
+$end"
+  else
+    block="$start
     rewrite name exact $name $target
 $end"
+  fi
 else
   [[ $# -eq 3 ]] || usage
   domain="$2" ip="$3"

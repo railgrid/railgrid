@@ -105,6 +105,9 @@ func addonsHandler(resolve AddonUI) http.Handler {
 				// sign-in's state and code).
 				p.Out.URL.RawQuery = p.In.URL.RawQuery
 				p.Out.Host = upstream.URL.Host
+				if p.In.ContentLength == 0 {
+					p.Out.Body = http.NoBody
+				}
 				p.Out.Header = http.Header{}
 				for _, header := range []string{"Accept", "Accept-Encoding", "If-None-Match", "If-Modified-Since", "Range"} {
 					if value := p.In.Header.Get(header); value != "" {
