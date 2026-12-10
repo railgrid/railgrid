@@ -183,6 +183,8 @@ describe('AgentChat /skill command palette integration', () => {
     expect(chatMessageSource).toContain('<AISkillIcon')
     expect(chatMessageSource).toContain('data-testid="message-context-btn"')
     expect(chatMessageSource).toContain('data-testid="message-context-popover"')
+    expect(chatMessageSource).toContain('closeContextHover')
+    expect(chatMessageSource).not.toContain('scheduleContextClose')
     expect(chatMessageSource).toContain('<Teleport to="body">')
   })
 

@@ -206,7 +206,6 @@ const contextPopoverRef = ref<HTMLElement | null>(null)
 const contextPopoverHover = ref(false)
 const contextPopoverPinned = ref(false)
 const contextPopoverStyle = ref<Record<string, string> | null>(null)
-let contextCloseTimer: ReturnType<typeof setTimeout> | undefined
 
 const contextPopoverOpen = computed(() =>
   Boolean(userPageContext.value && (contextPopoverHover.value || contextPopoverPinned.value)),
@@ -222,13 +221,6 @@ const contextPrimaryLabel = computed(() => {
   if (ctx.resource?.resource === 'projects') return ctx.resource.name
   return `${ctx.addon ? `${ctx.addon} · ` : ''}${ctx.label}`
 })
-
-function cancelContextClose(): void {
-  if (contextCloseTimer !== undefined) {
-    clearTimeout(contextCloseTimer)
-    contextCloseTimer = undefined
-  }
-}
 
 function positionContextPopover(): void {
   const btn = contextBtnRef.value
@@ -254,21 +246,15 @@ function positionContextPopover(): void {
 }
 
 function openContextHover(): void {
-  cancelContextClose()
   positionContextPopover()
   contextPopoverHover.value = true
 }
 
-function scheduleContextClose(): void {
-  cancelContextClose()
-  contextCloseTimer = setTimeout(() => {
-    contextCloseTimer = undefined
-    contextPopoverHover.value = false
-  }, 140)
+function closeContextHover(): void {
+  contextPopoverHover.value = false
 }
 
 function toggleContextPinned(): void {
-  cancelContextClose()
   if (contextPopoverPinned.value) {
     contextPopoverPinned.value = false
     contextPopoverHover.value = false
@@ -279,7 +265,6 @@ function toggleContextPinned(): void {
 }
 
 function closeContextPopover(): void {
-  cancelContextClose()
   contextPopoverHover.value = false
   contextPopoverPinned.value = false
 }
@@ -314,7 +299,6 @@ watch(contextPopoverOpen, open => {
 watch(() => props.message.id, closeContextPopover)
 
 onBeforeUnmount(() => {
-  cancelContextClose()
   if (typeof document !== 'undefined') {
     document.removeEventListener('pointerdown', onContextDocPointerDown, true)
     document.removeEventListener('keydown', onContextDocKeydown, true)
@@ -566,7 +550,7 @@ onBeforeUnmount(() => { mounted = false })
     ref="root"
     class="agents-msg"
     :data-message-id="message.id"
-    :class="message.role"
+    :class="[message.role, { 'is-context-pinned': contextPopoverPinned }]"
     :aria-live="announce && !stoppedTurn ? 'polite' : undefined"
     :aria-atomic="announce ? 'false' : undefined"
   >
@@ -740,15 +724,15 @@ onBeforeUnmount(() => { mounted = false })
           ref="contextBtnRef"
           type="button"
           class="k-ai-message-copy k-ai-message-hover-action agents-page-context-btn"
-          :class="{ 'is-open': contextPopoverOpen }"
+          :class="{ 'is-pinned': contextPopoverPinned }"
           :aria-expanded="contextPopoverOpen ? 'true' : 'false'"
           aria-haspopup="dialog"
           aria-label="Message location context"
           data-testid="message-context-btn"
           @mouseenter="openContextHover"
-          @mouseleave="scheduleContextClose"
+          @mouseleave="closeContextHover"
           @focus="openContextHover"
-          @blur="scheduleContextClose"
+          @blur="closeContextHover"
           @click.stop="toggleContextPinned"
         >
           <MapPin :size="13" :stroke-width="1.75" aria-hidden="true" />
@@ -761,12 +745,11 @@ onBeforeUnmount(() => { mounted = false })
         v-if="contextPopoverOpen && userPageContext && contextPopoverStyle"
         ref="contextPopoverRef"
         class="agents-page-context-popover"
+        :class="{ 'is-pinned': contextPopoverPinned }"
         :style="contextPopoverStyle"
         role="dialog"
         aria-label="Message context details"
         data-testid="message-context-popover"
-        @mouseenter="cancelContextClose"
-        @mouseleave="scheduleContextClose"
       >
         <div class="agents-page-context-popover__head">
           <MapPin :size="12" :stroke-width="1.75" aria-hidden="true" />

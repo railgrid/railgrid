@@ -2099,8 +2099,12 @@ railgrid-addon-agents .agents-chat-commands dd { margin: 0; color: var(--color-t
 }
 
 /* Message location context hover trigger + teleported info popover. */
-railgrid-addon-agents .agents-page-context-btn.is-open {
+railgrid-addon-agents .agents-msg.is-context-pinned .k-ai-message-author,
+railgrid-addon-agents .agents-msg.is-context-pinned .k-ai-timestamp,
+railgrid-addon-agents .agents-msg.is-context-pinned .k-ai-message-hover-action {
   opacity: 1;
+}
+railgrid-addon-agents .agents-page-context-btn.is-pinned {
   background: var(--color-surface-hover);
   color: var(--color-text-primary);
 }
@@ -2118,6 +2122,10 @@ railgrid-addon-agents .agents-page-context-btn.is-open {
   box-shadow: 0 12px 32px color-mix(in srgb, #000 30%, transparent);
   font-size: 12px;
   line-height: 1.35;
+  pointer-events: none;
+}
+.agents-page-context-popover.is-pinned {
+  pointer-events: auto;
 }
 .agents-page-context-popover__head {
   display: flex;
