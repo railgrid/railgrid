@@ -39,18 +39,16 @@ spec:
     # pathTemplate is <resource>/{name}.
     resourceRoutes:
     - resource: agents
-      pathTemplate: "agents/{name}/chat"
+      pathTemplate: "agents/{name}/config"
     - resource: projects
       pathTemplate: "projects/{name}"
     - resource: runs
       pathTemplate: "activity/{name}"
     - resource: channels
     - resource: webhooks
-    # Its sections, listed below the add-on in the console's navigation. The
-    # add-on itself opens the agents.
+    # Its sections, listed under Agents in WORKSPACE. Projects and Threads live
+    # in their own top-level navigation groups.
     pages:
-    - displayName: Projects
-      path: projects
     - displayName: Activity
       path: activity
     - displayName: Channels

@@ -1,28 +1,31 @@
-// The consolidated Studio add-on's routing (agents + projects):
+// The consolidated Agents add-on's routing:
 //
 //   '' | 'agents'                                 agents directory
+//   'threads'                                     cross-agent threads hub
+//   'threads/~agent/<name>'                       threads hub pre-selected & filtered by agent
+//   'threads/<agent>/<session>'                   cross-agent threads hub with open session
 //   'projects'                                    projects directory
-//   'projects/<name>[/<tab>]'                     project thread + enriched workbench
+//   'projects/<name>[/<tab>]'                     fullscreen project preview
 //   'create/agent[/<template>]'                   new agent, from a template
-//   'agents/<name>[/chat[/<session>]]'            the agent's chat
-//   'agents/<name>/projects/<project>/new'        new chat pre-bound to project
-//   'agents/<name>/config|automation|runs|...'    the agent's/project's workbench tabs
-//   'agents/<name>/runs/<run>'                    one run, in the agent
+//   'agents/<name>[/config|tools|automation|runs|skills]'  dedicated agent config view
+//   'agents/<name>/runs/<run>'                    one run, in the agent config view
 //   'agents/<name>/schedules/create'              new schedule (also triggers)
 //   'agents/<name>/schedules/<name>/edit'         edit a schedule (also triggers)
 //   'activity' | 'inbox'                          run history / approvals
 //   'channels' | 'create/channel[/<type>]' | 'channels/<name>'
 //   'webhooks' | 'create/webhook' | 'webhooks/<name>'
 
-export type MenuKey = 'agents' | 'projects' | 'activity' | 'channels' | 'webhooks'
+export type MenuKey = 'agents' | 'activity' | 'channels' | 'webhooks'
 export type ActivityTab = 'runs' | 'inbox'
-export type AgentTab = 'chat' | 'config' | 'automation' | 'runs' | 'preview' | 'code' | 'publishing' | 'history'
-export type ProjectRouteTab = 'preview' | 'code' | 'publishing' | 'history'
+export type AgentTab = 'config' | 'tools' | 'automation' | 'runs' | 'skills' | 'chat' | 'preview' | 'code' | 'publishing' | 'history'
+export type ProjectRouteTab = 'preview' | 'code' | 'publishing' | 'history' | 'settings'
 export type CreateResource = 'agent' | 'channel' | 'webhook'
 export type AutomationResource = 'schedule' | 'trigger'
 
 export type Route =
   | { kind: 'menu'; menu: MenuKey; activityTab?: ActivityTab }
+  | { kind: 'threads'; agent?: string; threadID?: string }
+  | { kind: 'projects-list' }
   | { kind: 'agent'; name: string; tab: AgentTab; runID?: string; threadID?: string; newProject?: string }
   | { kind: 'project'; name: string; tab?: ProjectRouteTab }
   | { kind: 'run'; id: string }
@@ -32,8 +35,8 @@ export type Route =
   | { kind: 'automation'; resource: AutomationResource; agent: string; action: 'edit'; name: string }
 
 export const DEFAULT_ROUTE: Route = { kind: 'menu', menu: 'agents' }
-const AGENT_TABS: AgentTab[] = ['chat', 'config', 'automation', 'runs', 'preview', 'code', 'publishing', 'history']
-const PROJECT_TABS: ProjectRouteTab[] = ['preview', 'code', 'publishing', 'history']
+const AGENT_TABS: AgentTab[] = ['config', 'tools', 'automation', 'runs', 'skills', 'chat', 'preview', 'code', 'publishing', 'history']
+const PROJECT_TABS: ProjectRouteTab[] = ['preview', 'code', 'publishing', 'history', 'settings']
 
 function decode(segment: string): string {
   try {
@@ -53,8 +56,14 @@ export function parseRoute(subPath: string | null | undefined): Route {
     if (second === 'channel' && parts.length <= 3) return { kind: 'create', resource: 'channel', ...(third ? { type: third } : {}) }
     return DEFAULT_ROUTE
   }
+  if (head === 'threads') {
+    if (parts.length === 1) return { kind: 'threads' }
+    if (second === '~agent' && third && parts.length === 3) return { kind: 'threads', agent: third }
+    if (parts.length === 2) return { kind: 'threads', threadID: second }
+    return { kind: 'threads', agent: second, threadID: third }
+  }
   if (head === 'projects') {
-    if (!second) return { kind: 'menu', menu: 'projects' }
+    if (!second) return { kind: 'projects-list' }
     const tab = third && PROJECT_TABS.includes(third as ProjectRouteTab) ? third as ProjectRouteTab : undefined
     return { kind: 'project', name: second, ...(tab ? { tab } : {}) }
   }
@@ -70,7 +79,7 @@ export function parseRoute(subPath: string | null | undefined): Route {
     }
     if (third === 'runs' && fourth && parts.length === 4) return { kind: 'agent', name: second, tab: 'runs', runID: fourth }
     if ((third === 'chat' || !third) && fourth && parts.length === 4) return { kind: 'agent', name: second, tab: 'chat', threadID: fourth }
-    const tab = AGENT_TABS.includes(third as AgentTab) ? third as AgentTab : 'chat'
+    const tab = AGENT_TABS.includes(third as AgentTab) ? third as AgentTab : 'config'
     return { kind: 'agent', name: second, tab }
   }
   if (head === 'activity' && second && parts.length === 2) return { kind: 'run', id: second }
@@ -91,6 +100,13 @@ export function pathFor(route: Route): string {
       if (route.tab === 'runs' && route.runID) return `agents/${enc(route.name)}/runs/${enc(route.runID)}`
       if (route.tab === 'chat' && route.threadID) return `agents/${enc(route.name)}/chat/${enc(route.threadID)}`
       return `agents/${enc(route.name)}/${route.tab}`
+    case 'threads':
+      if (route.agent && route.threadID) return `threads/${enc(route.agent)}/${enc(route.threadID)}`
+      if (route.agent) return `threads/~agent/${enc(route.agent)}`
+      if (route.threadID) return `threads/${enc(route.threadID)}`
+      return 'threads'
+    case 'projects-list':
+      return 'projects'
     case 'project':
       return route.tab ? `projects/${enc(route.name)}/${route.tab}` : `projects/${enc(route.name)}`
     case 'run':
@@ -115,9 +131,10 @@ export function activeMenu(route: Route): MenuKey {
   switch (route.kind) {
     case 'agent':
     case 'automation':
-      return 'agents'
+    case 'threads':
+    case 'projects-list':
     case 'project':
-      return 'projects'
+      return 'agents'
     case 'run':
       return 'activity'
     case 'edit':

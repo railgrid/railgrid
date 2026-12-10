@@ -8,7 +8,7 @@ import { useTableDeletionFeedback } from '../vue/tableDeletion'
 import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
 import AgentTemplateCards from '../components/AgentTemplateCards.vue'
 import type { AgentTemplate } from '../agent-template'
-import { AlertCircle, Bot, History, Megaphone, Plus, Search } from 'lucide-vue-next'
+import { AlertCircle, Bot, History, Megaphone, MessageSquare, Plus, Search } from 'lucide-vue-next'
 import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import LayoutSelector from '@portal/portalkit/LayoutSelector.vue'
 import ResourcePage from '@portal/portalkit/ResourcePage.vue'
@@ -34,6 +34,7 @@ const cardDescriptionID = useId()
 const deletingAgent = ref('')
 watch(() => props.store, () => { deletingAgent.value = '' }, { flush: 'sync' })
 const agentActions: readonly ActionMenuItem[] = [
+  { id: 'chat', label: 'Chat in Threads' },
   { id: 'runs', label: 'View runs' },
   { id: 'delete', label: 'Delete agent', tone: 'danger' },
 ]
@@ -92,7 +93,14 @@ function followLink(route: Route, event: MouseEvent): void {
 }
 
 async function selectAgentAction(name: string, action: string): Promise<void> {
-  if (action === 'runs') navigate({ kind: 'agent', name, tab: 'runs' })
+  if (action === 'chat') {
+    navigate({ kind: 'threads', agent: name })
+    return
+  }
+  if (action === 'runs') {
+    navigate({ kind: 'agent', name, tab: 'runs' })
+    return
+  }
   if (action !== 'delete') return
   if (deletingAgent.value) return
   const authority = captureAuthority()
@@ -207,7 +215,7 @@ function clearCardConstraints(): void {
 
 function openAgentRow(row: Record<string, unknown>): void {
   if (deletingAgent.value === row.resourceName) return
-  navigate({ kind: 'agent', name: String(row.resourceName), tab: 'chat' })
+  navigate({ kind: 'agent', name: String(row.resourceName), tab: 'config' })
 }
 </script>
 
@@ -262,10 +270,10 @@ function openAgentRow(row: Record<string, unknown>): void {
           <article v-for="row in filteredAgents" :key="row.resourceName" class="agents-card k-card">
             <a
               class="agents-card-link"
-              :href="href({ kind: 'agent', name: row.resourceName, tab: 'chat' })"
-              :aria-label="`Open agent ${row.name}`"
+              :href="href({ kind: 'agent', name: row.resourceName, tab: 'config' })"
+              :aria-label="`Configure agent ${row.name}`"
               :aria-describedby="row.blocker || row.notReady ? `${cardDescriptionID}-${row.resourceName}` : undefined"
-              @click="followLink({ kind: 'agent', name: row.resourceName, tab: 'chat' }, $event)"
+              @click="followLink({ kind: 'agent', name: row.resourceName, tab: 'config' }, $event)"
             >
               <div class="agents-card-glyph"><Bot aria-hidden="true" /></div>
               <div class="agents-card-body">
@@ -337,7 +345,7 @@ function openAgentRow(row: Record<string, unknown>): void {
             <span>{{ row.name }}</span>
             <StatusBadge status="Deleting" tone="warning" />
           </template>
-          <a v-else class="k-table-resource-link" tabindex="-1" :href="href({ kind: 'agent', name: String(row.resourceName), tab: 'chat' })" @click="followLink({ kind: 'agent', name: String(row.resourceName), tab: 'chat' }, $event)">{{ row.name }}</a>
+          <a v-else class="k-table-resource-link" tabindex="-1" :href="href({ kind: 'agent', name: String(row.resourceName), tab: 'config' })" @click="followLink({ kind: 'agent', name: String(row.resourceName), tab: 'config' }, $event)">{{ row.name }}</a>
         </template>
         <template #backend="{ row }">
           <div v-if="row.blocker" class="agents-backend-blocker">
@@ -347,6 +355,12 @@ function openAgentRow(row: Record<string, unknown>): void {
           <span v-else>{{ row.backend }}</span>
         </template>
         <template #actions="{ row }">
+          <ResourceTableActionButton
+            :icon="MessageSquare"
+            :label="`Chat with ${row.name} in Threads`"
+            :disabled="!!deletingAgent"
+            @click="selectAgentAction(String(row.resourceName), 'chat')"
+          />
           <ResourceTableActionButton
             :icon="History"
             :label="`View runs for ${row.name}`"

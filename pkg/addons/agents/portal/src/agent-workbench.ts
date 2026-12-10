@@ -64,9 +64,6 @@ export const PROJECT_WORKBENCH_ORDER: readonly ProjectBuiltInTab[] = [
 
 export const DEFAULT_ENRICHED_PROJECT_TABS: readonly ProjectBuiltInTab[] = [
   'preview',
-  'code',
-  'publishing',
-  'history',
 ]
 
 export const AGENT_WORKBENCH_ORDER: readonly AgentBuiltInTab[] = [

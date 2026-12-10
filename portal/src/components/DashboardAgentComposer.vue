@@ -115,8 +115,8 @@ interface WorkspaceAction {
 }
 
 const actionDefinitions: WorkspaceAction[] = [
-  { key: 'apps', addon: 'apps', label: 'Browse app projects in Studio', path: '/studio/projects', icon: PanelsTopLeft, priority: 'core' },
-  { key: 'agents', addon: 'agents', label: 'Manage agents and automations', path: '/studio/agents', icon: Bot, priority: 'core' },
+  { key: 'apps', addon: 'agents', label: 'Browse app projects', path: '/addons/agents/projects', icon: PanelsTopLeft, priority: 'core' },
+  { key: 'agents', addon: 'agents', label: 'Manage agents and automations', path: '/addons/agents', icon: Bot, priority: 'core' },
   { key: 'documents', addon: 'documents', label: 'Draft a collaborative document or spec', path: '/addons/documents', icon: FileText, priority: 'core', expandOverlay: true },
   { key: 'slides', addon: 'slides', label: 'Create a slide deck', path: '/addons/slides', icon: Presentation, priority: 'core', expandOverlay: true },
   { key: 'sheets', addon: 'sheets', label: 'Start a live data sheet or tracker', path: '/addons/sheets', icon: Table, priority: 'core', expandOverlay: true },
@@ -166,7 +166,7 @@ async function send() {
     overlay.select(targetName)
     const key = chatHandoffKey(overlay.cluster, auth.user?.userId || auth.user?.email || '', targetName)
     offerChatHandoff(key, prompt)
-    await router.push(scopePath(`/studio/agents/${encodeURIComponent(targetName)}/chat`))
+    await router.push(scopePath(`/addons/agents/threads/~agent/${encodeURIComponent(targetName)}`))
     draft.value = ''
   } catch (e) {
     sendError.value = e instanceof Error ? e.message : 'Could not start chat.'

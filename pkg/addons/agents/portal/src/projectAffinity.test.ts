@@ -2,9 +2,18 @@ import { describe, expect, it } from 'vitest'
 import {
   extractProjectFromPageContext,
   extractProjectFromToolItem,
+  getSessionProjectCache,
+  isSessionProjectUnlinked,
   latestSessionForProject,
+  NEW_PROJECT_PRIMED_DRAFT,
+  offerNewProjectDraftHandoff,
+  offerPendingProjectHandoff,
   projectFromSession,
+  resolveSessionProject,
   setSessionProjectCache,
+  syncSessionProjectFromServer,
+  takeNewProjectDraftHandoff,
+  takePendingProjectHandoff,
 } from './projectAffinity'
 
 describe('projectAffinity', () => {
@@ -60,5 +69,42 @@ describe('projectAffinity', () => {
       { id: 's2', updatedAt: '2026-12-09T12:00:00Z' },
     ])
     expect(latest).toBe('s2')
+  })
+
+  it('offers a one-shot primed draft for new projects with trailing space per cluster', () => {
+    expect(NEW_PROJECT_PRIMED_DRAFT).toBe('Create a new project ')
+    offerNewProjectDraftHandoff('c1')
+    expect(takeNewProjectDraftHandoff('c2')).toBeUndefined()
+    expect(takeNewProjectDraftHandoff('c1')).toBe('Create a new project ')
+    expect(takeNewProjectDraftHandoff('c1')).toBeUndefined()
+  })
+
+  it('writes an explicit cleared tombstone on unlink so stale session.settings.project is overridden', () => {
+    setSessionProjectCache('c1', 'assistant', 's-unlink', 'todo-app')
+    expect(resolveSessionProject('c1', 'assistant', { id: 's-unlink', settings: { project: 'todo-app' } })).toBe('todo-app')
+
+    setSessionProjectCache('c1', 'assistant', 's-unlink', null)
+    expect(getSessionProjectCache('c1', 'assistant', 's-unlink')).toBeNull()
+    expect(resolveSessionProject('c1', 'assistant', { id: 's-unlink', settings: { project: 'todo-app' } })).toBeNull()
+  })
+
+  it('offers and consumes one-shot pending project handoff per cluster', () => {
+    offerPendingProjectHandoff('c1', 'pto-tracker')
+    expect(takePendingProjectHandoff('c2')).toBeUndefined()
+    expect(takePendingProjectHandoff('c1')).toBe('pto-tracker')
+    expect(takePendingProjectHandoff('c1')).toBeUndefined()
+  })
+
+  it('tracks explicit projectUnlinked state and preserves unlink tombstones across stale server syncs', () => {
+    expect(projectFromSession({ settings: { project: 'todo-app', projectUnlinked: true } })).toBeNull()
+    expect(isSessionProjectUnlinked('c1', 'assistant', { id: 's-srv', settings: { projectUnlinked: true } })).toBe(true)
+
+    setSessionProjectCache('c1', 'assistant', 's-local', null)
+    expect(isSessionProjectUnlinked('c1', 'assistant', { id: 's-local', settings: {} })).toBe(true)
+    syncSessionProjectFromServer('c1', 'assistant', { id: 's-local', settings: { project: 'todo-app' } })
+    expect(getSessionProjectCache('c1', 'assistant', 's-local')).toBeNull()
+
+    syncSessionProjectFromServer('c1', 'assistant', { id: 's-srv', settings: { projectUnlinked: true } })
+    expect(getSessionProjectCache('c1', 'assistant', 's-srv')).toBeNull()
   })
 })

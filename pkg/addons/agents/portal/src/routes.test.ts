@@ -5,9 +5,15 @@ describe('routes', () => {
   const cases: [string, Route][] = [
     ['', { kind: 'menu', menu: 'agents' }],
     ['agents', { kind: 'menu', menu: 'agents' }],
-    ['projects', { kind: 'menu', menu: 'projects' }],
+    ['threads', { kind: 'threads' }],
+    ['threads/~agent/helper', { kind: 'threads', agent: 'helper' }],
+    ['threads/s-1', { kind: 'threads', threadID: 's-1' }],
+    ['threads/helper/s-1', { kind: 'threads', agent: 'helper', threadID: 's-1' }],
+    ['threads/agent/s-1', { kind: 'threads', agent: 'agent', threadID: 's-1' }],
+    ['projects', { kind: 'projects-list' }],
     ['projects/pto-tracker', { kind: 'project', name: 'pto-tracker' }],
     ['projects/pto-tracker/publishing', { kind: 'project', name: 'pto-tracker', tab: 'publishing' }],
+    ['projects/pto-tracker/settings', { kind: 'project', name: 'pto-tracker', tab: 'settings' }],
     ['create/agent', { kind: 'create', resource: 'agent' }],
     ['create/agent/researcher', { kind: 'create', resource: 'agent', type: 'researcher' }],
     ['create/channel/telegram', { kind: 'create', resource: 'channel', type: 'telegram' }],
@@ -16,6 +22,8 @@ describe('routes', () => {
     ['agents/helper/chat/s-1', { kind: 'agent', name: 'helper', tab: 'chat', threadID: 's-1' }],
     ['agents/helper/projects/pto-tracker/new', { kind: 'agent', name: 'helper', tab: 'chat', newProject: 'pto-tracker' }],
     ['agents/helper/config', { kind: 'agent', name: 'helper', tab: 'config' }],
+    ['agents/helper/tools', { kind: 'agent', name: 'helper', tab: 'tools' }],
+    ['agents/helper/skills', { kind: 'agent', name: 'helper', tab: 'skills' }],
     ['agents/helper/preview', { kind: 'agent', name: 'helper', tab: 'preview' }],
     ['agents/helper/runs/r-1', { kind: 'agent', name: 'helper', tab: 'runs', runID: 'r-1' }],
     ['agents/helper/schedules/create', { kind: 'automation', resource: 'schedule', agent: 'helper', action: 'create' }],
@@ -31,9 +39,9 @@ describe('routes', () => {
     if (path) expect(pathFor(route)).toBe(path)
   })
 
-  it('opens the chat for a bare agent and an unknown tab', () => {
-    expect(parseRoute('agents/helper')).toEqual({ kind: 'agent', name: 'helper', tab: 'chat' })
-    expect(parseRoute('agents/helper/nope')).toEqual({ kind: 'agent', name: 'helper', tab: 'chat' })
+  it('opens config for a bare agent and an unknown tab', () => {
+    expect(parseRoute('agents/helper')).toEqual({ kind: 'agent', name: 'helper', tab: 'config' })
+    expect(parseRoute('agents/helper/nope')).toEqual({ kind: 'agent', name: 'helper', tab: 'config' })
   })
 
   it('falls back to the agents for anything else', () => {
@@ -45,6 +53,8 @@ describe('routes', () => {
     expect(activeMenu(parseRoute('activity/r-1'))).toBe('activity')
     expect(activeMenu(parseRoute('channels/x'))).toBe('channels')
     expect(activeMenu(parseRoute('agents/a/schedules/create'))).toBe('agents')
-    expect(activeMenu(parseRoute('projects/pto-tracker'))).toBe('projects')
+    expect(activeMenu(parseRoute('threads/helper/s-1'))).toBe('agents')
+    expect(activeMenu(parseRoute('projects'))).toBe('agents')
+    expect(activeMenu(parseRoute('projects/pto-tracker'))).toBe('agents')
   })
 })

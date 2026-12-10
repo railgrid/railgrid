@@ -22,10 +22,6 @@ export function setSessionProjectCache(cluster: string, agentName: string, sessi
   if (!cluster || !agentName || !sessionID) return
   const key = cacheKey(cluster, agentName, sessionID)
   const clean = projectName?.trim() || ''
-  if (!clean) {
-    if (sessionProjectCache.delete(key)) affinityRevision.value++
-    return
-  }
   if (sessionProjectCache.get(key) === clean) return
   sessionProjectCache.set(key, clean)
   affinityRevision.value++
@@ -34,12 +30,40 @@ export function setSessionProjectCache(cluster: string, agentName: string, sessi
 export function getSessionProjectCache(cluster: string, agentName: string, sessionID: string): string | null {
   affinityRevision.value
   if (!cluster || !agentName || !sessionID) return null
-  return sessionProjectCache.get(cacheKey(cluster, agentName, sessionID)) ?? null
+  return sessionProjectCache.get(cacheKey(cluster, agentName, sessionID)) || null
 }
 
 export function projectFromSession(session?: Pick<Session, 'settings'> | null): string | null {
+  if (session?.settings?.projectUnlinked === true) return null
   const raw = session?.settings?.project
   return typeof raw === 'string' && raw.trim() ? raw.trim() : null
+}
+
+export function isSessionProjectUnlinked(
+  cluster: string,
+  agentName: string,
+  session?: Pick<Session, 'id' | 'settings'> | null,
+): boolean {
+  affinityRevision.value
+  if (session?.settings?.projectUnlinked === true) return true
+  if (!cluster || !agentName || !session?.id) return false
+  return sessionProjectCache.get(cacheKey(cluster, agentName, session.id)) === ''
+}
+
+export function syncSessionProjectFromServer(
+  cluster: string,
+  agentName: string,
+  session?: Pick<Session, 'id' | 'settings'> | null,
+): void {
+  if (!cluster || !agentName || !session?.id) return
+  if (session.settings?.projectUnlinked === true) {
+    setSessionProjectCache(cluster, agentName, session.id, null)
+    return
+  }
+  const proj = projectFromSession(session)
+  if (proj && sessionProjectCache.get(cacheKey(cluster, agentName, session.id)) !== '') {
+    setSessionProjectCache(cluster, agentName, session.id, proj)
+  }
 }
 
 export function resolveSessionProject(
@@ -94,6 +118,41 @@ export function takeProjectPromptHandoff(cluster: string, projectName?: string):
   projectPromptHandoffs.delete(key)
   if (!entry || Date.now() > entry.expiresAt) return undefined
   return entry.prompt
+}
+
+export const NEW_PROJECT_PRIMED_DRAFT = 'Create a new project '
+
+const newProjectDraftHandoffs = new Map<string, { draft: string; expiresAt: number }>()
+
+/** Leave a one-shot primed draft when opening Threads from New Project without auto-sending. */
+export function offerNewProjectDraftHandoff(cluster: string, draft = NEW_PROJECT_PRIMED_DRAFT): void {
+  if (!cluster || !draft.trim()) return
+  newProjectDraftHandoffs.set(cluster, { draft, expiresAt: Date.now() + 30_000 })
+}
+
+export function takeNewProjectDraftHandoff(cluster: string): string | undefined {
+  if (!cluster) return undefined
+  const entry = newProjectDraftHandoffs.get(cluster)
+  newProjectDraftHandoffs.delete(cluster)
+  if (!entry || Date.now() > entry.expiresAt) return undefined
+  return entry.draft
+}
+
+const pendingProjectHandoffs = new Map<string, { projectName: string; expiresAt: number }>()
+
+/** Preserve target project binding when redirecting a legacy create-in-project link to Threads. */
+export function offerPendingProjectHandoff(cluster: string, projectName: string): void {
+  const clean = projectName.trim()
+  if (!cluster || !clean) return
+  pendingProjectHandoffs.set(cluster, { projectName: clean, expiresAt: Date.now() + 30_000 })
+}
+
+export function takePendingProjectHandoff(cluster: string): string | undefined {
+  if (!cluster) return undefined
+  const entry = pendingProjectHandoffs.get(cluster)
+  pendingProjectHandoffs.delete(cluster)
+  if (!entry || Date.now() > entry.expiresAt) return undefined
+  return entry.projectName
 }
 
 export interface ToolProjectSignal {

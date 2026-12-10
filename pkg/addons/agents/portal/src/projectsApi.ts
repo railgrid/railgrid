@@ -23,6 +23,14 @@ export interface ProjectCommit {
   status?: string
 }
 
+export interface ProjectThumbnail {
+  available: boolean
+  refreshing?: boolean
+  commitSHA?: string
+  previewRevision?: number
+  revision?: string
+}
+
 export interface ProjectSummary {
   name: string
   uid?: string
@@ -35,6 +43,7 @@ export interface ProjectSummary {
   updatedAt?: string
   productionURL?: string
   previewURL?: string
+  thumbnail?: ProjectThumbnail
 }
 
 export interface ProjectCR extends KubeObject {
@@ -75,6 +84,7 @@ export interface ProjectView extends ProjectSummary {
     commits?: ProjectCommit[]
   }
   sharing?: { visibility?: string; accessMode?: string; publicURL?: string; railgridAuth?: boolean }
+  thumbnail?: ProjectThumbnail
 }
 
 export interface ProjectFileEntry {
@@ -187,12 +197,17 @@ function parseVerbResponse<T>(status: number, text: string, statusText = ''): T 
     try {
       body = JSON.parse(text) as Envelope<T> & { message?: string }
     } catch {
-      if (status < 200 || status >= 300) throw new Error(text.trim() || statusText || `HTTP ${status}`)
+      if (status < 200 || status >= 300) {
+        throw Object.assign(new Error(text.trim() || statusText || `HTTP ${status}`), { status })
+      }
       throw new Error('Unexpected non-JSON response from apps API')
     }
   }
   if (status < 200 || status >= 300) {
-    throw new Error(body?.error?.message || body?.message || text.trim() || statusText || `HTTP ${status}`)
+    throw Object.assign(
+      new Error(body?.error?.message || body?.message || text.trim() || statusText || `HTTP ${status}`),
+      { status },
+    )
   }
   if (body && typeof body === 'object' && ('result' in body || 'error' in body)) {
     if (body.error) throw new Error(body.error.message || body.error.code || 'Apps request failed')
@@ -277,6 +292,39 @@ export async function getProjectObject(ctx: RailgridContext, name: string): Prom
 
 export async function getProjectView(ctx: RailgridContext, name: string): Promise<ProjectView> {
   return callVerb<ProjectView>(ctx, 'projects', name, 'view')
+}
+
+export async function getProjectThumbnail(
+  ctx: RailgridContext,
+  name: string,
+  revision = '',
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const path = kubeVerbPath(ctx.cluster, APPS_R.projects, name, 'thumbnail', {
+    query: { revision: revision || undefined },
+  })
+  const res = await ctx.fetch(path, {
+    method: 'GET',
+    headers: { Accept: 'image/*' },
+    signal,
+    cache: 'no-store',
+  })
+  if (!res.ok) {
+    const msg = await res.text().catch(() => '')
+    throw Object.assign(new Error(msg.trim() || res.statusText || `HTTP ${res.status}`), { status: res.status })
+  }
+  if (res.status === 204) {
+    throw new Error('Project thumbnail is empty (HTTP 204).')
+  }
+  const contentType = (res.headers.get('content-type') || '').toLowerCase()
+  if (!contentType.startsWith('image/')) {
+    throw new Error(`Unexpected thumbnail content type: ${contentType || 'unknown'}`)
+  }
+  const blob = await res.blob()
+  if (blob.size <= 0) {
+    throw new Error('Project thumbnail response was empty.')
+  }
+  return blob
 }
 
 export async function createProject(

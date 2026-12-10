@@ -1,117 +1,355 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { AppWindow, ExternalLink, Loader2, MessageSquare, Plus, Rocket, Trash2 } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { AppWindow, Loader2, Plus, Search, Trash2, X } from 'lucide-vue-next'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
+import LayoutSelector from '@portal/portalkit/LayoutSelector.vue'
+import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import ResourcePage from '@portal/portalkit/ResourcePage.vue'
+import ResourceTable from '@portal/portalkit/ResourceTable.vue'
+import ResourceTableDeleteButton from '@portal/portalkit/ResourceTableDeleteButton.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
+import { readLayoutPreference, writeLayoutPreference, type LayoutMode } from '@portal/portalkit/layoutPreference'
 import { toast } from '@portal/portalkit/toast'
 import type { ApiClient } from '../api'
-import { createProject, deleteProject, projectStatusTag, type ProjectSummary } from '../projectsApi'
-import { listAffinityEntries, offerProjectPromptHandoff } from '../projectAffinity'
-import type { Route } from '../routes'
+import { deleteProject, getProjectThumbnail, getProjectView, type ProjectSummary } from '../projectsApi'
+import { offerNewProjectDraftHandoff } from '../projectAffinity'
+import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
-import { useStoreRevision } from '../vue/runtime'
+import { useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 
 const props = defineProps<{ store: AppStore; api: ApiClient }>()
 const emit = defineEmits<{ navigate: [route: Route] }>()
+const { captureAuthority, authorityIsCurrent } = useAuthorityGuard(() => props.store, () => props.api)
+
+const PROJECTS_LAYOUT_PREFERENCE_KEY = 'railgrid:portal:agents:projects-layout'
+const THUMBNAIL_CONCURRENCY = 4
+const THUMBNAIL_REFRESH_INITIAL_DELAY_MS = 3_000
+const THUMBNAIL_REFRESH_MAX_DELAY_MS = 30_000
+const THUMBNAIL_REFRESH_MAX_WINDOW_MS = 5 * 60_000
 
 const revision = useStoreRevision(() => props.store)
 const projectsSlice = computed(() => { revision.value; return props.store.projects })
 const projects = computed(() => projectsSlice.value.data)
 const projectsAvailable = computed(() => { revision.value; return props.store.projectsAvailable })
-const defaultAgentName = computed(() => {
-  revision.value
-  const list = props.store.agents.data
-  return list.find(a => a.metadata.name === 'workspace-assistant')?.metadata.name || list[0]?.metadata.name || 'workspace-assistant'
+
+const projectQuery = ref('')
+const projectLayout = ref<LayoutMode>(readLayoutPreference(PROJECTS_LAYOUT_PREFERENCE_KEY))
+watch(projectLayout, mode => writeLayoutPreference(PROJECTS_LAYOUT_PREFERENCE_KEY, mode))
+
+const deletingName = ref('')
+const deletingUID = ref('')
+const thumbnailURLs = ref<Record<string, string>>({})
+const thumbnailRevisions = new Map<string, string>()
+
+let hydrateGeneration = 0
+let hydrateController: AbortController | null = null
+let thumbnailTimer: number | undefined
+let thumbnailDelay = THUMBNAIL_REFRESH_INITIAL_DELAY_MS
+let thumbnailWindowStart = 0
+let unmounted = false
+
+function thumbKey(project: Pick<ProjectSummary, 'name' | 'uid'>): string {
+  return `${project.name}:${project.uid ?? ''}`
+}
+
+function deleteThumbnail(key: string): void {
+  const existing = thumbnailURLs.value[key]
+  if (existing) {
+    URL.revokeObjectURL(existing)
+    const next = { ...thumbnailURLs.value }
+    delete next[key]
+    thumbnailURLs.value = next
+  }
+  thumbnailRevisions.delete(key)
+}
+
+function onThumbnailError(project: Pick<ProjectSummary, 'name' | 'uid'>): void {
+  deleteThumbnail(thumbKey(project))
+}
+
+const filteredProjects = computed(() => {
+  const q = projectQuery.value.trim().toLowerCase()
+  if (!q) return projects.value
+  return projects.value.filter(project =>
+    `${project.displayName} ${project.description ?? ''} ${project.name} ${project.phase ?? ''}`.toLowerCase().includes(q),
+  )
 })
 
-const createOpen = ref(false)
-const createDisplayName = ref('')
-const createPrompt = ref('')
-const createBusy = ref(false)
-const createError = ref('')
-const deletingName = ref('')
+const projectTableColumns = [
+  { key: 'name', label: 'Project', primary: true, fullValue: (row: Record<string, unknown>) => String(row.displayName || row.name) },
+  { key: 'phase', label: 'Phase' },
+  { key: 'updated', label: 'Updated' },
+  { key: 'actions', label: 'Actions', ariaLabel: 'Actions' },
+]
 
-function threadCountFor(projectName: string): number {
-  const entries = listAffinityEntries(props.api.cluster, defaultAgentName.value)
-  return Object.values(entries).filter(name => name === projectName).length
+function isProjectDeleting(project: ProjectSummary): boolean {
+  const localMatches = deletingName.value === project.name
+    && (!deletingUID.value || !project.uid || deletingUID.value === project.uid)
+  return Boolean(project.deleting || localMatches)
 }
 
-function badgeTone(p: ProjectSummary): 'success' | 'warning' | 'muted' {
-  const t = projectStatusTag(p).tone
-  return t === 'neutral' ? 'muted' : t
+function formatRelativeTime(iso?: string): string {
+  if (!iso) return ''
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  const elapsedSeconds = Math.round((date.getTime() - Date.now()) / 1000)
+  if (Math.abs(elapsedSeconds) < 45) return 'just now'
+  const units: Array<[Intl.RelativeTimeFormatUnit, number]> = [
+    ['year', 60 * 60 * 24 * 365],
+    ['month', 60 * 60 * 24 * 30],
+    ['week', 60 * 60 * 24 * 7],
+    ['day', 60 * 60 * 24],
+    ['hour', 60 * 60],
+    ['minute', 60],
+    ['second', 1],
+  ]
+  const formatter = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' })
+  for (const [unit, secondsInUnit] of units) {
+    if (Math.abs(elapsedSeconds) >= secondsInUnit || unit === 'second') {
+      return formatter.format(Math.round(elapsedSeconds / secondsInUnit), unit)
+    }
+  }
+  return ''
 }
 
-function openProject(name: string, tab?: 'preview' | 'publishing'): void {
-  emit('navigate', { kind: 'project', name, ...(tab ? { tab } : {}) })
+function projectTimestamp(project: ProjectSummary): string {
+  return formatRelativeTime(project.updatedAt || project.createdAt)
 }
 
-async function submitCreate(): Promise<void> {
-  if (createBusy.value) return
-  const displayName = createDisplayName.value.trim()
-  const prompt = createPrompt.value.trim()
-  if (!displayName && !prompt) {
-    createError.value = 'Enter a project name or describe what to build.'
+const projectTableRows = computed<Array<Record<string, unknown>>>(() => filteredProjects.value.map(project => ({
+  name: project.name,
+  uid: project.uid ?? '',
+  rowKey: `${project.name}:${project.uid ?? ''}`,
+  displayName: project.displayName,
+  description: project.description || project.name,
+  phase: isProjectDeleting(project) ? 'Deleting…' : project.phase || 'Pending',
+  updated: projectTimestamp(project),
+  deleting: isProjectDeleting(project),
+  actions: '',
+  _project: project,
+})))
+
+function projectFromTableRow(row: Record<string, unknown>): ProjectSummary | null {
+  const project = row._project
+  return project && typeof project === 'object' ? project as ProjectSummary : null
+}
+
+function projectHref(name: string): string {
+  const base = (props.api.ctx.basePath ?? '').replace(/\/+$/, '')
+  const path = pathFor({ kind: 'project', name })
+  return base ? `${base}/${path}` : path
+}
+
+function openProject(name: string): void {
+  emit('navigate', { kind: 'project', name })
+}
+
+function followProjectLink(event: MouseEvent, project: ProjectSummary | null): void {
+  if (!project || isProjectDeleting(project)) {
+    event.preventDefault()
     return
   }
-  createBusy.value = true
-  createError.value = ''
-  try {
-    const slug = (displayName || prompt)
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 28) || 'studio-project'
-    const created = await createProject(props.api.ctx, {
-      name: slug,
-      ...(displayName ? { displayName } : {}),
-      ...(prompt ? { prompt } : {}),
-    })
-    if (prompt) offerProjectPromptHandoff(props.api.cluster, created.name, prompt)
-    await props.store.refresh('projects')
-    createOpen.value = false
-    createDisplayName.value = ''
-    createPrompt.value = ''
-    toast('ok', `Created project "${created.displayName || created.name}".`)
-    emit('navigate', { kind: 'project', name: created.name, tab: 'preview' })
-  } catch (err) {
-    createError.value = err instanceof Error ? err.message : 'Could not create project.'
-  } finally {
-    createBusy.value = false
-  }
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  openProject(project.name)
 }
+
+function enterProjectTableRow(row: Record<string, unknown>): void {
+  const project = projectFromTableRow(row)
+  if (project && !isProjectDeleting(project)) openProject(project.name)
+}
+
+function startCreateProject(): void {
+  offerNewProjectDraftHandoff(props.api.cluster)
+  emit('navigate', { kind: 'threads' })
+}
+
+function revokeAllThumbnails(): void {
+  for (const url of Object.values(thumbnailURLs.value)) URL.revokeObjectURL(url)
+  thumbnailURLs.value = {}
+  thumbnailRevisions.clear()
+}
+
+function pruneThumbnails(): void {
+  const live = new Set(projects.value.map(thumbKey))
+  const next = { ...thumbnailURLs.value }
+  let changed = false
+  for (const key of Object.keys(next)) {
+    if (live.has(key)) continue
+    URL.revokeObjectURL(next[key])
+    delete next[key]
+    thumbnailRevisions.delete(key)
+    changed = true
+  }
+  if (changed) thumbnailURLs.value = next
+}
+
+async function hydrateThumbnails(generation: number, cluster: string): Promise<void> {
+  const list = [...projects.value]
+  if (!list.length || !projectsAvailable.value || projectLayout.value !== 'grid') return
+  hydrateController?.abort()
+  const controller = new AbortController()
+  hydrateController = controller
+  const isCurrent = () =>
+    generation === hydrateGeneration &&
+    !controller.signal.aborted &&
+    props.api.cluster === cluster &&
+    projectLayout.value === 'grid' &&
+    !unmounted
+  const retryNames = new Set<string>()
+  let nextIndex = 0
+
+  const worker = async () => {
+    while (isCurrent()) {
+      const idx = nextIndex++
+      if (idx >= list.length) return
+      const project = list[idx]
+      const key = thumbKey(project)
+      if (isProjectDeleting(project)) continue
+      try {
+        const view = await getProjectView(props.api.ctx, project.name)
+        if (!isCurrent()) return
+        if (project.uid && view.uid && project.uid !== view.uid) {
+          retryNames.add(project.name)
+          continue
+        }
+        if (view.thumbnail?.refreshing) retryNames.add(project.name)
+        const rev = view.thumbnail?.revision ?? ''
+        if (!view.thumbnail?.available || !rev) {
+          deleteThumbnail(key)
+          continue
+        }
+        if (thumbnailRevisions.get(key) === rev && thumbnailURLs.value[key]) continue
+        const blob = await getProjectThumbnail(props.api.ctx, project.name, rev, controller.signal)
+        if (!isCurrent()) return
+        const previous = thumbnailURLs.value[key]
+        const url = URL.createObjectURL(blob)
+        thumbnailRevisions.set(key, rev)
+        thumbnailURLs.value = { ...thumbnailURLs.value, [key]: url }
+        if (previous) URL.revokeObjectURL(previous)
+      } catch {
+        if (isCurrent()) retryNames.add(project.name)
+      }
+    }
+  }
+
+  const workerCount = Math.min(THUMBNAIL_CONCURRENCY, list.length)
+  await Promise.all(Array.from({ length: workerCount }, () => worker()))
+  if (hydrateController === controller) hydrateController = null
+  if (!isCurrent()) return
+
+  if (retryNames.size === 0) {
+    thumbnailDelay = THUMBNAIL_REFRESH_INITIAL_DELAY_MS
+    thumbnailWindowStart = 0
+    return
+  }
+  if (!thumbnailWindowStart) thumbnailWindowStart = Date.now()
+  if (Date.now() - thumbnailWindowStart > THUMBNAIL_REFRESH_MAX_WINDOW_MS) return
+  window.clearTimeout(thumbnailTimer)
+  thumbnailTimer = window.setTimeout(() => {
+    void hydrateThumbnails(hydrateGeneration, cluster)
+  }, thumbnailDelay)
+  thumbnailDelay = Math.min(thumbnailDelay * 2, THUMBNAIL_REFRESH_MAX_DELAY_MS)
+}
+
+watch(
+  () => props.api.cluster,
+  () => {
+    hydrateGeneration++
+    hydrateController?.abort()
+    hydrateController = null
+    window.clearTimeout(thumbnailTimer)
+    thumbnailDelay = THUMBNAIL_REFRESH_INITIAL_DELAY_MS
+    thumbnailWindowStart = 0
+    revokeAllThumbnails()
+  },
+)
+
+watch(
+  [
+    () => props.api.cluster,
+    projectLayout,
+    projectsAvailable,
+    () => projects.value.map(p => `${p.name}:${p.uid ?? ''}:${p.updatedAt ?? ''}:${p.phase ?? ''}:${p.deleting ? '1' : '0'}`).join(','),
+  ],
+  ([cluster, layout, available]) => {
+    hydrateGeneration++
+    hydrateController?.abort()
+    hydrateController = null
+    window.clearTimeout(thumbnailTimer)
+    thumbnailDelay = THUMBNAIL_REFRESH_INITIAL_DELAY_MS
+    thumbnailWindowStart = 0
+    pruneThumbnails()
+    if (layout === 'grid' && projects.value.length && available) {
+      void hydrateThumbnails(hydrateGeneration, cluster)
+    }
+  },
+  { immediate: true },
+)
+
+let deleteOperation = 0
+watch([() => props.store, () => props.api], () => {
+  deleteOperation += 1
+  deletingName.value = ''
+  deletingUID.value = ''
+}, { flush: 'sync' })
 
 async function removeProject(project: ProjectSummary): Promise<void> {
   if (deletingName.value) return
+  const authority = captureAuthority()
   const ok = await confirmDialog({
     title: `Delete project “${project.displayName}”?`,
     message: 'This deletes the Project resource and its development deployment.',
     danger: true,
     confirmLabel: 'Delete project',
   })
-  if (!ok) return
+  if (!ok || !authorityIsCurrent(authority) || deletingName.value) return
+  const operation = ++deleteOperation
   deletingName.value = project.name
+  deletingUID.value = project.uid ?? ''
   try {
-    await deleteProject(props.api.ctx, project.name, project.uid)
-    await props.store.refresh('projects')
-    toast('ok', `Deleted project ${project.name}.`)
+    await deleteProject(authority.api.ctx, project.name, project.uid)
+    if (!authorityIsCurrent(authority)) return
+    await authority.store.refresh('projects')
+    if (!authorityIsCurrent(authority)) return
+    pruneThumbnails()
+    toast('ok', `Deleted project ${project.displayName || project.name}.`)
   } catch (err) {
-    toast('error', err instanceof Error ? err.message : 'Delete failed.')
+    if (authorityIsCurrent(authority)) {
+      toast('error', err instanceof Error ? err.message : 'Delete failed.')
+    }
   } finally {
-    deletingName.value = ''
+    if (operation === deleteOperation) {
+      deletingName.value = ''
+      deletingUID.value = ''
+    }
   }
 }
+
+function removeProjectTableRow(row: Record<string, unknown>): void {
+  const project = projectFromTableRow(row)
+  if (project) void removeProject(project)
+}
+
+onBeforeUnmount(() => {
+  unmounted = true
+  hydrateController?.abort()
+  hydrateController = null
+  window.clearTimeout(thumbnailTimer)
+  revokeAllThumbnails()
+})
 </script>
 
 <template>
   <ResourcePage
     title="Projects"
-    subtitle="App projects bound to conversations — edit with your agent, preview live, and deploy to production."
     kind="Studio Projects"
-    :loaded="projectsSlice.loaded"
+    variant="collection"
+    :loaded="projectsSlice.hasSnapshot"
     :loading="projectsSlice.loading"
     :error="projectsSlice.error"
+    :stale="projectsSlice.hasSnapshot && !!projectsSlice.error"
     retryable
     @retry="store.refresh('projects')"
   >
@@ -120,7 +358,7 @@ async function removeProject(project: ProjectSummary): Promise<void> {
         type="button"
         class="k-btn k-btn--primary"
         :disabled="!projectsAvailable"
-        @click="createOpen = !createOpen"
+        @click="startCreateProject"
       >
         <Plus :size="14" :stroke-width="2" aria-hidden="true" />
         New Project
@@ -136,93 +374,186 @@ async function removeProject(project: ProjectSummary): Promise<void> {
           message="Core Agent chat works without App Projects. Bind the apps capability in your workspace to create, preview, and publish interactive applications."
         />
 
-        <form v-if="createOpen" class="k-card agents-project-create" @submit.prevent="submitCreate">
-          <div class="agents-project-create__head">
-            <div>
-              <h3>New Studio Project</h3>
-              <p class="muted">Creates an apps.ai.railgrid.ai Project and opens its bound conversation &amp; Preview workbench.</p>
-            </div>
-            <button type="button" class="k-btn k-btn--ghost" @click="createOpen = false">Cancel</button>
-          </div>
-          <div class="agents-project-create__fields">
-            <label class="agents-field">
-              <span>Project name</span>
-              <input v-model="createDisplayName" type="text" placeholder="e.g. PTO Tracker" />
-            </label>
-            <label class="agents-field">
-              <span>Initial prompt (optional)</span>
-              <input v-model="createPrompt" type="text" placeholder="e.g. Team leave calendar with manager approvals" />
-            </label>
-          </div>
-          <InlineNotification v-if="createError" tone="error" :title="createError" />
-          <div class="agents-form-actions">
-            <button type="submit" class="k-btn k-btn--primary" :disabled="createBusy">
-              <Loader2 v-if="createBusy" class="k-spin" :size="14" aria-hidden="true" />
-              <span>{{ createBusy ? 'Creating…' : 'Create & open chat' }}</span>
+        <div v-if="projectsAvailable && (projects.length > 0 || !projectsSlice.loaded || projectsSlice.loading)" class="agents-layout-toolbar agents-projects-toolbar">
+          <label class="agents-layout-search agents-projects-search">
+            <Search :size="16" :stroke-width="1.75" aria-hidden="true" />
+            <input
+              v-model="projectQuery"
+              type="text"
+              class="k-input"
+              placeholder="Search"
+              aria-label="Search projects"
+              :disabled="projectsSlice.loading && !projectsSlice.loaded"
+            />
+            <button
+              v-if="projectQuery"
+              type="button"
+              class="agents-projects-search__clear"
+              aria-label="Clear project search"
+              title="Clear search"
+              @click="projectQuery = ''"
+            >
+              <X :size="14" :stroke-width="1.75" aria-hidden="true" />
             </button>
-          </div>
-        </form>
-
-        <div v-if="projectsAvailable && projectsSlice.loaded && projects.length === 0 && !createOpen" class="k-card agents-projects-empty">
-          <AppWindow :size="24" :stroke-width="1.6" aria-hidden="true" />
-          <h3>No projects yet</h3>
-          <p class="muted">Ask Workspace assistant to build an app in any chat, or click New Project above to scaffold one directly.</p>
+          </label>
+          <span class="agents-layout-count" role="status" aria-live="polite">
+            <template v-if="projectsSlice.loaded">
+              {{ projects.length }} {{ projects.length === 1 ? 'project' : 'projects' }}
+            </template>
+            <template v-else>Loading…</template>
+          </span>
+          <LayoutSelector v-model="projectLayout" class="agents-projects-layout-switch" aria-label="Project layout" />
         </div>
 
-        <div v-if="projects.length > 0" class="agents-projects-grid">
-          <article v-for="project in projects" :key="project.name" class="k-card agents-project-card">
-            <div class="agents-project-card__top">
-              <div class="agents-project-card__identity">
-                <span class="agents-project-card__icon">
-                  <AppWindow :size="16" :stroke-width="1.75" aria-hidden="true" />
-                </span>
-                <div class="agents-project-card__titles">
-                  <h3>{{ project.displayName }}</h3>
-                  <code class="agents-project-card__slug">{{ project.name }}</code>
+        <template v-if="projectsAvailable">
+          <LoadingSkeleton v-if="!projectsSlice.loaded && !projectsSlice.error" label="Loading projects…" />
+
+          <template v-else-if="projectLayout === 'grid'">
+            <div v-if="filteredProjects.length" class="agents-projects-grid">
+              <article
+                v-for="project in filteredProjects"
+                :key="`${project.name}:${project.uid ?? ''}`"
+                class="agents-project-thumb-card"
+                :aria-busy="isProjectDeleting(project) || undefined"
+              >
+                <component
+                  :is="isProjectDeleting(project) ? 'div' : 'a'"
+                  class="agents-project-thumb-card__link"
+                  :href="isProjectDeleting(project) ? undefined : projectHref(project.name)"
+                  @click="followProjectLink($event, project)"
+                >
+                  <div class="agents-project-thumb-card__preview">
+                    <img
+                      v-if="thumbnailURLs[thumbKey(project)]"
+                      :src="thumbnailURLs[thumbKey(project)]"
+                      :alt="`${project.displayName} app preview`"
+                      class="agents-project-thumb-card__img"
+                      @error="onThumbnailError(project)"
+                    />
+                    <div v-else class="agents-project-thumb-card__wireframe" aria-hidden="true">
+                      <div class="agents-project-thumb-card__wireframe-bg">
+                        <span class="is-sidebar" />
+                        <span class="is-main" />
+                        <span class="is-footer" />
+                      </div>
+                      <div class="agents-project-thumb-card__wireframe-dots">
+                        <span class="is-danger" />
+                        <span class="is-warning" />
+                        <span class="is-success" />
+                      </div>
+                      <div class="agents-project-thumb-card__wireframe-body">
+                        <span class="is-heading" />
+                        <div class="is-tiles">
+                          <span />
+                          <span />
+                          <span />
+                        </div>
+                        <div class="is-lines">
+                          <span class="is-line-1" />
+                          <span class="is-line-2" />
+                          <span class="is-line-3" />
+                        </div>
+                      </div>
+                      <span class="agents-project-thumb-card__wireframe-badge">
+                        <AppWindow :size="15" :stroke-width="1.75" />
+                      </span>
+                    </div>
+                  </div>
+                  <div class="agents-project-thumb-card__body">
+                    <div class="agents-project-thumb-card__title">{{ project.displayName }}</div>
+                    <div class="agents-project-thumb-card__desc">{{ project.description || project.name }}</div>
+                    <div class="agents-project-thumb-card__footer">
+                      <StatusBadge
+                        :status="isProjectDeleting(project) ? 'Deleting…' : project.phase || 'Pending'"
+                        :tone="isProjectDeleting(project) ? 'warning' : null"
+                      />
+                      <span class="agents-project-thumb-card__time">{{ projectTimestamp(project) }}</span>
+                    </div>
+                  </div>
+                </component>
+
+                <button
+                  type="button"
+                  class="agents-project-thumb-card__delete"
+                  title="Delete project"
+                  :aria-label="`Delete project ${project.displayName}`"
+                  :disabled="!!deletingName || isProjectDeleting(project)"
+                  @click.stop.prevent="removeProject(project)"
+                >
+                  <Trash2 :size="15" :stroke-width="1.75" aria-hidden="true" />
+                </button>
+
+                <div
+                  v-if="isProjectDeleting(project)"
+                  class="agents-project-thumb-card__deleting"
+                  role="status"
+                  aria-live="polite"
+                  aria-atomic="true"
+                >
+                  <Loader2 class="k-spin" :size="18" :stroke-width="1.75" aria-hidden="true" />
+                  <span class="is-label">Deleting…</span>
+                  <span class="is-sub">Cleanup continues in the background.</span>
                 </div>
-              </div>
-              <StatusBadge :status="projectStatusTag(project).label" :tone="badgeTone(project)" />
+              </article>
             </div>
 
-            <div v-if="project.productionURL || project.previewURL" class="agents-project-card__url">
-              <ExternalLink :size="12" :stroke-width="1.75" aria-hidden="true" />
-              <span>{{ project.productionURL || project.previewURL }}</span>
-            </div>
-
-            <p v-if="project.description" class="agents-project-card__desc">{{ project.description }}</p>
-
-            <div class="agents-project-card__meta">
-              <span>{{ defaultAgentName }}</span>
-              <span>·</span>
-              <span>{{ threadCountFor(project.name) }} bound thread(s)</span>
-            </div>
-
-            <div class="agents-project-card__actions">
-              <button type="button" class="k-btn k-btn--primary" @click="openProject(project.name)">
-                <MessageSquare :size="14" :stroke-width="1.75" aria-hidden="true" />
-                Open latest chat
+            <div v-else-if="projects.length === 0 && !projectsSlice.error" class="k-card agents-projects-empty">
+              <AppWindow :size="24" :stroke-width="1.6" aria-hidden="true" />
+              <h3>No projects yet</h3>
+              <p class="muted">Describe an app to start your first project.</p>
+              <button type="button" class="k-btn k-btn--primary" @click="startCreateProject">
+                <Plus :size="14" :stroke-width="2" aria-hidden="true" />
+                New Project
               </button>
-              <button
-                type="button"
-                class="k-btn k-btn--secondary"
-                @click="openProject(project.name, project.productionURL ? 'publishing' : 'preview')"
+            </div>
+
+            <div v-else-if="projects.length > 0" class="agents-projects-empty-filter">
+              No projects match this search.
+            </div>
+          </template>
+
+          <ResourceTable
+            v-else
+            :columns="projectTableColumns"
+            :rows="projectTableRows"
+            aria-label="Projects"
+            row-key="rowKey"
+            :loaded="projectsSlice.hasSnapshot"
+            :loading="projectsSlice.loading"
+            :row-interactive="(row: Record<string, unknown>) => !row.deleting"
+            :row-aria-label="(row: Record<string, unknown>) => `Open project ${String(row.displayName || row.name)}`"
+            :inline-empty="!!projectsSlice.error || !!projectQuery.trim()"
+            :empty-text="projectsSlice.error ? 'Projects are unavailable.' : projectQuery.trim() ? 'No projects match this search.' : 'No projects yet.'"
+            @row-click="enterProjectTableRow"
+          >
+            <template #name="{ row }">
+              <component
+                :is="row.deleting ? 'span' : 'a'"
+                :class="{ 'k-table-resource-link': !row.deleting }"
+                :href="row.deleting ? undefined : projectHref(String(row.name))"
+                @click.stop="followProjectLink($event, projectFromTableRow(row))"
               >
-                <Rocket :size="14" :stroke-width="1.75" aria-hidden="true" />
-                {{ project.productionURL ? 'Publishing' : 'Preview' }}
-              </button>
-              <button
-                type="button"
-                class="k-btn k-btn--ghost"
-                :disabled="deletingName === project.name"
-                title="Delete project"
-                aria-label="Delete project"
-                @click="removeProject(project)"
-              >
-                <Trash2 :size="14" :stroke-width="1.75" aria-hidden="true" />
-              </button>
-            </div>
-          </article>
-        </div>
+                <strong>{{ String(row.displayName || row.name) }}</strong>
+              </component>
+              <span class="agents-project-table-desc">{{ String(row.description || row.name) }}</span>
+            </template>
+            <template #phase="{ value }">
+              <StatusBadge :status="String(value)" :tone="String(value) === 'Deleting…' ? 'warning' : null" />
+            </template>
+            <template #updated="{ value }">
+              <span class="agents-project-thumb-card__time">{{ String(value) }}</span>
+            </template>
+            <template #actions="{ row }">
+              <ResourceTableDeleteButton
+                :label="`Delete project ${String(row.displayName || row.name)}`"
+                :busy-label="`Deleting project ${String(row.displayName || row.name)}…`"
+                :busy="deletingName === String(row.name) && deletingUID === String(row.uid || '')"
+                :disabled="!!deletingName || Boolean(row.deleting)"
+                @click="removeProjectTableRow(row)"
+              />
+            </template>
+          </ResourceTable>
+        </template>
       </div>
     </template>
   </ResourcePage>

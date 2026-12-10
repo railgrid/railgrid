@@ -81,7 +81,7 @@ function updateContentParts(parts: unknown[]) { emit('update:contentParts', part
 function forwardState(value: AgentKitComposerState) { emit('state', value) }
 function forwardSubmit(value: AgentKitComposerState) { emit('submit', value) }
 
-function focus() { inner.value?.focus() }
+function focus(atEnd = false) { inner.value?.focus(atEnd) }
 function commitAttachments(ids: readonly string[], scope: string, owner: string) { inner.value?.commitAttachments(ids, scope, owner) }
 function adoptAttachmentDraftScope(previous: string, next: string, owner: string, ids: readonly string[]) {
   inner.value?.adoptAttachmentDraftScope(previous, next, owner, ids)

@@ -56,24 +56,25 @@ function mountSetup(subPath: string, setFullBleed?: RailgridContext['setFullBlee
 }
 
 describe('Agents full-bleed layout negotiation', () => {
-  it('requests full-bleed on agent workspace routes and resets on unmount', () => {
+  it('requests full-bleed on threads and project preview routes and resets on unmount', () => {
     const setFullBleed = vi.fn()
-    const app = mountSetup('agents/helper/chat', setFullBleed)
+    const app = mountSetup('threads', setFullBleed)
     expect(setFullBleed).toHaveBeenLastCalledWith(true)
     expect(app.workspaceActive.value).toBe(true)
 
-    for (const subPath of ['agents/helper/config', 'agents/helper/runs/r-1', 'agents/helper/schedules/create']) {
+    for (const subPath of ['threads/~agent/helper', 'threads/helper/s-1', 'projects/pto-tracker']) {
       app.props.ctx = { ...app.props.ctx!, subPath }
       expect(setFullBleed).toHaveBeenLastCalledWith(true)
+      expect(app.workspaceActive.value).toBe(true)
     }
 
-    for (const subPath of ['', 'activity', 'channels', 'webhooks', 'create/agent', 'activity/r-1']) {
+    for (const subPath of ['', 'agents/helper', 'agents/helper/config', 'agents/helper/tools', 'agents/helper/runs/r-1', 'agents/helper/schedules/create', 'projects', 'activity', 'channels', 'webhooks', 'create/agent', 'activity/r-1']) {
       app.props.ctx = { ...app.props.ctx!, subPath }
       expect(setFullBleed).toHaveBeenLastCalledWith(false)
       expect(app.workspaceActive.value).toBe(false)
     }
 
-    app.props.ctx = { ...app.props.ctx!, subPath: 'agents/helper/chat' }
+    app.props.ctx = { ...app.props.ctx!, subPath: 'threads' }
     expect(setFullBleed).toHaveBeenLastCalledWith(true)
 
     app.unmount()
@@ -82,7 +83,7 @@ describe('Agents full-bleed layout negotiation', () => {
 
   it('never enables full-bleed in overlay mode', () => {
     const overlayFullBleed = vi.fn()
-    const app = mountSetup('agents/helper/chat', overlayFullBleed, true)
+    const app = mountSetup('threads', overlayFullBleed, true)
     expect(overlayFullBleed).toHaveBeenLastCalledWith(false)
     expect(app.workspaceActive.value).toBe(false)
     app.unmount()

@@ -36,11 +36,14 @@ import { projectStatusTag, type ProjectSummary } from '../projectsApi'
 import {
   extractProjectFromPageContext,
   extractProjectFromToolItem,
+  isSessionProjectUnlinked,
   projectFromSession,
   resolveSessionProject,
   setSessionProjectCache,
+  syncSessionProjectFromServer,
   takeProjectPromptHandoff,
 } from '../projectAffinity'
+import { setSessionFolderCache } from '../threadFolders'
 import { readAssistantThreadPins, removeAssistantThreadPin, toggleAssistantThreadPin } from '@portal/agentkit/threadPins'
 import {
   markAssistantThreadRead, markAssistantThreadUnread, reconcileAssistantThreadReadState, removeAssistantThreadReadState,
@@ -76,8 +79,8 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // the composer waits for it. not-ready: a turn was refused as not ready.
 // pageContext, in the console's Agents overlay, is what the person is looking
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
-const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; compact?: boolean; chatsOpen?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': []; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string] }>()
+const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; pendingFolder?: string; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': []; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string] }>()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
 const { captureAuthority, authorityIsCurrent } = useAuthorityGuard(() => props.store, () => props.api)
@@ -105,19 +108,23 @@ async function loadSessions(): Promise<void> {
   sessionsLoading.value = true
   try {
     const page = await authority.api.sessions(name, { limit: 100 })
-    if (serial !== sessionsSerial || !authorityIsCurrent(authority) || props.name !== name) return
+    if (serial !== sessionsSerial || !authorityIsCurrent(authority, { ignoreRoute: true }) || props.name !== name) return
     sessions.value = [...page.items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     for (const s of sessions.value) {
-      const pName = projectFromSession(s)
-      if (pName) {
-        persistedProjectBySession.set(s.id, pName)
-        setSessionProjectCache(authority.api.cluster, name, s.id, pName)
+      syncSessionProjectFromServer(authority.api.cluster, name, s)
+      if (s.settings?.projectUnlinked === true) {
+        persistedProjectBySession.set(s.id, '')
+      } else {
+        const pName = projectFromSession(s)
+        if (pName && persistedProjectBySession.get(s.id) !== '') {
+          persistedProjectBySession.set(s.id, pName)
+        }
       }
     }
     sessionsError.value = null
     sessionsHasSnapshot.value = true
   } catch (error) {
-    if (serial !== sessionsSerial || !authorityIsCurrent(authority)) return
+    if (serial !== sessionsSerial || !authorityIsCurrent(authority, { ignoreRoute: true }) || props.name !== name) return
     sessionsError.value = (error as Error).message
   } finally {
     if (serial === sessionsSerial) sessionsLoading.value = false
@@ -195,10 +202,11 @@ function openSession(id: string): void {
     sessionHydrated.value = true
     messagesHasSnapshot.value = true
     followStatus.value = 'closed'
-    emit('session-project', props.pendingProject || '')
+    emit('session-project', '')
     return
   }
   const existingSession = sessions.value.find(item => item.id === id)
+    ?? (chat.value?.session?.id === id ? chat.value.session : { id })
   const knownProject = resolveSessionProject(props.api.cluster, props.name, existingSession) ?? ''
   if (knownProject) persistedProjectBySession.set(id, knownProject)
   emit('session-project', knownProject)
@@ -249,16 +257,20 @@ function openSession(id: string): void {
       }
       const fromSnapshotSession = projectFromSession(snapshot.session)
       const currentSession = sessions.value.find(item => item.id === id)
+      const unlinked = isSessionProjectUnlinked(api.cluster, name, snapshot.session ?? currentSession)
       const boundProject = fromSnapshotSession
         || resolveSessionProject(api.cluster, name, currentSession)
-        || snapshotToolProject
-        || extractProjectFromPageContext(snapshot.items)
+        || (!unlinked ? (snapshotToolProject || extractProjectFromPageContext(snapshot.items)) : '')
         || ''
       if (boundProject) {
         setSessionProjectCache(api.cluster, name, id, boundProject)
         persistedProjectBySession.set(id, boundProject)
         emit('session-project', boundProject)
       } else {
+        if (unlinked) {
+          setSessionProjectCache(api.cluster, name, id, null)
+          persistedProjectBySession.set(id, '')
+        }
         emit('session-project', '')
       }
       chat.value = state
@@ -341,6 +353,10 @@ watch(() => { chatVersion.value; return chat.value?.session }, session => {
   if (pName) {
     setSessionProjectCache(props.api.cluster, props.name, session.id, pName)
     if (session.id === sessionID.value) emit('session-project', pName)
+  } else if (session.settings?.projectUnlinked === true) {
+    setSessionProjectCache(props.api.cluster, props.name, session.id, null)
+    persistedProjectBySession.set(session.id, '')
+    if (session.id === sessionID.value) emit('session-project', '')
   }
 })
 
@@ -354,8 +370,10 @@ async function setSessionProject(targetSessionID: string, projectName: string | 
   const agentName = props.name
   const cluster = props.api.cluster
   const index = sessions.value.findIndex(item => item.id === targetSessionID)
-  const existing = index >= 0 ? sessions.value[index] : undefined
-  if ((projectFromSession(existing) || '') === clean) {
+  const existing = index >= 0
+    ? sessions.value[index]
+    : (chat.value?.session?.id === targetSessionID ? chat.value.session : undefined)
+  if (existing && (projectFromSession(existing) || '') === clean && (clean !== '' || existing.settings?.projectUnlinked === true)) {
     persistedProjectBySession.set(targetSessionID, clean)
     setSessionProjectCache(cluster, agentName, targetSessionID, clean || null)
     if (targetSessionID === sessionID.value) emit('session-project', clean)
@@ -364,10 +382,18 @@ async function setSessionProject(targetSessionID: string, projectName: string | 
   persistedProjectBySession.set(targetSessionID, clean)
   setSessionProjectCache(cluster, agentName, targetSessionID, clean || null)
   const nextSettings: Record<string, unknown> = { ...(existing?.settings ?? {}) }
-  if (clean) nextSettings.project = clean
-  else delete nextSettings.project
+  if (clean) {
+    nextSettings.project = clean
+    delete nextSettings.projectUnlinked
+  } else {
+    delete nextSettings.project
+    nextSettings.projectUnlinked = true
+  }
   if (existing && index >= 0) {
     sessions.value.splice(index, 1, { ...existing, settings: nextSettings })
+  }
+  if (chat.value?.session?.id === targetSessionID) {
+    chat.value.session = { ...chat.value.session, settings: nextSettings }
   }
   if (targetSessionID === sessionID.value) {
     emit('session-project', clean)
@@ -387,7 +413,8 @@ async function setSessionProject(targetSessionID: string, projectName: string | 
 watch([chatVersion, sessionID, activeSession], ([_ver, id, currentSession]) => {
   if (!id || !sessionHydrated.value) return
   const state = chat.value
-  const fromSession = resolveSessionProject(props.api.cluster, props.name, currentSession)
+  const effectiveSession = currentSession ?? (state?.session?.id === id ? state.session : { id })
+  const fromSession = resolveSessionProject(props.api.cluster, props.name, effectiveSession)
   if (fromSession) {
     emit('session-project', fromSession)
   }
@@ -408,7 +435,7 @@ watch([chatVersion, sessionID, activeSession], ([_ver, id, currentSession]) => {
   }
 
   if (liveSignalProject) {
-    const currentlyBound = resolveSessionProject(props.api.cluster, props.name, currentSession)
+    const currentlyBound = resolveSessionProject(props.api.cluster, props.name, effectiveSession)
     if (currentlyBound !== liveSignalProject) {
       void setSessionProject(id, liveSignalProject)
       emit('project-bound', liveSignalProject)
@@ -457,7 +484,7 @@ watch(sessionsHasSnapshot, has => {
   // another tab (agents/<name>/config), which a chat address would close.
   if (!has || !firstSelection) return
   firstSelection = false
-  if (props.pendingProject && !props.threadId) {
+  if ((props.pendingProject || props.hideRail) && !props.threadId) {
     sessionID.value = ''
     openSession('')
     return
@@ -811,7 +838,7 @@ async function loadAttachments(scope = draftScope.value): Promise<void> {
   const name = props.name
   try {
     const list = await authority.api.listAttachments(name, scope)
-    if (serial !== attachmentSerial || !authorityIsCurrent(authority) || props.name !== name) return
+    if (serial !== attachmentSerial || !authorityIsCurrent(authority, { ignoreRoute: true }) || props.name !== name || draftScope.value !== scope) return
     const map = new Map(receipts.value)
     for (const receipt of list.items) map.set(receipt.id, receipt)
     receipts.value = map
@@ -831,7 +858,7 @@ async function loadAttachments(scope = draftScope.value): Promise<void> {
   } catch (error) {
     // Unread, whose files a message carries is unknown: none is called
     // someone else's.
-    if (serial !== attachmentSerial || !authorityIsCurrent(authority)) return
+    if (serial !== attachmentSerial || !authorityIsCurrent(authority, { ignoreRoute: true }) || props.name !== name || draftScope.value !== scope) return
     if (error instanceof ApiError && error.status === 501) {
       attachmentsUnavailable.value = 'File attachments are not available: the agents add-on has no attachment storage configured.'
     }
@@ -885,8 +912,8 @@ const placeholder = computed(() => !agentReady.value
   ? (steerUnsupported.value ? `${props.name} is working…` : `Steer ${props.name}…`)
   : props.compact ? `Ask ${props.name}…` : `Message ${props.name}…`)
 
-function focusComposer(): void {
-  void nextTick(() => composer.value?.focus())
+function focusComposer(atEnd = false): void {
+  void nextTick(() => composer.value?.focus(atEnd))
 }
 
 async function send(): Promise<void> {
@@ -917,16 +944,18 @@ async function send(): Promise<void> {
   sending.value = true
   draft.value = ''
   atBottom.value = true
-  let authorityAfterNav = authority
   let session = sessionID.value
   let newlyCreatedSession = false
   let turnContent = outgoing
   try {
     if (!session) {
+      const initialSettings: Record<string, unknown> = {}
+      if (props.pendingProject) initialSettings.project = props.pendingProject
+      if (props.pendingFolder) initialSettings.folder = props.pendingFolder
       const created = await authority.api.createSession(name, {
         id: scope,
         title: content.slice(0, 80),
-        ...(props.pendingProject ? { settings: { project: props.pendingProject } } : {}),
+        ...(Object.keys(initialSettings).length ? { settings: initialSettings } : {}),
       })
       if (!authorityIsCurrent(authority)) return
       session = created.id
@@ -935,22 +964,32 @@ async function send(): Promise<void> {
         setSessionProjectCache(authority.api.cluster, name, session, props.pendingProject)
         emit('session-project', props.pendingProject)
       }
+      if (props.pendingFolder) {
+        setSessionFolderCache(authority.api.cluster, name, session, props.pendingFolder)
+      }
       sessions.value = [created, ...sessions.value.filter(s => s.id !== created.id)]
+      emit('session-created', {
+        id: session,
+        title: created.title || content.slice(0, 80),
+        agent: name,
+        project: props.pendingProject || '',
+        folder: props.pendingFolder || '',
+      })
       // Follow the new session before the turn starts, so nothing is missed.
       sessionID.value = session
       openSession(session)
       firstSelection = false
       emit('navigate', { kind: 'agent', name, tab: 'chat', threadID: session }, 'replace')
-      authorityAfterNav = captureAuthority()
     }
     const existingSession = sessions.value.find(s => s.id === session)
+      ?? (chat.value?.session?.id === session ? chat.value.session : { id: session })
     const boundProjectForContext = resolveSessionProject(authority.api.cluster, name, existingSession)
       || (newlyCreatedSession ? props.pendingProject || '' : '')
     if (boundProjectForContext && !props.pageContext) {
       turnContent += pageContextEnvelope({
         workspace: authority.api.cluster,
         addon: 'agents',
-        path: `/studio/projects/${encodeURIComponent(boundProjectForContext)}`,
+        path: `/addons/agents/projects/${encodeURIComponent(boundProjectForContext)}`,
         view: `projects/${encodeURIComponent(boundProjectForContext)}`,
         resource: { group: 'apps.ai.railgrid.ai', version: 'v1alpha1', resource: 'projects', name: boundProjectForContext },
       })
@@ -969,7 +1008,7 @@ async function send(): Promise<void> {
     // composer's to delete.
     requestComposer?.commitAttachments(ids, scope, owner)
     writeChatDraft(draftAtSend, { content: '', contentParts: [] })
-    if (!authorityIsCurrent(authorityAfterNav) || sessionID.value !== session) return
+    if (!authorityIsCurrent(authority, { ignoreRoute: newlyCreatedSession }) || props.name !== name || sessionID.value !== session) return
     contentParts.value = []
     attachmentsPending.value = false
     optimistic.value = optimistic.value.map(m => m.id === pending.id ? { ...m, turnID: started.id } : m)
@@ -988,7 +1027,7 @@ async function send(): Promise<void> {
       emit('not-ready', notReadyText(error))
       return
     }
-    if (!authorityIsCurrent(authority)) return
+    if (!authorityIsCurrent(authority, { ignoreRoute: newlyCreatedSession }) || props.name !== name || (session && sessionID.value !== session)) return
     optimistic.value = optimistic.value.filter(m => m.id !== pending.id)
     if (!draft.value) draft.value = text
     toast('error', error instanceof ApiError && error.code === 'turn_active'
@@ -1212,6 +1251,7 @@ let handoff = props.threadId
   ? undefined
   : (props.api.ctx.takeChatHandoff?.(props.name) || takeProjectPromptHandoff(props.api.cluster, props.pendingProject))
 const pendingAutoSend = ref(false)
+const pendingPrimedFocus = ref(false)
 if (handoff) {
   firstSelection = false
   sessionID.value = ''
@@ -1229,6 +1269,11 @@ watch([pendingAutoSend, agentReady, sessionInputReady, sending], ([pending, read
   pendingAutoSend.value = false
   void send()
 }, { immediate: true })
+watch([pendingPrimedFocus, agentReady, sessionInputReady], ([wantFocus, ready, input]) => {
+  if (!wantFocus || !ready || !input) return
+  pendingPrimedFocus.value = false
+  focusComposer(true)
+}, { immediate: true, flush: 'post' })
 
 function applyDraft(text: string): void {
   if (props.compact) emit('update:chatsOpen', false)
@@ -1241,7 +1286,12 @@ function applyDraft(text: string): void {
   openSession('')
   draft.value = text
   contentParts.value = [{ type: 'text', text }]
-  focusComposer()
+  if (agentReady.value && sessionInputReady.value) {
+    pendingPrimedFocus.value = false
+    focusComposer(true)
+  } else {
+    pendingPrimedFocus.value = true
+  }
 }
 
 function sendPrompt(text: string): void {
@@ -1261,6 +1311,7 @@ defineExpose({
   startNewChat: createConversation,
   applyDraft,
   sendPrompt,
+  focusComposer,
   setSessionProject: (projectName: string | null) => setSessionProject(sessionID.value, projectName),
 })
 
@@ -1288,6 +1339,7 @@ onBeforeUnmount(() => {
       aria-label="Conversation controls"
     >
       <button
+        v-if="!hideRail"
         ref="mobileRailTrigger"
         class="agents-mobile-rail-toggle"
         type="button"
@@ -1303,6 +1355,7 @@ onBeforeUnmount(() => {
         </template>
       </button>
       <button
+        v-if="!hideRail"
         class="agents-desktop-rail-toggle"
         type="button"
         aria-label="Toggle conversation panel"
@@ -1328,8 +1381,9 @@ onBeforeUnmount(() => {
     </AIConversationHeader>
 
     <AIConversationLayout v-show="!conversationHidden" class="agents-chat" aria-label="Agent conversation">
+      <slot name="rail" />
       <div
-        v-if="!compact || chatsOpen"
+        v-if="!hideRail && (!compact || chatsOpen)"
         class="agents-conversation-rail-shell"
         :class="{ 'is-open': mobileRailOpen, 'agents-conversation-rail-shell--overlay': compact && chatsOpen }"
         @keydown.capture.esc="handleRailShellEscape"
@@ -1366,7 +1420,7 @@ onBeforeUnmount(() => {
         />
       </div>
 
-      <div v-show="!(compact && chatsOpen)" class="agents-chat-main">
+      <div v-show="hideRail || !(compact && chatsOpen)" class="agents-chat-main">
         <div class="agents-chat-workspace">
           <section class="agents-conversation-column" aria-label="Conversation and composer">
             <InlineNotification
@@ -1529,7 +1583,12 @@ onBeforeUnmount(() => {
                 <TriangleAlert :size="14" :stroke-width="1.75" aria-hidden="true" />
                 <span>A harness turn cannot be steered. Stop it, or wait for it to finish.</span>
               </p>
-              <AIComposer :compact="compact" class="agents-composer-surface k-ai-composer--adaptive" :disabled="!sessionInputReady || !agentReady">
+              <AIComposer
+                :compact="compact"
+                class="agents-composer-surface"
+                :class="{ 'k-ai-composer--adaptive': !$slots['composer-actions'] }"
+                :disabled="!sessionInputReady || !agentReady"
+              >
                 <template #editor>
                   <AgentRichComposer
                     ref="composer"
@@ -1549,7 +1608,11 @@ onBeforeUnmount(() => {
                     @update:content-parts="contentParts = $event"
                     @update:attachments-pending="attachmentsPending = $event"
                     @submit="send"
-                  />
+                  >
+                    <template v-if="$slots['composer-actions']" #actions>
+                      <slot name="composer-actions" />
+                    </template>
+                  </AgentRichComposer>
                   <span :id="domID('agents-composer-help')" class="sr-only">{{ composerHelp }}</span>
                 </template>
                 <template #primary>

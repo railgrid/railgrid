@@ -103,6 +103,15 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
   const choiceScope = computed(() => (scope.value ? (userKey.value ? `${userKey.value}:${scope.value}` : scope.value) : ''))
 
   watch([scope, userKey], () => {
+    generation += 1
+    open.value = false
+    sidePanelWidth.value = 0
+    sidePanelFullscreen.value = false
+    sidePanelClosing.value = false
+    agents.value = []
+    agentsScope.value = ''
+    agentsLoading.value = false
+    agentsError.value = ''
     pendingDraft.value = null
     pendingSend.value = null
     dashboardOrigin.value = null

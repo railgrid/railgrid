@@ -5,11 +5,21 @@ import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import type { ApiClient } from '../../api'
 import { authorizeDevelopmentPreview, getProjectView, type ProjectView } from '../../projectsApi'
 
-const props = defineProps<{ api: ApiClient; projectName: string; active?: boolean; refreshTick?: number }>()
-const emit = defineEmits<{ 'open-tab': [tab: string] }>()
+const props = defineProps<{
+  api: ApiClient
+  projectName: string
+  active?: boolean
+  refreshTick?: number
+  hideToolbar?: boolean
+}>()
+const emit = defineEmits<{
+  'open-tab': [tab: string]
+  status: [info: { previewURL: string; loading: boolean; ready: boolean; latestSHA: string }]
+}>()
 
 const AUTH_RETRY_MS = 2_000
 const AUTH_RETRY_MAX_MS = 15_000
+const MAX_AUTH_RETRY_ATTEMPTS = 6
 
 const loading = ref(false)
 const authorizing = ref(false)
@@ -22,6 +32,7 @@ const frameKey = ref(0)
 
 let authSerial = 0
 let authRetryDelay = AUTH_RETRY_MS
+let authRetryAttempts = 0
 let authRetryTimer: ReturnType<typeof setTimeout> | undefined
 let unmounted = false
 
@@ -32,6 +43,13 @@ const setupBlocker = computed(() => {
   return /(?:without a runtime cluster|\b50[23]\b|failed|forbidden|error|unavailable)/i.test(line) ? line : ''
 })
 
+function isTerminalAuthError(err: unknown): boolean {
+  const status = (err as { status?: number } | null)?.status
+  if (status === 403 || status === 404) return true
+  const msg = err instanceof Error ? err.message : ''
+  return /\b(?:403|404)\b/.test(msg)
+}
+
 function clearAuthRetry(): void {
   if (authRetryTimer !== undefined) {
     clearTimeout(authRetryTimer)
@@ -41,6 +59,8 @@ function clearAuthRetry(): void {
 
 function scheduleAuthRetry(): void {
   if (unmounted || !props.active) return
+  if (authRetryAttempts >= MAX_AUTH_RETRY_ATTEMPTS) return
+  authRetryAttempts += 1
   clearAuthRetry()
   authRetryTimer = setTimeout(() => { void refresh() }, authRetryDelay)
   authRetryDelay = Math.min(authRetryDelay * 2, AUTH_RETRY_MAX_MS)
@@ -48,27 +68,33 @@ function scheduleAuthRetry(): void {
 
 async function refresh(options: { resetBackoff?: boolean } = {}): Promise<void> {
   const name = props.projectName
-  if (!name) return
+  const cluster = props.api.cluster
+  if (!name || !props.active) return
   clearAuthRetry()
-  if (options.resetBackoff) authRetryDelay = AUTH_RETRY_MS
+  if (options.resetBackoff) {
+    authRetryDelay = AUTH_RETRY_MS
+    authRetryAttempts = 0
+    error.value = ''
+  }
   const serial = ++authSerial
   loading.value = true
   if (!previewURL.value && !readinessMessage.value && !error.value) {
     authorizing.value = true
   }
-  error.value = ''
   try {
     const [viewRes, authRes] = await Promise.allSettled([
       getProjectView(props.api.ctx, name),
       authorizeDevelopmentPreview(props.api.ctx, name),
     ])
-    if (serial !== authSerial || unmounted || props.projectName !== name) return
+    if (serial !== authSerial || unmounted || !props.active || props.projectName !== name || props.api.cluster !== cluster) return
     if (viewRes.status === 'fulfilled') projectView.value = viewRes.value
     if (authRes.status === 'fulfilled') {
+      error.value = ''
       if (authRes.value.ready && authRes.value.previewURL) {
         previewURL.value = authRes.value.previewURL
         readinessMessage.value = ''
         authRetryDelay = AUTH_RETRY_MS
+        authRetryAttempts = 0
         frameKey.value++
       } else {
         previewURL.value = ''
@@ -77,7 +103,9 @@ async function refresh(options: { resetBackoff?: boolean } = {}): Promise<void> 
       }
     } else {
       error.value = authRes.reason instanceof Error ? authRes.reason.message : 'Preview runtime unavailable.'
-      scheduleAuthRetry()
+      if (!isTerminalAuthError(authRes.reason)) {
+        scheduleAuthRetry()
+      }
     }
   } finally {
     if (serial === authSerial) {
@@ -87,23 +115,37 @@ async function refresh(options: { resetBackoff?: boolean } = {}): Promise<void> 
   }
 }
 
-watch(() => props.projectName, () => {
+watch([() => props.projectName, () => props.api.cluster], () => {
   authSerial += 1
   clearAuthRetry()
   authRetryDelay = AUTH_RETRY_MS
+  authRetryAttempts = 0
+  loading.value = false
+  authorizing.value = false
   error.value = ''
   previewURL.value = ''
   readinessMessage.value = ''
   projectView.value = null
 })
 
-watch([() => props.projectName, () => props.active, () => props.refreshTick], ([name, active]) => {
+watch([() => props.projectName, () => props.api.cluster, () => props.active, () => props.refreshTick], ([name, , active]) => {
   if (name && active) {
     void refresh({ resetBackoff: true })
   } else {
+    authSerial += 1
     clearAuthRetry()
+    loading.value = false
+    authorizing.value = false
   }
 }, { immediate: true })
+
+watch(
+  [previewURL, loading, latestSHA],
+  ([url, isLoading, sha]) => {
+    emit('status', { previewURL: url, loading: isLoading, ready: Boolean(url), latestSHA: sha })
+  },
+  { immediate: true },
+)
 
 onBeforeUnmount(() => {
   unmounted = true
@@ -112,8 +154,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="agents-project-pane">
-    <div class="agents-project-toolbar">
+  <div class="agents-project-pane" :class="{ 'agents-project-pane--fullscreen': hideToolbar }">
+    <div v-if="!hideToolbar" class="agents-project-toolbar">
       <div class="agents-project-toolbar__url">
         <code>{{ previewURL || `https://${projectName}-dev.railgrid.local` }}</code>
         <button

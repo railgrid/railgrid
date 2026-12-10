@@ -11,9 +11,10 @@ const compiledOverlay = ts.transpileModule(overlayScript.replace(/^import .*$/gm
   compilerOptions: { target: ts.ScriptTarget.ES2020 },
 }).outputText
 
-function mountOverlay(initialAgent = 'helper') {
+function mountOverlay(initialAgent = 'helper', initialProject = '') {
   const overlayCtrl = reactive({
     agent: initialAgent,
+    project: initialProject || null,
     pendingDraft: null as { id: number; text: string } | null,
     pendingSend: null as { id: number; agent: string; text: string } | null,
     selectAgent: vi.fn((name: string) => { overlayCtrl.agent = name }),
@@ -36,9 +37,14 @@ function mountOverlay(initialAgent = 'helper') {
         hasSnapshot: true,
         loaded: true,
       },
+      projects: { data: [] },
+      refresh: async () => {},
       refreshAll: async () => {},
     },
-    api: {},
+    api: {
+      cluster: 'c-1',
+      sessions: async () => ({ items: [] }),
+    },
     ctx: {
       overlay: overlayCtrl,
       hrefFor: (t: { addon: string; path?: string }) => `/org-1/ws-1/addons/${t.addon}/${t.path ?? ''}`,
@@ -56,19 +62,22 @@ function mountOverlay(initialAgent = 'helper') {
   }
 
   const wrapped = new Function(
-    'computed', 'nextTick', 'onMounted', 'ref', 'watch', 'Element',
+    'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch', 'Element',
     'ArrowLeft', 'MessageSquare', 'PanelRightClose', 'SquarePen',
     'addonTargetHref', 'followAddonTarget', 'pageContextEnvelope',
-    'ActionMenu', 'LoadingSkeleton', 'pathFor', 'AgentChat', 'defineProps', 'chatSpiesArg',
+    'ActionMenu', 'LoadingSkeleton', 'latestSessionForProject', 'pathFor', 'AgentChat', 'defineProps', 'chatSpiesArg',
     `${compiledOverlay}
     chatRef.value = chatSpiesArg
-    return { agent, threadID, fullTarget, chatsOpen, onSessionChange, onOverlayKeydown }`,
+    return { agent, activeProject, threadID, fullTarget, chatsOpen, onSessionChange, onOverlayKeydown }`,
   )(
-    computed, nextTick, () => {}, ref, watch, FakeElement,
+    computed, nextTick, () => {}, () => {}, ref, watch, FakeElement,
     {}, {}, {}, {},
     (_ctx: unknown, t: { addon: string; path?: string }) => `/org-1/ws-1/addons/${t.addon}/${t.path ?? ''}`,
     () => {}, () => '',
-    {}, {}, pathFor, {}, () => props, chatSpies,
+    {}, {},
+    (_cluster: string, _agent: string, project: string, items: Array<{ id: string; settings?: Record<string, unknown> }>) =>
+      items.find(item => item.settings?.project === project)?.id ?? null,
+    pathFor, {}, () => props, chatSpies,
   )
 
   return { ...wrapped, overlayCtrl, chatSpies, FakeElement }
@@ -94,6 +103,9 @@ function mountChatDraftLogic() {
   const contentParts = ref<Array<{ type: string; text?: string }>>([])
   const attachmentsPending = ref(true)
   const pendingAutoSend = ref(false)
+  const pendingPrimedFocus = ref(false)
+  const agentReady = ref(true)
+  const sessionInputReady = ref(true)
   let firstSelection = true
   const openSession = vi.fn()
   const focusComposer = vi.fn()
@@ -107,8 +119,8 @@ function mountChatDraftLogic() {
     'computed', 'watch', 'ref', 'props', 'emit',
     'sessionID', 'pendingSessionID', 'user', 'draftKey',
     'sending', 'draft', 'contentParts', 'attachmentsPending',
-    'readChatDraft', 'writeChatDraft', 'pendingAutoSend',
-    'firstSelection', 'openSession', 'focusComposer',
+    'readChatDraft', 'writeChatDraft', 'pendingAutoSend', 'pendingPrimedFocus',
+    'agentReady', 'sessionInputReady', 'firstSelection', 'openSession', 'focusComposer',
     `${compiled}
     return { applyDraft, sendPrompt, sessionID, draft, contentParts, pendingAutoSend, attachmentsPending }`,
   )(
@@ -118,7 +130,7 @@ function mountChatDraftLogic() {
     sending, draft, contentParts, attachmentsPending,
     (k: string) => savedDrafts[k] ?? { content: '', contentParts: [] },
     (k: string, v: { content: string; contentParts: Array<{ type: string; text?: string }> }) => { savedDrafts[k] = v },
-    pendingAutoSend, firstSelection, openSession, focusComposer,
+    pendingAutoSend, pendingPrimedFocus, agentReady, sessionInputReady, firstSelection, openSession, focusComposer,
   )
 
   return { ...result, openSession, focusComposer }
@@ -153,17 +165,23 @@ function mountChatSessionLabelLogic() {
 }
 
 describe('AgentOverlay', () => {
-  it('syncs threadID from session-change into fullTarget for Open in Agents', () => {
+  it('syncs threadID from session-change into fullTarget for Open in Threads', () => {
     const view = mountOverlay()
-    expect(view.fullTarget.value.path).toBe('agents/helper/chat')
+    expect(view.fullTarget.value.path).toBe('threads/~agent/helper')
 
     view.onSessionChange({ id: 'thread-42', title: 'Investigate cluster' })
     expect(view.threadID.value).toBe('thread-42')
-    expect(view.fullTarget.value.path).toBe('agents/helper/chat/thread-42')
+    expect(view.fullTarget.value.path).toBe('threads/helper/thread-42')
 
     view.onSessionChange({ id: '', title: 'New chat' })
     expect(view.threadID.value).toBeUndefined()
-    expect(view.fullTarget.value.path).toBe('agents/helper/chat')
+    expect(view.fullTarget.value.path).toBe('threads/~agent/helper')
+  })
+
+  it('auto-selects an agent and binds activeProject when opened over a Project preview', () => {
+    const view = mountOverlay('', 'pto-tracker')
+    expect(view.activeProject.value).toBe('pto-tracker')
+    expect(view.agent.value).toBe('helper')
   })
 
   it('uses distinct icons for opening vs closing the chats drawer', () => {

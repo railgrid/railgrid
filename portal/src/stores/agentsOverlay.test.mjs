@@ -11,7 +11,7 @@ const js = ts.transpileModule(source.replace(/^import .*$/gm, ''), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText
 
-function setup() {
+function setup(fetchImpl = async () => new Response('{"items":[]}')) {
   const storage = new Map()
   globalThis.localStorage = {
     getItem: k => (storage.has(k) ? storage.get(k) : null),
@@ -28,7 +28,7 @@ function setup() {
     'exports', 'defineStore', 'computed', 'ref', 'shallowRef', 'watch', 'authFetch', 'useAddonsStore', 'useAuthStore', 'useTenantStore',
     js,
   )(
-    mod.exports, defineStore, computed, ref, shallowRef, watch, async () => new Response('{"items":[]}'), () => addons, () => auth, () => tenant,
+    mod.exports, defineStore, computed, ref, shallowRef, watch, fetchImpl, () => addons, () => auth, () => tenant,
   )
   return { store: factory(), storage, tenant, addons, auth }
 }
@@ -112,4 +112,23 @@ test('agentsOverlay scopes stored agent preference by user + org + workspace and
   auth.user = { userId: 'u-1', email: 'u1@example.com' }
   await Promise.resolve()
   assert.equal(store.agent.value, 'helper')
+})
+
+test('agentsOverlay clears agents/agentsScope and invalidates in-flight loadAgents on user or scope switch', async () => {
+  let resolveFetch
+  const { store, auth } = setup(() => new Promise(resolve => { resolveFetch = resolve }))
+  const inflight = store.loadAgents()
+  assert.equal(store.agentsScope.value, 'org-1:ws-1')
+  assert.equal(store.agentsLoading.value, true)
+
+  auth.user = { userId: 'u-2', email: 'u2@example.com' }
+  await Promise.resolve()
+  assert.equal(store.agentsScope.value, '')
+  assert.deepEqual(store.agents.value, [])
+  assert.equal(store.agentsLoading.value, false)
+
+  resolveFetch(new Response(JSON.stringify({ items: [{ metadata: { name: 'stale-agent' } }] })))
+  await inflight
+  assert.deepEqual(store.agents.value, [])
+  assert.equal(store.agentsScope.value, '')
 })

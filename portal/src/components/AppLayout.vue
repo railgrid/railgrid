@@ -192,7 +192,8 @@ const staticNavItems = computed<NavItem[]>(() => [...consoleItems.value, ...addo
 // Bind the browser route to the pure shell-navigation predicates. Keeping
 // this adapter local makes the template concise while the matching rules can
 // be exercised independently of Vue and router state.
-const isActive = (path: string, exact = false) => isActiveRoute(route.path, path, exact)
+const isActive = (path: string, exact = false, excludePrefixes?: readonly string[]) =>
+  isActiveRoute(route.path, path, exact, excludePrefixes)
 
 function handleLogout() {
   auth.logout()
@@ -430,7 +431,7 @@ const sectionOverrides = ref<Record<string, boolean>>({})
 function sectionsOpen(item: NavItem): boolean {
   if (!item.children?.length || !effectiveSidebarExpanded.value) return false
   if (activeNavFilterQuery.value) return true
-  return sectionOverrides.value[item.to] ?? isActive(item.to)
+  return sectionOverrides.value[item.to] ?? isActive(item.to, item.exact, item.excludePrefixes)
 }
 function toggleSections(item: NavItem) {
   sectionOverrides.value = { ...sectionOverrides.value, [item.to]: !sectionsOpen(item) }
@@ -647,16 +648,24 @@ const contextStatus = computed<ContextStatus>(() => {
         <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ consoleItem.label }}</span>
       </router-link>
 
-      <!-- The add-ons: the ones a person works in, a divider, the ones those
-           are built on. Each lists its sections below it while it is open. -->
+      <!-- Navigation groups: unlabeled top items (Threads), then WORK and WORKSPACE dividers. -->
       <template v-for="(group, groupIndex) in filteredAddonGroups" :key="group.key">
-        <div v-if="groupIndex > 0" class="mx-2 my-1.5 h-px shrink-0 bg-border-default/60" role="separator" />
+        <template v-if="group.label">
+          <div
+            v-if="effectiveSidebarExpanded"
+            class="mt-3 mb-1 px-2.5 font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-text-secondary/80 select-none"
+          >
+            {{ group.label }}
+          </div>
+          <div v-else class="mx-2 my-2 h-px shrink-0 bg-border-default/60" role="separator" :title="group.label" />
+        </template>
+        <div v-else-if="groupIndex > 0" class="mx-2 my-1.5 h-px shrink-0 bg-border-default/60" role="separator" />
         <template v-for="item in group.items" :key="item.to">
           <div
             class="shell-nav-row flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"
-            :class="isActive(item.to, item.exact) && !inShownSection(item)
+            :class="isActive(item.to, item.exact, item.excludePrefixes) && !inShownSection(item)
               ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]'
-              : isActive(item.to, item.exact)
+              : isActive(item.to, item.exact, item.excludePrefixes)
                 ? 'text-text-primary'
                 : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
           >
@@ -665,12 +674,18 @@ const contextStatus = computed<ContextStatus>(() => {
               class="shell-nav-link flex h-8 min-w-0 flex-1 items-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               :title="effectiveSidebarExpanded ? undefined : item.label"
               :aria-label="effectiveSidebarExpanded ? undefined : item.label"
-              :aria-current="isActive(item.to, item.exact) && !inShownSection(item) ? 'page' : undefined"
+              :aria-current="isActive(item.to, item.exact, item.excludePrefixes) && !inShownSection(item) ? 'page' : undefined"
             >
               <span class="flex h-8 w-10 shrink-0 items-center justify-center">
                 <NavIcon :item="item" class="h-4 w-4" />
               </span>
-              <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ item.label }}</span>
+              <span class="min-w-0 flex-1 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ item.label }}</span>
+              <span
+                v-if="item.badgeKey === 'agents' && effectiveSidebarExpanded && agentsOverlay.agentsScope === agentsOverlay.scope && agentsOverlay.agents.length"
+                class="pr-2 font-mono text-[11px] text-text-secondary tabular-nums"
+              >
+                {{ agentsOverlay.agents.length }}
+              </span>
             </router-link>
             <button
               v-if="item.children?.length && effectiveSidebarExpanded && !activeNavFilterQuery"
@@ -833,10 +848,10 @@ const contextStatus = computed<ContextStatus>(() => {
           :key="item.to"
           :to="item.to"
           class="shell-nav-link flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors duration-200"
-          :class="isActive(item.to, item.exact) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/40 hover:text-text-primary'"
+          :class="isActive(item.to, item.exact, item.excludePrefixes) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/40 hover:text-text-primary'"
           :title="item.label"
           :aria-label="item.label"
-          :aria-current="isActive(item.to, item.exact) ? 'page' : undefined"
+          :aria-current="isActive(item.to, item.exact, item.excludePrefixes) ? 'page' : undefined"
         >
           <NavIcon :item="item" class="h-3.5 w-3.5" />
           <span>{{ item.label }}</span>
@@ -970,10 +985,10 @@ const contextStatus = computed<ContextStatus>(() => {
             :key="item.to"
             :to="item.to"
             class="shell-nav-link island-nav flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors duration-200"
-            :class="isActive(item.to, item.exact) ? 'active bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/40 hover:text-text-primary'"
+            :class="isActive(item.to, item.exact, item.excludePrefixes) ? 'active bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/40 hover:text-text-primary'"
             :title="item.label"
             :aria-label="item.label"
-            :aria-current="isActive(item.to, item.exact) ? 'page' : undefined"
+            :aria-current="isActive(item.to, item.exact, item.excludePrefixes) ? 'page' : undefined"
           >
             <NavIcon :item="item" class="h-3.5 w-3.5" />
             <span>{{ item.label }}</span>

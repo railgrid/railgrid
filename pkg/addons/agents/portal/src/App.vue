@@ -6,7 +6,7 @@
 // not from here. Routing is the console's: the page reads ctx.subPath and
 // moves with ctx.navigate (routes.ts).
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { AppWindow, Bot, Gauge, Megaphone, Webhook } from 'lucide-vue-next'
+import { Bot, Gauge, Megaphone, Webhook } from 'lucide-vue-next'
 import ConfirmDialog from '@portal/portalkit/ConfirmDialog.vue'
 import { resolveConfirm } from '@portal/portalkit/confirm'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
@@ -17,11 +17,14 @@ import { activeMenu, parseRoute, pathFor, type MenuKey, type Route } from './rou
 import { createStore, type AppStore, type SliceKey } from './store'
 import type { RailgridContext } from './types'
 import { provideAgentsRuntime } from './vue/runtime'
+import { offerPendingProjectHandoff } from './projectAffinity'
 import Activity from './views/Activity.vue'
 import AgentCreate from './views/AgentCreate.vue'
-import AgentDetail from './views/AgentDetail.vue'
+import AgentManageView from './views/AgentManageView.vue'
 import AgentsList from './views/AgentsList.vue'
 import ProjectsList from './views/ProjectsList.vue'
+import ProjectFullscreenView from './views/ProjectFullscreenView.vue'
+import ThreadsWorkspace from './views/ThreadsWorkspace.vue'
 import Automation from './views/Automation.vue'
 import Channels from './views/Channels.vue'
 import RunDetail from './views/RunDetail.vue'
@@ -73,14 +76,16 @@ function slicesFor(r: Route): SliceKey[] {
     case 'menu':
       switch (r.menu) {
         case 'agents': return ['agents', 'projects', 'models', 'inbox']
-        case 'projects': return ['projects', 'agents']
         case 'activity': return ['agents', 'inbox']
         case 'channels': return ['channels', 'agents']
         case 'webhooks': return ['webhooks', 'triggers', 'agents']
       }
       return []
-    case 'agent':
+    case 'projects-list':
     case 'project':
+      return ['projects', 'agents']
+    case 'threads':
+    case 'agent':
     case 'automation':
       return ['agents', 'projects', 'models', 'modelProviders', 'toolConnections', 'skills', 'channels', 'schedules', 'triggers', 'webhooks', 'edges']
     case 'create':
@@ -137,7 +142,6 @@ const active = computed(() => activeMenu(route.value))
 
 const tabs = computed<PortalTabItem[]>(() => [
   { id: 'agents', label: 'Agents', icon: Bot, count: store.value?.agents.data.length || undefined, href: href({ kind: 'menu', menu: 'agents' }) },
-  { id: 'projects', label: 'Projects', icon: AppWindow, count: store.value?.projects.data.length || undefined, href: href({ kind: 'menu', menu: 'projects' }) },
   { id: 'activity', label: 'Activity', icon: Gauge, count: store.value?.pendingInbox().length || undefined, href: href({ kind: 'menu', menu: 'activity' }) },
   { id: 'channels', label: 'Channels', icon: Megaphone, href: href({ kind: 'menu', menu: 'channels' }) },
   { id: 'webhooks', label: 'Webhooks', icon: Webhook, href: href({ kind: 'menu', menu: 'webhooks' }) },
@@ -152,28 +156,13 @@ function selectMenu(id: string) {
   go({ kind: 'menu', menu: id as MenuKey })
 }
 
-const defaultAgentName = computed(() => {
-  const list = store.value?.agents.data ?? []
-  return list.find(a => a.metadata.name === 'workspace-assistant')?.metadata.name || list[0]?.metadata.name || 'workspace-assistant'
-})
 const automationCreateRoute = computed(() => {
   const current = route.value
   return current.kind === 'automation' && current.action === 'create' ? current : null
 })
 const workspaceRoute = computed(() => {
   const current = route.value
-  if (current.kind === 'agent') return { ...current, initialProject: undefined }
-  if (current.kind === 'project') {
-    return {
-      kind: 'agent' as const,
-      name: defaultAgentName.value,
-      tab: (current.tab || 'preview') as 'preview' | 'code' | 'publishing' | 'history',
-      runID: undefined,
-      threadID: undefined,
-      newProject: undefined,
-      initialProject: current.name,
-    }
-  }
+  if (current.kind === 'agent' && current.tab !== 'chat') return { ...current, initialProject: undefined }
   if (automationCreateRoute.value) {
     return {
       kind: 'agent' as const,
@@ -187,15 +176,35 @@ const workspaceRoute = computed(() => {
   }
   return null
 })
-const workspaceActive = computed(() => contextUsable.value && !props.ctx?.overlay && !!workspaceRoute.value)
+const workspaceActive = computed(() => (
+  contextUsable.value
+  && !props.ctx?.overlay
+  && (route.value.kind === 'threads' || route.value.kind === 'project')
+))
 watch(
   () => [props.ctx, workspaceActive.value] as const,
   ([currentCtx, active]) => { currentCtx?.setFullBleed?.(active) },
   { immediate: true, flush: 'sync' },
 )
+watch(
+  () => [contextUsable.value, pathFor(route.value)] as const,
+  ([usable]) => {
+    if (!usable) return
+    const current = route.value
+    if (current.kind === 'agent' && current.tab === 'chat') {
+      if (current.newProject && api.value?.cluster) {
+        offerPendingProjectHandoff(api.value.cluster, current.newProject)
+      }
+      go({ kind: 'threads', agent: current.name, ...(current.threadID ? { threadID: current.threadID } : {}) }, 'replace')
+    }
+  },
+  { immediate: true },
+)
 
 const routeSurfaceKey = computed(() => {
   const current = route.value
+  if (current.kind === 'threads') return `${authorityEpoch.value}:threads`
+  if (current.kind === 'project') return `${authorityEpoch.value}:project:${current.name}`
   if (workspaceRoute.value) return `${authorityEpoch.value}:agent:${workspaceRoute.value.name}`
   if (current.kind === 'automation') return `${authorityEpoch.value}:automation:${current.agent}:${current.resource}:${current.action}`
   if (current.kind === 'run') return `${authorityEpoch.value}:run:${current.id}`
@@ -210,25 +219,32 @@ const routeSurfaceKey = computed(() => {
   </div>
   <!-- Mounted as the console's Agents overlay: one agent's chat, no pages. -->
   <AgentOverlay v-else-if="ctx.overlay" :key="authorityEpoch" :store="store" :api="api" :ctx="ctx" />
-  <div v-else class="agents-app" :class="{ 'agents-app--workspace': !!workspaceRoute }">
+  <div v-else class="agents-app" :class="{ 'agents-app--workspace': workspaceActive }">
     <div v-if="route.kind === 'menu'" class="agents-nav-wrap">
       <Tabs class="agents-nav" :tabs="tabs" :active="active" aria-label="Agents sections" @select="selectMenu" />
     </div>
 
     <div class="agents-view">
       <AgentsList v-if="route.kind === 'menu' && route.menu === 'agents'" :key="routeSurfaceKey" :store="store" :api="api" @navigate="go" />
-      <ProjectsList v-else-if="route.kind === 'menu' && route.menu === 'projects'" :key="routeSurfaceKey" :store="store" :api="api" @navigate="go" />
+      <ProjectsList v-else-if="route.kind === 'projects-list'" :key="routeSurfaceKey" :store="store" :api="api" @navigate="go" />
+      <ThreadsWorkspace
+        v-else-if="route.kind === 'threads'"
+        :key="routeSurfaceKey" :store="store" :api="api" :agent="route.agent" :thread-id="route.threadID" @navigate="go"
+      />
+      <ProjectFullscreenView
+        v-else-if="route.kind === 'project'"
+        :key="routeSurfaceKey" :store="store" :api="api" :name="route.name" :tab="route.tab" @navigate="go"
+      />
       <Activity
         v-else-if="route.kind === 'menu' && route.menu === 'activity'"
         :key="routeSurfaceKey" :store="store" :api="api" :activity-tab="route.activityTab" @navigate="go"
       />
       <Channels v-else-if="route.kind === 'menu' && route.menu === 'channels'" :key="routeSurfaceKey" :store="store" :api="api" @navigate="go" />
       <Webhooks v-else-if="route.kind === 'menu' && route.menu === 'webhooks'" :key="routeSurfaceKey" :store="store" :api="api" @navigate="go" />
-      <AgentDetail
+      <AgentManageView
         v-else-if="workspaceRoute"
         :key="routeSurfaceKey" :store="store" :api="api"
-        :name="workspaceRoute.name" :tab="workspaceRoute.tab" :run-id="workspaceRoute.runID" :thread-id="workspaceRoute.threadID"
-        :initial-project="workspaceRoute.initialProject" :new-in-project="workspaceRoute.newProject"
+        :name="workspaceRoute.name" :tab="workspaceRoute.tab" :run-id="workspaceRoute.runID"
         :automation-create-open="!!automationCreateRoute"
         @navigate="go"
       />

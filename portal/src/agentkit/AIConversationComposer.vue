@@ -399,14 +399,6 @@ function collectSegments(): Segment[] {
   return segments
 }
 
-function contentTextFromDOM(): string {
-  const parts: string[] = []
-  for (const segment of collectSegments()) {
-    if (segment.kind === 'text' || segment.kind === 'break') parts.push(segmentText(segment.node))
-  }
-  return parts.join('')
-}
-
 /** Text used for caret offsets. Chips contribute their rendered label here so
  * a DOM offset remains stable while the model-visible content omits chips. */
 function visibleTextFromDOM(): string {
@@ -585,7 +577,7 @@ function restoreSelection() {
   const selection = window.getSelection()
   const range = savedSelection.value
   if (!editor || !selection || !range || !editor.contains(range.startContainer) || !editor.contains(range.endContainer)) {
-    setCaretOffset(contentTextFromDOM().length)
+    setCaretOffset(visibleTextFromDOM().length, true)
     return
   }
   selection.removeAllRanges()
@@ -1272,7 +1264,18 @@ onBeforeUnmount(() => {
 })
 
 defineExpose({
-  focus: () => focusEditor(false),
+  focus: (atEnd = false) => {
+    if (atEnd) {
+      savedSelection.value = null
+      nextTick(() => {
+        editorRef.value?.focus()
+        setCaretOffset(visibleTextFromDOM().length, true)
+        saveSelection()
+      })
+      return
+    }
+    focusEditor(false)
+  },
   openPalette,
   closePalette,
   recoverUnavailableAttachments,

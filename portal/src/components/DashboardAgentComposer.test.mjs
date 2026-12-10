@@ -96,10 +96,10 @@ test('DashboardAgentComposer prioritizes Studio creation actions and fills up to
     ['apps', 'agents', 'edges', 'code'],
   )
 
-  const minimal = mountComposer({ boundAddons: ['apps'] })
+  const minimal = mountComposer({ boundAddons: ['agents'] })
   assert.deepEqual(
     minimal.actions.value.map(a => a.key),
-    ['apps', 'mcp'],
+    ['apps', 'agents', 'mcp'],
   )
 })
 
@@ -110,13 +110,13 @@ test('Option 2 DashboardAgentComposer submits every Home prompt straight into Ag
   await mounted.send()
   assert.deepEqual(mounted.selectedAgents, ['general-assistant'])
   assert.deepEqual(mounted.handoffs, [{ key: 'c-1:u-1:general-assistant', prompt: 'Inspect the latest deployment' }])
-  assert.equal(mounted.pushed[0], '/org-1/ws-1/studio/agents/general-assistant/chat')
+  assert.equal(mounted.pushed[0], '/org-1/ws-1/addons/agents/threads/~agent/general-assistant')
   assert.equal(mounted.draft.value, '')
 
   mounted.draft.value = 'Build an internal expense tracker'
   await mounted.send()
   assert.equal(mounted.handoffs[1].prompt, 'Build an internal expense tracker')
-  assert.equal(mounted.pushed[1], '/org-1/ws-1/studio/agents/general-assistant/chat')
+  assert.equal(mounted.pushed[1], '/org-1/ws-1/addons/agents/threads/~agent/general-assistant')
 
   const appsAction = mounted.actions.value.find(a => a.key === 'apps')
   const docsAction = mounted.actions.value.find(a => a.key === 'documents')
@@ -147,5 +147,5 @@ test('Option 2 DashboardAgentComposer bootstraps a default Workspace Assistant w
   assert.equal(mounted.getEnsureCalls(), 1)
   assert.deepEqual(mounted.selectedAgents, ['workspace-assistant'])
   assert.deepEqual(mounted.handoffs, [{ key: 'c-1:u-1:workspace-assistant', prompt: 'Summarize PagerDuty incidents every morning at 8am' }])
-  assert.equal(mounted.pushed[0], '/org-1/ws-1/studio/agents/workspace-assistant/chat')
+  assert.equal(mounted.pushed[0], '/org-1/ws-1/addons/agents/threads/~agent/workspace-assistant')
 })

@@ -12,12 +12,12 @@ import { confirmDialog } from '@portal/portalkit/confirm'
 import AIConversationIdentity from '@portal/agentkit/AIConversationIdentity.vue'
 import AIWorkspace from '@portal/agentkit/AIWorkspace.vue'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { AppWindow, Bot, ChevronDown, PanelRight, Plus, Share2, Trash2, Unlink } from 'lucide-vue-next'
+import ProjectOverviewPopover from '../components/ProjectOverviewPopover.vue'
+import { computed, ref, watch } from 'vue'
+import { Bot, PanelRight, Share2, Trash2 } from 'lucide-vue-next'
 import type { ApiClient } from '../api'
 import { mutate } from '../mutate'
 import { getSessionProjectCache, latestSessionForProject } from '../projectAffinity'
-import { projectStatusTag } from '../projectsApi'
 import { pathFor, type AgentTab, type Route } from '../routes'
 import {
   activateAgentWorkbenchTab,
@@ -88,14 +88,9 @@ const sessionProjectName = ref('')
 const projectRefreshTick = ref(0)
 const resolvedInitialThreadID = ref<string | undefined>(props.initialProject || props.newInProject ? '' : props.threadId)
 const resolvingProjectEntry = ref(Boolean(props.initialProject && !props.newInProject))
-const affinityPopoverOpen = ref(false)
 const shareDialogOpen = ref(false)
 const activeProjectName = computed(() => sessionProjectName.value || pendingProject.value || '')
 const activeProject = computed(() => activeProjectName.value ? props.store.project(activeProjectName.value) : undefined)
-const activeProjectTag = computed(() => {
-  if (!activeProjectName.value) return null
-  return activeProject.value ? projectStatusTag(activeProject.value) : { label: 'DEV', tone: 'warning' as const }
-})
 const { captureAuthority, authorityIsCurrent } = useAuthorityGuard(() => props.store, () => props.api)
 const deleteBusy = ref(false)
 const deleteButton = ref<HTMLButtonElement | null>(null)
@@ -268,7 +263,6 @@ function onProjectBound(projectName: string): void {
   workbench.value = enrichWorkbenchForProject(workbench.value, 'preview')
   workspaceOpen.value = true
   workbenchExplicitlyOpened.value = true
-  affinityPopoverOpen.value = false
   if (projectName && !props.store.project(projectName)) {
     void props.store.refresh('projects')
   }
@@ -279,7 +273,6 @@ function onProjectUpdated(_projectName: string): void {
 }
 
 function startThreadInProject(projectName: string): void {
-  affinityPopoverOpen.value = false
   sessionProjectName.value = ''
   pendingProject.value = projectName
   resolvedInitialThreadID.value = ''
@@ -290,7 +283,6 @@ function startThreadInProject(projectName: string): void {
 }
 
 function unlinkActiveProject(): void {
-  affinityPopoverOpen.value = false
   if (activeSessionID.value) {
     void chatView.value?.setSessionProject(null)
   }
@@ -299,14 +291,6 @@ function unlinkActiveProject(): void {
   workbench.value = stripProjectWorkbenchTabs(workbench.value)
   if (!keepWorkbenchOpen.value) workspaceOpen.value = false
 }
-
-function closeAffinityOnDocClick(event: MouseEvent): void {
-  if (!affinityPopoverOpen.value) return
-  const target = event.target as HTMLElement | null
-  if (!target?.closest('[data-affinity-control]')) affinityPopoverOpen.value = false
-}
-onMounted(() => document.addEventListener('click', closeAffinityOnDocClick))
-onBeforeUnmount(() => document.removeEventListener('click', closeAffinityOnDocClick))
 
 watch(workbenchStorageKey, () => {
   keepWorkbenchOpen.value = preferredWorkbenchOpen()
@@ -573,29 +557,16 @@ async function remove(): Promise<void> {
                   </AIConversationIdentity>
                 </template>
                 <template #actions>
-                  <div v-if="activeProjectName" class="agents-affinity-wrap" data-affinity-control>
-                    <button
-                      type="button"
-                      class="agents-affinity-pill"
-                      :aria-expanded="affinityPopoverOpen ? 'true' : 'false'"
-                      @click.stop="affinityPopoverOpen = !affinityPopoverOpen"
-                    >
-                      <AppWindow :size="13" :stroke-width="1.75" aria-hidden="true" />
-                      <span>{{ activeProjectName }}</span>
-                      <span v-if="activeProjectTag" class="agents-affinity-pill__status" :class="`is-${activeProjectTag.tone}`">{{ activeProjectTag.label }}</span>
-                      <ChevronDown :size="12" :stroke-width="2" aria-hidden="true" />
-                    </button>
-                    <div v-if="affinityPopoverOpen" class="k-menu agents-affinity-menu" role="menu">
-                      <button type="button" class="k-menu-item" role="menuitem" @click="startThreadInProject(activeProjectName)">
-                        <Plus :size="13" :stroke-width="1.75" aria-hidden="true" />
-                        New thread in {{ activeProjectName }}
-                      </button>
-                      <button type="button" class="k-menu-item" role="menuitem" @click="unlinkActiveProject">
-                        <Unlink :size="13" :stroke-width="1.75" aria-hidden="true" />
-                        Unlink from this thread
-                      </button>
-                    </div>
-                  </div>
+                  <ProjectOverviewPopover
+                    v-if="activeProjectName"
+                    :project-name="activeProjectName"
+                    :project="activeProject"
+                    allow-new-thread
+                    @open-project="navigate({ kind: 'project', name: activeProjectName })"
+                    @share="shareDialogOpen = true"
+                    @new-thread="startThreadInProject(activeProjectName)"
+                    @unlink="unlinkActiveProject"
+                  />
                   <button
                     v-if="activeProjectName"
                     type="button"
@@ -607,7 +578,7 @@ async function remove(): Promise<void> {
                   </button>
                   <StatusBadge v-if="notReady && readiness.state === 'blocked'" class="agents-agent-status" :status="notReady" tone="warning" :title="notReadyMessage || notReady" />
                   <button
-                    class="k-icon-action agents-workbench-toggle"
+                    class="agents-workbench-toggle"
                     type="button"
                     :aria-controls="domID('agents-workbench')"
                     data-agent-workbench-toggle

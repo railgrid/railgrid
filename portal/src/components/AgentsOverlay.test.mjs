@@ -217,3 +217,89 @@ test('AgentsOverlay reuses a single fetch instance per attach epoch and re-attac
   assert.equal(s.getElement().isConnected, true)
   assert.notEqual(s.getElement().railgridContext.fetch, initialFetch)
 })
+
+test('AgentsOverlay hides on Threads and defaults to collapsed with project context on Projects detail pages', async () => {
+  const onThreads = setup({ open: true, routeName: 'addon' })
+  onThreads.route.params = { addon: 'agents', subPath: ['threads'] }
+  await nextTick()
+  assert.equal(onThreads.offered.value, false)
+  assert.equal(onThreads.panelVisible.value, false)
+  assert.equal(onThreads.launcherVisible.value, false)
+
+  // Previously open overlay collapses when entering a full project preview,
+  // while keeping project context ready when the user clicks the floating launcher.
+  const onProject = setup({ open: true, routeName: 'addon' })
+  onProject.route.params = { addon: 'agents', subPath: ['projects', 'pto-tracker'] }
+  await nextTick()
+  assert.equal(onProject.offered.value, true)
+  assert.equal(onProject.overlay.open, false)
+  assert.equal(onProject.panelVisible.value, false)
+  assert.equal(onProject.launcherVisible.value, true)
+  assert.equal(onProject.context(onProject.getEpoch()).overlay.project, 'pto-tracker')
+
+  // Leaving a project detail page clears project context.
+  onProject.route.params = { addon: 'agents', subPath: ['projects'] }
+  await nextTick()
+  assert.equal(onProject.context(onProject.getEpoch()).overlay.project, null)
+
+  // Bare /agents/<name> and /agents/<name>/config keep the overlay offered, while /agents/<name>/chat hides same-agent overlay.
+  onProject.route.params = { addon: 'agents', subPath: ['agents', 'helper'] }
+  await nextTick()
+  assert.equal(onProject.offered.value, true)
+  assert.equal(onProject.launcherVisible.value, true)
+
+  onProject.route.params = { addon: 'agents', subPath: ['agents', 'helper', 'config'] }
+  await nextTick()
+  assert.equal(onProject.offered.value, true)
+
+  onProject.route.params = { addon: 'agents', subPath: ['agents', 'helper', 'chat'] }
+  await nextTick()
+  assert.equal(onProject.offered.value, false)
+})
+
+test('AgentsOverlay collapses on fullscreen project routes even when overlay.available becomes true after mount and preserves collapsed session', async () => {
+  const s = setup({ open: true, routeName: 'addon' })
+  s.overlay.available = false
+  await nextTick()
+  s.overlay.open = true
+  s.route.params = { addon: 'agents', subPath: ['', 'projects', 'pto-tracker'] }
+  await nextTick()
+  assert.equal(s.overlay.open, true)
+
+  s.overlay.available = true
+  await nextTick()
+  assert.equal(s.overlay.open, false)
+
+  // Normalized routeSubPath detects //threads as onThreadsPage.
+  s.route.params = { addon: 'agents', subPath: ['', 'threads'] }
+  await nextTick()
+  assert.equal(s.offered.value, false)
+})
+
+test('AgentsOverlay does not push activeProjectName into a collapsed mounted element on theme or agent changes', async () => {
+  const s = setup({ open: true, routeName: 'dashboard' })
+  await s.attach()
+  const el = s.getElement()
+  assert.equal(el.railgridContext.overlay.project, null)
+
+  // Enter fullscreen project view: panel collapses while keeping mounted element alive.
+  s.route.name = 'addon'
+  s.route.params = { addon: 'agents', subPath: ['projects', 'pto-tracker'] }
+  await nextTick()
+  assert.equal(s.panelVisible.value, false)
+  assert.equal(el.railgridContext.overlay.project, null)
+
+  // Theme or agent changes while collapsed must not leak 'pto-tracker' into the hidden element.
+  s.theme.resolved = 'light'
+  s.overlay.agent = 'other-agent'
+  await nextTick()
+  assert.equal(el.railgridContext.overlay.project, null)
+
+  // Reopening immediately pushes fresh context including 'pto-tracker', updated theme, and updated agent.
+  s.overlay.openOverlay()
+  await nextTick()
+  assert.equal(s.panelVisible.value, true)
+  assert.equal(el.railgridContext.overlay.project, 'pto-tracker')
+  assert.equal(el.railgridContext.theme, 'light')
+  assert.equal(el.railgridContext.overlay.agent, 'other-agent')
+})

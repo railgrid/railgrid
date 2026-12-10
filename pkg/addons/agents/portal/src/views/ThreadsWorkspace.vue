@@ -1,0 +1,1396 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  AppWindow,
+  Bot,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  FolderPlus,
+  ListFilter,
+  Loader2,
+  PanelLeft,
+  PanelRight,
+  Plus,
+  Search,
+  SquarePen,
+  X,
+} from 'lucide-vue-next'
+import AIConversationIdentity from '@portal/agentkit/AIConversationIdentity.vue'
+import AIWorkspace from '@portal/agentkit/AIWorkspace.vue'
+import { ensureAgentUIStyles } from '@portal/agentkit/styles'
+import InlineNotification from '@portal/portalkit/InlineNotification.vue'
+import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
+import ChatTitleControl from '../components/ChatTitleControl.vue'
+import ProjectOverviewPopover from '../components/ProjectOverviewPopover.vue'
+import ProviderBrandIcon from '../components/ProviderBrandIcon.vue'
+import type { ApiClient } from '../api'
+import {
+  activateAgentWorkbenchTab,
+  closeAgentWorkbenchTab,
+  createDefaultAgentWorkbenchState,
+  enrichWorkbenchForProject,
+  isProjectWorkbenchTab,
+  openAgentWorkbenchLauncher,
+  openAgentWorkbenchTab,
+  reorderAgentWorkbenchTab,
+  selectAgentWorkbenchLauncherTab,
+  stripProjectWorkbenchTabs,
+  type AgentWorkbenchBuiltInTab,
+  type AgentWorkbenchState,
+  type AgentWorkbenchTabDropPlacement,
+  type AgentWorkbenchTabKind,
+  type ProjectBuiltInTab,
+} from '../agent-workbench'
+import {
+  resolveSessionProject,
+  setSessionProjectCache,
+  syncSessionProjectFromServer,
+  takeNewProjectDraftHandoff,
+  takePendingProjectHandoff,
+} from '../projectAffinity'
+import { detectModelProvider, providerBrandLabel, type ProviderBrand } from '../providerBrand'
+import type { Route } from '../routes'
+import type { AppStore } from '../store'
+import {
+  addCustomFolder,
+  folderFromSession,
+  folderRevision,
+  groupAggregateThreads,
+  readCustomFolders,
+  resolveSessionFolder,
+  setSessionFolderCache,
+  type AggregateThread,
+} from '../threadFolders'
+import { sessionLabel, type Session } from '../types'
+import { useAgentReadiness } from '../vue/agentReadiness'
+import { useAgentDOMID, useStoreRevision } from '../vue/runtime'
+import Activity from './Activity.vue'
+import AgentChat from './AgentChat.vue'
+import AgentConfig from './AgentConfig.vue'
+import AgentSkillsWorkbench from './AgentSkillsWorkbench.vue'
+import AgentWorkbench from './AgentWorkbench.vue'
+import AgentWorkbenchHeader from './AgentWorkbenchHeader.vue'
+import AgentWorkbenchLauncher from './AgentWorkbenchLauncher.vue'
+import ProjectCodePane from './projects/ProjectCodePane.vue'
+import ProjectHistoryPane from './projects/ProjectHistoryPane.vue'
+import ProjectIntegrationsPane from './projects/ProjectIntegrationsPane.vue'
+import ProjectPreviewPane from './projects/ProjectPreviewPane.vue'
+import ProjectPublishingPane from './projects/ProjectPublishingPane.vue'
+import ProjectSettingsPane from './projects/ProjectSettingsPane.vue'
+import ProjectShareDialog from './projects/ProjectShareDialog.vue'
+import RunDetail from './RunDetail.vue'
+
+type WorkbenchTab = AgentWorkbenchTabKind
+type NavMode = 'push' | 'replace'
+
+const props = defineProps<{
+  store: AppStore
+  api: ApiClient
+  agent?: string
+  threadId?: string
+}>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: NavMode] }>()
+
+const domID = useAgentDOMID()
+ensureAgentUIStyles()
+const revision = useStoreRevision(() => props.store)
+let unmounted = false
+onBeforeUnmount(() => { unmounted = true })
+
+const agentsList = computed(() => { revision.value; return props.store.agents.data })
+const projectsList = computed(() => { revision.value; return props.store.projects.data })
+const userKey = computed(() => props.api.ctx.user?.id || props.api.ctx.user?.email || '')
+
+const defaultAgentName = computed(() => {
+  const list = agentsList.value
+  return list.find(a => a.metadata.name === 'workspace-assistant')?.metadata.name
+    || list[0]?.metadata.name
+    || ''
+})
+
+// ---- aggregate cross-agent sessions -----------------------------------------
+
+const activeEntries = ref<AggregateThread[]>([])
+const settledEntries = ref<AggregateThread[]>([])
+const loadingThreads = ref(false)
+const loadError = ref('')
+let loadSerial = 0
+
+function sortByUpdatedDesc(items: AggregateThread[]): AggregateThread[] {
+  return [...items].sort((a, b) => (b.session.updatedAt || '').localeCompare(a.session.updatedAt || ''))
+}
+
+async function loadAllThreads(): Promise<void> {
+  const agents = agentsList.value
+  const expectedStore = props.store
+  const api = props.api
+  const cluster = api.cluster
+  if (!agents.length) {
+    loadSerial += 1
+    loadingThreads.value = false
+    loadError.value = ''
+    activeEntries.value = []
+    settledEntries.value = []
+    return
+  }
+  const serial = ++loadSerial
+  loadingThreads.value = true
+  loadError.value = ''
+  try {
+    const jobs = agents.map(async agent => {
+      const name = agent.metadata.name
+      const displayName = agent.spec.displayName?.trim() || name
+      const [activeRes, archivedRes] = await Promise.allSettled([
+        api.sessions(name, { limit: 100 }),
+        api.sessions(name, { archived: true, limit: 50 }),
+      ])
+      return { name, displayName, activeRes, archivedRes }
+    })
+    const results = await Promise.all(jobs)
+    if (unmounted || serial !== loadSerial || props.store !== expectedStore || props.api.cluster !== cluster) return
+
+    let activeSucceeded = 0
+    let firstError: unknown = null
+    const activeItems: AggregateThread[] = []
+    const settledItems: AggregateThread[] = []
+    for (const { name, displayName, activeRes, archivedRes } of results) {
+      if (activeRes.status === 'fulfilled') {
+        activeSucceeded += 1
+        for (const session of activeRes.value.items) {
+          syncSessionProjectFromServer(cluster, name, session)
+          const fld = folderFromSession(session)
+          if (fld) setSessionFolderCache(cluster, name, session.id, fld)
+          activeItems.push({ agentName: name, agentDisplayName: displayName, session })
+        }
+      } else if (firstError === null) {
+        firstError = activeRes.reason
+      }
+      if (archivedRes.status === 'fulfilled') {
+        for (const session of archivedRes.value.items) {
+          syncSessionProjectFromServer(cluster, name, session)
+          const fld = folderFromSession(session)
+          if (fld) setSessionFolderCache(cluster, name, session.id, fld)
+          settledItems.push({ agentName: name, agentDisplayName: displayName, session })
+        }
+      }
+    }
+    if (activeSucceeded === 0 && firstError !== null) {
+      loadError.value = firstError instanceof Error ? firstError.message : 'Could not load threads.'
+      return
+    }
+    activeEntries.value = sortByUpdatedDesc(activeItems)
+    settledEntries.value = sortByUpdatedDesc(settledItems)
+  } catch (err) {
+    if (unmounted || serial !== loadSerial || props.store !== expectedStore || props.api.cluster !== cluster) return
+    loadError.value = err instanceof Error ? err.message : 'Could not load threads.'
+  } finally {
+    if (serial === loadSerial) loadingThreads.value = false
+  }
+}
+
+watch(
+  [() => props.api.cluster, () => agentsList.value.map(a => a.metadata.name).join(',')],
+  () => { void loadAllThreads() },
+  { immediate: true },
+)
+
+// ---- rail filters, folders & responsive collapse ----------------------------
+
+const searchQuery = ref('')
+const searchOpen = ref(false)
+const searchInputRef = ref<HTMLInputElement | null>(null)
+watch(searchInputRef, el => {
+  if (el) el.focus()
+})
+function openSearch(): void {
+  filterMenuOpen.value = false
+  searchOpen.value = true
+}
+function closeSearch(): void {
+  searchQuery.value = ''
+  searchOpen.value = false
+}
+
+const agentFilter = ref('')
+const filterMenuOpen = ref(false)
+const filterBtnRef = ref<HTMLButtonElement | null>(null)
+const activeAgentFilterLabel = computed(() => {
+  if (!agentFilter.value) return ''
+  const found = agentsList.value.find(a => a.metadata.name === agentFilter.value)
+  return found?.spec.displayName?.trim() || agentFilter.value
+})
+const activeCountByAgent = computed(() => {
+  const counts = new Map<string, number>()
+  for (const entry of activeEntries.value) {
+    counts.set(entry.agentName, (counts.get(entry.agentName) ?? 0) + 1)
+  }
+  return counts
+})
+
+function chooseAgentFilter(agentName: string): void {
+  agentFilter.value = agentName
+  filterMenuOpen.value = false
+  if (agentName) {
+    composeAgent.value = agentName
+    userPickedComposeAgent.value = true
+    try { localStorage.setItem(lastUsedAgentKey.value, agentName) } catch { /* ignore */ }
+  } else if (props.agent && !props.threadId) {
+    emit('navigate', { kind: 'threads' }, 'replace')
+  }
+}
+
+function clearAgentFilter(): void {
+  chooseAgentFilter('')
+}
+
+function closeFilterOnDocClick(event: PointerEvent): void {
+  if (!filterMenuOpen.value) return
+  const target = event.target instanceof Element ? event.target : null
+  if (!target?.closest('[data-threads-filter-control]')) filterMenuOpen.value = false
+}
+function closeFilterOnKeydown(event: KeyboardEvent): void {
+  if (!filterMenuOpen.value || event.key !== 'Escape') return
+  event.preventDefault()
+  event.stopPropagation()
+  filterMenuOpen.value = false
+  filterBtnRef.value?.focus()
+}
+onMounted(() => {
+  document.addEventListener('pointerdown', closeFilterOnDocClick, { capture: true })
+  document.addEventListener('keydown', closeFilterOnKeydown, { capture: true })
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', closeFilterOnDocClick, { capture: true })
+  document.removeEventListener('keydown', closeFilterOnKeydown, { capture: true })
+})
+
+const customFolders = ref<string[]>([])
+watch([() => props.api.cluster, userKey], ([c, u]) => {
+  customFolders.value = readCustomFolders(c, u)
+}, { immediate: true })
+
+const allFolderNames = computed(() => {
+  folderRevision.value
+  const set = new Set<string>(customFolders.value)
+  for (const entry of [...activeEntries.value, ...settledEntries.value]) {
+    const f = resolveSessionFolder(props.api.cluster, entry.agentName, entry.session)
+    if (f) set.add(f)
+  }
+  return Array.from(set).sort((a, b) => a.localeCompare(b))
+})
+
+const newFolderOpen = ref(false)
+const newFolderName = ref('')
+const collapsedGroups = ref<Record<string, boolean>>({})
+const showSettled = ref(false)
+
+function submitNewFolder(): void {
+  const clean = newFolderName.value.trim()
+  if (!clean) return
+  customFolders.value = addCustomFolder(props.api.cluster, userKey.value, clean)
+  newFolderName.value = ''
+  newFolderOpen.value = false
+  if (activeSessionID.value && selectedEntry.value && !activeProjectName.value) {
+    void assignSessionFolder(selectedEntry.value.agentName, selectedEntry.value.session, clean)
+  } else if (!activeSessionID.value && !pendingProject.value) {
+    pendingFolder.value = clean
+  }
+}
+
+function toggleGroup(key: string): void {
+  collapsedGroups.value = { ...collapsedGroups.value, [key]: !collapsedGroups.value[key] }
+}
+
+function matchesFilter(entry: AggregateThread): boolean {
+  if (agentFilter.value && entry.agentName !== agentFilter.value) return false
+  const q = searchQuery.value.trim().toLowerCase()
+  if (!q) return true
+  const title = sessionLabel(entry.session).toLowerCase()
+  const proj = (resolveSessionProject(props.api.cluster, entry.agentName, entry.session) || '').toLowerCase()
+  const fld = (resolveSessionFolder(props.api.cluster, entry.agentName, entry.session) || '').toLowerCase()
+  return title.includes(q)
+    || entry.agentName.toLowerCase().includes(q)
+    || entry.agentDisplayName.toLowerCase().includes(q)
+    || proj.includes(q)
+    || fld.includes(q)
+}
+
+const filteredActive = computed(() => activeEntries.value.filter(matchesFilter))
+const filteredSettled = computed(() => settledEntries.value.filter(matchesFilter))
+const groupedActive = computed(() => {
+  folderRevision.value
+  return groupAggregateThreads(filteredActive.value, props.api.cluster, allFolderNames.value, {
+    includeEmptyFolders: !searchQuery.value.trim() && !agentFilter.value,
+  })
+})
+
+// ---- active selection & instant new thread ----------------------------------
+
+const selectedEntry = computed<AggregateThread | null>(() => {
+  if (!props.threadId) return null
+  const all = [...activeEntries.value, ...settledEntries.value]
+  return all.find(e => e.session.id === props.threadId && (!props.agent || e.agentName === props.agent))
+    || all.find(e => e.session.id === props.threadId)
+    || null
+})
+
+const lastUsedAgentKey = computed(() => `railgrid:agents:threads:last-agent:${encodeURIComponent(props.api.cluster)}`)
+const userPickedComposeAgent = ref(false)
+const composeAgent = ref(defaultAgentName.value)
+watch(
+  [defaultAgentName, () => agentsList.value.map(a => a.metadata.name).join(','), () => props.api.cluster],
+  ([fallback]) => {
+    const names = agentsList.value.map(a => a.metadata.name)
+    if (!names.length) {
+      composeAgent.value = fallback
+      return
+    }
+    if (!userPickedComposeAgent.value && !props.agent && !props.threadId) {
+      try {
+        const saved = localStorage.getItem(lastUsedAgentKey.value)
+        if (saved && names.includes(saved)) {
+          composeAgent.value = saved
+          return
+        }
+      } catch { /* ignore */ }
+    }
+    if (!names.includes(composeAgent.value)) {
+      composeAgent.value = fallback
+    }
+  },
+  { immediate: true },
+)
+
+const resolvingThreadAgent = computed(() =>
+  Boolean(props.threadId && !props.agent && !selectedEntry.value && (loadingThreads.value || !props.store.agents.hasSnapshot)),
+)
+const unresolvedThread = computed(() =>
+  Boolean(props.threadId && !props.agent && !selectedEntry.value && !resolvingThreadAgent.value && props.store.agents.hasSnapshot && agentsList.value.length > 0),
+)
+const agentsLoadError = computed(() =>
+  !props.agent && !props.store.agents.hasSnapshot && props.store.agents.loaded ? (props.store.agents.error || 'Could not list workspace agents.') : '',
+)
+const agentReadyToMount = computed(() =>
+  !resolvingThreadAgent.value && !unresolvedThread.value && Boolean(props.agent || (props.store.agents.hasSnapshot && agentsList.value.length > 0)),
+)
+const noWorkspaceAgents = computed(() =>
+  Boolean(props.store.agents.hasSnapshot && !agentsList.value.length && !props.agent),
+)
+
+const activeAgent = computed(() => {
+  if (props.threadId && props.agent) return props.agent
+  if (selectedEntry.value) return selectedEntry.value.agentName
+  return composeAgent.value || defaultAgentName.value
+})
+const activeAgentDisplayName = computed(() => {
+  const found = agentsList.value.find(a => a.metadata.name === activeAgent.value)
+  return found?.spec.displayName?.trim() || activeAgent.value
+})
+const activeSessionID = computed(() => props.threadId || '')
+const pendingFolder = ref('')
+const pendingProject = ref('')
+const sessionProjectName = ref('')
+const projectRefreshTick = ref(0)
+const shareDialogOpen = ref(false)
+const activeProjectName = computed(() => {
+  if (sessionProjectName.value) return sessionProjectName.value
+  if (!activeSessionID.value && pendingProject.value) return pendingProject.value
+  if (selectedEntry.value) {
+    return resolveSessionProject(props.api.cluster, selectedEntry.value.agentName, selectedEntry.value.session) || ''
+  }
+  return ''
+})
+const activeProject = computed(() =>
+  activeProjectName.value ? projectsList.value.find(p => p.name === activeProjectName.value) : undefined,
+)
+
+async function assignSessionFolder(agentName: string, session: Session, folderName: string): Promise<void> {
+  const clean = folderName.trim()
+  setSessionFolderCache(props.api.cluster, agentName, session.id, clean || null)
+  const nextSettings: Record<string, unknown> = { ...(session.settings ?? {}) }
+  const resolvedProject = resolveSessionProject(props.api.cluster, agentName, session)
+  if (resolvedProject && !nextSettings.project) {
+    nextSettings.project = resolvedProject
+    delete nextSettings.projectUnlinked
+  }
+  if (clean) nextSettings.folder = clean
+  else delete nextSettings.folder
+  try {
+    const updated = await props.api.editSession(agentName, { sessionID: session.id, settings: nextSettings })
+    const replaceIn = (list: AggregateThread[]) => {
+      const idx = list.findIndex(e => e.session.id === session.id && e.agentName === agentName)
+      if (idx >= 0) list.splice(idx, 1, { ...list[idx], session: updated })
+    }
+    replaceIn(activeEntries.value)
+    replaceIn(settledEntries.value)
+  } catch {
+    // Optimistic cache keeps the UI responsive if edit-session fails transiently.
+  }
+}
+
+function selectThread(entry: AggregateThread): void {
+  pendingFolder.value = ''
+  pendingProject.value = ''
+  sessionProjectName.value = resolveSessionProject(props.api.cluster, entry.agentName, entry.session) || ''
+  if (entry.session.archived) showSettled.value = true
+  if (narrowViewport.value) railOpen.value = false
+  emit('navigate', { kind: 'threads', agent: entry.agentName, threadID: entry.session.id })
+}
+
+const chatRef = ref<InstanceType<typeof AgentChat> | null>(null)
+let preservePendingOnNextNav = false
+function startNewThread(presetFolder = ''): void {
+  pendingProject.value = ''
+  pendingFolder.value = presetFolder
+  sessionProjectName.value = ''
+  if (agentFilter.value) composeAgent.value = agentFilter.value
+  if (narrowViewport.value) railOpen.value = false
+  if (props.threadId) {
+    if (presetFolder) preservePendingOnNextNav = true
+    emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' })
+  } else {
+    chatRef.value?.startNewChat()
+  }
+}
+
+watch(
+  [() => props.agent, () => props.threadId],
+  ([nextAgent, nextThreadID], prev) => {
+    const [prevAgent, prevThreadID] = prev ?? [undefined, undefined]
+    const preservePending = preservePendingOnNextNav
+    preservePendingOnNextNav = false
+    const routeChanged = Boolean(prev) && (nextAgent !== prevAgent || nextThreadID !== prevThreadID)
+    if (!preservePending && routeChanged) {
+      pendingProject.value = ''
+      pendingFolder.value = ''
+    }
+    if (routeChanged && nextThreadID !== prevThreadID) {
+      sessionProjectName.value = nextThreadID && selectedEntry.value
+        ? (resolveSessionProject(props.api.cluster, selectedEntry.value.agentName, selectedEntry.value.session) || '')
+        : ''
+    } else if (!nextThreadID && routeChanged) {
+      sessionProjectName.value = ''
+    }
+    if (nextAgent && !nextThreadID) {
+      agentFilter.value = nextAgent
+      composeAgent.value = nextAgent
+      userPickedComposeAgent.value = true
+      if (!preservePending) sessionProjectName.value = ''
+      try { localStorage.setItem(lastUsedAgentKey.value, nextAgent) } catch { /* ignore */ }
+    } else if (!nextAgent && !nextThreadID && (prevAgent || prevThreadID)) {
+      agentFilter.value = ''
+    }
+  },
+  { immediate: true },
+)
+
+watch(() => props.api.cluster, cluster => {
+  const handedProject = takePendingProjectHandoff(cluster)
+  if (handedProject && !props.threadId) pendingProject.value = handedProject
+}, { immediate: true })
+
+watch(
+  [agentReadyToMount, chatRef, () => props.threadId, () => props.api.cluster],
+  ([ready, chat, tid, cluster]) => {
+    if (!ready || !chat || tid) return
+    const draft = takeNewProjectDraftHandoff(cluster)
+    if (draft) chat.applyDraft(draft)
+  },
+  { immediate: true, flush: 'post' },
+)
+
+function startNewProjectThread(projectName: string): void {
+  pendingProject.value = projectName
+  pendingFolder.value = ''
+  sessionProjectName.value = ''
+  if (agentFilter.value) composeAgent.value = agentFilter.value
+  if (narrowViewport.value) railOpen.value = false
+  if (props.threadId) {
+    preservePendingOnNextNav = true
+    emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' })
+  } else {
+    chatRef.value?.startNewChat()
+  }
+}
+
+function chooseComposeAgent(event: Event): void {
+  const next = (event.target as HTMLSelectElement).value
+  if (!next) return
+  userPickedComposeAgent.value = true
+  composeAgent.value = next
+  try { localStorage.setItem(lastUsedAgentKey.value, next) } catch { /* ignore */ }
+}
+
+// ---- responsive rail + collapsible right-hand workbench (closed by default) -
+
+const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1280)
+const narrowViewport = computed(() => viewportWidth.value < 1280)
+const mobileViewport = computed(() => viewportWidth.value < 768)
+function onResize(): void {
+  viewportWidth.value = window.innerWidth
+}
+onMounted(() => window.addEventListener('resize', onResize))
+onBeforeUnmount(() => window.removeEventListener('resize', onResize))
+
+const railOpen = ref(viewportWidth.value >= 768)
+watch(railOpen, open => {
+  if (!open) filterMenuOpen.value = false
+})
+watch(mobileViewport, mobile => {
+  if (!mobile && !workspaceOpen.value) railOpen.value = true
+})
+
+const workbenchOpenKey = computed(() => `railgrid:agents:threads:workbench-open:${encodeURIComponent(props.api.cluster)}`)
+function readWorkbenchPref(): boolean {
+  try { return localStorage.getItem(workbenchOpenKey.value) === '1' } catch { return false }
+}
+const workspaceOpen = ref(readWorkbenchPref())
+const defaultBaseState = createDefaultAgentWorkbenchState()
+const workbench = ref<AgentWorkbenchState>(defaultBaseState)
+const configMounted = ref(workspaceOpen.value)
+const runsMounted = ref(false)
+const skillsMounted = ref(false)
+const workbenchTab = computed(() => workbench.value.activeTabID)
+const workbenchVisible = computed(() => workspaceOpen.value && agentReadyToMount.value && Boolean(activeAgent.value))
+const runId = ref<string>()
+const workspaceRef = ref<{ open: (trigger?: HTMLElement | null) => void; close: () => void } | null>(null)
+
+function ensureWorkbenchSurfaceMounted(tab: WorkbenchTab): void {
+  if (tab === 'config' || tab === 'tools' || tab === 'automation') configMounted.value = true
+  if (tab === 'runs') runsMounted.value = true
+  if (tab === 'skills') skillsMounted.value = true
+}
+
+watch(workspaceOpen, open => {
+  try { localStorage.setItem(workbenchOpenKey.value, open ? '1' : '0') } catch { /* ignore */ }
+})
+
+watch([workbenchVisible, workbenchTab], ([visible, tab]) => {
+  if (visible) {
+    ensureWorkbenchSurfaceMounted(tab)
+    if (narrowViewport.value) railOpen.value = false
+  }
+}, { immediate: true })
+
+watch(activeProjectName, (next, prev) => {
+  if (next && next !== prev) {
+    const targetTab = (isProjectWorkbenchTab(workbench.value.activeTabID) ? workbench.value.activeTabID : 'preview') as ProjectBuiltInTab
+    workbench.value = enrichWorkbenchForProject(workbench.value, targetTab)
+  } else if (!next && prev) {
+    workbench.value = stripProjectWorkbenchTabs(workbench.value)
+  }
+}, { immediate: true })
+
+function toggleWorkbench(event: MouseEvent): void {
+  const trigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  if (workspaceOpen.value) {
+    workspaceRef.value?.close()
+    workspaceOpen.value = false
+    return
+  }
+  workspaceRef.value?.open(trigger)
+  workspaceOpen.value = true
+  ensureWorkbenchSurfaceMounted(workbench.value.activeTabID)
+}
+
+function selectWorkbenchTab(tab: WorkbenchTab): void {
+  workbench.value = activateAgentWorkbenchTab(workbench.value, tab)
+  workspaceOpen.value = true
+  ensureWorkbenchSurfaceMounted(tab)
+}
+
+function closeWorkbenchTab(tab: WorkbenchTab): void {
+  workbench.value = closeAgentWorkbenchTab(workbench.value, tab)
+}
+
+function reorderWorkbenchTabs(draggedTab: WorkbenchTab, targetTab: WorkbenchTab, placement: AgentWorkbenchTabDropPlacement): void {
+  workbench.value = reorderAgentWorkbenchTab(workbench.value, draggedTab, targetTab, placement)
+}
+
+function openWorkbenchLauncherTab(): void {
+  workspaceOpen.value = true
+  workbench.value = openAgentWorkbenchLauncher(workbench.value)
+}
+
+function selectWorkbenchLauncherTab(tab: AgentWorkbenchBuiltInTab): void {
+  workbench.value = selectAgentWorkbenchLauncherTab(workbench.value, tab)
+  workspaceOpen.value = true
+  ensureWorkbenchSurfaceMounted(tab)
+}
+
+// ---- AgentChat integration --------------------------------------------------
+
+const { readiness, rearm: rearmReadiness } = useAgentReadiness(() => props.store, () => props.api, () => activeAgent.value)
+const chatMountKey = computed(() => `${props.api.cluster}:${activeAgent.value}`)
+
+watch(activeAgent, () => {
+  runId.value = undefined
+})
+
+function handleChatNavigate(route: Route, mode?: NavMode): void {
+  if (route.kind === 'agent' && route.tab === 'chat') {
+    if (route.threadID) {
+      emit('navigate', { kind: 'threads', agent: route.name, threadID: route.threadID }, mode)
+    } else {
+      emit('navigate', { kind: 'threads' }, mode)
+    }
+    return
+  }
+  if (route.kind === 'run') {
+    runId.value = route.id
+    workbench.value = openAgentWorkbenchTab(workbench.value, 'runs')
+    workspaceOpen.value = true
+    ensureWorkbenchSurfaceMounted('runs')
+    return
+  }
+  if (route.kind === 'agent' && route.name === activeAgent.value && route.tab !== 'chat') {
+    if (isProjectWorkbenchTab(route.tab) && !activeProjectName.value) return
+    if (route.tab === 'runs') runId.value = route.runID
+    workbench.value = openAgentWorkbenchTab(workbench.value, route.tab)
+    workspaceOpen.value = true
+    ensureWorkbenchSurfaceMounted(route.tab)
+    return
+  }
+  emit('navigate', route, mode)
+}
+
+function onSessionChange(info: { id: string; title: string }): void {
+  if (!info.id || !info.title || info.title === 'New chat') return
+  const existingIdx = activeEntries.value.findIndex(e => e.session.id === info.id)
+  const settledIdx = existingIdx < 0 ? settledEntries.value.findIndex(e => e.session.id === info.id) : -1
+  if (existingIdx < 0 && settledIdx < 0) return
+  const list = existingIdx >= 0 ? activeEntries.value : settledEntries.value
+  const idx = existingIdx >= 0 ? existingIdx : settledIdx
+  const entry = list[idx]
+  if (entry && entry.session.title !== info.title) {
+    list.splice(idx, 1, { ...entry, session: { ...entry.session, title: info.title } })
+  }
+}
+
+function onSessionCreated(info: { id: string; title: string; agent: string; project: string; folder: string }): void {
+  if (!info.id) return
+  const exists = activeEntries.value.some(e => e.session.id === info.id && e.agentName === info.agent)
+    || settledEntries.value.some(e => e.session.id === info.id && e.agentName === info.agent)
+  const project = info.project.trim()
+  const folder = info.folder.trim()
+  if (project) setSessionProjectCache(props.api.cluster, info.agent, info.id, project)
+  if (folder) setSessionFolderCache(props.api.cluster, info.agent, info.id, folder)
+  pendingProject.value = ''
+  pendingFolder.value = ''
+  if (!exists) {
+    const now = new Date().toISOString()
+    const initialSettings: Record<string, unknown> = {}
+    if (project) initialSettings.project = project
+    if (folder) initialSettings.folder = folder
+    const agentObj = agentsList.value.find(a => a.metadata.name === info.agent)
+    const agentDisplayName = agentObj?.spec.displayName?.trim() || info.agent
+    const optimisticSession: Session = {
+      id: info.id,
+      createdBy: userKey.value,
+      visibility: 'private',
+      ...(info.title && info.title !== 'New chat' ? { title: info.title } : {}),
+      ...(Object.keys(initialSettings).length ? { settings: initialSettings } : {}),
+      eventSeq: 0,
+      itemSeq: 0,
+      createdAt: now,
+      updatedAt: now,
+    }
+    activeEntries.value = [
+      { agentName: info.agent, agentDisplayName, session: optimisticSession },
+      ...activeEntries.value,
+    ]
+  }
+  void loadAllThreads()
+}
+
+watch(() => props.threadId, id => {
+  if (!id) return
+  const exists = activeEntries.value.some(e => e.session.id === id) || settledEntries.value.some(e => e.session.id === id)
+  if (!exists) void loadAllThreads()
+})
+
+function onSessionProject(projectName: string): void {
+  sessionProjectName.value = projectName
+}
+
+function onProjectBound(projectName: string): void {
+  pendingProject.value = ''
+  sessionProjectName.value = projectName
+  if (projectName && !props.store.project(projectName)) void props.store.refresh('projects')
+  if (activeSessionID.value && !activeEntries.value.some(e => e.session.id === activeSessionID.value)) {
+    void loadAllThreads()
+  }
+}
+
+function onProjectUpdated(_projectName: string): void {
+  projectRefreshTick.value++
+}
+
+function openSkillsTab(): void {
+  workbench.value = openAgentWorkbenchTab(workbench.value, 'skills')
+  workspaceOpen.value = true
+  ensureWorkbenchSurfaceMounted('skills')
+}
+
+function stripProjectFromEntries(targetID: string, agentName: string): void {
+  const patch = (list: AggregateThread[]) => {
+    const idx = list.findIndex(e => e.session.id === targetID && e.agentName === agentName)
+    if (idx < 0) return
+    const nextSettings: Record<string, unknown> = { ...(list[idx].session.settings ?? {}), projectUnlinked: true }
+    delete nextSettings.project
+    list.splice(idx, 1, {
+      ...list[idx],
+      session: { ...list[idx].session, settings: nextSettings },
+    })
+  }
+  patch(activeEntries.value)
+  patch(settledEntries.value)
+}
+
+async function unlinkActiveProject(): Promise<void> {
+  const targetID = activeSessionID.value
+  const agentName = activeAgent.value
+  pendingProject.value = ''
+  sessionProjectName.value = ''
+  if (targetID) {
+    loadSerial += 1
+    stripProjectFromEntries(targetID, agentName)
+    await chatRef.value?.setSessionProject(null)
+    void loadAllThreads()
+  }
+}
+
+async function handleProjectDeleted(): Promise<void> {
+  void props.store.refresh('projects')
+  await unlinkActiveProject()
+}
+
+function isEntryRunning(entry: AggregateThread): boolean {
+  return entry.session.activeTurnStatus === 'running' || entry.session.activeTurnStatus === 'queued'
+}
+
+function compactRelativeTime(iso?: string): string {
+  if (!iso) return ''
+  const ms = Date.parse(iso)
+  if (Number.isNaN(ms)) return ''
+  const sec = Math.max(0, Math.floor((Date.now() - ms) / 1000))
+  if (sec < 45) return 'now'
+  const min = Math.floor(sec / 60)
+  if (min < 60) return `${min}m`
+  const hr = Math.floor(min / 60)
+  if (hr < 24) return `${hr}h`
+  const day = Math.floor(hr / 24)
+  if (day < 30) return `${day}d`
+  const mo = Math.floor(day / 30)
+  if (mo < 12) return `${mo}mo`
+  return `${Math.floor(day / 365)}y`
+}
+
+function agentToneClass(agentName: string): string {
+  let hash = 0
+  for (let i = 0; i < agentName.length; i++) {
+    hash = ((hash << 5) - hash + agentName.charCodeAt(i)) | 0
+  }
+  return `is-tone-${Math.abs(hash) % 6}`
+}
+
+function entryProviderBrand(entry: AggregateThread): ProviderBrand | null {
+  revision.value
+  const ag = agentsList.value.find(a => a.metadata.name === entry.agentName)
+  return detectModelProvider({
+    sessionModel: entry.session.model,
+    agent: ag,
+    models: props.store.models.data,
+    modelProviders: props.store.modelProviders.data,
+  })
+}
+
+const providerByEntryKey = computed(() => {
+  revision.value
+  const map = new Map<string, ProviderBrand | null>()
+  for (const entry of [...activeEntries.value, ...settledEntries.value]) {
+    map.set(`${entry.agentName}:${entry.session.id}`, entryProviderBrand(entry))
+  }
+  return map
+})
+
+function entryTooltip(entry: AggregateThread): string {
+  const brand = providerByEntryKey.value.get(`${entry.agentName}:${entry.session.id}`)
+  const parts = [sessionLabel(entry.session), entry.agentDisplayName]
+  if (brand) parts.push(providerBrandLabel(brand))
+  const proj = resolveSessionProject(props.api.cluster, entry.agentName, entry.session)
+  folderRevision.value
+  const fld = !proj ? resolveSessionFolder(props.api.cluster, entry.agentName, entry.session) : null
+  if (proj) parts.push(`Project: ${proj}`)
+  else if (fld) parts.push(`Folder: ${fld}`)
+  return parts.join(' · ')
+}
+
+function isGroupExpanded(key: string): boolean {
+  return !collapsedGroups.value[key]
+}
+</script>
+
+<template>
+  <div class="agents-threads-root">
+    <AIWorkspace
+      ref="workspaceRef"
+      :id="domID('threads-workbench')"
+      class="agents-workspace"
+      data-agent-workspace
+      :open="workbenchVisible"
+      :mobile-breakpoint="767"
+      aria-label="Thread workspace"
+      conversation-label="Thread conversation"
+      workbench-label="Agent workbench"
+      @close="workspaceOpen = false"
+    >
+      <template #conversation>
+        <AgentChat
+          v-if="agentReadyToMount && activeAgent"
+          ref="chatRef"
+          :key="chatMountKey"
+          class="agents-conversation-page"
+          :store="store"
+          :api="api"
+          :name="activeAgent"
+          :thread-id="activeSessionID || undefined"
+          :pending-project="pendingProject || undefined"
+          :pending-folder="pendingFolder || undefined"
+          :projects="projectsList"
+          :readiness="readiness"
+          hide-rail
+          @not-ready="rearmReadiness"
+          @session-change="onSessionChange"
+          @session-created="onSessionCreated"
+          @session-project="onSessionProject"
+          @project-bound="onProjectBound"
+          @project-updated="onProjectUpdated"
+          @navigate="handleChatNavigate"
+          @open-skills="openSkillsTab"
+        >
+          <template #leading>
+            <button
+              type="button"
+              class="agents-desktop-rail-toggle agents-threads-rail-toggle"
+              :aria-expanded="railOpen ? 'true' : 'false'"
+              title="Toggle threads panel"
+              aria-label="Toggle threads panel"
+              @click="railOpen = !railOpen"
+            >
+              <PanelLeft aria-hidden="true" />
+            </button>
+            <span class="k-ai-conversation-header__divider" aria-hidden="true" />
+          </template>
+
+          <template #rail>
+            <button
+              v-if="mobileViewport && railOpen"
+              class="agents-mobile-rail-backdrop"
+              type="button"
+              aria-label="Close threads"
+              @click="railOpen = false"
+            />
+            <aside
+              class="agents-threads-rail"
+              :class="{ 'is-open': railOpen, 'agents-threads-rail--mobile-open': mobileViewport && railOpen }"
+              :aria-hidden="!railOpen ? 'true' : undefined"
+              :inert="!railOpen"
+              aria-label="Workspace threads"
+            >
+              <div class="agents-threads-rail__inner">
+              <div class="agents-threads-top">
+                <div class="agents-threads-top__bar">
+                  <Transition name="agents-threads-header-swap" mode="out-in">
+                    <div v-if="searchOpen" key="search" class="agents-threads-header-search">
+                      <Search :size="14" :stroke-width="1.75" class="agents-threads-header-search__icon" aria-hidden="true" />
+                      <input
+                        ref="searchInputRef"
+                        v-model="searchQuery"
+                        type="text"
+                        placeholder="Search threads…"
+                        aria-label="Search threads"
+                        @keydown.esc.stop="closeSearch"
+                      />
+                      <button
+                        type="button"
+                        class="agents-threads-header-btn"
+                        title="Close search"
+                        aria-label="Close search"
+                        @click="closeSearch"
+                      >
+                        <X :size="14" :stroke-width="1.75" aria-hidden="true" />
+                      </button>
+                    </div>
+                    <div v-else key="controls" class="agents-threads-header-row">
+                      <button
+                        type="button"
+                        class="k-ai-conversation-rail__create agents-threads-new-btn"
+                        title="New thread"
+                        @click="startNewThread()"
+                      >
+                        <Plus class="k-ai-conversation-rail__button-icon" :stroke-width="1.75" aria-hidden="true" />
+                        New thread
+                      </button>
+                      <div class="agents-threads-header-actions">
+                        <button
+                          v-if="agentsList.length > 1 || !!agentFilter"
+                          ref="filterBtnRef"
+                          type="button"
+                          class="agents-threads-header-btn"
+                          :class="{ 'is-active': !!agentFilter || filterMenuOpen }"
+                          :aria-expanded="filterMenuOpen ? 'true' : 'false'"
+                          aria-haspopup="menu"
+                          data-threads-filter-control
+                          title="Filter by agent"
+                          aria-label="Filter by agent"
+                          @click="filterMenuOpen = !filterMenuOpen"
+                        >
+                          <ListFilter :size="14" :stroke-width="1.75" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          class="agents-threads-header-btn"
+                          title="Search threads"
+                          aria-label="Search threads"
+                          @click="openSearch"
+                        >
+                          <Search :size="14" :stroke-width="1.75" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          class="agents-threads-header-btn"
+                          :class="{ 'is-active': newFolderOpen }"
+                          :aria-expanded="newFolderOpen ? 'true' : 'false'"
+                          title="Create folder"
+                          aria-label="Create folder"
+                          @click="newFolderOpen = !newFolderOpen"
+                        >
+                          <FolderPlus :size="14" :stroke-width="1.75" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  </Transition>
+                </div>
+
+                <div v-if="filterMenuOpen" class="agents-threads-filter-menu" role="menu" aria-label="Filter threads by agent" data-k-menu data-threads-filter-control>
+                  <button
+                    type="button"
+                    class="agents-threads-filter-item"
+                    :class="{ 'is-active': !agentFilter }"
+                    role="menuitemradio"
+                    :aria-checked="!agentFilter ? 'true' : 'false'"
+                    @click="chooseAgentFilter('')"
+                  >
+                    <span class="agents-threads-filter-item__name">All agents</span>
+                    <span class="agents-threads-filter-item__count">{{ activeEntries.length }}</span>
+                    <Check v-if="!agentFilter" :size="13" :stroke-width="2" class="agents-threads-filter-item__check" aria-hidden="true" />
+                  </button>
+                  <button
+                    v-for="ag in agentsList"
+                    :key="ag.metadata.name"
+                    type="button"
+                    class="agents-threads-filter-item"
+                    :class="{ 'is-active': agentFilter === ag.metadata.name }"
+                    role="menuitemradio"
+                    :aria-checked="agentFilter === ag.metadata.name ? 'true' : 'false'"
+                    @click="chooseAgentFilter(ag.metadata.name)"
+                  >
+                    <span class="agents-threads-item__dot" :class="agentToneClass(ag.metadata.name)" aria-hidden="true" />
+                    <span class="agents-threads-filter-item__name">{{ ag.spec.displayName || ag.metadata.name }}</span>
+                    <span class="agents-threads-filter-item__count">{{ activeCountByAgent.get(ag.metadata.name) ?? 0 }}</span>
+                    <Check v-if="agentFilter === ag.metadata.name" :size="13" :stroke-width="2" class="agents-threads-filter-item__check" aria-hidden="true" />
+                  </button>
+                </div>
+
+                <div v-if="agentFilter" class="agents-threads-active-filter">
+                  <span class="agents-threads-active-filter__label">
+                    <span class="agents-threads-item__dot" :class="agentToneClass(agentFilter)" aria-hidden="true" />
+                    <span>{{ activeAgentFilterLabel }}</span>
+                  </span>
+                  <button
+                    type="button"
+                    class="agents-threads-active-filter__clear"
+                    title="Show all agents"
+                    aria-label="Clear agent filter"
+                    @click="clearAgentFilter"
+                  >
+                    <X :size="12" :stroke-width="2" aria-hidden="true" />
+                  </button>
+                </div>
+
+                <form v-if="newFolderOpen" class="agents-threads-new-folder" @submit.prevent="submitNewFolder">
+                  <input
+                    v-model="newFolderName"
+                    type="text"
+                    placeholder="New folder name…"
+                    aria-label="New folder name"
+                  />
+                  <button type="submit" class="k-btn k-btn--primary k-btn--sm">Add</button>
+                  <button type="button" class="k-btn k-btn--ghost k-btn--sm" @click="newFolderOpen = false">Cancel</button>
+                </form>
+              </div>
+
+              <div class="k-ai-conversation-rail__list" :aria-busy="loadingThreads && !activeEntries.length ? 'true' : undefined">
+                <div v-if="loadError" class="k-ai-conversation-rail__empty agents-threads-empty--error">
+                  {{ loadError }}
+                </div>
+                <div v-else-if="loadingThreads && !activeEntries.length && !settledEntries.length" class="k-ai-conversation-rail__loading" role="status" aria-label="Loading threads">
+                  <span class="sr-only">Loading threads…</span>
+                  <span v-for="width in ['80%', '60%', '66%']" :key="width" class="k-ai-conversation-rail__skeleton" :style="{ width }" />
+                </div>
+                <div v-else-if="!groupedActive.length" class="k-ai-conversation-rail__empty agents-threads-empty-state">
+                  <span v-if="searchQuery">No threads match this search.</span>
+                  <template v-else-if="agentFilter">
+                    <span>No threads for {{ activeAgentFilterLabel }} yet.</span>
+                    <button type="button" class="k-btn k-btn--text k-btn--sm" @click="clearAgentFilter">Show all agents</button>
+                  </template>
+                  <span v-else>No active threads yet.</span>
+                </div>
+
+                <div v-else class="k-ai-conversation-rail__sections" aria-label="Grouped workspace threads">
+                  <section v-for="group in groupedActive" :key="group.key">
+                    <div class="k-ai-conversation-rail__project-header">
+                      <button
+                        type="button"
+                        class="k-ai-conversation-rail__project-toggle"
+                        :aria-expanded="isGroupExpanded(group.key)"
+                        @click="toggleGroup(group.key)"
+                      >
+                        <ChevronRight v-if="collapsedGroups[group.key]" class="k-ai-conversation-rail__project-chevron" :stroke-width="1.75" aria-hidden="true" />
+                        <ChevronDown v-else class="k-ai-conversation-rail__project-chevron" :stroke-width="1.75" aria-hidden="true" />
+                        <AppWindow v-if="group.kind === 'project'" class="k-ai-conversation-rail__project-icon" :stroke-width="1.75" aria-hidden="true" />
+                        <Folder v-else class="k-ai-conversation-rail__project-icon" :stroke-width="1.75" aria-hidden="true" />
+                        <span class="k-ai-conversation-rail__project-name">{{ group.label }}</span>
+                        <span class="k-ai-conversation-rail__project-status">{{ group.items.length }}</span>
+                      </button>
+                      <button
+                        v-if="group.kind === 'project' || group.kind === 'folder'"
+                        type="button"
+                        class="k-ai-conversation-rail__project-add"
+                        :title="`New thread in ${group.label}`"
+                        :aria-label="`New thread in ${group.label}`"
+                        @click="group.kind === 'project' ? startNewProjectThread(group.label) : startNewThread(group.label)"
+                      >
+                        <SquarePen :size="14" :stroke-width="1.75" aria-hidden="true" />
+                      </button>
+                    </div>
+                    <p v-if="!collapsedGroups[group.key] && !group.items.length" class="agents-threads-group-empty">Empty folder</p>
+                    <ul v-else-if="!collapsedGroups[group.key]" class="is-grouped" :aria-label="group.label">
+                      <li v-for="entry in group.items" :key="`${entry.agentName}:${entry.session.id}`">
+                        <div
+                          class="k-ai-conversation-rail__item agents-threads-item"
+                          :class="{
+                            'is-active': activeSessionID === entry.session.id && activeAgent === entry.agentName,
+                            'is-running': isEntryRunning(entry),
+                          }"
+                        >
+                          <button
+                            type="button"
+                            class="k-ai-conversation-rail__item-select agents-threads-item__btn"
+                            :aria-current="activeSessionID === entry.session.id && activeAgent === entry.agentName ? 'page' : undefined"
+                            :title="entryTooltip(entry)"
+                            @click="selectThread(entry)"
+                          >
+                            <span class="agents-threads-item__row">
+                              <span class="k-ai-conversation-rail__item-title">{{ sessionLabel(entry.session) }}</span>
+                              <Loader2 v-if="isEntryRunning(entry)" class="k-ai-conversation-rail__item-spinner" :stroke-width="1.75" aria-label="Running" />
+                              <span v-else-if="compactRelativeTime(entry.session.updatedAt)" class="agents-threads-item__time">
+                                {{ compactRelativeTime(entry.session.updatedAt) }}
+                              </span>
+                            </span>
+                            <span class="agents-threads-item__meta">
+                              <span class="agents-threads-item__agent">
+                                <span class="agents-threads-item__dot" :class="agentToneClass(entry.agentName)" aria-hidden="true" />
+                                <span class="agents-threads-item__agent-name">{{ entry.agentDisplayName }}</span>
+                              </span>
+                              <ProviderBrandIcon
+                                v-if="providerByEntryKey.get(`${entry.agentName}:${entry.session.id}`)"
+                                :brand="providerByEntryKey.get(`${entry.agentName}:${entry.session.id}`)!"
+                                :size="13"
+                                class="agents-threads-item__provider"
+                              />
+                            </span>
+                          </button>
+                        </div>
+                      </li>
+                    </ul>
+                  </section>
+                </div>
+              </div>
+
+              <div v-if="filteredSettled.length" class="agents-threads-settled">
+                <button
+                  type="button"
+                  class="agents-threads-settled__toggle"
+                  :aria-expanded="showSettled ? 'true' : 'false'"
+                  @click="showSettled = !showSettled"
+                >
+                  <span>Settled</span>
+                  <span class="agents-threads-settled__count">
+                    {{ filteredSettled.length }}
+                    <ChevronDown v-if="showSettled" :size="13" aria-hidden="true" />
+                    <ChevronRight v-else :size="13" aria-hidden="true" />
+                  </span>
+                </button>
+                <div v-if="showSettled" class="k-ai-conversation-rail__sections agents-threads-settled__list">
+                  <section>
+                    <ul aria-label="Settled threads">
+                      <li v-for="entry in filteredSettled" :key="`${entry.agentName}:${entry.session.id}`">
+                        <div
+                          class="k-ai-conversation-rail__item agents-threads-item"
+                          :class="{
+                            'is-active': activeSessionID === entry.session.id && activeAgent === entry.agentName,
+                            'is-running': isEntryRunning(entry),
+                          }"
+                        >
+                          <button
+                            type="button"
+                            class="k-ai-conversation-rail__item-select agents-threads-item__btn"
+                            :aria-current="activeSessionID === entry.session.id && activeAgent === entry.agentName ? 'page' : undefined"
+                            :title="entryTooltip(entry)"
+                            @click="selectThread(entry)"
+                          >
+                            <span class="agents-threads-item__row">
+                              <span class="k-ai-conversation-rail__item-title">{{ sessionLabel(entry.session) }}</span>
+                              <Loader2 v-if="isEntryRunning(entry)" class="k-ai-conversation-rail__item-spinner" :stroke-width="1.75" aria-label="Running" />
+                              <span v-else-if="compactRelativeTime(entry.session.updatedAt)" class="agents-threads-item__time">
+                                {{ compactRelativeTime(entry.session.updatedAt) }}
+                              </span>
+                            </span>
+                            <span class="agents-threads-item__meta">
+                              <span class="agents-threads-item__agent">
+                                <span class="agents-threads-item__dot" :class="agentToneClass(entry.agentName)" aria-hidden="true" />
+                                <span class="agents-threads-item__agent-name">{{ entry.agentDisplayName }}</span>
+                              </span>
+                              <ProviderBrandIcon
+                                v-if="providerByEntryKey.get(`${entry.agentName}:${entry.session.id}`)"
+                                :brand="providerByEntryKey.get(`${entry.agentName}:${entry.session.id}`)!"
+                                :size="13"
+                                class="agents-threads-item__provider"
+                              />
+                            </span>
+                          </button>
+                        </div>
+                      </li>
+                    </ul>
+                  </section>
+                </div>
+              </div>
+              </div>
+            </aside>
+          </template>
+
+          <template #heading="{ titleControl }">
+            <AIConversationIdentity class="agents-agent-heading">
+              <template #icon>
+                <Bot :size="16" :stroke-width="1.75" aria-hidden="true" />
+              </template>
+              <template #title>
+                <ChatTitleControl v-bind="titleControl" />
+              </template>
+              <template #context>
+                <button
+                  type="button"
+                  class="agents-threads-agent-link"
+                  @click="emit('navigate', { kind: 'agent', name: activeAgent, tab: 'config' })"
+                >
+                  {{ activeAgentDisplayName }}
+                </button>
+              </template>
+            </AIConversationIdentity>
+          </template>
+
+          <template #actions>
+            <ProjectOverviewPopover
+              v-if="activeProjectName"
+              :project-name="activeProjectName"
+              :project="activeProject"
+              @open-project="emit('navigate', { kind: 'project', name: activeProjectName })"
+              @share="shareDialogOpen = true"
+              @unlink="unlinkActiveProject"
+            />
+
+            <button
+              class="agents-workbench-toggle"
+              type="button"
+              :aria-controls="domID('threads-workbench')"
+              data-agent-workbench-toggle
+              :aria-expanded="workspaceOpen ? 'true' : 'false'"
+              :aria-label="workspaceOpen ? 'Hide workbench' : 'Show workbench'"
+              :title="workspaceOpen ? 'Hide workbench' : 'Show workbench'"
+              @click="toggleWorkbench"
+            >
+              <PanelRight :stroke-width="1.75" aria-hidden="true" />
+            </button>
+          </template>
+          <template #composer-actions>
+            <div v-if="!activeSessionID" class="agents-composer-agent-picker" title="Choose agent for this thread">
+              <Bot :size="14" :stroke-width="1.75" class="agents-composer-agent-picker__icon" aria-hidden="true" />
+              <select
+                class="agents-composer-agent-picker__select"
+                :value="activeAgent"
+                aria-label="Choose agent for new thread"
+                @change="chooseComposeAgent"
+              >
+                <option v-for="ag in agentsList" :key="ag.metadata.name" :value="ag.metadata.name">
+                  {{ ag.spec.displayName || ag.metadata.name }}
+                </option>
+              </select>
+              <ChevronDown :size="12" :stroke-width="1.75" class="agents-composer-agent-picker__chev" aria-hidden="true" />
+            </div>
+            <span
+              v-else
+              class="agents-composer-agent-badge"
+              :title="`Thread belongs to ${activeAgentDisplayName}. Start a new thread to switch agents.`"
+            >
+              <Bot :size="14" :stroke-width="1.75" class="agents-composer-agent-picker__icon" aria-hidden="true" />
+              <span class="agents-composer-agent-badge__label">{{ activeAgentDisplayName }}</span>
+            </span>
+          </template>
+        </AgentChat>
+        <div v-else-if="agentsLoadError" class="agents-threads-empty-workspace" role="status">
+          <InlineNotification
+            tone="error"
+            title="Could not load agents"
+            :message="agentsLoadError"
+            action-label="Retry"
+            :action-busy="store.agents.loading"
+            @action="store.refresh('agents')"
+          />
+        </div>
+        <div v-else-if="unresolvedThread" class="agents-threads-empty-workspace" role="status">
+          <template v-if="loadError">
+            <InlineNotification
+              tone="error"
+              title="Could not load thread"
+              :message="loadError"
+              action-label="Retry"
+              :action-busy="loadingThreads"
+              @action="loadAllThreads()"
+            />
+            <button type="button" class="k-btn k-btn--ghost" @click="emit('navigate', { kind: 'threads' })">
+              Back to Threads
+            </button>
+          </template>
+          <template v-else>
+            <p class="agents-threads-empty-workspace__title">Thread not found</p>
+            <p class="agents-threads-empty-workspace__desc">This conversation does not exist or may have been deleted.</p>
+            <button type="button" class="k-btn k-btn--primary" @click="emit('navigate', { kind: 'threads' })">
+              Start a new thread
+            </button>
+          </template>
+        </div>
+        <div v-else-if="noWorkspaceAgents" class="agents-threads-empty-workspace" role="status">
+          <Bot :size="24" :stroke-width="1.6" aria-hidden="true" />
+          <p class="agents-threads-empty-workspace__title">This workspace has no agents yet.</p>
+          <p class="agents-threads-empty-workspace__desc">Create an agent to start chatting in Threads.</p>
+          <button type="button" class="k-btn k-btn--primary" @click="emit('navigate', { kind: 'create', resource: 'agent' })">
+            Create an agent
+          </button>
+        </div>
+        <LoadingSkeleton v-else label="Loading agents…" />
+      </template>
+
+      <template #workbench-header>
+        <AgentWorkbenchHeader
+          :tabs="workbench.tabs"
+          :active="workbenchTab"
+          @select="selectWorkbenchTab"
+          @close="closeWorkbenchTab"
+          @reorder="reorderWorkbenchTabs"
+          @new-tab="openWorkbenchLauncherTab"
+        />
+      </template>
+
+      <template #workbench>
+        <AgentWorkbench :active="workbenchTab" :has-project="!!activeProjectName">
+          <template v-if="activeProjectName" #preview>
+            <ProjectPreviewPane
+              :api="api"
+              :project-name="activeProjectName"
+              :active="workbenchVisible && workbenchTab === 'preview'"
+              :refresh-tick="projectRefreshTick"
+              @open-tab="selectWorkbenchTab($event as WorkbenchTab)"
+            />
+          </template>
+          <template v-if="activeProjectName" #code>
+            <ProjectCodePane
+              :api="api"
+              :project-name="activeProjectName"
+              :active="workbenchVisible && workbenchTab === 'code'"
+              :refresh-tick="projectRefreshTick"
+            />
+          </template>
+          <template v-if="activeProjectName" #publishing>
+            <ProjectPublishingPane
+              :api="api"
+              :project-name="activeProjectName"
+              :active="workbenchVisible && workbenchTab === 'publishing'"
+              @open-share="shareDialogOpen = true"
+              @promoted="store.refresh('projects')"
+            />
+          </template>
+          <template v-if="activeProjectName" #history>
+            <ProjectHistoryPane
+              :api="api"
+              :project-name="activeProjectName"
+              :active="workbenchVisible && workbenchTab === 'history'"
+              :refresh-tick="projectRefreshTick"
+            />
+          </template>
+          <template v-if="activeProjectName" #integrations>
+            <ProjectIntegrationsPane :store="store" :api="api" :project-name="activeProjectName" />
+          </template>
+          <template v-if="activeProjectName" #project-settings>
+            <ProjectSettingsPane
+              :store="store"
+              :api="api"
+              :project-name="activeProjectName"
+              @unlink="unlinkActiveProject"
+              @deleted="handleProjectDeleted"
+            />
+          </template>
+          <template #config>
+            <AgentConfig
+              v-if="configMounted && activeAgent"
+              :key="chatMountKey"
+              :store="store"
+              :api="api"
+              :name="activeAgent"
+              workbench-sections
+              :automation-active="workbenchVisible && workbenchTab === 'automation'"
+              @navigate="handleChatNavigate"
+            />
+          </template>
+          <template #runs>
+            <Activity v-if="runsMounted && activeAgent" v-show="!runId" :store="store" :api="api" :agent="activeAgent" @navigate="handleChatNavigate" />
+            <RunDetail v-if="runsMounted && activeAgent && runId" :key="runId" :store="store" :api="api" :run-id="runId" :embedded-agent="activeAgent" @navigate="handleChatNavigate" />
+          </template>
+          <template #skills>
+            <AgentSkillsWorkbench v-if="skillsMounted && activeAgent" :store="store" :api="api" :name="activeAgent" :active="workbenchVisible && workbenchTab === 'skills'" />
+          </template>
+          <template #launcher>
+            <AgentWorkbenchLauncher
+              :tabs="workbench.tabs"
+              :active="workbenchTab === 'launcher'"
+              :project-name="activeProjectName || undefined"
+              :agent-name="activeAgentDisplayName"
+              @select="selectWorkbenchLauncherTab"
+            />
+          </template>
+        </AgentWorkbench>
+      </template>
+    </AIWorkspace>
+
+    <ProjectShareDialog
+      v-if="activeProjectName"
+      :open="shareDialogOpen"
+      :api="api"
+      :project-name="activeProjectName"
+      @close="shareDialogOpen = false"
+    />
+  </div>
+</template>
