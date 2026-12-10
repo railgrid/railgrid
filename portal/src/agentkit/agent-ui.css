@@ -1544,6 +1544,18 @@ button.k-workbench-tab {
   scrollbar-width: thin;
   scroll-behavior: smooth;
 }
+.k-workbench-tabs__viewport--fade-start {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 18px, #000 100%);
+  mask-image: linear-gradient(to right, transparent, #000 18px, #000 100%);
+}
+.k-workbench-tabs__viewport--fade-end {
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 18px), transparent);
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 18px), transparent);
+}
+.k-workbench-tabs__viewport--fade-start.k-workbench-tabs__viewport--fade-end {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 18px, #000 calc(100% - 18px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 18px, #000 calc(100% - 18px), transparent);
+}
 
 .k-workbench-tabs__strip--fit .k-workbench-tabs__viewport {
   container-type: inline-size;

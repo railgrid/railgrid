@@ -2632,8 +2632,38 @@ railgrid-addon-agents .agents-project-toolbar__url { display: flex; min-width: 0
 railgrid-addon-agents .agents-project-toolbar__url code { font-family: var(--agents-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 railgrid-addon-agents .agents-project-toolbar__controls { display: inline-flex; align-items: center; gap: 4px; flex: none; }
 railgrid-addon-agents .agents-project-preview-stage { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: 12px; overflow: auto; }
+railgrid-addon-agents .agents-project-preview-stage.is-desktop { padding: 0; }
+railgrid-addon-agents .agents-project-preview-stage.is-desktop .agents-project-iframe:not(.is-mobile) {
+  border: 0;
+  border-radius: 0;
+}
+railgrid-addon-agents .agents-project-preview-stage.is-mobile { padding: 16px; background: var(--color-surface); }
 railgrid-addon-agents .agents-project-iframe { width: 100%; height: 100%; min-height: 360px; border: 1px solid var(--color-border-subtle); border-radius: 6px; background: var(--color-surface-raised); margin: 0 auto; }
-railgrid-addon-agents .agents-project-iframe.is-mobile { max-width: 390px; }
+railgrid-addon-agents .agents-project-iframe.is-mobile { max-width: 390px; border-radius: 12px; box-shadow: 0 8px 28px color-mix(in srgb, #000 18%, transparent); }
+railgrid-addon-agents .agents-preview-toolbar { min-height: 40px; padding: 5px 10px; }
+railgrid-addon-agents .agents-preview-address {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; max-width: 100%;
+  padding: 4px 9px; border: 1px solid var(--color-border-subtle); border-radius: 6px;
+  background: var(--color-surface-raised, #111320); font-size: 12px; color: var(--color-text-secondary);
+}
+railgrid-addon-agents .agents-preview-address code {
+  padding: 0; border-radius: 0; background: transparent; color: inherit;
+  font-family: var(--agents-mono); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+railgrid-addon-agents .agents-preview-viewport {
+  display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+  border: 1px solid var(--color-border-subtle); border-radius: 6px; background: var(--color-surface-raised, #111320);
+}
+railgrid-addon-agents .agents-preview-viewport__btn {
+  display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0;
+  border: 0; border-radius: 4px; background: transparent; box-shadow: none;
+  color: var(--color-text-muted, #8587a1); cursor: pointer;
+}
+railgrid-addon-agents .agents-preview-viewport__btn:hover { color: var(--color-text-primary); }
+railgrid-addon-agents .agents-preview-viewport__btn.is-active {
+  background: var(--color-accent-subtle, rgba(139, 107, 255, 0.16));
+  color: var(--color-accent, #8b6bff);
+}
 railgrid-addon-agents .agents-project-pane__scroll { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
 railgrid-addon-agents .agents-project-state { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 32px 16px; color: var(--color-text-muted); font-size: 13px; }
 railgrid-addon-agents .agents-project-cards { display: flex; flex-direction: column; gap: 12px; }
@@ -3248,24 +3278,83 @@ railgrid-addon-agents .agents-code-quickopen__empty {
   railgrid-addon-agents .agents-code-tree-row,
   railgrid-addon-agents .agents-code-open-btn { transition: none; }
 }
-railgrid-addon-agents .agents-commit-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; }
-railgrid-addon-agents .agents-commit-row__info { min-width: 0; display: grid; gap: 4px; }
-railgrid-addon-agents .agents-commit-row__msg { font-size: 13px; font-weight: 500; }
-railgrid-addon-agents .agents-commit-row__meta { display: flex; flex-wrap: wrap; gap: 6px; font-family: var(--agents-mono); font-size: 12px; color: var(--color-text-muted); }
-railgrid-addon-agents .agents-publish-card { display: grid; gap: 10px; padding: 14px; }
-railgrid-addon-agents .agents-publish-card--gate { border-left: 3px solid var(--color-warning); }
-railgrid-addon-agents .agents-publish-card__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-railgrid-addon-agents .agents-publish-card__head h3 { margin: 0; font-size: 14px; font-weight: 600; }
-railgrid-addon-agents .agents-publish-card__actions { display: flex; flex-wrap: wrap; gap: 8px; }
-railgrid-addon-agents .agents-publish-card__gate-row { display: flex; align-items: flex-start; gap: 10px; color: var(--color-warning); }
-railgrid-addon-agents .agents-publish-card__gate-row h3 { margin: 0 0 2px; font-size: 14px; font-weight: 600; color: var(--color-text-primary); }
-railgrid-addon-agents .agents-publish-url {
-  display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px;
-  border: 1px solid var(--color-border-subtle); border-radius: 4px; background: var(--color-surface);
-  font-family: var(--agents-mono); font-size: 12px; color: var(--color-accent); text-decoration: none;
+railgrid-addon-agents .agents-project-form { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+railgrid-addon-agents .agents-project-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+railgrid-addon-agents .agents-project-field__label { font-size: 12.5px; font-weight: 500; color: var(--color-text-secondary); }
+railgrid-addon-agents .agents-project-textarea { min-height: 76px; resize: vertical; line-height: 1.45; }
+railgrid-addon-agents .agents-project-kv {
+  display: flex; flex-direction: column; border: 1px solid var(--color-border-subtle);
+  border-radius: 6px; background: var(--color-surface); overflow: hidden;
 }
-railgrid-addon-agents .agents-integrations-list { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
-railgrid-addon-agents .agents-integrations-item { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; border: 1px solid var(--color-border-subtle); border-radius: 4px; font-family: var(--agents-mono); font-size: 12px; }
+railgrid-addon-agents .agents-project-kv__row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 12px; font-size: 13px; border-bottom: 1px solid var(--color-border-subtle);
+}
+railgrid-addon-agents .agents-project-kv__row:last-child { border-bottom: 0; }
+railgrid-addon-agents .agents-project-kv__label { color: var(--color-text-secondary); font-size: 12.5px; flex: none; }
+railgrid-addon-agents .agents-project-kv__value { min-width: 0; text-align: right; overflow-wrap: anywhere; }
+railgrid-addon-agents .agents-project-kv__mono { font-family: var(--agents-mono); font-size: 12px; }
+railgrid-addon-agents .agents-kv-sub { margin: 2px 0 0; font-size: 12px; }
+railgrid-addon-agents .agents-empty-inline { font-size: 13px; padding: 6px 0; }
+
+railgrid-addon-agents .agents-publishing-url-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+railgrid-addon-agents .agents-publish-url {
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; max-width: 100%;
+  padding: 6px 10px; border: 1px solid var(--color-border-subtle); border-radius: 6px;
+  background: var(--color-surface); font-family: var(--agents-mono); font-size: 12px; color: var(--color-accent); text-decoration: none;
+}
+railgrid-addon-agents .agents-publish-url code { padding: 0; border-radius: 0; background: transparent; color: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+railgrid-addon-agents .agents-release-list {
+  display: flex; flex-direction: column; list-style: none; margin: 0; padding: 0;
+  border: 1px solid var(--color-border-subtle); border-radius: 6px; background: var(--color-surface); overflow: hidden;
+}
+railgrid-addon-agents .agents-release-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 12px; border-bottom: 1px solid var(--color-border-subtle);
+}
+railgrid-addon-agents .agents-release-row:last-child { border-bottom: 0; }
+railgrid-addon-agents .agents-release-row__main { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+railgrid-addon-agents .agents-release-row__title { font-size: 13px; font-weight: 500; }
+
+railgrid-addon-agents .agents-history-timeline {
+  position: relative; list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px;
+}
+railgrid-addon-agents .agents-history-timeline::before {
+  content: ''; position: absolute; top: 8px; bottom: 8px; left: 5px; width: 1px; background: var(--color-border-subtle);
+}
+railgrid-addon-agents .agents-history-item {
+  position: relative; display: flex; align-items: flex-start; gap: 12px; padding-left: 20px;
+}
+railgrid-addon-agents .agents-history-item__dot {
+  position: absolute; left: 1px; top: 6px; width: 9px; height: 9px; border-radius: 999px;
+  background: var(--color-surface); border: 2px solid var(--color-text-muted, #8587a1);
+}
+railgrid-addon-agents .agents-history-item.is-head .agents-history-item__dot {
+  border-color: var(--color-accent, #8b6bff); background: var(--color-accent, #8b6bff);
+}
+railgrid-addon-agents .agents-history-item__body {
+  flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px;
+  padding-bottom: 12px; border-bottom: 1px solid var(--color-border-subtle);
+}
+railgrid-addon-agents .agents-history-item:last-child .agents-history-item__body { border-bottom: 0; padding-bottom: 0; }
+railgrid-addon-agents .agents-history-item__top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+railgrid-addon-agents .agents-history-item__title { font-size: 13px; font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
+railgrid-addon-agents .agents-history-item__meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--color-text-muted); }
+railgrid-addon-agents .agents-history-item__sha { display: inline-flex; align-items: center; gap: 3px; color: inherit; text-decoration: none; }
+railgrid-addon-agents .agents-history-item__sha:hover { color: var(--color-accent); }
+railgrid-addon-agents .agents-history-item__branch { display: inline-flex; align-items: center; gap: 3px; font-family: var(--agents-mono); font-size: 11.5px; }
+
+railgrid-addon-agents .agents-integrations-list {
+  display: flex; flex-direction: column; list-style: none; margin: 0; padding: 0;
+  border: 1px solid var(--color-border-subtle); border-radius: 6px; background: var(--color-surface); overflow: hidden;
+}
+railgrid-addon-agents .agents-integrations-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 12px; border-bottom: 1px solid var(--color-border-subtle); font-size: 12.5px;
+}
+railgrid-addon-agents .agents-integrations-item:last-child { border-bottom: 0; }
+railgrid-addon-agents .agents-integrations-item__info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+railgrid-addon-agents .agents-integrations-item__info span { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 railgrid-addon-agents .agents-modal-backdrop {
   position: fixed; inset: 0; z-index: var(--k-layer-modal, 2147483000);

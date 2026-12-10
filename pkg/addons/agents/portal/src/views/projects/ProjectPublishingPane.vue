@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { ExternalLink, Loader2, Lock, RefreshCw, Rocket, Users } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { Check, Copy, ExternalLink, Loader2, RefreshCw, Rocket, Users } from 'lucide-vue-next'
+import AITimestamp from '@portal/agentkit/AITimestamp.vue'
+import AIWorkbenchPane from '@portal/agentkit/AIWorkbenchPane.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { toast } from '@portal/portalkit/toast'
@@ -12,6 +14,7 @@ import {
   type ProjectPromotion,
   type ProjectRelease,
 } from '../../projectsApi'
+import AgentsWorkbenchSection from '../AgentsWorkbenchSection.vue'
 
 const props = defineProps<{ api: ApiClient; projectName: string; active?: boolean }>()
 const emit = defineEmits<{ 'open-share': []; promoted: [] }>()
@@ -21,25 +24,58 @@ const promoting = ref(false)
 const error = ref('')
 const promotion = ref<ProjectPromotion | null>(null)
 const releases = ref<ProjectRelease[]>([])
+const copiedURL = ref(false)
+
+let loadSerial = 0
+let copyTimer: ReturnType<typeof setTimeout> | undefined
 
 const productionURL = computed(() => promotion.value?.production?.url || promotion.value?.production?.outputs?.url || '')
 const latestRelease = computed(() => releases.value.find(r => r.live) || releases.value[0] || null)
 const hasEdgeCapability = computed(() => promotion.value?.edgeAvailable === true || Boolean(promotion.value?.customDomain))
 
+function releaseTone(rel: ProjectRelease): 'success' | 'warning' | 'muted' {
+  if (rel.live || rel.status?.toLowerCase() === 'ready' || rel.status?.toLowerCase() === 'live') return 'success'
+  if (rel.status?.toLowerCase() === 'failed' || rel.status?.toLowerCase() === 'error') return 'warning'
+  return 'muted'
+}
+
+function releaseStatusLabel(rel: ProjectRelease): string {
+  if (rel.live) return 'LIVE'
+  return (rel.status || 'RELEASED').toUpperCase()
+}
+
+async function copyProductionURL(): Promise<void> {
+  if (!productionURL.value || typeof navigator === 'undefined' || !navigator.clipboard) return
+  try {
+    await navigator.clipboard.writeText(productionURL.value)
+    copiedURL.value = true
+    if (copyTimer) clearTimeout(copyTimer)
+    copyTimer = setTimeout(() => { copiedURL.value = false }, 1600)
+    toast('ok', 'Production URL copied.')
+  } catch {
+    toast('error', 'Could not copy production URL.')
+  }
+}
+
 async function load(): Promise<void> {
   if (!props.projectName) return
+  const targetProject = props.projectName
+  const serial = ++loadSerial
   loading.value = true
   error.value = ''
   try {
     const [promoRes, relRes] = await Promise.allSettled([
-      getPromotion(props.api.ctx, props.projectName),
-      listReleases(props.api.ctx, props.projectName),
+      getPromotion(props.api.ctx, targetProject),
+      listReleases(props.api.ctx, targetProject),
     ])
+    if (serial !== loadSerial || props.projectName !== targetProject) return
     if (promoRes.status === 'fulfilled') promotion.value = promoRes.value
     else error.value = promoRes.reason instanceof Error ? promoRes.reason.message : 'Publishing status unavailable.'
     if (relRes.status === 'fulfilled') releases.value = relRes.value
   } finally {
-    loading.value = false
+    if (serial === loadSerial && props.projectName === targetProject) {
+      loading.value = false
+    }
   }
 }
 
@@ -61,87 +97,130 @@ async function deployProduction(): Promise<void> {
 watch([() => props.projectName, () => props.active], ([name, active]) => {
   if (name && active) void load()
 }, { immediate: true })
+
+onBeforeUnmount(() => {
+  if (copyTimer) clearTimeout(copyTimer)
+})
 </script>
 
 <template>
-  <div class="agents-project-pane">
-    <div class="agents-project-toolbar">
-      <div class="agents-project-toolbar__url">
-        <Rocket :size="14" :stroke-width="1.75" aria-hidden="true" />
-        <span>Publishing &amp; Production</span>
-      </div>
-      <button type="button" class="k-icon-action" :disabled="loading" title="Refresh publishing status" aria-label="Refresh publishing status" @click="load">
+  <AIWorkbenchPane title="Publishing" description="Promote this project to production and manage access.">
+    <template #actions>
+      <button
+        type="button"
+        class="k-btn k-btn--ghost"
+        :disabled="loading"
+        aria-label="Refresh publishing status"
+        @click="load"
+      >
         <RefreshCw :size="14" :class="{ 'k-spin': loading }" :stroke-width="1.75" aria-hidden="true" />
+        <span>{{ loading ? 'Refreshing…' : 'Refresh' }}</span>
       </button>
-    </div>
+    </template>
 
-    <div class="agents-project-pane__scroll agents-project-cards">
-      <InlineNotification
-        v-if="error"
-        tone="warning"
-        title="Production promotion requires Infrastructure"
-        :message="error"
-        action-label="Retry"
-        @action="load"
-      />
+    <InlineNotification
+      v-if="error"
+      tone="warning"
+      title="Production promotion requires Infrastructure"
+      :message="error"
+      action-label="Retry"
+      @action="load"
+    />
 
-      <section v-else class="k-card agents-publish-card">
-        <div class="agents-publish-card__head">
-          <div>
-            <h3>Production Deployment</h3>
-            <p class="muted">{{ productionURL ? 'Serving live production traffic from latest release.' : 'Running in workspace dev preview until promoted.' }}</p>
-          </div>
+    <template v-else>
+      <AgentsWorkbenchSection
+        title="Production deployment"
+        :description="productionURL ? 'Serving live production traffic from the latest promoted release.' : 'Running in workspace dev preview until promoted to production.'"
+      >
+        <template #actions>
           <StatusBadge :status="productionURL ? 'LIVE' : 'DEV'" :tone="productionURL ? 'success' : 'warning'" />
+        </template>
+
+        <div v-if="productionURL" class="agents-publishing-url-row">
+          <a :href="productionURL" target="_blank" rel="noopener noreferrer" class="agents-publish-url">
+            <code>{{ productionURL }}</code>
+            <ExternalLink :size="13" :stroke-width="1.75" aria-hidden="true" />
+          </a>
+          <button
+            type="button"
+            class="k-btn k-btn--ghost k-btn--sm"
+            aria-label="Copy production URL"
+            @click="copyProductionURL"
+          >
+            <Check v-if="copiedURL" :size="13" aria-hidden="true" />
+            <Copy v-else :size="13" aria-hidden="true" />
+            <span>{{ copiedURL ? 'Copied' : 'Copy' }}</span>
+          </button>
         </div>
 
-        <a v-if="productionURL" :href="productionURL" target="_blank" rel="noopener noreferrer" class="agents-publish-url">
-          <code>{{ productionURL }}</code>
-          <ExternalLink :size="13" :stroke-width="1.75" aria-hidden="true" />
-        </a>
-
-        <div class="agents-publish-card__actions">
+        <div class="agents-form-actions">
           <button type="button" class="k-btn k-btn--primary" :disabled="promoting" @click="deployProduction">
             <Loader2 v-if="promoting" class="k-spin" :size="14" aria-hidden="true" />
             <Rocket v-else :size="14" :stroke-width="1.75" aria-hidden="true" />
             <span>{{ promoting ? 'Deploying…' : productionURL ? 'Redeploy Production' : 'Deploy to Production' }}</span>
           </button>
-          <button type="button" class="k-btn k-btn--secondary" @click="emit('open-share')">
+          <button type="button" class="k-btn k-btn--ghost" @click="emit('open-share')">
             <Users :size="14" :stroke-width="1.75" aria-hidden="true" />
             <span>Share &amp; Access</span>
           </button>
         </div>
-      </section>
+      </AgentsWorkbenchSection>
 
-      <section class="k-card agents-publish-card">
-        <div class="agents-publish-card__head">
-          <div>
-            <h3>Railgrid Auth (SSO)</h3>
-            <p class="muted">Require workspace sign-in before serving routes.</p>
-          </div>
-          <StatusBadge :status="promotion?.railgridAuth === false ? 'OFF' : 'ENABLED'" :tone="promotion?.railgridAuth === false ? 'muted' : 'success'" />
+      <AgentsWorkbenchSection
+        title="Releases"
+        :description="`Promoted production snapshots for ${projectName}.`"
+      >
+        <div v-if="releases.length === 0" class="muted agents-empty-inline">
+          No production releases deployed yet.
         </div>
-      </section>
+        <ul v-else class="agents-release-list" role="list">
+          <li v-for="rel in releases" :key="rel.id" class="agents-release-row">
+            <div class="agents-release-row__main">
+              <strong class="agents-release-row__title">{{ rel.version || rel.id }}</strong>
+              <code v-if="rel.commitSHA">{{ rel.commitSHA.slice(0, 7) }}</code>
+              <AITimestamp v-if="rel.createdAt" :value="rel.createdAt" />
+            </div>
+            <StatusBadge :status="releaseStatusLabel(rel)" :tone="releaseTone(rel)" />
+          </li>
+        </ul>
+      </AgentsWorkbenchSection>
 
-      <section v-if="hasEdgeCapability" class="k-card agents-publish-card">
-        <div class="agents-publish-card__head">
-          <div>
-            <h3>Custom Domain &amp; Edge Ingress</h3>
-            <p class="muted">Serving custom edge hostname with TLS.</p>
-          </div>
-          <StatusBadge status="READY" tone="success" />
-        </div>
-        <code class="agents-publish-url">{{ promotion?.customDomain }}</code>
-      </section>
+      <AgentsWorkbenchSection
+        title="Access &amp; custom domains"
+        description="Authentication enforcement and edge hostname routing for production traffic."
+      >
+        <template #actions>
+          <button type="button" class="k-btn k-btn--ghost" @click="emit('open-share')">Manage access</button>
+        </template>
 
-      <section v-else class="k-card agents-publish-card agents-publish-card--gate">
-        <div class="agents-publish-card__gate-row">
-          <Lock :size="15" :stroke-width="1.75" aria-hidden="true" />
-          <div>
-            <h3>Custom domains require Edges</h3>
-            <p class="muted">Internal production deploys work without Edges. Enable the Edges capability to bind custom hostnames and public TLS.</p>
+        <div class="agents-project-kv">
+          <div class="agents-project-kv__row">
+            <div>
+              <strong>Railgrid Auth (SSO)</strong>
+              <p class="muted agents-kv-sub">Require workspace sign-in before serving routes.</p>
+            </div>
+            <StatusBadge
+              :status="promotion?.railgridAuth === false ? 'OFF' : 'ENABLED'"
+              :tone="promotion?.railgridAuth === false ? 'muted' : 'success'"
+            />
+          </div>
+
+          <div v-if="hasEdgeCapability" class="agents-project-kv__row">
+            <div>
+              <strong>Custom domain &amp; Edge ingress</strong>
+              <p class="muted agents-kv-sub">Serving custom edge hostname with TLS.</p>
+            </div>
+            <code>{{ promotion?.customDomain || 'Configured' }}</code>
           </div>
         </div>
-      </section>
-    </div>
-  </div>
+
+        <InlineNotification
+          v-if="!hasEdgeCapability"
+          tone="info"
+          title="Custom domains require Edges"
+          message="Internal production deploys work without Edges. Enable the Edges capability to bind custom hostnames and public TLS."
+        />
+      </AgentsWorkbenchSection>
+    </template>
+  </AIWorkbenchPane>
 </template>

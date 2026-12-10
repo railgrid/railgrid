@@ -15,10 +15,17 @@ export const APPS_R: { projects: KubeResourceRef; studios: KubeResourceRef } = {
 }
 
 export interface ProjectCommit {
+  name?: string
+  phase?: string
+  branch?: string
   commitSHA?: string
+  commitURL?: string
   shortSHA?: string
   message?: string
   author?: string
+  fileCount?: number
+  createdAt?: string
+  completedAt?: string
   committedAt?: string
   status?: string
 }

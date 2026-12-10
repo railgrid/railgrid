@@ -142,7 +142,15 @@ function closeLabel(tab: AIWorkbenchTabView): string {
       <ChevronLeft :stroke-width="1.75" aria-hidden="true" />
     </button>
 
-    <div ref="viewport" class="k-workbench-tabs__viewport" @scroll.passive="updateScrollState">
+    <div
+      ref="viewport"
+      class="k-workbench-tabs__viewport"
+      :class="{
+        'k-workbench-tabs__viewport--fade-start': canScrollPrevious,
+        'k-workbench-tabs__viewport--fade-end': canScrollNext,
+      }"
+      @scroll.passive="updateScrollState"
+    >
       <div class="k-workbench-tabs" role="tablist" :aria-label="ariaLabel">
         <AIWorkbenchTab
           v-for="tab in props.tabs"

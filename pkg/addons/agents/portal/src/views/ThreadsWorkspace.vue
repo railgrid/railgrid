@@ -1779,10 +1779,18 @@ function isGroupExpanded(key: string): boolean {
               :project-name="activeProjectName"
               :active="workbenchVisible && workbenchTab === 'history'"
               :refresh-tick="projectRefreshTick"
+              @restored="projectRefreshTick++"
             />
           </template>
           <template v-if="activeProjectName" #integrations>
-            <ProjectIntegrationsPane :store="store" :api="api" :project-name="activeProjectName" />
+            <ProjectIntegrationsPane
+              :store="store"
+              :api="api"
+              :project-name="activeProjectName"
+              :active="workbenchVisible && workbenchTab === 'integrations'"
+              @open-share="shareDialogOpen = true"
+              @open-tab="selectWorkbenchTab($event as WorkbenchTab)"
+            />
           </template>
           <template v-if="activeProjectName" #project-settings>
             <ProjectSettingsPane
