@@ -43,6 +43,7 @@ import (
 	"k8s.io/apiserver/pkg/authentication/authenticatorfactory"
 	"k8s.io/apiserver/pkg/authentication/user"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
+	"k8s.io/apiserver/pkg/endpoints/responsewriter"
 	genericapiserver "k8s.io/apiserver/pkg/server"
 	genericfilters "k8s.io/apiserver/pkg/server/filters"
 	genericoptions "k8s.io/apiserver/pkg/server/options"
@@ -126,7 +127,7 @@ func (s *Server) runRootAPIServer(ctx context.Context, kcpConfig *rest.Config, v
 	// The payment provider's webhook is relayed to metering, which verifies
 	// the provider's signature: there is no caller for kcp to authenticate.
 	server.GenericAPIServer.Handler.FullHandlerChain = metering.WithWebhook(s.billing,
-		authentication.WithRootAppPaths(mcp.WithBearer(authentication.WithBearer(server.GenericAPIServer.Handler.FullHandlerChain))))
+		authentication.WithRootAppPaths(withoutAnonymousHTTP2Close(mcp.WithBearer(authentication.WithBearer(server.GenericAPIServer.Handler.FullHandlerChain)))))
 	return server.GenericAPIServer.PrepareRun().RunWithContext(ctx)
 }
 
@@ -179,6 +180,64 @@ func (s *Server) secureServingOptions() (*genericoptions.SecureServingOptionsWit
 	return serving, nil
 }
 
+// isAnonymousVirtualWorkspacePath reports whether path targets a virtual
+// workspace that does not authenticate callers with kcp TokenReviews here.
+func isAnonymousVirtualWorkspacePath(path string) bool {
+	return builder.HasPathPrefix(path, authentication.PathPrefix) ||
+		builder.HasPathPrefix(path, portal.PathPrefix) ||
+		builder.HasPathPrefix(path, mcp.PathPrefix)
+}
+
+type stripConnectionCloseWriter struct {
+	http.ResponseWriter
+}
+
+func (w *stripConnectionCloseWriter) strip() {
+	if w.Header().Get("Connection") == "close" {
+		w.Header().Del("Connection")
+	}
+}
+
+func (w *stripConnectionCloseWriter) WriteHeader(statusCode int) {
+	w.strip()
+	w.ResponseWriter.WriteHeader(statusCode)
+}
+
+func (w *stripConnectionCloseWriter) Write(p []byte) (int, error) {
+	w.strip()
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *stripConnectionCloseWriter) Flush() {
+	w.strip()
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *stripConnectionCloseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+// withoutAnonymousHTTP2Close clears the "Connection: close" header that
+// apiserver's UnauthenticatedHTTP2DOSMitigation filter adds for anonymous
+// HTTP/2 requests on the virtual workspaces that are intentionally
+// unauthenticated at the kcp token layer (portal, authentication, mcp).
+// Leaving it set makes x/net/http2 emit GOAWAY (LastStreamID=1) on every
+// request from kcp's proxy to this internal root API server, causing 502s
+// when concurrent browser requests share the connection.
+func withoutAnonymousHTTP2Close(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 || !isAnonymousVirtualWorkspacePath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		sw := &stripConnectionCloseWriter{ResponseWriter: w}
+		next.ServeHTTP(responsewriter.WrapForHTTP1Or2(sw), r)
+		sw.strip()
+	})
+}
+
 // requestAuthenticator identifies callers by asking kcp: a bearer token is
 // checked with a TokenReview, so the hub accepts exactly the credentials kcp
 // does and holds none of its own. A request without a credential is anonymous.
@@ -207,7 +266,7 @@ func requestAuthenticator(kcpConfig *rest.Config) (authenticator.Request, error)
 	}
 	anonymous := &authenticator.Response{User: &user.DefaultInfo{Name: user.Anonymous, Groups: []string{user.AllUnauthenticated}}}
 	return authenticator.RequestFunc(func(r *http.Request) (*authenticator.Response, bool, error) {
-		if builder.HasPathPrefix(r.URL.Path, authentication.PathPrefix) || builder.HasPathPrefix(r.URL.Path, portal.PathPrefix) || builder.HasPathPrefix(r.URL.Path, mcp.PathPrefix) {
+		if isAnonymousVirtualWorkspacePath(r.URL.Path) {
 			return anonymous, true, nil
 		}
 		return delegating.AuthenticateRequest(r)

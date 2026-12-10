@@ -228,7 +228,7 @@ func (r *Reconciler) addonsInNamespace(ctx context.Context, obj client.Object) [
 }
 
 // dependents maps a PlatformAddon to the add-ons of the same Platform that
-// require it.
+// require it (required or optional).
 func (r *Reconciler) dependents(ctx context.Context, obj client.Object) []reconcile.Request {
 	changed, ok := obj.(*operatorv1alpha1.PlatformAddon)
 	if !ok {
@@ -245,7 +245,8 @@ func (r *Reconciler) dependents(ctx context.Context, obj client.Object) []reconc
 		if other.Name == changed.Name || other.Spec.PlatformRef.Name != changed.Spec.PlatformRef.Name {
 			continue
 		}
-		if entry, known := entryFor(other); known && slices.Contains(entry.Requires, changed.Name) {
+		if entry, known := entryFor(other); known &&
+			(slices.Contains(entry.Requires, changed.Name) || slices.Contains(entry.OptionalRequires, changed.Name)) {
 			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(other)})
 		}
 	}
@@ -312,6 +313,9 @@ type pass struct {
 	// database is the Secret key with the add-on's database URL, nil for an
 	// add-on without one. Set by the database step.
 	database *corev1.SecretKeySelector
+	// optionalAvailable holds the sorted names of optional add-ons on the
+	// same Platform whose exports are published. Set by the requirements step.
+	optionalAvailable []string
 }
 
 // step is how one step of a pass ended. after, when set, asks for another

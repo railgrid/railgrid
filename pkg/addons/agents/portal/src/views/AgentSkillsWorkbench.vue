@@ -52,8 +52,12 @@ let mutationSerial = 0
 
 const agent = computed(() => { revision.value; return props.store.agent(props.name) })
 // The agent names Skills by their name, which the catalog calls packagePath.
+// Bundled system skills (scope === 'system') are enabled for every turn by default.
 const enabledNames = computed(() => new Set((agent.value?.spec.skills || []).map(item => item.name)))
-const isEnabled = (skill: AgentSkill) => enabledNames.value.has(skill.packagePath)
+const isEnabled = (skill: AgentSkill) => skill.scope === 'system' ? Boolean(skill.enabled) : enabledNames.value.has(skill.packagePath)
+const enabledCount = computed(() => catalogHasSnapshot.value
+  ? catalog.value.skills.filter(isEnabled).length + missingSkillNames.value.length + unverifiedEnabledNames.value.length
+  : enabledNames.value.size)
 const missingSkillNames = computed(() => catalogHasSnapshot.value && !catalogIncomplete.value
   ? [...enabledNames.value].filter(name => !catalog.value.skills.some(skill => skill.packagePath === name))
   : [])
@@ -205,7 +209,9 @@ watch([() => props.name, () => props.api], () => {
       <button type="button" class="k-btn k-btn--ghost k-back-action" @click="closeSkill"><ArrowLeft :size="14" aria-hidden="true" /> Skills</button>
       <ResourceSectionCard :title="selected.name" :description="selected.description">
         <template #actions>
+          <StatusBadge v-if="selected.scope === 'system'" class="agents-badge" status="Built-in" tone="muted" />
           <button
+            v-else
             type="button"
             class="k-btn k-btn--ghost secondary"
             :disabled="Boolean(busySkill) || loading"
@@ -217,7 +223,7 @@ watch([() => props.name, () => props.api], () => {
           </button>
         </template>
         <p class="agents-hint">
-          {{ selected.scope === 'workspace' ? 'Workspace skill' : 'Provider skill' }}{{ selected.editable ? '' : ' · Read-only' }}
+          {{ selected.scope === 'system' ? 'Built-in skill' : selected.scope === 'workspace' ? 'Workspace skill' : 'Provider skill' }}{{ selected.editable ? '' : ' · Read-only' }}
           <span aria-hidden="true"> · </span>
           <code class="break-all" :title="selected.id">{{ selected.packageName || selected.packagePath }}</code>
           <template v-if="selected.version"> · version {{ selected.version }}</template>
@@ -250,7 +256,7 @@ watch([() => props.name, () => props.api], () => {
     </div>
 
     <div v-else class="agents-skill-activation">
-      <Tabs :tabs="[{ id: 'enabled', label: 'Enabled', count: enabledNames.size }, { id: 'available', label: 'Available', count: catalogHasSnapshot && !catalogIncomplete ? availableSkills.length : undefined }]" :active="view" aria-label="Agent skill lists" @select="view = $event as 'enabled' | 'available'" />
+      <Tabs :tabs="[{ id: 'enabled', label: 'Enabled', count: enabledCount }, { id: 'available', label: 'Available', count: catalogHasSnapshot && !catalogIncomplete ? availableSkills.length : undefined }]" :active="view" aria-label="Agent skill lists" @select="view = $event as 'enabled' | 'available'" />
       <div class="agents-skill-activation__toolbar">
         <label class="k-ai-search k-ai-search--clearable agents-skill-activation__search">
           <Search class="k-ai-search__icon" :stroke-width="1.75" aria-hidden="true" />
@@ -320,7 +326,9 @@ watch([() => props.name, () => props.api], () => {
             <p>{{ skill.description || 'No description provided.' }}</p>
             <code>{{ skill.packagePath }}</code>
           </div>
+          <StatusBadge v-if="skill.scope === 'system'" class="agents-badge shrink-0" status="Built-in" tone="muted" />
           <button
+            v-else
             type="button"
             class="k-btn k-btn--ghost secondary shrink-0 agents-skill-activation__action"
             :disabled="Boolean(busySkill) || loading"

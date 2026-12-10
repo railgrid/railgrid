@@ -388,6 +388,45 @@ func TestRequiredAddons(t *testing.T) {
 	wantCode(t, remove(as("lead", "o1:team"), bindings, "code"), 0)
 }
 
+func TestOptionalRequiredAddons(t *testing.T) {
+	e := newEnv(t)
+	people(e)
+	bindings := e.mgr.addonBindings()
+	e.kcp.coreAddon("ai")
+	e.kcp.publish("", "ai", "ai.example")
+	e.kcp.coreAddon("code")
+	e.kcp.publish("", "code", "code.example")
+	gadgets := e.request("lead", "o1", "Gadgets")
+	e.kcp.publish("o1", gadgets, "gadgets")
+	e.kcp.addons["o1/"+gadgets].Spec.Requires = []extensionsv1alpha1.AddonRequirement{
+		{Name: "ai"},
+		{Name: "code", Optional: true},
+	}
+	bind := func(addon string) error {
+		_, err := bindings.Create(as("lead", "o1:team"), &extensionsv1alpha1.AddonBinding{ObjectMeta: metav1.ObjectMeta{Name: addon}}, nil, nil)
+		return err
+	}
+
+	// Required add-on ("ai") must still be bound first.
+	err := bind(gadgets)
+	wantCode(t, err, http.StatusConflict)
+	if !strings.Contains(err.Error(), "Gadgets requires ai; bind that first") {
+		t.Fatalf("refusal says %q", err)
+	}
+
+	// Once "ai" is bound, "gadgets" binds cleanly even without optional "code".
+	wantCode(t, bind("ai"), 0)
+	wantCode(t, bind(gadgets), 0)
+
+	// Optional "code" can also be bound and unbound freely while "gadgets" stays bound.
+	wantCode(t, bind("code"), 0)
+	wantCode(t, remove(as("lead", "o1:team"), bindings, "code"), 0)
+
+	// Unbinding required "ai" is still blocked while "gadgets" is bound.
+	err = remove(as("lead", "o1:team"), bindings, "ai")
+	wantCode(t, err, http.StatusConflict)
+}
+
 // A request may name a team workspace its creator administers for the
 // add-on's server; the hub reports where the server's kubeconfig is.
 func TestRequestServerWorkspace(t *testing.T) {

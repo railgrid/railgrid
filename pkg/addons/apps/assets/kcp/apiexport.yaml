@@ -292,6 +292,16 @@ spec:
           apiGroup: apps.ai.railgrid.ai
           kind: EndpointSlice
           name: apps
+  # The workspace's MCP endpoint: a resource of the workspace, not of one object.
+  - group: apps.ai.railgrid.ai
+    name: mcp
+    schema: v261209-3a746b432.mcp.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: apps.ai.railgrid.ai
+          kind: EndpointSlice
+          name: apps
   # The development sandbox and the preview (virtual-workspaces/apps/development).
   - group: apps.ai.railgrid.ai
     name: projects/sync-development

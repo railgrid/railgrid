@@ -95,6 +95,9 @@ type Reconciler struct {
 	Syncer Syncer
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
+	// SkipInfraWatch omits the watch on infrastructure Instances when the
+	// infrastructure add-on is not installed on the platform.
+	SkipInfraWatch bool
 
 	clusters virtualworkspace.Clusters
 }
@@ -105,17 +108,19 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	r.clusters = mgr
 	instance := &unstructured.Unstructured{}
 	instance.SetGroupVersionKind(project.InstanceGVK)
-	return mcbuilder.ControllerManagedBy(mgr).
+	b := mcbuilder.ControllerManagedBy(mgr).
 		Named("apps-development").
 		WithOptions(controller.TypedOptions[mcreconcile.Request]{MaxConcurrentReconciles: workers}).
-		For(&appsv1alpha1.Project{}).
-		Watches(instance, mchandler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+		For(&appsv1alpha1.Project{})
+	if !r.SkipInfraWatch {
+		b = b.Watches(instance, mchandler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 			if owner := obj.GetLabels()[bindings.ProjectLabel]; owner != "" {
 				return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: owner}}}
 			}
 			return nil
-		})).
-		Complete(r)
+		}))
+	}
+	return b.Complete(r)
 }
 
 // Reconcile syncs one Project's working copy into its sandbox when it does

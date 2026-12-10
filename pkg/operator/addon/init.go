@@ -112,14 +112,18 @@ func (r *Reconciler) reconcileInit(ctx context.Context, p *pass) (step, error) {
 	// Of the admin kubeconfig, the server and the CA are what init copies
 	// into the kubeconfig it writes; a rotated admin credential alone
 	// changes nothing init leaves behind.
-	hash, err := hashOf(map[string]any{
+	hashInputs := map[string]any{
 		"image":     image,
 		"args":      args,
 		"env":       env,
 		"workspace": entry.Workspace(),
 		"server":    server,
 		"ca":        ca,
-	})
+	}
+	if len(p.optionalAvailable) > 0 {
+		hashInputs["optional"] = p.optionalAvailable
+	}
+	hash, err := hashOf(hashInputs)
 	if err != nil {
 		return step{}, err
 	}

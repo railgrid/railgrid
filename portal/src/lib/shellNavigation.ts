@@ -19,16 +19,22 @@ export interface NavItem {
   label: string
   to: string
   icon?: unknown
+  iconName?: 'studio' | 'threads' | 'projects' | 'agents'
   exact?: boolean
+  /** Path prefixes that must NOT mark this entry active (e.g. sub-routes promoted to top-level nav). */
+  excludePrefixes?: readonly string[]
   /** An add-on's logo, an inline image, shown in place of an icon. */
   logo?: string
+  /** Optional count badge shown on the right when expanded. */
+  badgeKey?: 'agents'
   /** The entry's sections, listed below it where the navigation has room. */
   children?: NavItem[]
 }
 
-/** Entries that belong together; a divider separates one group from the next. */
+/** Entries that belong together; a divider or section label separates groups. */
 export interface NavGroup {
   key: string
+  label?: string
   items: NavItem[]
 }
 
@@ -43,18 +49,28 @@ export interface NavAddon {
 
 /**
  * Match a route to a shell target. Root is always exact; callers can opt into
- * exact matching for any other parent target.
+ * exact matching for any other parent target, or exclude promoted sub-prefixes.
  */
-export function isActiveRoute(routePath: string, targetPath: string, exact = false): boolean {
+export function isActiveRoute(
+  routePath: string,
+  targetPath: string,
+  exact = false,
+  excludePrefixes?: readonly string[],
+): boolean {
+  if (excludePrefixes?.some(p => routePath === p || routePath.startsWith(p + '/'))) {
+    return false
+  }
   if (targetPath === '/' || exact) return routePath === targetPath
   return routePath === targetPath || routePath.startsWith(targetPath + '/')
 }
 
 /**
- * The add-ons' part of the navigation, in two groups: first the add-ons a
- * person works in (nothing else in the workspace is built on them), then the
- * ones those are built on (another bound add-on requires them: its models,
- * its repositories, its edges). Each group is in the order given.
+ * The add-ons' part of the navigation:
+ * - When `agents` is bound:
+ *   1. `top` (unlabeled, right under Home): `Threads` (`/addons/agents/threads`)
+ *   2. `work` (divider `WORK`): `Projects` (`/addons/agents/projects`) + other non-required work add-ons
+ *   3. `workspace` (divider `WORKSPACE`): `Agents` (`/addons/agents`) + required/platform add-ons
+ * - Otherwise: `work` (`WORK`) and `workspace` (`WORKSPACE`).
  */
 export function addonNavGroups(addons: readonly NavAddon[], scope: (path: string) => string): NavGroup[] {
   const bound = new Set(addons.map(addon => addon.name))
@@ -67,9 +83,53 @@ export function addonNavGroups(addons: readonly NavAddon[], scope: (path: string
     const children = (addon.pages ?? []).map(page => ({ label: page.displayName, to: scope(`${base}/${page.path}`) }))
     return { label: addon.displayName, to: scope(base), ...(addon.logo ? { logo: addon.logo } : {}), ...(children.length ? { children } : {}) }
   }
+
+  const agentsAddon = addons.find(a => a.name === 'agents')
+  const topItems: NavItem[] = []
+  const workItems: NavItem[] = []
+  const workspaceItems: NavItem[] = []
+
+  if (agentsAddon) {
+    topItems.push({
+      label: 'Threads',
+      to: scope('/addons/agents/threads'),
+      iconName: 'threads',
+    })
+    workItems.push({
+      label: 'Projects',
+      to: scope('/addons/agents/projects'),
+      iconName: 'projects',
+    })
+  }
+
+  for (const addon of addons) {
+    if (required.has(addon.name)) continue
+    if (addon.name === 'agents' || (addon.name === 'apps' && agentsAddon)) continue
+    workItems.push(item(addon))
+  }
+
+  if (agentsAddon) {
+    const agentChildren = (agentsAddon.pages ?? [])
+      .filter(page => page.path !== 'projects' && page.path !== 'threads')
+      .map(page => ({ label: page.displayName, to: scope(`/addons/agents/${page.path}`) }))
+    workspaceItems.push({
+      label: 'Agents',
+      to: scope('/addons/agents'),
+      ...(agentsAddon.logo ? { logo: agentsAddon.logo } : { iconName: 'agents' }),
+      excludePrefixes: [scope('/addons/agents/threads'), scope('/addons/agents/projects')],
+      badgeKey: 'agents',
+      ...(agentChildren.length ? { children: agentChildren } : {}),
+    })
+  }
+
+  for (const addon of addons) {
+    if (required.has(addon.name) && addon.name !== 'agents') workspaceItems.push(item(addon))
+  }
+
   const groups: NavGroup[] = [
-    { key: 'apps', items: addons.filter(addon => !required.has(addon.name)).map(item) },
-    { key: 'platform', items: addons.filter(addon => required.has(addon.name)).map(item) },
+    { key: 'top', items: topItems },
+    { key: 'work', label: 'WORK', items: workItems },
+    { key: 'workspace', label: 'WORKSPACE', items: workspaceItems },
   ]
   return groups.filter(group => group.items.length > 0)
 }
@@ -98,7 +158,7 @@ export function filterNavGroups(groups: readonly NavGroup[], query: string): Nav
       const children = (item.children ?? []).filter(child => matches(child.label))
       if (children.length) items.push({ ...item, children })
     }
-    if (items.length) out.push({ key: group.key, items })
+    if (items.length) out.push({ key: group.key, ...(group.label ? { label: group.label } : {}), items })
   }
   return out
 }

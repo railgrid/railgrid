@@ -180,6 +180,11 @@ func TestUses(t *testing.T) {
 	if !equality.Semantic.DeepEqual(rules, want) {
 		t.Errorf("rules = %+v, want %+v", rules, want)
 	}
+	for _, rule := range rules {
+		if slices.Contains(rule.APIGroups, "apps.ai.railgrid.ai") {
+			t.Errorf("unexpected apps.ai.railgrid.ai grant on default agent role: %+v", rule)
+		}
+	}
 
 	harness := &agentsv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "coder", UID: "u"}, Spec: agentsv1alpha1.AgentSpec{Runtime: agentsv1alpha1.AgentRuntime{
 		Type: agentsv1alpha1.RuntimeHarness,

@@ -545,6 +545,125 @@ func TestRequiredAddons(t *testing.T) {
 			t.Fatal("init did not start once the required add-ons were Available")
 		}
 	})
+
+	t.Run("optional installed but not available", func(t *testing.T) {
+		h := newHarness(t, agents(), availableAddon("edges"), availableAddon("ai"), testAddon("code"), secret("agents-db", map[string]string{"url": "postgres://x"}))
+		if result := h.reconcile("agents"); result.RequeueAfter != 0 {
+			t.Fatalf("an unready optional add-on is watched for, not polled: %v", result)
+		}
+		condition := h.wantCondition("agents", requirements, metav1.ConditionFalse, ReasonRequiredAddonsNotAvailable)
+		if !strings.Contains(condition.Message, "PlatformAddon code is not Available yet") {
+			t.Fatalf("unexpected message: %s", condition.Message)
+		}
+		if len(h.jobs(componentInit)) != 0 {
+			t.Fatal("init ran while an installed optional add-on was not Available")
+		}
+	})
+
+	t.Run("optional on another platform does not block", func(t *testing.T) {
+		other := testAddon("code", func(a *operatorv1alpha1.PlatformAddon) {
+			a.Spec.PlatformRef.Name = "other"
+		})
+		h := newHarness(t, agents(), availableAddon("edges"), availableAddon("ai"), other, secret("agents-db", map[string]string{"url": "postgres://x"}))
+		h.reconcile("agents")
+		h.wantCondition("agents", requirements, metav1.ConditionTrue, resources.ReasonReady)
+		if len(h.jobs(componentInit)) != 1 {
+			t.Fatal("optional add-on on another platform blocked init")
+		}
+	})
+
+	t.Run("deleting optional does not block", func(t *testing.T) {
+		now := metav1.Now()
+		deleting := testAddon("code", func(a *operatorv1alpha1.PlatformAddon) {
+			a.Finalizers = []string{operatorv1alpha1.Finalizer}
+			a.DeletionTimestamp = &now
+		})
+		h := newHarness(t, agents(), availableAddon("edges"), availableAddon("ai"), deleting, secret("agents-db", map[string]string{"url": "postgres://x"}))
+		h.reconcile("agents")
+		h.wantCondition("agents", requirements, metav1.ConditionTrue, resources.ReasonReady)
+		if len(h.jobs(componentInit)) != 1 {
+			t.Fatal("deleting optional add-on blocked init")
+		}
+	})
+
+	t.Run("optional available unblocks init", func(t *testing.T) {
+		h := newHarness(t, agents(), availableAddon("edges"), availableAddon("ai"), availableAddon("code"), secret("agents-db", map[string]string{"url": "postgres://x"}))
+		h.reconcile("agents")
+		h.wantCondition("agents", requirements, metav1.ConditionTrue, resources.ReasonReady)
+		if len(h.jobs(componentInit)) != 1 {
+			t.Fatal("init did not start once installed optional add-ons were Available")
+		}
+	})
+
+	t.Run("optional added later reruns init without flapping while unready", func(t *testing.T) {
+		h := newHarness(t, agents(), availableAddon("edges"), availableAddon("ai"), secret("agents-db", map[string]string{"url": "postgres://x"}))
+		h.install("agents")
+		firstJob := h.oneJob(componentInit).Name
+		firstHash := h.addon("agents").Status.InitHash
+
+		// Installing an optional add-on after initial init does not flap
+		// RequirementsReady or rerun init while it is still starting up.
+		if err := h.client.Create(t.Context(), testAddon("code")); err != nil {
+			t.Fatal(err)
+		}
+		h.reconcile("agents")
+		h.wantCondition("agents", requirements, metav1.ConditionTrue, resources.ReasonReady)
+		h.wantCondition("agents", operatorv1alpha1.PlatformAddonConditionInitialized, metav1.ConditionTrue, ReasonInitialized)
+		if h.oneJob(componentInit).Name != firstJob {
+			t.Fatal("init reran before optional add-on published its export")
+		}
+
+		// Once the optional add-on becomes Available, init reruns with a new hash.
+		code := h.addon("code")
+		code.Status.Conditions = availableAddon("code").Status.Conditions
+		if err := h.client.Status().Update(t.Context(), code); err != nil {
+			t.Fatal(err)
+		}
+		h.reconcile("agents")
+		h.wantCondition("agents", requirements, metav1.ConditionTrue, resources.ReasonReady)
+		h.wantCondition("agents", operatorv1alpha1.PlatformAddonConditionInitialized, metav1.ConditionFalse, ReasonInitRunning)
+		secondJob := h.oneJob(componentInit)
+		if secondJob.Name == firstJob {
+			t.Fatal("init did not rerun after optional add-on became Available")
+		}
+		h.finish(secondJob, batchv1.JobComplete)
+		h.reconcile("agents")
+		withCodeHash := h.addon("agents").Status.InitHash
+		if withCodeHash == "" || withCodeHash == firstHash {
+			t.Fatalf("initHash did not change when optional add-on became Available: %q", withCodeHash)
+		}
+
+		// Starting deletion of the optional add-on (finalizer still present)
+		// keeps the existing hash until deletion completes, avoiding races
+		// while the optional add-on unpublishes.
+		if err := h.client.Delete(t.Context(), h.addon("code")); err != nil {
+			t.Fatal(err)
+		}
+		h.reconcile("agents")
+		h.wantCondition("agents", operatorv1alpha1.PlatformAddonConditionInitialized, metav1.ConditionTrue, ReasonInitialized)
+		if h.addon("agents").Status.InitHash != withCodeHash {
+			t.Fatalf("initHash changed before optional add-on finished deleting: %q", h.addon("agents").Status.InitHash)
+		}
+
+		// Once the optional add-on finishes deleting, the init hash changes
+		// back and init reruns.
+		deletingCode := h.addon("code")
+		deletingCode.Finalizers = nil
+		if err := h.client.Update(t.Context(), deletingCode); err != nil {
+			t.Fatal(err)
+		}
+		h.reconcile("agents")
+		h.wantCondition("agents", operatorv1alpha1.PlatformAddonConditionInitialized, metav1.ConditionFalse, ReasonInitRunning)
+		thirdJob := h.oneJob(componentInit)
+		if thirdJob.Name == secondJob.Name {
+			t.Fatal("init did not rerun after optional add-on was removed")
+		}
+		h.finish(thirdJob, batchv1.JobComplete)
+		h.reconcile("agents")
+		if h.addon("agents").Status.InitHash != firstHash {
+			t.Fatalf("initHash = %q after removing optional add-on, want %q", h.addon("agents").Status.InitHash, firstHash)
+		}
+	})
 }
 
 func TestDependentsAreReconciledWhenARequirementChanges(t *testing.T) {
@@ -559,6 +678,26 @@ func TestDependentsAreReconciledWhenARequirementChanges(t *testing.T) {
 	slices.Sort(got)
 	if !slices.Equal(got, []string{"agents"}) {
 		t.Fatalf("of this Platform's add-ons agents requires ai, got %v", got)
+	}
+	var optionalGot []string
+	for _, request := range h.reconciler.dependents(t.Context(), testAddon("code")) {
+		optionalGot = append(optionalGot, request.Name)
+	}
+	slices.Sort(optionalGot)
+	if !slices.Equal(optionalGot, []string{"agents"}) {
+		t.Fatalf("of this Platform's add-ons agents optionally uses code, got %v", optionalGot)
+	}
+	var otherGot []string
+	otherCode := testAddon("code", func(a *operatorv1alpha1.PlatformAddon) { a.Spec.PlatformRef.Name = "other" })
+	for _, request := range h.reconciler.dependents(t.Context(), otherCode) {
+		otherGot = append(otherGot, request.Name)
+	}
+	if !slices.Equal(otherGot, []string{"apps"}) {
+		t.Fatalf("on platform other only apps uses code, got %v", otherGot)
+	}
+	unusedCode := testAddon("code", func(a *operatorv1alpha1.PlatformAddon) { a.Spec.PlatformRef.Name = "unused" })
+	if got := h.reconciler.dependents(t.Context(), unusedCode); len(got) != 0 {
+		t.Fatalf("nothing on unused platform requires code, got %v", got)
 	}
 	if got := h.reconciler.dependents(t.Context(), testAddon("agents")); len(got) != 0 {
 		t.Fatalf("nothing requires agents, got %v", got)

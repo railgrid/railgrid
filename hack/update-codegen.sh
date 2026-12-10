@@ -198,6 +198,15 @@ for ADDON in edges code infrastructure ai apps agents; do
     # apiexport.yaml, hand-written because it also carries the permission
     # claims and the verbs; it takes only the schema names from here.
     rm -f "${DIR}/assets/kcp/apiexport-${GROUP}.yaml"
+    if [[ "${ADDON}" == "agents" ]]; then
+        for schema in "${REPO_ROOT}"/pkg/addons/apps/assets/kcp/apiresourceschema-*.apps.ai.railgrid.ai.yaml; do
+            name="$(grep -m1 '^  name: v[0-9]' "${schema}" | awk '{print $2}')"
+            suffix="${name#*.}"
+            if grep -qE "schema: v[0-9]+-[0-9a-f]+\.${suffix//./\\.}$" "${DIR}/assets/kcp/apiexport.yaml"; then
+                cp "${schema}" "${DIR}/assets/kcp/"
+            fi
+        done
+    fi
     for schema in "${DIR}"/assets/kcp/apiresourceschema-*.yaml; do
         name="$(grep -m1 '^  name: v[0-9]' "${schema}" | awk '{print $2}')"
         suffix="${name#*.}"

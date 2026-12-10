@@ -6,6 +6,7 @@ const domID = useAgentDOMID()
 
 const props = defineProps<{
   active: AgentWorkbenchTabKind
+  hasProject?: boolean
 }>()
 
 function isActive(tab: AgentWorkbenchTabKind): boolean {
@@ -15,6 +16,75 @@ function isActive(tab: AgentWorkbenchTabKind): boolean {
 
 <template>
   <div class="agents-workbench" data-agent-workbench>
+    <template v-if="hasProject">
+      <section
+        :id="domID('agents-workbench-panel-preview')"
+        class="agents-workbench-panel"
+        role="tabpanel"
+        :aria-labelledby="domID('agents-workbench-tab-preview')"
+        :class="{ 'is-active': isActive('preview') }"
+        :aria-hidden="!isActive('preview') ? 'true' : undefined"
+        v-show="isActive('preview')"
+      >
+        <slot name="preview" />
+      </section>
+      <section
+        :id="domID('agents-workbench-panel-code')"
+        class="agents-workbench-panel"
+        role="tabpanel"
+        :aria-labelledby="domID('agents-workbench-tab-code')"
+        :class="{ 'is-active': isActive('code') }"
+        :aria-hidden="!isActive('code') ? 'true' : undefined"
+        v-show="isActive('code')"
+      >
+        <slot name="code" />
+      </section>
+      <section
+        :id="domID('agents-workbench-panel-publishing')"
+        class="agents-workbench-panel"
+        role="tabpanel"
+        :aria-labelledby="domID('agents-workbench-tab-publishing')"
+        :class="{ 'is-active': isActive('publishing') }"
+        :aria-hidden="!isActive('publishing') ? 'true' : undefined"
+        v-show="isActive('publishing')"
+      >
+        <slot name="publishing" />
+      </section>
+      <section
+        :id="domID('agents-workbench-panel-history')"
+        class="agents-workbench-panel"
+        role="tabpanel"
+        :aria-labelledby="domID('agents-workbench-tab-history')"
+        :class="{ 'is-active': isActive('history') }"
+        :aria-hidden="!isActive('history') ? 'true' : undefined"
+        v-show="isActive('history')"
+      >
+        <slot name="history" />
+      </section>
+      <section
+        :id="domID('agents-workbench-panel-integrations')"
+        class="agents-workbench-panel"
+        role="tabpanel"
+        :aria-labelledby="domID('agents-workbench-tab-integrations')"
+        :class="{ 'is-active': isActive('integrations') }"
+        :aria-hidden="!isActive('integrations') ? 'true' : undefined"
+        v-show="isActive('integrations')"
+      >
+        <slot name="integrations" />
+      </section>
+      <section
+        :id="domID('agents-workbench-panel-project-settings')"
+        class="agents-workbench-panel"
+        role="tabpanel"
+        :aria-labelledby="domID('agents-workbench-tab-project-settings')"
+        :class="{ 'is-active': isActive('project-settings') }"
+        :aria-hidden="!isActive('project-settings') ? 'true' : undefined"
+        v-show="isActive('project-settings')"
+      >
+        <slot name="project-settings" />
+      </section>
+    </template>
+
     <section
       :id="domID('agents-workbench-panel-config')"
       class="agents-workbench-panel"
@@ -26,9 +96,6 @@ function isActive(tab: AgentWorkbenchTabKind): boolean {
     >
       <slot name="config" />
     </section>
-    <!-- AgentConfig owns the state for all three configuration areas. In the
-         detail workbench its tools and automation cards teleport into these
-         retained panel targets, so tab changes never remount a form. -->
     <section
       :id="domID('agents-workbench-panel-tools')"
       class="agents-workbench-panel"

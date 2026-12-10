@@ -56,6 +56,21 @@ export const routes = [
     component: () => import('@/pages/AddonCatalogPage.vue'),
   },
   {
+    // Legacy Studio route: redirect cleanly to the unified /addons/agents routes.
+    path: WORKSPACE_ROUTE + '/studio/:section(.*)*',
+    name: 'studio',
+    redirect: (to: RouteLocationGeneric) => {
+      const raw = to.params.section
+      const parts = Array.isArray(raw) ? raw : raw ? [raw] : []
+      const suffix = parts.filter(Boolean).map(encodeURIComponent).join('/')
+      return {
+        path: `/${encodeURIComponent(String(to.params.orgID))}/${encodeURIComponent(String(to.params.workspaceID))}/addons/agents${suffix ? `/${suffix}` : ''}`,
+        query: to.query,
+        hash: to.hash,
+      }
+    },
+  },
+  {
     // An add-on's pages. Everything after the add-on's name is its own.
     path: WORKSPACE_ROUTE + '/addons/:addon([a-z0-9-]+)/:subPath(.*)*',
     name: 'addon',

@@ -29,6 +29,7 @@ import { computed, nextTick, ref, useId, watch, type Component } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   ArrowUpRight,
+  Bot,
   Boxes,
   FileText,
   GitBranch,
@@ -41,9 +42,10 @@ import {
 } from 'lucide-vue-next'
 import AIPrimaryAction from '@/agentkit/AIPrimaryAction.vue'
 import { chatHandoffKey, offerChatHandoff } from '@/addons/chatHandoff'
+import { ensureWorkspaceAgent } from '@/addons/studioAgentBootstrap'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
 import { useAddonsStore } from '@/stores/addons'
-import { AGENTS_ADDON, useAgentsOverlayStore } from '@/stores/agentsOverlay'
+import { useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
@@ -56,6 +58,7 @@ const markGradientId = `rg-home-mark-${useId()}`
 const input = ref<HTMLTextAreaElement | null>(null)
 const draft = ref('')
 const sending = ref(false)
+const sendError = ref('')
 
 watch(() => auth.isAuthenticated, authed => {
   if (authed) void auth.fetchSelf()
@@ -91,14 +94,14 @@ const greeting = computed(() =>
   userName.value ? `Good to see you, ${userName.value}. What's next?` : "Good to see you. What's next?")
 
 const agentsReady = computed(() => overlay.agentsScope === overlay.scope && !overlay.agentsLoading)
-// The chosen agent while it exists; else the only one there is.
+// Option 2 routes every Home prompt as a new thread using the remembered or first agent.
 const agent = computed(() => {
   const chosen = overlay.agent
   if (chosen && overlay.agents.some(a => a.name === chosen)) return chosen
-  return overlay.agents.length === 1 ? overlay.agents[0].name : ''
+  return overlay.agents[0]?.name ?? ''
 })
-const agentLabel = computed(() => overlay.agents.find(a => a.name === agent.value)?.displayName || agent.value || 'Railgrid Agents')
-const canSend = computed(() => !!draft.value.trim() && !!agent.value && !sending.value)
+const agentLabel = computed(() => overlay.agents.find(a => a.name === agent.value)?.displayName || agent.value || 'Railgrid Studio')
+const canSend = computed(() => !!draft.value.trim() && !sending.value && !!overlay.cluster)
 const collapsed = computed(() => overlay.available && overlay.open)
 
 interface WorkspaceAction {
@@ -112,7 +115,8 @@ interface WorkspaceAction {
 }
 
 const actionDefinitions: WorkspaceAction[] = [
-  { key: 'apps', addon: 'apps', label: 'Build an internal web app in App Studio', path: '/addons/apps/~new', icon: PanelsTopLeft, priority: 'core', expandOverlay: true },
+  { key: 'apps', addon: 'agents', label: 'Browse app projects', path: '/addons/agents/projects', icon: PanelsTopLeft, priority: 'core' },
+  { key: 'agents', addon: 'agents', label: 'Manage agents and automations', path: '/addons/agents', icon: Bot, priority: 'core' },
   { key: 'documents', addon: 'documents', label: 'Draft a collaborative document or spec', path: '/addons/documents', icon: FileText, priority: 'core', expandOverlay: true },
   { key: 'slides', addon: 'slides', label: 'Create a slide deck', path: '/addons/slides', icon: Presentation, priority: 'core', expandOverlay: true },
   { key: 'sheets', addon: 'sheets', label: 'Start a live data sheet or tracker', path: '/addons/sheets', icon: Table, priority: 'core', expandOverlay: true },
@@ -137,11 +141,6 @@ const actions = computed(() => {
   return selected.map(item => ({ ...item, to: scopePath(item.path) }))
 })
 
-function choose(event: Event) {
-  const name = (event.target as HTMLSelectElement).value
-  if (name) overlay.select(name)
-}
-
 function onActionClick(action: WorkspaceAction, event: MouseEvent) {
   if (!action.expandOverlay || !overlay.available) return
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
@@ -154,18 +153,23 @@ async function closeOverlay() {
   input.value?.focus()
 }
 
-// send hands the prompt directly into the full Agent chat view.
+// Option 2: hands every Home prompt straight into the native Agents conversation
+// UI; app creation prompts create a Project from inside that thread and bind affinity.
 async function send() {
   const prompt = draft.value.trim()
-  const name = agent.value
-  if (!prompt || !name || sending.value || !overlay.cluster) return
+  if (!prompt || sending.value || !overlay.cluster) return
   sending.value = true
+  sendError.value = ''
   try {
-    overlay.select(name)
-    const key = chatHandoffKey(overlay.cluster, auth.user?.userId || auth.user?.email || '', name)
+    const targetName = await ensureWorkspaceAgent(overlay.cluster, overlay.agents, agent.value || undefined)
+    void overlay.loadAgents()
+    overlay.select(targetName)
+    const key = chatHandoffKey(overlay.cluster, auth.user?.userId || auth.user?.email || '', targetName)
     offerChatHandoff(key, prompt)
-    await router.push(scopePath(`/addons/${AGENTS_ADDON}/agents/${encodeURIComponent(name)}/chat`))
+    await router.push(scopePath(`/addons/agents/threads/~agent/${encodeURIComponent(targetName)}`))
     draft.value = ''
+  } catch (e) {
+    sendError.value = e instanceof Error ? e.message : 'Could not start chat.'
   } finally {
     sending.value = false
   }
@@ -276,24 +280,15 @@ function submitWithEnter(event: KeyboardEvent) {
           <div class="mt-2 flex items-center justify-between gap-2">
             <span class="flex min-w-0 items-center gap-1.5 text-[12px] text-text-secondary">
               <Hexagon class="h-3.5 w-3.5 shrink-0 text-accent" :stroke-width="1.75" aria-hidden="true" />
-              <label v-if="overlay.agents.length > 1" class="min-w-0">
-                <span class="sr-only">Agent</span>
-                <select class="dashboard-composer-agent" :value="agent" @change="choose">
-                  <option v-if="!agent" value="" disabled>Choose an agent</option>
-                  <option v-for="a in overlay.agents" :key="a.name" :value="a.name">{{ a.displayName }}</option>
-                </select>
-              </label>
-              <span v-else-if="agent" class="truncate font-medium text-text-secondary">{{ agentLabel }}</span>
-              <span v-else>Railgrid Agents</span>
+              <span class="truncate font-medium text-text-secondary">Railgrid Studio · New Thread</span>
             </span>
             <AIPrimaryAction type="submit" :disabled="!canSend" :loading="sending" />
           </div>
         </form>
-        <p v-if="overlay.agentsError" role="status" class="mt-2 text-[12px] text-text-secondary">{{ overlay.agentsError }}</p>
+        <p v-if="sendError" role="alert" class="mt-2 text-[12px] text-danger">{{ sendError }}</p>
+        <p v-else-if="overlay.agentsError" role="status" class="mt-2 text-[12px] text-text-secondary">{{ overlay.agentsError }}</p>
         <p v-else-if="agentsReady && !overlay.agents.length" role="status" class="mt-2 text-[12px] text-text-secondary">
-          This workspace has no agents yet.
-          <router-link :to="scopePath(`/addons/${AGENTS_ADDON}/create/agent`)" class="text-accent hover:text-accent-hover hover:underline">Create one</router-link>
-          to chat with it from here.
+          Your first message automatically creates a Workspace Assistant.
         </p>
       </div>
     </div>

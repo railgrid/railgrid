@@ -6,7 +6,7 @@
 // (ctx.overlay.pageContext). The overlay does not route: switching chats
 // stays in the panel, and "Open in Agents" goes to the full chat page through
 // the console's router, closing the panel.
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowLeft, MessageSquare, PanelRightClose, SquarePen } from 'lucide-vue-next'
 import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
 import type { AddonTarget } from '@portal/addons/addonContext'
@@ -14,6 +14,7 @@ import { pageContextEnvelope } from '@portal/addons/pageContext'
 import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import type { ApiClient } from '../api'
+import { latestSessionForProject } from '../projectAffinity'
 import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
 import type { RailgridContext } from '../types'
@@ -22,12 +23,18 @@ import AgentChat from './AgentChat.vue'
 const props = defineProps<{ store: AppStore; api: ApiClient; ctx: RailgridContext }>()
 
 const agents = computed(() => props.store.agents.data)
+const projectsList = computed(() => props.store.projects?.data ?? [])
 const loaded = computed(() => props.store.agents.hasSnapshot || props.store.agents.loaded)
 const overlay = computed(() => props.ctx.overlay)
-// The chosen agent, while it exists; else the only agent there is.
+const activeProject = computed(() => overlay.value?.project || '')
+// The chosen agent, while it exists; when inspecting a project overlay,
+// default to workspace-assistant (or the first agent) so help works immediately.
 const agent = computed(() => {
   const chosen = overlay.value?.agent
   if (chosen && agents.value.some(a => a.metadata.name === chosen)) return chosen
+  if (activeProject.value && agents.value.length) {
+    return agents.value.find(a => a.metadata.name === 'workspace-assistant')?.metadata.name ?? agents.value[0].metadata.name
+  }
   return agents.value.length === 1 ? agents.value[0].metadata.name : ''
 })
 const agentDisplayName = computed(() => {
@@ -39,14 +46,45 @@ const threadID = ref<string>()
 const activeSessionTitle = ref('')
 const chatsOpen = ref(false)
 const chatRef = ref<InstanceType<typeof AgentChat> | null>(null)
+let projectLookupSeq = 0
 watch(agent, () => {
   threadID.value = undefined
   activeSessionTitle.value = ''
   chatsOpen.value = false
 })
+watch(activeProject, () => {
+  threadID.value = undefined
+  activeSessionTitle.value = ''
+  chatsOpen.value = false
+})
+watch(
+  [activeProject, agent],
+  async ([projectName, currentAgent]) => {
+    const seq = ++projectLookupSeq
+    const cluster = props.api?.cluster
+    if (!projectName || !currentAgent || typeof props.api?.sessions !== 'function') return
+    try {
+      const page = await props.api.sessions(currentAgent, { limit: 100 })
+      if (seq !== projectLookupSeq || props.api?.cluster !== cluster || activeProject.value !== projectName || agent.value !== currentAgent) return
+      if (overlay.value?.pendingSend || overlay.value?.pendingDraft || threadID.value) return
+      const latestID = latestSessionForProject(cluster, currentAgent, projectName, page.items)
+      if (latestID) {
+        const latest = page.items.find(item => item.id === latestID)
+        threadID.value = latestID
+        activeSessionTitle.value = latest?.title || latestID
+      }
+    } catch {
+      // Best-effort project thread resolution; new chat stays ready.
+    }
+  },
+  { immediate: true },
+)
 
 onMounted(() => {
-  void props.store.refreshAll(['agents', 'models', 'modelProviders', 'toolConnections', 'skills'])
+  void props.store.refreshAll(['agents', 'projects', 'models', 'modelProviders', 'toolConnections', 'skills'])
+})
+onBeforeUnmount(() => {
+  projectLookupSeq += 1
 })
 
 function choose(event: Event): void {
@@ -62,17 +100,26 @@ function pageContext(): string {
   }
 }
 
-// Where "Open in Agents" leads: this chat on the agent's page.
+// Where "Open in Threads" leads: this conversation in the cross-agent Threads view.
 const fullTarget = computed<AddonTarget>(() => ({
   addon: 'agents',
-  path: agent.value ? pathFor({ kind: 'agent', name: agent.value, tab: 'chat', threadID: threadID.value }) : '',
+  path: pathFor({
+    kind: 'threads',
+    ...(agent.value ? { agent: agent.value } : {}),
+    ...(threadID.value ? { threadID: threadID.value } : {}),
+  }),
+}))
+const agentSettingsTarget = computed<AddonTarget>(() => ({
+  addon: 'agents',
+  path: agent.value ? pathFor({ kind: 'agent', name: agent.value, tab: 'config' }) : '',
 }))
 const aiModelsTarget: AddonTarget = { addon: 'ai', path: 'models' }
 const fullHref = computed(() => addonTargetHref(props.ctx, fullTarget.value))
 const createHref = computed(() => addonTargetHref(props.ctx, { addon: 'agents', path: 'create/agent' }))
 
 const menuItems = computed<ActionMenuItem[]>(() => [
-  ...(agent.value && fullHref.value ? [{ id: 'open-agents', label: 'Open in Agents' }] : []),
+  ...(agent.value && fullHref.value ? [{ id: 'open-threads', label: 'Open in Threads' }] : []),
+  ...(agent.value && addonTargetHref(props.ctx, agentSettingsTarget.value) ? [{ id: 'open-agent-settings', label: 'Agent settings' }] : []),
   ...(props.ctx.hrefFor?.(aiModelsTarget) ? [{ id: 'ai-models', label: 'Models & AI settings' }] : []),
 ])
 
@@ -87,8 +134,12 @@ function leave(target: AddonTarget, event?: MouseEvent): void {
 }
 
 function selectMenu(id: string): void {
-  if (id === 'open-agents') {
+  if (id === 'open-threads') {
     leave(fullTarget.value)
+    return
+  }
+  if (id === 'open-agent-settings') {
+    leave(agentSettingsTarget.value)
     return
   }
   if (id === 'ai-models') {
@@ -96,7 +147,12 @@ function selectMenu(id: string): void {
   }
 }
 
+function onProjectUpdated(): void {
+  void props.store.refresh?.('projects')
+}
+
 function startNewChat(): void {
+  projectLookupSeq += 1
   chatsOpen.value = false
   threadID.value = undefined
   chatRef.value?.startNewChat()
@@ -113,6 +169,7 @@ watch(
   async ([draft, send, currentAgent, chat]) => {
     if (!currentAgent || !chat) return
     if (send && (!send.agent || send.agent === currentAgent)) {
+      projectLookupSeq += 1
       overlay.value?.consumeSend?.(send.id)
       chatsOpen.value = false
       threadID.value = undefined
@@ -120,6 +177,7 @@ watch(
       if (agent.value !== currentAgent) return
       chatRef.value?.sendPrompt(send.text)
     } else if (draft) {
+      projectLookupSeq += 1
       overlay.value?.consumeDraft?.(draft.id)
       chatsOpen.value = false
       threadID.value = undefined
@@ -176,7 +234,7 @@ function onOverlayKeydown(event: KeyboardEvent): void {
           </select>
         </label>
         <strong v-else class="agents-overlay__title">{{ agentDisplayName }}</strong>
-        <span v-if="agent" class="agents-overlay__subtitle">{{ chatsOpen ? 'Chats' : (activeSessionTitle || 'New chat') }}</span>
+        <span v-if="agent" class="agents-overlay__subtitle">{{ chatsOpen ? 'Chats' : (activeProject ? `${activeProject} · ` : '') + (activeSessionTitle || 'New chat') }}</span>
       </div>
 
       <button
@@ -218,9 +276,12 @@ function onOverlayKeydown(event: KeyboardEvent): void {
       :api="api"
       :name="agent"
       :thread-id="threadID"
+      :pending-project="activeProject || undefined"
+      :projects="projectsList"
       compact
       :page-context="pageContext"
       @session-change="onSessionChange"
+      @project-updated="onProjectUpdated"
       @navigate="onNavigate"
     />
   </section>

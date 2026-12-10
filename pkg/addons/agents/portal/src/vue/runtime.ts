@@ -74,7 +74,7 @@ export function useAuthorityGuard(
   getApi: () => ApiClient,
 ): {
   captureAuthority: () => AuthoritySnapshot
-  authorityIsCurrent: (snapshot: AuthoritySnapshot) => boolean
+  authorityIsCurrent: (snapshot: AuthoritySnapshot, options?: { ignoreRoute?: boolean }) => boolean
 } {
   const runtime = useAgentsRuntime()
   let mounted = false
@@ -88,14 +88,14 @@ export function useAuthorityGuard(
     routeKey: runtime ? pathFor(runtime.route.value) : '',
   })
 
-  const authorityIsCurrent = (snapshot: AuthoritySnapshot): boolean => {
+  const authorityIsCurrent = (snapshot: AuthoritySnapshot, options?: { ignoreRoute?: boolean }): boolean => {
     if (!mounted || getStore() !== snapshot.store || getApi() !== snapshot.api) return false
     if (!runtime) return true
     return (
       runtime.store.value === snapshot.store &&
       runtime.api.value === snapshot.api &&
       runtime.authorityEpoch.value === snapshot.epoch &&
-      pathFor(runtime.route.value) === snapshot.routeKey
+      (options?.ignoreRoute || pathFor(runtime.route.value) === snapshot.routeKey)
     )
   }
 

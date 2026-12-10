@@ -172,7 +172,8 @@ func TestRequiresMatchManifest(t *testing.T) {
 				} `json:"metadata"`
 				Spec struct {
 					Requires []struct {
-						Name string `json:"name"`
+						Name     string `json:"name"`
+						Optional bool   `json:"optional"`
 					} `json:"requires"`
 				} `json:"spec"`
 			}
@@ -182,15 +183,22 @@ func TestRequiresMatchManifest(t *testing.T) {
 			if manifest.Metadata.Name != name {
 				t.Fatalf("addon.yaml is the Addon %q", manifest.Metadata.Name)
 			}
-			var want []string
+			var want, wantOptional []string
 			for _, r := range manifest.Spec.Requires {
-				want = append(want, r.Name)
+				if r.Optional {
+					wantOptional = append(wantOptional, r.Name)
+				} else {
+					want = append(want, r.Name)
+				}
 			}
 			entry, _ := Get(name)
 			if !slices.Equal(entry.Requires, want) {
 				t.Fatalf("Requires = %v, addon.yaml declares %v", entry.Requires, want)
 			}
-			for _, r := range entry.Requires {
+			if !slices.Equal(entry.OptionalRequires, wantOptional) {
+				t.Fatalf("OptionalRequires = %v, addon.yaml declares %v", entry.OptionalRequires, wantOptional)
+			}
+			for _, r := range append(slices.Clone(entry.Requires), entry.OptionalRequires...) {
 				if _, ok := Get(r); !ok {
 					t.Errorf("requires %q, which the catalog does not have", r)
 				}
@@ -199,7 +207,7 @@ func TestRequiresMatchManifest(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(embedded.Spec.Requires) != len(want) || embedded.Spec.Export == nil {
+			if len(embedded.Spec.Requires) != len(want)+len(wantOptional) || embedded.Spec.Export == nil {
 				t.Fatalf("embedded manifest: requires %v, export %v", embedded.Spec.Requires, embedded.Spec.Export)
 			}
 		})

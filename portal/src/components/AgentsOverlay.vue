@@ -70,21 +70,23 @@ const { scopePath } = useScopedNavigation()
 
 function routeSubPath(): string[] {
   const rest = route.params.subPath
-  return (Array.isArray(rest) ? rest : rest ? [rest] : []).map((segment) => {
-    try {
-      return decodeURIComponent(segment)
-    } catch {
-      return segment
-    }
-  })
+  return (Array.isArray(rest) ? rest : rest ? [rest] : []).filter(Boolean)
 }
 
 const onDashboard = computed(() => route.name === 'dashboard')
+const onThreadsPage = computed(() => {
+  if (route.name !== 'addon' || route.params.addon !== AGENTS_ADDON) return false
+  return routeSubPath()[0] === 'threads'
+})
+const activeProjectName = computed<string | null>(() => {
+  if (route.name !== 'addon' || route.params.addon !== AGENTS_ADDON) return null
+  const [head, second] = routeSubPath()
+  return head === 'projects' && second ? second : null
+})
 const activeAgentsChatAgent = computed(() => {
   if (route.name !== 'addon' || route.params.addon !== AGENTS_ADDON) return null
   const [section, agent, tab] = routeSubPath()
-  if (section !== 'agents' || !agent) return null
-  if (tab && tab !== 'chat') return null
+  if (section !== 'agents' || !agent || tab !== 'chat') return null
   return agent
 })
 const onAppsWorkspace = computed(() => {
@@ -123,6 +125,7 @@ let addonFetch: AddonContext['fetch'] | null = null
 const offered = computed(() =>
   overlay.available &&
   !gettingStartedFocused.value &&
+  !onThreadsPage.value &&
   !onSameAgentChat.value &&
   (!onFullScreenChatPage.value || !mobileLayout.value),
 )
@@ -137,9 +140,9 @@ const launcherLabel = computed(() => {
 })
 
 watch(
-  [() => overlay.available, () => overlay.scope],
-  ([available, scope]) => {
-    if (available && scope && overlay.agentsScope !== scope && !overlay.agentsLoading) {
+  [() => overlay.available, () => overlay.scope, () => overlay.agentsScope],
+  ([available, scope, loadedScope]) => {
+    if (available && scope && loadedScope !== scope) {
       void overlay.loadAgents()
     }
   },
@@ -239,14 +242,26 @@ function detach() {
   }
 }
 
-// Leaving the workspace, or arriving on the same agent's dedicated chat page,
-// closes the panel cleanly.
+// Leaving the workspace, arriving on the same agent's dedicated chat page or
+// Threads, or entering a full Project preview collapses the panel by default.
 watch([() => overlay.scope, onSameAgentChat, offered], ([, sameChat, isOffered], [previousScope]) => {
   if (overlay.scope !== previousScope || sameChat || !isOffered) {
     cancelClosingAnimation()
     overlay.close()
   }
 })
+
+watch(
+  [activeProjectName, () => overlay.available],
+  ([project, available], [prevProject, prevAvailable]) => {
+    if (!available) return
+    if (project && (!prevAvailable || project !== prevProject)) {
+      cancelClosingAnimation()
+      overlay.close()
+    }
+  },
+  { immediate: true },
+)
 
 function resolveTarget(target: AddonTarget) {
   const resolved = resolveAddonTarget(target, name => addons.withPages.some(row => row.name === name))
@@ -288,6 +303,7 @@ function context(current: number): AddonContext {
   const base = scopePath(`/addons/${AGENTS_ADDON}`)
   const overlayContext: AddonOverlay = {
     agent: overlay.agent,
+    project: activeProjectName.value,
     selectAgent: name => { if (current === epoch) overlay.select(name) },
     pageContext: () => (current === epoch ? pageContext() : null),
     close: () => { if (current === epoch) void collapse() },
@@ -397,16 +413,22 @@ watch(
   { flush: 'post' },
 )
 
-// Push updated agent choice, theme, and live draft/send prompts into the
-// already-mounted custom element without tearing it down.
-watch([() => overlay.agent, () => theme.resolved, () => overlay.pendingDraft, () => overlay.pendingSend], ([, , draft, send]) => {
-  if (draft || send) cancelClosingAnimation()
-  if (element?.railgridContext) element.railgridContext = context(epoch)
-})
+// Push updated agent choice, active project, theme, and live draft/send prompts into the
+// already-mounted custom element without tearing it down. Never push while collapsed
+// (`!panelVisible.value`), because `watch(panelVisible)` pushes fresh context on reopen.
+watch(
+  [() => overlay.agent, activeProjectName, () => theme.resolved, () => overlay.pendingDraft, () => overlay.pendingSend],
+  ([, , , draft, send]) => {
+    if (draft || send) cancelClosingAnimation()
+    if (!panelVisible.value || !element?.railgridContext) return
+    element.railgridContext = context(epoch)
+  },
+)
 
 watch(panelVisible, visible => {
   if (visible) {
     cancelClosingAnimation()
+    if (element?.railgridContext) element.railgridContext = context(epoch)
     void nextTick(() => panel.value?.focus())
   } else {
     stopResize?.()

@@ -143,16 +143,25 @@ var clusterIDPattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 // workspace path (root:org:team) is not one.
 func IsClusterID(s string) bool { return clusterIDPattern.MatchString(s) }
 
-// resolveRootPath accepts /clusters/<cluster>/apis/... and strips
+// resolveRootPath accepts /clusters/<cluster>/apis/<group>/... (or any
+// /clusters/<cluster>/apis/... when Group is empty) and strips
 // /clusters/<cluster>, so the request is a kube API request to the rest of
-// the chain.
+// the chain while letting multiple Workspaces with distinct API groups share
+// one server.
 func (w *workspaces) resolveRootPath(ctx context.Context, match framework.PathMatch) (bool, string, context.Context) {
 	rest, ok := strings.CutPrefix(match.Path, "/clusters/")
 	if !ok {
 		return false, "", ctx
 	}
 	cluster, tail, ok := strings.Cut(rest, "/")
-	if !ok || !IsClusterID(cluster) || !strings.HasPrefix(tail, "apis/") {
+	if !ok || !IsClusterID(cluster) {
+		return false, "", ctx
+	}
+	if w.group != "" {
+		if !strings.HasPrefix(tail, "apis/"+w.group+"/") {
+			return false, "", ctx
+		}
+	} else if !strings.HasPrefix(tail, "apis/") {
 		return false, "", ctx
 	}
 	ctx = genericapirequest.WithCluster(ctx, genericapirequest.Cluster{Name: logicalcluster.Name(cluster)})

@@ -1,0 +1,306 @@
+import ts from 'typescript'
+import { computed, reactive, ref, watch } from 'vue'
+import { describe, expect, it, vi } from 'vitest'
+import workspaceSource from './ThreadsWorkspace.vue?raw'
+import chatSource from './AgentChat.vue?raw'
+
+const filterSlice = workspaceSource.match(
+  /const agentFilter =[\s\S]*?(?=\nfunction clearAgentFilter)/,
+)?.[0] ?? ''
+const activeAgentSlice = workspaceSource.match(
+  /const activeAgent = computed[\s\S]*?(?=\nasync function assignSessionFolder)/,
+)?.[0] ?? ''
+const navSlice = workspaceSource.match(
+  /const chatRef =[\s\S]*?(?=\nfunction chooseComposeAgent)/,
+)?.[0] ?? ''
+const chooseSlice = workspaceSource.match(
+  /function chooseComposeAgent[\s\S]*?(?=\n\/\/ ---- responsive)/,
+)?.[0] ?? ''
+const workbenchSlice = workspaceSource.match(
+  /function handleChatNavigate[\s\S]*?(?=\nwatch\(\(\) => props\.threadId)/,
+)?.[0] ?? ''
+
+const compiled = ts.transpileModule(
+  `${filterSlice}\n${activeAgentSlice}\n${navSlice}\n${chooseSlice}`,
+  { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+).outputText
+
+function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) {
+  const props = reactive<{
+    api: { cluster: string }
+    agent?: string
+    threadId?: string
+  }>({
+    api: { cluster: 'c-1' },
+    ...initial,
+  })
+  const agentsList = ref([
+    { metadata: { name: 'general-assistant' }, spec: { displayName: 'General Assistant' } },
+    { metadata: { name: 'another-bot' }, spec: { displayName: 'Another Bot' } },
+  ])
+  const projectsList = ref<Array<{ name: string }>>([])
+  const activeEntries = ref<Array<{ agentName: string; agentDisplayName?: string; session: { id: string; settings?: Record<string, unknown>; title?: string } }>>([])
+  const settledEntries = ref<Array<{ agentName: string; agentDisplayName?: string; session: { id: string; settings?: Record<string, unknown>; title?: string } }>>([])
+  const selectedEntry = ref<{ agentName: string; session: { id: string; settings?: Record<string, unknown> } } | null>(null)
+  const defaultAgentName = ref('general-assistant')
+  const composeAgent = ref('general-assistant')
+  const userPickedComposeAgent = ref(false)
+  const lastUsedAgentKey = ref('k:last')
+  const railOpen = ref(true)
+  const narrowViewport = ref(false)
+  const emit = vi.fn((_ev: string, route: { agent?: string; threadID?: string }) => {
+    props.agent = route.agent
+    props.threadId = route.threadID
+  })
+  const chatRefValue = { startNewChat: vi.fn(), applyDraft: vi.fn() }
+  const takePendingProjectHandoff = vi.fn(() => undefined)
+  const takeNewProjectDraftHandoff = vi.fn(() => undefined)
+  const agentReadyToMount = ref(true)
+
+  const state = new Function(
+    'computed', 'ref', 'watch',
+    'props', 'agentsList', 'projectsList', 'activeEntries', 'settledEntries', 'selectedEntry',
+    'defaultAgentName', 'composeAgent', 'userPickedComposeAgent', 'lastUsedAgentKey', 'railOpen', 'narrowViewport',
+    'emit', 'resolveSessionProject', 'takePendingProjectHandoff', 'takeNewProjectDraftHandoff', 'agentReadyToMount',
+    `${compiled}
+    return {
+      agentFilter, filterMenuOpen, filterBtnRef, chooseAgentFilter,
+      activeAgent, activeProjectName, pendingFolder, pendingProject, sessionProjectName,
+      startNewThread, startNewProjectThread, chooseComposeAgent, chatRef,
+    }`,
+  )(
+    computed, ref, watch,
+    props, agentsList, projectsList, activeEntries, settledEntries, selectedEntry,
+    defaultAgentName, composeAgent, userPickedComposeAgent, lastUsedAgentKey, railOpen, narrowViewport,
+    emit, () => '', takePendingProjectHandoff, takeNewProjectDraftHandoff, agentReadyToMount,
+  )
+  state.chatRef.value = chatRefValue
+
+  return { props, composeAgent, emit, chatRefValue, ...state }
+}
+
+describe('ThreadsWorkspace agent filter and composer state', () => {
+  it('pre-selects & filters on threads/~agent/<name> without locking the composer agent dropdown', async () => {
+    const s = setupThreadsState({ agent: 'another-bot' })
+    expect(s.agentFilter.value).toBe('another-bot')
+    expect(s.composeAgent.value).toBe('another-bot')
+    expect(s.activeAgent.value).toBe('another-bot')
+
+    // Switching composer dropdown when no thread is open must switch activeAgent.
+    s.chooseComposeAgent({ target: { value: 'general-assistant' } } as unknown as Event)
+    expect(s.composeAgent.value).toBe('general-assistant')
+    expect(s.activeAgent.value).toBe('general-assistant')
+
+    // With an active thread open, activeAgent stays bound to the open thread's agent.
+    s.props.agent = 'another-bot'
+    s.props.threadId = 't-1'
+    await Promise.resolve()
+    expect(s.activeAgent.value).toBe('another-bot')
+  })
+
+  it('preserves pendingFolder and pendingProject when starting a new thread while filtered and viewing a thread', async () => {
+    const s = setupThreadsState({ agent: 'another-bot' })
+    s.props.threadId = 't-1'
+    await Promise.resolve()
+
+    s.startNewThread('hello')
+    await Promise.resolve()
+    expect(s.props.threadId).toBeUndefined()
+    expect(s.props.agent).toBe('another-bot')
+    expect(s.agentFilter.value).toBe('another-bot')
+    expect(s.pendingFolder.value).toBe('hello')
+
+    s.props.threadId = 't-2'
+    await Promise.resolve()
+    s.startNewProjectThread('the-cat-club')
+    await Promise.resolve()
+    expect(s.props.threadId).toBeUndefined()
+    expect(s.props.agent).toBe('another-bot')
+    expect(s.pendingProject.value).toBe('the-cat-club')
+    expect(s.composeAgent.value).toBe('another-bot')
+  })
+
+  it('clears agentFilter when navigating from an open thread back to plain threads', async () => {
+    const s = setupThreadsState({ agent: 'another-bot' })
+    expect(s.agentFilter.value).toBe('another-bot')
+    s.props.threadId = 't-1'
+    await Promise.resolve()
+    expect(s.agentFilter.value).toBe('another-bot')
+
+    s.props.agent = undefined
+    s.props.threadId = undefined
+    await Promise.resolve()
+    expect(s.agentFilter.value).toBe('')
+  })
+
+  it('sets and clears runId in handleChatNavigate and avoids fabricating sessions on onSessionChange', () => {
+    const compiledWorkbench = ts.transpileModule(workbenchSlice, {
+      compilerOptions: { target: ts.ScriptTarget.ES2020 },
+    }).outputText
+    const runId = ref<string | undefined>(undefined)
+    const workbench = ref({ tabs: [{ id: 'config', kind: 'config' }, { id: 'launcher', kind: 'launcher' }], activeTabID: 'config' })
+    const workspaceOpen = ref(false)
+    const activeAgent = ref('another-bot')
+    const activeProjectName = ref('')
+    const activeEntries = ref<Array<{ agentName: string; agentDisplayName: string; session: { id: string; title?: string } }>>([])
+    const settledEntries = ref<Array<{ agentName: string; agentDisplayName: string; session: { id: string; title?: string } }>>([])
+    const pendingProject = ref('my-proj')
+    const pendingFolder = ref('my-folder')
+    const agentsList = ref([{ metadata: { name: 'another-bot' }, spec: { displayName: 'Another Bot' } }])
+    const loadAllThreads = vi.fn()
+    const setSessionProjectCache = vi.fn()
+    const setSessionFolderCache = vi.fn()
+    const ensureWorkbenchSurfaceMounted = vi.fn()
+    const emit = vi.fn()
+    const hooks = new Function(
+      'emit', 'runId', 'workbench', 'workspaceOpen', 'activeAgent', 'activeProjectName',
+      'activeEntries', 'settledEntries', 'pendingProject', 'pendingFolder', 'agentsList',
+      'props', 'userKey', 'loadAllThreads', 'setSessionProjectCache', 'setSessionFolderCache',
+      'ensureWorkbenchSurfaceMounted', 'openAgentWorkbenchTab', 'isProjectWorkbenchTab',
+      `${compiledWorkbench}
+      return { handleChatNavigate, onSessionChange, onSessionCreated }`,
+    )(
+      emit, runId, workbench, workspaceOpen, activeAgent, activeProjectName,
+      activeEntries, settledEntries, pendingProject, pendingFolder, agentsList,
+      { api: { cluster: 'c-1' } }, ref('u-1'), loadAllThreads, setSessionProjectCache, setSessionFolderCache,
+      ensureWorkbenchSurfaceMounted,
+      (wb: { tabs: unknown[]; activeTabID: string }, tab: string) => ({ ...wb, activeTabID: tab }),
+      (tab: string) => ['preview', 'code', 'publishing', 'history', 'integrations', 'project-settings'].includes(tab),
+    )
+
+    // onSessionChange on an uncached deep-linked session must NOT fabricate a fake entry or clobber pending caches.
+    hooks.onSessionChange({ id: 'existing-deep-link', title: 'Deep linked' })
+    expect(activeEntries.value).toEqual([])
+    expect(pendingProject.value).toBe('my-proj')
+
+    // onSessionCreated DOES insert an optimistic entry and clear pending state.
+    hooks.onSessionCreated({ id: 's-new', title: 'Hello world', agent: 'another-bot', project: 'my-proj', folder: '' })
+    expect(activeEntries.value).toHaveLength(1)
+    expect(activeEntries.value[0].session.id).toBe('s-new')
+    expect(pendingProject.value).toBe('')
+    expect(pendingFolder.value).toBe('')
+    expect(setSessionProjectCache).toHaveBeenCalledWith('c-1', 'another-bot', 's-new', 'my-proj')
+
+    // handleChatNavigate sets runId for run drilldown and clears it for Back to Runs.
+    hooks.handleChatNavigate({ kind: 'agent', name: 'another-bot', tab: 'runs', runID: 'run-42' })
+    expect(runId.value).toBe('run-42')
+    hooks.handleChatNavigate({ kind: 'agent', name: 'another-bot', tab: 'runs' })
+    expect(runId.value).toBeUndefined()
+
+    // Ignoring project-only tab when no project is bound.
+    hooks.handleChatNavigate({ kind: 'agent', name: 'another-bot', tab: 'preview' })
+    expect(workbench.value.activeTabID).toBe('runs')
+  })
+
+  it('guards 0-agent empty state, agentless threads/<id> loading, unresolved threads, agent load errors, workbenchVisible, and submitNewFolder', async () => {
+    const defaultSlice = workspaceSource.match(/const defaultAgentName = computed[\s\S]*?(?=\n\/\/ ---- aggregate)/)?.[0] ?? ''
+    const mountSlice = workspaceSource.match(/const resolvingThreadAgent = computed[\s\S]*?(?=\nconst activeAgent = computed)/)?.[0] ?? ''
+    const folderSlice = workspaceSource.match(/const newFolderOpen =[\s\S]*?(?=\nfunction toggleGroup)/)?.[0] ?? ''
+    const compiledExtra = ts.transpileModule(
+      `${defaultSlice}\n${mountSlice}\n${folderSlice}`,
+      { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+    ).outputText
+
+    const props = reactive<{
+      api: { cluster: string }
+      store: { agents: { hasSnapshot: boolean; loaded: boolean; error: string | null } }
+      agent?: string
+      threadId?: string
+    }>({
+      api: { cluster: 'c-1' },
+      store: { agents: { hasSnapshot: true, loaded: true, error: null } },
+      agent: undefined,
+      threadId: undefined,
+    })
+    const agentsList = ref<Array<{ metadata: { name: string } }>>([])
+    const selectedEntry = ref<{ agentName: string } | null>(null)
+    const loadingThreads = ref(false)
+    const userKey = ref('u-1')
+    const customFolders = ref<string[]>([])
+    const activeSessionID = ref('')
+    const activeProjectName = ref('cat-club')
+    const pendingProject = ref('')
+    const pendingFolder = ref('')
+    const assignSessionFolder = vi.fn()
+    const hooks = new Function(
+      'computed', 'ref', 'props', 'agentsList', 'selectedEntry', 'loadingThreads',
+      'userKey', 'customFolders', 'activeSessionID', 'activeProjectName',
+      'pendingProject', 'pendingFolder', 'assignSessionFolder', 'addCustomFolder',
+      `${compiledExtra}
+      return {
+        defaultAgentName, resolvingThreadAgent, unresolvedThread, agentsLoadError,
+        agentReadyToMount, noWorkspaceAgents, newFolderName, submitNewFolder,
+      }`,
+    )(
+      computed, ref, props, agentsList, selectedEntry, loadingThreads,
+      userKey, customFolders, activeSessionID, activeProjectName,
+      pendingProject, pendingFolder, assignSessionFolder,
+      (_c: string, _u: string, name: string) => [...customFolders.value, name],
+    )
+
+    // 0-agent workspace shows noWorkspaceAgents instead of mounting 'workspace-assistant'.
+    expect(hooks.defaultAgentName.value).toBe('')
+    expect(hooks.noWorkspaceAgents.value).toBe(true)
+    expect(hooks.agentReadyToMount.value).toBe(false)
+    expect(workspaceSource).toContain(':open="workbenchVisible"')
+
+    // Failed initial listAgents shows agentsLoadError rather than spinning forever.
+    props.store.agents = { hasSnapshot: false, loaded: true, error: 'Forbidden' }
+    expect(hooks.agentsLoadError.value).toBe('Forbidden')
+    expect(hooks.agentReadyToMount.value).toBe(false)
+    props.store.agents = { hasSnapshot: true, loaded: true, error: null }
+
+    // Agentless deep link waits while loadAllThreads is resolving, then marks unresolvedThread if not found.
+    agentsList.value = [{ metadata: { name: 'builder' } }]
+    props.threadId = 's-1'
+    loadingThreads.value = true
+    expect(hooks.resolvingThreadAgent.value).toBe(true)
+    expect(hooks.unresolvedThread.value).toBe(false)
+    expect(hooks.agentReadyToMount.value).toBe(false)
+
+    loadingThreads.value = false
+    expect(hooks.unresolvedThread.value).toBe(true)
+    expect(hooks.agentReadyToMount.value).toBe(false)
+
+    selectedEntry.value = { agentName: 'builder' }
+    expect(hooks.resolvingThreadAgent.value).toBe(false)
+    expect(hooks.unresolvedThread.value).toBe(false)
+    expect(hooks.agentReadyToMount.value).toBe(true)
+
+    // submitNewFolder never overwrites active project-bound thread or pendingProject.
+    activeSessionID.value = 's-1'
+    hooks.newFolderName.value = 'Research'
+    hooks.submitNewFolder()
+    expect(assignSessionFolder).not.toHaveBeenCalled()
+
+    activeSessionID.value = ''
+    pendingProject.value = 'cat-club'
+    hooks.newFolderName.value = 'Notes'
+    hooks.submitNewFolder()
+    expect(pendingFolder.value).toBe('')
+  })
+
+  it('switches activeProjectName cleanly across synchronous new-thread clicks without stale pendingProject re-emit', () => {
+    const openEmptyBlock = chatSource.match(/if \(!id\) \{[\s\S]*?\n  \}/)?.[0] ?? ''
+    expect(openEmptyBlock).toContain("emit('session-project', '')")
+    expect(openEmptyBlock).not.toContain('props.pendingProject')
+
+    const s = setupThreadsState()
+    s.chatRefValue.startNewChat.mockImplementation(() => {
+      // Mirrors AgentChat.openSession('') emitting 'session-project', '' on new chat.
+      s.sessionProjectName.value = ''
+    })
+
+    s.startNewProjectThread('proj-a')
+    expect(s.pendingProject.value).toBe('proj-a')
+    expect(s.activeProjectName.value).toBe('proj-a')
+
+    s.startNewProjectThread('proj-b')
+    expect(s.pendingProject.value).toBe('proj-b')
+    expect(s.activeProjectName.value).toBe('proj-b')
+
+    s.startNewThread()
+    expect(s.pendingProject.value).toBe('')
+    expect(s.activeProjectName.value).toBe('')
+  })
+})

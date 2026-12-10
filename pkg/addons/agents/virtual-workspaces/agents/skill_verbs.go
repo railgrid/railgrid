@@ -35,6 +35,7 @@ import (
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/skills"
+	"github.com/railgrid/railgrid/pkg/addons/apps/builtinskills"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -165,8 +166,9 @@ func (s *Server) skillDetail(w http.ResponseWriter, r *http.Request, c *call) {
 	}{view, entry.Content})
 }
 
-// skillSnapshot is the catalog of the workspace's Skills, read as the
-// add-on, with the ones the agent names enabled.
+// skillSnapshot is the catalog of built-in platform skills and the
+// workspace's Skills, read as the add-on, with bundled system skills enabled
+// by default and workspace skills enabled where the agent names them.
 func (s *Server) skillSnapshot(w http.ResponseWriter, r *http.Request, c *call, agent *agentsv1alpha1.Agent) (skills.Snapshot, bool) {
 	snapshot, err := agentSkillSnapshot(r.Context(), c, agent)
 	if err != nil {
@@ -177,6 +179,10 @@ func (s *Server) skillSnapshot(w http.ResponseWriter, r *http.Request, c *call, 
 }
 
 func agentSkillSnapshot(ctx context.Context, c *call, agent *agentsv1alpha1.Agent) (skills.Snapshot, error) {
+	systemSource, err := skills.NewBundledSource(builtinskills.FS)
+	if err != nil {
+		return skills.Snapshot{}, err
+	}
 	var list aiv1alpha1.SkillList
 	if err := c.client.List(ctx, &list); err != nil {
 		return skills.Snapshot{}, err
@@ -189,7 +195,7 @@ func agentSkillSnapshot(ctx context.Context, c *call, agent *agentsv1alpha1.Agen
 	if err != nil {
 		return skills.Snapshot{}, err
 	}
-	return skills.Build(ctx, skills.CatalogOptions{Sources: []skills.Source{source}})
+	return skills.Build(ctx, skills.CatalogOptions{Sources: []skills.Source{systemSource, source}})
 }
 
 // mayReadSkills asks kcp whether the caller may verb Skills (one, by name),

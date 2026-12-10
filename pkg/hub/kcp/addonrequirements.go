@@ -104,6 +104,9 @@ func (b *Bootstrapper) syncAddonRequirements(ctx context.Context, client dynamic
 	for _, requirement := range addon.Spec.Requires {
 		required[requirement.Name] = true
 		if err := b.ensureRequirementBinding(ctx, client, orgUUID, addon, requirement.Name); err != nil {
+			if requirement.Optional && errors.Is(err, errOptionalRequirementUnavailable) {
+				continue
+			}
 			errs = append(errs, fmt.Errorf("add-on %s requires %s: %w", name, requirement.Name, err))
 		}
 	}
@@ -123,6 +126,11 @@ func (b *Bootstrapper) syncAddonRequirements(ctx context.Context, client dynamic
 	return errors.Join(errs...)
 }
 
+// errOptionalRequirementUnavailable marks a required add-on that does not exist
+// on the platform or has not published its APIExport yet. Optional
+// requirements tolerate this without failing the workspace sync.
+var errOptionalRequirementUnavailable = errors.New("optional requirement unavailable")
+
 // ensureRequirementBinding binds, in the workspace of addon (of organization
 // orgUUID, "" for a core one) which client addresses, the export of the
 // add-on it requires, required: an APIBinding named after it, labelled
@@ -134,18 +142,18 @@ func (b *Bootstrapper) ensureRequirementBinding(ctx context.Context, client dyna
 	case IsAddonWorkspace(required) && orgUUID == "":
 		return fmt.Errorf("a core add-on can require only core add-ons")
 	case !IsAddonWorkspace(required) && !slices.Contains(b.coreAddons, required):
-		return fmt.Errorf("there is no core add-on %s", required)
+		return fmt.Errorf("there is no core add-on %s: %w", required, errOptionalRequirementUnavailable)
 	}
 	path := addonPath(orgUUID, required)
 	other, err := b.GetAddon(ctx, orgUUID, required)
 	if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
-		return fmt.Errorf("there is no add-on %s", required)
+		return fmt.Errorf("there is no add-on %s: %w", required, errOptionalRequirementUnavailable)
 	}
 	if err != nil {
 		return err
 	}
 	if other.Spec.Export == nil || other.Spec.Export.Name == "" {
-		return fmt.Errorf("%s is not published yet", required)
+		return fmt.Errorf("%s is not published yet: %w", required, errOptionalRequirementUnavailable)
 	}
 	return bindRequirement(ctx, client, addon, required, path, other.Spec.Export.Name)
 }

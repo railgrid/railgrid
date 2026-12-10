@@ -20,6 +20,8 @@ export interface AddonOverlay {
   // agent is the agent the overlay talks to: the person's choice, which the
   // console keeps per workspace in this browser. null until they choose.
   agent: string | null
+  // project names the active project when the overlay opens over /addons/agents/projects/:name.
+  project?: string | null
   // selectAgent records a choice. The console sets a new context with it.
   selectAgent: (name: string) => void
   // pageContext is what the person is looking at now (pageContext.ts), read

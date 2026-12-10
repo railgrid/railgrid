@@ -20,11 +20,12 @@ function splitSFC(url) {
 const composerSFC = splitSFC('./DashboardAgentComposer.vue')
 const overviewSFC = splitSFC('../pages/WorkspaceOverviewPage.vue')
 
-function mountComposer({ displayName = '', email = '', boundAddons = ['apps', 'edges', 'code'], overlayOpen = false, overlayAvailable = true } = {}) {
+function mountComposer({ displayName = '', email = '', boundAddons = ['apps', 'agents', 'edges', 'code'], overlayOpen = false, overlayAvailable = true, initialAgents = [{ name: 'general-assistant', displayName: 'General Assistant' }] } = {}) {
   const pushed = []
   const handoffs = []
   const selectedAgents = []
   let overlayOpened = 0
+  let ensureCalls = 0
   const auth = reactive({
     isAuthenticated: true,
     self: displayName ? { displayName, email } : null,
@@ -40,8 +41,8 @@ function mountComposer({ displayName = '', email = '', boundAddons = ['apps', 'e
     cluster: 'c-1',
     available: overlayAvailable,
     open: overlayOpen,
-    agent: 'general-assistant',
-    agents: [{ name: 'general-assistant', displayName: 'General Assistant' }],
+    agent: initialAgents[0]?.name ?? null,
+    agents: initialAgents,
     agentsScope: 'org-1:ws-1',
     agentsLoading: false,
     agentsError: '',
@@ -50,21 +51,27 @@ function mountComposer({ displayName = '', email = '', boundAddons = ['apps', 'e
     openOverlay: () => { overlayOpened += 1; overlay.open = true },
     close: () => { overlay.open = false },
   })
+  const ensureWorkspaceAgent = async (_cluster, existing, preferred) => {
+    ensureCalls++
+    if (preferred && existing.some(a => a.name === preferred)) return preferred
+    return existing[0]?.name || 'workspace-assistant'
+  }
   const res = new Function(
     'computed', 'nextTick', 'ref', 'useId', 'watch', 'useRouter',
-    'ArrowUpRight', 'Boxes', 'FileText', 'GitBranch', 'Hexagon', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal',
-    'AIPrimaryAction', 'chatHandoffKey', 'offerChatHandoff',
-    'useScopedNavigation', 'useAddonsStore', 'AGENTS_ADDON', 'useAgentsOverlayStore', 'useAuthStore',
+    'ArrowUpRight', 'Bot', 'Boxes', 'FileText', 'GitBranch', 'Hexagon', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal',
+    'AIPrimaryAction', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
+    'useScopedNavigation', 'useAddonsStore', 'useAgentsOverlayStore', 'useAuthStore',
     `${composerSFC.compiled}
-    return { greeting, userName, actions, collapsed, draft, input, send, onActionClick, closeOverlay }`,
+    return { greeting, userName, actions, collapsed, draft, input, canSend, send, onActionClick, closeOverlay }`,
   )(
     computed, nextTick, ref, () => 'test-id', watch, () => ({ push: async to => { pushed.push(to) } }),
-    {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
+    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
     {}, (c, u, a) => `${c}:${u}:${a}`, (key, prompt) => { handoffs.push({ key, prompt }) },
+    ensureWorkspaceAgent,
     () => ({ scopePath: p => `/org-1/ws-1${p}` }),
-    () => addons, 'agents', () => overlay, () => auth,
+    () => addons, () => overlay, () => auth,
   )
-  return { auth, addons, overlay, pushed, handoffs, selectedAgents, getOverlayOpened: () => overlayOpened, ...res }
+  return { auth, addons, overlay, pushed, handoffs, selectedAgents, getOverlayOpened: () => overlayOpened, getEnsureCalls: () => ensureCalls, ...res }
 }
 
 test('DashboardAgentComposer personalizes the greeting from displayName or email with a clean fallback', () => {
@@ -82,66 +89,63 @@ test('DashboardAgentComposer personalizes the greeting from displayName or email
   )
 })
 
-test('DashboardAgentComposer prioritizes core creation experiences and fills up to 4 workspace actions', () => {
-  const currentV2 = mountComposer({ boundAddons: ['apps', 'edges', 'code', 'infrastructure'] })
+test('DashboardAgentComposer prioritizes Studio creation actions and fills up to 4 workspace actions', () => {
+  const currentV2 = mountComposer({ boundAddons: ['apps', 'agents', 'edges', 'code', 'infrastructure'] })
   assert.deepEqual(
     currentV2.actions.value.map(a => a.key),
-    ['apps', 'edges', 'code', 'infrastructure'],
+    ['apps', 'agents', 'edges', 'code'],
   )
 
-  const withOfficeSuite = mountComposer({ boundAddons: ['apps', 'documents', 'slides', 'sheets', 'edges', 'code'] })
-  assert.deepEqual(
-    withOfficeSuite.actions.value.map(a => a.key),
-    ['apps', 'documents', 'slides', 'sheets'],
-  )
-
-  const minimal = mountComposer({ boundAddons: ['apps'] })
+  const minimal = mountComposer({ boundAddons: ['agents'] })
   assert.deepEqual(
     minimal.actions.value.map(a => a.key),
-    ['apps', 'mcp'],
+    ['apps', 'agents', 'mcp'],
   )
 })
 
-test('DashboardAgentComposer sends directly into full agent chat and expands overlay when branching into supporting add-ons', async () => {
-  const mounted = mountComposer({ displayName: 'Craig Wilhite', email: 'craig@railgrid.ai', boundAddons: ['apps', 'edges'] })
+test('Option 2 DashboardAgentComposer submits every Home prompt straight into Agents chat', async () => {
+  const mounted = mountComposer({ displayName: 'Craig Wilhite', email: 'craig@railgrid.ai', boundAddons: ['apps', 'agents', 'documents', 'edges'] })
 
-  // Submitting from Home navigates directly into full Agent chat with handoff.
   mounted.draft.value = 'Inspect the latest deployment'
   await mounted.send()
   assert.deepEqual(mounted.selectedAgents, ['general-assistant'])
   assert.deepEqual(mounted.handoffs, [{ key: 'c-1:u-1:general-assistant', prompt: 'Inspect the latest deployment' }])
-  assert.deepEqual(mounted.pushed, ['/org-1/ws-1/addons/agents/agents/general-assistant/chat'])
+  assert.equal(mounted.pushed[0], '/org-1/ws-1/addons/agents/threads/~agent/general-assistant')
   assert.equal(mounted.draft.value, '')
-  assert.equal(mounted.getOverlayOpened(), 0)
 
-  // Clicking a supporting add-on action expands the Agents side panel.
+  mounted.draft.value = 'Build an internal expense tracker'
+  await mounted.send()
+  assert.equal(mounted.handoffs[1].prompt, 'Build an internal expense tracker')
+  assert.equal(mounted.pushed[1], '/org-1/ws-1/addons/agents/threads/~agent/general-assistant')
+
   const appsAction = mounted.actions.value.find(a => a.key === 'apps')
-  const mcpAction = mounted.actions.value.find(a => a.key === 'mcp')
-  mounted.onActionClick(mcpAction, { metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, button: 0 })
+  const docsAction = mounted.actions.value.find(a => a.key === 'documents')
+  mounted.onActionClick(appsAction, { metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, button: 0 })
   assert.equal(mounted.getOverlayOpened(), 0)
 
-  // Modifier click (new tab) does not expand the overlay.
-  mounted.onActionClick(appsAction, { metaKey: true, ctrlKey: false, shiftKey: false, altKey: false, button: 0 })
-  assert.equal(mounted.getOverlayOpened(), 0)
-
-  // Plain click on supporting add-on expands the overlay; closing restores focus to composer.
   let focused = 0
   mounted.input.value = { focus: () => { focused += 1 } }
-  mounted.onActionClick(appsAction, { metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, button: 0 })
+  mounted.onActionClick(docsAction, { metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, button: 0 })
   assert.equal(mounted.getOverlayOpened(), 1)
   assert.equal(mounted.collapsed.value, true)
   await mounted.closeOverlay()
   assert.equal(mounted.collapsed.value, false)
   assert.equal(focused, 1)
 
-  // Contract checks: hollow Hexagon mark, h1 greeting, preserved composer ID, inert collapse,
-  // standard 4px composer with AIPrimaryAction, and clean WorkspaceOverviewPage.
-  assert.match(composerSFC.template, /fill="none"[\s\S]*stroke-width="2\.5"/)
+  assert.doesNotMatch(composerSFC.template, /<select/)
+  assert.match(composerSFC.template, /Railgrid Studio · New Thread/)
   assert.match(composerSFC.template, /<h1 id="dashboard-agent-heading"/)
   assert.match(composerSFC.template, /id="dashboard-agent-composer"/)
-  assert.match(composerSFC.template, /:inert="collapsed"/)
-  assert.match(composerSFC.template, /<AIPrimaryAction type="submit"/)
-  assert.match(composerSFC.source, /border-radius:\s*4px;/)
-  assert.match(overviewSFC.template, /<div v-if="workspace && isAddon"[\s\S]*<WorkspaceControlHeader/)
   assert.match(overviewSFC.template, /<div v-else-if="workspace"[\s\S]*<DashboardAgentComposer \/>/)
+})
+
+test('Option 2 DashboardAgentComposer bootstraps a default Workspace Assistant when workspace has 0 agents', async () => {
+  const mounted = mountComposer({ email: 'craig@railgrid.ai', initialAgents: [] })
+  mounted.draft.value = 'Summarize PagerDuty incidents every morning at 8am'
+  assert.equal(mounted.canSend.value, true)
+  await mounted.send()
+  assert.equal(mounted.getEnsureCalls(), 1)
+  assert.deepEqual(mounted.selectedAgents, ['workspace-assistant'])
+  assert.deepEqual(mounted.handoffs, [{ key: 'c-1:u-1:workspace-assistant', prompt: 'Summarize PagerDuty incidents every morning at 8am' }])
+  assert.equal(mounted.pushed[0], '/org-1/ws-1/addons/agents/threads/~agent/workspace-assistant')
 })

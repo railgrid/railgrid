@@ -60,6 +60,8 @@ const (
 	ProjectsResource = verbs.ProjectsResource
 	SessionsResource = verbs.SessionsResource
 	StudiosResource  = verbs.StudiosResource
+	// ResourceMCP is the workspace's MCP endpoint.
+	ResourceMCP = "mcp"
 )
 
 // tables is every part of the add-on's verbs, built with opts. A part adds
@@ -161,6 +163,8 @@ type Options struct {
 	// Integrations serves a project's integrations. Nil answers what needs
 	// kcp or a review 503.
 	Integrations *integrations.Server
+	// MCP answers the workspace's mcp resource.
+	MCP http.Handler
 	// UI is the micro-frontend, served as the workspace's ui resource.
 	UI fs.FS
 }
@@ -177,10 +181,11 @@ func New(opts Options) *Server { return &Server{opts: opts, verbs: verbs.Merge(t
 // VirtualWorkspace is the apps add-on's API, as kcp forwards it.
 func (s *Server) VirtualWorkspace() rootapiserver.NamedVirtualWorkspace {
 	return virtualworkspace.Workspaces(Name, s, virtualworkspace.WorkspacesOptions{
-		Group:    appsv1alpha1.GroupName,
-		UI:       s.opts.UI,
-		Reviewer: s.opts.Reviewer,
-		Ready:    s.opts.Ready,
+		Group:     appsv1alpha1.GroupName,
+		Resources: []string{ResourceMCP},
+		UI:        s.opts.UI,
+		Reviewer:  s.opts.Reviewer,
+		Ready:     s.opts.Ready,
 	})
 }
 
@@ -188,8 +193,19 @@ func (s *Server) VirtualWorkspace() rootapiserver.NamedVirtualWorkspace {
 // asks.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	req, ok := virtualworkspace.RequestFrom(r.Context())
-	if !ok || req.Group != appsv1alpha1.GroupName || req.Version != appsv1alpha1.Version ||
-		req.IsResource() || !Serves(req.Resource, req.Verb) {
+	if !ok || req.Group != appsv1alpha1.GroupName || req.Version != appsv1alpha1.Version {
+		http.NotFound(w, r)
+		return
+	}
+	if req.IsResource() {
+		if req.Resource == ResourceMCP && s.opts.MCP != nil {
+			s.opts.MCP.ServeHTTP(w, r)
+			return
+		}
+		http.NotFound(w, r)
+		return
+	}
+	if !Serves(req.Resource, req.Verb) {
 		http.NotFound(w, r)
 		return
 	}

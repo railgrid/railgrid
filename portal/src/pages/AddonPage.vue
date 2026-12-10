@@ -107,8 +107,11 @@ const fullBleed = ref(false)
 const gateBlocked = computed(() => !!gate.value && gate.value.access !== 'Allowed')
 
 function expectsFullBleed(addonName: string, path: string): boolean {
-  if (addonName !== 'apps') return false
   const [head, second] = path.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean)
+  if (addonName === 'agents') {
+    return head === 'threads' || (head === 'projects' && Boolean(second))
+  }
+  if (addonName !== 'apps') return false
   if (!head) return false
   if (head === '~projects') return Boolean(second)
   return !head.startsWith('~')
@@ -123,7 +126,14 @@ const pendingFullBleed = computed(() =>
   expectsFullBleed(name.value, subPath.value),
 )
 const isFullBleed = computed(() => (attached.value && fullBleed.value) || pendingFullBleed.value)
-const showAddonHeader = computed(() => catalogReady.value && !!addon.value && !isFullBleed.value && !gateBlocked.value)
+const onAgentsStandaloneDetailRoute = computed(() => {
+  if (name.value !== AGENTS_ADDON) return false
+  const [head, second] = subPath.value.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean)
+  return (head === 'projects' && !second) || (head === 'agents' && Boolean(second))
+})
+const showAddonHeader = computed(() =>
+  catalogReady.value && !!addon.value && !isFullBleed.value && !gateBlocked.value && !onAgentsStandaloneDetailRoute.value,
+)
 let element: AddonElement | null = null
 // epoch ends a context: its fetch refuses once the page has moved on.
 let epoch = 0
@@ -359,7 +369,12 @@ watch([name, cluster, () => addon.value?.name, mount], () => void attach(), { im
 // is for the same workspace.
 watch([subPath, () => theme.resolved, assistantAvailable], () => {
   if (element?.railgridContext) {
-    element.railgridContext = { ...element.railgridContext, subPath: subPath.value, theme: theme.resolved, assistantAvailable: assistantAvailable.value }
+    element.railgridContext = {
+      ...element.railgridContext,
+      subPath: subPath.value,
+      theme: theme.resolved,
+      assistantAvailable: assistantAvailable.value,
+    }
   }
 })
 

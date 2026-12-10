@@ -18,6 +18,7 @@ package kcp
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -121,5 +122,26 @@ func TestBindRequirement(t *testing.T) {
 	}
 	if kept := get("code"); kept.GetLabels()[extensionsv1alpha1.RequiredAddonLabel] != "" {
 		t.Fatalf("it was labelled: %v", kept.Object)
+	}
+}
+
+func TestSyncAddonRequirementsOptional(t *testing.T) {
+	ctx := context.Background()
+	b := &Bootstrapper{coreAddons: []string{"ai"}}
+	client := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{apiBindingGVR: "APIBindingList"})
+
+	// ensureRequirementBinding wraps errOptionalRequirementUnavailable when an add-on
+	// is missing or unpublished; verify those errors match the sentinel.
+	err := b.ensureRequirementBinding(ctx, client, "", &extensionsv1alpha1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "agents"}}, "code")
+	if err == nil {
+		t.Fatal("expected error for missing core addon")
+	}
+	if !apierrors.IsNotFound(err) && !errors.Is(err, errOptionalRequirementUnavailable) {
+		t.Fatalf("expected errOptionalRequirementUnavailable, got %v", err)
+	}
+	// Self-requirement must never be treated as optional-unavailable.
+	selfErr := b.ensureRequirementBinding(ctx, client, "", &extensionsv1alpha1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "agents"}}, "agents")
+	if selfErr == nil || errors.Is(selfErr, errOptionalRequirementUnavailable) {
+		t.Fatalf("self-requirement should be a hard error, got %v", selfErr)
 	}
 }

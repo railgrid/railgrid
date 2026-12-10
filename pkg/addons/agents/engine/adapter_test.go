@@ -48,7 +48,6 @@ import (
 	"k8s.io/apiserver/pkg/authentication/user"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -793,6 +792,7 @@ func TestAChannelMessageIsAnsweredOnce(t *testing.T) {
 	listener := inbound.Handler(inbound.Options{Clusters: fakes.Manager{C: f.client}, Store: f.own, Key: key})
 	secret := inboundtoken.Token(key, inboundtoken.TelegramSecret, fakes.Cluster, "tg")
 	path := strings.TrimPrefix(inboundtoken.URL("https://x", key, inboundtoken.Channel, fakes.Cluster, "tg"), "https://x")
+	seen := map[string]bool{}
 	say := func(id int, text string) string {
 		body := fmt.Sprintf(`{"update_id":%d,"message":{"message_id":%d,"text":%q,"chat":{"id":42},"from":{"is_bot":false}}}`, id, id, text)
 		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
@@ -805,7 +805,8 @@ func TestAChannelMessageIsAnsweredOnce(t *testing.T) {
 		var runs agentsv1alpha1.RunList
 		_ = f.client.List(context.Background(), &runs)
 		for _, run := range runs.Items {
-			if run.Status.Phase == "" {
+			if !seen[run.Name] {
+				seen[run.Name] = true
 				return run.Name
 			}
 		}
@@ -875,8 +876,7 @@ func TestAHarnessAgentRunsOnTheHarness(t *testing.T) {
 			GitHubConnectionRef: &agentsv1alpha1.LocalObjectReference{Name: "gh"},
 		}}
 	}))
-	run := createRun(t, f, "helper-api-2", agentsv1alpha1.RunTriggerAPI, "fix the build", nil)
-	f.patchRun(run.Name, func(r *agentsv1alpha1.Run) {
+	run := createRun(t, f, "helper-api-2", agentsv1alpha1.RunTriggerAPI, "fix the build", nil, func(r *agentsv1alpha1.Run) {
 		r.Spec.HarnessSettings = &agentsv1alpha1.RunHarnessSettings{ReasoningEffort: "high"}
 	})
 	f.reconcileRun(run.Name)
@@ -916,20 +916,7 @@ func TestAHarnessAgentNeedsAHarnessCredential(t *testing.T) {
 	}
 }
 
-func (f *fixture) patchRun(name string, mutate func(*agentsv1alpha1.Run)) {
-	f.t.Helper()
-	// The fixture's controller writes the Run too, from the moment it is
-	// created.
-	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		run := f.run(name)
-		mutate(run)
-		return f.client.Update(context.Background(), run)
-	}); err != nil {
-		f.t.Fatal(err)
-	}
-}
-
-func createRun(t *testing.T, f *fixture, name, trigger, input string, delivery *agentsv1alpha1.RunDelivery) *agentsv1alpha1.Run {
+func createRun(t *testing.T, f *fixture, name, trigger, input string, delivery *agentsv1alpha1.RunDelivery, mutate ...func(*agentsv1alpha1.Run)) *agentsv1alpha1.Run {
 	t.Helper()
 	var a agentsv1alpha1.Agent
 	if err := f.client.Get(context.Background(), types.NamespacedName{Name: "helper"}, &a); err != nil {
@@ -945,6 +932,9 @@ func createRun(t *testing.T, f *fixture, name, trigger, input string, delivery *
 			Finalizers:  []string{agentsv1alpha1.RunFinalizer},
 			Annotations: map[string]string{agentsv1alpha1.RunInputAnnotation: agentsv1alpha1.RunInputStored}},
 		Spec: agentsv1alpha1.RunSpec{AgentRef: a.Name, Trigger: trigger, InputPreview: input, Delivery: delivery},
+	}
+	for _, fn := range mutate {
+		fn(run)
 	}
 	if err := f.client.Create(context.Background(), run); err != nil {
 		t.Fatal(err)

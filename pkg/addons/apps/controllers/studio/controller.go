@@ -78,6 +78,10 @@ func services(st *appsv1alpha1.Studio) []service {
 
 // Reconciler converges every workspace's Studio.
 type Reconciler struct {
+	// SkipInfraWatch omits the watch on infrastructure Instances when the
+	// infrastructure add-on is not installed on the platform.
+	SkipInfraWatch bool
+
 	clusters virtualworkspace.Clusters
 }
 
@@ -89,13 +93,17 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	instance.SetGroupVersionKind(instanceGVK)
 	model := &unstructured.Unstructured{}
 	model.SetGroupVersionKind(modelGVK)
-	return mcbuilder.ControllerManagedBy(mgr).
+	b := mcbuilder.ControllerManagedBy(mgr).
 		Named("apps-studio").
 		For(&appsv1alpha1.Studio{}).
+		Watches(model, mchandler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
+			return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: appsv1alpha1.StudioName}}}
+		}))
+	if !r.SkipInfraWatch {
 		// An Instance of a service's name wakes the Studio whoever labelled
 		// it: one that is not the Studio's is reported, and its going lets
 		// the Studio create its own.
-		Watches(instance, mchandler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+		b = b.Watches(instance, mchandler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 			if owner := obj.GetLabels()[StudioLabel]; owner != "" {
 				return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: owner}}}
 			}
@@ -103,11 +111,9 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 				return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: appsv1alpha1.StudioName}}}
 			}
 			return nil
-		})).
-		Watches(model, mchandler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
-			return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: appsv1alpha1.StudioName}}}
-		})).
-		Complete(r)
+		}))
+	}
+	return b.Complete(r)
 }
 
 // Reconcile brings one Studio's services to its spec and its status to what
@@ -183,9 +189,14 @@ func converge(ctx context.Context, c client.Client, st *appsv1alpha1.Studio, svc
 	inst.SetGroupVersionKind(instanceGVK)
 	err := c.Get(ctx, types.NamespacedName{Name: svc.instance}, inst)
 	switch {
+	case meta.IsNoMatchError(err) || apierrors.IsForbidden(err):
+		return &appsv1alpha1.StudioServiceStatus{Phase: appsv1alpha1.StudioServicePending, Reason: "Enable the infrastructure add-on to run studio services"}, nil
 	case apierrors.IsNotFound(err):
 		inst = want.DeepCopy()
 		err = c.Create(ctx, inst)
+		if meta.IsNoMatchError(err) || apierrors.IsForbidden(err) {
+			return &appsv1alpha1.StudioServiceStatus{Phase: appsv1alpha1.StudioServicePending, Reason: "Enable the infrastructure add-on to run studio services"}, nil
+		}
 		if apierrors.IsInvalid(err) {
 			// Only a spec change helps.
 			return &appsv1alpha1.StudioServiceStatus{Instance: svc.instance, Phase: appsv1alpha1.StudioServicePending, Reason: err.Error()}, nil

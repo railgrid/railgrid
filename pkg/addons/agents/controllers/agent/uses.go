@@ -28,8 +28,11 @@ import (
 
 // Uses is what an Agent's ServiceAccount is granted (workloadidentity
 // Options.Uses): `use` on every Model and ToolConnection the Agent names,
-// and for a harness Agent its edge and the harness verb on it. It reads the
-// Agent alone.
+// `FindAddons`, its harness edge, delegates, and opt-in self-configuration. It
+// reads the Agent alone. Using another add-on's tools (including
+// apps.ai.railgrid.ai's mcp, projects/*, and studios/*) stays a person's grant
+// (such as railgrid:workspace-tools or a project-scoped role written with the
+// user's own credentials, per pkg/addons/sdk/workloadidentity).
 func Uses(_ context.Context, _ client.Reader, owner workloadidentity.Owner) ([]workloadidentity.Grant, error) {
 	agent, ok := owner.(*agentsv1alpha1.Agent)
 	if !ok {

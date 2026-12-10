@@ -1,11 +1,34 @@
-import { BookOpen, CalendarClock, Gauge, Plus, SlidersHorizontal, Wrench } from 'lucide-vue-next'
-// The workbench beside an agent's chat. Config, Schedules & triggers and Runs
-// are route-addressable (routes.ts AgentTab); Tools and Skills are tabs of
-// the workbench only.
-export type AgentWorkbenchBuiltInTab = 'config' | 'tools' | 'automation' | 'runs' | 'skills'
+import {
+  AppWindow,
+  BookOpen,
+  CalendarClock,
+  Code2,
+  Gauge,
+  History,
+  Link2,
+  Plus,
+  Rocket,
+  Settings2,
+  SlidersHorizontal,
+  Wrench,
+} from 'lucide-vue-next'
+
+// Dynamically enriched workbench beside a conversation: pure chat starts
+// with Agent tabs only; threads bound to a Project dynamically enrich the
+// tab strip and launcher with Project tabs (Preview, Code, Publishing,
+// History, Integrations, Project Settings).
+export type AgentBuiltInTab = 'config' | 'tools' | 'automation' | 'runs' | 'skills'
+export type ProjectBuiltInTab = 'preview' | 'code' | 'publishing' | 'history' | 'integrations' | 'project-settings'
+export type AgentWorkbenchBuiltInTab = AgentBuiltInTab | ProjectBuiltInTab
 export type AgentWorkbenchTabKind = AgentWorkbenchBuiltInTab | 'launcher'
 
 export const agentWorkbenchIcons = {
+  preview: AppWindow,
+  code: Code2,
+  publishing: Rocket,
+  history: History,
+  integrations: Link2,
+  'project-settings': Settings2,
   config: SlidersHorizontal,
   tools: Wrench,
   automation: CalendarClock,
@@ -20,6 +43,7 @@ export interface AgentWorkbenchTabDescriptor {
   title: string
   subtitle?: string
   closeable: boolean
+  projectOnly?: boolean
 }
 
 export interface AgentWorkbenchState {
@@ -29,7 +53,46 @@ export interface AgentWorkbenchState {
 
 export type AgentWorkbenchTabDropPlacement = 'before' | 'after'
 
+export const PROJECT_WORKBENCH_ORDER: readonly ProjectBuiltInTab[] = [
+  'preview',
+  'code',
+  'publishing',
+  'history',
+  'integrations',
+  'project-settings',
+]
+
+export const DEFAULT_ENRICHED_PROJECT_TABS: readonly ProjectBuiltInTab[] = [
+  'preview',
+]
+
+export const AGENT_WORKBENCH_ORDER: readonly AgentBuiltInTab[] = [
+  'config',
+  'tools',
+  'automation',
+  'runs',
+  'skills',
+]
+
 const builtInTabs: Record<AgentWorkbenchBuiltInTab, AgentWorkbenchTabDescriptor> = {
+  preview: {
+    id: 'preview', kind: 'preview', title: 'Preview', subtitle: 'Live dev runtime & interactive preview', closeable: true, projectOnly: true,
+  },
+  code: {
+    id: 'code', kind: 'code', title: 'Code', subtitle: 'Browse workspace source files', closeable: true, projectOnly: true,
+  },
+  publishing: {
+    id: 'publishing', kind: 'publishing', title: 'Publishing', subtitle: 'Deploy this app to production', closeable: true, projectOnly: true,
+  },
+  history: {
+    id: 'history', kind: 'history', title: 'History', subtitle: 'Git commit checkpoints & restore', closeable: true, projectOnly: true,
+  },
+  integrations: {
+    id: 'integrations', kind: 'integrations', title: 'Integrations', subtitle: 'Manage what this project can access', closeable: true, projectOnly: true,
+  },
+  'project-settings': {
+    id: 'project-settings', kind: 'project-settings', title: 'Project Settings', subtitle: 'Project identity, visibility & affinity', closeable: true, projectOnly: true,
+  },
   config: {
     id: 'config', kind: 'config', title: 'Config', subtitle: 'Edit instructions and the default model', closeable: true,
   },
@@ -51,8 +114,12 @@ const launcherTab: AgentWorkbenchTabDescriptor = {
   id: 'launcher',
   kind: 'launcher',
   title: 'New tab',
-  subtitle: 'Open an Agent workbench surface',
+  subtitle: 'Open a workbench surface',
   closeable: true,
+}
+
+export function isProjectWorkbenchTab(kind: AgentWorkbenchTabKind): kind is ProjectBuiltInTab {
+  return (PROJECT_WORKBENCH_ORDER as readonly string[]).includes(kind)
 }
 
 export function createDefaultAgentWorkbenchState(): AgentWorkbenchState {
@@ -62,16 +129,46 @@ export function createDefaultAgentWorkbenchState(): AgentWorkbenchState {
   }
 }
 
+export function enrichWorkbenchForProject(
+  state: AgentWorkbenchState,
+  activeTab: ProjectBuiltInTab | AgentBuiltInTab = 'preview',
+): AgentWorkbenchState {
+  const retainedAgentTabs = state.tabs.filter(
+    tab => tab.kind !== 'launcher' && !isProjectWorkbenchTab(tab.kind),
+  )
+  const projectTabs = DEFAULT_ENRICHED_PROJECT_TABS.map(kind => cloneTab(builtInTabs[kind]))
+  const tabs: AgentWorkbenchTabDescriptor[] = [...projectTabs]
+  if (!tabs.some(tab => tab.id === activeTab)) {
+    tabs.push(cloneTab(builtInTabs[activeTab]))
+  }
+  for (const agentTab of retainedAgentTabs) {
+    if (!tabs.some(tab => tab.id === agentTab.id) && agentTab.kind === 'automation') {
+      tabs.push(agentTab)
+    }
+  }
+  tabs.push(cloneTab(launcherTab))
+  return normalizeAgentWorkbenchState({ tabs, activeTabID: activeTab })
+}
+
+export function stripProjectWorkbenchTabs(state: AgentWorkbenchState): AgentWorkbenchState {
+  const remaining = state.tabs.filter(tab => !isProjectWorkbenchTab(tab.kind))
+  const hasBuiltIn = remaining.some(tab => tab.kind !== 'launcher')
+  const tabs = hasBuiltIn ? remaining : [cloneTab(builtInTabs.config), cloneTab(launcherTab)]
+  const activeTabID = tabs.some(tab => tab.id === state.activeTabID)
+    ? state.activeTabID
+    : tabs[0]?.id ?? 'config'
+  return normalizeAgentWorkbenchState({ tabs, activeTabID })
+}
+
 export function canonicalAgentWorkbenchTab(kind: AgentWorkbenchBuiltInTab): AgentWorkbenchTabDescriptor {
   return cloneTab(builtInTabs[kind])
 }
 
-/** Open a route-addressable surface while retaining the New tab launcher. */
 export function openAgentWorkbenchTab(state: AgentWorkbenchState, kind: AgentWorkbenchBuiltInTab): AgentWorkbenchState {
   const existing = state.tabs.some(tab => tab.id === kind)
   const tabs = existing
     ? state.tabs
-    : [...state.tabs, canonicalAgentWorkbenchTab(kind)]
+    : [...state.tabs.filter(t => t.kind !== 'launcher'), canonicalAgentWorkbenchTab(kind), ...state.tabs.filter(t => t.kind === 'launcher')]
   return normalizeAgentWorkbenchState({ tabs, activeTabID: kind })
 }
 
@@ -85,7 +182,6 @@ export function openAgentWorkbenchLauncher(state: AgentWorkbenchState): AgentWor
   })
 }
 
-/** Select an item from the active launcher without creating duplicate tabs. */
 export function selectAgentWorkbenchLauncherTab(
   state: AgentWorkbenchState,
   kind: AgentWorkbenchBuiltInTab,

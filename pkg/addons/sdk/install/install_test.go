@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 )
@@ -493,5 +494,126 @@ func TestBindRequirementsWritesTheHubsIdentity(t *testing.T) {
 	}
 	if got["extensions.railgrid.ai/addonrequests"] != "hub-id" || got["other.railgrid.ai/things"] != "written" {
 		t.Errorf("identities %v, want the hub's on addonrequests and the written one on things", got)
+	}
+}
+
+func TestBindRequirementsOptional(t *testing.T) {
+	ctx := context.Background()
+	origOptional := OptionalRequirementTimeout
+	OptionalRequirementTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { OptionalRequirementTimeout = origOptional })
+	origReq := RequirementTimeout
+	RequirementTimeout = 2 * time.Second
+	t.Cleanup(func() { RequirementTimeout = origReq })
+
+	boundEdges := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apis.kcp.io/v1alpha2",
+		"kind":       "APIBinding",
+		"metadata":   map[string]any{"name": "edges", "labels": map[string]any{extensionsv1alpha1.RequiredAddonLabel: "edges"}},
+		"status": map[string]any{"boundResources": []any{
+			map[string]any{"group": "edges.railgrid.ai", "resource": "linuxservers", "schema": map[string]any{"identityHash": "edges-hash"}},
+		}},
+	}}
+	// Optional requirement "code" is absent: init resolves "edges" and drops unresolved claims for absent "code".
+	cl := workspaceClient(t, boundEdges, object(addonGVR, "Addon", "code"))
+	exportYAML := strings.Replace(testExportYAML,
+		"  permissionClaims:\n",
+		"  permissionClaims:\n  - group: edges.railgrid.ai\n    resource: linuxservers\n    verbs: [get]\n  - group: code.railgrid.ai\n    resource: repositories\n    verbs: [get]\n", 1)
+	export, err := LoadAPIExport(os.DirFS(writeKCPDir(t, exportYAML, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqs := []extensionsv1alpha1.AddonRequirement{
+		{Name: "edges"},
+		{Name: "code", Optional: true},
+	}
+	if err := BindRequirements(ctx, cl, export, reqs); err != nil {
+		t.Fatalf("BindRequirements with absent optional requirement: %v", err)
+	}
+	claims, _, _ := unstructured.NestedSlice(export.Object, "spec", "permissionClaims")
+	if len(claims) != 2 {
+		t.Fatalf("expected 2 claims (edges + secrets), got %v", claims)
+	}
+	if claims[0].(map[string]any)["identityHash"] != "edges-hash" {
+		t.Fatalf("edges claim missing identityHash: %v", claims[0])
+	}
+
+	// An absent optional requirement must not suppress errors for unrelated unresolved claims.
+	unrelatedYAML := strings.Replace(exportYAML,
+		"  permissionClaims:\n",
+		"  permissionClaims:\n  - group: infrastructure.railgrid.ai\n    resource: templates\n    verbs: [get]\n", 1)
+	exportUnrelated, err := LoadAPIExport(os.DirFS(writeKCPDir(t, unrelatedYAML, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := BindRequirements(ctx, cl, exportUnrelated, reqs); err == nil || !strings.Contains(err.Error(), "infrastructure.railgrid.ai") {
+		t.Fatalf("expected error naming unrelated group infrastructure.railgrid.ai, got %v", err)
+	}
+
+	// A non-hub APIBinding in place of an optional requirement must fail instead of being treated as absent.
+	clForeign := workspaceClient(t, boundEdges, object(apiBindingGVR, "APIBinding", "code"), object(addonGVR, "Addon", "code"))
+	exportForeign, err := LoadAPIExport(os.DirFS(writeKCPDir(t, exportYAML, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := BindRequirements(ctx, clForeign, exportForeign, reqs); err == nil || !strings.Contains(err.Error(), "not the binding of a required add-on") {
+		t.Fatalf("expected non-hub binding error for optional requirement, got %v", err)
+	}
+
+	// When the hub has already created an optional binding (initially unbound),
+	// init keeps waiting up to RequirementTimeout past OptionalRequirementTimeout.
+	unboundCode := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apis.kcp.io/v1alpha2",
+		"kind":       "APIBinding",
+		"metadata":   map[string]any{"name": "code", "labels": map[string]any{extensionsv1alpha1.RequiredAddonLabel: "code"}},
+	}}
+	boundCode := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apis.kcp.io/v1alpha2",
+		"kind":       "APIBinding",
+		"metadata":   map[string]any{"name": "code", "labels": map[string]any{extensionsv1alpha1.RequiredAddonLabel: "code"}},
+		"status": map[string]any{"boundResources": []any{
+			map[string]any{"group": "code.railgrid.ai", "resource": "repositories", "schema": map[string]any{"identityHash": "code-hash"}},
+		}},
+	}}
+	clDelayed := workspaceClient(t, boundEdges, unboundCode, object(addonGVR, "Addon", "code"))
+	codeGets := 0
+	clDelayed.PrependReactor("get", "apibindings", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		getAction, ok := action.(k8stesting.GetAction)
+		if !ok || getAction.GetName() != "code" {
+			return false, nil, nil
+		}
+		codeGets++
+		if codeGets == 1 {
+			return true, unboundCode.DeepCopy(), nil
+		}
+		return true, boundCode.DeepCopy(), nil
+	})
+	exportDelayed, err := LoadAPIExport(os.DirFS(writeKCPDir(t, exportYAML, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := BindRequirements(ctx, clDelayed, exportDelayed, reqs); err != nil {
+		t.Fatalf("BindRequirements with slow optional binding: %v", err)
+	}
+	claimsDelayed, _, _ := unstructured.NestedSlice(exportDelayed.Object, "spec", "permissionClaims")
+	if len(claimsDelayed) != 3 || claimsDelayed[1].(map[string]any)["identityHash"] != "code-hash" {
+		t.Fatalf("expected delayed code claim to resolve and stay, got %v", claimsDelayed)
+	}
+
+	// When optional "code" IS bound from the start, its claim keeps identityHash and stays.
+	clWithCode := workspaceClient(t, boundEdges, boundCode, object(addonGVR, "Addon", "code"))
+	export2, err := LoadAPIExport(os.DirFS(writeKCPDir(t, exportYAML, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := BindRequirements(ctx, clWithCode, export2, reqs); err != nil {
+		t.Fatalf("BindRequirements with present optional requirement: %v", err)
+	}
+	claims2, _, _ := unstructured.NestedSlice(export2.Object, "spec", "permissionClaims")
+	if len(claims2) != 3 {
+		t.Fatalf("expected 3 claims (edges + code + secrets), got %v", claims2)
+	}
+	if claims2[1].(map[string]any)["identityHash"] != "code-hash" {
+		t.Fatalf("code claim missing identityHash: %v", claims2[1])
 	}
 }

@@ -23,9 +23,13 @@ export interface OptimisticMessage {
 // One is shown until its turn's opening message arrives.
 export function mergeOptimistic(messages: readonly ChatMessage[], pending: readonly OptimisticMessage[]): ChatMessage[] {
   const delivered = new Set(messages.filter(m => m.role === 'user' && m.turnID && !m.steer).map(m => m.turnID))
+  const recentUserContents = new Set(
+    messages.filter(m => m.role === 'user' && !m.steer).slice(-4).map(m => m.content.trim()),
+  )
   const out = [...messages]
   for (const message of pending) {
     if (message.turnID && delivered.has(message.turnID)) continue
+    if (!message.turnID && recentUserContents.has(message.content.trim())) continue
     out.push({ id: message.id, role: 'user', content: message.content, createdAt: message.createdAt, actorID: message.actorID, tools: [], ...(message.attachments?.length ? { attachments: message.attachments } : {}) })
   }
   return out

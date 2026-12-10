@@ -1,0 +1,101 @@
+import ts from 'typescript'
+import { computed, nextTick, ref, watch } from 'vue'
+import { describe, expect, it, vi } from 'vitest'
+import workbenchSource from './AgentSkillsWorkbench.vue?raw'
+
+const workbenchScript = workbenchSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
+const workbenchTemplate = workbenchSource.match(/<template>([\s\S]*)<\/template>/)?.[1] ?? ''
+const compiledWorkbench = ts.transpileModule(
+  workbenchScript
+    .replace(/^import .*$/gm, '')
+    .replace('ensureAgentUIStyles()', ''),
+  { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+).outputText
+
+describe('AgentSkillsWorkbench built-in skills', () => {
+  it('treats enabled scope=system skills as enabled, read-only, and inspectable without patching agent.spec.skills', async () => {
+    const props = {
+      name: 'workspace-assistant',
+      active: true,
+      store: {
+        revision: 1,
+        agent: () => ({ metadata: { name: 'workspace-assistant' }, spec: { skills: [] } }),
+      },
+      api: {
+        ctx: {},
+        skillCatalog: vi.fn(async () => ({
+          catalogDigest: 'd1',
+          warnings: [],
+          skills: [
+            {
+              id: 'system:build-app',
+              name: 'build-app',
+              description: 'Build web apps in App Studio.',
+              scope: 'system',
+              packagePath: 'build-app',
+              packageName: 'build-app',
+              enabled: true,
+              editable: false,
+            },
+            {
+              id: 'workspace:deploy',
+              name: 'deploy',
+              description: 'Deploy safely.',
+              scope: 'workspace',
+              packagePath: 'deploy',
+              packageName: 'deploy',
+              enabled: false,
+              editable: true,
+            },
+          ],
+        })),
+        skillDetail: vi.fn(async () => ({
+          id: 'system:build-app',
+          name: 'build-app',
+          description: 'Build web apps in App Studio.',
+          scope: 'system',
+          packagePath: 'build-app',
+          packageName: 'build-app',
+          enabled: true,
+          editable: false,
+          instructions: 'Use simple-webapp or application.',
+          resources: [{ path: 'templates.md', size: 120, content: '# Templates' }],
+        })),
+        patchAgent: vi.fn(),
+      },
+    }
+
+    const result = new Function(
+      'computed', 'nextTick', 'ref', 'watch',
+      'LoadingSkeleton', 'InlineNotification', 'ResourceSectionCard', 'StatusBadge', 'Tabs', 'AIWorkbenchPane',
+      'filterAssistantSkills', 'toast', 'ArrowLeft', 'Loader2', 'Search', 'TriangleAlert', 'X',
+      'aiPageHref', 'followAddonLink', 'ConfigSaveFeedback', 'mutate', 'useAuthorityGuard', 'useStoreRevision',
+      'withDefaults', 'defineProps',
+      `${compiledWorkbench}
+      return { catalog, enabledCount, availableSkills, isEnabled, openSkill, selected, detail }`,
+    )(
+      computed, nextTick, ref, watch,
+      {}, {}, {}, {}, {}, {},
+      (items: unknown[]) => items, () => {}, {}, {}, {}, {}, {},
+      () => '#', () => {}, {}, async () => {},
+      () => ({ captureAuthority: () => ({ store: props.store, api: props.api }), authorityIsCurrent: () => true }),
+      () => ref(1),
+      <T,>(p: T) => p,
+      () => props,
+    )
+
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(result.enabledCount.value).toBe(1)
+    expect(result.availableSkills.value.map((s: { id: string }) => s.id)).toEqual(['workspace:deploy'])
+    expect(result.isEnabled(result.catalog.value.skills[0])).toBe(true)
+    expect(result.isEnabled(result.catalog.value.skills[1])).toBe(false)
+
+    result.openSkill(result.catalog.value.skills[0])
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(props.api.skillDetail).toHaveBeenCalledWith('workspace-assistant', 'system:build-app')
+    expect(result.detail.value?.instructions).toContain('simple-webapp')
+    expect(workbenchTemplate).toContain('v-if="skill.scope === \'system\'"')
+    expect(workbenchTemplate).toContain('v-if="selected.scope === \'system\'"')
+    expect(workbenchTemplate).toContain("'Built-in skill'")
+  })
+})

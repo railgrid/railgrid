@@ -9,6 +9,7 @@ import { reactive } from 'vue'
 import type { KubeResourceRef } from '@portal/portalkit/kube'
 import { watchChanges } from '@portal/portalkit/watch'
 import { R, type ApiClient } from './api'
+import { APPS_R, listProjects, type ProjectSummary } from './projectsApi'
 import type { Agent, Channel, EdgeServer, InboxItem, Model, ModelProvider, Schedule, Skill, ToolConnection, Trigger, Webhook } from './types'
 
 export interface Slice<T> {
@@ -28,6 +29,7 @@ function slice<T>(initial: T): Slice<T> {
 
 export interface Collections {
   agents: Agent[]
+  projects: ProjectSummary[]
   schedules: Schedule[]
   triggers: Trigger[]
   webhooks: Webhook[]
@@ -43,6 +45,7 @@ export interface Collections {
 export type SliceKey = keyof Collections
 
 export type AppStore = { [K in SliceKey]: Slice<Collections[K]> } & {
+  projectsAvailable: boolean
   refresh(key: SliceKey): Promise<void>
   ensure(keys: readonly SliceKey[]): Promise<void>
   refreshAll(keys: readonly SliceKey[]): Promise<void>
@@ -51,6 +54,7 @@ export type AppStore = { [K in SliceKey]: Slice<Collections[K]> } & {
   follow(keys: readonly SliceKey[], onFailing?: (failing: boolean) => void): () => void
   pendingInbox(): InboxItem[]
   agent(name: string): Agent | undefined
+  project(name: string): ProjectSummary | undefined
 }
 
 function byName<T extends { metadata: { name: string } }>(items: T[]): T[] {
@@ -60,6 +64,7 @@ function byName<T extends { metadata: { name: string } }>(items: T[]): T[] {
 // WATCHED is the collections each slice lists; the inbox has none.
 export const WATCHED: Partial<Record<SliceKey, KubeResourceRef | KubeResourceRef[]>> = {
   agents: R.agents,
+  projects: APPS_R.projects,
   schedules: R.schedules,
   triggers: R.triggers,
   webhooks: R.webhooks,
@@ -74,6 +79,11 @@ export const WATCHED: Partial<Record<SliceKey, KubeResourceRef | KubeResourceRef
 export function createStore(api: ApiClient): AppStore {
   const loaders: { [K in SliceKey]: () => Promise<Collections[K]> } = {
     agents: async () => byName(await api.listAgents()),
+    projects: async () => {
+      const res = await listProjects(api.ctx)
+      store.projectsAvailable = res.available
+      return res.items
+    },
     schedules: async () => byName(await api.listSchedules()),
     triggers: async () => byName(await api.listTriggers()),
     webhooks: async () => byName(await api.listWebhooks()),
@@ -138,6 +148,8 @@ export function createStore(api: ApiClient): AppStore {
 
   const store = reactive({
     agents: slice<Agent[]>([]),
+    projects: slice<ProjectSummary[]>([]),
+    projectsAvailable: true,
     schedules: slice<Schedule[]>([]),
     triggers: slice<Trigger[]>([]),
     webhooks: slice<Webhook[]>([]),
@@ -180,6 +192,9 @@ export function createStore(api: ApiClient): AppStore {
     },
     agent(name: string): Agent | undefined {
       return store.agents.data.find(agent => agent.metadata.name === name)
+    },
+    project(name: string): ProjectSummary | undefined {
+      return store.projects.data.find(project => project.name === name)
     },
   }) as unknown as AppStore
   return store

@@ -10,6 +10,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Archive,
+  ChevronDown,
+  ChevronRight,
+  Folder,
   Loader2,
   Mail,
   MailOpen,
@@ -23,10 +26,11 @@ import {
 } from 'lucide-vue-next'
 import AIOverflowTitle from './AIOverflowTitle.vue'
 import { ensureAgentUIStyles } from '../agentkit/styles'
-import type { AIConversationItem, AIConversationRailCapabilities, AIConversationRailLabels } from './ai'
+import type { AIConversationGroup, AIConversationItem, AIConversationRailCapabilities, AIConversationRailLabels } from './ai'
 
 const props = withDefaults(defineProps<{
   threads: readonly AIConversationItem[]
+  groups?: readonly AIConversationGroup[]
   activeThreadID: string
   unreadThreadIDs?: readonly string[]
   pinnedThreadIDs?: readonly string[]
@@ -72,6 +76,7 @@ const emit = defineEmits<{
   togglePin: [threadID: string]
   setUnread: [threadID: string, unread: boolean]
   delete: [threadID: string]
+  'create-in-group': [groupKey: string]
 }>()
 
 ensureAgentUIStyles()
@@ -142,6 +147,9 @@ const labels = computed(() => ({
   archive: 'Archive thread',
   pinned: 'Pinned',
   threads: 'Threads',
+  chats: 'Chats',
+  byProject: 'By project',
+  createInGroup: 'New thread in',
   pinMenu: 'Pin thread',
   unpinMenu: 'Unpin thread',
   markRead: 'Mark thread read',
@@ -170,14 +178,84 @@ const filteredThreads = computed(() => {
   if (!needle) return props.threads
   return props.threads.filter((thread) => displayTitle(thread).toLocaleLowerCase().includes(needle))
 })
-const threadSections = computed(() => {
+const collapsedGroups = ref<Record<string, boolean>>({})
+function toggleGroup(groupKey: string): void {
+  collapsedGroups.value = {
+    ...collapsedGroups.value,
+    [groupKey]: !collapsedGroups.value[groupKey],
+  }
+}
+
+interface RailDisplaySection {
+  id: string
+  headerLabel?: string
+  group?: AIConversationGroup
+  threads: readonly AIConversationItem[]
+}
+
+const hasGroupStructure = computed(() =>
+  (props.groups?.length ?? 0) > 0 || props.threads.some(thread => Boolean(thread.groupKey)),
+)
+
+const displaySections = computed<RailDisplaySection[]>(() => {
   const pinned = filteredThreads.value.filter((thread) => pinnedThreadIDSet.value.has(thread.id))
   const regular = filteredThreads.value.filter((thread) => !pinnedThreadIDSet.value.has(thread.id))
-  return [
-    { id: 'pinned', label: labels.value.pinned, threads: pinned },
-    { id: 'threads', label: pinned.length ? labels.value.threads : '', threads: regular },
-  ].filter((section) => section.threads.length)
+
+  if (!hasGroupStructure.value) {
+    return [
+      { id: 'pinned', headerLabel: labels.value.pinned, threads: pinned },
+      { id: 'threads', headerLabel: pinned.length ? labels.value.threads : '', threads: regular },
+    ].filter((section) => section.threads.length > 0)
+  }
+
+  const out: RailDisplaySection[] = []
+  if (pinned.length) {
+    out.push({ id: 'pinned', headerLabel: labels.value.pinned, threads: pinned })
+  }
+
+  const ungrouped = regular.filter(t => !t.groupKey)
+  if (ungrouped.length) {
+    out.push({ id: 'chats', headerLabel: labels.value.chats, threads: ungrouped })
+  }
+
+  const groupMap = new Map<string, { group: AIConversationGroup; threads: AIConversationItem[] }>()
+  for (const g of props.groups ?? []) {
+    groupMap.set(g.key, { group: g, threads: [] })
+  }
+  for (const thread of regular) {
+    if (!thread.groupKey) continue
+    const existing = groupMap.get(thread.groupKey)
+    if (existing) {
+      existing.threads.push(thread)
+    } else {
+      groupMap.set(thread.groupKey, {
+        group: {
+          key: thread.groupKey,
+          label: thread.groupLabel || thread.groupKey,
+          ...(thread.groupStatus ? { status: thread.groupStatus } : {}),
+          ...(thread.groupStatusTone ? { statusTone: thread.groupStatusTone } : {}),
+        },
+        threads: [thread],
+      })
+    }
+  }
+
+  const searching = Boolean(query.value.trim())
+  let emittedByProjectHeader = false
+  for (const entry of groupMap.values()) {
+    if (searching && entry.threads.length === 0) continue
+    out.push({
+      id: `group:${entry.group.key}`,
+      headerLabel: !emittedByProjectHeader ? labels.value.byProject : undefined,
+      group: entry.group,
+      threads: entry.threads,
+    })
+    emittedByProjectHeader = true
+  }
+
+  return out
 })
+const hasAnyRailContent = computed(() => displaySections.value.some(s => s.threads.length > 0 || Boolean(s.group)))
 const contextMenuThread = computed(() => props.threads.find((thread) => thread.id === contextMenu.value?.threadID))
 
 function threadIsBusy(thread: AIConversationItem): boolean {
@@ -709,10 +787,42 @@ defineExpose({
             <span class="sr-only">{{ labels.loading }}…</span>
             <span v-for="width in ['80%', '60%', '66%']" :key="width" class="k-ai-conversation-rail__skeleton" :style="{ width }" />
           </div>
-          <div v-else-if="filteredThreads.length" class="k-ai-conversation-rail__sections" :aria-label="labels.list">
-            <section v-for="section in threadSections" :key="section.id">
-              <div v-if="section.label" class="k-ai-conversation-rail__section-label">{{ section.label }}</div>
-              <ul :aria-label="section.label || labels.list">
+          <div v-else-if="hasAnyRailContent" class="k-ai-conversation-rail__sections" :aria-label="labels.list">
+            <section v-for="section in displaySections" :key="section.id">
+              <div v-if="section.headerLabel" class="k-ai-conversation-rail__section-label">{{ section.headerLabel }}</div>
+              <div v-if="section.group" class="k-ai-conversation-rail__project-header">
+                <button
+                  type="button"
+                  class="k-ai-conversation-rail__project-toggle"
+                  :aria-expanded="!collapsedGroups[section.group.key]"
+                  @click="toggleGroup(section.group.key)"
+                >
+                  <ChevronRight v-if="collapsedGroups[section.group.key]" class="k-ai-conversation-rail__project-chevron" :stroke-width="1.75" aria-hidden="true" />
+                  <ChevronDown v-else class="k-ai-conversation-rail__project-chevron" :stroke-width="1.75" aria-hidden="true" />
+                  <Folder class="k-ai-conversation-rail__project-icon" :stroke-width="1.75" aria-hidden="true" />
+                  <span class="k-ai-conversation-rail__project-name">{{ section.group.label }}</span>
+                  <span
+                    v-if="section.group.status"
+                    class="k-ai-conversation-rail__project-status"
+                    :class="section.group.statusTone ? `is-${section.group.statusTone}` : ''"
+                  >{{ section.group.status }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="k-ai-conversation-rail__project-add"
+                  :disabled="disabled || busy || Boolean(selectingThreadID)"
+                  :title="`${labels.createInGroup} ${section.group.label}`"
+                  :aria-label="`${labels.createInGroup} ${section.group.label}`"
+                  @click.stop="emit('create-in-group', section.group.key)"
+                >
+                  <Plus :stroke-width="1.75" aria-hidden="true" />
+                </button>
+              </div>
+              <ul
+                v-if="(!section.group || !collapsedGroups[section.group.key]) && section.threads.length"
+                :class="{ 'is-grouped': !!section.group }"
+                :aria-label="section.group?.label || section.headerLabel || labels.list"
+              >
                 <li v-for="thread in section.threads" :key="thread.id">
                   <div
                     class="k-ai-conversation-rail__item"

@@ -75,6 +75,14 @@ export interface AIWorkbenchLauncherItemView {
   readonly group?: string
 }
 
+/** Group metadata for project-grouped threads in the conversation rail. */
+export interface AIConversationGroup {
+  key: string
+  label: string
+  status?: string
+  statusTone?: 'success' | 'warning' | 'neutral'
+}
+
 /** Minimum identity used by the conversation rail. */
 export interface AIConversationItem {
   id: string
@@ -84,6 +92,11 @@ export interface AIConversationItem {
   status?: string
   createdAt?: string
   updatedAt?: string
+  /** Optional project/group affinity for thread-first grouping. */
+  groupKey?: string
+  groupLabel?: string
+  groupStatus?: string
+  groupStatusTone?: 'success' | 'warning' | 'neutral'
 }
 
 export interface AIConversationRailCapabilities {
@@ -111,6 +124,9 @@ export interface AIConversationRailLabels {
   archive?: string
   pinned?: string
   threads?: string
+  chats?: string
+  byProject?: string
+  createInGroup?: string
   pinMenu?: string
   unpinMenu?: string
   markRead?: string

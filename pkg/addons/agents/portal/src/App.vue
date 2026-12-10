@@ -17,10 +17,14 @@ import { activeMenu, parseRoute, pathFor, type MenuKey, type Route } from './rou
 import { createStore, type AppStore, type SliceKey } from './store'
 import type { RailgridContext } from './types'
 import { provideAgentsRuntime } from './vue/runtime'
+import { offerPendingProjectHandoff } from './projectAffinity'
 import Activity from './views/Activity.vue'
 import AgentCreate from './views/AgentCreate.vue'
-import AgentDetail from './views/AgentDetail.vue'
+import AgentManageView from './views/AgentManageView.vue'
 import AgentsList from './views/AgentsList.vue'
+import ProjectsList from './views/ProjectsList.vue'
+import ProjectFullscreenView from './views/ProjectFullscreenView.vue'
+import ThreadsWorkspace from './views/ThreadsWorkspace.vue'
 import Automation from './views/Automation.vue'
 import Channels from './views/Channels.vue'
 import RunDetail from './views/RunDetail.vue'
@@ -42,7 +46,7 @@ const ctxRef = shallowRef<RailgridContext | null>(null)
 const hostRef = ref<HTMLElement | null>(props.host ?? null)
 let authorityKey = ''
 watch(
-  () => [props.ctx?.cluster, props.ctx?.user?.id || props.ctx?.user?.email, props.ctx?.fetch] as const,
+  [() => props.ctx?.cluster, () => props.ctx?.user?.id || props.ctx?.user?.email, () => props.ctx?.fetch] as const,
   () => {
     const ctx = props.ctx
     ctxRef.value = ctx
@@ -71,15 +75,19 @@ function slicesFor(r: Route): SliceKey[] {
   switch (r.kind) {
     case 'menu':
       switch (r.menu) {
-        case 'agents': return ['agents', 'models', 'inbox']
+        case 'agents': return ['agents', 'projects', 'models', 'inbox']
         case 'activity': return ['agents', 'inbox']
         case 'channels': return ['channels', 'agents']
         case 'webhooks': return ['webhooks', 'triggers', 'agents']
       }
       return []
+    case 'projects-list':
+    case 'project':
+      return ['projects', 'agents']
+    case 'threads':
     case 'agent':
     case 'automation':
-      return ['agents', 'models', 'modelProviders', 'toolConnections', 'skills', 'channels', 'schedules', 'triggers', 'webhooks', 'edges']
+      return ['agents', 'projects', 'models', 'modelProviders', 'toolConnections', 'skills', 'channels', 'schedules', 'triggers', 'webhooks', 'edges']
     case 'create':
       if (r.resource === 'agent') return ['agents', 'models', 'modelProviders', 'toolConnections', 'skills', 'channels', 'edges']
       if (r.resource === 'channel') return ['channels', 'agents']
@@ -148,26 +156,55 @@ function selectMenu(id: string) {
   go({ kind: 'menu', menu: id as MenuKey })
 }
 
-// Creating a schedule or trigger keeps the agent's workspace underneath.
 const automationCreateRoute = computed(() => {
   const current = route.value
   return current.kind === 'automation' && current.action === 'create' ? current : null
 })
 const workspaceRoute = computed(() => {
   const current = route.value
-  if (current.kind === 'agent') return current
-  if (automationCreateRoute.value) return { kind: 'agent' as const, name: automationCreateRoute.value.agent, tab: 'automation' as const, runID: undefined, threadID: undefined }
+  if (current.kind === 'agent' && current.tab !== 'chat') return { ...current, initialProject: undefined }
+  if (automationCreateRoute.value) {
+    return {
+      kind: 'agent' as const,
+      name: automationCreateRoute.value.agent,
+      tab: 'automation' as const,
+      runID: undefined,
+      threadID: undefined,
+      newProject: undefined,
+      initialProject: undefined,
+    }
+  }
   return null
 })
-const workspaceActive = computed(() => contextUsable.value && !props.ctx?.overlay && !!workspaceRoute.value)
+const workspaceActive = computed(() => (
+  contextUsable.value
+  && !props.ctx?.overlay
+  && (route.value.kind === 'threads' || route.value.kind === 'project')
+))
 watch(
   () => [props.ctx, workspaceActive.value] as const,
   ([currentCtx, active]) => { currentCtx?.setFullBleed?.(active) },
   { immediate: true, flush: 'sync' },
 )
+watch(
+  () => [contextUsable.value, pathFor(route.value)] as const,
+  ([usable]) => {
+    if (!usable) return
+    const current = route.value
+    if (current.kind === 'agent' && current.tab === 'chat') {
+      if (current.newProject && api.value?.cluster) {
+        offerPendingProjectHandoff(api.value.cluster, current.newProject)
+      }
+      go({ kind: 'threads', agent: current.name, ...(current.threadID ? { threadID: current.threadID } : {}) }, 'replace')
+    }
+  },
+  { immediate: true },
+)
 
 const routeSurfaceKey = computed(() => {
   const current = route.value
+  if (current.kind === 'threads') return `${authorityEpoch.value}:threads`
+  if (current.kind === 'project') return `${authorityEpoch.value}:project:${current.name}`
   if (workspaceRoute.value) return `${authorityEpoch.value}:agent:${workspaceRoute.value.name}`
   if (current.kind === 'automation') return `${authorityEpoch.value}:automation:${current.agent}:${current.resource}:${current.action}`
   if (current.kind === 'run') return `${authorityEpoch.value}:run:${current.id}`
@@ -182,23 +219,32 @@ const routeSurfaceKey = computed(() => {
   </div>
   <!-- Mounted as the console's Agents overlay: one agent's chat, no pages. -->
   <AgentOverlay v-else-if="ctx.overlay" :key="authorityEpoch" :store="store" :api="api" :ctx="ctx" />
-  <div v-else class="agents-app" :class="{ 'agents-app--workspace': !!workspaceRoute }">
+  <div v-else class="agents-app" :class="{ 'agents-app--workspace': workspaceActive }">
     <div v-if="route.kind === 'menu'" class="agents-nav-wrap">
       <Tabs class="agents-nav" :tabs="tabs" :active="active" aria-label="Agents sections" @select="selectMenu" />
     </div>
 
     <div class="agents-view">
       <AgentsList v-if="route.kind === 'menu' && route.menu === 'agents'" :key="routeSurfaceKey" :store="store" :api="api" @navigate="go" />
+      <ProjectsList v-else-if="route.kind === 'projects-list'" :key="routeSurfaceKey" :store="store" :api="api" @navigate="go" />
+      <ThreadsWorkspace
+        v-else-if="route.kind === 'threads'"
+        :key="routeSurfaceKey" :store="store" :api="api" :agent="route.agent" :thread-id="route.threadID" @navigate="go"
+      />
+      <ProjectFullscreenView
+        v-else-if="route.kind === 'project'"
+        :key="routeSurfaceKey" :store="store" :api="api" :name="route.name" :tab="route.tab" @navigate="go"
+      />
       <Activity
         v-else-if="route.kind === 'menu' && route.menu === 'activity'"
         :key="routeSurfaceKey" :store="store" :api="api" :activity-tab="route.activityTab" @navigate="go"
       />
       <Channels v-else-if="route.kind === 'menu' && route.menu === 'channels'" :key="routeSurfaceKey" :store="store" :api="api" @navigate="go" />
       <Webhooks v-else-if="route.kind === 'menu' && route.menu === 'webhooks'" :key="routeSurfaceKey" :store="store" :api="api" @navigate="go" />
-      <AgentDetail
+      <AgentManageView
         v-else-if="workspaceRoute"
         :key="routeSurfaceKey" :store="store" :api="api"
-        :name="workspaceRoute.name" :tab="workspaceRoute.tab" :run-id="workspaceRoute.runID" :thread-id="workspaceRoute.threadID"
+        :name="workspaceRoute.name" :tab="workspaceRoute.tab" :run-id="workspaceRoute.runID"
         :automation-create-open="!!automationCreateRoute"
         @navigate="go"
       />

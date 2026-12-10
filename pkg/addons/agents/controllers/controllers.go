@@ -52,6 +52,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/agents/controllers/webhook"
 	"github.com/railgrid/railgrid/pkg/addons/agents/discord"
 	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
+	agentprojects "github.com/railgrid/railgrid/pkg/addons/agents/projects"
 	agentsscheme "github.com/railgrid/railgrid/pkg/addons/agents/scheme"
 	"github.com/railgrid/railgrid/pkg/addons/agents/store"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
@@ -97,6 +98,9 @@ type Options struct {
 	// APIExport provider's): what a store feed that missed notices resyncs
 	// from. run sets it; nil resyncs nothing.
 	Lister mcpcache.Lister
+	// Projects, when non-nil, registers the folded Project and Studio
+	// reconcilers on the same controller manager.
+	Projects *agentprojects.ControllerOptions
 }
 
 // Start runs the reconcilers under leader election, until ctx ends. The
@@ -146,6 +150,19 @@ func run(ctx context.Context, config *rest.Config, opts Options) error {
 	opts.Lister = provider.Lister()
 	if err := Setup(mgr, opts); err != nil {
 		return err
+	}
+	if opts.Projects != nil {
+		hasInfra, hasCode, err := agentprojects.Capabilities(ctx, config, agentsv1alpha1.APIExportName)
+		if err != nil {
+			klog.Background().WithName("controllers").Error(err, "reading agents APIExport capabilities; assuming infra/code watches enabled")
+			hasInfra, hasCode = true, true
+		}
+		projOpts := *opts.Projects
+		projOpts.HasInfra = hasInfra
+		projOpts.HasCode = hasCode
+		if err := agentprojects.SetupControllers(mgr, projOpts); err != nil {
+			return fmt.Errorf("projects: %w", err)
+		}
 	}
 	if err := setupUsage(mgr, config); err != nil {
 		return fmt.Errorf("usage: %w", err)

@@ -771,6 +771,13 @@ func schema_railgrid_apis_extensions_v1alpha1_AddonRequirement(ref common.Refere
 							Format:      "",
 						},
 					},
+					"optional": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Optional marks this requirement as an optional capability: workspaces may bind and unbind the add-on independently of this capability, and init/hub tolerate its absence when it is not installed on the platform.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
 				},
 				Required: []string{"name"},
 			},
@@ -865,7 +872,7 @@ func schema_railgrid_apis_extensions_v1alpha1_AddonSpec(ref common.ReferenceCall
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Requires names the add-ons this one builds on: it reads or calls their APIs, as itself, in the workspaces that bind it. A workspace binds it only where every one of them is bound, and unbinds none of them while it is bound.\n\nIts APIExport claims what it uses of theirs; init binds each of them in the add-on's own workspace, which is where those claims learn the identity of the APIExport they name.",
+							Description: "Requires names the add-ons this one builds on: it reads or calls their APIs, as itself, in the workspaces that bind it. A workspace binds it only where every non-optional one of them is bound, and unbinds none of those while it is bound; optional requirements are used when present and skipped gracefully when absent.\n\nIts APIExport claims what it uses of theirs; init binds each of them in the add-on's own workspace, which is where those claims learn the identity of the APIExport they name.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

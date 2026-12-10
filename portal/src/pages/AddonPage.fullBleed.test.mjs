@@ -22,7 +22,10 @@ function setup(overrides = {}) {
     loading: false,
     error: '',
     scope: 'org-1:ws-1',
-    withPages: [{ name: 'apps', displayName: 'App Studio', logo: '', exportName: 'apps.providers.railgrid.ai' }],
+    withPages: [
+      { name: 'apps', displayName: 'App Studio', logo: '', exportName: 'apps.providers.railgrid.ai' },
+      { name: 'agents', displayName: 'Agents', logo: '', exportName: 'agents.ai.railgrid.ai' },
+    ],
     load: async () => {},
   })
   const tenant = {
@@ -58,7 +61,7 @@ function setup(overrides = {}) {
   )(
     ref, computed, () => {}, () => {}, () => {},
     () => route.value, () => router, () => auth, () => tenant, () => ({ resolved: 'dark' }),
-    () => addons.value, () => ({ available: false, openWithDraft() {} }), () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
+    () => addons.value, () => ({ available: false, open: false, openWithDraft() {}, openOverlay() {}, close() {} }), () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     () => false, () => ({ tag: 'railgrid-addon-apps' }), () => null, async () => {},
     () => async () => new Response(), () => null, () => [],
     class { clear() {} add() { return () => {} } deliver() {} }, () => () => {}, () => 'k', () => undefined,
@@ -157,5 +160,20 @@ test('AddonPage enables full-bleed skeleton before mount on App Studio project r
     assert.equal(nonProject.pendingFullBleed.value, false)
     assert.equal(nonProject.isFullBleed.value, false)
     assert.equal(nonProject.showAddonHeader.value, true)
+  }
+
+  for (const subPath of [['threads'], ['threads', 'agent', 'helper'], ['threads', 'helper', 's-1'], ['projects', 'pto-tracker']]) {
+    const fullAgents = setup({ addon: 'agents', subPath, loaded: true })
+    fullAgents.loading.value = true
+    assert.equal(fullAgents.pendingFullBleed.value, true)
+    assert.equal(fullAgents.isFullBleed.value, true)
+    assert.equal(fullAgents.showAddonHeader.value, false)
+  }
+
+  for (const subPath of [['projects'], ['agents', 'helper', 'config']]) {
+    const standalone = setup({ addon: 'agents', subPath, loaded: true })
+    standalone.loading.value = true
+    assert.equal(standalone.pendingFullBleed.value, false)
+    assert.equal(standalone.showAddonHeader.value, false)
   }
 })

@@ -33,6 +33,7 @@ import (
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -391,6 +392,9 @@ func listTemplates(ctx context.Context, reader client.Reader) ([]developmentTemp
 	list.SetAPIVersion(templateinfo.InstanceAPIVersion)
 	list.SetKind(templateKind + "List")
 	if err := reader.List(ctx, list); err != nil {
+		if apimeta.IsNoMatchError(err) || apierrors.IsForbidden(err) {
+			return []developmentTemplateView{}, nil
+		}
 		return nil, err
 	}
 	out := make([]developmentTemplateView, 0, len(list.Items))

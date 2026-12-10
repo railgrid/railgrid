@@ -30,7 +30,7 @@ import (
 // agent's own memory and skills, and gating them (autonomy suggest gates
 // everything else) would leave the agent unable even to ask.
 var exempt = map[string]bool{
-	tools.AskUserName: true, "read_skill_resource": true,
+	tools.AskUserName: true, "load_skill": true, "read_skill_resource": true,
 	memorySave: true, memoryList: true, memoryForget: true,
 	attachments.ReadToolName: true,
 	// join only waits for tasks already handed over, and the reads of the

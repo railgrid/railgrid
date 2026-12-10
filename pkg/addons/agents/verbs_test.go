@@ -16,8 +16,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
+	agentprojects "github.com/railgrid/railgrid/pkg/addons/agents/projects"
 	agentsvw "github.com/railgrid/railgrid/pkg/addons/agents/virtual-workspaces/agents"
 	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -38,6 +40,7 @@ func TestExportedVerbsAreTheServedVerbs(t *testing.T) {
 	var exported, exportedResources []string
 	for _, entry := range resources {
 		resource := entry.(map[string]any)
+		group, _ := resource["group"].(string)
 		name, _ := resource["name"].(string)
 		if _, virtual, _ := unstructured.NestedMap(resource, "storage", "virtual"); !virtual {
 			continue
@@ -45,13 +48,13 @@ func TestExportedVerbsAreTheServedVerbs(t *testing.T) {
 		schemaName, _ := resource["schema"].(string)
 		verb := name
 		if i := strings.Index(name, "/"); i >= 0 {
-			exported = append(exported, name)
+			exported = append(exported, group+"/"+name)
 			verb = name[i+1:]
 		} else {
-			exportedResources = append(exportedResources, name)
+			exportedResources = append(exportedResources, group+"/"+name)
 		}
-		if !strings.HasSuffix(schemaName, "."+verb+"."+agentsv1alpha1.GroupName) {
-			t.Errorf("%s names schema %s, want one of kind %s", name, schemaName, verb)
+		if !strings.HasSuffix(schemaName, "."+verb+"."+group) {
+			t.Errorf("%s/%s names schema %s, want one of kind %s", group, name, schemaName, verb)
 		}
 		reference, _, _ := unstructured.NestedMap(resource, "storage", "virtual", "reference")
 		want := map[string]any{"apiGroup": agentsv1alpha1.GroupName, "kind": agentsv1alpha1.EndpointSliceKind, "name": serverEndpointName}
@@ -65,7 +68,12 @@ func TestExportedVerbsAreTheServedVerbs(t *testing.T) {
 	var served []string
 	for resource, verbs := range agentsvw.Served() {
 		for _, verb := range verbs {
-			served = append(served, resource+"/"+verb)
+			served = append(served, agentsv1alpha1.GroupName+"/"+resource+"/"+verb)
+		}
+	}
+	for resource, verbs := range agentprojects.Served() {
+		for _, verb := range verbs {
+			served = append(served, appsv1alpha1.GroupName+"/"+resource+"/"+verb)
 		}
 	}
 	slices.Sort(exported)
@@ -74,8 +82,15 @@ func TestExportedVerbsAreTheServedVerbs(t *testing.T) {
 		t.Errorf("the APIExport forwards %v\nthe server serves  %v", exported, served)
 	}
 	slices.Sort(exportedResources)
-	if want := []string{agentsvw.ResourceAgentTemplates, agentsvw.ResourceMCP, virtualworkspace.UIResource}; !slices.Equal(exportedResources, want) {
-		t.Errorf("the APIExport forwards the workspace resources %v, want %v", exportedResources, want)
+	wantResources := []string{
+		agentsv1alpha1.GroupName + "/" + agentsvw.ResourceAgentTemplates,
+		agentsv1alpha1.GroupName + "/" + agentsvw.ResourceMCP,
+		agentsv1alpha1.GroupName + "/" + virtualworkspace.UIResource,
+		appsv1alpha1.GroupName + "/" + agentprojects.ResourceMCP,
+	}
+	slices.Sort(wantResources)
+	if !slices.Equal(exportedResources, wantResources) {
+		t.Errorf("the APIExport forwards the workspace resources %v, want %v", exportedResources, wantResources)
 	}
 }
 
@@ -94,14 +109,14 @@ func TestExportNamesEveryStoredKind(t *testing.T) {
 		}
 	}
 	slices.Sort(stored)
-	if want := []string{"agents", "channels", "runs", "schedules", "triggers", "webhooks"}; !slices.Equal(stored, want) {
+	if want := []string{"agents", "channels", "projects", "runs", "schedules", "studios", "triggers", "webhooks"}; !slices.Equal(stored, want) {
 		t.Errorf("the APIExport stores %v, want %v", stored, want)
 	}
 }
 
 // The claims are what sdk/workloadidentity documents, the assistant
-// credentials read-only, and the required add-ons' kinds read-only with no
-// identity (init writes it).
+// credentials read-only, the ai/edges required kinds, and the optional
+// infrastructure/code kinds with no identity (init writes them).
 func TestClaims(t *testing.T) {
 	export, err := apiExport()
 	if err != nil {
@@ -119,22 +134,40 @@ func TestClaims(t *testing.T) {
 		slices.Sort(v)
 		return v
 	}
-	selector := func(key string) string {
-		v, _, _ := unstructured.NestedString(byResource[key], "defaultSelector", "matchLabels", agentsv1alpha1.OwnerLabel)
-		return v
+	hasOwnerValues := func(key string, want []string) bool {
+		exprs, _, _ := unstructured.NestedSlice(byResource[key], "defaultSelector", "matchExpressions")
+		for _, raw := range exprs {
+			expr, _ := raw.(map[string]any)
+			if expr["key"] != agentsv1alpha1.OwnerLabel || expr["operator"] != "In" {
+				continue
+			}
+			vals, _, _ := unstructured.NestedStringSlice(expr, "values")
+			for _, w := range want {
+				if !slices.Contains(vals, w) {
+					return false
+				}
+			}
+			return true
+		}
+		return false
 	}
-	if got := verbs("/serviceaccounts"); !slices.Equal(got, []string{"create", "get", "list", "update", "watch"}) || selector("/serviceaccounts") != agentsv1alpha1.Owner {
-		t.Errorf("serviceaccounts claim: %v, selector %q", got, selector("/serviceaccounts"))
+	hasOwnerMatchLabel := func(key string) bool {
+		labelsMap, found, _ := unstructured.NestedStringMap(byResource[key], "defaultSelector", "matchLabels")
+		exprs, hasExprs, _ := unstructured.NestedSlice(byResource[key], "defaultSelector", "matchExpressions")
+		return found && labelsMap[agentsv1alpha1.OwnerLabel] == agentsv1alpha1.Owner && (!hasExprs || len(exprs) == 0)
+	}
+	for _, key := range []string{"/serviceaccounts", "rbac.authorization.k8s.io/clusterroles", "rbac.authorization.k8s.io/clusterrolebindings"} {
+		if got := verbs(key); !slices.Equal(got, []string{"create", "get", "list", "update", "watch"}) || !hasOwnerMatchLabel(key) {
+			t.Errorf("%s claim: %v, owner matchLabel valid=%v", key, got, hasOwnerMatchLabel(key))
+		}
 	}
 	if got := verbs("/serviceaccounts/token"); !slices.Equal(got, []string{"create"}) {
 		t.Errorf("serviceaccounts/token claim: %v", got)
 	}
-	// Written only by a channel's OAuth sign-in, into the Secret it names;
-	// never deleted.
-	if got := verbs("/secrets"); !slices.Equal(got, []string{"create", "get", "list", "update", "watch"}) || selector("/secrets") != agentsv1alpha1.SecretOwner {
-		t.Errorf("secrets claim: %v, selector %q", got, selector("/secrets"))
+	if got := verbs("/secrets"); !slices.Equal(got, []string{"create", "delete", "get", "list", "update", "watch"}) || !hasOwnerValues("/secrets", []string{agentsv1alpha1.Owner, appsv1alpha1.Owner, agentsv1alpha1.SecretOwner}) {
+		t.Errorf("secrets claim: %v", got)
 	}
-	for _, key := range []string{"ai.railgrid.ai/models", "ai.railgrid.ai/modelproviders", "ai.railgrid.ai/skills", "ai.railgrid.ai/toolconnections", "edges.railgrid.ai/linuxservers", "edges.railgrid.ai/macosservers"} {
+	for _, key := range []string{"ai.railgrid.ai/models", "ai.railgrid.ai/modelproviders", "ai.railgrid.ai/toolconnections", "edges.railgrid.ai/linuxservers", "edges.railgrid.ai/macosservers", "extensions.railgrid.ai/addonrequests", "infrastructure.railgrid.ai/templates", "code.railgrid.ai/repositorycommits", "code.railgrid.ai/packages", "code.railgrid.ai/connections"} {
 		if got := verbs(key); !slices.Equal(got, []string{"get", "list", "watch"}) {
 			t.Errorf("%s claim: %v, want read", key, got)
 		}
@@ -142,16 +175,17 @@ func TestClaims(t *testing.T) {
 			t.Errorf("%s carries an identityHash; init writes it", key)
 		}
 	}
-	// The role and binding of every Agent (sdk/workloadidentity Uses), and
-	// no others; never deleted, kcp's garbage collector removes them.
-	for _, key := range []string{"rbac.authorization.k8s.io/clusterroles", "rbac.authorization.k8s.io/clusterrolebindings"} {
-		if got := verbs(key); !slices.Equal(got, []string{"create", "get", "list", "update", "watch"}) || selector(key) != agentsv1alpha1.Owner {
-			t.Errorf("%s claim: %v, selector %q", key, got, selector(key))
+	if got := verbs("ai.railgrid.ai/skills"); !slices.Equal(got, []string{"create", "delete", "get", "list", "update", "watch"}) {
+		t.Errorf("ai.railgrid.ai/skills claim: %v", got)
+	}
+	for _, key := range []string{"infrastructure.railgrid.ai/instances", "code.railgrid.ai/repositories"} {
+		if got := verbs(key); !slices.Equal(got, []string{"create", "delete", "get", "list", "update", "watch"}) {
+			t.Errorf("%s claim: %v", key, got)
 		}
 	}
 	for _, forbidden := range []string{"rbac.authorization.k8s.io/roles", "rbac.authorization.k8s.io/rolebindings"} {
 		if _, has := byResource[forbidden]; has {
-			t.Errorf("the add-on claims %s: it writes one ClusterRole and binding per Agent and nothing else", forbidden)
+			t.Errorf("the add-on claims %s: it writes one ClusterRole and binding per owner and nothing else", forbidden)
 		}
 	}
 }
@@ -170,7 +204,8 @@ func TestClaimsReachWhatAModelResolvesTo(t *testing.T) {
 }
 
 // The shipped Addon is named what the server calls itself, requires ai and
-// edges, and names the API the server serves its micro-frontend in.
+// edges (with infrastructure and code optional), and names the API the server
+// serves its micro-frontend in.
 func TestShippedAddon(t *testing.T) {
 	shipped, err := addon()
 	if err != nil {
@@ -182,12 +217,16 @@ func TestShippedAddon(t *testing.T) {
 	if shipped.Spec.Export == nil || shipped.Spec.Export.Name != agentsv1alpha1.APIExportName {
 		t.Errorf("the Addon names the export %+v, want %s", shipped.Spec.Export, agentsv1alpha1.APIExportName)
 	}
-	var requires []string
+	var required, optional []string
 	for _, r := range shipped.Spec.Requires {
-		requires = append(requires, r.Name)
+		if r.Optional {
+			optional = append(optional, r.Name)
+		} else {
+			required = append(required, r.Name)
+		}
 	}
-	if !slices.Equal(requires, []string{"ai", "edges"}) {
-		t.Errorf("the Addon requires %v, want ai and edges", requires)
+	if !slices.Equal(required, []string{"ai", "edges"}) || !slices.Equal(optional, []string{"infrastructure", "code"}) {
+		t.Errorf("the Addon requires %v (optional %v), want [ai edges] (optional [infrastructure code])", required, optional)
 	}
 	if ui := shipped.Spec.UI; ui == nil || ui.Group != agentsv1alpha1.GroupName || ui.Version != agentsv1alpha1.Version {
 		t.Errorf("the Addon's pages are in %+v, the server serves them in %s/%s", ui, agentsv1alpha1.GroupName, agentsv1alpha1.Version)
