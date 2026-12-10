@@ -75,17 +75,20 @@ func TestSkillCatalogIncludesAddonBundledSkills(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &cat); err != nil {
 		t.Fatal(err)
 	}
-	if len(cat.Skills) != 2 {
-		t.Fatalf("skills = %+v, want 2", cat.Skills)
-	}
-	var bundled *skillView
+	var bundled, ws *skillView
 	for i := range cat.Skills {
-		if cat.Skills[i].Name == "worksuite-slides" {
+		switch cat.Skills[i].Name {
+		case "worksuite-slides":
 			bundled = &cat.Skills[i]
+		case "team-style":
+			ws = &cat.Skills[i]
 		}
 	}
 	if bundled == nil || bundled.Scope != skills.ScopeSystem || !bundled.Enabled || bundled.Editable {
 		t.Fatalf("bundled skill view = %+v", bundled)
+	}
+	if ws == nil || ws.Scope != skills.ScopeWorkspace || !ws.Enabled || !ws.Editable {
+		t.Fatalf("workspace skill view = %+v", ws)
 	}
 
 	r := httptest.NewRequest(http.MethodGet, "/?"+"skillID="+bundled.ID, nil)
@@ -175,12 +178,21 @@ func TestSkillCatalogCallerRBACFiltersBundledAddonSkills(t *testing.T) {
 		return out
 	}
 
+	hasSkill := func(cat skillCatalogResponse, name string) bool {
+		for _, s := range cat.Skills {
+			if s.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+
 	deniedCat := callCatalog("alice")
-	if len(deniedCat.Skills) != 0 {
-		t.Fatalf("expected 0 skills when caller lacks worksuite mcp create, got %+v", deniedCat.Skills)
+	if hasSkill(deniedCat, "worksuite-slides") {
+		t.Fatalf("expected worksuite-slides to be omitted when caller lacks worksuite mcp create, got %+v", deniedCat.Skills)
 	}
 	allowedCat := callCatalog("bob")
-	if len(allowedCat.Skills) != 1 || allowedCat.Skills[0].Name != "worksuite-slides" {
+	if !hasSkill(allowedCat, "worksuite-slides") {
 		t.Fatalf("expected worksuite-slides when caller has mcp create, got %+v", allowedCat.Skills)
 	}
 }

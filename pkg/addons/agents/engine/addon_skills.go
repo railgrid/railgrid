@@ -98,18 +98,16 @@ func (d *addonEndpoints) skillSources(ctx context.Context, cluster, bearer strin
 	}
 	var targets []addonTarget
 	for _, b := range bindings {
-		for _, group := range b.groups {
-			if allowGroup != nil {
-				allowed, err := allowGroup(ctx, group)
-				if err != nil {
-					return nil, err
-				}
-				if !allowed {
-					continue
-				}
+		if allowGroup != nil {
+			allowed, err := allowGroup(ctx, b.group)
+			if err != nil {
+				return nil, err
 			}
-			targets = append(targets, addonTarget{addonName: b.addon, group: group})
+			if !allowed {
+				continue
+			}
 		}
+		targets = append(targets, addonTarget{addonName: b.prefix, group: b.group})
 	}
 	if len(targets) == 0 {
 		return nil, nil

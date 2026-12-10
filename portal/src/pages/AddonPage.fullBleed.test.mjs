@@ -191,7 +191,7 @@ test('AddonPage captures mounted addon scope so detach clears outgoing viewState
   ctx.publishViewState({ mode: 'edit' })
   assert.deepEqual(published, [{ scope: { cluster: 'c-1', addon: 'apps', view: 'my-app' }, state: { mode: 'edit' } }])
 
-  page.route.params.addon = 'other-addon'
+  page.route.value.params.addon = 'other-addon'
   page.detach()
   assert.deepEqual(cleared, [{ cluster: 'c-1', addon: 'apps' }])
 })
