@@ -685,11 +685,6 @@ func BoundSystemSources(ctx context.Context, sources []Source, maxPackages, maxB
 		warnings := it.warnings
 		if it.nextIdx < len(it.pkgs) || it.dropped {
 			truncated = true
-			warnings = append(warnings, Warning{
-				Scope:   it.src.Scope(),
-				Code:    "package_limit",
-				Message: "bundled skill catalog reached its shared package or byte bound",
-			})
 		}
 		if len(it.selected) == 0 && len(warnings) == 0 && !truncated {
 			continue

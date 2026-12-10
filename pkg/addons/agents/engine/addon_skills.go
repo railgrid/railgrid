@@ -206,8 +206,10 @@ func (s *memSkillSource) List(ctx context.Context, maxPackages int) (skills.Pack
 		}
 	}
 	sort.Strings(names)
+	truncated := false
 	if maxPackages > 0 && len(names) > maxPackages {
 		names = names[:maxPackages]
+		truncated = true
 	}
 	out := make([]skills.Package, 0, len(names))
 	for _, name := range names {
@@ -219,7 +221,7 @@ func (s *memSkillSource) List(ctx context.Context, maxPackages int) (skills.Pack
 		sort.Slice(resRefs, func(i, j int) bool { return resRefs[i].Path < resRefs[j].Path })
 		out = append(out, skills.Package{Path: name, SkillContent: p.skillMD, Resources: resRefs})
 	}
-	return skills.PackageList{Packages: out, Warnings: s.warnings}, nil
+	return skills.PackageList{Packages: out, Warnings: s.warnings, Truncated: truncated}, nil
 }
 
 func (s *memSkillSource) ReadResource(ctx context.Context, packagePath, resourcePath string, opts skills.ResourceReadOptions) (skills.ResourceReadResult, error) {

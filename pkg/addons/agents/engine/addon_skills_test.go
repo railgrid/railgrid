@@ -389,4 +389,17 @@ func TestOrgAddonBindingNameAndVersionErrorWarning(t *testing.T) {
 	if err != nil || len(listBroken.Warnings) != 1 || listBroken.Warnings[0].Code != "addon_skill_unavailable" {
 		t.Fatalf("expected addon_skill_unavailable warning, got %+v err=%v", listBroken, err)
 	}
+
+	// memSkillSource.List must report Truncated=true when capped below total packages (e.g. 40 > 32).
+	many := map[string][]byte{}
+	for i := 0; i < 40; i++ {
+		many[strings.ReplaceAll(strings.TrimSpace(
+			"pkg-"+string(rune('a'+i/26))+string(rune('a'+i%26))+"/SKILL.md"), " ", "")] = []byte("---\nname: s\ndescription: d\n---\nbody\n")
+	}
+	mem := newMemSkillSource(many, nil)
+	boundedList, err := mem.List(t.Context(), 32)
+	if err != nil || len(boundedList.Packages) != 32 || !boundedList.Truncated {
+		t.Fatalf("expected memSkillSource.List capping 40->32 to set Truncated=true, got len=%d trunc=%t err=%v",
+			len(boundedList.Packages), boundedList.Truncated, err)
+	}
 }
