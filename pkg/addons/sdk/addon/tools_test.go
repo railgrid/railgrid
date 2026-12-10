@@ -337,8 +337,8 @@ func TestSkillsValidationRejectsBadPackages(t *testing.T) {
 			"big/SKILL.md": {Data: append([]byte("---\nname: big\ndescription: big\n---\n"), make([]byte, maxSkillMDBytes+1)...)},
 		},
 		"percent path": {
-			"ok/SKILL.md":            {Data: []byte("---\nname: ok\ndescription: ok\n---\nhi\n")},
-			"ok/reference/100%a.md":  {Data: []byte("bad")},
+			"ok/SKILL.md":           {Data: []byte("---\nname: ok\ndescription: ok\n---\nhi\n")},
+			"ok/reference/100%a.md": {Data: []byte("bad")},
 		},
 		"duplicate yaml key": {
 			"dup/SKILL.md": {Data: []byte("---\nname: dup\nname: dup2\ndescription: d\n---\nhi\n")},

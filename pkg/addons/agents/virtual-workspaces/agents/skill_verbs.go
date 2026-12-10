@@ -201,10 +201,6 @@ func (s *Server) skillSnapshot(w http.ResponseWriter, r *http.Request, c *call, 
 	return snapshot, true
 }
 
-func agentSkillSnapshot(ctx context.Context, c *call, agent *agentsv1alpha1.Agent) (skills.Snapshot, error) {
-	return agentSkillSnapshotWithAddon(ctx, c, agent)
-}
-
 func agentSkillSnapshotWithAddon(ctx context.Context, c *call, agent *agentsv1alpha1.Agent, addonSources ...skills.Source) (skills.Snapshot, error) {
 	systemSource, err := skills.NewBundledSource(builtinskills.FS)
 	if err != nil {

@@ -144,15 +144,6 @@ func (a Addon) mcpHandler() http.Handler {
 	})
 }
 
-// toolServer is the add-on's MCP server for one call.
-func (a Addon) toolServer(call Call) *mcp.Server {
-	var entries []skillResourceEntry
-	if a.Skills != nil {
-		entries, _ = collectSkillResources(a.Name, a.Skills)
-	}
-	return a.toolServerWithSkills(call, entries)
-}
-
 func (a Addon) toolServerWithSkills(call Call, cachedSkills []skillResourceEntry) *mcp.Server {
 	instructions := a.MCPInstructions
 	if instructions == "" {
