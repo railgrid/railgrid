@@ -22,6 +22,9 @@ const DEFAULT_PANEL_WIDTH = 440
 export interface AgentChoice {
   name: string
   displayName: string
+  runtimeType?: 'Model' | 'Harness'
+  defaultModel?: string
+  models?: string[]
 }
 
 export interface OverlayDraft {
@@ -172,10 +175,51 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
       const response = await authFetch(`/clusters/${encodeURIComponent(clusterName)}/${AGENTS_API}`)
       if (revision !== generation) return
       if (!response.ok) throw new Error(`Could not list agents (HTTP ${response.status}).`)
-      const list = (await response.json()) as { items?: { metadata?: { name?: string }; spec?: { displayName?: string } }[] }
+      const list = (await response.json()) as {
+        items?: {
+          metadata?: { name?: string }
+          spec?: {
+            displayName?: string
+            runtime?: {
+              type?: string
+              model?: {
+                modelRef?: { name?: string }
+                background?: { name?: string }
+                fallbacks?: Array<{ name?: string }>
+              }
+            }
+          }
+        }[]
+      }
       if (revision !== generation) return
       agents.value = (list.items ?? [])
-        .map(item => ({ name: item.metadata?.name ?? '', displayName: item.spec?.displayName?.trim() || item.metadata?.name || '' }))
+        .map(item => {
+          const runtime = item.spec?.runtime
+          const runtimeType: 'Model' | 'Harness' | undefined = runtime?.type === 'Harness'
+            ? 'Harness'
+            : runtime?.type === 'Model'
+              ? 'Model'
+              : undefined
+          const defaultModel = runtimeType === 'Model' ? runtime?.model?.modelRef?.name?.trim() || '' : ''
+          const models: string[] = []
+          if (runtimeType === 'Model' && runtime?.model) {
+            for (const candidate of [
+              runtime.model.modelRef?.name,
+              runtime.model.background?.name,
+              ...(runtime.model.fallbacks ?? []).map(f => f?.name),
+            ]) {
+              const clean = typeof candidate === 'string' ? candidate.trim() : ''
+              if (clean && !models.includes(clean)) models.push(clean)
+            }
+          }
+          return {
+            name: item.metadata?.name ?? '',
+            displayName: item.spec?.displayName?.trim() || item.metadata?.name || '',
+            ...(runtimeType ? { runtimeType } : {}),
+            ...(defaultModel ? { defaultModel } : {}),
+            ...(models.length ? { models } : {}),
+          }
+        })
         .filter(item => !!item.name)
         .sort((a, b) => a.displayName.localeCompare(b.displayName))
     } catch (e) {

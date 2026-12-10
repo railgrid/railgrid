@@ -4,28 +4,43 @@ import {
   AppWindow,
   Bot,
   Check,
-  ChevronDown,
-  ChevronRight,
   Folder,
   FolderPlus,
   ListFilter,
-  Loader2,
   PanelLeft,
   PanelRight,
+  Pin,
   Plus,
   Search,
-  SquarePen,
   X,
 } from 'lucide-vue-next'
+import { type AIAgentMenuChoice } from '@portal/agentkit/AIAgentModelMenu.vue'
 import AIConversationIdentity from '@portal/agentkit/AIConversationIdentity.vue'
 import AIWorkspace from '@portal/agentkit/AIWorkspace.vue'
+import { detectAIModelBrand } from '@portal/agentkit/modelBrand'
+import {
+  effectiveEffortForModel,
+  normalizeReasoningEffortMap,
+  reasoningEffortLabel,
+} from '@portal/agentkit/modelReasoning'
 import { ensureAgentUIStyles } from '@portal/agentkit/styles'
+import { readAssistantThreadPins, removeAssistantThreadPin, toggleAssistantThreadPin } from '@portal/agentkit/threadPins'
+import {
+  markAssistantThreadRead,
+  markAssistantThreadUnread,
+  reconcileAssistantThreadReadState,
+  removeAssistantThreadReadState,
+} from '@portal/agentkit/threadReadState'
+import { confirmDialog } from '@portal/portalkit/confirm'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
+import { toast } from '@portal/portalkit/toast'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
 import ProjectOverviewPopover from '../components/ProjectOverviewPopover.vue'
-import ProviderBrandIcon from '../components/ProviderBrandIcon.vue'
-import type { ApiClient } from '../api'
+import ThreadHoverCard from '../components/ThreadHoverCard.vue'
+import ThreadRailItem from '../components/ThreadRailItem.vue'
+import ThreadRowMenu from '../components/ThreadRowMenu.vue'
+import { ApiError, type ApiClient } from '../api'
 import {
   activateAgentWorkbenchTab,
   closeAgentWorkbenchTab,
@@ -50,7 +65,7 @@ import {
   takeNewProjectDraftHandoff,
   takePendingProjectHandoff,
 } from '../projectAffinity'
-import { detectModelProvider, providerBrandLabel, type ProviderBrand } from '../providerBrand'
+import { detectModelProvider, type ProviderBrand } from '../providerBrand'
 import type { Route } from '../routes'
 import type { AppStore } from '../store'
 import {
@@ -62,8 +77,19 @@ import {
   resolveSessionFolder,
   setSessionFolderCache,
   type AggregateThread,
+  type ThreadFolderGroup,
 } from '../threadFolders'
+import {
+  buildMoveSessionSettings,
+  buildThreadHref,
+  copyTextToClipboard,
+  formatHoverUpdatedTime,
+  formatTranscriptMarkdown,
+  threadKey,
+  type MoveThreadTarget,
+} from '../threadActions'
 import { sessionLabel, type Session } from '../types'
+import { draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import { useAgentReadiness } from '../vue/agentReadiness'
 import { useAgentDOMID, useStoreRevision } from '../vue/runtime'
 import Activity from './Activity.vue'
@@ -284,7 +310,6 @@ const allFolderNames = computed(() => {
 const newFolderOpen = ref(false)
 const newFolderName = ref('')
 const collapsedGroups = ref<Record<string, boolean>>({})
-const showSettled = ref(false)
 
 function submitNewFolder(): void {
   const clean = newFolderName.value.trim()
@@ -303,6 +328,36 @@ function toggleGroup(key: string): void {
   collapsedGroups.value = { ...collapsedGroups.value, [key]: !collapsedGroups.value[key] }
 }
 
+const DEFAULT_VISIBLE_THREADS_PER_GROUP = 6
+const expandedGroupLists = ref<Record<string, boolean>>({})
+
+function visibleGroupItems(group: ThreadFolderGroup): AggregateThread[] {
+  if (
+    searchQuery.value.trim()
+    || expandedGroupLists.value[group.key]
+    || group.items.length <= DEFAULT_VISIBLE_THREADS_PER_GROUP
+  ) {
+    return group.items
+  }
+  const activeSid = activeSessionID.value
+  const activeAg = activeAgent.value
+  if (activeSid && activeAg) {
+    const activeIdx = group.items.findIndex(e => e.session.id === activeSid && e.agentName === activeAg)
+    if (activeIdx >= DEFAULT_VISIBLE_THREADS_PER_GROUP) {
+      return group.items.slice(0, activeIdx + 1)
+    }
+  }
+  return group.items.slice(0, DEFAULT_VISIBLE_THREADS_PER_GROUP)
+}
+
+function hiddenGroupCount(group: ThreadFolderGroup): number {
+  return Math.max(0, group.items.length - visibleGroupItems(group).length)
+}
+
+function setGroupExpanded(groupKey: string, expanded: boolean): void {
+  expandedGroupLists.value = { ...expandedGroupLists.value, [groupKey]: expanded }
+}
+
 function matchesFilter(entry: AggregateThread): boolean {
   if (agentFilter.value && entry.agentName !== agentFilter.value) return false
   const q = searchQuery.value.trim().toLowerCase()
@@ -318,13 +373,322 @@ function matchesFilter(entry: AggregateThread): boolean {
 }
 
 const filteredActive = computed(() => activeEntries.value.filter(matchesFilter))
-const filteredSettled = computed(() => settledEntries.value.filter(matchesFilter))
+
+// ---- pins, unread, hover preview card, and row action menu ------------------
+
+const threadsRailScope = computed(() => ['agents-threads', props.api.cluster, userKey.value].join(':'))
+const pinnedKeys = ref<string[]>([])
+watch(threadsRailScope, scope => {
+  pinnedKeys.value = readAssistantThreadPins(scope, [])
+}, { immediate: true })
+const pinnedKeySet = computed(() => new Set(pinnedKeys.value))
+
+const unreadKeys = ref<string[]>([])
+const unreadKeySet = computed(() => new Set(unreadKeys.value))
+
+const pinnedActive = computed(() => {
+  const rank = new Map(pinnedKeys.value.map((key, idx) => [key, idx]))
+  return filteredActive.value
+    .filter(entry => pinnedKeySet.value.has(threadKey(entry.agentName, entry.session.id)))
+    .sort((a, b) => (rank.get(threadKey(a.agentName, a.session.id)) ?? 0) - (rank.get(threadKey(b.agentName, b.session.id)) ?? 0))
+})
+const unpinnedActive = computed(() =>
+  filteredActive.value.filter(entry => !pinnedKeySet.value.has(threadKey(entry.agentName, entry.session.id))),
+)
 const groupedActive = computed(() => {
   folderRevision.value
-  return groupAggregateThreads(filteredActive.value, props.api.cluster, allFolderNames.value, {
+  return groupAggregateThreads(unpinnedActive.value, props.api.cluster, allFolderNames.value, {
     includeEmptyFolders: !searchQuery.value.trim() && !agentFilter.value,
   })
 })
+
+const menuEntryKey = ref('')
+const menuAnchorEl = ref<HTMLElement | null>(null)
+const menuAnchorPoint = ref<{ x: number; y: number } | null>(null)
+const renamingKey = ref('')
+const actioningKey = ref('')
+const menuEntry = computed<AggregateThread | null>(() => {
+  if (!menuEntryKey.value) return null
+  return [...activeEntries.value, ...settledEntries.value].find(
+    e => threadKey(e.agentName, e.session.id) === menuEntryKey.value,
+  ) ?? null
+})
+const menuEntryProject = computed(() =>
+  menuEntry.value ? resolveSessionProject(props.api.cluster, menuEntry.value.agentName, menuEntry.value.session) : null,
+)
+const menuEntryFolder = computed(() =>
+  menuEntry.value ? resolveSessionFolder(props.api.cluster, menuEntry.value.agentName, menuEntry.value.session) : null,
+)
+
+const hoveredEntry = ref<AggregateThread | null>(null)
+const hoveredRect = ref<DOMRect | null>(null)
+const hoverCardOpen = ref(false)
+let hoverTimer: ReturnType<typeof setTimeout> | undefined
+
+function clearHoverCard(): void {
+  if (hoverTimer !== undefined) {
+    clearTimeout(hoverTimer)
+    hoverTimer = undefined
+  }
+  hoverCardOpen.value = false
+  hoveredEntry.value = null
+  hoveredRect.value = null
+}
+
+function startRowHover(entry: AggregateThread, rowEl: HTMLElement): void {
+  if (menuEntry.value || renamingKey.value) {
+    clearHoverCard()
+    return
+  }
+  if (hoverTimer !== undefined) {
+    clearTimeout(hoverTimer)
+    hoverTimer = undefined
+  }
+  hoveredEntry.value = entry
+  hoveredRect.value = rowEl.getBoundingClientRect()
+  hoverTimer = setTimeout(() => {
+    hoverTimer = undefined
+    if (!menuEntry.value && !renamingKey.value && hoveredEntry.value === entry) {
+      hoverCardOpen.value = true
+    }
+  }, 240)
+}
+
+function openRowMenu(entry: AggregateThread, anchor: HTMLElement): void {
+  clearHoverCard()
+  const key = threadKey(entry.agentName, entry.session.id)
+  if (menuEntryKey.value === key && !menuAnchorPoint.value) {
+    closeRowMenu()
+    return
+  }
+  menuEntryKey.value = key
+  menuAnchorEl.value = anchor
+  menuAnchorPoint.value = null
+}
+
+function openRowContextMenu(entry: AggregateThread, payload: { anchor: HTMLElement; point: { x: number; y: number } }): void {
+  clearHoverCard()
+  menuEntryKey.value = threadKey(entry.agentName, entry.session.id)
+  menuAnchorEl.value = payload.anchor
+  menuAnchorPoint.value = payload.point
+}
+
+function closeRowMenu(): void {
+  menuEntryKey.value = ''
+  menuAnchorEl.value = null
+  menuAnchorPoint.value = null
+}
+
+onBeforeUnmount(() => {
+  clearHoverCard()
+})
+
+function replaceEntryRecord(agentName: string, updated: Session): void {
+  const replaceIn = (list: AggregateThread[]) => {
+    const idx = list.findIndex(e => e.session.id === updated.id && e.agentName === agentName)
+    if (idx >= 0) list.splice(idx, 1, { ...list[idx], session: { ...list[idx].session, ...updated } })
+  }
+  replaceIn(activeEntries.value)
+  replaceIn(settledEntries.value)
+  if (activeSessionID.value === updated.id && activeAgent.value === agentName) {
+    chatRef.value?.applyExternalSessionUpdate?.(updated)
+  }
+}
+
+function startInlineRename(entry: AggregateThread): void {
+  clearHoverCard()
+  renamingKey.value = threadKey(entry.agentName, entry.session.id)
+}
+
+function cancelInlineRename(): void {
+  renamingKey.value = ''
+}
+
+async function saveInlineRename(entry: AggregateThread, nextTitle: string): Promise<void> {
+  const key = threadKey(entry.agentName, entry.session.id)
+  if (renamingKey.value === key) renamingKey.value = ''
+  const clean = nextTitle.trim()
+  if (!clean || clean === sessionLabel(entry.session) || actioningKey.value) return
+  actioningKey.value = key
+  try {
+    const updated = await props.api.editSession(entry.agentName, { sessionID: entry.session.id, title: clean })
+    if (unmounted) return
+    replaceEntryRecord(entry.agentName, updated)
+  } catch (error) {
+    if (!unmounted) toast('error', `Could not rename thread: ${(error as Error).message}`)
+  } finally {
+    if (actioningKey.value === key) actioningKey.value = ''
+  }
+}
+
+function togglePinThread(entry: AggregateThread): void {
+  const key = threadKey(entry.agentName, entry.session.id)
+  pinnedKeys.value = toggleAssistantThreadPin(threadsRailScope.value, key, pinnedKeys.value)
+}
+
+function toggleUnreadThread(entry: AggregateThread): void {
+  const key = threadKey(entry.agentName, entry.session.id)
+  const record = { id: key, updatedAt: entry.session.updatedAt }
+  if (unreadKeySet.value.has(key)) {
+    markAssistantThreadRead(threadsRailScope.value, record)
+    unreadKeys.value = unreadKeys.value.filter(candidate => candidate !== key)
+    return
+  }
+  markAssistantThreadUnread(threadsRailScope.value, record)
+  unreadKeys.value = Array.from(new Set([...unreadKeys.value, key]))
+  if (activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
+    emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' })
+  }
+}
+
+async function moveThread(entry: AggregateThread, target: MoveThreadTarget): Promise<void> {
+  const key = threadKey(entry.agentName, entry.session.id)
+  if (actioningKey.value) return
+  const resolvedProject = resolveSessionProject(props.api.cluster, entry.agentName, entry.session)
+  const nextSettings = buildMoveSessionSettings(entry.session, resolvedProject, target)
+  if (target.kind === 'project') {
+    setSessionProjectCache(props.api.cluster, entry.agentName, entry.session.id, target.name)
+    setSessionFolderCache(props.api.cluster, entry.agentName, entry.session.id, null)
+  } else if (target.kind === 'folder') {
+    if (resolvedProject) setSessionProjectCache(props.api.cluster, entry.agentName, entry.session.id, null)
+    setSessionFolderCache(props.api.cluster, entry.agentName, entry.session.id, target.name)
+  } else {
+    if (resolvedProject) setSessionProjectCache(props.api.cluster, entry.agentName, entry.session.id, null)
+    setSessionFolderCache(props.api.cluster, entry.agentName, entry.session.id, null)
+  }
+  if (activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
+    sessionProjectName.value = target.kind === 'project' ? target.name : ''
+  }
+  actioningKey.value = key
+  try {
+    const updated = await props.api.editSession(entry.agentName, { sessionID: entry.session.id, settings: nextSettings })
+    if (unmounted) return
+    replaceEntryRecord(entry.agentName, updated)
+    toast(
+      'ok',
+      target.kind === 'project'
+        ? `Moved to project ${target.name}.`
+        : target.kind === 'folder'
+          ? `Moved to folder ${target.name}.`
+          : 'Removed from project and folder.',
+    )
+  } catch (error) {
+    if (!unmounted) toast('error', `Could not move thread: ${(error as Error).message}`)
+  } finally {
+    if (actioningKey.value === key) actioningKey.value = ''
+  }
+}
+
+async function copyThreadLink(entry: AggregateThread): Promise<void> {
+  const url = buildThreadHref(props.api.ctx, entry.agentName, entry.session.id)
+  const ok = await copyTextToClipboard(url)
+  toast(ok ? 'ok' : 'error', ok ? 'Thread link copied.' : 'Could not copy link to clipboard.')
+}
+
+async function copyThreadID(entry: AggregateThread): Promise<void> {
+  const ok = await copyTextToClipboard(entry.session.id)
+  toast(ok ? 'ok' : 'error', ok ? 'Thread ID copied.' : 'Could not copy thread ID.')
+}
+
+async function copyThreadTranscript(entry: AggregateThread): Promise<void> {
+  const key = threadKey(entry.agentName, entry.session.id)
+  if (actioningKey.value) return
+  actioningKey.value = key
+  try {
+    const snap = await props.api.snapshot(entry.agentName, { sessionID: entry.session.id, limit: 1000 })
+    if (unmounted) return
+    const md = formatTranscriptMarkdown(snap.session ?? entry.session, snap.items)
+    const ok = await copyTextToClipboard(md)
+    toast(ok ? 'ok' : 'error', ok ? 'Transcript copied.' : 'Could not copy transcript.')
+  } catch (error) {
+    if (!unmounted) toast('error', `Could not copy transcript: ${(error as Error).message}`)
+  } finally {
+    if (actioningKey.value === key) actioningKey.value = ''
+  }
+}
+
+async function toggleArchiveThread(entry: AggregateThread): Promise<void> {
+  const key = threadKey(entry.agentName, entry.session.id)
+  if (actioningKey.value) return
+  const nextArchived = !entry.session.archived
+  clearHoverCard()
+  actioningKey.value = key
+  try {
+    const updated = await props.api.editSession(entry.agentName, { sessionID: entry.session.id, archived: nextArchived })
+    if (unmounted) return
+    const merged: AggregateThread = { ...entry, session: { ...entry.session, ...updated, archived: nextArchived } }
+    if (nextArchived) {
+      activeEntries.value = activeEntries.value.filter(e => !(e.session.id === entry.session.id && e.agentName === entry.agentName))
+      settledEntries.value = sortByUpdatedDesc([
+        merged,
+        ...settledEntries.value.filter(e => !(e.session.id === entry.session.id && e.agentName === entry.agentName)),
+      ])
+      removeAssistantThreadPin(threadsRailScope.value, key)
+      removeAssistantThreadReadState(threadsRailScope.value, key)
+      pinnedKeys.value = pinnedKeys.value.filter(candidate => candidate !== key)
+      unreadKeys.value = unreadKeys.value.filter(candidate => candidate !== key)
+      if (activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
+        sessionProjectName.value = ''
+        emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' }, 'replace')
+      }
+      toast('ok', 'Thread archived.')
+    } else {
+      settledEntries.value = settledEntries.value.filter(e => !(e.session.id === entry.session.id && e.agentName === entry.agentName))
+      activeEntries.value = sortByUpdatedDesc([
+        merged,
+        ...activeEntries.value.filter(e => !(e.session.id === entry.session.id && e.agentName === entry.agentName)),
+      ])
+      toast('ok', 'Thread restored.')
+    }
+    if (activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
+      chatRef.value?.applyExternalSessionUpdate?.(merged.session)
+    }
+  } catch (error) {
+    if (!unmounted) toast('error', `Could not ${nextArchived ? 'archive' : 'restore'} thread: ${(error as Error).message}`)
+  } finally {
+    if (actioningKey.value === key) actioningKey.value = ''
+  }
+}
+
+async function deleteThread(entry: AggregateThread): Promise<void> {
+  const key = threadKey(entry.agentName, entry.session.id)
+  if (actioningKey.value) return
+  if (isEntryRunning(entry)) {
+    toast('info', 'Stop the running turn before deleting this thread.')
+    return
+  }
+  clearHoverCard()
+  const ok = await confirmDialog({
+    title: 'Delete this thread?',
+    message: 'The transcript is removed for everyone who can see this agent’s chats.',
+    danger: true,
+    confirmLabel: 'Delete',
+  })
+  if (!ok || unmounted) return
+  actioningKey.value = key
+  try {
+    await props.api.discardSession(entry.agentName, entry.session.id)
+    if (unmounted) return
+    activeEntries.value = activeEntries.value.filter(e => !(e.session.id === entry.session.id && e.agentName === entry.agentName))
+    settledEntries.value = settledEntries.value.filter(e => !(e.session.id === entry.session.id && e.agentName === entry.agentName))
+    removeAssistantThreadPin(threadsRailScope.value, key)
+    removeAssistantThreadReadState(threadsRailScope.value, key)
+    pinnedKeys.value = pinnedKeys.value.filter(candidate => candidate !== key)
+    unreadKeys.value = unreadKeys.value.filter(candidate => candidate !== key)
+    if (activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
+      sessionProjectName.value = ''
+      emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' }, 'replace')
+    }
+    toast('ok', 'Thread deleted.')
+  } catch (error) {
+    if (unmounted) return
+    toast('error', error instanceof ApiError && error.code === 'turn_active'
+      ? 'Stop the running turn before deleting this thread.'
+      : `Could not delete thread: ${(error as Error).message}`)
+  } finally {
+    if (actioningKey.value === key) actioningKey.value = ''
+  }
+}
 
 // ---- active selection & instant new thread ----------------------------------
 
@@ -430,11 +794,32 @@ async function assignSessionFolder(agentName: string, session: Session, folderNa
   }
 }
 
+const activeThreadKey = computed(() =>
+  activeSessionID.value && activeAgent.value ? threadKey(activeAgent.value, activeSessionID.value) : '',
+)
+watch(
+  [
+    threadsRailScope,
+    activeThreadKey,
+    () => [...activeEntries.value, ...settledEntries.value].map(e => `${e.agentName}:${e.session.id}:${e.session.updatedAt}`).join('|'),
+  ],
+  () => {
+    const all = [...activeEntries.value, ...settledEntries.value]
+    unreadKeys.value = all.length
+      ? reconcileAssistantThreadReadState(
+          threadsRailScope.value,
+          all.map(e => ({ id: threadKey(e.agentName, e.session.id), updatedAt: e.session.updatedAt })),
+          activeThreadKey.value,
+        )
+      : []
+  },
+  { immediate: true },
+)
+
 function selectThread(entry: AggregateThread): void {
   pendingFolder.value = ''
   pendingProject.value = ''
   sessionProjectName.value = resolveSessionProject(props.api.cluster, entry.agentName, entry.session) || ''
-  if (entry.session.archived) showSettled.value = true
   if (narrowViewport.value) railOpen.value = false
   emit('navigate', { kind: 'threads', agent: entry.agentName, threadID: entry.session.id })
 }
@@ -515,9 +900,29 @@ function startNewProjectThread(projectName: string): void {
   }
 }
 
-function chooseComposeAgent(event: Event): void {
-  const next = (event.target as HTMLSelectElement).value
+function selectComposeAgent(next: string): void {
   if (!next) return
+  const prev = activeAgent.value
+  if (!activeSessionID.value && prev && prev !== next) {
+    const userID = props.api.ctx.user?.id || props.api.ctx.user?.email || ''
+    const sourceKey = draftKey(props.api.cluster, userID, prev, '')
+    const targetKey = draftKey(props.api.cluster, userID, next, '')
+    if (sourceKey && targetKey) {
+      const sourceDraft = readChatDraft(sourceKey)
+      const targetDraft = readChatDraft(targetKey)
+      const sourceHasTransferable = Boolean(sourceDraft.content.trim()) || sourceDraft.contentParts.some(part => part.type === 'skill')
+      const targetHasDraft = Boolean(targetDraft.content.trim()) || targetDraft.contentParts.some(part => part.type === 'attachment' || part.type === 'skill')
+      if (sourceHasTransferable && !targetHasDraft) {
+        writeChatDraft(targetKey, {
+          content: sourceDraft.content,
+          contentParts: sourceDraft.contentParts.filter(part => part.type === 'text' || part.type === 'skill'),
+        })
+        if (!sourceDraft.contentParts.some(part => part.type === 'attachment')) {
+          writeChatDraft(sourceKey, { content: '', contentParts: [] })
+        }
+      }
+    }
+  }
   userPickedComposeAgent.value = true
   composeAgent.value = next
   try { localStorage.setItem(lastUsedAgentKey.value, next) } catch { /* ignore */ }
@@ -528,13 +933,23 @@ function chooseComposeAgent(event: Event): void {
 const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1280)
 const narrowViewport = computed(() => viewportWidth.value < 1280)
 const mobileViewport = computed(() => viewportWidth.value < 768)
+const reducedMotion = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+  ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  : false
+const initialDesktopAgentHandoff = viewportWidth.value >= 768 && Boolean(props.agent && !props.threadId) && !reducedMotion
+const railOpen = ref(viewportWidth.value >= 768 && !initialDesktopAgentHandoff)
 function onResize(): void {
   viewportWidth.value = window.innerWidth
 }
-onMounted(() => window.addEventListener('resize', onResize))
+onMounted(() => {
+  window.addEventListener('resize', onResize)
+  if (initialDesktopAgentHandoff) {
+    requestAnimationFrame(() => {
+      if (viewportWidth.value >= 768) railOpen.value = true
+    })
+  }
+})
 onBeforeUnmount(() => window.removeEventListener('resize', onResize))
-
-const railOpen = ref(viewportWidth.value >= 768)
 watch(railOpen, open => {
   if (!open) filterMenuOpen.value = false
 })
@@ -816,17 +1231,81 @@ const providerByEntryKey = computed(() => {
   return map
 })
 
-function entryTooltip(entry: AggregateThread): string {
-  const brand = providerByEntryKey.value.get(`${entry.agentName}:${entry.session.id}`)
-  const parts = [sessionLabel(entry.session), entry.agentDisplayName]
-  if (brand) parts.push(providerBrandLabel(brand))
-  const proj = resolveSessionProject(props.api.cluster, entry.agentName, entry.session)
-  folderRevision.value
-  const fld = !proj ? resolveSessionFolder(props.api.cluster, entry.agentName, entry.session) : null
-  if (proj) parts.push(`Project: ${proj}`)
-  else if (fld) parts.push(`Folder: ${fld}`)
-  return parts.join(' · ')
-}
+const hoveredCardData = computed(() => {
+  const entry = hoveredEntry.value
+  if (!entry) {
+    return {
+      title: '',
+      groupKind: 'none' as const,
+      groupLabel: '',
+      agentDisplayName: '',
+      agentToneClass: '',
+      modelLabel: '',
+      effortLabel: '',
+      providerBrand: null as ProviderBrand | null,
+      updatedLabel: '',
+      archived: false,
+    }
+  }
+  revision.value
+  const projName = resolveSessionProject(props.api.cluster, entry.agentName, entry.session)
+  const folderName = projName ? null : resolveSessionFolder(props.api.cluster, entry.agentName, entry.session)
+  const projObj = projName ? projectsList.value.find(p => p.name === projName) : undefined
+  const groupKind: 'project' | 'folder' | 'none' = projName ? 'project' : folderName ? 'folder' : 'none'
+  const groupLabel = projName ? (projObj?.displayName?.trim() || projName) : (folderName || '')
+
+  const ag = agentsList.value.find(a => a.metadata.name === entry.agentName)
+  const defaultModelName = ag?.spec.runtime.type === 'Harness'
+    ? (ag.spec.runtime.harness?.modelRef?.name?.trim() ?? '')
+    : (ag?.spec.runtime.model?.modelRef?.name?.trim() ?? '')
+  const modelName = (entry.session.model ?? '').trim() || defaultModelName
+  const modelCR = modelName ? (props.store.models.data ?? []).find(m => m.metadata.name === modelName) : undefined
+  const effortMap = normalizeReasoningEffortMap(entry.session.settings?.reasoningEffortByModel)
+  const overrideEffort = modelName ? effectiveEffortForModel(effortMap, modelName) : ''
+  const rawEffort = overrideEffort || modelCR?.spec.reasoningEffort?.trim() || ''
+  const effortText = rawEffort ? reasoningEffortLabel(rawEffort) : ''
+
+  return {
+    title: sessionLabel(entry.session),
+    groupKind,
+    groupLabel,
+    agentDisplayName: entry.agentDisplayName,
+    agentToneClass: agentToneClass(entry.agentName),
+    modelLabel: modelCR?.spec.displayName?.trim() || modelName,
+    effortLabel: effortText && effortText !== 'Model default' ? effortText : '',
+    providerBrand: providerByEntryKey.value.get(threadKey(entry.agentName, entry.session.id)) ?? null,
+    updatedLabel: formatHoverUpdatedTime(entry.session.updatedAt),
+    archived: Boolean(entry.session.archived),
+  }
+})
+
+const composerAgentChoices = computed<AIAgentMenuChoice[]>(() => {
+  revision.value
+  const models = props.store.models.data ?? []
+  const providers = props.store.modelProviders.data ?? []
+  return agentsList.value.map(ag => {
+    const isHarness = ag.spec.runtime.type === 'Harness'
+    const defaultModelName = isHarness
+      ? (ag.spec.runtime.harness?.modelRef?.name?.trim() ?? '')
+      : (ag.spec.runtime.model?.modelRef?.name?.trim() ?? '')
+    const modelCR = defaultModelName ? models.find(m => m.metadata.name === defaultModelName) : undefined
+    const provider = modelCR?.spec.providerRef?.name
+      ? providers.find(p => p.metadata.name === modelCR.spec.providerRef.name)
+      : undefined
+    return {
+      name: ag.metadata.name,
+      displayName: ag.spec.displayName || ag.metadata.name,
+      runtimeType: isHarness ? 'Harness' : 'Model',
+      defaultModelLabel: modelCR?.spec.displayName?.trim() || defaultModelName,
+      brand: detectAIModelBrand({
+        providerType: provider?.spec.type,
+        modelID: modelCR?.spec.model,
+        modelName: defaultModelName,
+        baseURL: provider?.spec.baseURL,
+      }),
+    }
+  })
+})
 
 function isGroupExpanded(key: string): boolean {
   return !collapsedGroups.value[key]
@@ -861,8 +1340,11 @@ function isGroupExpanded(key: string): boolean {
           :pending-folder="pendingFolder || undefined"
           :projects="projectsList"
           :readiness="readiness"
+          :agent-choices="composerAgentChoices"
+          :can-switch-agent="!activeSessionID"
           hide-rail
           @not-ready="rearmReadiness"
+          @select-agent="selectComposeAgent"
           @session-change="onSessionChange"
           @session-created="onSessionCreated"
           @session-project="onSessionProject"
@@ -1033,7 +1515,7 @@ function isGroupExpanded(key: string): boolean {
                 </form>
               </div>
 
-              <div class="k-ai-conversation-rail__list" :aria-busy="loadingThreads && !activeEntries.length ? 'true' : undefined">
+              <div class="k-ai-conversation-rail__list" :aria-busy="loadingThreads && !activeEntries.length ? 'true' : undefined" @scroll="clearHoverCard">
                 <div v-if="loadError" class="k-ai-conversation-rail__empty agents-threads-empty--error">
                   {{ loadError }}
                 </div>
@@ -1041,7 +1523,7 @@ function isGroupExpanded(key: string): boolean {
                   <span class="sr-only">Loading threads…</span>
                   <span v-for="width in ['80%', '60%', '66%']" :key="width" class="k-ai-conversation-rail__skeleton" :style="{ width }" />
                 </div>
-                <div v-else-if="!groupedActive.length" class="k-ai-conversation-rail__empty agents-threads-empty-state">
+                <div v-else-if="!pinnedActive.length && !groupedActive.length" class="k-ai-conversation-rail__empty agents-threads-empty-state">
                   <span v-if="searchQuery">No threads match this search.</span>
                   <template v-else-if="agentFilter">
                     <span>No threads for {{ activeAgentFilterLabel }} yet.</span>
@@ -1051,20 +1533,51 @@ function isGroupExpanded(key: string): boolean {
                 </div>
 
                 <div v-else class="k-ai-conversation-rail__sections" aria-label="Grouped workspace threads">
-                  <section v-for="group in groupedActive" :key="group.key">
+                  <section v-if="pinnedActive.length" class="agents-threads-pinned">
+                    <div class="agents-threads-pinned-head">
+                      <Pin :size="11" :stroke-width="2" aria-hidden="true" />
+                      <span>Pinned</span>
+                    </div>
+                    <ul aria-label="Pinned threads">
+                      <li v-for="entry in pinnedActive" :key="`pin:${entry.agentName}:${entry.session.id}`">
+                        <ThreadRailItem
+                          :entry="entry"
+                          :active="activeSessionID === entry.session.id && activeAgent === entry.agentName"
+                          :running="isEntryRunning(entry)"
+                          pinned
+                          :unread="unreadKeySet.has(threadKey(entry.agentName, entry.session.id))"
+                          :menu-open="menuEntryKey === threadKey(entry.agentName, entry.session.id)"
+                          :renaming="renamingKey === threadKey(entry.agentName, entry.session.id)"
+                          :busy="actioningKey === threadKey(entry.agentName, entry.session.id)"
+                          :agent-tone-class="agentToneClass(entry.agentName)"
+                          :provider-brand="providerByEntryKey.get(threadKey(entry.agentName, entry.session.id)) ?? null"
+                          :relative-time="compactRelativeTime(entry.session.updatedAt)"
+                          :title="sessionLabel(entry.session)"
+                          @select="selectThread(entry)"
+                          @quick-archive="toggleArchiveThread(entry)"
+                          @open-menu="openRowMenu(entry, $event)"
+                          @open-context-menu="openRowContextMenu(entry, $event)"
+                          @hover-start="startRowHover(entry, $event)"
+                          @hover-end="clearHoverCard"
+                          @rename-save="saveInlineRename(entry, $event)"
+                          @rename-cancel="cancelInlineRename"
+                        />
+                      </li>
+                    </ul>
+                  </section>
+
+                  <section v-for="group in groupedActive" :key="group.key" class="agents-threads-group">
                     <div class="k-ai-conversation-rail__project-header">
                       <button
                         type="button"
                         class="k-ai-conversation-rail__project-toggle"
+                        :class="{ 'is-collapsed': collapsedGroups[group.key] }"
                         :aria-expanded="isGroupExpanded(group.key)"
                         @click="toggleGroup(group.key)"
                       >
-                        <ChevronRight v-if="collapsedGroups[group.key]" class="k-ai-conversation-rail__project-chevron" :stroke-width="1.75" aria-hidden="true" />
-                        <ChevronDown v-else class="k-ai-conversation-rail__project-chevron" :stroke-width="1.75" aria-hidden="true" />
-                        <AppWindow v-if="group.kind === 'project'" class="k-ai-conversation-rail__project-icon" :stroke-width="1.75" aria-hidden="true" />
-                        <Folder v-else class="k-ai-conversation-rail__project-icon" :stroke-width="1.75" aria-hidden="true" />
+                        <AppWindow v-if="group.kind === 'project'" class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
+                        <Folder v-else class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
                         <span class="k-ai-conversation-rail__project-name">{{ group.label }}</span>
-                        <span class="k-ai-conversation-rail__project-status">{{ group.items.length }}</span>
                       </button>
                       <button
                         v-if="group.kind === 'project' || group.kind === 'folder'"
@@ -1074,106 +1587,57 @@ function isGroupExpanded(key: string): boolean {
                         :aria-label="`New thread in ${group.label}`"
                         @click="group.kind === 'project' ? startNewProjectThread(group.label) : startNewThread(group.label)"
                       >
-                        <SquarePen :size="14" :stroke-width="1.75" aria-hidden="true" />
+                        <Plus :size="14" :stroke-width="1.75" aria-hidden="true" />
                       </button>
                     </div>
                     <p v-if="!collapsedGroups[group.key] && !group.items.length" class="agents-threads-group-empty">Empty folder</p>
                     <ul v-else-if="!collapsedGroups[group.key]" class="is-grouped" :aria-label="group.label">
-                      <li v-for="entry in group.items" :key="`${entry.agentName}:${entry.session.id}`">
-                        <div
-                          class="k-ai-conversation-rail__item agents-threads-item"
-                          :class="{
-                            'is-active': activeSessionID === entry.session.id && activeAgent === entry.agentName,
-                            'is-running': isEntryRunning(entry),
-                          }"
-                        >
-                          <button
-                            type="button"
-                            class="k-ai-conversation-rail__item-select agents-threads-item__btn"
-                            :aria-current="activeSessionID === entry.session.id && activeAgent === entry.agentName ? 'page' : undefined"
-                            :title="entryTooltip(entry)"
-                            @click="selectThread(entry)"
-                          >
-                            <span class="agents-threads-item__row">
-                              <span class="k-ai-conversation-rail__item-title">{{ sessionLabel(entry.session) }}</span>
-                              <Loader2 v-if="isEntryRunning(entry)" class="k-ai-conversation-rail__item-spinner" :stroke-width="1.75" aria-label="Running" />
-                              <span v-else-if="compactRelativeTime(entry.session.updatedAt)" class="agents-threads-item__time">
-                                {{ compactRelativeTime(entry.session.updatedAt) }}
-                              </span>
-                            </span>
-                            <span class="agents-threads-item__meta">
-                              <span class="agents-threads-item__agent">
-                                <span class="agents-threads-item__dot" :class="agentToneClass(entry.agentName)" aria-hidden="true" />
-                                <span class="agents-threads-item__agent-name">{{ entry.agentDisplayName }}</span>
-                              </span>
-                              <ProviderBrandIcon
-                                v-if="providerByEntryKey.get(`${entry.agentName}:${entry.session.id}`)"
-                                :brand="providerByEntryKey.get(`${entry.agentName}:${entry.session.id}`)!"
-                                :size="13"
-                                class="agents-threads-item__provider"
-                              />
-                            </span>
-                          </button>
-                        </div>
+                      <li v-for="entry in visibleGroupItems(group)" :key="`${entry.agentName}:${entry.session.id}`">
+                        <ThreadRailItem
+                          :entry="entry"
+                          :active="activeSessionID === entry.session.id && activeAgent === entry.agentName"
+                          :running="isEntryRunning(entry)"
+                          :pinned="false"
+                          :unread="unreadKeySet.has(threadKey(entry.agentName, entry.session.id))"
+                          :menu-open="menuEntryKey === threadKey(entry.agentName, entry.session.id)"
+                          :renaming="renamingKey === threadKey(entry.agentName, entry.session.id)"
+                          :busy="actioningKey === threadKey(entry.agentName, entry.session.id)"
+                          :agent-tone-class="agentToneClass(entry.agentName)"
+                          :provider-brand="providerByEntryKey.get(threadKey(entry.agentName, entry.session.id)) ?? null"
+                          :relative-time="compactRelativeTime(entry.session.updatedAt)"
+                          :title="sessionLabel(entry.session)"
+                          @select="selectThread(entry)"
+                          @quick-archive="toggleArchiveThread(entry)"
+                          @open-menu="openRowMenu(entry, $event)"
+                          @open-context-menu="openRowContextMenu(entry, $event)"
+                          @hover-start="startRowHover(entry, $event)"
+                          @hover-end="clearHoverCard"
+                          @rename-save="saveInlineRename(entry, $event)"
+                          @rename-cancel="cancelInlineRename"
+                        />
                       </li>
-                    </ul>
-                  </section>
-                </div>
-              </div>
-
-              <div v-if="filteredSettled.length" class="agents-threads-settled">
-                <button
-                  type="button"
-                  class="agents-threads-settled__toggle"
-                  :aria-expanded="showSettled ? 'true' : 'false'"
-                  @click="showSettled = !showSettled"
-                >
-                  <span>Settled</span>
-                  <span class="agents-threads-settled__count">
-                    {{ filteredSettled.length }}
-                    <ChevronDown v-if="showSettled" :size="13" aria-hidden="true" />
-                    <ChevronRight v-else :size="13" aria-hidden="true" />
-                  </span>
-                </button>
-                <div v-if="showSettled" class="k-ai-conversation-rail__sections agents-threads-settled__list">
-                  <section>
-                    <ul aria-label="Settled threads">
-                      <li v-for="entry in filteredSettled" :key="`${entry.agentName}:${entry.session.id}`">
-                        <div
-                          class="k-ai-conversation-rail__item agents-threads-item"
-                          :class="{
-                            'is-active': activeSessionID === entry.session.id && activeAgent === entry.agentName,
-                            'is-running': isEntryRunning(entry),
-                          }"
+                      <li v-if="hiddenGroupCount(group) > 0" class="agents-threads-show-more-item">
+                        <button
+                          type="button"
+                          class="agents-threads-show-more"
+                          data-testid="thread-group-show-more"
+                          @click="setGroupExpanded(group.key, true)"
                         >
-                          <button
-                            type="button"
-                            class="k-ai-conversation-rail__item-select agents-threads-item__btn"
-                            :aria-current="activeSessionID === entry.session.id && activeAgent === entry.agentName ? 'page' : undefined"
-                            :title="entryTooltip(entry)"
-                            @click="selectThread(entry)"
-                          >
-                            <span class="agents-threads-item__row">
-                              <span class="k-ai-conversation-rail__item-title">{{ sessionLabel(entry.session) }}</span>
-                              <Loader2 v-if="isEntryRunning(entry)" class="k-ai-conversation-rail__item-spinner" :stroke-width="1.75" aria-label="Running" />
-                              <span v-else-if="compactRelativeTime(entry.session.updatedAt)" class="agents-threads-item__time">
-                                {{ compactRelativeTime(entry.session.updatedAt) }}
-                              </span>
-                            </span>
-                            <span class="agents-threads-item__meta">
-                              <span class="agents-threads-item__agent">
-                                <span class="agents-threads-item__dot" :class="agentToneClass(entry.agentName)" aria-hidden="true" />
-                                <span class="agents-threads-item__agent-name">{{ entry.agentDisplayName }}</span>
-                              </span>
-                              <ProviderBrandIcon
-                                v-if="providerByEntryKey.get(`${entry.agentName}:${entry.session.id}`)"
-                                :brand="providerByEntryKey.get(`${entry.agentName}:${entry.session.id}`)!"
-                                :size="13"
-                                class="agents-threads-item__provider"
-                              />
-                            </span>
-                          </button>
-                        </div>
+                          Show {{ hiddenGroupCount(group) }} More
+                        </button>
+                      </li>
+                      <li
+                        v-else-if="!searchQuery.trim() && expandedGroupLists[group.key] && group.items.length > DEFAULT_VISIBLE_THREADS_PER_GROUP"
+                        class="agents-threads-show-more-item"
+                      >
+                        <button
+                          type="button"
+                          class="agents-threads-show-more"
+                          data-testid="thread-group-show-less"
+                          @click="setGroupExpanded(group.key, false)"
+                        >
+                          Show Less
+                        </button>
                       </li>
                     </ul>
                   </section>
@@ -1225,30 +1689,6 @@ function isGroupExpanded(key: string): boolean {
             >
               <PanelRight :stroke-width="1.75" aria-hidden="true" />
             </button>
-          </template>
-          <template #composer-actions>
-            <div v-if="!activeSessionID" class="agents-composer-agent-picker" title="Choose agent for this thread">
-              <Bot :size="14" :stroke-width="1.75" class="agents-composer-agent-picker__icon" aria-hidden="true" />
-              <select
-                class="agents-composer-agent-picker__select"
-                :value="activeAgent"
-                aria-label="Choose agent for new thread"
-                @change="chooseComposeAgent"
-              >
-                <option v-for="ag in agentsList" :key="ag.metadata.name" :value="ag.metadata.name">
-                  {{ ag.spec.displayName || ag.metadata.name }}
-                </option>
-              </select>
-              <ChevronDown :size="12" :stroke-width="1.75" class="agents-composer-agent-picker__chev" aria-hidden="true" />
-            </div>
-            <span
-              v-else
-              class="agents-composer-agent-badge"
-              :title="`Thread belongs to ${activeAgentDisplayName}. Start a new thread to switch agents.`"
-            >
-              <Bot :size="14" :stroke-width="1.75" class="agents-composer-agent-picker__icon" aria-hidden="true" />
-              <span class="agents-composer-agent-badge__label">{{ activeAgentDisplayName }}</span>
-            </span>
           </template>
         </AgentChat>
         <div v-else-if="agentsLoadError" class="agents-threads-empty-workspace" role="status">
@@ -1391,6 +1831,45 @@ function isGroupExpanded(key: string): boolean {
       :api="api"
       :project-name="activeProjectName"
       @close="shareDialogOpen = false"
+    />
+
+    <ThreadRowMenu
+      :open="Boolean(menuEntry)"
+      :anchor-el="menuAnchorEl"
+      :anchor-point="menuAnchorPoint"
+      :entry="menuEntry"
+      :pinned="Boolean(menuEntry && pinnedKeySet.has(threadKey(menuEntry.agentName, menuEntry.session.id)))"
+      :unread="Boolean(menuEntry && unreadKeySet.has(threadKey(menuEntry.agentName, menuEntry.session.id)))"
+      :busy="Boolean(actioningKey)"
+      :projects="projectsList"
+      :folders="allFolderNames"
+      :current-project="menuEntryProject"
+      :current-folder="menuEntryFolder"
+      @close="closeRowMenu"
+      @rename="menuEntry && startInlineRename(menuEntry)"
+      @toggle-pin="menuEntry && togglePinThread(menuEntry)"
+      @toggle-unread="menuEntry && toggleUnreadThread(menuEntry)"
+      @move="menuEntry && moveThread(menuEntry, $event)"
+      @copy-link="menuEntry && copyThreadLink(menuEntry)"
+      @copy-id="menuEntry && copyThreadID(menuEntry)"
+      @copy-transcript="menuEntry && copyThreadTranscript(menuEntry)"
+      @toggle-archive="menuEntry && toggleArchiveThread(menuEntry)"
+      @delete="menuEntry && deleteThread(menuEntry)"
+    />
+
+    <ThreadHoverCard
+      :open="hoverCardOpen && Boolean(hoveredEntry) && !menuEntry && !renamingKey"
+      :anchor-rect="hoveredRect"
+      :title="hoveredCardData.title"
+      :group-kind="hoveredCardData.groupKind"
+      :group-label="hoveredCardData.groupLabel"
+      :agent-display-name="hoveredCardData.agentDisplayName"
+      :agent-tone-class="hoveredCardData.agentToneClass"
+      :model-label="hoveredCardData.modelLabel"
+      :effort-label="hoveredCardData.effortLabel"
+      :provider-brand="hoveredCardData.providerBrand"
+      :updated-label="hoveredCardData.updatedLabel"
+      :archived="hoveredCardData.archived"
     />
   </div>
 </template>

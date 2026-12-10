@@ -32,6 +32,7 @@ import {
   type AssistantAttachmentStatus,
 } from './composerAttachments'
 import { dragCarriesFiles, droppedFiles } from './attachmentDrag'
+import { createSkillIconSVG, resolveSkillVisual } from './skillIcons'
 import { useDismissibleAddMenu } from './useDismissibleAddMenu'
 import { useAnchoredPopover } from '../portalkit/useAnchoredPopover'
 import { useAssistantFilePickerFocus } from './useAssistantFilePickerFocus'
@@ -70,6 +71,7 @@ const props = withDefaults(defineProps<{
   /** False hides the Files entry and ignores dropped or pasted files: the
    * host knows this conversation takes none (its reason is the host's to say). */
   attachmentsAvailable?: boolean
+  manageSkillsLabel?: string
 }>(), {
   responseMode: 'default',
   contentParts: () => [],
@@ -101,6 +103,7 @@ const emit = defineEmits<{
   state: [value: AgentKitComposerState]
   submit: [value: AgentKitComposerState, intent: 'queue' | 'steer']
   selectMode: [mode: string]
+  manageSkills: []
 }>()
 
 const attachmentActionClass = 'k-agentkit-touch-target inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent'
@@ -274,17 +277,22 @@ function reconcileAttachmentChips(parts: readonly AgentKitComposerPart[]) {
 }
 
 const selectedSkillIDs = computed(() => localSkills.value.map((skill) => skill.id))
+const singleSkillCommand = computed(() => props.commands.length === 1 && props.commands[0]?.id === 'skill')
 
 function partSignature(parts: readonly AgentKitComposerPart[]): string {
   return JSON.stringify(parts)
 }
 
 function stateSignature(content: string, parts: readonly AgentKitComposerPart[], skills: readonly AgentKitSkill[], resources: readonly AgentKitContextResource[]): string {
-  return JSON.stringify({ content, parts, skills: skills.map((skill) => skill.id), resources: resources.map(agentKitResourceSelectionKey) })
+  return JSON.stringify({ content, parts, skills: skills.map((skill) => `${skill.id}:${skill.name}`), resources: resources.map(agentKitResourceSelectionKey) })
 }
 
 function chipLabel(part: AgentKitComposerPart): string {
-  if (part.type === 'skill') return localSkills.value.find((skill) => skill.id === part.skillID)?.name || part.skillID
+  if (part.type === 'skill') {
+    return localSkills.value.find((skill) => skill.id === part.skillID)?.name
+      || props.skills.find((skill) => skill.id === part.skillID)?.name
+      || part.skillID
+  }
   if (part.type === 'resource') return localResources.value[part.resourceIndex]?.resourceRef.name || `resource ${part.resourceIndex + 1}`
   return ''
 }
@@ -306,7 +314,6 @@ function createChip(part: Exclude<AgentKitComposerPart, { type: 'text' | 'annota
   if (part.type === 'skill') chip.dataset.skillID = part.skillID
   if (part.type === 'resource') chip.dataset.resourceIndex = String(part.resourceIndex)
   chip.contentEditable = 'false'
-  chip.className = 'assistant-composer-chip k-agentkit-touch-target inline-flex max-w-full cursor-default select-none items-center gap-1 rounded-sm border border-accent/30 bg-accent/10 px-1.5 py-0.5 align-baseline text-[11px] leading-4 text-accent'
   chip.setAttribute('role', 'button')
   chip.setAttribute('tabindex', '0')
   chip.title = `Remove ${chipKind(part)} ${chipLabel(part)}`
@@ -315,10 +322,22 @@ function createChip(part: Exclude<AgentKitComposerPart, { type: 'text' | 'annota
   chip.addEventListener('keydown', handleChipKeydown)
   const icon = document.createElement('span')
   icon.className = 'assistant-composer-chip-icon'
-  icon.textContent = chipKind(part) === 'skill' ? '@' : '#'
   const label = document.createElement('span')
-  label.className = 'assistant-composer-chip-label max-w-48 truncate font-mono'
   label.textContent = chipLabel(part)
+  if (part.type === 'skill') {
+    const skillMeta = localSkills.value.find((skill) => skill.id === part.skillID)
+      ?? props.skills.find((skill) => skill.id === part.skillID)
+      ?? { id: part.skillID, name: label.textContent || part.skillID }
+    const visual = resolveSkillVisual(skillMeta)
+    chip.className = 'assistant-composer-chip assistant-composer-chip--skill'
+    if (visual.colorful) icon.classList.add('assistant-composer-chip-icon--colorful')
+    icon.append(createSkillIconSVG(visual, 14))
+    label.className = 'assistant-composer-chip-label'
+  } else {
+    chip.className = 'assistant-composer-chip k-agentkit-touch-target inline-flex max-w-full cursor-default select-none items-center gap-1 rounded-sm border border-accent/30 bg-accent/10 px-1.5 py-0.5 align-baseline text-[11px] leading-4 text-accent'
+    icon.textContent = '#'
+    label.className = 'assistant-composer-chip-label max-w-48 truncate font-mono'
+  }
   chip.append(icon, label)
   return chip
 }
@@ -1041,6 +1060,15 @@ function replaceSlashWithPart(part: Exclude<AgentKitComposerPart, { type: 'text'
   }
   const chip = createChip(part)
   if (start === undefined || end === undefined || !replaceOffsets(start, end, chip)) return
+  if (part.type === 'skill') {
+    const afterOffset = start + segmentText(chip).length
+    const nextChar = visibleTextFromDOM().slice(afterOffset, afterOffset + 1)
+    if (!nextChar || !/\s/.test(nextChar)) {
+      chip.after(document.createTextNode(' '))
+      setCaretOffset(afterOffset + 1, true)
+      saveSelection()
+    }
+  }
   emitState()
   closePalette()
 }
@@ -1208,7 +1236,10 @@ function handleClick(event: MouseEvent) {
 }
 
 function syncFromProps() {
-  const nextSkills = props.selectedSkills.slice(0, MAX_CHIPS)
+  const nextSkills = props.selectedSkills.slice(0, MAX_CHIPS).map((skill) => {
+    const catalogMatch = props.skills.find((entry) => entry.id === skill.id)
+    return catalogMatch ? { ...skill, name: catalogMatch.name || skill.name } : skill
+  })
   const nextResources = props.selectedResources.slice(0, MAX_CHIPS)
   const parts = normalizedParts()
   const signature = stateSignature(props.modelValue, parts, nextSkills, nextResources)
@@ -1221,7 +1252,7 @@ function syncFromProps() {
   }
 }
 
-watch(() => [props.modelValue, partSignature(props.contentParts), props.selectedSkills.map((skill) => skill.id).join(','), props.selectedResources.map(agentKitResourceSelectionKey).join(','), props.draftScopeKey], syncFromProps)
+watch(() => [props.modelValue, partSignature(props.contentParts), props.selectedSkills.map((skill) => `${skill.id}:${skill.name}`).join(','), props.skills.map((skill) => `${skill.id}:${skill.name}`).join(','), props.selectedResources.map(agentKitResourceSelectionKey).join(','), props.draftScopeKey], syncFromProps)
 watch(() => [props.attachmentOwnerKey, props.draftScopeKey] as const, ([currentOwner, currentScope], [previousOwner, previousScope]) => {
   if (currentOwner === previousOwner && currentScope === previousScope) return
   scopeGeneration++
@@ -1301,7 +1332,7 @@ defineExpose({
     </div>
     <AICommandPalette
       :open="commandPaletteOpen"
-      :anchor="commandPaletteFromSlash ? editorRef : attachmentMenuTriggerRef"
+      :anchor="rootRef"
       :command-query="commandPaletteQuery"
       :preserve-composer-focus="commandPaletteFromSlash"
       :commands="commands"
@@ -1310,10 +1341,12 @@ defineExpose({
       :skills="skills"
       :selected-skill-i-ds="selectedSkillIDs"
       :selected-resources="localResources"
+      :manage-skills-label="manageSkillsLabel"
       @close="closePalette"
       @select-skill="chooseSkill"
       @select-resource="chooseResource"
       @select-mode="selectMode"
+      @manage-skills="emit('manageSkills')"
     />
     <!-- Retain draft receipts until acceptance: clearing them while sending
          would trigger cleanup of files the pending turn still needs. -->
@@ -1463,7 +1496,7 @@ defineExpose({
                 @click="openPalette"
               >
                 <Upload class="h-3.5 w-3.5" :stroke-width="1.75" />
-                Skill, resource, or command
+                {{ singleSkillCommand ? 'Add skill' : 'Skill, resource, or command' }}
               </button>
             </div>
           </Teleport>
@@ -1472,8 +1505,8 @@ defineExpose({
             type="button"
             class="k-agentkit-touch-target flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-muted transition hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-45"
             :disabled="disabled"
-            :title="commands.length ? 'Add files, skill, resource, or command' : 'Attach files'"
-            :aria-label="commands.length ? 'Add files or open slash commands' : 'Attach files'"
+            :title="commands.length ? (singleSkillCommand ? 'Add files or skill' : 'Add files, skill, resource, or command') : 'Attach files'"
+            :aria-label="commands.length ? (singleSkillCommand ? 'Add files or skill' : 'Add files or open slash commands') : 'Attach files'"
             aria-haspopup="menu"
             :aria-expanded="attachmentMenuOpen"
             @click="toggleAttachmentMenu"

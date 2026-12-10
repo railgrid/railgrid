@@ -9,7 +9,7 @@
 // commands; the chat shows the agent's skills beside it instead.
 import { computed, ref } from 'vue'
 import AIConversationComposer, { type AgentKitAttachmentTransport } from '@portal/agentkit/AIConversationComposer.vue'
-import type { AgentKitComposerPart, AgentKitComposerState } from '@portal/agentkit/composer'
+import type { AgentKitComposerPart, AgentKitComposerState, AgentKitSkill, AgentKitSlashCommand } from '@portal/agentkit/composer'
 import { ApiError, type ApiClient } from '../api'
 
 const props = withDefaults(defineProps<{
@@ -22,6 +22,10 @@ const props = withDefaults(defineProps<{
   // draftScopeKey is the session the uploads belong to.
   draftScopeKey: string
   attachmentsAvailable?: boolean
+  skills?: AgentKitSkill[]
+  selectedSkills?: AgentKitSkill[]
+  commands?: AgentKitSlashCommand[]
+  manageSkillsLabel?: string
   // activeRun: a turn holds the session; nothing is attached to a steer.
   activeRun?: boolean
   disabled?: boolean
@@ -30,6 +34,9 @@ const props = withDefaults(defineProps<{
 }>(), {
   contentParts: () => [],
   attachmentsAvailable: true,
+  skills: () => [],
+  selectedSkills: () => [],
+  commands: () => [],
   activeRun: false,
   disabled: false,
   submitting: false,
@@ -39,9 +46,11 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   'update:modelValue': [value: string]
   'update:contentParts': [value: AgentKitComposerPart[]]
+  'update:selectedSkills': [value: AgentKitSkill[]]
   'update:attachmentsPending': [value: boolean]
   state: [value: AgentKitComposerState]
   submit: [value: AgentKitComposerState]
+  manageSkills: []
 }>()
 
 const inner = ref<InstanceType<typeof AIConversationComposer> | null>(null)
@@ -99,8 +108,10 @@ defineExpose({ focus, commitAttachments, adoptAttachmentDraftScope })
     :attachment-owner-key="ownerKey"
     :attachment-transport="attachmentTransport"
     :attachments-available="attachmentsAvailable"
-    :skills="[]"
-    :commands="[]"
+    :skills="skills"
+    :selected-skills="selectedSkills"
+    :commands="commands"
+    :manage-skills-label="manageSkillsLabel"
     :disabled="disabled"
     :submitting="submitting"
     :active-run="activeRun"
@@ -108,9 +119,11 @@ defineExpose({ focus, commitAttachments, adoptAttachmentDraftScope })
     :placeholder="placeholder"
     @update:model-value="emit('update:modelValue', $event)"
     @update:content-parts="updateContentParts"
+    @update:selected-skills="emit('update:selectedSkills', $event)"
     @update:attachments-pending="emit('update:attachmentsPending', $event)"
     @state="forwardState"
     @submit="forwardSubmit"
+    @manage-skills="emit('manageSkills')"
   >
     <template #controls><slot name="controls" /></template>
     <template #actions><slot name="actions" /></template>

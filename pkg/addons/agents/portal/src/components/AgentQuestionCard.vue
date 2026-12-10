@@ -59,6 +59,10 @@ function skipQuestion(): void {
   const entry = activeQuestion.value
   if (!entry) return
   setReply(entry.id, null)
+  if ((props.questions?.length ?? 0) === 1) {
+    emit('answer', replies.value)
+    return
+  }
   if (!lastQuestion.value) goTo(activeIndex.value + 1)
 }
 const question = computed(() => questionPresentation(props.prompt))
@@ -80,7 +84,7 @@ function send(): void {
   <section class="agents-question-card k-card" :aria-labelledby="questions?.length ? `${id}-heading` : `${id}-question`" :aria-busy="busy || undefined">
     <div :id="`${id}-heading`" class="agents-question-card__heading"><CircleHelp :size="16" :stroke-width="1.75" aria-hidden="true" />
       Question
-      <span v-if="!resolved" class="muted">· {{ blocking === false ? 'Reply when ready' : 'Waiting for your answers' }}</span>
+      <span v-if="!resolved" class="muted">· {{ blocking === false ? 'Reply when ready' : (questions && questions.length > 1 ? 'Waiting for your answers' : 'Waiting for your answer') }}</span>
       <div v-if="questions && questions.length > 1 && !resolved" class="agents-question-card__navigation" role="group" aria-label="Question navigation">
         <button class="k-btn k-btn--ghost agents-question-card__arrow" type="button" aria-label="Previous question" title="Previous question"
           :disabled="activeIndex === 0 || disabled || busy" @click="goTo(activeIndex - 1)"><ChevronLeft :size="16" aria-hidden="true" /></button>
@@ -96,29 +100,39 @@ function send(): void {
           <fieldset :key="activeQuestion.id" class="agents-question-card__group"
             :disabled="disabled || busy">
             <legend ref="questionHeading" class="agents-question-card__prompt" tabindex="-1">{{ activeQuestion.prompt }}</legend>
-            <label v-for="option in activeQuestion.options" :key="option.label" class="agents-question-card__choice"
-              :class="{ 'is-selected': !customDrafts[activeQuestion.id] && replies[activeQuestion.id] === option.label }">
-              <input type="radio" :name="`${id}-${activeIndex}`" :checked="!customDrafts[activeQuestion.id] && replies[activeQuestion.id] === option.label"
-                @change="setReply(activeQuestion.id, option.label)">
-              <span><strong>{{ option.label }}</strong><span v-if="option.description && option.description !== option.label"> — {{ option.description }}</span></span>
-            </label>
-            <input class="k-input agents-question-card__input" type="text" :aria-label="`Your answer to ${activeQuestion.prompt}`"
-              :value="customDrafts[activeQuestion.id] ?? ''"
-              :aria-invalid="replyTooLong(activeQuestion.id) || undefined"
-              :aria-describedby="replyTooLong(activeQuestion.id) ? `${id}-reply-error` : undefined"
-              :placeholder="activeQuestion.options?.length ? 'Or write your own response…' : 'Write your answer…'" maxlength="8192"
-              @input="setReply(activeQuestion.id, ($event.target as HTMLInputElement).value, true)">
+            <fieldset v-if="activeQuestion.options?.length" class="agents-question-card__choices" :disabled="disabled || busy">
+              <label v-for="(option, index) in activeQuestion.options" :key="option.label" class="agents-question-card__choice"
+                :class="{ 'is-selected': !customDrafts[activeQuestion.id] && replies[activeQuestion.id] === option.label }">
+                <input class="agents-question-card__radio" type="radio" :name="`${id}-${activeIndex}`"
+                  :checked="!customDrafts[activeQuestion.id] && replies[activeQuestion.id] === option.label"
+                  @change="setReply(activeQuestion.id, option.label)">
+                <span class="agents-question-card__number" aria-hidden="true">{{ index + 1 }}</span>
+                <span><strong>{{ option.label }}</strong><span v-if="option.description && option.description !== option.label" class="agents-question-card__description"> — {{ option.description }}</span></span>
+              </label>
+            </fieldset>
             <p v-if="replyTooLong(activeQuestion.id)" :id="`${id}-reply-error`" class="agents-question-card__error" role="alert">
               This reply exceeds the 8,192-byte limit. Shorten it to continue.
             </p>
           </fieldset>
         </div>
-        <div class="agents-question-card__actions">
-          <span v-if="replies[activeQuestion.id] === null" class="agents-question-card__skipped" role="status">Skipped</span>
-          <button class="k-btn k-btn--ghost secondary" type="button" :disabled="disabled || busy" @click="skipQuestion">Skip</button>
-          <button class="k-btn k-btn--primary" type="submit" :disabled="!validReply(activeQuestion.id) || disabled || busy">
-            {{ busy ? 'Sending…' : !lastQuestion ? 'Next' : firstInvalidReply !== -1 ? 'Review replies' : 'Send' }}
-          </button>
+        <div class="agents-question-card__footer">
+          <div class="agents-question-card__custom">
+            <Pencil :size="16" :stroke-width="1.75" aria-hidden="true" />
+            <input class="k-input agents-question-card__input" type="text" :aria-label="`Your answer to ${activeQuestion.prompt}`"
+              :value="customDrafts[activeQuestion.id] ?? ''"
+              :aria-invalid="replyTooLong(activeQuestion.id) || undefined"
+              :aria-describedby="replyTooLong(activeQuestion.id) ? `${id}-reply-error` : undefined"
+              :placeholder="activeQuestion.options?.length ? 'Or write your own response…' : 'Write your answer…'" maxlength="8192"
+              :disabled="disabled || busy"
+              @input="setReply(activeQuestion.id, ($event.target as HTMLInputElement).value, true)">
+          </div>
+          <div class="agents-question-card__actions">
+            <span v-if="replies[activeQuestion.id] === null && (questions?.length ?? 0) > 1" class="agents-question-card__skipped" role="status">Skipped</span>
+            <button class="k-btn k-btn--ghost secondary agents-question-card__action" type="button" :disabled="disabled || busy" title="Resume without an answer" @click="skipQuestion">Skip</button>
+            <button class="k-btn k-btn--primary agents-question-card__action agents-question-card__send" type="submit" :disabled="!validReply(activeQuestion.id) || disabled || busy">
+              <LoaderCircle v-if="busy" :size="16" class="k-spin" aria-hidden="true" /> {{ busy ? 'Sending…' : !lastQuestion ? 'Next' : firstInvalidReply !== -1 ? 'Review replies' : 'Send' }}
+            </button>
+          </div>
         </div>
       </form>
     </template>

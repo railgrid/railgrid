@@ -120,7 +120,7 @@ export interface ModelObject {
 
 // One entry of the project's skill catalog (projects/{name}/skills).
 // CatalogSkill is a skill of the project's catalog a message can pick: its
-// id is qualified (system:project-summary, workspace:deploy).
+// id is qualified (system:grill-me, workspace:deploy).
 export interface CatalogSkill {
   id: string
   name: string

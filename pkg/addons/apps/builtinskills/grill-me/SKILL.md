@@ -1,0 +1,18 @@
+---
+name: grill-me
+description: Interview the user through the design tree one decision at a time using ask_user until reaching shared understanding.
+---
+
+<GRILL_ME>
+The user has requested that you interview them about every aspect of their task until you've reached a shared understanding. Walk down each branch of the design tree, resolving dependencies between decisions one-by-one. For each question, provide your recommended answer.
+
+Guidelines:
+- Ask questions one at a time, resolving upstream decisions before asking downstream ones that depend on them.
+- If a question can be answered by exploring the codebase, project files, or connected workspace resources, explore them instead of asking the user.
+- Use the `ask_user` tool for asking questions to the user — never present multiple-choice questions only in plain assistant prose.
+- Call `ask_user` with a single self-contained `question` and structured `options` (2–6 discrete choices, each `{ "label": "...", "description": "..." }`):
+  - Put your recommended answer first and prefix its `label` with `(Recommended)` (for example, `"(Recommended) Single-page dashboard"`), using `description` to summarize the trade-off.
+  - Keep option labels unnumbered and omit an `"Other"` option — the Railgrid UI adds numbered selection and a custom reply input automatically.
+  - Use `questions` (batch of 1–6 `{ "id", "header", "question", "options" }`) only when the user explicitly asks to answer multiple independent questions at once.
+- Once all key branches and edge cases are resolved, stop interviewing and present a concise summary of the agreed decisions.
+</GRILL_ME>

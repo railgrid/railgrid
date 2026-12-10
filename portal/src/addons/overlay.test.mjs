@@ -76,4 +76,47 @@ test('a handoff is taken once, by its own key, within its time', () => {
   assert.equal(handoff.takeChatHandoff(key, 1000 + 30_001), undefined)
   handoff.offerChatHandoff(key, '   ', 1000)
   assert.equal(handoff.takeChatHandoff(key, 1000), undefined)
+
+  handoff.offerChatHandoff(key, 'deploy it', 1000, [' workspace:deploy ', 'workspace:deploy', 'system:build-app'])
+  assert.deepEqual(handoff.takeChatHandoffPayload(key, 1000), {
+    text: 'deploy it',
+    skills: ['workspace:deploy', 'system:build-app'],
+  })
+  assert.equal(handoff.takeChatHandoffPayload(key, 1000), undefined)
+
+  handoff.offerChatHandoff(key, '', 1000, ['workspace:deploy'])
+  assert.deepEqual(handoff.takeChatHandoffPayload(key, 1000), {
+    text: '',
+    skills: ['workspace:deploy'],
+  })
+
+  handoff.offerChatHandoff(
+    key,
+    'how does  work?',
+    1000,
+    ['system:grill-me'],
+    [
+      { type: 'text', text: 'how does ' },
+      { type: 'skill', skillID: ' system:grill-me ' },
+      { type: 'text', text: ' work?' },
+    ],
+    {
+      model: ' claude-sonnet ',
+      reasoningEffortByModel: {
+        'claude-sonnet': ' max ',
+        ignored: 'BAD EFFORT!',
+      },
+    },
+  )
+  assert.deepEqual(handoff.takeChatHandoffPayload(key, 1000), {
+    text: 'how does  work?',
+    skills: ['system:grill-me'],
+    contentParts: [
+      { type: 'text', text: 'how does ' },
+      { type: 'skill', skillID: 'system:grill-me' },
+      { type: 'text', text: ' work?' },
+    ],
+    model: 'claude-sonnet',
+    reasoningEffortByModel: { 'claude-sonnet': 'max' },
+  })
 })

@@ -43,6 +43,10 @@ export interface AnchoredPopoverOptions {
   viewportMargin?: number
   /** Which trigger edge to align with the panel. */
   align?: 'start' | 'end'
+  /** Preferred vertical placement relative to the trigger. */
+  placement?: 'bottom' | 'top'
+  /** Match the panel width to the trigger element's width (clamped to viewport). */
+  matchTriggerWidth?: boolean
 }
 
 export interface AnchoredPopover {
@@ -71,6 +75,8 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions = {}): Anchor
   const gap = Math.max(0, options.gap ?? 6)
   const margin = Math.max(0, options.viewportMargin ?? 8)
   const align = options.align ?? 'start'
+  const placement = options.placement ?? 'bottom'
+  const matchTriggerWidth = options.matchTriggerWidth === true
   let resizeObserver: ResizeObserver | null = null
 
   function clearPositionListeners(): void {
@@ -88,12 +94,15 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions = {}): Anchor
 
     const triggerRect = trigger.getBoundingClientRect()
     const panelRect = panelRef.value?.getBoundingClientRect()
-    const panelWidth = Math.max(1, panelRect?.width || fallbackWidth)
-    const panelHeight = Math.max(1, panelRect?.height || 320)
     const viewportWidth = Math.max(1, window.innerWidth)
     const viewportHeight = Math.max(1, window.innerHeight)
     const availableWidth = Math.max(1, viewportWidth - margin * 2)
     const availableHeight = Math.max(1, viewportHeight - margin * 2)
+    const matchedWidth = matchTriggerWidth && triggerRect.width > 0
+      ? Math.min(availableWidth, Math.max(240, Math.round(triggerRect.width)))
+      : 0
+    const panelWidth = matchedWidth || Math.max(1, panelRect?.width || fallbackWidth)
+    const panelHeight = Math.max(1, panelRect?.height || 320)
     const maxLeft = Math.max(margin, viewportWidth - panelWidth - margin)
     const preferredLeft = align === 'end'
       ? triggerRect.right - panelWidth
@@ -104,11 +113,9 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions = {}): Anchor
     const roomAbove = triggerRect.top - margin
     const canOpenBelow = roomBelow >= panelHeight + gap
     const canOpenAbove = roomAbove >= panelHeight + gap
-    const preferredTop = canOpenBelow
-      ? triggerRect.bottom + gap
-      : canOpenAbove
-        ? triggerRect.top - panelHeight - gap
-        : triggerRect.bottom + gap
+    const preferredTop = placement === 'top'
+      ? (canOpenAbove ? triggerRect.top - panelHeight - gap : canOpenBelow ? triggerRect.bottom + gap : triggerRect.top - panelHeight - gap)
+      : (canOpenBelow ? triggerRect.bottom + gap : canOpenAbove ? triggerRect.top - panelHeight - gap : triggerRect.bottom + gap)
     const maxTop = Math.max(margin, viewportHeight - panelHeight - margin)
     const top = Math.min(maxTop, Math.max(margin, preferredTop))
 
@@ -116,6 +123,7 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions = {}): Anchor
       position: 'fixed',
       top: `${Math.round(top)}px`,
       left: `${Math.round(left)}px`,
+      ...(matchedWidth ? { width: `${matchedWidth}px` } : {}),
       maxWidth: `${Math.round(availableWidth)}px`,
       maxHeight: `${Math.round(availableHeight)}px`,
     }
@@ -124,9 +132,12 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions = {}): Anchor
   function observePanel(): void {
     resizeObserver?.disconnect()
     resizeObserver = null
-    if (typeof ResizeObserver === 'undefined' || !panelRef.value) return
-    resizeObserver = new ResizeObserver(updatePosition)
-    resizeObserver.observe(panelRef.value)
+    if (typeof ResizeObserver === 'undefined') return
+    if (panelRef.value || (matchTriggerWidth && triggerRef.value)) {
+      resizeObserver = new ResizeObserver(updatePosition)
+      if (panelRef.value) resizeObserver.observe(panelRef.value)
+      if (matchTriggerWidth && triggerRef.value) resizeObserver.observe(triggerRef.value)
+    }
   }
 
   function close(closeOptions: { restoreFocus?: boolean } = {}): void {

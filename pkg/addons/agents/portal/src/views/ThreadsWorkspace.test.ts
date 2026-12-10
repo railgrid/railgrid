@@ -1,7 +1,18 @@
 import ts from 'typescript'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, effectScope, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
+vi.mock('vue', async importOriginal => {
+  const actual = await importOriginal<typeof import('vue')>()
+  return { ...actual, useSSRContext: () => ({ modules: new Set() }) }
+})
+vi.mock('@portal/agentkit/styles', () => ({ ensureAgentUIStyles: () => {} }))
+vi.mock('dompurify', () => ({ default: { addHook: () => {}, sanitize: (html: string) => html } }))
+import { draftKey, readChatDraft, writeChatDraft } from '../chat/view'
+import ThreadsWorkspace from './ThreadsWorkspace.vue'
 import workspaceSource from './ThreadsWorkspace.vue?raw'
+import railItemSource from '../components/ThreadRailItem.vue?raw'
+import rowMenuSource from '../components/ThreadRowMenu.vue?raw'
+import hoverCardSource from '../components/ThreadHoverCard.vue?raw'
 import chatSource from './AgentChat.vue?raw'
 
 const filterSlice = workspaceSource.match(
@@ -11,10 +22,10 @@ const activeAgentSlice = workspaceSource.match(
   /const activeAgent = computed[\s\S]*?(?=\nasync function assignSessionFolder)/,
 )?.[0] ?? ''
 const navSlice = workspaceSource.match(
-  /const chatRef =[\s\S]*?(?=\nfunction chooseComposeAgent)/,
+  /const chatRef =[\s\S]*?(?=\nfunction selectComposeAgent)/,
 )?.[0] ?? ''
 const chooseSlice = workspaceSource.match(
-  /function chooseComposeAgent[\s\S]*?(?=\n\/\/ ---- responsive)/,
+  /function selectComposeAgent[\s\S]*?(?=\n\/\/ ---- responsive)/,
 )?.[0] ?? ''
 const workbenchSlice = workspaceSource.match(
   /function handleChatNavigate[\s\S]*?(?=\nwatch\(\(\) => props\.threadId)/,
@@ -27,11 +38,11 @@ const compiled = ts.transpileModule(
 
 function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) {
   const props = reactive<{
-    api: { cluster: string }
+    api: { cluster: string; ctx: { user: { id: string } } }
     agent?: string
     threadId?: string
   }>({
-    api: { cluster: 'c-1' },
+    api: { cluster: 'c-1', ctx: { user: { id: 'u-1' } } },
     ...initial,
   })
   const agentsList = ref([
@@ -62,17 +73,19 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
     'props', 'agentsList', 'projectsList', 'activeEntries', 'settledEntries', 'selectedEntry',
     'defaultAgentName', 'composeAgent', 'userPickedComposeAgent', 'lastUsedAgentKey', 'railOpen', 'narrowViewport',
     'emit', 'resolveSessionProject', 'takePendingProjectHandoff', 'takeNewProjectDraftHandoff', 'agentReadyToMount',
+    'draftKey', 'readChatDraft', 'writeChatDraft',
     `${compiled}
     return {
       agentFilter, filterMenuOpen, filterBtnRef, chooseAgentFilter,
       activeAgent, activeProjectName, pendingFolder, pendingProject, sessionProjectName,
-      startNewThread, startNewProjectThread, chooseComposeAgent, chatRef,
+      startNewThread, startNewProjectThread, selectComposeAgent, chatRef,
     }`,
   )(
     computed, ref, watch,
     props, agentsList, projectsList, activeEntries, settledEntries, selectedEntry,
     defaultAgentName, composeAgent, userPickedComposeAgent, lastUsedAgentKey, railOpen, narrowViewport,
     emit, () => '', takePendingProjectHandoff, takeNewProjectDraftHandoff, agentReadyToMount,
+    draftKey, readChatDraft, writeChatDraft,
   )
   state.chatRef.value = chatRefValue
 
@@ -86,8 +99,8 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(s.composeAgent.value).toBe('another-bot')
     expect(s.activeAgent.value).toBe('another-bot')
 
-    // Switching composer dropdown when no thread is open must switch activeAgent.
-    s.chooseComposeAgent({ target: { value: 'general-assistant' } } as unknown as Event)
+    // Switching agent via unified composer menu when no thread is open must switch activeAgent.
+    s.selectComposeAgent('general-assistant')
     expect(s.composeAgent.value).toBe('general-assistant')
     expect(s.activeAgent.value).toBe('general-assistant')
 
@@ -302,5 +315,127 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     s.startNewThread()
     expect(s.pendingProject.value).toBe('')
     expect(s.activeProjectName.value).toBe('')
+  })
+
+  it('transfers unsent text and skills across agents while dropping attachments and respecting existing drafts', () => {
+    const storeMap = new Map<string, string>()
+    const memStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    Object.defineProperty(globalThis, 'localStorage', { value: memStorage, configurable: true })
+
+    const s = setupThreadsState({ agent: 'general-assistant' })
+    const sourceKey = draftKey('c-1', 'u-1', 'general-assistant', '')
+    const targetKey = draftKey('c-1', 'u-1', 'another-bot', '')
+    writeChatDraft(sourceKey, {
+      content: 'deploy the app',
+      contentParts: [
+        { type: 'skill', skillID: 'workspace:deploy' },
+        { type: 'text', text: 'deploy the app' },
+        {
+          type: 'attachment',
+          attachment: { id: 'att-1', filename: 'a.txt', contentType: 'text/plain', sizeBytes: 4, sha256: 'abc', createdAt: '2026-12-10T00:00:00Z' },
+        },
+      ],
+    }, memStorage)
+
+    s.selectComposeAgent('another-bot')
+    expect(s.composeAgent.value).toBe('another-bot')
+    expect(readChatDraft(targetKey, memStorage)).toEqual({
+      content: 'deploy the app',
+      contentParts: [
+        { type: 'skill', skillID: 'workspace:deploy' },
+        { type: 'text', text: 'deploy the app' },
+      ],
+    })
+    // Existing draft on destination must not be overwritten.
+    writeChatDraft(sourceKey, { content: 'override attempt', contentParts: [{ type: 'skill', skillID: 'system:build-app' }] }, memStorage)
+    s.selectComposeAgent('general-assistant')
+    expect(readChatDraft(sourceKey, memStorage).content).toBe('override attempt')
+  })
+
+  it('wires ThreadRailItem, ThreadRowMenu, ThreadHoverCard, and Pinned section', () => {
+    expect(workspaceSource).toContain('<ThreadRailItem')
+    expect(workspaceSource).toContain('<ThreadRowMenu')
+    expect(workspaceSource).toContain('<ThreadHoverCard')
+    expect(workspaceSource).toContain('aria-label="Pinned threads"')
+    expect(workspaceSource).toContain('reconcileAssistantThreadReadState')
+    expect(workspaceSource).toContain('toggleAssistantThreadPin')
+    expect(workspaceSource).toContain('discardSession')
+    expect(workspaceSource).toContain('applyExternalSessionUpdate')
+    expect(workspaceSource).toContain('@open-context-menu="openRowContextMenu(entry, $event)"')
+    expect(workspaceSource).toContain(':anchor-point="menuAnchorPoint"')
+    expect(workspaceSource).toContain('DEFAULT_VISIBLE_THREADS_PER_GROUP')
+    expect(workspaceSource).toContain('data-testid="thread-group-show-more"')
+    expect(workspaceSource).toContain('data-testid="thread-group-show-less"')
+    expect(workspaceSource).not.toContain('k-ai-conversation-rail__project-chevron')
+    expect(workspaceSource).not.toContain('k-ai-conversation-rail__project-status')
+    expect(workspaceSource).not.toContain('agents-threads-settled')
+    expect(workspaceSource).not.toContain('aria-label="Settled threads"')
+
+    expect(chatSource).toContain('applyExternalSessionUpdate: (updated: Session) => applyUpdatedSessionRecord(updated)')
+
+    expect(railItemSource).toContain('data-testid="thread-quick-archive"')
+    expect(railItemSource).toContain('data-testid="thread-row-menu-btn"')
+    expect(railItemSource).toContain('aria-label="Rename thread"')
+    expect(railItemSource).toContain('@contextmenu="onContextMenu"')
+
+    expect(rowMenuSource).toContain('<Teleport to="body">')
+    expect(rowMenuSource).toContain('Move to…')
+    expect(rowMenuSource).toContain('Copy transcript')
+    expect(rowMenuSource).toContain('Mark Unread')
+    expect(rowMenuSource).toContain('anchorPoint')
+    expect(rowMenuSource).toMatch(/function handleAction\([\s\S]*?action\(\)\s*\n\s*close\(\)/)
+
+    expect(hoverCardSource).toContain('<Teleport to="body">')
+    expect(hoverCardSource).toContain('data-testid="thread-hover-card"')
+  })
+
+  it('executes ThreadsWorkspace setup() without TDZ or initialization ReferenceErrors', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const scope = effectScope()
+    try {
+      const result = scope.run(() => {
+        const setupFn = (ThreadsWorkspace as unknown as {
+          setup?: (props: Record<string, unknown>, ctx: { emit: (...args: unknown[]) => void; expose: (...args: unknown[]) => void; slots: Record<string, unknown>; attrs: Record<string, unknown> }) => unknown
+        }).setup
+        expect(typeof setupFn).toBe('function')
+        const agents = [
+          {
+            metadata: { name: 'general-assistant', resourceVersion: '1', uid: 'u-a' },
+            spec: { displayName: 'General Assistant', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+          },
+        ]
+        const fakeStore = reactive({
+          agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+          projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+          models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+          modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+          agent: (name: string) => agents.find(a => a.metadata.name === name),
+          project: () => undefined,
+          refresh: vi.fn(async () => {}),
+        })
+        const fakeApi = {
+          cluster: 'c-1',
+          ctx: {
+            cluster: 'c-1',
+            fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+            user: { id: 'u-1', email: 'u1@example.com' },
+          },
+          sessions: vi.fn(async () => ({ items: [] })),
+        }
+        return setupFn!(
+          { store: fakeStore, api: fakeApi, agent: 'general-assistant', threadId: 't-1' },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        )
+      })
+      expect(result).toBeTruthy()
+      expect(errorSpy).not.toHaveBeenCalled()
+    } finally {
+      scope.stop()
+      errorSpy.mockRestore()
+    }
   })
 })

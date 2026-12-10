@@ -170,7 +170,7 @@ func TestSkillCatalog(t *testing.T) {
 		enabled[s.ID] = s.Enabled
 		ids[s.ID] = s.ID
 	}
-	for _, wantEnabled := range []string{"system:build-app", "system:build-addon", "system:project-summary", "system:railgrid-auth", "workspace:deploy"} {
+	for _, wantEnabled := range []string{"system:build-app", "system:build-addon", "system:grill-me", "system:railgrid-auth", "workspace:deploy"} {
 		if !enabled[wantEnabled] {
 			t.Errorf("expected %s enabled in catalog; enabled=%v", wantEnabled, enabled)
 		}

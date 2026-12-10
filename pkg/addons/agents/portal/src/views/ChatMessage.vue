@@ -12,6 +12,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch }
 import { Download, MapPin } from 'lucide-vue-next'
 import AIAttachmentReceipts from '@portal/agentkit/AIAttachmentReceipts.vue'
 import AIConversationTurn from '@portal/agentkit/AIConversationTurn.vue'
+import AISkillIcon from '@portal/agentkit/AISkillIcon.vue'
 import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
 import AITimestamp from '@portal/agentkit/AITimestamp.vue'
 import AITranscriptActivity from '@portal/agentkit/AITranscriptActivity.vue'
@@ -52,6 +53,10 @@ const props = withDefaults(defineProps<{
   attachmentReceipts?: AgentKitAttachmentReceipt[]
   /** How many of its files someone else uploaded: only their uploader may read them. */
   foreignAttachments?: number
+  /** Maps skill id/name -> display label for skill chips on sent messages. */
+  skillLabels?: Record<string, string>
+  /** Catalog metadata used for inline skill icons and descriptions. */
+  skillCatalog?: ReadonlyArray<{ id: string; name: string; description?: string; scope?: string; icon?: string }>
   loadAttachment?: (receipt: AgentKitAttachmentReceipt, signal: AbortSignal) => Promise<Blob>
   /** Evidence and routes for resource citations; absent disables them. */
   resourceCitations?: RenderResourceCitationsOptions
@@ -106,10 +111,26 @@ function parsedAnswers(content: string): QuestionAnswers | null {
 }
 
 const questionReplies = computed(() => {
-  const { questionPrompt, content } = props.message
+  const { questionPrompt, questions, content } = props.message
   const answers = parsedAnswers(content)
   if (answers) {
-    return Object.entries(answers).map(([id, answer]) => ({ id, prompt: id, answer: answer === skippedQuestionResponse ? null : answer }))
+    if (questions?.length) {
+      return questions.map(({ id, prompt }) => {
+        const raw = answers[id]
+        return {
+          id,
+          prompt,
+          answer: raw === undefined || raw === null || raw === skippedQuestionResponse ? null : raw,
+        }
+      })
+    }
+    const entries = Object.entries(answers)
+    const singlePrompt = entries.length === 1 && questionPrompt ? questionPresentation(questionPrompt).prompt : ''
+    return entries.map(([id, answer]) => ({
+      id,
+      prompt: singlePrompt || id,
+      answer: answer === null || answer === skippedQuestionResponse ? null : answer,
+    }))
   }
   return [{
     id: props.message.id,
@@ -117,15 +138,158 @@ const questionReplies = computed(() => {
     answer: content === skippedQuestionResponse ? null : content,
   }]
 })
-const skippedReplies = computed(() => questionReplies.value.filter(reply => reply.answer === null).length)
 // A message sent from the console's Agents overlay ends with the page it was
 // sent from (@portal/addons/pageContext): shown as a chip, not as text.
 const userParts = computed(() => props.message.role === 'user' ? splitPageContext(props.message.content) : { text: '' })
 const userText = computed(() => userParts.value.text)
 const userPageContext = computed(() => userParts.value.context)
-const userHasBubbleContent = computed(() => Boolean(userText.value.trim()))
+
+function resolveSkillLabel(skillID: string): string {
+  return props.skillLabels?.[skillID] || (skillID.includes(':') ? skillID.slice(skillID.indexOf(':') + 1) : skillID)
+}
+
+const userInlineParts = computed<Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }>>(() => {
+  if (props.message.role !== 'user' || props.message.questionPrompt !== undefined) return []
+  const stored = props.message.contentParts
+  if (stored?.some(part => part.type === 'skill')) {
+    const out: Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }> = []
+    for (const part of stored) {
+      if (part.type === 'skill') {
+        out.push({ type: 'skill', skillID: part.skillID })
+      } else if (part.type === 'text') {
+        const clean = splitPageContext(part.text).text
+        if (clean) out.push({ type: 'text', text: clean })
+      }
+    }
+    return out
+  }
+  const legacySkills = props.message.skills
+  if (!legacySkills?.length) return []
+  const out: Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }> = []
+  legacySkills.forEach((skillID, index) => {
+    if (index > 0) out.push({ type: 'text', text: ' ' })
+    out.push({ type: 'skill', skillID })
+  })
+  const trimmedText = userText.value.trim()
+  const syntheticSkillPrompt = `Use skill: ${legacySkills.map(resolveSkillLabel).join(', ')}`
+  if (trimmedText && trimmedText !== syntheticSkillPrompt) {
+    out.push({ type: 'text', text: ` ${trimmedText}` })
+  }
+  return out
+})
+
+const userHasBubbleContent = computed(() => Boolean(userText.value.trim() || userInlineParts.value.length))
+
+const mounted_skillCatalogByID = computed(() => {
+  const map = new Map<string, { id: string; name: string; description?: string; scope?: string; icon?: string }>()
+  for (const entry of props.skillCatalog ?? []) {
+    if (entry.id) map.set(entry.id, entry)
+    if (entry.name && !map.has(entry.name)) map.set(entry.name, entry)
+  }
+  return map
+})
+
+function resolveSkillMeta(skillID: string): { id: string; name: string; description?: string; scope?: string; icon?: string } {
+  return mounted_skillCatalogByID.value.get(skillID) ?? { id: skillID, name: resolveSkillLabel(skillID) }
+}
+
+function resolveSkillTitle(skillID: string): string {
+  const meta = resolveSkillMeta(skillID)
+  const label = resolveSkillLabel(skillID)
+  return meta.description ? `${label} — ${meta.description}` : label
+}
 
 const root = ref<HTMLElement | null>(null)
+
+const contextBtnRef = ref<HTMLElement | null>(null)
+const contextPopoverRef = ref<HTMLElement | null>(null)
+const contextPopoverOpen = ref(false)
+const contextPopoverStyle = ref<Record<string, string> | null>(null)
+
+const contextHeading = computed(() =>
+  userPageContext.value?.resource?.resource === 'projects' ? 'Project context' : 'Sent from',
+)
+
+const contextPrimaryLabel = computed(() => {
+  const ctx = userPageContext.value
+  if (!ctx) return ''
+  if (ctx.resource?.resource === 'projects') return ctx.resource.name
+  return `${ctx.addon ? `${ctx.addon} · ` : ''}${ctx.label}`
+})
+
+function positionContextPopover(): void {
+  const btn = contextBtnRef.value
+  if (!btn || typeof window === 'undefined') return
+  const rect = btn.getBoundingClientRect()
+  const WIDTH = 256
+  const MARGIN = 10
+  const GAP = 6
+  const left = Math.max(MARGIN, Math.min(rect.right - WIDTH, window.innerWidth - WIDTH - MARGIN))
+  if (rect.top > 120) {
+    contextPopoverStyle.value = {
+      left: `${Math.round(left)}px`,
+      bottom: `${Math.round(window.innerHeight - rect.top + GAP)}px`,
+      width: `${WIDTH}px`,
+    }
+  } else {
+    contextPopoverStyle.value = {
+      left: `${Math.round(left)}px`,
+      top: `${Math.round(rect.bottom + GAP)}px`,
+      width: `${WIDTH}px`,
+    }
+  }
+}
+
+function toggleContextPopover(): void {
+  if (contextPopoverOpen.value) {
+    contextPopoverOpen.value = false
+    return
+  }
+  positionContextPopover()
+  contextPopoverOpen.value = true
+}
+
+function closeContextPopover(): void {
+  contextPopoverOpen.value = false
+}
+
+function onContextDocPointerDown(event: PointerEvent): void {
+  if (!contextPopoverOpen.value) return
+  const target = event.target as Node | null
+  if (!target) return
+  if (contextBtnRef.value?.contains(target) || contextPopoverRef.value?.contains(target)) return
+  closeContextPopover()
+}
+
+function onContextDocKeydown(event: KeyboardEvent): void {
+  if (!contextPopoverOpen.value || event.key !== 'Escape') return
+  event.preventDefault()
+  event.stopPropagation()
+  closeContextPopover()
+}
+
+watch(contextPopoverOpen, open => {
+  if (typeof document === 'undefined') return
+  if (open && userPageContext.value) {
+    positionContextPopover()
+    document.addEventListener('pointerdown', onContextDocPointerDown, true)
+    document.addEventListener('keydown', onContextDocKeydown, true)
+  } else {
+    document.removeEventListener('pointerdown', onContextDocPointerDown, true)
+    document.removeEventListener('keydown', onContextDocKeydown, true)
+  }
+})
+
+watch([() => props.message.id, userPageContext], ([, nextCtx]) => {
+  if (!nextCtx || contextPopoverOpen.value) closeContextPopover()
+})
+
+onBeforeUnmount(() => {
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('pointerdown', onContextDocPointerDown, true)
+    document.removeEventListener('keydown', onContextDocKeydown, true)
+  }
+})
 const expanded = ref(new Set<string>())
 const progressChoice = ref<boolean>()
 const progressExpanded = computed(() => progressChoice.value ?? (progressIsActive(progressStatus.value) || stoppedTurn.value))
@@ -372,7 +536,7 @@ onBeforeUnmount(() => { mounted = false })
     ref="root"
     class="agents-msg"
     :data-message-id="message.id"
-    :class="message.role"
+    :class="[message.role, { 'is-context-pinned': contextPopoverOpen }]"
     :aria-live="announce && !stoppedTurn ? 'polite' : undefined"
     :aria-atomic="announce ? 'false' : undefined"
   >
@@ -381,11 +545,11 @@ onBeforeUnmount(() => { mounted = false })
       :id="message.id"
       :role="message.role"
       :copy-text="messageCopyText"
-      :bubble="message.role === 'user' && userHasBubbleContent && message.questionPrompt === undefined"
+      :bubble="message.role === 'user' && (userHasBubbleContent || message.questionPrompt !== undefined)"
       :aria-label="message.role === 'user' ? `Message from ${messageAuthor}` : 'Assistant message'"
     >
       <template v-if="message.role === 'user' && (attachmentReceipts.length || foreignAttachments)" #before>
-        <div class="agents-message-attachments">
+        <div v-if="attachmentReceipts.length || foreignAttachments" class="agents-message-attachments">
           <AIAttachmentReceipts :attachments="attachmentReceipts" :load-attachment="loadAttachment" />
           <div v-if="attachmentReceipts.length && loadAttachment" class="agents-message-attachment-actions" role="group" aria-label="Download attachments">
             <button
@@ -484,22 +648,18 @@ onBeforeUnmount(() => { mounted = false })
         v-html="assistantHTML"
       ></div>
       <div v-else-if="message.role === 'user' && message.questionPrompt !== undefined" class="agents-user-content">
-        <component :is="questionReplies.length > 1 ? 'details' : 'div'" class="agents-question-history">
-          <summary v-if="questionReplies.length > 1">Asked {{ questionReplies.length }} questions · {{ questionReplies.length - skippedReplies }} answered<span v-if="skippedReplies">, {{ skippedReplies }} skipped</span></summary>
+        <div class="agents-question-history">
           <dl class="agents-question-replies">
             <div v-for="reply in questionReplies" :key="reply.id">
               <dt class="agents-answer-context">{{ reply.prompt }}</dt>
-              <dd class="agents-body">{{ reply.answer ?? 'Skipped this question' }}</dd>
+              <dd class="agents-body" :class="{ 'is-skipped': reply.answer === null }">{{ reply.answer ?? 'Skipped this question' }}</dd>
             </div>
           </dl>
-        </component>
+        </div>
       </div>
       <div v-else-if="message.role === 'user' && userHasBubbleContent" class="agents-user-content">
-        <div class="agents-body">{{ userText }}</div>
-        <p v-if="userPageContext" class="agents-page-context" :title="`Sent from ${userPageContext.path} in ${userPageContext.workspace}`">
-          <MapPin :size="12" aria-hidden="true" />
-          <span>From {{ userPageContext.addon ? `${userPageContext.addon} · ` : '' }}{{ userPageContext.label }}</span>
-        </p>
+        <div v-if="userInlineParts.length" class="agents-body"><template v-for="(part, index) in userInlineParts" :key="index"><span v-if="part.type === 'skill'" class="agents-inline-skill" :title="resolveSkillTitle(part.skillID)"><AISkillIcon :skill="resolveSkillMeta(part.skillID)" :size="14" class="agents-inline-skill__icon" /><span class="agents-inline-skill__label">{{ resolveSkillLabel(part.skillID) }}</span></span><template v-else>{{ part.text }}</template></template></div>
+        <div v-else class="agents-body">{{ userText }}</div>
       </div>
 
       <McpAppView
@@ -545,7 +705,41 @@ onBeforeUnmount(() => { mounted = false })
         </div>
         <span v-if="message.role === 'user'" class="k-ai-message-metadata k-ai-message-author">{{ message.steer ? `${messageAuthor} · sent while working` : messageAuthor }}</span>
         <AITimestamp v-if="isValidTimestamp(messageCreatedAt)" :value="messageCreatedAt" />
+        <button
+          v-if="message.role === 'user' && userPageContext"
+          ref="contextBtnRef"
+          type="button"
+          class="k-ai-message-copy k-ai-message-hover-action agents-page-context-btn"
+          :class="{ 'is-pinned': contextPopoverOpen }"
+          :aria-expanded="contextPopoverOpen ? 'true' : 'false'"
+          aria-haspopup="dialog"
+          aria-label="Message location context"
+          :title="contextPopoverOpen ? 'Hide message context' : 'Show message context'"
+          data-testid="message-context-btn"
+          @click.stop="toggleContextPopover"
+        >
+          <MapPin :size="13" :stroke-width="1.75" aria-hidden="true" />
+        </button>
       </template>
     </AIConversationTurn>
+
+    <Teleport to="body">
+      <aside
+        v-if="contextPopoverOpen && userPageContext && contextPopoverStyle"
+        ref="contextPopoverRef"
+        class="agents-page-context-popover"
+        :style="contextPopoverStyle"
+        role="dialog"
+        aria-label="Message context details"
+        data-testid="message-context-popover"
+      >
+        <div class="agents-page-context-popover__head">
+          <MapPin :size="12" :stroke-width="1.75" aria-hidden="true" />
+          <span>{{ contextHeading }}</span>
+        </div>
+        <div class="agents-page-context-popover__primary">{{ contextPrimaryLabel }}</div>
+        <div class="agents-page-context-popover__path">{{ userPageContext.path }}</div>
+      </aside>
+    </Teleport>
   </div>
 </template>

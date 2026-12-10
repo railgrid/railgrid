@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowDown, ArrowLeft, ArrowUp, Boxes, ChevronRight, ClipboardList, Hash, Loader2, Plug, Search, TriangleAlert } from 'lucide-vue-next'
+import { ArrowLeft, Boxes, ChevronRight, ClipboardList, Hash, Loader2, Plug, Search, TriangleAlert } from 'lucide-vue-next'
+import AISkillIcon from './AISkillIcon.vue'
 import { useAnchoredPopover } from '../portalkit/useAnchoredPopover'
+import { resolveSkillVisual } from './skillIcons'
 import { agentKitResourceSelectionKey, filterAgentKitSlashCommands, type AgentKitContextResource, type AgentKitResourceDiscoveryResult, type AgentKitResourceGroup, type AgentKitResourceInstance, type AgentKitResourceProvider, type AgentKitSkill, type AgentKitSlashCommand } from './composer'
 import { filterAssistantSkills } from './composerSkillsSearch'
 
 type PaletteView = 'commands' | 'skills' | 'providers' | 'resources'
-const emptyClass = 'px-3 py-8 text-center text-[12px] text-text-muted'
-const optionClass = 'k-agentkit-touch-target flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition md:py-1'
+const emptyClass = 'px-3 py-6 text-center text-[12px] text-text-muted'
+const optionClass = 'k-agentkit-touch-target flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] leading-5 transition-colors'
 
 const props = withDefaults(defineProps<{
   open: boolean
@@ -20,6 +22,7 @@ const props = withDefaults(defineProps<{
   skills: AgentKitSkill[]
   selectedSkillIDs: string[]
   selectedResources: AgentKitContextResource[]
+  manageSkillsLabel?: string
 }>(), {
   commands: () => [
     { id: 'skill', label: 'Skill', description: 'Attach an enabled skill to this turn' },
@@ -34,6 +37,7 @@ const emit = defineEmits<{
   selectSkill: [skill: AgentKitSkill]
   selectResource: [resource: AgentKitContextResource]
   selectMode: [mode: string]
+  manageSkills: []
 }>()
 
 const view = ref<PaletteView>('commands')
@@ -43,6 +47,9 @@ const searchRef = ref<HTMLInputElement | null>(null)
 const listboxRef = ref<HTMLElement | null>(null)
 const desktopViewport = ref(false)
 const selectedProviderName = ref('')
+const hoveredSkillIndex = ref<number | null>(null)
+const previewVisible = ref(false)
+const previewStyle = ref<Record<string, string>>({})
 const resourceGroups = ref<AgentKitResourceGroup[]>([])
 const resourceWarnings = ref<string[]>([])
 const resourceLoading = ref(false)
@@ -62,11 +69,12 @@ const {
   panelRef,
   panelStyle,
   updatePosition,
-} = useAnchoredPopover({ width: 420, gap: 8, viewportMargin: 8, align: 'start' })
+} = useAnchoredPopover({ width: 420, gap: 6, viewportMargin: 8, align: 'start', placement: 'top', matchTriggerWidth: true })
 const anchoredPanelStyle = computed<Record<string, string>>(() => ({
   position: panelStyle.value.position || 'fixed',
   top: panelStyle.value.top || '',
   left: panelStyle.value.left || '',
+  ...(panelStyle.value.width ? { width: panelStyle.value.width } : {}),
   maxWidth: panelStyle.value.maxWidth || '',
 }))
 
@@ -76,8 +84,10 @@ const providers = computed(() => {
   return props.resourceProviders.filter((provider) => `${provider.displayName} ${provider.name}`.toLowerCase().includes(normalized))
 })
 const selectedProvider = computed(() => props.resourceProviders.find((provider) => provider.name === selectedProviderName.value))
+const directSkillsMode = computed(() => props.commands.length === 1 && props.commands[0]?.id === 'skill')
 const commands = computed(() => filterAgentKitSlashCommands(props.commandQuery, props.commands))
-const skills = computed(() => filterAssistantSkills(props.skills.filter((skill) => skill.enabled !== false), query.value))
+const effectiveSkillQuery = computed(() => (directSkillsMode.value && props.preserveComposerFocus ? props.commandQuery : query.value))
+const skills = computed(() => filterAssistantSkills(props.skills.filter((skill) => skill.enabled !== false), effectiveSkillQuery.value))
 const resources = computed(() => {
   const normalized = query.value.trim().toLowerCase()
   return resourceGroups.value.flatMap((group) => group.items.map((item) => ({ item, kind: group.type.kind })))
@@ -90,6 +100,12 @@ const optionCount = computed(() => {
   return resources.value.length
 })
 const activeOptionID = computed(() => optionCount.value ? optionID(activeIndex.value) : undefined)
+const previewSkillIndex = computed(() => {
+  if (!props.open || view.value !== 'skills' || !desktopViewport.value) return null
+  if (hoveredSkillIndex.value !== null && skills.value[hoveredSkillIndex.value]) return hoveredSkillIndex.value
+  return skills.value.length ? activeIndex.value : null
+})
+const previewSkill = computed(() => previewSkillIndex.value !== null ? skills.value[previewSkillIndex.value] ?? null : null)
 const selectedResourceKeys = computed(() => new Set(props.selectedResources.map(agentKitResourceSelectionKey)))
 // Keep the live region mounted while the palette is open so changes are
 // announced, including the asynchronous transition from loading to empty.
@@ -114,9 +130,11 @@ watch(() => props.open, (open) => {
   paletteOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null
   anchorRef.value = props.anchor?.isConnected ? props.anchor : paletteOpener
   positionTrackingOpen.value = true
-  view.value = 'commands'
+  view.value = directSkillsMode.value ? 'skills' : 'commands'
   query.value = ''
   activeIndex.value = 0
+  hoveredSkillIndex.value = null
+  previewVisible.value = false
   selectedProviderName.value = ''
   resourceGroups.value = []
   resourceWarnings.value = []
@@ -130,10 +148,54 @@ watch(() => props.anchor, anchor => {
   void nextTick(updatePosition)
 })
 watch([view, query, () => props.commandQuery, optionCount], () => {
+  hoveredSkillIndex.value = null
   activeIndex.value = 0
   while (activeIndex.value < optionCount.value - 1 && optionDisabled(activeIndex.value)) activeIndex.value++
 })
 watch(activeOptionID, () => syncExternalActiveOption())
+
+function updatePreviewPosition() {
+  if (!props.open || view.value !== 'skills' || !desktopViewport.value || previewSkillIndex.value === null || !previewSkill.value) {
+    previewVisible.value = false
+    return
+  }
+  const panelRect = panelRef.value?.getBoundingClientRect()
+  if (!panelRect || panelRect.width === 0) {
+    previewVisible.value = false
+    return
+  }
+  const PREVIEW_WIDTH = 280
+  const GAP = 8
+  const MARGIN = 12
+  const ESTIMATED_HEIGHT = 220
+  const rightSpace = window.innerWidth - panelRect.right - GAP - MARGIN
+  const leftSpace = panelRect.left - GAP - MARGIN
+  let left: number | null = null
+  if (rightSpace >= PREVIEW_WIDTH) left = panelRect.right + GAP
+  else if (leftSpace >= PREVIEW_WIDTH) left = panelRect.left - GAP - PREVIEW_WIDTH
+  if (left === null) {
+    previewVisible.value = false
+    return
+  }
+  const rowEl = document.getElementById(optionID(previewSkillIndex.value))
+  const anchorTop = rowEl?.getBoundingClientRect().top ?? panelRect.top
+  const maxTop = Math.max(MARGIN, window.innerHeight - ESTIMATED_HEIGHT - MARGIN)
+  const top = Math.max(MARGIN, Math.min(anchorTop, maxTop))
+  previewStyle.value = {
+    top: `${Math.round(top)}px`,
+    left: `${Math.round(left)}px`,
+    width: `${PREVIEW_WIDTH}px`,
+  }
+  previewVisible.value = true
+}
+
+watch(
+  [() => props.open, view, previewSkillIndex, previewSkill, desktopViewport, panelStyle],
+  () => {
+    void nextTick(updatePreviewPosition)
+  },
+  { flush: 'post' },
+)
 
 function releaseExternalFocusOwner() {
   if (!externalFocusOwner) return
@@ -176,7 +238,8 @@ async function focusCurrentOwner() {
   await nextTick()
   focusing = false
   if (!alive || !props.open || serial !== focusSerial) return
-  if (view.value !== 'commands') {
+  const externalDirectSkills = directSkillsMode.value && props.preserveComposerFocus && view.value === 'skills'
+  if (view.value !== 'commands' && !externalDirectSkills) {
     searchRef.value?.focus({ preventScroll: true })
     return
   }
@@ -189,6 +252,13 @@ async function focusCurrentOwner() {
 }
 
 function hoverOption(index: number) { if (!optionDisabled(index)) activeIndex.value = index }
+function hoverSkillOption(index: number) {
+  hoveredSkillIndex.value = index
+  if (!optionDisabled(index)) activeIndex.value = index
+}
+function skillBadge(skill: AgentKitSkill): string {
+  return resolveSkillVisual(skill).badge || ''
+}
 
 function optionID(index: number): string { return `${listboxID}-${view.value}-${index}` }
 
@@ -275,6 +345,7 @@ function back() {
   resourceLoadSerial++
   resourceLoading.value = false
   if (view.value === 'resources') return enterView('providers')
+  if (view.value === 'skills' && directSkillsMode.value) return emit('close')
   if (view.value === 'skills' || view.value === 'providers') return enterView('commands')
   emit('close')
 }
@@ -339,6 +410,7 @@ onMounted(() => {
     paletteOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     anchorRef.value = props.anchor?.isConnected ? props.anchor : paletteOpener
     positionTrackingOpen.value = true
+    view.value = directSkillsMode.value ? 'skills' : 'commands'
     void focusCurrentOwner()
   }
 })
@@ -359,29 +431,23 @@ onBeforeUnmount(() => {
       class="k-ai-command-palette-panel"
       @focusout="handleFocusOut"
       @keydown.esc="handleKeydown"
-      :role="preserveComposerFocus && view === 'commands' ? undefined : 'dialog'"
-      :aria-label="preserveComposerFocus && view === 'commands' ? undefined : 'Assistant slash commands'"
+      :role="preserveComposerFocus && (view === 'commands' || directSkillsMode) ? undefined : 'dialog'"
+      :aria-label="preserveComposerFocus && (view === 'commands' || directSkillsMode) ? undefined : 'Assistant slash commands'"
     >
-      <header class="k-ai-command-palette__header">
-        <button v-if="view !== 'commands'" type="button" class="k-agentkit-touch-target flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-muted hover:bg-surface-hover hover:text-text-primary" aria-label="Back" @click="back">
+      <header v-if="!(preserveComposerFocus && (view === 'commands' || directSkillsMode))" class="k-ai-command-palette__header">
+        <button v-if="view !== 'commands' && !directSkillsMode" type="button" class="k-agentkit-touch-target flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-muted hover:bg-surface-hover hover:text-text-primary" aria-label="Back" @click="back">
           <ArrowLeft class="h-4 w-4" :stroke-width="1.75" />
         </button>
         <div class="min-w-0 flex-1">
           <div class="text-[12px] font-semibold text-text-primary">
             {{ view === 'commands' ? 'Commands' : view === 'skills' ? 'Attach a skill' : view === 'providers' ? 'Choose a provider' : selectedProvider?.displayName || 'Choose a resource' }}
           </div>
-          <div v-if="view === 'commands'" class="flex items-center gap-1 text-[10px] text-text-muted">
-            <span>Use</span>
-            <ArrowUp class="h-2.5 w-2.5" :stroke-width="1.75" aria-hidden="true" />
-            <ArrowDown class="h-2.5 w-2.5" :stroke-width="1.75" aria-hidden="true" />
-            <span>to navigate · Enter to select · Esc to close</span>
-          </div>
         </div>
       </header>
 
-      <div v-if="view !== 'commands'">
+      <div v-if="view !== 'commands' && !(directSkillsMode && preserveComposerFocus)">
         <label class="k-ai-command-palette__filter">
-          <span class="k-ai-command-palette__filter-label">Filter</span>
+          <span class="sr-only">Filter</span>
           <span class="k-ai-search k-ai-search--compact">
             <Search class="k-ai-search__icon" :stroke-width="1.75" aria-hidden="true" />
             <input
@@ -394,7 +460,7 @@ onBeforeUnmount(() => {
               aria-haspopup="listbox"
               :aria-activedescendant="activeOptionID"
               class="k-input k-ai-search__input"
-              :placeholder="view === 'skills' ? 'Enabled skills' : view === 'providers' ? 'Providers' : 'Resources'"
+              :placeholder="view === 'skills' ? 'Filter skills…' : view === 'providers' ? 'Providers' : 'Resources'"
               @keydown="handleKeydown"
             />
           </span>
@@ -408,28 +474,30 @@ onBeforeUnmount(() => {
         class="k-ai-command-palette__list"
         role="listbox"
         :aria-label="view === 'commands' ? 'Assistant commands' : view === 'skills' ? 'Enabled skills' : view === 'providers' ? 'Providers' : 'Resources'"
-        :tabindex="view === 'commands' && !preserveComposerFocus ? 0 : -1"
-        :aria-activedescendant="view === 'commands' && !preserveComposerFocus ? activeOptionID : undefined"
+        :tabindex="(view === 'commands' || (directSkillsMode && view === 'skills')) && !preserveComposerFocus ? 0 : -1"
+        :aria-activedescendant="(view === 'commands' || (directSkillsMode && view === 'skills')) && !preserveComposerFocus ? activeOptionID : undefined"
+        @mouseleave="hoveredSkillIndex = null"
         @keydown="handleKeydown"
       >
         <template v-if="view === 'commands'">
           <p v-if="!commands.length" :class="emptyClass" aria-hidden="true">No commands match.</p>
           <button v-for="(command, index) in commands" :id="optionID(index)" :key="command.id" type="button" role="option" tabindex="-1" :aria-selected="activeIndex === index" :class="[optionClass, activeIndex === index ? 'bg-surface-hover text-text-primary' : 'text-text-secondary hover:bg-surface-hover']" @mousedown.prevent @mouseenter="hoverOption(index)" @click="chooseCommand(command)">
-            <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-border-subtle bg-surface">
-              <Plug v-if="command.id === 'skill'" class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
-              <Boxes v-else-if="command.id === 'resource'" class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
-              <ClipboardList v-else class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
-            </span>
-            <span class="min-w-0 flex-1"><span class="block text-[13px] font-medium">/{{ command.id }}</span><span class="block truncate text-[11px] text-text-muted">{{ command.description }}</span></span>
-            <ChevronRight v-if="command.id === 'skill' || command.id === 'resource'" class="h-3.5 w-3.5 text-text-muted" :stroke-width="1.75" />
+            <Plug v-if="command.id === 'skill'" class="h-3.5 w-3.5 shrink-0 text-text-muted" :stroke-width="1.75" aria-hidden="true" />
+            <Boxes v-else-if="command.id === 'resource'" class="h-3.5 w-3.5 shrink-0 text-text-muted" :stroke-width="1.75" aria-hidden="true" />
+            <ClipboardList v-else class="h-3.5 w-3.5 shrink-0 text-text-muted" :stroke-width="1.75" aria-hidden="true" />
+            <span class="shrink-0 font-medium text-text-primary">{{ command.id }}</span>
+            <span class="min-w-0 flex-1 truncate text-[12.5px] text-text-muted">{{ command.description }}</span>
+            <ChevronRight v-if="command.id === 'skill' || command.id === 'resource'" class="h-3.5 w-3.5 shrink-0 text-text-muted" :stroke-width="1.75" />
           </button>
         </template>
 
         <template v-else-if="view === 'skills'">
-          <button v-for="(skill, index) in skills" :id="optionID(index)" :key="skill.id" type="button" role="option" tabindex="-1" :aria-selected="activeIndex === index" :aria-disabled="optionDisabled(index)" :disabled="optionDisabled(index)" class="hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-45" :class="[optionClass, activeIndex === index ? 'bg-surface-hover' : '']" @mousedown.prevent @mouseenter="hoverOption(index)" @click="chooseSkill(skill)">
-            <Plug class="h-4 w-4 shrink-0" :stroke-width="1.75" aria-hidden="true" />
-            <span class="min-w-0 flex-1"><span class="block truncate text-[13px] font-medium text-text-primary">{{ skill.name }}</span><span class="block truncate text-[11px] text-text-muted">{{ skill.description || skill.scope }}</span></span>
-            <span class="font-mono text-[9px] uppercase text-text-muted">{{ selectedSkillIDs.includes(skill.id) ? 'Added' : skill.scope }}</span>
+          <button v-for="(skill, index) in skills" :id="optionID(index)" :key="skill.id" type="button" role="option" tabindex="-1" :aria-selected="activeIndex === index" :aria-disabled="optionDisabled(index)" :disabled="optionDisabled(index)" class="hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-45" :class="[optionClass, activeIndex === index ? 'bg-surface-hover' : '']" @mousedown.prevent @mouseenter="hoverSkillOption(index)" @click="chooseSkill(skill)">
+            <AISkillIcon :skill="skill" :size="15" class="shrink-0" />
+            <span class="shrink-0 font-medium text-text-primary">{{ skill.name }}</span>
+            <span class="min-w-0 flex-1 truncate text-[12.5px] text-text-muted">{{ skill.description || skill.scope }}</span>
+            <span v-if="selectedSkillIDs.includes(skill.id)" class="shrink-0 text-[11px] font-medium text-accent">Added</span>
+            <span v-else-if="skillBadge(skill)" class="shrink-0 text-[11px] text-text-muted">{{ skillBadge(skill) }}</span>
           </button>
           <p v-if="!skills.length" :class="emptyClass" aria-hidden="true">No enabled skills match.</p>
         </template>
@@ -459,7 +527,32 @@ onBeforeUnmount(() => {
           </template>
         </template>
       </div>
+      <footer v-if="view === 'skills' && manageSkillsLabel" class="flex items-center justify-between border-t border-border-subtle px-3 py-1.5">
+        <button
+          type="button"
+          class="text-[11px] font-medium text-text-muted transition hover:text-text-primary focus-visible:outline-none focus-visible:underline"
+          @mousedown.prevent
+          @click="emit('close'); emit('manageSkills')"
+        >
+          {{ manageSkillsLabel }}
+        </button>
+      </footer>
     </section>
+    <aside
+      v-if="previewVisible && previewSkill"
+      class="k-ai-command-palette-preview"
+      :style="previewStyle"
+      aria-hidden="true"
+    >
+      <div class="k-ai-command-palette-preview__head">
+        <AISkillIcon :skill="previewSkill" :size="16" class="shrink-0" />
+        <span class="k-ai-command-palette-preview__name">{{ previewSkill.name }}</span>
+      </div>
+      <div class="k-ai-command-palette-preview__meta">
+        {{ resolveSkillVisual(previewSkill).sourceLabel }}<template v-if="selectedSkillIDs.includes(previewSkill.id)"> · Added</template>
+      </div>
+      <p class="k-ai-command-palette-preview__desc">{{ previewSkill.description || 'No description provided.' }}</p>
+    </aside>
     </div>
   </Teleport>
 </template>
