@@ -219,7 +219,7 @@ func agentSkillSnapshotWithAddon(ctx context.Context, c *call, agent *agentsv1al
 		return skills.Snapshot{}, err
 	}
 	sources := []skills.Source{systemSource, source}
-	for _, addonSource := range addonSources {
+	for _, addonSource := range skills.BoundSystemSources(ctx, addonSources, skills.DefaultMaxBundledPackages, skills.DefaultMaxBundledAggregateBytes) {
 		if addonSource != nil {
 			sources = append(sources, addonSource)
 		}

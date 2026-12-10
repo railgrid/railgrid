@@ -116,8 +116,7 @@ func (d *addonEndpoints) skillSources(ctx context.Context, cluster, bearer strin
 	}
 
 	type endpointResult struct {
-		source   skills.Source
-		warnings []skills.Warning
+		source skills.Source
 	}
 	results := make([]endpointResult, len(targets))
 	sem := make(chan struct{}, maxAddonSkillWorkers)
@@ -137,21 +136,18 @@ func (d *addonEndpoints) skillSources(ctx context.Context, cluster, bearer strin
 			defer cancel()
 			version, err := d.version(subCtx, cluster, t.group, bearer)
 			if err != nil {
-				results[idx].warnings = []skills.Warning{{
+				results[idx].source = newMemSkillSource(nil, []skills.Warning{{
 					Scope:       skills.ScopeSystem,
 					PackagePath: t.addonName,
 					Code:        "addon_skill_unavailable",
 					Message:     fmt.Sprintf("bundled skills from %s could not be resolved", t.addonName),
-				}}
+				}})
 				return
 			}
 			endpoint := tools.WorkspaceMCPEndpoint(d.base.String(), cluster, t.group, version)
 			files, warnings := d.readAddonSkillFiles(subCtx, endpoint, t.addonName, bearer)
-			results[idx].warnings = warnings
-			if len(files) > 0 {
+			if len(files) > 0 || len(warnings) > 0 {
 				results[idx].source = newMemSkillSource(files, warnings)
-			} else if len(warnings) > 0 {
-				results[idx].source = newMemSkillSource(nil, warnings)
 			}
 		}(i, target)
 	}
@@ -331,7 +327,7 @@ func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addo
 		if res == nil {
 			continue
 		}
-		if _, ok := validAddonSkillRelPath(addonName, res.URI); !ok || seen[res.URI] {
+		if _, ok := validAddonSkillRelPath(res.URI); !ok || seen[res.URI] {
 			continue
 		}
 		seen[res.URI] = true
@@ -353,7 +349,7 @@ func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addo
 	files := make(map[string][]byte, len(uris))
 	totalBytes := 0
 	for _, uri := range uris {
-		rel, ok := validAddonSkillRelPath(addonName, uri)
+		rel, ok := validAddonSkillRelPath(uri)
 		if !ok {
 			continue
 		}
@@ -410,9 +406,26 @@ func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addo
 	return files, warnings
 }
 
-func validAddonSkillRelPath(addonName, rawURI string) (string, bool) {
-	prefix := addonSkillURIPrefix + addonName + "/"
-	if !strings.HasPrefix(rawURI, prefix) || strings.ContainsRune(rawURI, '%') || strings.ContainsRune(rawURI, '\\') {
+func validSkillHost(host string) bool {
+	if len(host) == 0 || len(host) > 63 {
+		return false
+	}
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		isAlnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if isAlnum {
+			continue
+		}
+		if (c == '-' || c == '.') && i > 0 && i < len(host)-1 {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func validAddonSkillRelPath(rawURI string) (string, bool) {
+	if !strings.HasPrefix(rawURI, addonSkillURIPrefix) || strings.ContainsAny(rawURI, "?#%\\") {
 		return "", false
 	}
 	for i := 0; i < len(rawURI); i++ {
@@ -421,11 +434,11 @@ func validAddonSkillRelPath(addonName, rawURI string) (string, bool) {
 		}
 	}
 	parsed, err := url.Parse(rawURI)
-	if err != nil || parsed.Scheme != addon.SkillURIScheme || parsed.Host != addonName ||
+	if err != nil || parsed.Scheme != addon.SkillURIScheme || !validSkillHost(parsed.Host) ||
 		parsed.RawQuery != "" || parsed.Fragment != "" || parsed.ForceQuery || parsed.User != nil {
 		return "", false
 	}
-	rel := strings.TrimPrefix(rawURI, prefix)
+	rel := strings.TrimPrefix(rawURI, addonSkillURIPrefix+parsed.Host+"/")
 	segments := strings.Split(rel, "/")
 	if len(segments) < 2 {
 		return "", false
@@ -550,7 +563,8 @@ func (s agentSkillsSource) Open(ctx context.Context, _ tools.TurnInfo) (tools.Se
 	if s.addons != nil && s.token != nil {
 		if bearer, err := s.token(ctx); err == nil && bearer != "" {
 			if sources, err := s.addons.skillSources(ctx, s.cluster, bearer, nil); err == nil && len(sources) > 0 {
-				bundledSources = append(bundledSources, sources...)
+				bounded := skills.BoundSystemSources(ctx, sources, skills.DefaultMaxBundledPackages, skills.DefaultMaxBundledAggregateBytes)
+				bundledSources = append(bundledSources, bounded...)
 			}
 		}
 	}

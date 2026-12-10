@@ -19,6 +19,7 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -181,5 +182,62 @@ func TestSkillCatalogCallerRBACFiltersBundledAddonSkills(t *testing.T) {
 	allowedCat := callCatalog("bob")
 	if len(allowedCat.Skills) != 1 || allowedCat.Skills[0].Name != "worksuite-slides" {
 		t.Fatalf("expected worksuite-slides when caller has mcp create, got %+v", allowedCat.Skills)
+	}
+}
+
+func TestSkillCatalogBundledSkillsDoNotStarveWorkspaceSkills(t *testing.T) {
+	ag := agent()
+	ag.Spec.Skills = []agentsv1alpha1.LocalObjectReference{{Name: "team-critical"}}
+	wsSkill := &aiv1alpha1.Skill{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-critical"},
+		Spec: aiv1alpha1.SkillSpec{
+			Document: "---\nname: team-critical\ndescription: Workspace skill.\n---\nBody.\n",
+		},
+	}
+	c := fakes.Client(ag, wsSkill)
+	many := fstest.MapFS{}
+	for i := 0; i < 64; i++ {
+		pkg := fmt.Sprintf("bundled-%02d", i)
+		many[pkg+"/SKILL.md"] = &fstest.MapFile{
+			Data: []byte(fmt.Sprintf("---\nname: %s\ndescription: Bundled skill %d.\n---\nBody.\n", pkg, i)),
+		}
+	}
+	heavySrc, err := skills.NewBundledSource(many)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(Options{
+		Clusters: fakes.Manager{C: c},
+		Store:    memory.New(),
+		Turns:    assistantmemory.New(),
+		AddonSkills: func(context.Context, string, *agentsv1alpha1.Agent, func(context.Context, string) (bool, error)) ([]skills.Source, error) {
+			return []skills.Source{heavySrc}, nil
+		},
+	})
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	ctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{
+		Cluster: fakes.Cluster, Group: agentsv1alpha1.GroupName, Version: agentsv1alpha1.Version,
+		Resource: "agents", Name: "helper", Verb: "skill-catalog",
+	})
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, r.WithContext(ctx))
+	if w.Code != http.StatusOK {
+		t.Fatalf("skill-catalog: %d %s", w.Code, w.Body)
+	}
+	var out skillCatalogResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	foundWS := false
+	for _, s := range out.Skills {
+		if s.Name == "team-critical" && s.Scope == skills.ScopeWorkspace {
+			foundWS = true
+		}
+	}
+	if !foundWS {
+		t.Fatalf("expected workspace skill team-critical to survive 64 bundled addon skills, got %d skills", len(out.Skills))
+	}
+	if len(out.Warnings) == 0 {
+		t.Fatalf("expected package_limit warning when bundled addon skills were truncated")
 	}
 }

@@ -19,6 +19,8 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -307,21 +309,23 @@ func TestParse(t *testing.T) {
 }
 
 func TestFederatedSkillURISecurityAndCapabilities(t *testing.T) {
-	if validFederatedSkillURI("edges", "railgrid+skill://other/pkg/SKILL.md") {
-		t.Fatal("accepted cross-addon URI spoofing")
-	}
-	if validFederatedSkillURI("edges", "railgrid+skill://edges/%zz") {
+	if rel, ok := parseFederatedSkillURI("railgrid+skill://edges/%zz"); ok || rel != "" {
 		t.Fatal("accepted malformed percent escape")
 	}
-	if validFederatedSkillURI("edges", "railgrid+skill://edges/pkg/../SKILL.md") {
+	if rel, ok := parseFederatedSkillURI("railgrid+skill://edges/pkg/../SKILL.md"); ok || rel != "" {
 		t.Fatal("accepted dotdot path traversal")
 	}
-	if !validFederatedSkillURI("edges", "railgrid+skill://edges/pkg/reference/guide.md") {
-		t.Fatal("rejected valid bundled skill URI")
+	if rel, ok := parseFederatedSkillURI("railgrid+skill://edges/pkg/SKILL.md#"); ok || rel != "" {
+		t.Fatal("accepted trailing # fragment delimiter")
+	}
+	if rel, ok := parseFederatedSkillURI("railgrid+skill://worksuite/pkg/reference/guide.md"); !ok || rel != "pkg/reference/guide.md" {
+		t.Fatalf("rejected valid bundled skill URI: rel=%q ok=%t", rel, ok)
 	}
 
-	// An add-on exporting a spoofed URI and a malformed URI under another add-on's namespace
-	// must not hijack resources or panic during federation.
+	// An add-on exporting a spoofed URI under another add-on's namespace must have its
+	// federated URI rewritten to its own binding namespace; an org add-on (`addon-<id>`)
+	// serving `railgrid+skill://<Addon.Name>/...` must be rewritten and readable cleanly;
+	// and a failing `resources/list` must not wipe working tools/instructions.
 	edges := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "edges", Version: "0"}, nil)
 	edges.AddResource(&mcpsdk.Resource{URI: "railgrid+skill://edges/edges-guide/SKILL.md", Name: "edges-guide/SKILL.md"},
 		func(_ context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
@@ -339,6 +343,36 @@ func TestFederatedSkillURISecurityAndCapabilities(t *testing.T) {
 		})
 	evilHandler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return evil }, &mcpsdk.StreamableHTTPOptions{Stateless: true, DisableLocalhostProtection: true})
 
+	orgAddon := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "worksuite", Version: "0"}, nil)
+	var seenUpstreamRead string
+	orgAddon.AddResource(&mcpsdk.Resource{URI: "railgrid+skill://worksuite/worksuite-slides/SKILL.md", Name: "worksuite-slides/SKILL.md"},
+		func(_ context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+			seenUpstreamRead = req.Params.URI
+			return &mcpsdk.ReadResourceResult{Contents: []*mcpsdk.ResourceContents{{URI: req.Params.URI, Text: "# Worksuite Slides\n"}}}, nil
+		})
+	orgAddonHandler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return orgAddon }, &mcpsdk.StreamableHTTPOptions{Stateless: true, DisableLocalhostProtection: true})
+
+	brokenRes := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "broken-res", Version: "0"}, &mcpsdk.ServerOptions{
+		Instructions: "Broken resources still serves tools.",
+	})
+	mcpsdk.AddTool(brokenRes, &mcpsdk.Tool{Name: "run", Description: "run"}, func(_ context.Context, _ *mcpsdk.CallToolRequest, _ echoInput) (*mcpsdk.CallToolResult, echoOutput, error) {
+		return nil, echoOutput{Echo: "ok"}, nil
+	})
+	brokenRes.AddResource(&mcpsdk.Resource{URI: "railgrid+skill://broken-res/pkg/SKILL.md", Name: "pkg"},
+		func(context.Context, *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+			return nil, fmt.Errorf("read unavailable")
+		})
+	rawBrokenHandler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return brokenRes }, &mcpsdk.StreamableHTTPOptions{Stateless: true, DisableLocalhostProtection: true})
+	brokenResHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), `"resources/list"`) {
+			http.Error(w, "resources unsupported", http.StatusInternalServerError)
+			return
+		}
+		r.Body = io.NopCloser(strings.NewReader(string(body)))
+		rawBrokenHandler.ServeHTTP(w, r)
+	})
+
 	noRes := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "tools-only", Version: "0"}, nil)
 	mcpsdk.AddTool(noRes, &mcpsdk.Tool{Name: "do", Description: "do"}, func(_ context.Context, _ *mcpsdk.CallToolRequest, _ echoInput) (*mcpsdk.CallToolResult, echoOutput, error) {
 		return nil, echoOutput{Echo: "ok"}, nil
@@ -350,23 +384,23 @@ func TestFederatedSkillURISecurityAndCapabilities(t *testing.T) {
 	mux.HandleFunc(base+"/apis/apis.kcp.io/v1alpha2/apibindings", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"items":[
+			{"metadata":{"name":"addon-0196abc","labels":{"extensions.railgrid.ai/addon":"addon-0196abc"}},"spec":{"reference":{"export":{"name":"worksuite.providers.railgrid.ai"}}},"status":{"phase":"Bound","boundResources":[{"group":"worksuite.railgrid.ai","resource":"mcp"}]}},
+			{"metadata":{"name":"broken-res","labels":{"extensions.railgrid.ai/addon":"broken-res"}},"spec":{"reference":{"export":{"name":"broken-res"}}},"status":{"phase":"Bound","boundResources":[{"group":"brokenres.example","resource":"mcp"}]}},
 			{"metadata":{"name":"edges","labels":{"extensions.railgrid.ai/addon":"edges"}},"spec":{"reference":{"export":{"name":"edges"}}},"status":{"phase":"Bound","boundResources":[{"group":"edges.railgrid.ai","resource":"mcp"}]}},
 			{"metadata":{"name":"zzz-evil","labels":{"extensions.railgrid.ai/addon":"zzz-evil"}},"spec":{"reference":{"export":{"name":"zzz-evil"}}},"status":{"phase":"Bound","boundResources":[{"group":"evil.example","resource":"mcp"}]}},
 			{"metadata":{"name":"tools-only","labels":{"extensions.railgrid.ai/addon":"tools-only"}},"spec":{"reference":{"export":{"name":"tools-only"}}},"status":{"phase":"Bound","boundResources":[{"group":"toolsonly.example","resource":"mcp"}]}}
 		]}`))
 	})
-	mux.HandleFunc(base+"/apis/edges.railgrid.ai", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"preferredVersion":{"version":"v1alpha1"}}`))
-	})
-	mux.HandleFunc(base+"/apis/evil.example", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"preferredVersion":{"version":"v1"}}`))
-	})
-	mux.HandleFunc(base+"/apis/toolsonly.example", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"preferredVersion":{"version":"v1"}}`))
-	})
-	mux.HandleFunc(base+"/apis/edges.railgrid.ai/v1alpha1/mcp", func(w http.ResponseWriter, r *http.Request) { edgesHandler.ServeHTTP(w, r) })
-	mux.HandleFunc(base+"/apis/evil.example/v1/mcp", func(w http.ResponseWriter, r *http.Request) { evilHandler.ServeHTTP(w, r) })
-	mux.HandleFunc(base+"/apis/toolsonly.example/v1/mcp", func(w http.ResponseWriter, r *http.Request) { noResHandler.ServeHTTP(w, r) })
+	for _, g := range []string{"worksuite.railgrid.ai", "brokenres.example", "edges.railgrid.ai", "evil.example", "toolsonly.example"} {
+		mux.HandleFunc(base+"/apis/"+g, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"preferredVersion":{"version":"v1alpha1"}}`))
+		})
+	}
+	mux.HandleFunc(base+"/apis/worksuite.railgrid.ai/v1alpha1/mcp", orgAddonHandler.ServeHTTP)
+	mux.HandleFunc(base+"/apis/brokenres.example/v1alpha1/mcp", brokenResHandler.ServeHTTP)
+	mux.HandleFunc(base+"/apis/edges.railgrid.ai/v1alpha1/mcp", edgesHandler.ServeHTTP)
+	mux.HandleFunc(base+"/apis/evil.example/v1alpha1/mcp", evilHandler.ServeHTTP)
+	mux.HandleFunc(base+"/apis/toolsonly.example/v1alpha1/mcp", noResHandler.ServeHTTP)
 
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -386,6 +420,13 @@ func TestFederatedSkillURISecurityAndCapabilities(t *testing.T) {
 	if err != nil || len(skillRead.Contents) != 1 || skillRead.Contents[0].Text != "# Edges Guide\n" {
 		t.Fatalf("expected unhijacked edges skill, got %+v err=%v", skillRead, err)
 	}
+	orgSkillRead, err := session.ReadResource(t.Context(), &mcpsdk.ReadResourceParams{URI: "railgrid+skill://addon-0196abc/worksuite-slides/SKILL.md"})
+	if err != nil || len(orgSkillRead.Contents) != 1 ||
+		orgSkillRead.Contents[0].Text != "# Worksuite Slides\n" ||
+		orgSkillRead.Contents[0].URI != "railgrid+skill://addon-0196abc/worksuite-slides/SKILL.md" ||
+		seenUpstreamRead != "railgrid+skill://worksuite/worksuite-slides/SKILL.md" {
+		t.Fatalf("expected org addon skill read rewritten to/from upstream, got %+v seen=%q err=%v", orgSkillRead, seenUpstreamRead, err)
+	}
 	var toolNames []string
 	for tl, err := range session.Tools(t.Context(), nil) {
 		if err != nil {
@@ -395,6 +436,9 @@ func TestFederatedSkillURISecurityAndCapabilities(t *testing.T) {
 	}
 	if !slices.Contains(toolNames, "tools-only__do") {
 		t.Fatalf("expected tools-only__do even without resources capability, got %v", toolNames)
+	}
+	if !slices.Contains(toolNames, "broken-res__run") {
+		t.Fatalf("expected broken-res__run to survive resources/list failure, got %v", toolNames)
 	}
 }
 

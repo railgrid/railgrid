@@ -24,7 +24,11 @@ describe('sessionLoaded', () => {
     expect(sessionLoaded(state, { eventSeq: 5 }, true)).toBe(false)
     state.lastSeq = 5
     expect(sessionLoaded(state, { eventSeq: 5 }, false)).toBe(true)
+    expect(sessionLoaded(emptyChatState('s'), { eventSeq: 0 }, false)).toBe(false)
     expect(sessionLoaded(emptyChatState('s'), { eventSeq: 0 }, true)).toBe(true)
+    const zeroEventWithItems = emptyChatState('s')
+    zeroEventWithItems.lastSeq = 2
+    expect(sessionLoaded(zeroEventWithItems, { eventSeq: 0 }, false)).toBe(true)
     expect(sessionLoaded(emptyChatState('s'), undefined, false)).toBe(false)
     expect(sessionLoaded(emptyChatState('s'), undefined, true)).toBe(true)
   })

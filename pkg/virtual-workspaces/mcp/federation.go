@@ -262,34 +262,56 @@ const (
 	maxFederatedHTTPBodyBytes      = 8 << 20
 )
 
-func validFederatedSkillURI(addonName, rawURI string) bool {
-	prefix := skillURIPrefix + addonName + "/"
-	if !strings.HasPrefix(rawURI, prefix) || strings.Contains(rawURI, "%") {
+func validSkillHostLabel(host string) bool {
+	if len(host) == 0 || len(host) > 63 {
 		return false
+	}
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		isAlnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if isAlnum {
+			continue
+		}
+		if (c == '-' || c == '.') && i > 0 && i < len(host)-1 {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func parseFederatedSkillURI(rawURI string) (string, bool) {
+	if !strings.HasPrefix(rawURI, skillURIPrefix) || strings.ContainsAny(rawURI, "?#%\\") {
+		return "", false
 	}
 	for _, r := range rawURI {
 		if r < 0x20 || r == 0x7f {
-			return false
+			return "", false
 		}
 	}
 	u, err := url.Parse(rawURI)
-	if err != nil || u.Scheme != "railgrid+skill" || u.Host != addonName || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery || u.User != nil {
-		return false
+	if err != nil || u.Scheme != "railgrid+skill" || !validSkillHostLabel(u.Host) || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery || u.User != nil {
+		return "", false
 	}
-	rel := strings.TrimPrefix(rawURI, prefix)
+	rel := strings.TrimPrefix(rawURI, skillURIPrefix+u.Host+"/")
 	if rel == "" || strings.HasPrefix(rel, "/") || strings.HasSuffix(rel, "/") {
-		return false
+		return "", false
 	}
 	parts := strings.Split(rel, "/")
 	if len(parts) < 2 {
-		return false
+		return "", false
 	}
 	for _, seg := range parts {
 		if seg == "" || seg == "." || seg == ".." || strings.Contains(seg, "\\") {
-			return false
+			return "", false
 		}
 	}
-	return true
+	return rel, true
+}
+
+type federatedResource struct {
+	resource    *mcpsdk.Resource
+	upstreamURI string
 }
 
 // addon is one add-on as the endpoint federates it.
@@ -304,7 +326,7 @@ type addon struct {
 	ToolCount    int    `json:"tools"`
 	instructions string
 	tools        []*mcpsdk.Tool
-	resources    []*mcpsdk.Resource
+	resources    []federatedResource
 }
 
 // federation is a caller's view of a workspace's add-ons: what each serves.
@@ -401,20 +423,35 @@ func (h *Handler) discover(ctx context.Context, c *caller, a *addon) error {
 		seenURIs := map[string]bool{}
 		for res, err := range session.Resources(ctx, nil) {
 			if err != nil {
-				return fmt.Errorf("listing resources: %w", err)
+				h.logger.V(2).Info("add-on skill resources unavailable", "cluster", c.cluster, "addon", a.Name, "err", err.Error())
+				a.resources = nil
+				break
 			}
 			inspected++
 			if inspected > maxFederatedInspectedResources {
 				break
 			}
-			if res == nil || seenURIs[res.URI] || !validFederatedSkillURI(a.Name, res.URI) {
+			if res == nil {
 				continue
 			}
-			seenURIs[res.URI] = true
+			rel, ok := parseFederatedSkillURI(res.URI)
+			if !ok {
+				continue
+			}
+			publicURI := skillURIPrefix + a.Name + "/" + rel
+			if seenURIs[publicURI] {
+				continue
+			}
+			seenURIs[publicURI] = true
 			if len(a.resources) >= maxFederatedAddonSkills {
 				break
 			}
-			a.resources = append(a.resources, res)
+			resCopy := *res
+			resCopy.URI = publicURI
+			a.resources = append(a.resources, federatedResource{
+				resource:    &resCopy,
+				upstreamURI: res.URI,
+			})
 		}
 	}
 	a.ToolCount = len(a.tools)
@@ -438,10 +475,21 @@ func (fed *federation) server(c *caller) *mcpsdk.Server {
 				return c.call(ctx, endpoint, name, req.Params.Arguments)
 			})
 		}
-		for _, res := range a.resources {
-			endpoint := a.Endpoint
-			srv.AddResource(res, func(ctx context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
-				return c.readResource(ctx, endpoint, req.Params.URI)
+		for _, entry := range a.resources {
+			endpoint, upstreamURI, publicURI := a.Endpoint, entry.upstreamURI, entry.resource.URI
+			srv.AddResource(entry.resource, func(ctx context.Context, _ *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+				out, err := c.readResource(ctx, endpoint, upstreamURI)
+				if err != nil {
+					return nil, err
+				}
+				if out != nil {
+					for _, item := range out.Contents {
+						if item != nil {
+							item.URI = publicURI
+						}
+					}
+				}
+				return out, nil
 			})
 		}
 	}

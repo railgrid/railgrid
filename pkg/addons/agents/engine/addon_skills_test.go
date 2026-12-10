@@ -335,3 +335,58 @@ func TestAgentSkillsIsolatesAddonsAndSkipsNoResourceCapsAndOversized(t *testing.
 		t.Fatalf("expected beta package isolated with b.md, got %+v err=%v", listB, err)
 	}
 }
+
+func TestOrgAddonBindingNameAndVersionErrorWarning(t *testing.T) {
+	srv := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "worksuite", Version: "v1"}, nil)
+	srv.AddResource(&mcpsdk.Resource{
+		URI:      "railgrid+skill://worksuite/worksuite-slides/SKILL.md",
+		Name:     "worksuite-slides/SKILL.md",
+		MIMEType: "text/markdown",
+	}, func(_ context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+		return &mcpsdk.ReadResourceResult{Contents: []*mcpsdk.ResourceContents{{
+			URI:  req.Params.URI,
+			Text: "---\nname: worksuite-slides\ndescription: Slides.\n---\nBody.\n",
+		}}}, nil
+	})
+	handler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return srv }, &mcpsdk.StreamableHTTPOptions{Stateless: true, DisableLocalhostProtection: true})
+
+	mux := http.NewServeMux()
+	const cluster = "ws1"
+	base := "/clusters/" + cluster
+	mux.HandleFunc(base+"/apis/apis.kcp.io/v1alpha2/apibindings", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[` +
+			`{"metadata":{"name":"addon-0196abc"},"spec":{"reference":{"export":{"name":"worksuite.providers.railgrid.ai"}}},"status":{"phase":"Bound","boundResources":[{"group":"worksuite.railgrid.ai","resource":"mcp"}]}},` +
+			`{"metadata":{"name":"broken"},"spec":{"reference":{"export":{"name":"broken.railgrid.ai"}}},"status":{"phase":"Bound","boundResources":[{"group":"broken.railgrid.ai","resource":"mcp"}]}}` +
+			`]}`))
+	})
+	mux.HandleFunc(base+"/apis/worksuite.railgrid.ai", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"preferredVersion":{"version":"v1alpha1"}}`))
+	})
+	mux.HandleFunc(base+"/apis/worksuite.railgrid.ai/v1alpha1/mcp", handler.ServeHTTP)
+	mux.HandleFunc(base+"/apis/broken.railgrid.ai", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "discovery down", http.StatusServiceUnavailable)
+	})
+	kcpSrv := httptest.NewServer(mux)
+	defer kcpSrv.Close()
+
+	endpoints, err := newAddonEndpoints(&rest.Config{Host: kcpSrv.URL + "/clusters/root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources, err := endpoints.skillSources(t.Context(), cluster, "tok", nil)
+	if err != nil {
+		t.Fatalf("skillSources: %v", err)
+	}
+	if len(sources) != 2 {
+		t.Fatalf("expected org addon source + broken warning source, got %d", len(sources))
+	}
+	listOrg, err := sources[0].List(t.Context(), 10)
+	if err != nil || len(listOrg.Packages) != 1 || listOrg.Packages[0].Path != "worksuite-slides" {
+		t.Fatalf("expected org addon skill despite addon-0196abc binding name, got %+v err=%v", listOrg, err)
+	}
+	listBroken, err := sources[1].List(t.Context(), 10)
+	if err != nil || len(listBroken.Warnings) != 1 || listBroken.Warnings[0].Code != "addon_skill_unavailable" {
+		t.Fatalf("expected addon_skill_unavailable warning, got %+v err=%v", listBroken, err)
+	}
+}

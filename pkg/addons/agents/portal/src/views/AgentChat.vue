@@ -399,7 +399,7 @@ const loaded = computed(() => {
   if (chat.value?.sessionID !== sessionID.value) return false
   return sessionHydrated.value || sessionLoaded(chat.value, activeSession.value, followStatus.value === 'live')
 })
-watch([loaded, sessionID], ([value]) => { if (value) messagesHasSnapshot.value = true }, { immediate: true })
+watch([loaded, chat], ([value]) => { if (value) messagesHasSnapshot.value = true }, { immediate: true })
 
 const projected = computed<ChatMessage[]>(() => {
   chatVersion.value

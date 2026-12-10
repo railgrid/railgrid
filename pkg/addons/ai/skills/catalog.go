@@ -53,6 +53,7 @@ func (c *Catalog) Load(ctx context.Context) (Snapshot, error) {
 		}
 		for _, packageEntry := range list.Packages {
 			if len(candidates) >= c.limits.MaxPackages {
+				warnings = appendBoundedWarning(warnings, Warning{Scope: source.Scope(), Code: "package_limit", Message: "skill catalog reached its package bound"}, c.limits.MaxWarnings)
 				break
 			}
 			candidate, candidateWarnings, ok := c.loadCandidate(ctx, source, packageEntry)
@@ -585,4 +586,137 @@ func BoundReadOptions(opts ResourceReadOptions, defaultLimit int) (ResourceReadO
 // AppendWarning adds one sanitized warning within its configured bound.
 func AppendWarning(warnings []Warning, warning Warning, max int) []Warning {
 	return appendBoundedWarning(warnings, warning, max)
+}
+
+const (
+	// DefaultMaxBundledPackages reserves half of DefaultMaxPackages for workspace skills.
+	DefaultMaxBundledPackages = DefaultMaxPackages / 2
+	// DefaultMaxBundledAggregateBytes reserves half of DefaultMaxAggregateBytes for workspace skills.
+	DefaultMaxBundledAggregateBytes = DefaultMaxAggregateBytes / 2
+)
+
+// BoundSystemSources fair-shares a bounded package and byte budget across
+// bundled ScopeSystem sources so bound add-ons cannot starve workspace Skill
+// objects or alphabetically later add-ons out of catalog limits.
+func BoundSystemSources(ctx context.Context, sources []Source, maxPackages, maxBytes int) []Source {
+	if len(sources) == 0 {
+		return nil
+	}
+	if maxPackages <= 0 {
+		maxPackages = DefaultMaxBundledPackages
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxBundledAggregateBytes
+	}
+	type listedSource struct {
+		src       Source
+		pkgs      []Package
+		warnings  []Warning
+		truncated bool
+		nextIdx   int
+		selected  []Package
+		dropped   bool
+	}
+	items := make([]listedSource, 0, len(sources))
+	for _, src := range sources {
+		if src == nil {
+			continue
+		}
+		list, err := src.List(ctx, maxPackages)
+		if err != nil {
+			items = append(items, listedSource{
+				src: src,
+				warnings: []Warning{{
+					Scope:   src.Scope(),
+					Code:    "source_list_failed",
+					Message: "bundled skill source could not be listed",
+				}},
+			})
+			continue
+		}
+		items = append(items, listedSource{
+			src:       src,
+			pkgs:      list.Packages,
+			warnings:  append([]Warning(nil), list.Warnings...),
+			truncated: list.Truncated,
+		})
+	}
+	packageBytes := func(p Package) int {
+		total := len(p.SkillContent)
+		for _, r := range p.Resources {
+			if r.Size > 0 {
+				total += int(r.Size)
+			}
+		}
+		return total
+	}
+	usedPkgs, usedBytes := 0, 0
+	for usedPkgs < maxPackages {
+		progressed := false
+		for i := range items {
+			it := &items[i]
+			for it.nextIdx < len(it.pkgs) {
+				if usedPkgs >= maxPackages {
+					break
+				}
+				p := it.pkgs[it.nextIdx]
+				sz := packageBytes(p)
+				if usedBytes+sz > maxBytes {
+					it.nextIdx++
+					it.dropped = true
+					continue
+				}
+				it.selected = append(it.selected, p)
+				it.nextIdx++
+				usedPkgs++
+				usedBytes += sz
+				progressed = true
+				break
+			}
+		}
+		if !progressed {
+			break
+		}
+	}
+	out := make([]Source, 0, len(items))
+	for i := range items {
+		it := &items[i]
+		truncated := it.truncated
+		warnings := it.warnings
+		if it.nextIdx < len(it.pkgs) || it.dropped {
+			truncated = true
+			warnings = append(warnings, Warning{
+				Scope:   it.src.Scope(),
+				Code:    "package_limit",
+				Message: "bundled skill catalog reached its shared package or byte bound",
+			})
+		}
+		if len(it.selected) == 0 && len(warnings) == 0 && !truncated {
+			continue
+		}
+		out = append(out, &boundedSystemSource{
+			src:  it.src,
+			list: PackageList{Packages: it.selected, Warnings: warnings, Truncated: truncated},
+		})
+	}
+	return out
+}
+
+type boundedSystemSource struct {
+	src  Source
+	list PackageList
+}
+
+func (b *boundedSystemSource) Scope() Scope { return b.src.Scope() }
+
+func (b *boundedSystemSource) List(context.Context, int) (PackageList, error) {
+	return PackageList{
+		Packages:  append([]Package(nil), b.list.Packages...),
+		Warnings:  append([]Warning(nil), b.list.Warnings...),
+		Truncated: b.list.Truncated,
+	}, nil
+}
+
+func (b *boundedSystemSource) ReadResource(ctx context.Context, packagePath, resourcePath string, opts ResourceReadOptions) (ResourceReadResult, error) {
+	return b.src.ReadResource(ctx, packagePath, resourcePath, opts)
 }
