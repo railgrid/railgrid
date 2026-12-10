@@ -1453,7 +1453,10 @@ button.k-workbench-tab {
   .k-ai-conversation-rail,
   .k-ai-conversation-rail__panel,
   .k-ai-conversation-rail__item-actions,
-  .k-ai-conversation-rail__item-fade { transition: none; }
+  .k-ai-conversation-rail__item-fade,
+  .k-ai-message-author,
+  .k-ai-timestamp,
+  .k-ai-message-hover-action { transition: none; }
 }
 
 .k-ai-message .sr-only,
@@ -1949,15 +1952,21 @@ button.k-workbench-tab {
   .k-ai-message .k-ai-timestamp,
   .k-ai-message .k-ai-message-hover-action {
     opacity: 0;
+    transition: opacity 160ms ease 0ms;
   }
 
   .k-ai-message:hover .k-ai-message-author,
   .k-ai-message:hover .k-ai-timestamp,
+  .k-ai-message:hover .k-ai-message-hover-action {
+    opacity: 1;
+    transition: opacity 220ms ease 140ms;
+  }
+
   .k-ai-message:focus-within .k-ai-message-author,
   .k-ai-message:focus-within .k-ai-timestamp,
-  .k-ai-message:hover .k-ai-message-hover-action,
   .k-ai-message:focus-within .k-ai-message-hover-action {
     opacity: 1;
+    transition: opacity 160ms ease 0ms;
   }
   .k-ai-message--copy-error .k-ai-message-hover-action { opacity: 1; }
 }

@@ -2103,6 +2103,7 @@ railgrid-addon-agents .agents-msg.is-context-pinned .k-ai-message-author,
 railgrid-addon-agents .agents-msg.is-context-pinned .k-ai-timestamp,
 railgrid-addon-agents .agents-msg.is-context-pinned .k-ai-message-hover-action {
   opacity: 1;
+  transition: opacity 160ms ease 0ms;
 }
 railgrid-addon-agents .agents-page-context-btn.is-pinned {
   background: var(--color-surface-hover);
