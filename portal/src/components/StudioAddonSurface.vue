@@ -8,7 +8,7 @@ import { pointKubeconfigAt, withToken, workspaceSubPath } from '@/addons/addonKu
 import { resolveAddonTarget } from '@/addons/addonNavigation'
 import { resourceRouteCatalog } from '@/addons/addonResourceRoutes'
 import { coreAddonScript, loadAddonScript } from '@/addons/addonScript'
-import { chatHandoffKey, takeChatHandoff } from '@/addons/chatHandoff'
+import { chatHandoffKey, takeChatHandoff, takeChatHandoffPayload } from '@/addons/chatHandoff'
 import { authFetch } from '@/auth/session'
 import { loadAuth } from '@/auth/token'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
@@ -155,6 +155,9 @@ function context(current: number): AddonContext {
     resourceRoutes: () => (current === epoch ? resourceRouteCatalog(addons.withPages) : []),
     takeChatHandoff: agent => (current === epoch && targetAddon === 'agents'
       ? takeChatHandoff(chatHandoffKey(clusterName, userKey.value, agent))
+      : undefined),
+    takeChatHandoffPayload: agent => (current === epoch && targetAddon === 'agents'
+      ? takeChatHandoffPayload(chatHandoffKey(clusterName, userKey.value, agent))
       : undefined),
     assistantAvailable: false,
     setFullBleed: value => {

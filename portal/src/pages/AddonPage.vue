@@ -39,7 +39,7 @@ import { pointKubeconfigAt, withToken, workspaceSubPath } from '@/addons/addonKu
 import { buildID, coreAddonScript, isOrganizationAddon, loadAddonScript, organizationAddonScript, type AddonScript } from '@/addons/addonScript'
 import { resourceRouteCatalog } from '@/addons/addonResourceRoutes'
 import { AssistantHandlers, showAssistantPage } from '@/addons/assistantEvents'
-import { chatHandoffKey, takeChatHandoff } from '@/addons/chatHandoff'
+import { chatHandoffKey, takeChatHandoff, takeChatHandoffPayload } from '@/addons/chatHandoff'
 import { POLL_INTERVAL_MS, addonUIStatus, approveAddonUIRequest, buildChange, type AddonUIStatus } from '@/addons/organizationAddonUI'
 import { authFetch } from '@/auth/session'
 import { loadAuth } from '@/auth/token'
@@ -244,6 +244,9 @@ function context(current: number): AddonContext {
     resourceRoutes: () => (current === epoch ? resourceRouteCatalog(addons.withPages) : []),
     takeChatHandoff: agent => (current === epoch && name.value === AGENTS_ADDON
       ? takeChatHandoff(chatHandoffKey(clusterName, userKey.value, agent))
+      : undefined),
+    takeChatHandoffPayload: agent => (current === epoch && name.value === AGENTS_ADDON
+      ? takeChatHandoffPayload(chatHandoffKey(clusterName, userKey.value, agent))
       : undefined),
     assistantAvailable: assistantAvailable.value,
     askAssistant: message => {

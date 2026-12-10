@@ -41,6 +41,9 @@ import {
   Terminal,
 } from 'lucide-vue-next'
 import AIPrimaryAction from '@/agentkit/AIPrimaryAction.vue'
+import AIConversationComposer from '@/agentkit/AIConversationComposer.vue'
+import type { AgentKitComposerPart, AgentKitSkill, AgentKitSlashCommand } from '@/agentkit/composer'
+import { authFetch } from '@/auth/session'
 import { chatHandoffKey, offerChatHandoff } from '@/addons/chatHandoff'
 import { ensureWorkspaceAgent } from '@/addons/studioAgentBootstrap'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
@@ -55,10 +58,15 @@ const overlay = useAgentsOverlayStore()
 const { scopePath } = useScopedNavigation()
 
 const markGradientId = `rg-home-mark-${useId()}`
-const input = ref<HTMLTextAreaElement | null>(null)
+const input = ref<InstanceType<typeof AIConversationComposer> | null>(null)
 const draft = ref('')
+const contentParts = ref<AgentKitComposerPart[]>([])
+const selectedSkills = ref<AgentKitSkill[]>([])
+const enabledSkills = ref<AgentKitSkill[]>([])
+const skillsSupported = ref(true)
 const sending = ref(false)
 const sendError = ref('')
+let skillCatalogSerial = 0
 
 watch(() => auth.isAuthenticated, authed => {
   if (authed) void auth.fetchSelf()
@@ -66,6 +74,8 @@ watch(() => auth.isAuthenticated, authed => {
 
 watch(() => overlay.scope, () => {
   draft.value = ''
+  contentParts.value = []
+  selectedSkills.value = []
   if (overlay.available) void overlay.loadAgents()
 }, { immediate: true })
 watch(() => overlay.available, available => { if (available) void overlay.loadAgents() })
@@ -101,8 +111,68 @@ const agent = computed(() => {
   return overlay.agents[0]?.name ?? ''
 })
 const agentLabel = computed(() => overlay.agents.find(a => a.name === agent.value)?.displayName || agent.value || 'Railgrid Studio')
-const canSend = computed(() => !!draft.value.trim() && !sending.value && !!overlay.cluster)
+const skillsAvailable = computed(() => Boolean(agent.value) && skillsSupported.value)
+const composerCommands = computed<AgentKitSlashCommand[]>(() =>
+  skillsAvailable.value
+    ? [{ id: 'skill', label: 'Skill', description: 'Attach an enabled skill to this turn' }]
+    : [],
+)
+const canSend = computed(() => (!!draft.value.trim() || selectedSkills.value.length > 0) && !sending.value && !!overlay.cluster)
 const collapsed = computed(() => overlay.available && overlay.open)
+
+async function loadAgentSkills(clusterName: string, agentName: string): Promise<void> {
+  const serial = ++skillCatalogSerial
+  if (!clusterName || !agentName || !overlay.available) {
+    enabledSkills.value = []
+    skillsSupported.value = true
+    return
+  }
+  try {
+    const url = `/clusters/${encodeURIComponent(clusterName)}/apis/agents.ai.railgrid.ai/v1alpha1/agents/${encodeURIComponent(agentName)}/skill-catalog`
+    const response = await authFetch(url)
+    if (serial !== skillCatalogSerial || overlay.cluster !== clusterName || agent.value !== agentName) return
+    if (!response.ok) {
+      enabledSkills.value = []
+      skillsSupported.value = true
+      return
+    }
+    const payload = (await response.json()) as {
+      skills?: Array<{ id?: string; name?: string; description?: string; scope?: string; enabled?: boolean }>
+      inputCapabilities?: { skills?: boolean }
+    }
+    if (serial !== skillCatalogSerial || overlay.cluster !== clusterName || agent.value !== agentName) return
+    skillsSupported.value = payload.inputCapabilities?.skills !== false
+    enabledSkills.value = skillsSupported.value
+      ? (payload.skills ?? [])
+        .filter(skill => skill.enabled !== false && typeof skill.id === 'string' && skill.id)
+        .map(skill => ({
+          id: skill.id!,
+          name: skill.name || skill.id!,
+          description: skill.description || '',
+          scope: skill.scope === 'system' ? 'system' : 'workspace',
+          enabled: true,
+        }))
+      : []
+    const allowedIDs = new Set(enabledSkills.value.map(skill => skill.id))
+    if (!skillsSupported.value) {
+      if (selectedSkills.value.length) selectedSkills.value = []
+      if (contentParts.value.some(part => part.type === 'skill')) {
+        contentParts.value = contentParts.value.filter(part => part.type !== 'skill')
+      }
+    } else if (selectedSkills.value.some(skill => !allowedIDs.has(skill.id))) {
+      selectedSkills.value = selectedSkills.value.filter(skill => allowedIDs.has(skill.id))
+      contentParts.value = contentParts.value.filter(part => part.type !== 'skill' || allowedIDs.has(part.skillID))
+    }
+  } catch {
+    if (serial !== skillCatalogSerial || overlay.cluster !== clusterName || agent.value !== agentName) return
+    enabledSkills.value = []
+    skillsSupported.value = true
+  }
+}
+
+watch([() => overlay.cluster, agent, () => overlay.available], ([clusterName, agentName]) => {
+  void loadAgentSkills(clusterName, agentName)
+}, { immediate: true })
 
 interface WorkspaceAction {
   key: string
@@ -153,11 +223,17 @@ async function closeOverlay() {
   input.value?.focus()
 }
 
+function openManageSkills() {
+  if (!agent.value) return
+  void router.push(scopePath(`/addons/agents/${encodeURIComponent(agent.value)}/skills`))
+}
+
 // Option 2: hands every Home prompt straight into the native Agents conversation
 // UI; app creation prompts create a Project from inside that thread and bind affinity.
 async function send() {
   const prompt = draft.value.trim()
-  if (!prompt || sending.value || !overlay.cluster) return
+  const skillIDs = selectedSkills.value.map(skill => skill.id).filter(Boolean)
+  if ((!prompt && !skillIDs.length) || sending.value || !overlay.cluster) return
   sending.value = true
   sendError.value = ''
   try {
@@ -165,20 +241,20 @@ async function send() {
     void overlay.loadAgents()
     overlay.select(targetName)
     const key = chatHandoffKey(overlay.cluster, auth.user?.userId || auth.user?.email || '', targetName)
-    offerChatHandoff(key, prompt)
+    if (skillIDs.length) {
+      offerChatHandoff(key, prompt, Date.now(), skillIDs)
+    } else {
+      offerChatHandoff(key, prompt)
+    }
     await router.push(scopePath(`/addons/agents/threads/~agent/${encodeURIComponent(targetName)}`))
     draft.value = ''
+    contentParts.value = []
+    selectedSkills.value = []
   } catch (e) {
     sendError.value = e instanceof Error ? e.message : 'Could not start chat.'
   } finally {
     sending.value = false
   }
-}
-
-function submitWithEnter(event: KeyboardEvent) {
-  if (event.isComposing) return
-  event.preventDefault()
-  void send()
 }
 </script>
 
@@ -266,24 +342,36 @@ function submitWithEnter(event: KeyboardEvent) {
     >
       <div class="dashboard-home__composer-wrap">
         <form class="dashboard-composer" @submit.prevent="send">
-          <textarea
+          <AIConversationComposer
             id="dashboard-agent-composer"
             ref="input"
-            v-model="draft"
-            class="dashboard-composer-input min-w-0 resize-none bg-transparent text-[13px] leading-5 text-text-primary outline-none placeholder:text-text-muted [field-sizing:content]"
-            :aria-label="agent ? `Message ${agentLabel}` : 'Message an agent'"
+            :model-value="draft"
+            :content-parts="contentParts"
+            :skills="enabledSkills"
+            :selected-skills="selectedSkills"
+            :commands="composerCommands"
+            :attachments-available="false"
+            :disabled="sending"
+            :submitting="sending"
+            :queueing-enabled="false"
+            :manage-skills-label="skillsAvailable ? 'Manage skills' : undefined"
             placeholder="Ask about apps, edges, or infrastructure…"
-            maxlength="4000"
-            rows="2"
-            @keydown.enter.exact="submitWithEnter"
-          />
-          <div class="mt-2 flex items-center justify-between gap-2">
-            <span class="flex min-w-0 items-center gap-1.5 text-[12px] text-text-secondary">
-              <Hexagon class="h-3.5 w-3.5 shrink-0 text-accent" :stroke-width="1.75" aria-hidden="true" />
-              <span class="truncate font-medium text-text-secondary">Railgrid Studio · New Thread</span>
-            </span>
-            <AIPrimaryAction type="submit" :disabled="!canSend" :loading="sending" />
-          </div>
+            @update:model-value="draft = $event"
+            @update:content-parts="contentParts = $event"
+            @update:selected-skills="selectedSkills = $event"
+            @manage-skills="openManageSkills"
+            @submit="send"
+          >
+            <template #controls>
+              <span class="flex min-w-0 items-center gap-1.5 text-[12px] text-text-secondary">
+                <Hexagon class="h-3.5 w-3.5 shrink-0 text-accent" :stroke-width="1.75" aria-hidden="true" />
+                <span class="truncate font-medium text-text-secondary">Railgrid Studio · New Thread</span>
+              </span>
+            </template>
+            <template #actions>
+              <AIPrimaryAction type="submit" :disabled="!canSend" :loading="sending" />
+            </template>
+          </AIConversationComposer>
         </form>
         <p v-if="sendError" role="alert" class="mt-2 text-[12px] text-danger">{{ sendError }}</p>
         <p v-else-if="overlay.agentsError" role="status" class="mt-2 text-[12px] text-text-secondary">{{ overlay.agentsError }}</p>
@@ -366,21 +454,23 @@ function submitWithEnter(event: KeyboardEvent) {
 .dashboard-composer {
   display: flex;
   flex-direction: column;
-  padding: 0.75rem 0.75rem 0.5rem;
+  padding: 0.25rem 0.25rem 0.35rem;
   border: 1px solid var(--color-border-default);
   border-radius: 4px;
   background: var(--color-surface-raised);
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
+.dashboard-composer :deep(.k-ai-composer__controls--flow) {
+  margin: 4px 8px 6px;
+}
+.dashboard-composer :deep(.assistant-rich-composer) {
+  min-height: 2.75rem;
+  max-height: 11rem;
+  overflow-y: auto;
+}
 .dashboard-composer:focus-within {
   border-color: var(--color-accent);
   box-shadow: 0 0 0 1px var(--color-accent), 0 0 16px var(--color-accent-glow);
-}
-.dashboard-composer-input {
-  width: 100%;
-  min-block-size: 2.75rem;
-  max-block-size: 11rem;
-  padding: 0.125rem 0.25rem;
 }
 .dashboard-composer-agent {
   max-inline-size: 100%;

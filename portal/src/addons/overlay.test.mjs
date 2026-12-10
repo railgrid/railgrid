@@ -76,4 +76,17 @@ test('a handoff is taken once, by its own key, within its time', () => {
   assert.equal(handoff.takeChatHandoff(key, 1000 + 30_001), undefined)
   handoff.offerChatHandoff(key, '   ', 1000)
   assert.equal(handoff.takeChatHandoff(key, 1000), undefined)
+
+  handoff.offerChatHandoff(key, 'deploy it', 1000, [' workspace:deploy ', 'workspace:deploy', 'system:build-app'])
+  assert.deepEqual(handoff.takeChatHandoffPayload(key, 1000), {
+    text: 'deploy it',
+    skills: ['workspace:deploy', 'system:build-app'],
+  })
+  assert.equal(handoff.takeChatHandoffPayload(key, 1000), undefined)
+
+  handoff.offerChatHandoff(key, '', 1000, ['workspace:deploy'])
+  assert.deepEqual(handoff.takeChatHandoffPayload(key, 1000), {
+    text: '',
+    skills: ['workspace:deploy'],
+  })
 })

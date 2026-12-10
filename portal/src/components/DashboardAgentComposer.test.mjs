@@ -20,10 +20,26 @@ function splitSFC(url) {
 const composerSFC = splitSFC('./DashboardAgentComposer.vue')
 const overviewSFC = splitSFC('../pages/WorkspaceOverviewPage.vue')
 
-function mountComposer({ displayName = '', email = '', boundAddons = ['apps', 'agents', 'edges', 'code'], overlayOpen = false, overlayAvailable = true, initialAgents = [{ name: 'general-assistant', displayName: 'General Assistant' }] } = {}) {
+function mountComposer({
+  displayName = '',
+  email = '',
+  boundAddons = ['apps', 'agents', 'edges', 'code'],
+  overlayOpen = false,
+  overlayAvailable = true,
+  initialAgents = [{ name: 'general-assistant', displayName: 'General Assistant' }],
+  skillCatalog = {
+    skills: [
+      { id: 'system:build-app', name: 'build-app', description: 'Build web apps.', scope: 'system', enabled: true },
+      { id: 'workspace:deploy', name: 'deploy', description: 'Deploy services.', scope: 'workspace', enabled: true },
+      { id: 'workspace:off', name: 'off', description: 'Disabled.', scope: 'workspace', enabled: false },
+    ],
+    inputCapabilities: { attachments: true, skills: true, resources: false },
+  },
+} = {}) {
   const pushed = []
   const handoffs = []
   const selectedAgents = []
+  const fetchedURLs = []
   let overlayOpened = 0
   let ensureCalls = 0
   const auth = reactive({
@@ -56,22 +72,26 @@ function mountComposer({ displayName = '', email = '', boundAddons = ['apps', 'a
     if (preferred && existing.some(a => a.name === preferred)) return preferred
     return existing[0]?.name || 'workspace-assistant'
   }
+  const authFetchMock = async url => {
+    fetchedURLs.push(url)
+    return new Response(JSON.stringify(skillCatalog), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
   const res = new Function(
     'computed', 'nextTick', 'ref', 'useId', 'watch', 'useRouter',
     'ArrowUpRight', 'Bot', 'Boxes', 'FileText', 'GitBranch', 'Hexagon', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal',
-    'AIPrimaryAction', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
+    'AIPrimaryAction', 'AIConversationComposer', 'authFetch', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
     'useScopedNavigation', 'useAddonsStore', 'useAgentsOverlayStore', 'useAuthStore',
     `${composerSFC.compiled}
-    return { greeting, userName, actions, collapsed, draft, input, canSend, send, onActionClick, closeOverlay }`,
+    return { greeting, userName, actions, collapsed, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, input, canSend, send, openManageSkills, onActionClick, closeOverlay }`,
   )(
     computed, nextTick, ref, () => 'test-id', watch, () => ({ push: async to => { pushed.push(to) } }),
     {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
-    {}, (c, u, a) => `${c}:${u}:${a}`, (key, prompt) => { handoffs.push({ key, prompt }) },
+    {}, {}, authFetchMock, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills) => { handoffs.push(skills?.length ? { key, prompt, skills } : { key, prompt }) },
     ensureWorkspaceAgent,
     () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     () => addons, () => overlay, () => auth,
   )
-  return { auth, addons, overlay, pushed, handoffs, selectedAgents, getOverlayOpened: () => overlayOpened, getEnsureCalls: () => ensureCalls, ...res }
+  return { auth, addons, overlay, pushed, handoffs, fetchedURLs, selectedAgents, getOverlayOpened: () => overlayOpened, getEnsureCalls: () => ensureCalls, ...res }
 }
 
 test('DashboardAgentComposer personalizes the greeting from displayName or email with a clean fallback', () => {
@@ -133,6 +153,7 @@ test('Option 2 DashboardAgentComposer submits every Home prompt straight into Ag
   assert.equal(focused, 1)
 
   assert.doesNotMatch(composerSFC.template, /<select/)
+  assert.match(composerSFC.template, /<AIConversationComposer/)
   assert.match(composerSFC.template, /Railgrid Studio · New Thread/)
   assert.match(composerSFC.template, /<h1 id="dashboard-agent-heading"/)
   assert.match(composerSFC.template, /id="dashboard-agent-composer"/)
@@ -148,4 +169,33 @@ test('Option 2 DashboardAgentComposer bootstraps a default Workspace Assistant w
   assert.deepEqual(mounted.selectedAgents, ['workspace-assistant'])
   assert.deepEqual(mounted.handoffs, [{ key: 'c-1:u-1:workspace-assistant', prompt: 'Summarize PagerDuty incidents every morning at 8am' }])
   assert.equal(mounted.pushed[0], '/org-1/ws-1/addons/agents/threads/~agent/workspace-assistant')
+})
+
+test('Home DashboardAgentComposer loads active agent skills, hands off selected skills, and disables /skill when unsupported', async () => {
+  const mounted = mountComposer({ email: 'craig@railgrid.ai' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(mounted.fetchedURLs[0], '/clusters/c-1/apis/agents.ai.railgrid.ai/v1alpha1/agents/general-assistant/skill-catalog')
+  assert.deepEqual(mounted.enabledSkills.value.map(s => s.id), ['system:build-app', 'workspace:deploy'])
+  assert.deepEqual(mounted.composerCommands.value.map(c => c.id), ['skill'])
+
+  mounted.selectedSkills.value = [{ id: 'workspace:deploy', name: 'deploy', description: 'Deploy services.', scope: 'workspace', enabled: true }]
+  assert.equal(mounted.canSend.value, true)
+  await mounted.send()
+  assert.deepEqual(mounted.handoffs[0], {
+    key: 'c-1:u-1:general-assistant',
+    prompt: '',
+    skills: ['workspace:deploy'],
+  })
+  assert.deepEqual(mounted.selectedSkills.value, [])
+
+  mounted.openManageSkills()
+  assert.equal(mounted.pushed.at(-1), '/org-1/ws-1/addons/agents/general-assistant/skills')
+
+  const harnessMounted = mountComposer({
+    email: 'craig@railgrid.ai',
+    skillCatalog: { skills: [], inputCapabilities: { attachments: false, skills: false, resources: false } },
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(harnessMounted.skillsAvailable.value, false)
+  assert.deepEqual(harnessMounted.composerCommands.value, [])
 })

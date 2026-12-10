@@ -11,9 +11,15 @@
 //     and the person reads it and sends it. A page's code wrote it, not the
 //     person, so it is never sent for them.
 
-const TTL_MS = 30_000
+export interface ChatHandoffPayload {
+  text: string
+  skills?: string[]
+}
 
-let pending: { key: string; draft: string; expires: number } | null = null
+const TTL_MS = 30_000
+const MAX_HANDOFF_SKILLS = 8
+
+let pending: { key: string; draft: string; skills?: string[]; expires: number } | null = null
 
 export function chatHandoffKey(cluster: string, user: string, agent: string): string {
   return JSON.stringify([cluster, user, agent])
@@ -24,16 +30,42 @@ export function assistantDraftKey(cluster: string, user: string): string {
   return JSON.stringify([cluster, user, null])
 }
 
-export function offerChatHandoff(key: string, draft: string, now = Date.now()): void {
-  pending = draft.trim() ? { key, draft, expires: now + TTL_MS } : null
+function normalizeHandoffSkills(skills?: readonly string[]): string[] | undefined {
+  if (!Array.isArray(skills) || !skills.length) return undefined
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of skills) {
+    if (typeof raw !== 'string') continue
+    const id = raw.trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push(id)
+    if (out.length >= MAX_HANDOFF_SKILLS) break
+  }
+  return out.length ? out : undefined
 }
 
-export function takeChatHandoff(key: string, now = Date.now()): string | undefined {
+export function offerChatHandoff(key: string, draft: string, now = Date.now(), skills?: readonly string[]): void {
+  const normalizedSkills = normalizeHandoffSkills(skills)
+  pending = draft.trim() || normalizedSkills?.length
+    ? { key, draft, ...(normalizedSkills ? { skills: normalizedSkills } : {}), expires: now + TTL_MS }
+    : null
+}
+
+export function takeChatHandoffPayload(key: string, now = Date.now()): ChatHandoffPayload | undefined {
   if (!pending) return undefined
   const value = pending
   if (value.key !== key) return undefined
   pending = null
-  return value.expires > now ? value.draft : undefined
+  if (value.expires <= now) return undefined
+  return {
+    text: value.draft,
+    ...(value.skills?.length ? { skills: value.skills } : {}),
+  }
+}
+
+export function takeChatHandoff(key: string, now = Date.now()): string | undefined {
+  return takeChatHandoffPayload(key, now)?.text
 }
 
 export function clearChatHandoff(): void {

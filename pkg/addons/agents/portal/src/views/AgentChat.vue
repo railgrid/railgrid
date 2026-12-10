@@ -975,6 +975,7 @@ const harnessBacked = computed(() => agent.value?.spec?.runtime?.type === 'Harne
 
 const skillCatalog = ref<AgentSkillCatalog | null>(null)
 const skillCatalogAgent = ref('')
+const skillCatalogSettled = ref(false)
 let skillCatalogSerial = 0
 
 async function loadSkillCatalog(): Promise<void> {
@@ -987,16 +988,19 @@ async function loadSkillCatalog(): Promise<void> {
     if (serial !== skillCatalogSerial || !authorityIsCurrent(authority, { ignoreRoute: true }) || props.name !== name) return
     skillCatalog.value = catalog
     skillCatalogAgent.value = name
+    skillCatalogSettled.value = true
   } catch {
     if (serial !== skillCatalogSerial || props.name !== name) return
     skillCatalog.value = null
     skillCatalogAgent.value = ''
+    skillCatalogSettled.value = true
   }
 }
 
 watch([() => props.api, () => props.name], () => {
   skillCatalog.value = null
   skillCatalogAgent.value = ''
+  skillCatalogSettled.value = false
 })
 watch([() => props.api, () => props.name, agentSkillsKey], () => {
   void loadSkillCatalog()
@@ -1441,26 +1445,43 @@ watch([() => props.api, () => props.name], () => {
 // console's Agents overlay (compact) the message is an add-on page's
 // askAssistant: it starts a new chat drafted with it, and the person sends
 // it, since a page's code wrote it, not them.
-let handoff = props.threadId
+const rawHandoffPayload = props.threadId
   ? undefined
-  : (props.api.ctx.takeChatHandoff?.(props.name) || takeProjectPromptHandoff(props.api.cluster, props.pendingProject))
+  : props.api.ctx.takeChatHandoffPayload?.(props.name)
+let handoffPayload: { text: string; skills: string[] } | undefined = rawHandoffPayload
+  ? { text: rawHandoffPayload.text ?? '', skills: rawHandoffPayload.skills ?? [] }
+  : (() => {
+    const legacy = props.threadId
+      ? undefined
+      : (props.api.ctx.takeChatHandoff?.(props.name) || takeProjectPromptHandoff(props.api.cluster, props.pendingProject))
+    return legacy ? { text: legacy, skills: [] } : undefined
+  })()
 const pendingAutoSend = ref(false)
+const pendingAutoSendWaitsSkills = ref(false)
 const pendingPrimedFocus = ref(false)
-if (handoff) {
+if (handoffPayload) {
   firstSelection = false
   sessionID.value = ''
-  draft.value = handoff
+  draft.value = handoffPayload.text
+  const handedParts: AgentKitComposerPart[] = [
+    ...handoffPayload.skills.map(skillID => ({ type: 'skill' as const, skillID })),
+    ...(handoffPayload.text ? [{ type: 'text' as const, text: handoffPayload.text }] : []),
+  ]
   if (props.compact) {
-    contentParts.value = [{ type: 'text', text: handoff }]
-    handoff = undefined
+    contentParts.value = handedParts
+    handoffPayload = undefined
   } else {
+    contentParts.value = handedParts
+    pendingAutoSendWaitsSkills.value = handoffPayload.skills.length > 0
     pendingAutoSend.value = true
-    handoff = undefined
+    handoffPayload = undefined
   }
 }
-watch([pendingAutoSend, agentReady, sessionInputReady, sending], ([pending, ready, input, busy]) => {
+watch([pendingAutoSend, pendingAutoSendWaitsSkills, skillCatalogSettled, agentReady, sessionInputReady, sending], ([pending, waitSkills, settled, ready, input, busy]) => {
   if (!pending || !ready || !input || busy) return
+  if (waitSkills && !settled) return
   pendingAutoSend.value = false
+  pendingAutoSendWaitsSkills.value = false
   void send()
 }, { immediate: true })
 watch([pendingPrimedFocus, agentReady, sessionInputReady], ([wantFocus, ready, input]) => {
