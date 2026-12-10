@@ -3,6 +3,9 @@ import { computed, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import { draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import workspaceSource from './ThreadsWorkspace.vue?raw'
+import railItemSource from '../components/ThreadRailItem.vue?raw'
+import rowMenuSource from '../components/ThreadRowMenu.vue?raw'
+import hoverCardSource from '../components/ThreadHoverCard.vue?raw'
 import chatSource from './AgentChat.vue?raw'
 
 const filterSlice = workspaceSource.match(
@@ -344,5 +347,30 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     writeChatDraft(sourceKey, { content: 'override attempt', contentParts: [{ type: 'skill', skillID: 'system:build-app' }] }, memStorage)
     s.selectComposeAgent('general-assistant')
     expect(readChatDraft(sourceKey, memStorage).content).toBe('override attempt')
+  })
+
+  it('wires ThreadRailItem, ThreadRowMenu, ThreadHoverCard, and Pinned section', () => {
+    expect(workspaceSource).toContain('<ThreadRailItem')
+    expect(workspaceSource).toContain('<ThreadRowMenu')
+    expect(workspaceSource).toContain('<ThreadHoverCard')
+    expect(workspaceSource).toContain('aria-label="Pinned threads"')
+    expect(workspaceSource).toContain('reconcileAssistantThreadReadState')
+    expect(workspaceSource).toContain('toggleAssistantThreadPin')
+    expect(workspaceSource).toContain('discardSession')
+    expect(workspaceSource).toContain('applyExternalSessionUpdate')
+
+    expect(chatSource).toContain('applyExternalSessionUpdate: (updated: Session) => applyUpdatedSessionRecord(updated)')
+
+    expect(railItemSource).toContain('data-testid="thread-quick-archive"')
+    expect(railItemSource).toContain('data-testid="thread-row-menu-btn"')
+    expect(railItemSource).toContain('aria-label="Rename thread"')
+
+    expect(rowMenuSource).toContain('<Teleport to="body">')
+    expect(rowMenuSource).toContain('Move to…')
+    expect(rowMenuSource).toContain('Copy transcript')
+    expect(rowMenuSource).toContain('Mark Unread')
+
+    expect(hoverCardSource).toContain('<Teleport to="body">')
+    expect(hoverCardSource).toContain('data-testid="thread-hover-card"')
   })
 })

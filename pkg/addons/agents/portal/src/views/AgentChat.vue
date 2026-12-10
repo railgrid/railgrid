@@ -1800,6 +1800,7 @@ defineExpose({
   sendPrompt,
   focusComposer,
   setSessionProject: (projectName: string | null) => setSessionProject(sessionID.value, projectName),
+  applyExternalSessionUpdate: (updated: Session) => applyUpdatedSessionRecord(updated),
 })
 
 onMounted(() => {
