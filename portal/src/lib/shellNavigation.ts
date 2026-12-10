@@ -18,6 +18,8 @@ limitations under the License.
 export interface NavItem {
   label: string
   to: string
+  /** Underlying add-on name when this entry represents a bound add-on. */
+  addonName?: string
   icon?: unknown
   iconName?: 'studio' | 'threads' | 'projects' | 'agents'
   exact?: boolean
@@ -43,9 +45,14 @@ export interface NavAddon {
   name: string
   displayName: string
   logo?: string
+  section?: 'work' | 'workspace' | ''
   requires?: readonly string[]
   pages?: readonly { displayName: string; path: string }[]
 }
+
+// Organization-authored add-ons (created from Railgrid projects) have hub-assigned
+// `addon-<id>` names (mirrors addonScript.ts ORGANIZATION_ADDON).
+const ORGANIZATION_ADDON = /^addon-[a-z0-9](?:[a-z0-9-]{0,55}[a-z0-9])?$/
 
 /**
  * Match a route to a shell target. Root is always exact; callers can opt into
@@ -68,20 +75,24 @@ export function isActiveRoute(
  * The add-ons' part of the navigation:
  * - When `agents` is bound:
  *   1. `top` (unlabeled, right under Home): `Threads` (`/addons/agents/threads`)
- *   2. `work` (divider `WORK`): `Projects` (`/addons/agents/projects`) + other non-required work add-ons
- *   3. `workspace` (divider `WORKSPACE`): `Agents` (`/addons/agents`) + required/platform add-ons
+ *   2. `work` (divider `WORK`): `Projects` (`/addons/agents/projects`), add-ons
+ *      with `section: 'work'`, and project-authored organization add-ons
+ *      (`addon-*`) unless they set `section: 'workspace'`.
+ *   3. `workspace` (divider `WORKSPACE`): `Agents` (`/addons/agents`) plus all
+ *      other add-ons unless they explicitly declare `section: 'work'`.
  * - Otherwise: `work` (`WORK`) and `workspace` (`WORKSPACE`).
  */
 export function addonNavGroups(addons: readonly NavAddon[], scope: (path: string) => string): NavGroup[] {
-  const bound = new Set(addons.map(addon => addon.name))
-  const required = new Set<string>()
-  for (const addon of addons) {
-    for (const name of addon.requires ?? []) if (bound.has(name) && name !== addon.name) required.add(name)
-  }
   const item = (addon: NavAddon): NavItem => {
     const base = `/addons/${addon.name}`
     const children = (addon.pages ?? []).map(page => ({ label: page.displayName, to: scope(`${base}/${page.path}`) }))
-    return { label: addon.displayName, to: scope(base), ...(addon.logo ? { logo: addon.logo } : {}), ...(children.length ? { children } : {}) }
+    return {
+      label: addon.displayName,
+      to: scope(base),
+      addonName: addon.name,
+      ...(addon.logo ? { logo: addon.logo } : {}),
+      ...(children.length ? { children } : {}),
+    }
   }
 
   const agentsAddon = addons.find(a => a.name === 'agents')
@@ -102,10 +113,15 @@ export function addonNavGroups(addons: readonly NavAddon[], scope: (path: string
     })
   }
 
+  const isWorkSection = (addon: NavAddon): boolean => {
+    if (addon.section === 'work') return true
+    if (addon.section === 'workspace') return false
+    return ORGANIZATION_ADDON.test(addon.name) || addon.name === 'apps'
+  }
+
   for (const addon of addons) {
-    if (required.has(addon.name)) continue
     if (addon.name === 'agents' || (addon.name === 'apps' && agentsAddon)) continue
-    workItems.push(item(addon))
+    if (isWorkSection(addon)) workItems.push(item(addon))
   }
 
   if (agentsAddon) {
@@ -115,6 +131,7 @@ export function addonNavGroups(addons: readonly NavAddon[], scope: (path: string
     workspaceItems.push({
       label: 'Agents',
       to: scope('/addons/agents'),
+      addonName: 'agents',
       ...(agentsAddon.logo ? { logo: agentsAddon.logo } : { iconName: 'agents' }),
       excludePrefixes: [scope('/addons/agents/threads'), scope('/addons/agents/projects')],
       badgeKey: 'agents',
@@ -123,7 +140,8 @@ export function addonNavGroups(addons: readonly NavAddon[], scope: (path: string
   }
 
   for (const addon of addons) {
-    if (required.has(addon.name) && addon.name !== 'agents') workspaceItems.push(item(addon))
+    if (addon.name === 'agents' || (addon.name === 'apps' && agentsAddon)) continue
+    if (!isWorkSection(addon)) workspaceItems.push(item(addon))
   }
 
   const groups: NavGroup[] = [
@@ -132,6 +150,31 @@ export function addonNavGroups(addons: readonly NavAddon[], scope: (path: string
     { key: 'workspace', label: 'WORKSPACE', items: workspaceItems },
   ]
   return groups.filter(group => group.items.length > 0)
+}
+
+/**
+ * Split WORKSPACE navigation items into directly pinned sidebar rows (always
+ * keeping `Agents` pinned) and the hover/click overflow menu items. `manageable`
+ * holds every workspace add-on other than `Agents` so the overflow popover can
+ * toggle pins on all of them.
+ */
+export function partitionWorkspaceItems(
+  items: readonly NavItem[],
+  pinnedAddons: ReadonlySet<string>,
+): { pinned: NavItem[]; overflow: NavItem[]; manageable: NavItem[] } {
+  const pinned: NavItem[] = []
+  const overflow: NavItem[] = []
+  const manageable: NavItem[] = []
+  for (const item of items) {
+    if (item.addonName === 'agents' || item.iconName === 'agents') {
+      pinned.push(item)
+      continue
+    }
+    manageable.push(item)
+    if (item.addonName && pinnedAddons.has(item.addonName)) pinned.push(item)
+    else overflow.push(item)
+  }
+  return { pinned, overflow, manageable }
 }
 
 /** The child the route is in, if any. */

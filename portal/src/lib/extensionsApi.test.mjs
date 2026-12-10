@@ -57,9 +57,13 @@ test('an Addon becomes a catalog row', () => {
     spec: { displayName: 'Widgets', description: 'As a service', logo: png, docsURL: 'https://docs.example.dev', export: { name: 'widgets' } },
   }), {
     name: 'addon-1', displayName: 'Widgets', description: 'As a service', logo: png,
-    docsURL: 'https://docs.example.dev', exportName: 'widgets', bound: true, hasUI: false, requires: [],
+    docsURL: 'https://docs.example.dev', exportName: 'widgets', bound: true, hasUI: false, section: '', requires: [],
     api: { group: '', version: '' }, resourceRoutes: [], pages: [],
   })
+  // Spec ui.section is normalized to 'work', 'workspace', or ''.
+  assert.equal(api.addonRow({ metadata: { name: 'a' }, spec: { ui: { group: 'a.dev', version: 'v1', section: 'work' } } }).section, 'work')
+  assert.equal(api.addonRow({ metadata: { name: 'b' }, spec: { ui: { group: 'b.dev', version: 'v1', section: 'workspace' } } }).section, 'workspace')
+  assert.equal(api.addonRow({ metadata: { name: 'c' }, spec: { ui: { group: 'c.dev', version: 'v1', section: 'invalid' } } }).section, '')
   // The add-ons it requires are named in the row.
   assert.deepEqual(api.addonRow({ metadata: { name: 'agents' }, spec: { requires: [{ name: 'ai' }, { name: 'edges' }, {}] } }).requires, ['ai', 'edges'])
   const bare = api.addonRow({ metadata: { name: 'addon-2' }, spec: {} })

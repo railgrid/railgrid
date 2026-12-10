@@ -117,11 +117,11 @@ func TestTheUIRoutesNameAnExportedKind(t *testing.T) {
 func TestTheUISpec(t *testing.T) {
 	pages := []extensionsv1alpha1.AddonPage{{DisplayName: "Widgets", Path: "widgets"}}
 	routes := []extensionsv1alpha1.AddonResourceRoute{{Resource: "widgets"}}
-	spec, err := widgetsAddon(&UI{Files: bundle, Pages: pages, ResourceRoutes: routes}).uiSpec()
+	spec, err := widgetsAddon(&UI{Files: bundle, Section: extensionsv1alpha1.AddonUISectionWork, Pages: pages, ResourceRoutes: routes}).uiSpec()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec == nil || spec.Group != "example.dev" || spec.Version != "v1" || len(spec.Pages) != 1 || len(spec.ResourceRoutes) != 1 {
+	if spec == nil || spec.Group != "example.dev" || spec.Version != "v1" || spec.Section != extensionsv1alpha1.AddonUISectionWork || len(spec.Pages) != 1 || len(spec.ResourceRoutes) != 1 {
 		t.Fatalf("spec.ui is %+v", spec)
 	}
 	// A fresh checkout's embedded portal/dist holds only its placeholder.
@@ -137,6 +137,7 @@ func TestTheUISpec(t *testing.T) {
 func TestTheUIIsValidated(t *testing.T) {
 	for name, a := range map[string]Addon{
 		"no files":                 widgetsAddon(&UI{}),
+		"invalid section":          widgetsAddon(&UI{Files: bundle, Section: "other"}),
 		"a route with no resource": widgetsAddon(&UI{Files: bundle, ResourceRoutes: []extensionsv1alpha1.AddonResourceRoute{{}}}),
 		"a route with no {name}":   widgetsAddon(&UI{Files: bundle, ResourceRoutes: []extensionsv1alpha1.AddonResourceRoute{{Resource: "widgets", PathTemplate: "widgets/all"}}}),
 		"spec.ui written by hand": func() Addon {
