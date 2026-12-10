@@ -55,7 +55,9 @@ const (
 	maxTurnWorkspaceSkill       = 8
 	maxAddonSkillWorkers        = 6
 	maxAddonSkillURIs           = 256
-	maxAddonSkillFileBytes      = 256 << 10
+	maxAddonSkillInspected      = 1024
+	maxAddonSkillMDBytes        = skills.DefaultMaxSkillBytes
+	maxAddonSkillResourceBytes  = skills.DefaultMaxResourceBytes
 	maxAddonSkillAggregateBytes = 4 << 20
 	maxAddonSkillHTTPBodyBytes  = 1 << 20
 )
@@ -303,6 +305,7 @@ func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addo
 	var warnings []skills.Warning
 	var uris []string
 	seen := map[string]bool{}
+	inspected := 0
 	for res, err := range session.Resources(ctx, nil) {
 		if err != nil {
 			if refused.seen.Load() {
@@ -314,6 +317,19 @@ func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addo
 				Code:        "addon_skill_unavailable",
 				Message:     fmt.Sprintf("bundled skills from %s could not be listed", addonName),
 			}}
+		}
+		inspected++
+		if inspected > maxAddonSkillInspected {
+			warnings = append(warnings, skills.Warning{
+				Scope:       skills.ScopeSystem,
+				PackagePath: addonName,
+				Code:        "addon_skill_limit",
+				Message:     fmt.Sprintf("bundled skills from %s reached the resource inspection limit", addonName),
+			})
+			break
+		}
+		if res == nil {
+			continue
 		}
 		if _, ok := validAddonSkillRelPath(addonName, res.URI); !ok || seen[res.URI] {
 			continue
@@ -351,13 +367,17 @@ func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addo
 			})
 			continue
 		}
+		maxFileBytes := maxAddonSkillResourceBytes
+		if path.Base(rel) == "SKILL.md" {
+			maxFileBytes = maxAddonSkillMDBytes
+		}
 		var buf strings.Builder
 		oversized := false
 		for _, c := range got.Contents {
-			if c.Text == "" {
+			if c == nil || c.Text == "" {
 				continue
 			}
-			if buf.Len()+len(c.Text) > maxAddonSkillFileBytes {
+			if buf.Len()+len(c.Text) > maxFileBytes {
 				oversized = true
 				break
 			}
@@ -367,7 +387,7 @@ func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addo
 			warnings = append(warnings, skills.Warning{
 				Scope:       skills.ScopeSystem,
 				PackagePath: addonName,
-				Code:        "addon_skill_file_too_large",
+				Code:        "resource_too_large",
 				Message:     fmt.Sprintf("bundled skill file %q from %s exceeds size limit", rel, addonName),
 			})
 			continue

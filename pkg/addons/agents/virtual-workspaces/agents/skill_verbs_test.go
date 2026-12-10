@@ -144,7 +144,7 @@ func TestSkillCatalogCallerRBACFiltersBundledAddonSkills(t *testing.T) {
 				if attrs.Resource == "skills" {
 					return true
 				}
-				return attrs.Group == "worksuite.railgrid.ai" && attrs.Resource == "mcp" && attrs.Verb == "get" && allowWorksuiteByUser[userName]
+				return attrs.Group == "worksuite.railgrid.ai" && attrs.Resource == "mcp" && attrs.Verb == "create" && allowWorksuiteByUser[userName]
 			},
 		}),
 		AddonSkills: func(ctx context.Context, _ string, _ *agentsv1alpha1.Agent, allowGroup func(context.Context, string) (bool, error)) ([]skills.Source, error) {
@@ -176,10 +176,10 @@ func TestSkillCatalogCallerRBACFiltersBundledAddonSkills(t *testing.T) {
 
 	deniedCat := callCatalog("alice")
 	if len(deniedCat.Skills) != 0 {
-		t.Fatalf("expected 0 skills when caller lacks worksuite mcp get, got %+v", deniedCat.Skills)
+		t.Fatalf("expected 0 skills when caller lacks worksuite mcp create, got %+v", deniedCat.Skills)
 	}
 	allowedCat := callCatalog("bob")
 	if len(allowedCat.Skills) != 1 || allowedCat.Skills[0].Name != "worksuite-slides" {
-		t.Fatalf("expected worksuite-slides when caller has mcp get, got %+v", allowedCat.Skills)
+		t.Fatalf("expected worksuite-slides when caller has mcp create, got %+v", allowedCat.Skills)
 	}
 }

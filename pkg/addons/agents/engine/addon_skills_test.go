@@ -262,7 +262,7 @@ func TestAgentSkillsIsolatesAddonsAndSkipsNoResourceCapsAndOversized(t *testing.
 	}, func(_ context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
 		return &mcpsdk.ReadResourceResult{Contents: []*mcpsdk.ResourceContents{{
 			URI:  req.Params.URI,
-			Text: strings.Repeat("x", maxAddonSkillFileBytes+1),
+			Text: strings.Repeat("x", maxAddonSkillResourceBytes+1),
 		}}}, nil
 	})
 	srvB := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "beta", Version: "v1"}, nil)

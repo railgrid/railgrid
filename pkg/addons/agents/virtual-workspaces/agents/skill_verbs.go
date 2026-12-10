@@ -182,7 +182,7 @@ func (s *Server) skillSnapshot(w http.ResponseWriter, r *http.Request, c *call, 
 			}
 			allowGroup = func(ctx context.Context, group string) (bool, error) {
 				return s.opts.Reviewer.Allowed(ctx, c.Cluster, who, authorizationv1.ResourceAttributes{
-					Group: group, Resource: "mcp", Verb: "get",
+					Group: group, Resource: "mcp", Verb: "create",
 				})
 			}
 		}

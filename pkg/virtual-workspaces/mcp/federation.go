@@ -75,8 +75,29 @@ type caller struct {
 
 func (h *Handler) caller(cluster, token string) *caller {
 	c := &caller{h: h, cluster: cluster, token: token}
-	c.client = &http.Client{Transport: bearerTransport{token: token, base: h.transport}}
+	limited := &limitedFederatedBodyRoundTripper{base: h.transport, maxBytes: maxFederatedHTTPBodyBytes}
+	c.client = &http.Client{Transport: bearerTransport{token: token, base: limited}}
 	return c
+}
+
+type limitedFederatedBodyRoundTripper struct {
+	base     http.RoundTripper
+	maxBytes int64
+}
+
+func (l *limitedFederatedBodyRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := l.base.RoundTrip(r)
+	if err != nil || resp == nil || resp.Body == nil {
+		return resp, err
+	}
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{
+		Reader: io.LimitReader(resp.Body, l.maxBytes),
+		Closer: resp.Body,
+	}
+	return resp, nil
 }
 
 // bearerTransport sends every request with one bearer.
@@ -235,8 +256,10 @@ func (c *caller) readResource(ctx context.Context, endpoint, uri string) (*mcpsd
 }
 
 const (
-	skillURIPrefix          = "railgrid+skill://"
-	maxFederatedAddonSkills = 256
+	skillURIPrefix                 = "railgrid+skill://"
+	maxFederatedAddonSkills        = 256
+	maxFederatedInspectedResources = 1024
+	maxFederatedHTTPBodyBytes      = 8 << 20
 )
 
 func validFederatedSkillURI(addonName, rawURI string) bool {
@@ -250,7 +273,7 @@ func validFederatedSkillURI(addonName, rawURI string) bool {
 		}
 	}
 	u, err := url.Parse(rawURI)
-	if err != nil || u.Scheme != "railgrid+skill" || u.Host != addonName || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Scheme != "railgrid+skill" || u.Host != addonName || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery || u.User != nil {
 		return false
 	}
 	rel := strings.TrimPrefix(rawURI, prefix)
@@ -368,16 +391,26 @@ func (h *Handler) discover(ctx context.Context, c *caller, a *addon) error {
 		if err != nil {
 			return fmt.Errorf("listing tools: %w", err)
 		}
+		if tool == nil {
+			continue
+		}
 		a.tools = append(a.tools, tool)
 	}
 	if hasResourcesCap {
+		inspected := 0
+		seenURIs := map[string]bool{}
 		for res, err := range session.Resources(ctx, nil) {
 			if err != nil {
 				return fmt.Errorf("listing resources: %w", err)
 			}
-			if !validFederatedSkillURI(a.Name, res.URI) {
+			inspected++
+			if inspected > maxFederatedInspectedResources {
+				break
+			}
+			if res == nil || seenURIs[res.URI] || !validFederatedSkillURI(a.Name, res.URI) {
 				continue
 			}
+			seenURIs[res.URI] = true
 			if len(a.resources) >= maxFederatedAddonSkills {
 				break
 			}
