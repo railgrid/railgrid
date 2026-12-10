@@ -324,7 +324,27 @@ function approvalPayload(request: Request): { tool: string; args: string } {
 function questionsOf(request: Request): AgentQuestion[] | undefined {
   const list = record(request.payload).questions
   if (!Array.isArray(list)) return undefined
-  const out = list.filter((q): q is AgentQuestion => !!q && typeof q === 'object' && typeof (q as AgentQuestion).id === 'string' && typeof (q as AgentQuestion).prompt === 'string')
+  const out: AgentQuestion[] = []
+  list.forEach((raw, index) => {
+    const q = record(raw)
+    const prompt = typeof q.prompt === 'string' && q.prompt.trim()
+      ? q.prompt.trim()
+      : typeof q.question === 'string' && q.question.trim()
+        ? q.question.trim()
+        : ''
+    if (!prompt) return
+    const id = typeof q.id === 'string' && q.id.trim() ? q.id.trim() : String(index)
+    const options = Array.isArray(q.options)
+      ? q.options.flatMap(entry => {
+        const opt = record(entry)
+        const label = typeof opt.label === 'string' ? opt.label.trim() : ''
+        if (!label) return []
+        const description = typeof opt.description === 'string' ? opt.description.trim() : ''
+        return [{ label, ...(description && description !== label ? { description } : {}) }]
+      })
+      : undefined
+    out.push({ id, prompt, ...(options?.length ? { options } : {}) })
+  })
   return out.length ? out : undefined
 }
 
@@ -477,16 +497,17 @@ function projectTurn(state: ChatState, turnID: string, items: Item[], opts: Proj
         const request = currentRequest(state, item)
         if (!request) break
         const prompt = request.prompt || item.content || ''
+        const questions = questionsOf(request)
         if (request.state === 'resolved') {
           out.push(...flush([segment], turn, turnID, runID, false))
           out.push({
             id: item.id, role: 'user', content: request.response?.answer ?? '', questionPrompt: prompt,
+            ...(questions ? { questions } : {}),
             createdAt: request.resolvedAt || item.updatedAt, turnID, runID, tools: [], actorID: request.resolvedBy,
           })
           segment = newSegment(`turn:${turnID}:${item.id}`)
         } else if (request.state === 'pending' && isTurnActive(turn ?? inferredTurn(turnID, items))) {
           segment.approval = { turnID, runID, inboxID: request.id, kind: 'question', tool: '', args: '', question: prompt }
-          const questions = questionsOf(request)
           if (questions) segment.approval.questions = questions
         }
         break

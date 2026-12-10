@@ -695,6 +695,7 @@ export function pendingIsQuestion(pending: PendingApproval | null | undefined): 
 export interface ChatMessage {
   actorID?: string
   questionPrompt?: string
+  questions?: AgentQuestion[]
   id: string
   role: 'user' | 'assistant'
   content: string

@@ -37,24 +37,200 @@ import (
 // AskUserName is the tool that asks the person a question.
 const AskUserName = "ask_user"
 
-// AskUser is a Source of ask_user, which parks the turn on a question; the
-// answer is what the model sees as the call's result.
+const (
+	maxAskUserQuestions = 6
+	maxAskUserOptions   = 8
+)
+
+type askUserOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+type askUserQuestion struct {
+	ID       string          `json:"id"`
+	Header   string          `json:"header,omitempty"`
+	Question string          `json:"question"`
+	Prompt   string          `json:"prompt"`
+	Options  []askUserOption `json:"options,omitempty"`
+}
+
+func normalizeAskUserOptions(raw []askUserOption) []askUserOption {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]askUserOption, 0, min(len(raw), maxAskUserOptions))
+	for _, opt := range raw {
+		label := strings.TrimSpace(opt.Label)
+		if label == "" {
+			continue
+		}
+		if _, dup := seen[label]; dup {
+			continue
+		}
+		seen[label] = struct{}{}
+		desc := strings.TrimSpace(opt.Description)
+		if desc == label {
+			desc = ""
+		}
+		out = append(out, askUserOption{Label: label, Description: desc})
+		if len(out) >= maxAskUserOptions {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// AskUser is a Source of ask_user, which parks the turn on a question or a
+// structured batch of multi-choice / free-text questions; the answer is what
+// the model sees as the call's result.
 func AskUser() Source {
 	return Static(Tool{
-		Name:        AskUserName,
-		Description: "Ask the user a question and wait for the answer. Use it when you cannot go on without information only they have; do not use it to ask permission for a tool call.",
-		Schema:      json.RawMessage(`{"type":"object","properties":{"question":{"type":"string","description":"the question, complete and self-contained"}},"required":["question"]}`),
+		Name: AskUserName,
+		Description: "Ask the user one or more clarifying questions and wait for their answer. " +
+			"Use it when you cannot continue without information only the user has; do not use it to ask permission for a tool call. " +
+			"Whenever offering discrete choices, pass structured `options` (short label plus optional description) instead of writing A/B/C options in plain text; users can always pick an option or write a custom reply. " +
+			"When asking multiple related questions in one round, pass `questions` instead of combining them into a single prompt.",
+		Schema: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"question": {
+					"type": "string",
+					"description": "Single complete, self-contained question. Omit or pair with options for one question."
+				},
+				"options": {
+					"type": "array",
+					"description": "Optional discrete choices (2-8) for a single question. Do not repeat choices as A/B/C lines inside question text.",
+					"maxItems": 8,
+					"items": {
+						"type": "object",
+						"properties": {
+							"label": {"type": "string", "description": "Short selectable label (1-5 words)."},
+							"description": {"type": "string", "description": "Optional context explaining trade-offs of this option."}
+						},
+						"required": ["label"]
+					}
+				},
+				"questions": {
+					"type": "array",
+					"description": "Optional batch of 1-6 related clarifying questions asked together in a single round.",
+					"maxItems": 6,
+					"items": {
+						"type": "object",
+						"properties": {
+							"id": {"type": "string", "description": "Optional stable identifier for the answer key (e.g. unit, theme)."},
+							"header": {"type": "string", "description": "Optional short topic label."},
+							"question": {"type": "string", "description": "Complete, self-contained question text."},
+							"options": {
+								"type": "array",
+								"description": "Optional discrete choices (2-8) for this question.",
+								"maxItems": 8,
+								"items": {
+									"type": "object",
+									"properties": {
+										"label": {"type": "string"},
+										"description": {"type": "string"}
+									},
+									"required": ["label"]
+								}
+							}
+						},
+						"required": ["question"]
+					}
+				}
+			}
+		}`),
 		// A question has no effect to repeat, and asking it is the call.
 		Effect:   assistant.ToolRead,
 		Approval: ApprovalNever,
 		Exec: func(_ context.Context, raw json.RawMessage) (string, error) {
 			var args struct {
-				Question string `json:"question"`
+				Question  string          `json:"question"`
+				Options   []askUserOption `json:"options"`
+				Questions []struct {
+					ID       string          `json:"id"`
+					Header   string          `json:"header"`
+					Question string          `json:"question"`
+					Prompt   string          `json:"prompt"`
+					Options  []askUserOption `json:"options"`
+				} `json:"questions"`
 			}
-			if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Question) == "" {
-				return "", errors.New("question is required")
+			if err := json.Unmarshal(raw, &args); err != nil {
+				return "", fmt.Errorf("arguments: %w", err)
 			}
-			return "", &Park{Kind: assistant.RequestInput, Prompt: strings.TrimSpace(args.Question)}
+
+			if len(args.Questions) > 0 {
+				questions := make([]askUserQuestion, 0, min(len(args.Questions), maxAskUserQuestions))
+				prompts := make([]string, 0, min(len(args.Questions), maxAskUserQuestions))
+				seenIDs := make(map[string]struct{}, len(args.Questions))
+				for _, q := range args.Questions {
+					text := strings.TrimSpace(q.Question)
+					if text == "" {
+						text = strings.TrimSpace(q.Prompt)
+					}
+					if text == "" {
+						continue
+					}
+					id := strings.TrimSpace(q.ID)
+					if id == "" {
+						id = fmt.Sprintf("q%d", len(questions)+1)
+					}
+					if _, dup := seenIDs[id]; dup {
+						id = fmt.Sprintf("q%d", len(questions)+1)
+					}
+					seenIDs[id] = struct{}{}
+					questions = append(questions, askUserQuestion{
+						ID:       id,
+						Header:   strings.TrimSpace(q.Header),
+						Question: text,
+						Prompt:   text,
+						Options:  normalizeAskUserOptions(q.Options),
+					})
+					prompts = append(prompts, text)
+					if len(questions) >= maxAskUserQuestions {
+						break
+					}
+				}
+				if len(questions) == 0 {
+					return "", errors.New("question or questions is required")
+				}
+				parkPrompt := strings.Join(prompts, "\n")
+				payload, err := json.Marshal(map[string]any{
+					"question":  parkPrompt,
+					"questions": questions,
+				})
+				if err != nil {
+					return "", err
+				}
+				return "", &Park{Kind: assistant.RequestInput, Prompt: parkPrompt, Payload: payload}
+			}
+
+			question := strings.TrimSpace(args.Question)
+			if question == "" {
+				return "", errors.New("question or questions is required")
+			}
+			opts := normalizeAskUserOptions(args.Options)
+			var payload json.RawMessage
+			if len(opts) > 0 {
+				var err error
+				payload, err = json.Marshal(map[string]any{
+					"question": question,
+					"questions": []askUserQuestion{{
+						ID:       "q1",
+						Question: question,
+						Prompt:   question,
+						Options:  opts,
+					}},
+				})
+				if err != nil {
+					return "", err
+				}
+			}
+			return "", &Park{Kind: assistant.RequestInput, Prompt: question, Payload: payload}
 		},
 	})
 }

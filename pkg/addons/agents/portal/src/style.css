@@ -1300,20 +1300,25 @@ railgrid-addon-agents .agents-chat-shell--compact .agents-chat-main { min-width:
 railgrid-addon-agents .agents-user-content { min-width: 0; }
 railgrid-addon-agents .agents-question-replies {
   display: grid;
-  gap: 12px;
+  gap: 10px;
   margin: 0;
   font-weight: 400;
   overflow-wrap: anywhere;
 }
-railgrid-addon-agents .agents-question-replies dd { margin: 0; }
-railgrid-addon-agents .agents-question-history summary {
-  color: var(--color-text-secondary);
-  cursor: pointer;
+railgrid-addon-agents .agents-question-replies > div + div {
+  padding-top: 10px;
+  border-top: 1px solid var(--color-border-subtle);
 }
-railgrid-addon-agents .agents-question-history[open] summary { margin-bottom: 8px; }
-railgrid-addon-agents .agents-answer-context {
-  margin-bottom: 6px;
+railgrid-addon-agents .agents-question-replies dd { margin: 0; }
+railgrid-addon-agents .agents-question-replies dd.is-skipped {
   color: var(--color-text-secondary);
+  font-style: italic;
+}
+railgrid-addon-agents .agents-answer-context {
+  margin-bottom: 4px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

@@ -108,10 +108,26 @@ function parsedAnswers(content: string): QuestionAnswers | null {
 }
 
 const questionReplies = computed(() => {
-  const { questionPrompt, content } = props.message
+  const { questionPrompt, questions, content } = props.message
   const answers = parsedAnswers(content)
   if (answers) {
-    return Object.entries(answers).map(([id, answer]) => ({ id, prompt: id, answer: answer === skippedQuestionResponse ? null : answer }))
+    if (questions?.length) {
+      return questions.map(({ id, prompt }) => {
+        const raw = answers[id]
+        return {
+          id,
+          prompt,
+          answer: raw === undefined || raw === null || raw === skippedQuestionResponse ? null : raw,
+        }
+      })
+    }
+    const entries = Object.entries(answers)
+    const singlePrompt = entries.length === 1 && questionPrompt ? questionPresentation(questionPrompt).prompt : ''
+    return entries.map(([id, answer]) => ({
+      id,
+      prompt: singlePrompt || id,
+      answer: answer === null || answer === skippedQuestionResponse ? null : answer,
+    }))
   }
   return [{
     id: props.message.id,
@@ -119,7 +135,6 @@ const questionReplies = computed(() => {
     answer: content === skippedQuestionResponse ? null : content,
   }]
 })
-const skippedReplies = computed(() => questionReplies.value.filter(reply => reply.answer === null).length)
 // A message sent from the console's Agents overlay ends with the page it was
 // sent from (@portal/addons/pageContext): shown as a chip, not as text.
 const userParts = computed(() => props.message.role === 'user' ? splitPageContext(props.message.content) : { text: '' })
@@ -383,7 +398,7 @@ onBeforeUnmount(() => { mounted = false })
       :id="message.id"
       :role="message.role"
       :copy-text="messageCopyText"
-      :bubble="message.role === 'user' && userHasBubbleContent && message.questionPrompt === undefined"
+      :bubble="message.role === 'user' && (userHasBubbleContent || message.questionPrompt !== undefined)"
       :aria-label="message.role === 'user' ? `Message from ${messageAuthor}` : 'Assistant message'"
     >
       <template v-if="message.role === 'user' && (attachmentReceipts.length || foreignAttachments || message.skills?.length)" #before>
@@ -492,15 +507,14 @@ onBeforeUnmount(() => { mounted = false })
         v-html="assistantHTML"
       ></div>
       <div v-else-if="message.role === 'user' && message.questionPrompt !== undefined" class="agents-user-content">
-        <component :is="questionReplies.length > 1 ? 'details' : 'div'" class="agents-question-history">
-          <summary v-if="questionReplies.length > 1">Asked {{ questionReplies.length }} questions · {{ questionReplies.length - skippedReplies }} answered<span v-if="skippedReplies">, {{ skippedReplies }} skipped</span></summary>
+        <div class="agents-question-history">
           <dl class="agents-question-replies">
             <div v-for="reply in questionReplies" :key="reply.id">
               <dt class="agents-answer-context">{{ reply.prompt }}</dt>
-              <dd class="agents-body">{{ reply.answer ?? 'Skipped this question' }}</dd>
+              <dd class="agents-body" :class="{ 'is-skipped': reply.answer === null }">{{ reply.answer ?? 'Skipped this question' }}</dd>
             </div>
           </dl>
-        </component>
+        </div>
       </div>
       <div v-else-if="message.role === 'user' && userHasBubbleContent" class="agents-user-content">
         <div class="agents-body">{{ userText }}</div>
