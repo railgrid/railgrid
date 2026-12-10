@@ -125,12 +125,16 @@ type callKey struct{}
 // its own, holding no session, whose tools close over the request's Call:
 // the caller, their workspace, and the add-on's client there.
 func (a Addon) mcpHandler() http.Handler {
+	var cachedSkills []skillResourceEntry
+	if a.Skills != nil {
+		cachedSkills, _ = collectSkillResources(a.Name, a.Skills)
+	}
 	return mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		call, ok := r.Context().Value(callKey{}).(Call)
 		if !ok {
 			return nil
 		}
-		return a.toolServer(call)
+		return a.toolServerWithSkills(call, cachedSkills)
 	}, &mcp.StreamableHTTPOptions{
 		Stateless: true,
 		// The guard against DNS rebinding is for servers on a developer's
@@ -142,6 +146,14 @@ func (a Addon) mcpHandler() http.Handler {
 
 // toolServer is the add-on's MCP server for one call.
 func (a Addon) toolServer(call Call) *mcp.Server {
+	var entries []skillResourceEntry
+	if a.Skills != nil {
+		entries, _ = collectSkillResources(a.Name, a.Skills)
+	}
+	return a.toolServerWithSkills(call, entries)
+}
+
+func (a Addon) toolServerWithSkills(call Call, cachedSkills []skillResourceEntry) *mcp.Server {
 	instructions := a.MCPInstructions
 	if instructions == "" {
 		instructions = a.Spec.Description
@@ -164,9 +176,7 @@ func (a Addon) toolServer(call Call) *mcp.Server {
 			return toolResult(tool.Handle(ctx, call, req.Params.Arguments))
 		})
 	}
-	if a.Skills != nil {
-		registerSkillResources(srv, a.Name, a.Skills)
-	}
+	registerSkillEntries(srv, cachedSkills)
 	return srv
 }
 

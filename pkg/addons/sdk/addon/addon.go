@@ -425,7 +425,7 @@ func (a Addon) Generate() (fs.FS, error) {
 	}
 	files, err := install.Generate(install.GenerateOptions{
 		ExportName: a.exportName(), Group: a.Group, Version: a.Version,
-		CRDs: a.CRDs, Verbs: verbs, MCP: len(a.Tools) > 0, UI: a.UI != nil, Endpoints: endpoints,
+		CRDs: a.CRDs, Verbs: verbs, MCP: a.hasMCP(), UI: a.UI != nil, Endpoints: endpoints,
 		Endpoint: a.Name, Claims: a.claims(),
 	})
 	if err != nil || a.UI == nil || len(a.UI.ResourceRoutes) == 0 {

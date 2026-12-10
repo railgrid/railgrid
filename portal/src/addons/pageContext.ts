@@ -105,6 +105,8 @@ const VIEW_STATE_KEYS = new Set([
   'selectedCount', 'words', 'wordsAt', 'typedFirst', 'inNotes', 'rows', 'cols',
 ])
 
+const FORBIDDEN_LOCATION_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
 function boundedCleanString(value: unknown, maxLen: number): string | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
@@ -112,15 +114,15 @@ function boundedCleanString(value: unknown, maxLen: number): string | null {
   return trimmed
 }
 
-function boundedStringList(value: unknown, maxItems: number, maxItemLen: number): string[] | undefined {
-  if (!Array.isArray(value)) return undefined
+function boundedStringList(value: unknown, maxItems: number, maxItemLen: number): string[] | null {
+  if (!Array.isArray(value) || value.length > maxItems) return null
   const out: string[] = []
   for (const item of value) {
-    if (out.length >= maxItems) break
     const cleaned = boundedCleanString(item, maxItemLen)
-    if (cleaned) out.push(cleaned)
+    if (!cleaned) return null
+    out.push(cleaned)
   }
-  return out.length > 0 ? out : undefined
+  return out
 }
 
 /**
@@ -152,8 +154,9 @@ export function sanitizePageViewState(value: unknown): PageViewState | undefined
     if (entries.length > 16) return undefined
     const loc: Record<string, string | number | boolean> = {}
     for (const [k, v] of entries) {
+      if (!Object.prototype.hasOwnProperty.call(value.location, k)) continue
       const key = boundedCleanString(k, 40)
-      if (!key) return undefined
+      if (!key || FORBIDDEN_LOCATION_KEYS.has(key)) return undefined
       if (typeof v === 'string') {
         if (v.length > 128 || /[\x00-\x1f\x7f]/.test(v)) return undefined
         loc[key] = v
@@ -169,11 +172,9 @@ export function sanitizePageViewState(value: unknown): PageViewState | undefined
     if (Object.keys(loc).length > 0) out.location = loc
   }
   if ('selected' in value) {
-    if (!Array.isArray(value.selected)) return undefined
     const selected = boundedStringList(value.selected, 16, 128)
-    if (selected) out.selected = selected
-    else if (value.selected.length > 0) return undefined
-    else out.selected = []
+    if (!selected) return undefined
+    out.selected = selected
   }
   if ('selection' in value) {
     if (!Array.isArray(value.selection)) return undefined
@@ -201,7 +202,7 @@ export function sanitizePageViewState(value: unknown): PageViewState | undefined
     out.selectedCount = value.selectedCount
   }
   if ('words' in value) {
-    if (typeof value.words !== 'string' || value.words.length > 280) return undefined
+    if (typeof value.words !== 'string' || value.words.length > 280 || /[\x00-\x1f\x7f]/.test(value.words)) return undefined
     out.words = value.words
   }
   if ('wordsAt' in value) {
@@ -217,16 +218,14 @@ export function sanitizePageViewState(value: unknown): PageViewState | undefined
     out.inNotes = value.inNotes
   }
   if ('rows' in value) {
-    if (!Array.isArray(value.rows)) return undefined
     const rows = boundedStringList(value.rows, 24, 16)
-    if (rows) out.rows = rows
-    else if (value.rows.length > 0) return undefined
+    if (!rows) return undefined
+    if (rows.length > 0) out.rows = rows
   }
   if ('cols' in value) {
-    if (!Array.isArray(value.cols)) return undefined
     const cols = boundedStringList(value.cols, 24, 16)
-    if (cols) out.cols = cols
-    else if (value.cols.length > 0) return undefined
+    if (!cols) return undefined
+    if (cols.length > 0) out.cols = cols
   }
   return Object.keys(out).length > 0 ? out : undefined
 }

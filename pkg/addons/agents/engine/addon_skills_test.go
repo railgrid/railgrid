@@ -157,3 +157,181 @@ func TestAgentSkillsSourceLoadsBundledAndWorkspaceSkills(t *testing.T) {
 	}
 	_ = agentsv1alpha1.Agent{}
 }
+
+func TestAgentSkillsOverrideBlocksSystemPrefixAndOmitsBundledWhenAllOverridden(t *testing.T) {
+	srv := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "worksuite", Version: "v1"}, nil)
+	srv.AddResource(&mcpsdk.Resource{
+		URI:      "railgrid+skill://worksuite/worksuite-slides/SKILL.md",
+		Name:     "worksuite-slides/SKILL.md",
+		MIMEType: "text/markdown",
+	}, func(_ context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+		return &mcpsdk.ReadResourceResult{Contents: []*mcpsdk.ResourceContents{{
+			URI:  req.Params.URI,
+			Text: "---\nname: worksuite-slides\ndescription: Bundled slides.\n---\nBundled secret instructions.\n",
+		}}}, nil
+	})
+	srv.AddResource(&mcpsdk.Resource{
+		URI:      "railgrid+skill://worksuite/worksuite-slides/reference/bundled.md",
+		Name:     "worksuite-slides/reference/bundled.md",
+		MIMEType: "text/markdown",
+	}, func(_ context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+		return &mcpsdk.ReadResourceResult{Contents: []*mcpsdk.ResourceContents{{
+			URI:  req.Params.URI,
+			Text: "Bundled ref.",
+		}}}, nil
+	})
+	mcpHandler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return srv }, &mcpsdk.StreamableHTTPOptions{
+		Stateless: true, DisableLocalhostProtection: true,
+	})
+
+	const cluster = "ws1"
+	mux := http.NewServeMux()
+	base := "/clusters/" + cluster
+	mux.HandleFunc(base+"/apis/apis.kcp.io/v1alpha2/apibindings", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[{"metadata":{"name":"worksuite"},"spec":{"reference":{"export":{"name":"worksuite.providers.railgrid.ai"}}},"status":{"phase":"Bound","boundResources":[{"group":"worksuite.railgrid.ai","resource":"mcp"}]}}]}`))
+	})
+	mux.HandleFunc(base+"/apis/worksuite.railgrid.ai", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"preferredVersion":{"version":"v1alpha1"}}`))
+	})
+	mux.HandleFunc(base+"/apis/worksuite.railgrid.ai/v1alpha1/mcp", mcpHandler.ServeHTTP)
+	kcpSrv := httptest.NewServer(mux)
+	defer kcpSrv.Close()
+
+	endpoints, err := newAddonEndpoints(&rest.Config{Host: kcpSrv.URL + "/clusters/root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsOverride := &aiv1alpha1.Skill{
+		ObjectMeta: metav1.ObjectMeta{Name: "worksuite-slides"},
+		Spec: aiv1alpha1.SkillSpec{
+			Document:  "---\nname: worksuite-slides\ndescription: Workspace override.\n---\nWorkspace override instructions.\n",
+			Resources: []aiv1alpha1.SkillResource{{Name: "ws.md", Content: "Workspace resource."}},
+		},
+	}
+	c := fakes.Client(wsOverride)
+	src := agentSkillsSource{
+		reader:         c,
+		workspaceNames: []string{"worksuite-slides"},
+		addons:         endpoints,
+		cluster:        cluster,
+		token:          func(context.Context) (string, error) { return "sa-tok", nil },
+	}
+	set, err := src.Open(t.Context(), tools.TurnInfo{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	joined := strings.Join(set.Instructions, "\n")
+	if strings.Contains(joined, "Bundled add-on skills available on demand") {
+		t.Fatalf("expected bundled skills header to be omitted when all bundled skills are overridden: %s", joined)
+	}
+	var readTool *tools.Tool
+	for i := range set.Tools {
+		if set.Tools[i].Name == loadSkillToolName {
+			t.Fatalf("expected load_skill not to be registered when all bundled skills are overridden")
+		}
+		if set.Tools[i].Name == readSkillResourceName {
+			readTool = &set.Tools[i]
+		}
+	}
+	if readTool == nil {
+		t.Fatal("expected read_skill_resource for workspace skill resources")
+	}
+	if _, err := readTool.Exec(t.Context(), json.RawMessage(`{"skill":"system:worksuite-slides","path":"reference/bundled.md"}`)); err == nil {
+		t.Fatal("expected system:<name> lookup to be blocked when overridden by workspace skill")
+	}
+}
+
+func TestAgentSkillsIsolatesAddonsAndSkipsNoResourceCapsAndOversized(t *testing.T) {
+	srvA := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "alpha", Version: "v1"}, nil)
+	srvA.AddResource(&mcpsdk.Resource{
+		URI:      "railgrid+skill://alpha/shared/SKILL.md",
+		Name:     "shared/SKILL.md",
+		MIMEType: "text/markdown",
+	}, func(_ context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+		return &mcpsdk.ReadResourceResult{Contents: []*mcpsdk.ResourceContents{{
+			URI:  req.Params.URI,
+			Text: "---\nname: shared\ndescription: Alpha shared.\n---\nAlpha body.\n",
+		}}}, nil
+	})
+	srvA.AddResource(&mcpsdk.Resource{
+		URI:      "railgrid+skill://alpha/shared/reference/too-big.md",
+		Name:     "shared/reference/too-big.md",
+		MIMEType: "text/markdown",
+	}, func(_ context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+		return &mcpsdk.ReadResourceResult{Contents: []*mcpsdk.ResourceContents{{
+			URI:  req.Params.URI,
+			Text: strings.Repeat("x", maxAddonSkillFileBytes+1),
+		}}}, nil
+	})
+	srvB := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "beta", Version: "v1"}, nil)
+	srvB.AddResource(&mcpsdk.Resource{
+		URI:      "railgrid+skill://beta/shared/SKILL.md",
+		Name:     "shared/SKILL.md",
+		MIMEType: "text/markdown",
+	}, func(_ context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+		return &mcpsdk.ReadResourceResult{Contents: []*mcpsdk.ResourceContents{{
+			URI:  req.Params.URI,
+			Text: "---\nname: shared\ndescription: Beta shared.\n---\nBeta body.\n",
+		}}}, nil
+	})
+	srvB.AddResource(&mcpsdk.Resource{
+		URI:      "railgrid+skill://beta/shared/reference/b.md",
+		Name:     "shared/reference/b.md",
+		MIMEType: "text/markdown",
+	}, func(_ context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+		return &mcpsdk.ReadResourceResult{Contents: []*mcpsdk.ResourceContents{{
+			URI:  req.Params.URI,
+			Text: "Beta ref.",
+		}}}, nil
+	})
+	srvNoCaps := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "nocaps", Version: "v1"}, nil)
+
+	mux := http.NewServeMux()
+	const cluster = "ws1"
+	base := "/clusters/" + cluster
+	mux.HandleFunc(base+"/apis/apis.kcp.io/v1alpha2/apibindings", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[` +
+			`{"metadata":{"name":"alpha"},"spec":{"reference":{"export":{"name":"alpha.railgrid.ai"}}},"status":{"phase":"Bound","boundResources":[{"group":"alpha.railgrid.ai","resource":"mcp"}]}},` +
+			`{"metadata":{"name":"beta"},"spec":{"reference":{"export":{"name":"beta.railgrid.ai"}}},"status":{"phase":"Bound","boundResources":[{"group":"beta.railgrid.ai","resource":"mcp"}]}},` +
+			`{"metadata":{"name":"nocaps"},"spec":{"reference":{"export":{"name":"nocaps.railgrid.ai"}}},"status":{"phase":"Bound","boundResources":[{"group":"nocaps.railgrid.ai","resource":"mcp"}]}}` +
+			`]}`))
+	})
+	for _, g := range []string{"alpha.railgrid.ai", "beta.railgrid.ai", "nocaps.railgrid.ai"} {
+		mux.HandleFunc(base+"/apis/"+g, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"preferredVersion":{"version":"v1alpha1"}}`))
+		})
+	}
+	handlerA := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return srvA }, &mcpsdk.StreamableHTTPOptions{Stateless: true, DisableLocalhostProtection: true})
+	handlerB := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return srvB }, &mcpsdk.StreamableHTTPOptions{Stateless: true, DisableLocalhostProtection: true})
+	handlerNoCaps := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return srvNoCaps }, &mcpsdk.StreamableHTTPOptions{Stateless: true, DisableLocalhostProtection: true})
+	mux.HandleFunc(base+"/apis/alpha.railgrid.ai/v1alpha1/mcp", handlerA.ServeHTTP)
+	mux.HandleFunc(base+"/apis/beta.railgrid.ai/v1alpha1/mcp", handlerB.ServeHTTP)
+	mux.HandleFunc(base+"/apis/nocaps.railgrid.ai/v1alpha1/mcp", handlerNoCaps.ServeHTTP)
+
+	kcpSrv := httptest.NewServer(mux)
+	defer kcpSrv.Close()
+
+	endpoints, err := newAddonEndpoints(&rest.Config{Host: kcpSrv.URL + "/clusters/root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources, err := endpoints.skillSources(t.Context(), cluster, "tok", nil)
+	if err != nil {
+		t.Fatalf("skillSources: %v", err)
+	}
+	if len(sources) != 2 {
+		t.Fatalf("expected 2 sources (nocaps skipped, alpha and beta separate), got %d", len(sources))
+	}
+	listA, err := sources[0].List(t.Context(), 10)
+	if err != nil || len(listA.Packages) != 1 || len(listA.Packages[0].Resources) != 0 || len(listA.Warnings) == 0 {
+		t.Fatalf("expected alpha package with oversized resource skipped + warning, got %+v err=%v", listA, err)
+	}
+	listB, err := sources[1].List(t.Context(), 10)
+	if err != nil || len(listB.Packages) != 1 || len(listB.Packages[0].Resources) != 1 || listB.Packages[0].Resources[0].Path != "reference/b.md" {
+		t.Fatalf("expected beta package isolated with b.md, got %+v err=%v", listB, err)
+	}
+}

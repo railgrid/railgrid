@@ -66,7 +66,7 @@ function setup(overrides = {}) {
     () => false, () => ({ tag: 'railgrid-addon-apps' }), () => null, async () => {},
     () => async () => new Response(), () => null, () => [],
     class { clear() {} add() { return () => {} } deliver() {} }, () => () => {}, () => 'k', () => undefined,
-    () => {}, () => {},
+    overrides.setActiveAddonViewState ?? (() => {}), overrides.clearActiveAddonViewState ?? (() => {}),
     5000,
     () => null, () => ({}), () => 'keep', () => '',
     async () => new Response(), () => null, () => '', async () => '', () => '',
@@ -74,7 +74,7 @@ function setup(overrides = {}) {
     {},
     'agents', { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => mountNode }, {}, () => 1, () => {},
   )
-  return { ...state, dispose: () => { active = false; state.detach() } }
+  return { ...state, route, dispose: () => { active = false; state.detach() } }
 }
 
 test('AddonPage wires fullBleed into AppLayout and flex height chain', () => {
@@ -178,4 +178,20 @@ test('AddonPage enables full-bleed skeleton before mount on App Studio project r
     assert.equal(standalone.pendingFullBleed.value, false)
     assert.equal(standalone.showAddonHeader.value, false)
   }
+})
+
+test('AddonPage captures mounted addon scope so detach clears outgoing viewState after route change', () => {
+  const published = []
+  const cleared = []
+  const page = setup({
+    setActiveAddonViewState: (scope, state) => published.push({ scope, state }),
+    clearActiveAddonViewState: scope => cleared.push(scope),
+  })
+  const ctx = page.context(page.getEpoch())
+  ctx.publishViewState({ mode: 'edit' })
+  assert.deepEqual(published, [{ scope: { cluster: 'c-1', addon: 'apps', view: 'my-app' }, state: { mode: 'edit' } }])
+
+  page.route.params.addon = 'other-addon'
+  page.detach()
+  assert.deepEqual(cleared, [{ cluster: 'c-1', addon: 'apps' }])
 })

@@ -24,6 +24,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apiserver/pkg/authentication/user"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
@@ -51,11 +53,15 @@ func TestSkillCatalogIncludesAddonBundledSkills(t *testing.T) {
 		Clusters: fakes.Manager{C: c},
 		Store:    memory.New(),
 		Turns:    assistantmemory.New(),
-		AddonSkills: func(context.Context, string, *agentsv1alpha1.Agent) (skills.Source, error) {
-			return skills.NewBundledSource(fstest.MapFS{
+		AddonSkills: func(context.Context, string, *agentsv1alpha1.Agent, func(context.Context, string) (bool, error)) ([]skills.Source, error) {
+			src, err := skills.NewBundledSource(fstest.MapFS{
 				"worksuite-slides/SKILL.md":            {Data: []byte("---\nname: worksuite-slides\ndescription: Slides skill.\n---\nBuild clear slides.\n")},
 				"worksuite-slides/reference/layout.md": {Data: []byte("# Layout\n960x540\n")},
 			})
+			if err != nil {
+				return nil, err
+			}
+			return []skills.Source{src}, nil
 		},
 	})
 	f := fixture{server: srv, client: c}
@@ -101,5 +107,79 @@ func TestSkillCatalogIncludesAddonBundledSkills(t *testing.T) {
 	}
 	if detail.Instructions != "Build clear slides.\n" || len(detail.Resources) != 1 || detail.Resources[0].Content != "# Layout\n960x540\n" {
 		t.Fatalf("unexpected detail: %+v", detail)
+	}
+}
+
+type fakeReviews struct {
+	allow func(user string, attrs authorizationv1.ResourceAttributes) bool
+}
+
+func (f fakeReviews) TokenReview(context.Context, string, *authenticationv1.TokenReview) error {
+	return nil
+}
+
+func (f fakeReviews) SubjectAccessReview(_ context.Context, _ string, sar *authorizationv1.SubjectAccessReview) error {
+	if sar.Spec.ResourceAttributes != nil && f.allow(sar.Spec.User, *sar.Spec.ResourceAttributes) {
+		sar.Status.Allowed = true
+	}
+	return nil
+}
+
+func TestSkillCatalogCallerRBACFiltersBundledAddonSkills(t *testing.T) {
+	ag := agent()
+	c := fakes.Client(ag)
+	src, err := skills.NewBundledSource(fstest.MapFS{
+		"worksuite-slides/SKILL.md": {Data: []byte("---\nname: worksuite-slides\ndescription: Slides skill.\n---\nSecret guide.\n")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowWorksuiteByUser := map[string]bool{"bob": true}
+	srv := New(Options{
+		Clusters: fakes.Manager{C: c},
+		Store:    memory.New(),
+		Turns:    assistantmemory.New(),
+		Reviewer: virtualworkspace.NewReviewer(fakeReviews{
+			allow: func(userName string, attrs authorizationv1.ResourceAttributes) bool {
+				if attrs.Resource == "skills" {
+					return true
+				}
+				return attrs.Group == "worksuite.railgrid.ai" && attrs.Resource == "mcp" && attrs.Verb == "get" && allowWorksuiteByUser[userName]
+			},
+		}),
+		AddonSkills: func(ctx context.Context, _ string, _ *agentsv1alpha1.Agent, allowGroup func(context.Context, string) (bool, error)) ([]skills.Source, error) {
+			ok, err := allowGroup(ctx, "worksuite.railgrid.ai")
+			if err != nil || !ok {
+				return nil, err
+			}
+			return []skills.Source{src}, nil
+		},
+	})
+	callCatalog := func(caller string) skillCatalogResponse {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		ctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{
+			Cluster: fakes.Cluster, Group: agentsv1alpha1.GroupName, Version: agentsv1alpha1.Version,
+			Resource: "agents", Name: "helper", Verb: "skill-catalog",
+		})
+		ctx = genericapirequest.WithUser(ctx, &user.DefaultInfo{Name: caller})
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, r.WithContext(ctx))
+		if w.Code != http.StatusOK {
+			t.Fatalf("skill-catalog: %d %s", w.Code, w.Body)
+		}
+		var out skillCatalogResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	deniedCat := callCatalog("alice")
+	if len(deniedCat.Skills) != 0 {
+		t.Fatalf("expected 0 skills when caller lacks worksuite mcp get, got %+v", deniedCat.Skills)
+	}
+	allowedCat := callCatalog("bob")
+	if len(allowedCat.Skills) != 1 || allowedCat.Skills[0].Name != "worksuite-slides" {
+		t.Fatalf("expected worksuite-slides when caller has mcp get, got %+v", allowedCat.Skills)
 	}
 }

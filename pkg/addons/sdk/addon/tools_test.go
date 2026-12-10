@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -335,10 +336,45 @@ func TestSkillsValidationRejectsBadPackages(t *testing.T) {
 		"oversized SKILL.md": {
 			"big/SKILL.md": {Data: append([]byte("---\nname: big\ndescription: big\n---\n"), make([]byte, maxSkillMDBytes+1)...)},
 		},
+		"percent path": {
+			"ok/SKILL.md":            {Data: []byte("---\nname: ok\ndescription: ok\n---\nhi\n")},
+			"ok/reference/100%a.md":  {Data: []byte("bad")},
+		},
+		"duplicate yaml key": {
+			"dup/SKILL.md": {Data: []byte("---\nname: dup\nname: dup2\ndescription: d\n---\nhi\n")},
+		},
+		"multiline description": {
+			"multi/SKILL.md": {Data: []byte("---\nname: multi\ndescription: \"line1\\nline2\"\n---\nhi\n")},
+		},
+		"slash in name": {
+			"slash/SKILL.md": {Data: []byte("---\nname: bad/name\ndescription: ok\n---\nhi\n")},
+		},
+		"non-standalone delimiter": {
+			"badfm/SKILL.md": {Data: []byte("---\nname: badfm\ndescription: ok\n---foo\n---\nhi\n")},
+		},
 	} {
 		a := Addon{Name: "widgets", Group: "example.dev", Version: "v1", CRDs: fstest.MapFS{}, Skills: fsys}
 		if err := a.validate(); err == nil {
 			t.Errorf("%s: expected validation error", name)
 		}
+	}
+}
+
+func TestSkillsOnlyAddonGenerateExportsMCP(t *testing.T) {
+	a := Addon{
+		Name:    "guides",
+		Group:   "guides.example.dev",
+		Version: "v1",
+		CRDs:    fstest.MapFS{},
+		Skills: fstest.MapFS{
+			"hello/SKILL.md": {Data: []byte("---\nname: hello\ndescription: Say hello cleanly.\n---\n# Hello\n")},
+		},
+	}
+	files, err := a.Generate()
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if _, err := fs.ReadFile(files, "apiresourceschema-mcp.guides.example.dev.yaml"); err != nil {
+		t.Fatalf("expected MCP APIResourceSchema for skills-only addon: %v", err)
 	}
 }

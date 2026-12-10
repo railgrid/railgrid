@@ -207,8 +207,8 @@ func runServe(ctx context.Context) error {
 				Repositories:  repos,
 				AppViews:      eng,
 				MCPAppDigests: appDigests,
-				AddonSkills: func(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent) (skills.Source, error) {
-					return eng.AddonSkillsForAgent(ctx, cluster, agent)
+				AddonSkills: func(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, allowGroup func(context.Context, string) (bool, error)) ([]skills.Source, error) {
+					return eng.AddonSkillsForAgent(ctx, cluster, agent, allowGroup)
 				},
 				MCP:   mcpserver.NewHandlerWithSelfConfig(callers, selfConfigMCP),
 				UI:    portalFiles(),

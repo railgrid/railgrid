@@ -297,7 +297,7 @@ function pageContext(): PageContext | null {
   }
   const resource = pageResource(addon, view, resourceRouteCatalog(addons.withPages))
   if (resource) context.resource = resource
-  const viewState = getActiveAddonViewState(addon)
+  const viewState = getActiveAddonViewState({ cluster: cluster.value, addon, view })
   if (viewState) context.viewState = viewState
   return context
 }

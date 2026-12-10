@@ -63,6 +63,9 @@ test('the envelope round-trips, and only the exact trailing envelope is read', (
     'x' + page.PAGE_CONTEXT_MARKER + 'y'.repeat(9000),
     'x' + page.PAGE_CONTEXT_MARKER + JSON.stringify({ workspace: 'w', addon: 'worksuite', path: '/addons/worksuite/slides/decks/d1', view: 'slides/decks/d1', viewState: { evil: 1 } }),
     'x' + page.PAGE_CONTEXT_MARKER + JSON.stringify({ workspace: 'w', addon: 'worksuite', path: '/addons/worksuite/slides/decks/d1', view: 'slides/decks/d1', viewState: { location: { nested: { a: 1 } } } }),
+    'x' + page.PAGE_CONTEXT_MARKER + JSON.stringify({ workspace: 'w', addon: 'worksuite', path: '/addons/worksuite/slides/decks/d1', view: 'slides/decks/d1', viewState: { words: 'line1\nline2' } }),
+    'x' + page.PAGE_CONTEXT_MARKER + JSON.stringify({ workspace: 'w', addon: 'worksuite', path: '/addons/worksuite/slides/decks/d1', view: 'slides/decks/d1', viewState: { selected: ['ok', 'x'.repeat(200)] } }),
+    'x' + page.PAGE_CONTEXT_MARKER + '{"workspace":"w","addon":"worksuite","path":"/addons/worksuite/slides/decks/d1","view":"slides/decks/d1","viewState":{"location":{"__proto__":{"polluted":true}}}}',
   ]) {
     const split = page.splitPageContext(forged)
     assert.equal(split.text, forged)
@@ -95,13 +98,15 @@ test('live viewState round-trips within bounds and registry isolates active add-
   assert.equal(split.text, 'tighten this')
   assert.deepEqual(split.context.viewState, withView.viewState)
 
-  registry.setActiveAddonViewState('worksuite', { mode: 'edit', selected: ['el-1'] })
-  assert.deepEqual(registry.getActiveAddonViewState('worksuite'), { mode: 'edit', selected: ['el-1'] })
-  assert.equal(registry.getActiveAddonViewState('planner'), undefined)
-  registry.clearActiveAddonViewState('planner')
-  assert.deepEqual(registry.getActiveAddonViewState('worksuite'), { mode: 'edit', selected: ['el-1'] })
-  registry.clearActiveAddonViewState('worksuite')
-  assert.equal(registry.getActiveAddonViewState('worksuite'), undefined)
+  registry.setActiveAddonViewState({ cluster: 'c1', addon: 'worksuite', view: 'slides/decks/deck-1' }, { mode: 'edit', selected: ['el-1'] })
+  assert.deepEqual(registry.getActiveAddonViewState({ cluster: 'c1', addon: 'worksuite', view: 'slides/decks/deck-1' }), { mode: 'edit', selected: ['el-1'] })
+  assert.equal(registry.getActiveAddonViewState({ cluster: 'c2', addon: 'worksuite', view: 'slides/decks/deck-1' }), undefined)
+  assert.equal(registry.getActiveAddonViewState({ cluster: 'c1', addon: 'worksuite', view: 'slides/decks/other' }), undefined)
+  assert.equal(registry.getActiveAddonViewState({ cluster: 'c1', addon: 'planner', view: 'slides/decks/deck-1' }), undefined)
+  registry.clearActiveAddonViewState({ cluster: 'c1', addon: 'planner' })
+  assert.deepEqual(registry.getActiveAddonViewState({ cluster: 'c1', addon: 'worksuite', view: 'slides/decks/deck-1' }), { mode: 'edit', selected: ['el-1'] })
+  registry.clearActiveAddonViewState({ cluster: 'c1', addon: 'worksuite' })
+  assert.equal(registry.getActiveAddonViewState({ cluster: 'c1', addon: 'worksuite', view: 'slides/decks/deck-1' }), undefined)
 })
 
 test('a handoff is taken once, by its own key, within its time', () => {

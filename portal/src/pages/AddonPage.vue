@@ -144,6 +144,7 @@ let ended = new AbortController()
 // handlers are the attached element's onAssistantEvent handlers.
 const handlers = new AssistantHandlers()
 let hideFromAssistant: (() => void) | null = null
+let mountedScope: { cluster: string; addon: string } | null = null
 
 const approvalWaiting = computed(() => gate.value?.access === 'ApprovalRequired')
 const build = computed(() => buildID(gate.value?.digest ?? '') ?? '')
@@ -155,7 +156,12 @@ function detach() {
   ended.abort(new DOMException('The workspace has changed', 'AbortError'))
   ended = new AbortController()
   handlers.clear()
-  clearActiveAddonViewState(name.value)
+  if (mountedScope) {
+    clearActiveAddonViewState(mountedScope)
+    mountedScope = null
+  } else {
+    clearActiveAddonViewState()
+  }
   hideFromAssistant?.()
   hideFromAssistant = null
   shownDigest.value = ''
@@ -195,24 +201,26 @@ function resolveTarget(target: AddonTarget) {
 }
 
 function context(current: number): AddonContext {
-  const base = scopePath(`/addons/${name.value}`)
+  const addonName = name.value
+  const base = scopePath(`/addons/${addonName}`)
   const signal = ended.signal
   const org = tenant.orgUUID ?? ''
   const workspaceUUID = workspace.value?.uuid ?? ''
   const clusterName = cluster.value
+  mountedScope = { cluster: clusterName, addon: addonName }
   return {
-    addon: name.value,
+    addon: addonName,
     user: auth.user ? { id: auth.user.userId, email: auth.user.email } : null,
-    cluster: cluster.value,
-    orgUUID: tenant.orgUUID ?? '',
-    workspaceUUID: workspace.value?.uuid ?? '',
+    cluster: clusterName,
+    orgUUID: org,
+    workspaceUUID,
     theme: theme.resolved,
     basePath: router.resolve(base).href,
     subPath: subPath.value,
     fetch: createAddonFetch({
-      addon: name.value,
+      addon: addonName,
       organization: organization.value,
-      cluster: cluster.value,
+      cluster: clusterName,
       getToken: () => auth.getValidToken(),
       isCurrent: () => current === epoch,
       ended: signal,
@@ -257,7 +265,7 @@ function context(current: number): AddonContext {
     onAssistantEvent: handler => (current === epoch ? handlers.add(handler) : () => {}),
     publishViewState: state => {
       if (current !== epoch) return
-      setActiveAddonViewState(name.value, state)
+      setActiveAddonViewState({ cluster: clusterName, addon: addonName, view: subPath.value || null }, state)
     },
     setFullBleed: value => {
       if (current !== epoch) return
@@ -374,7 +382,7 @@ watch([name, cluster, () => addon.value?.name, mount], () => void attach(), { im
 // assistant is there) is the same element told again. The fetch stays: it
 // is for the same workspace.
 watch(subPath, (next, prev) => {
-  if (next !== prev) clearActiveAddonViewState(name.value)
+  if (next !== prev && mountedScope) clearActiveAddonViewState(mountedScope)
 })
 watch([subPath, () => theme.resolved, assistantAvailable], () => {
   if (element?.railgridContext) {

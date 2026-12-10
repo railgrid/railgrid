@@ -60,10 +60,10 @@ const enabledCount = computed(() => catalogHasSnapshot.value
   ? catalog.value.skills.filter(isEnabled).length + missingSkillNames.value.length + unverifiedEnabledNames.value.length
   : enabledNames.value.size)
 const missingSkillNames = computed(() => catalogHasSnapshot.value && !catalogIncomplete.value
-  ? [...enabledNames.value].filter(name => !catalog.value.skills.some(skill => skill.packagePath === name))
+  ? [...enabledNames.value].filter(name => !catalog.value.skills.some(skill => skill.scope === 'workspace' && skill.packagePath === name))
   : [])
 const unverifiedEnabledNames = computed(() => catalogIncomplete.value
-  ? [...enabledNames.value].filter(name => !catalog.value.skills.some(skill => skill.packagePath === name))
+  ? [...enabledNames.value].filter(name => !catalog.value.skills.some(skill => skill.scope === 'workspace' && skill.packagePath === name))
   : [])
 const availableSkills = computed(() => catalog.value.skills.filter(skill => !isEnabled(skill)))
 const filteredSkills = computed(() => {

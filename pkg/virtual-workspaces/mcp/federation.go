@@ -234,7 +234,40 @@ func (c *caller) readResource(ctx context.Context, endpoint, uri string) (*mcpsd
 	return session.ReadResource(ctx, &mcpsdk.ReadResourceParams{URI: uri})
 }
 
-const skillURIPrefix = "railgrid+skill://"
+const (
+	skillURIPrefix          = "railgrid+skill://"
+	maxFederatedAddonSkills = 256
+)
+
+func validFederatedSkillURI(addonName, rawURI string) bool {
+	prefix := skillURIPrefix + addonName + "/"
+	if !strings.HasPrefix(rawURI, prefix) || strings.Contains(rawURI, "%") {
+		return false
+	}
+	for _, r := range rawURI {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	u, err := url.Parse(rawURI)
+	if err != nil || u.Scheme != "railgrid+skill" || u.Host != addonName || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	rel := strings.TrimPrefix(rawURI, prefix)
+	if rel == "" || strings.HasPrefix(rel, "/") || strings.HasSuffix(rel, "/") {
+		return false
+	}
+	parts := strings.Split(rel, "/")
+	if len(parts) < 2 {
+		return false
+	}
+	for _, seg := range parts {
+		if seg == "" || seg == "." || seg == ".." || strings.Contains(seg, "\\") {
+			return false
+		}
+	}
+	return true
+}
 
 // addon is one add-on as the endpoint federates it.
 type addon struct {
@@ -298,6 +331,8 @@ func (h *Handler) federation(ctx context.Context, c *caller) (*federation, error
 				h.logger.V(2).Info("an add-on's MCP endpoint is unavailable", "cluster", c.cluster, "addon", a.Name, "err", err.Error())
 				a.Error = err.Error()
 				a.tools = nil
+				a.resources = nil
+				a.instructions = ""
 			}
 		}()
 	}
@@ -322,8 +357,12 @@ func (h *Handler) discover(ctx context.Context, c *caller, a *addon) error {
 		return fmt.Errorf("connecting: %w", err)
 	}
 	defer session.Close() //nolint:errcheck
+	var hasResourcesCap bool
 	if result := session.InitializeResult(); result != nil {
 		a.instructions = strings.TrimSpace(result.Instructions)
+		if result.Capabilities != nil && result.Capabilities.Resources != nil {
+			hasResourcesCap = true
+		}
 	}
 	for tool, err := range session.Tools(ctx, nil) {
 		if err != nil {
@@ -331,11 +370,17 @@ func (h *Handler) discover(ctx context.Context, c *caller, a *addon) error {
 		}
 		a.tools = append(a.tools, tool)
 	}
-	for res, err := range session.Resources(ctx, nil) {
-		if err != nil {
-			return fmt.Errorf("listing resources: %w", err)
-		}
-		if strings.HasPrefix(res.URI, skillURIPrefix) {
+	if hasResourcesCap {
+		for res, err := range session.Resources(ctx, nil) {
+			if err != nil {
+				return fmt.Errorf("listing resources: %w", err)
+			}
+			if !validFederatedSkillURI(a.Name, res.URI) {
+				continue
+			}
+			if len(a.resources) >= maxFederatedAddonSkills {
+				break
+			}
 			a.resources = append(a.resources, res)
 		}
 	}

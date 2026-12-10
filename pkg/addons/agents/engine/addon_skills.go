@@ -25,6 +25,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"path"
 	"slices"
 	"sort"
@@ -47,16 +48,22 @@ import (
 )
 
 const (
-	addonSkillURIPrefix   = addon.SkillURIScheme + "://"
-	addonSkillOpenTimeout = 20 * time.Second
-	loadSkillToolName     = "load_skill"
-	readSkillResourceName = "read_skill_resource"
-	maxTurnWorkspaceSkill = 8
+	addonSkillURIPrefix         = addon.SkillURIScheme + "://"
+	addonSkillOpenTimeout       = 20 * time.Second
+	loadSkillToolName           = "load_skill"
+	readSkillResourceName       = "read_skill_resource"
+	maxTurnWorkspaceSkill       = 8
+	maxAddonSkillWorkers        = 6
+	maxAddonSkillURIs           = 256
+	maxAddonSkillFileBytes      = 256 << 10
+	maxAddonSkillAggregateBytes = 4 << 20
+	maxAddonSkillHTTPBodyBytes  = 1 << 20
 )
 
-// AddonSkillsForAgent returns a read-only ScopeSystem skills.Source of bundled
-// skills exposed by bound add-ons that the Agent's ServiceAccount may access.
-func (a *Adapter) AddonSkillsForAgent(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent) (skills.Source, error) {
+// AddonSkillsForAgent returns read-only ScopeSystem skills.Sources of bundled
+// skills exposed by bound add-ons that both the Agent's ServiceAccount and
+// (when allowGroup is non-nil) the caller may access.
+func (a *Adapter) AddonSkillsForAgent(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, allowGroup func(ctx context.Context, group string) (bool, error)) ([]skills.Source, error) {
 	if a == nil || a.addons == nil || a.hooks == nil || a.hooks.Identities == nil || agent == nil {
 		return nil, nil
 	}
@@ -67,58 +74,99 @@ func (a *Adapter) AddonSkillsForAgent(ctx context.Context, cluster string, agent
 	if err != nil {
 		return nil, nil
 	}
-	return a.addons.skillSource(ctx, cluster, bearer)
+	return a.addons.skillSources(ctx, cluster, bearer, allowGroup)
 }
 
-func (d *addonEndpoints) skillSource(ctx context.Context, cluster, bearer string) (skills.Source, error) {
+func (d *addonEndpoints) skillSources(ctx context.Context, cluster, bearer string, allowGroup func(ctx context.Context, group string) (bool, error)) ([]skills.Source, error) {
 	if d == nil || strings.TrimSpace(bearer) == "" {
 		return nil, nil
 	}
 	bindings, err := d.bindings(ctx, cluster, bearer)
 	if err != nil {
-		return nil, err
+		// Expected when the Agent's ServiceAccount has no binding-discovery
+		// permission or cannot list APIBindings yet; treat as no bundled skills.
+		return nil, nil
 	}
 	if len(bindings) == 0 {
 		return nil, nil
 	}
-	memFiles := map[string][]byte{}
-	var mu sync.Mutex
-	var wg sync.WaitGroup
+	type addonTarget struct {
+		addonName string
+		group     string
+	}
+	var targets []addonTarget
 	for _, b := range bindings {
 		for _, group := range b.groups {
-			wg.Add(1)
-			go func(addonName, group string) {
-				defer wg.Done()
-				subCtx, cancel := context.WithTimeout(ctx, addonSkillOpenTimeout)
-				defer cancel()
-				version, err := d.version(subCtx, cluster, group, bearer)
+			if allowGroup != nil {
+				allowed, err := allowGroup(ctx, group)
 				if err != nil {
-					return
+					return nil, err
 				}
-				endpoint := tools.WorkspaceMCPEndpoint(d.base.String(), cluster, group, version)
-				files := d.readAddonSkillFiles(subCtx, endpoint, addonName, bearer)
-				if len(files) == 0 {
-					return
+				if !allowed {
+					continue
 				}
-				mu.Lock()
-				defer mu.Unlock()
-				for relPath, data := range files {
-					if _, exists := memFiles[relPath]; !exists {
-						memFiles[relPath] = data
-					}
-				}
-			}(b.addon, group)
+			}
+			targets = append(targets, addonTarget{addonName: b.addon, group: group})
 		}
 	}
-	wg.Wait()
-	if len(memFiles) == 0 {
+	if len(targets) == 0 {
 		return nil, nil
 	}
-	return newMemSkillSource(memFiles), nil
+
+	type endpointResult struct {
+		source   skills.Source
+		warnings []skills.Warning
+	}
+	results := make([]endpointResult, len(targets))
+	sem := make(chan struct{}, maxAddonSkillWorkers)
+	var wg sync.WaitGroup
+	for i, target := range targets {
+		wg.Add(1)
+		go func(idx int, t addonTarget) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+
+			subCtx, cancel := context.WithTimeout(ctx, addonSkillOpenTimeout)
+			defer cancel()
+			version, err := d.version(subCtx, cluster, t.group, bearer)
+			if err != nil {
+				results[idx].warnings = []skills.Warning{{
+					Scope:       skills.ScopeSystem,
+					PackagePath: t.addonName,
+					Code:        "addon_skill_unavailable",
+					Message:     fmt.Sprintf("bundled skills from %s could not be resolved", t.addonName),
+				}}
+				return
+			}
+			endpoint := tools.WorkspaceMCPEndpoint(d.base.String(), cluster, t.group, version)
+			files, warnings := d.readAddonSkillFiles(subCtx, endpoint, t.addonName, bearer)
+			results[idx].warnings = warnings
+			if len(files) > 0 {
+				results[idx].source = newMemSkillSource(files, warnings)
+			} else if len(warnings) > 0 {
+				results[idx].source = newMemSkillSource(nil, warnings)
+			}
+		}(i, target)
+	}
+	wg.Wait()
+
+	var sources []skills.Source
+	for _, r := range results {
+		if r.source != nil {
+			sources = append(sources, r.source)
+		}
+	}
+	return sources, nil
 }
 
 type memSkillSource struct {
 	packages map[string]memSkillPkg
+	warnings []skills.Warning
 }
 
 type memSkillPkg struct {
@@ -126,7 +174,7 @@ type memSkillPkg struct {
 	resources map[string][]byte
 }
 
-func newMemSkillSource(files map[string][]byte) skills.Source {
+func newMemSkillSource(files map[string][]byte, warnings []skills.Warning) skills.Source {
 	pkgs := map[string]memSkillPkg{}
 	for rel, data := range files {
 		pkg, fileRel, ok := strings.Cut(rel, "/")
@@ -144,7 +192,7 @@ func newMemSkillSource(files map[string][]byte) skills.Source {
 		}
 		pkgs[pkg] = entry
 	}
-	return &memSkillSource{packages: pkgs}
+	return &memSkillSource{packages: pkgs, warnings: warnings}
 }
 
 func (s *memSkillSource) Scope() skills.Scope { return skills.ScopeSystem }
@@ -173,7 +221,7 @@ func (s *memSkillSource) List(ctx context.Context, maxPackages int) (skills.Pack
 		sort.Slice(resRefs, func(i, j int) bool { return resRefs[i].Path < resRefs[j].Path })
 		out = append(out, skills.Package{Path: name, SkillContent: p.skillMD, Resources: resRefs})
 	}
-	return skills.PackageList{Packages: out}, nil
+	return skills.PackageList{Packages: out, Warnings: s.warnings}, nil
 }
 
 func (s *memSkillSource) ReadResource(ctx context.Context, packagePath, resourcePath string, opts skills.ResourceReadOptions) (skills.ResourceReadResult, error) {
@@ -219,7 +267,7 @@ func (s *memSkillSource) ReadResource(ctx context.Context, packagePath, resource
 	}, nil
 }
 
-func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addonName, bearer string) map[string][]byte {
+func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addonName, bearer string) (map[string][]byte, []skills.Warning) {
 	httpClient := &http.Client{}
 	if d.client != nil {
 		copied := *d.client
@@ -227,54 +275,167 @@ func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addo
 	}
 	httpClient.Timeout = 0
 	refused := &forbiddenCheck{base: transportOf(httpClient)}
-	httpClient.Transport = &bearerRoundTripper{token: bearer, base: refused}
+	limited := &limitedBodyRoundTripper{base: refused, maxBytes: maxAddonSkillHTTPBodyBytes}
+	httpClient.Transport = &bearerRoundTripper{token: bearer, base: limited}
 
 	cli := mcp.NewClient(&mcp.Implementation{Name: "railgrid-agents-skills", Version: "v1"}, nil)
 	session, err := cli.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint: endpoint, HTTPClient: httpClient, DisableStandaloneSSE: true,
+		Endpoint: endpoint, HTTPClient: httpClient, DisableStandaloneSSE: true, MaxRetries: -1,
 	}, nil)
 	if err != nil {
 		if refused.seen.Load() {
-			return nil
+			return nil, nil
 		}
-		return nil
+		return nil, []skills.Warning{{
+			Scope:       skills.ScopeSystem,
+			PackagePath: addonName,
+			Code:        "addon_skill_unavailable",
+			Message:     fmt.Sprintf("bundled skills from %s could not be loaded", addonName),
+		}}
 	}
 	defer func() { _ = session.Close() }()
 
-	prefix := addonSkillURIPrefix + addonName + "/"
+	initRes := session.InitializeResult()
+	if initRes == nil || initRes.Capabilities == nil || initRes.Capabilities.Resources == nil {
+		return nil, nil
+	}
+
+	var warnings []skills.Warning
 	var uris []string
+	seen := map[string]bool{}
 	for res, err := range session.Resources(ctx, nil) {
 		if err != nil {
-			return nil
+			if refused.seen.Load() {
+				return nil, nil
+			}
+			return nil, []skills.Warning{{
+				Scope:       skills.ScopeSystem,
+				PackagePath: addonName,
+				Code:        "addon_skill_unavailable",
+				Message:     fmt.Sprintf("bundled skills from %s could not be listed", addonName),
+			}}
 		}
-		if strings.HasPrefix(res.URI, prefix) {
-			uris = append(uris, res.URI)
+		if _, ok := validAddonSkillRelPath(addonName, res.URI); !ok || seen[res.URI] {
+			continue
 		}
+		seen[res.URI] = true
+		if len(uris) >= maxAddonSkillURIs {
+			warnings = append(warnings, skills.Warning{
+				Scope:       skills.ScopeSystem,
+				PackagePath: addonName,
+				Code:        "addon_skill_limit",
+				Message:     fmt.Sprintf("bundled skills from %s reached the resource listing limit", addonName),
+			})
+			break
+		}
+		uris = append(uris, res.URI)
 	}
 	if len(uris) == 0 {
-		return nil
+		return nil, warnings
 	}
+	sort.Strings(uris)
 	files := make(map[string][]byte, len(uris))
+	totalBytes := 0
 	for _, uri := range uris {
-		rel := strings.TrimPrefix(uri, prefix)
-		if rel == "" || strings.HasPrefix(rel, "/") || strings.Contains(rel, "..") {
+		rel, ok := validAddonSkillRelPath(addonName, uri)
+		if !ok {
 			continue
 		}
 		got, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
 		if err != nil || len(got.Contents) == 0 {
+			warnings = append(warnings, skills.Warning{
+				Scope:       skills.ScopeSystem,
+				PackagePath: addonName,
+				Code:        "addon_skill_read_failed",
+				Message:     fmt.Sprintf("bundled skill file %q from %s could not be read", rel, addonName),
+			})
 			continue
 		}
 		var buf strings.Builder
+		oversized := false
 		for _, c := range got.Contents {
-			if c.Text != "" {
-				buf.WriteString(c.Text)
+			if c.Text == "" {
+				continue
 			}
+			if buf.Len()+len(c.Text) > maxAddonSkillFileBytes {
+				oversized = true
+				break
+			}
+			buf.WriteString(c.Text)
 		}
-		if buf.Len() > 0 {
-			files[rel] = []byte(buf.String())
+		if oversized {
+			warnings = append(warnings, skills.Warning{
+				Scope:       skills.ScopeSystem,
+				PackagePath: addonName,
+				Code:        "addon_skill_file_too_large",
+				Message:     fmt.Sprintf("bundled skill file %q from %s exceeds size limit", rel, addonName),
+			})
+			continue
+		}
+		if buf.Len() == 0 {
+			continue
+		}
+		if totalBytes+buf.Len() > maxAddonSkillAggregateBytes {
+			warnings = append(warnings, skills.Warning{
+				Scope:       skills.ScopeSystem,
+				PackagePath: addonName,
+				Code:        "addon_skill_aggregate_limit",
+				Message:     fmt.Sprintf("bundled skills from %s reached the aggregate size limit", addonName),
+			})
+			break
+		}
+		totalBytes += buf.Len()
+		files[rel] = []byte(buf.String())
+	}
+	return files, warnings
+}
+
+func validAddonSkillRelPath(addonName, rawURI string) (string, bool) {
+	prefix := addonSkillURIPrefix + addonName + "/"
+	if !strings.HasPrefix(rawURI, prefix) || strings.ContainsRune(rawURI, '%') || strings.ContainsRune(rawURI, '\\') {
+		return "", false
+	}
+	for i := 0; i < len(rawURI); i++ {
+		if rawURI[i] < 0x20 || rawURI[i] == 0x7f {
+			return "", false
 		}
 	}
-	return files
+	parsed, err := url.Parse(rawURI)
+	if err != nil || parsed.Scheme != addon.SkillURIScheme || parsed.Host != addonName ||
+		parsed.RawQuery != "" || parsed.Fragment != "" || parsed.ForceQuery || parsed.User != nil {
+		return "", false
+	}
+	rel := strings.TrimPrefix(rawURI, prefix)
+	segments := strings.Split(rel, "/")
+	if len(segments) < 2 {
+		return "", false
+	}
+	for _, seg := range segments {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", false
+		}
+	}
+	return rel, true
+}
+
+type limitedBodyRoundTripper struct {
+	base     http.RoundTripper
+	maxBytes int64
+}
+
+func (l *limitedBodyRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := l.base.RoundTrip(r)
+	if err != nil || resp == nil || resp.Body == nil {
+		return resp, err
+	}
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{
+		Reader: io.LimitReader(resp.Body, l.maxBytes),
+		Closer: resp.Body,
+	}
+	return resp, nil
 }
 
 type forbiddenCheck struct {
@@ -368,8 +529,8 @@ func (s agentSkillsSource) Open(ctx context.Context, _ tools.TurnInfo) (tools.Se
 	}
 	if s.addons != nil && s.token != nil {
 		if bearer, err := s.token(ctx); err == nil && bearer != "" {
-			if src, err := s.addons.skillSource(ctx, s.cluster, bearer); err == nil && src != nil {
-				bundledSources = append(bundledSources, src)
+			if sources, err := s.addons.skillSources(ctx, s.cluster, bearer, nil); err == nil && len(sources) > 0 {
+				bundledSources = append(bundledSources, sources...)
 			}
 		}
 	}
@@ -379,18 +540,29 @@ func (s agentSkillsSource) Open(ctx context.Context, _ tools.TurnInfo) (tools.Se
 		}
 	}
 
-	if len(loadedWS) == 0 && len(bundledSnap.Entries) == 0 {
+	activeBundled := make([]skills.Entry, 0, len(bundledSnap.Entries))
+	for _, entry := range bundledSnap.Entries {
+		// Workspace skill overrides bundled skill of the same name.
+		if _, overridden := loadedWS[entry.Name]; !overridden {
+			activeBundled = append(activeBundled, entry)
+		}
+	}
+	wsHasResources := false
+	for _, ws := range loadedWS {
+		if len(ws.Spec.Resources) > 0 {
+			wsHasResources = true
+			break
+		}
+	}
+
+	if len(loadedWS) == 0 && len(activeBundled) == 0 {
 		return tools.Set{}, nil
 	}
 
-	if len(bundledSnap.Entries) > 0 {
+	if len(activeBundled) > 0 {
 		ensureHeader()
 		prompt.WriteString("\n\nBundled add-on skills available on demand (call load_skill before creating or redesigning content with an add-on, and read_skill_resource for supporting reference files):")
-		for _, entry := range bundledSnap.Entries {
-			// Workspace skill overrides bundled skill of the same name.
-			if _, overridden := loadedWS[entry.Name]; overridden {
-				continue
-			}
+		for _, entry := range activeBundled {
 			resNames := make([]string, 0, len(entry.Resources))
 			for _, r := range entry.Resources {
 				resNames = append(resNames, r.Path)
@@ -405,8 +577,19 @@ func (s agentSkillsSource) Open(ctx context.Context, _ tools.TurnInfo) (tools.Se
 		}
 	}
 
+	lookupActiveBundled := func(key string) (skills.Entry, bool) {
+		entry, err := bundledSnap.Get(key)
+		if err != nil {
+			return skills.Entry{}, false
+		}
+		if _, overridden := loadedWS[entry.Name]; overridden {
+			return skills.Entry{}, false
+		}
+		return entry, true
+	}
+
 	outTools := []tools.Tool{}
-	if len(bundledSnap.Entries) > 0 {
+	if len(activeBundled) > 0 {
 		outTools = append(outTools, tools.Tool{
 			Name:        loadSkillToolName,
 			Description: "Load a bundled add-on skill's instructions by its id or name.",
@@ -431,8 +614,8 @@ func (s agentSkillsSource) Open(ctx context.Context, _ tools.TurnInfo) (tools.Se
 				if wsSkill, ok := loadedWS[lookup]; ok {
 					return wsSkill.Spec.Document, nil
 				}
-				entry, err := bundledSnap.Get(lookup)
-				if err != nil {
+				entry, ok := lookupActiveBundled(lookup)
+				if !ok {
 					return "", fmt.Errorf("skill %q is not available in this turn", lookup)
 				}
 				resNames := make([]string, 0, len(entry.Resources))
@@ -449,46 +632,48 @@ func (s agentSkillsSource) Open(ctx context.Context, _ tools.TurnInfo) (tools.Se
 			},
 		})
 	}
-	outTools = append(outTools, tools.Tool{
-		Name:        readSkillResourceName,
-		Description: "Read a file of a loaded or bundled skill, by the skill's name/id and the file's path.",
-		Schema:      json.RawMessage(`{"type":"object","properties":{"skill":{"type":"string"},"id":{"type":"string"},"path":{"type":"string"}},"required":["path"]}`),
-		Effect:      assistant.ToolRead,
-		Approval:    tools.ApprovalNever,
-		Exec: func(ctx context.Context, raw json.RawMessage) (string, error) {
-			var args struct {
-				Skill string `json:"skill"`
-				ID    string `json:"id"`
-				Path  string `json:"path"`
-			}
-			if err := json.Unmarshal(raw, &args); err != nil {
-				return "", fmt.Errorf("arguments: %w", err)
-			}
-			key := strings.TrimSpace(args.Skill)
-			if key == "" {
-				key = strings.TrimSpace(args.ID)
-			}
-			if key == "" || strings.TrimSpace(args.Path) == "" {
-				return "", errors.New("read_skill_resource requires skill and path")
-			}
-			if skill, ok := loadedWS[key]; ok {
-				i := slices.IndexFunc(skill.Spec.Resources, func(r aiv1alpha1.SkillResource) bool { return r.Name == args.Path })
-				if i < 0 {
-					return "", fmt.Errorf("skill %q has no file %q", key, args.Path)
+	if len(activeBundled) > 0 || wsHasResources {
+		outTools = append(outTools, tools.Tool{
+			Name:        readSkillResourceName,
+			Description: "Read a file of a loaded or bundled skill, by the skill's name/id and the file's path.",
+			Schema:      json.RawMessage(`{"type":"object","properties":{"skill":{"type":"string"},"id":{"type":"string"},"path":{"type":"string"}},"required":["path"]}`),
+			Effect:      assistant.ToolRead,
+			Approval:    tools.ApprovalNever,
+			Exec: func(ctx context.Context, raw json.RawMessage) (string, error) {
+				var args struct {
+					Skill string `json:"skill"`
+					ID    string `json:"id"`
+					Path  string `json:"path"`
 				}
-				return skill.Spec.Resources[i].Content, nil
-			}
-			entry, err := bundledSnap.Get(key)
-			if err != nil {
-				return "", fmt.Errorf("skill %q is not loaded in this turn", key)
-			}
-			res, err := bundledSnap.ReadResource(ctx, entry.QualifiedName, strings.TrimSpace(args.Path), skills.ResourceReadOptions{})
-			if err != nil {
-				return "", fmt.Errorf("skill %q resource %q: %w", key, args.Path, err)
-			}
-			return string(res.Content), nil
-		},
-	})
+				if err := json.Unmarshal(raw, &args); err != nil {
+					return "", fmt.Errorf("arguments: %w", err)
+				}
+				key := strings.TrimSpace(args.Skill)
+				if key == "" {
+					key = strings.TrimSpace(args.ID)
+				}
+				if key == "" || strings.TrimSpace(args.Path) == "" {
+					return "", errors.New("read_skill_resource requires skill and path")
+				}
+				if skill, ok := loadedWS[key]; ok {
+					i := slices.IndexFunc(skill.Spec.Resources, func(r aiv1alpha1.SkillResource) bool { return r.Name == args.Path })
+					if i < 0 {
+						return "", fmt.Errorf("skill %q has no file %q", key, args.Path)
+					}
+					return skill.Spec.Resources[i].Content, nil
+				}
+				entry, ok := lookupActiveBundled(key)
+				if !ok {
+					return "", fmt.Errorf("skill %q is not loaded in this turn", key)
+				}
+				res, err := bundledSnap.ReadResource(ctx, entry.QualifiedName, strings.TrimSpace(args.Path), skills.ResourceReadOptions{})
+				if err != nil {
+					return "", fmt.Errorf("skill %q resource %q: %w", key, args.Path, err)
+				}
+				return string(res.Content), nil
+			},
+		})
+	}
 
 	return tools.Set{
 		Instructions: []string{prompt.String()},
