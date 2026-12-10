@@ -17,7 +17,7 @@
 // AIModelReasoningPicker, strictly scoped to the Agent's configured models
 // (engine/plan.go). Skill commands use AgentRichComposer.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useSlots, watch } from 'vue'
-import { ArrowDown, ArrowUpRight, BookOpen, Check, Circle, Loader2, MessageSquare, PanelLeft, Paperclip, Play, TriangleAlert } from 'lucide-vue-next'
+import { ArrowDown, BookOpen, Check, Circle, Loader2, MessageSquare, PanelLeft, Paperclip, Play, TriangleAlert } from 'lucide-vue-next'
 import AIComposer from '@portal/agentkit/AIComposer.vue'
 import AIConversationHeader from '@portal/agentkit/AIConversationHeader.vue'
 import AIConversationLayout from '@portal/agentkit/AIConversationLayout.vue'
@@ -1615,23 +1615,31 @@ function returnToLatest(): void {
 watch(messages, scrollToBottom, { flush: 'post' })
 watch(sessionID, () => { atBottom.value = true; scrollToBottom() })
 
-// ---- starters ----------------------------------------------------------------------------
+// ---- empty state welcome -----------------------------------------------------------------
 
-const starterPrompts = [
-  'What can you help me with, and which tools can you use?',
-  'Help me plan a task. Ask me about my goal and constraints first.',
-]
-const starterPromptHelp = computed(() => !sessionInputReady.value
-  ? 'Loading conversation…'
-  : !agentReady.value
-    ? 'Starter prompts can be used once the agent is ready.'
-    : draft.value ? 'Clear your draft to use a starter prompt.' : '')
-function applyStarterPrompt(prompt: string): void {
-  if (!sessionInputReady.value || starterPromptHelp.value) return
-  draft.value = prompt
-  contentParts.value = [{ type: 'text', text: prompt }, ...contentParts.value.filter(part => part.type === 'attachment')]
-  focusComposer()
-}
+const welcomeFirstName = computed(() => {
+  const email = user.value?.email?.trim() ?? ''
+  const at = email.indexOf('@')
+  if (at > 0) {
+    const segment = email.slice(0, at).split(/[._+-]/)[0]
+    if (segment && /[a-zA-Z]/.test(segment)) {
+      return segment.charAt(0).toUpperCase() + segment.slice(1)
+    }
+  }
+  return ''
+})
+const welcomeProjectLabel = computed(() => {
+  const projectName = (props.pendingProject ?? '').trim()
+  if (!projectName) return ''
+  const match = (props.projects ?? []).find(p => p.name === projectName)
+  return match?.displayName?.trim() || projectName
+})
+const welcomeHeading = computed(() => {
+  if (welcomeProjectLabel.value) return `What should we build in ${welcomeProjectLabel.value}?`
+  if (welcomeFirstName.value) return `Hey ${welcomeFirstName.value}, what should we build today?`
+  return 'What should we build today?'
+})
+const welcomeDescription = computed(() => agent.value?.spec.description?.trim() || '')
 
 // A new chat after a sent one gets a fresh session id for its uploads.
 watch(sessionID, (current, previous) => {
@@ -1993,24 +2001,30 @@ onBeforeUnmount(() => {
                     </li>
                   </ol>
                 </section>
-                <section v-else-if="messagesHasSnapshot && messages.length === 0" class="agents-chat-welcome" aria-label="Start a conversation">
-                  <h2>Start a conversation with {{ agent?.spec.displayName || name }}</h2>
-                  <p class="muted" role="status" aria-live="polite">{{ agent?.spec.description || 'Share a goal, ask a question, or explore what this agent can help you do.' }}</p>
-                  <div class="agents-chat-starters" role="group" aria-label="Starter prompts">
-                    <button
-                      v-for="prompt in starterPrompts"
-                      :key="prompt"
-                      type="button"
-                      class="k-ai-launcher__card agents-chat-starter"
-                      :aria-disabled="!!starterPromptHelp"
-                      :aria-describedby="starterPromptHelp ? domID('agents-starter-help') : undefined"
-                      @click="applyStarterPrompt(prompt)"
-                    >
-                      <span>{{ prompt }}</span>
-                      <ArrowUpRight :size="16" :stroke-width="1.75" aria-hidden="true" />
-                    </button>
-                  </div>
-                  <p v-if="starterPromptHelp" :id="domID('agents-starter-help')" class="muted agents-starter-help">{{ starterPromptHelp }}</p>
+                <section
+                  v-else-if="messagesHasSnapshot && messages.length === 0"
+                  class="agents-chat-welcome agents-chat-welcome--hero"
+                  :class="{ 'agents-chat-welcome--compact': compact }"
+                  aria-label="Start a conversation"
+                >
+                  <svg class="agents-chat-welcome__mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <defs>
+                      <linearGradient :id="domID('agents-welcome-mark')" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stop-color="var(--color-accent)" stop-opacity="0.9" />
+                        <stop offset="100%" stop-color="var(--color-accent)" stop-opacity="0.22" />
+                      </linearGradient>
+                    </defs>
+                    <path
+                      d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"
+                      fill="none"
+                      :stroke="`url(#${domID('agents-welcome-mark')})`"
+                      stroke-width="2.5"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  <h2 class="agents-chat-welcome__heading">{{ welcomeHeading }}</h2>
+                  <p v-if="welcomeDescription" class="agents-chat-welcome__subtitle">{{ welcomeDescription }}</p>
                   <slot name="empty-setup" />
                 </section>
                 <AIConversationStatus :label="conversationWorkingLabel" />
