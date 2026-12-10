@@ -42,7 +42,15 @@ import {
 } from 'lucide-vue-next'
 import AIPrimaryAction from '@/agentkit/AIPrimaryAction.vue'
 import AIConversationComposer from '@/agentkit/AIConversationComposer.vue'
+import AIModelReasoningPicker from '@/agentkit/AIModelReasoningPicker.vue'
 import type { AgentKitComposerPart, AgentKitSkill, AgentKitSlashCommand } from '@/agentkit/composer'
+import {
+  effectiveEffortForModel,
+  isUnsupportedReasoningEffort,
+  normalizeReasoningEffortMap,
+  reasoningEffortLabel,
+  reasoningOptionsForModel,
+} from '@/agentkit/modelReasoning'
 import { authFetch } from '@/auth/session'
 import { chatHandoffKey, offerChatHandoff } from '@/addons/chatHandoff'
 import { ensureWorkspaceAgent } from '@/addons/studioAgentBootstrap'
@@ -62,11 +70,31 @@ const input = ref<InstanceType<typeof AIConversationComposer> | null>(null)
 const draft = ref('')
 const contentParts = ref<AgentKitComposerPart[]>([])
 const selectedSkills = ref<AgentKitSkill[]>([])
+interface WorkspaceModelItem {
+  metadata: { name: string }
+  spec?: {
+    displayName?: string
+    providerRef?: { name?: string }
+    model?: string
+    reasoningEffort?: string
+  }
+}
+
+interface WorkspaceModelProviderItem {
+  metadata: { name: string }
+  spec?: { type?: string }
+}
+
 const enabledSkills = ref<AgentKitSkill[]>([])
 const skillsSupported = ref(true)
+const workspaceModels = ref<WorkspaceModelItem[]>([])
+const workspaceModelProviders = ref<WorkspaceModelProviderItem[]>([])
+const draftModel = ref('')
+const draftReasoningEffortByModel = ref<Record<string, string>>({})
 const sending = ref(false)
 const sendError = ref('')
 let skillCatalogSerial = 0
+let modelCatalogSerial = 0
 
 watch(() => auth.isAuthenticated, authed => {
   if (authed) void auth.fetchSelf()
@@ -76,6 +104,8 @@ watch(() => overlay.scope, () => {
   draft.value = ''
   contentParts.value = []
   selectedSkills.value = []
+  draftModel.value = ''
+  draftReasoningEffortByModel.value = {}
   if (overlay.available) void overlay.loadAgents()
 }, { immediate: true })
 watch(() => overlay.available, available => { if (available) void overlay.loadAgents() })
@@ -110,7 +140,67 @@ const agent = computed(() => {
   if (chosen && overlay.agents.some(a => a.name === chosen)) return chosen
   return overlay.agents[0]?.name ?? ''
 })
-const agentLabel = computed(() => overlay.agents.find(a => a.name === agent.value)?.displayName || agent.value || 'Railgrid Studio')
+const activeAgentChoice = computed(() => overlay.agents.find(a => a.name === agent.value))
+const agentLabel = computed(() => activeAgentChoice.value?.displayName || agent.value || 'Railgrid Studio')
+const pickerModels = computed(() => {
+  if (!activeAgentChoice.value || activeAgentChoice.value.runtimeType === 'Harness') return []
+  const allowed = activeAgentChoice.value.models ?? []
+  const defaultName = activeAgentChoice.value.defaultModel || allowed[0] || ''
+  return allowed.map(id => {
+    const modelCR = workspaceModels.value.find(m => m.metadata?.name === id)
+    return {
+      id,
+      name: modelCR?.spec?.displayName?.trim() || id,
+      model: modelCR?.spec?.model || id,
+      default: id === defaultName,
+    }
+  })
+})
+const showModelReasoningPicker = computed(() => pickerModels.value.length > 0)
+const selectedModelID = computed(() => {
+  const chosen = draftModel.value.trim()
+  if (chosen && pickerModels.value.some(m => m.id === chosen)) return chosen
+  return activeAgentChoice.value?.defaultModel || pickerModels.value[0]?.id || ''
+})
+const selectedModelCR = computed(() => workspaceModels.value.find(m => m.metadata?.name === selectedModelID.value))
+const selectedProviderType = computed(() => {
+  const providerName = selectedModelCR.value?.spec?.providerRef?.name
+  if (!providerName) return ''
+  return workspaceModelProviders.value.find(p => p.metadata?.name === providerName)?.spec?.type ?? ''
+})
+const selectedEffortOptions = computed(() => reasoningOptionsForModel({
+  providerType: selectedProviderType.value,
+  modelID: selectedModelCR.value?.spec?.model || selectedModelID.value,
+}))
+const selectedEffort = computed(() => effectiveEffortForModel(draftReasoningEffortByModel.value, selectedModelID.value))
+const selectedModelDefaultEffortLabel = computed(() => {
+  const baseline = selectedModelCR.value?.spec?.reasoningEffort?.trim()
+  return baseline ? reasoningEffortLabel(baseline) : ''
+})
+const effortResetRequired = computed(() => isUnsupportedReasoningEffort(selectedEffort.value, selectedEffortOptions.value))
+
+function selectHomeModel(id: string): void {
+  const clean = id.trim()
+  if (!clean || !pickerModels.value.some(m => m.id === clean)) return
+  draftModel.value = clean === (activeAgentChoice.value?.defaultModel || '') ? '' : clean
+}
+
+function updateHomeEffort(effort: string): void {
+  const modelID = selectedModelID.value
+  if (!modelID) return
+  const next = { ...draftReasoningEffortByModel.value }
+  const clean = effort.trim()
+  if (clean) next[modelID] = clean
+  else delete next[modelID]
+  draftReasoningEffortByModel.value = normalizeReasoningEffortMap(next)
+}
+
+watch(agent, (next, prev) => {
+  if (prev && next !== prev) {
+    draftModel.value = ''
+    draftReasoningEffortByModel.value = {}
+  }
+})
 const skillsAvailable = computed(() => Boolean(agent.value) && skillsSupported.value)
 const composerCommands = computed<AgentKitSlashCommand[]>(() =>
   skillsAvailable.value
@@ -171,8 +261,43 @@ async function loadAgentSkills(clusterName: string, agentName: string): Promise<
   }
 }
 
+async function loadWorkspaceModels(clusterName: string): Promise<void> {
+  const serial = ++modelCatalogSerial
+  if (!clusterName || !overlay.available) {
+    workspaceModels.value = []
+    workspaceModelProviders.value = []
+    return
+  }
+  try {
+    const [modelsRes, providersRes] = await Promise.allSettled([
+      authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/ai.railgrid.ai/v1alpha1/models`),
+      authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/ai.railgrid.ai/v1alpha1/modelproviders`),
+    ])
+    if (serial !== modelCatalogSerial || overlay.cluster !== clusterName) return
+    if (modelsRes.status === 'fulfilled' && modelsRes.value.ok) {
+      const data = (await modelsRes.value.json()) as { items?: WorkspaceModelItem[] }
+      workspaceModels.value = Array.isArray(data.items) ? data.items : []
+    } else {
+      workspaceModels.value = []
+    }
+    if (providersRes.status === 'fulfilled' && providersRes.value.ok) {
+      const data = (await providersRes.value.json()) as { items?: WorkspaceModelProviderItem[] }
+      workspaceModelProviders.value = Array.isArray(data.items) ? data.items : []
+    } else {
+      workspaceModelProviders.value = []
+    }
+  } catch {
+    if (serial !== modelCatalogSerial || overlay.cluster !== clusterName) return
+    workspaceModels.value = []
+    workspaceModelProviders.value = []
+  }
+}
+
 watch([() => overlay.cluster, agent, () => overlay.available], ([clusterName, agentName]) => {
   void loadAgentSkills(clusterName, agentName)
+}, { immediate: true })
+watch([() => overlay.cluster, () => overlay.available], ([clusterName]) => {
+  void loadWorkspaceModels(clusterName)
 }, { immediate: true })
 
 interface WorkspaceAction {
@@ -242,8 +367,18 @@ async function send() {
     void overlay.loadAgents()
     overlay.select(targetName)
     const key = chatHandoffKey(overlay.cluster, auth.user?.userId || auth.user?.email || '', targetName)
-    if (skillIDs.length) {
-      offerChatHandoff(key, prompt, Date.now(), skillIDs, contentParts.value)
+    const effortSnapshot = normalizeReasoningEffortMap(draftReasoningEffortByModel.value)
+    const chosenModel = draftModel.value.trim()
+    const hasModelPrefs = Boolean(chosenModel || Object.keys(effortSnapshot).length)
+    if (skillIDs.length || hasModelPrefs) {
+      offerChatHandoff(
+        key,
+        prompt,
+        Date.now(),
+        skillIDs.length ? skillIDs : undefined,
+        skillIDs.length ? contentParts.value : undefined,
+        hasModelPrefs ? { ...(chosenModel ? { model: chosenModel } : {}), ...(Object.keys(effortSnapshot).length ? { reasoningEffortByModel: effortSnapshot } : {}) } : undefined,
+      )
     } else {
       offerChatHandoff(key, prompt)
     }
@@ -251,6 +386,8 @@ async function send() {
     draft.value = ''
     contentParts.value = []
     selectedSkills.value = []
+    draftModel.value = ''
+    draftReasoningEffortByModel.value = {}
   } catch (e) {
     sendError.value = e instanceof Error ? e.message : 'Could not start chat.'
   } finally {
@@ -370,6 +507,20 @@ async function send() {
               </span>
             </template>
             <template #actions>
+              <AIModelReasoningPicker
+                v-if="showModelReasoningPicker"
+                compact
+                :models="pickerModels"
+                :selected-i-d="selectedModelID"
+                :effort="selectedEffort"
+                :effort-options="selectedEffortOptions"
+                :default-effort-label="selectedModelDefaultEffortLabel"
+                :model-selection-disabled="pickerModels.length <= 1"
+                :disabled="sending"
+                :reset-required="effortResetRequired"
+                @select="selectHomeModel"
+                @update:effort="updateHomeEffort"
+              />
               <AIPrimaryAction type="submit" :disabled="!canSend" :loading="sending" />
             </template>
           </AIConversationComposer>

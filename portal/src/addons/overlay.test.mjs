@@ -100,6 +100,13 @@ test('a handoff is taken once, by its own key, within its time', () => {
       { type: 'skill', skillID: ' system:grill-me ' },
       { type: 'text', text: ' work?' },
     ],
+    {
+      model: ' claude-sonnet ',
+      reasoningEffortByModel: {
+        'claude-sonnet': ' max ',
+        ignored: 'BAD EFFORT!',
+      },
+    },
   )
   assert.deepEqual(handoff.takeChatHandoffPayload(key, 1000), {
     text: 'how does  work?',
@@ -109,5 +116,7 @@ test('a handoff is taken once, by its own key, within its time', () => {
       { type: 'skill', skillID: 'system:grill-me' },
       { type: 'text', text: ' work?' },
     ],
+    model: 'claude-sonnet',
+    reasoningEffortByModel: { 'claude-sonnet': 'max' },
   })
 })

@@ -13,13 +13,10 @@
 // files it carried. A new chat gets its session id in the browser, so files
 // can be attached before the first message creates it.
 //
-// Not carried over from v1, because the v2 engine has no such thing:
-// artifacts and MCP apps, the dashboard overlay and page context, the
-// per-conversation model and reasoning picker (a turn runs on the Agent's
-// model: engine/hooks.go), skill and resource commands in the
-// composer (the turn verb takes no skills: an Agent's skills are its
-// configuration, engine/plan.go, so the composer lists them read-only).
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+// Both model switching and per-thread thinking effort live in the shared
+// AIModelReasoningPicker, strictly scoped to the Agent's configured models
+// (engine/plan.go). Skill commands use AgentRichComposer.
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useSlots, watch } from 'vue'
 import { ArrowDown, ArrowUpRight, BookOpen, Check, Circle, Loader2, MessageSquare, PanelLeft, Paperclip, Play, TriangleAlert } from 'lucide-vue-next'
 import AIComposer from '@portal/agentkit/AIComposer.vue'
 import AIConversationHeader from '@portal/agentkit/AIConversationHeader.vue'
@@ -27,10 +24,18 @@ import AIConversationLayout from '@portal/agentkit/AIConversationLayout.vue'
 import AIConversationRail from '@portal/agentkit/AIConversationRail.vue'
 import RenameChatDialog from '@portal/agentkit/AIConversationRenameDialog.vue'
 import AIConversationStatus from '@portal/agentkit/AIConversationStatus.vue'
+import AIModelReasoningPicker from '@portal/agentkit/AIModelReasoningPicker.vue'
 import AIPrimaryAction from '@portal/agentkit/AIPrimaryAction.vue'
 import AITranscript from '@portal/agentkit/AITranscript.vue'
 import type { AIConversationGroup, AIConversationItem, AIPrimaryActionState } from '@portal/agentkit/ai'
 import type { AgentKitAttachmentReceipt, AgentKitComposerPart, AgentKitSkill, AgentKitSlashCommand } from '@portal/agentkit/composer'
+import {
+  effectiveEffortForModel,
+  isUnsupportedReasoningEffort,
+  normalizeReasoningEffortMap,
+  reasoningEffortLabel,
+  reasoningOptionsForModel,
+} from '@portal/agentkit/modelReasoning'
 import { pageContextEnvelope } from '@portal/addons/pageContext'
 import { projectStatusTag, type ProjectSummary } from '../projectsApi'
 import {
@@ -85,6 +90,7 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
 const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; pendingFolder?: string; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string }>()
 const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': []; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string] }>()
+const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
 const { captureAuthority, authorityIsCurrent } = useAuthorityGuard(() => props.store, () => props.api)
@@ -588,6 +594,10 @@ function createConversation(): void {
   closeMobileRail()
   if (props.compact) emit('update:chatsOpen', false)
   firstSelection = false
+  draftModel.value = ''
+  draftReasoningEffortByModel.value = {}
+  modelSaveError.value = ''
+  lastModelSaveAction.value = null
   sessionID.value = ''
   openSession('')
   if (props.threadId) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat' })
@@ -840,7 +850,155 @@ watch(
   { immediate: true, flush: 'post' },
 )
 
-// ---- the model ---------------------------------------------------------------------
+// ---- per-thread model and reasoning effort ------------------------------------------
+
+const modelSlice = computed(() => { revision.value; return props.store.models })
+const modelProviderSlice = computed(() => { revision.value; return props.store.modelProviders })
+const draftModel = ref('')
+const draftReasoningEffortByModel = ref<Record<string, string>>({})
+const modelSaving = ref(false)
+const modelSaveError = ref('')
+const lastModelSaveAction = ref<(() => Promise<void>) | null>(null)
+
+const effectiveActiveSession = computed(() => {
+  chatVersion.value
+  const chatSession = chat.value?.session?.id === sessionID.value ? chat.value.session : undefined
+  return chatSession ?? activeSession.value
+})
+const agentDefaultModelName = computed(() => agent.value?.spec.runtime.model?.modelRef.name?.trim() || '')
+const agentModelNames = computed<string[]>(() => {
+  const m = agent.value?.spec.runtime.model
+  if (!m || agent.value?.spec.runtime.type === 'Harness') return []
+  const names: string[] = []
+  for (const raw of [m.modelRef?.name, m.background?.name, ...(m.fallbacks ?? []).map(f => f.name)]) {
+    const clean = (raw ?? '').trim()
+    if (clean && !names.includes(clean)) names.push(clean)
+  }
+  return names
+})
+const pickerModels = computed(() =>
+  agentModelNames.value.map(id => {
+    const modelCR = modelSlice.value.data.find(m => m.metadata.name === id)
+    return {
+      id,
+      name: modelCR?.spec.displayName?.trim() || id,
+      model: modelCR?.spec.model || id,
+      default: id === agentDefaultModelName.value,
+    }
+  }),
+)
+const showModelReasoningPicker = computed(() => !harnessBacked.value && pickerModels.value.length > 0)
+const hasComposerActions = computed(() => Boolean(slots['composer-actions']) || showModelReasoningPicker.value)
+const selectedModelID = computed(() => {
+  const chosen = sessionID.value
+    ? (effectiveActiveSession.value?.model ?? '').trim()
+    : draftModel.value.trim()
+  if (chosen && agentModelNames.value.includes(chosen)) return chosen
+  return agentDefaultModelName.value || agentModelNames.value[0] || ''
+})
+const selectedModelCR = computed(() => modelSlice.value.data.find(m => m.metadata.name === selectedModelID.value))
+const selectedProviderType = computed(() => {
+  const providerName = selectedModelCR.value?.spec.providerRef?.name
+  if (!providerName) return ''
+  return modelProviderSlice.value.data.find(p => p.metadata.name === providerName)?.spec.type ?? ''
+})
+const selectedEffortOptions = computed(() => reasoningOptionsForModel({
+  providerType: selectedProviderType.value,
+  modelID: selectedModelCR.value?.spec.model || selectedModelID.value,
+}))
+const selectedModelDefaultEffortLabel = computed(() => {
+  const baseline = selectedModelCR.value?.spec.reasoningEffort?.trim()
+  return baseline ? reasoningEffortLabel(baseline) : ''
+})
+const sessionEffortMap = computed(() =>
+  sessionID.value
+    ? normalizeReasoningEffortMap(effectiveActiveSession.value?.settings?.reasoningEffortByModel)
+    : draftReasoningEffortByModel.value,
+)
+const selectedEffort = computed(() => effectiveEffortForModel(sessionEffortMap.value, selectedModelID.value))
+const effortResetRequired = computed(() => isUnsupportedReasoningEffort(selectedEffort.value, selectedEffortOptions.value))
+
+function applyUpdatedSessionRecord(updated: Session): void {
+  const idx = sessions.value.findIndex(item => item.id === updated.id)
+  if (idx >= 0) sessions.value.splice(idx, 1, { ...sessions.value[idx], ...updated })
+  if (chat.value && chat.value.sessionID === updated.id) {
+    chat.value.session = updated
+    chatVersion.value++
+  }
+}
+
+async function selectSessionModel(modelID: string): Promise<void> {
+  const clean = modelID.trim()
+  if (!clean || !agentModelNames.value.includes(clean)) return
+  modelSaveError.value = ''
+  if (!sessionID.value) {
+    draftModel.value = clean === agentDefaultModelName.value ? '' : clean
+    lastModelSaveAction.value = null
+    return
+  }
+  const targetSessionID = sessionID.value
+  const targetAgent = props.name
+  const authority = captureAuthority()
+  lastModelSaveAction.value = () => selectSessionModel(clean)
+  modelSaving.value = true
+  try {
+    const updated = await authority.api.editSession(targetAgent, {
+      sessionID: targetSessionID,
+      model: clean,
+    })
+    if (!authorityIsCurrent(authority) || props.name !== targetAgent || sessionID.value !== targetSessionID) return
+    applyUpdatedSessionRecord(updated)
+    lastModelSaveAction.value = null
+  } catch (error) {
+    if (!authorityIsCurrent(authority) || props.name !== targetAgent || sessionID.value !== targetSessionID) return
+    modelSaveError.value = `Could not change the model: ${(error as Error).message}`
+  } finally {
+    if (sessionID.value === targetSessionID && props.name === targetAgent) modelSaving.value = false
+  }
+}
+
+async function updateSessionEffort(effort: string): Promise<void> {
+  const modelID = selectedModelID.value
+  if (!modelID) return
+  const cleanEffort = effort.trim()
+  modelSaveError.value = ''
+  const nextEffortMap = { ...sessionEffortMap.value }
+  if (cleanEffort) nextEffortMap[modelID] = cleanEffort
+  else delete nextEffortMap[modelID]
+  const normalizedEfforts = normalizeReasoningEffortMap(nextEffortMap)
+  if (!sessionID.value) {
+    draftReasoningEffortByModel.value = normalizedEfforts
+    lastModelSaveAction.value = null
+    return
+  }
+  const targetSessionID = sessionID.value
+  const targetAgent = props.name
+  const authority = captureAuthority()
+  const nextSettings: Record<string, unknown> = { ...(effectiveActiveSession.value?.settings ?? {}) }
+  if (Object.keys(normalizedEfforts).length) nextSettings.reasoningEffortByModel = normalizedEfforts
+  else delete nextSettings.reasoningEffortByModel
+  lastModelSaveAction.value = () => updateSessionEffort(cleanEffort)
+  modelSaving.value = true
+  try {
+    const updated = await authority.api.editSession(targetAgent, {
+      sessionID: targetSessionID,
+      settings: nextSettings,
+    })
+    if (!authorityIsCurrent(authority) || props.name !== targetAgent || sessionID.value !== targetSessionID) return
+    applyUpdatedSessionRecord(updated)
+    lastModelSaveAction.value = null
+  } catch (error) {
+    if (!authorityIsCurrent(authority) || props.name !== targetAgent || sessionID.value !== targetSessionID) return
+    modelSaveError.value = `Could not save thinking effort: ${(error as Error).message}`
+  } finally {
+    if (sessionID.value === targetSessionID && props.name === targetAgent) modelSaving.value = false
+  }
+}
+
+function retryModelSave(): void {
+  const action = lastModelSaveAction.value
+  if (action && !modelSaving.value) void action()
+}
 
 // ---- readiness: nobody types to an Agent until it can answer -------------------
 //
@@ -1150,12 +1308,19 @@ async function send(): Promise<void> {
       const initialSettings: Record<string, unknown> = {}
       if (props.pendingProject) initialSettings.project = props.pendingProject
       if (props.pendingFolder) initialSettings.folder = props.pendingFolder
+      const draftEfforts = normalizeReasoningEffortMap(draftReasoningEffortByModel.value)
+      if (Object.keys(draftEfforts).length) initialSettings.reasoningEffortByModel = draftEfforts
+      const chosenModel = draftModel.value.trim()
+      const initialModel = chosenModel && agentModelNames.value.includes(chosenModel) ? chosenModel : ''
       const created = await authority.api.createSession(name, {
         id: scope,
         title: content.slice(0, 80),
+        ...(initialModel ? { model: initialModel } : {}),
         ...(Object.keys(initialSettings).length ? { settings: initialSettings } : {}),
       })
       if (!authorityIsCurrent(authority)) return
+      draftModel.value = ''
+      draftReasoningEffortByModel.value = {}
       session = created.id
       newlyCreatedSession = true
       if (props.pendingProject) {
@@ -1432,6 +1597,8 @@ function applyStarterPrompt(prompt: string): void {
 
 // A new chat after a sent one gets a fresh session id for its uploads.
 watch(sessionID, (current, previous) => {
+  modelSaveError.value = ''
+  lastModelSaveAction.value = null
   if (!current && previous && pendingSessionID.value === previous) pendingSessionID.value = newSessionID()
 })
 
@@ -1441,6 +1608,11 @@ watch([() => props.api, () => props.name], () => {
   sessions.value = []
   sessionsHasSnapshot.value = false
   firstSelection = true
+  draftModel.value = ''
+  draftReasoningEffortByModel.value = {}
+  modelSaveError.value = ''
+  lastModelSaveAction.value = null
+  void props.store.ensure?.(['models', 'modelProviders'])
   void loadSessions()
 }, { immediate: true })
 
@@ -1459,11 +1631,15 @@ let handoffPayload: {
   text: string
   skills: string[]
   contentParts?: Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }>
+  model?: string
+  reasoningEffortByModel?: Record<string, string>
 } | undefined = rawHandoffPayload
   ? {
       text: rawHandoffPayload.text ?? '',
       skills: rawHandoffPayload.skills ?? [],
       ...(rawHandoffPayload.contentParts?.length ? { contentParts: rawHandoffPayload.contentParts } : {}),
+      ...(rawHandoffPayload.model ? { model: rawHandoffPayload.model } : {}),
+      ...(rawHandoffPayload.reasoningEffortByModel ? { reasoningEffortByModel: rawHandoffPayload.reasoningEffortByModel } : {}),
     }
   : (() => {
     const legacy = props.threadId
@@ -1478,6 +1654,10 @@ if (handoffPayload) {
   firstSelection = false
   sessionID.value = ''
   draft.value = handoffPayload.text
+  if (handoffPayload.model) draftModel.value = handoffPayload.model
+  if (handoffPayload.reasoningEffortByModel) {
+    draftReasoningEffortByModel.value = normalizeReasoningEffortMap(handoffPayload.reasoningEffortByModel)
+  }
   const handedParts: AgentKitComposerPart[] = handoffPayload.contentParts?.length
     ? handoffPayload.contentParts
     : [
@@ -1833,7 +2013,7 @@ onBeforeUnmount(() => {
               <AIComposer
                 :compact="compact"
                 class="agents-composer-surface"
-                :class="{ 'k-ai-composer--adaptive': !$slots['composer-actions'] }"
+                :class="{ 'k-ai-composer--adaptive': !hasComposerActions }"
                 :disabled="!sessionInputReady || !agentReady"
               >
                 <template #editor>
@@ -1861,8 +2041,25 @@ onBeforeUnmount(() => {
                     @manage-skills="emit('open-skills')"
                     @submit="send"
                   >
-                    <template v-if="$slots['composer-actions']" #actions>
+                    <template v-if="hasComposerActions" #actions>
                       <slot name="composer-actions" />
+                      <AIModelReasoningPicker
+                        v-if="showModelReasoningPicker"
+                        compact
+                        :models="pickerModels"
+                        :selected-i-d="selectedModelID"
+                        :effort="selectedEffort"
+                        :effort-options="selectedEffortOptions"
+                        :default-effort-label="selectedModelDefaultEffortLabel"
+                        :model-selection-disabled="pickerModels.length <= 1"
+                        :disabled="!sessionInputReady || !agentReady || sending || composerHasActiveRun"
+                        :saving="modelSaving"
+                        :save-error="modelSaveError"
+                        :reset-required="effortResetRequired"
+                        @select="selectSessionModel"
+                        @update:effort="updateSessionEffort"
+                        @retry="retryModelSave"
+                      />
                     </template>
                   </AgentRichComposer>
                   <span :id="domID('agents-composer-help')" class="sr-only">{{ composerHelp }}</span>

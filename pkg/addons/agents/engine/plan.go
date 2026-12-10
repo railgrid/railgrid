@@ -21,6 +21,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,6 +43,25 @@ import (
 // without the harness runtime, or cannot reach kcp for it.
 var ErrHarnessUnavailable = errors.New("this add-on cannot run Harness agents: it has no harness runtime or no kcp to reach the edge through")
 
+var reasoningEffortPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+
+func sessionReasoningEffort(raw json.RawMessage, model string) string {
+	if len(raw) == 0 || strings.TrimSpace(model) == "" {
+		return ""
+	}
+	var parsed struct {
+		ReasoningEffortByModel map[string]string `json:"reasoningEffortByModel"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed.ReasoningEffortByModel) == 0 {
+		return ""
+	}
+	effort := strings.TrimSpace(parsed.ReasoningEffortByModel[model])
+	if !reasoningEffortPattern.MatchString(effort) {
+		return ""
+	}
+	return effort
+}
+
 // prepare is the engine's PrepareTurn: the Agent's spec as it is now, made
 // into what the turn runs with. It is asked again on every resume, so a
 // grant taken away, a connection removed or a model replaced holds from the
@@ -58,13 +79,39 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 	if a.runtimes[modelruntime.Name] == nil {
 		return assistantengine.Plan{}, errors.New("this add-on has no model runtime")
 	}
+	effectiveModel := tp.Model
+	fallbacks := tp.Fallbacks
+	if override := strings.TrimSpace(tc.Session.Model); override != "" && override != effectiveModel && chat(tc.Turn.Trigger) && !tp.Background {
+		if slices.Contains(tp.Agent.Spec.Models(), override) {
+			if err := ws.Use(ctx, tools.Models, override); err != nil {
+				return assistantengine.Plan{}, err
+			}
+			effectiveModel = override
+			filtered := make([]string, 0, len(fallbacks))
+			for _, fb := range fallbacks {
+				if fb != effectiveModel {
+					filtered = append(filtered, fb)
+				}
+			}
+			fallbacks = filtered
+		}
+	}
 	plan := assistantengine.Plan{
 		Runtime:   modelruntime.Name,
-		Model:     tp.Model,
-		Fallbacks: tp.Fallbacks,
+		Model:     effectiveModel,
+		Fallbacks: fallbacks,
 		// PrepareTurn asked whether the agent may use each, just now.
 		Resolve: func(ctx context.Context, name string) (resolve.Settings, error) {
-			return resolve.Model(ctx, tp.Workspace, name)
+			settings, err := resolve.Model(ctx, tp.Workspace, name)
+			if err != nil {
+				return resolve.Settings{}, err
+			}
+			if chat(tc.Turn.Trigger) {
+				if effort := sessionReasoningEffort(tc.Session.Settings, name); effort != "" {
+					settings.ReasoningEffort = effort
+				}
+			}
+			return settings, nil
 		},
 		System:   systemPrompt(tp, tc.Turn.Trigger),
 		Approver: Approver(tp.Autonomy, tp.RequireApproval),

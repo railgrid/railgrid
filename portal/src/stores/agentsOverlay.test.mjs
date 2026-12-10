@@ -132,3 +132,46 @@ test('agentsOverlay clears agents/agentsScope and invalidates in-flight loadAgen
   assert.deepEqual(store.agents.value, [])
   assert.equal(store.agentsScope.value, '')
 })
+
+test('agentsOverlay extracts allowed Model runtime names for Home picker scoping', async () => {
+  const { store } = setup(async () => new Response(JSON.stringify({
+    items: [
+      {
+        metadata: { name: 'model-agent' },
+        spec: {
+          displayName: 'Model Agent',
+          runtime: {
+            type: 'Model',
+            model: {
+              modelRef: { name: 'gpt-primary' },
+              background: { name: 'gpt-mini' },
+              fallbacks: [{ name: 'claude-sonnet' }, { name: 'gpt-primary' }],
+            },
+          },
+        },
+      },
+      {
+        metadata: { name: 'harness-agent' },
+        spec: {
+          displayName: 'Harness Agent',
+          runtime: { type: 'Harness' },
+        },
+      },
+    ],
+  })))
+  await store.loadAgents()
+  assert.deepEqual(store.agents.value, [
+    {
+      name: 'harness-agent',
+      displayName: 'Harness Agent',
+      runtimeType: 'Harness',
+    },
+    {
+      name: 'model-agent',
+      displayName: 'Model Agent',
+      runtimeType: 'Model',
+      defaultModel: 'gpt-primary',
+      models: ['gpt-primary', 'gpt-mini', 'claude-sonnet'],
+    },
+  ])
+})

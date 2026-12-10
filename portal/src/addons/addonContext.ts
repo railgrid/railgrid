@@ -77,6 +77,8 @@ export interface AddonContext {
     text: string
     skills?: string[]
     contentParts?: Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }>
+    model?: string
+    reasoningEffortByModel?: Record<string, string>
   } | undefined
   // assistantAvailable says askAssistant opens the Agents overlay: the
   // workspace has bound the agents add-on, and this is not its own page.

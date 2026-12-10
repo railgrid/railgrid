@@ -19,6 +19,18 @@ function splitSFC(url) {
 
 const composerSFC = splitSFC('./DashboardAgentComposer.vue')
 const overviewSFC = splitSFC('../pages/WorkspaceOverviewPage.vue')
+const modelReasoningSource = readFileSync(new URL('../agentkit/modelReasoning.ts', import.meta.url), 'utf8')
+const modelReasoningMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(modelReasoningSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(modelReasoningMod, modelReasoningMod.exports)
+const {
+  effectiveEffortForModel,
+  isUnsupportedReasoningEffort,
+  normalizeReasoningEffortMap,
+  reasoningEffortLabel,
+  reasoningOptionsForModel,
+} = modelReasoningMod.exports
 
 function mountComposer({
   displayName = '',
@@ -26,7 +38,22 @@ function mountComposer({
   boundAddons = ['apps', 'agents', 'edges', 'code'],
   overlayOpen = false,
   overlayAvailable = true,
-  initialAgents = [{ name: 'general-assistant', displayName: 'General Assistant' }],
+  initialAgents = [{
+    name: 'general-assistant',
+    displayName: 'General Assistant',
+    runtimeType: 'Model',
+    defaultModel: 'gpt-primary',
+    models: ['gpt-primary', 'claude-sonnet'],
+  }],
+  modelsList = [
+    { metadata: { name: 'gpt-primary' }, spec: { displayName: 'GPT-5.2', providerRef: { name: 'openai' }, model: 'gpt-5.2', reasoningEffort: 'medium' } },
+    { metadata: { name: 'claude-sonnet' }, spec: { displayName: 'Claude Sonnet 4.6', providerRef: { name: 'anthropic' }, model: 'claude-sonnet-4-6' } },
+    { metadata: { name: 'unconfigured-model' }, spec: { displayName: 'Other Model', providerRef: { name: 'openai' }, model: 'gpt-5' } },
+  ],
+  providersList = [
+    { metadata: { name: 'openai' }, spec: { type: 'openai' } },
+    { metadata: { name: 'anthropic' }, spec: { type: 'anthropic' } },
+  ],
   skillCatalog = {
     skills: [
       { id: 'system:build-app', name: 'build-app', description: 'Build web apps.', scope: 'system', enabled: true },
@@ -74,24 +101,36 @@ function mountComposer({
   }
   const authFetchMock = async url => {
     fetchedURLs.push(url)
+    if (url.endsWith('/models')) {
+      return new Response(JSON.stringify({ items: modelsList }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    if (url.endsWith('/modelproviders')) {
+      return new Response(JSON.stringify({ items: providersList }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
     return new Response(JSON.stringify(skillCatalog), { status: 200, headers: { 'Content-Type': 'application/json' } })
   }
   const res = new Function(
     'computed', 'nextTick', 'ref', 'useId', 'watch', 'useRouter',
     'ArrowUpRight', 'Bot', 'Boxes', 'FileText', 'GitBranch', 'Hexagon', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal',
-    'AIPrimaryAction', 'AIConversationComposer', 'authFetch', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
+    'AIPrimaryAction', 'AIConversationComposer', 'AIModelReasoningPicker',
+    'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel',
+    'authFetch', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
     'useScopedNavigation', 'useAddonsStore', 'useAgentsOverlayStore', 'useAuthStore',
     `${composerSFC.compiled}
-    return { greeting, userName, actions, collapsed, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, input, canSend, send, openManageSkills, onActionClick, closeOverlay }`,
+    return { greeting, userName, actions, collapsed, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, pickerModels, showModelReasoningPicker, selectedModelID, selectedEffortOptions, selectedEffort, selectedModelDefaultEffortLabel, selectHomeModel, updateHomeEffort, input, canSend, send, openManageSkills, onActionClick, closeOverlay }`,
   )(
     computed, nextTick, ref, () => 'test-id', watch, () => ({ push: async to => { pushed.push(to) } }),
     {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
-    {}, {}, authFetchMock, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills, contentParts) => {
+    {}, {}, {},
+    effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel,
+    authFetchMock, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills, contentParts, modelPrefs) => {
       handoffs.push({
         key,
         prompt,
         ...(skills?.length ? { skills } : {}),
         ...(contentParts?.length ? { contentParts } : {}),
+        ...(modelPrefs?.model ? { model: modelPrefs.model } : {}),
+        ...(modelPrefs?.reasoningEffortByModel ? { reasoningEffortByModel: modelPrefs.reasoningEffortByModel } : {}),
       })
     },
     ensureWorkspaceAgent,
@@ -212,9 +251,37 @@ test('Home DashboardAgentComposer loads active agent skills, hands off selected 
 
   const harnessMounted = mountComposer({
     email: 'craig@railgrid.ai',
+    initialAgents: [{ name: 'codex-bot', displayName: 'Codex Bot', runtimeType: 'Harness' }],
     skillCatalog: { skills: [], inputCapabilities: { attachments: false, skills: false, resources: false } },
   })
   await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(harnessMounted.skillsAvailable.value, false)
   assert.deepEqual(harnessMounted.composerCommands.value, [])
+  assert.equal(harnessMounted.showModelReasoningPicker.value, false)
+})
+
+test('Home DashboardAgentComposer scopes model+effort picker to Agent models, adjusts stops by provider, and hands off preferences', async () => {
+  const mounted = mountComposer({ email: 'craig@railgrid.ai' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+
+  assert.equal(mounted.showModelReasoningPicker.value, true)
+  assert.deepEqual(mounted.pickerModels.value.map(m => m.id), ['gpt-primary', 'claude-sonnet'])
+  assert.equal(mounted.selectedModelID.value, 'gpt-primary')
+  assert.equal(mounted.selectedModelDefaultEffortLabel.value, 'Medium')
+  assert.deepEqual(mounted.selectedEffortOptions.value.map(o => o.value), ['minimal', 'low', 'medium', 'high', 'xhigh'])
+
+  mounted.selectHomeModel('claude-sonnet')
+  assert.equal(mounted.selectedModelID.value, 'claude-sonnet')
+  assert.deepEqual(mounted.selectedEffortOptions.value.map(o => o.value), ['low', 'medium', 'high', 'max'])
+
+  mounted.updateHomeEffort('max')
+  mounted.draft.value = 'Plan our release'
+  await mounted.send()
+
+  assert.deepEqual(mounted.handoffs[0], {
+    key: 'c-1:u-1:general-assistant',
+    prompt: 'Plan our release',
+    model: 'claude-sonnet',
+    reasoningEffortByModel: { 'claude-sonnet': 'max' },
+  })
 })

@@ -15,17 +15,33 @@ export type ChatHandoffInlinePart =
   | { type: 'text'; text: string }
   | { type: 'skill'; skillID: string }
 
+export interface ChatHandoffModelPreferences {
+  model?: string
+  reasoningEffortByModel?: Record<string, string>
+}
+
 export interface ChatHandoffPayload {
   text: string
   skills?: string[]
   contentParts?: ChatHandoffInlinePart[]
+  model?: string
+  reasoningEffortByModel?: Record<string, string>
 }
 
 const TTL_MS = 30_000
 const MAX_HANDOFF_SKILLS = 8
 const MAX_HANDOFF_PARTS = 64
+const EFFORT_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/
 
-let pending: { key: string; draft: string; skills?: string[]; contentParts?: ChatHandoffInlinePart[]; expires: number } | null = null
+let pending: {
+  key: string
+  draft: string
+  skills?: string[]
+  contentParts?: ChatHandoffInlinePart[]
+  model?: string
+  reasoningEffortByModel?: Record<string, string>
+  expires: number
+} | null = null
 
 export function chatHandoffKey(cluster: string, user: string, agent: string): string {
   return JSON.stringify([cluster, user, agent])
@@ -74,21 +90,39 @@ function normalizeHandoffParts(parts?: readonly unknown[]): ChatHandoffInlinePar
   return out.some(part => part.type === 'skill') ? out : undefined
 }
 
+function normalizeHandoffEfforts(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out: Record<string, string> = {}
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    const model = key.trim()
+    if (!model || typeof val !== 'string') continue
+    const effort = val.trim()
+    if (!effort || !EFFORT_PATTERN.test(effort)) continue
+    out[model] = effort
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
 export function offerChatHandoff(
   key: string,
   draft: string,
   now = Date.now(),
   skills?: readonly string[],
   contentParts?: readonly unknown[],
+  modelPrefs?: ChatHandoffModelPreferences,
 ): void {
   const normalizedSkills = normalizeHandoffSkills(skills)
   const normalizedParts = normalizeHandoffParts(contentParts)
+  const model = typeof modelPrefs?.model === 'string' ? modelPrefs.model.trim() : ''
+  const reasoningEffortByModel = normalizeHandoffEfforts(modelPrefs?.reasoningEffortByModel)
   pending = draft.trim() || normalizedSkills?.length || normalizedParts?.length
     ? {
         key,
         draft,
         ...(normalizedSkills ? { skills: normalizedSkills } : {}),
         ...(normalizedParts ? { contentParts: normalizedParts } : {}),
+        ...(model ? { model } : {}),
+        ...(reasoningEffortByModel ? { reasoningEffortByModel } : {}),
         expires: now + TTL_MS,
       }
     : null
@@ -104,6 +138,8 @@ export function takeChatHandoffPayload(key: string, now = Date.now()): ChatHando
     text: value.draft,
     ...(value.skills?.length ? { skills: value.skills } : {}),
     ...(value.contentParts?.length ? { contentParts: value.contentParts } : {}),
+    ...(value.model ? { model: value.model } : {}),
+    ...(value.reasoningEffortByModel ? { reasoningEffortByModel: value.reasoningEffortByModel } : {}),
   }
 }
 
