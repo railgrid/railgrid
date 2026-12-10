@@ -173,8 +173,8 @@ function close(): void {
 }
 
 function handleAction(action: () => void): void {
-  close()
   action()
+  close()
 }
 
 function handleSubmenuClick(kind: 'move' | 'copy'): void {

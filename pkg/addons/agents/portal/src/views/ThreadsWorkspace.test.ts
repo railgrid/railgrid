@@ -376,6 +376,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(rowMenuSource).toContain('Move to…')
     expect(rowMenuSource).toContain('Copy transcript')
     expect(rowMenuSource).toContain('Mark Unread')
+    expect(rowMenuSource).toMatch(/function handleAction\([\s\S]*?action\(\)\s*\n\s*close\(\)/)
 
     expect(hoverCardSource).toContain('<Teleport to="body">')
     expect(hoverCardSource).toContain('data-testid="thread-hover-card"')
