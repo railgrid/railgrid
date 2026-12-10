@@ -634,12 +634,13 @@ async function send() {
   padding: 0;
 }
 .dashboard-home__collapse--composer {
-  margin: -4px;
+  max-width: calc(var(--k-ai-conversation-content-width, 51.25rem) + 8px);
+  margin-block: -4px;
 }
 .dashboard-home__collapse.is-collapsed {
   grid-template-rows: 0fr;
   opacity: 0;
-  margin: 0;
+  margin-block: 0;
   pointer-events: none;
 }
 .dashboard-home__collapse > * {
