@@ -52,7 +52,8 @@ let mutationSerial = 0
 
 const agent = computed(() => { revision.value; return props.store.agent(props.name) })
 // The agent names Skills by their name, which the catalog calls packagePath.
-// Bundled system skills (scope === 'system') are enabled for every turn by default.
+// Bundled system/add-on skills (scope === 'system') are enabled whenever
+// the agent can reach them and cannot be toggled off per-agent.
 const enabledNames = computed(() => new Set((agent.value?.spec.skills || []).map(item => item.name)))
 const isEnabled = (skill: AgentSkill) => skill.scope === 'system' ? Boolean(skill.enabled) : enabledNames.value.has(skill.packagePath)
 const enabledCount = computed(() => catalogHasSnapshot.value
@@ -211,7 +212,7 @@ watch([() => props.name, () => props.api], () => {
         <template #actions>
           <StatusBadge v-if="selected.scope === 'system'" class="agents-badge" status="Built-in" tone="muted" />
           <button
-            v-else
+            v-else-if="selected.scope === 'workspace'"
             type="button"
             class="k-btn k-btn--ghost secondary"
             :disabled="Boolean(busySkill) || loading"
@@ -221,6 +222,7 @@ watch([() => props.name, () => props.api], () => {
             <Loader2 v-if="busySkill === selected.packagePath" class="k-spin" :size="14" :stroke-width="1.75" aria-hidden="true" />
             {{ busySkill === selected.packagePath ? 'Saving…' : isEnabled(selected) ? 'Disable' : 'Enable' }}
           </button>
+          <span v-else class="k-badge k-badge--muted k-badge--label">Bundled</span>
         </template>
         <p class="agents-hint">
           {{ selected.scope === 'system' ? 'Built-in skill' : selected.scope === 'workspace' ? 'Workspace skill' : 'Provider skill' }}{{ selected.editable ? '' : ' · Read-only' }}
@@ -328,7 +330,7 @@ watch([() => props.name, () => props.api], () => {
           </div>
           <StatusBadge v-if="skill.scope === 'system'" class="agents-badge shrink-0" status="Built-in" tone="muted" />
           <button
-            v-else
+            v-else-if="skill.scope === 'workspace'"
             type="button"
             class="k-btn k-btn--ghost secondary shrink-0 agents-skill-activation__action"
             :disabled="Boolean(busySkill) || loading"
@@ -339,6 +341,7 @@ watch([() => props.name, () => props.api], () => {
             <Loader2 v-if="busySkill === skill.packagePath" class="k-spin" :size="14" :stroke-width="1.75" aria-hidden="true" />
             {{ busySkill === skill.packagePath ? 'Saving…' : isEnabled(skill) ? 'Disable' : 'Enable' }}
           </button>
+          <span v-else class="k-badge k-badge--muted k-badge--label shrink-0 agents-badge">Bundled</span>
         </li>
       </ul>
       <p v-else-if="error && !catalogHasSnapshot" class="agents-hint" role="status">Skill availability is unknown until this catalog can be loaded.</p>

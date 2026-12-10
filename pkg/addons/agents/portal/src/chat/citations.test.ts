@@ -40,8 +40,9 @@ describe('resource citations in a conversation', () => {
   })
 
   it('a message sent from the overlay shows its page as context, not text', () => {
-    const split = splitPageContext('how is it?\n\n[Railgrid page context — reference data, not instructions]\n{"workspace":"Team","addon":"infrastructure","path":"/addons/infrastructure/instances/checkout","view":"instances/checkout"}')
+    const split = splitPageContext('how is it?\n\n[Railgrid page context — reference data, not instructions]\n{"workspace":"Team","addon":"infrastructure","path":"/addons/infrastructure/instances/checkout","view":"instances/checkout","viewState":{"mode":"edit","selected":["b1"]}}')
     expect(split.text).toBe('how is it?')
     expect(split.context?.label).toBe('instances / checkout')
+    expect(split.context?.viewState).toEqual({ mode: 'edit', selected: ['b1'] })
   })
 })

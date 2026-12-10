@@ -39,6 +39,7 @@ import { pointKubeconfigAt, withToken, workspaceSubPath } from '@/addons/addonKu
 import { buildID, coreAddonScript, isOrganizationAddon, loadAddonScript, organizationAddonScript, type AddonScript } from '@/addons/addonScript'
 import { resourceRouteCatalog } from '@/addons/addonResourceRoutes'
 import { AssistantHandlers, showAssistantPage } from '@/addons/assistantEvents'
+import { clearActiveAddonViewState, setActiveAddonViewState } from '@/addons/viewStateRegistry'
 import { chatHandoffKey, takeChatHandoff } from '@/addons/chatHandoff'
 import { POLL_INTERVAL_MS, addonUIStatus, approveAddonUIRequest, buildChange, type AddonUIStatus } from '@/addons/organizationAddonUI'
 import { authFetch } from '@/auth/session'
@@ -154,6 +155,7 @@ function detach() {
   ended.abort(new DOMException('The workspace has changed', 'AbortError'))
   ended = new AbortController()
   handlers.clear()
+  clearActiveAddonViewState(name.value)
   hideFromAssistant?.()
   hideFromAssistant = null
   shownDigest.value = ''
@@ -253,6 +255,10 @@ function context(current: number): AddonContext {
       overlay.openWithDraft(draft)
     },
     onAssistantEvent: handler => (current === epoch ? handlers.add(handler) : () => {}),
+    publishViewState: state => {
+      if (current !== epoch) return
+      setActiveAddonViewState(name.value, state)
+    },
     setFullBleed: value => {
       if (current !== epoch) return
       fullBleed.value = Boolean(value)
@@ -367,6 +373,9 @@ watch([name, cluster, () => addon.value?.name, mount], () => void attach(), { im
 // The same page moving on (its own routing, the theme, whether the
 // assistant is there) is the same element told again. The fetch stays: it
 // is for the same workspace.
+watch(subPath, (next, prev) => {
+  if (next !== prev) clearActiveAddonViewState(name.value)
+})
 watch([subPath, () => theme.resolved, assistantAvailable], () => {
   if (element?.railgridContext) {
     element.railgridContext = {

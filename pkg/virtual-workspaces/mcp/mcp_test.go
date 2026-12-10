@@ -67,6 +67,14 @@ func newFakeKCP(t *testing.T) *fakeKCP {
 		f.edgeCalls.Add(1)
 		return nil, echoOutput{Echo: in.Text}, nil
 	})
+	edges.AddResource(&mcpsdk.Resource{URI: "railgrid+skill://edges/edges-guide/SKILL.md", Name: "edges-guide/SKILL.md", MIMEType: "text/markdown"},
+		func(_ context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+			return &mcpsdk.ReadResourceResult{Contents: []*mcpsdk.ResourceContents{{URI: req.Params.URI, MIMEType: "text/markdown", Text: "# Edges Guide\n"}}}, nil
+		})
+	edges.AddResource(&mcpsdk.Resource{URI: "edges://ignored", Name: "ignored"},
+		func(_ context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+			return &mcpsdk.ReadResourceResult{Contents: []*mcpsdk.ResourceContents{{URI: req.Params.URI, Text: "nope"}}}, nil
+		})
 	edgesHandler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return edges }, &mcpsdk.StreamableHTTPOptions{Stateless: true, DisableLocalhostProtection: true})
 
 	mux := http.NewServeMux()
@@ -175,6 +183,21 @@ func TestEndpointFederatesTheWorkspacesAddons(t *testing.T) {
 	instructions := session.InitializeResult().Instructions
 	if !strings.Contains(instructions, testCluster) || !strings.Contains(instructions, "## edges\nEdges are the clusters.") {
 		t.Fatalf("instructions = %q", instructions)
+	}
+
+	var resURIs []string
+	for r, err := range session.Resources(t.Context(), nil) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		resURIs = append(resURIs, r.URI)
+	}
+	if !slices.Contains(resURIs, "railgrid+skill://edges/edges-guide/SKILL.md") || slices.Contains(resURIs, "edges://ignored") {
+		t.Fatalf("federated resources = %v", resURIs)
+	}
+	skillRead, err := session.ReadResource(t.Context(), &mcpsdk.ReadResourceParams{URI: "railgrid+skill://edges/edges-guide/SKILL.md"})
+	if err != nil || len(skillRead.Contents) != 1 || skillRead.Contents[0].Text != "# Edges Guide\n" {
+		t.Fatalf("ReadResource = %+v, err=%v", skillRead, err)
 	}
 
 	result, err := session.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "edges__echo", Arguments: map[string]any{"text": "hello"}})

@@ -16,6 +16,7 @@ import type { AddonFetch } from './addonFetch'
 import type { AddonResourceRoutes } from './addonResourceRoutes'
 import type { AssistantEventHandler } from './assistantEvents'
 import type { AddonOverlay } from './overlayContext'
+import type { PageViewState } from './pageContext'
 
 export interface AddonContext {
   // addon is the add-on's name, as the workspace bound it.
@@ -88,6 +89,11 @@ export interface AddonContext {
   // the console goes to `path` below basePath as usual. Returns the
   // function that removes the handler; the context's end removes them all.
   onAssistantEvent?: (handler: AssistantEventHandler) => () => void
+  // publishViewState reports the add-on page's bounded live editor state
+  // (selected elements, cursor/range, dirty/edits counters) so the Agents
+  // overlay can attach it as untrusted reference data when a user sends a
+  // message over this page. Optional: an older host has none.
+  publishViewState?: (state: PageViewState | null) => void
   // overlay is set when the element is mounted as the console's Agents
   // overlay over another page rather than as the add-on's own page
   // (overlayContext.ts). Optional, and only the agents add-on's.

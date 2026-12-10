@@ -224,6 +224,18 @@ func (c *caller) call(ctx context.Context, endpoint, tool string, arguments json
 	return session.CallTool(ctx, params)
 }
 
+// readResource reads one resource from an add-on, as the caller.
+func (c *caller) readResource(ctx context.Context, endpoint, uri string) (*mcpsdk.ReadResourceResult, error) {
+	session, err := c.session(ctx, endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("connecting to the add-on: %w", err)
+	}
+	defer session.Close() //nolint:errcheck
+	return session.ReadResource(ctx, &mcpsdk.ReadResourceParams{URI: uri})
+}
+
+const skillURIPrefix = "railgrid+skill://"
+
 // addon is one add-on as the endpoint federates it.
 type addon struct {
 	Name   string `json:"name"`
@@ -236,6 +248,7 @@ type addon struct {
 	ToolCount    int    `json:"tools"`
 	instructions string
 	tools        []*mcpsdk.Tool
+	resources    []*mcpsdk.Resource
 }
 
 // federation is a caller's view of a workspace's add-ons: what each serves.
@@ -318,6 +331,14 @@ func (h *Handler) discover(ctx context.Context, c *caller, a *addon) error {
 		}
 		a.tools = append(a.tools, tool)
 	}
+	for res, err := range session.Resources(ctx, nil) {
+		if err != nil {
+			return fmt.Errorf("listing resources: %w", err)
+		}
+		if strings.HasPrefix(res.URI, skillURIPrefix) {
+			a.resources = append(a.resources, res)
+		}
+	}
 	a.ToolCount = len(a.tools)
 	return nil
 }
@@ -337,6 +358,12 @@ func (fed *federation) server(c *caller) *mcpsdk.Server {
 				Annotations: tool.Annotations, InputSchema: tool.InputSchema, OutputSchema: tool.OutputSchema, Meta: tool.Meta,
 			}, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 				return c.call(ctx, endpoint, name, req.Params.Arguments)
+			})
+		}
+		for _, res := range a.resources {
+			endpoint := a.Endpoint
+			srv.AddResource(res, func(ctx context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+				return c.readResource(ctx, endpoint, req.Params.URI)
 			})
 		}
 	}

@@ -87,7 +87,23 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 		plan.Hydrate = a.hooks.Attachments.Hydrate(scope, tc.Turn.Actor)
 		add(a.hooks.Attachments.ReadTool())
 	}
-	add(tools.Skills{Reader: tp.Workspace, Names: tp.Skills, SystemFS: builtinskills.FS})
+	if len(tp.Skills) > 0 || a.addons != nil || builtinskills.FS != nil {
+		var token func(context.Context) (string, error)
+		if a.addons != nil && tp.Token != nil {
+			token = func(ctx context.Context) (string, error) {
+				t, _, err := tp.Token(ctx)
+				return t, err
+			}
+		}
+		add(agentSkillsSource{
+			reader:         tp.Workspace,
+			workspaceNames: tp.Skills,
+			systemFS:       builtinskills.FS,
+			addons:         a.addons,
+			cluster:        scope.Cluster,
+			token:          token,
+		})
+	}
 	web := tools.Web{Workspace: ws, FetchClient: a.fetchClient}
 	var connections []tools.Source
 	for _, name := range tp.ToolConnections {

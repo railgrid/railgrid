@@ -166,11 +166,18 @@ func (s *Server) skillDetail(w http.ResponseWriter, r *http.Request, c *call) {
 	}{view, entry.Content})
 }
 
-// skillSnapshot is the catalog of built-in platform skills and the
-// workspace's Skills, read as the add-on, with bundled system skills enabled
-// by default and workspace skills enabled where the agent names them.
+// skillSnapshot is the catalog of built-in platform skills, the workspace's
+// Skills (read as the add-on), and any bundled add-on skills reachable by the
+// agent, with bundled system skills enabled by default and workspace skills
+// enabled where the agent names them.
 func (s *Server) skillSnapshot(w http.ResponseWriter, r *http.Request, c *call, agent *agentsv1alpha1.Agent) (skills.Snapshot, bool) {
-	snapshot, err := agentSkillSnapshot(r.Context(), c, agent)
+	var addonSource skills.Source
+	if s.opts.AddonSkills != nil {
+		if src, err := s.opts.AddonSkills(r.Context(), c.Cluster, agent); err == nil {
+			addonSource = src
+		}
+	}
+	snapshot, err := agentSkillSnapshotWithAddon(r.Context(), c, agent, addonSource)
 	if err != nil {
 		writeError(w, err)
 		return skills.Snapshot{}, false
@@ -179,6 +186,10 @@ func (s *Server) skillSnapshot(w http.ResponseWriter, r *http.Request, c *call, 
 }
 
 func agentSkillSnapshot(ctx context.Context, c *call, agent *agentsv1alpha1.Agent) (skills.Snapshot, error) {
+	return agentSkillSnapshotWithAddon(ctx, c, agent, nil)
+}
+
+func agentSkillSnapshotWithAddon(ctx context.Context, c *call, agent *agentsv1alpha1.Agent, addonSource skills.Source) (skills.Snapshot, error) {
 	systemSource, err := skills.NewBundledSource(builtinskills.FS)
 	if err != nil {
 		return skills.Snapshot{}, err
@@ -195,7 +206,11 @@ func agentSkillSnapshot(ctx context.Context, c *call, agent *agentsv1alpha1.Agen
 	if err != nil {
 		return skills.Snapshot{}, err
 	}
-	return skills.Build(ctx, skills.CatalogOptions{Sources: []skills.Source{systemSource, source}})
+	sources := []skills.Source{systemSource, source}
+	if addonSource != nil {
+		sources = append(sources, addonSource)
+	}
+	return skills.Build(ctx, skills.CatalogOptions{Sources: sources})
 }
 
 // mayReadSkills asks kcp whether the caller may verb Skills (one, by name),

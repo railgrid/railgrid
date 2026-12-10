@@ -26,6 +26,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	authorizationv1 "k8s.io/api/authorization/v1"
+
+	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
 )
 
 // Tool is one tool of the add-on's MCP endpoint: the workspace resource
@@ -43,18 +45,32 @@ type Tool struct {
 	// Name is the tool's name: letters, digits, '_', '-' and '.', at most
 	// 64, so the hub's prefix fits within MCP's 128.
 	Name string
+	// Title is an optional human-friendly title for the tool.
+	Title string
 	// Description tells a model what the tool does and when to use it.
 	Description string
+	// Annotations optionally declare MCP behavioral hints (ReadOnlyHint,
+	// DestructiveHint, IdempotentHint, OpenWorldHint).
+	Annotations *mcp.ToolAnnotations
 	// InputSchema is the JSON Schema of the tool's arguments, of type
 	// "object": anything that marshals to one, such as a map[string]any or a
 	// json.RawMessage. Nil takes no arguments. Arguments are not checked
 	// against it before Handle runs.
 	InputSchema any
 	// Handle answers one call with the tool's arguments as sent. A result is
-	// returned to the caller as JSON text, a string as itself. An error is
-	// returned to the caller too, as a failed tool call with its message, so
-	// it should say what went wrong in words a model can act on.
+	// returned to the caller as JSON text, a string as itself, or a ToolResult
+	// to also attach _meta / mcpsources provenance. An error is returned to the
+	// caller too, as a failed tool call with its message, so it should say what
+	// went wrong in words a model can act on.
 	Handle func(ctx context.Context, call Call, arguments json.RawMessage) (any, error)
+}
+
+// ToolResult lets a tool handler return MCP metadata and provenance sources
+// (pkg/addons/sdk/mcpsources) alongside its JSON or string result.
+type ToolResult struct {
+	Value   any
+	Sources []mcpsources.Reference
+	Meta    map[string]any
 }
 
 var toolNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
@@ -126,18 +142,30 @@ func (a Addon) mcpHandler() http.Handler {
 
 // toolServer is the add-on's MCP server for one call.
 func (a Addon) toolServer(call Call) *mcp.Server {
+	instructions := a.MCPInstructions
+	if instructions == "" {
+		instructions = a.Spec.Description
+	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: a.Name, Version: a.Version}, &mcp.ServerOptions{
-		Instructions: a.Spec.Description,
+		Instructions: instructions,
 	})
 	for _, tool := range a.Tools {
 		schema := tool.InputSchema
 		if schema == nil {
 			schema = noArguments
 		}
-		srv.AddTool(&mcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: schema},
-			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-				return toolResult(tool.Handle(ctx, call, req.Params.Arguments))
-			})
+		srv.AddTool(&mcp.Tool{
+			Name:        tool.Name,
+			Title:       tool.Title,
+			Description: tool.Description,
+			Annotations: tool.Annotations,
+			InputSchema: schema,
+		}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return toolResult(tool.Handle(ctx, call, req.Params.Arguments))
+		})
+	}
+	if a.Skills != nil {
+		registerSkillResources(srv, a.Name, a.Skills)
 	}
 	return srv
 }
@@ -147,12 +175,23 @@ func toolResult(result any, err error) (*mcp.CallToolResult, error) {
 	if err != nil {
 		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil
 	}
+	var meta map[string]any
+	switch r := result.(type) {
+	case ToolResult:
+		result = r.Value
+		meta = mcpsources.Attach(r.Meta, r.Sources...)
+	case *ToolResult:
+		if r != nil {
+			result = r.Value
+			meta = mcpsources.Attach(r.Meta, r.Sources...)
+		}
+	}
 	if text, ok := result.(string); ok {
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
+		return &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
 	}
 	raw, err := json.Marshal(result)
 	if err != nil {
 		return nil, fmt.Errorf("the tool's result is not JSON: %w", err)
 	}
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}, nil
+	return &mcp.CallToolResult{Meta: meta, Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}, nil
 }
