@@ -372,6 +372,8 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(workspaceSource).toContain('data-testid="thread-group-show-less"')
     expect(workspaceSource).not.toContain('k-ai-conversation-rail__project-chevron')
     expect(workspaceSource).not.toContain('k-ai-conversation-rail__project-status')
+    expect(workspaceSource).not.toContain('agents-threads-settled')
+    expect(workspaceSource).not.toContain('aria-label="Settled threads"')
 
     expect(chatSource).toContain('applyExternalSessionUpdate: (updated: Session) => applyUpdatedSessionRecord(updated)')
 

@@ -4,8 +4,6 @@ import {
   AppWindow,
   Bot,
   Check,
-  ChevronDown,
-  ChevronRight,
   Folder,
   FolderPlus,
   ListFilter,
@@ -312,7 +310,6 @@ const allFolderNames = computed(() => {
 const newFolderOpen = ref(false)
 const newFolderName = ref('')
 const collapsedGroups = ref<Record<string, boolean>>({})
-const showSettled = ref(false)
 
 function submitNewFolder(): void {
   const clean = newFolderName.value.trim()
@@ -376,7 +373,6 @@ function matchesFilter(entry: AggregateThread): boolean {
 }
 
 const filteredActive = computed(() => activeEntries.value.filter(matchesFilter))
-const filteredSettled = computed(() => settledEntries.value.filter(matchesFilter))
 
 // ---- pins, unread, hover preview card, and row action menu ------------------
 
@@ -632,7 +628,8 @@ async function toggleArchiveThread(entry: AggregateThread): Promise<void> {
       pinnedKeys.value = pinnedKeys.value.filter(candidate => candidate !== key)
       unreadKeys.value = unreadKeys.value.filter(candidate => candidate !== key)
       if (activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
-        showSettled.value = true
+        sessionProjectName.value = ''
+        emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' }, 'replace')
       }
       toast('ok', 'Thread archived.')
     } else {
@@ -823,7 +820,6 @@ function selectThread(entry: AggregateThread): void {
   pendingFolder.value = ''
   pendingProject.value = ''
   sessionProjectName.value = resolveSessionProject(props.api.cluster, entry.agentName, entry.session) || ''
-  if (entry.session.archived) showSettled.value = true
   if (narrowViewport.value) railOpen.value = false
   emit('navigate', { kind: 'threads', agent: entry.agentName, threadID: entry.session.id })
 }
@@ -1642,52 +1638,6 @@ function isGroupExpanded(key: string): boolean {
                         >
                           Show Less
                         </button>
-                      </li>
-                    </ul>
-                  </section>
-                </div>
-              </div>
-
-              <div v-if="filteredSettled.length" class="agents-threads-settled">
-                <button
-                  type="button"
-                  class="agents-threads-settled__toggle"
-                  :aria-expanded="showSettled ? 'true' : 'false'"
-                  @click="showSettled = !showSettled"
-                >
-                  <span>Settled</span>
-                  <span class="agents-threads-settled__count">
-                    {{ filteredSettled.length }}
-                    <ChevronDown v-if="showSettled" :size="13" aria-hidden="true" />
-                    <ChevronRight v-else :size="13" aria-hidden="true" />
-                  </span>
-                </button>
-                <div v-if="showSettled" class="k-ai-conversation-rail__sections agents-threads-settled__list">
-                  <section>
-                    <ul aria-label="Settled threads">
-                      <li v-for="entry in filteredSettled" :key="`${entry.agentName}:${entry.session.id}`">
-                        <ThreadRailItem
-                          :entry="entry"
-                          :active="activeSessionID === entry.session.id && activeAgent === entry.agentName"
-                          :running="isEntryRunning(entry)"
-                          :pinned="false"
-                          :unread="false"
-                          :menu-open="menuEntryKey === threadKey(entry.agentName, entry.session.id)"
-                          :renaming="renamingKey === threadKey(entry.agentName, entry.session.id)"
-                          :busy="actioningKey === threadKey(entry.agentName, entry.session.id)"
-                          :agent-tone-class="agentToneClass(entry.agentName)"
-                          :provider-brand="providerByEntryKey.get(threadKey(entry.agentName, entry.session.id)) ?? null"
-                          :relative-time="compactRelativeTime(entry.session.updatedAt)"
-                          :title="sessionLabel(entry.session)"
-                          @select="selectThread(entry)"
-                          @quick-archive="toggleArchiveThread(entry)"
-                          @open-menu="openRowMenu(entry, $event)"
-                          @open-context-menu="openRowContextMenu(entry, $event)"
-                          @hover-start="startRowHover(entry, $event)"
-                          @hover-end="clearHoverCard"
-                          @rename-save="saveInlineRename(entry, $event)"
-                          @rename-cancel="cancelInlineRename"
-                        />
                       </li>
                     </ul>
                   </section>
