@@ -14,7 +14,6 @@ import {
   Pin,
   Plus,
   Search,
-  SquarePen,
   X,
 } from 'lucide-vue-next'
 import { type AIAgentMenuChoice } from '@portal/agentkit/AIAgentModelMenu.vue'
@@ -80,6 +79,7 @@ import {
   resolveSessionFolder,
   setSessionFolderCache,
   type AggregateThread,
+  type ThreadFolderGroup,
 } from '../threadFolders'
 import {
   buildMoveSessionSettings,
@@ -329,6 +329,36 @@ function submitNewFolder(): void {
 
 function toggleGroup(key: string): void {
   collapsedGroups.value = { ...collapsedGroups.value, [key]: !collapsedGroups.value[key] }
+}
+
+const DEFAULT_VISIBLE_THREADS_PER_GROUP = 6
+const expandedGroupLists = ref<Record<string, boolean>>({})
+
+function visibleGroupItems(group: ThreadFolderGroup): AggregateThread[] {
+  if (
+    searchQuery.value.trim()
+    || expandedGroupLists.value[group.key]
+    || group.items.length <= DEFAULT_VISIBLE_THREADS_PER_GROUP
+  ) {
+    return group.items
+  }
+  const activeSid = activeSessionID.value
+  const activeAg = activeAgent.value
+  if (activeSid && activeAg) {
+    const activeIdx = group.items.findIndex(e => e.session.id === activeSid && e.agentName === activeAg)
+    if (activeIdx >= DEFAULT_VISIBLE_THREADS_PER_GROUP) {
+      return group.items.slice(0, activeIdx + 1)
+    }
+  }
+  return group.items.slice(0, DEFAULT_VISIBLE_THREADS_PER_GROUP)
+}
+
+function hiddenGroupCount(group: ThreadFolderGroup): number {
+  return Math.max(0, group.items.length - visibleGroupItems(group).length)
+}
+
+function setGroupExpanded(groupKey: string, expanded: boolean): void {
+  expandedGroupLists.value = { ...expandedGroupLists.value, [groupKey]: expanded }
 }
 
 function matchesFilter(entry: AggregateThread): boolean {
@@ -1540,20 +1570,18 @@ function isGroupExpanded(key: string): boolean {
                     </ul>
                   </section>
 
-                  <section v-for="group in groupedActive" :key="group.key">
+                  <section v-for="group in groupedActive" :key="group.key" class="agents-threads-group">
                     <div class="k-ai-conversation-rail__project-header">
                       <button
                         type="button"
                         class="k-ai-conversation-rail__project-toggle"
+                        :class="{ 'is-collapsed': collapsedGroups[group.key] }"
                         :aria-expanded="isGroupExpanded(group.key)"
                         @click="toggleGroup(group.key)"
                       >
-                        <ChevronRight v-if="collapsedGroups[group.key]" class="k-ai-conversation-rail__project-chevron" :stroke-width="1.75" aria-hidden="true" />
-                        <ChevronDown v-else class="k-ai-conversation-rail__project-chevron" :stroke-width="1.75" aria-hidden="true" />
-                        <AppWindow v-if="group.kind === 'project'" class="k-ai-conversation-rail__project-icon" :stroke-width="1.75" aria-hidden="true" />
-                        <Folder v-else class="k-ai-conversation-rail__project-icon" :stroke-width="1.75" aria-hidden="true" />
+                        <AppWindow v-if="group.kind === 'project'" class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
+                        <Folder v-else class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
                         <span class="k-ai-conversation-rail__project-name">{{ group.label }}</span>
-                        <span class="k-ai-conversation-rail__project-status">{{ group.items.length }}</span>
                       </button>
                       <button
                         v-if="group.kind === 'project' || group.kind === 'folder'"
@@ -1563,12 +1591,12 @@ function isGroupExpanded(key: string): boolean {
                         :aria-label="`New thread in ${group.label}`"
                         @click="group.kind === 'project' ? startNewProjectThread(group.label) : startNewThread(group.label)"
                       >
-                        <SquarePen :size="14" :stroke-width="1.75" aria-hidden="true" />
+                        <Plus :size="14" :stroke-width="1.75" aria-hidden="true" />
                       </button>
                     </div>
                     <p v-if="!collapsedGroups[group.key] && !group.items.length" class="agents-threads-group-empty">Empty folder</p>
                     <ul v-else-if="!collapsedGroups[group.key]" class="is-grouped" :aria-label="group.label">
-                      <li v-for="entry in group.items" :key="`${entry.agentName}:${entry.session.id}`">
+                      <li v-for="entry in visibleGroupItems(group)" :key="`${entry.agentName}:${entry.session.id}`">
                         <ThreadRailItem
                           :entry="entry"
                           :active="activeSessionID === entry.session.id && activeAgent === entry.agentName"
@@ -1591,6 +1619,29 @@ function isGroupExpanded(key: string): boolean {
                           @rename-save="saveInlineRename(entry, $event)"
                           @rename-cancel="cancelInlineRename"
                         />
+                      </li>
+                      <li v-if="hiddenGroupCount(group) > 0" class="agents-threads-show-more-item">
+                        <button
+                          type="button"
+                          class="agents-threads-show-more"
+                          data-testid="thread-group-show-more"
+                          @click="setGroupExpanded(group.key, true)"
+                        >
+                          Show {{ hiddenGroupCount(group) }} More
+                        </button>
+                      </li>
+                      <li
+                        v-else-if="!searchQuery.trim() && expandedGroupLists[group.key] && group.items.length > DEFAULT_VISIBLE_THREADS_PER_GROUP"
+                        class="agents-threads-show-more-item"
+                      >
+                        <button
+                          type="button"
+                          class="agents-threads-show-more"
+                          data-testid="thread-group-show-less"
+                          @click="setGroupExpanded(group.key, false)"
+                        >
+                          Show Less
+                        </button>
                       </li>
                     </ul>
                   </section>

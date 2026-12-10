@@ -367,6 +367,11 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(workspaceSource).toContain('applyExternalSessionUpdate')
     expect(workspaceSource).toContain('@open-context-menu="openRowContextMenu(entry, $event)"')
     expect(workspaceSource).toContain(':anchor-point="menuAnchorPoint"')
+    expect(workspaceSource).toContain('DEFAULT_VISIBLE_THREADS_PER_GROUP')
+    expect(workspaceSource).toContain('data-testid="thread-group-show-more"')
+    expect(workspaceSource).toContain('data-testid="thread-group-show-less"')
+    expect(workspaceSource).not.toContain('k-ai-conversation-rail__project-chevron')
+    expect(workspaceSource).not.toContain('k-ai-conversation-rail__project-status')
 
     expect(chatSource).toContain('applyExternalSessionUpdate: (updated: Session) => applyUpdatedSessionRecord(updated)')
 
