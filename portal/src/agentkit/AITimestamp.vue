@@ -54,6 +54,12 @@ ensureAgentUIStyles()
     >
       <time class="k-ai-timestamp__time" :datetime="value || undefined">{{ expanded ? full : relative }}</time>
     </button>
-    <ResourceTableActionTooltip :anchor="button" :label="expanded ? '' : full" />
+    <ResourceTableActionTooltip
+      :anchor="button"
+      :label="expanded ? '' : full"
+      :open-delay="420"
+      placement="bottom"
+      :interactive="false"
+    />
   </span>
 </template>
