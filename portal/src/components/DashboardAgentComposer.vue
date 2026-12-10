@@ -431,7 +431,7 @@ async function send() {
     aria-labelledby="dashboard-agent-heading"
   >
     <!-- Floating Railgrid Hexagon mark + personalized greeting (collapses when Agents panel opens) -->
-    <div class="dashboard-home__collapse" :class="{ 'is-collapsed': collapsed }" :inert="collapsed">
+    <div class="dashboard-home__collapse dashboard-home__collapse--hero" :class="{ 'is-collapsed': collapsed }" :inert="collapsed">
       <div class="dashboard-home__hero">
         <svg class="dashboard-home__mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
           <defs>
@@ -453,128 +453,130 @@ async function send() {
       </div>
     </div>
 
-    <!-- Compact status strip while the docked Agents side panel is open -->
-    <div
-      v-if="collapsed"
-      class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-default bg-surface-raised px-3 py-2 text-[12px]"
-    >
-      <div class="flex min-w-0 items-center gap-2 text-text-secondary">
-        <span class="dashboard-home__live-dot h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
-        <span class="truncate">
-          Chatting with <strong class="font-medium text-text-primary">{{ agentLabel }}</strong> in side panel
-        </span>
-      </div>
-      <button
-        type="button"
-        class="shrink-0 text-[12px] font-medium text-accent hover:text-accent-hover hover:underline"
-        @click="closeOverlay"
+    <div class="dashboard-home__dock">
+      <!-- Compact status strip while the docked Agents side panel is open -->
+      <div
+        v-if="collapsed"
+        class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-default bg-surface-raised px-3 py-2 text-[12px]"
       >
-        Close panel
-      </button>
-    </div>
-
-    <!-- Borderless branch-out rows (always visible; sit directly above the composer) -->
-    <nav v-if="actions.length" aria-label="Workspace actions" class="dashboard-home__actions">
-      <p v-if="collapsed" class="mb-1.5 px-2.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-text-muted">
-        Workspace actions
-      </p>
-      <ul class="space-y-0.5">
-        <li v-for="action in actions" :key="action.key">
-          <router-link
-            :to="action.to"
-            class="k-menu-item dashboard-home__action-link group flex min-h-11 items-center justify-between gap-2 md:min-h-9"
-            @click="onActionClick(action, $event)"
-          >
-            <span class="flex min-w-0 items-center gap-2.5">
-              <component :is="action.icon" class="h-4 w-4 shrink-0 text-accent" :stroke-width="1.75" aria-hidden="true" />
-              <span class="truncate text-[13px] text-text-primary">{{ action.label }}</span>
-            </span>
-            <ArrowUpRight
-              class="h-3.5 w-3.5 shrink-0 text-text-muted opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
-              :stroke-width="1.75"
-              aria-hidden="true"
-            />
-          </router-link>
-        </li>
-      </ul>
-    </nav>
-
-    <!-- Standard Railgrid chat composer (collapses cleanly when Agents side panel opens) -->
-    <div
-      v-if="overlay.available"
-      class="dashboard-home__collapse dashboard-home__collapse--composer"
-      :class="{ 'is-collapsed': collapsed }"
-      :inert="collapsed"
-    >
-      <div class="dashboard-home__composer-wrap">
-        <form class="dashboard-composer" @submit.prevent="send">
-          <AIComposer
-            :class="{ 'k-ai-composer--adaptive': !showHomeUnifiedMenu }"
-            :disabled="sending"
-          >
-            <template #editor>
-              <AIConversationComposer
-                id="dashboard-agent-composer"
-                ref="input"
-                :model-value="draft"
-                :content-parts="contentParts"
-                :skills="enabledSkills"
-                :selected-skills="selectedSkills"
-                :commands="composerCommands"
-                :attachments-available="false"
-                :disabled="sending"
-                :submitting="sending"
-                :queueing-enabled="false"
-                :manage-skills-label="skillsAvailable ? 'Manage skills' : undefined"
-                placeholder="Ask about apps, edges, or infrastructure…"
-                @update:model-value="draft = $event"
-                @update:content-parts="contentParts = $event"
-                @update:selected-skills="selectedSkills = $event"
-                @manage-skills="openManageSkills"
-                @submit="send"
-              >
-                <template v-if="showHomeUnifiedMenu" #actions>
-                  <AIAgentModelMenu
-                    :agents="homeAgentChoices"
-                    :selected-agent="agent"
-                    :agent-label="agentLabel"
-                    :can-switch-agent="homeAgentChoices.length > 1"
-                    :models="homeMenuModels"
-                    :selected-model-i-d="selectedModelID"
-                    :harness-label="activeAgentChoice?.runtimeType === 'Harness' ? 'Harness' : ''"
-                    :configure-label="agent ? 'Configure agent' : ''"
-                    :disabled="sending"
-                    @select-agent="selectHomeAgent"
-                    @select-model="selectHomeModel"
-                    @select-model-effort="selectHomeModelAndEffort"
-                    @configure="openConfigureAgent"
-                  />
-                </template>
-              </AIConversationComposer>
-            </template>
-            <template #primary>
-              <AIPrimaryAction
-                state="send"
-                type="submit"
-                aria-label="Send"
-                title="Send"
-                :disabled="!canSend"
-                :loading="sending"
-              />
-            </template>
-          </AIComposer>
-        </form>
-        <p v-if="sendError" role="alert" class="mt-2 text-[12px] text-danger">{{ sendError }}</p>
-        <p v-else-if="overlay.agentsError" role="status" class="mt-2 text-[12px] text-text-secondary">{{ overlay.agentsError }}</p>
-        <p v-else-if="agentsReady && !overlay.agents.length" role="status" class="mt-2 text-[12px] text-text-secondary">
-          Your first message automatically creates a Workspace Assistant.
-        </p>
+        <div class="flex min-w-0 items-center gap-2 text-text-secondary">
+          <span class="dashboard-home__live-dot h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+          <span class="truncate">
+            Chatting with <strong class="font-medium text-text-primary">{{ agentLabel }}</strong> in side panel
+          </span>
+        </div>
+        <button
+          type="button"
+          class="shrink-0 text-[12px] font-medium text-accent hover:text-accent-hover hover:underline"
+          @click="closeOverlay"
+        >
+          Close panel
+        </button>
       </div>
-    </div>
 
-    <p v-else-if="addons.loaded" class="px-2.5 text-[12px] text-text-muted">
-      Bind the <router-link :to="scopePath('/addons')" class="text-accent hover:text-accent-hover hover:underline">Agents add-on</router-link> to chat from workspace home.
-    </p>
+      <!-- Borderless branch-out rows (always visible; sit directly above the composer) -->
+      <nav v-if="actions.length" aria-label="Workspace actions" class="dashboard-home__actions">
+        <p v-if="collapsed" class="mb-1.5 px-2.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+          Workspace actions
+        </p>
+        <ul class="space-y-0.5">
+          <li v-for="action in actions" :key="action.key">
+            <router-link
+              :to="action.to"
+              class="k-menu-item dashboard-home__action-link group flex min-h-11 items-center justify-between gap-2 md:min-h-9"
+              @click="onActionClick(action, $event)"
+            >
+              <span class="flex min-w-0 items-center gap-2.5">
+                <component :is="action.icon" class="h-4 w-4 shrink-0 text-accent" :stroke-width="1.75" aria-hidden="true" />
+                <span class="truncate text-[13px] text-text-primary">{{ action.label }}</span>
+              </span>
+              <ArrowUpRight
+                class="h-3.5 w-3.5 shrink-0 text-text-muted opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+                :stroke-width="1.75"
+                aria-hidden="true"
+              />
+            </router-link>
+          </li>
+        </ul>
+      </nav>
+
+      <!-- Standard Railgrid chat composer (collapses cleanly when Agents side panel opens) -->
+      <div
+        v-if="overlay.available"
+        class="dashboard-home__collapse dashboard-home__collapse--composer"
+        :class="{ 'is-collapsed': collapsed }"
+        :inert="collapsed"
+      >
+        <div class="dashboard-home__composer-wrap">
+          <form class="dashboard-composer" @submit.prevent="send">
+            <AIComposer
+              :class="{ 'k-ai-composer--adaptive': !showHomeUnifiedMenu }"
+              :disabled="sending"
+            >
+              <template #editor>
+                <AIConversationComposer
+                  id="dashboard-agent-composer"
+                  ref="input"
+                  :model-value="draft"
+                  :content-parts="contentParts"
+                  :skills="enabledSkills"
+                  :selected-skills="selectedSkills"
+                  :commands="composerCommands"
+                  :attachments-available="false"
+                  :disabled="sending"
+                  :submitting="sending"
+                  :queueing-enabled="false"
+                  :manage-skills-label="skillsAvailable ? 'Manage skills' : undefined"
+                  placeholder="Ask about apps, edges, or infrastructure…"
+                  @update:model-value="draft = $event"
+                  @update:content-parts="contentParts = $event"
+                  @update:selected-skills="selectedSkills = $event"
+                  @manage-skills="openManageSkills"
+                  @submit="send"
+                >
+                  <template v-if="showHomeUnifiedMenu" #actions>
+                    <AIAgentModelMenu
+                      :agents="homeAgentChoices"
+                      :selected-agent="agent"
+                      :agent-label="agentLabel"
+                      :can-switch-agent="homeAgentChoices.length > 1"
+                      :models="homeMenuModels"
+                      :selected-model-i-d="selectedModelID"
+                      :harness-label="activeAgentChoice?.runtimeType === 'Harness' ? 'Harness' : ''"
+                      :configure-label="agent ? 'Configure agent' : ''"
+                      :disabled="sending"
+                      @select-agent="selectHomeAgent"
+                      @select-model="selectHomeModel"
+                      @select-model-effort="selectHomeModelAndEffort"
+                      @configure="openConfigureAgent"
+                    />
+                  </template>
+                </AIConversationComposer>
+              </template>
+              <template #primary>
+                <AIPrimaryAction
+                  state="send"
+                  type="submit"
+                  aria-label="Send"
+                  title="Send"
+                  :disabled="!canSend"
+                  :loading="sending"
+                />
+              </template>
+            </AIComposer>
+          </form>
+          <p v-if="sendError" role="alert" class="mt-2 text-[12px] text-danger">{{ sendError }}</p>
+          <p v-else-if="overlay.agentsError" role="status" class="mt-2 text-[12px] text-text-secondary">{{ overlay.agentsError }}</p>
+          <p v-else-if="agentsReady && !overlay.agents.length" role="status" class="mt-2 text-[12px] text-text-secondary">
+            Your first message automatically creates a Workspace Assistant.
+          </p>
+        </div>
+      </div>
+
+      <p v-else-if="addons.loaded" class="px-2.5 text-[12px] text-text-muted">
+        Bind the <router-link :to="scopePath('/addons')" class="text-accent hover:text-accent-hover hover:underline">Agents add-on</router-link> to chat from workspace home.
+      </p>
+    </div>
   </section>
 </template>
 
@@ -582,15 +584,14 @@ async function send() {
 .dashboard-home {
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  gap: 1rem;
-  inline-size: min(100%, 42.5rem);
-  min-block-size: max(24rem, calc(100dvh - 10rem));
+  inline-size: min(100%, var(--k-ai-conversation-content-width, 51.25rem));
+  min-block-size: max(26rem, calc(100dvh - 2.5rem));
   margin-inline: auto;
-  padding-block: 1.5rem 2.5rem;
+  padding-block: 0;
 }
 .dashboard-home--collapsed {
   justify-content: flex-start;
+  gap: 1rem;
   min-block-size: 0;
   padding-block: 0.5rem 1.5rem;
 }
@@ -599,6 +600,23 @@ async function send() {
   grid-template-rows: 1fr;
   opacity: 1;
   transition: grid-template-rows 220ms cubic-bezier(.16, 1, .3, 1), opacity 160ms ease, margin 220ms cubic-bezier(.16, 1, .3, 1);
+}
+.dashboard-home__collapse--hero {
+  flex: 1 1 auto;
+  align-items: center;
+}
+.dashboard-home__collapse--hero.is-collapsed {
+  flex: 0 0 auto;
+}
+.dashboard-home__dock {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-top: auto;
+}
+.dashboard-home--collapsed .dashboard-home__dock {
+  margin-top: 0;
 }
 .dashboard-home__collapse--composer {
   margin: -18px;
@@ -617,7 +635,7 @@ async function send() {
   flex-direction: column;
   align-items: center;
   text-align: center;
-  padding-block-end: 2.25rem;
+  padding-block: 2rem;
 }
 .dashboard-home__mark {
   width: 3.25rem;

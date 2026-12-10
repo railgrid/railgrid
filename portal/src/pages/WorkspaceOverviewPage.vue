@@ -43,12 +43,10 @@ const organizationName = computed(() => tenant.activeOrg?.displayName?.trim() ||
       <AddonContract v-if="tenant.orgUUID" :orgUUID="tenant.orgUUID" :workspace="workspace" />
     </div>
 
-    <div v-else-if="workspace" class="space-y-6">
+    <div v-else-if="workspace">
       <DashboardAgentComposer />
       <!-- The organization's usage against its plan, where the platform meters it. -->
-      <div class="mx-auto w-full max-w-[42.5rem]">
-        <DashboardUsageTile />
-      </div>
+      <DashboardUsageTile class="mx-auto mt-6 w-full max-w-[51.25rem]" />
     </div>
   </AppLayout>
 </template>
