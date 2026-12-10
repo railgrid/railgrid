@@ -2961,14 +2961,15 @@ railgrid-addon-agents .agents-threads-item.is-menu-open .agents-threads-item__ti
 railgrid-addon-agents .agents-threads-item:hover .agents-threads-item__status,
 railgrid-addon-agents .agents-threads-item:focus-within .agents-threads-item__status,
 railgrid-addon-agents .agents-threads-item.is-menu-open .agents-threads-item__status {
-  opacity: 0;
+  display: none;
 }
 railgrid-addon-agents .agents-threads-item:hover .agents-threads-item__title,
 railgrid-addon-agents .agents-threads-item:focus-within .agents-threads-item__title,
 railgrid-addon-agents .agents-threads-item.is-menu-open .agents-threads-item__title {
-  padding-right: 44px;
-  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 58px), transparent calc(100% - 42px));
-  mask-image: linear-gradient(to right, #000 calc(100% - 58px), transparent calc(100% - 42px));
+  padding-right: 48px;
+  text-overflow: clip;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 66px), transparent calc(100% - 46px));
+  mask-image: linear-gradient(to right, #000 calc(100% - 66px), transparent calc(100% - 46px));
 }
 railgrid-addon-agents .agents-threads-item__action-btn {
   display: inline-flex;
@@ -2997,6 +2998,8 @@ railgrid-addon-agents .agents-threads-item__action-btn:disabled {
   cursor: not-allowed;
 }
 railgrid-addon-agents .agents-threads-item__rename-wrap {
+  width: 100%;
+  flex: 1 1 auto;
   padding: 5px 6px;
 }
 railgrid-addon-agents .agents-threads-item__rename-input {
@@ -3032,7 +3035,7 @@ railgrid-addon-agents .agents-threads-pinned-head {
   }
   railgrid-addon-agents .agents-threads-item__time,
   railgrid-addon-agents .agents-threads-item__status {
-    opacity: 0;
+    display: none;
   }
   railgrid-addon-agents .agents-threads-item__title {
     padding-right: 44px;

@@ -1,7 +1,14 @@
 import ts from 'typescript'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, effectScope, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
+vi.mock('vue', async importOriginal => {
+  const actual = await importOriginal<typeof import('vue')>()
+  return { ...actual, useSSRContext: () => ({ modules: new Set() }) }
+})
+vi.mock('@portal/agentkit/styles', () => ({ ensureAgentUIStyles: () => {} }))
+vi.mock('dompurify', () => ({ default: { addHook: () => {}, sanitize: (html: string) => html } }))
 import { draftKey, readChatDraft, writeChatDraft } from '../chat/view'
+import ThreadsWorkspace from './ThreadsWorkspace.vue'
 import workspaceSource from './ThreadsWorkspace.vue?raw'
 import railItemSource from '../components/ThreadRailItem.vue?raw'
 import rowMenuSource from '../components/ThreadRowMenu.vue?raw'
@@ -372,5 +379,51 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
 
     expect(hoverCardSource).toContain('<Teleport to="body">')
     expect(hoverCardSource).toContain('data-testid="thread-hover-card"')
+  })
+
+  it('executes ThreadsWorkspace setup() without TDZ or initialization ReferenceErrors', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const scope = effectScope()
+    try {
+      const result = scope.run(() => {
+        const setupFn = (ThreadsWorkspace as unknown as {
+          setup?: (props: Record<string, unknown>, ctx: { emit: (...args: unknown[]) => void; expose: (...args: unknown[]) => void; slots: Record<string, unknown>; attrs: Record<string, unknown> }) => unknown
+        }).setup
+        expect(typeof setupFn).toBe('function')
+        const agents = [
+          {
+            metadata: { name: 'general-assistant', resourceVersion: '1', uid: 'u-a' },
+            spec: { displayName: 'General Assistant', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+          },
+        ]
+        const fakeStore = reactive({
+          agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+          projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+          models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+          modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+          agent: (name: string) => agents.find(a => a.metadata.name === name),
+          project: () => undefined,
+          refresh: vi.fn(async () => {}),
+        })
+        const fakeApi = {
+          cluster: 'c-1',
+          ctx: {
+            cluster: 'c-1',
+            fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+            user: { id: 'u-1', email: 'u1@example.com' },
+          },
+          sessions: vi.fn(async () => ({ items: [] })),
+        }
+        return setupFn!(
+          { store: fakeStore, api: fakeApi, agent: 'general-assistant', threadId: 't-1' },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        )
+      })
+      expect(result).toBeTruthy()
+      expect(errorSpy).not.toHaveBeenCalled()
+    } finally {
+      scope.stop()
+      errorSpy.mockRestore()
+    }
   })
 })

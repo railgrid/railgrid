@@ -357,28 +357,7 @@ watch(threadsRailScope, scope => {
 }, { immediate: true })
 const pinnedKeySet = computed(() => new Set(pinnedKeys.value))
 
-const activeThreadKey = computed(() =>
-  activeSessionID.value && activeAgent.value ? threadKey(activeAgent.value, activeSessionID.value) : '',
-)
 const unreadKeys = ref<string[]>([])
-watch(
-  [
-    threadsRailScope,
-    activeThreadKey,
-    () => [...activeEntries.value, ...settledEntries.value].map(e => `${e.agentName}:${e.session.id}:${e.session.updatedAt}`).join('|'),
-  ],
-  () => {
-    const all = [...activeEntries.value, ...settledEntries.value]
-    unreadKeys.value = all.length
-      ? reconcileAssistantThreadReadState(
-          threadsRailScope.value,
-          all.map(e => ({ id: threadKey(e.agentName, e.session.id), updatedAt: e.session.updatedAt })),
-          activeThreadKey.value,
-        )
-      : []
-  },
-  { immediate: true },
-)
 const unreadKeySet = computed(() => new Set(unreadKeys.value))
 
 const pinnedActive = computed(() => {
@@ -777,6 +756,28 @@ async function assignSessionFolder(agentName: string, session: Session, folderNa
     // Optimistic cache keeps the UI responsive if edit-session fails transiently.
   }
 }
+
+const activeThreadKey = computed(() =>
+  activeSessionID.value && activeAgent.value ? threadKey(activeAgent.value, activeSessionID.value) : '',
+)
+watch(
+  [
+    threadsRailScope,
+    activeThreadKey,
+    () => [...activeEntries.value, ...settledEntries.value].map(e => `${e.agentName}:${e.session.id}:${e.session.updatedAt}`).join('|'),
+  ],
+  () => {
+    const all = [...activeEntries.value, ...settledEntries.value]
+    unreadKeys.value = all.length
+      ? reconcileAssistantThreadReadState(
+          threadsRailScope.value,
+          all.map(e => ({ id: threadKey(e.agentName, e.session.id), updatedAt: e.session.updatedAt })),
+          activeThreadKey.value,
+        )
+      : []
+  },
+  { immediate: true },
+)
 
 function selectThread(entry: AggregateThread): void {
   pendingFolder.value = ''
