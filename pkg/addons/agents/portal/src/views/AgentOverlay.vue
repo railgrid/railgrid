@@ -14,10 +14,13 @@ import { pageContextEnvelope } from '@portal/addons/pageContext'
 import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import type { ApiClient } from '../api'
+import ThreadsZeroAgentsState from '../components/ThreadsZeroAgentsState.vue'
 import { latestSessionForProject } from '../projectAffinity'
 import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
 import type { RailgridContext } from '../types'
+import { useAgentReadiness } from '../vue/agentReadiness'
+import { bootstrapWorkspaceAssistant } from '../workspaceBootstrap'
 import AgentChat from './AgentChat.vue'
 
 const props = defineProps<{ store: AppStore; api: ApiClient; ctx: RailgridContext }>()
@@ -42,10 +45,16 @@ const agentDisplayName = computed(() => {
   const found = agents.value.find(a => a.metadata.name === agent.value)
   return found?.spec.displayName || found?.metadata.name || agent.value
 })
+const { readiness, rearm: rearmReadiness } = useAgentReadiness(() => props.store, () => props.api, () => agent.value)
 const threadID = ref<string>()
 const activeSessionTitle = ref('')
 const chatsOpen = ref(false)
 const chatRef = ref<InstanceType<typeof AgentChat> | null>(null)
+const bootstrappingAgent = ref(false)
+const bootstrapError = ref('')
+const pendingBootstrapPrompt = ref('')
+let bootstrapSeq = 0
+let unmounted = false
 let projectLookupSeq = 0
 watch(agent, () => {
   threadID.value = undefined
@@ -84,8 +93,55 @@ onMounted(() => {
   void props.store.refreshAll(['agents', 'projects', 'models', 'modelProviders', 'toolConnections', 'skills'])
 })
 onBeforeUnmount(() => {
+  unmounted = true
   projectLookupSeq += 1
 })
+
+watch(() => props.api.cluster, () => {
+  bootstrapSeq += 1
+  bootstrappingAgent.value = false
+  bootstrapError.value = ''
+  pendingBootstrapPrompt.value = ''
+})
+
+async function sendFromZeroAgents(prompt: string): Promise<void> {
+  if (!prompt || bootstrappingAgent.value) return
+  const seq = ++bootstrapSeq
+  const targetCluster = props.api.cluster
+  const targetStore = props.store
+  const isCurrent = () =>
+    !unmounted && seq === bootstrapSeq && props.api.cluster === targetCluster && props.store === targetStore
+
+  bootstrappingAgent.value = true
+  bootstrapError.value = ''
+  if (overlay.value?.pendingDraft) {
+    overlay.value.consumeDraft?.(overlay.value.pendingDraft.id)
+  }
+  try {
+    const name = await bootstrapWorkspaceAssistant(props.api, props.store)
+    if (!isCurrent()) return
+    overlay.value?.selectAgent(name)
+    pendingBootstrapPrompt.value = prompt
+  } catch (err) {
+    if (isCurrent()) {
+      bootstrapError.value = err instanceof Error ? err.message : 'Could not create Workspace Assistant.'
+    }
+  } finally {
+    if (isCurrent()) bootstrappingAgent.value = false
+  }
+}
+
+watch(
+  [agent, chatRef, pendingBootstrapPrompt],
+  async ([currentAgent, chat, prompt]) => {
+    if (!currentAgent || !chat || !prompt) return
+    pendingBootstrapPrompt.value = ''
+    await nextTick()
+    if (unmounted || agent.value !== currentAgent) return
+    chatRef.value?.sendPrompt(prompt)
+  },
+  { flush: 'post' },
+)
 
 function choose(event: Event): void {
   const name = (event.target as HTMLSelectElement).value
@@ -115,7 +171,6 @@ const agentSettingsTarget = computed<AddonTarget>(() => ({
 }))
 const aiModelsTarget: AddonTarget = { addon: 'ai', path: 'models' }
 const fullHref = computed(() => addonTargetHref(props.ctx, fullTarget.value))
-const createHref = computed(() => addonTargetHref(props.ctx, { addon: 'agents', path: 'create/agent' }))
 
 const menuItems = computed<ActionMenuItem[]>(() => [
   ...(agent.value && fullHref.value ? [{ id: 'open-threads', label: 'Open in Threads' }] : []),
@@ -259,10 +314,17 @@ function onOverlayKeydown(event: KeyboardEvent): void {
       </button>
     </header>
     <LoadingSkeleton v-if="!loaded" label="Loading agents…" />
-    <div v-else-if="!agents.length" class="agents-overlay__empty">
-      <p class="muted">This workspace has no agents yet.</p>
-      <a v-if="createHref" class="k-btn k-btn--primary" :href="createHref" @click="leave({ addon: 'agents', path: 'create/agent' }, $event)">Create an agent</a>
-    </div>
+    <ThreadsZeroAgentsState
+      v-else-if="!agents.length"
+      compact
+      :store="store"
+      :api="api"
+      :submitting="bootstrappingAgent"
+      :error="bootstrapError"
+      @send="sendFromZeroAgents"
+      @create-agent="leave({ addon: 'agents', path: 'create/agent' })"
+      @open-models="(path, event) => leave({ addon: 'ai', path }, event)"
+    />
     <div v-else-if="!agent" class="agents-overlay__empty">
       <p class="muted">Choose the agent to talk to. Your choice is kept for this workspace.</p>
     </div>
@@ -278,8 +340,10 @@ function onOverlayKeydown(event: KeyboardEvent): void {
       :thread-id="threadID"
       :pending-project="activeProject || undefined"
       :projects="projectsList"
+      :readiness="readiness"
       compact
       :page-context="pageContext"
+      @not-ready="rearmReadiness"
       @session-change="onSessionChange"
       @project-updated="onProjectUpdated"
       @navigate="onNavigate"

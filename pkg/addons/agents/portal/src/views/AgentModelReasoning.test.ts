@@ -22,6 +22,8 @@ const compiled = ts.transpileModule(section, {
 
 function setupModelPicker(options: {
   runtimeType?: 'Model' | 'Harness'
+  modelRefName?: string
+  fallbacks?: Array<{ name: string }>
   sessionID?: string
   sessionModel?: string
   sessionSettings?: Record<string, unknown>
@@ -54,8 +56,8 @@ function setupModelPicker(options: {
         : {
             type: 'Model',
             model: {
-              modelRef: { name: 'gpt-primary' },
-              fallbacks: [{ name: 'claude-sonnet' }],
+              modelRef: { name: options.modelRefName ?? 'gpt-primary' },
+              fallbacks: options.fallbacks ?? [{ name: 'claude-sonnet' }],
             },
           },
     },
@@ -152,5 +154,11 @@ describe('AgentChat per-thread model and reasoning effort picker', () => {
     expect(s.selectedModelID.value).toBe('claude-sonnet')
     const claudeChoice = s.menuModels.value.find((m: { id: string }) => m.id === 'claude-sonnet')
     expect(claudeChoice?.effort).toBe('max')
+  })
+
+  it('omits missing synthetic default model placeholder from menuModels', () => {
+    const s = setupModelPicker({ modelRefName: 'default', fallbacks: [] })
+    expect(s.menuModels.value).toEqual([])
+    expect(s.showModelReasoningPicker.value).toBe(false)
   })
 })

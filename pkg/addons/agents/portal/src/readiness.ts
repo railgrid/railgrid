@@ -29,6 +29,8 @@ export interface AgentReadiness {
   line: string
   // condition is the type the line is about, when one is.
   condition?: string
+  // reason is the raw condition reason when blocked (e.g. NotFound, ModelNotReady).
+  reason?: string
   // fix is where a blocked Agent is fixed, with the link's label.
   fix?: ReadinessFix
   fixLabel?: string
@@ -85,6 +87,7 @@ export function agentReadiness(agent: Agent | null | undefined): AgentReadiness 
     if (c && c.status === 'False' && !stale(agent, c) && BLOCKING_REASONS.has(c.reason ?? '')) {
       return {
         ready: false, state: 'blocked', condition: step.type,
+        reason: c.reason,
         line: c.message?.trim() || `${step.type}: ${c.reason}`,
         ...fixFor(step.type, c.reason ?? ''),
       }

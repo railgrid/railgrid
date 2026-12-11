@@ -28,9 +28,11 @@ limitations under the License.
 import { computed, nextTick, ref, useId, watch, type Component } from 'vue'
 import { useRouter } from 'vue-router'
 import {
+  ArrowRight,
   ArrowUpRight,
   Bot,
   Boxes,
+  Cpu,
   FileText,
   GitBranch,
   Network,
@@ -43,6 +45,7 @@ import AIComposer from '@/agentkit/AIComposer.vue'
 import AIPrimaryAction from '@/agentkit/AIPrimaryAction.vue'
 import AIConversationComposer from '@/agentkit/AIConversationComposer.vue'
 import AIAgentModelMenu, { type AIAgentMenuChoice, type AIModelMenuChoice } from '@/agentkit/AIAgentModelMenu.vue'
+import DashboardHomeEmptyState from '@/components/DashboardHomeEmptyState.vue'
 import type { AgentKitComposerPart, AgentKitSkill, AgentKitSlashCommand } from '@/agentkit/composer'
 import { detectAIModelBrand } from '@/agentkit/modelBrand'
 import {
@@ -95,6 +98,7 @@ const enabledSkills = ref<AgentKitSkill[]>([])
 const skillsSupported = ref(true)
 const workspaceModels = ref<WorkspaceModelItem[]>([])
 const workspaceModelProviders = ref<WorkspaceModelProviderItem[]>([])
+const modelsSettled = ref(false)
 const draftModel = ref('')
 const draftReasoningEffortByModel = ref<Record<string, string>>({})
 const sending = ref(false)
@@ -157,7 +161,7 @@ const homeAgentChoices = computed<AIAgentMenuChoice[]>(() =>
       name: ag.name,
       displayName: ag.displayName || ag.name,
       runtimeType: ag.runtimeType,
-      defaultModelLabel: modelCR?.spec?.displayName?.trim() || ag.defaultModel || '',
+      defaultModelLabel: modelCR?.spec?.displayName?.trim() || (ag.defaultModel === 'default' ? '' : ag.defaultModel || ''),
       brand: detectAIModelBrand({
         providerType: provider?.spec?.type,
         modelID: modelCR?.spec?.model,
@@ -170,15 +174,16 @@ const homeMenuModels = computed<AIModelMenuChoice[]>(() => {
   if (!activeAgentChoice.value || activeAgentChoice.value.runtimeType === 'Harness') return []
   const allowed = activeAgentChoice.value.models ?? []
   const defaultName = activeAgentChoice.value.defaultModel || allowed[0] || ''
-  return allowed.map(id => {
+  return allowed.flatMap(id => {
     const modelCR = workspaceModels.value.find(m => m.metadata?.name === id)
+    if (id === 'default' && !modelCR) return []
     const providerName = modelCR?.spec?.providerRef?.name
     const provider = providerName ? workspaceModelProviders.value.find(p => p.metadata?.name === providerName) : undefined
     const modelID = modelCR?.spec?.model || id
     const effortOptions = reasoningOptionsForModel({ providerType: provider?.spec?.type, modelID })
     const effort = effectiveEffortForModel(draftReasoningEffortByModel.value, id)
     const baseline = modelCR?.spec?.reasoningEffort?.trim()
-    return {
+    return [{
       id,
       name: modelCR?.spec?.displayName?.trim() || id,
       model: modelID,
@@ -188,7 +193,7 @@ const homeMenuModels = computed<AIModelMenuChoice[]>(() => {
       effort,
       effortOptions,
       resetRequired: isUnsupportedReasoningEffort(effort, effortOptions),
-    }
+    }]
   })
 })
 const pickerModels = computed(() => homeMenuModels.value)
@@ -227,6 +232,58 @@ function openConfigureAgent(): void {
   if (!agent.value) return
   void router.push(scopePath(`/addons/agents/agents/${encodeURIComponent(agent.value)}/config`))
 }
+
+const HARNESS_PROVIDER_TYPES = new Set(['claude-code', 'codex'])
+
+const harnessProviderNames = computed(() =>
+  new Set(
+    workspaceModelProviders.value
+      .filter(p => HARNESS_PROVIDER_TYPES.has((p.spec?.type ?? '').trim()))
+      .map(p => p.metadata?.name)
+      .filter(Boolean),
+  ),
+)
+
+const workspaceChatModels = computed(() =>
+  workspaceModels.value.filter(m => !harnessProviderNames.value.has((m.spec?.providerRef?.name ?? '').trim())),
+)
+
+const hasChatModelProvider = computed(() =>
+  workspaceModelProviders.value.some(p => !HARNESS_PROVIDER_TYPES.has((p.spec?.type ?? '').trim())),
+)
+
+const showNoModelsSetup = computed(() =>
+  overlay.available
+  && agentsReady.value
+  && !overlay.agentsError
+  && modelsSettled.value
+  && workspaceChatModels.value.length === 0
+  && activeAgentChoice.value?.runtimeType !== 'Harness',
+)
+
+const availableHarnessAgent = computed(() =>
+  overlay.agents.find(a => a.runtimeType === 'Harness'),
+)
+
+const createHarnessAgentPath = computed(() => scopePath('/addons/agents/create/agent'))
+
+const noModelsSetupAction = computed(() =>
+  hasChatModelProvider.value
+    ? {
+        title: 'Add a model to start chatting',
+        badge: '0 models',
+        description: 'Your provider connection is ready. Add a model to start chatting with Workspace Assistant from Home.',
+        ctaLabel: 'Add a model',
+        to: scopePath('/addons/ai/create/model'),
+      }
+    : {
+        title: 'Connect a model provider to start chatting',
+        badge: '0 providers',
+        description: 'Workspace Assistant needs an AI model provider before it can answer prompts from Home.',
+        ctaLabel: 'Connect a model provider',
+        to: scopePath('/addons/ai/create/provider'),
+      },
+)
 
 watch(agent, (next, prev) => {
   if (prev && next !== prev) {
@@ -296,9 +353,10 @@ async function loadAgentSkills(clusterName: string, agentName: string): Promise<
 
 async function loadWorkspaceModels(clusterName: string): Promise<void> {
   const serial = ++modelCatalogSerial
+  modelsSettled.value = false
+  workspaceModels.value = []
+  workspaceModelProviders.value = []
   if (!clusterName || !overlay.available) {
-    workspaceModels.value = []
-    workspaceModelProviders.value = []
     return
   }
   try {
@@ -306,21 +364,22 @@ async function loadWorkspaceModels(clusterName: string): Promise<void> {
       authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/ai.railgrid.ai/v1alpha1/models`),
       authFetch(`/clusters/${encodeURIComponent(clusterName)}/apis/ai.railgrid.ai/v1alpha1/modelproviders`),
     ])
-    if (serial !== modelCatalogSerial || overlay.cluster !== clusterName) return
-    if (modelsRes.status === 'fulfilled' && modelsRes.value.ok) {
-      const data = (await modelsRes.value.json()) as { items?: WorkspaceModelItem[] }
-      workspaceModels.value = Array.isArray(data.items) ? data.items : []
-    } else {
+    if (serial !== modelCatalogSerial || overlay.cluster !== clusterName || !overlay.available) return
+    if (modelsRes.status !== 'fulfilled' || !modelsRes.value.ok || providersRes.status !== 'fulfilled' || !providersRes.value.ok) {
       workspaceModels.value = []
-    }
-    if (providersRes.status === 'fulfilled' && providersRes.value.ok) {
-      const data = (await providersRes.value.json()) as { items?: WorkspaceModelProviderItem[] }
-      workspaceModelProviders.value = Array.isArray(data.items) ? data.items : []
-    } else {
       workspaceModelProviders.value = []
+      return
     }
+    const [modelsData, providersData] = await Promise.all([
+      modelsRes.value.json() as Promise<{ items?: WorkspaceModelItem[] }>,
+      providersRes.value.json() as Promise<{ items?: WorkspaceModelProviderItem[] }>,
+    ])
+    if (serial !== modelCatalogSerial || overlay.cluster !== clusterName || !overlay.available) return
+    workspaceModelProviders.value = Array.isArray(providersData.items) ? providersData.items : []
+    workspaceModels.value = Array.isArray(modelsData.items) ? modelsData.items : []
+    modelsSettled.value = true
   } catch {
-    if (serial !== modelCatalogSerial || overlay.cluster !== clusterName) return
+    if (serial !== modelCatalogSerial || overlay.cluster !== clusterName || !overlay.available) return
     workspaceModels.value = []
     workspaceModelProviders.value = []
   }
@@ -346,6 +405,7 @@ interface WorkspaceAction {
 const actionDefinitions: WorkspaceAction[] = [
   { key: 'apps', addon: 'agents', label: 'Browse app projects', path: '/addons/agents/projects', icon: PanelsTopLeft, priority: 'core' },
   { key: 'agents', addon: 'agents', label: 'Manage agents and automations', path: '/addons/agents', icon: Bot, priority: 'core' },
+  { key: 'worksuite', addon: 'worksuite', label: 'Open Worksuite docs, sheets & slides', path: '/addons/worksuite', icon: FileText, priority: 'core', expandOverlay: true },
   { key: 'documents', addon: 'documents', label: 'Draft a collaborative document or spec', path: '/addons/documents', icon: FileText, priority: 'core', expandOverlay: true },
   { key: 'slides', addon: 'slides', label: 'Create a slide deck', path: '/addons/slides', icon: Presentation, priority: 'core', expandOverlay: true },
   { key: 'sheets', addon: 'sheets', label: 'Start a live data sheet or tracker', path: '/addons/sheets', icon: Table, priority: 'core', expandOverlay: true },
@@ -430,11 +490,21 @@ async function send() {
 </script>
 
 <template>
+  <DashboardHomeEmptyState v-if="!overlay.available && addons.loaded" :user-name="userName" />
   <section
+    v-else
     class="dashboard-home"
-    :class="{ 'dashboard-home--collapsed': collapsed }"
+    :class="{
+      'dashboard-home--collapsed': collapsed,
+      'dashboard-home--setup': showNoModelsSetup && !collapsed,
+    }"
     aria-labelledby="dashboard-agent-heading"
   >
+    <div
+      v-if="showNoModelsSetup && !collapsed"
+      class="contour-grid dashboard-home__contour"
+      aria-hidden="true"
+    />
     <!-- Floating Railgrid Hexagon mark + personalized greeting (collapses when Agents panel opens) -->
     <div class="dashboard-home__collapse dashboard-home__collapse--hero" :class="{ 'is-collapsed': collapsed }" :inert="collapsed">
       <div class="dashboard-home__hero">
@@ -458,7 +528,7 @@ async function send() {
       </div>
     </div>
 
-    <div class="dashboard-home__dock">
+    <div v-if="overlay.available || addons.loaded" class="dashboard-home__dock">
       <!-- Compact status strip while the docked Agents side panel is open -->
       <div
         v-if="collapsed"
@@ -513,86 +583,154 @@ async function send() {
         :inert="collapsed"
       >
         <div class="dashboard-home__composer-wrap">
-          <form class="dashboard-composer" @submit.prevent="send">
-            <AIComposer
-              :class="{ 'k-ai-composer--adaptive': !showHomeUnifiedMenu }"
-              :disabled="sending"
-            >
-              <template #editor>
-                <AIConversationComposer
-                  id="dashboard-agent-composer"
-                  ref="input"
-                  :model-value="draft"
-                  :content-parts="contentParts"
-                  :skills="enabledSkills"
-                  :selected-skills="selectedSkills"
-                  :commands="composerCommands"
-                  :attachments-available="false"
-                  :disabled="sending"
-                  :submitting="false"
-                  :queueing-enabled="false"
-                  :manage-skills-label="skillsAvailable ? 'Manage skills' : undefined"
-                  placeholder="Ask about apps, edges, or infrastructure…"
-                  @update:model-value="draft = $event"
-                  @update:content-parts="contentParts = $event"
-                  @update:selected-skills="selectedSkills = $event"
-                  @manage-skills="openManageSkills"
-                  @submit="send"
-                >
-                  <template v-if="showHomeUnifiedMenu" #actions>
-                    <AIAgentModelMenu
-                      :agents="homeAgentChoices"
-                      :selected-agent="agent"
-                      :agent-label="agentLabel"
-                      :can-switch-agent="homeAgentChoices.length > 1"
-                      :models="homeMenuModels"
-                      :selected-model-i-d="selectedModelID"
-                      :harness-label="activeAgentChoice?.runtimeType === 'Harness' ? 'Harness' : ''"
-                      :configure-label="agent ? 'Configure agent' : ''"
-                      :disabled="sending"
-                      @select-agent="selectHomeAgent"
-                      @select-model="selectHomeModel"
-                      @select-model-effort="selectHomeModelAndEffort"
-                      @configure="openConfigureAgent"
-                    />
-                  </template>
-                </AIConversationComposer>
-              </template>
-              <template #primary>
-                <AIPrimaryAction
-                  state="send"
-                  type="submit"
-                  aria-label="Send"
-                  title="Send"
-                  :disabled="!canSend"
-                  :loading="sending"
-                />
-              </template>
-            </AIComposer>
-          </form>
-          <p v-if="sendError" role="alert" class="mt-2 text-[12px] text-danger">{{ sendError }}</p>
-          <p v-else-if="overlay.agentsError" role="status" class="mt-2 text-[12px] text-text-secondary">{{ overlay.agentsError }}</p>
-          <p v-else-if="agentsReady && !overlay.agents.length" role="status" class="mt-2 text-[12px] text-text-secondary">
-            Your first message automatically creates a Workspace Assistant.
-          </p>
+          <div
+            v-if="showNoModelsSetup"
+            class="k-card k-card--flat dashboard-home__model-setup"
+            data-home-no-models
+          >
+            <div class="dashboard-home__model-setup-lead">
+              <span class="dashboard-home__model-setup-badge" aria-hidden="true">
+                <Cpu :size="18" :stroke-width="1.75" />
+              </span>
+              <div class="dashboard-home__model-setup-copy">
+                <div class="dashboard-home__model-setup-title-row">
+                  <h2 class="dashboard-home__model-setup-title">{{ noModelsSetupAction.title }}</h2>
+                  <span class="dashboard-home__model-setup-tag">{{ noModelsSetupAction.badge }}</span>
+                </div>
+                <p class="dashboard-home__model-setup-desc">{{ noModelsSetupAction.description }}</p>
+              </div>
+            </div>
+            <div class="dashboard-home__model-setup-actions">
+              <router-link :to="noModelsSetupAction.to" class="k-btn k-btn--primary">
+                <span>{{ noModelsSetupAction.ctaLabel }}</span>
+                <ArrowRight :size="14" :stroke-width="1.75" aria-hidden="true" />
+              </router-link>
+              <button
+                v-if="availableHarnessAgent"
+                type="button"
+                class="dashboard-home__model-setup-link"
+                @click="selectHomeAgent(availableHarnessAgent.name)"
+              >
+                Switch to {{ availableHarnessAgent.displayName || availableHarnessAgent.name }}
+              </button>
+              <router-link v-else :to="createHarnessAgentPath" class="dashboard-home__model-setup-link">
+                Create a Harness agent
+              </router-link>
+            </div>
+          </div>
+          <template v-else>
+            <form class="dashboard-composer" @submit.prevent="send">
+              <AIComposer
+                :class="{ 'k-ai-composer--adaptive': !showHomeUnifiedMenu }"
+                :disabled="sending"
+              >
+                <template #editor>
+                  <AIConversationComposer
+                    id="dashboard-agent-composer"
+                    ref="input"
+                    :model-value="draft"
+                    :content-parts="contentParts"
+                    :skills="enabledSkills"
+                    :selected-skills="selectedSkills"
+                    :commands="composerCommands"
+                    :attachments-available="false"
+                    :disabled="sending"
+                    :submitting="false"
+                    :queueing-enabled="false"
+                    :manage-skills-label="skillsAvailable ? 'Manage skills' : undefined"
+                    placeholder="Ask about apps, edges, or infrastructure…"
+                    @update:model-value="draft = $event"
+                    @update:content-parts="contentParts = $event"
+                    @update:selected-skills="selectedSkills = $event"
+                    @manage-skills="openManageSkills"
+                    @submit="send"
+                  >
+                    <template v-if="showHomeUnifiedMenu" #actions>
+                      <AIAgentModelMenu
+                        :agents="homeAgentChoices"
+                        :selected-agent="agent"
+                        :agent-label="agentLabel"
+                        :can-switch-agent="homeAgentChoices.length > 1"
+                        :models="homeMenuModels"
+                        :selected-model-i-d="selectedModelID"
+                        :harness-label="activeAgentChoice?.runtimeType === 'Harness' ? 'Harness' : ''"
+                        :configure-label="agent ? 'Configure agent' : ''"
+                        :disabled="sending"
+                        @select-agent="selectHomeAgent"
+                        @select-model="selectHomeModel"
+                        @select-model-effort="selectHomeModelAndEffort"
+                        @configure="openConfigureAgent"
+                      />
+                    </template>
+                  </AIConversationComposer>
+                </template>
+                <template #primary>
+                  <AIPrimaryAction
+                    state="send"
+                    type="submit"
+                    aria-label="Send"
+                    title="Send"
+                    :disabled="!canSend"
+                    :loading="sending"
+                  />
+                </template>
+              </AIComposer>
+            </form>
+            <p v-if="sendError" role="alert" class="mt-2 text-[12px] text-danger">{{ sendError }}</p>
+            <p v-else-if="overlay.agentsError" role="status" class="mt-2 text-[12px] text-text-secondary">{{ overlay.agentsError }}</p>
+            <p v-else-if="agentsReady && !overlay.agents.length" role="status" class="mt-2 text-[12px] text-text-secondary">
+              Your first message automatically creates a Workspace Assistant.
+            </p>
+          </template>
         </div>
       </div>
-
-      <p v-else-if="addons.loaded" class="px-2.5 text-[12px] text-text-muted">
-        Bind the <router-link :to="scopePath('/addons')" class="text-accent hover:text-accent-hover hover:underline">Agents add-on</router-link> to chat from workspace home.
-      </p>
     </div>
   </section>
 </template>
 
 <style scoped>
 .dashboard-home {
+  position: relative;
   display: flex;
   flex-direction: column;
   inline-size: 100%;
   min-block-size: 100%;
   margin-inline: auto;
   padding-block: 0;
+  overflow-x: hidden;
+}
+.dashboard-home__contour {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(to bottom, black 0%, rgba(0, 0, 0, 0.48) 45%, transparent 80%);
+  mask-image: linear-gradient(to bottom, black 0%, rgba(0, 0, 0, 0.48) 45%, transparent 80%);
+}
+.dashboard-home--setup {
+  justify-content: center;
+  gap: 1.5rem;
+  padding: 2rem 1rem;
+}
+.dashboard-home--setup .dashboard-home__collapse--hero {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+}
+.dashboard-home--setup .dashboard-home__hero {
+  padding: 0;
+}
+.dashboard-home--setup .dashboard-home__dock {
+  position: relative;
+  z-index: 1;
+  margin-top: 0;
+  gap: 1.25rem;
+  padding: 0;
+}
+.dashboard-home--setup .dashboard-home__dock > * {
+  max-width: 37.5rem;
+}
+.dashboard-home--setup .dashboard-home__collapse--composer {
+  max-width: calc(37.5rem + 8px);
 }
 .dashboard-home--collapsed {
   justify-content: flex-start;
@@ -675,6 +813,94 @@ async function send() {
 }
 .dashboard-home__composer-wrap {
   padding: 4px;
+}
+.dashboard-home__model-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 1.25rem;
+  border-radius: 6px;
+}
+.dashboard-home__model-setup-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.875rem;
+}
+.dashboard-home__model-setup-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  inline-size: 2.25rem;
+  block-size: 2.25rem;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 24%, transparent);
+  background: var(--color-accent-subtle);
+  color: var(--color-accent);
+}
+.dashboard-home__model-setup-copy {
+  min-width: 0;
+  flex: 1;
+}
+.dashboard-home__model-setup-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.dashboard-home__model-setup-title {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.dashboard-home__model-setup-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.125rem 0.375rem;
+  border-radius: 3px;
+  border: 1px solid var(--color-border-default);
+  background: var(--color-surface-overlay);
+  color: var(--color-text-muted);
+  font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
+  font-size: 0.6875rem;
+  line-height: 1.25;
+}
+.dashboard-home__model-setup-desc {
+  margin: 0.375rem 0 0;
+  color: var(--color-text-secondary);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+.dashboard-home__model-setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.dashboard-home__model-setup-actions .k-btn {
+  border-radius: 4px;
+}
+.dashboard-home__model-setup-link {
+  color: var(--color-accent);
+  font-size: 0.75rem;
+  font-weight: 500;
+  text-decoration: none;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  border-radius: 4px;
+  padding: 0.25rem 0.375rem;
+}
+.dashboard-home__model-setup-link:hover {
+  color: var(--color-accent-hover);
+  text-decoration: underline;
+}
+.dashboard-home__model-setup-link:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 .dashboard-composer {
   display: block;

@@ -17,7 +17,7 @@
 // AIModelReasoningPicker, strictly scoped to the Agent's configured models
 // (engine/plan.go). Skill commands use AgentRichComposer.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useSlots, watch } from 'vue'
-import { ArrowDown, BookOpen, Check, Circle, Loader2, MessageSquare, PanelLeft, Paperclip, Play, TriangleAlert } from 'lucide-vue-next'
+import { ArrowDown, ArrowRight, BookOpen, Check, Circle, Loader2, MessageSquare, PanelLeft, Paperclip, Play, TriangleAlert } from 'lucide-vue-next'
 import AIComposer from '@portal/agentkit/AIComposer.vue'
 import AIConversationHeader from '@portal/agentkit/AIConversationHeader.vue'
 import AIConversationLayout from '@portal/agentkit/AIConversationLayout.vue'
@@ -58,8 +58,10 @@ import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
-import { aiPageHref, ApiError, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
+import { aiPageHref, ApiError, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
+import { classifyBlockedAgent, isModelCatalogPending, shouldAutoHealWorkspaceAssistant, type BlockedAgentRecovery } from '../blockedRecovery'
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
+import { DEFAULT_WORKSPACE_AGENT } from '../workspaceBootstrap'
 import { followSession, loadWithRetry, type FollowStatus } from '../chat/follow'
 import {
   activeTurn, applyHistoryPage, applyItems, applyRequests, applySnapshot, applyTurn, emptyChatState, latestTurn, oldestItemSeq,
@@ -72,6 +74,7 @@ import {
 } from '../chat/view'
 import AgentRichComposer from '../components/AgentRichComposer.vue'
 import AgentApprovalCard from '../components/AgentApprovalCard.vue'
+import AgentBlockedState from '../components/AgentBlockedState.vue'
 import AgentQuestionCard from '../components/AgentQuestionCard.vue'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
 import { inboxResolutionFailureMessage, type FailureRecoveryTarget } from '../failure-presentation'
@@ -896,15 +899,16 @@ const sessionEffortMap = computed(() =>
     : draftReasoningEffortByModel.value,
 )
 const menuModels = computed<AIModelMenuChoice[]>(() =>
-  agentModelNames.value.map(id => {
+  agentModelNames.value.flatMap(id => {
     const modelCR = modelSlice.value.data.find(m => m.metadata.name === id)
+    if (id === 'default' && !modelCR) return []
     const providerName = modelCR?.spec.providerRef?.name
     const provider = providerName ? modelProviderSlice.value.data.find(p => p.metadata.name === providerName) : undefined
     const modelID = modelCR?.spec.model || id
     const effortOptions = reasoningOptionsForModel({ providerType: provider?.spec.type, modelID })
     const effort = effectiveEffortForModel(sessionEffortMap.value, id)
     const baseline = modelCR?.spec.reasoningEffort?.trim()
-    return {
+    return [{
       id,
       name: modelCR?.spec.displayName?.trim() || id,
       model: modelID,
@@ -914,7 +918,7 @@ const menuModels = computed<AIModelMenuChoice[]>(() =>
       effort,
       effortOptions,
       resetRequired: isUnsupportedReasoningEffort(effort, effortOptions),
-    }
+    }]
   }),
 )
 const showModelReasoningPicker = computed(() => !harnessBacked.value && menuModels.value.length > 0)
@@ -1026,8 +1030,103 @@ const readiness = computed<AgentReadiness>(() => props.readiness ?? agentReadine
 const agentReady = computed(() => readiness.value.ready)
 const setupSteps = computed(() => agentSetupSteps(agent.value))
 const modelsHref = computed(() => aiPageHref(props.api.ctx, 'models'))
+const blockedRecovery = computed<BlockedAgentRecovery | null>(() => {
+  revision.value
+  return classifyBlockedAgent({
+    agent: agent.value,
+    readiness: readiness.value,
+    store: props.store,
+  })
+})
+const modelCatalogPending = computed(() => {
+  revision.value
+  return Boolean(
+    agent.value
+    && !agentReady.value
+    && readiness.value.state === 'blocked'
+    && readiness.value.condition === 'ModelUsable'
+    && !harnessBacked.value
+    && (readiness.value.reason === 'NotFound' || readiness.value.reason === 'InvalidSpec')
+    && isModelCatalogPending(props.store),
+  )
+})
+const showBlockedCard = computed(() =>
+  Boolean(messagesHasSnapshot.value && messages.value.length === 0 && agent.value && !agentReady.value && readiness.value.state === 'blocked' && blockedRecovery.value),
+)
+const blockedHeaderBadge = computed<{ label: string; tone: 'warning' | 'danger' } | null>(() => {
+  if (props.compact || !agent.value || agentReady.value || readiness.value.state !== 'blocked') return null
+  const r = blockedRecovery.value
+  if (!r) return null
+  if (r.kind === 'no-workspace-models') return { label: 'Needs model', tone: 'warning' }
+  if (r.kind === 'missing-model-switch') {
+    return { label: r.missingModelName ? `${r.missingModelName} (missing)` : 'Needs model', tone: 'warning' }
+  }
+  if (r.kind === 'model-not-ready') {
+    return { label: r.modelName ? `${r.modelName} (error)` : 'Model error', tone: 'danger' }
+  }
+  return { label: `${r.stepLabel} blocked`, tone: 'warning' }
+})
+const modelSwitching = ref(false)
+const modelSwitchError = ref('')
+let attemptedAutoHealKey = ''
+let modelSwitchSerial = 0
+
+const autoHealTarget = computed(() => {
+  revision.value
+  return shouldAutoHealWorkspaceAssistant({
+    agent: agent.value,
+    readiness: readiness.value,
+    store: props.store,
+  })
+})
+
 function openConfig(): void {
   emit('navigate', { kind: 'agent', name: props.name, tab: 'config' })
+}
+
+function openAI(path: string, event?: MouseEvent): void {
+  const clean = path.replace(/^\/+/, '')
+  if (event) {
+    followAddonLink(props.api.ctx, 'ai', clean, event)
+    if (!event.defaultPrevented) return
+  } else if (!props.api.ctx.navigateTo?.({ addon: 'ai', path: clean })) {
+    return
+  }
+  if (props.compact) props.api.ctx.overlay?.close()
+}
+
+async function switchAgentModel(modelName: string, { silent = false }: { silent?: boolean } = {}): Promise<void> {
+  const clean = modelName.trim()
+  if (!clean || modelSwitching.value || !agent.value || harnessBacked.value) return
+  const serial = ++modelSwitchSerial
+  const authority = captureAuthority()
+  const targetAgent = props.name
+  modelSwitching.value = true
+  if (!silent) modelSwitchError.value = ''
+  try {
+    await authority.api.patchAgent(targetAgent, {
+      spec: {
+        runtime: {
+          model: {
+            modelRef: { name: clean },
+          },
+        },
+      },
+    })
+    if (!authorityIsCurrent(authority) || props.name !== targetAgent) return
+    await props.store.refresh('agents')
+    if (!authorityIsCurrent(authority) || props.name !== targetAgent) return
+    pendingPrimedFocus.value = true
+  } catch (error) {
+    if (!authorityIsCurrent(authority) || props.name !== targetAgent) return
+    if (!silent) {
+      modelSwitchError.value = isForbidden(error)
+        ? 'You do not have permission to change this agent’s model.'
+        : errorMessage(error)
+    }
+  } finally {
+    if (serial === modelSwitchSerial) modelSwitching.value = false
+  }
 }
 
 function navigateForFailure(_target: FailureRecoveryTarget): void {
@@ -1261,7 +1360,9 @@ const composerHasContent = computed(() => Boolean(draft.value.trim()) || draftAt
 // A harness turn drops steering messages (README, Known gaps of the runtime).
 const steerUnsupported = computed(() => composerHasActiveRun.value && harnessBacked.value)
 const placeholder = computed(() => !agentReady.value
-  ? readiness.value.state === 'blocked' ? `${props.name} cannot answer yet` : `${props.name} is getting ready…`
+  ? readiness.value.state === 'blocked'
+    ? (showBlockedCard.value ? 'Composer unlocks once resolved…' : `${agent.value?.spec.displayName?.trim() || props.name} cannot answer yet`)
+    : `${agent.value?.spec.displayName?.trim() || props.name} is getting ready…`
   : composerHasActiveRun.value
   ? (steerUnsupported.value ? `${props.name} is working…` : `Steer ${props.name}…`)
   : props.compact ? `Ask ${props.name}…` : `Message ${props.name}…`)
@@ -1658,9 +1759,29 @@ watch([() => props.api, () => props.name], () => {
   draftReasoningEffortByModel.value = {}
   modelSaveError.value = ''
   lastModelSaveAction.value = null
+  modelSwitchSerial += 1
+  modelSwitching.value = false
+  modelSwitchError.value = ''
+  attemptedAutoHealKey = ''
   void props.store.ensure?.(['models', 'modelProviders'])
   void loadSessions()
 }, { immediate: true })
+
+watch(
+  [autoHealTarget, () => agent.value?.metadata.resourceVersion, () => props.name],
+  ([target, rv, agentName]) => {
+    if (!target || modelSwitching.value || agentName !== DEFAULT_WORKSPACE_AGENT) return
+    const key = `${rv ?? ''}:${target}`
+    if (attemptedAutoHealKey === key) return
+    attemptedAutoHealKey = key
+    void switchAgentModel(target, { silent: true })
+  },
+  { immediate: true },
+)
+
+watch([agentReady, () => blockedRecovery.value?.kind], ([ready]) => {
+  if (ready || modelSwitchError.value) modelSwitchError.value = ''
+})
 
 // ---- handoff: a message left for this chat elsewhere in the console -------------
 //
@@ -1736,18 +1857,19 @@ if (handoffPayload) {
     handoffPayload = undefined
   }
 }
-watch(() => readiness.value.state, state => {
-  if (state !== 'blocked' || !pendingHandoff.value) return
-  const stalled = pendingHandoff.value
+watch([() => readiness.value.state, pendingAutoSend], ([state]) => {
+  if (state !== 'blocked') return
   pendingAutoSend.value = false
   pendingAutoSendWaitsSkills.value = false
+  if (!pendingHandoff.value) return
+  const stalled = pendingHandoff.value
   pendingHandoff.value = null
   handoffOptimistic.value = null
   if (!draft.value) {
     draft.value = stalled.text
     if (stalled.contentParts?.length) contentParts.value = stalled.contentParts
   }
-})
+}, { immediate: true })
 watch([pendingAutoSend, pendingAutoSendWaitsSkills, skillCatalogSettled, agentReady, sessionInputReady, sending], ([pending, waitSkills, settled, ready, input, busy]) => {
   if (!pending || !ready || !input || busy) return
   if (waitSkills && !settled) return
@@ -1863,6 +1985,15 @@ onBeforeUnmount(() => {
       </slot>
       <span v-if="renameError && !renameTarget" class="agents-chat-rename-error" role="alert">{{ renameError }}</span>
       <span v-if="sessionID && !messagesHasSnapshot && !loadError" class="muted" role="status">Loading conversation…</span>
+      <span
+        v-if="blockedHeaderBadge"
+        class="agents-blocked-header-badge"
+        :class="`is-${blockedHeaderBadge.tone}`"
+        data-agent-header-badge
+      >
+        <TriangleAlert :size="12" :stroke-width="2" aria-hidden="true" />
+        <span>{{ blockedHeaderBadge.label }}</span>
+      </span>
       <div v-if="$slots.actions" class="agents-chat-actions agents-detail-actions" role="group" aria-label="Agent workspace actions">
         <slot name="actions" :has-draft="!!draft.trim()" :streaming="composerHasActiveRun" />
       </div>
@@ -1981,16 +2112,28 @@ onBeforeUnmount(() => {
                   />
                 </template>
                 <LoadingSkeleton v-if="sessionID && !messagesHasSnapshot && !loadError && messages.length === 0" label="Loading conversation…" />
+                <AgentBlockedState
+                  v-if="showBlockedCard && blockedRecovery"
+                  :agent-name="agent?.spec.displayName || name"
+                  :recovery="blockedRecovery"
+                  :setup-steps="setupSteps"
+                  :ctx="api.ctx"
+                  :compact="compact"
+                  :switching="modelSwitching"
+                  :switch-error="modelSwitchError"
+                  @switch-model="switchAgentModel($event)"
+                  @open-config="openConfig"
+                  @open-ai="openAI"
+                />
+                <LoadingSkeleton v-else-if="messagesHasSnapshot && messages.length === 0 && modelCatalogPending" label="Checking workspace models…" />
                 <section
-                  v-if="messagesHasSnapshot && messages.length === 0 && agent && !agentReady"
+                  v-else-if="messagesHasSnapshot && messages.length === 0 && agent && !agentReady"
                   class="agents-chat-welcome agents-chat-setup-state"
                   :aria-labelledby="domID('agents-setup-title')"
                   data-agent-setup
                 >
-                  <h2 :id="domID('agents-setup-title')">{{ readiness.state === 'blocked' ? `${agent.spec.displayName || name} needs attention` : `Getting ${agent.spec.displayName || name} ready` }}</h2>
-                  <p class="muted">{{ readiness.state === 'blocked'
-                    ? 'The agent cannot answer until this is fixed. Your draft is kept.'
-                    : 'The composer opens by itself once the agent’s identity and permissions are in place.' }}</p>
+                  <h2 :id="domID('agents-setup-title')">Getting {{ agent.spec.displayName || name }} ready</h2>
+                  <p class="muted">The composer opens by itself once the agent’s identity and permissions are in place.</p>
                   <ol class="agents-setup-steps" aria-label="Setup steps">
                     <li v-for="step in setupSteps" :key="step.type" :class="`is-${step.state}`">
                       <Check v-if="step.state === 'done'" :size="14" :stroke-width="2" aria-hidden="true" />
@@ -2073,8 +2216,100 @@ onBeforeUnmount(() => {
               <p class="muted agents-composer-readiness" role="status" aria-live="polite">Loading conversation…</p>
             </div>
             <form class="agents-composer k-ai-composer-dock" @submit.prevent="send">
+              <div
+                v-if="agent && !agentReady && !showBlockedCard && readiness.state === 'blocked' && blockedRecovery"
+                :id="domID('agents-composer-readiness')"
+                class="agents-blocked-banner"
+                role="status"
+                aria-live="polite"
+                data-agent-readiness
+              >
+                <div class="agents-blocked-banner__lead">
+                  <TriangleAlert :size="14" :stroke-width="1.75" aria-hidden="true" />
+                  <span v-if="blockedRecovery.kind === 'no-workspace-models'">
+                    {{ blockedRecovery.hasProvider
+                      ? 'Your provider connection is ready, but no workspace models exist yet. Add a model to resume replying.'
+                      : 'No workspace chat models exist yet. Connect a provider to resume replying.' }}
+                  </span>
+                  <span v-else-if="blockedRecovery.kind === 'missing-model-switch'">
+                    {{ blockedRecovery.missingModelName ? `Model "${blockedRecovery.missingModelName}" isn’t available.` : 'This agent has no active model.' }} Switch inline to continue:
+                  </span>
+                  <span v-else-if="blockedRecovery.kind === 'model-not-ready'">
+                    {{ blockedRecovery.modelName || 'Model' }} is not responding: {{ blockedRecovery.detail }}
+                  </span>
+                  <span v-else>{{ blockedRecovery.detail }}</span>
+                </div>
+                <div class="agents-blocked-banner__actions">
+                  <template v-if="blockedRecovery.kind === 'no-workspace-models'">
+                    <a
+                      v-if="aiPageHref(api.ctx, blockedRecovery.setup.path)"
+                      :href="aiPageHref(api.ctx, blockedRecovery.setup.path)"
+                      class="k-btn k-btn--primary k-btn--sm"
+                      @click="openAI(blockedRecovery.setup.path, $event)"
+                    >
+                      <span>{{ blockedRecovery.setup.label }}</span>
+                      <ArrowRight :size="13" :stroke-width="1.75" aria-hidden="true" />
+                    </a>
+                    <button
+                      v-else
+                      type="button"
+                      class="k-btn k-btn--primary k-btn--sm"
+                      @click="openAI(blockedRecovery.setup.path)"
+                    >
+                      <span>{{ blockedRecovery.setup.label }}</span>
+                      <ArrowRight :size="13" :stroke-width="1.75" aria-hidden="true" />
+                    </button>
+                  </template>
+                  <template v-else-if="blockedRecovery.kind === 'missing-model-switch'">
+                    <button
+                      v-if="blockedRecovery.availableModels[0]"
+                      type="button"
+                      class="k-btn k-btn--primary k-btn--sm"
+                      :disabled="modelSwitching"
+                      @click="switchAgentModel(blockedRecovery.availableModels[0].name)"
+                    >
+                      {{ modelSwitching ? 'Updating…' : `Use ${blockedRecovery.availableModels[0].name}` }}
+                    </button>
+                    <a v-if="modelsHref" class="k-btn k-btn--ghost k-btn--sm" :href="modelsHref" @click="openAI('models', $event)">Other models</a>
+                    <button v-else type="button" class="k-btn k-btn--ghost k-btn--sm" @click="openAI('models')">Other models</button>
+                  </template>
+                  <template v-else-if="blockedRecovery.kind === 'model-not-ready'">
+                    <a
+                      v-if="aiPageHref(api.ctx, blockedRecovery.settingsPath)"
+                      :href="aiPageHref(api.ctx, blockedRecovery.settingsPath)"
+                      class="k-btn k-btn--primary k-btn--sm"
+                      @click="openAI(blockedRecovery.settingsPath, $event)"
+                    >
+                      Check model settings
+                    </a>
+                    <button
+                      v-else
+                      type="button"
+                      class="k-btn k-btn--primary k-btn--sm"
+                      @click="openAI(blockedRecovery.settingsPath)"
+                    >
+                      Check model settings
+                    </button>
+                    <button
+                      v-if="blockedRecovery.alternateReadyModels[0]"
+                      type="button"
+                      class="k-btn k-btn--ghost k-btn--sm"
+                      :disabled="modelSwitching"
+                      @click="switchAgentModel(blockedRecovery.alternateReadyModels[0].name)"
+                    >
+                      Use {{ blockedRecovery.alternateReadyModels[0].name }}
+                    </button>
+                  </template>
+                  <template v-else>
+                    <a v-if="blockedRecovery.fix === 'models' && modelsHref" class="k-btn k-btn--primary k-btn--sm" :href="modelsHref" @click="openAI('models', $event)">{{ blockedRecovery.fixLabel }}</a>
+                    <button v-else-if="blockedRecovery.fix === 'models'" type="button" class="k-btn k-btn--primary k-btn--sm" @click="openAI('models')">{{ blockedRecovery.fixLabel }}</button>
+                    <button v-else type="button" class="k-btn k-btn--primary k-btn--sm" @click="openConfig">{{ blockedRecovery.fixLabel }}</button>
+                  </template>
+                </div>
+                <p v-if="modelSwitchError" class="agents-blocked-banner__error" role="alert">{{ modelSwitchError }}</p>
+              </div>
               <p
-                v-if="agent && !agentReady && (readiness.state === 'blocked' || !handoffOptimistic)"
+                v-else-if="agent && !agentReady && !showBlockedCard && !modelCatalogPending && (readiness.state === 'blocked' || !handoffOptimistic)"
                 :id="domID('agents-composer-readiness')"
                 class="agents-composer-readiness agents-composer-waiting"
                 :class="{ 'is-blocked': readiness.state === 'blocked' }"
@@ -2085,7 +2320,7 @@ onBeforeUnmount(() => {
                 <TriangleAlert v-if="readiness.state === 'blocked'" :size="14" :stroke-width="1.75" aria-hidden="true" />
                 <Loader2 v-else class="k-spin" :size="14" :stroke-width="1.75" aria-hidden="true" />
                 <span>{{ readiness.line }}</span>
-                <a v-if="readiness.fix === 'models'" class="k-btn k-btn--text k-btn--sm" :href="modelsHref" @click="followAddonLink(api.ctx, 'ai', 'models', $event)">{{ readiness.fixLabel }}</a>
+                <a v-if="readiness.fix === 'models'" class="k-btn k-btn--text k-btn--sm" :href="modelsHref" @click="openAI('models', $event)">{{ readiness.fixLabel }}</a>
                 <button v-else-if="readiness.fix === 'config'" type="button" class="k-btn k-btn--text k-btn--sm" @click="openConfig">{{ readiness.fixLabel }}</button>
               </p>
               <p v-if="steerUnsupported" class="agents-composer-warning" role="status">
@@ -2168,6 +2403,9 @@ onBeforeUnmount(() => {
                     :title="composerHasActiveRun ? 'Send to the running turn' : 'Send'"
                     :disabled="!sessionInputReady || !agentReady || !composerHasContent || attachmentsPending || sending || steerUnsupported"
                   />
+                </template>
+                <template v-if="showBlockedCard && composerHasContent" #footer>
+                  <span class="agents-composer-draft-cue" data-agent-draft-cue>Draft saved — ready once resolved</span>
                 </template>
                 <template v-if="attachmentsUnavailable || (!skillsAvailable && skillsUnavailableReason)" #help>
                   <span v-if="attachmentsUnavailable" class="agents-composer-note" role="status"><Paperclip :size="12" :stroke-width="1.75" aria-hidden="true" /> {{ attachmentsUnavailable }}</span>
