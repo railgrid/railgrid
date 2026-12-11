@@ -432,24 +432,19 @@ func (r *reconciler) ensurePublicRoute(ctx context.Context, p *operatorv1alpha1.
 			return nil, err
 		}
 	}
-	// Everything goes to kcp; a more specific route on the same host, the
+	// Everything goes to kcp, the hub's paths included: kcp's mappings
+	// forward those to the hub. A more specific route on the same host, the
 	// managed Dex's, wins over the rule for "/".
 	rules := []resources.HTTPRouteRule{{PathPrefix: "/", ServiceName: route.service, Port: route.port}}
-	// Unless kcp is not the hub's own process. Then kcp's front proxy
-	// authenticates every request before it looks at its path mappings,
-	// and a browser with no token never reaches the portal or the sign-in
-	// through it, where the embedded hub lets those paths through
-	// anonymously. So the hub's own prefixes, the ones the mappings forward
-	// to it, go to the hub directly, and "/" itself as well, which the hub
-	// answers with a redirect to the portal. What a signed-in caller sends
-	// to those prefixes carries its bearer, which the hub verifies as it
-	// does when it is the front.
+	// Except "/" itself when kcp is not the hub's own process: the bare
+	// address a person types. The hub answers it with a redirect to the
+	// portal, and nothing can map "/" alone (a "/" mapping is the proxy's
+	// default handler and would take everything), so that one path goes to
+	// the hub directly. With embedded kcp the hub is the front and answers
+	// it itself.
 	hubService := resources.HubServiceName(p)
 	viaHub := route.service != hubService
 	if viaHub {
-		for _, prefix := range hubPathPrefixes {
-			rules = append(rules, resources.HTTPRouteRule{PathPrefix: prefix, ServiceName: hubService, Port: resources.HubPort})
-		}
 		rules = append(rules, resources.HTTPRouteRule{PathPrefix: "/", Exact: true, ServiceName: hubService, Port: resources.HubPort})
 	}
 	name := resources.RouteName(p, resources.ComponentKCP)

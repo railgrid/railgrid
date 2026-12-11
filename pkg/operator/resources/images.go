@@ -109,7 +109,7 @@ func PostgresImage(platform *operatorv1alpha1.Platform) string {
 // hub's build to serve the add-ons' custom subresources.
 const (
 	DefaultKCPImageRepository = "ghcr.io/mjudeikis/kcp"
-	DefaultKCPImageTag        = "69b7e285f"
+	DefaultKCPImageTag        = "e40a1a954"
 )
 
 // KCPImage is the kcp image for kcp-operator in the two parts it takes an

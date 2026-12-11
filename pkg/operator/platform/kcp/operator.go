@@ -425,7 +425,15 @@ func frontProxySpec(p *operatorv1alpha1.Platform) map[string]any {
 		"rootShard":              map[string]any{"ref": map[string]any{"name": resources.KCPRootShardName(p)}},
 		"auth":                   authSpec(p),
 		"additionalPathMappings": mappings,
-		"extraArgs":              []any{"--shard-peer-kubeconfig=" + frontProxyShardPeerKubeconfig},
+		"extraArgs": []any{
+			"--shard-peer-kubeconfig=" + frontProxyShardPeerKubeconfig,
+			// The hub authenticates the callers of these itself (see
+			// hubUnauthenticatedPathPrefixes); the proxy would refuse a
+			// browser that has no token yet before consulting its
+			// mappings. The mapping entries cannot say it: kcp-operator
+			// renders them from a spec of its own with no such field.
+			"--unauthenticated-paths=" + strings.Join(hubUnauthenticatedPathPrefixes, ","),
+		},
 		"extraVolumes": []any{map[string]any{
 			"name":      internalCAVolume,
 			"configMap": map[string]any{"name": resources.InternalCAConfigMapName(p)},

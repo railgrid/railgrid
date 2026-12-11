@@ -54,14 +54,15 @@ things have to hold, and the operator checks none of them for you:
    and everything else to kcp over TLS, with a `BackendTLSPolicy` that names
    the operator's internal CA (ConfigMap `<platform>-internal-ca-bundle`). A
    controller without `BackendTLSPolicy` cannot publish kcp. With
-   `spec.kcp.operator` the route to kcp has further rules: the hub's own
-   paths (`/services/portal`, `/services/authentication`, `/auth/apps` and
-   the other prefixes kcp's mappings forward to the hub) and `/` itself go
-   to the hub's Service directly, with a `BackendTLSPolicy` of its own,
-   because kcp's front proxy authenticates every request before it consults
-   its mappings and a browser with no token would never reach the portal.
-   With `manageRoutes: false`, route those paths to `status.services.hub`
-   yourself.
+   `spec.kcp.operator` the route has one further rule: `/` exactly goes to
+   the hub's Service, with a `BackendTLSPolicy` of its own, because the hub
+   answers the bare address with a redirect to the portal and kcp's
+   mappings cannot single out `/`. The hub's own paths still go through
+   kcp: its front proxy forwards the sign-in, the portal, the app sign-in,
+   MCP and the billing webhook without authenticating the caller
+   (`--unauthenticated-paths`, set by the operator), since the hub does.
+   With `manageRoutes: false`, route `/` to `status.services.hub` yourself,
+   or leave it to kcp and use `/services/portal/`.
 2. **The public URL answers from inside the cluster, under the same host and
    the same port.** The hub and kcp fetch the issuer's discovery document and
    keys from `spec.externalURL` + `/dex`, because that is the issuer the

@@ -277,11 +277,8 @@ func (h *harness) assertRoute(service string, port int64, hostname, caConfigMap 
 	}
 	want := map[string]backendRef{"PathPrefix /": {service, port}}
 	if service != "railgrid-hub" {
-		// kcp is not the hub's process: the hub's own paths bypass kcp's
-		// front proxy, which would refuse a browser with no token.
-		for _, prefix := range hubPathPrefixes {
-			want["PathPrefix "+prefix] = backendRef{"railgrid-hub", 9443}
-		}
+		// kcp is not the hub's process: the bare address goes to the hub,
+		// which redirects it to the portal; nothing can map "/" alone.
 		want["Exact /"] = backendRef{"railgrid-hub", 9443}
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -773,7 +770,10 @@ func TestOperatorObjects(t *testing.T) {
 		"rootShard":              map[string]any{"ref": map[string]any{"name": "railgrid-root"}},
 		"auth":                   wantAuth,
 		"additionalPathMappings": mappings,
-		"extraArgs":              []any{"--shard-peer-kubeconfig=/etc/kcp-front-proxy/kubeconfig/kubeconfig"},
+		"extraArgs": []any{
+			"--shard-peer-kubeconfig=/etc/kcp-front-proxy/kubeconfig/kubeconfig",
+			"--unauthenticated-paths=/services/authentication,/services/mcp,/services/portal,/auth/apps,/services/billing",
+		},
 		"extraVolumes": []any{map[string]any{
 			"name": "railgrid-internal-ca", "configMap": map[string]any{"name": "railgrid-internal-ca-bundle"},
 		}},
