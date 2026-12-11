@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { File as FileIcon, FileText, Image, Info, Lightbulb, SearchCheck, Loader2, Paperclip, Plus, RotateCcw, Sparkles, X } from 'lucide-vue-next'
+import { File as FileIcon, FileText, Image, Lightbulb, SearchCheck, Loader2, Paperclip, Plus, RotateCcw, SquareSlash, X } from 'lucide-vue-next'
 import AICommandPalette from './AICommandPalette.vue'
 import AgentKitAttachmentPreview from './AgentKitAttachmentPreview.vue'
 import AgentKitAttachmentTextPreview from './AgentKitAttachmentTextPreview.vue'
@@ -114,7 +114,7 @@ const editorRef = ref<HTMLDivElement | null>(null)
 const commandPaletteOpen = ref(false)
 const commandPaletteFromSlash = ref(false)
 const commandPaletteQuery = ref('')
-const { open: attachmentMenuOpen, triggerRef: attachmentMenuTriggerRef, panelRef: attachmentMenuRef, panelStyle: attachmentMenuStyle } = useAnchoredPopover({ width: 236, gap: 6 })
+const { open: attachmentMenuOpen, triggerRef: attachmentMenuTriggerRef, panelRef: attachmentMenuRef, panelStyle: attachmentMenuStyle } = useAnchoredPopover({ width: 156, gap: 6 })
 const attachmentInputRef = ref<HTMLInputElement | null>(null)
 let scopeGeneration = 0
 let pickerGeneration: number | null = null
@@ -1480,9 +1480,10 @@ defineExpose({
               class="k-ai-composer__add-menu"
               :style="attachmentMenuStyle"
               role="menu"
-              aria-label="Add to message"
+              aria-label="Add Context"
               data-testid="composer-add-menu"
             >
+              <div class="k-ai-composer__add-heading">Add Context</div>
               <button
                 v-if="attachmentsAvailable"
                 type="button"
@@ -1491,20 +1492,8 @@ defineExpose({
                 data-testid="composer-add-files"
                 @click="openAttachmentPicker"
               >
-                <span class="k-ai-composer__add-icon-wrap" aria-hidden="true">
-                  <Paperclip :size="14" :stroke-width="1.75" />
-                </span>
-                <span class="k-ai-composer__add-copy">
-                  <span class="k-ai-composer__add-label">Attach files</span>
-                  <span class="k-ai-composer__add-desc">Images, text, or any file</span>
-                </span>
-                <span
-                  class="k-ai-composer__add-info"
-                  data-k-tip="PNG, JPEG, WebP, .txt, and .md can be analyzed; other files are stored."
-                  aria-hidden="true"
-                >
-                  <Info :size="13" :stroke-width="1.75" />
-                </span>
+                <Paperclip :size="14" :stroke-width="1.75" class="k-ai-composer__add-icon" aria-hidden="true" />
+                <span>Files</span>
               </button>
               <button
                 v-if="commands.length"
@@ -1514,14 +1503,8 @@ defineExpose({
                 data-testid="composer-add-skill"
                 @click="openPalette"
               >
-                <span class="k-ai-composer__add-icon-wrap" aria-hidden="true">
-                  <Sparkles :size="14" :stroke-width="1.75" />
-                </span>
-                <span class="k-ai-composer__add-copy">
-                  <span class="k-ai-composer__add-label">{{ singleSkillCommand ? 'Add skill' : 'Commands & skills' }}</span>
-                  <span class="k-ai-composer__add-desc">{{ singleSkillCommand ? 'Invoke a reusable skill' : 'Skills, resources, or tools' }}</span>
-                </span>
-                <kbd class="k-ai-composer__add-kbd" aria-hidden="true">/</kbd>
+                <SquareSlash :size="14" :stroke-width="1.75" class="k-ai-composer__add-icon" aria-hidden="true" />
+                <span>{{ singleSkillCommand ? 'Skills' : 'Commands' }}</span>
               </button>
             </div>
           </Teleport>
