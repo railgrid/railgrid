@@ -1,90 +1,165 @@
-<!-- Ported from v1's ProviderConnectionEditor.vue in its "Add model" mode:
-     choose a saved provider connection, pick one of the models it lists (or
-     type the exact id), refresh the list from the provider, and save the
-     Model with its display name, reasoning effort and call details. -->
+<!-- Two-column add-model workbench: spacious model catalog on the left, live
+     selected-models queue, default toggle, and inline settings on the right. -->
 <script setup lang="ts">
-import CreateGuidance from '@portal/portalkit/CreateGuidance.vue'
-import FormSelect from '@portal/portalkit/FormSelect.vue'
+import AIProviderBrandIcon from '@portal/agentkit/AIProviderBrandIcon.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
-import { ArrowLeft, Loader2, RefreshCw } from 'lucide-vue-next'
+import { ArrowLeft, Loader2, Server, Star, X } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { api, errorMessage } from '../api'
-import { presetFor } from '../conn-defs'
-import ModelIDSelector from '../components/ModelIDSelector.vue'
+import ModelPickerList from '../components/ModelPickerList.vue'
 import ModelSettingsFields from '../components/ModelSettingsFields.vue'
 import TechnicalDetails from '../components/TechnicalDetails.vue'
+import { presetFor } from '../conn-defs'
 import { addonHref } from '../links'
-import { emptyDraft, settingsOf, type DraftErrors, type ModelSettingsDraft } from '../model-settings'
 import { failedProbe, presentModelProbeResult } from '../model-probe-result'
+import { brandForPreset, planModelCreations } from '../model-picker'
+import { emptyDraft, settingsOf, type DraftErrors, type ModelSettingsDraft } from '../model-settings'
 import { modelName, uniqueName } from '../reasoning'
-import { isHarness, type ProbeResult } from '../types'
+import { isHarness, type ModelProvider, type ProbeResult } from '../types'
 import { useRead } from '../useRead'
 
 const props = defineProps<{ provider?: string; model?: string }>()
-const emit = defineEmits<{ cancel: []; saved: [name: string]; navigate: [subPath: string] }>()
+const emit = defineEmits<{ cancel: []; saved: [names: string[]]; navigate: [subPath: string] }>()
 
 const providers = useRead(() => api.listProviders(), undefined, ['modelproviders'])
 const models = useRead(() => api.listModels(), undefined, ['models'])
+
 const selected = ref(props.provider ?? '')
-const model = ref(props.model ?? '')
+const selectedModels = ref<string[]>(props.model ? [props.model] : [])
+const defaultModelID = ref(props.model ?? '')
 const settings = ref<ModelSettingsDraft>(emptyDraft(props.model ?? ''))
 const displayTouched = ref(false)
 const name = ref('')
 const nameTouched = ref(false)
 const makeDefault = ref(false)
+const defaultTouched = ref(false)
+
 const refreshed = ref<string[] | null>(null)
 const refreshing = ref(false)
 const refreshFailure = ref<ProbeResult | null>(null)
 const busy = ref(false)
+const createdModelNames = ref<string[]>([])
+const createdDefault = ref(false)
 const fieldError = ref('')
 const fieldErrorTarget = ref<'connection' | 'model' | 'name' | null>(null)
 const settingsErrors = ref<DraftErrors>({})
 const saveError = ref('')
+let refreshSerial = 0
 
-// Harness identities are connections too: a Model of claude-code names the
-// alias the harness runs.
 const connections = computed(() => providers.value.value ?? [])
 const connection = computed(() => connections.value.find(p => p.name === selected.value))
 const harness = computed(() => isHarness(connection.value?.type))
-// The first connection is chosen when there is one and none was named.
-watch(connections, list => { if (!selected.value && list.length === 1) selected.value = list[0].name }, { immediate: true })
-watch(selected, () => { refreshed.value = null; refreshFailure.value = null; if (!props.model) model.value = '' })
-watch(model, value => {
-  if (!displayTouched.value) settings.value = { ...settings.value, displayName: value }
-  if (!nameTouched.value) name.value = uniqueName(modelName(value), (models.value.value ?? []).map(m => m.name))
-}, { immediate: true })
-watch(() => models.value.value, () => { if (!nameTouched.value && model.value) name.value = uniqueName(modelName(model.value), (models.value.value ?? []).map(m => m.name)) })
-watch(() => settings.value.displayName, (value, previous) => { if (previous !== undefined && value !== model.value) displayTouched.value = true })
 
-const modelOptions = computed(() => (refreshed.value ?? connection.value?.models ?? []).map(id => ({ id, name: id, compatibility: 'available' as const })))
-const alreadyConfigured = computed(() => (models.value.value ?? []).find(m => m.provider === selected.value && m.model === model.value.trim()))
+watch(connections, list => {
+  if (!selected.value && list.length === 1) selected.value = list[0].name
+}, { immediate: true })
+
+watch(selected, (_next, prev) => {
+  refreshSerial++
+  refreshing.value = false
+  refreshed.value = null
+  refreshFailure.value = null
+  fieldError.value = ''
+  fieldErrorTarget.value = null
+  saveError.value = ''
+  settingsErrors.value = {}
+  createdModelNames.value = []
+  createdDefault.value = false
+  if (prev) {
+    selectedModels.value = []
+    settings.value = emptyDraft('')
+  }
+})
+
+watch(selectedModels, ids => {
+  if (!ids.includes(defaultModelID.value)) defaultModelID.value = ids[0] ?? ''
+  if (ids.length === 1) {
+    const single = ids[0]
+    if (!displayTouched.value) settings.value = { ...settings.value, displayName: single }
+    if (!nameTouched.value) name.value = uniqueName(modelName(single), (models.value.value ?? []).map(m => m.name))
+  } else {
+    settings.value = { ...settings.value, displayName: '' }
+    displayTouched.value = false
+    nameTouched.value = false
+    name.value = ''
+  }
+}, { immediate: true })
+
+watch(() => models.value.value, () => {
+  if (!nameTouched.value && selectedModels.value.length === 1) {
+    name.value = uniqueName(modelName(selectedModels.value[0]), (models.value.value ?? []).map(m => m.name))
+  }
+})
+
+watch(() => settings.value.displayName, (value, previous) => {
+  if (previous !== undefined && selectedModels.value.length === 1 && value !== selectedModels.value[0]) {
+    displayTouched.value = true
+  }
+})
+
 const noDefaultYet = computed(() => models.loaded.value && !(models.value.value ?? []).some(m => m.markedDefault))
-watch(noDefaultYet, value => { if (value) makeDefault.value = true }, { immediate: true })
+watch(noDefaultYet, value => {
+  if (value && !defaultTouched.value) makeDefault.value = true
+}, { immediate: true })
+
+const catalog = computed(() => refreshed.value ?? connection.value?.models ?? [])
+const alreadyAddedIds = computed(() => (models.value.value ?? []).filter(m => m.provider === selected.value).map(m => m.model))
+
+function statusDotClass(p: ModelProvider): string {
+  if (p.ready === true) return 'ai-status-dot--ok'
+  if (p.ready === false) return 'ai-status-dot--danger'
+  return 'ai-status-dot--muted'
+}
+
+function toggleDefaultFor(id: string) {
+  defaultTouched.value = true
+  if (makeDefault.value && defaultModelID.value === id) {
+    makeDefault.value = false
+  } else {
+    makeDefault.value = true
+    defaultModelID.value = id
+  }
+}
+
+function removeSelected(id: string) {
+  if (busy.value) return
+  selectedModels.value = selectedModels.value.filter(item => item !== id)
+}
 
 async function refreshModels() {
   if (!connection.value || refreshing.value) return
+  const serial = ++refreshSerial
   refreshing.value = true
   refreshFailure.value = null
-  const name = connection.value.name
+  const connName = connection.value.name
   try {
-    const result = await api.testProvider(name)
-    if (selected.value !== name) return
+    const result = await api.testProvider(connName)
+    if (serial !== refreshSerial || selected.value !== connName) return
     if (result.ok) refreshed.value = result.models
     else refreshFailure.value = presentModelProbeResult(result, 'discover')
   } catch (e) {
-    if (selected.value === name) refreshFailure.value = presentModelProbeResult(failedProbe(e), 'discover')
+    if (serial === refreshSerial && selected.value === connName) {
+      refreshFailure.value = presentModelProbeResult(failedProbe(e), 'discover')
+    }
   } finally {
-    refreshing.value = false
+    if (serial === refreshSerial) refreshing.value = false
   }
 }
 
 function follow(event: MouseEvent, subPath: string) {
+  if (busy.value) {
+    event.preventDefault()
+    return
+  }
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   event.preventDefault()
-  if (model.value) {
-    void confirmDialog({ title: 'Discard model selection?', message: 'Your unsaved model selection will be lost.', confirmLabel: 'Discard changes' }).then(ok => { if (ok) emit('navigate', subPath) })
+  const hasEdits = selectedModels.value.length > 0 && !(selectedModels.value.length === 1 && selectedModels.value[0] === (props.model ?? ''))
+  if (hasEdits) {
+    void confirmDialog({ title: 'Discard model selection?', message: 'Your unsaved model selection will be lost.', confirmLabel: 'Discard changes' }).then(ok => {
+      if (ok) emit('navigate', subPath)
+    })
     return
   }
   emit('navigate', subPath)
@@ -94,26 +169,74 @@ async function save() {
   if (busy.value) return
   fieldError.value = ''
   fieldErrorTarget.value = null
-  if (!connection.value) { fieldErrorTarget.value = 'connection'; fieldError.value = 'Choose a provider connection.'; return }
-  if (!model.value.trim()) { fieldErrorTarget.value = 'model'; fieldError.value = 'Choose a model or enter its exact ID.'; return }
-  if (!/^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/.test(name.value) || name.value.length > 253) { fieldErrorTarget.value = 'name'; fieldError.value = 'Use lowercase letters, numbers, dots and hyphens for the name.'; return }
-  if ((models.value.value ?? []).some(m => m.name === name.value)) { fieldErrorTarget.value = 'name'; fieldError.value = 'A model with this name already exists. Choose another name.'; return }
-  const { settings: values, errors } = settingsOf(settings.value)
+  if (!connection.value) {
+    fieldErrorTarget.value = 'connection'
+    fieldError.value = 'Choose a provider connection.'
+    return
+  }
+  if (!selectedModels.value.length) {
+    fieldErrorTarget.value = 'model'
+    fieldError.value = 'Select at least one model or enter an exact ID.'
+    return
+  }
+  const single = selectedModels.value.length === 1
+  if (single) {
+    if (!/^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/.test(name.value) || name.value.length > 253) {
+      fieldErrorTarget.value = 'name'
+      fieldError.value = 'Use lowercase letters, numbers, dots and hyphens for the name.'
+      return
+    }
+    if ((models.value.value ?? []).some(m => m.name === name.value)) {
+      fieldErrorTarget.value = 'name'
+      fieldError.value = 'A model with this name already exists. Choose another name.'
+      return
+    }
+  }
+
+  const draftForSave = single ? settings.value : { ...settings.value, displayName: '' }
+  const { settings: values, errors } = settingsOf(draftForSave)
   settingsErrors.value = errors
   if (!values) return
+
   busy.value = true
   saveError.value = ''
   try {
-    await api.createModel(name.value, connection.value.name, model.value.trim(), { ...values, default: makeDefault.value })
-    if (makeDefault.value) {
-      // The newest marked default is not the one honoured; unmark the rest.
-      const others = (models.value.value ?? []).filter(m => m.markedDefault)
-      for (const other of others) await api.unsetDefault(other.name)
+    const existingNames = [...(models.value.value ?? []).map(m => m.name), ...createdModelNames.value]
+    const plans = planModelCreations(
+      selectedModels.value,
+      existingNames,
+      { makeDefault: makeDefault.value, defaultID: defaultModelID.value, customSingleName: single ? name.value : undefined },
+    )
+    for (const plan of plans) {
+      const created = await api.createModel(plan.name, connection.value.name, plan.id, {
+        ...values,
+        default: plan.isDefault,
+      })
+      createdModelNames.value.push(created.name)
+      if (plan.isDefault) createdDefault.value = true
+      selectedModels.value = selectedModels.value.filter(id => id !== plan.id)
     }
-    toast('info', 'Model connected.')
-    emit('saved', name.value)
+    if ((makeDefault.value && plans.some(p => p.isDefault)) || createdDefault.value) {
+      const others = (models.value.value ?? []).filter(m => m.markedDefault && !createdModelNames.value.includes(m.name))
+      if (others.length) {
+        try {
+          for (const other of others) await api.unsetDefault(other.name)
+        } catch (e) {
+          const savedNames = [...createdModelNames.value]
+          toast('info', `${savedNames.length === 1 ? 'Model connected' : `Added ${savedNames.length} models`}, but could not clear the previous workspace default: ${errorMessage(e)}`)
+          emit('saved', savedNames)
+          return
+        }
+      }
+    }
+    const savedNames = [...createdModelNames.value]
+    toast('info', savedNames.length === 1 ? 'Model connected.' : `Added ${savedNames.length} models.`)
+    emit('saved', savedNames)
   } catch (e) {
-    saveError.value = errorMessage(e)
+    const createdCount = createdModelNames.value.length
+    saveError.value = createdCount
+      ? `Added ${createdCount} model${createdCount === 1 ? '' : 's'} before this error: ${errorMessage(e)}. Remaining models are still selected to retry.`
+      : errorMessage(e)
   } finally {
     busy.value = false
   }
@@ -121,77 +244,154 @@ async function save() {
 
 async function cancel() {
   if (busy.value) return
-  if (model.value && model.value !== (props.model ?? '') && !(await confirmDialog({ title: 'Discard model changes?', message: 'Your unsaved model changes will be lost.', confirmLabel: 'Discard changes' }))) return
+  const hasEdits = selectedModels.value.length > 0 && !(selectedModels.value.length === 1 && selectedModels.value[0] === (props.model ?? ''))
+  if (hasEdits && !(await confirmDialog({ title: 'Discard model changes?', message: 'Your unsaved model changes will be lost.', confirmLabel: 'Discard changes' }))) return
   emit('cancel')
 }
+
+const submitLabel = computed(() => {
+  if (busy.value) return selectedModels.value.length > 1 ? 'Adding models…' : 'Connecting model…'
+  const count = selectedModels.value.length
+  return count ? `Add ${count} model${count === 1 ? '' : 's'}` : 'Add model'
+})
 </script>
 
 <template>
-  <div class="k-create-page">
-    <button type="button" class="k-btn k-btn--ghost k-back-action" :disabled="busy" @click="cancel"><ArrowLeft :stroke-width="1.75" aria-hidden="true" /> Models</button>
+  <div class="k-create-page ai-create-page">
+    <a class="k-btn k-btn--ghost k-back-action" :href="addonHref('models')" :aria-disabled="busy ? 'true' : undefined" @click="follow($event, 'models')">
+      <ArrowLeft :stroke-width="1.75" aria-hidden="true" /> Models
+    </a>
     <header class="k-create-header">
-      <h1 class="k-create-title">Add model</h1>
-      <p class="k-create-description">Choose a saved provider connection and the model to add.</p>
+      <h1 class="k-create-title">Add models</h1>
+      <p class="k-create-description">Choose a saved provider connection and pick the models to enable in this workspace.</p>
     </header>
-    <form class="k-create-surface k-create-surface--wide k-create-surface--guided k-model-form ai-provider-connect" aria-label="Model configuration form" novalidate :aria-busy="busy" @submit.prevent="save">
-      <div class="k-create-body k-create-body--guided">
-        <div class="k-create-fields ai-provider-connect__fields">
-          <section class="ai-provider-connect__section" aria-labelledby="model-connection-heading">
-            <h2 id="model-connection-heading" class="k-model-form-heading">Provider connection</h2>
-            <label v-if="connections.length" class="k-model-form-field"><span id="saved-provider-connection-label">Saved provider connection</span>
-              <FormSelect id="saved-provider-connection" v-model="selected" labelledby="saved-provider-connection-label" placeholder="Select a provider connection" :options="connections.map(p => ({ value: p.name, label: `${p.name} · ${presetFor(p).label}` }))" :disabled="busy" :invalid="fieldErrorTarget === 'connection'" />
-            </label>
+
+    <form class="k-create-surface ai-create-surface k-model-form" aria-label="Model configuration form" novalidate :aria-busy="busy" @submit.prevent="save">
+      <div class="ai-workbench">
+        <div class="ai-workbench__primary">
+          <section class="k-model-form-section ai-section--first" aria-labelledby="model-connection-heading">
+            <div class="k-model-form-row">
+              <h2 id="model-connection-heading" class="k-model-form-heading">Provider connection</h2>
+              <a class="ai-link" :href="addonHref('create/provider')" :aria-disabled="busy ? 'true' : undefined" @click="follow($event, 'create/provider')">Connect new provider</a>
+            </div>
+
+            <div v-if="connections.length" class="ai-choice-list" role="group" aria-label="Saved provider connections">
+              <button
+                v-for="conn in connections"
+                :key="conn.name"
+                type="button"
+                class="ai-choice-pill"
+                :aria-pressed="selected === conn.name"
+                :disabled="busy"
+                @click="selected = conn.name"
+              >
+                <span class="ai-status-dot" :class="statusDotClass(conn)" aria-hidden="true" />
+                <AIProviderBrandIcon v-if="brandForPreset(presetFor(conn).id)" :brand="brandForPreset(presetFor(conn).id)" :size="14" />
+                <Server v-else :size="14" :stroke-width="1.75" aria-hidden="true" />
+                <span class="ai-mono">{{ conn.name }}</span>
+                <span class="ai-muted">{{ isHarness(conn.type) ? 'Harness' : `${conn.models.length} models` }}</span>
+              </button>
+            </div>
             <p v-else-if="providers.loaded.value" class="k-model-form-hint">No saved provider connections yet. Connect a provider to add your first model.</p>
-            <p v-if="connection" class="k-model-form-hint">{{ presetFor(connection).label }}{{ connection.endpoint ? ` · ${connection.endpoint}` : '' }}<br>Uses the key stored with {{ connection.name }}.</p>
+
+            <div v-if="connection" class="k-model-form-hint ai-meta-line">
+              <span>{{ presetFor(connection).label }}</span>
+              <template v-if="connection.endpoint">
+                <span aria-hidden="true">·</span>
+                <code>{{ connection.endpoint }}</code>
+              </template>
+              <span aria-hidden="true">·</span>
+              <span>Reuses the key stored with <code>{{ connection.name }}</code></span>
+            </div>
             <InlineNotification v-if="connection && connection.ready === false" tone="warning" :message="`This provider is not ready: ${connection.message}`" />
-            <p class="k-model-form-hint">Need another provider? <a class="ai-link" :href="addonHref('create/provider')" @click="follow($event, 'create/provider')">Connect provider</a></p>
           </section>
 
           <section v-if="connection" class="k-model-form-section" aria-labelledby="provider-model-heading">
-            <h2 id="provider-model-heading" class="k-model-form-heading">Choose a model</h2>
-            <label for="model-id" class="k-model-form-field">Model ID
-              <ModelIDSelector required :model-value="model" :invalid="fieldErrorTarget === 'model'" :models="modelOptions" :disabled="busy" described-by="provider-model-help" @update:model-value="model = $event">
-                <template v-if="!harness" #search-action>
-                  <button type="button" class="k-icon-action" aria-label="Refresh models" title="Refresh models" :disabled="busy" :aria-disabled="refreshing || undefined" @click="refreshModels">
-                    <Loader2 v-if="refreshing" class="k-spin" aria-hidden="true" />
-                    <RefreshCw v-else :stroke-width="1.75" aria-hidden="true" />
-                  </button>
-                </template>
-                <template #status>
-                  <span class="ai-sr-only" role="status">{{ refreshing ? 'Refreshing models…' : refreshed && !refreshFailure ? `${refreshed.length} models found` : '' }}</span>
-                </template>
-              </ModelIDSelector>
-            </label>
-            <p id="provider-model-help" class="k-model-form-hint">{{ refreshing ? 'Loading models…' : harness ? (connection.type === 'codex' ? 'Codex cannot be asked which models it serves; enter the id the harness should use.' : 'Choose one of the aliases Claude Code accepts, or enter a full model id.') : 'Choose an available model or enter its exact ID.' }}</p>
+            <div class="k-model-form-row">
+              <h2 id="provider-model-heading" class="k-model-form-heading">Choose models</h2>
+              <span class="k-model-form-hint">{{ catalog.length }} available</span>
+            </div>
+
+            <ModelPickerList
+              v-model="selectedModels"
+              :models="catalog"
+              :provider-type="connection.type"
+              :added-ids="alreadyAddedIds"
+              :show-refresh="!harness"
+              :refreshing="refreshing"
+              :disabled="busy"
+              :empty-text="harness ? (connection.type === 'codex' ? 'Codex cannot list models; enter the exact ID above.' : 'Type a Claude alias or exact model ID above.') : undefined"
+              @refresh="refreshModels"
+            />
+
             <template v-if="refreshFailure">
               <InlineNotification tone="warning" :message="`${refreshFailure.error} You can still enter a model ID manually.`" />
               <TechnicalDetails compact :diagnostic="refreshFailure.technicalDiagnostic" />
             </template>
-            <p v-if="alreadyConfigured" class="k-model-form-hint" role="status">This model is already configured for this connection as {{ alreadyConfigured.displayName || alreadyConfigured.name }}. Choose another model to add, or add it again under another name.</p>
           </section>
+        </div>
 
-          <section v-if="connection" class="k-model-form-section" aria-labelledby="model-settings-heading">
-            <h2 id="model-settings-heading" class="k-model-form-heading">Settings</h2>
-            <ModelSettingsFields v-model="settings" :provider-type="connection.type" :disabled="busy" :errors="settingsErrors" />
-            <label for="model-name" class="k-model-form-field">Name
-              <input id="model-name" v-model="name" class="k-input ai-mono" maxlength="253" autocomplete="off" :disabled="busy" :aria-invalid="fieldErrorTarget === 'name'" @input="nameTouched = true">
-              <span class="k-model-form-hint">How agents, apps and grants name this model. Derived from the model ID.</span>
-            </label>
-            <label class="ai-check">
-              <input v-model="makeDefault" type="checkbox" class="k-checkbox" :disabled="busy">
-              <span>Make it the workspace’s default model<span class="k-model-form-hint ai-check__hint">Used wherever an agent or app names no model.</span></span>
-            </label>
-          </section>
+        <aside class="ai-workbench__aside" aria-labelledby="selected-models-heading">
+          <div class="k-model-form-row">
+            <h2 id="selected-models-heading" class="k-model-form-heading">Selected models</h2>
+            <span class="k-model-form-hint">{{ selectedModels.length }} selected</span>
+          </div>
+
+          <div v-if="!selectedModels.length" class="ai-aside-empty">
+            <p class="ai-aside-empty__title">No models selected yet</p>
+            <p class="k-model-form-hint">Pick one or more models from the list to set the workspace default and configure how agents call them.</p>
+          </div>
+
+          <template v-else>
+            <ul class="ai-selection-list" aria-label="Models staged to add">
+              <li v-for="id in selectedModels" :key="id" class="ai-selection-item">
+                <code class="ai-selection-id" :title="id">{{ id }}</code>
+                <div class="ai-selection-actions">
+                  <button
+                    type="button"
+                    class="ai-selection-default"
+                    :class="{ 'is-default': makeDefault && defaultModelID === id }"
+                    :aria-pressed="makeDefault && defaultModelID === id"
+                    :title="makeDefault && defaultModelID === id ? 'Workspace default model (click to unset)' : `Make ${id} workspace default`"
+                    :disabled="busy"
+                    @click="toggleDefaultFor(id)"
+                  >
+                    <Star :size="13" :stroke-width="1.8" aria-hidden="true" />
+                    <span>{{ makeDefault && defaultModelID === id ? 'Default' : 'Set default' }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="ai-selection-remove"
+                    :aria-label="`Remove ${id}`"
+                    :title="`Remove ${id}`"
+                    :disabled="busy"
+                    @click="removeSelected(id)"
+                  >
+                    <X :size="14" :stroke-width="1.8" aria-hidden="true" />
+                  </button>
+                </div>
+              </li>
+            </ul>
+
+            <div class="ai-aside-section ai-model-settings">
+              <label v-if="selectedModels.length === 1" for="model-name" class="k-model-form-field">Resource name
+                <input id="model-name" v-model="name" class="k-input ai-mono" maxlength="253" autocomplete="off" :disabled="busy" :aria-invalid="fieldErrorTarget === 'name'" @input="nameTouched = true">
+                <span class="k-model-form-hint">How agents, apps, and grants name this model.</span>
+              </label>
+              <ModelSettingsFields v-model="settings" :provider-type="connection?.type" :disabled="busy" :errors="settingsErrors" :hide-display-name="selectedModels.length > 1" />
+            </div>
+          </template>
+
           <InlineNotification v-if="fieldError" tone="error" :message="fieldError" />
           <InlineNotification v-if="saveError" tone="error" :message="saveError" />
-        </div>
-        <CreateGuidance title="Who may use it" description="Using a model is a permission on the Model, not on the provider’s key: grant an agent or a project use of this Model on its page and it uses the provider without ever reading the key." />
+        </aside>
       </div>
+
       <footer class="k-create-actions">
         <button type="button" class="k-btn k-btn--ghost" :disabled="busy" @click="cancel">Cancel</button>
-        <button type="submit" class="k-btn k-btn--primary" :disabled="busy || !connection || !model.trim()">
+        <button type="submit" class="k-btn k-btn--primary" :disabled="busy || !connection || !selectedModels.length">
           <Loader2 v-if="busy" :size="14" class="k-spin" aria-hidden="true" />
-          {{ busy ? 'Connecting model…' : 'Add model' }}
+          {{ submitLabel }}
         </button>
       </footer>
     </form>
