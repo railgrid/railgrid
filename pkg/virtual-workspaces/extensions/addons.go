@@ -18,6 +18,7 @@ package extensions
 
 import (
 	"context"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
@@ -85,7 +86,9 @@ func requireTeamWorkspace(req *resource.Request, gr schema.GroupResource) (strin
 // publishedAddon reads the Addon of the add-on the organization knows as
 // name. It reports false for one that is not offered: a name that is no
 // add-on's, a draft, one whose APIExport is missing, or one whose workspace
-// is gone or going.
+// is gone or going. Any UI resourceRoutes that do not name a resource exported
+// by this add-on's APIExport are stripped so an add-on cannot claim routes
+// for another add-on's API group.
 func (m *Manager) publishedAddon(ctx context.Context, orgUUID, name string) (*extensionsv1alpha1.Addon, bool, error) {
 	if !m.isAddonName(name) {
 		return nil, false, nil
@@ -100,14 +103,44 @@ func (m *Manager) publishedAddon(ctx context.Context, orgUUID, name string) (*ex
 	if addon.Spec.Export == nil {
 		return nil, false, nil
 	}
-	exists, err := m.ops.AddonExportExists(ctx, orgUUID, name, addon.Spec.Export.Name)
+	exported, exists, err := m.ops.AddonExportResources(ctx, orgUUID, name, addon.Spec.Export.Name)
 	if apierrors.IsForbidden(err) {
 		return nil, false, nil
 	}
 	if err != nil || !exists {
 		return nil, false, err
 	}
+	if addon.Spec.UI != nil && len(addon.Spec.UI.ResourceRoutes) > 0 {
+		addon = filterExportedResourceRoutes(addon, exported)
+	}
 	return addon, true, nil
+}
+
+func filterExportedResourceRoutes(addon *extensionsv1alpha1.Addon, exported []schema.GroupResource) *extensionsv1alpha1.Addon {
+	allowed := make(map[schema.GroupResource]bool, len(exported))
+	for _, gr := range exported {
+		if gr.Resource == "" || gr.Resource == "mcp" || gr.Resource == "ui" || strings.Contains(gr.Resource, "/") {
+			continue
+		}
+		allowed[gr] = true
+	}
+	filtered := make([]extensionsv1alpha1.AddonResourceRoute, 0, len(addon.Spec.UI.ResourceRoutes))
+	for _, route := range addon.Spec.UI.ResourceRoutes {
+		group := route.Group
+		if group == "" {
+			group = addon.Spec.UI.Group
+		}
+		if allowed[schema.GroupResource{Group: group, Resource: route.Resource}] {
+			filtered = append(filtered, route)
+		}
+	}
+	out := addon.DeepCopy()
+	if len(filtered) == 0 {
+		out.Spec.UI.ResourceRoutes = nil
+	} else {
+		out.Spec.UI.ResourceRoutes = filtered
+	}
+	return out
 }
 
 func servedAddon(addon *extensionsv1alpha1.Addon, bound bool) *extensionsv1alpha1.Addon {

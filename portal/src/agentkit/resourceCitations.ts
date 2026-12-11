@@ -25,6 +25,7 @@
 import type { AddonContext, AddonTarget } from '../addons/addonContext'
 import type { AddonResourceRoutes } from '../addons/addonResourceRoutes'
 import { addonTargetHref } from '../addons/addonLinks'
+import { AGENT_THREAD_ORIGIN_QUERY, agentThreadReturnPath } from '../portalkit/navigation'
 
 export const CITATION_LINK_PREFIX = '#resource='
 const CITATION_REF = /^o_[0-9a-f]{12}$/
@@ -99,6 +100,22 @@ export function withExpectedUID(path: string, uid: string): string {
   return `${pathname}?${query}`
 }
 
+/** Tag a destination path with the validated agent thread route to return to. */
+export function withThreadReturn(path: string, returnTo?: string): string {
+  const safe = agentThreadReturnPath(returnTo)
+  if (!safe) return path
+  const [pathname, search] = path.split('?', 2)
+  const query = new URLSearchParams(search)
+  query.set(AGENT_THREAD_ORIGIN_QUERY, safe)
+  return `${pathname}?${query}`
+}
+
+/** Keep a cited name and drop its `#resource=o_...` link target for plain-text copy. */
+export function stripResourceCitations(source: string): string {
+  if (!source || !source.includes(CITATION_LINK_PREFIX)) return source
+  return source.replace(/\[([^\]\n]{1,256})\]\(#resource=o_[0-9a-f]{12}\)/g, '$1')
+}
+
 /** A template is plain segments, one of which holds {name}. */
 export function isResourcePathTemplate(template: string): boolean {
   return template.includes('{name}') && template.replace(/\{name\}/g, 'name').split('/')
@@ -127,17 +144,17 @@ export function resolveCitedObject(
   object: CitedObject,
   catalog: readonly AddonResourceRoutes[],
   ctx?: ResourceCitationContext | null,
+  returnTo?: string,
 ): CitedResource | null {
   // Routes address cluster-scoped objects by name alone.
   if (object.namespace) return null
   for (const entry of catalog) {
-    // Versions of one group address the same objects.
-    if ((entry.group || '') !== (object.group || '')) continue
-    const route = entry.routes.find(candidate => candidate.resource === object.resource)
+    const route = entry.routes.find(candidate =>
+      candidate.resource === object.resource && ((candidate.group ?? entry.group) || '') === (object.group || ''))
     if (!route) continue
     const path = expandPathTemplate(route.pathTemplate?.trim() || `${route.resource}/{name}`, object.name)
     if (!path) continue
-    const target = { addon: entry.addon, path: withExpectedUID(path, object.uid) }
+    const target = { addon: entry.addon, path: withThreadReturn(withExpectedUID(path, object.uid), returnTo) }
     const href = ctx ? addonTargetHref(ctx, target) : undefined
     if (!href) continue
     return {
@@ -157,6 +174,7 @@ export interface RenderResourceCitationsOptions {
   index: ReadonlyMap<string, CitedObject | null>
   catalog: readonly AddonResourceRoutes[]
   ctx?: ResourceCitationContext | null
+  returnTo?: string
 }
 
 export interface RenderedResourceCitations {
@@ -189,7 +207,7 @@ export function renderResourceCitations(sanitizedHTML: string, options: RenderRe
     if (!href.startsWith(CITATION_LINK_PREFIX)) continue
     const ref = href.slice(CITATION_LINK_PREFIX.length)
     const object = CITATION_REF.test(ref) ? options.index.get(ref) : undefined
-    const cited = object ? resolveCitedObject(ref, object, options.catalog, options.ctx) : null
+    const cited = object ? resolveCitedObject(ref, object, options.catalog, options.ctx, options.returnTo) : null
     if (!cited) {
       anchor.replaceWith(document.createTextNode(anchor.textContent ?? ''))
       continue

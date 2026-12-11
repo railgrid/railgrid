@@ -31,6 +31,7 @@ import (
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/client-go/rest"
 
+	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -205,6 +206,20 @@ func TestAppsMCPToolsAndWorkflow(t *testing.T) {
 			delete(files, filePath)
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"path": filePath, "deleted": true}})
+		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/projects/todo-app":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"apiVersion": "apps.ai.railgrid.ai/v1alpha1",
+				"kind":       "Project",
+				"metadata":   map[string]any{"name": "todo-app", "uid": "11111111-2222-3333-4444-555555556666"},
+			})
+		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/projects/todo-app/view":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": map[string]any{
+					"name":        "todo-app",
+					"displayName": "Todo App",
+					"phase":       "Ready",
+				},
+			})
 		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/projects/forbidden-proj/view":
 			w.WriteHeader(http.StatusForbidden)
 			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "status": "Failure", "reason": "Forbidden", "code": 403, "message": "projects.apps.ai.railgrid.ai \"forbidden-proj\" is forbidden"})
@@ -286,6 +301,22 @@ func TestAppsMCPToolsAndWorkflow(t *testing.T) {
 		t.Errorf("expected caller bearer forwarded, got %q", lastAuthHeader)
 	}
 	mu.Unlock()
+	createSrcs, err := mcpsources.FromMeta(createRes.Meta)
+	if err != nil || len(createSrcs) != 1 || createSrcs[0].Object.Group != "apps.ai.railgrid.ai" || createSrcs[0].Object.Resource != "projects" || createSrcs[0].Object.UID != "11111111-2222-3333-4444-555555556666" {
+		t.Fatalf("create_project sources = %+v, err=%v", createSrcs, err)
+	}
+
+	getRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "get_project",
+		Arguments: map[string]any{"project": "todo-app"},
+	})
+	if err != nil || getRes.IsError {
+		t.Fatalf("get_project failed: err=%v res=%+v", err, getRes)
+	}
+	getSrcs, err := mcpsources.FromMeta(getRes.Meta)
+	if err != nil || len(getSrcs) != 1 || getSrcs[0].Object.UID != "11111111-2222-3333-4444-555555556666" {
+		t.Fatalf("get_project sources = %+v, err=%v", getSrcs, err)
+	}
 
 	// write_file (create) -> edit_file (update existing) -> delete_file
 	writeRes, err := session.CallTool(ctx, &mcp.CallToolParams{

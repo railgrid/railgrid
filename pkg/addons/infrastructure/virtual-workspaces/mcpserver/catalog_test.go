@@ -16,6 +16,8 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
 )
 
 // A template read by an MCP tool must be citable: the source names the exact
@@ -49,5 +51,27 @@ func TestTemplateSourceNamesTheTemplateRead(t *testing.T) {
 	}
 	if strings.Contains(string(wire), tmpl.UID) {
 		t.Fatalf("UID leaked into tool output: %s", wire)
+	}
+}
+
+func TestInstanceSourceAttachAndFromMeta(t *testing.T) {
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": instancesGVR.GroupVersion().String(),
+		"kind":       "Instance",
+		"metadata":   map[string]any{"name": "checkout", "uid": "c72e4c92-07da-4161-99e3-6ef92e954889"},
+		"spec":       map[string]any{"template": "application"},
+	}}
+	inst := instanceFromUnstructured(u)
+	if inst.UID != "c72e4c92-07da-4161-99e3-6ef92e954889" {
+		t.Fatalf("UID = %q, want object UID", inst.UID)
+	}
+	meta := mcpsources.Attach(nil, instanceSource(*inst))
+	srcs, err := mcpsources.FromMeta(meta)
+	if err != nil || len(srcs) != 1 {
+		t.Fatalf("FromMeta = %+v, err=%v", srcs, err)
+	}
+	if srcs[0].Object.Group != instancesGVR.Group || srcs[0].Object.Resource != instancesGVR.Resource ||
+		srcs[0].Object.Name != "checkout" || srcs[0].Object.UID != inst.UID {
+		t.Fatalf("source object = %+v", srcs[0].Object)
 	}
 }

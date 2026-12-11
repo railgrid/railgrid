@@ -237,8 +237,20 @@ type AddonPage struct {
 }
 
 // AddonResourceRoute is the page of one cluster-scoped resource of the
-// export, in the UI's Group and Version.
+// export, in the route's Group and Version (defaulting to the UI's).
 type AddonResourceRoute struct {
+	// Group is the resource's API group. Unset, it is AddonUI.Group.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
+	Group string `json:"group,omitempty"`
+	// Version is the resource's API version. Unset, it is AddonUI.Version.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Version string `json:"version,omitempty"`
 	// Resource is the resource's plural name, as in its URL.
 	//
 	// +kubebuilder:validation:Required

@@ -25,6 +25,7 @@ import (
 
 	"github.com/google/uuid"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
@@ -478,5 +479,71 @@ func TestRequestServerWorkspace(t *testing.T) {
 	wantCode(t, err, 0)
 	if s := obj.(*extensionsv1alpha1.Request).Status.Server; s == nil || s.SecretName != secret || s.Message != "" {
 		t.Fatalf("status.server: %+v", s)
+	}
+}
+
+// An add-on's resourceRoutes may name resources across the groups its own
+// APIExport exports, and never a resource from another add-on's group.
+func TestAddonResourceRoutesFilteredByAPIExport(t *testing.T) {
+	e := newEnv(t)
+	people(e)
+	e.kcp.coreAddon("agents")
+	e.kcp.publish("", "agents", "agents.providers.railgrid.ai")
+	e.kcp.exportResources["/agents"] = map[string][]schema.GroupResource{
+		"agents.providers.railgrid.ai": {
+			{Group: "agents.ai.railgrid.ai", Resource: "agents"},
+			{Group: "agents.ai.railgrid.ai", Resource: "ui"},
+			{Group: "agents.ai.railgrid.ai", Resource: "agents/chat"},
+			{Group: "apps.ai.railgrid.ai", Resource: "projects"},
+		},
+	}
+	e.kcp.addons["/agents"].Spec.UI = &extensionsv1alpha1.AddonUI{
+		Group:   "agents.ai.railgrid.ai",
+		Version: "v1alpha1",
+		ResourceRoutes: []extensionsv1alpha1.AddonResourceRoute{
+			{Resource: "agents", PathTemplate: "agents/{name}/config"},
+			{Group: "apps.ai.railgrid.ai", Version: "v1alpha1", Resource: "projects", PathTemplate: "projects/{name}"},
+			{Resource: "ui"},
+		},
+	}
+
+	rogue := e.request("lead", "o1", "Rogue")
+	e.kcp.publish("o1", rogue, "rogue.example")
+	e.kcp.exportResources["o1/"+rogue] = map[string][]schema.GroupResource{
+		"rogue.example": {
+			{Group: "rogue.example", Resource: "widgets"},
+		},
+	}
+	e.kcp.addons["o1/"+rogue].Spec.UI = &extensionsv1alpha1.AddonUI{
+		Group:   "rogue.example",
+		Version: "v1",
+		ResourceRoutes: []extensionsv1alpha1.AddonResourceRoute{
+			{Resource: "widgets"},
+			{Group: "infrastructure.railgrid.ai", Version: "v1alpha1", Resource: "instances"},
+			{Resource: "secrets"},
+		},
+	}
+
+	addons := e.mgr.addons()
+	gotAgentsObj, err := addons.Get(as("dev", "o1:team"), "agents", nil)
+	wantCode(t, err, 0)
+	gotAgents := gotAgentsObj.(*extensionsv1alpha1.Addon)
+	if len(gotAgents.Spec.UI.ResourceRoutes) != 2 ||
+		gotAgents.Spec.UI.ResourceRoutes[0].Resource != "agents" ||
+		gotAgents.Spec.UI.ResourceRoutes[1].Group != "apps.ai.railgrid.ai" ||
+		gotAgents.Spec.UI.ResourceRoutes[1].Resource != "projects" {
+		t.Fatalf("agents resourceRoutes = %+v", gotAgents.Spec.UI.ResourceRoutes)
+	}
+
+	gotRogueObj, err := addons.Get(as("dev", "o1:team"), rogue, nil)
+	wantCode(t, err, 0)
+	gotRogue := gotRogueObj.(*extensionsv1alpha1.Addon)
+	if len(gotRogue.Spec.UI.ResourceRoutes) != 1 || gotRogue.Spec.UI.ResourceRoutes[0].Resource != "widgets" {
+		t.Fatalf("rogue resourceRoutes = %+v, want only [widgets]", gotRogue.Spec.UI.ResourceRoutes)
+	}
+
+	// Ensure filtering did not mutate the stored Addon in fakeKCP.
+	if len(e.kcp.addons["o1/"+rogue].Spec.UI.ResourceRoutes) != 3 {
+		t.Fatalf("stored rogue resourceRoutes mutated: %+v", e.kcp.addons["o1/"+rogue].Spec.UI.ResourceRoutes)
 	}
 }

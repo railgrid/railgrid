@@ -147,7 +147,8 @@ func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted bo
 			// An add-on the agent may not use is not offered, and that is
 			// no failure unless the agent's workspace access says it
 			// should be: its mcp is otherwise a person's grant.
-			ForbiddenIsNone: !granted,
+			ForbiddenIsNone:     !granted,
+			AllowedSourceGroups: []string{b.group},
 		})
 	}
 	return out

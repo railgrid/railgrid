@@ -7,9 +7,13 @@
 // showing a transcript reads nothing more.
 
 import type { AddonRow } from '../lib/extensionsApi'
+import { isOrganizationAddon } from './addonScript'
 
 export interface AddonResourceRoute {
-  // resource is the plural resource name in the add-on's API.
+  // group and version default to the add-on UI's own API when omitted.
+  group?: string
+  version?: string
+  // resource is the plural resource name in that API.
   resource: string
   // pathTemplate is the page below the add-on's own, with {name} for the
   // object's name. Empty is "<resource>/{name}".
@@ -27,19 +31,27 @@ export interface AddonResourceRoutes {
   routes: AddonResourceRoute[]
 }
 
-// resourceRouteCatalog is the catalog of add-ons with pages, in the order
-// given, leaving out those that declare no routes.
+// resourceRouteCatalog is the catalog of add-ons with pages, placing core
+// add-ons before organization add-ons and leaving out those that declare no routes.
 export function resourceRouteCatalog(rows: readonly Pick<AddonRow, 'name' | 'displayName' | 'bound' | 'hasUI' | 'api' | 'resourceRoutes'>[]): AddonResourceRoutes[] {
-  const out: AddonResourceRoutes[] = []
+  const core: AddonResourceRoutes[] = []
+  const org: AddonResourceRoutes[] = []
   for (const row of rows) {
     if (!row.bound || !row.hasUI || !row.api?.group || !row.resourceRoutes?.length) continue
-    out.push({
+    const entry: AddonResourceRoutes = {
       addon: row.name,
       displayName: row.displayName || row.name,
       group: row.api.group,
       version: row.api.version,
-      routes: row.resourceRoutes.map(route => ({ resource: route.resource, ...(route.pathTemplate ? { pathTemplate: route.pathTemplate } : {}) })),
-    })
+      routes: row.resourceRoutes.map(route => ({
+        ...(route.group ? { group: route.group } : {}),
+        ...(route.version ? { version: route.version } : {}),
+        resource: route.resource,
+        ...(route.pathTemplate ? { pathTemplate: route.pathTemplate } : {}),
+      })),
+    }
+    if (isOrganizationAddon(row.name)) org.push(entry)
+    else core.push(entry)
   }
-  return out
+  return [...core, ...org]
 }

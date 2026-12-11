@@ -109,7 +109,8 @@ func (d *AddonEndpoints) Sources(ctx context.Context, cluster string, token func
 				HTTPClient: d.client,
 				// An add-on the owner's identity may not use is not offered,
 				// and that is no failure: its mcp is a person's grant.
-				ForbiddenIsNone: true,
+				ForbiddenIsNone:     true,
+				AllowedSourceGroups: []string{group},
 			})
 		}
 	}

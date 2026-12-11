@@ -111,6 +111,10 @@ func TestTheUIRoutesNameAnExportedKind(t *testing.T) {
 			t.Errorf("a route to %s generated", resource)
 		}
 	}
+	foreign := widgetsAddon(&UI{Files: bundle, ResourceRoutes: []extensionsv1alpha1.AddonResourceRoute{{Group: "other.example", Resource: "widgets"}}})
+	if _, err := foreign.Generate(); err == nil {
+		t.Errorf("a route in an unexported group generated")
+	}
 }
 
 // spec.ui names the add-on's API, its pages and its routes, and only once

@@ -79,10 +79,10 @@ import AgentBlockedState from '../components/AgentBlockedState.vue'
 import AgentQuestionCard from '../components/AgentQuestionCard.vue'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
 import { inboxResolutionFailureMessage, type FailureRecoveryTarget } from '../failure-presentation'
-import type { Route } from '../routes'
+import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
 import { pendingIsQuestion, sessionLabel, type AgentSkillCatalog, type ChatMessage, type InputCapabilities, type QuestionReply, type Session, type ToolUI, type TurnStatus } from '../types'
-import { useAgentDOMID, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
+import { useAgentDOMID, useAgentsRuntime, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 import ChatMessageView from './ChatMessage.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
 import type { ToolApp } from '../types'
@@ -457,13 +457,27 @@ const messages = computed<ChatMessage[]>(() => {
 // Resource citations resolve against the objects this conversation's tool
 // calls read (their items' sources) and the add-ons' resource routes, which
 // the console hands over: rendering reads nothing.
-const routeCatalog = useResourceRouteCatalog(() => props.api.ctx)
+const agentsRuntime = useAgentsRuntime()
+const liveCtx = computed(() => agentsRuntime?.ctx.value ?? props.api.ctx)
+const threadReturnPath = computed<string | undefined>(() => {
+  if (liveCtx.value?.overlay || !sessionID.value) return undefined
+  const activeRoute = agentsRuntime?.route.value
+  if (activeRoute?.kind === 'threads') {
+    return `/addons/agents/${pathFor({ kind: 'threads', agent: props.name, threadID: sessionID.value })}`
+  }
+  if (activeRoute?.kind === 'agent') {
+    return `/addons/agents/${pathFor({ kind: 'agent', name: props.name, tab: 'chat', threadID: sessionID.value })}`
+  }
+  return undefined
+})
+const routeCatalog = useResourceRouteCatalog(() => liveCtx.value)
 const resourceCitations = computed<RenderResourceCitationsOptions>(() => {
   chatVersion.value
   return {
     index: indexCitedObjects(chat.value ? citedObjectsFromItems(chat.value.items.values()) : []),
     catalog: routeCatalog.value,
-    ctx: props.api.ctx,
+    ctx: liveCtx.value,
+    returnTo: threadReturnPath.value,
   }
 })
 watch(projected, value => {

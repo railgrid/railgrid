@@ -190,20 +190,40 @@ func (b *Bootstrapper) GetAddon(ctx context.Context, orgUUID, name string) (*ext
 	return client.Addons().Get(ctx, name, metav1.GetOptions{})
 }
 
+// AddonExportResources reports whether the workspace of the add-on name holds an
+// APIExport called export, and returns the (group, resource) pairs exported in
+// its spec.resources.
+func (b *Bootstrapper) AddonExportResources(ctx context.Context, orgUUID, name, export string) ([]schema.GroupResource, bool, error) {
+	client, err := dynamic.NewForConfig(configForPath(b.config, addonPath(orgUUID, name)))
+	if err != nil {
+		return nil, false, fmt.Errorf("creating add-on workspace client: %w", err)
+	}
+	obj, err := client.Resource(apiExportGVR).Get(ctx, export, metav1.GetOptions{})
+	if err != nil {
+		if errors.IsNotFound(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	resources, _, _ := unstructured.NestedSlice(obj.Object, "spec", "resources")
+	out := make([]schema.GroupResource, 0, len(resources))
+	for _, r := range resources {
+		res, _ := r.(map[string]interface{})
+		group, _ := res["group"].(string)
+		resourceName, _ := res["name"].(string)
+		if resourceName == "" {
+			continue
+		}
+		out = append(out, schema.GroupResource{Group: group, Resource: resourceName})
+	}
+	return out, true, nil
+}
+
 // AddonExportExists reports whether the workspace of the add-on name holds an
 // APIExport called export.
 func (b *Bootstrapper) AddonExportExists(ctx context.Context, orgUUID, name, export string) (bool, error) {
-	client, err := dynamic.NewForConfig(configForPath(b.config, addonPath(orgUUID, name)))
-	if err != nil {
-		return false, fmt.Errorf("creating add-on workspace client: %w", err)
-	}
-	if _, err := client.Resource(apiExportGVR).Get(ctx, export, metav1.GetOptions{}); err != nil {
-		if errors.IsNotFound(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	return true, nil
+	_, exists, err := b.AddonExportResources(ctx, orgUUID, name, export)
+	return exists, err
 }
 
 // AddonBinding is what the hub reads off the kcp APIBinding a team workspace

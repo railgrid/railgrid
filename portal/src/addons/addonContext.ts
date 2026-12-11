@@ -112,6 +112,10 @@ export interface AddonContext {
   // split-pane workbenches and chat surfaces. Optional: an older host has
   // none. Resets to false when the page detaches.
   setFullBleed?: (fullBleed: boolean) => void
+  // agentThreadReturn is set when the person opened this page from an agent
+  // thread citation (`fromThread`), so the add-on's detail page may claim the
+  // return link in its own back-link slot instead of the host's fallback bar.
+  agentThreadReturn?: { href: string; navigate: () => void; claim: () => void }
 }
 
 // ConsolePage is a console page an add-on may link to: the workspace's home

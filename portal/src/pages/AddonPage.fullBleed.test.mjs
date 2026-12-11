@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 
 const source = readFileSync(new URL('./AddonPage.vue', import.meta.url), 'utf8')
 const script = source.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
@@ -49,9 +49,10 @@ function setup(overrides = {}) {
   const customElementsObj = overrides.customElements ?? { get: () => undefined }
 
   const state = new Function(
-    'ref', 'computed', 'watch', 'onMounted', 'onBeforeUnmount',
+    'ref', 'shallowRef', 'computed', 'watch', 'onMounted', 'onBeforeUnmount',
     'useRoute', 'useRouter', 'useAuthStore', 'useTenantStore', 'useThemeStore',
     'useAddonsStore', 'useAgentsOverlayStore', 'useTerminalSessionsStore', 'useScopedNavigation',
+    'useAgentThreadReturn', 'useExpectedObjectCheck',
     'isOrganizationAddon', 'coreAddonScript', 'organizationAddonScript', 'loadAddonScript',
     'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog',
     'AssistantHandlers', 'showAssistantPage', 'chatHandoffKey', 'takeChatHandoff', 'takeChatHandoffPayload',
@@ -60,15 +61,16 @@ function setup(overrides = {}) {
     'addonUIStatus', 'approveAddonUIRequest', 'buildChange', 'buildID',
     'authFetch', 'loadAuth', 'kubeconfigURL', 'statusMessage', 'addonBindingsURL',
     'workspaceSubPath', 'pointKubeconfigAt', 'withToken', 'confirmDialog', 'toast',
-    'AddonLogo', 'AIThreadsSkeleton',
+    'AddonLogo', 'AIThreadsSkeleton', 'ResourceBackLink',
     'AGENTS_ADDON', 'document', 'window', 'customElements', 'setInterval', 'clearInterval',
     `${compiled}
     mount.value = { appendChild() {} }
     return { attached, fullBleed, pendingFullBleed, pendingThreadsSkeleton, isFullBleed, loading, failure, gate, showAddonHeader, context, attach, detach, getEpoch: () => epoch }`,
   )(
-    ref, computed, () => {}, () => {}, () => {},
+    ref, shallowRef, computed, () => {}, () => {}, () => {},
     () => route.value, () => router, () => auth, () => tenant, () => ({ resolved: 'dark' }),
     () => addons.value, () => ({ available: false, open: false, openWithDraft() {}, openOverlay() {}, close() {} }), () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
+    () => ref(null), () => ref(null),
     () => false, () => ({ tag: `railgrid-addon-${route.value.params.addon}` }), () => null, loadAddonScript,
     () => async () => new Response(), () => null, () => [],
     class { clear() {} add() { return () => {} } deliver() {} }, () => () => {}, () => 'k', () => undefined, () => undefined,
@@ -77,7 +79,7 @@ function setup(overrides = {}) {
     () => null, () => ({}), () => 'keep', () => '',
     async () => new Response(), () => null, () => '', async () => '', () => '',
     () => '', () => null, t => t, async () => true, () => {},
-    {}, {},
+    {}, {}, {},
     'agents', { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => mountNode }, {}, customElementsObj, () => 1, () => {},
   )
   return { ...state, route, dispose: () => { active = false; state.detach() } }

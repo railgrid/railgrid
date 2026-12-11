@@ -21,10 +21,12 @@ async function load(file, modules = {}) {
 }
 
 const links = await load('../addons/addonLinks.ts')
-const routes = await load('../addons/addonResourceRoutes.ts')
-const citations = await load('resourceCitations.ts', { '../addons/addonLinks': links })
+const scripts = await load('../addons/addonScript.ts')
+const nav = await load('../portalkit/navigation.ts')
+const routes = await load('../addons/addonResourceRoutes.ts', { './addonScript': scripts })
+const citations = await load('resourceCitations.ts', { '../addons/addonLinks': links, '../portalkit/navigation': nav })
 const {
-  objectCitationRef, indexCitedObjects, resolveCitedObject, withExpectedUID, isResourcePathTemplate,
+  objectCitationRef, indexCitedObjects, resolveCitedObject, withExpectedUID, withThreadReturn, stripResourceCitations, isResourcePathTemplate,
   citedObjectsFromItems, citedObjectsFromSources, expandPathTemplate,
 } = citations
 
@@ -46,15 +48,17 @@ test('a prefix collision makes a reference ambiguous; the same object twice does
 })
 
 const catalog = routes.resourceRouteCatalog([
+  { name: 'addon-11111111-2222-3333-4444-555555556666', displayName: 'Custom', bound: true, hasUI: true, api: { group: 'infrastructure.railgrid.ai', version: 'v1alpha1' }, resourceRoutes: [{ resource: 'instances', pathTemplate: '' }] },
   { name: 'infrastructure', displayName: 'Infrastructure', bound: true, hasUI: true, api: { group: 'infrastructure.railgrid.ai', version: 'v1alpha1' }, resourceRoutes: [{ resource: 'instances', pathTemplate: '' }] },
-  { name: 'agents', displayName: 'Agents', bound: true, hasUI: true, api: { group: 'agents.ai.railgrid.ai', version: 'v1alpha1' }, resourceRoutes: [{ resource: 'agents', pathTemplate: 'agents/{name}/chat' }] },
+  { name: 'agents', displayName: 'Agents', bound: true, hasUI: true, api: { group: 'agents.ai.railgrid.ai', version: 'v1alpha1' }, resourceRoutes: [{ resource: 'agents', pathTemplate: 'agents/{name}/chat' }, { group: 'apps.ai.railgrid.ai', version: 'v1alpha1', resource: 'projects', pathTemplate: 'projects/{name}' }] },
   { name: 'unbound', displayName: 'Unbound', bound: false, hasUI: true, api: { group: 'x.railgrid.ai', version: 'v1' }, resourceRoutes: [{ resource: 'things', pathTemplate: '' }] },
   { name: 'routeless', displayName: 'Routeless', bound: true, hasUI: true, api: { group: 'y.railgrid.ai', version: 'v1' }, resourceRoutes: [] },
 ])
 
-test('the route catalog is the bound add-ons that declare routes', () => {
-  assert.deepEqual(catalog.map(entry => entry.addon), ['infrastructure', 'agents'])
+test('the route catalog is the bound add-ons that declare routes, core add-ons first', () => {
+  assert.deepEqual(catalog.map(entry => entry.addon), ['infrastructure', 'agents', 'addon-11111111-2222-3333-4444-555555556666'])
   assert.deepEqual(catalog[0].routes, [{ resource: 'instances' }])
+  assert.deepEqual(catalog[1].routes[1], { group: 'apps.ai.railgrid.ai', version: 'v1alpha1', resource: 'projects', pathTemplate: 'projects/{name}' })
 })
 
 const ctx = {
@@ -72,6 +76,14 @@ test('an object resolves to the page its add-on declares, carrying its UID', () 
 
   const agent = { group: 'agents.ai.railgrid.ai', version: 'v1alpha2', resource: 'agents', name: 'helper bot', uid: checkout.uid }
   assert.equal(resolveCitedObject('r', agent, catalog, ctx).target.path, `agents/helper%20bot/chat?expectedUID=${checkout.uid}`)
+
+  const project = { group: 'apps.ai.railgrid.ai', version: 'v1alpha1', resource: 'projects', name: 'todo-app', uid: checkout.uid }
+  const citedProject = resolveCitedObject('r', project, catalog, ctx, '/addons/agents/threads/helper/s-1')
+  assert.equal(citedProject.addon, 'agents')
+  assert.equal(
+    citedProject.target.path,
+    `projects/todo-app?expectedUID=${checkout.uid}&fromThread=%2Faddons%2Fagents%2Fthreads%2Fhelper%2Fs-1`,
+  )
 })
 
 test('an older host without hrefFor links below the workspace', () => {
@@ -98,6 +110,16 @@ test('templates and expected UIDs', () => {
   assert.equal(expandPathTemplate('x/{name}', 'a b'), 'x/a%20b')
   assert.equal(withExpectedUID('a/b?tab=1', checkout.uid), `a/b?tab=1&expectedUID=${checkout.uid}`)
   assert.equal(withExpectedUID('a/b', 'not a uid'), 'a/b')
+  assert.equal(
+    withThreadReturn('a/b?expectedUID=' + checkout.uid, '/addons/agents/threads/helper/s-1'),
+    `a/b?expectedUID=${checkout.uid}&fromThread=%2Faddons%2Fagents%2Fthreads%2Fhelper%2Fs-1`,
+  )
+  assert.equal(withThreadReturn('a/b', 'https://evil.example/steal'), 'a/b')
+  assert.equal(withThreadReturn('a/b', '/addons/agents/threads/../secrets'), 'a/b')
+  assert.equal(
+    stripResourceCitations('Open [checkout](#resource=o_b4facd47351a) and [demo](#resource=o_1234567890ab).'),
+    'Open checkout and demo.',
+  )
 })
 
 test('evidence is the sources of tool items that settled without error', () => {

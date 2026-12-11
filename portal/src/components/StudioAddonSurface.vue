@@ -214,7 +214,7 @@ async function attach(): Promise<void> {
 
 watch([() => props.addonName, cluster, () => addon.value?.name, () => props.remountKey, mount], () => void attach(), { immediate: true, flush: 'post' })
 
-watch([() => props.subPath, () => theme.resolved], () => {
+watch([() => props.subPath, () => theme.resolved, () => addons.withPages], () => {
   if (element?.railgridContext && mountedAddon === props.addonName && mountedCluster === cluster.value) {
     element.railgridContext = {
       ...element.railgridContext,

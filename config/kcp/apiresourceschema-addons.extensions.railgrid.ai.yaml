@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261210-43cc2c440.addons.extensions.railgrid.ai
+  name: v261211-02e956f40.addons.extensions.railgrid.ai
 spec:
   group: extensions.railgrid.ai
   names:
@@ -182,8 +182,14 @@ spec:
                   items:
                     description: |-
                       AddonResourceRoute is the page of one cluster-scoped resource of the
-                      export, in the UI's Group and Version.
+                      export, in the route's Group and Version (defaulting to the UI's).
                     properties:
+                      group:
+                        description: Group is the resource's API group. Unset, it
+                          is AddonUI.Group.
+                        maxLength: 253
+                        pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                        type: string
                       pathTemplate:
                         description: |-
                           PathTemplate is the page below the add-on's own, with {name} standing
@@ -200,6 +206,12 @@ spec:
                           its URL.
                         maxLength: 63
                         minLength: 1
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                        type: string
+                      version:
+                        description: Version is the resource's API version. Unset,
+                          it is AddonUI.Version.
+                        maxLength: 63
                         pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                         type: string
                     required:
