@@ -232,7 +232,7 @@ spec:
     # published as railgrid/scaffold-addon at a database-* tag.
     scaffold:
       repository: https://github.com/railgrid/scaffold-addon
-      ref: database-v0.1.1
+      ref: database-v0.4.0-rc.2
     components:
       addon:
         workspacePath: .
