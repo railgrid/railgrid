@@ -73,6 +73,7 @@ import {
   takePendingProjectHandoff,
 } from '../projectAffinity'
 import { detectModelProvider, type ProviderBrand } from '../providerBrand'
+import { isSideQuestionSession, listSessionsWithTargetCount } from '../sessionPagination'
 import type { Route } from '../routes'
 import type { AppStore } from '../store'
 import {
@@ -160,10 +161,6 @@ const loadingThreads = ref(false)
 const loadError = ref('')
 let loadSerial = 0
 
-function isSideQuestionSession(session: Session): boolean {
-  return session.settings?.kind === 'side-question'
-}
-
 function sideQuestionParentID(session: Session): string {
   return typeof session.settings?.parentSessionId === 'string' ? session.settings.parentSessionId.trim() : ''
 }
@@ -191,12 +188,13 @@ async function loadAllThreads(): Promise<void> {
   loadingThreads.value = true
   loadError.value = ''
   try {
+    const keepGoing = () => !unmounted && serial === loadSerial && props.store === expectedStore && props.api.cluster === cluster
     const jobs = agents.map(async agent => {
       const name = agent.metadata.name
       const displayName = agent.spec.displayName?.trim() || name
       const [activeRes, archivedRes] = await Promise.allSettled([
-        api.sessions(name, { limit: 100 }),
-        api.sessions(name, { archived: true, limit: 50 }),
+        listSessionsWithTargetCount(api, name, { targetPrimaryCount: 100, pageSize: 100, shouldContinue: keepGoing }),
+        listSessionsWithTargetCount(api, name, { archived: true, targetPrimaryCount: 50, pageSize: 50, shouldContinue: keepGoing }),
       ])
       return { name, displayName, activeRes, archivedRes }
     })

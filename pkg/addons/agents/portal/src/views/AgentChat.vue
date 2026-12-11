@@ -51,6 +51,7 @@ import {
   takeProjectPromptHandoff,
 } from '../projectAffinity'
 import { setSessionFolderCache } from '../threadFolders'
+import { listSessionsWithTargetCount } from '../sessionPagination'
 import { readAssistantThreadPins, removeAssistantThreadPin, toggleAssistantThreadPin } from '@portal/agentkit/threadPins'
 import {
   markAssistantThreadRead, markAssistantThreadUnread, reconcileAssistantThreadReadState, removeAssistantThreadReadState,
@@ -119,7 +120,11 @@ async function loadSessions(): Promise<void> {
   const name = props.name
   sessionsLoading.value = true
   try {
-    const page = await authority.api.sessions(name, { limit: 100 })
+    const page = await listSessionsWithTargetCount(authority.api, name, {
+      targetPrimaryCount: 100,
+      pageSize: 100,
+      shouldContinue: () => serial === sessionsSerial && authorityIsCurrent(authority, { ignoreRoute: true }) && props.name === name,
+    })
     if (serial !== sessionsSerial || !authorityIsCurrent(authority, { ignoreRoute: true }) || props.name !== name) return
     const visibleSessions = page.items.filter(s =>
       s.settings?.kind !== 'side-question' || s.id === props.threadId || s.id === sessionID.value,

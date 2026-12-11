@@ -18,6 +18,7 @@ import { Bot, PanelRight, Share2, Trash2 } from 'lucide-vue-next'
 import type { ApiClient } from '../api'
 import { mutate } from '../mutate'
 import { getSessionProjectCache, latestSessionForProject } from '../projectAffinity'
+import { listSessionsWithTargetCount } from '../sessionPagination'
 import { pathFor, type AgentTab, type Route } from '../routes'
 import {
   activateAgentWorkbenchTab,
@@ -188,7 +189,7 @@ async function resolveProjectEntryThread(): Promise<void> {
   pendingProject.value = props.initialProject
   resolvedInitialThreadID.value = ''
   try {
-    const page = await props.api.sessions(props.name, { limit: 100 })
+    const page = await listSessionsWithTargetCount(props.api, props.name, { targetPrimaryCount: 100, pageSize: 100 })
     const latest = latestSessionForProject(props.api.cluster, props.name, props.initialProject, page.items)
     if (latest) {
       resolvedInitialThreadID.value = latest

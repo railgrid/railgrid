@@ -15,6 +15,7 @@ import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vu
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import type { ApiClient } from '../api'
 import { latestSessionForProject } from '../projectAffinity'
+import { listSessionsWithTargetCount } from '../sessionPagination'
 import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
 import type { RailgridContext } from '../types'
@@ -64,7 +65,11 @@ watch(
     const cluster = props.api?.cluster
     if (!projectName || !currentAgent || typeof props.api?.sessions !== 'function') return
     try {
-      const page = await props.api.sessions(currentAgent, { limit: 100 })
+      const page = await listSessionsWithTargetCount(props.api, currentAgent, {
+        targetPrimaryCount: 100,
+        pageSize: 100,
+        shouldContinue: () => seq === projectLookupSeq && props.api?.cluster === cluster && activeProject.value === projectName && agent.value === currentAgent,
+      })
       if (seq !== projectLookupSeq || props.api?.cluster !== cluster || activeProject.value !== projectName || agent.value !== currentAgent) return
       if (overlay.value?.pendingSend || overlay.value?.pendingDraft || threadID.value) return
       const latestID = latestSessionForProject(cluster, currentAgent, projectName, page.items)
