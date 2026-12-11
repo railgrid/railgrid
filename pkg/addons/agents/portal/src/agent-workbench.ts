@@ -145,10 +145,7 @@ export function sideQuestionTabID(key: string): string {
 }
 
 export function createDefaultAgentWorkbenchState(): AgentWorkbenchState {
-  return {
-    tabs: [cloneTab(builtInTabs.config), cloneTab(launcherTab)],
-    activeTabID: 'config',
-  }
+  return createDefaultAgentWorkbenchStateForLauncher()
 }
 
 export function enrichWorkbenchForProject(
@@ -168,7 +165,6 @@ export function enrichWorkbenchForProject(
       tabs.push(cloneTab(agentTab))
     }
   }
-  tabs.push(cloneTab(launcherTab))
   const nextActive = tabs.some(tab => tab.id === state.activeTabID && tab.kind === 'side-question')
     ? state.activeTabID
     : activeTab
@@ -177,12 +173,12 @@ export function enrichWorkbenchForProject(
 
 export function stripProjectWorkbenchTabs(state: AgentWorkbenchState): AgentWorkbenchState {
   const remaining = state.tabs.filter(tab => !isProjectWorkbenchTab(tab.kind))
-  const hasBuiltIn = remaining.some(tab => tab.kind !== 'launcher')
-  const tabs = hasBuiltIn ? remaining : [cloneTab(builtInTabs.config), cloneTab(launcherTab)]
-  const activeTabID = tabs.some(tab => tab.id === state.activeTabID)
+  const hasContentTab = remaining.some(tab => tab.kind !== 'launcher')
+  if (!hasContentTab) return createDefaultAgentWorkbenchState()
+  const activeTabID = remaining.some(tab => tab.id === state.activeTabID)
     ? state.activeTabID
-    : tabs[0]?.id ?? 'config'
-  return normalizeAgentWorkbenchState({ tabs, activeTabID })
+    : remaining[0].id
+  return normalizeAgentWorkbenchState({ tabs: remaining, activeTabID })
 }
 
 export function canonicalAgentWorkbenchTab(kind: AgentWorkbenchBuiltInTab): AgentWorkbenchTabDescriptor {
@@ -191,9 +187,17 @@ export function canonicalAgentWorkbenchTab(kind: AgentWorkbenchBuiltInTab): Agen
 
 export function openAgentWorkbenchTab(state: AgentWorkbenchState, kind: AgentWorkbenchBuiltInTab): AgentWorkbenchState {
   const existing = state.tabs.some(tab => tab.id === kind)
-  const tabs = existing
-    ? state.tabs
-    : [...state.tabs.filter(t => t.kind !== 'launcher'), canonicalAgentWorkbenchTab(kind), ...state.tabs.filter(t => t.kind === 'launcher')]
+  if (existing) {
+    return normalizeAgentWorkbenchState({ tabs: state.tabs, activeTabID: kind })
+  }
+  if (state.tabs.length === 1 && state.tabs[0]?.id === 'launcher') {
+    return normalizeAgentWorkbenchState({ tabs: [canonicalAgentWorkbenchTab(kind)], activeTabID: kind })
+  }
+  const tabs = [
+    ...state.tabs.filter(t => t.kind !== 'launcher'),
+    canonicalAgentWorkbenchTab(kind),
+    ...state.tabs.filter(t => t.kind === 'launcher'),
+  ]
   return normalizeAgentWorkbenchState({ tabs, activeTabID: kind })
 }
 

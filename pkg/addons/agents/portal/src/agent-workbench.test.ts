@@ -5,20 +5,39 @@ import {
   enrichWorkbenchForProject,
   openAgentWorkbenchTab,
   openSideQuestionTab,
+  stripProjectWorkbenchTabs,
   stripSideQuestionTabs,
   updateSideQuestionTabTitle,
 } from './agent-workbench'
 
 describe('agent workbench project defaults', () => {
-  it('opens only the Preview tab (plus launcher) by default when binding a project', () => {
+  it('starts without pre-populated Config or extra tabs beside launcher', () => {
+    const state = createDefaultAgentWorkbenchState()
+    expect(state.tabs.map(tab => tab.id)).toEqual(['launcher'])
+    expect(state.activeTabID).toBe('launcher')
+
+    const withSideQuestion = openSideQuestionTab(state, {
+      parentSessionId: 'main-1',
+      parentItemSeq: 1,
+      draftKey: 'sq-1',
+    })
+    expect(withSideQuestion.tabs.map(tab => tab.id)).toEqual(['side-question:sq-1'])
+    expect(withSideQuestion.activeTabID).toBe('side-question:sq-1')
+  })
+
+  it('opens only the Preview tab by default when binding a project', () => {
     const state = enrichWorkbenchForProject(createDefaultAgentWorkbenchState())
-    expect(state.tabs.map(tab => tab.id)).toEqual(['preview', 'launcher'])
+    expect(state.tabs.map(tab => tab.id)).toEqual(['preview'])
     expect(state.activeTabID).toBe('preview')
+
+    const stripped = stripProjectWorkbenchTabs(state)
+    expect(stripped.tabs.map(tab => tab.id)).toEqual(['launcher'])
+    expect(stripped.activeTabID).toBe('launcher')
   })
 
   it('includes the requested project tab alongside Preview when specified', () => {
     const state = enrichWorkbenchForProject(createDefaultAgentWorkbenchState(), 'code')
-    expect(state.tabs.map(tab => tab.id)).toEqual(['preview', 'code', 'launcher'])
+    expect(state.tabs.map(tab => tab.id)).toEqual(['preview', 'code'])
     expect(state.activeTabID).toBe('code')
   })
 
@@ -32,7 +51,6 @@ describe('agent workbench project defaults', () => {
       'code',
       'publishing',
       'history',
-      'launcher',
     ])
     expect(state.activeTabID).toBe('history')
   })
@@ -59,7 +77,6 @@ describe('agent workbench side question tabs', () => {
       'preview',
       'side-question:sq-draft-1',
       'side-question:sq-draft-2',
-      'launcher',
     ])
     expect(state.activeTabID).toBe('side-question:sq-draft-2')
 
