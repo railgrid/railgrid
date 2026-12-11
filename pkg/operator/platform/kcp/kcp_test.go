@@ -258,7 +258,8 @@ func (h *harness) assertRoute(service string, port int64, hostname, caConfigMap 
 		h.t.Errorf("route hostnames = %v", hostnames)
 	}
 	rules, _, _ := unstructured.NestedSlice(route.Object, "spec", "rules")
-	// Every rule by "<type> <path>": the backend it names.
+	// Every rule by "<type> <path>": the backend it names, or the redirect
+	// the Gateway answers with.
 	type backendRef struct {
 		name string
 		port int64
@@ -269,29 +270,33 @@ func (h *harness) assertRoute(service string, port int64, hostname, caConfigMap 
 		match := rule["matches"].([]any)[0].(map[string]any)
 		matchType, _, _ := unstructured.NestedString(match, "path", "type")
 		path, _, _ := unstructured.NestedString(match, "path", "value")
+		if filters, ok := rule["filters"].([]any); ok {
+			filter := filters[0].(map[string]any)
+			to, _, _ := unstructured.NestedString(filter, "requestRedirect", "path", "replaceFullPath")
+			code, _, _ := unstructured.NestedInt64(filter, "requestRedirect", "statusCode")
+			got[matchType+" "+path] = backendRef{"redirect " + to, code}
+			if _, has := rule["backendRefs"]; has {
+				h.t.Errorf("rule %s %s has backendRefs next to its redirect", matchType, path)
+			}
+			continue
+		}
 		backend := rule["backendRefs"].([]any)[0].(map[string]any)
 		got[matchType+" "+path] = backendRef{backend["name"].(string), backend["port"].(int64)}
 		if timeouts, _, _ := unstructured.NestedStringMap(rule, "timeouts"); timeouts["request"] != "0s" || timeouts["backendRequest"] != "0s" {
 			h.t.Errorf("rule %s %s timeouts = %v, want them off", matchType, path, timeouts)
 		}
 	}
-	want := map[string]backendRef{"PathPrefix /": {service, port}}
-	if service != "railgrid-hub" {
-		// kcp is not the hub's process: the bare address goes to the hub,
-		// which redirects it to the portal; nothing can map "/" alone.
-		want["Exact /"] = backendRef{"railgrid-hub", 9443}
+	// Everything to kcp; the bare address is a redirect to the portal,
+	// answered by the Gateway. Nothing is routed to the hub.
+	want := map[string]backendRef{
+		"PathPrefix /": {service, port},
+		"Exact /":      {"redirect /services/portal/", 302},
 	}
 	if !reflect.DeepEqual(got, want) {
 		h.t.Errorf("route rules = %v, want %v", got, want)
 	}
-	if service != "railgrid-hub" {
-		hubPolicy := h.object(resources.BackendTLSPolicyGVK, "railgrid-hub")
-		assertOwned(h.t, hubPolicy)
-		if hostname, _, _ := unstructured.NestedString(hubPolicy.Object, "spec", "validation", "hostname"); hostname != "railgrid-hub."+namespace+".svc.cluster.local" {
-			h.t.Errorf("hub policy hostname = %q", hostname)
-		}
-	} else if h.exists("railgrid-hub", newObject(resources.BackendTLSPolicyGVK, namespace, "railgrid-hub")) {
-		h.t.Error("a BackendTLSPolicy for the hub was created although kcp is the hub's process")
+	if h.exists("railgrid-hub", newObject(resources.BackendTLSPolicyGVK, namespace, "railgrid-hub")) {
+		h.t.Error("a BackendTLSPolicy for the hub was created: nothing is routed to the hub")
 	}
 
 	policy := h.object(resources.BackendTLSPolicyGVK, routeName)

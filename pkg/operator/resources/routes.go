@@ -68,6 +68,11 @@ type HTTPRouteRule struct {
 	// ServiceName and Port are the backend.
 	ServiceName string
 	Port        int32
+
+	// RedirectTo, set, makes the rule a redirect the Gateway answers itself
+	// (a RequestRedirect filter, 302, to this path on the same host) and
+	// not a route to a backend: ServiceName and Port are then unused.
+	RedirectTo string
 }
 
 // HTTPRoute is an HTTPRoute the operator keeps on the Platform's Gateway.
@@ -203,14 +208,27 @@ func EnsureHTTPRoute(ctx context.Context, c client.Client, scheme *runtime.Schem
 			"matches": []any{map[string]any{
 				"path": map[string]any{"type": matchType, "value": prefix},
 			}},
-			"backendRefs": []any{map[string]any{
-				"group":  "",
-				"kind":   "Service",
-				"name":   r.ServiceName,
-				"port":   int64(r.Port),
-				"weight": int64(1),
-			}},
 		}
+		if r.RedirectTo != "" {
+			// A redirect has no backend: the Gateway API refuses backendRefs
+			// next to a RequestRedirect filter.
+			rule["filters"] = []any{map[string]any{
+				"type": "RequestRedirect",
+				"requestRedirect": map[string]any{
+					"path":       map[string]any{"type": "ReplaceFullPath", "replaceFullPath": r.RedirectTo},
+					"statusCode": int64(302),
+				},
+			}}
+			rules = append(rules, rule)
+			continue
+		}
+		rule["backendRefs"] = []any{map[string]any{
+			"group":  "",
+			"kind":   "Service",
+			"name":   r.ServiceName,
+			"port":   int64(r.Port),
+			"weight": int64(1),
+		}}
 		if route.DisableTimeouts {
 			rule["timeouts"] = map[string]any{"request": "0s", "backendRequest": "0s"}
 		}

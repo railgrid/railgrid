@@ -37,6 +37,10 @@ var hubPathPrefixes = []string{
 	"/services/billing",
 }
 
+// portalPath is where a browser at the platform's bare address is sent: the
+// hub's portal, as kcp's mappings forward it.
+const portalPath = "/services/portal/"
+
 // hubUnauthenticatedPathPrefixes are those of hubPathPrefixes whose callers
 // the hub authenticates itself, so that kcp's front proxy must forward
 // requests below them without authenticating them (its

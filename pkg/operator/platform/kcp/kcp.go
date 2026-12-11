@@ -410,12 +410,8 @@ func (r *reconciler) ensurePublicRoute(ctx context.Context, p *operatorv1alpha1.
 	if !resources.RoutesManaged(p) {
 		// The route of a Platform whose routes were managed until now is
 		// the operator's to take away: left in place it would keep
-		// publishing kcp behind the administrator's back. The hub's
-		// backend policy goes with it.
-		if err := resources.DeleteRoute(ctx, r.deps.Client, p, resources.RouteName(p, resources.ComponentKCP)); err != nil {
-			return nil, err
-		}
-		return nil, resources.DeleteRoute(ctx, r.deps.Client, p, resources.RouteName(p, resources.ComponentHub))
+		// publishing kcp behind the administrator's back.
+		return nil, resources.DeleteRoute(ctx, r.deps.Client, p, resources.RouteName(p, resources.ComponentKCP))
 	}
 	if p.Spec.Gateway.ParentRef == nil {
 		result := platform.NotReady(ReasonGatewayNotConfigured,
@@ -433,19 +429,15 @@ func (r *reconciler) ensurePublicRoute(ctx context.Context, p *operatorv1alpha1.
 		}
 	}
 	// Everything goes to kcp, the hub's paths included: kcp's mappings
-	// forward those to the hub. A more specific route on the same host, the
-	// managed Dex's, wins over the rule for "/".
-	rules := []resources.HTTPRouteRule{{PathPrefix: "/", ServiceName: route.service, Port: route.port}}
-	// Except "/" itself when kcp is not the hub's own process: the bare
-	// address a person types. The hub answers it with a redirect to the
-	// portal, and nothing can map "/" alone (a "/" mapping is the proxy's
-	// default handler and would take everything), so that one path goes to
-	// the hub directly. With embedded kcp the hub is the front and answers
-	// it itself.
-	hubService := resources.HubServiceName(p)
-	viaHub := route.service != hubService
-	if viaHub {
-		rules = append(rules, resources.HTTPRouteRule{PathPrefix: "/", Exact: true, ServiceName: hubService, Port: resources.HubPort})
+	// forward those to the hub, and nothing is routed to the hub itself. A
+	// more specific route on the same host, the managed Dex's, wins over
+	// the rule for "/". The bare address, "/" itself, is the one path kcp
+	// has nothing for (a "/" mapping would be the proxy's default handler
+	// and take everything): the Gateway answers it with a redirect to the
+	// portal, with no backend involved.
+	rules := []resources.HTTPRouteRule{
+		{PathPrefix: "/", ServiceName: route.service, Port: route.port},
+		{PathPrefix: "/", Exact: true, RedirectTo: portalPath},
 	}
 	name := resources.RouteName(p, resources.ComponentKCP)
 	err = resources.EnsureHTTPRoute(ctx, r.deps.Client, r.deps.Scheme, p, p, resources.HTTPRoute{
@@ -456,17 +448,6 @@ func (r *reconciler) ensurePublicRoute(ctx context.Context, p *operatorv1alpha1.
 		// A watch, an exec and a tunnel last as long as the client likes.
 		DisableTimeouts: true,
 	})
-	if err == nil && viaHub {
-		// The hub serves a certificate of the internal authority for its
-		// Service's names (the hub sub-reconciler issues it).
-		hubNames := resources.ServiceDNSNames(hubService, p.Namespace)
-		err = resources.EnsureBackendTLSPolicy(ctx, r.deps.Client, r.deps.Scheme, p, resources.BackendTLSPolicy{
-			Name:        resources.RouteName(p, resources.ComponentHub),
-			Component:   resources.ComponentHub,
-			ServiceName: hubService,
-			Hostname:    hubNames[len(hubNames)-1],
-		})
-	}
 	if err == nil {
 		err = resources.EnsureBackendTLSPolicy(ctx, r.deps.Client, r.deps.Scheme, p, resources.BackendTLSPolicy{
 			Name:            name,

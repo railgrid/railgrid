@@ -53,16 +53,17 @@ things have to hold, and the operator checks none of them for you:
    attaches two HTTPRoutes to it: `/dex` to the managed Dex over plain HTTP,
    and everything else to kcp over TLS, with a `BackendTLSPolicy` that names
    the operator's internal CA (ConfigMap `<platform>-internal-ca-bundle`). A
-   controller without `BackendTLSPolicy` cannot publish kcp. With
-   `spec.kcp.operator` the route has one further rule: `/` exactly goes to
-   the hub's Service, with a `BackendTLSPolicy` of its own, because the hub
-   answers the bare address with a redirect to the portal and kcp's
-   mappings cannot single out `/`. The hub's own paths still go through
-   kcp: its front proxy forwards the sign-in, the portal, the app sign-in,
-   MCP and the billing webhook without authenticating the caller
-   (`--unauthenticated-paths`, set by the operator), since the hub does.
-   With `manageRoutes: false`, route `/` to `status.services.hub` yourself,
-   or leave it to kcp and use `/services/portal/`.
+   controller without `BackendTLSPolicy` cannot publish kcp. Nothing is
+   routed to the hub: its paths are kcp's mappings. One further rule
+   answers `/` exactly, the bare address a person types, with a redirect to
+   `/services/portal/`: a `RequestRedirect` filter the Gateway serves
+   itself, with no backend, because kcp's mappings cannot single out `/`.
+   With `spec.kcp.operator` kcp's front proxy forwards the sign-in, the
+   portal, the app sign-in, MCP and the billing webhook without
+   authenticating the caller (`--unauthenticated-paths`, set by the
+   operator), since the hub does that itself. With `manageRoutes: false`,
+   send everything to `status.services.frontProxy`, and redirect `/`
+   yourself or use `/services/portal/`.
 2. **The public URL answers from inside the cluster, under the same host and
    the same port.** The hub and kcp fetch the issuer's discovery document and
    keys from `spec.externalURL` + `/dex`, because that is the issuer the
