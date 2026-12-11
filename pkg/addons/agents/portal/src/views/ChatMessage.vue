@@ -14,6 +14,7 @@ import AIAttachmentReceipts from '@portal/agentkit/AIAttachmentReceipts.vue'
 import AIConversationTurn from '@portal/agentkit/AIConversationTurn.vue'
 import AISkillIcon from '@portal/agentkit/AISkillIcon.vue'
 import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
+import { assistantAttachmentContentTypeKind } from '@portal/agentkit/composerAttachments'
 import AITimestamp from '@portal/agentkit/AITimestamp.vue'
 import AITranscriptActivity from '@portal/agentkit/AITranscriptActivity.vue'
 import AITurnProgress from '@portal/agentkit/AITurnProgress.vue'
@@ -97,6 +98,11 @@ async function download(receipt: AgentKitAttachmentReceipt): Promise<void> {
   }
 }
 const downloadError = ref('')
+const downloadableFileReceipts = computed(() =>
+  props.attachmentReceipts.filter(
+    receipt => assistantAttachmentContentTypeKind(receipt.contentType, receipt.sizeBytes) !== 'image',
+  ),
+)
 
 // A reply to several questions at once is sent as JSON keyed by question id.
 function parsedAnswers(content: string): QuestionAnswers | null {
@@ -582,9 +588,9 @@ onBeforeUnmount(() => { mounted = false })
       <template v-if="message.role === 'user' && (attachmentReceipts.length || foreignAttachments)" #before>
         <div v-if="attachmentReceipts.length || foreignAttachments" class="agents-message-attachments">
           <AIAttachmentReceipts :attachments="attachmentReceipts" :load-attachment="loadAttachment" />
-          <div v-if="attachmentReceipts.length && loadAttachment" class="agents-message-attachment-actions" role="group" aria-label="Download attachments">
+          <div v-if="downloadableFileReceipts.length && loadAttachment" class="agents-message-attachment-actions" role="group" aria-label="Download attachments">
             <button
-              v-for="receipt in attachmentReceipts"
+              v-for="receipt in downloadableFileReceipts"
               :key="receipt.id"
               type="button"
               class="k-ai-message-metadata__button agents-message-attachment-download"
