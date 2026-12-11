@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import ts from 'typescript'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 
 function splitSFC(url) {
   const source = readFileSync(new URL(url, import.meta.url), 'utf8')
@@ -36,39 +36,40 @@ const modelBrandMod = { exports: {} }
 new Function('module', 'exports', ts.transpileModule(modelBrandSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText)(modelBrandMod, modelBrandMod.exports)
-const { detectAIModelBrand } = modelBrandMod.exports
+const { detectAIModelBrand, isHarnessProviderType } = modelBrandMod.exports
 
-function mountComposer({
-  displayName = '',
-  email = '',
-  boundAddons = ['apps', 'agents', 'edges', 'code'],
-  overlayOpen = false,
-  overlayAvailable = true,
-  initialAgents = [{
-    name: 'general-assistant',
-    displayName: 'General Assistant',
-    runtimeType: 'Model',
-    defaultModel: 'gpt-primary',
-    models: ['gpt-primary', 'claude-sonnet'],
-  }],
-  modelsList = [
-    { metadata: { name: 'gpt-primary' }, spec: { displayName: 'GPT-5.2', providerRef: { name: 'openai' }, model: 'gpt-5.2', reasoningEffort: 'medium' } },
-    { metadata: { name: 'claude-sonnet' }, spec: { displayName: 'Claude Sonnet 4.6', providerRef: { name: 'anthropic' }, model: 'claude-sonnet-4-6' } },
-    { metadata: { name: 'unconfigured-model' }, spec: { displayName: 'Other Model', providerRef: { name: 'openai' }, model: 'gpt-5' } },
-  ],
-  providersList = [
-    { metadata: { name: 'openai' }, spec: { type: 'openai' } },
-    { metadata: { name: 'anthropic' }, spec: { type: 'anthropic' } },
-  ],
-  skillCatalog = {
-    skills: [
-      { id: 'system:build-app', name: 'build-app', description: 'Build web apps.', scope: 'system', enabled: true },
-      { id: 'workspace:deploy', name: 'deploy', description: 'Deploy services.', scope: 'workspace', enabled: true },
-      { id: 'workspace:off', name: 'off', description: 'Disabled.', scope: 'workspace', enabled: false },
+function mountComposer(options = {}) {
+  const {
+    displayName = '',
+    email = '',
+    boundAddons = ['apps', 'agents', 'edges', 'code'],
+    overlayOpen = false,
+    overlayAvailable = true,
+    initialAgents = [{
+      name: 'general-assistant',
+      displayName: 'General Assistant',
+      runtimeType: 'Model',
+      defaultModel: 'gpt-primary',
+      models: ['gpt-primary', 'claude-sonnet'],
+    }],
+    modelsList = [
+      { metadata: { name: 'gpt-primary' }, spec: { displayName: 'GPT-5.2', providerRef: { name: 'openai' }, model: 'gpt-5.2', reasoningEffort: 'medium' } },
+      { metadata: { name: 'claude-sonnet' }, spec: { displayName: 'Claude Sonnet 4.6', providerRef: { name: 'anthropic' }, model: 'claude-sonnet-4-6' } },
+      { metadata: { name: 'unconfigured-model' }, spec: { displayName: 'Other Model', providerRef: { name: 'openai' }, model: 'gpt-5' } },
     ],
-    inputCapabilities: { attachments: true, skills: true, resources: false },
-  },
-} = {}) {
+    providersList = [
+      { metadata: { name: 'openai' }, spec: { type: 'openai' } },
+      { metadata: { name: 'anthropic' }, spec: { type: 'anthropic' } },
+    ],
+    skillCatalog = {
+      skills: [
+        { id: 'system:build-app', name: 'build-app', description: 'Build web apps.', scope: 'system', enabled: true },
+        { id: 'workspace:deploy', name: 'deploy', description: 'Deploy services.', scope: 'workspace', enabled: true },
+        { id: 'workspace:off', name: 'off', description: 'Disabled.', scope: 'workspace', enabled: false },
+      ],
+      inputCapabilities: { attachments: true, skills: true, resources: false },
+    },
+  } = options
   const pushed = []
   const handoffs = []
   const selectedAgents = []
@@ -106,7 +107,7 @@ function mountComposer({
     if (preferred && existing.some(a => a.name === preferred)) return preferred
     return existing[0]?.name || 'workspace-assistant'
   }
-  const authFetchMock = async url => {
+  const authFetchMock = options.authFetchImpl || (async url => {
     fetchedURLs.push(url)
     if (url.endsWith('/models')) {
       return new Response(JSON.stringify({ items: modelsList }), { status: 200, headers: { 'Content-Type': 'application/json' } })
@@ -115,22 +116,22 @@ function mountComposer({
       return new Response(JSON.stringify({ items: providersList }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }
     return new Response(JSON.stringify(skillCatalog), { status: 200, headers: { 'Content-Type': 'application/json' } })
-  }
+  })
   const res = new Function(
     'computed', 'ref', 'useId', 'watch', 'useRouter',
-    'ArrowRight', 'ArrowUpRight', 'Bot', 'Boxes', 'FileText', 'GitBranch', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal', 'X',
-    'AIComposer', 'AIPrimaryAction', 'AIConversationComposer', 'AIAgentModelMenu',
-    'detectAIModelBrand',
+    'ArrowRight', 'ArrowUpRight', 'Bot', 'Boxes', 'Cpu', 'FileText', 'GitBranch', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal', 'X',
+    'AIComposer', 'AIPrimaryAction', 'AIConversationComposer', 'AIAgentModelMenu', 'DashboardHomeEmptyState',
+    'detectAIModelBrand', 'isHarnessProviderType',
     'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel',
     'authFetch', 'coreAddonScript', 'loadAddonScript', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
     'useScopedNavigation', 'AGENTS_ADDON', 'useAgentsOverlayStore', 'useAddonsStore', 'useAuthStore',
     `${composerSFC.compiled}
-    return { greeting, userName, actions, hasPausedSideChat, pausedSessionLabel, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, input, canSend, send, openManageSkills, onActionClick, resumeSideChat, dismissSideChat }`,
+    return { greeting, userName, actions, hasPausedSideChat, pausedSessionLabel, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, modelsSettled, workspaceChatModels, hasChatModelProvider, availableHarnessAgent, showNoModelsSetup, noModelsSetupAction, createHarnessAgentPath, input, canSend, send, openManageSkills, onActionClick, resumeSideChat, dismissSideChat }`,
   )(
     computed, ref, () => 'test-id', watch, () => ({ push: async to => { pushed.push(to) } }),
-    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
-    {}, {}, {}, {},
-    detectAIModelBrand,
+    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
+    {}, {}, {}, {}, {},
+    detectAIModelBrand, isHarnessProviderType,
     effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel,
     authFetchMock, name => ({ tag: `railgrid-addon-${name}` }), async () => {}, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills, contentParts, modelPrefs) => {
       handoffs.push({
@@ -226,6 +227,7 @@ test('Option 2 DashboardAgentComposer submits every Home prompt straight into Ag
 
   assert.doesNotMatch(composerSFC.template, /<select/)
   assert.doesNotMatch(composerSFC.template, /Railgrid Studio · New Thread/)
+  assert.match(composerSFC.template, /<DashboardHomeEmptyState/)
   assert.match(composerSFC.template, /<AIComposer/)
   assert.match(composerSFC.template, /<template #editor>/)
   assert.match(composerSFC.template, /<template #primary>/)
@@ -355,4 +357,169 @@ test('Home DashboardAgentComposer supports agent switching and Configure agent n
 
   mounted.openConfigureAgent()
   assert.equal(mounted.pushed.at(-1), '/org-1/ws-1/addons/agents/agents/general-assistant/config')
+})
+
+test('Home DashboardAgentComposer shows smart AI setup card when 0 chat models exist and avoids dead-end composer', async () => {
+  assert.match(composerSFC.template, /data-home-no-models/)
+  assert.match(composerSFC.template, /dashboard-home--setup/)
+  assert.match(composerSFC.template, /dashboard-home__contour/)
+  assert.match(composerSFC.template, /v-if="showNoModelsSetup"[\s\S]*?<template v-else>/)
+
+  // 0 providers -> create/provider
+  const zeroProviders = mountComposer({
+    initialAgents: [],
+    modelsList: [],
+    providersList: [],
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(zeroProviders.modelsSettled.value, true)
+  assert.equal(zeroProviders.hasChatModelProvider.value, false)
+  assert.equal(zeroProviders.showNoModelsSetup.value, true)
+  assert.equal(zeroProviders.noModelsSetupAction.value.ctaLabel, 'Connect a model provider')
+  assert.equal(zeroProviders.noModelsSetupAction.value.to, '/org-1/ws-1/addons/ai/create/provider')
+  assert.equal(zeroProviders.createHarnessAgentPath.value, '/org-1/ws-1/addons/agents/create/agent')
+
+  // Chat provider exists, 0 models -> create/model
+  const providerNoModels = mountComposer({
+    initialAgents: [],
+    modelsList: [],
+    providersList: [{ metadata: { name: 'openai' }, spec: { type: 'openai' } }],
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(providerNoModels.hasChatModelProvider.value, true)
+  assert.equal(providerNoModels.showNoModelsSetup.value, true)
+  assert.equal(providerNoModels.noModelsSetupAction.value.ctaLabel, 'Add a model')
+  assert.equal(providerNoModels.noModelsSetupAction.value.to, '/org-1/ws-1/addons/ai/create/model')
+
+  // Harness-only provider & credential -> still counts as 0 chat providers and 0 chat models
+  const harnessOnly = mountComposer({
+    initialAgents: [],
+    modelsList: [{ metadata: { name: 'claude-code-cred' }, spec: { providerRef: { name: 'claude-code' }, model: 'claude-code' } }],
+    providersList: [{ metadata: { name: 'claude-code' }, spec: { type: 'claude-code' } }],
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(harnessOnly.hasChatModelProvider.value, false)
+  assert.equal(harnessOnly.workspaceChatModels.value.length, 0)
+  assert.equal(harnessOnly.showNoModelsSetup.value, true)
+  assert.equal(harnessOnly.noModelsSetupAction.value.to, '/org-1/ws-1/addons/ai/create/provider')
+
+  // Active Harness agent bypasses no-models setup card so Harness composer remains usable
+  const harnessAgent = mountComposer({
+    initialAgents: [{ name: 'claude-bot', displayName: 'Claude Bot', runtimeType: 'Harness' }],
+    modelsList: [],
+    providersList: [],
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(harnessAgent.showNoModelsSetup.value, false)
+
+  // Secondary Model agent + existing Harness agent + 0 models -> offers Switch to Harness agent
+  const mixedZeroModels = mountComposer({
+    initialAgents: [
+      { name: 'workspace-assistant', displayName: 'Workspace Assistant', runtimeType: 'Model', defaultModel: 'default' },
+      { name: 'claude-bot', displayName: 'Claude Bot', runtimeType: 'Harness' },
+    ],
+    modelsList: [],
+    providersList: [],
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(mixedZeroModels.showNoModelsSetup.value, true)
+  assert.equal(mixedZeroModels.availableHarnessAgent.value?.name, 'claude-bot')
+
+  // Agents load error suppresses setup card so agentsError alert stays visible
+  mixedZeroModels.overlay.agentsError = 'Could not load agents.'
+  assert.equal(mixedZeroModels.showNoModelsSetup.value, false)
+
+  // Missing synthetic 'default' model is omitted from Home menu chips and clears on cluster change
+  const withDefaultRef = mountComposer({
+    initialAgents: [
+      {
+        name: 'workspace-assistant',
+        displayName: 'Workspace Assistant',
+        runtimeType: 'Model',
+        defaultModel: 'default',
+        models: ['default'],
+      },
+    ],
+    modelsList: [],
+    providersList: [],
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(withDefaultRef.homeAgentChoices.value[0]?.defaultModelLabel, '')
+  assert.deepEqual(withDefaultRef.homeMenuModels.value, [])
+
+  withDefaultRef.overlay.cluster = 'c-2'
+  await nextTick()
+  assert.equal(withDefaultRef.modelsSettled.value, false)
+  assert.deepEqual(withDefaultRef.workspaceChatModels.value, [])
+})
+
+test('Home DashboardAgentComposer does not flash no-models card when /models or /modelproviders fails or resolves stale after workspace switch', async () => {
+  const failed = mountComposer({
+    initialAgents: [],
+    modelsList: [],
+    providersList: [],
+    authFetchImpl: async () => new Response('Forbidden', { status: 403 }),
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(failed.modelsSettled.value, false)
+  assert.equal(failed.showNoModelsSetup.value, false)
+
+  // /models 200 OK while /modelproviders 500 must keep modelsSettled=false so setup card never claims 0 providers falsely
+  const partialFail = mountComposer({
+    initialAgents: [],
+    modelsList: [],
+    providersList: [],
+    authFetchImpl: async url => {
+      if (url.endsWith('/models')) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.endsWith('/modelproviders')) {
+        return new Response('Upstream error', { status: 500 })
+      }
+      return new Response(JSON.stringify({ skills: [], inputCapabilities: {} }), { status: 200 })
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(partialFail.modelsSettled.value, false)
+  assert.equal(partialFail.showNoModelsSetup.value, false)
+
+  // Slow JSON parse from cluster c-1 finishing after switch to c-2 must not clobber c-2 state
+  let resolveSlowModelsJson
+  let resolveSlowProvidersJson
+  const staleRace = mountComposer({
+    initialAgents: [],
+    authFetchImpl: async url => {
+      if (url.includes('/clusters/c-1/') && url.endsWith('/models')) {
+        return { ok: true, json: () => new Promise(r => { resolveSlowModelsJson = r }) }
+      }
+      if (url.includes('/clusters/c-1/') && url.endsWith('/modelproviders')) {
+        return { ok: true, json: () => new Promise(r => { resolveSlowProvidersJson = r }) }
+      }
+      if (url.includes('/clusters/c-2/') && url.endsWith('/models')) {
+        return new Response(JSON.stringify({
+          items: [{ metadata: { name: 'gpt-c2' }, spec: { displayName: 'GPT C2', providerRef: { name: 'openai-c2' }, model: 'gpt-5' } }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.includes('/clusters/c-2/') && url.endsWith('/modelproviders')) {
+        return new Response(JSON.stringify({
+          items: [{ metadata: { name: 'openai-c2' }, spec: { type: 'openai' } }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ skills: [], inputCapabilities: {} }), { status: 200 })
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(staleRace.modelsSettled.value, false)
+
+  staleRace.overlay.cluster = 'c-2'
+  await nextTick()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(staleRace.modelsSettled.value, true)
+  assert.deepEqual(staleRace.workspaceChatModels.value.map(m => m.metadata.name), ['gpt-c2'])
+
+  resolveSlowModelsJson?.({ items: [] })
+  resolveSlowProvidersJson?.({ items: [] })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(staleRace.modelsSettled.value, true)
+  assert.deepEqual(staleRace.workspaceChatModels.value.map(m => m.metadata.name), ['gpt-c2'])
 })

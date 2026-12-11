@@ -117,7 +117,9 @@ watch(
     stopFollowing()
     if (!contextUsable.value || !store.value) return
     const current = store.value
-    const keys = slicesFor(route.value)
+    const keys: SliceKey[] = props.ctx?.overlay
+      ? ['agents', 'projects', 'models', 'modelProviders', 'toolConnections', 'skills']
+      : slicesFor(route.value)
     void current.refreshAll(keys)
     watchFailing = false
     unfollow = current.follow(keys, failing => { watchFailing = failing })

@@ -41,11 +41,11 @@ describe('agentReadiness', () => {
 
   it('shows a reason a person must fix ahead of steps still in progress, with where to fix it', () => {
     const missingModel = agentReadiness(agent([F('IdentityReady', 'IdentityPending'), F('ModelUsable', 'NotFound', 'Model "gpt" is not there'), F('Ready', 'NotReady')]))
-    expect(missingModel).toMatchObject({ state: 'blocked', condition: 'ModelUsable', line: 'Model "gpt" is not there', fix: 'models' })
+    expect(missingModel).toMatchObject({ state: 'blocked', condition: 'ModelUsable', reason: 'NotFound', line: 'Model "gpt" is not there', fix: 'models' })
     const edge = agentReadiness(agent([T('IdentityReady'), T('PermissionsReady'), T('ModelUsable'), F('BackendReady', 'HarnessNotReady', 'LinuxServer "box" does not report the claude-code harness ready'), F('Ready', 'NotReady')]))
-    expect(edge).toMatchObject({ state: 'blocked', condition: 'BackendReady', fix: 'config', fixLabel: 'Open configuration' })
+    expect(edge).toMatchObject({ state: 'blocked', condition: 'BackendReady', reason: 'HarnessNotReady', fix: 'config', fixLabel: 'Open configuration' })
     const noModel = agentReadiness(agent([F('Validated', 'InvalidSpec', 'spec.runtime.model.modelRef names no Model'), F('ModelUsable', 'InvalidSpec', 'the agent names no Model')]))
-    expect(noModel).toMatchObject({ state: 'blocked', condition: 'ModelUsable', fix: 'config' })
+    expect(noModel).toMatchObject({ state: 'blocked', condition: 'ModelUsable', reason: 'InvalidSpec', fix: 'config' })
   })
 
   it('does not trust conditions written for an older generation', () => {

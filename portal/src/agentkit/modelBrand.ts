@@ -8,6 +8,15 @@ export type AIProviderBrand =
   | 'xai'
   | 'openrouter'
 
+export const HARNESS_PROVIDER_TYPES = new Set(['claude-code', 'codex'])
+
+/**
+ * Returns whether a ModelProvider spec.type represents a CLI harness runtime.
+ */
+export function isHarnessProviderType(type?: string): boolean {
+  return HARNESS_PROVIDER_TYPES.has((type ?? '').trim())
+}
+
 const BRAND_LABELS: Record<AIProviderBrand, string> = {
   openai: 'OpenAI',
   anthropic: 'Claude',
