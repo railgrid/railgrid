@@ -50,7 +50,7 @@ const tabItems = computed<AIWorkbenchTabView[]>(() => props.tabs.map(tab => ({
   dragged: draggedTabID.value === tab.id,
   dragOver: dragOverTabID.value === tab.id,
   dropPlacement: dragOverTabID.value === tab.id ? dragOverPlacement.value : undefined,
-  draggable: true,
+  draggable: props.tabs.length > 1,
   controls: panelID(tab.id),
   tabindex: isActive(tab.id) ? 0 : -1,
   closeable: tab.closeable,
@@ -86,11 +86,12 @@ function select(tab: string): void {
   void nextTick(() => reveal(tab))
 }
 
-function close(tab: string): void {
+function close(tab: string, event?: MouseEvent): void {
   if (!props.tabs.some(item => item.id === tab)) return
   const wasActive = props.active === tab
+  const fromKeyboard = !event || event.detail === 0
   emit('close', tab)
-  if (!wasActive) return
+  if (!wasActive || !fromKeyboard) return
   void nextTick(() => {
     const active = props.active
     document.getElementById(tabID(active))?.focus()
@@ -194,7 +195,7 @@ function dropPlacement(event: DragEvent): AgentWorkbenchTabDropPlacement {
       @launch="emit('new-tab')"
     >
       <template #leading>
-        <GripVertical class="agents-workbench-tab-grip" :size="12" :stroke-width="1.75" aria-hidden="true" />
+        <GripVertical v-if="props.tabs.length > 1" class="agents-workbench-tab-grip" :size="12" :stroke-width="1.75" aria-hidden="true" />
       </template>
       <template #icon="{ tab }"><component :is="agentWorkbenchIcons[tabKindByID.get(tab.id) ?? 'launcher']" :stroke-width="1.75" aria-hidden="true" /></template>
     </AIWorkbenchTabs>

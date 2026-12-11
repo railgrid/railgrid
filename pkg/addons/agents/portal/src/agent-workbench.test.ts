@@ -14,6 +14,7 @@ describe('agent workbench project defaults', () => {
   it('starts without pre-populated Config or extra tabs beside launcher', () => {
     const state = createDefaultAgentWorkbenchState()
     expect(state.tabs.map(tab => tab.id)).toEqual(['launcher'])
+    expect(state.tabs[0]?.closeable).toBe(false)
     expect(state.activeTabID).toBe('launcher')
 
     const withSideQuestion = openSideQuestionTab(state, {

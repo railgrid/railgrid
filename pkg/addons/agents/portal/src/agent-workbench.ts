@@ -388,13 +388,18 @@ export function reorderAgentWorkbenchTab(
 
 function createDefaultAgentWorkbenchStateForLauncher(): AgentWorkbenchState {
   return {
-    tabs: [cloneTab(launcherTab)],
+    tabs: [{ ...cloneTab(launcherTab), closeable: false }],
     activeTabID: 'launcher',
   }
 }
 
 function normalizeAgentWorkbenchState(state: AgentWorkbenchState): AgentWorkbenchState {
-  const tabs = state.tabs.length > 0 ? state.tabs : [cloneTab(launcherTab)]
+  const rawTabs = state.tabs.length > 0 ? state.tabs : [{ ...cloneTab(launcherTab), closeable: false }]
+  const tabs = rawTabs.map(tab =>
+    tab.kind === 'launcher'
+      ? { ...tab, closeable: rawTabs.length > 1 }
+      : tab,
+  )
   const activeTabID = tabs.some(tab => tab.id === state.activeTabID)
     ? state.activeTabID
     : tabs[0]?.id ?? 'launcher'
