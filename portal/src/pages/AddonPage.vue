@@ -40,7 +40,7 @@ import { buildID, coreAddonScript, isOrganizationAddon, loadAddonScript, organiz
 import { resourceRouteCatalog } from '@/addons/addonResourceRoutes'
 import { AssistantHandlers, showAssistantPage } from '@/addons/assistantEvents'
 import { clearActiveAddonViewState, setActiveAddonViewState } from '@/addons/viewStateRegistry'
-import { chatHandoffKey, takeChatHandoff } from '@/addons/chatHandoff'
+import { chatHandoffKey, takeChatHandoff, takeChatHandoffPayload } from '@/addons/chatHandoff'
 import { POLL_INTERVAL_MS, addonUIStatus, approveAddonUIRequest, buildChange, type AddonUIStatus } from '@/addons/organizationAddonUI'
 import { authFetch } from '@/auth/session'
 import { loadAuth } from '@/auth/token'
@@ -255,6 +255,9 @@ function context(current: number): AddonContext {
     takeChatHandoff: agent => (current === epoch && name.value === AGENTS_ADDON
       ? takeChatHandoff(chatHandoffKey(clusterName, userKey.value, agent))
       : undefined),
+    takeChatHandoffPayload: agent => (current === epoch && name.value === AGENTS_ADDON
+      ? takeChatHandoffPayload(chatHandoffKey(clusterName, userKey.value, agent))
+      : undefined),
     assistantAvailable: assistantAvailable.value,
     askAssistant: message => {
       if (current !== epoch || !assistantAvailable.value || typeof message !== 'string') return
@@ -296,8 +299,23 @@ async function attach() {
     return
   }
   const current = epoch
-  loading.value = true
   let script: AddonScript | null
+  if (!organization.value) {
+    gate.value = null
+    script = coreAddonScript(name.value)
+    if (typeof customElements !== 'undefined' && customElements.get(script.tag)) {
+      element = document.createElement(script.tag) as AddonElement
+      // The context is there before the element is attached, so its first
+      // render already knows where it is.
+      element.railgridContext = context(current)
+      mount.value.appendChild(element)
+      attached.value = true
+      shownDigest.value = ''
+      hideFromAssistant = showAssistantPage(name.value, event => current === epoch && handlers.deliver(event))
+      return
+    }
+  }
+  loading.value = true
   try {
     if (organization.value) {
       const status = await readUIStatus()
@@ -486,7 +504,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
-          <div class="hidden min-h-0 w-[44%] flex-col md:flex">
+          <div v-if="name !== 'agents' || !subPath.startsWith('threads')" class="hidden min-h-0 w-[44%] flex-col md:flex">
             <div class="flex h-14 shrink-0 items-center gap-2 border-b border-border-subtle px-3">
               <div class="shimmer h-6 w-20 rounded bg-surface-overlay" aria-hidden="true" />
               <div class="shimmer h-6 w-16 rounded bg-surface-overlay" aria-hidden="true" />

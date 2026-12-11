@@ -193,12 +193,17 @@
   white-space: nowrap;
   box-shadow: 0 8px 20px color-mix(in srgb, var(--color-surface, #0a0b12) 55%, transparent);
   opacity: 0;
-  transition: opacity .15s ease;
+  transition: opacity 140ms ease 0ms;
 }
 
-.k-ai-timestamp:hover .k-ai-timestamp__tooltip,
+.k-ai-timestamp:hover .k-ai-timestamp__tooltip {
+  opacity: 1;
+  transition: opacity 180ms ease 180ms;
+}
+
 .k-ai-timestamp:focus-within .k-ai-timestamp__tooltip {
   opacity: 1;
+  transition: opacity 140ms ease 0ms;
 }
 
 @media (prefers-reduced-motion: reduce) {

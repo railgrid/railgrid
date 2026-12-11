@@ -249,6 +249,18 @@ describe('attachments', () => {
     await api.turn('helper', { sessionID: 's1', content: 'see', attachments: ['att-1'] })
     expect(calls[0].body).toEqual({ input: { sessionID: 's1', content: 'see', attachments: ['att-1'] } })
   })
+
+  it('sends pinned skills in turn data.skills when present', async () => {
+    const { api, calls } = client(() => json({ result: { turn: { id: 't2' } } }))
+    await api.turn('helper', { sessionID: 's1', content: 'deploy it', skills: ['workspace:deploy', 'system:build-app'] })
+    expect(calls[0].body).toEqual({
+      input: {
+        sessionID: 's1',
+        content: 'deploy it',
+        data: { skills: ['workspace:deploy', 'system:build-app'] },
+      },
+    })
+  })
 })
 
 describe('skills, templates and runs', () => {

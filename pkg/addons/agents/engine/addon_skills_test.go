@@ -610,6 +610,113 @@ func TestAddonSkillSourcesCachedAcrossCalls(t *testing.T) {
 	}
 }
 
+func TestAgentSkillsProgressiveIncludesAddonSkillsAndSelection(t *testing.T) {
+	srv := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "worksuite", Version: "v1"}, nil)
+	srv.AddResource(&mcpsdk.Resource{
+		URI:      "railgrid+skill://worksuite/worksuite-slides/SKILL.md",
+		Name:     "worksuite-slides/SKILL.md",
+		MIMEType: "text/markdown",
+	}, func(_ context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+		return &mcpsdk.ReadResourceResult{Contents: []*mcpsdk.ResourceContents{{
+			URI:  req.Params.URI,
+			Text: "---\nname: worksuite-slides\ndescription: Slides.\n---\nSlides body.\n",
+		}}}, nil
+	})
+	srv.AddResource(&mcpsdk.Resource{
+		URI:      "railgrid+skill://worksuite/worksuite-sheets/SKILL.md",
+		Name:     "worksuite-sheets/SKILL.md",
+		MIMEType: "text/markdown",
+	}, func(_ context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+		return &mcpsdk.ReadResourceResult{Contents: []*mcpsdk.ResourceContents{{
+			URI:  req.Params.URI,
+			Text: "---\nname: worksuite-sheets\ndescription: Sheets.\n---\nSheets lazy body.\n",
+		}}}, nil
+	})
+	srv.AddResource(&mcpsdk.Resource{
+		URI:      "railgrid+skill://worksuite/worksuite-sheets/reference/formulas.md",
+		Name:     "worksuite-sheets/reference/formulas.md",
+		MIMEType: "text/markdown",
+	}, func(_ context.Context, req *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+		return &mcpsdk.ReadResourceResult{Contents: []*mcpsdk.ResourceContents{{
+			URI:  req.Params.URI,
+			Text: "SUM and XLOOKUP.",
+		}}}, nil
+	})
+
+	handler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return srv }, &mcpsdk.StreamableHTTPOptions{Stateless: true, DisableLocalhostProtection: true})
+	const cluster = "ws-prog"
+	base := "/clusters/" + cluster
+	mux := http.NewServeMux()
+	mux.HandleFunc(base+"/apis/apis.kcp.io/v1alpha2/apibindings", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[{"metadata":{"name":"worksuite"},"spec":{"reference":{"export":{"name":"worksuite.providers.railgrid.ai"}}},"status":{"phase":"Bound","boundResources":[{"group":"worksuite.railgrid.ai","resource":"mcp"}]}}]}`))
+	})
+	mux.HandleFunc(base+"/apis/worksuite.railgrid.ai", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"preferredVersion":{"version":"v1alpha1"}}`))
+	})
+	mux.HandleFunc(base+"/apis/worksuite.railgrid.ai/v1alpha1/mcp", handler.ServeHTTP)
+
+	kcpSrv := httptest.NewServer(mux)
+	defer kcpSrv.Close()
+
+	endpoints, err := newAddonEndpoints(&rest.Config{Host: kcpSrv.URL + "/clusters/root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewSkill := &aiv1alpha1.Skill{
+		ObjectMeta: metav1.ObjectMeta{Name: "review"},
+		Spec: aiv1alpha1.SkillSpec{
+			Document: "---\nname: review\ndescription: Review diffs.\n---\nWorkspace lazy body.\n",
+		},
+	}
+	c := fakes.Client(reviewSkill)
+	src := agentSkillsSource{
+		reader:         c,
+		workspaceNames: []string{"review"},
+		addons:         endpoints,
+		cluster:        cluster,
+		token:          func(context.Context) (string, error) { return "sa-tok", nil },
+		progressive:    true,
+		selected:       []string{"addon:worksuite-slides"},
+	}
+	set, err := src.Open(t.Context(), tools.TurnInfo{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	joined := strings.Join(set.Instructions, "\n")
+	if !strings.Contains(joined, `<selected_skill id="addon:worksuite-slides" name="worksuite-slides" scope="addon">`) || !strings.Contains(joined, "Slides body.") {
+		t.Fatalf("expected selected add-on skill inline in instructions:\n%s", joined)
+	}
+	if !strings.Contains(joined, "- addon:worksuite-sheets (worksuite-sheets): Sheets.") || strings.Contains(joined, "Sheets lazy body.") {
+		t.Fatalf("expected unselected add-on skill lazy in catalog:\n%s", joined)
+	}
+	if !strings.Contains(joined, "- workspace:review (review): Review diffs.") || strings.Contains(joined, "Workspace lazy body.") {
+		t.Fatalf("expected unselected workspace skill lazy in catalog:\n%s", joined)
+	}
+
+	var loadTool, readTool *tools.Tool
+	for i := range set.Tools {
+		switch set.Tools[i].Name {
+		case loadSkillToolName:
+			loadTool = &set.Tools[i]
+		case readSkillResourceName:
+			readTool = &set.Tools[i]
+		}
+	}
+	if loadTool == nil || readTool == nil {
+		t.Fatalf("expected load_skill and read_skill_resource tools, got %+v", set.Tools)
+	}
+	loaded, err := loadTool.Exec(t.Context(), mustMarshalArgs(t, map[string]string{"id": "addon:worksuite-sheets"}))
+	if err != nil || !strings.Contains(loaded, "Sheets lazy body.") {
+		t.Fatalf("load_skill(worksuite-sheets) = %q, err=%v", loaded, err)
+	}
+	resOut, err := readTool.Exec(t.Context(), mustMarshalArgs(t, map[string]string{"skill": "addon:worksuite-sheets", "path": "reference/formulas.md"}))
+	if err != nil || resOut != "SUM and XLOOKUP." {
+		t.Fatalf("read_skill_resource(worksuite-sheets) = %q, err=%v", resOut, err)
+	}
+}
+
 func mustMarshalArgs(t *testing.T, v any) json.RawMessage {
 	t.Helper()
 	b, err := json.Marshal(v)

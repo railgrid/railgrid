@@ -437,8 +437,11 @@ export class ApiClient {
       eventSeq: typeof res?.eventSeq === 'number' ? res.eventSeq : 0,
     }
   }
-  turn = async (agent: string, input: { sessionID: string; content: string; clientRequestID?: string; attachments?: string[] }) =>
-    (await this.chat<{ turn: Turn }>(agent, 'turn', input)).turn
+  turn = async (agent: string, input: { sessionID: string; content: string; clientRequestID?: string; attachments?: string[]; skills?: string[]; data?: Record<string, unknown> }) => {
+    const { skills, data, ...rest } = input
+    const mergedData = skills?.length ? { ...data, skills } : data
+    return (await this.chat<{ turn: Turn }>(agent, 'turn', mergedData ? { ...rest, data: mergedData } : rest)).turn
+  }
   steer = async (agent: string, input: { sessionID: string; content: string; turnID?: string; clientRequestID?: string }) =>
     (await this.chat<{ item: Item }>(agent, 'steer', input)).item
   interrupt = async (agent: string, input: { sessionID: string; turnID?: string }) =>

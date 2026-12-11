@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Item, Request, SessionEvent, Turn } from '../types'
-import { activeTurn, applyEvent, applyHistoryPage, applyItems, applySnapshot, attachmentsOf, emptyChatState, latestTurn, oldestItemSeq, pendingRequests, project, type ChatState } from './reducer'
+import { activeTurn, applyEvent, applyHistoryPage, applyItems, applySnapshot, attachmentsOf, contentPartsOf, emptyChatState, latestTurn, oldestItemSeq, pendingRequests, project, skillsOf, type ChatState } from './reducer'
 
 const S = 's1'
 let seq = 0
@@ -218,6 +218,76 @@ describe('reducer', () => {
     expect(new Set(messages.map(m => m.id)).size).toBe(4)
   })
 
+  it('normalizes structured multi-choice questions on both pending and resolved input items', () => {
+    seq = 0
+    itemSeq = 0
+    const payload = {
+      question: 'Which unit?\nTheme?',
+      questions: [
+        {
+          id: 'unit',
+          question: 'Which unit?',
+          options: [
+            { label: 'Fahrenheit', description: 'US standard' },
+            { label: 'Celsius', description: 'Celsius' },
+          ],
+        },
+        {
+          prompt: 'Which theme?',
+          options: [{ label: 'Light' }, { label: 'Dark' }],
+        },
+      ],
+    }
+    const req: Request = { id: 'q-t1-c10', sessionID: S, turnID: 't1', kind: 'input', prompt: payload.question, payload, state: 'pending', createdAt: at(3) }
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }),
+      ev('item.completed', { item: item('in', 't1', 'user_message', 'completed', { content: 'build weather app' }) }),
+      ev('item.started', { item: item('q-q-t1-c10', 't1', 'input', 'in_progress', { content: payload.question, data: req }) }),
+      ev('input.requested', { request: req }),
+      ev('turn.waiting', { turn: turn('t1', 'waiting'), request: req }),
+    ])
+    let messages = project(state)
+    expect(messages[1].approval?.questions).toEqual([
+      {
+        id: 'unit',
+        prompt: 'Which unit?',
+        options: [
+          { label: 'Fahrenheit', description: 'US standard' },
+          { label: 'Celsius' },
+        ],
+      },
+      {
+        id: '1',
+        prompt: 'Which theme?',
+        options: [{ label: 'Light' }, { label: 'Dark' }],
+      },
+    ])
+
+    const answered: Request = { ...req, state: 'resolved', response: { answer: '{"unit":"Celsius","1":null}' }, resolvedBy: 'alice', resolvedAt: at(9) }
+    run([
+      ev('item.completed', { item: item('q-q-t1-c10', 't1', 'input', 'completed', { seq: 4, content: payload.question, data: answered }) }),
+      ev('input.resolved', { request: answered }),
+    ], state)
+    messages = project(state)
+    const replyMsg = messages.find(m => m.questionPrompt !== undefined)
+    expect(replyMsg?.questions).toEqual(messages[1].approval?.questions ?? [
+      {
+        id: 'unit',
+        prompt: 'Which unit?',
+        options: [
+          { label: 'Fahrenheit', description: 'US standard' },
+          { label: 'Celsius' },
+        ],
+      },
+      {
+        id: '1',
+        prompt: 'Which theme?',
+        options: [{ label: 'Light' }, { label: 'Dark' }],
+      },
+    ])
+    expect(replyMsg?.content).toBe('{"unit":"Celsius","1":null}')
+  })
+
   it('places steering messages after the turn they were sent into', () => {
     seq = 0
     itemSeq = 0
@@ -354,5 +424,60 @@ describe('reducer', () => {
     expect(oldestItemSeq(state)).toBe(9)
     expect(state.lastSeq).toBe(40)
     expect(project(state).map(m => m.content)).toEqual(['Older', 'Older reply', 'Newer', 'Newer reply'])
+  })
+
+  it('extracts deduplicated data.skills (max 8) onto projected user messages', () => {
+    itemSeq = 0
+    const state = emptyChatState(S)
+    applySnapshot(state, {
+      items: [
+        item('in-1', 't1', 'user_message', 'completed', {
+          content: '',
+          data: { skills: [' workspace:deploy ', 'workspace:deploy', '', 'system:build-app', 's3', 's4', 's5', 's6', 's7', 's8', 's9'] },
+        }),
+      ],
+      turns: [turn('t1', 'completed')],
+      requests: [],
+      eventSeq: 1,
+    })
+    expect(skillsOf(state.items.get('in-1')!)).toEqual(['workspace:deploy', 'system:build-app', 's3', 's4', 's5', 's6', 's7', 's8'])
+    const msgs = project(state)
+    expect(msgs[0].role).toBe('user')
+    expect(msgs[0].skills).toEqual(['workspace:deploy', 'system:build-app', 's3', 's4', 's5', 's6', 's7', 's8'])
+  })
+
+  it('extracts inline data.contentParts onto projected user messages', () => {
+    itemSeq = 0
+    const state = emptyChatState(S)
+    applySnapshot(state, {
+      items: [
+        item('in-1', 't1', 'user_message', 'completed', {
+          content: 'how does grill-me work?',
+          data: {
+            skills: ['system:grill-me'],
+            contentParts: [
+              { type: 'text', text: 'how does ' },
+              { type: 'skill', skillID: ' system:grill-me ' },
+              { type: 'text', text: ' work?' },
+              { type: 'attachment', attachment: { id: 'ignored' } },
+            ],
+          },
+        }),
+      ],
+      turns: [turn('t1', 'completed')],
+      requests: [],
+      eventSeq: 1,
+    })
+    expect(contentPartsOf(state.items.get('in-1')!)).toEqual([
+      { type: 'text', text: 'how does ' },
+      { type: 'skill', skillID: 'system:grill-me' },
+      { type: 'text', text: ' work?' },
+    ])
+    const msgs = project(state)
+    expect(msgs[0].contentParts).toEqual([
+      { type: 'text', text: 'how does ' },
+      { type: 'skill', skillID: 'system:grill-me' },
+      { type: 'text', text: ' work?' },
+    ])
   })
 })

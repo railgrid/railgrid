@@ -524,7 +524,7 @@ export interface Session {
   title?: string
   runtime?: string
   model?: string
-  settings?: { project?: string; [key: string]: unknown }
+  settings?: { project?: string; reasoningEffortByModel?: Record<string, string>; [key: string]: unknown }
   archived?: boolean
   activeTurnID?: string
   activeTurnStatus?: TurnStatus
@@ -695,6 +695,7 @@ export function pendingIsQuestion(pending: PendingApproval | null | undefined): 
 export interface ChatMessage {
   actorID?: string
   questionPrompt?: string
+  questions?: AgentQuestion[]
   id: string
   role: 'user' | 'assistant'
   content: string
@@ -702,6 +703,9 @@ export interface ChatMessage {
   // attachments are the ids of the files a person's message carried (the
   // user message item's data.attachments).
   attachments?: string[]
+  // skills are the ids/names of the skills pinned to a user turn
+  // (the user message item's data.skills).
+  skills?: string[]
   createdAt?: string
   error?: string
   turnID?: string

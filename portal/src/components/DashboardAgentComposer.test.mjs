@@ -19,11 +19,60 @@ function splitSFC(url) {
 
 const composerSFC = splitSFC('./DashboardAgentComposer.vue')
 const overviewSFC = splitSFC('../pages/WorkspaceOverviewPage.vue')
+const modelReasoningSource = readFileSync(new URL('../agentkit/modelReasoning.ts', import.meta.url), 'utf8')
+const modelReasoningMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(modelReasoningSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(modelReasoningMod, modelReasoningMod.exports)
+const {
+  effectiveEffortForModel,
+  isUnsupportedReasoningEffort,
+  normalizeReasoningEffortMap,
+  reasoningEffortLabel,
+  reasoningOptionsForModel,
+} = modelReasoningMod.exports
+const modelBrandSource = readFileSync(new URL('../agentkit/modelBrand.ts', import.meta.url), 'utf8')
+const modelBrandMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(modelBrandSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(modelBrandMod, modelBrandMod.exports)
+const { detectAIModelBrand } = modelBrandMod.exports
 
-function mountComposer({ displayName = '', email = '', boundAddons = ['apps', 'agents', 'edges', 'code'], overlayOpen = false, overlayAvailable = true, initialAgents = [{ name: 'general-assistant', displayName: 'General Assistant' }] } = {}) {
+function mountComposer({
+  displayName = '',
+  email = '',
+  boundAddons = ['apps', 'agents', 'edges', 'code'],
+  overlayOpen = false,
+  overlayAvailable = true,
+  initialAgents = [{
+    name: 'general-assistant',
+    displayName: 'General Assistant',
+    runtimeType: 'Model',
+    defaultModel: 'gpt-primary',
+    models: ['gpt-primary', 'claude-sonnet'],
+  }],
+  modelsList = [
+    { metadata: { name: 'gpt-primary' }, spec: { displayName: 'GPT-5.2', providerRef: { name: 'openai' }, model: 'gpt-5.2', reasoningEffort: 'medium' } },
+    { metadata: { name: 'claude-sonnet' }, spec: { displayName: 'Claude Sonnet 4.6', providerRef: { name: 'anthropic' }, model: 'claude-sonnet-4-6' } },
+    { metadata: { name: 'unconfigured-model' }, spec: { displayName: 'Other Model', providerRef: { name: 'openai' }, model: 'gpt-5' } },
+  ],
+  providersList = [
+    { metadata: { name: 'openai' }, spec: { type: 'openai' } },
+    { metadata: { name: 'anthropic' }, spec: { type: 'anthropic' } },
+  ],
+  skillCatalog = {
+    skills: [
+      { id: 'system:build-app', name: 'build-app', description: 'Build web apps.', scope: 'system', enabled: true },
+      { id: 'workspace:deploy', name: 'deploy', description: 'Deploy services.', scope: 'workspace', enabled: true },
+      { id: 'workspace:off', name: 'off', description: 'Disabled.', scope: 'workspace', enabled: false },
+    ],
+    inputCapabilities: { attachments: true, skills: true, resources: false },
+  },
+} = {}) {
   const pushed = []
   const handoffs = []
   const selectedAgents = []
+  const fetchedURLs = []
   let overlayOpened = 0
   let ensureCalls = 0
   const auth = reactive({
@@ -56,22 +105,47 @@ function mountComposer({ displayName = '', email = '', boundAddons = ['apps', 'a
     if (preferred && existing.some(a => a.name === preferred)) return preferred
     return existing[0]?.name || 'workspace-assistant'
   }
+  const authFetchMock = async url => {
+    fetchedURLs.push(url)
+    if (url.endsWith('/models')) {
+      return new Response(JSON.stringify({ items: modelsList }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    if (url.endsWith('/modelproviders')) {
+      return new Response(JSON.stringify({ items: providersList }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    return new Response(JSON.stringify(skillCatalog), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
   const res = new Function(
     'computed', 'nextTick', 'ref', 'useId', 'watch', 'useRouter',
-    'ArrowUpRight', 'Bot', 'Boxes', 'FileText', 'GitBranch', 'Hexagon', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal',
-    'AIPrimaryAction', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
-    'useScopedNavigation', 'useAddonsStore', 'useAgentsOverlayStore', 'useAuthStore',
+    'ArrowUpRight', 'Bot', 'Boxes', 'FileText', 'GitBranch', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal',
+    'AIComposer', 'AIPrimaryAction', 'AIConversationComposer', 'AIAgentModelMenu',
+    'detectAIModelBrand',
+    'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel',
+    'authFetch', 'coreAddonScript', 'loadAddonScript', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
+    'useScopedNavigation', 'AGENTS_ADDON', 'useAgentsOverlayStore', 'useAddonsStore', 'useAuthStore',
     `${composerSFC.compiled}
-    return { greeting, userName, actions, collapsed, draft, input, canSend, send, onActionClick, closeOverlay }`,
+    return { greeting, userName, actions, collapsed, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, input, canSend, send, openManageSkills, onActionClick, closeOverlay }`,
   )(
     computed, nextTick, ref, () => 'test-id', watch, () => ({ push: async to => { pushed.push(to) } }),
-    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
-    {}, (c, u, a) => `${c}:${u}:${a}`, (key, prompt) => { handoffs.push({ key, prompt }) },
+    {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
+    {}, {}, {}, {},
+    detectAIModelBrand,
+    effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel,
+    authFetchMock, name => ({ tag: `railgrid-addon-${name}` }), async () => {}, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills, contentParts, modelPrefs) => {
+      handoffs.push({
+        key,
+        prompt,
+        ...(skills?.length ? { skills } : {}),
+        ...(contentParts?.length ? { contentParts } : {}),
+        ...(modelPrefs?.model ? { model: modelPrefs.model } : {}),
+        ...(modelPrefs?.reasoningEffortByModel ? { reasoningEffortByModel: modelPrefs.reasoningEffortByModel } : {}),
+      })
+    },
     ensureWorkspaceAgent,
     () => ({ scopePath: p => `/org-1/ws-1${p}` }),
-    () => addons, () => overlay, () => auth,
+    'agents', () => overlay, () => addons, () => auth,
   )
-  return { auth, addons, overlay, pushed, handoffs, selectedAgents, getOverlayOpened: () => overlayOpened, getEnsureCalls: () => ensureCalls, ...res }
+  return { auth, addons, overlay, pushed, handoffs, fetchedURLs, selectedAgents, getOverlayOpened: () => overlayOpened, getEnsureCalls: () => ensureCalls, ...res }
 }
 
 test('DashboardAgentComposer personalizes the greeting from displayName or email with a clean fallback', () => {
@@ -133,10 +207,16 @@ test('Option 2 DashboardAgentComposer submits every Home prompt straight into Ag
   assert.equal(focused, 1)
 
   assert.doesNotMatch(composerSFC.template, /<select/)
-  assert.match(composerSFC.template, /Railgrid Studio · New Thread/)
+  assert.doesNotMatch(composerSFC.template, /Railgrid Studio · New Thread/)
+  assert.match(composerSFC.template, /<AIComposer/)
+  assert.match(composerSFC.template, /<template #editor>/)
+  assert.match(composerSFC.template, /<template #primary>/)
+  assert.match(composerSFC.template, /<AIConversationComposer/)
   assert.match(composerSFC.template, /<h1 id="dashboard-agent-heading"/)
   assert.match(composerSFC.template, /id="dashboard-agent-composer"/)
-  assert.match(overviewSFC.template, /<div v-else-if="workspace"[\s\S]*<DashboardAgentComposer \/>/)
+  assert.match(overviewSFC.template, /<AppLayout :full-bleed="Boolean\(workspace && !isAddon\)"/)
+  assert.match(overviewSFC.template, /<div v-else-if="workspace" class="workspace-home-surface"[\s\S]*<DashboardAgentComposer \/>/)
+  assert.match(overviewSFC.source, /\.workspace-home-surface\b/)
 })
 
 test('Option 2 DashboardAgentComposer bootstraps a default Workspace Assistant when workspace has 0 agents', async () => {
@@ -148,4 +228,113 @@ test('Option 2 DashboardAgentComposer bootstraps a default Workspace Assistant w
   assert.deepEqual(mounted.selectedAgents, ['workspace-assistant'])
   assert.deepEqual(mounted.handoffs, [{ key: 'c-1:u-1:workspace-assistant', prompt: 'Summarize PagerDuty incidents every morning at 8am' }])
   assert.equal(mounted.pushed[0], '/org-1/ws-1/addons/agents/threads/~agent/workspace-assistant')
+})
+
+test('Home DashboardAgentComposer loads active agent skills, hands off selected skills, and disables /skill when unsupported', async () => {
+  const mounted = mountComposer({ email: 'craig@railgrid.ai' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(mounted.fetchedURLs[0], '/clusters/c-1/apis/agents.ai.railgrid.ai/v1alpha1/agents/general-assistant/skill-catalog')
+  assert.deepEqual(mounted.enabledSkills.value.map(s => s.id), ['system:build-app', 'workspace:deploy'])
+  assert.deepEqual(mounted.composerCommands.value.map(c => c.id), ['skill'])
+
+  mounted.selectedSkills.value = [{ id: 'workspace:deploy', name: 'deploy', description: 'Deploy services.', scope: 'workspace', enabled: true }]
+  mounted.contentParts.value = [
+    { type: 'text', text: 'run ' },
+    { type: 'skill', skillID: 'workspace:deploy' },
+    { type: 'text', text: ' now' },
+  ]
+  mounted.draft.value = 'run  now'
+  assert.equal(mounted.canSend.value, true)
+  await mounted.send()
+  assert.deepEqual(mounted.handoffs[0], {
+    key: 'c-1:u-1:general-assistant',
+    prompt: 'run  now',
+    skills: ['workspace:deploy'],
+    contentParts: [
+      { type: 'text', text: 'run ' },
+      { type: 'skill', skillID: 'workspace:deploy' },
+      { type: 'text', text: ' now' },
+    ],
+  })
+  assert.deepEqual(mounted.selectedSkills.value, [])
+  assert.deepEqual(mounted.contentParts.value, [])
+
+  mounted.openManageSkills()
+  assert.equal(mounted.pushed.at(-1), '/org-1/ws-1/addons/agents/general-assistant/skills')
+
+  const harnessMounted = mountComposer({
+    email: 'craig@railgrid.ai',
+    initialAgents: [{ name: 'codex-bot', displayName: 'Codex Bot', runtimeType: 'Harness' }],
+    skillCatalog: { skills: [], inputCapabilities: { attachments: false, skills: false, resources: false } },
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(harnessMounted.skillsAvailable.value, false)
+  assert.deepEqual(harnessMounted.composerCommands.value, [])
+  assert.equal(harnessMounted.showModelReasoningPicker.value, false)
+})
+
+test('Home DashboardAgentComposer scopes model+effort picker to Agent models, adjusts stops by provider, and hands off preferences', async () => {
+  const mounted = mountComposer({ email: 'craig@railgrid.ai' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+
+  assert.match(composerSFC.template, /<AIAgentModelMenu/)
+  assert.doesNotMatch(composerSFC.template, /<AIModelReasoningPicker/)
+  assert.equal(mounted.showHomeUnifiedMenu.value, true)
+  assert.equal(mounted.showModelReasoningPicker.value, true)
+  assert.deepEqual(mounted.homeMenuModels.value.map(m => ({ id: m.id, brand: m.brand })), [
+    { id: 'gpt-primary', brand: 'openai' },
+    { id: 'claude-sonnet', brand: 'anthropic' },
+  ])
+  assert.deepEqual(mounted.pickerModels.value.map(m => m.id), ['gpt-primary', 'claude-sonnet'])
+  assert.equal(mounted.selectedModelID.value, 'gpt-primary')
+  const gptChoice = mounted.homeMenuModels.value.find(m => m.id === 'gpt-primary')
+  assert.equal(gptChoice?.defaultEffortLabel, 'Medium')
+  assert.deepEqual(gptChoice?.effortOptions.map(o => o.value), ['minimal', 'low', 'medium', 'high', 'xhigh'])
+
+  mounted.selectHomeModelAndEffort({ modelID: 'claude-sonnet', effort: 'max' })
+  assert.equal(mounted.selectedModelID.value, 'claude-sonnet')
+  const claudeChoice = mounted.homeMenuModels.value.find(m => m.id === 'claude-sonnet')
+  assert.deepEqual(claudeChoice?.effortOptions.map(o => o.value), ['low', 'medium', 'high', 'max'])
+  assert.equal(claudeChoice?.effort, 'max')
+
+  mounted.draft.value = 'Plan our release'
+  await mounted.send()
+
+  assert.deepEqual(mounted.handoffs[0], {
+    key: 'c-1:u-1:general-assistant',
+    prompt: 'Plan our release',
+    model: 'claude-sonnet',
+    reasoningEffortByModel: { 'claude-sonnet': 'max' },
+  })
+})
+
+test('Home DashboardAgentComposer supports agent switching and Configure agent navigation in unified menu', () => {
+  const mounted = mountComposer({
+    email: 'craig@railgrid.ai',
+    initialAgents: [
+      {
+        name: 'general-assistant',
+        displayName: 'General Assistant',
+        runtimeType: 'Model',
+        defaultModel: 'gpt-primary',
+        models: ['gpt-primary'],
+      },
+      {
+        name: 'codex-bot',
+        displayName: 'Codex Bot',
+        runtimeType: 'Harness',
+        defaultModel: 'claude-sonnet',
+      },
+    ],
+  })
+
+  assert.deepEqual(mounted.homeAgentChoices.value.map(a => ({ name: a.name, brand: a.brand, runtimeType: a.runtimeType })), [
+    { name: 'general-assistant', brand: 'openai', runtimeType: 'Model' },
+    { name: 'codex-bot', brand: 'anthropic', runtimeType: 'Harness' },
+  ])
+  mounted.selectHomeAgent('codex-bot')
+  assert.deepEqual(mounted.selectedAgents, ['codex-bot'])
+
+  mounted.openConfigureAgent()
+  assert.equal(mounted.pushed.at(-1), '/org-1/ws-1/addons/agents/agents/general-assistant/config')
 })

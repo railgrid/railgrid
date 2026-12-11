@@ -38,7 +38,7 @@ func TestTurnSkillsAreTheProjectCatalog(t *testing.T) {
 	if w := f.serve("alice", http.MethodPost, verbs.SessionsResource, session.ID, "turn", "", turnRequest{Content: "x", Skills: []string{"workspace:nope"}}); w.Code != http.StatusBadRequest {
 		t.Fatalf("an unknown skill: %d %s", w.Code, w.Body.String())
 	}
-	if w := f.serve("alice", http.MethodPost, verbs.SessionsResource, session.ID, "turn", "", turnRequest{Content: "x", Skills: []string{"project-summary"}}); w.Code != http.StatusBadRequest {
+	if w := f.serve("alice", http.MethodPost, verbs.SessionsResource, session.ID, "turn", "", turnRequest{Content: "x", Skills: []string{"grill-me"}}); w.Code != http.StatusBadRequest {
 		t.Fatalf("an unqualified skill: %d %s", w.Code, w.Body.String())
 	}
 
@@ -57,10 +57,10 @@ func TestTurnSkillsAreTheProjectCatalog(t *testing.T) {
 		}
 		return schema.AssistantMessage("done", nil), nil
 	})
-	turn := f.startTurn("alice", session.ID, turnRequest{Content: "summarize", Skills: []string{"system:project-summary"}})
+	turn := f.startTurn("alice", session.ID, turnRequest{Content: "design interview", Skills: []string{"system:grill-me"}})
 	f.wait(f.a, turn, assistant.TurnCompleted)
 
-	if !strings.Contains(system, `<selected_skill id="system:project-summary"`) || !strings.Contains(system, "Read the project files that the caller provides") {
+	if !strings.Contains(system, `<selected_skill id="system:grill-me"`) || !strings.Contains(system, "<GRILL_ME>") || !strings.Contains(system, "ask_user") {
 		t.Errorf("the picked skill is not in the prompt:\n%s", system)
 	}
 	if !strings.Contains(system, `"id":"system:railgrid-auth"`) {

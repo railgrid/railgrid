@@ -13,6 +13,7 @@ export interface AgentKitSkill {
   name: string
   description: string
   scope: string
+  icon?: string
   enabled?: boolean
   editable?: boolean
   packagePath?: string
@@ -243,18 +244,18 @@ export interface AgentKitSlashToken {
 export function assistantSlashToken(value: string, caret = value.length): AgentKitSlashToken | null {
   const boundedCaret = Math.max(0, Math.min(caret, value.length))
   const prefix = value.slice(0, boundedCaret)
-  const slash = prefix.search(/(?:^|\s)\/([A-Za-z-]*)$/u)
+  const slash = prefix.search(/(?:^|\s)\/([A-Za-z0-9_:-]*)$/u)
   if (slash < 0) return null
   const start = prefix.lastIndexOf('/')
   if (start < 0) return null
   const query = prefix.slice(start + 1)
-  if (!/^[A-Za-z-]*$/u.test(query)) return null
+  if (!/^[A-Za-z0-9_:-]*$/u.test(query)) return null
   return { start, end: boundedCaret, query: query.toLowerCase() }
 }
 
 export function consumeAssistantSlashToken(value: string, token = assistantSlashToken(value)): string {
   if (!token) {
-    const match = /(?:^|\s)\/([A-Za-z-]+)(?=\s|$)/u.exec(value)
+    const match = /(?:^|\s)\/([A-Za-z0-9_:-]+)(?=\s|$)/u.exec(value)
     if (match) {
       const start = match.index + (match[0].startsWith('/') ? 0 : match[0].length - match[1].length - 1)
       token = { start, end: start + match[1].length + 1, query: match[1].toLowerCase() }
