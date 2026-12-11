@@ -431,7 +431,7 @@ func (a *Assistant) annotationCapture(w http.ResponseWriter, r *http.Request, ca
 	defer cancel()
 	shot, err := preview.CaptureRegion(ctx, preview.Options{
 		Config:  func(context.Context) (*rest.Config, error) { return call.Workspace.Config, nil },
-		Preview: func(ctx context.Context) (preview.Target, error) { return previewTarget(ctx, sandbox, call, p) },
+		Preview: func(ctx context.Context) (preview.Target, error) { return PreviewTarget(ctx, sandbox, call, p) },
 	}, region)
 	if err != nil {
 		klog.FromContext(ctx).V(2).Info("Annotation picture not taken", "project", p.Name, "err", err.Error())

@@ -16,21 +16,13 @@ package projects
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/rest"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
-	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
-	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/development"
-	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/workloadidentity"
 )
 
@@ -123,86 +115,5 @@ func TestProjectUsesOmitsSessions(t *testing.T) {
 	}
 	if !foundModel || !foundAddons {
 		t.Fatalf("unexpected grants: %+v", grants)
-	}
-}
-
-type fakePreviewResolver struct {
-	resp  development.AuthorizePreviewResponse
-	bound bool
-	err   error
-}
-
-func (f fakePreviewResolver) PreviewOf(context.Context, verbs.Call, *appsv1alpha1.Project) (development.AuthorizePreviewResponse, bool, error) {
-	return f.resp, f.bound, f.err
-}
-
-func TestThumbnailPreviewMapsBoundAndPrivateState(t *testing.T) {
-	p := &appsv1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: "cat-club"}}
-
-	unbound, err := thumbnailPreview(fakePreviewResolver{bound: false})(context.Background(), verbs.Call{}, p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if unbound.Ready || !strings.Contains(unbound.Message, "no development preview") {
-		t.Fatalf("unexpected unbound target: %+v", unbound)
-	}
-
-	target, err := thumbnailPreview(fakePreviewResolver{
-		bound: true,
-		resp: development.AuthorizePreviewResponse{
-			Ready:          true,
-			PreviewURL:     "https://cat-club-dev.example.com",
-			DesiredAccess:  bindings.AccessPublic,
-			ObservedAccess: bindings.AccessPrivate,
-		},
-	})(context.Background(), verbs.Call{}, p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !target.Ready || target.PreviewURL != "https://cat-club-dev.example.com" || !target.Private {
-		t.Fatalf("unexpected bound target: %+v", target)
-	}
-}
-
-func TestThumbnailHandoffCallsAccessVerbAndValidatesHTTPS(t *testing.T) {
-	var gotPath string
-	var handoffURL = "https://cat-club-dev.example.com/_handoff?token=abc"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"verb":   "access",
-			"result": map[string]string{"url": handoffURL},
-		})
-	}))
-	defer srv.Close()
-
-	resolver := fakePreviewResolver{
-		bound: true,
-		resp: development.AuthorizePreviewResponse{
-			Target: development.Target{
-				APIVersion:   "infrastructure.railgrid.ai/v1alpha1",
-				Resource:     "instances",
-				ResourceName: "cat-club-dev",
-			},
-		},
-	}
-	call := verbs.Call{Workspace: verbs.Workspace{Config: &rest.Config{Host: srv.URL}}}
-	p := &appsv1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: "cat-club"}}
-
-	got, err := thumbnailHandoff(resolver)(context.Background(), call, p, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if gotPath != "/apis/infrastructure.railgrid.ai/v1alpha1/instances/cat-club-dev/access" {
-		t.Fatalf("unexpected path: %q", gotPath)
-	}
-	if got != handoffURL {
-		t.Fatalf("got handoff %q, want %q", got, handoffURL)
-	}
-
-	handoffURL = "http://insecure.example.com/handoff"
-	if _, err := thumbnailHandoff(resolver)(context.Background(), call, p, ""); err == nil {
-		t.Fatal("expected error for non-https handoff URL")
 	}
 }

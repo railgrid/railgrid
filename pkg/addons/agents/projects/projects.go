@@ -20,7 +20,6 @@ package projects
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -29,17 +28,16 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	appsassistant "github.com/railgrid/railgrid/pkg/addons/apps/assistant"
 	"github.com/railgrid/railgrid/pkg/addons/apps/assistant/preview"
 	appsscheme "github.com/railgrid/railgrid/pkg/addons/apps/scheme"
 	"github.com/railgrid/railgrid/pkg/addons/apps/store"
 	storememory "github.com/railgrid/railgrid/pkg/addons/apps/store/memory"
 	storepostgres "github.com/railgrid/railgrid/pkg/addons/apps/store/postgres"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/addonrequests"
-	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	appintegrations "github.com/railgrid/railgrid/pkg/addons/apps/utils/integrations"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/addonflow"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/development"
@@ -52,7 +50,6 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	appsmcp "github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/mcpserver"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
-	"github.com/railgrid/railgrid/pkg/addons/sdk/verbcall"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/workloadidentity"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/workspaces"
@@ -112,13 +109,10 @@ func Open(ctx context.Context, log logr.Logger, config *rest.Config, clusters wo
 	}
 	dev := development.New(devOpts)
 	thumbs := thumbnail.New(thumbnail.Options{
-		Store: store,
-		Files: files,
-		Capture: preview.CaptureThumbnail(preview.ThumbnailOptions{
-			Preview: thumbnailPreview(dev),
-			Handoff: thumbnailHandoff(dev),
-		}),
-		Serves: dev.PreviewServes,
+		Store:   store,
+		Files:   files,
+		Capture: preview.CaptureThumbnail(appsassistant.ThumbnailOptions(dev)),
+		Serves:  dev.PreviewServes,
 	})
 	return &Module{
 		Files:              files,
@@ -285,58 +279,4 @@ func actionsAddress(config *rest.Config) (string, string, error) {
 		return "", "", err
 	}
 	return external, bundle, nil
-}
-
-type previewResolver interface {
-	PreviewOf(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) (development.AuthorizePreviewResponse, bool, error)
-}
-
-func thumbnailPreview(sandbox previewResolver) func(context.Context, verbs.Call, *appsv1alpha1.Project) (preview.Target, error) {
-	return func(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) (preview.Target, error) {
-		if sandbox == nil {
-			return preview.Target{}, errors.New("the development sandbox is not configured")
-		}
-		got, bound, err := sandbox.PreviewOf(ctx, call, p)
-		if err != nil {
-			return preview.Target{}, err
-		}
-		if !bound {
-			return preview.Target{Message: "The project has no development preview yet: it has no development template."}, nil
-		}
-		return preview.Target{
-			Ready:      got.Ready,
-			PreviewURL: got.PreviewURL,
-			Message:    got.Message,
-			Private:    got.DesiredAccess == bindings.AccessPrivate || got.ObservedAccess == bindings.AccessPrivate,
-		}, nil
-	}
-}
-
-func thumbnailHandoff(sandbox previewResolver) func(context.Context, verbs.Call, *appsv1alpha1.Project, string) (string, error) {
-	return func(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, _ string) (string, error) {
-		if sandbox == nil {
-			return "", errors.New("the development sandbox is not configured")
-		}
-		got, bound, err := sandbox.PreviewOf(ctx, call, p)
-		if err != nil {
-			return "", err
-		}
-		if !bound || got.Target.ResourceName == "" {
-			return "", errors.New("the project has no development instance")
-		}
-		gv, err := schema.ParseGroupVersion(got.Target.APIVersion)
-		if err != nil || got.Target.Resource == "" {
-			return "", fmt.Errorf("the development instance %s has no API to sign in through", got.Target.ResourceName)
-		}
-		var result struct {
-			URL string `json:"url"`
-		}
-		if err := verbcall.Call(ctx, call.Workspace.Config, gv.WithResource(got.Target.Resource), got.Target.ResourceName, "access", struct{}{}, &result); err != nil {
-			return "", err
-		}
-		if !strings.HasPrefix(result.URL, "https://") {
-			return "", errors.New("the sign-in URL infrastructure answered is not https")
-		}
-		return result.URL, nil
-	}
 }

@@ -28,22 +28,22 @@ describe('Project workbench panes redesign', () => {
       sourceRevision: 4,
       repository: {
         ref: 'repo-simple-todo',
-        branch: 'main',
         commits: [
           {
             commitSHA: '1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            branch: 'main',
             message: 'Initial scaffold',
             completedAt: '2026-12-10T20:00:00Z',
           },
           {
             commitSHA: '6c61f8cbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+            branch: 'main',
             message: 'Build todo UI',
             completedAt: '2026-12-10T23:35:00Z',
           },
         ],
       },
     }))
-    const getProjectCheckpoints = vi.fn(async () => ({ commits: [] }))
     const restoreProjectCheckpoint = vi.fn(async () => ({}))
 
     const state = new Function(
@@ -51,32 +51,79 @@ describe('Project workbench panes redesign', () => {
       'ExternalLink', 'GitBranch', 'Loader2', 'RefreshCw', 'RotateCcw',
       'AITimestamp', 'AIWorkbenchPane', 'InlineNotification', 'StatusBadge',
       'confirmDialog', 'toast', 'AgentsWorkbenchSection',
-      'getProjectCheckpoints', 'getProjectView', 'restoreProjectCheckpoint',
+      'getProjectView', 'restoreProjectCheckpoint',
       'defineProps', 'defineEmits',
       `${compiledHistory}
-      return { commits, sourceRevision, repoRef, repoBranch }`,
+      return { commits, error, sourceRevision, repoRef, repoBranch }`,
     )(
       computed, ref, watch,
       {}, {}, {}, {}, {},
       {}, {}, {}, {},
       async () => true, () => {}, {},
-      getProjectCheckpoints, getProjectView, restoreProjectCheckpoint,
+      getProjectView, restoreProjectCheckpoint,
       () => props, () => vi.fn(),
     )
 
     await new Promise(r => setTimeout(r, 0))
     expect(getProjectView).toHaveBeenCalledTimes(1)
-    expect(getProjectCheckpoints).not.toHaveBeenCalled()
     expect(state.repoRef.value).toBe('repo-simple-todo')
+    expect(state.repoBranch.value).toBe('main')
+    expect(state.error.value).toBe('')
     expect(state.sourceRevision.value).toBe(4)
     expect(state.commits.value.map((c: { commitSHA?: string }) => c.commitSHA?.slice(0, 7))).toEqual([
       '6c61f8c',
       '1111111',
     ])
+    expect(historySource).not.toContain('getProjectCheckpoints')
+    expect(historySource).not.toContain('repository?.branch')
     expect(historySource).toContain('<AITimestamp')
     expect(historySource).toContain('<AIWorkbenchPane')
     expect(historySource).toContain('<AgentsWorkbenchSection')
     expect(historySource).not.toContain('k-btn--secondary')
+  })
+
+  it('ProjectHistoryPane surfaces repository.commitsError instead of empty state', async () => {
+    const props = reactive({
+      api: { ctx: {} },
+      projectName: 'simple-todo',
+      active: true,
+      refreshTick: 0,
+    })
+
+    const getProjectView = vi.fn(async () => ({
+      name: 'simple-todo',
+      displayName: 'Simple Todo',
+      createdAt: '',
+      sourceRevision: 4,
+      repository: {
+        ref: 'repo-simple-todo',
+        commitsError: 'Git commit history is temporarily unavailable.',
+      },
+    }))
+
+    const state = new Function(
+      'computed', 'ref', 'watch',
+      'ExternalLink', 'GitBranch', 'Loader2', 'RefreshCw', 'RotateCcw',
+      'AITimestamp', 'AIWorkbenchPane', 'InlineNotification', 'StatusBadge',
+      'confirmDialog', 'toast', 'AgentsWorkbenchSection',
+      'getProjectView', 'restoreProjectCheckpoint',
+      'defineProps', 'defineEmits',
+      `${compiledHistory}
+      return { commits, error, sourceRevision, repoRef, repoBranch }`,
+    )(
+      computed, ref, watch,
+      {}, {}, {}, {}, {},
+      {}, {}, {}, {},
+      async () => true, () => {}, {},
+      getProjectView, vi.fn(async () => ({})),
+      () => props, () => vi.fn(),
+    )
+
+    await new Promise(r => setTimeout(r, 0))
+    expect(getProjectView).toHaveBeenCalledTimes(1)
+    expect(state.commits.value).toEqual([])
+    expect(state.repoBranch.value).toBe('')
+    expect(state.error.value).toBe('Git commit history is temporarily unavailable.')
   })
 
   it('uses canonical AIWorkbenchPane, AgentsWorkbenchSection, and valid button/input classes across Project panes', () => {

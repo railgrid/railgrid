@@ -9,7 +9,6 @@ import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
 import type { ApiClient } from '../../api'
 import {
-  getProjectCheckpoints,
   getProjectView,
   restoreProjectCheckpoint,
   type ProjectCommit,
@@ -25,7 +24,6 @@ const error = ref('')
 const rawCommits = ref<ProjectCommit[]>([])
 const sourceRevision = ref(0)
 const repoRef = ref('')
-const repoBranch = ref('')
 
 let loadSerial = 0
 
@@ -41,6 +39,8 @@ const commits = computed(() => {
     return 0
   })
 })
+
+const repoBranch = computed(() => commits.value[0]?.branch?.trim() || '')
 
 function shortSHA(commit: ProjectCommit): string {
   const raw = (commit.shortSHA || commit.commitSHA || '').trim()
@@ -58,20 +58,11 @@ async function load(): Promise<void> {
     const view = await getProjectView(props.api.ctx, targetProject)
     if (serial !== loadSerial || props.projectName !== targetProject) return
     repoRef.value = view.repository?.ref ?? ''
-    repoBranch.value = view.repository?.branch ?? ''
     sourceRevision.value = view.sourceRevision ?? 0
-
-    const viewCommits = view.repository?.commits ?? []
-    if (viewCommits.length > 0) {
-      rawCommits.value = viewCommits
-      return
-    }
-
-    const cp = await getProjectCheckpoints(props.api.ctx, targetProject).catch(() => null)
-    if (serial !== loadSerial || props.projectName !== targetProject) return
-    rawCommits.value = cp?.commits ?? []
-    if (cp && typeof cp.sourceRevision === 'number') {
-      sourceRevision.value = cp.sourceRevision
+    rawCommits.value = view.repository?.commits ?? []
+    const commitsError = view.repository?.commitsError?.trim() ?? ''
+    if (commitsError) {
+      error.value = commitsError
     }
   } catch (err) {
     if (serial !== loadSerial || props.projectName !== targetProject) return
@@ -117,7 +108,6 @@ watch(() => props.projectName, () => {
   rawCommits.value = []
   sourceRevision.value = 0
   repoRef.value = ''
-  repoBranch.value = ''
 })
 
 watch([() => props.projectName, () => props.active, () => props.refreshTick], ([name, active]) => {

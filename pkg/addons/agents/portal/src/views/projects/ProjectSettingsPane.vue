@@ -216,7 +216,6 @@ async function remove(): Promise<void> {
           <span class="agents-project-kv__label">Repository</span>
           <span v-if="projectView?.repository?.ref" class="agents-project-kv__value">
             <code>{{ projectView.repository.ref }}</code>
-            <span v-if="projectView.repository.branch" class="muted"> ({{ projectView.repository.branch }})</span>
           </span>
           <span v-else class="muted">Not connected</span>
         </div>
