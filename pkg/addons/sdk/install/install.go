@@ -148,6 +148,12 @@ func Bootstrap(ctx context.Context, opts Options) error {
 	if name := export.GetName(); name != opts.ExportName {
 		return fmt.Errorf("install: %s declares APIExport %q but init was configured for %q; re-run codegen", APIExportFileName, name, opts.ExportName)
 	}
+	// Everything from here on talks to kcp. Wait for it to answer first:
+	// init's pod is fresh, and the first dial may be refused for reasons
+	// that pass in seconds (waitReachable).
+	if err := waitReachable(ctx, opts.Config); err != nil {
+		return fmt.Errorf("install: %w", err)
+	}
 	owner, err := addonOwner(ctx, cl)
 	if err != nil {
 		return fmt.Errorf("install: %w", err)

@@ -37,6 +37,28 @@ var hubPathPrefixes = []string{
 	"/services/billing",
 }
 
+// portalPath is where a browser at the platform's bare address is sent: the
+// hub's portal, as kcp's mappings forward it.
+const portalPath = "/services/portal/"
+
+// hubUnauthenticatedPathPrefixes are those of hubPathPrefixes whose callers
+// the hub authenticates itself, so that kcp's front proxy must forward
+// requests below them without authenticating them (its
+// --unauthenticated-paths): the sign-in and the portal, which people reach
+// before they have a credential; the app sign-in routes the access gate
+// sends browsers to; the MCP endpoints, which relay the caller's bearer to
+// kcp and act on its answer; and the payment provider's webhook, which
+// carries the provider's signature and no credential of kcp's. The other
+// hub paths are APIs for signed-in callers and stay authenticated by the
+// proxy.
+var hubUnauthenticatedPathPrefixes = []string{
+	"/services/authentication",
+	"/services/mcp",
+	"/services/portal",
+	"/auth/apps",
+	"/services/billing",
+}
+
 // pathMapping is one entry of kcp's proxy mapping file: the front proxy's
 // --mapping-file and a standalone kcp's --miniproxy-mapping-file.
 type pathMapping struct {

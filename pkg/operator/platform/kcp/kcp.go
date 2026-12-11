@@ -428,14 +428,23 @@ func (r *reconciler) ensurePublicRoute(ctx context.Context, p *operatorv1alpha1.
 			return nil, err
 		}
 	}
+	// Everything goes to kcp, the hub's paths included: kcp's mappings
+	// forward those to the hub, and nothing is routed to the hub itself. A
+	// more specific route on the same host, the managed Dex's, wins over
+	// the rule for "/". The bare address, "/" itself, is the one path kcp
+	// has nothing for (a "/" mapping would be the proxy's default handler
+	// and take everything): the Gateway answers it with a redirect to the
+	// portal, with no backend involved.
+	rules := []resources.HTTPRouteRule{
+		{PathPrefix: "/", ServiceName: route.service, Port: route.port},
+		{PathPrefix: "/", Exact: true, RedirectTo: portalPath},
+	}
 	name := resources.RouteName(p, resources.ComponentKCP)
 	err = resources.EnsureHTTPRoute(ctx, r.deps.Client, r.deps.Scheme, p, p, resources.HTTPRoute{
 		Name:      name,
 		Component: resources.ComponentKCP,
 		Hostnames: []string{external.Hostname()},
-		// One rule, for everything: a more specific route on the same
-		// host, the managed Dex's, wins over it.
-		Rules: []resources.HTTPRouteRule{{PathPrefix: "/", ServiceName: route.service, Port: route.port}},
+		Rules:     rules,
 		// A watch, an exec and a tunnel last as long as the client likes.
 		DisableTimeouts: true,
 	})

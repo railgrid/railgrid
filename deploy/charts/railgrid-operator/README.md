@@ -23,7 +23,7 @@ Kubernetes 1.29 or later. The rest depends on what the `Platform` asks for:
 | `spec.kcp.embedded`, managed Dex, managed Postgres (the defaults) | A default StorageClass (or `storageClassName` in the spec) for two volumes: kcp's data and Postgres'. Nothing else from this table's other rows, apart from the Gateway below. |
 | `spec.gateway.manageRoutes: true` (the default) | Gateway API with `HTTPRoute` (v1) and `BackendTLSPolicy` (v1, or v1alpha3 on an older release), a Gateway controller that implements both, and a `Gateway` you created: the operator installs neither. See [The Gateway](#the-gateway) below for what the Gateway and the cluster's DNS have to do. |
 | `spec.gateway.manageRoutes: false` | No Gateway API. You route to the Services named in `status.services` yourself. |
-| `spec.kcp.operator` | [kcp-operator](https://github.com/kcp-dev/kcp-operator) and cert-manager, both installed and running, and an etcd the spec points at: the operator runs none. The shards run the kcp build the hub embeds (`ghcr.io/mjudeikis/kcp`, tagged with its commit), not the kcp release kcp-operator would pick: they are started with that build's flags and serve the add-ons' custom subresources. `spec.images["kcp"]` overrides it with another build of the same code. |
+| `spec.kcp.operator` | [kcp-operator](https://github.com/kcp-dev/kcp-operator) and cert-manager, both installed and running, and an etcd the spec points at: the operator runs none. The shards run the kcp build the hub embeds (`ghcr.io/railgrid/kcp`, tagged with its commit), not the kcp release kcp-operator would pick: they are started with that build's flags and serve the add-ons' custom subresources. `spec.images["kcp"]` overrides it with another build of the same code. |
 | `spec.kcp.external` | A kcp you run. The operator publishes the proxy mappings that kcp must load in ConfigMap `<platform>-kcp-hub-mappings`; applying them, and making that kcp trust the platform's issuer, is yours to do. So is giving it the client certificate it presents to the add-ons' servers, Secret `<platform>-kcp-addon-client`: its `tls.crt` and `tls.key` as `--virtual-resource-endpoint-client-cert-file` and `--virtual-resource-endpoint-client-key-file`, its `ca.crt` as `--virtual-resource-endpoint-ca-file`. Without them that kcp cannot serve what an add-on exports through it (its pages, its MCP server). With `spec.kcp.embedded` and `spec.kcp.operator` the operator wires this itself. |
 | `spec.database.external` | A Postgres and a Secret with an admin `postgres://` URL. |
 | `spec.identity.oidc` | An OIDC issuer with a public client for the platform. |
@@ -53,7 +53,17 @@ things have to hold, and the operator checks none of them for you:
    attaches two HTTPRoutes to it: `/dex` to the managed Dex over plain HTTP,
    and everything else to kcp over TLS, with a `BackendTLSPolicy` that names
    the operator's internal CA (ConfigMap `<platform>-internal-ca-bundle`). A
-   controller without `BackendTLSPolicy` cannot publish kcp.
+   controller without `BackendTLSPolicy` cannot publish kcp. Nothing is
+   routed to the hub: its paths are kcp's mappings. One further rule
+   answers `/` exactly, the bare address a person types, with a redirect to
+   `/services/portal/`: a `RequestRedirect` filter the Gateway serves
+   itself, with no backend, because kcp's mappings cannot single out `/`.
+   With `spec.kcp.operator` kcp's front proxy forwards the sign-in, the
+   portal, the app sign-in, MCP and the billing webhook without
+   authenticating the caller (`--unauthenticated-paths`, set by the
+   operator), since the hub does that itself. With `manageRoutes: false`,
+   send everything to `status.services.frontProxy`, and redirect `/`
+   yourself or use `/services/portal/`.
 2. **The public URL answers from inside the cluster, under the same host and
    the same port.** The hub and kcp fetch the issuer's discovery document and
    keys from `spec.externalURL` + `/dex`, because that is the issuer the

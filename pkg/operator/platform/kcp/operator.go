@@ -93,6 +93,16 @@ const (
 	frontProxyClientCert = "/etc/kcp-front-proxy/requestheader-client/tls.crt"
 	frontProxyClientKey  = "/etc/kcp-front-proxy/requestheader-client/tls.key"
 
+	// frontProxyShardPeerKubeconfig is the kubeconfig kcp-operator renders and
+	// mounts for the front proxy: its one cluster is the root shard and its
+	// client certificate is in system:masters. The kcp build the hub embeds
+	// requires it as --shard-peer-kubeconfig, the seed the proxy discovers
+	// the shards, the core identities and the service accounts through;
+	// kcp-operator (v0.10) passes --root-kubeconfig and --shards-kubeconfig
+	// for the same file, which that build ignores, and starts a proxy that
+	// exits with "--shard-peer-kubeconfig is required".
+	frontProxyShardPeerKubeconfig = "/etc/kcp-front-proxy/kubeconfig/kubeconfig"
+
 	// conditionAvailable is the condition kcp-operator sets on a
 	// RootShard, a Shard and a FrontProxy whose Deployment is up.
 	conditionAvailable = "Available"
@@ -415,6 +425,15 @@ func frontProxySpec(p *operatorv1alpha1.Platform) map[string]any {
 		"rootShard":              map[string]any{"ref": map[string]any{"name": resources.KCPRootShardName(p)}},
 		"auth":                   authSpec(p),
 		"additionalPathMappings": mappings,
+		"extraArgs": []any{
+			"--shard-peer-kubeconfig=" + frontProxyShardPeerKubeconfig,
+			// The hub authenticates the callers of these itself (see
+			// hubUnauthenticatedPathPrefixes); the proxy would refuse a
+			// browser that has no token yet before consulting its
+			// mappings. The mapping entries cannot say it: kcp-operator
+			// renders them from a spec of its own with no such field.
+			"--unauthenticated-paths=" + strings.Join(hubUnauthenticatedPathPrefixes, ","),
+		},
 		"extraVolumes": []any{map[string]any{
 			"name":      internalCAVolume,
 			"configMap": map[string]any{"name": resources.InternalCAConfigMapName(p)},

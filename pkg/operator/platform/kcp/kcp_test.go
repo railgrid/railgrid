@@ -24,6 +24,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -257,19 +258,45 @@ func (h *harness) assertRoute(service string, port int64, hostname, caConfigMap 
 		h.t.Errorf("route hostnames = %v", hostnames)
 	}
 	rules, _, _ := unstructured.NestedSlice(route.Object, "spec", "rules")
-	if len(rules) != 1 {
-		h.t.Fatalf("the route has %d rules, want the one for /: a second would contend with the managed Dex's", len(rules))
+	// Every rule by "<type> <path>": the backend it names, or the redirect
+	// the Gateway answers with.
+	type backendRef struct {
+		name string
+		port int64
 	}
-	rule := rules[0].(map[string]any)
-	if path, _, _ := unstructured.NestedString(rule["matches"].([]any)[0].(map[string]any), "path", "value"); path != "/" {
-		h.t.Errorf("route path = %q", path)
+	got := map[string]backendRef{}
+	for _, item := range rules {
+		rule := item.(map[string]any)
+		match := rule["matches"].([]any)[0].(map[string]any)
+		matchType, _, _ := unstructured.NestedString(match, "path", "type")
+		path, _, _ := unstructured.NestedString(match, "path", "value")
+		if filters, ok := rule["filters"].([]any); ok {
+			filter := filters[0].(map[string]any)
+			to, _, _ := unstructured.NestedString(filter, "requestRedirect", "path", "replaceFullPath")
+			code, _, _ := unstructured.NestedInt64(filter, "requestRedirect", "statusCode")
+			got[matchType+" "+path] = backendRef{"redirect " + to, code}
+			if _, has := rule["backendRefs"]; has {
+				h.t.Errorf("rule %s %s has backendRefs next to its redirect", matchType, path)
+			}
+			continue
+		}
+		backend := rule["backendRefs"].([]any)[0].(map[string]any)
+		got[matchType+" "+path] = backendRef{backend["name"].(string), backend["port"].(int64)}
+		if timeouts, _, _ := unstructured.NestedStringMap(rule, "timeouts"); timeouts["request"] != "0s" || timeouts["backendRequest"] != "0s" {
+			h.t.Errorf("rule %s %s timeouts = %v, want them off", matchType, path, timeouts)
+		}
 	}
-	backend := rule["backendRefs"].([]any)[0].(map[string]any)
-	if backend["name"] != service || backend["port"] != port {
-		h.t.Errorf("route backend = %v:%v, want %s:%d", backend["name"], backend["port"], service, port)
+	// Everything to kcp; the bare address is a redirect to the portal,
+	// answered by the Gateway. Nothing is routed to the hub.
+	want := map[string]backendRef{
+		"PathPrefix /": {service, port},
+		"Exact /":      {"redirect /services/portal/", 302},
 	}
-	if timeouts, _, _ := unstructured.NestedStringMap(rule, "timeouts"); timeouts["request"] != "0s" || timeouts["backendRequest"] != "0s" {
-		h.t.Errorf("route timeouts = %v, want them off", timeouts)
+	if !reflect.DeepEqual(got, want) {
+		h.t.Errorf("route rules = %v, want %v", got, want)
+	}
+	if h.exists("railgrid-hub", newObject(resources.BackendTLSPolicyGVK, namespace, "railgrid-hub")) {
+		h.t.Error("a BackendTLSPolicy for the hub was created: nothing is routed to the hub")
 	}
 
 	policy := h.object(resources.BackendTLSPolicyGVK, routeName)
@@ -748,6 +775,10 @@ func TestOperatorObjects(t *testing.T) {
 		"rootShard":              map[string]any{"ref": map[string]any{"name": "railgrid-root"}},
 		"auth":                   wantAuth,
 		"additionalPathMappings": mappings,
+		"extraArgs": []any{
+			"--shard-peer-kubeconfig=/etc/kcp-front-proxy/kubeconfig/kubeconfig",
+			"--unauthenticated-paths=/services/authentication,/services/mcp,/services/portal,/auth/apps,/services/billing",
+		},
 		"extraVolumes": []any{map[string]any{
 			"name": "railgrid-internal-ca", "configMap": map[string]any{"name": "railgrid-internal-ca-bundle"},
 		}},
