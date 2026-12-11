@@ -19,6 +19,7 @@ import { confirmDialog } from '@portal/portalkit/confirm'
 import { containModalTab } from '@portal/portalkit/modal-focus'
 import { toast } from '@portal/portalkit/toast'
 import AgentTemplateCards from '../components/AgentTemplateCards.vue'
+import AgentModelField from '../components/AgentModelField.vue'
 import AgentTemplateListInput from '../components/AgentTemplateListInput.vue'
 import AgentDigestSchedule from '../components/AgentDigestSchedule.vue'
 import {
@@ -313,11 +314,25 @@ const canSubmit = computed(() => {
 })
 
 // Coming back from the ai or edges pages in another tab: read again.
+const checkingModels = ref(false)
+async function refreshModels(): Promise<void> {
+  if (checkingModels.value) return
+  checkingModels.value = true
+  try {
+    await Promise.all([props.store.refresh('models'), props.store.refresh('modelProviders')])
+  } finally {
+    checkingModels.value = false
+  }
+}
+
 const pendingRefresh = new Set<'edges' | 'models' | 'toolConnections'>()
 function refreshAfterSetup(): void {
   for (const resource of pendingRefresh) {
+    if (resource === 'models') {
+      void refreshModels()
+      continue
+    }
     void props.store.refresh(resource)
-    if (resource === 'models') void props.store.refresh('modelProviders')
   }
   pendingRefresh.clear()
 }
@@ -756,7 +771,7 @@ async function submitTemplate(chosen: AgentTemplate, normalizedName: string): Pr
                       <div v-if="hostEdges.length === 0" class="agents-form-actions">
                         <a :href="connectMachineHref" @click="pendingRefresh.add('edges')" @auxclick.middle="pendingRefresh.add('edges')" target="_blank" rel="noopener noreferrer"
                           class="k-dashboard-action agents-setup-link" aria-label="Connect a machine (opens in a new tab)">
-                          Connect a machine <ExternalLink aria-hidden="true" />
+                          Connect a machine <ExternalLink :size="14" aria-hidden="true" />
                         </a>
                         <button type="button" class="k-btn k-btn--ghost" :disabled="busy || edgeSlice.loading" @click="store.refresh('edges')">{{ edgeSlice.loading ? 'Checking machines…' : 'Check again' }}</button>
                       </div>
@@ -778,8 +793,8 @@ async function submitTemplate(chosen: AgentTemplate, normalizedName: string): Pr
                       <span id="agent-create-harnesscred-hint" class="agents-hint">{{ selectedHarness ? `Runs ${selectedHarness}.` : 'A Model of a claude-code or codex provider.' }}</span>
                       <span v-if="harnessModelList.length === 0" id="agent-create-harnesscred-empty" class="agents-hint">
                         No harness credentials yet —
-                        <a class="k-dashboard-action" :href="aiPageHref(api.ctx, 'providers')" target="_blank" rel="noopener noreferrer" @click="pendingRefresh.add('models')">
-                          add a Claude Code or Codex provider and model in AI <ExternalLink aria-hidden="true" />
+                        <a class="k-dashboard-action agents-setup-link" :href="aiPageHref(api.ctx, 'providers')" target="_blank" rel="noopener noreferrer" @click="pendingRefresh.add('models')">
+                          add a Claude Code or Codex provider and model in AI <ExternalLink :size="14" aria-hidden="true" />
                         </a>
                       </span>
                     </label>
@@ -804,37 +819,24 @@ async function submitTemplate(chosen: AgentTemplate, normalizedName: string): Pr
                     <span id="agent-create-github-hint" class="agents-hint">{{ githubSlot.description }}</span>
                     <span v-if="githubSlot.required && !githubConnections.length" class="agents-hint">
                       No GitHub connections yet —
-                      <a class="k-dashboard-action" :href="aiPageHref(api.ctx, 'tools')" target="_blank" rel="noopener noreferrer" @click="pendingRefresh.add('toolConnections')">add one in AI <ExternalLink aria-hidden="true" /></a>
+                      <a class="k-dashboard-action agents-setup-link" :href="aiPageHref(api.ctx, 'tools')" target="_blank" rel="noopener noreferrer" @click="pendingRefresh.add('toolConnections')">add one in AI <ExternalLink :size="14" aria-hidden="true" /></a>
                     </span>
                   </label>
                 </template>
               </template>
 
               <div v-if="!isHarness || connectionSlots.length" :class="{ 'agents-grid2': connectionSlots.length > 0 }">
-              <div v-if="!isHarness" class="agents-template-parameter">
-                <label>
-                  <span id="agent-create-model-label">Model *</span>
-                  <FormSelect
-                    id="agent-create-model"
-                    v-model="modelRef"
-                    name="modelRef"
-                    :options="credentialOptions"
-                    placeholder="— pick a model —"
-                    :required="true"
-                    :disabled="busy"
-                    :invalid="Boolean(errors.modelRef)"
-                    labelledby="agent-create-model-label"
-                    :describedby="['agent-create-model-hint', credentialOptions.length === 0 ? 'agent-create-model-empty' : '', errors.modelRef ? 'agent-create-model-error' : ''].filter(Boolean).join(' ')"
-                  />
-                  <span v-if="errors.modelRef" id="agent-create-model-error" class="agents-fielderr" role="alert">{{ errors.modelRef }}</span>
-                  <span id="agent-create-model-hint" class="agents-hint">{{ chatModelList.some(model => model.metadata.name === modelRef && modelReady(model)) ? 'Ready to use' : 'The default model for this agent.' }}</span>
-                </label>
-                <p v-if="credentialOptions.length === 0" id="agent-create-model-empty" class="agents-hint">
-                  This workspace needs a chat model.
-                  <a class="k-dashboard-action" :href="aiPageHref(api.ctx, 'create/model')" target="_blank" rel="noopener noreferrer" @click="pendingRefresh.add('models')">Add a model in AI <ExternalLink aria-hidden="true" /></a>
-                  <button type="button" class="k-btn k-btn--ghost" :disabled="busy || models.loading" @click="store.refresh('models'); store.refresh('modelProviders')">Check again</button>
-                </p>
-              </div>
+              <AgentModelField
+                v-if="!isHarness"
+                v-model="modelRef"
+                :store="store"
+                :api="api"
+                :disabled="busy"
+                :error="errors.modelRef"
+                :checking="checkingModels"
+                @open-external-setup="pendingRefresh.add('models')"
+                @refresh="refreshModels"
+              />
               <label v-for="slot in connectionSlots" :key="slot.key">
                 <span :id="`agent-create-slot-${slot.key}-label`">{{ slot.connectionType === 'websearch' ? 'Web search' : slotLabel(slot) }}{{ slot.required ? ' *' : ' (optional)' }}</span>
                 <FormSelect

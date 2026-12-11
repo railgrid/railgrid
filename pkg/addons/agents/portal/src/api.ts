@@ -252,6 +252,18 @@ export class ApiClient {
   // ---- what the pages pick from ----------------------------------------------
 
   listModels = () => this.kube.listAll(R.models) as unknown as Promise<Model[]>
+  createModel = (name: string, providerName: string, model: string, opts: { displayName?: string; default?: boolean } = {}) =>
+    this.kube.create(R.models, {
+      apiVersion: `${AI_GROUP}/v1alpha1`,
+      kind: 'Model',
+      metadata: { name },
+      spec: {
+        providerRef: { name: providerName },
+        model,
+        ...(opts.displayName ? { displayName: opts.displayName } : {}),
+        ...(opts.default ? { default: true } : {}),
+      },
+    } as never) as unknown as Promise<Model>
   listModelProviders = () => this.kube.listAll(R.modelproviders) as unknown as Promise<ModelProvider[]>
   listToolConnections = () => this.kube.listAll(R.toolconnections) as unknown as Promise<ToolConnection[]>
   listSkills = () => this.kube.listAll(R.skills) as unknown as Promise<Skill[]>

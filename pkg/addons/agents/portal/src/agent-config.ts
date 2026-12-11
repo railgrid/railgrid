@@ -6,7 +6,7 @@
 
 import { isHarnessProviderType } from '@portal/agentkit/modelBrand'
 import type { AppStore } from './store'
-import { condition, type Agent, type Condition, type EdgeServer, type HarnessStatus, type Model } from './types'
+import { condition, type Agent, type Condition, type EdgeServer, type HarnessStatus, type Model, type ModelProvider } from './types'
 
 export const MODEL_PROVIDER_CLAUDE_CODE = 'claude-code'
 export const MODEL_PROVIDER_CODEX = 'codex'
@@ -31,6 +31,33 @@ export function chatModels(store: AppStore): Model[] {
 
 export function harnessModels(store: AppStore): Model[] {
   return store.models.data.filter(model => isHarnessProviderType(providerTypeOf(store, model)))
+}
+
+export function chatModelProviders(store: AppStore): ModelProvider[] {
+  return store.modelProviders.data.filter(provider => !isHarnessProviderType(provider.spec.type))
+}
+
+export function providerDiscoveredModels(provider: ModelProvider | undefined): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of provider?.status?.models ?? []) {
+    const id = raw.trim()
+    if (id && !seen.has(id)) {
+      seen.add(id)
+      out.push(id)
+    }
+  }
+  return out
+}
+
+export function uniqueModelName(modelId: string, existing: readonly Model[]): string {
+  const base = modelId.toLowerCase().replace(/[^a-z0-9.-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 253).replace(/[-.]+$/g, '') || 'model'
+  const taken = new Set(existing.map(m => m.metadata.name))
+  if (!taken.has(base)) return base
+  for (let i = 2; ; i++) {
+    const candidate = `${base.slice(0, 250 - String(i).length)}-${i}`
+    if (!taken.has(candidate)) return candidate
+  }
 }
 
 export function modelReady(model: Model | undefined): boolean {
