@@ -28,6 +28,8 @@ const props = withDefaults(defineProps<{
   minWorkbenchWidth?: number
   /** Breakpoint below which the workbench replaces the conversation. */
   mobileBreakpoint?: number
+  /** Expand the desktop workbench across the workspace width. */
+  maximized?: boolean
 }>(), {
   open: false,
   ariaLabel: 'AI workspace',
@@ -39,10 +41,12 @@ const props = withDefaults(defineProps<{
   minConversationWidth: 480,
   minWorkbenchWidth: 360,
   mobileBreakpoint: 999,
+  maximized: false,
 })
 
 const emit = defineEmits<{
   'update:open': [open: boolean]
+  'update:maximized': [maximized: boolean]
   close: []
   resize: [split: number]
   'compact-change': [compact: boolean]
@@ -82,6 +86,7 @@ const splitBounds = computed(() => {
 })
 const workspaceStyle = computed(() => ({ '--k-ai-workspace-conversation-basis': `${split.value}%` }))
 const conversationHidden = computed(() => mobileViewport.value && props.open)
+const effectiveMaximized = computed(() => props.open && props.maximized && !mobileViewport.value)
 
 function clampSplit(value: number): number {
   const { min, max } = splitBounds.value
@@ -188,6 +193,11 @@ function toggle(trigger: HTMLElement | null = null): void {
   } else openWorkbench(trigger)
 }
 
+function toggleMaximized(): void {
+  if (!props.open || mobileViewport.value) return
+  emit('update:maximized', !props.maximized)
+}
+
 function handleKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || !props.open) return
   // Let a nested dialog/menu consume its own Escape contract first. The
@@ -196,11 +206,15 @@ function handleKeydown(event: KeyboardEvent): void {
   if (target?.closest('[role="dialog"], [role="alertdialog"], [data-k-modal], [data-k-menu]')) return
   event.preventDefault()
   event.stopPropagation()
+  if (effectiveMaximized.value) {
+    emit('update:maximized', false)
+    return
+  }
   closeWorkbench()
 }
 
 function startResize(event: PointerEvent): void {
-  if (!props.open || mobileViewport.value || !root.value) return
+  if (!props.open || mobileViewport.value || props.maximized || !root.value) return
   event.preventDefault()
   pointerID = event.pointerId
   resizing.value = true
@@ -229,7 +243,7 @@ function stopResize(event?: PointerEvent): void {
 }
 
 function handleResizeKeydown(event: KeyboardEvent): void {
-  if (!props.open || mobileViewport.value) return
+  if (!props.open || mobileViewport.value || props.maximized) return
   const amount = event.shiftKey ? 5 : 2
   if (event.key === 'ArrowLeft') {
     event.preventDefault()
@@ -249,6 +263,9 @@ function handleResizeKeydown(event: KeyboardEvent): void {
 watch(() => props.defaultSplit, value => {
   if (!resizing.value) updateSplit(value)
 })
+watch(() => props.maximized, maximized => {
+  if (maximized) stopResize()
+})
 watch(() => props.open, (open, previous) => {
   if (open === previous) return
   if (open) {
@@ -256,6 +273,7 @@ watch(() => props.open, (open, previous) => {
     focusWorkspace()
   } else if (previous) {
     stopResize()
+    if (props.maximized) emit('update:maximized', false)
     restoreFocus()
   }
 })
@@ -278,14 +296,14 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', syncViewport)
 })
 
-defineExpose({ close: closeWorkbench, open: openWorkbench, toggle, split })
+defineExpose({ close: closeWorkbench, open: openWorkbench, toggle, toggleMaximized, split })
 </script>
 
 <template>
   <section
     ref="root"
     class="k-ai-workspace"
-    :class="{ 'k-ai-workspace--open': open, 'k-ai-workspace--mobile': mobileViewport, 'k-ai-workspace--resizing': resizing }"
+    :class="{ 'k-ai-workspace--open': open, 'k-ai-workspace--mobile': mobileViewport, 'k-ai-workspace--resizing': resizing, 'k-ai-workspace--maximized': effectiveMaximized }"
     :style="workspaceStyle"
     :aria-label="ariaLabel"
     data-k-ai-workspace
@@ -294,7 +312,8 @@ defineExpose({ close: closeWorkbench, open: openWorkbench, toggle, split })
     <section
       class="k-ai-workspace__conversation"
       :aria-label="conversationLabel"
-      :aria-hidden="conversationHidden ? 'true' : undefined"
+      :aria-hidden="(conversationHidden || effectiveMaximized) ? 'true' : undefined"
+      :inert="conversationHidden || effectiveMaximized"
       tabindex="-1"
       v-show="!conversationHidden"
       data-k-ai-workspace-conversation
@@ -312,7 +331,8 @@ defineExpose({ close: closeWorkbench, open: openWorkbench, toggle, split })
       :aria-valuemax="splitBounds.max"
       :aria-valuenow="split"
       :aria-valuetext="`${Math.round(split)}% conversation pane`"
-      tabindex="0"
+      :aria-hidden="effectiveMaximized ? 'true' : undefined"
+      :tabindex="effectiveMaximized ? -1 : 0"
       data-k-ai-workspace-resize
       @pointerdown="startResize"
       @keydown="handleResizeKeydown"
@@ -342,7 +362,7 @@ defineExpose({ close: closeWorkbench, open: openWorkbench, toggle, split })
           >
             <ArrowLeft aria-hidden="true" />
           </button>
-          <slot name="workbench-header" :open="open" :mobile="mobileViewport" :close="closeWorkbench" />
+          <slot name="workbench-header" :open="open" :mobile="mobileViewport" :maximized="effectiveMaximized" :toggle-maximized="toggleMaximized" :close="closeWorkbench" />
         </header>
         <div class="k-ai-workspace__workbench-body">
           <slot name="workbench" :open="open" :mobile="mobileViewport" />

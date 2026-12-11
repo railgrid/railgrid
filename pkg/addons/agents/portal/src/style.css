@@ -1193,6 +1193,12 @@ railgrid-addon-agents .agents-workbench-toggle:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--color-accent, #8b6bff) 50%, transparent);
   outline-offset: 2px;
 }
+railgrid-addon-agents .agents-workbench-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
 
 /* Keep conversation targets generous on touch without expanding desktop
  * chrome. */

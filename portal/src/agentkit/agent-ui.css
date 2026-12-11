@@ -577,6 +577,9 @@ button.k-workbench-tab {
   grid-template-columns: minmax(0, 100%) 0px minmax(0, 1fr);
   transition-duration: var(--k-ai-pane-leave-duration);
 }
+.k-ai-workspace--open.k-ai-workspace--maximized:not(.k-ai-workspace--mobile) {
+  grid-template-columns: minmax(0, 0%) 0px minmax(0, 1fr);
+}
 .k-ai-workspace--resizing { transition: none; }
 .k-ai-workspace-pane-enter-active {
   transition: transform var(--k-ai-pane-enter-duration) var(--k-ai-pane-easing), opacity var(--k-ai-pane-enter-duration) ease-out;
@@ -591,6 +594,9 @@ button.k-workbench-tab {
 .k-ai-workspace--mobile .k-ai-workspace-pane-leave-to { transform: none; }
 @media (prefers-reduced-motion: reduce) {
   .k-ai-workspace,
+  .k-ai-workspace__conversation,
+  .k-ai-workspace__workbench,
+  .k-ai-workspace__resize,
   .k-ai-workspace-pane-enter-active,
   .k-ai-workspace-pane-leave-active { transition: none; }
   .k-ai-workspace-pane-enter-from,
@@ -605,8 +611,24 @@ button.k-workbench-tab {
   grid-column: 1;
   display: flex;
   overflow: hidden;
+  opacity: 1;
+  transition: opacity var(--k-ai-pane-leave-duration) ease-out;
 }
-.k-ai-workspace__resize { grid-column: 2; }
+.k-ai-workspace--open.k-ai-workspace--maximized:not(.k-ai-workspace--mobile) .k-ai-workspace__conversation {
+  opacity: 0;
+  pointer-events: none;
+}
+.k-ai-workspace__resize {
+  grid-column: 2;
+  transition: background-color 150ms ease, opacity var(--k-ai-pane-leave-duration) ease-out, width var(--k-ai-pane-enter-duration) var(--k-ai-pane-easing), min-width var(--k-ai-pane-enter-duration) var(--k-ai-pane-easing);
+}
+.k-ai-workspace--open.k-ai-workspace--maximized:not(.k-ai-workspace--mobile) .k-ai-workspace__resize {
+  width: 0;
+  min-width: 0;
+  opacity: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
 .k-ai-workspace__workbench {
   grid-column: 3;
   display: flex;
@@ -614,6 +636,10 @@ button.k-workbench-tab {
   overflow: hidden;
   border-inline-start: 1px solid var(--color-border-subtle, rgba(255, 255, 255, .07));
   background: var(--color-surface-raised, #111320);
+  transition: border-inline-start-color var(--k-ai-pane-leave-duration) ease-out;
+}
+.k-ai-workspace--open.k-ai-workspace--maximized:not(.k-ai-workspace--mobile) .k-ai-workspace__workbench {
+  border-inline-start-color: transparent;
 }
 .k-ai-workspace__workbench:focus { outline: none; }
 .k-ai-workspace__workbench-header {
