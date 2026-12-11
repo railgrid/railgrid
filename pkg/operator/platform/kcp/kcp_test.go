@@ -656,6 +656,22 @@ func assertSpec(t *testing.T, obj *unstructured.Unstructured, want map[string]an
 	}
 }
 
+// What every shard gets to forward to the add-ons' servers.
+var (
+	wantAddonClientArgs = []any{
+		"--feature-gates=CacheAPIs=true",
+		"--virtual-resource-endpoint-client-cert-file=/etc/railgrid/kcp-addon-client/tls.crt",
+		"--virtual-resource-endpoint-client-key-file=/etc/railgrid/kcp-addon-client/tls.key",
+		"--virtual-resource-endpoint-ca-file=/etc/railgrid/kcp-addon-client/ca.crt",
+	}
+	wantAddonClientVolumes = []any{map[string]any{
+		"name": "railgrid-kcp-addon-client", "secret": map[string]any{"secretName": "railgrid-kcp-addon-client"},
+	}}
+	wantAddonClientMounts = []any{map[string]any{
+		"name": "railgrid-kcp-addon-client", "mountPath": "/etc/railgrid/kcp-addon-client", "readOnly": true,
+	}}
+)
+
 func TestOperatorObjects(t *testing.T) {
 	h := newHarness(t, append(gatewayKinds, kcpKinds...))
 	p := newPlatform(viaOperator(3))
@@ -683,22 +699,31 @@ func TestOperatorObjects(t *testing.T) {
 			"privateHostname": proxyHost,
 			"privatePort":     int64(443),
 		},
-		"certificates": map[string]any{"issuerRef": map[string]any{"group": "cert-manager.io", "kind": "Issuer", "name": "railgrid-kcp-selfsigned"}},
-		"cache":        map[string]any{},
-		"etcd":         wantEtcd(""),
-		"auth":         wantAuth,
-		"extraArgs":    []any{"--feature-gates=CacheAPIs=true"},
+		"certificates":      map[string]any{"issuerRef": map[string]any{"group": "cert-manager.io", "kind": "Issuer", "name": "railgrid-kcp-selfsigned"}},
+		"cache":             map[string]any{},
+		"etcd":              wantEtcd(""),
+		"auth":              wantAuth,
+		"extraArgs":         wantAddonClientArgs,
+		"extraVolumes":      wantAddonClientVolumes,
+		"extraVolumeMounts": wantAddonClientMounts,
 	})
 
 	// Three shards are the root shard and two more, each with its own
 	// keys in the one etcd.
 	for _, shard := range []string{"railgrid-shard-1", "railgrid-shard-2"} {
 		assertSpec(t, h.object(shardGVK, shard), map[string]any{
-			"rootShard": map[string]any{"ref": map[string]any{"name": "railgrid-root"}},
-			"etcd":      wantEtcd("/" + shard),
-			"auth":      wantAuth,
-			"extraArgs": []any{"--feature-gates=CacheAPIs=true"},
+			"rootShard":         map[string]any{"ref": map[string]any{"name": "railgrid-root"}},
+			"etcd":              wantEtcd("/" + shard),
+			"auth":              wantAuth,
+			"extraArgs":         wantAddonClientArgs,
+			"extraVolumes":      wantAddonClientVolumes,
+			"extraVolumeMounts": wantAddonClientMounts,
 		})
+	}
+	// What the shards mount exists: the client certificate they present
+	// to the add-ons' servers.
+	if !h.exists("railgrid-kcp-addon-client", &corev1.Secret{}) {
+		t.Error("the client certificate Secret the shards mount was not issued")
 	}
 	if h.exists("railgrid-shard-3", newObject(shardGVK, namespace, "railgrid-shard-3")) {
 		t.Error("a third Shard was created for three shards in all")

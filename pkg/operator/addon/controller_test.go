@@ -18,7 +18,9 @@ package addon
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"slices"
 	"strings"
@@ -1430,6 +1432,25 @@ func TestURLOverride(t *testing.T) {
 	h.reconcile("edges")
 	if got := h.addon("edges").Status.URL; got != "https://edges.example.com" {
 		t.Fatalf("status.url=%q", got)
+	}
+	// kcp verifies the server by that name: it is on the certificate, next
+	// to the Service's.
+	var tls corev1.Secret
+	if err := h.client.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "railgrid-addon-edges-tls"}, &tls); err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(tls.Data["tls.crt"])
+	if block == nil {
+		t.Fatal("the serving certificate is not PEM")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"edges.example.com", "railgrid-addon-edges." + testNamespace + ".svc"} {
+		if !slices.Contains(cert.DNSNames, name) {
+			t.Errorf("the serving certificate is for %v, want %s among them", cert.DNSNames, name)
+		}
 	}
 
 	addon := h.addon("edges")

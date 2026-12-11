@@ -411,20 +411,24 @@ func testDeletion(t *testing.T) {
 	}
 	waitGone(t, "the edges add-on", addon)
 
-	// It unpublished itself in kcp first, and said what it kept.
-	events, err := kube.CoreV1().Events(env.namespace).List(ctx, metav1.ListOptions{
-		FieldSelector: "reason=Unpublished,involvedObject.kind=PlatformAddon,involvedObject.name=" + edgesAddon,
+	// It unpublished itself in kcp first, and said what it kept. The
+	// recorder writes the Event after the add-on is released, so it may
+	// land a moment after the add-on went.
+	var unpublished corev1.Event
+	wait(t, "the Unpublished Event of the deleted add-on", eventually, func(ctx context.Context) (bool, error) {
+		events, err := kube.CoreV1().Events(env.namespace).List(ctx, metav1.ListOptions{
+			FieldSelector: "reason=Unpublished,involvedObject.kind=PlatformAddon,involvedObject.name=" + edgesAddon,
+		})
+		if err != nil || len(events.Items) == 0 {
+			return false, err
+		}
+		unpublished = events.Items[0]
+		return true, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(events.Items) == 0 {
-		t.Fatal("no Unpublished Event for the deleted add-on")
-	}
-	if message := events.Items[0].Message; !strings.Contains(message, "APIExport") || !strings.Contains(message, "Retained") {
+	if message := unpublished.Message; !strings.Contains(message, "APIExport") || !strings.Contains(message, "Retained") {
 		t.Fatalf("the Unpublished Event says %q; want the APIExport unpublished and what is retained", message)
 	}
-	t.Logf("deleting the edges add-on: %s", events.Items[0].Message)
+	t.Logf("deleting the edges add-on: %s", unpublished.Message)
 
 	// What ran for it goes with it.
 	wait(t, "the edges server going", eventually, func(ctx context.Context) (bool, error) {

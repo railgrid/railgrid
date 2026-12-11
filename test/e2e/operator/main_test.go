@@ -193,6 +193,9 @@ func setup() error {
 	if err != nil {
 		return fmt.Errorf("loading %s: %w", kubeconfigEnv, err)
 	}
+	// A request that hangs is reported by the wait it is part of, not by
+	// the suite's deadline.
+	config.Timeout = time.Minute
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		return err
@@ -284,9 +287,12 @@ func removeNamespace(ctx context.Context, whose string) error {
 	})
 }
 
-// until polls done until it reports true, or timeout has passed.
+// until polls done until it reports true, or timeout has passed. The
+// context done gets ends with the timeout, so a request that hangs ends
+// the wait rather than outliving it.
 func until(ctx context.Context, timeout time.Duration, done func(ctx context.Context) (bool, error)) error {
-	deadline := time.Now().Add(timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	var last error
 	for {
 		ok, err := done(ctx)
@@ -296,13 +302,14 @@ func until(ctx context.Context, timeout time.Duration, done func(ctx context.Con
 		if err != nil {
 			last = err
 		}
-		if time.Now().After(deadline) {
+		select {
+		case <-ctx.Done():
 			if last != nil {
 				return fmt.Errorf("not after %s (last error: %w)", timeout, last)
 			}
 			return fmt.Errorf("not after %s", timeout)
+		case <-time.After(poll):
 		}
-		time.Sleep(poll)
 	}
 }
 

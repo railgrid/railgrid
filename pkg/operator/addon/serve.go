@@ -22,6 +22,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"path"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -107,12 +109,24 @@ func (r *Reconciler) reconcileServer(ctx context.Context, p *pass) (step, error)
 	// registered an https URL), and believes what kcp forwards over a
 	// connection presenting a client certificate of the same CA.
 	pki := resources.PKI{Client: r.client, APIReader: r.apiReader, Scheme: r.scheme}
-	if _, err := pki.EnsureServingCert(ctx, platform, resources.ServingCertRequest{
+	certificate := resources.ServingCertRequest{
 		SecretName: resources.AddonServingCertSecretName(addon),
 		Component:  componentAddon,
 		DNSNames:   resources.ServiceDNSNames(resources.AddonServiceName(addon), addon.Namespace),
 		Owner:      addon,
-	}); err != nil {
+	}
+	// A kcp outside the cluster reaches the server at spec.url and verifies
+	// the certificate by that name.
+	if addon.Spec.URL != "" {
+		if u, err := url.Parse(addon.Spec.URL); err == nil && u.Hostname() != "" {
+			if ip := net.ParseIP(u.Hostname()); ip != nil {
+				certificate.IPs = []net.IP{ip}
+			} else {
+				certificate.DNSNames = append(certificate.DNSNames, u.Hostname())
+			}
+		}
+	}
+	if _, err := pki.EnsureServingCert(ctx, platform, certificate); err != nil {
 		return step{}, err
 	}
 	input := catalog.ServeInput{

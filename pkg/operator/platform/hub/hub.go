@@ -247,8 +247,24 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 	}
 	in.hubCertHash = hubCert.Hash
 	renewAt := hubCert.RenewAt
-
+	// What kcp presents to an add-on's server when it forwards a request
+	// there: the add-on believes who kcp says the request is from over a
+	// connection presenting it, and over no other. Embedded kcp mounts it
+	// here; kcp-operator's shards mount it too; an external kcp is given
+	// it by the administrator.
+	clientCert, err := pki.EnsureClientCert(ctx, p, resources.ClientCertRequest{
+		SecretName: resources.KCPAddonClientCertSecretName(p),
+		Component:  resources.ComponentKCP,
+		CommonName: resources.KCPAddonClientName,
+	})
+	if err != nil {
+		return platform.Result{}, err
+	}
+	if clientCert.RenewAt.Before(renewAt) {
+		renewAt = clientCert.RenewAt
+	}
 	if in.embedded {
+		in.addonClientCertHash = clientCert.Hash
 		request := resources.ServingCertRequest{
 			SecretName: resources.KCPServingCertSecretName(p),
 			Component:  resources.ComponentKCP,
@@ -272,21 +288,6 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 		in.kcpCertHash = kcpCert.Hash
 		if kcpCert.RenewAt.Before(renewAt) {
 			renewAt = kcpCert.RenewAt
-		}
-		// What kcp presents to an add-on's server when it forwards a
-		// request there: the add-on believes who kcp says the request is
-		// from over a connection presenting it, and over no other.
-		clientCert, err := pki.EnsureClientCert(ctx, p, resources.ClientCertRequest{
-			SecretName: resources.KCPAddonClientCertSecretName(p),
-			Component:  resources.ComponentKCP,
-			CommonName: resources.KCPAddonClientName,
-		})
-		if err != nil {
-			return platform.Result{}, err
-		}
-		in.addonClientCertHash = clientCert.Hash
-		if clientCert.RenewAt.Before(renewAt) {
-			renewAt = clientCert.RenewAt
 		}
 	} else {
 		ref := p.Status.KCP.AdminKubeconfigSecretRef
