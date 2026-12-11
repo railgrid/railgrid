@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Blocks } from 'lucide-vue-next'
-import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
+import { addonTargetHref, followAddonTarget, isPlainClick } from '@portal/addons/addonLinks'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import type { ProjectDevelopmentAddon } from '../../projectsApi'
@@ -29,8 +29,9 @@ const href = computed(() => addonTargetHref(props.ctx, target.value))
 const status = computed(() => addonPreviewStatus(props.addon))
 
 function openAddon(event: MouseEvent): void {
+  const plain = isPlainClick(event)
   followAddonTarget(props.ctx, target.value, event)
-  emit('opened-addon')
+  if (plain) emit('opened-addon')
 }
 </script>
 
@@ -54,7 +55,7 @@ function openAddon(event: MouseEvent): void {
     </p>
 
     <InlineNotification
-      v-if="addon.problem || addon.phase === 'Failed'"
+      v-if="!bound && (addon.problem || addon.phase === 'Failed')"
       tone="warning"
       title="Development add-on needs attention"
       :message="addon.problem || addon.message || 'The development add-on request failed.'"

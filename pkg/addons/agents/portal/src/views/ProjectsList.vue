@@ -51,6 +51,7 @@ let hydrateController: AbortController | null = null
 let thumbnailTimer: number | undefined
 let thumbnailDelay = THUMBNAIL_REFRESH_INITIAL_DELAY_MS
 let thumbnailWindowStart = 0
+let openingSerial = 0
 let unmounted = false
 
 function thumbKey(project: Pick<ProjectSummary, 'name' | 'uid'>): string {
@@ -150,15 +151,18 @@ async function openProject(project: ProjectSummary): Promise<void> {
   const key = thumbKey(project)
   const cachedAddon = developmentAddons.value[key]
   if (cachedAddon) {
+    openingSerial += 1
+    openingProjectKey.value = ''
     addonDialogProject.value = project
     return
   }
   if (openingProjectKey.value === key) return
+  const serial = ++openingSerial
   openingProjectKey.value = key
   const authority = captureAuthority()
   try {
     const view = await getProjectView(authority.api.ctx, project.name)
-    if (!authorityIsCurrent(authority) || unmounted) return
+    if (serial !== openingSerial || !authorityIsCurrent(authority) || unmounted) return
     if (view.developmentAddon) {
       developmentAddons.value = { ...developmentAddons.value, [key]: view.developmentAddon }
       addonDialogProject.value = project
@@ -167,10 +171,16 @@ async function openProject(project: ProjectSummary): Promise<void> {
   } catch {
     // Fall back to the project route if view metadata cannot be read here.
   } finally {
-    if (openingProjectKey.value === key) openingProjectKey.value = ''
+    if (serial === openingSerial && openingProjectKey.value === key) openingProjectKey.value = ''
   }
-  if (!authorityIsCurrent(authority) || unmounted) return
+  if (serial !== openingSerial || !authorityIsCurrent(authority) || unmounted) return
   emit('navigate', { kind: 'project', name: project.name })
+}
+
+function onAddonDialogUpdated(updated: ProjectDevelopmentAddon): void {
+  if (!addonDialogProject.value) return
+  const key = thumbKey(addonDialogProject.value)
+  developmentAddons.value = { ...developmentAddons.value, [key]: updated }
 }
 
 function openAddonProjectInThread(projectName: string): void {
@@ -313,6 +323,7 @@ watch(
     revokeAllThumbnails()
     developmentAddons.value = {}
     addonDialogProject.value = null
+    openingSerial += 1
     openingProjectKey.value = ''
   },
 )
@@ -385,6 +396,7 @@ function removeProjectTableRow(row: Record<string, unknown>): void {
 
 onBeforeUnmount(() => {
   unmounted = true
+  openingSerial += 1
   hydrateController?.abort()
   hydrateController = null
   window.clearTimeout(thumbnailTimer)
@@ -590,6 +602,7 @@ onBeforeUnmount(() => {
               >
                 <strong>{{ String(row.displayName || row.name) }}</strong>
               </component>
+              <span v-if="developmentAddons[String(row.rowKey)]" class="agents-project-addon-tag">Add-on</span>
               <span class="agents-project-table-desc">{{ String(row.description || row.name) }}</span>
             </template>
             <template #phase="{ value }">
@@ -620,6 +633,7 @@ onBeforeUnmount(() => {
         :initial-addon="addonDialogProject ? developmentAddons[thumbKey(addonDialogProject)] ?? null : null"
         @close="addonDialogProject = null"
         @open-thread="openAddonProjectInThread"
+        @updated="onAddonDialogUpdated"
       />
     </template>
   </ResourcePage>

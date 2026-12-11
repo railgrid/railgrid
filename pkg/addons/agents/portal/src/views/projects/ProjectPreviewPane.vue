@@ -90,36 +90,63 @@ async function refresh(options: { resetBackoff?: boolean } = {}): Promise<void> 
     authorizing.value = true
   }
   try {
-    const view = await getProjectView(props.api.ctx, name)
-    if (serial !== authSerial || unmounted || !props.active || props.projectName !== name || props.api.cluster !== cluster) return
-    projectView.value = view
-
-    if (view?.developmentAddon) {
-      error.value = ''
-      previewURL.value = ''
-      readinessMessage.value = ''
-      if (shouldPollDevelopmentAddon(view.developmentAddon)) {
-        scheduleAuthRetry()
-      } else {
-        authRetryDelay = AUTH_RETRY_MS
-        authRetryAttempts = 0
+    const knownAddon = projectView.value?.name === name && Boolean(projectView.value?.developmentAddon)
+    if (knownAddon) {
+      const view = await getProjectView(props.api.ctx, name)
+      if (serial !== authSerial || unmounted || !props.active || props.projectName !== name || props.api.cluster !== cluster) return
+      projectView.value = view
+      if (view?.developmentAddon) {
+        error.value = ''
+        previewURL.value = ''
+        readinessMessage.value = ''
+        if (shouldPollDevelopmentAddon(view.developmentAddon)) {
+          scheduleAuthRetry()
+        } else {
+          authRetryDelay = AUTH_RETRY_MS
+          authRetryAttempts = 0
+        }
+        return
       }
-      return
     }
 
-    const auth = await authorizeDevelopmentPreview(props.api.ctx, name)
+    const [viewRes, authRes] = await Promise.allSettled([
+      getProjectView(props.api.ctx, name),
+      authorizeDevelopmentPreview(props.api.ctx, name),
+    ])
     if (serial !== authSerial || unmounted || !props.active || props.projectName !== name || props.api.cluster !== cluster) return
-    error.value = ''
-    if (auth.ready && auth.previewURL) {
-      previewURL.value = auth.previewURL
-      readinessMessage.value = ''
-      authRetryDelay = AUTH_RETRY_MS
-      authRetryAttempts = 0
-      frameKey.value++
+    if (viewRes.status === 'fulfilled') {
+      projectView.value = viewRes.value
+      if (viewRes.value?.developmentAddon) {
+        error.value = ''
+        previewURL.value = ''
+        readinessMessage.value = ''
+        if (shouldPollDevelopmentAddon(viewRes.value.developmentAddon)) {
+          scheduleAuthRetry()
+        } else {
+          authRetryDelay = AUTH_RETRY_MS
+          authRetryAttempts = 0
+        }
+        return
+      }
+    }
+    if (authRes.status === 'fulfilled') {
+      error.value = ''
+      if (authRes.value.ready && authRes.value.previewURL) {
+        previewURL.value = authRes.value.previewURL
+        readinessMessage.value = ''
+        authRetryDelay = AUTH_RETRY_MS
+        authRetryAttempts = 0
+        frameKey.value++
+      } else {
+        previewURL.value = ''
+        readinessMessage.value = authRes.value.message || 'Development preview is starting…'
+        if (authRes.value.reason !== 'addon_no_browser_preview') {
+          scheduleAuthRetry()
+        }
+      }
     } else {
-      previewURL.value = ''
-      readinessMessage.value = auth.message || 'Development preview is starting…'
-      if (auth.reason !== 'addon_no_browser_preview') {
+      error.value = authRes.reason instanceof Error ? authRes.reason.message : 'Preview runtime unavailable.'
+      if (!isTerminalAuthError(authRes.reason)) {
         scheduleAuthRetry()
       }
     }

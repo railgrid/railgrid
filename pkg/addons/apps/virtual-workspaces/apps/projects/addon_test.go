@@ -156,3 +156,96 @@ func TestProjectViewIncludesDevelopmentAddonForAddonTemplatesOnly(t *testing.T) 
 		t.Fatalf("expected nil developmentAddon on web project view, got %+v", webView.DevelopmentAddon)
 	}
 }
+
+func TestDevelopmentAddonViewEdgeCases(t *testing.T) {
+	f := newFixture(t, addonPreviewTemplate("addon-backend", true))
+	f.server.opts.DevelopmentAddon = func(_ context.Context, _ string, _ user.Info, p *appsv1alpha1.Project) (*extensionsv1alpha1.AddonRequest, error) {
+		return nil, addonrequests.ErrRefused
+	}
+
+	proj := createProject(t, f, map[string]any{"displayName": "Edge Radar", "templateName": "addon-backend", "repositoryMode": "none"})
+	if proj.Annotations == nil {
+		proj.Annotations = map[string]string{}
+	}
+	proj.Annotations[addonrequests.DevelopmentAnnotation] = "the author has no account on the platform"
+	if err := f.client.Update(t.Context(), proj); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Missing AddonRequest falls back to annotation Problem and default DisplayName.
+	var missingView projectView
+	result(t, f.call(http.MethodGet, "projects", proj.Name, "view", "", "", nil), &missingView)
+	if missingView.DevelopmentAddon == nil || missingView.DevelopmentAddon.DisplayName != "Edge Radar (dev)" ||
+		missingView.DevelopmentAddon.Problem != "the author has no account on the platform" ||
+		missingView.DevelopmentAddon.Addon != "" {
+		t.Fatalf("missing AddonRequest view = %+v", missingView.DevelopmentAddon)
+	}
+
+	// 2. AddonRequest labeled for a different project is ignored.
+	otherProj := &appsv1alpha1.Project{}
+	otherProj.Name = "other-project"
+	arObj, err := addonrequests.New(addonrequests.DevelopmentName(proj.Name), "Wrong (dev)", "railgrid:admin@example.com", addonrequests.StageDevelopment, true, otherProj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arObj.SetFinalizers([]string{extensionsv1alpha1.AddonRequestFinalizer})
+	if err := f.client.Create(t.Context(), arObj); err != nil {
+		t.Fatal(err)
+	}
+	_ = unstructured.SetNestedField(arObj.Object, "addon-wrong", "status", "addon")
+	if err := f.client.Update(t.Context(), arObj); err != nil {
+		t.Fatal(err)
+	}
+	var mismatchedView projectView
+	result(t, f.call(http.MethodGet, "projects", proj.Name, "view", "", "", nil), &mismatchedView)
+	if mismatchedView.DevelopmentAddon == nil || mismatchedView.DevelopmentAddon.Addon != "" || mismatchedView.DevelopmentAddon.DisplayName != "Edge Radar (dev)" {
+		t.Fatalf("mismatched label should be ignored, got %+v", mismatchedView.DevelopmentAddon)
+	}
+
+	// 3. Matching AddonRequest with DeletionTimestamp surfaces Phase "Deleting" and keeps Problem while unbound.
+	_ = unstructured.SetNestedField(arObj.Object, proj.Name, "metadata", "labels", bindings.ProjectLabel)
+	_ = unstructured.SetNestedField(arObj.Object, "Edge Radar (dev)", "spec", "displayName")
+	_ = unstructured.SetNestedField(arObj.Object, "addon-edge-123", "status", "addon")
+	_ = unstructured.SetNestedField(arObj.Object, extensionsv1alpha1.AddonRequestPhaseReady, "status", "phase")
+	_ = unstructured.SetNestedField(arObj.Object, "WaitingForPublication", "status", "binding")
+	if err := f.client.Update(t.Context(), arObj); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.Delete(t.Context(), arObj); err != nil {
+		t.Fatal(err)
+	}
+	var deletingView projectView
+	result(t, f.call(http.MethodGet, "projects", proj.Name, "view", "", "", nil), &deletingView)
+	if deletingView.DevelopmentAddon == nil || deletingView.DevelopmentAddon.Phase != "Deleting" ||
+		deletingView.DevelopmentAddon.Problem != "the author has no account on the platform" {
+		t.Fatalf("deleting AddonRequest view = %+v", deletingView.DevelopmentAddon)
+	}
+
+	// 4. Ready + Bound clears a stale development-addon-problem annotation on the Project.
+	boundProj := createProject(t, f, map[string]any{"displayName": "Bound Radar", "templateName": "addon-backend", "repositoryMode": "none"})
+	if boundProj.Annotations == nil {
+		boundProj.Annotations = map[string]string{}
+	}
+	boundProj.Annotations[addonrequests.DevelopmentAnnotation] = "stale problem before binding"
+	if err := f.client.Update(t.Context(), boundProj); err != nil {
+		t.Fatal(err)
+	}
+	arBound, err := addonrequests.New(addonrequests.DevelopmentName(boundProj.Name), "Bound Radar (dev)", "railgrid:admin@example.com", addonrequests.StageDevelopment, true, boundProj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.Create(t.Context(), arBound); err != nil {
+		t.Fatal(err)
+	}
+	_ = unstructured.SetNestedField(arBound.Object, "addon-bound-123", "status", "addon")
+	_ = unstructured.SetNestedField(arBound.Object, extensionsv1alpha1.AddonRequestPhaseReady, "status", "phase")
+	_ = unstructured.SetNestedField(arBound.Object, "Bound", "status", "binding")
+	if err := f.client.Update(t.Context(), arBound); err != nil {
+		t.Fatal(err)
+	}
+	var boundView projectView
+	result(t, f.call(http.MethodGet, "projects", boundProj.Name, "view", "", "", nil), &boundView)
+	if boundView.DevelopmentAddon == nil || boundView.DevelopmentAddon.Binding != "Bound" || boundView.DevelopmentAddon.Problem != "" {
+		t.Fatalf("bound AddonRequest should clear stale problem, got %+v", boundView.DevelopmentAddon)
+	}
+}

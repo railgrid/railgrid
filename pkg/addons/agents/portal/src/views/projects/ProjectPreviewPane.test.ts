@@ -124,12 +124,12 @@ describe('ProjectPreviewPane polling and setup diagnostics', () => {
         binding: 'Bound',
       },
     }))
-    const authorizeDevelopmentPreview = vi.fn(async () => ({ ready: false }))
+    const authorizeDevelopmentPreview = vi.fn(async () => ({ ready: false, reason: 'addon_no_browser_preview' }))
 
     const { state, unmount } = mountPreviewState({ props, getProjectView, authorizeDevelopmentPreview })
 
     await vi.advanceTimersByTimeAsync(0)
-    expect(authorizeDevelopmentPreview).not.toHaveBeenCalled()
+    expect(authorizeDevelopmentPreview).toHaveBeenCalledTimes(1)
     expect(state.isAddonProject.value).toBe(true)
     expect(state.addonBound.value).toBe(true)
     expect(state.addonHref.value).toBe('/ws/addons/addon-123')
@@ -137,6 +137,7 @@ describe('ProjectPreviewPane polling and setup diagnostics', () => {
 
     await vi.advanceTimersByTimeAsync(20_000)
     expect(getProjectView).toHaveBeenCalledTimes(1)
+    expect(authorizeDevelopmentPreview).toHaveBeenCalledTimes(1)
 
     unmount()
     expect(previewTemplate).toContain('agents-addon-preview')
@@ -185,17 +186,19 @@ describe('ProjectPreviewPane polling and setup diagnostics', () => {
         },
       }
     })
-    const authorizeDevelopmentPreview = vi.fn()
+    const authorizeDevelopmentPreview = vi.fn(async () => ({ ready: false, reason: 'addon_no_browser_preview' }))
 
     const { state, unmount } = mountPreviewState({ props, getProjectView, authorizeDevelopmentPreview })
 
     await vi.advanceTimersByTimeAsync(0)
-    expect(authorizeDevelopmentPreview).not.toHaveBeenCalled()
+    // Initial load runs in parallel; subsequent add-on polls skip authorizeDevelopmentPreview.
+    expect(authorizeDevelopmentPreview).toHaveBeenCalledTimes(1)
     expect(state.addonBound.value).toBe(false)
     expect(addonPreviewStatus(state.developmentAddon.value).label).toBe('Waiting for server')
 
     await vi.advanceTimersByTimeAsync(2_000)
     expect(getProjectView).toHaveBeenCalledTimes(2)
+    expect(authorizeDevelopmentPreview).toHaveBeenCalledTimes(1)
     expect(state.addonBound.value).toBe(true)
 
     await vi.advanceTimersByTimeAsync(20_000)
@@ -226,5 +229,30 @@ describe('ProjectPreviewPane polling and setup diagnostics', () => {
     await vi.advanceTimersByTimeAsync(20_000)
     expect(failedView).toHaveBeenCalledTimes(1)
     failed.unmount()
+  })
+
+  it('keeps web-app preview resilient when getProjectView fails transiently', async () => {
+    vi.useFakeTimers()
+    const props = reactive({
+      api: { ctx: {} },
+      projectName: 'meow-mail',
+      active: true,
+      refreshTick: 0,
+    })
+
+    const getProjectView = vi.fn(async () => {
+      throw new Error('temporary project view timeout')
+    })
+    const authorizeDevelopmentPreview = vi.fn(async () => ({
+      ready: true,
+      previewURL: 'https://meow-mail-dev.apps.dev.kyrosos.com',
+    }))
+
+    const { state, unmount } = mountPreviewState({ props, getProjectView, authorizeDevelopmentPreview })
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect(state.error.value).toBe('')
+    expect(state.previewURL.value).toBe('https://meow-mail-dev.apps.dev.kyrosos.com')
+    unmount()
   })
 })

@@ -240,6 +240,9 @@ func developmentAddonOf(ctx context.Context, r client.Reader, p *appsv1alpha1.Pr
 	}
 	view.Binding = strings.TrimSpace(ar.Status.Binding)
 	view.Message = strings.TrimSpace(ar.Status.Message)
+	if view.Addon != "" && view.Binding == "Bound" {
+		view.Problem = ""
+	}
 	if view.KubeconfigSecret == "" {
 		view.KubeconfigSecret = strings.TrimSpace(ar.Status.KubeconfigSecret)
 	}
