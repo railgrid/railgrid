@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { File as FileIcon, FileText, Image, Lightbulb, SearchCheck, Loader2, Paperclip, Plus, RotateCcw, Upload, X } from 'lucide-vue-next'
+import { File as FileIcon, FileText, Image, Info, Lightbulb, SearchCheck, Loader2, Paperclip, Plus, RotateCcw, Sparkles, X } from 'lucide-vue-next'
 import AICommandPalette from './AICommandPalette.vue'
 import AgentKitAttachmentPreview from './AgentKitAttachmentPreview.vue'
 import AgentKitAttachmentTextPreview from './AgentKitAttachmentTextPreview.vue'
@@ -114,7 +114,7 @@ const editorRef = ref<HTMLDivElement | null>(null)
 const commandPaletteOpen = ref(false)
 const commandPaletteFromSlash = ref(false)
 const commandPaletteQuery = ref('')
-const { open: attachmentMenuOpen, triggerRef: attachmentMenuTriggerRef, panelRef: attachmentMenuRef, panelStyle: attachmentMenuStyle } = useAnchoredPopover({ width: 192, gap: 8 })
+const { open: attachmentMenuOpen, triggerRef: attachmentMenuTriggerRef, panelRef: attachmentMenuRef, panelStyle: attachmentMenuStyle } = useAnchoredPopover({ width: 236, gap: 6 })
 const attachmentInputRef = ref<HTMLInputElement | null>(null)
 let scopeGeneration = 0
 let pickerGeneration: number | null = null
@@ -1474,29 +1474,54 @@ defineExpose({
       <div class="k-ai-composer__control-group">
         <div v-if="attachmentsAvailable || commands.length" ref="addMenuRootRef" class="k-ai-composer__add-control">
           <Teleport to="body">
-            <div v-if="attachmentMenuOpen" ref="attachmentMenuRef" class="k-menu k-ai-composer__add-menu" :style="attachmentMenuStyle" role="menu" aria-label="Add">
-              <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-text-muted">Add</div>
-              <template v-if="attachmentsAvailable">
-                <button
-                  type="button"
-                  class="k-agentkit-touch-target flex w-full k-menu-item text-left"
-                  role="menuitem"
-                  @click="openAttachmentPicker"
+            <div
+              v-if="attachmentMenuOpen"
+              ref="attachmentMenuRef"
+              class="k-ai-composer__add-menu"
+              :style="attachmentMenuStyle"
+              role="menu"
+              aria-label="Add to message"
+              data-testid="composer-add-menu"
+            >
+              <button
+                v-if="attachmentsAvailable"
+                type="button"
+                class="k-agentkit-touch-target k-ai-composer__add-item"
+                role="menuitem"
+                data-testid="composer-add-files"
+                @click="openAttachmentPicker"
+              >
+                <span class="k-ai-composer__add-icon-wrap" aria-hidden="true">
+                  <Paperclip :size="14" :stroke-width="1.75" />
+                </span>
+                <span class="k-ai-composer__add-copy">
+                  <span class="k-ai-composer__add-label">Attach files</span>
+                  <span class="k-ai-composer__add-desc">Images, text, or any file</span>
+                </span>
+                <span
+                  class="k-ai-composer__add-info"
+                  data-k-tip="PNG, JPEG, WebP, .txt, and .md can be analyzed; other files are stored."
+                  aria-hidden="true"
                 >
-                  <Paperclip class="h-3.5 w-3.5" :stroke-width="1.75" />
-                  Files
-                </button>
-                <div class="px-2 pb-2 text-[11px] leading-4 text-text-secondary" role="note">Any file type. PNG, JPEG, WebP, .txt and .md contents can be analyzed; other files are stored only.</div>
-              </template>
+                  <Info :size="13" :stroke-width="1.75" />
+                </span>
+              </button>
               <button
                 v-if="commands.length"
                 type="button"
-                class="k-agentkit-touch-target flex w-full k-menu-item text-left"
+                class="k-agentkit-touch-target k-ai-composer__add-item"
                 role="menuitem"
+                data-testid="composer-add-skill"
                 @click="openPalette"
               >
-                <Upload class="h-3.5 w-3.5" :stroke-width="1.75" />
-                {{ singleSkillCommand ? 'Add skill' : 'Skill, resource, or command' }}
+                <span class="k-ai-composer__add-icon-wrap" aria-hidden="true">
+                  <Sparkles :size="14" :stroke-width="1.75" />
+                </span>
+                <span class="k-ai-composer__add-copy">
+                  <span class="k-ai-composer__add-label">{{ singleSkillCommand ? 'Add skill' : 'Commands & skills' }}</span>
+                  <span class="k-ai-composer__add-desc">{{ singleSkillCommand ? 'Invoke a reusable skill' : 'Skills, resources, or tools' }}</span>
+                </span>
+                <kbd class="k-ai-composer__add-kbd" aria-hidden="true">/</kbd>
               </button>
             </div>
           </Teleport>

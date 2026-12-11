@@ -74,3 +74,15 @@ test('AIConversationComposer uses shared skill icon helper with inline styling a
   assert.match(cssSource, /\.k-ai-command-palette-preview\s*\{/)
   assert.match(cssSource, /\.k-ai-skill-icon\s*\{/)
 })
+
+test('AIConversationComposer renders a compact, scannable Add popover without verbose inline disclaimer', async () => {
+  const cssSource = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
+  assert.match(composerSource, /useAnchoredPopover\(\{\s*width:\s*236,\s*gap:\s*6\s*\}\)/)
+  assert.match(composerSource, /data-testid="composer-add-menu"/)
+  assert.match(composerSource, /data-testid="composer-add-files"[\s\S]*Attach files/)
+  assert.match(composerSource, /data-testid="composer-add-skill"[\s\S]*<Sparkles/)
+  assert.match(composerSource, /class="k-ai-composer__add-kbd"/)
+  assert.match(composerSource, /data-k-tip="PNG, JPEG, WebP, \.txt, and \.md can be analyzed; other files are stored\."/)
+  assert.doesNotMatch(composerSource, /other files are stored only/)
+  assert.match(cssSource, /\.k-ai-composer__add-menu\s*\{[\s\S]*width:\s*236px;/)
+})
