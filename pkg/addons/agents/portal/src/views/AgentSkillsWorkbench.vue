@@ -11,6 +11,7 @@ import ResourceSectionCard from '@portal/portalkit/ResourceSectionCard.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import Tabs from '@portal/portalkit/Tabs.vue'
 import AIWorkbenchPane from '@portal/agentkit/AIWorkbenchPane.vue'
+import AISkillIcon from '@portal/agentkit/AISkillIcon.vue'
 import { filterAssistantSkills } from '@portal/agentkit/composerSkillsSearch'
 import { ensureAgentUIStyles } from '@portal/agentkit/styles'
 import { toast } from '@portal/portalkit/toast'
@@ -225,10 +226,17 @@ watch([() => props.name, () => props.api], () => {
           </button>
           <span v-else class="k-badge k-badge--muted k-badge--label">Bundled</span>
         </template>
-        <p class="agents-hint">
-          {{ selected.scope === 'system' ? 'Built-in skill' : selected.scope === 'addon' ? 'Add-on skill' : selected.scope === 'workspace' ? 'Workspace skill' : 'Project skill' }}{{ selected.editable ? '' : ' · Read-only' }}
-          <span aria-hidden="true"> · </span>
-          <code class="break-all" :title="selected.id">{{ selected.packageName || selected.packagePath }}</code>
+        <p class="agents-hint agents-skill-detail__meta">
+          <AISkillIcon :skill="selected" :size="15" />
+          <span>{{ selected.scope === 'system' ? 'Built-in skill' : selected.scope === 'addon' ? 'Add-on skill' : selected.scope === 'workspace' ? 'Workspace skill' : 'Project skill' }}{{ selected.editable ? '' : ' · Read-only' }}</span>
+          <template v-if="selected.packageName && selected.packageName !== selected.name">
+            <span aria-hidden="true"> · </span>
+            <code class="break-all" :title="selected.id">{{ selected.packageName || selected.packagePath }}</code>
+          </template>
+          <template v-else-if="selected.packagePath && selected.packagePath !== selected.name">
+            <span aria-hidden="true"> · </span>
+            <code class="break-all" :title="selected.id">{{ selected.packagePath }}</code>
+          </template>
           <template v-if="selected.version"> · version {{ selected.version }}</template>
         </p>
         <ConfigSaveFeedback action="skills" :status="saveStatus" :error="saveError" />
@@ -322,12 +330,13 @@ watch([() => props.name, () => props.api], () => {
         <li v-for="skill in filteredSkills" :key="skill.id" class="agents-skill-activation__row">
           <div class="agents-skill-activation__summary">
             <div class="agents-skill-activation__name">
+              <AISkillIcon :skill="skill" :size="16" class="agents-skill-activation__icon" />
               <button type="button" class="k-dashboard-action agents-skill-activation__open" :data-skill-open="skill.id" :aria-label="`View ${skill.name}`" @click="openSkill(skill)"><strong>{{ skill.name }}</strong></button>
-              <span class="k-badge k-badge--muted k-badge--label agents-badge">{{ skill.scope }}</span>
-              <span v-if="!skill.editable" class="k-badge k-badge--muted k-badge--label agents-badge">Read-only</span>
+              <span v-if="skill.scope !== 'system' && skill.scope !== 'addon'" class="k-badge k-badge--muted k-badge--label agents-badge">{{ skill.scope }}</span>
+              <span v-if="skill.scope !== 'system' && skill.scope !== 'addon' && !skill.editable" class="k-badge k-badge--muted k-badge--label agents-badge">Read-only</span>
             </div>
             <p>{{ skill.description || 'No description provided.' }}</p>
-            <code>{{ skill.packagePath }}</code>
+            <code v-if="skill.packagePath && skill.packagePath !== skill.name">{{ skill.packagePath }}</code>
           </div>
           <StatusBadge v-if="skill.scope === 'system'" class="agents-badge shrink-0" status="Built-in" tone="muted" />
           <StatusBadge v-else-if="skill.scope === 'addon'" class="agents-badge shrink-0" status="Add-on" tone="muted" />
@@ -367,4 +376,6 @@ watch([() => props.name, () => props.api], () => {
 .agents-skill-detail__resource:last-child { border-bottom: 0; }
 .agents-skill-detail__resource summary { cursor: pointer; font-size: 12px; overflow-wrap: anywhere; }
 .agents-skill-activation__open { padding: 0; border: 0; background: none; text-align: left; cursor: pointer; }
+.agents-skill-activation__icon { flex: none; }
+.agents-skill-detail__meta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 </style>

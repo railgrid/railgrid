@@ -7,6 +7,8 @@ import {
   Folder,
   FolderPlus,
   ListFilter,
+  Maximize,
+  Minimize,
   PanelLeft,
   PanelRight,
   Pin,
@@ -31,9 +33,9 @@ import {
   reconcileAssistantThreadReadState,
   removeAssistantThreadReadState,
 } from '@portal/agentkit/threadReadState'
+import AIThreadsSkeleton from '@portal/agentkit/AIThreadsSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
-import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { toast } from '@portal/portalkit/toast'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
 import ProjectOverviewPopover from '../components/ProjectOverviewPopover.vue'
@@ -962,6 +964,7 @@ function readWorkbenchPref(): boolean {
   try { return localStorage.getItem(workbenchOpenKey.value) === '1' } catch { return false }
 }
 const workspaceOpen = ref(readWorkbenchPref())
+const workbenchMaximized = ref(false)
 const defaultBaseState = createDefaultAgentWorkbenchState()
 const workbench = ref<AgentWorkbenchState>(defaultBaseState)
 const configMounted = ref(workspaceOpen.value)
@@ -979,6 +982,7 @@ function ensureWorkbenchSurfaceMounted(tab: WorkbenchTab): void {
 }
 
 watch(workspaceOpen, open => {
+  if (!open) workbenchMaximized.value = false
   try { localStorage.setItem(workbenchOpenKey.value, open ? '1' : '0') } catch { /* ignore */ }
 })
 
@@ -1001,6 +1005,7 @@ watch(activeProjectName, (next, prev) => {
 function toggleWorkbench(event: MouseEvent): void {
   const trigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
   if (workspaceOpen.value) {
+    workbenchMaximized.value = false
     workspaceRef.value?.close()
     workspaceOpen.value = false
     return
@@ -1008,6 +1013,11 @@ function toggleWorkbench(event: MouseEvent): void {
   workspaceRef.value?.open(trigger)
   workspaceOpen.value = true
   ensureWorkbenchSurfaceMounted(workbench.value.activeTabID)
+}
+
+function toggleWorkbenchMaximize(): void {
+  if (!workbenchVisible.value) return
+  workbenchMaximized.value = !workbenchMaximized.value
 }
 
 function selectWorkbenchTab(tab: WorkbenchTab): void {
@@ -1320,10 +1330,12 @@ function isGroupExpanded(key: string): boolean {
       class="agents-workspace"
       data-agent-workspace
       :open="workbenchVisible"
+      :maximized="workbenchMaximized"
       :mobile-breakpoint="767"
       aria-label="Thread workspace"
       conversation-label="Thread conversation"
       workbench-label="Agent workbench"
+      @update:maximized="workbenchMaximized = $event"
       @close="workspaceOpen = false"
     >
       <template #conversation>
@@ -1678,13 +1690,14 @@ function isGroupExpanded(key: string): boolean {
             />
 
             <button
+              v-if="!workbenchVisible"
               class="agents-workbench-toggle"
               type="button"
               :aria-controls="domID('threads-workbench')"
               data-agent-workbench-toggle
-              :aria-expanded="workspaceOpen ? 'true' : 'false'"
-              :aria-label="workspaceOpen ? 'Hide workbench' : 'Show workbench'"
-              :title="workspaceOpen ? 'Hide workbench' : 'Show workbench'"
+              aria-expanded="false"
+              aria-label="Show workbench"
+              title="Show workbench"
               @click="toggleWorkbench"
             >
               <PanelRight :stroke-width="1.75" aria-hidden="true" />
@@ -1731,10 +1744,10 @@ function isGroupExpanded(key: string): boolean {
             Create an agent
           </button>
         </div>
-        <LoadingSkeleton v-else label="Loading agents…" />
+        <AIThreadsSkeleton v-else label="Loading threads…" />
       </template>
 
-      <template #workbench-header>
+      <template #workbench-header="{ mobile }">
         <AgentWorkbenchHeader
           :tabs="workbench.tabs"
           :active="workbenchTab"
@@ -1743,6 +1756,32 @@ function isGroupExpanded(key: string): boolean {
           @reorder="reorderWorkbenchTabs"
           @new-tab="openWorkbenchLauncherTab"
         />
+        <div v-if="!mobile" class="agents-workbench-header-actions">
+          <button
+            type="button"
+            class="agents-workbench-toggle agents-workbench-maximize"
+            data-agent-workbench-maximize
+            :aria-pressed="workbenchMaximized ? 'true' : 'false'"
+            :aria-label="workbenchMaximized ? 'Restore pane' : 'Maximize pane'"
+            :data-k-tip="workbenchMaximized ? 'Restore pane' : 'Maximize pane'"
+            @click="toggleWorkbenchMaximize"
+          >
+            <Minimize v-if="workbenchMaximized" :stroke-width="1.75" aria-hidden="true" />
+            <Maximize v-else :stroke-width="1.75" aria-hidden="true" />
+          </button>
+          <button
+            class="agents-workbench-toggle"
+            type="button"
+            :aria-controls="domID('threads-workbench')"
+            data-agent-workbench-toggle
+            aria-expanded="true"
+            aria-label="Hide workbench"
+            title="Hide workbench"
+            @click="toggleWorkbench"
+          >
+            <PanelRight :stroke-width="1.75" aria-hidden="true" />
+          </button>
+        </div>
       </template>
 
       <template #workbench>
@@ -1779,10 +1818,18 @@ function isGroupExpanded(key: string): boolean {
               :project-name="activeProjectName"
               :active="workbenchVisible && workbenchTab === 'history'"
               :refresh-tick="projectRefreshTick"
+              @restored="projectRefreshTick++"
             />
           </template>
           <template v-if="activeProjectName" #integrations>
-            <ProjectIntegrationsPane :store="store" :api="api" :project-name="activeProjectName" />
+            <ProjectIntegrationsPane
+              :store="store"
+              :api="api"
+              :project-name="activeProjectName"
+              :active="workbenchVisible && workbenchTab === 'integrations'"
+              @open-share="shareDialogOpen = true"
+              @open-tab="selectWorkbenchTab($event as WorkbenchTab)"
+            />
           </template>
           <template v-if="activeProjectName" #project-settings>
             <ProjectSettingsPane

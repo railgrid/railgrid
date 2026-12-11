@@ -70,7 +70,12 @@ func connect(ctx context.Context, config *rest.Config) (*session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("preview browser: %w", err)
 	}
-	client := mcp.NewClient(&mcp.Implementation{Name: "railgrid-apps", Version: "v1"}, nil)
+	// Disable the SDK's default "roots" capability: when roots is advertised,
+	// Playwright MCP attempts a roots/list server->client call on the first tool
+	// invocation, which stalls indefinitely when DisableStandaloneSSE is set.
+	client := mcp.NewClient(&mcp.Implementation{Name: "railgrid-apps", Version: "v1"}, &mcp.ClientOptions{
+		Capabilities: &mcp.ClientCapabilities{},
+	})
 	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint: endpoint(config), HTTPClient: httpClient, DisableStandaloneSSE: true,
 	}, nil)

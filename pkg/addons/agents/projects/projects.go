@@ -31,6 +31,8 @@ import (
 	"k8s.io/client-go/rest"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	appsassistant "github.com/railgrid/railgrid/pkg/addons/apps/assistant"
+	"github.com/railgrid/railgrid/pkg/addons/apps/assistant/preview"
 	appsscheme "github.com/railgrid/railgrid/pkg/addons/apps/scheme"
 	"github.com/railgrid/railgrid/pkg/addons/apps/store"
 	storememory "github.com/railgrid/railgrid/pkg/addons/apps/store/memory"
@@ -107,9 +109,10 @@ func Open(ctx context.Context, log logr.Logger, config *rest.Config, clusters wo
 	}
 	dev := development.New(devOpts)
 	thumbs := thumbnail.New(thumbnail.Options{
-		Store:  store,
-		Files:  files,
-		Serves: dev.PreviewServes,
+		Store:   store,
+		Files:   files,
+		Capture: preview.CaptureThumbnail(appsassistant.ThumbnailOptions(dev)),
+		Serves:  dev.PreviewServes,
 	})
 	return &Module{
 		Files:              files,

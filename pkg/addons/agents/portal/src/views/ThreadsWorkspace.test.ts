@@ -438,4 +438,21 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       errorSpy.mockRestore()
     }
   })
+
+  it('wires maximize/restore pane toggle only inside the open workbench header', () => {
+    expect(workspaceSource).toContain(':maximized="workbenchMaximized"')
+    expect(workspaceSource).toContain('@update:maximized="workbenchMaximized = $event"')
+    expect(workspaceSource).toContain('v-if="!workbenchVisible"')
+    expect(workspaceSource).toContain('data-agent-workbench-maximize')
+    expect(workspaceSource).toContain(":aria-label=\"workbenchMaximized ? 'Restore pane' : 'Maximize pane'\"")
+    expect(workspaceSource).toContain(":data-k-tip=\"workbenchMaximized ? 'Restore pane' : 'Maximize pane'\"")
+    expect(workspaceSource).toContain('<Minimize v-if="workbenchMaximized"')
+    expect(workspaceSource).toContain('<Maximize v-else')
+    expect(workspaceSource).toMatch(/watch\(workspaceOpen,\s*open\s*=>\s*\{\s*if\s*\(!open\)\s*workbenchMaximized\.value\s*=\s*false/)
+  })
+
+  it('uses AIThreadsSkeleton instead of generic LoadingSkeleton while agents load', () => {
+    expect(workspaceSource).toContain('<AIThreadsSkeleton v-else label="Loading threads…" />')
+    expect(workspaceSource).not.toContain('<LoadingSkeleton')
+  })
 })

@@ -1,51 +1,184 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { Link2 } from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
+import { RefreshCw, Users, Wrench } from 'lucide-vue-next'
+import AIWorkbenchPane from '@portal/agentkit/AIWorkbenchPane.vue'
+import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import type { ApiClient } from '../../api'
+import { getProjectView, type ProjectView } from '../../projectsApi'
 import type { AppStore } from '../../store'
 import { useStoreRevision } from '../../vue/runtime'
+import AgentsWorkbenchSection from '../AgentsWorkbenchSection.vue'
 
-const props = defineProps<{ store: AppStore; api: ApiClient; projectName: string }>()
+const props = defineProps<{ store: AppStore; api: ApiClient; projectName: string; active?: boolean }>()
+const emit = defineEmits<{ 'open-share': []; 'open-tab': [tab: string] }>()
+
 const revision = useStoreRevision(() => props.store)
 const toolConnections = computed(() => { revision.value; return props.store.toolConnections.data })
+
+const loading = ref(false)
+const error = ref('')
+const projectView = ref<ProjectView | null>(null)
+
+let loadSerial = 0
+
+const ssoEnabled = computed(() => projectView.value?.sharing?.railgridAuth !== false)
+const visibilityLabel = computed(() => {
+  const vis = projectView.value?.sharing?.visibility || projectView.value?.sharing?.accessMode
+  if (vis === 'public') return 'Public'
+  if (vis === 'restricted') return 'Restricted'
+  return 'Workspace'
+})
+
+function connectionReady(conn: (typeof toolConnections.value)[number]): { label: string; tone: 'success' | 'warning' | 'muted' } {
+  const ready = conn.status?.conditions?.find(c => c.type === 'Ready')
+  if (ready?.status === 'True') return { label: 'READY', tone: 'success' }
+  if (ready?.status === 'False') return { label: 'ATTENTION', tone: 'warning' }
+  return { label: 'CONNECTED', tone: 'success' }
+}
+
+async function load(): Promise<void> {
+  if (!props.projectName) return
+  const targetProject = props.projectName
+  const serial = ++loadSerial
+  loading.value = true
+  error.value = ''
+  try {
+    const view = await getProjectView(props.api.ctx, targetProject)
+    if (serial !== loadSerial || props.projectName !== targetProject) return
+    projectView.value = view
+  } catch (err) {
+    if (serial !== loadSerial || props.projectName !== targetProject) return
+    error.value = err instanceof Error ? err.message : 'Could not load project integration status.'
+  } finally {
+    if (serial === loadSerial && props.projectName === targetProject) {
+      loading.value = false
+    }
+  }
+}
+
+watch(() => props.projectName, () => {
+  loadSerial++
+  loading.value = false
+  error.value = ''
+  projectView.value = null
+})
+
+watch([() => props.projectName, () => props.active], ([name, active]) => {
+  if (name && active) void load()
+}, { immediate: true })
 </script>
 
 <template>
-  <div class="agents-project-pane">
-    <div class="agents-project-toolbar">
-      <div class="agents-project-toolbar__url">
-        <Link2 :size="14" :stroke-width="1.75" aria-hidden="true" />
-        <span>Project Integrations</span>
+  <AIWorkbenchPane
+    title="Integrations"
+    description="Identity, repository runtime, and workspace tool connections available to this project."
+  >
+    <template #actions>
+      <button
+        type="button"
+        class="k-btn k-btn--ghost"
+        :disabled="loading"
+        aria-label="Refresh integrations"
+        @click="load"
+      >
+        <RefreshCw :size="14" :class="{ 'k-spin': loading }" :stroke-width="1.75" aria-hidden="true" />
+        <span>{{ loading ? 'Refreshing…' : 'Refresh' }}</span>
+      </button>
+    </template>
+
+    <InlineNotification
+      v-if="error"
+      tone="warning"
+      title="Could not refresh project integrations"
+      :message="error"
+      action-label="Retry"
+      @action="load"
+    />
+
+    <AgentsWorkbenchSection
+      title="Access &amp; identity"
+      :description="`Workspace identity headers and preview access rules for ${projectName}.`"
+    >
+      <template #actions>
+        <button type="button" class="k-btn k-btn--ghost" @click="emit('open-share')">
+          <Users :size="14" :stroke-width="1.75" aria-hidden="true" />
+          <span>Manage access</span>
+        </button>
+      </template>
+
+      <div class="agents-project-kv">
+        <div class="agents-project-kv__row">
+          <div>
+            <strong>Railgrid SSO Identity</strong>
+            <p class="muted agents-kv-sub">Forwards authenticated workspace identity headers to {{ projectName }} routes.</p>
+          </div>
+          <StatusBadge :status="ssoEnabled ? 'ACTIVE' : 'DISABLED'" :tone="ssoEnabled ? 'success' : 'muted'" />
+        </div>
+        <div class="agents-project-kv__row">
+          <div>
+            <strong>Preview visibility</strong>
+            <p class="muted agents-kv-sub">Controls who can open this project’s preview URL.</p>
+          </div>
+          <StatusBadge :status="visibilityLabel.toUpperCase()" :tone="visibilityLabel === 'Public' ? 'warning' : 'muted'" />
+        </div>
       </div>
-    </div>
+    </AgentsWorkbenchSection>
 
-    <div class="agents-project-pane__scroll agents-project-cards">
-      <section class="k-card agents-publish-card">
-        <div class="agents-publish-card__head">
-          <div>
-            <h3>Railgrid SSO Identity</h3>
-            <p class="muted">Forwards workspace user identity headers to {{ projectName }} routes.</p>
-          </div>
-          <StatusBadge status="ACTIVE" tone="success" />
+    <AgentsWorkbenchSection
+      title="Repository &amp; runtime"
+      description="Live source repository and sandbox runtime links backing this project."
+    >
+      <div class="agents-project-kv">
+        <div class="agents-project-kv__row">
+          <span class="agents-project-kv__label">Git repository</span>
+          <span v-if="projectView?.repository?.ref" class="agents-project-kv__value">
+            <code>{{ projectView.repository.ref }}</code>
+          </span>
+          <span v-else class="muted">Managed workspace</span>
         </div>
-      </section>
+        <div class="agents-project-kv__row">
+          <span class="agents-project-kv__label">Dev preview runtime</span>
+          <StatusBadge
+            :status="projectView?.previewURL ? 'READY' : 'STARTING'"
+            :tone="projectView?.previewURL ? 'success' : 'muted'"
+          />
+        </div>
+        <div class="agents-project-kv__row">
+          <span class="agents-project-kv__label">Production runtime</span>
+          <StatusBadge
+            :status="projectView?.productionURL ? 'LIVE' : 'NOT DEPLOYED'"
+            :tone="projectView?.productionURL ? 'success' : 'muted'"
+          />
+        </div>
+      </div>
+    </AgentsWorkbenchSection>
 
-      <section class="k-card agents-publish-card">
-        <div class="agents-publish-card__head">
-          <div>
-            <h3>Workspace Tool Connections ({{ toolConnections.length }})</h3>
-            <p class="muted">Tenant-scoped connectors available to {{ projectName }} and its bound agent threads.</p>
+    <AgentsWorkbenchSection
+      :title="`Workspace tool connections (${toolConnections.length})`"
+      :description="`Tenant-scoped connectors available to ${projectName} and its bound agent threads.`"
+    >
+      <template #actions>
+        <button type="button" class="k-btn k-btn--ghost" @click="emit('open-tab', 'tools')">
+          <Wrench :size="14" :stroke-width="1.75" aria-hidden="true" />
+          <span>Open Tools tab</span>
+        </button>
+      </template>
+
+      <div v-if="toolConnections.length === 0" class="muted agents-empty-inline">
+        No additional tool connections configured in this workspace yet.
+      </div>
+      <ul v-else class="agents-integrations-list" role="list">
+        <li v-for="conn in toolConnections" :key="conn.metadata.name" class="agents-integrations-item">
+          <div class="agents-integrations-item__info">
+            <code>{{ conn.spec?.displayName || conn.metadata.name }}</code>
+            <span v-if="conn.spec?.type || conn.spec?.url" class="muted">
+              {{ [conn.spec?.type, conn.spec?.url].filter(Boolean).join(' · ') }}
+            </span>
           </div>
-        </div>
-        <div v-if="toolConnections.length === 0" class="muted">No additional tool connections configured yet.</div>
-        <ul v-else class="agents-integrations-list">
-          <li v-for="conn in toolConnections" :key="conn.metadata.name" class="agents-integrations-item">
-            <code>{{ conn.metadata.name }}</code>
-            <StatusBadge status="CONNECTED" tone="success" />
-          </li>
-        </ul>
-      </section>
-    </div>
-  </div>
+          <StatusBadge :status="connectionReady(conn).label" :tone="connectionReady(conn).tone" />
+        </li>
+      </ul>
+    </AgentsWorkbenchSection>
+  </AIWorkbenchPane>
 </template>

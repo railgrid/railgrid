@@ -69,7 +69,7 @@ async function copyURL(url?: string): Promise<void> {
             <strong>Production URL</strong>
             <code>{{ access.productionURL }}</code>
           </div>
-          <button type="button" class="k-btn k-btn--secondary" @click="copyURL(access.productionURL)">
+          <button type="button" class="k-btn k-btn--ghost" @click="copyURL(access.productionURL)">
             <Copy :size="13" aria-hidden="true" /> Copy
           </button>
         </div>
@@ -79,7 +79,7 @@ async function copyURL(url?: string): Promise<void> {
             <strong>Preview URL</strong>
             <code>{{ access?.previewURL || `https://${projectName}-dev.railgrid.local` }}</code>
           </div>
-          <button v-if="access?.previewURL" type="button" class="k-btn k-btn--secondary" @click="copyURL(access.previewURL)">
+          <button v-if="access?.previewURL" type="button" class="k-btn k-btn--ghost" @click="copyURL(access.previewURL)">
             <Copy :size="13" aria-hidden="true" /> Copy
           </button>
         </div>

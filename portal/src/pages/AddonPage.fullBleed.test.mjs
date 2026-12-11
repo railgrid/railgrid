@@ -41,7 +41,12 @@ function setup(overrides = {}) {
     push: async () => {},
     replace: async () => {},
   }
-  const mountNode = { appendChild() {} }
+  const mountNode = {
+    appendChild() {},
+    __mounted: false,
+  }
+  const loadAddonScript = overrides.loadAddonScript ?? (async () => {})
+  const customElementsObj = overrides.customElements ?? { get: () => undefined }
 
   const state = new Function(
     'ref', 'computed', 'watch', 'onMounted', 'onBeforeUnmount',
@@ -55,15 +60,16 @@ function setup(overrides = {}) {
     'addonUIStatus', 'approveAddonUIRequest', 'buildChange', 'buildID',
     'authFetch', 'loadAuth', 'kubeconfigURL', 'statusMessage', 'addonBindingsURL',
     'workspaceSubPath', 'pointKubeconfigAt', 'withToken', 'confirmDialog', 'toast',
-    'AddonLogo',
-    'AGENTS_ADDON', 'document', 'window', 'setInterval', 'clearInterval',
+    'AddonLogo', 'AIThreadsSkeleton',
+    'AGENTS_ADDON', 'document', 'window', 'customElements', 'setInterval', 'clearInterval',
     `${compiled}
-    return { attached, fullBleed, pendingFullBleed, isFullBleed, loading, failure, gate, showAddonHeader, context, detach, getEpoch: () => epoch }`,
+    mount.value = { appendChild() {} }
+    return { attached, fullBleed, pendingFullBleed, pendingThreadsSkeleton, isFullBleed, loading, failure, gate, showAddonHeader, context, attach, detach, getEpoch: () => epoch }`,
   )(
     ref, computed, () => {}, () => {}, () => {},
     () => route.value, () => router, () => auth, () => tenant, () => ({ resolved: 'dark' }),
     () => addons.value, () => ({ available: false, open: false, openWithDraft() {}, openOverlay() {}, close() {} }), () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
-    () => false, () => ({ tag: 'railgrid-addon-apps' }), () => null, async () => {},
+    () => false, () => ({ tag: `railgrid-addon-${route.value.params.addon}` }), () => null, loadAddonScript,
     () => async () => new Response(), () => null, () => [],
     class { clear() {} add() { return () => {} } deliver() {} }, () => () => {}, () => 'k', () => undefined, () => undefined,
     overrides.setActiveAddonViewState ?? (() => {}), overrides.clearActiveAddonViewState ?? (() => {}),
@@ -71,8 +77,8 @@ function setup(overrides = {}) {
     () => null, () => ({}), () => 'keep', () => '',
     async () => new Response(), () => null, () => '', async () => '', () => '',
     () => '', () => null, t => t, async () => true, () => {},
-    {},
-    'agents', { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => mountNode }, {}, () => 1, () => {},
+    {}, {},
+    'agents', { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => mountNode }, {}, customElementsObj, () => 1, () => {},
   )
   return { ...state, route, dispose: () => { active = false; state.detach() } }
 }
@@ -80,7 +86,10 @@ function setup(overrides = {}) {
 test('AddonPage wires fullBleed into AppLayout and flex height chain', () => {
   assert.match(template, /<AppLayout\s+:full-bleed="isFullBleed">/)
   assert.match(template, /class="addon-page"\s+:class="isFullBleed \? 'flex h-full min-h-0 min-w-0 flex-col' : ''"/)
-  assert.match(template, /<div ref="mount"\s+:class="isFullBleed \? 'flex h-full min-h-0 min-w-0 flex-1 flex-col' : ''"/)
+  assert.match(template, /<div ref="mount"\s+:class="isFullBleed \? 'flex h-full min-h-0 min-w-0 flex-1 flex-col' : ''"\s+v-show="attached"/)
+  assert.match(template, /v-else-if="loading && !attached"/)
+  assert.match(template, /<AIThreadsSkeleton v-if="!catalogReady && !addons\.error && pendingFullBleed && pendingThreadsSkeleton"/)
+  assert.match(template, /<AIThreadsSkeleton v-else-if="loading && !attached && pendingFullBleed && pendingThreadsSkeleton"/)
 })
 
 test('setFullBleed toggles full-bleed only while attached and current epoch matches', () => {
@@ -194,4 +203,30 @@ test('AddonPage captures mounted addon scope so detach clears outgoing viewState
   page.route.value.params.addon = 'other-addon'
   page.detach()
   assert.deepEqual(cleared, [{ cluster: 'c-1', addon: 'apps' }])
+})
+
+test('AddonPage clears loading on fast-path attach when an earlier loadAddonScript attach is superseded', async () => {
+  let resolveScript
+  let registered = false
+  const page = setup({
+    addon: 'agents',
+    subPath: ['threads'],
+    loadAddonScript: () => new Promise(resolve => { resolveScript = resolve }),
+    customElements: { get: tag => (registered && tag === 'railgrid-addon-agents' ? function Dummy() {} : undefined) },
+  })
+
+  const first = page.attach()
+  assert.equal(page.loading.value, true)
+  assert.equal(page.attached.value, false)
+
+  // Simulate another surface (e.g. Home/overlay) finishing bundle registration before a second attach.
+  registered = true
+  await page.attach()
+  assert.equal(page.attached.value, true)
+  assert.equal(page.loading.value, false)
+
+  resolveScript()
+  await first
+  assert.equal(page.attached.value, true)
+  assert.equal(page.loading.value, false)
 })

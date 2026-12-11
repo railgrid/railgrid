@@ -1,0 +1,158 @@
+import { describe, expect, it } from 'vitest'
+import { highlightCodeLines, detectCodeLanguage } from './codeHighlight'
+import {
+  ancestorDirs,
+  buildCodeTree,
+  fileIconDescriptor,
+  flattenCodeTree,
+  pickDefaultCodeFile,
+} from './codeTree'
+
+describe('codeTree helpers', () => {
+  it('builds a sorted nested tree with folders first and ignores directory entries', () => {
+    const tree = buildCodeTree([
+      { path: 'src', dir: true },
+      { path: 'src/style.css' },
+      { path: 'package.json' },
+      { path: '.github/workflows/build.yaml' },
+      { path: 'src/main.js' },
+      { path: '.gitignore' },
+    ])
+
+    expect(tree.map(n => `${n.dir ? 'D' : 'F'}:${n.name}`)).toEqual([
+      'D:.github',
+      'D:src',
+      'F:.gitignore',
+      'F:package.json',
+    ])
+
+    expect(tree[0].children.map(n => n.name)).toEqual(['workflows'])
+    expect(tree[0].children[0].children.map(n => n.path)).toEqual(['.github/workflows/build.yaml'])
+    expect(tree[1].children.map(n => n.path)).toEqual(['src/main.js', 'src/style.css'])
+  })
+
+  it('flattens only expanded directories with expected depths', () => {
+    const tree = buildCodeTree([
+      { path: '.github/workflows/build.yaml' },
+      { path: 'src/main.js' },
+      { path: 'index.html' },
+    ])
+
+    expect(flattenCodeTree(tree, new Set()).map(r => `${r.depth}:${r.node.path}`)).toEqual([
+      '0:.github',
+      '0:src',
+      '0:index.html',
+    ])
+
+    expect(flattenCodeTree(tree, new Set(['.github', '.github/workflows'])).map(r => `${r.depth}:${r.node.path}`)).toEqual([
+      '0:.github',
+      '1:.github/workflows',
+      '2:.github/workflows/build.yaml',
+      '0:src',
+      '0:index.html',
+    ])
+  })
+
+  it('computes ancestorDirs from outermost to innermost', () => {
+    expect(ancestorDirs('.github/workflows/build.yaml')).toEqual(['.github', '.github/workflows'])
+    expect(ancestorDirs('package.json')).toEqual([])
+  })
+
+  it('prefers app entrypoints over dotfiles when picking the default open file', () => {
+    expect(
+      pickDefaultCodeFile([
+        { path: '.github/workflows/build.yaml' },
+        { path: '.gitignore' },
+        { path: 'src/style.css' },
+        { path: 'src/main.js' },
+        { path: 'package.json' },
+      ]),
+    ).toBe('src/main.js')
+
+    expect(
+      pickDefaultCodeFile([
+        { path: '.github/workflows/build.yaml' },
+        { path: 'AGENTS.md' },
+        { path: 'index.html' },
+      ]),
+    ).toBe('index.html')
+
+    expect(
+      pickDefaultCodeFile([
+        { path: '.gitignore' },
+        { path: '.github/workflows/build.yaml' },
+      ]),
+    ).toBe('.github/workflows/build.yaml')
+  })
+
+  it('assigns distinctive icon descriptors by file extension and folder name', () => {
+    expect(fileIconDescriptor('.github', true)).toEqual({ kind: 'folder', tone: 'folder-github' })
+    expect(fileIconDescriptor('src', true)).toEqual({ kind: 'folder', tone: 'folder-src' })
+    expect(fileIconDescriptor('build.yaml', false)).toEqual({ kind: 'badge', glyph: 'Y', tone: 'yaml' })
+    expect(fileIconDescriptor('.gitignore', false)).toEqual({ kind: 'icon', tone: 'git' })
+    expect(fileIconDescriptor('main.js', false)).toEqual({ kind: 'badge', glyph: 'JS', tone: 'js' })
+    expect(fileIconDescriptor('main.ts', false)).toEqual({ kind: 'badge', glyph: 'TS', tone: 'ts' })
+    expect(fileIconDescriptor('App.vue', false)).toEqual({ kind: 'badge', glyph: 'V', tone: 'vue' })
+    expect(fileIconDescriptor('package.json', false)).toEqual({ kind: 'badge', glyph: '{}', tone: 'json' })
+    expect(fileIconDescriptor('index.html', false)).toEqual({ kind: 'badge', glyph: '<>', tone: 'html' })
+    expect(fileIconDescriptor('style.css', false)).toEqual({ kind: 'badge', glyph: '#', tone: 'css' })
+    expect(fileIconDescriptor('go.mod', false)).toEqual({ kind: 'badge', glyph: 'GO', tone: 'go' })
+    expect(fileIconDescriptor('README.md', false)).toEqual({ kind: 'badge', glyph: 'M', tone: 'md' })
+    expect(fileIconDescriptor('Dockerfile', false)).toEqual({ kind: 'icon', tone: 'docker' })
+  })
+})
+
+describe('codeHighlight helpers', () => {
+  it('detects common languages by extension and filename', () => {
+    expect(detectCodeLanguage('.github/workflows/build.yaml')).toBe('yaml')
+    expect(detectCodeLanguage('src/main.ts')).toBe('js')
+    expect(detectCodeLanguage('package.json')).toBe('json')
+    expect(detectCodeLanguage('index.html')).toBe('html')
+    expect(detectCodeLanguage('src/style.css')).toBe('css')
+    expect(detectCodeLanguage('cmd/main.go')).toBe('go')
+    expect(detectCodeLanguage('README.md')).toBe('md')
+    expect(detectCodeLanguage('Dockerfile')).toBe('shell')
+    expect(detectCodeLanguage('notes.txt')).toBe('plain')
+  })
+
+  it('highlights YAML keys, comments, strings, and numbers', () => {
+    const lines = highlightCodeLines('name: Build\n# comment\ntimeout: 25', 'build.yaml')
+    expect(lines[0]).toContain('agents-code-tok--key')
+    expect(lines[0]).toContain('name')
+    expect(lines[1]).toContain('agents-code-tok--comment')
+    expect(lines[2]).toContain('agents-code-tok--number')
+  })
+
+  it('highlights JS multiline block comments across lines', () => {
+    const lines = highlightCodeLines('/* start\n   middle */\nconst x = "hi"', 'main.js')
+    expect(lines[0]).toContain('agents-code-tok--comment')
+    expect(lines[1]).toContain('agents-code-tok--comment')
+    expect(lines[2]).toContain('agents-code-tok--keyword')
+    expect(lines[2]).toContain('agents-code-tok--string')
+  })
+
+  it('highlights JSON keys separately from string values', () => {
+    const lines = highlightCodeLines('{ "name": "app", "private": true }', 'package.json')
+    expect(lines[0]).toContain('agents-code-tok--key')
+    expect(lines[0]).toContain('agents-code-tok--string')
+    expect(lines[0]).toContain('agents-code-tok--number')
+  })
+
+  it('highlights CSS standard and custom properties', () => {
+    const lines = highlightCodeLines('  display: flex;\n  --color-accent: #8b6bff;\n  margin: 12px;', 'style.css')
+    expect(lines[0]).toContain('<span class="agents-code-tok agents-code-tok--key">display</span>')
+    expect(lines[1]).toContain('<span class="agents-code-tok agents-code-tok--key">--color-accent</span>')
+    expect(lines[2]).toContain('<span class="agents-code-tok agents-code-tok--key">margin</span>')
+    expect(lines[2]).toContain('<span class="agents-code-tok agents-code-tok--number">12px</span>')
+  })
+
+  it('escapes HTML safely in all modes including plain text and html', () => {
+    const plain = highlightCodeLines('<script>alert("xss")</script>', 'notes.txt')
+    expect(plain[0]).not.toContain('<script>')
+    expect(plain[0]).toContain('&lt;script&gt;')
+
+    const html = highlightCodeLines('<script>alert(1)</script>', 'index.html')
+    expect(html[0]).not.toContain('<script>')
+    expect(html[0]).toContain('&lt;script')
+  })
+})

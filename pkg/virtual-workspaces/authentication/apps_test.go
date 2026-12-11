@@ -365,11 +365,21 @@ func TestHandoffSignsABrowserInToOneApp(t *testing.T) {
 		t.Fatalf("opening the handoff = %d to %q, want the app", w.Code, w.Header().Get("Location"))
 	}
 	cookies := w.Result().Cookies()
-	if len(cookies) != 1 || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].Path != PathPrefix+"/auth/apps/" {
+	if len(cookies) != 1 || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].Path != RootAppPathPrefix+"/" {
 		t.Fatalf("the handoff set %+v", cookies)
 	}
 	if w := at.do(httptest.NewRequest(http.MethodGet, handoff.RequestURI(), nil)); w.Code != http.StatusGone {
 		t.Fatalf("opening the handoff twice = %d, want 410", w.Code)
+	}
+
+	// Verify the cookie is accepted at the root authorize path served by
+	// WithRootAppPaths, which the access-proxy gate redirects browsers to.
+	rootReq := httptest.NewRequest(http.MethodGet, RootAppPathPrefix+"/authorize?"+signInQuery(nil).Encode(), nil)
+	rootReq.AddCookie(cookies[0])
+	rootRes := httptest.NewRecorder()
+	WithRootAppPaths(at.router).ServeHTTP(rootRes, rootReq)
+	if rootRes.Code != http.StatusFound || !strings.HasPrefix(rootRes.Header().Get("Location"), testCallback+"?") {
+		t.Fatalf("root authorize with handoff cookie = %d to %q, want callback redirect", rootRes.Code, rootRes.Header().Get("Location"))
 	}
 
 	authorize := func(q url.Values) *httptest.ResponseRecorder {
