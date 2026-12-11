@@ -279,6 +279,8 @@ function reconcileAttachmentChips(parts: readonly AgentKitComposerPart[]) {
 }
 
 const selectedSkillIDs = computed(() => localSkills.value.map((skill) => skill.id))
+const actionCommands = computed(() => props.commands.filter((command) => command.action === true))
+const effectiveCommands = computed(() => (props.activeRun ? actionCommands.value : props.commands))
 const singleSkillCommand = computed(() =>
   props.commands.some((command) => command.id === 'skill')
   && props.commands.every((command) => command.id === 'skill' || command.action === true),
@@ -1034,8 +1036,8 @@ async function removeAttachment(chip: AssistantAttachmentChip) {
 
 function detectSlash() {
   // A host that offers no commands has no palette for "/" to open.
-  if (!props.commands.length) return
-  if (attachmentsBlocked() || composing.value) {
+  if (!effectiveCommands.value.length) return
+  if (props.disabled || composing.value) {
     if (commandPaletteOpen.value) closePalette(false)
     return
   }
@@ -1301,9 +1303,16 @@ watch(() => [props.attachmentOwnerKey, props.draftScopeKey] as const, ([currentO
   emitAttachmentPending()
 }, { flush: 'sync' })
 watch(() => [props.disabled, props.activeRun], ([disabled, active]) => {
-  if (disabled || active) {
+  if (disabled) {
     closePalette(false)
     closeAttachmentMenu()
+    return
+  }
+  if (active) {
+    closeAttachmentMenu()
+    if (!effectiveCommands.value.length || !commandPaletteFromSlash.value) {
+      closePalette(false)
+    }
   }
 })
 
@@ -1363,7 +1372,7 @@ defineExpose({
       :anchor="rootRef"
       :command-query="commandPaletteQuery"
       :preserve-composer-focus="commandPaletteFromSlash"
-      :commands="commands"
+      :commands="effectiveCommands"
       :resource-providers="resourceProviders"
       :discover-resources="discoverResources"
       :skills="skills"
@@ -1541,7 +1550,7 @@ defineExpose({
             ref="attachmentMenuTriggerRef"
             type="button"
             class="k-agentkit-touch-target flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-muted transition hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-45"
-            :disabled="disabled"
+            :disabled="disabled || activeRun"
             :title="commands.length ? (singleSkillCommand ? 'Add files or skill' : 'Add files, skill, resource, or command') : 'Attach files'"
             :aria-label="commands.length ? (singleSkillCommand ? 'Add files or skill' : 'Add files or open slash commands') : 'Attach files'"
             aria-haspopup="menu"

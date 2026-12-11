@@ -62,13 +62,18 @@ describe('projectAffinity', () => {
     ])).toBe('todo-app')
   })
 
-  it('picks latest session for a project using server settings and reactive cache', () => {
+  it('picks latest session for a project using server settings and reactive cache, skipping side-question sessions', () => {
     setSessionProjectCache('c1', 'assistant', 's2', 'todo-app')
     const latest = latestSessionForProject('c1', 'assistant', 'todo-app', [
       { id: 's1', updatedAt: '2026-12-09T10:00:00Z', settings: { project: 'todo-app' } },
       { id: 's2', updatedAt: '2026-12-09T12:00:00Z' },
+      { id: 'sq-newer', updatedAt: '2026-12-10T12:00:00Z', settings: { kind: 'side-question', project: 'todo-app', parentSessionId: 's2' } },
     ])
     expect(latest).toBe('s2')
+
+    expect(latestSessionForProject('c1', 'assistant', 'todo-app', [
+      { id: 'sq-only', updatedAt: '2026-12-10T12:00:00Z', settings: { kind: 'side-question', project: 'todo-app', parentSessionId: 's2' } },
+    ])).toBeNull()
   })
 
   it('offers a one-shot primed draft for new projects with trailing space per cluster', () => {

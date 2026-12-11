@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -319,6 +320,35 @@ func TestSideQuestionSystemPrompts(t *testing.T) {
 		})
 		if len(blocks) != 1 {
 			t.Fatalf("self-parenting should only emit policy block without parent snapshot, got %d blocks", len(blocks))
+		}
+	})
+
+	t.Run("clamps max int64 parentItemSeq cutoff without overflowing Before pagination", func(t *testing.T) {
+		adapter, st := testSideQuestionAdapter(t)
+		parent, err := st.CreateSession(ctx, assistant.Session{
+			ID: "parent-maxseq", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared, Title: "Overflow check",
+		})
+		if err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		if _, err := st.AppendItem(ctx, assistant.Item{
+			Cluster: scope.Cluster, SessionID: parent.ID, ID: "m1", Type: assistant.ItemUserMessage, Status: assistant.ItemCompleted,
+			Content: "Clamped snapshot message",
+		}); err != nil {
+			t.Fatalf("AppendItem: %v", err)
+		}
+
+		sqSettings, _ := json.Marshal(map[string]any{
+			"kind":            sessionKindSideQuestion,
+			"parentSessionId": parent.ID,
+			"parentItemSeq":   math.MaxInt64,
+		})
+		blocks := adapter.sideQuestionSystemPrompts(ctx, assistantengine.TurnContext{
+			Session: assistant.Session{ID: "sq-maxseq", Scope: scope, CreatedBy: "alice", Settings: sqSettings},
+			Turn:    assistant.Turn{ID: "t-max", Actor: "alice"},
+		})
+		if len(blocks) != 2 || !strings.Contains(blocks[1], "Clamped snapshot message") {
+			t.Fatalf("expected parent snapshot after clamping MaxInt64 cutoff, got %v", blocks)
 		}
 	})
 }

@@ -281,13 +281,6 @@ const activeAgentFilterLabel = computed(() => {
   const found = agentsList.value.find(a => a.metadata.name === agentFilter.value)
   return found?.spec.displayName?.trim() || agentFilter.value
 })
-const activeCountByAgent = computed(() => {
-  const counts = new Map<string, number>()
-  for (const entry of activeEntries.value) {
-    counts.set(entry.agentName, (counts.get(entry.agentName) ?? 0) + 1)
-  }
-  return counts
-})
 
 function chooseAgentFilter(agentName: string): void {
   agentFilter.value = agentName
@@ -338,15 +331,6 @@ function resetSidebarFilters(): void {
 
 const hasActiveSidebarFilters = computed(() =>
   Boolean(agentFilter.value) || archivedOnly.value || unreadOnly.value,
-)
-
-const sidebarAgentOptions = computed(() =>
-  agentsList.value.map(ag => ({
-    name: ag.metadata.name,
-    displayName: ag.spec.displayName?.trim() || ag.metadata.name,
-    count: activeCountByAgent.value.get(ag.metadata.name) ?? 0,
-    toneClass: agentToneClass(ag.metadata.name),
-  })),
 )
 
 const customFolders = ref<string[]>([])
@@ -436,6 +420,21 @@ function matchesFilter(entry: AggregateThread): boolean {
 }
 
 const sourceEntries = computed(() => (archivedOnly.value ? settledEntries.value : activeEntries.value))
+const visibleCountByAgent = computed(() => {
+  const counts = new Map<string, number>()
+  for (const entry of sourceEntries.value) {
+    counts.set(entry.agentName, (counts.get(entry.agentName) ?? 0) + 1)
+  }
+  return counts
+})
+const sidebarAgentOptions = computed(() =>
+  agentsList.value.map(ag => ({
+    name: ag.metadata.name,
+    displayName: ag.spec.displayName?.trim() || ag.metadata.name,
+    count: visibleCountByAgent.value.get(ag.metadata.name) ?? 0,
+    toneClass: agentToneClass(ag.metadata.name),
+  })),
+)
 const filteredActive = computed(() =>
   sortAggregateThreads(
     sourceEntries.value.filter(entry =>
@@ -490,7 +489,7 @@ function entrySubtitleLabel(entry: AggregateThread): string {
 function markAllThreadsRead(): void {
   const scope = threadsRailScope.value
   let marked = 0
-  for (const entry of activeEntries.value) {
+  for (const entry of [...activeEntries.value, ...settledEntries.value]) {
     const key = threadKey(entry.agentName, entry.session.id)
     if (!unreadKeySet.value.has(key)) continue
     markAssistantThreadRead(scope, { id: key, updatedAt: entry.session.updatedAt })
@@ -729,17 +728,25 @@ async function toggleArchiveThread(entry: AggregateThread): Promise<void> {
         sq => sq.agentName === entry.agentName && sideQuestionParentID(sq.session) === entry.session.id,
       )
       if (childSideQuestions.length) {
-        void Promise.allSettled(
+        const results = await Promise.allSettled(
           childSideQuestions.map(sq => props.api.editSession(sq.agentName, { sessionID: sq.session.id, archived: true })),
         )
-        const childIDs = new Set(childSideQuestions.map(sq => sq.session.id))
-        sideQuestionEntries.value = sideQuestionEntries.value.filter(
-          sq => !(sq.agentName === entry.agentName && childIDs.has(sq.session.id)),
-        )
-        archivedSideQuestionEntries.value = sortByUpdatedDesc([
-          ...childSideQuestions.map(sq => ({ ...sq, session: { ...sq.session, archived: true } })),
-          ...archivedSideQuestionEntries.value.filter(sq => !(sq.agentName === entry.agentName && childIDs.has(sq.session.id))),
-        ])
+        if (unmounted) return
+        const succeeded = childSideQuestions.filter((_, i) => results[i]?.status === 'fulfilled')
+        const failedCount = childSideQuestions.length - succeeded.length
+        if (succeeded.length) {
+          const succeededIDs = new Set(succeeded.map(sq => sq.session.id))
+          sideQuestionEntries.value = sideQuestionEntries.value.filter(
+            sq => !(sq.agentName === entry.agentName && succeededIDs.has(sq.session.id)),
+          )
+          archivedSideQuestionEntries.value = sortByUpdatedDesc([
+            ...succeeded.map(sq => ({ ...sq, session: { ...sq.session, archived: true } })),
+            ...archivedSideQuestionEntries.value.filter(sq => !(sq.agentName === entry.agentName && succeededIDs.has(sq.session.id))),
+          ])
+        }
+        if (failedCount > 0) {
+          toast('error', `Archived thread, but ${failedCount} side question${failedCount === 1 ? '' : 's'} could not be archived.`)
+        }
       }
       if (activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
         workbench.value = stripSideQuestionTabs(workbench.value)
@@ -757,17 +764,25 @@ async function toggleArchiveThread(entry: AggregateThread): Promise<void> {
         sq => sq.agentName === entry.agentName && sideQuestionParentID(sq.session) === entry.session.id,
       )
       if (archivedChildren.length) {
-        void Promise.allSettled(
+        const results = await Promise.allSettled(
           archivedChildren.map(sq => props.api.editSession(sq.agentName, { sessionID: sq.session.id, archived: false })),
         )
-        const childIDs = new Set(archivedChildren.map(sq => sq.session.id))
-        archivedSideQuestionEntries.value = archivedSideQuestionEntries.value.filter(
-          sq => !(sq.agentName === entry.agentName && childIDs.has(sq.session.id)),
-        )
-        sideQuestionEntries.value = sortByUpdatedDesc([
-          ...archivedChildren.map(sq => ({ ...sq, session: { ...sq.session, archived: false } })),
-          ...sideQuestionEntries.value.filter(sq => !(sq.agentName === entry.agentName && childIDs.has(sq.session.id))),
-        ])
+        if (unmounted) return
+        const succeeded = archivedChildren.filter((_, i) => results[i]?.status === 'fulfilled')
+        const failedCount = archivedChildren.length - succeeded.length
+        if (succeeded.length) {
+          const succeededIDs = new Set(succeeded.map(sq => sq.session.id))
+          archivedSideQuestionEntries.value = archivedSideQuestionEntries.value.filter(
+            sq => !(sq.agentName === entry.agentName && succeededIDs.has(sq.session.id)),
+          )
+          sideQuestionEntries.value = sortByUpdatedDesc([
+            ...succeeded.map(sq => ({ ...sq, session: { ...sq.session, archived: false } })),
+            ...sideQuestionEntries.value.filter(sq => !(sq.agentName === entry.agentName && succeededIDs.has(sq.session.id))),
+          ])
+        }
+        if (failedCount > 0) {
+          toast('error', `Restored thread, but ${failedCount} side question${failedCount === 1 ? '' : 's'} could not be restored.`)
+        }
       }
       toast('ok', 'Thread restored.')
     }
@@ -806,16 +821,27 @@ async function deleteThread(entry: AggregateThread): Promise<void> {
       sq => sq.agentName === entry.agentName && sideQuestionParentID(sq.session) === entry.session.id,
     )
     if (childSideQuestions.length) {
-      void Promise.allSettled(
+      const results = await Promise.allSettled(
         childSideQuestions.map(sq => props.api.discardSession(sq.agentName, sq.session.id)),
       )
-      const childIDs = new Set(childSideQuestions.map(sq => sq.session.id))
-      sideQuestionEntries.value = sideQuestionEntries.value.filter(
-        sq => !(sq.agentName === entry.agentName && childIDs.has(sq.session.id)),
+      if (unmounted) return
+      const succeededIDs = new Set(
+        childSideQuestions
+          .filter((_, i) => results[i]?.status === 'fulfilled')
+          .map(sq => sq.session.id),
       )
-      archivedSideQuestionEntries.value = archivedSideQuestionEntries.value.filter(
-        sq => !(sq.agentName === entry.agentName && childIDs.has(sq.session.id)),
-      )
+      const failedCount = childSideQuestions.length - succeededIDs.size
+      if (succeededIDs.size) {
+        sideQuestionEntries.value = sideQuestionEntries.value.filter(
+          sq => !(sq.agentName === entry.agentName && succeededIDs.has(sq.session.id)),
+        )
+        archivedSideQuestionEntries.value = archivedSideQuestionEntries.value.filter(
+          sq => !(sq.agentName === entry.agentName && succeededIDs.has(sq.session.id)),
+        )
+      }
+      if (failedCount > 0) {
+        toast('error', `Deleted thread, but ${failedCount} side question${failedCount === 1 ? '' : 's'} could not be deleted.`)
+      }
     }
     removeAssistantThreadPin(threadsRailScope.value, key)
     removeAssistantThreadReadState(threadsRailScope.value, key)
@@ -1043,7 +1069,7 @@ function startNewAgentThread(agentName: string): void {
   try { localStorage.setItem(lastUsedAgentKey.value, agentName) } catch { /* ignore */ }
   if (narrowViewport.value) railOpen.value = false
   if (props.threadId) {
-    emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads', agent: agentName })
+    emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' })
   } else {
     chatRef.value?.startNewChat()
   }
@@ -1150,8 +1176,8 @@ function setSideQuestionChatRef(tabID: string, el: unknown): void {
   }
 }
 
-watch([activeSessionID, activeAgent], ([nextSessionID], [prevSessionID]) => {
-  if (nextSessionID !== prevSessionID) {
+watch([activeSessionID, activeAgent], ([nextSessionID, nextAgent], [prevSessionID, prevAgent]) => {
+  if (nextSessionID !== prevSessionID || nextAgent !== prevAgent) {
     workbench.value = stripSideQuestionTabs(workbench.value, nextSessionID || undefined)
   }
 })
@@ -2247,7 +2273,7 @@ function isGroupExpanded(key: string): boolean {
       :unread-only="unreadOnly"
       :agent-filter="agentFilter"
       :agents="sidebarAgentOptions"
-      :total-active-count="activeEntries.length"
+      :total-active-count="sourceEntries.length"
       :unread-count="unreadKeys.length"
       @close="filterMenuOpen = false"
       @update:group-by="updateSidebarPrefs({ groupBy: $event })"

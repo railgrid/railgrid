@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -86,15 +87,19 @@ func (a *Adapter) sideQuestionSystemPrompts(ctx context.Context, tc assistanteng
 	}
 
 	cutoff := settings.ParentItemSeq
-	if cutoff <= 0 {
+	if cutoff <= 0 || (parent.ItemSeq > 0 && cutoff > parent.ItemSeq) {
 		cutoff = parent.ItemSeq
 	}
 	if cutoff <= 0 {
 		return prompts
 	}
+	before := int64(math.MaxInt64)
+	if cutoff < math.MaxInt64 {
+		before = cutoff + 1
+	}
 
 	items, err := a.engine.Items(ctx, tc.Session.Scope, viewer, parentID, assistantstore.ListOptions{
-		Before: cutoff + 1,
+		Before: before,
 		Limit:  maxSideQuestionParentItems,
 	})
 	if err != nil {

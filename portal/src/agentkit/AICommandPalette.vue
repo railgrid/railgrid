@@ -286,6 +286,7 @@ function optionDisabled(index: number): boolean {
 }
 
 function moveActive(delta: number) {
+  hoveredSkillIndex.value = null
   const count = optionCount.value
   if (!count) return
   let next = activeIndex.value
@@ -303,17 +304,17 @@ function enterView(next: PaletteView) {
   void focusCurrentOwner()
 }
 
-function commitSelection(commit: () => void) {
+function commitSelection(commit: () => void, restoreFocus = true) {
   committing = true
   focusing = true
-  try { commit(); emit('close') }
+  try { commit(); emit('close', restoreFocus) }
   finally { focusing = false; committing = false }
 }
 
 function chooseCommand(command: AgentKitSlashCommand) {
   if (command.id === 'skill') return enterView('skills')
   if (command.id === 'resource') return enterView('providers')
-  if (command.action) return commitSelection(() => emit('invokeCommand', command))
+  if (command.action) return commitSelection(() => emit('invokeCommand', command), false)
   commitSelection(() => emit('selectMode', command.id))
 }
 

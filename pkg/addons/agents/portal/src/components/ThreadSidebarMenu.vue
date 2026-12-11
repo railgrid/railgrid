@@ -194,20 +194,34 @@ function updateSubmenuPosition(): void {
   submenuVisible.value = true
 }
 
-function handleSubmenuClick(kind: Exclude<SubmenuKind, ''>): void {
+function focusFirstSubmenuItem(): void {
+  void nextTick(() => {
+    const container = inlineSubmenu.value ? panelRef.value : submenuRef.value
+    const first = container?.querySelector<HTMLElement>('button:not(:disabled)')
+    first?.focus({ preventScroll: true })
+  })
+}
+
+function closeSubmenuToTrigger(): void {
+  const prev = activeSubmenu.value
+  activeSubmenu.value = ''
+  submenuVisible.value = false
+  if (prev) submenuTrigger(prev)?.focus({ preventScroll: true })
+}
+
+function handleSubmenuClick(kind: Exclude<SubmenuKind, ''>, fromKeyboard = false): void {
+  cancelSubmenuClose()
   if (!desktopViewport.value) {
     inlineSubmenu.value = kind
+    if (fromKeyboard) focusFirstSubmenuItem()
     return
   }
+  activeSubmenu.value = kind
+  updateSubmenuPosition()
   if (!submenuVisible.value) {
-    activeSubmenu.value = kind
-    void nextTick(updateSubmenuPosition)
-    if (!submenuVisible.value) {
-      inlineSubmenu.value = kind
-    }
-    return
+    inlineSubmenu.value = kind
   }
-  activeSubmenu.value = activeSubmenu.value === kind ? '' : kind
+  if (fromKeyboard) focusFirstSubmenuItem()
 }
 
 function toggleAdvanced(): void {
@@ -240,14 +254,17 @@ function onDocKeydown(event: KeyboardEvent): void {
   event.preventDefault()
   event.stopPropagation()
   if (inlineSubmenu.value) {
+    const prev = inlineSubmenu.value
     inlineSubmenu.value = ''
+    void nextTick(() => submenuTrigger(prev)?.focus({ preventScroll: true }))
     return
   }
   if (activeSubmenu.value) {
-    activeSubmenu.value = ''
+    closeSubmenuToTrigger()
     return
   }
   emit('close')
+  void nextTick(() => props.anchorEl?.focus({ preventScroll: true }))
 }
 
 function onViewportChange(event: MediaQueryListEvent | MediaQueryList): void {
@@ -444,7 +461,7 @@ onBeforeUnmount(() => {
           :aria-expanded="activeSubmenu === 'group' ? 'true' : 'false'"
           data-testid="threads-sidebar-group-by"
           @mouseenter="hoverSubmenu('group')"
-          @keydown.right.prevent="handleSubmenuClick('group')"
+          @keydown.right.prevent="handleSubmenuClick('group', true)"
           @click="handleSubmenuClick('group')"
         >
           <span class="agents-thread-menu__label">Group By</span>
@@ -462,7 +479,7 @@ onBeforeUnmount(() => {
           :aria-expanded="activeSubmenu === 'sort' ? 'true' : 'false'"
           data-testid="threads-sidebar-sort-by"
           @mouseenter="hoverSubmenu('sort')"
-          @keydown.right.prevent="handleSubmenuClick('sort')"
+          @keydown.right.prevent="handleSubmenuClick('sort', true)"
           @click="handleSubmenuClick('sort')"
         >
           <span class="agents-thread-menu__label">Sort By</span>
@@ -490,6 +507,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="agents-thread-menu__item agents-sidebar-menu__advanced"
+          role="menuitem"
           :aria-expanded="advancedOpen ? 'true' : 'false'"
           data-testid="threads-sidebar-advanced-toggle"
           @mouseenter="activeSubmenu = ''"
@@ -511,7 +529,7 @@ onBeforeUnmount(() => {
             :aria-expanded="activeSubmenu === 'filters' ? 'true' : 'false'"
             data-testid="threads-sidebar-filters"
             @mouseenter="hoverSubmenu('filters')"
-            @keydown.right.prevent="handleSubmenuClick('filters')"
+            @keydown.right.prevent="handleSubmenuClick('filters', true)"
             @click="handleSubmenuClick('filters')"
           >
             <span class="agents-thread-menu__label">Filters</span>
@@ -529,7 +547,7 @@ onBeforeUnmount(() => {
             :aria-expanded="activeSubmenu === 'subtitle' ? 'true' : 'false'"
             data-testid="threads-sidebar-subtitle"
             @mouseenter="hoverSubmenu('subtitle')"
-            @keydown.right.prevent="handleSubmenuClick('subtitle')"
+            @keydown.right.prevent="handleSubmenuClick('subtitle', true)"
             @click="handleSubmenuClick('subtitle')"
           >
             <span class="agents-thread-menu__label">Subtitle</span>
@@ -547,7 +565,7 @@ onBeforeUnmount(() => {
             :aria-expanded="activeSubmenu === 'decorations' ? 'true' : 'false'"
             data-testid="threads-sidebar-decorations"
             @mouseenter="hoverSubmenu('decorations')"
-            @keydown.right.prevent="handleSubmenuClick('decorations')"
+            @keydown.right.prevent="handleSubmenuClick('decorations', true)"
             @click="handleSubmenuClick('decorations')"
           >
             <span class="agents-thread-menu__label">Decorations</span>
@@ -580,6 +598,7 @@ onBeforeUnmount(() => {
       data-testid="threads-sidebar-submenu"
       @mouseenter="cancelSubmenuClose"
       @mouseleave="scheduleSubmenuClose"
+      @keydown.left.prevent="closeSubmenuToTrigger"
     >
       <template v-if="activeSubmenu === 'group'">
         <button

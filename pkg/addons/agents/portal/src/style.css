@@ -3940,7 +3940,8 @@ railgrid-addon-agents .agents-threads-item__agent-name {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-railgrid-addon-agents .agents-threads-item__dot {
+railgrid-addon-agents .agents-threads-item__dot,
+.agents-thread-menu .agents-threads-item__dot {
   width: 5px;
   height: 5px;
   border-radius: 999px;
@@ -3948,16 +3949,22 @@ railgrid-addon-agents .agents-threads-item__dot {
   opacity: 0.85;
 }
 railgrid-addon-agents .agents-threads-item__dot.is-tone-0,
+.agents-thread-menu .agents-threads-item__dot.is-tone-0,
 .agents-thread-hover-card__dot.is-tone-0 { background: var(--color-accent, #8b6bff); }
 railgrid-addon-agents .agents-threads-item__dot.is-tone-1,
+.agents-thread-menu .agents-threads-item__dot.is-tone-1,
 .agents-thread-hover-card__dot.is-tone-1 { background: #2fd6a0; }
 railgrid-addon-agents .agents-threads-item__dot.is-tone-2,
+.agents-thread-menu .agents-threads-item__dot.is-tone-2,
 .agents-thread-hover-card__dot.is-tone-2 { background: #38bdf8; }
 railgrid-addon-agents .agents-threads-item__dot.is-tone-3,
+.agents-thread-menu .agents-threads-item__dot.is-tone-3,
 .agents-thread-hover-card__dot.is-tone-3 { background: #f59e0b; }
 railgrid-addon-agents .agents-threads-item__dot.is-tone-4,
+.agents-thread-menu .agents-threads-item__dot.is-tone-4,
 .agents-thread-hover-card__dot.is-tone-4 { background: #f472b6; }
 railgrid-addon-agents .agents-threads-item__dot.is-tone-5,
+.agents-thread-menu .agents-threads-item__dot.is-tone-5,
 .agents-thread-hover-card__dot.is-tone-5 { background: #a78bfa; }
 railgrid-addon-agents .agents-composer-agent-picker {
   position: relative;

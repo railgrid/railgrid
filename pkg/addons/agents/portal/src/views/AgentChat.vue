@@ -122,7 +122,7 @@ async function loadSessions(): Promise<void> {
     const page = await authority.api.sessions(name, { limit: 100 })
     if (serial !== sessionsSerial || !authorityIsCurrent(authority, { ignoreRoute: true }) || props.name !== name) return
     const visibleSessions = page.items.filter(s =>
-      s.settings?.kind !== 'side-question' || s.id === props.threadId,
+      s.settings?.kind !== 'side-question' || s.id === props.threadId || s.id === sessionID.value,
     )
     sessions.value = [...visibleSessions].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     for (const s of sessions.value) {
