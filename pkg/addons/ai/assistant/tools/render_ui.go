@@ -84,10 +84,7 @@ func normalizeUIPlacement(raw string) string {
 	return "workbench"
 }
 
-// RedactRenderUIArguments removes bulky raw HTML from render_ui arguments so
-// later turns and tool-trace views retain id/title/placement without bloating
-// the prompt or duplicating HTML payloads.
-func RedactRenderUIArguments(raw string) string {
+func redactUIHTMLJSON(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return raw
@@ -113,6 +110,20 @@ func RedactRenderUIArguments(raw string) string {
 		return raw
 	}
 	return string(out)
+}
+
+// RedactRenderUIArguments removes bulky raw HTML from render_ui arguments so
+// later turns and tool-trace views retain id/title/placement without bloating
+// the prompt or duplicating HTML payloads.
+func RedactRenderUIArguments(raw string) string {
+	return redactUIHTMLJSON(raw)
+}
+
+// RedactReadUIResult removes raw HTML from persisted read_ui tool results so
+// subsequent turns and transcript replays retain metadata without re-injecting
+// up to 256 KiB of HTML into every future model request.
+func RedactReadUIResult(raw string) string {
+	return redactUIHTMLJSON(raw)
 }
 
 // GenerativeUI returns a Source providing render_ui (and read_ui when lookup is non-nil).

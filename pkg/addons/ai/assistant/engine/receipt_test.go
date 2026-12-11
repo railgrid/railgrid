@@ -17,14 +17,18 @@ limitations under the License.
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
+	modelruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/model"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
+	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
 )
 
@@ -101,6 +105,11 @@ func TestProjectRedactsRenderUIArguments(t *testing.T) {
 						Name:      tools.RenderUIName,
 						Arguments: `{"id":"checkout","title":"Checkout","placement":"workbench","html":"<html><body>SECRET_RAW_HTML</body></html>"}`,
 					},
+					{
+						ID:        "c2",
+						Name:      tools.ReadUIName,
+						Arguments: `{"id":"checkout"}`,
+					},
 				},
 			}),
 		},
@@ -112,9 +121,17 @@ func TestProjectRedactsRenderUIArguments(t *testing.T) {
 			Content: "Rendered interactive UI",
 			Data:    mustJSON(toolData{CallID: "c1", Name: tools.RenderUIName}),
 		},
+		{
+			ID:      "tool-2",
+			TurnID:  "turn-1",
+			Type:    assistant.ItemToolCall,
+			Status:  assistant.ItemCompleted,
+			Content: `{"id":"checkout","title":"Checkout","placement":"workbench","summary":"Payment mock","html":"<html><body>LEGACY_READ_UI_HTML</body></html>"}`,
+			Data:    mustJSON(toolData{CallID: "c2", Name: tools.ReadUIName}),
+		},
 	}
 	msgs := project(items)
-	if len(msgs) != 2 || len(msgs[0].ToolCalls) != 1 {
+	if len(msgs) != 3 || len(msgs[0].ToolCalls) != 2 {
 		t.Fatalf("unexpected projected messages: %+v", msgs)
 	}
 	args := msgs[0].ToolCalls[0].Arguments
@@ -123,6 +140,12 @@ func TestProjectRedactsRenderUIArguments(t *testing.T) {
 	}
 	if !strings.Contains(args, `"id":"checkout"`) || !strings.Contains(args, `"title":"Checkout"`) {
 		t.Fatalf("expected metadata preserved in redacted arguments: %s", args)
+	}
+	if strings.Contains(msgs[2].Content, "LEGACY_READ_UI_HTML") {
+		t.Fatalf("expected read_ui HTML redacted in transcript replay: %s", msgs[2].Content)
+	}
+	if !strings.Contains(msgs[2].Content, `"id":"checkout"`) || !strings.Contains(msgs[2].Content, `"title":"Checkout"`) {
+		t.Fatalf("expected read_ui metadata preserved in transcript replay: %s", msgs[2].Content)
 	}
 }
 
@@ -166,5 +189,100 @@ func TestRunnerRedactsFailedRenderUIArguments(t *testing.T) {
 				t.Fatalf("expected metadata preserved in agent_message toolCalls: %s", md.ToolCalls[0].Arguments)
 			}
 		}
+	}
+}
+
+func TestRunnerRedactsReadUIResultAndKeepsActiveTurnHTML(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	st := newStore(t)
+	sc := &script{}
+	scope := assistant.Scope{Cluster: "c1", OwnerKind: "Agent", Owner: "helper", OwnerUID: "uid-1"}
+	uiSource := tools.GenerativeUI(func(_ context.Context, id string) (*tools.UIReceipt, error) {
+		return &tools.UIReceipt{
+			ID:        id,
+			Title:     "Checkout Mock",
+			Placement: "workbench",
+			Summary:   "Multi-step checkout",
+			HTML:      "<html><body>SECRET_READ_UI_HTML</body></html>",
+		}, nil
+	})
+	rt := modelruntime.New(modelruntime.Options{NewClient: func([]resolve.Settings) (modelruntime.Client, error) { return sc, nil }})
+	e, err := New(Config{
+		Store: st, Worker: "a", LeaseTTL: 300 * time.Millisecond, CoalesceInterval: 20 * time.Millisecond,
+		Runtimes: map[string]runtime.Runtime{modelruntime.Name: rt},
+		Hooks: Hooks{
+			Policy: func(assistant.Scope) Policy { return DefaultPolicy(assistant.VisibilityPrivate) },
+			PrepareTurn: func(_ context.Context, _ TurnContext) (Plan, error) {
+				return Plan{
+					Model: "m",
+					Resolve: func(_ context.Context, name string) (resolve.Settings, error) {
+						return resolve.Settings{Model: name}, nil
+					},
+					System:  []string{"you are helper"},
+					Sources: []tools.Source{uiSource},
+				}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+
+	h := &harness{t: t, store: st, script: sc, scope: scope, a: e}
+	sess := h.session(e, alice)
+
+	// Turn 1: model calls read_ui, receives full HTML on the same turn, and replies.
+	sc.add(call("c1", tools.ReadUIName, `{"id":"checkout"}`), say("I inspected the checkout mock."))
+	h.wait(h.start(e, sess, "inspect checkout mock", ""), assistant.TurnCompleted)
+
+	// Inside Turn 1, the second model call after read_ui must still see the full HTML.
+	reqsAfterT1 := sc.requests()
+	if len(reqsAfterT1) != 2 {
+		t.Fatalf("expected 2 model requests in Turn 1, got %d", len(reqsAfterT1))
+	}
+	secondMsgsJSON, _ := json.Marshal(reqsAfterT1[1].Messages)
+	if !strings.Contains(string(secondMsgsJSON), "SECRET_READ_UI_HTML") {
+		t.Fatalf("expected active turn model request to receive full read_ui HTML, got %s", secondMsgsJSON)
+	}
+
+	// Persisted item content must have raw HTML redacted while keeping metadata.
+	persisted, err := e.Items(ctx, scope, alice, sess.ID, store.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foundReadItem bool
+	for _, it := range persisted {
+		if it.Type != assistant.ItemToolCall {
+			continue
+		}
+		foundReadItem = true
+		if strings.Contains(it.Content, "SECRET_READ_UI_HTML") {
+			t.Fatalf("expected persisted read_ui item Content to redact HTML, got %s", it.Content)
+		}
+		if !strings.Contains(it.Content, `"id":"checkout"`) || !strings.Contains(it.Content, `"title":"Checkout Mock"`) {
+			t.Fatalf("expected persisted read_ui item Content to keep metadata, got %s", it.Content)
+		}
+	}
+	if !foundReadItem {
+		t.Fatal("expected read_ui ItemToolCall to be persisted")
+	}
+
+	// Turn 2: follow-up turn replaying transcript must NOT re-inject raw HTML from Turn 1's read_ui.
+	sc.add(say("updated"))
+	h.wait(h.start(e, sess, "now tweak the button", ""), assistant.TurnCompleted)
+	reqsAfterT2 := sc.requests()
+	if len(reqsAfterT2) != 3 {
+		t.Fatalf("expected 3 total model requests after Turn 2, got %d", len(reqsAfterT2))
+	}
+	t2MsgsJSON, _ := json.Marshal(reqsAfterT2[2].Messages)
+	if strings.Contains(string(t2MsgsJSON), "SECRET_READ_UI_HTML") {
+		t.Fatalf("expected Turn 2 replay to omit read_ui raw HTML, got %s", t2MsgsJSON)
+	}
+	replayedContent := reqsAfterT2[2].Messages[2].Content
+	if !strings.Contains(replayedContent, `"id":"checkout"`) || !strings.Contains(replayedContent, `"title":"Checkout Mock"`) {
+		t.Fatalf("expected Turn 2 replay to retain read_ui metadata, got %s", replayedContent)
 	}
 }

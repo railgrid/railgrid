@@ -160,5 +160,19 @@ func TestGenerativeUITools(t *testing.T) {
 		if redactedOver := RedactRenderUIArguments(oversized); strings.Contains(redactedOver, oversized) {
 			t.Fatalf("expected oversized unparsed render_ui payload to redact, got %s", redactedOver)
 		}
+
+		// RedactReadUIResult omits raw HTML while preserving receipt metadata.
+		readJSON := `{"id":"checkout","title":"Checkout Flow","placement":"workbench","summary":"Payment mock","html":"<html><body>SECRET_READ_HTML</body></html>"}`
+		redactedRead := RedactReadUIResult(readJSON)
+		if strings.Contains(redactedRead, "SECRET_READ_HTML") {
+			t.Fatalf("expected read_ui HTML redacted, got %s", redactedRead)
+		}
+		var readMeta map[string]string
+		if err := json.Unmarshal([]byte(redactedRead), &readMeta); err != nil {
+			t.Fatalf("unmarshal redacted read_ui result: %v", err)
+		}
+		if readMeta["id"] != "checkout" || readMeta["title"] != "Checkout Flow" || readMeta["placement"] != "workbench" || readMeta["summary"] != "Payment mock" {
+			t.Fatalf("expected read_ui metadata preserved, got %+v", readMeta)
+		}
 	})
 }

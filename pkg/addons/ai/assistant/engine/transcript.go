@@ -102,6 +102,9 @@ func project(items []assistant.Item) []runtime.Message {
 				content := unfinished
 				if result, ok := results[it.TurnID+"/"+call.ID]; ok && result.Status != assistant.ItemInProgress {
 					content = result.Content
+					if call.Name == tools.ReadUIName {
+						content = tools.RedactReadUIResult(content)
+					}
 				}
 				out = append(out, runtime.Message{Role: runtime.RoleTool, ToolCallID: call.ID, Name: call.Name, Content: content})
 			}
