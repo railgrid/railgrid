@@ -59,9 +59,8 @@ import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
 import { aiPageHref, ApiError, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
-import { classifyBlockedAgent, isModelCatalogPending, shouldAutoHealWorkspaceAssistant, type BlockedAgentRecovery } from '../blockedRecovery'
+import { classifyBlockedAgent, isModelCatalogPending, type BlockedAgentRecovery } from '../blockedRecovery'
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
-import { DEFAULT_WORKSPACE_AGENT } from '../workspaceBootstrap'
 import { followSession, loadWithRetry, type FollowStatus } from '../chat/follow'
 import {
   activeTurn, applyHistoryPage, applyItems, applyRequests, applySnapshot, applyTurn, emptyChatState, latestTurn, oldestItemSeq,
@@ -1053,6 +1052,11 @@ const modelCatalogPending = computed(() => {
 const showBlockedCard = computed(() =>
   Boolean(messagesHasSnapshot.value && messages.value.length === 0 && agent.value && !agentReady.value && readiness.value.state === 'blocked' && blockedRecovery.value),
 )
+const bannerReadySwitchModel = computed(() =>
+  blockedRecovery.value?.kind === 'missing-model-switch' && blockedRecovery.value.availableModels[0]?.ready
+    ? blockedRecovery.value.availableModels[0]
+    : null,
+)
 const blockedHeaderBadge = computed<{ label: string; tone: 'warning' | 'danger' } | null>(() => {
   if (props.compact || !agent.value || agentReady.value || readiness.value.state !== 'blocked') return null
   const r = blockedRecovery.value
@@ -1068,17 +1072,7 @@ const blockedHeaderBadge = computed<{ label: string; tone: 'warning' | 'danger' 
 })
 const modelSwitching = ref(false)
 const modelSwitchError = ref('')
-let attemptedAutoHealKey = ''
 let modelSwitchSerial = 0
-
-const autoHealTarget = computed(() => {
-  revision.value
-  return shouldAutoHealWorkspaceAssistant({
-    agent: agent.value,
-    readiness: readiness.value,
-    store: props.store,
-  })
-})
 
 function openConfig(): void {
   emit('navigate', { kind: 'agent', name: props.name, tab: 'config' })
@@ -1095,14 +1089,14 @@ function openAI(path: string, event?: MouseEvent): void {
   if (props.compact) props.api.ctx.overlay?.close()
 }
 
-async function switchAgentModel(modelName: string, { silent = false }: { silent?: boolean } = {}): Promise<void> {
+async function switchAgentModel(modelName: string): Promise<void> {
   const clean = modelName.trim()
   if (!clean || modelSwitching.value || !agent.value || harnessBacked.value) return
   const serial = ++modelSwitchSerial
   const authority = captureAuthority()
   const targetAgent = props.name
   modelSwitching.value = true
-  if (!silent) modelSwitchError.value = ''
+  modelSwitchError.value = ''
   try {
     await authority.api.patchAgent(targetAgent, {
       spec: {
@@ -1119,11 +1113,9 @@ async function switchAgentModel(modelName: string, { silent = false }: { silent?
     pendingPrimedFocus.value = true
   } catch (error) {
     if (!authorityIsCurrent(authority) || props.name !== targetAgent) return
-    if (!silent) {
-      modelSwitchError.value = isForbidden(error)
-        ? 'You do not have permission to change this agent’s model.'
-        : errorMessage(error)
-    }
+    modelSwitchError.value = isForbidden(error)
+      ? 'You do not have permission to change this agent’s model.'
+      : errorMessage(error)
   } finally {
     if (serial === modelSwitchSerial) modelSwitching.value = false
   }
@@ -1762,22 +1754,9 @@ watch([() => props.api, () => props.name], () => {
   modelSwitchSerial += 1
   modelSwitching.value = false
   modelSwitchError.value = ''
-  attemptedAutoHealKey = ''
   void props.store.ensure?.(['models', 'modelProviders'])
   void loadSessions()
 }, { immediate: true })
-
-watch(
-  [autoHealTarget, () => agent.value?.metadata.resourceVersion, () => props.name],
-  ([target, rv, agentName]) => {
-    if (!target || modelSwitching.value || agentName !== DEFAULT_WORKSPACE_AGENT) return
-    const key = `${rv ?? ''}:${target}`
-    if (attemptedAutoHealKey === key) return
-    attemptedAutoHealKey = key
-    void switchAgentModel(target, { silent: true })
-  },
-  { immediate: true },
-)
 
 watch([agentReady, () => blockedRecovery.value?.kind], ([ready]) => {
   if (ready || modelSwitchError.value) modelSwitchError.value = ''
@@ -2232,7 +2211,8 @@ onBeforeUnmount(() => {
                       : 'No workspace chat models exist yet. Connect a provider to resume replying.' }}
                   </span>
                   <span v-else-if="blockedRecovery.kind === 'missing-model-switch'">
-                    {{ blockedRecovery.missingModelName ? `Model "${blockedRecovery.missingModelName}" isn’t available.` : 'This agent has no active model.' }} Switch inline to continue:
+                    {{ blockedRecovery.missingModelName ? `Model "${blockedRecovery.missingModelName}" isn’t available.` : 'This agent has no active model.' }}
+                    {{ bannerReadySwitchModel ? 'Switch inline to continue:' : 'No ready workspace models are available yet.' }}
                   </span>
                   <span v-else-if="blockedRecovery.kind === 'model-not-ready'">
                     {{ blockedRecovery.modelName || 'Model' }} is not responding: {{ blockedRecovery.detail }}
@@ -2262,16 +2242,30 @@ onBeforeUnmount(() => {
                   </template>
                   <template v-else-if="blockedRecovery.kind === 'missing-model-switch'">
                     <button
-                      v-if="blockedRecovery.availableModels[0]"
+                      v-if="bannerReadySwitchModel"
                       type="button"
                       class="k-btn k-btn--primary k-btn--sm"
                       :disabled="modelSwitching"
-                      @click="switchAgentModel(blockedRecovery.availableModels[0].name)"
+                      @click="switchAgentModel(bannerReadySwitchModel.name)"
                     >
-                      {{ modelSwitching ? 'Updating…' : `Use ${blockedRecovery.availableModels[0].name}` }}
+                      {{ modelSwitching ? 'Updating…' : `Use ${bannerReadySwitchModel.name}` }}
                     </button>
-                    <a v-if="modelsHref" class="k-btn k-btn--ghost k-btn--sm" :href="modelsHref" @click="openAI('models', $event)">Other models</a>
-                    <button v-else type="button" class="k-btn k-btn--ghost k-btn--sm" @click="openAI('models')">Other models</button>
+                    <a
+                      v-if="modelsHref"
+                      :class="bannerReadySwitchModel ? 'k-btn k-btn--ghost k-btn--sm' : 'k-btn k-btn--primary k-btn--sm'"
+                      :href="modelsHref"
+                      @click="openAI('models', $event)"
+                    >
+                      {{ bannerReadySwitchModel ? 'Other models' : 'Manage models' }}
+                    </a>
+                    <button
+                      v-else
+                      type="button"
+                      :class="bannerReadySwitchModel ? 'k-btn k-btn--ghost k-btn--sm' : 'k-btn k-btn--primary k-btn--sm'"
+                      @click="openAI('models')"
+                    >
+                      {{ bannerReadySwitchModel ? 'Other models' : 'Manage models' }}
+                    </button>
                   </template>
                   <template v-else-if="blockedRecovery.kind === 'model-not-ready'">
                     <a

@@ -10,6 +10,14 @@ new Function('module', 'exports', ts.transpileModule(bindSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText)(bindMod, bindMod.exports)
 
+const extSource = readFileSync(new URL('../lib/extensionsApi.ts', import.meta.url), 'utf8')
+  .replace(/^import .*$/gm, '')
+const extMod = { exports: {} }
+new Function('module', 'exports', 'EXTENSIONS_API', ts.transpileModule(extSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(extMod, extMod.exports, '/services/extensions')
+const { addonRow } = extMod.exports
+
 const {
   resolveBindOrder,
   missingCatalogRequires,
@@ -24,8 +32,8 @@ const compiledEmpty = ts.transpileModule(
   { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
 ).outputText
 
-function row(name, { bound = false, requires = [], displayName = name, hasUI = true } = {}) {
-  return { name, displayName, description: `${displayName} desc`, logo: '', docsURL: '', exportName: '', bound, hasUI, section: '', requires, api: { group: '', version: '' }, resourceRoutes: [], pages: [] }
+function row(name, { bound = false, requires = [], optionalRequires = [], displayName = name, hasUI = true } = {}) {
+  return { name, displayName, description: `${displayName} desc`, logo: '', docsURL: '', exportName: '', bound, hasUI, section: '', requires, optionalRequires, api: { group: '', version: '' }, resourceRoutes: [], pages: [] }
 }
 
 function mountEmptyState({
@@ -236,6 +244,46 @@ test('DashboardHomeEmptyState blocks non-admin users and undeployed prerequisite
   await missingDepMounted.enableAddon('agents')
   assert.equal(missingDepMounted.fetchCalls.length, 0)
   assert.match(missingDepMounted.bindingError.value, /requires ai/)
+})
+
+test('DashboardHomeEmptyState skips optional requirements (infrastructure, code) when binding agents', async () => {
+  const realAgents = addonRow({
+    metadata: { name: 'agents' },
+    spec: {
+      displayName: 'Agents',
+      requires: [
+        { name: 'ai' },
+        { name: 'edges' },
+        { name: 'infrastructure', optional: true },
+        { name: 'code', optional: true },
+      ],
+      ui: { group: 'agents.ai.railgrid.ai', version: 'v1alpha1' },
+    },
+  })
+
+  // Optional add-ons absent from the cluster must not block binding agents.
+  const withoutOptionalCatalog = [
+    row('ai', { bound: true, displayName: 'AI' }),
+    row('edges', { bound: true, displayName: 'Edges' }),
+    realAgents,
+  ]
+  assert.deepEqual(missingCatalogRequires(withoutOptionalCatalog, 'agents'), [])
+  assert.deepEqual(resolveBindOrder(withoutOptionalCatalog, 'agents'), ['agents'])
+
+  // Optional add-ons deployed but unbound must not be auto-bound when enabling agents.
+  const withUnboundOptionals = [
+    ...withoutOptionalCatalog,
+    row('infrastructure', { bound: false, displayName: 'Infrastructure' }),
+    row('code', { bound: false, displayName: 'Code' }),
+  ]
+  assert.deepEqual(missingCatalogRequires(withUnboundOptionals, 'agents'), [])
+  assert.deepEqual(resolveBindOrder(withUnboundOptionals, 'agents'), ['agents'])
+
+  const mounted = mountEmptyState({ initialAddons: withUnboundOptionals })
+  assert.deepEqual(mounted.missingAgentsDeps.value, [])
+  assert.equal(mounted.agentsBindBlockedReason.value, '')
+  await mounted.enableAddon('agents')
+  assert.deepEqual(mounted.fetchCalls.map(c => c.body.metadata.name), ['agents'])
 })
 
 test('DashboardHomeEmptyState renders centered layout without fake CLI install commands', () => {

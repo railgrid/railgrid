@@ -1,4 +1,4 @@
-// Classification and auto-heal helpers for Agents blocked by missing,
+// Classification helpers for Agents blocked by missing,
 // unready, or misconfigured runtime dependencies in Threads and the overlay.
 
 import {
@@ -12,10 +12,8 @@ import type { AgentReadiness, ReadinessFix } from './readiness'
 import type { AppStore } from './store'
 import type { Agent, Model } from './types'
 import {
-  DEFAULT_WORKSPACE_AGENT,
   aiModelSetupAction,
   hasChatModelProvider,
-  pickDefaultChatModel,
 } from './workspaceBootstrap'
 
 export interface BlockedModelChoice {
@@ -164,29 +162,4 @@ export function classifyBlockedAgent({
     fix,
     fixLabel: fix === 'models' ? 'Manage models' : 'Configure agent',
   }
-}
-
-/**
- * Returns the target workspace model name to auto-bind onto the default
- * `workspace-assistant` when it is still pinned to `"default"` and a real
- * workspace chat model becomes available.
- */
-export function shouldAutoHealWorkspaceAssistant({
-  agent,
-  readiness,
-  store,
-}: {
-  agent: Agent | null | undefined
-  readiness: AgentReadiness
-  store: AppStore
-}): string | null {
-  if (!agent || agent.metadata.name !== DEFAULT_WORKSPACE_AGENT || isHarnessAgent(agent)) return null
-  if (agentModelName(agent) !== 'default') return null
-  if (readiness.state !== 'blocked' || readiness.condition !== 'ModelUsable' || readiness.reason !== 'NotFound') return null
-  if (!store.models.hasSnapshot || store.models.errorStatus === 403) return null
-  if (!store.modelProviders.hasSnapshot || store.modelProviders.errorStatus === 403) return null
-
-  const candidate = pickDefaultChatModel(store)
-  if (!candidate?.metadata.name || candidate.metadata.name === 'default') return null
-  return candidate.metadata.name
 }

@@ -149,7 +149,9 @@ function stepSelectedModel(delta: number, event?: KeyboardEvent): void {
             <TriangleAlert :size="18" :stroke-width="1.75" />
           </span>
           <div class="agents-blocked-copy">
-            <h2 :id="headingId" class="agents-blocked-title">{{ agentName }}’s model isn’t available</h2>
+            <h2 :id="headingId" class="agents-blocked-title">
+              {{ recovery.missingModelName ? `${agentName}’s model isn’t available` : `Choose a model for ${agentName}` }}
+            </h2>
             <p class="agents-blocked-desc">
               <template v-if="recovery.missingModelName">
                 Configured model <code class="agents-blocked-code">{{ recovery.missingModelName }}</code> is no longer available. Pick another workspace model to continue.

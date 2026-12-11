@@ -36,7 +36,7 @@ const modelBrandMod = { exports: {} }
 new Function('module', 'exports', ts.transpileModule(modelBrandSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText)(modelBrandMod, modelBrandMod.exports)
-const { detectAIModelBrand } = modelBrandMod.exports
+const { detectAIModelBrand, isHarnessProviderType } = modelBrandMod.exports
 
 function mountComposer(options = {}) {
   const {
@@ -120,7 +120,7 @@ function mountComposer(options = {}) {
     'computed', 'nextTick', 'ref', 'useId', 'watch', 'useRouter',
     'ArrowRight', 'ArrowUpRight', 'Bot', 'Boxes', 'Cpu', 'FileText', 'GitBranch', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal',
     'AIComposer', 'AIPrimaryAction', 'AIConversationComposer', 'AIAgentModelMenu', 'DashboardHomeEmptyState',
-    'detectAIModelBrand',
+    'detectAIModelBrand', 'isHarnessProviderType',
     'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel',
     'authFetch', 'coreAddonScript', 'loadAddonScript', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
     'useScopedNavigation', 'AGENTS_ADDON', 'useAgentsOverlayStore', 'useAddonsStore', 'useAuthStore',
@@ -130,7 +130,7 @@ function mountComposer(options = {}) {
     computed, nextTick, ref, () => 'test-id', watch, () => ({ push: async to => { pushed.push(to) } }),
     {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
     {}, {}, {}, {}, {},
-    detectAIModelBrand,
+    detectAIModelBrand, isHarnessProviderType,
     effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel,
     authFetchMock, name => ({ tag: `railgrid-addon-${name}` }), async () => {}, (c, u, a) => `${c}:${u}:${a}`, (key, prompt, _now, skills, contentParts, modelPrefs) => {
       handoffs.push({

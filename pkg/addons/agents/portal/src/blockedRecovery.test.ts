@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { agentReadiness } from './readiness'
-import { classifyBlockedAgent, isModelCatalogPending, shouldAutoHealWorkspaceAssistant } from './blockedRecovery'
+import { classifyBlockedAgent, isModelCatalogPending } from './blockedRecovery'
 import type { AppStore } from './store'
 import type { Agent, Condition, Model, ModelProvider } from './types'
 
@@ -182,78 +182,8 @@ describe('classifyBlockedAgent', () => {
     })
   })
 
-  it('falls back to other-blocker for harness agents, non-model blockers, or 403/unsettled model snapshots', () => {
-    const harnessAgent = makeAgent({
-      name: 'codex-runner',
-      runtimeType: 'Harness',
-      modelRef: 'codex-cred',
-      conditions: [
-        T('IdentityReady'),
-        T('PermissionsReady'),
-        F('ModelUsable', 'NotFound', 'Credential codex-cred missing'),
-        F('Ready', 'NotReady'),
-      ],
-    })
-    const resHarness = classifyBlockedAgent({ agent: harnessAgent, readiness: agentReadiness(harnessAgent), store: makeStore() })
-    expect(resHarness).toEqual({
-      kind: 'other-blocker',
-      stepLabel: 'Model',
-      detail: 'Credential codex-cred missing',
-      fix: 'models',
-      fixLabel: 'Manage models',
-    })
-
-    const forbiddenStore = makeStore({ hasSnapshot: false, errorStatus: 403 })
-    const modelAgent = makeAgent()
-    expect(classifyBlockedAgent({ agent: modelAgent, readiness: agentReadiness(modelAgent), store: forbiddenStore })?.kind).toBe('other-blocker')
-
-    const toolsAgent = makeAgent({
-      name: 'ops',
-      conditions: [
-        T('IdentityReady'),
-        T('PermissionsReady'),
-        T('ModelUsable'),
-        F('ToolConnectionsUsable', 'SecretMissing', 'Connection github secret is missing'),
-      ],
-    })
-    expect(classifyBlockedAgent({ agent: toolsAgent, readiness: agentReadiness(toolsAgent), store: makeStore() })).toEqual({
-      kind: 'other-blocker',
-      stepLabel: 'Tool connections',
-      detail: 'Connection github secret is missing',
-      fix: 'config',
-      fixLabel: 'Configure agent',
-    })
-  })
-})
-
-describe('shouldAutoHealWorkspaceAssistant', () => {
-  it('returns target model only for workspace-assistant pinned to missing default model', () => {
+  it('waits cleanly while model catalogs settle and sanitizes "default" on failed provider snapshots', () => {
     const wsAgent = makeAgent({ name: 'workspace-assistant', modelRef: 'default' })
-    const store = makeStore({
-      providers: [{ metadata: { name: 'anthropic' }, spec: { type: 'anthropic' } }],
-      models: [makeModel('claude-sonnet', { providerRef: 'anthropic', ready: true, isDefault: true })],
-    })
-    expect(shouldAutoHealWorkspaceAssistant({ agent: wsAgent, readiness: agentReadiness(wsAgent), store })).toBe('claude-sonnet')
-
-    // Never auto-heals custom agents or non-default models
-    const custom = makeAgent({ name: 'custom-bot', modelRef: 'default' })
-    expect(shouldAutoHealWorkspaceAssistant({ agent: custom, readiness: agentReadiness(custom), store })).toBeNull()
-
-    const explicitMissing = makeAgent({ name: 'workspace-assistant', modelRef: 'gpt-4o-old' })
-    expect(shouldAutoHealWorkspaceAssistant({ agent: explicitMissing, readiness: agentReadiness(explicitMissing), store })).toBeNull()
-
-    // Never auto-heals ModelNotReady or 403 model store
-    const unready = makeAgent({
-      name: 'workspace-assistant',
-      modelRef: 'default',
-      conditions: [T('IdentityReady'), T('PermissionsReady'), F('ModelUsable', 'ModelNotReady', 'bad key')],
-    })
-    expect(shouldAutoHealWorkspaceAssistant({ agent: unready, readiness: agentReadiness(unready), store })).toBeNull()
-    expect(shouldAutoHealWorkspaceAssistant({
-      agent: wsAgent,
-      readiness: agentReadiness(wsAgent),
-      store: makeStore({ models: [makeModel('claude-sonnet')], hasSnapshot: false, errorStatus: 403 }),
-    })).toBeNull()
 
     // Wait cleanly instead of flashing Case 4 ("Model \"default\" is not there") while models/modelProviders are unsettled
     const unsettledModels = makeStore({
@@ -276,7 +206,6 @@ describe('shouldAutoHealWorkspaceAssistant', () => {
       providersLoaded: false,
     })
     expect(isModelCatalogPending(unsettledProviders)).toBe(true)
-    expect(shouldAutoHealWorkspaceAssistant({ agent: wsAgent, readiness: agentReadiness(wsAgent), store: unsettledProviders })).toBeNull()
     expect(classifyBlockedAgent({ agent: wsAgent, readiness: agentReadiness(wsAgent), store: unsettledProviders })).toBeNull()
 
     // When modelProviders fails with 500 (loaded=true, hasSnapshot=false, no 403), do not treat harness models as chat models

@@ -47,7 +47,7 @@ import AIConversationComposer from '@/agentkit/AIConversationComposer.vue'
 import AIAgentModelMenu, { type AIAgentMenuChoice, type AIModelMenuChoice } from '@/agentkit/AIAgentModelMenu.vue'
 import DashboardHomeEmptyState from '@/components/DashboardHomeEmptyState.vue'
 import type { AgentKitComposerPart, AgentKitSkill, AgentKitSlashCommand } from '@/agentkit/composer'
-import { detectAIModelBrand } from '@/agentkit/modelBrand'
+import { detectAIModelBrand, isHarnessProviderType } from '@/agentkit/modelBrand'
 import {
   effectiveEffortForModel,
   isUnsupportedReasoningEffort,
@@ -233,12 +233,10 @@ function openConfigureAgent(): void {
   void router.push(scopePath(`/addons/agents/agents/${encodeURIComponent(agent.value)}/config`))
 }
 
-const HARNESS_PROVIDER_TYPES = new Set(['claude-code', 'codex'])
-
 const harnessProviderNames = computed(() =>
   new Set(
     workspaceModelProviders.value
-      .filter(p => HARNESS_PROVIDER_TYPES.has((p.spec?.type ?? '').trim()))
+      .filter(p => isHarnessProviderType(p.spec?.type))
       .map(p => p.metadata?.name)
       .filter(Boolean),
   ),
@@ -249,7 +247,7 @@ const workspaceChatModels = computed(() =>
 )
 
 const hasChatModelProvider = computed(() =>
-  workspaceModelProviders.value.some(p => !HARNESS_PROVIDER_TYPES.has((p.spec?.type ?? '').trim())),
+  workspaceModelProviders.value.some(p => !isHarnessProviderType(p.spec?.type)),
 )
 
 const showNoModelsSetup = computed(() =>
