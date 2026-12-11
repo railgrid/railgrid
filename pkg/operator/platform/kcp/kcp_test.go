@@ -670,6 +670,8 @@ var (
 	wantAddonClientMounts = []any{map[string]any{
 		"name": "railgrid-kcp-addon-client", "mountPath": "/etc/railgrid/kcp-addon-client", "readOnly": true,
 	}}
+	// The kcp the shards run unless spec.images["kcp"] says otherwise.
+	wantDefaultImage = map[string]any{"repository": resources.DefaultKCPImageRepository, "tag": resources.DefaultKCPImageTag}
 )
 
 func TestOperatorObjects(t *testing.T) {
@@ -693,6 +695,7 @@ func TestOperatorObjects(t *testing.T) {
 	assertSpec(t, h.object(issuerGVK, "railgrid-kcp-selfsigned"), map[string]any{"selfSigned": map[string]any{}})
 
 	assertSpec(t, h.object(rootShardGVK, "railgrid-root"), map[string]any{
+		"image": wantDefaultImage,
 		"external": map[string]any{
 			"hostname":        "console.example.com",
 			"port":            int64(443),
@@ -712,6 +715,7 @@ func TestOperatorObjects(t *testing.T) {
 	// keys in the one etcd.
 	for _, shard := range []string{"railgrid-shard-1", "railgrid-shard-2"} {
 		assertSpec(t, h.object(shardGVK, shard), map[string]any{
+			"image":             wantDefaultImage,
 			"rootShard":         map[string]any{"ref": map[string]any{"name": "railgrid-root"}},
 			"etcd":              wantEtcd("/" + shard),
 			"auth":              wantAuth,
@@ -740,6 +744,7 @@ func TestOperatorObjects(t *testing.T) {
 		})
 	}
 	assertSpec(t, h.object(frontProxyGVK, "railgrid-kcp"), map[string]any{
+		"image":                  wantDefaultImage,
 		"rootShard":              map[string]any{"ref": map[string]any{"name": "railgrid-root"}},
 		"auth":                   wantAuth,
 		"additionalPathMappings": mappings,
@@ -1295,14 +1300,17 @@ func TestOperatorIssuerAndImage(t *testing.T) {
 		}
 	}
 
-	// Without the override the choice is kcp-operator's again, and without
-	// an issuer the self-signed one is made.
+	// Without the override the image is the fork build the hub embeds,
+	// which has the flags the shards are started with; kcp-operator's own
+	// choice would not. Without an issuer the self-signed one is made.
 	p.Spec.Images = nil
 	p.Spec.KCP.Operator.Certificates = nil
 	h.reconcile(p)
+	wantImage = map[string]any{"repository": resources.DefaultKCPImageRepository, "tag": resources.DefaultKCPImageTag}
 	for gvk, objName := range map[schema.GroupVersionKind]string{rootShardGVK: "railgrid-root", shardGVK: "railgrid-shard-1", frontProxyGVK: "railgrid-kcp"} {
-		if _, set, _ := unstructured.NestedMap(h.object(gvk, objName).Object, "spec", "image"); set {
-			t.Errorf("%s %s keeps an image the spec no longer names", gvk.Kind, objName)
+		image, _, _ := unstructured.NestedMap(h.object(gvk, objName).Object, "spec", "image")
+		if !equality.Semantic.DeepEqual(image, wantImage) {
+			t.Errorf("%s %s image = %v, want the default %v", gvk.Kind, objName, image, wantImage)
 		}
 	}
 	issuer, _, _ = unstructured.NestedMap(h.object(rootShardGVK, "railgrid-root").Object, "spec", "certificates", "issuerRef")

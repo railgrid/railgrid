@@ -366,29 +366,21 @@ func ownsIssuer(p *operatorv1alpha1.Platform) bool {
 	return certificates == nil || certificates.IssuerRef == nil
 }
 
-// imageSpec is spec.images["kcp"] as kcp-operator takes an image, nil when
-// the spec names none. problem says why the image cannot be given to
-// kcp-operator.
+// imageSpec is the kcp image as kcp-operator takes one: spec.images["kcp"],
+// or the fork build the hub embeds (resources.DefaultKCPImage), which has the
+// flags the shards are started with. problem says why the image cannot be
+// given to kcp-operator.
 func imageSpec(p *operatorv1alpha1.Platform) (image map[string]any, problem string) {
-	repository, tag, set, err := resources.KCPImage(p)
-	switch {
-	case err != nil:
+	repository, tag, _, err := resources.KCPImage(p)
+	if err != nil {
 		return nil, err.Error()
-	case !set:
-		return nil, ""
 	}
 	return map[string]any{"repository": repository, "tag": tag}, ""
 }
 
 // withImage sets the kcp image on the spec of a RootShard, a Shard or a
-// FrontProxy. With none, the field is removed, which leaves the choice to
-// kcp-operator: the kcp release it supports.
+// FrontProxy.
 func withImage(spec, image map[string]any) map[string]any {
-	if image == nil {
-		// A nil removes the field when the spec is merged.
-		spec["image"] = nil
-		return spec
-	}
 	spec["image"] = image
 	return spec
 }
