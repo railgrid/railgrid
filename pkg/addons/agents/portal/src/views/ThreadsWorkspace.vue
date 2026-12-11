@@ -1033,11 +1033,7 @@ watch(mobileViewport, mobile => {
   if (!mobile && !workspaceOpen.value) railOpen.value = true
 })
 
-const workbenchOpenKey = computed(() => `railgrid:agents:threads:workbench-open:${encodeURIComponent(props.api.cluster)}`)
-function readWorkbenchPref(): boolean {
-  try { return localStorage.getItem(workbenchOpenKey.value) === '1' } catch { return false }
-}
-const workspaceOpen = ref(readWorkbenchPref())
+const workspaceOpen = ref(false)
 const workbenchMaximized = ref(false)
 const defaultBaseState = createDefaultAgentWorkbenchState()
 const workbench = ref<AgentWorkbenchState>(defaultBaseState)
@@ -1167,7 +1163,6 @@ function ensureWorkbenchSurfaceMounted(tab: WorkbenchTab): void {
 
 watch(workspaceOpen, open => {
   if (!open) workbenchMaximized.value = false
-  try { localStorage.setItem(workbenchOpenKey.value, open ? '1' : '0') } catch { /* ignore */ }
 })
 
 watch([workbenchVisible, workbenchTab], ([visible, tab]) => {

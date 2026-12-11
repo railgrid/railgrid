@@ -569,4 +569,67 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       scope.stop()
     }
   })
+
+  it('keeps workbench closed on Home -> Threads handoff even if localStorage had workbench-open=1', () => {
+    const scope = effectScope()
+    const storageKey = 'railgrid:agents:threads:workbench-open:c-1'
+    const hadLocalStorage = typeof globalThis.localStorage !== 'undefined'
+    const originalStorage = globalThis.localStorage
+    if (!hadLocalStorage) {
+      Object.defineProperty(globalThis, 'localStorage', {
+        value: {
+          getItem: (k: string) => (k === storageKey ? '1' : null),
+          setItem: () => {},
+        },
+        configurable: true,
+      })
+    } else {
+      originalStorage.setItem(storageKey, '1')
+    }
+    try {
+      const agents = [
+        {
+          metadata: { name: 'general-assistant', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'General Assistant', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-1',
+        ctx: {
+          cluster: 'c-1',
+          fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+          user: { id: 'u-1', email: 'u1@example.com' },
+        },
+        sessions: vi.fn(async () => ({ items: [] })),
+      }
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: 'general-assistant' },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as { workspaceOpen: { value: boolean }; workbenchVisible: { value: boolean } }
+
+      expect(setupState.workspaceOpen.value).toBe(false)
+      expect(setupState.workbenchVisible.value).toBe(false)
+    } finally {
+      scope.stop()
+      if (!hadLocalStorage) {
+        delete (globalThis as { localStorage?: unknown }).localStorage
+      } else {
+        originalStorage.removeItem(storageKey)
+      }
+    }
+  })
 })
