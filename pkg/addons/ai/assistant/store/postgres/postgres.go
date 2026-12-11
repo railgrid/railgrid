@@ -66,7 +66,7 @@ const TurnsNotifyChannel = "assistant_turns"
 
 // DefaultPollInterval is how often watchers are woken while the listening
 // connection is down.
-const DefaultPollInterval = 1 * time.Second
+const DefaultPollInterval = 5 * time.Second
 
 // Options tune a store.
 type Options struct {

@@ -566,6 +566,7 @@ type eventSpyStore struct {
 	appended    []assistant.EventType
 	onLease     func()
 	failTurnEvt error
+	failItemEvt error
 }
 
 func (s *eventSpyStore) AcquireLease(ctx context.Context, cluster, turnID, owner string, ttl time.Duration) (assistant.Turn, error) {
@@ -579,10 +580,14 @@ func (s *eventSpyStore) AcquireLease(ctx context.Context, cluster, turnID, owner
 func (s *eventSpyStore) AppendEvent(ctx context.Context, event assistant.Event) (assistant.Event, error) {
 	s.mu.Lock()
 	s.appended = append(s.appended, event.Type)
-	failErr := s.failTurnEvt
+	failTurnErr := s.failTurnEvt
+	failItemErr := s.failItemEvt
 	s.mu.Unlock()
-	if failErr != nil && (event.Type == assistant.EventTurnStarted || event.Type == assistant.EventTurnContinued) {
-		return assistant.Event{}, failErr
+	if failTurnErr != nil && (event.Type == assistant.EventTurnStarted || event.Type == assistant.EventTurnContinued) {
+		return assistant.Event{}, failTurnErr
+	}
+	if failItemErr != nil && event.Type == assistant.EventItemCompleted {
+		return assistant.Event{}, failItemErr
 	}
 	if err := ctx.Err(); err != nil {
 		return assistant.Event{}, err
@@ -689,6 +694,47 @@ func TestStartTurnDetachesJournalContextAndCleansUpOnJournalError(t *testing.T) 
 	}
 	if _, err := spy.ActiveTurn(context.Background(), scope.Cluster, s.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("expected no active turn left behind, got err=%v", err)
+	}
+
+	// If turn.started/turn.continued succeeds and the subsequent item.completed
+	// journal write fails, a terminal turn.failed event closes the journal so
+	// stream watchers do not remain stuck in running.
+	beforePartial, err := spy.ListEvents(context.Background(), scope.Cluster, s.ID, 0, store.MaxLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var afterSeq int64
+	if n := len(beforePartial); n > 0 {
+		afterSeq = beforePartial[n-1].Seq
+	}
+	spy.mu.Lock()
+	spy.failTurnEvt = nil
+	spy.failItemEvt = errors.New("item event failed")
+	spy.mu.Unlock()
+	if _, err := e.StartTurn(context.Background(), scope, assistant.Viewer{User: "alice"}, s.ID, TurnRequest{Content: "partial fail"}); err == nil {
+		t.Fatal("expected StartTurn error when item.completed AppendEvent fails")
+	}
+	if _, err := spy.ActiveTurn(context.Background(), scope.Cluster, s.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected no active turn left behind after partial emitStart failure, got err=%v", err)
+	}
+	afterPartial, err := spy.ListEvents(context.Background(), scope.Cluster, s.ID, afterSeq, store.MaxLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterPartial) != 2 || afterPartial[0].Type != assistant.EventTurnStarted || afterPartial[1].Type != assistant.EventTurnFailed {
+		t.Fatalf("expected [turn.started turn.failed] after partial start failure, got %+v", afterPartial)
+	}
+	if afterPartial[1].TurnID != afterPartial[0].TurnID {
+		t.Fatalf("turn.failed turnID=%q, want %q", afterPartial[1].TurnID, afterPartial[0].TurnID)
+	}
+	var failedPayload struct {
+		Turn assistant.Turn `json:"turn"`
+	}
+	if err := json.Unmarshal(afterPartial[1].Data, &failedPayload); err != nil {
+		t.Fatal(err)
+	}
+	if failedPayload.Turn.Status != assistant.TurnFailed {
+		t.Fatalf("turn.failed payload status=%s, want %s", failedPayload.Turn.Status, assistant.TurnFailed)
 	}
 }
 

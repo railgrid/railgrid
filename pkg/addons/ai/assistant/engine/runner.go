@@ -136,10 +136,12 @@ func (e *Engine) launchWith(ctx context.Context, turn assistant.Turn, decision *
 	running := runner.current()
 	if beforeDrive != nil {
 		if err := beforeDrive(ctx, running); err != nil {
-			_ = runner.update(ctx, func(t *assistant.Turn) {
+			if uerr := runner.update(ctx, func(t *assistant.Turn) {
 				t.Status, t.FinishedAt = assistant.TurnFailed, time.Now()
 				t.Error = mustJSON(map[string]string{"message": fmt.Sprintf("journaling turn start: %v", err)})
-			})
+			}); uerr == nil {
+				_ = runner.event(ctx, "", assistant.EventTurnFailed, map[string]any{"turn": view(runner.current())})
+			}
 			_, _ = e.cfg.Store.ReleaseLease(ctx, running.Cluster, running.ID, e.cfg.Worker)
 			runner.cancel(nil)
 			release()
