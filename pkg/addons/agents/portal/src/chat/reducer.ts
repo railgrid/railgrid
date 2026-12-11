@@ -4,7 +4,7 @@
 // v1 spoke its own chat grammar (tool_start, tool_end, approval frames…); v2
 // has one journal for every add-on (pkg/addons/ai/assistant/types.go):
 //
-//   turn.started|continued|waiting|completed|failed|interrupted  {turn}
+//   turn.started|running|continued|waiting|completed|failed|interrupted  {turn}
 //   turn.steered                                               {item}
 //   item.started|completed                                     {item}
 //   item.delta                                                 {delta}   (itemID on the event)
@@ -165,6 +165,7 @@ export function applyEvent(state: ChatState, event: SessionEvent): ChatState {
       if (data.session) state.session = data.session as Session
       break
     case 'turn.started':
+    case 'turn.running':
     case 'turn.continued':
     case 'turn.waiting':
     case 'turn.completed':

@@ -501,14 +501,23 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 	if parent != "" {
 		started = assistant.EventTurnContinued
 	}
-	if err := e.event(ctx, scope.Cluster, sessionID, turn.ID, "", started, map[string]any{"turn": view(turn)}); err != nil {
+	emitStart := func(eventCtx context.Context, t assistant.Turn) error {
+		if err := e.event(eventCtx, scope.Cluster, sessionID, t.ID, "", started, map[string]any{"turn": view(t)}); err != nil {
+			return err
+		}
+		return e.event(eventCtx, scope.Cluster, sessionID, t.ID, item.ID, assistant.EventItemCompleted, map[string]any{"item": item})
+	}
+	launched, ok, err := e.launchWith(ctx, turn, nil, emitStart)
+	if err != nil {
 		return assistant.Turn{}, err
 	}
-	if err := e.event(ctx, scope.Cluster, sessionID, turn.ID, item.ID, assistant.EventItemCompleted, map[string]any{"item": item}); err != nil {
+	if ok {
+		return view(launched), nil
+	}
+	if err := emitStart(ctx, turn); err != nil {
 		return assistant.Turn{}, err
 	}
-	e.launch(ctx, turn, nil)
-	return turn, nil
+	return view(turn), nil
 }
 
 // SteerRequest is a user message sent into a running turn.

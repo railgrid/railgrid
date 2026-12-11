@@ -74,11 +74,19 @@ func (e *Engine) runnerOf(cluster, turnID string) *runner {
 // launch takes the turn's lease and drives it detached. It reports whether
 // it did: a turn leased elsewhere, or already running here, is not.
 func (e *Engine) launch(ctx context.Context, turn assistant.Turn, decision *runtime.Decision) bool {
+	_, ok, _ := e.launchWith(ctx, turn, decision, nil)
+	return ok
+}
+
+// launchWith takes the turn's lease, marks it running, invokes beforeDrive
+// (or journals turn.running when beforeDrive is nil), and then drives it
+// detached.
+func (e *Engine) launchWith(ctx context.Context, turn assistant.Turn, decision *runtime.Decision, beforeDrive func(context.Context, assistant.Turn) error) (assistant.Turn, bool, error) {
 	key := turnKey(turn.Cluster, turn.ID)
 	e.mu.Lock()
 	if _, taken := e.running[key]; taken || e.base.Err() != nil {
 		e.mu.Unlock()
-		return false
+		return assistant.Turn{}, false, nil
 	}
 	e.running[key] = nil // reserved
 	e.wg.Add(1)
@@ -97,7 +105,7 @@ func (e *Engine) launch(ctx context.Context, turn assistant.Turn, decision *runt
 	leased, err := e.cfg.Store.AcquireLease(ctx, turn.Cluster, turn.ID, e.cfg.Worker, e.cfg.LeaseTTL)
 	if err != nil {
 		release()
-		return false
+		return assistant.Turn{}, false, nil
 	}
 	ck, err := readCheckpoint(leased.Checkpoint)
 	var session assistant.Session
@@ -110,7 +118,7 @@ func (e *Engine) launch(ctx context.Context, turn assistant.Turn, decision *runt
 		leased.Error = mustJSON(map[string]string{"message": fmt.Sprintf("the turn cannot be resumed: %v", err)})
 		_, _ = e.cfg.Store.UpdateTurn(ctx, leased)
 		release()
-		return false
+		return assistant.Turn{}, false, err
 	}
 	runner := e.newRunner(session, leased)
 	// The turn is running from here: whoever waits on it after this call
@@ -123,7 +131,24 @@ func (e *Engine) launch(ctx context.Context, turn assistant.Turn, decision *runt
 	}); err != nil {
 		runner.cancel(nil)
 		release()
-		return false
+		return assistant.Turn{}, false, nil
+	}
+	running := runner.current()
+	if beforeDrive != nil {
+		if err := beforeDrive(ctx, running); err != nil {
+			if uerr := runner.update(ctx, func(t *assistant.Turn) {
+				t.Status, t.FinishedAt = assistant.TurnFailed, time.Now()
+				t.Error = mustJSON(map[string]string{"message": fmt.Sprintf("journaling turn start: %v", err)})
+			}); uerr == nil {
+				_ = runner.event(ctx, "", assistant.EventTurnFailed, map[string]any{"turn": view(runner.current())})
+			}
+			_, _ = e.cfg.Store.ReleaseLease(ctx, running.Cluster, running.ID, e.cfg.Worker)
+			runner.cancel(nil)
+			release()
+			return assistant.Turn{}, false, err
+		}
+	} else {
+		_ = runner.event(ctx, "", assistant.EventTurnRunning, map[string]any{"turn": view(running)})
 	}
 	e.mu.Lock()
 	e.running[key] = runner
@@ -141,7 +166,7 @@ func (e *Engine) launch(ctx context.Context, turn assistant.Turn, decision *runt
 			e.launch(context.WithoutCancel(ctx), runner.current(), next)
 		}
 	}()
-	return true
+	return running, true, nil
 }
 
 // handOff gives the turn's decision to the runner still letting go of it
@@ -584,7 +609,11 @@ func (r *runner) closeStream(ctx context.Context, slot **stream, status assistan
 		return nil
 	}
 	*slot = nil
-	r.flushLocked(s)
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	s.pending.Reset()
 	it := s.item
 	it.Status, it.Content, it.Phase, it.Data = status, content, phase, data
 	return r.settle(ctx, it)
