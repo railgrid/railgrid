@@ -2,14 +2,23 @@ name: Publish add-on scaffold
 
 # Publishes the add-on scaffold, a standalone Go project new add-ons start
 # from, to its own read-only repository (railgrid/scaffold-addon), tagged the
-# same as the railgrid release it was made from.
+# same as the railgrid release it was made from. The scaffold comes in three
+# flavours, each a branch and a tag line of that repository, the names the
+# add-on Templates pin (pkg/addons/infrastructure/assets/templates, checked
+# by hack/addon-dev-scaffold.sh):
+#
+#   flavour   branch     tag
+#   base      main       <release tag>
+#   database  database   database-<release tag>
+#   backend   backend    backend-<release tag>
 #
 # The scaffold is an OUTPUT. Its source of truth stays here: the quickstart
-# add-on (pkg/addons/quickstart, built and covered by e2e) and the templates in
-# hack/addon-scaffold/. hack/export-addon-scaffold.sh writes it; this workflow
-# replaces the scaffold repository's whole tree with that export, commits it on
-# main and tags it. Nobody edits the scaffold repository by hand: whatever is
-# there is overwritten by the next release.
+# add-ons (pkg/addons/quickstart, quickstart-database, quickstart-backend,
+# built and covered by e2e) and the templates in hack/addon-scaffold/.
+# hack/export-addon-scaffold.sh writes a flavour; this workflow replaces the
+# flavour's branch's whole tree with that export, commits it and tags it, the
+# three pushed as one atomic update. Nobody edits the scaffold repository by
+# hand: whatever is there is overwritten by the next release.
 #
 # The export requires github.com/railgrid/railgrid at the release tag, so the
 # tag must be fetchable through the Go module proxy when this runs (it is, for
@@ -82,15 +91,18 @@ jobs:
       - name: Verify the scaffold against this tree
         run: make verify-addon-scaffold
 
-      - name: Export the scaffold
+      - name: Export the scaffolds
         run: |
           set -euo pipefail
-          hack/export-addon-scaffold.sh "${RUNNER_TEMP}/scaffold" \
-            --version "${TAG}" \
-            --module "github.com/${TARGET_REPOSITORY,,}"
-          # The exported go.mod requires the released module; build it once
-          # more that way, as a user of the scaffold will.
-          (cd "${RUNNER_TEMP}/scaffold" && go build ./... && go vet ./...)
+          for flavour in base database backend; do
+            hack/export-addon-scaffold.sh "${RUNNER_TEMP}/scaffolds/${flavour}" \
+              --flavour "${flavour}" \
+              --version "${TAG}" \
+              --module "github.com/${TARGET_REPOSITORY,,}"
+            # The exported go.mod requires the released module; build it once
+            # more that way, as a user of the scaffold will.
+            (cd "${RUNNER_TEMP}/scaffolds/${flavour}" && go build ./... && go vet ./...)
+          done
 
       - name: Set up SSH deploy key
         if: env.DRY_RUN != 'true'
@@ -110,7 +122,7 @@ jobs:
           EOF
           chmod 600 ~/.ssh/config
 
-      - name: Commit the export onto the scaffold repository
+      - name: Commit the exports onto the scaffold repository
         run: |
           set -euo pipefail
           target="${RUNNER_TEMP}/target"
@@ -120,30 +132,48 @@ jobs:
             git clone -q "git@github.com:${TARGET_REPOSITORY}.git" "${target}"
           fi
           cd "${target}"
-          # The commit and the annotated tag below are both authored by the bot.
+          # The commits and the annotated tags below are all authored by the bot.
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git rev-parse -q --verify "refs/remotes/origin/${TARGET_BRANCH}" >/dev/null; then
-            git checkout -q -B "${TARGET_BRANCH}" "origin/${TARGET_BRANCH}"
-          else
-            # A new, empty repository: the first commit starts the branch.
-            git symbolic-ref HEAD "refs/heads/${TARGET_BRANCH}"
-          fi
-          # The scaffold repository is the export, nothing else.
-          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-          cp -a "${RUNNER_TEMP}/scaffold/." .
-          git add -A
-          git commit -q --allow-empty \
-            -m "Add-on scaffold for railgrid ${TAG}" \
-            -m "Exported from ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/$(git -C "${GITHUB_WORKSPACE}" rev-parse HEAD) by hack/export-addon-scaffold.sh. Do not edit this repository; change pkg/addons/quickstart or hack/addon-scaffold/ there."
-          git tag -a "${TAG}" -m "Add-on scaffold for railgrid ${TAG}"
-          git show --stat --format='%H%n%s' HEAD
+          source="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/$(git -C "${GITHUB_WORKSPACE}" rev-parse HEAD)"
+          refspecs=()
+          for flavour in base database backend; do
+            if [[ "${flavour}" == base ]]; then
+              branch="${TARGET_BRANCH}" tag="${TAG}"
+            else
+              branch="${flavour}" tag="${flavour}-${TAG}"
+            fi
+            if git rev-parse -q --verify "refs/remotes/origin/${branch}" >/dev/null; then
+              git checkout -q -B "${branch}" "origin/${branch}"
+            elif git rev-parse -q --verify HEAD >/dev/null; then
+              # A flavour published for the first time: its line starts here,
+              # with no history from the others.
+              git checkout -q --orphan "${branch}"
+            else
+              # A new, empty repository: the first commit starts the branch.
+              git symbolic-ref HEAD "refs/heads/${branch}"
+            fi
+            # A flavour's branch is its export, nothing else.
+            find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+            cp -a "${RUNNER_TEMP}/scaffolds/${flavour}/." .
+            git add -A
+            git commit -q --allow-empty \
+              -m "Add-on scaffold (${flavour}) for railgrid ${TAG}" \
+              -m "Exported from ${source} by hack/export-addon-scaffold.sh --flavour ${flavour}. Do not edit this repository; change pkg/addons/quickstart* or hack/addon-scaffold/ there."
+            git tag -a "${tag}" -m "Add-on scaffold (${flavour}) for railgrid ${TAG}"
+            git show --stat --format='%H%n%s' HEAD
+            refspecs+=("refs/heads/${branch}:refs/heads/${branch}" "refs/tags/${tag}:refs/tags/${tag}")
+          done
+          printf '%s\n' "${refspecs[@]}" > "${RUNNER_TEMP}/refspecs"
 
       - name: Push
         if: env.DRY_RUN != 'true'
         run: |
           set -euo pipefail
           cd "${RUNNER_TEMP}/target"
-          # No --force: the branch only moves forward, and an existing tag
+          # No --force: a branch only moves forward, and an existing tag
           # (scaffolds are consumed pinned by tag) makes the push fail loudly.
-          git push origin "refs/heads/${TARGET_BRANCH}:refs/heads/${TARGET_BRANCH}" "refs/tags/${TAG}:refs/tags/${TAG}"
+          # Atomic: the three flavours of a release appear together or not at
+          # all.
+          mapfile -t refspecs < "${RUNNER_TEMP}/refspecs"
+          git push --atomic origin "${refspecs[@]}"
