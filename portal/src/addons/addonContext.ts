@@ -18,6 +18,12 @@ import type { AssistantEventHandler } from './assistantEvents'
 import type { AddonOverlay } from './overlayContext'
 import type { PageViewState } from './pageContext'
 
+export interface AgentThreadReturn {
+  href: string
+  navigate: () => void
+  claim: () => (() => void) | void
+}
+
 export interface AddonContext {
   // addon is the add-on's name, as the workspace bound it.
   addon: string
@@ -115,7 +121,7 @@ export interface AddonContext {
   // agentThreadReturn is set when the person opened this page from an agent
   // thread citation (`fromThread`), so the add-on's detail page may claim the
   // return link in its own back-link slot instead of the host's fallback bar.
-  agentThreadReturn?: { href: string; navigate: () => void; claim: () => void }
+  agentThreadReturn?: AgentThreadReturn
 }
 
 // ConsolePage is a console page an add-on may link to: the workspace's home

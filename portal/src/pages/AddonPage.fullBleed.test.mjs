@@ -25,6 +25,7 @@ function setup(overrides = {}) {
     withPages: [
       { name: 'apps', displayName: 'App Studio', logo: '', exportName: 'apps.providers.railgrid.ai' },
       { name: 'agents', displayName: 'Agents', logo: '', exportName: 'agents.ai.railgrid.ai' },
+      { name: 'infrastructure', displayName: 'Infrastructure', logo: '', exportName: 'infrastructure.railgrid.ai' },
     ],
     load: async () => {},
   })
@@ -65,12 +66,12 @@ function setup(overrides = {}) {
     'AGENTS_ADDON', 'document', 'window', 'customElements', 'setInterval', 'clearInterval',
     `${compiled}
     mount.value = { appendChild() {} }
-    return { attached, fullBleed, pendingFullBleed, pendingThreadsSkeleton, isFullBleed, loading, failure, gate, showAddonHeader, context, attach, detach, getEpoch: () => epoch }`,
+    return { attached, fullBleed, pendingFullBleed, pendingThreadsSkeleton, isFullBleed, loading, failure, gate, showAddonHeader, addonOwnsThreadReturn, context, attach, detach, getEpoch: () => epoch }`,
   )(
     ref, shallowRef, computed, () => {}, () => {}, () => {},
     () => route.value, () => router, () => auth, () => tenant, () => ({ resolved: 'dark' }),
     () => addons.value, () => ({ available: false, open: false, openWithDraft() {}, openOverlay() {}, close() {} }), () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
-    () => ref(null), () => ref(null),
+    overrides.useAgentThreadReturn ?? (() => ref(null)), () => ref(null),
     () => false, () => ({ tag: `railgrid-addon-${route.value.params.addon}` }), () => null, loadAddonScript,
     () => async () => new Response(), () => null, () => [],
     class { clear() {} add() { return () => {} } deliver() {} }, () => () => {}, () => 'k', () => undefined, () => undefined,
@@ -231,4 +232,24 @@ test('AddonPage clears loading on fast-path attach when an earlier loadAddonScri
   await first
   assert.equal(page.attached.value, true)
   assert.equal(page.loading.value, false)
+})
+
+test('AddonPage suppresses host thread-return fallback while claimed and restores it on release', async () => {
+  const page = setup({
+    addon: 'infrastructure',
+    subPath: ['instances', 'demo'],
+    useAgentThreadReturn: () => ref('/org-1/ws-1/addons/agents/threads/helper/s-1#msg-m1'),
+  })
+  assert.match(template, /v-if="attached && agentThreadReturn && !addonOwnsThreadReturn && !gateBlocked && !failure"/)
+
+  await page.attach()
+  assert.equal(page.attached.value, true)
+  assert.equal(page.addonOwnsThreadReturn.value, false)
+
+  const ctx = page.context(page.getEpoch())
+  const release = ctx.agentThreadReturn?.claim()
+  assert.equal(page.addonOwnsThreadReturn.value, true)
+
+  release?.()
+  assert.equal(page.addonOwnsThreadReturn.value, false)
 })

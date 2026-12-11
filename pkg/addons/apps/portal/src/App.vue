@@ -6,6 +6,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Folder, Settings } from 'lucide-vue-next'
 import ConfirmDialog from '@portal/portalkit/ConfirmDialog.vue'
+import { provideAgentThreadReturn } from '@portal/portalkit/agentThreadReturn'
 import { resolveConfirm } from '@portal/portalkit/confirm'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import Tabs, { type PortalTabItem } from '@portal/portalkit/Tabs.vue'
@@ -19,6 +20,7 @@ import ProjectWorkspace from './views/ProjectWorkspace.vue'
 import StudioSettings from './views/StudioSettings.vue'
 
 const props = defineProps<{ ctx: RailgridContext | null; host?: HTMLElement }>()
+provideAgentThreadReturn(() => props.ctx?.agentThreadReturn)
 
 const contextUsable = computed(() => !!props.ctx?.cluster && typeof props.ctx.fetch === 'function')
 const route = computed<Route>(() => parseRoute(props.ctx?.subPath))

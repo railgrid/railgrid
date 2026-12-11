@@ -5,6 +5,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import ConfirmDialog from '@portal/portalkit/ConfirmDialog.vue'
+import { provideAgentThreadReturn } from '@portal/portalkit/agentThreadReturn'
 import Detail from './Detail.vue'
 import EdgeCollection from './EdgeCollection.vue'
 import { edgePath, parseRoute } from './routes'
@@ -12,6 +13,7 @@ import type { EdgeKind, EdgesContext } from './types'
 import Wizard from './Wizard.vue'
 
 const props = defineProps<{ ctx: EdgesContext }>()
+provideAgentThreadReturn(() => props.ctx.agentThreadReturn)
 const route = computed(() => parseRoute(props.ctx.subPath))
 
 function created(name: string, kind: EdgeKind) {

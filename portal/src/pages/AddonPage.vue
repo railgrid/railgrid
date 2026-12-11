@@ -113,7 +113,7 @@ const gateBlocked = computed(() => !!gate.value && gate.value.access !== 'Allowe
 const expectedCheckEnabled = computed(() => catalogReady.value && !!addon.value && !gateBlocked.value && !failure.value)
 const expectedObjectNotice = useExpectedObjectCheck(expectedCheckEnabled)
 const agentThreadReturn = useAgentThreadReturn()
-const claimedThreadReturn = shallowRef<{ element: HTMLElement; path: string } | null>(null)
+const claimedThreadReturn = shallowRef<{ element: HTMLElement; path: string; token: symbol } | null>(null)
 const addonOwnsThreadReturn = computed(() =>
   !!claimedThreadReturn.value &&
   claimedThreadReturn.value.element === element &&
@@ -240,7 +240,11 @@ function buildAgentThreadReturn(current: number, addonName: string, currentSubPa
     },
     claim: () => {
       if (current !== epoch || !targetEl) return
-      claimedThreadReturn.value = { element: targetEl, path: routeKey }
+      const token = Symbol('thread-return-claim')
+      claimedThreadReturn.value = { element: targetEl, path: routeKey, token }
+      return () => {
+        if (claimedThreadReturn.value?.token === token) claimedThreadReturn.value = null
+      }
     },
   }
 }
@@ -530,7 +534,7 @@ onBeforeUnmount(() => {
       </div>
       <template v-else>
         <nav
-          v-if="agentThreadReturn && !addonOwnsThreadReturn && !gateBlocked && !failure"
+          v-if="attached && agentThreadReturn && !addonOwnsThreadReturn && !gateBlocked && !failure"
           aria-label="Return to agent thread"
           :class="isFullBleed ? 'shrink-0 px-4 pt-2' : 'mb-3'"
         >

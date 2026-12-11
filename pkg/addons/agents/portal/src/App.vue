@@ -8,6 +8,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { Bot, Gauge, Megaphone, Webhook } from 'lucide-vue-next'
 import ConfirmDialog from '@portal/portalkit/ConfirmDialog.vue'
+import { provideAgentThreadReturn } from '@portal/portalkit/agentThreadReturn'
 import { resolveConfirm } from '@portal/portalkit/confirm'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import Tabs, { type PortalTabItem } from '@portal/portalkit/Tabs.vue'
@@ -32,6 +33,7 @@ import Webhooks from './views/Webhooks.vue'
 import AgentOverlay from './views/AgentOverlay.vue'
 
 const props = defineProps<{ ctx: RailgridContext | null; host?: HTMLElement }>()
+provideAgentThreadReturn(() => props.ctx?.agentThreadReturn)
 
 const contextUsable = computed(() => !!props.ctx?.cluster && typeof props.ctx.fetch === 'function')
 const route = computed<Route>(() => parseRoute(props.ctx?.subPath))

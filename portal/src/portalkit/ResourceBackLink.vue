@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import { computed, onBeforeUnmount, useAttrs, watch } from 'vue'
 import { ArrowLeft } from 'lucide-vue-next'
+import { useProvidedAgentThreadReturn } from './agentThreadReturn'
 
 
 const props = withDefaults(defineProps<{
@@ -17,6 +19,28 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   back: [event: MouseEvent]
 }>()
+
+const attrs = useAttrs()
+const providedThreadReturn = useProvidedAgentThreadReturn()
+const threadReturn = computed(() => providedThreadReturn?.value)
+let activeRelease: (() => void) | void
+
+watch(threadReturn, value => {
+  activeRelease?.()
+  activeRelease = value?.claim()
+}, { immediate: true, flush: 'sync' })
+
+onBeforeUnmount(() => {
+  activeRelease?.()
+  activeRelease = undefined
+})
+
+const threadReturnAriaLabel = computed(() => (
+  props.iconOnly ? 'Back to agent thread' : (attrs['aria-label'] as string | undefined)
+))
+const threadReturnTitle = computed(() => (
+  props.iconOnly ? 'Back to agent thread' : (attrs.title as string | undefined)
+))
 
 function handleClick(event: MouseEvent): void {
   // A disabled anchor keeps its real href for inspection, but is removed from
@@ -42,6 +66,10 @@ function handleClick(event: MouseEvent): void {
   // Keep the real href as a no-JavaScript/browser fallback, but let the Vue
   // route owner handle an active click in the mounted application.
   event.preventDefault()
+  if (threadReturn.value) {
+    threadReturn.value.navigate()
+    return
+  }
   emit('back', event)
 }
 
@@ -55,6 +83,21 @@ function handleAuxClick(event: MouseEvent): void {
 
 <template>
   <a
+    v-if="threadReturn"
+    :class="['k-btn k-btn--ghost k-back-action', { 'k-back-action--icon-only': iconOnly }]"
+    :href="threadReturn.href"
+    :aria-label="threadReturnAriaLabel"
+    :title="threadReturnTitle"
+    :aria-disabled="disabled ? 'true' : undefined"
+    :tabindex="disabled ? -1 : undefined"
+    @click="handleClick"
+    @auxclick="handleAuxClick"
+  >
+    <ArrowLeft :size="14" :stroke-width="1.75" aria-hidden="true" />
+    <template v-if="!iconOnly">Back to agent thread</template>
+  </a>
+  <a
+    v-else
     :class="['k-btn k-btn--ghost k-back-action', { 'k-back-action--icon-only': iconOnly }]"
     :href="href"
     :aria-disabled="disabled ? 'true' : undefined"
