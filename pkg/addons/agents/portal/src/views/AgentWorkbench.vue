@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { useAgentDOMID } from '../vue/runtime'
-import type { AgentWorkbenchTabKind } from '../agent-workbench'
+import type { AgentWorkbenchTabDescriptor, AgentWorkbenchTabID } from '../agent-workbench'
 
 const domID = useAgentDOMID()
 
 const props = defineProps<{
-  active: AgentWorkbenchTabKind
+  active: AgentWorkbenchTabID
   hasProject?: boolean
+  sideQuestionTabs?: readonly AgentWorkbenchTabDescriptor[]
 }>()
 
-function isActive(tab: AgentWorkbenchTabKind): boolean {
+function isActive(tab: AgentWorkbenchTabID): boolean {
   return props.active === tab
 }
 </script>
@@ -139,6 +140,19 @@ function isActive(tab: AgentWorkbenchTabKind): boolean {
       v-show="isActive('skills')"
     >
       <slot name="skills" />
+    </section>
+    <section
+      v-for="tab in sideQuestionTabs ?? []"
+      :key="tab.id"
+      :id="domID(`agents-workbench-panel-${tab.id}`)"
+      class="agents-workbench-panel agents-workbench-panel--side-question"
+      role="tabpanel"
+      :aria-labelledby="domID(`agents-workbench-tab-${tab.id}`)"
+      :class="{ 'is-active': isActive(tab.id) }"
+      :aria-hidden="!isActive(tab.id) ? 'true' : undefined"
+      v-show="isActive(tab.id)"
+    >
+      <slot name="side-question" :tab="tab" :active="isActive(tab.id)" />
     </section>
     <section
       :id="domID('agents-workbench-panel-launcher')"

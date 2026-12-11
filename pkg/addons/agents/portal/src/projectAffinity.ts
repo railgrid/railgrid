@@ -98,6 +98,7 @@ export function latestSessionForProject(
 ): string | null {
   const ordered = [...sessions].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
   for (const session of ordered) {
+    if (session.settings?.kind === 'side-question') continue
     if (resolveSessionProject(cluster, agentName, session) === projectName) return session.id
   }
   return null

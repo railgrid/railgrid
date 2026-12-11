@@ -3,6 +3,7 @@ import { computed, nextTick, reactive, ref, shallowRef, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import overlaySource from './AgentOverlay.vue?raw'
 import chatSource from './AgentChat.vue?raw'
+import { listSessionsWithTargetCount } from '../sessionPagination'
 import { pathFor } from '../routes'
 
 const overlayScript = overlaySource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
@@ -71,7 +72,7 @@ function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgent
     'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch', 'Element',
     'ArrowLeft', 'MessageSquare', 'PanelRightClose', 'SquarePen',
     'addonTargetHref', 'followAddonTarget', 'pageContextEnvelope',
-    'ActionMenu', 'LoadingSkeleton', 'ThreadsZeroAgentsState', 'latestSessionForProject', 'pathFor', 'useAgentReadiness', 'bootstrapWorkspaceAssistant', 'AgentChat', 'defineProps', 'chatSpiesArg',
+    'ActionMenu', 'LoadingSkeleton', 'ThreadsZeroAgentsState', 'latestSessionForProject', 'listSessionsWithTargetCount', 'pathFor', 'useAgentReadiness', 'bootstrapWorkspaceAssistant', 'AgentChat', 'defineProps', 'chatSpiesArg',
     `${compiledOverlay}
     chatRef.value = chatSpiesArg
     return { agent, activeProject, threadID, fullTarget, chatsOpen, onSessionChange, onOverlayKeydown, sendFromZeroAgents, bootstrappingAgent, bootstrapError }`,
@@ -83,6 +84,7 @@ function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgent
     {}, {}, {},
     (_cluster: string, _agent: string, project: string, items: Array<{ id: string; settings?: Record<string, unknown> }>) =>
       items.find(item => item.settings?.project === project)?.id ?? null,
+    listSessionsWithTargetCount,
     pathFor,
     () => ({ readiness: computed(() => ({ ready: true, state: 'ready', line: '' })), settled: ref(true), rearm: vi.fn() }),
     bootstrapMock, {}, () => props, chatSpies,

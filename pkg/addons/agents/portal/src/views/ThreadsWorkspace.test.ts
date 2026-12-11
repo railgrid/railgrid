@@ -6,6 +6,8 @@ vi.mock('vue', async importOriginal => {
   return { ...actual, useSSRContext: () => ({ modules: new Set() }) }
 })
 vi.mock('@portal/agentkit/styles', () => ({ ensureAgentUIStyles: () => {} }))
+vi.mock('@portal/portalkit/toast', () => ({ toast: () => {} }))
+vi.mock('@portal/portalkit/confirm', () => ({ confirmDialog: vi.fn(async () => true) }))
 vi.mock('dompurify', () => ({ default: { addHook: () => {}, sanitize: (html: string) => html } }))
 import { draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import ThreadsWorkspace from './ThreadsWorkspace.vue'
@@ -458,5 +460,340 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
   it('uses AIThreadsSkeleton instead of generic LoadingSkeleton while agents load', () => {
     expect(workspaceSource).toContain('<AIThreadsSkeleton v-else label="Loading threads…" />')
     expect(workspaceSource).not.toContain('<LoadingSkeleton')
+  })
+
+  it('hides side-question sessions from sidebar, exposes /btw & launcher history, and cascades archive/delete', async () => {
+    const scope = effectScope()
+    try {
+      const editSession = vi.fn(async (_agent: string, req: { sessionID: string; archived?: boolean }) => ({
+        id: req.sessionID,
+        createdBy: 'u-1',
+        visibility: 'private',
+        archived: req.archived,
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+      }))
+      const discardSession = vi.fn(async () => {})
+      const agents = [
+        {
+          metadata: { name: 'general-assistant', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'General Assistant', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const mainSession = {
+        id: 'main-1',
+        title: 'Main Thread',
+        createdBy: 'u-1',
+        visibility: 'private',
+        model: 'm-1',
+        eventSeq: 2,
+        itemSeq: 4,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const sideSession = {
+        id: 'sq-1',
+        title: 'Quick question',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { kind: 'side-question', parentSessionId: 'main-1', parentItemSeq: 4 },
+        eventSeq: 2,
+        itemSeq: 2,
+        createdAt: '2026-12-01T00:02:00Z',
+        updatedAt: '2026-12-01T00:02:00Z',
+      }
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-1',
+        ctx: {
+          cluster: 'c-1',
+          fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+          user: { id: 'u-1', email: 'u1@example.com' },
+        },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [mainSession, sideSession],
+        })),
+        editSession,
+        discardSession,
+      }
+
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: 'general-assistant', threadId: 'main-1' },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        activeEntries: { value: Array<{ session: { id: string } }> }
+        activeThreadSideQuestions: { value: Array<{ session: { id: string } }> }
+        openSideQuestionTabs: { value: Array<{ id: string; title: string; sideQuestion?: { parentSessionId: string } }> }
+        openNewSideQuestion: (prompt?: string) => void
+        toggleArchiveThread: (entry: { agentName: string; agentDisplayName: string; session: typeof mainSession }) => Promise<void>
+      }
+
+      await Promise.resolve()
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 10))
+
+      // Side-question sessions stay out of the main sidebar and appear under activeThreadSideQuestions.
+      expect(setupState.activeEntries.value.map(e => e.session.id)).toEqual(['main-1'])
+      expect(setupState.activeThreadSideQuestions.value.map(e => e.session.id)).toEqual(['sq-1'])
+
+      // Invoking /btw opens a Side Question tab bound to the active main thread.
+      setupState.openNewSideQuestion('What changed?')
+      expect(setupState.openSideQuestionTabs.value).toHaveLength(1)
+      expect(setupState.openSideQuestionTabs.value[0].sideQuestion?.parentSessionId).toBe('main-1')
+
+      // Archiving parent thread cascades archive to its child side questions and closes open tabs.
+      await setupState.toggleArchiveThread({
+        agentName: 'general-assistant',
+        agentDisplayName: 'General Assistant',
+        session: mainSession,
+      })
+      expect(editSession).toHaveBeenCalledWith('general-assistant', { sessionID: 'main-1', archived: true })
+      expect(editSession).toHaveBeenCalledWith('general-assistant', { sessionID: 'sq-1', archived: true })
+      expect(setupState.openSideQuestionTabs.value).toHaveLength(0)
+
+      expect(chatSource).toContain('Ask a side question without interrupting the main conversation')
+      expect(chatSource).toContain("id: 'btw'")
+      expect(workspaceSource).toContain(':allow-btw="Boolean(activeSessionID && activeAgent)"')
+      expect(workspaceSource).toContain(':can-create-side-question="Boolean(activeSessionID && activeAgent)"')
+    } finally {
+      scope.stop()
+    }
+  })
+
+  it('keeps workbench closed on Home -> Threads handoff even if localStorage had workbench-open=1', () => {
+    const scope = effectScope()
+    const storageKey = 'railgrid:agents:threads:workbench-open:c-1'
+    const hadLocalStorage = typeof globalThis.localStorage !== 'undefined'
+    const originalStorage = globalThis.localStorage
+    if (!hadLocalStorage) {
+      Object.defineProperty(globalThis, 'localStorage', {
+        value: {
+          getItem: (k: string) => (k === storageKey ? '1' : null),
+          setItem: () => {},
+        },
+        configurable: true,
+      })
+    } else {
+      originalStorage.setItem(storageKey, '1')
+    }
+    try {
+      const agents = [
+        {
+          metadata: { name: 'general-assistant', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'General Assistant', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-1',
+        ctx: {
+          cluster: 'c-1',
+          fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+          user: { id: 'u-1', email: 'u1@example.com' },
+        },
+        sessions: vi.fn(async () => ({ items: [] })),
+      }
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: 'general-assistant' },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as { workspaceOpen: { value: boolean }; workbenchVisible: { value: boolean } }
+
+      expect(setupState.workspaceOpen.value).toBe(false)
+      expect(setupState.workbenchVisible.value).toBe(false)
+    } finally {
+      scope.stop()
+      if (!hadLocalStorage) {
+        delete (globalThis as { localStorage?: unknown }).localStorage
+      } else {
+        originalStorage.removeItem(storageKey)
+      }
+    }
+  })
+
+  it('wires Customize Sidebar button and ThreadSidebarMenu options cleanly', async () => {
+    const sidebarMenuSource = await import('../components/ThreadSidebarMenu.vue?raw')
+    expect(workspaceSource).toContain('data-testid="threads-customize-sidebar-btn"')
+    expect(workspaceSource).toContain('title="Customize Sidebar"')
+    expect(workspaceSource).toContain('<ThreadSidebarMenu')
+    expect(sidebarMenuSource.default).toContain('Group By')
+    expect(sidebarMenuSource.default).toContain('Sort By')
+    expect(sidebarMenuSource.default).toContain('Archived Only')
+    expect(sidebarMenuSource.default).toContain('Advanced')
+    expect(sidebarMenuSource.default).toContain('Filters')
+    expect(sidebarMenuSource.default).toContain('Subtitle')
+    expect(sidebarMenuSource.default).toContain('Decorations')
+    expect(sidebarMenuSource.default).toContain('Mark All as Read')
+  })
+
+  it('starts agent-group threads without setting agentFilter, marks active+archived unread as read, and preserves failed child side-questions', async () => {
+    const s = setupThreadsState()
+    s.props.threadId = 't-1'
+    await Promise.resolve()
+
+    const agentBtnStart = workspaceSource.match(
+      /function startNewAgentThread[\s\S]*?(?=\nfunction startNewProjectThread)/,
+    )?.[0] ?? ''
+    expect(agentBtnStart).toBeTruthy()
+    expect(agentBtnStart).not.toContain("{ kind: 'threads', agent: agentName }")
+
+    const storeMap = new Map<string, string>()
+    const memStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: memStorage, innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {} },
+      configurable: true,
+    })
+
+    const scope = effectScope()
+    try {
+      const agents = [
+        {
+          metadata: { name: 'general-assistant', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'General Assistant', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+        {
+          metadata: { name: 'another-bot', resourceVersion: '1', uid: 'u-b' },
+          spec: { displayName: 'Another Bot', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const activeMain = {
+        id: 'main-1', title: 'Main', createdBy: 'u-1', visibility: 'private' as const,
+        eventSeq: 2, itemSeq: 4, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const archivedMain = {
+        id: 'arch-1', title: 'Archived', createdBy: 'u-1', visibility: 'private' as const, archived: true,
+        eventSeq: 2, itemSeq: 4, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:02:00Z',
+      }
+      const sqOk = {
+        id: 'sq-ok', title: 'OK SQ', createdBy: 'u-1', visibility: 'private' as const,
+        settings: { kind: 'side-question', parentSessionId: 'main-1', parentItemSeq: 4 },
+        eventSeq: 2, itemSeq: 2, createdAt: '2026-12-01T00:03:00Z', updatedAt: '2026-12-01T00:03:00Z',
+      }
+      const sqBusy = {
+        id: 'sq-busy', title: 'Busy SQ', createdBy: 'u-1', visibility: 'private' as const,
+        settings: { kind: 'side-question', parentSessionId: 'main-1', parentItemSeq: 4 },
+        eventSeq: 2, itemSeq: 2, createdAt: '2026-12-01T00:04:00Z', updatedAt: '2026-12-01T00:04:00Z',
+      }
+      const editSession = vi.fn(async (_agent: string, req: { sessionID: string; archived?: boolean }) => {
+        if (req.sessionID === 'sq-busy') throw new Error('turn_active')
+        return { ...activeMain, id: req.sessionID, archived: req.archived }
+      })
+      const discardSession = vi.fn(async (_agent: string, sessionID: string) => {
+        if (sessionID === 'sq-busy') throw new Error('turn_active')
+      })
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-1',
+        ctx: { cluster: 'c-1', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
+        sessions: vi.fn(async (agent: string, opts?: { archived?: boolean }) => {
+          if (agent === 'another-bot') return { items: opts?.archived ? [archivedMain] : [] }
+          if (agent !== 'general-assistant') return { items: [] }
+          return { items: opts?.archived ? [] : [activeMain, sqOk, sqBusy] }
+        }),
+        editSession,
+        discardSession,
+      }
+      const emit = vi.fn()
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: undefined, threadId: 't-existing' },
+          { emit, expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        agentFilter: { value: string }
+        composeAgent: { value: string }
+        unreadKeys: { value: string[] }
+        archivedOnly: { value: boolean }
+        sidebarAgentOptions: { value: Array<{ name: string; count: number }> }
+        sideQuestionEntries: { value: Array<{ session: { id: string } }> }
+        toggleUnreadThread: (entry: { agentName: string; agentDisplayName: string; session: typeof activeMain }) => void
+        markAllThreadsRead: () => void
+        startNewAgentThread: (agentName: string) => void
+        toggleArchiveThread: (entry: { agentName: string; agentDisplayName: string; session: typeof activeMain }) => Promise<void>
+        deleteThread: (entry: { agentName: string; agentDisplayName: string; session: typeof activeMain }) => Promise<void>
+      }
+
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 15))
+
+      // startNewAgentThread navigates without applying agentFilter when unfiltered.
+      setupState.startNewAgentThread('another-bot')
+      expect(setupState.agentFilter.value).toBe('')
+      expect(setupState.composeAgent.value).toBe('another-bot')
+      expect(emit).toHaveBeenCalledWith('navigate', { kind: 'threads' })
+
+      // Agent counts switch to archived counts when Archived Only is toggled.
+      expect(setupState.sidebarAgentOptions.value.find(a => a.name === 'general-assistant')?.count).toBe(1)
+      expect(setupState.sidebarAgentOptions.value.find(a => a.name === 'another-bot')?.count).toBe(0)
+      setupState.archivedOnly.value = true
+      await Promise.resolve()
+      expect(setupState.sidebarAgentOptions.value.find(a => a.name === 'general-assistant')?.count).toBe(0)
+      expect(setupState.sidebarAgentOptions.value.find(a => a.name === 'another-bot')?.count).toBe(1)
+      setupState.archivedOnly.value = false
+
+      // Mark All as Read clears both active and archived unread threads and stays empty across watcher re-runs.
+      setupState.toggleUnreadThread({ agentName: 'another-bot', agentDisplayName: 'Another Bot', session: archivedMain })
+      expect(setupState.unreadKeys.value).toContain('another-bot:arch-1')
+      setupState.markAllThreadsRead()
+      expect(setupState.unreadKeys.value).toEqual([])
+      await Promise.resolve()
+      expect(setupState.unreadKeys.value).toEqual([])
+
+      // Cascade archive retains child side questions whose editSession rejected.
+      await setupState.toggleArchiveThread({ agentName: 'general-assistant', agentDisplayName: 'General Assistant', session: activeMain })
+      expect(setupState.sideQuestionEntries.value.map(e => e.session.id)).toEqual(['sq-busy'])
+
+      // Cascade delete retains sq-busy if discardSession rejects.
+      await setupState.deleteThread({ agentName: 'general-assistant', agentDisplayName: 'General Assistant', session: { ...activeMain, id: 'main-2' } })
+      expect(setupState.sideQuestionEntries.value.map(e => e.session.id)).toEqual(['sq-busy'])
+    } finally {
+      scope.stop()
+      if (!hadWindow) delete (globalThis as { window?: unknown }).window
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+    }
   })
 })

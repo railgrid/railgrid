@@ -1,20 +1,44 @@
 import { describe, expect, it } from 'vitest'
 import {
+  bindSideQuestionTabSession,
   createDefaultAgentWorkbenchState,
   enrichWorkbenchForProject,
   openAgentWorkbenchTab,
+  openSideQuestionTab,
+  stripProjectWorkbenchTabs,
+  stripSideQuestionTabs,
+  updateSideQuestionTabTitle,
 } from './agent-workbench'
 
 describe('agent workbench project defaults', () => {
-  it('opens only the Preview tab (plus launcher) by default when binding a project', () => {
+  it('starts without pre-populated Config or extra tabs beside launcher', () => {
+    const state = createDefaultAgentWorkbenchState()
+    expect(state.tabs.map(tab => tab.id)).toEqual(['launcher'])
+    expect(state.tabs[0]?.closeable).toBe(false)
+    expect(state.activeTabID).toBe('launcher')
+
+    const withSideQuestion = openSideQuestionTab(state, {
+      parentSessionId: 'main-1',
+      parentItemSeq: 1,
+      draftKey: 'sq-1',
+    })
+    expect(withSideQuestion.tabs.map(tab => tab.id)).toEqual(['side-question:sq-1'])
+    expect(withSideQuestion.activeTabID).toBe('side-question:sq-1')
+  })
+
+  it('opens only the Preview tab by default when binding a project', () => {
     const state = enrichWorkbenchForProject(createDefaultAgentWorkbenchState())
-    expect(state.tabs.map(tab => tab.id)).toEqual(['preview', 'launcher'])
+    expect(state.tabs.map(tab => tab.id)).toEqual(['preview'])
     expect(state.activeTabID).toBe('preview')
+
+    const stripped = stripProjectWorkbenchTabs(state)
+    expect(stripped.tabs.map(tab => tab.id)).toEqual(['launcher'])
+    expect(stripped.activeTabID).toBe('launcher')
   })
 
   it('includes the requested project tab alongside Preview when specified', () => {
     const state = enrichWorkbenchForProject(createDefaultAgentWorkbenchState(), 'code')
-    expect(state.tabs.map(tab => tab.id)).toEqual(['preview', 'code', 'launcher'])
+    expect(state.tabs.map(tab => tab.id)).toEqual(['preview', 'code'])
     expect(state.activeTabID).toBe('code')
   })
 
@@ -28,8 +52,60 @@ describe('agent workbench project defaults', () => {
       'code',
       'publishing',
       'history',
-      'launcher',
     ])
     expect(state.activeTabID).toBe('history')
+  })
+})
+
+describe('agent workbench side question tabs', () => {
+  it('supports multiple concurrent side question tabs, preserves tab id on session bind, deduplicates reopen, and strips on thread switch', () => {
+    let state = enrichWorkbenchForProject(createDefaultAgentWorkbenchState())
+    state = openSideQuestionTab(state, {
+      parentSessionId: 'main-1',
+      parentItemSeq: 12,
+      draftKey: 'sq-draft-1',
+      initialPrompt: 'Why is this failing?',
+      initialModel: 'gpt-primary',
+      initialReasoningEffortByModel: { 'gpt-primary': 'high' },
+    })
+    state = openSideQuestionTab(state, {
+      parentSessionId: 'main-1',
+      parentItemSeq: 12,
+      draftKey: 'sq-draft-2',
+    })
+
+    expect(state.tabs.map(t => t.id)).toEqual([
+      'preview',
+      'side-question:sq-draft-1',
+      'side-question:sq-draft-2',
+    ])
+    expect(state.activeTabID).toBe('side-question:sq-draft-2')
+
+    // Binding session id updates title and sessionId while keeping tab.id stable.
+    state = bindSideQuestionTabSession(state, 'side-question:sq-draft-1', 'sq-sess-1', 'Why is this failing?')
+    expect(state.tabs.find(t => t.id === 'side-question:sq-draft-1')?.sideQuestion?.sessionId).toBe('sq-sess-1')
+    expect(state.tabs.find(t => t.id === 'side-question:sq-draft-1')?.title).toBe('Why is this failing?')
+
+    // Reopening the same side-question session activates the existing tab rather than duplicating it.
+    state = openSideQuestionTab(state, {
+      parentSessionId: 'main-1',
+      parentItemSeq: 12,
+      sessionId: 'sq-sess-1',
+      title: 'Why is this failing?',
+    })
+    expect(state.tabs.filter(t => t.kind === 'side-question')).toHaveLength(2)
+    expect(state.activeTabID).toBe('side-question:sq-draft-1')
+
+    state = updateSideQuestionTabTitle(state, 'side-question:sq-draft-1', 'Root cause check')
+    expect(state.tabs.find(t => t.id === 'side-question:sq-draft-1')?.title).toBe('Root cause check')
+
+    // Enriching for project retains open side-question tabs.
+    const enriched = enrichWorkbenchForProject(state, 'preview')
+    expect(enriched.tabs.some(t => t.id === 'side-question:sq-draft-1')).toBe(true)
+
+    // Stripping on main-thread switch drops side questions belonging to main-1.
+    const stripped = stripSideQuestionTabs(state, 'main-2')
+    expect(stripped.tabs.some(t => t.kind === 'side-question')).toBe(false)
+    expect(stripped.activeTabID).toBe('preview')
   })
 })

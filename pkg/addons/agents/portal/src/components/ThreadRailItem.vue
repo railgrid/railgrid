@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { Archive, ArchiveRestore, Loader2, MoreVertical, Pin } from 'lucide-vue-next'
 import ProviderBrandIcon from './ProviderBrandIcon.vue'
 import type { ProviderBrand } from '../providerBrand'
 import type { AggregateThread } from '../threadFolders'
+import type { ThreadSubtitleMode } from '../threadSidebarPrefs'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   entry: AggregateThread
   active: boolean
   running: boolean
@@ -18,7 +19,20 @@ const props = defineProps<{
   providerBrand: ProviderBrand | null
   relativeTime: string
   title: string
-}>()
+  subtitleMode?: ThreadSubtitleMode
+  subtitleLabel?: string
+  showProviderIcon?: boolean
+  showTimestamp?: boolean
+}>(), {
+  subtitleMode: 'agent',
+  subtitleLabel: '',
+  showProviderIcon: true,
+  showTimestamp: true,
+})
+
+const showMetaRow = computed(() =>
+  props.subtitleMode !== 'none' || (props.showProviderIcon && Boolean(props.providerBrand)),
+)
 
 const emit = defineEmits<{
   select: []
@@ -140,17 +154,20 @@ function onContextMenu(event: MouseEvent): void {
             :stroke-width="1.75"
             aria-label="Running"
           />
-          <span v-else-if="relativeTime" class="agents-threads-item__time">
+          <span v-else-if="showTimestamp && relativeTime" class="agents-threads-item__time">
             {{ relativeTime }}
           </span>
         </span>
-        <span class="agents-threads-item__meta">
-          <span class="agents-threads-item__agent">
+        <span v-if="showMetaRow" class="agents-threads-item__meta">
+          <span v-if="subtitleMode === 'agent'" class="agents-threads-item__agent">
             <span class="agents-threads-item__dot" :class="agentToneClass" aria-hidden="true" />
             <span class="agents-threads-item__agent-name">{{ entry.agentDisplayName }}</span>
           </span>
+          <span v-else-if="subtitleMode === 'project'" class="agents-threads-item__project-sub">
+            {{ subtitleLabel || 'No project' }}
+          </span>
           <ProviderBrandIcon
-            v-if="providerBrand"
+            v-if="showProviderIcon && providerBrand"
             :brand="providerBrand"
             :size="13"
             class="agents-threads-item__provider"

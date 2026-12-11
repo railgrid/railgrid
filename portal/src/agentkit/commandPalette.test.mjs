@@ -51,14 +51,14 @@ test('AICommandPalette supports directSkillsMode, per-skill icons, hover detail 
   assert.match(popoverSource, /placement\?: 'bottom' \| 'top'/)
   assert.match(popoverSource, /matchTriggerWidth\?: boolean/)
 
-  assert.match(paletteSource, /const directSkillsMode = computed\(\(\) => props\.commands\.length === 1 && props\.commands\[0\]\?\.id === 'skill'\)/)
+  assert.match(paletteSource, /const directSkillsMode = computed\(\(\) => props\.commands\.length > 0 && props\.commands\.every\(\(command\) => command\.id === 'skill' \|\| command\.action === true\)\)/)
   assert.match(paletteSource, /placement: 'top', matchTriggerWidth: true/)
   assert.match(paletteSource, /view\.value = directSkillsMode\.value \? 'skills' : 'commands'/)
   assert.match(paletteSource, /if \(view\.value === 'skills' && directSkillsMode\.value\) return emit\('close'\)/)
   assert.match(paletteSource, /<AISkillIcon :skill="skill" :size="15"/)
   assert.match(paletteSource, /class="k-ai-command-palette-preview"/)
   assert.match(paletteSource, /function updatePreviewPosition\(\)/)
-  assert.match(paletteSource, /<\/div>\s*<footer v-if="view === 'skills' && manageSkillsLabel"/)
+  assert.match(paletteSource, /<\/div>\s*<footer v-if="view === 'skills' && hasSkillCommand && manageSkillsLabel"/)
 
   assert.match(composerSource, /:anchor="rootRef"/)
   assert.match(composerSource, /manageSkillsLabel\?: string/)
@@ -85,4 +85,25 @@ test('AIConversationComposer renders a minimal Add Context popover matching the 
   assert.doesNotMatch(composerSource, /other files are stored/)
   assert.doesNotMatch(composerSource, /k-ai-composer__add-desc/)
   assert.match(cssSource, /\.k-ai-composer__add-menu\s*\{[\s\S]*width:\s*156px;/)
+})
+
+test('parseAgentKitActionCommand and unified palette support /btw action commands alongside skills', () => {
+  const btwCmd = { id: 'btw', label: 'btw', description: 'Ask a quick question without interrupting the main conversation.', action: true, icon: 'side-question' }
+  const skillCmd = { id: 'skill', label: 'Skill', description: 'Attach an enabled skill to this turn' }
+  assert.deepEqual(composer.filterAgentKitSlashCommands('btw', [btwCmd, skillCmd]), [btwCmd])
+  assert.deepEqual(composer.parseAgentKitActionCommand('/btw why did this fail?', [btwCmd, skillCmd]), {
+    id: 'btw',
+    argument: 'why did this fail?',
+  })
+  assert.deepEqual(composer.parseAgentKitActionCommand('/btw', [btwCmd, skillCmd]), {
+    id: 'btw',
+    argument: '',
+  })
+  assert.equal(composer.parseAgentKitActionCommand('/build-app foo', [btwCmd, skillCmd]), null)
+  assert.match(paletteSource, /@click="chooseCommand\(command\)"/)
+  assert.match(paletteSource, /hoveredSkillIndex\.value = null\n\s*const count = optionCount\.value/)
+  assert.match(paletteSource, /if \(command\.action\) return commitSelection\(\(\) => emit\('invokeCommand', command\), false\)/)
+  assert.match(composerSource, /const effectiveCommands = computed\(\(\) => \(props\.activeRun \? actionCommands\.value : props\.commands\)\)/)
+  assert.match(composerSource, /:disabled="disabled \|\| activeRun"/)
+  assert.match(composerSource, /@invoke-command="handleInvokeCommand"/)
 })

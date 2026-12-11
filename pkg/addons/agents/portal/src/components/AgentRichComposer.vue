@@ -50,6 +50,7 @@ const emit = defineEmits<{
   'update:attachmentsPending': [value: boolean]
   state: [value: AgentKitComposerState]
   submit: [value: AgentKitComposerState]
+  invokeCommand: [detail: { id: string; argument: string }]
   manageSkills: []
 }>()
 
@@ -123,6 +124,7 @@ defineExpose({ focus, commitAttachments, adoptAttachmentDraftScope })
     @update:attachments-pending="emit('update:attachmentsPending', $event)"
     @state="forwardState"
     @submit="forwardSubmit"
+    @invoke-command="emit('invokeCommand', $event)"
     @manage-skills="emit('manageSkills')"
   >
     <template #controls><slot name="controls" /></template>
