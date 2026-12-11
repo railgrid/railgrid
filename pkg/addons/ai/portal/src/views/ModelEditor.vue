@@ -205,7 +205,7 @@ async function save() {
     const plans = planModelCreations(
       selectedModels.value,
       existingNames,
-      { makeDefault: makeDefault.value, defaultID: defaultModelID.value, customSingleName: single ? name.value : undefined },
+      { makeDefault: makeDefault.value && !createdDefault.value, defaultID: defaultModelID.value, customSingleName: single ? name.value : undefined },
     )
     for (const plan of plans) {
       const created = await api.createModel(plan.name, connection.value.name, plan.id, {
@@ -213,10 +213,14 @@ async function save() {
         default: plan.isDefault,
       })
       createdModelNames.value.push(created.name)
-      if (plan.isDefault) createdDefault.value = true
+      if (plan.isDefault) {
+        createdDefault.value = true
+        makeDefault.value = false
+        defaultTouched.value = true
+      }
       selectedModels.value = selectedModels.value.filter(id => id !== plan.id)
     }
-    if ((makeDefault.value && plans.some(p => p.isDefault)) || createdDefault.value) {
+    if (createdDefault.value) {
       const others = (models.value.value ?? []).filter(m => m.markedDefault && !createdModelNames.value.includes(m.name))
       if (others.length) {
         try {

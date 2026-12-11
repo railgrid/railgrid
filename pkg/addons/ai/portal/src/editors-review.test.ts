@@ -340,4 +340,177 @@ describe('ModelEditor & ProviderEditor reliability', () => {
     expect(createModel.mock.calls.map(c => c[0])).toEqual(['gpt-5', 'gpt-4.1', 'gpt-4.1'])
     expect(emit).toHaveBeenCalledWith('saved', 'openai', ['gpt-5', 'gpt-4.1'])
   })
+
+  it('ModelEditor and ProviderEditor set default on only one model across partial batch retries', async () => {
+    let failModelEditorSecond = true
+    const createModelME = vi.fn(async (name: string, _provider: string, _id: string, settings: { default?: boolean }) => {
+      if (name === 'gpt-4.1' && failModelEditorSecond) {
+        failModelEditorSecond = false
+        throw new Error('transient error')
+      }
+      return { name, default: !!settings.default }
+    })
+    const emitME = vi.fn()
+    const editor = new Function(
+      'computed',
+      'ref',
+      'watch',
+      'defineProps',
+      'defineEmits',
+      'api',
+      'errorMessage',
+      'presetFor',
+      'failedProbe',
+      'presentModelProbeResult',
+      'brandForPreset',
+      'planModelCreations',
+      'emptyDraft',
+      'settingsOf',
+      'modelName',
+      'uniqueName',
+      'isHarness',
+      'useRead',
+      'confirmDialog',
+      'toast',
+      `${compiledModelEditor}
+      return { selectedModels, makeDefault, defaultModelID, save }`,
+    )(
+      computed,
+      ref,
+      watch,
+      () => ({ provider: 'openai', model: '' }),
+      () => emitME,
+      { listProviders: vi.fn(), listModels: vi.fn(), createModel: createModelME, unsetDefault: vi.fn(), testProvider: vi.fn() },
+      (e: unknown) => (e instanceof Error ? e.message : String(e)),
+      presetFor,
+      failedProbe,
+      presentModelProbeResult,
+      brandForPreset,
+      planModelCreations,
+      emptyDraft,
+      settingsOf,
+      modelName,
+      uniqueName,
+      isHarness,
+      (fn: () => unknown) => {
+        if (String(fn).includes('listProviders')) {
+          return { value: ref([{ name: 'openai', type: 'openai', ready: true, models: ['gpt-5', 'gpt-4.1'] }]), loaded: ref(true) }
+        }
+        return { value: ref([]), loaded: ref(true) }
+      },
+      vi.fn(async () => true),
+      vi.fn(),
+    )
+
+    editor.selectedModels.value = ['gpt-5', 'gpt-4.1']
+    await nextTick()
+    expect(editor.makeDefault.value).toBe(true)
+    expect(editor.defaultModelID.value).toBe('gpt-5')
+
+    await editor.save()
+    expect(editor.makeDefault.value).toBe(false)
+    expect(editor.selectedModels.value).toEqual(['gpt-4.1'])
+    await nextTick()
+
+    await editor.save()
+    expect(createModelME.mock.calls.map(c => [c[0], !!c[3]?.default])).toEqual([
+      ['gpt-5', true],
+      ['gpt-4.1', false],
+      ['gpt-4.1', false],
+    ])
+    expect(emitME).toHaveBeenCalledWith('saved', ['gpt-5', 'gpt-4.1'])
+
+    let failProviderEditorSecond = true
+    const createModelPE = vi.fn(async (name: string, _provider: string, _id: string, settings: { default?: boolean }) => {
+      if (name === 'gpt-4.1' && failProviderEditorSecond) {
+        failProviderEditorSecond = false
+        throw new Error('transient error')
+      }
+      return { name, default: !!settings.default }
+    })
+    const emitPE = vi.fn()
+    const pe = new Function(
+      'computed',
+      'onBeforeUnmount',
+      'ref',
+      'watch',
+      'defineProps',
+      'defineEmits',
+      'api',
+      'errorMessage',
+      'CLAUDE_CODE_KEYS',
+      'PROVIDER_PRESETS',
+      'providerPreset',
+      'endpointInputError',
+      'isValidEndpoint',
+      'failedProbe',
+      'presentModelProbeResult',
+      'brandForPreset',
+      'defaultEndpointForPreset',
+      'planModelCreations',
+      'recommendedModelsFor',
+      'emptyDraft',
+      'settingsOf',
+      'uniqueName',
+      'useRead',
+      'confirmDialog',
+      'toast',
+      `${compiledProviderEditor}
+      return { credential, name, selectedModels, makeDefault, defaultModelID, discover, save }`,
+    )(
+      computed,
+      onBeforeUnmount,
+      ref,
+      watch,
+      () => ({ family: 'chat' }),
+      () => emitPE,
+      {
+        listProviders: vi.fn(),
+        listModels: vi.fn(),
+        createProvider: vi.fn(async () => ({ name: 'openai' })),
+        createModel: createModelPE,
+        unsetDefault: vi.fn(async () => undefined),
+        testProvider: vi.fn(async () => ({ ok: true, models: ['gpt-5', 'gpt-4.1'] })),
+      },
+      (e: unknown) => (e instanceof Error ? e.message : String(e)),
+      CLAUDE_CODE_KEYS,
+      PROVIDER_PRESETS,
+      providerPreset,
+      endpointInputError,
+      isValidEndpoint,
+      failedProbe,
+      presentModelProbeResult,
+      brandForPreset,
+      defaultEndpointForPreset,
+      planModelCreations,
+      recommendedModelsFor,
+      emptyDraft,
+      settingsOf,
+      uniqueName,
+      () => ({ value: ref([]), loaded: ref(true) }),
+      vi.fn(async () => true),
+      vi.fn(),
+    )
+
+    pe.name.value = 'openai'
+    pe.credential.value = 'sk-test-123'
+    await pe.discover()
+    pe.selectedModels.value = ['gpt-5', 'gpt-4.1']
+    await nextTick()
+    expect(pe.makeDefault.value).toBe(true)
+    expect(pe.defaultModelID.value).toBe('gpt-5')
+
+    await pe.save()
+    expect(pe.makeDefault.value).toBe(false)
+    expect(pe.selectedModels.value).toEqual(['gpt-4.1'])
+    await nextTick()
+
+    await pe.save()
+    expect(createModelPE.mock.calls.map(c => [c[0], !!c[3]?.default])).toEqual([
+      ['gpt-5', true],
+      ['gpt-4.1', false],
+      ['gpt-4.1', false],
+    ])
+    expect(emitPE).toHaveBeenCalledWith('saved', 'openai', ['gpt-5', 'gpt-4.1'])
+  })
 })
