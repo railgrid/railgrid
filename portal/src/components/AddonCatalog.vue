@@ -399,8 +399,14 @@ async function bind(addon: AddonRow) {
       return
     }
     toast('ok', `${addon.displayName} is enabled in this workspace.`)
+    const prevBoundKey = boundAddons.value.map((a) => a.name).join(',')
     await load()
-    if (props.orgUUID === orgUUID && props.workspaceUUID === workspaceUUID && opID === mutationID) {
+    if (
+      props.orgUUID === orgUUID &&
+      props.workspaceUUID === workspaceUUID &&
+      opID === mutationID &&
+      boundAddons.value.map((a) => a.name).join(',') === prevBoundKey
+    ) {
       void loadToolsInventory()
     }
   } catch (e) {
@@ -434,8 +440,14 @@ async function unbind(addon: AddonRow) {
       return
     }
     toast('ok', `${addon.displayName} is no longer enabled in this workspace.`)
+    const prevBoundKey = boundAddons.value.map((a) => a.name).join(',')
     await load()
-    if (props.orgUUID === orgUUID && props.workspaceUUID === workspaceUUID && opID === mutationID) {
+    if (
+      props.orgUUID === orgUUID &&
+      props.workspaceUUID === workspaceUUID &&
+      opID === mutationID &&
+      boundAddons.value.map((a) => a.name).join(',') === prevBoundKey
+    ) {
       void loadToolsInventory()
     }
   } catch (e) {
@@ -753,32 +765,33 @@ watch(
               <li
                 v-for="addon in shelf.items"
                 :key="addon.name"
-                role="button"
-                tabindex="0"
-                class="group flex min-w-0 cursor-pointer items-center gap-3.5 rounded-lg px-3 py-3 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                @click="openDetail(addon.name)"
-                @keydown.enter.self="openDetail(addon.name)"
-                @keydown.space.self.prevent="openDetail(addon.name)"
+                class="group flex min-w-0 items-center gap-2 rounded-lg px-3 py-3 transition-colors hover:bg-surface-hover"
               >
-                <AddonLogo :logo="addon.logo" size="row" :tint="addonTint(addon)" :active="addon.bound" />
+                <button
+                  type="button"
+                  class="flex min-w-0 flex-1 cursor-pointer items-center gap-3.5 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  @click="openDetail(addon.name)"
+                >
+                  <AddonLogo :logo="addon.logo" size="row" :tint="addonTint(addon)" :active="addon.bound" />
 
-                <div class="min-w-0 flex-1">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <span class="truncate text-sm font-semibold text-text-primary">{{ addon.displayName }}</span>
-                    <StatusBadge v-if="addon.bound" status="Enabled" tone="success" />
-                  </div>
-                  <p class="mt-0.5 truncate text-xs text-text-secondary">
-                    {{ addon.description || addon.exportName || addon.name }}
-                  </p>
-                  <p
-                    v-if="!addon.bound && missingRequiresByName[addon.name]?.length"
-                    class="mt-0.5 truncate text-xs text-warning"
-                  >
-                    {{ bindBlockedReason(addon) }}
-                  </p>
-                </div>
+                  <span class="block min-w-0 flex-1">
+                    <span class="flex flex-wrap items-center gap-2">
+                      <span class="truncate text-sm font-semibold text-text-primary">{{ addon.displayName }}</span>
+                      <StatusBadge v-if="addon.bound" status="Enabled" tone="success" />
+                    </span>
+                    <span class="mt-0.5 block truncate text-xs text-text-secondary">
+                      {{ addon.description || addon.exportName || addon.name }}
+                    </span>
+                    <span
+                      v-if="!addon.bound && missingRequiresByName[addon.name]?.length"
+                      class="mt-0.5 block truncate text-xs text-warning"
+                    >
+                      {{ bindBlockedReason(addon) }}
+                    </span>
+                  </span>
+                </button>
 
-                <div class="flex flex-shrink-0 items-center" @click.stop>
+                <div class="flex flex-shrink-0 items-center">
                   <ActionMenu
                     v-if="addon.bound"
                     orientation="vertical"

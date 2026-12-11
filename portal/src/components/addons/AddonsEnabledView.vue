@@ -262,6 +262,14 @@ function onMcpEndpointMenuSelect(actionId: string): void {
     void copyEndpoint()
   }
 }
+
+function openToolEntry(entry: { addonName: string; hasAddon: boolean }): void {
+  if (entry.hasAddon) {
+    emit('openDetail', entry.addonName, 'tools')
+  } else {
+    void router.push(scopePath('/mcp'))
+  }
+}
 </script>
 
 <template>
@@ -360,34 +368,35 @@ function onMcpEndpointMenuSelect(actionId: string): void {
           <div
             v-for="addon in filteredAddons"
             :key="addon.name"
-            role="button"
-            tabindex="0"
-            class="group flex cursor-pointer items-center gap-3.5 rounded-lg px-3 py-3 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            @click="emit('openDetail', addon.name)"
-            @keydown.enter.self="emit('openDetail', addon.name)"
-            @keydown.space.self.prevent="emit('openDetail', addon.name)"
+            class="group flex items-center gap-2 rounded-lg px-3 py-3 transition-colors hover:bg-surface-hover"
           >
-            <AddonLogo :logo="addon.logo" size="md" :tint="addonTint(addon)" :active="true" />
+            <button
+              type="button"
+              class="flex min-w-0 flex-1 cursor-pointer items-center gap-3.5 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              @click="emit('openDetail', addon.name)"
+            >
+              <AddonLogo :logo="addon.logo" size="md" :tint="addonTint(addon)" :active="true" />
 
-            <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="truncate text-sm font-semibold text-text-primary">
-                  {{ addon.displayName }}
+              <span class="block min-w-0 flex-1">
+                <span class="flex flex-wrap items-center gap-2">
+                  <span class="truncate text-sm font-semibold text-text-primary">
+                    {{ addon.displayName }}
+                  </span>
+                  <span
+                    v-if="unbindBlockedReason(addon)"
+                    class="k-badge k-badge--muted k-badge--label"
+                    :title="unbindBlockedReason(addon)"
+                  >
+                    Required
+                  </span>
                 </span>
-                <span
-                  v-if="unbindBlockedReason(addon)"
-                  class="k-badge k-badge--muted k-badge--label"
-                  :title="unbindBlockedReason(addon)"
-                >
-                  Required
+                <span class="mt-0.5 block truncate text-xs text-text-secondary">
+                  {{ addon.description || addon.exportName || addon.name }}
                 </span>
-              </div>
-              <p class="mt-0.5 truncate text-xs text-text-secondary">
-                {{ addon.description || addon.exportName || addon.name }}
-              </p>
-            </div>
+              </span>
+            </button>
 
-            <div class="flex flex-shrink-0 items-center" @click.stop>
+            <div class="flex flex-shrink-0 items-center">
               <ActionMenu
                 orientation="vertical"
                 quiet
@@ -447,31 +456,28 @@ function onMcpEndpointMenuSelect(actionId: string): void {
         </p>
 
         <div v-else class="grid grid-cols-1 gap-x-8 gap-y-1 md:grid-cols-2">
-          <div
+          <button
             v-for="entry in filteredTools"
             :key="`${entry.addonName}:${entry.tool.name}`"
-            role="button"
-            tabindex="0"
-            class="flex cursor-pointer items-center gap-3.5 rounded-lg px-3 py-3 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            @click="entry.hasAddon ? emit('openDetail', entry.addonName, 'tools') : router.push(scopePath('/mcp'))"
-            @keydown.enter.self="entry.hasAddon ? emit('openDetail', entry.addonName, 'tools') : router.push(scopePath('/mcp'))"
-            @keydown.space.self.prevent="entry.hasAddon ? emit('openDetail', entry.addonName, 'tools') : router.push(scopePath('/mcp'))"
+            type="button"
+            class="flex w-full cursor-pointer items-center gap-3.5 rounded-lg px-3 py-3 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            @click="openToolEntry(entry)"
           >
-            <div class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface">
+            <span class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface">
               <Wrench class="h-5 w-5 text-accent" :stroke-width="1.75" aria-hidden="true" />
-            </div>
-            <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2">
+            </span>
+            <span class="block min-w-0 flex-1">
+              <span class="flex flex-wrap items-center gap-2">
                 <span class="truncate font-mono text-sm font-semibold text-text-primary">
                   {{ entry.tool.name }}
                 </span>
                 <span class="k-badge k-badge--muted k-badge--label">{{ entry.addonDisplayName }}</span>
-              </div>
-              <p class="mt-0.5 truncate text-xs text-text-secondary">
+              </span>
+              <span class="mt-0.5 block truncate text-xs text-text-secondary">
                 {{ entry.tool.description || entry.tool.title || 'Workspace MCP tool' }}
-              </p>
-            </div>
-          </div>
+              </span>
+            </span>
+          </button>
         </div>
       </div>
     </section>
@@ -530,26 +536,27 @@ function onMcpEndpointMenuSelect(actionId: string): void {
           <!-- Workspace MCP Endpoint -->
           <div
             v-if="endpointMatchesSearch && clusterName"
-            role="button"
-            tabindex="0"
-            class="flex cursor-pointer items-center gap-3.5 rounded-lg px-3 py-3 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            @click="router.push(scopePath('/mcp'))"
-            @keydown.enter.self="router.push(scopePath('/mcp'))"
-            @keydown.space.self.prevent="router.push(scopePath('/mcp'))"
+            class="flex items-center gap-2 rounded-lg px-3 py-3 transition-colors hover:bg-surface-hover"
           >
-            <div class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface">
-              <Plug class="h-5 w-5 text-accent" :stroke-width="1.75" aria-hidden="true" />
-            </div>
-            <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="truncate text-sm font-semibold text-text-primary">Workspace MCP Endpoint</span>
-                <span class="k-badge k-badge--muted k-badge--label">Built-in</span>
-              </div>
-              <p class="mt-0.5 truncate font-mono text-xs text-text-secondary">
-                {{ endpointURL }}
-              </p>
-            </div>
-            <div class="flex flex-shrink-0 items-center" @click.stop>
+            <button
+              type="button"
+              class="flex min-w-0 flex-1 cursor-pointer items-center gap-3.5 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              @click="router.push(scopePath('/mcp'))"
+            >
+              <span class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface">
+                <Plug class="h-5 w-5 text-accent" :stroke-width="1.75" aria-hidden="true" />
+              </span>
+              <span class="block min-w-0 flex-1">
+                <span class="flex flex-wrap items-center gap-2">
+                  <span class="truncate text-sm font-semibold text-text-primary">Workspace MCP Endpoint</span>
+                  <span class="k-badge k-badge--muted k-badge--label">Built-in</span>
+                </span>
+                <span class="mt-0.5 block truncate font-mono text-xs text-text-secondary">
+                  {{ endpointURL }}
+                </span>
+              </span>
+            </button>
+            <div class="flex flex-shrink-0 items-center">
               <ActionMenu
                 orientation="vertical"
                 quiet
@@ -561,29 +568,26 @@ function onMcpEndpointMenuSelect(actionId: string): void {
           </div>
 
           <!-- Workspace MCP Tokens -->
-          <div
+          <button
             v-for="token in filteredTokens"
             :key="token.name"
-            role="button"
-            tabindex="0"
-            class="flex cursor-pointer items-center gap-3.5 rounded-lg px-3 py-3 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            type="button"
+            class="flex w-full cursor-pointer items-center gap-3.5 rounded-lg px-3 py-3 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             @click="router.push(scopePath('/mcp'))"
-            @keydown.enter.self="router.push(scopePath('/mcp'))"
-            @keydown.space.self.prevent="router.push(scopePath('/mcp'))"
           >
-            <div class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface">
+            <span class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface">
               <KeyRound class="h-5 w-5 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />
-            </div>
-            <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2">
+            </span>
+            <span class="block min-w-0 flex-1">
+              <span class="flex flex-wrap items-center gap-2">
                 <span class="truncate font-mono text-sm font-semibold text-text-primary">{{ token.name }}</span>
                 <StatusBadge status="Active" tone="success" />
-              </div>
-              <p class="mt-0.5 truncate text-xs text-text-secondary">
+              </span>
+              <span class="mt-0.5 block truncate text-xs text-text-secondary">
                 {{ token.description || token.identity || 'Workspace MCP token' }}
-              </p>
-            </div>
-          </div>
+              </span>
+            </span>
+          </button>
         </div>
       </div>
     </section>

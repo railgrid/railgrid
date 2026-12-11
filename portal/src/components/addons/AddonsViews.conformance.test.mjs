@@ -49,6 +49,7 @@ test('v2 add-on views use canonical PortalKit and AddonLogo primitives with Viol
     assert.doesNotMatch(source, /#[0-9a-fA-F]{3,8}\b/)
     assert.doesNotMatch(source, /\brounded-full\b/)
     assert.doesNotMatch(source, /k-badge--muted font-mono/)
+    assert.doesNotMatch(source, /role="button"/)
   }
 
   for (const source of [detail, enabled, catalog]) {

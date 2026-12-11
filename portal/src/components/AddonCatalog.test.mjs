@@ -14,9 +14,32 @@
 
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import ts from 'typescript'
-import { computed, reactive, ref, watch } from 'vue'
+import { createServer } from 'vite'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
+
+const vite = await createServer({
+  appType: 'custom',
+  cacheDir: join(tmpdir(), 'railgrid-vite-addon-catalog-test-v2'),
+  configFile: false,
+  resolve: { alias: { '@': new URL('../', import.meta.url).pathname } },
+  optimizeDeps: { noDiscovery: true },
+  root: new URL('../../', import.meta.url).pathname,
+  server: { middlewareMode: true, hmr: false },
+})
+const {
+  ADDON_CATEGORIES,
+  addonTint,
+  buildAddonMenuItems,
+  categoryForAddon,
+  groupAddonsByCategory,
+} = await vite.ssrLoadModule('/src/lib/addonsCatalog.ts')
+const { addonBindingsURL, bindAddonRequest } = await vite.ssrLoadModule('/src/lib/extensionsApi.ts')
+const { groupTools, jsonRPC, mcpEndpointPath, parseJSONRPC } = await vite.ssrLoadModule('/src/lib/mcpApi.ts')
+test.after(() => vite.close())
 
 function splitSFC(url) {
   const source = readFileSync(new URL(url, import.meta.url), 'utf8')
@@ -32,6 +55,7 @@ function splitSFC(url) {
 
 const logoSFC = splitSFC('./AddonLogo.vue')
 const catalogSFC = splitSFC('./AddonCatalog.vue')
+const enabledSFC = splitSFC('./addons/AddonsEnabledView.vue')
 const contractSFC = splitSFC('./AddonContract.vue')
 const dialogSFC = splitSFC('./CreateAddonDialog.vue')
 
@@ -158,4 +182,274 @@ test('AddonContract reuses AddonLogo and CreateAddonDialog uses valid k-btn--gho
   assert.match(dialogSFC.template, /class="k-btn k-btn--ghost" :disabled="busy"/)
   assert.doesNotMatch(dialogSFC.template, /k-btn--secondary/)
   assert.match(dialogSFC.template, /@cancel\.prevent="!busy && close\(\)"/)
+})
+
+function mountCatalogHarness(options = {}) {
+  const initialAddons = options.addons ?? [
+    { name: 'ai', displayName: 'AI', bound: true, hasUI: false, requires: [], description: 'Shared model access', logo: '', docsURL: '', exportName: 'ai.railgrid.ai', api: { group: '', version: '' }, resourceRoutes: [], pages: [] },
+    { name: 'edges', displayName: 'Edges', bound: false, hasUI: true, requires: [], description: 'Connect clusters', logo: '', docsURL: '', exportName: 'edges.railgrid.ai', api: { group: 'edges.railgrid.ai', version: 'v1alpha1' }, resourceRoutes: [], pages: [] },
+    { name: 'agents', displayName: 'Agents', bound: false, hasUI: true, requires: ['ai', 'edges'], description: 'Autonomous agents', logo: '', docsURL: '', exportName: 'agents.railgrid.ai', api: { group: 'agents.railgrid.ai', version: 'v1alpha1' }, resourceRoutes: [], pages: [] },
+    { name: 'code', displayName: 'Code', bound: true, hasUI: true, requires: [], description: 'GitHub repositories', logo: '', docsURL: '', exportName: 'code.railgrid.ai', api: { group: 'code.railgrid.ai', version: 'v1alpha1' }, resourceRoutes: [], pages: [] },
+  ]
+  const storeRefs = {
+    addons: ref(initialAddons),
+    loading: ref(false),
+    loaded: ref(true),
+    error: ref(''),
+  }
+  const props = reactive({
+    orgUUID: 'org-1',
+    workspaceUUID: 'ws-1',
+  })
+  const tenant = reactive({
+    activeWorkspace: { role: 'admin', clusterName: 'cluster-1' },
+    activeOrg: { role: 'admin', workspaceCreation: 'admins' },
+  })
+  const route = reactive({ query: { ...(options.query ?? {}) } })
+  const pushed = []
+  const toasts = []
+  const fetchCalls = []
+
+  const authFetch = options.authFetch ?? (async (url, init) => {
+    fetchCalls.push({ url, init })
+    if (String(url).includes('/services/mcp/')) {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [] } }), { status: 200 })
+    }
+    return new Response('{}', { status: 200 })
+  })
+  const confirmDialog = options.confirmDialog ?? (async () => true)
+  const loadImpl = options.loadImpl ?? (async () => {})
+
+  const res = new Function(
+    'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch', 'storeToRefs',
+    'useRoute', 'useRouter',
+    'Blocks', 'Check', 'ListFilter', 'Loader2', 'Lock', 'Plus', 'Search', 'X',
+    'authFetch', 'AddonLogo', 'AddonDetailView', 'AddonsEnabledView', 'AddonsFeaturedHero', 'CreateAddonDialog',
+    'useScopedNavigation', 'ADDON_CATEGORIES', 'addonTint', 'buildAddonMenuItems', 'categoryForAddon', 'groupAddonsByCategory',
+    'addonBindingsURL', 'bindAddonRequest', 'groupTools', 'jsonRPC', 'mcpEndpointPath', 'parseJSONRPC',
+    'statusMessage', 'confirmDialog', 'ActionMenu', 'ResourcePage', 'StatusBadge', 'toast',
+    'useAddonsStore', 'useTenantStore', 'defineProps',
+    `${catalogSFC.compiled}
+    return {
+      search, filtersOpen, selectedCategory, selectedStatus,
+      filteredAddons, catalogShelves, detailName, selectedAddon,
+      busy, toolsByAddon,
+      toggleCategoryFilter, toggleStatusFilter, resetPopoverFilters, clearCatalogFilters,
+      bind, unbind, openDetail, closeDetail, selectTab,
+    }`,
+  )(
+    computed, nextTick, () => {}, () => {}, ref, watch, () => storeRefs,
+    () => route, () => ({ push: async (arg) => { pushed.push(arg); if (arg?.query) route.query = arg.query } }),
+    {}, {}, {}, {}, {}, {}, {}, {},
+    async (url, init) => authFetch(url, init), {}, {}, {}, {}, {},
+    () => ({ scopePath: p => p }), ADDON_CATEGORIES, addonTint, buildAddonMenuItems, categoryForAddon, groupAddonsByCategory,
+    addonBindingsURL, bindAddonRequest, groupTools, jsonRPC, mcpEndpointPath, parseJSONRPC,
+    async (resp) => resp.statusText || '', confirmDialog, {}, {}, {}, (kind, message) => toasts.push({ kind, message }),
+    () => ({ load: loadImpl }),
+    () => tenant,
+    () => props,
+  )
+
+  return { res, props, tenant, route, storeRefs, pushed, toasts, fetchCalls }
+}
+
+test('AddonCatalog filters by category, status, and search, and resolves ?detail= deep links safely', async () => {
+  const { res, route, storeRefs } = mountCatalogHarness({ query: { detail: 'agents' } })
+
+  assert.equal(res.detailName.value, 'agents')
+  assert.equal(res.selectedAddon.value?.name, 'agents')
+
+  route.query = { detail: 'does-not-exist' }
+  assert.equal(res.detailName.value, 'does-not-exist')
+  assert.equal(res.selectedAddon.value, null)
+
+  route.query = { detail: '../bad/path' }
+  assert.equal(res.detailName.value, '')
+  assert.equal(res.selectedAddon.value, null)
+
+  // Category & status filtering
+  res.toggleCategoryFilter('developer')
+  assert.deepEqual(res.filteredAddons.value.map(a => a.name), ['code'])
+  assert.deepEqual(res.catalogShelves.value.map(s => s.id), ['developer'])
+
+  res.toggleStatusFilter('available')
+  assert.equal(res.filteredAddons.value.length, 0)
+
+  res.resetPopoverFilters()
+  assert.equal(res.filteredAddons.value.length, 4)
+
+  res.toggleStatusFilter('enabled')
+  assert.deepEqual(res.filteredAddons.value.map(a => a.name), ['ai', 'code'])
+
+  res.search.value = 'github'
+  assert.deepEqual(res.filteredAddons.value.map(a => a.name), ['code'])
+
+  await res.clearCatalogFilters()
+  assert.equal(res.search.value, '')
+  assert.equal(res.selectedCategory.value, 'all')
+  assert.equal(res.selectedStatus.value, 'all')
+
+  // Removing the active category from addons resets selectedCategory back to 'all'.
+  res.toggleCategoryFilter('developer')
+  assert.equal(res.selectedCategory.value, 'developer')
+  storeRefs.addons.value = storeRefs.addons.value.filter(a => a.name !== 'code')
+  await nextTick()
+  assert.equal(res.selectedCategory.value, 'all')
+})
+
+test('AddonCatalog fences bind/unbind across workspace switches, surfaces fetch errors, and avoids duplicate tools/list calls', async () => {
+  // 1. Workspace change while confirmDialog is open aborts unbind without sending DELETE.
+  let resolveConfirm
+  const deleteCalls = []
+  const h1 = mountCatalogHarness({
+    confirmDialog: () => new Promise((resolve) => { resolveConfirm = resolve }),
+    authFetch: async (url, init) => {
+      if (init?.method === 'DELETE') deleteCalls.push({ url, init })
+      return new Response('{}', { status: 200 })
+    },
+  })
+  const ai = h1.storeRefs.addons.value[0]
+  const unbindPromise = h1.res.unbind(ai)
+  h1.props.workspaceUUID = 'ws-2'
+  await nextTick()
+  resolveConfirm(true)
+  await unbindPromise
+  assert.equal(deleteCalls.length, 0)
+
+  // 2. Workspace change while bind authFetch is in flight suppresses stale success toast/reload and clears busy.
+  let resolveBindFetch
+  let bindReloads = 0
+  const h2 = mountCatalogHarness({
+    loadImpl: async () => { bindReloads += 1 },
+    authFetch: async (url, init) => {
+      if (String(url).includes('/services/mcp/')) {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [] } }), { status: 200 })
+      }
+      return new Promise((resolve) => { resolveBindFetch = resolve })
+    },
+  })
+  const edges = h2.storeRefs.addons.value[1]
+  const bindPromise = h2.res.bind(edges)
+  assert.equal(h2.res.busy.value, 'edges')
+  h2.props.workspaceUUID = 'ws-2'
+  await nextTick()
+  assert.equal(h2.res.busy.value, '')
+  const reloadsBeforeResolve = bindReloads
+  resolveBindFetch(new Response('{}', { status: 200 }))
+  await bindPromise
+  assert.equal(h2.toasts.length, 0)
+  assert.equal(bindReloads, reloadsBeforeResolve)
+
+  // 3. Network failure in bind shows error toast and clears busy.
+  const h3 = mountCatalogHarness({
+    authFetch: async (url) => {
+      if (String(url).includes('/services/mcp/')) {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [] } }), { status: 200 })
+      }
+      throw new Error('network down')
+    },
+  })
+  await h3.res.bind(h3.storeRefs.addons.value[1])
+  assert.equal(h3.res.busy.value, '')
+  assert.deepEqual(h3.toasts, [{ kind: 'error', message: 'network down' }])
+
+  // 4. Successful bind changing boundAddons triggers exactly one tools/list POST (via watcher), not two.
+  const mcpCallsAfterInitial = []
+  let mounted = false
+  const h4 = mountCatalogHarness({
+    authFetch: async (url) => {
+      if (String(url).includes('/services/mcp/')) {
+        if (mounted) mcpCallsAfterInitial.push(url)
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [] } }), { status: 200 })
+      }
+      return new Response('{}', { status: 200 })
+    },
+    loadImpl: async () => {
+      if (!mounted) return
+      h4.storeRefs.addons.value = h4.storeRefs.addons.value.map(a => a.name === 'edges' ? { ...a, bound: true } : a)
+    },
+  })
+  mounted = true
+  await h4.res.bind(h4.storeRefs.addons.value[1])
+  await nextTick()
+  assert.equal(mcpCallsAfterInitial.length, 1)
+})
+
+test('AddonsEnabledView routes addon vs non-addon tools safely and restores section accordions after search', async () => {
+  const emitted = []
+  const pushed = []
+  const props = reactive({
+    boundAddons: [
+      { name: 'agents', displayName: 'Agents', bound: true, hasUI: true, requires: [], description: '', logo: '', docsURL: '', exportName: 'agents.railgrid.ai', api: { group: '', version: '' }, resourceRoutes: [], pages: [] },
+    ],
+    orgUUID: 'org-1',
+    workspaceUUID: 'ws-1',
+    clusterName: 'cluster-1',
+    canBind: true,
+    canCreate: true,
+    busy: '',
+    unbindBlockedReason: () => undefined,
+    openPath: a => `/addons/${a.name}`,
+    toolsByAddon: new Map([
+      ['agents', [{ name: 'agents__run', description: 'Run an agent' }]],
+      ['orphan', [{ name: 'orphan__ping', description: 'Unbound tool' }]],
+      ['', [{ name: 'workspace_info', description: 'Built-in tool' }]],
+    ]),
+    toolsLoading: false,
+    toolsError: '',
+  })
+
+  const res = new Function(
+    'computed', 'onMounted', 'ref', 'watch',
+    'useRouter',
+    'ChevronDown', 'KeyRound', 'Plug', 'Plus', 'Search', 'Wrench', 'X',
+    'authFetch', 'AddonLogo', 'useScopedNavigation', 'addonTint', 'buildAddonMenuItems',
+    'mcpEndpointURL', 'tokenRow', 'tokensURL', 'statusMessage',
+    'ActionMenu', 'InlineNotification', 'StatusBadge', 'toast', 'useClipboardFeedback',
+    'defineProps', 'defineEmits',
+    `${enabledSFC.compiled}
+    return {
+      searchQuery, searchActive, allActiveTools,
+      isAddonsOpen, isToolsOpen, isMcpOpen,
+      toggleSection, openToolEntry,
+    }`,
+  )(
+    computed, () => {}, ref, watch,
+    () => ({ push: async p => pushed.push(p) }),
+    {}, {}, {}, {}, {}, {}, {},
+    async () => new Response('{"items":[]}', { status: 200 }), {}, () => ({ scopePath: p => p }), addonTint, buildAddonMenuItems,
+    () => 'https://example/mcp', r => r, () => '/tokens', async () => '',
+    {}, {}, {}, () => {}, () => ({ copy: async () => true }),
+    () => props, () => (event, ...args) => emitted.push({ event, args }),
+  )
+
+  const byTool = new Map(res.allActiveTools.value.map(entry => [entry.tool.name, entry]))
+  assert.equal(byTool.get('agents__run')?.hasAddon, true)
+  assert.equal(byTool.get('orphan__ping')?.hasAddon, false)
+  assert.equal(byTool.get('workspace_info')?.hasAddon, false)
+
+  res.openToolEntry(byTool.get('agents__run'))
+  res.openToolEntry(byTool.get('orphan__ping'))
+  assert.deepEqual(emitted, [{ event: 'openDetail', args: ['agents', 'tools'] }])
+  assert.deepEqual(pushed, ['/mcp'])
+
+  // Search auto-expands sections, still allows collapsing while searching, and restores pre-search state on clear.
+  assert.equal(res.isAddonsOpen.value, true)
+  assert.equal(res.isToolsOpen.value, false)
+  assert.equal(res.isMcpOpen.value, false)
+
+  res.searchQuery.value = 'run'
+  await nextTick()
+  assert.equal(res.isAddonsOpen.value, true)
+  assert.equal(res.isToolsOpen.value, true)
+  assert.equal(res.isMcpOpen.value, true)
+
+  res.toggleSection('tools')
+  assert.equal(res.isToolsOpen.value, false)
+
+  res.searchQuery.value = ''
+  await nextTick()
+  assert.equal(res.isAddonsOpen.value, true)
+  assert.equal(res.isToolsOpen.value, false)
+  assert.equal(res.isMcpOpen.value, false)
 })
