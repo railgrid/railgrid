@@ -915,6 +915,13 @@ func schema_railgrid_apis_extensions_v1alpha1_AddonUI(ref common.ReferenceCallba
 							Format:      "",
 						},
 					},
+					"section": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Section places the add-on in the console's workspace navigation (\"work\" or \"workspace\"). When unset, core add-ons appear under workspace and organization add-ons appear under work.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"resourceRoutes": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{

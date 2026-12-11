@@ -18,6 +18,8 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -27,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	utilcache "k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/client-go/rest"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
@@ -53,8 +56,14 @@ import (
 // Its folded apps.ai.railgrid.ai mcp resource IS included with prefix "apps"
 // so agents can create and build App Studio projects.
 
-// mcpResource is the name of an add-on's MCP endpoint resource.
-const mcpResource = "mcp"
+const (
+	// mcpResource is the name of an add-on's MCP endpoint resource.
+	mcpResource        = "mcp"
+	addonBindingsTTL   = 15 * time.Second
+	addonVersionsTTL   = 2 * time.Minute
+	addonSkillsTTL     = 60 * time.Second
+	addonSkillsFailTTL = 15 * time.Second
+)
 
 // addonEndpoints reaches kcp anonymously, trusting it as the add-on does;
 // every request carries the Agent's bearer.
@@ -62,7 +71,15 @@ type addonEndpoints struct {
 	base   *url.URL
 	client *http.Client
 	// anonymous is the add-on's kcp config without its credential.
-	anonymous *rest.Config
+	anonymous     *rest.Config
+	bindingsCache *utilcache.LRUExpireCache
+	versionsCache *utilcache.LRUExpireCache
+	skillsCache   *utilcache.LRUExpireCache
+}
+
+func tokenCacheKey(bearer string) string {
+	sum := sha256.Sum256([]byte(bearer))
+	return hex.EncodeToString(sum[:])
 }
 
 func newAddonEndpoints(config *rest.Config) (*addonEndpoints, error) {
@@ -81,7 +98,14 @@ func newAddonEndpoints(config *rest.Config) (*addonEndpoints, error) {
 		base.Path = base.Path[:i]
 	}
 	base.Path = strings.TrimSuffix(base.Path, "/")
-	return &addonEndpoints{base: base, client: &http.Client{Transport: transport, Timeout: 60 * time.Second}, anonymous: anonymous}, nil
+	return &addonEndpoints{
+		base:          base,
+		client:        &http.Client{Transport: transport, Timeout: 60 * time.Second},
+		anonymous:     anonymous,
+		bindingsCache: utilcache.NewLRUExpireCache(512),
+		versionsCache: utilcache.NewLRUExpireCache(1024),
+		skillsCache:   utilcache.NewLRUExpireCache(512),
+	}, nil
 }
 
 // workspace is a config for the cluster, as whoever bearer is.
@@ -135,6 +159,12 @@ type boundAddon struct {
 // leaving out agents.ai.railgrid.ai's own delegation endpoint while keeping
 // the folded apps.ai.railgrid.ai project endpoint under prefix "apps".
 func (d *addonEndpoints) bindings(ctx context.Context, cluster, bearer string) ([]boundAddon, error) {
+	cacheKey := cluster + "\x00" + tokenCacheKey(bearer)
+	if d.bindingsCache != nil {
+		if cached, ok := d.bindingsCache.Get(cacheKey); ok {
+			return append([]boundAddon(nil), cached.([]boundAddon)...), nil
+		}
+	}
 	var list struct {
 		Items []struct {
 			Metadata struct {
@@ -186,11 +216,20 @@ func (d *addonEndpoints) bindings(ctx context.Context, cluster, bearer string) (
 		}
 		return out[i].group < out[j].group
 	})
+	if d.bindingsCache != nil && ctx.Err() == nil {
+		d.bindingsCache.Add(cacheKey, append([]boundAddon(nil), out...), addonBindingsTTL)
+	}
 	return out, nil
 }
 
 // version is the version kcp serves group at in the cluster.
 func (d *addonEndpoints) version(ctx context.Context, cluster, group, bearer string) (string, error) {
+	cacheKey := cluster + "\x00" + group + "\x00" + tokenCacheKey(bearer)
+	if d.versionsCache != nil {
+		if cached, ok := d.versionsCache.Get(cacheKey); ok {
+			return cached.(string), nil
+		}
+	}
 	var apiGroup struct {
 		PreferredVersion struct {
 			Version string `json:"version"`
@@ -201,6 +240,9 @@ func (d *addonEndpoints) version(ctx context.Context, cluster, group, bearer str
 	}
 	if apiGroup.PreferredVersion.Version == "" {
 		return "", fmt.Errorf("kcp names no version of %s", group)
+	}
+	if d.versionsCache != nil && ctx.Err() == nil {
+		d.versionsCache.Add(cacheKey, apiGroup.PreferredVersion.Version, addonVersionsTTL)
 	}
 	return apiGroup.PreferredVersion.Version, nil
 }

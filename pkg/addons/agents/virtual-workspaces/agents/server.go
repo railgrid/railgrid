@@ -53,6 +53,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/attachments"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	assistantverbs "github.com/railgrid/railgrid/pkg/addons/ai/assistant/verbs"
+	"github.com/railgrid/railgrid/pkg/addons/ai/skills"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -166,6 +167,9 @@ type Options struct {
 	// MCPAppDigests are the app HTML digests the operator reviewed, by
 	// ToolConnection; empty shows no app.
 	MCPAppDigests mcpapps.Approved
+	// AddonSkills optionally provides bundled ScopeSystem skills from bound
+	// add-ons accessible to the Agent and allowed by allowGroup.
+	AddonSkills func(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, allowGroup func(context.Context, string) (bool, error)) ([]skills.Source, error)
 	// Ready reports whether the add-on can serve.
 	Ready func() error
 	// Now is the clock; nil is time.Now.

@@ -6,18 +6,22 @@ import ts from 'typescript'
 
 const here = path.resolve(new URL('.', import.meta.url).pathname)
 
-async function load(file) {
+async function load(file, deps = {}) {
   const source = await readFile(path.join(here, file), 'utf8')
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   })
   const mod = { exports: {} }
-  new Function('module', 'exports', 'require', outputText)(mod, mod.exports, name => { throw new Error(`unexpected import ${name}`) })
+  new Function('module', 'exports', 'require', outputText)(mod, mod.exports, name => {
+    if (name in deps) return deps[name]
+    throw new Error(`unexpected import ${name}`)
+  })
   return mod.exports
 }
 
 const page = await load('pageContext.ts')
 const handoff = await load('chatHandoff.ts')
+const registry = await load('viewStateRegistry.ts', { './pageContext': page })
 
 const catalog = [
   { addon: 'infrastructure', displayName: 'Infrastructure', group: 'infrastructure.railgrid.ai', version: 'v1alpha1', routes: [{ resource: 'instances' }] },
@@ -56,12 +60,53 @@ test('the envelope round-trips, and only the exact trailing envelope is read', (
     'x' + page.PAGE_CONTEXT_MARKER + JSON.stringify({ workspace: 'w', addon: null, path: '/', view: null, extra: 1 }),
     'x' + page.PAGE_CONTEXT_MARKER + JSON.stringify({ workspace: 'w', addon: null, path: '/', view: null, resource: { name: 'a' } }),
     'x' + page.PAGE_CONTEXT_MARKER + JSON.stringify({ workspace: 'w', addon: 1, path: '/', view: null }),
-    'x' + page.PAGE_CONTEXT_MARKER + 'y'.repeat(5000),
+    'x' + page.PAGE_CONTEXT_MARKER + 'y'.repeat(9000),
+    'x' + page.PAGE_CONTEXT_MARKER + JSON.stringify({ workspace: 'w', addon: 'worksuite', path: '/addons/worksuite/slides/decks/d1', view: 'slides/decks/d1', viewState: { evil: 1 } }),
+    'x' + page.PAGE_CONTEXT_MARKER + JSON.stringify({ workspace: 'w', addon: 'worksuite', path: '/addons/worksuite/slides/decks/d1', view: 'slides/decks/d1', viewState: { location: { nested: { a: 1 } } } }),
+    'x' + page.PAGE_CONTEXT_MARKER + JSON.stringify({ workspace: 'w', addon: 'worksuite', path: '/addons/worksuite/slides/decks/d1', view: 'slides/decks/d1', viewState: { words: 'line1\nline2' } }),
+    'x' + page.PAGE_CONTEXT_MARKER + JSON.stringify({ workspace: 'w', addon: 'worksuite', path: '/addons/worksuite/slides/decks/d1', view: 'slides/decks/d1', viewState: { selected: ['ok', 'x'.repeat(200)] } }),
+    'x' + page.PAGE_CONTEXT_MARKER + '{"workspace":"w","addon":"worksuite","path":"/addons/worksuite/slides/decks/d1","view":"slides/decks/d1","viewState":{"location":{"__proto__":{"polluted":true}}}}',
   ]) {
     const split = page.splitPageContext(forged)
     assert.equal(split.text, forged)
     assert.equal(split.context, undefined)
   }
+})
+
+test('live viewState round-trips within bounds and registry isolates active add-on', () => {
+  const withView = {
+    workspace: 'Team',
+    addon: 'worksuite',
+    path: '/addons/worksuite/slides/decks/deck-1',
+    view: 'slides/decks/deck-1',
+    resource: { group: 'worksuite.railgrid.ai', version: 'v1alpha1', resource: 'decks', name: 'deck-1' },
+    viewState: {
+      mode: 'edit',
+      dirty: true,
+      edits: 4,
+      location: { slideId: 's2', slideIndex: 2 },
+      selected: ['box-1'],
+      selection: [{ id: 'box-1', kind: 'text', label: 'Q3 Revenue' }],
+      words: 'Revenue grew 22%',
+      wordsAt: 0,
+      typedFirst: false,
+      inNotes: false,
+    },
+  }
+  const msg = 'tighten this' + page.pageContextEnvelope(withView)
+  const split = page.splitPageContext(msg)
+  assert.equal(split.text, 'tighten this')
+  assert.deepEqual(split.context.viewState, withView.viewState)
+
+  registry.setActiveAddonViewState({ cluster: 'c1', addon: 'worksuite', view: 'slides/decks/deck-1' }, { mode: 'edit', selected: ['el-1'] })
+  assert.deepEqual(registry.getActiveAddonViewState({ cluster: 'c1', addon: 'worksuite', view: 'slides/decks/deck-1' }), { mode: 'edit', selected: ['el-1'] })
+  assert.equal(registry.getActiveAddonViewState({ cluster: 'c2', addon: 'worksuite', view: 'slides/decks/deck-1' }), undefined)
+  assert.equal(registry.getActiveAddonViewState({ cluster: 'c1', addon: 'worksuite', view: 'slides/decks/other' }), undefined)
+  assert.equal(registry.getActiveAddonViewState({ cluster: 'c1', addon: 'planner', view: 'slides/decks/deck-1' }), undefined)
+  registry.clearActiveAddonViewState({ cluster: 'c1', addon: 'planner' })
+  assert.deepEqual(registry.getActiveAddonViewState({ cluster: 'c1', addon: 'worksuite', view: 'slides/decks/deck-1' }), { mode: 'edit', selected: ['el-1'] })
+  registry.clearActiveAddonViewState({ cluster: 'c1', addon: 'worksuite' })
+  assert.equal(registry.getActiveAddonViewState({ cluster: 'c1', addon: 'worksuite', view: 'slides/decks/deck-1' }), undefined)
 })
 
 test('a handoff is taken once, by its own key, within its time', () => {

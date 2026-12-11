@@ -39,8 +39,10 @@ import (
 type Scope string
 
 const (
-	// ScopeSystem is skills an add-on bundles: read-only.
+	// ScopeSystem is skills the platform bundles: read-only.
 	ScopeSystem Scope = "system"
+	// ScopeAddon is skills bound add-ons bundle: read-only.
+	ScopeAddon Scope = "addon"
 	// ScopeProject is skills one project owns.
 	ScopeProject Scope = "project"
 	// ScopeWorkspace is the workspace's Skill objects.
@@ -292,7 +294,7 @@ func NewCatalog(opts CatalogOptions) (*Catalog, error) {
 		if source == nil {
 			return nil, errors.New("skill source cannot be nil")
 		}
-		if source.Scope() != ScopeSystem && source.Scope() != ScopeProject && source.Scope() != ScopeWorkspace {
+		if source.Scope() != ScopeSystem && source.Scope() != ScopeAddon && source.Scope() != ScopeProject && source.Scope() != ScopeWorkspace {
 			return nil, fmt.Errorf("unsupported skill source scope %q", source.Scope())
 		}
 	}
@@ -303,10 +305,16 @@ func NewCatalog(opts CatalogOptions) (*Catalog, error) {
 }
 
 func scopeRank(scope Scope) int {
-	if scope == ScopeSystem {
+	switch scope {
+	case ScopeSystem:
 		return 0
+	case ScopeAddon:
+		return 1
+	case ScopeProject:
+		return 2
+	default:
+		return 3
 	}
-	return 1
 }
 
 func cloneWarnings(in []Warning) []Warning {

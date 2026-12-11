@@ -176,6 +176,13 @@ type AddonUI struct {
 	// +kubebuilder:validation:MaxLength=63
 	Version string `json:"version"`
 
+	// Section places the add-on in the console's workspace navigation ("work" or
+	// "workspace"). When unset, core add-ons appear under workspace and
+	// organization add-ons appear under work.
+	//
+	// +optional
+	Section AddonUISection `json:"section,omitempty"`
+
 	// ResourceRoutes say which of the add-on's pages shows one object of a
 	// resource, so the portal can link an object an assistant names in a
 	// reply (a resource citation) to the page that shows it.
@@ -197,6 +204,18 @@ type AddonUI struct {
 	// +kubebuilder:validation:MaxItems=12
 	Pages []AddonPage `json:"pages,omitempty"`
 }
+
+// AddonUISection selects which section of the workspace navigation shows an add-on.
+//
+// +kubebuilder:validation:Enum=work;workspace
+type AddonUISection string
+
+const (
+	// AddonUISectionWork places the add-on in the WORK navigation section.
+	AddonUISectionWork AddonUISection = "work"
+	// AddonUISectionWorkspace places the add-on in the WORKSPACE navigation section.
+	AddonUISectionWorkspace AddonUISection = "workspace"
+)
 
 // AddonPage is one section of an add-on's pages, as the portal's navigation
 // names it.

@@ -166,11 +166,34 @@ func (s *Server) skillDetail(w http.ResponseWriter, r *http.Request, c *call) {
 	}{view, entry.Content})
 }
 
-// skillSnapshot is the catalog of built-in platform skills and the
-// workspace's Skills, read as the add-on, with bundled system skills enabled
-// by default and workspace skills enabled where the agent names them.
+// skillSnapshot is the catalog of built-in platform skills, the workspace's
+// Skills (read as the add-on), and any bundled add-on skills reachable by the
+// agent, with bundled system skills enabled by default and workspace skills
+// enabled where the agent names them.
 func (s *Server) skillSnapshot(w http.ResponseWriter, r *http.Request, c *call, agent *agentsv1alpha1.Agent) (skills.Snapshot, bool) {
-	snapshot, err := agentSkillSnapshot(r.Context(), c, agent)
+	var addonSources []skills.Source
+	if s.opts.AddonSkills != nil {
+		var allowGroup func(context.Context, string) (bool, error)
+		if s.opts.Reviewer != nil {
+			who, ok := virtualworkspace.CallerFrom(r.Context())
+			if !ok {
+				writeStatus(w, http.StatusUnauthorized, "Unauthorized", "the caller is not known")
+				return skills.Snapshot{}, false
+			}
+			allowGroup = func(ctx context.Context, group string) (bool, error) {
+				return s.opts.Reviewer.Allowed(ctx, c.Cluster, who, authorizationv1.ResourceAttributes{
+					Group: group, Resource: "mcp", Verb: "create",
+				})
+			}
+		}
+		srcs, err := s.opts.AddonSkills(r.Context(), c.Cluster, agent, allowGroup)
+		if err != nil {
+			writeStatus(w, http.StatusServiceUnavailable, "Unavailable", "could not ask kcp about the caller")
+			return skills.Snapshot{}, false
+		}
+		addonSources = srcs
+	}
+	snapshot, err := agentSkillSnapshotWithAddon(r.Context(), c, agent, addonSources...)
 	if err != nil {
 		writeError(w, err)
 		return skills.Snapshot{}, false
@@ -178,7 +201,7 @@ func (s *Server) skillSnapshot(w http.ResponseWriter, r *http.Request, c *call, 
 	return snapshot, true
 }
 
-func agentSkillSnapshot(ctx context.Context, c *call, agent *agentsv1alpha1.Agent) (skills.Snapshot, error) {
+func agentSkillSnapshotWithAddon(ctx context.Context, c *call, agent *agentsv1alpha1.Agent, addonSources ...skills.Source) (skills.Snapshot, error) {
 	systemSource, err := skills.NewBundledSource(builtinskills.FS)
 	if err != nil {
 		return skills.Snapshot{}, err
@@ -195,7 +218,13 @@ func agentSkillSnapshot(ctx context.Context, c *call, agent *agentsv1alpha1.Agen
 	if err != nil {
 		return skills.Snapshot{}, err
 	}
-	return skills.Build(ctx, skills.CatalogOptions{Sources: []skills.Source{systemSource, source}})
+	sources := []skills.Source{systemSource, source}
+	for _, addonSource := range skills.BoundSystemSources(ctx, addonSources, skills.DefaultMaxBundledPackages, skills.DefaultMaxBundledAggregateBytes) {
+		if addonSource != nil {
+			sources = append(sources, addonSource)
+		}
+	}
+	return skills.Build(ctx, skills.CatalogOptions{Sources: sources})
 }
 
 // mayReadSkills asks kcp whether the caller may verb Skills (one, by name),

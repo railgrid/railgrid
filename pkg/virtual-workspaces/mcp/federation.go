@@ -29,6 +29,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -73,10 +74,84 @@ type caller struct {
 	client  *http.Client
 }
 
+type bodyLimitKey struct{}
+
+func withBodyLimitTracker(ctx context.Context) (context.Context, *atomic.Bool) {
+	var hit atomic.Bool
+	return context.WithValue(ctx, bodyLimitKey{}, &hit), &hit
+}
+
+func (c *caller) maxBodyBytes() int64 {
+	if c.h != nil && c.h.maxBodyBytes > 0 {
+		return c.h.maxBodyBytes
+	}
+	return maxFederatedHTTPBodyBytes
+}
+
+func (c *caller) callerLimitErr(hit *atomic.Bool, err error) error {
+	if hit != nil && hit.Load() {
+		return fmt.Errorf("upstream add-on response exceeded %d byte limit", c.maxBodyBytes())
+	}
+	return err
+}
+
 func (h *Handler) caller(cluster, token string) *caller {
 	c := &caller{h: h, cluster: cluster, token: token}
-	c.client = &http.Client{Transport: bearerTransport{token: token, base: h.transport}}
+	limited := &limitedFederatedBodyRoundTripper{base: h.transport, maxBytes: c.maxBodyBytes()}
+	c.client = &http.Client{
+		Transport:     bearerTransport{token: token, base: limited},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	return c
+}
+
+type limitedFederatedBodyRoundTripper struct {
+	base     http.RoundTripper
+	maxBytes int64
+}
+
+func (l *limitedFederatedBodyRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := l.base.RoundTrip(r)
+	if err != nil || resp == nil || resp.Body == nil || l.maxBytes <= 0 {
+		return resp, err
+	}
+	hit, _ := r.Context().Value(bodyLimitKey{}).(*atomic.Bool)
+	resp.Body = &limitedFederatedBodyReadCloser{body: resp.Body, remaining: l.maxBytes, limit: l.maxBytes, hit: hit}
+	return resp, nil
+}
+
+type limitedFederatedBodyReadCloser struct {
+	body      io.ReadCloser
+	remaining int64
+	limit     int64
+	hit       *atomic.Bool
+}
+
+func (r *limitedFederatedBodyReadCloser) Read(p []byte) (int, error) {
+	if r.remaining <= 0 {
+		var probe [1]byte
+		n, err := r.body.Read(probe[:])
+		if n > 0 {
+			if r.hit != nil {
+				r.hit.Store(true)
+			}
+			return 0, fmt.Errorf("upstream add-on response exceeded %d byte limit", r.limit)
+		}
+		if err != nil {
+			return 0, err
+		}
+		return 0, io.EOF
+	}
+	if int64(len(p)) > r.remaining {
+		p = p[:r.remaining]
+	}
+	n, err := r.body.Read(p)
+	r.remaining -= int64(n)
+	return n, err
+}
+
+func (r *limitedFederatedBodyReadCloser) Close() error {
+	return r.body.Close()
 }
 
 // bearerTransport sends every request with one bearer.
@@ -212,16 +287,95 @@ func (c *caller) session(ctx context.Context, endpoint string) (*mcpsdk.ClientSe
 // call calls one tool of one add-on, as the caller. The add-on's endpoint is
 // stateless, so a session is for one call.
 func (c *caller) call(ctx context.Context, endpoint, tool string, arguments json.RawMessage) (*mcpsdk.CallToolResult, error) {
+	ctx, hit := withBodyLimitTracker(ctx)
 	session, err := c.session(ctx, endpoint)
 	if err != nil {
-		return nil, fmt.Errorf("connecting to the add-on: %w", err)
+		return nil, fmt.Errorf("connecting to the add-on: %w", c.callerLimitErr(hit, err))
 	}
 	defer session.Close() //nolint:errcheck
 	params := &mcpsdk.CallToolParams{Name: tool}
 	if len(arguments) > 0 {
 		params.Arguments = arguments
 	}
-	return session.CallTool(ctx, params)
+	res, err := session.CallTool(ctx, params)
+	if err != nil {
+		return nil, c.callerLimitErr(hit, err)
+	}
+	return res, nil
+}
+
+// readResource reads one resource from an add-on, as the caller.
+func (c *caller) readResource(ctx context.Context, endpoint, uri string) (*mcpsdk.ReadResourceResult, error) {
+	ctx, hit := withBodyLimitTracker(ctx)
+	session, err := c.session(ctx, endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("connecting to the add-on: %w", c.callerLimitErr(hit, err))
+	}
+	defer session.Close() //nolint:errcheck
+	res, err := session.ReadResource(ctx, &mcpsdk.ReadResourceParams{URI: uri})
+	if err != nil {
+		return nil, c.callerLimitErr(hit, err)
+	}
+	return res, nil
+}
+
+const (
+	skillURIPrefix                 = "railgrid+skill://"
+	maxFederatedAddonSkills        = 256
+	maxFederatedInspectedResources = 1024
+	maxFederatedHTTPBodyBytes      = 8 << 20
+)
+
+func validSkillHostLabel(host string) bool {
+	if len(host) == 0 || len(host) > 63 {
+		return false
+	}
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		isAlnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if isAlnum {
+			continue
+		}
+		if (c == '-' || c == '.') && i > 0 && i < len(host)-1 {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func parseFederatedSkillURI(rawURI string) (string, bool) {
+	if !strings.HasPrefix(rawURI, skillURIPrefix) || strings.ContainsAny(rawURI, "?#%\\") {
+		return "", false
+	}
+	for _, r := range rawURI {
+		if r < 0x20 || r == 0x7f {
+			return "", false
+		}
+	}
+	u, err := url.Parse(rawURI)
+	if err != nil || u.Scheme != "railgrid+skill" || !validSkillHostLabel(u.Host) || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery || u.User != nil {
+		return "", false
+	}
+	rel := strings.TrimPrefix(rawURI, skillURIPrefix+u.Host+"/")
+	if rel == "" || strings.HasPrefix(rel, "/") || strings.HasSuffix(rel, "/") {
+		return "", false
+	}
+	parts := strings.Split(rel, "/")
+	if len(parts) < 2 {
+		return "", false
+	}
+	for _, seg := range parts {
+		if seg == "" || seg == "." || seg == ".." || strings.Contains(seg, "\\") {
+			return "", false
+		}
+	}
+	return rel, true
+}
+
+type federatedResource struct {
+	resource    *mcpsdk.Resource
+	upstreamURI string
 }
 
 // addon is one add-on as the endpoint federates it.
@@ -236,6 +390,7 @@ type addon struct {
 	ToolCount    int    `json:"tools"`
 	instructions string
 	tools        []*mcpsdk.Tool
+	resources    []federatedResource
 }
 
 // federation is a caller's view of a workspace's add-ons: what each serves.
@@ -285,6 +440,8 @@ func (h *Handler) federation(ctx context.Context, c *caller) (*federation, error
 				h.logger.V(2).Info("an add-on's MCP endpoint is unavailable", "cluster", c.cluster, "addon", a.Name, "err", err.Error())
 				a.Error = err.Error()
 				a.tools = nil
+				a.resources = nil
+				a.instructions = ""
 			}
 		}()
 	}
@@ -298,25 +455,69 @@ func (h *Handler) federation(ctx context.Context, c *caller) (*federation, error
 // discover asks one add-on's endpoint what it serves. a.Endpoint holds the
 // group on the way in and the endpoint path on the way out.
 func (h *Handler) discover(ctx context.Context, c *caller, a *addon) error {
+	ctx, hit := withBodyLimitTracker(ctx)
 	version, err := c.version(ctx, a.Endpoint)
 	if err != nil {
 		a.Endpoint = ""
-		return fmt.Errorf("the version of %s: %w", a.Endpoint, err)
+		return fmt.Errorf("the version of %s: %w", a.Endpoint, c.callerLimitErr(hit, err))
 	}
 	a.Endpoint = c.endpoint(a.Endpoint, version)
 	session, err := c.session(ctx, a.Endpoint)
 	if err != nil {
-		return fmt.Errorf("connecting: %w", err)
+		return fmt.Errorf("connecting: %w", c.callerLimitErr(hit, err))
 	}
 	defer session.Close() //nolint:errcheck
+	var hasResourcesCap bool
 	if result := session.InitializeResult(); result != nil {
 		a.instructions = strings.TrimSpace(result.Instructions)
+		if result.Capabilities != nil && result.Capabilities.Resources != nil {
+			hasResourcesCap = true
+		}
 	}
 	for tool, err := range session.Tools(ctx, nil) {
 		if err != nil {
-			return fmt.Errorf("listing tools: %w", err)
+			return fmt.Errorf("listing tools: %w", c.callerLimitErr(hit, err))
+		}
+		if tool == nil {
+			continue
 		}
 		a.tools = append(a.tools, tool)
+	}
+	if hasResourcesCap {
+		inspected := 0
+		seenURIs := map[string]bool{}
+		for res, err := range session.Resources(ctx, nil) {
+			if err != nil {
+				h.logger.V(2).Info("add-on skill resources unavailable", "cluster", c.cluster, "addon", a.Name, "err", err.Error())
+				a.resources = nil
+				break
+			}
+			inspected++
+			if inspected > maxFederatedInspectedResources {
+				break
+			}
+			if res == nil {
+				continue
+			}
+			rel, ok := parseFederatedSkillURI(res.URI)
+			if !ok {
+				continue
+			}
+			publicURI := skillURIPrefix + a.Name + "/" + rel
+			if seenURIs[publicURI] {
+				continue
+			}
+			seenURIs[publicURI] = true
+			if len(a.resources) >= maxFederatedAddonSkills {
+				break
+			}
+			resCopy := *res
+			resCopy.URI = publicURI
+			a.resources = append(a.resources, federatedResource{
+				resource:    &resCopy,
+				upstreamURI: res.URI,
+			})
+		}
 	}
 	a.ToolCount = len(a.tools)
 	return nil
@@ -337,6 +538,23 @@ func (fed *federation) server(c *caller) *mcpsdk.Server {
 				Annotations: tool.Annotations, InputSchema: tool.InputSchema, OutputSchema: tool.OutputSchema, Meta: tool.Meta,
 			}, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 				return c.call(ctx, endpoint, name, req.Params.Arguments)
+			})
+		}
+		for _, entry := range a.resources {
+			endpoint, upstreamURI, publicURI := a.Endpoint, entry.upstreamURI, entry.resource.URI
+			srv.AddResource(entry.resource, func(ctx context.Context, _ *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+				out, err := c.readResource(ctx, endpoint, upstreamURI)
+				if err != nil {
+					return nil, err
+				}
+				if out != nil {
+					for _, item := range out.Contents {
+						if item != nil {
+							item.URI = publicURI
+						}
+					}
+				}
+				return out, nil
 			})
 		}
 	}

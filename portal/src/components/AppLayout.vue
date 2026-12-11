@@ -13,11 +13,12 @@ import { useNavigationDock } from '@/composables/useNavigationDock'
 import { normalizeNavFilterQuery, shouldHandleQuickSearchShortcut } from '@/composables/navFilter'
 import { useDelayedLoading } from '@/portalkit/useDelayedLoading'
 import AccountAccessMenu from '@/components/AccountAccessMenu.vue'
+import WorkspaceOverflowMenu from '@/components/WorkspaceOverflowMenu.vue'
 import WorkspaceSwitcher from '@/components/WorkspaceSwitcher.vue'
 import FirstWorkspaceWizard from '@/components/FirstWorkspaceWizard.vue'
 import NavIcon from '@/components/NavIcon.vue'
 import { Blocks, ChevronRight, Hexagon, Home, GripHorizontal, GripVertical, PanelLeftClose, PanelLeftOpen, Loader2, Search, X, Command } from 'lucide-vue-next'
-import { activeChild, addonNavGroups, filterNavGroups, isActiveRoute, type NavItem } from '@/lib/shellNavigation'
+import { activeChild, addonNavGroups, filterNavGroups, isActiveRoute, partitionWorkspaceItems, type NavGroup, type NavItem } from '@/lib/shellNavigation'
 
 const { scopePath, routePath } = useScopedNavigation()
 
@@ -216,6 +217,7 @@ const { sidebarExpanded, narrow, toggleSidebar, closeNarrowSidebar } = useSideba
 
 const sidebarHovered = ref(false)
 const sidebarFocused = ref(false)
+const workspaceOverflowOpen = ref(false)
 const navFilterQuery = ref('')
 const navFilterInputRef = ref<HTMLInputElement | null>(null)
 const navFilterFocused = ref(false)
@@ -226,7 +228,7 @@ const isPinnedDesktopSidebar = computed(() =>
   !narrow.value && sidebarExpanded.value,
 )
 const effectiveSidebarExpanded = computed(() =>
-  sidebarExpanded.value || (!narrow.value && (sidebarHovered.value || sidebarFocused.value)),
+  sidebarExpanded.value || (!narrow.value && (sidebarHovered.value || sidebarFocused.value || workspaceOverflowOpen.value)),
 )
 const isHoverOverlay = computed(() =>
   !narrow.value && !sidebarExpanded.value && (sidebarHovered.value || sidebarFocused.value),
@@ -261,7 +263,7 @@ function hasOpenSidebarPopover(): boolean {
 
 function collapseHoverIfIdle() {
   if (narrow.value || sidebarExpanded.value) return
-  if (navFilterFocused.value || sidebarFocused.value || hasOpenSidebarPopover()) return
+  if (navFilterFocused.value || sidebarFocused.value || workspaceOverflowOpen.value || hasOpenSidebarPopover()) return
   if (dockedRef.value?.matches(':hover')) return
   sidebarHovered.value = false
 }
@@ -424,6 +426,49 @@ const activeNavFilterQuery = computed(() =>
 
 const filteredConsoleItems = computed(() => consoleItems.value.filter(item => !activeNavFilterQuery.value || item.label.toLowerCase().includes(activeNavFilterQuery.value)))
 const filteredAddonGroups = computed(() => filterNavGroups(addonGroups.value, activeNavFilterQuery.value))
+
+const WORKSPACE_PINS_KEY = 'railgrid.sidebar.workspacePins'
+function loadWorkspacePins(): string[] {
+  if (typeof window === 'undefined') return []
+  try {
+    const raw = window.localStorage.getItem(WORKSPACE_PINS_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string' && v.length > 0) : []
+  } catch {
+    return []
+  }
+}
+const workspacePinnedAddons = ref<string[]>(loadWorkspacePins())
+const workspacePinnedSet = computed(() => new Set(workspacePinnedAddons.value))
+
+function toggleWorkspacePin(addonName: string) {
+  const next = new Set(workspacePinnedAddons.value)
+  if (next.has(addonName)) next.delete(addonName)
+  else next.add(addonName)
+  const list = [...next]
+  workspacePinnedAddons.value = list
+  if (typeof window !== 'undefined') {
+    try { window.localStorage.setItem(WORKSPACE_PINS_KEY, JSON.stringify(list)) } catch {}
+  }
+}
+
+function onWorkspaceOverflowOpenChange(open: boolean) {
+  workspaceOverflowOpen.value = open
+  if (!open) {
+    setTimeout(() => { collapseHoverIfIdle() }, 0)
+  }
+}
+
+function groupVisibleItems(group: NavGroup): NavItem[] {
+  if (activeNavFilterQuery.value || group.key !== 'workspace') return group.items
+  return partitionWorkspaceItems(group.items, workspacePinnedSet.value).pinned
+}
+
+function groupOverflowItems(group: NavGroup): NavItem[] {
+  if (activeNavFilterQuery.value || group.key !== 'workspace') return []
+  return partitionWorkspaceItems(group.items, workspacePinnedSet.value).manageable
+}
 
 // An add-on's sections show while a person is in it, and while a search
 // matches them. The chevron overrides that for as long as the page is open.
@@ -660,7 +705,7 @@ const contextStatus = computed<ContextStatus>(() => {
           <div v-else class="mx-2 my-2 h-px shrink-0 bg-border-default/60" role="separator" :title="group.label" />
         </template>
         <div v-else-if="groupIndex > 0" class="mx-2 my-1.5 h-px shrink-0 bg-border-default/60" role="separator" />
-        <template v-for="item in group.items" :key="item.to">
+        <template v-for="item in groupVisibleItems(group)" :key="item.to">
           <div
             class="shell-nav-row flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"
             :class="isActive(item.to, item.exact, item.excludePrefixes) && !inShownSection(item)
@@ -711,6 +756,17 @@ const contextStatus = computed<ContextStatus>(() => {
             </router-link>
           </div>
         </template>
+        <WorkspaceOverflowMenu
+          v-if="groupOverflowItems(group).length"
+          :items="groupOverflowItems(group)"
+          :pinned-names="workspacePinnedSet"
+          :expanded="effectiveSidebarExpanded"
+          :dock-side="dockState.mode === 'right' ? 'right' : 'left'"
+          :is-item-active="item => isActive(item.to, item.exact, item.excludePrefixes)"
+          :is-child-active="path => isActive(path)"
+          @toggle-pin="toggleWorkspacePin"
+          @open-change="onWorkspaceOverflowOpenChange"
+        />
       </template>
 
       <div

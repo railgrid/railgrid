@@ -41,6 +41,7 @@ import { coreAddonScript, loadAddonScript } from '@/addons/addonScript'
 import { offerAssistantEvent } from '@/addons/assistantEvents'
 import type { AddonOverlay } from '@/addons/overlayContext'
 import { pageResource, type PageContext } from '@/addons/pageContext'
+import { getActiveAddonViewState } from '@/addons/viewStateRegistry'
 import { gettingStartedFocused } from '@/composables/gettingStartedFocus'
 import { useLayoutInsets } from '@/composables/useLayoutInsets'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
@@ -296,6 +297,8 @@ function pageContext(): PageContext | null {
   }
   const resource = pageResource(addon, view, resourceRouteCatalog(addons.withPages))
   if (resource) context.resource = resource
+  const viewState = getActiveAddonViewState({ cluster: cluster.value, addon, view })
+  if (viewState) context.viewState = viewState
   return context
 }
 

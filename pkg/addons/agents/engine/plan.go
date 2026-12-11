@@ -135,18 +135,28 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 		plan.Hydrate = a.hooks.Attachments.Hydrate(scope, tc.Turn.Actor)
 		add(a.hooks.Attachments.ReadTool())
 	}
+	var token func(context.Context) (string, error)
+	if a.addons != nil && tp.Token != nil {
+		token = func(ctx context.Context) (string, error) {
+			t, _, err := tp.Token(ctx)
+			return t, err
+		}
+	}
 	var turnData struct {
 		Skills []string `json:"skills"`
 	}
 	if len(tc.Input.Data) > 0 {
 		_ = json.Unmarshal(tc.Input.Data, &turnData)
 	}
-	add(tools.Skills{
-		Reader:      tp.Workspace,
-		Names:       tp.Skills,
-		SystemFS:    builtinskills.FS,
-		Progressive: true,
-		Selected:    turnData.Skills,
+	add(agentSkillsSource{
+		reader:         tp.Workspace,
+		workspaceNames: tp.Skills,
+		systemFS:       builtinskills.FS,
+		addons:         a.addons,
+		cluster:        scope.Cluster,
+		token:          token,
+		progressive:    true,
+		selected:       turnData.Skills,
 	})
 	web := tools.Web{Workspace: ws, FetchClient: a.fetchClient}
 	var connections []tools.Source

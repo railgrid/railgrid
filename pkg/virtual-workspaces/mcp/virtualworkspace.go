@@ -111,7 +111,9 @@ type Handler struct {
 	// versions remembers the served version of an API group in a workspace,
 	// which changes only when an add-on is upgraded.
 	versions *utilcache.LRUExpireCache
-	logger   klog.Logger
+	// maxBodyBytes overrides maxFederatedHTTPBodyBytes in tests when positive.
+	maxBodyBytes int64
+	logger       klog.Logger
 }
 
 // New builds the handler.
@@ -140,9 +142,10 @@ func New(opts Options) (*Handler, error) {
 	}
 	return &Handler{
 		kcp: base, transport: transport, ttl: ttl,
-		discovered: utilcache.NewLRUExpireCache(4096),
-		versions:   utilcache.NewLRUExpireCache(4096),
-		logger:     klog.Background().WithName("mcp"),
+		discovered:   utilcache.NewLRUExpireCache(4096),
+		versions:     utilcache.NewLRUExpireCache(4096),
+		maxBodyBytes: maxFederatedHTTPBodyBytes,
+		logger:       klog.Background().WithName("mcp"),
 	}, nil
 }
 

@@ -51,6 +51,9 @@ type UI struct {
 	// A bundle without main.js (a binary built before its portal) is served
 	// as it is, and init offers the add-on without pages.
 	Files fs.FS
+	// Section places the add-on in the console's workspace navigation ("work"
+	// or "workspace"). Unset leaves placement to the console's default.
+	Section extensionsv1alpha1.AddonUISection
 	// Pages are the add-on's sections, listed below it in the console's
 	// navigation in this order.
 	Pages []extensionsv1alpha1.AddonPage
@@ -62,6 +65,11 @@ type UI struct {
 func (u *UI) validate() error {
 	if u.Files == nil {
 		return errors.New("UI.Files is required: the built bundle, main.js at its root")
+	}
+	switch u.Section {
+	case "", extensionsv1alpha1.AddonUISectionWork, extensionsv1alpha1.AddonUISectionWorkspace:
+	default:
+		return fmt.Errorf("UI section %q must be %q or %q", u.Section, extensionsv1alpha1.AddonUISectionWork, extensionsv1alpha1.AddonUISectionWorkspace)
 	}
 	for _, route := range u.ResourceRoutes {
 		if route.Resource == "" {
@@ -105,6 +113,7 @@ func (a Addon) uiSpec() (*extensionsv1alpha1.AddonUI, error) {
 	return &extensionsv1alpha1.AddonUI{
 		Group:          a.Group,
 		Version:        a.Version,
+		Section:        a.UI.Section,
 		Pages:          a.UI.Pages,
 		ResourceRoutes: a.UI.ResourceRoutes,
 	}, nil

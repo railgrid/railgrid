@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -36,6 +37,7 @@ import (
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
 	"github.com/railgrid/railgrid/pkg/addons/sdk/install"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/workspaces"
 )
@@ -232,5 +234,147 @@ func TestToolsAreValidated(t *testing.T) {
 func TestAllowedNeedsTheServer(t *testing.T) {
 	if _, err := (Call{Caller: &user.DefaultInfo{Name: "alice"}}).Allowed(t.Context(), authorizationv1.ResourceAttributes{}); !errors.Is(err, ErrNoReviewer) {
 		t.Errorf("got %v, want ErrNoReviewer", err)
+	}
+}
+
+func TestToolAnnotationsSourcesInstructionsAndSkills(t *testing.T) {
+	srcObj := mcpsources.Get(mcpsources.Object{
+		Group:    "example.dev",
+		Version:  "v1",
+		Resource: "widgets",
+		Name:     "w-1",
+		UID:      "uid-w-1",
+	})
+	a := Addon{
+		Name:            "widgets",
+		Group:           "example.dev",
+		Version:         "v1",
+		CRDs:            fstest.MapFS{},
+		MCPInstructions: "Use read_widget before edit_widget.",
+		Skills: fstest.MapFS{
+			"widget-guide/SKILL.md":            {Data: []byte("---\nname: widget-guide\ndescription: How to craft widgets.\n---\nRead the layout reference first.\n")},
+			"widget-guide/reference/layout.md": {Data: []byte("# Layout\nKeep widgets crisp.\n")},
+		},
+		Tools: []Tool{
+			{
+				Name:        "read_widget",
+				Title:       "Read Widget",
+				Description: "Reads a widget.",
+				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
+				Handle: func(context.Context, Call, json.RawMessage) (any, error) {
+					return ToolResult{
+						Value:   map[string]any{"name": "w-1"},
+						Sources: []mcpsources.Reference{srcObj},
+						Meta:    map[string]any{"custom": "kept"},
+					}, nil
+				},
+			},
+		},
+	}
+	if err := a.validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	server := serve(a, &reviews{}, mcpRequest, &user.DefaultInfo{Name: "alice"})
+	defer server.Close()
+	session := connect(t, server.URL)
+
+	if init := session.InitializeResult(); init == nil || init.Instructions != a.MCPInstructions {
+		t.Fatalf("Instructions = %v, want %q", init, a.MCPInstructions)
+	}
+
+	var listed []*mcp.Tool
+	for tool, err := range session.Tools(t.Context(), nil) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed = append(listed, tool)
+	}
+	if len(listed) != 1 || listed[0].Title != "Read Widget" || listed[0].Annotations == nil || !listed[0].Annotations.ReadOnlyHint {
+		t.Fatalf("unexpected listed tool: %+v", listed)
+	}
+
+	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "read_widget"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError || text(res) != `{"name":"w-1"}` {
+		t.Fatalf("read_widget = %q (err=%v)", text(res), res.IsError)
+	}
+	if got := res.Meta["custom"]; got != "kept" {
+		t.Errorf("Meta[custom] = %v, want kept", got)
+	}
+	sources, err := mcpsources.FromMeta(res.Meta)
+	if err != nil || len(sources) != 1 || sources[0].Object.UID != "uid-w-1" {
+		t.Fatalf("FromMeta = %+v, err=%v", sources, err)
+	}
+
+	var uris []string
+	for r, err := range session.Resources(t.Context(), nil) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		uris = append(uris, r.URI)
+	}
+	wantURIs := "railgrid+skill://widgets/widget-guide/SKILL.md,railgrid+skill://widgets/widget-guide/reference/layout.md"
+	if strings.Join(uris, ",") != wantURIs {
+		t.Fatalf("resources = %v, want %s", uris, wantURIs)
+	}
+	gotSkill, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "railgrid+skill://widgets/widget-guide/reference/layout.md"})
+	if err != nil || len(gotSkill.Contents) != 1 || !strings.Contains(gotSkill.Contents[0].Text, "Keep widgets crisp") {
+		t.Fatalf("ReadResource = %+v, err=%v", gotSkill, err)
+	}
+}
+
+func TestSkillsValidationRejectsBadPackages(t *testing.T) {
+	for name, fsys := range map[string]fstest.MapFS{
+		"missing SKILL.md": {
+			"broken/reference/a.md": {Data: []byte("hi")},
+		},
+		"authority frontmatter": {
+			"bad/SKILL.md": {Data: []byte("---\nname: bad\ndescription: bad\nagent: root\n---\nhi\n")},
+		},
+		"oversized SKILL.md": {
+			"big/SKILL.md": {Data: append([]byte("---\nname: big\ndescription: big\n---\n"), make([]byte, maxSkillMDBytes+1)...)},
+		},
+		"percent path": {
+			"ok/SKILL.md":           {Data: []byte("---\nname: ok\ndescription: ok\n---\nhi\n")},
+			"ok/reference/100%a.md": {Data: []byte("bad")},
+		},
+		"duplicate yaml key": {
+			"dup/SKILL.md": {Data: []byte("---\nname: dup\nname: dup2\ndescription: d\n---\nhi\n")},
+		},
+		"multiline description": {
+			"multi/SKILL.md": {Data: []byte("---\nname: multi\ndescription: \"line1\\nline2\"\n---\nhi\n")},
+		},
+		"slash in name": {
+			"slash/SKILL.md": {Data: []byte("---\nname: bad/name\ndescription: ok\n---\nhi\n")},
+		},
+		"non-standalone delimiter": {
+			"badfm/SKILL.md": {Data: []byte("---\nname: badfm\ndescription: ok\n---foo\n---\nhi\n")},
+		},
+	} {
+		a := Addon{Name: "widgets", Group: "example.dev", Version: "v1", CRDs: fstest.MapFS{}, Skills: fsys}
+		if err := a.validate(); err == nil {
+			t.Errorf("%s: expected validation error", name)
+		}
+	}
+}
+
+func TestSkillsOnlyAddonGenerateExportsMCP(t *testing.T) {
+	a := Addon{
+		Name:    "guides",
+		Group:   "guides.example.dev",
+		Version: "v1",
+		CRDs:    fstest.MapFS{},
+		Skills: fstest.MapFS{
+			"hello/SKILL.md": {Data: []byte("---\nname: hello\ndescription: Say hello cleanly.\n---\n# Hello\n")},
+		},
+	}
+	files, err := a.Generate()
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if _, err := fs.ReadFile(files, "apiresourceschema-mcp.guides.example.dev.yaml"); err != nil {
+		t.Fatalf("expected MCP APIResourceSchema for skills-only addon: %v", err)
 	}
 }

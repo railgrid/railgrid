@@ -23,6 +23,9 @@ export const LOGO_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/svg+x
 // LOGO_MAX_LENGTH is the longest logo data: URI the API stores.
 export const LOGO_MAX_LENGTH = 131072
 
+// AddonUISection places an add-on's pages in the portal's navigation.
+export type AddonUISection = 'work' | 'workspace'
+
 export interface AddonSpec {
   displayName?: string
   description?: string
@@ -33,6 +36,7 @@ export interface AddonSpec {
   ui?: {
     group?: string
     version?: string
+    section?: string
     resourceRoutes?: { resource?: string; pathTemplate?: string }[] | null
     // pages are the add-on's sections, as the navigation lists them.
     pages?: { displayName?: string; path?: string }[] | null
@@ -55,9 +59,12 @@ export interface AddonRow {
   logo: string
   docsURL: string
   exportName: string
+  // bound says whether the current workspace has bound this add-on.
   bound: boolean
   // hasUI says the add-on brings pages of its own to the portal.
   hasUI: boolean
+  // section optionally places the add-on in "work" or "workspace".
+  section: AddonUISection | ''
   // requires is the names of the add-ons this one requires.
   requires: string[]
   // api is the API the add-on's pages are served in, and resourceRoutes
@@ -146,6 +153,8 @@ export function patchAddonRequest(spec: { displayName: string; description: stri
 // ===== objects → rows =====
 
 export function addonRow(object: AddonObject): AddonRow {
+  const rawSection = object.spec?.ui?.section
+  const section: AddonUISection | '' = rawSection === 'work' || rawSection === 'workspace' ? rawSection : ''
   return {
     name: object.metadata?.name ?? '',
     displayName: object.spec?.displayName || object.metadata?.name || '',
@@ -155,6 +164,7 @@ export function addonRow(object: AddonObject): AddonRow {
     exportName: object.spec?.export?.name ?? '',
     bound: object.metadata?.annotations?.[BOUND_ANNOTATION] === 'true',
     hasUI: !!object.spec?.ui?.group && !!object.spec?.ui?.version,
+    section,
     requires: (object.spec?.requires ?? []).map(r => r.name ?? '').filter(Boolean),
     api: { group: object.spec?.ui?.group ?? '', version: object.spec?.ui?.version ?? '' },
     resourceRoutes: (object.spec?.ui?.resourceRoutes ?? [])

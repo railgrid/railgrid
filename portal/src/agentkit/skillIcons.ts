@@ -56,21 +56,23 @@ export function resolveSkillVisual(
   const skill = typeof input === 'string' ? { id: input, name: input } : input
   const bare = normalizeSkillBareName(skill.name || skill.id || '')
   const explicitIcon = typeof skill.icon === 'string' ? (skill.icon.trim().toLowerCase() as SkillIconPreset) : undefined
-  const scope = skill.scope === 'workspace' ? 'workspace' : skill.scope === 'system' ? 'system' : undefined
+  const scope = skill.scope === 'workspace' ? 'workspace' : skill.scope === 'system' ? 'system' : skill.scope === 'addon' ? 'addon' : undefined
   const isRailgridBuiltin = RAILGRID_BUILTIN_SKILLS.has(bare)
 
   if (explicitIcon && KNOWN_PRESETS.has(explicitIcon)) {
     return {
       preset: explicitIcon,
       colorful: explicitIcon === 'railgrid',
-      badge: isRailgridBuiltin || explicitIcon === 'railgrid' ? 'Railgrid' : scope === 'workspace' ? 'Workspace' : scope === 'system' ? 'Built-in' : undefined,
+      badge: isRailgridBuiltin || explicitIcon === 'railgrid' ? 'Railgrid' : scope === 'workspace' ? 'Workspace' : scope === 'addon' ? 'Add-on' : scope === 'system' ? 'Built-in' : undefined,
       sourceLabel: isRailgridBuiltin || explicitIcon === 'railgrid'
         ? 'Railgrid · Built-in'
         : scope === 'workspace'
           ? 'Workspace skill'
-          : scope === 'system'
-            ? 'Built-in skill'
-            : 'Skill',
+          : scope === 'addon'
+            ? 'Add-on skill'
+            : scope === 'system'
+              ? 'Built-in skill'
+              : 'Skill',
     }
   }
 
@@ -96,8 +98,8 @@ export function resolveSkillVisual(
   return {
     preset,
     colorful: false,
-    badge: scope === 'workspace' ? 'Workspace' : scope === 'system' ? 'Built-in' : undefined,
-    sourceLabel: scope === 'workspace' ? 'Workspace skill' : scope === 'system' ? 'Built-in skill' : 'Skill',
+    badge: scope === 'workspace' ? 'Workspace' : scope === 'addon' ? 'Add-on' : scope === 'system' ? 'Built-in' : undefined,
+    sourceLabel: scope === 'workspace' ? 'Workspace skill' : scope === 'addon' ? 'Add-on skill' : scope === 'system' ? 'Built-in skill' : 'Skill',
   }
 }
 

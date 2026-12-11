@@ -272,7 +272,7 @@ async function loadAgentSkills(clusterName: string, agentName: string): Promise<
           id: skill.id!,
           name: skill.name || skill.id!,
           description: skill.description || '',
-          scope: skill.scope === 'system' ? 'system' : 'workspace',
+          scope: skill.scope === 'system' || skill.scope === 'addon' ? skill.scope : 'workspace',
           ...(typeof skill.icon === 'string' && skill.icon ? { icon: skill.icon } : {}),
           enabled: true,
         }))

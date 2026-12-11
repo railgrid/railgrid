@@ -139,8 +139,15 @@ type Addon struct {
 	Endpoints []Endpoint
 	// Tools are the add-on's MCP endpoint in each workspace that binds it,
 	// which the hub folds into the workspace's own. None, and the add-on
-	// exports no endpoint.
+	// exports no endpoint unless Skills are set.
 	Tools []Tool
+	// MCPInstructions is sent as the MCP server's InitializeResult.Instructions
+	// when non-empty; unset, Spec.Description is sent instead.
+	MCPInstructions string
+	// Skills holds bundled skill packages (<pkg>/SKILL.md and optional
+	// supporting files such as <pkg>/reference/*.md), served read-only as
+	// railgrid+skill:// MCP resources on the add-on's MCP endpoint.
+	Skills fs.FS
 	// Controllers register the add-on's reconcilers on a manager that
 	// engages every workspace that bound it. They run on one replica at a
 	// time.
@@ -193,7 +200,11 @@ func (a Addon) exportName() string {
 // forwarded reports whether kcp forwards anything to the add-on's server: a
 // verb, a backend endpoint, the MCP endpoint or the micro-frontend.
 func (a Addon) forwarded() bool {
-	return len(a.Verbs) > 0 || len(a.Endpoints) > 0 || len(a.Tools) > 0 || a.UI != nil
+	return len(a.Verbs) > 0 || len(a.Endpoints) > 0 || a.hasMCP() || a.UI != nil
+}
+
+func (a Addon) hasMCP() bool {
+	return len(a.Tools) > 0 || a.Skills != nil
 }
 
 func (a Addon) validate() error {
@@ -251,6 +262,11 @@ func (a Addon) validate() error {
 			return fmt.Errorf("add-on %s: two tools are named %s", a.Name, tool.Name)
 		}
 		tools[tool.Name] = true
+	}
+	if a.Skills != nil {
+		if _, err := collectSkillResources(a.Name, a.Skills); err != nil {
+			return fmt.Errorf("add-on %s: %w", a.Name, err)
+		}
 	}
 	return nil
 }
@@ -409,7 +425,7 @@ func (a Addon) Generate() (fs.FS, error) {
 	}
 	files, err := install.Generate(install.GenerateOptions{
 		ExportName: a.exportName(), Group: a.Group, Version: a.Version,
-		CRDs: a.CRDs, Verbs: verbs, MCP: len(a.Tools) > 0, UI: a.UI != nil, Endpoints: endpoints,
+		CRDs: a.CRDs, Verbs: verbs, MCP: a.hasMCP(), UI: a.UI != nil, Endpoints: endpoints,
 		Endpoint: a.Name, Claims: a.claims(),
 	})
 	if err != nil || a.UI == nil || len(a.UI.ResourceRoutes) == 0 {
@@ -507,7 +523,7 @@ func (a Addon) Serve(ctx context.Context, config *rest.Config) error {
 // micro-frontend.
 func (a Addon) workspacesOptions(reviewer *virtualworkspace.Reviewer, ready func() error) virtualworkspace.WorkspacesOptions {
 	var resources []string
-	if len(a.Tools) > 0 {
+	if a.hasMCP() {
 		resources = []string{install.MCPResource}
 	}
 	var endpoints []string
@@ -536,7 +552,7 @@ func (a Addon) handler(clients *workspaces.Dynamic, reviewer *virtualworkspace.R
 		endpoints[endpoint.Name] = endpoint
 	}
 	var tools http.Handler
-	if len(a.Tools) > 0 {
+	if a.hasMCP() {
 		tools = a.mcpHandler()
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

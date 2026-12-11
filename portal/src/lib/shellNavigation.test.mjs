@@ -14,19 +14,22 @@ const nav = mod.exports
 
 const scope = p => `/org/ws${p}`
 const addons = [
+  { name: 'addon-0196abc', displayName: 'Team Tracker' },
   { name: 'agents', displayName: 'Agents', requires: ['ai', 'edges'], pages: [{ displayName: 'Activity', path: 'activity' }] },
   { name: 'ai', displayName: 'AI', logo: 'data:image/svg+xml;base64,AA==', pages: [{ displayName: 'Models', path: 'models' }, { displayName: 'Tool connections', path: 'tools' }] },
   { name: 'apps', displayName: 'App Studio', requires: ['ai', 'infrastructure', 'code'] },
   { name: 'code', displayName: 'Code' },
   { name: 'edges', displayName: 'Edges' },
+  { name: 'factory', displayName: 'Factory' },
+  { name: 'worksuite', displayName: 'Worksuite', section: 'work', pages: [{ displayName: 'Documents', path: 'documents' }] },
 ]
 
-test('threads sits right under home, projects under WORK, and agents under WORKSPACE with platform add-ons', () => {
+test('WORK holds Projects, section=work add-ons, and org add-ons; all other add-ons go under WORKSPACE', () => {
   const groups = nav.addonNavGroups(addons, scope)
   assert.deepEqual(groups.map(g => [g.key, g.label ?? null, g.items.map(i => i.label)]), [
     ['top', null, ['Threads']],
-    ['work', 'WORK', ['Projects']],
-    ['workspace', 'WORKSPACE', ['Agents', 'AI', 'Code', 'Edges']],
+    ['work', 'WORK', ['Projects', 'Team Tracker', 'Worksuite']],
+    ['workspace', 'WORKSPACE', ['Agents', 'AI', 'Code', 'Edges', 'Factory']],
   ])
   assert.deepEqual(groups[0].items[0], {
     label: 'Threads',
@@ -41,17 +44,23 @@ test('threads sits right under home, projects under WORK, and agents under WORKS
   assert.deepEqual(groups[2].items[0], {
     label: 'Agents',
     to: '/org/ws/addons/agents',
+    addonName: 'agents',
     iconName: 'agents',
     excludePrefixes: ['/org/ws/addons/agents/threads', '/org/ws/addons/agents/projects'],
     badgeKey: 'agents',
     children: [{ label: 'Activity', to: '/org/ws/addons/agents/activity' }],
   })
 
-  // Without agents bound, platform add-ons alone sit under work, and standalone apps still appears under WORK.
-  assert.deepEqual(nav.addonNavGroups([addons[1]], scope).map(g => [g.key, g.label ?? null]), [['work', 'WORK']])
+  // Without agents bound, platform add-ons go to WORKSPACE unless section=work, and standalone apps still appears under WORK.
+  assert.deepEqual(nav.addonNavGroups([addons[2]], scope).map(g => [g.key, g.label ?? null]), [['workspace', 'WORKSPACE']])
   assert.deepEqual(
-    nav.addonNavGroups([addons[2]], scope).map(g => [g.key, g.label ?? null, g.items.map(i => i.label)]),
+    nav.addonNavGroups([addons[3]], scope).map(g => [g.key, g.label ?? null, g.items.map(i => i.label)]),
     [['work', 'WORK', ['App Studio']]],
+  )
+  // An org add-on can explicitly opt out into workspace.
+  assert.deepEqual(
+    nav.addonNavGroups([{ name: 'addon-custom', displayName: 'Custom Ops', section: 'workspace' }], scope).map(g => [g.key, g.items.map(i => i.label)]),
+    [['workspace', ['Custom Ops']]],
   )
   assert.deepEqual(nav.addonNavGroups([], scope), [])
 })
@@ -70,10 +79,10 @@ test('isActiveRoute respects excludePrefixes so Threads and Projects do not ligh
 test('an add-on links to its page, its sections below it', () => {
   const [, , workspace] = nav.addonNavGroups(addons, scope)
   assert.deepEqual(workspace.items[1], {
-    label: 'AI', to: '/org/ws/addons/ai', logo: 'data:image/svg+xml;base64,AA==',
+    label: 'AI', to: '/org/ws/addons/ai', addonName: 'ai', logo: 'data:image/svg+xml;base64,AA==',
     children: [{ label: 'Models', to: '/org/ws/addons/ai/models' }, { label: 'Tool connections', to: '/org/ws/addons/ai/tools' }],
   })
-  assert.deepEqual(workspace.items[2], { label: 'Code', to: '/org/ws/addons/code' })
+  assert.deepEqual(workspace.items[2], { label: 'Code', to: '/org/ws/addons/code', addonName: 'code' })
 })
 
 test('a route is in the section whose path it is below', () => {
@@ -96,18 +105,15 @@ test('a search keeps an add-on by its name, or by the sections that match', () =
   assert.deepEqual(nav.filterNavGroups(groups, 'nothing'), [])
 })
 
-test('another addon declaring requires agents keeps Threads, Projects, and custom Agents entry', () => {
-  const withDependent = [
-    ...addons,
-    { name: 'studio-ext', displayName: 'Studio Ext', requires: ['agents'] },
-  ]
-  const groups = nav.addonNavGroups(withDependent, scope)
-  assert.deepEqual(groups.map(g => [g.key, g.label ?? null, g.items.map(i => i.label)]), [
-    ['top', null, ['Threads']],
-    ['work', 'WORK', ['Projects', 'Studio Ext']],
-    ['workspace', 'WORKSPACE', ['Agents', 'AI', 'Code', 'Edges']],
-  ])
-  const agentsEntry = groups[2].items[0]
-  assert.equal(agentsEntry.badgeKey, 'agents')
-  assert.deepEqual(agentsEntry.excludePrefixes, ['/org/ws/addons/agents/threads', '/org/ws/addons/agents/projects'])
+test('partitionWorkspaceItems keeps Agents pinned and splits pinned vs overflow workspace add-ons', () => {
+  const [, , workspace] = nav.addonNavGroups(addons, scope)
+  const initial = nav.partitionWorkspaceItems(workspace.items, new Set())
+  assert.deepEqual(initial.pinned.map(i => i.label), ['Agents'])
+  assert.deepEqual(initial.overflow.map(i => i.label), ['AI', 'Code', 'Edges', 'Factory'])
+  assert.deepEqual(initial.manageable.map(i => i.label), ['AI', 'Code', 'Edges', 'Factory'])
+
+  const withPins = nav.partitionWorkspaceItems(workspace.items, new Set(['code', 'factory']))
+  assert.deepEqual(withPins.pinned.map(i => i.label), ['Agents', 'Code', 'Factory'])
+  assert.deepEqual(withPins.overflow.map(i => i.label), ['AI', 'Edges'])
+  assert.deepEqual(withPins.manageable.map(i => i.label), ['AI', 'Code', 'Edges', 'Factory'])
 })

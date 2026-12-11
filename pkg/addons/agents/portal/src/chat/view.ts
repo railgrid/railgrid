@@ -59,7 +59,8 @@ export function settledOptimistic(messages: readonly ChatMessage[], pending: rea
 export function sessionLoaded(state: ChatState | null, session: Pick<Session, 'eventSeq'> | undefined, live: boolean): boolean {
   if (!state) return false
   if (!session) return live
-  return state.lastSeq >= session.eventSeq || (live && session.eventSeq === 0)
+  if (session.eventSeq === 0) return live || state.lastSeq > 0
+  return state.lastSeq >= session.eventSeq
 }
 
 // workingLabel is the line under the transcript while a turn holds the

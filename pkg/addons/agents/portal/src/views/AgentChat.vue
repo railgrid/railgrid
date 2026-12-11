@@ -411,7 +411,7 @@ const loaded = computed(() => {
   if (chat.value?.sessionID !== sessionID.value) return false
   return sessionHydrated.value || sessionLoaded(chat.value, activeSession.value, followStatus.value === 'live')
 })
-watch(loaded, value => { if (value) messagesHasSnapshot.value = true }, { immediate: true })
+watch([loaded, chat], ([value]) => { if (value) messagesHasSnapshot.value = true }, { immediate: true })
 
 const projected = computed<ChatMessage[]>(() => {
   chatVersion.value
@@ -1198,7 +1198,7 @@ const enabledComposerSkills = computed<AgentKitSkill[]>(() => {
       id: skill.id,
       name: skill.name,
       description: skill.description || '',
-      scope: skill.scope === 'system' ? 'system' : 'workspace',
+      scope: skill.scope === 'system' || skill.scope === 'addon' ? skill.scope : 'workspace',
       enabled: true,
     }))
 })

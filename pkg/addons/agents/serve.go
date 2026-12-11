@@ -50,6 +50,7 @@ import (
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
 	assistantpostgres "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/postgres"
+	"github.com/railgrid/railgrid/pkg/addons/ai/skills"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/metrics"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/vwhealth"
@@ -206,9 +207,12 @@ func runServe(ctx context.Context) error {
 				Repositories:  repos,
 				AppViews:      eng,
 				MCPAppDigests: appDigests,
-				MCP:           mcpserver.NewHandlerWithSelfConfig(callers, selfConfigMCP),
-				UI:            portalFiles(),
-				Ready:         ready.Check,
+				AddonSkills: func(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, allowGroup func(context.Context, string) (bool, error)) ([]skills.Source, error) {
+					return eng.AddonSkillsForAgent(ctx, cluster, agent, allowGroup)
+				},
+				MCP:   mcpserver.NewHandlerWithSelfConfig(callers, selfConfigMCP),
+				UI:    portalFiles(),
+				Ready: ready.Check,
 			}).VirtualWorkspace(),
 			projMod.VirtualWorkspace(reviewer, ready.Check),
 		},
