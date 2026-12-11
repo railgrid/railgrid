@@ -1,8 +1,9 @@
 import ts from 'typescript'
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { Code2 } from 'lucide-vue-next'
 import { describe, expect, it, vi } from 'vitest'
 import viewSource from './GenerativeUIView.vue?raw'
+import chatMessageSource from '../views/ChatMessage.vue?raw'
 import { agentWorkbenchIcons } from '../agent-workbench'
 import { boundedGenerativeUIHeight, buildGenerativeUIHTML, GenerativeUIBridge } from '../generative-ui/host'
 import { MCP_APP_PROXY_URL, MCP_APP_SANDBOX } from '../mcp-apps/host'
@@ -41,18 +42,18 @@ function setupView(overrides: Partial<{
   const copyTextToClipboard = vi.fn(async () => true)
   const toast = vi.fn()
   const state = new Function(
-    'computed', 'onBeforeUnmount', 'onMounted', 'ref', 'watch',
+    'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch',
     'copyTextToClipboard', 'MCP_APP_PROXY_URL', 'MCP_APP_SANDBOX', 'toast',
     'boundedGenerativeUIHeight', 'buildGenerativeUIHTML', 'GenerativeUIBridge',
     'withDefaults', 'defineProps', 'defineEmits',
     `${compiledView}
     return {
-      frame, menuRoot, menuOpen, fallbackInlineExpanded, viewport,
+      frame, frameKey, menuRoot, menuOpen, fallbackInlineExpanded, viewport,
       isWorkbenchCard, effectivePlacement, stageWidthStyle,
       openWorkbenchCard, reloadFrame, selectViewport, copyHtml, triggerBuildAsApp
     }`,
   )(
-    computed, () => {}, () => {}, ref, watch,
+    computed, nextTick, () => {}, () => {}, ref, watch,
     copyTextToClipboard, MCP_APP_PROXY_URL, MCP_APP_SANDBOX, toast,
     boundedGenerativeUIHeight, buildGenerativeUIHTML, GenerativeUIBridge,
     <T>(p: T) => p, () => props, () => emit,
@@ -112,6 +113,11 @@ describe('GenerativeUIView Antigravity artifact card and Workbench chrome', () =
     expect(wb.stageWidthStyle.value).toEqual({ maxWidth: '375px' })
 
     wb.menuOpen.value = true
+    wb.reloadFrame()
+    expect(wb.menuOpen.value).toBe(false)
+    expect(wb.frameKey.value).toBe(1)
+
+    wb.menuOpen.value = true
     await wb.copyHtml()
     expect(wb.copyTextToClipboard).toHaveBeenCalledWith('<div>Mock</div>')
     expect(wb.menuOpen.value).toBe(false)
@@ -120,5 +126,32 @@ describe('GenerativeUIView Antigravity artifact card and Workbench chrome', () =
     wb.triggerBuildAsApp()
     expect(wb.emit).toHaveBeenCalledWith('build-as-app', wb.props.ui)
     expect(wb.menuOpen.value).toBe(false)
+  })
+
+  it('deduplicates settled uiTools by ui.id in ChatMessage keeping latest seq', () => {
+    const uiToolsSlice = chatMessageSource.match(
+      /const uiTools = computed\([\s\S]*?\n\}\)/,
+    )?.[0] ?? ''
+    expect(uiToolsSlice).toBeTruthy()
+    const compiledUiTools = ts.transpileModule(uiToolsSlice, {
+      compilerOptions: { target: ts.ScriptTarget.ES2020 },
+    }).outputText
+
+    const toolsByID = ref(new Map([
+      ['c1', { id: 'c1', name: 'render_ui', ui: { itemID: 'i1', seq: 2, id: 'dash', title: 'Dash', placement: 'inline', html: '<div/>' } }],
+      ['c2', { id: 'c2', name: 'render_ui', ui: { itemID: 'i2', seq: 4, id: 'other', title: 'Other', placement: 'workbench', html: '<div/>' } }],
+      ['c3', { id: 'c3', name: 'render_ui', ui: { itemID: 'i3', seq: 5, id: 'dash', title: 'Dash', placement: 'workbench', html: '<div>v2</div>' } }],
+    ]))
+
+    const resolved = new Function(
+      'computed', 'toolsByID',
+      `${compiledUiTools}
+      return uiTools.value`,
+    )(computed, toolsByID) as Array<{ id: string; ui: { id: string; placement: string; seq: number } }>
+
+    expect(resolved.map(t => ({ callID: t.id, id: t.ui.id, placement: t.ui.placement, seq: t.ui.seq }))).toEqual([
+      { callID: 'c2', id: 'other', placement: 'workbench', seq: 4 },
+      { callID: 'c3', id: 'dash', placement: 'workbench', seq: 5 },
+    ])
   })
 })

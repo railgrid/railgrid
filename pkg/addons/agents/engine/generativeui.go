@@ -19,6 +19,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"strings"
 
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
@@ -27,7 +28,10 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 )
 
-const maxGenerativeUILookupItems = 200
+const (
+	generativeUILookupPageSize = 200
+	maxGenerativeUILookupPages = 20
+)
 
 func (a *Adapter) generativeUITools(tc assistantengine.TurnContext) tools.Source {
 	return tools.GenerativeUI(func(ctx context.Context, id string) (*tools.UIReceipt, error) {
@@ -40,27 +44,35 @@ func (a *Adapter) generativeUITools(tc assistantengine.TurnContext) tools.Source
 		}
 		// Never escalate to System: private conversations stay visible only to viewers who may see them.
 		viewer := assistant.Viewer{User: actor}
-		items, err := a.engine.Items(ctx, tc.Session.Scope, viewer, tc.Session.ID, assistantstore.ListOptions{
-			Limit: maxGenerativeUILookupItems,
-		})
-		if err != nil {
-			return nil, err
-		}
-		for i := len(items) - 1; i >= 0; i-- {
-			it := items[i]
-			if it.Type != assistant.ItemToolCall || it.Status != assistant.ItemCompleted || len(it.Data) == 0 {
-				continue
+		before := int64(math.MaxInt64)
+		for page := 0; page < maxGenerativeUILookupPages; page++ {
+			items, err := a.engine.Items(ctx, tc.Session.Scope, viewer, tc.Session.ID, assistantstore.ListOptions{
+				Before: before,
+				Limit:  generativeUILookupPageSize,
+			})
+			if err != nil {
+				return nil, err
 			}
-			var td struct {
-				Error bool             `json:"error"`
-				UI    *tools.UIReceipt `json:"ui"`
+			for i := len(items) - 1; i >= 0; i-- {
+				it := items[i]
+				if it.Type != assistant.ItemToolCall || it.Status != assistant.ItemCompleted || len(it.Data) == 0 {
+					continue
+				}
+				var td struct {
+					Error bool             `json:"error"`
+					UI    *tools.UIReceipt `json:"ui"`
+				}
+				if err := json.Unmarshal(it.Data, &td); err != nil || td.Error || td.UI == nil {
+					continue
+				}
+				if strings.EqualFold(strings.TrimSpace(td.UI.ID), id) {
+					return td.UI, nil
+				}
 			}
-			if err := json.Unmarshal(it.Data, &td); err != nil || td.Error || td.UI == nil {
-				continue
+			if len(items) < generativeUILookupPageSize || items[0].Seq <= 1 || items[0].Seq >= before {
+				break
 			}
-			if strings.EqualFold(strings.TrimSpace(td.UI.ID), id) {
-				return td.UI, nil
-			}
+			before = items[0].Seq
 		}
 		return nil, nil
 	})

@@ -280,7 +280,7 @@ function uiOf(item: Item, data: Record<string, unknown>, failed: boolean): { ui?
   const title = typeof ui.title === 'string' ? ui.title.trim() : ''
   const html = typeof ui.html === 'string' ? ui.html : ''
   if (!id || !title || !html.trim()) return {}
-  const placement = ui.placement === 'workbench' ? 'workbench' : 'inline'
+  const placement = ui.placement === 'inline' ? 'inline' : 'workbench'
   const summary = typeof ui.summary === 'string' && ui.summary.trim() ? ui.summary.trim() : undefined
   return {
     ui: {

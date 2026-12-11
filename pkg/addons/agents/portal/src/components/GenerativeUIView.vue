@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Check, Code2, Copy, Monitor, MoreVertical, PanelRightOpen, Rocket, RotateCw, Smartphone, Tablet } from 'lucide-vue-next'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ToolUI } from '../types'
 import { copyTextToClipboard } from '../threadActions'
 import { MCP_APP_PROXY_URL, MCP_APP_SANDBOX } from '../mcp-apps/host'
@@ -27,6 +27,7 @@ const emit = defineEmits<{
 type ViewportPreset = 'full' | 'tablet' | 'mobile'
 
 const frame = ref<HTMLIFrameElement | null>(null)
+const frameKey = ref(0)
 const menuRoot = ref<HTMLElement | null>(null)
 const menuOpen = ref(false)
 const fallbackInlineExpanded = ref(false)
@@ -39,6 +40,7 @@ let copyTimer: ReturnType<typeof setTimeout> | undefined
 let bridge: GenerativeUIBridge | null = null
 let listening: ((event: MessageEvent) => void) | null = null
 let viewportQuery: MediaQueryList | null = null
+let mountSerial = 0
 
 const isWorkbenchCard = computed(
   () => props.mode === 'inline' && props.ui.placement === 'workbench' && !fallbackInlineExpanded.value,
@@ -58,13 +60,17 @@ function teardownFrame(): void {
   bridge = null
 }
 
-function mountFrame(): void {
+async function mountFrame(): Promise<void> {
+  const serial = ++mountSerial
   teardownFrame()
   if (isWorkbenchCard.value) return
+  ready.value = false
+  frameKey.value += 1
+  await nextTick()
+  if (serial !== mountSerial || isWorkbenchCard.value) return
   const el = frame.value
   const target = el?.contentWindow
   if (!el || !target) return
-  ready.value = false
   const html = buildGenerativeUIHTML(props.ui.html, {
     theme: props.theme,
     placement: effectivePlacement.value,
@@ -99,7 +105,7 @@ function openWorkbenchCard(): void {
 
 function reloadFrame(): void {
   menuOpen.value = false
-  mountFrame()
+  void mountFrame()
 }
 
 function selectViewport(next: ViewportPreset): void {
@@ -148,13 +154,15 @@ function onWindowKeyDown(ev: KeyboardEvent): void {
 watch(() => props.theme, next => bridge?.setTheme(next))
 watch(() => props.ui.itemID, () => {
   fallbackInlineExpanded.value = false
+  inlineHeight.value = 240
 })
 watch(
   () => [props.ui.itemID, props.ui.seq, props.ui.html, props.mode, props.ui.placement, fallbackInlineExpanded.value] as const,
   () => {
     if (!isWorkbenchCard.value) {
-      mountFrame()
+      void mountFrame()
     } else {
+      mountSerial += 1
       teardownFrame()
     }
   },
@@ -173,10 +181,11 @@ onMounted(() => {
   if (typeof window !== 'undefined') {
     window.addEventListener('keydown', onWindowKeyDown)
   }
-  if (!isWorkbenchCard.value) mountFrame()
+  if (!isWorkbenchCard.value) void mountFrame()
 })
 
 onBeforeUnmount(() => {
+  mountSerial += 1
   viewportQuery?.removeEventListener?.('change', onViewportChange)
   if (typeof document !== 'undefined') {
     document.removeEventListener('pointerdown', onDocumentPointerDown)
@@ -234,6 +243,7 @@ onBeforeUnmount(() => {
       </button>
     </div>
     <iframe
+      :key="frameKey"
       ref="frame"
       class="agents-genui-inline__frame"
       :class="{ 'is-ready': ready }"
@@ -345,6 +355,7 @@ onBeforeUnmount(() => {
     <div class="agents-genui-workbench__stage" :class="{ 'is-framed': viewport !== 'full' }">
       <div class="agents-genui-workbench__frame-wrap" :class="{ 'is-framed': viewport !== 'full' }" :style="stageWidthStyle">
         <iframe
+          :key="frameKey"
           ref="frame"
           class="agents-genui-workbench__frame"
           :title="ui.title"

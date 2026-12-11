@@ -523,15 +523,37 @@ describe('reducer', () => {
             ui: { id: 'broken', title: 'Broken', placement: 'inline', html: '<div>bad</div>' },
           },
         }),
+        item('tool-4', 't1', 'tool_call', 'completed', {
+          seq: 5,
+          content: 'Rendered default',
+          data: {
+            callID: 'c4',
+            name: 'render_ui',
+            ui: { id: 'defaulted', title: 'Defaulted', html: '<div>default</div>' },
+          },
+        }),
+        item('tool-5', 't1', 'tool_call', 'completed', {
+          seq: 6,
+          content: 'Rendered inline',
+          data: {
+            callID: 'c5',
+            name: 'render_ui',
+            ui: { id: 'sparkline', title: 'Sparkline', placement: 'inline', html: '<svg/>' },
+          },
+        }),
       ],
       turns: [turn('t1', 'completed')],
       requests: [],
-      eventSeq: 4,
+      eventSeq: 6,
     })
 
     const artifacts = uiArtifactsOf(state)
-    expect(artifacts).toHaveLength(1)
-    expect(artifacts[0]).toEqual({
+    expect(artifacts.map(a => ({ id: a.id, placement: a.placement, itemID: a.itemID }))).toEqual([
+      { id: 'sparkline', placement: 'inline', itemID: 'tool-5' },
+      { id: 'defaulted', placement: 'workbench', itemID: 'tool-4' },
+      { id: 'checkout', placement: 'workbench', itemID: 'tool-2' },
+    ])
+    expect(artifacts.find(a => a.id === 'checkout')).toEqual({
       itemID: 'tool-2',
       seq: 3,
       id: 'checkout',

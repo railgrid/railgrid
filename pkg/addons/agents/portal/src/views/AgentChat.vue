@@ -200,6 +200,14 @@ function closeFollow(): void {
 const seenProjectToolItems = new Set<string>()
 const seenLiveUIMocks = new Set<string>()
 const persistedProjectBySession = new Map<string, string>()
+let lastEmittedUISig = ''
+
+function emitUIArtifacts(items: ToolUI[]): void {
+  const sig = items.map(item => `${item.itemID}:${item.seq}`).join('|')
+  if (sig === lastEmittedUISig) return
+  lastEmittedUISig = sig
+  emit('ui-artifacts-change', items)
+}
 
 function clearTransientState(): void {
   optimistic.value = []
@@ -207,6 +215,7 @@ function clearTransientState(): void {
   approvalBusy.value = {}
   seenProjectToolItems.clear()
   seenLiveUIMocks.clear()
+  lastEmittedUISig = ''
   hasEarlierMessages.value = false
   loadingEarlier.value = false
   earlierError.value = ''
@@ -255,6 +264,11 @@ async function loadEarlierMessages(): Promise<void> {
     const prevTop = el?.scrollTop ?? 0
     atBottom.value = false
     applyHistoryPage(state, page)
+    for (const item of page.items) {
+      if (item.type !== 'tool_call' || item.status !== 'completed') continue
+      seenProjectToolItems.add(item.id)
+      seenLiveUIMocks.add(item.id)
+    }
     const nextOldest = oldestItemSeq(state)
     hasEarlierMessages.value = page.items.length >= SNAPSHOT_LIMIT && nextOldest > 1 && nextOldest < before
     chatVersion.value++
@@ -286,6 +300,7 @@ function openSession(id: string): void {
     messagesHasSnapshot.value = true
     followStatus.value = 'closed'
     emit('session-project', '')
+    lastEmittedUISig = ''
     emit('ui-artifacts-change', [])
     return
   }
@@ -347,7 +362,7 @@ function openSession(id: string): void {
         const sig = extractProjectFromToolItem(item)
         if (sig) snapshotToolProject = sig.project
       }
-      emit('ui-artifacts-change', uiArtifactsOf(state))
+      emitUIArtifacts(uiArtifactsOf(state))
       const oldest = oldestItemSeq(state)
       hasEarlierMessages.value = snapshot.items.length >= SNAPSHOT_LIMIT && oldest > 1
       if (snapshot.session?.id) {
@@ -535,7 +550,7 @@ watch([chatVersion, sessionID, activeSession], ([_ver, id, currentSession]) => {
   let liveCreated = false
   let liveMutated = false
   const currentUI = uiArtifactsOf(state)
-  emit('ui-artifacts-change', currentUI)
+  emitUIArtifacts(currentUI)
   const uiByItemID = new Map(currentUI.map(ui => [ui.itemID, ui]))
   for (const item of state.items.values()) {
     if (item.type !== 'tool_call' || item.status !== 'completed') continue

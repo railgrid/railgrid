@@ -74,6 +74,22 @@ func TestGenerativeUITools(t *testing.T) {
 		if rec.UI.ID != "checkout-flow-prototype" || rec.UI.Placement != "workbench" || rec.UI.HTML != "<div>Hello</div>" {
 			t.Fatalf("unexpected UIReceipt: %+v", rec.UI)
 		}
+
+		// Omitted placement defaults to workbench; explicit "inline" normalizes to inline.
+		defaultOut, err := renderTool.Exec(runCtx, json.RawMessage(`{"title":"Sample Form Mock","html":"<form/>"}`))
+		if err != nil {
+			t.Fatalf("default placement render_ui failed: %v", err)
+		}
+		if !strings.Contains(defaultOut, `placement=workbench`) {
+			t.Fatalf("expected omitted placement to default to workbench, got %q", defaultOut)
+		}
+		inlineOut, err := renderTool.Exec(runCtx, json.RawMessage(`{"title":"Mini Chart","placement":"InLiNe","html":"<svg/>"}`))
+		if err != nil {
+			t.Fatalf("inline placement render_ui failed: %v", err)
+		}
+		if !strings.Contains(inlineOut, `placement=inline`) {
+			t.Fatalf("expected explicit inline placement to normalize to inline, got %q", inlineOut)
+		}
 	})
 
 	t.Run("read_ui resolves stored mock by normalized id and errors cleanly when missing", func(t *testing.T) {

@@ -799,6 +799,8 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(workspaceSource).toContain('@ui-artifacts-change="onUIArtifactsChange"')
     expect(workspaceSource).toContain('<GenerativeUIView')
     expect(workspaceSource).toContain('@build-as-app="buildMockAsApp"')
+    expect(workspaceSource).toContain('Loading interactive mock')
+    expect(workspaceSource).toContain('if (workbenchMaximized.value) workbenchMaximized.value = false')
     expect(chatSource).toContain('uiArtifactsOf')
     expect(chatSource).toContain('canOpenUiInWorkbench?: boolean')
     expect(chatSource).toContain('setDraft')

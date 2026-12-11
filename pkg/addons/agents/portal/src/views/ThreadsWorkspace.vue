@@ -1184,7 +1184,7 @@ watch([activeSessionID, activeAgent], ([nextSessionID, nextAgent], [prevSessionI
   if (nextSessionID !== prevSessionID || nextAgent !== prevAgent) {
     workbench.value = stripSideQuestionTabs(workbench.value, nextSessionID || undefined)
     workbench.value = stripUIMockTabs(workbench.value, nextSessionID || undefined)
-    if (!nextSessionID) activeThreadUIMocks.value = []
+    activeThreadUIMocks.value = []
   }
 })
 
@@ -1206,6 +1206,14 @@ function onUIArtifactsChange(items: ToolUI[]): void {
 function openUIMock(ui: ToolUI): void {
   const parentSessionId = activeSessionID.value
   if (!parentSessionId) return
+  const existingIndex = activeThreadUIMocks.value.findIndex(item => item.id === ui.id)
+  if (existingIndex < 0) {
+    activeThreadUIMocks.value = [ui, ...activeThreadUIMocks.value]
+  } else if (ui.seq >= activeThreadUIMocks.value[existingIndex].seq) {
+    const next = [...activeThreadUIMocks.value]
+    next[existingIndex] = ui
+    activeThreadUIMocks.value = next
+  }
   workbench.value = openUIMockTab(workbench.value, {
     parentSessionId,
     uiId: ui.id,
@@ -1226,10 +1234,14 @@ function resolveUIMockForTab(tab: { uiMock?: { uiId: string } }): ToolUI | null 
 }
 
 function buildMockAsApp(ui: ToolUI): void {
-  const chatHandle = chatRef.value as unknown as { setDraft?: (text: string) => void } | null
-  chatHandle?.setDraft?.(
-    `Build the "${ui.title}" interactive mock into a full Railgrid app project (call read_ui with id="${ui.id}" to inspect the exact HTML).`,
-  )
+  if (workbenchMaximized.value) workbenchMaximized.value = false
+  if (mobileViewport.value) workspaceOpen.value = false
+  void nextTick(() => {
+    const chatHandle = chatRef.value as unknown as { setDraft?: (text: string) => void } | null
+    chatHandle?.setDraft?.(
+      `Build the "${ui.title}" interactive mock into a full Railgrid app project (call read_ui with id="${ui.id}" to inspect the exact HTML).`,
+    )
+  })
 }
 
 function openNewSideQuestion(initialPrompt = ''): void {
@@ -2263,6 +2275,7 @@ function isGroupExpanded(key: string): boolean {
               :can-build-as-app="true"
               @build-as-app="buildMockAsApp"
             />
+            <div v-else class="agents-genui-empty">Loading interactive mock…</div>
           </template>
           <template #launcher>
             <AgentWorkbenchLauncher

@@ -19,6 +19,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -143,6 +144,103 @@ func TestGenerativeUIToolsWiringAndLookup(t *testing.T) {
 		bobSet, _ := bobSrc.Open(ctx, tools.TurnInfo{})
 		if _, err := bobSet.Tools[1].Exec(ctx, json.RawMessage(`{"id":"checkout"}`)); err == nil {
 			t.Fatal("expected RBAC error when bob tries to read alice's private UI mock")
+		}
+	})
+
+	t.Run("read_ui paginates backwards across sessions exceeding 200 items", func(t *testing.T) {
+		adapter, st := testSideQuestionAdapter(t)
+		sess, err := st.CreateSession(ctx, assistant.Session{
+			ID: "sess-long", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate, Title: "Long UI session",
+		})
+		if err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		earlyData, _ := json.Marshal(map[string]any{
+			"callID": "c-early",
+			"name":   tools.RenderUIName,
+			"ui": map[string]any{
+				"id":        "early-only",
+				"title":     "Early Mock",
+				"placement": "workbench",
+				"html":      "<div>EARLY_HTML</div>",
+			},
+		})
+		v1Data, _ := json.Marshal(map[string]any{
+			"callID": "c-v1",
+			"name":   tools.RenderUIName,
+			"ui": map[string]any{
+				"id":        "checkout",
+				"title":     "Checkout v1",
+				"placement": "workbench",
+				"html":      "<div>V1_OLD</div>",
+			},
+		})
+		if _, err := st.AppendItem(ctx, assistant.Item{
+			Cluster: scope.Cluster, SessionID: sess.ID, ID: "i-early", Type: assistant.ItemToolCall, Status: assistant.ItemCompleted,
+			Content: "Rendered early", Data: earlyData,
+		}); err != nil {
+			t.Fatalf("AppendItem early: %v", err)
+		}
+		if _, err := st.AppendItem(ctx, assistant.Item{
+			Cluster: scope.Cluster, SessionID: sess.ID, ID: "i-v1", Type: assistant.ItemToolCall, Status: assistant.ItemCompleted,
+			Content: "Rendered v1", Data: v1Data,
+		}); err != nil {
+			t.Fatalf("AppendItem v1: %v", err)
+		}
+		for i := range 210 {
+			if _, err := st.AppendItem(ctx, assistant.Item{
+				Cluster: scope.Cluster, SessionID: sess.ID, ID: fmt.Sprintf("filler-%d", i),
+				Type: assistant.ItemAgentMessage, Status: assistant.ItemCompleted, Content: "filler",
+			}); err != nil {
+				t.Fatalf("AppendItem filler: %v", err)
+			}
+		}
+		v2Data, _ := json.Marshal(map[string]any{
+			"callID": "c-v2",
+			"name":   tools.RenderUIName,
+			"ui": map[string]any{
+				"id":        "checkout",
+				"title":     "Checkout v2",
+				"placement": "workbench",
+				"html":      "<div>V2_LATEST</div>",
+			},
+		})
+		if _, err := st.AppendItem(ctx, assistant.Item{
+			Cluster: scope.Cluster, SessionID: sess.ID, ID: "i-v2", Type: assistant.ItemToolCall, Status: assistant.ItemCompleted,
+			Content: "Rendered v2", Data: v2Data,
+		}); err != nil {
+			t.Fatalf("AppendItem v2: %v", err)
+		}
+
+		src := adapter.generativeUITools(assistantengine.TurnContext{
+			Session: sess,
+			Turn:    assistant.Turn{ID: "t1", Actor: "alice"},
+		})
+		set, err := src.Open(ctx, tools.TurnInfo{})
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		var readTool tools.Tool
+		for _, tl := range set.Tools {
+			if tl.Name == tools.ReadUIName {
+				readTool = tl
+			}
+		}
+
+		resLatest, err := readTool.Exec(ctx, json.RawMessage(`{"id":"checkout"}`))
+		if err != nil {
+			t.Fatalf("read_ui checkout: %v", err)
+		}
+		if !strings.Contains(resLatest, "V2_LATEST") || strings.Contains(resLatest, "V1_OLD") {
+			t.Fatalf("expected latest checkout V2_LATEST past item 200, got %s", resLatest)
+		}
+
+		resEarly, err := readTool.Exec(ctx, json.RawMessage(`{"id":"early-only"}`))
+		if err != nil {
+			t.Fatalf("read_ui early-only: %v", err)
+		}
+		if !strings.Contains(resEarly, "EARLY_HTML") {
+			t.Fatalf("expected early mock across page boundary, got %s", resEarly)
 		}
 	})
 }

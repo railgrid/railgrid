@@ -11,8 +11,8 @@ You can build and render custom, interactive HTML/CSS/JavaScript experiences dir
 
 1. **Render with `render_ui`**:
    Call `render_ui` with:
-   - `title`: concise human title shown on the inline card or Workbench tab.
-   - `placement`: `"inline"` or `"workbench"`.
+   - `title`: concise human title shown on the clickable chat artifact card (or Workbench tab).
+   - `placement`: `"workbench"` *(default)* or `"inline"`.
    - `html`: a complete, self-contained HTML document or fragment containing inline `<style>` and `<script>`.
    - `id` *(recommended)*: a stable lowercase slug (for example, `checkout-flow` or `latency-chart`). Reuse the same `id` when iterating on feedback so the Workbench tab and preview update cleanly in place instead of spawning duplicates.
    - `summary` *(optional, strongly recommended for `workbench`)*: a concise 1–3 sentence description of what the prototype demonstrates and its main interactive capabilities, shown on the clickable artifact card in chat.
@@ -23,14 +23,14 @@ You can build and render custom, interactive HTML/CSS/JavaScript experiences dir
 3. **Inspect prior mocks with `read_ui`**:
    Call `read_ui(id)` whenever you need to inspect or iterate on an earlier mock from the conversation—or when turning an approved prototype mock into a full Railgrid web application (pair with `system:build-app`).
 
-## Placement Rules (`inline` vs. `workbench`)
+## Placement Rules (`workbench` default vs. `inline`)
 
-- **Use `"inline"`** only for single-purpose visuals or calculators with at most one compact control row (e.g., one slider, segmented switch, or compact SVG diagram) targeting `<= 450px` height.
+- **Use `"workbench"` *(default)* for standalone artifacts and interactive mocks**: renders a clean clickable card (`</> Title` + summary) in the thread response that opens the HTML mock full-height in the Workbench side pane. Always use `"workbench"` for forms, hi-fi UI prototype mocks, multi-screen app wireframes, multi-tab dashboards, master-detail layouts, wide tables, search/filter views, scrolling lists, or anything taller than `450px`.
+  - In Workbench mode, give the root container `background: var(--background)` and group panels using `var(--card)` with `1px solid var(--card-border)`.
+- **Use `"inline"` ONLY when a compact widget belongs directly inside chat**: opt into `"inline"` strictly for single-purpose visuals or calculators with at most one compact control row (e.g., one slider, segmented switch, or compact SVG diagram) targeting `<= 450px` height.
   - Keep `<body class="flush">` (or `background: transparent; margin: 0; padding: 0;`) so it blends cleanly into the chat column with no outer card frame.
   - Inline frames cap at `450px` tall on mobile and `800px` on desktop. Never use `100vh`, `min-h-screen`, or top-level `height: 100%` in inline widgets—the frame auto-sizes from your content height, so viewport-relative heights collapse to a sliver.
   - Avoid nested `overflow-y: auto` scroll containers inside inline embeds.
-- **Use `"workbench"`** for **high-fidelity UI prototype mocks**, multi-screen app wireframes, multi-tab dashboards, master-detail layouts, wide tables, forms with realistic state transitions, or anything taller than `450px`.
-  - In Workbench mode, give the root container `background: var(--background)` and group panels using `var(--card)` with `1px solid var(--card-border)`.
 
 ## Sandbox, Self-Contained Assets & Live Theme Integration
 

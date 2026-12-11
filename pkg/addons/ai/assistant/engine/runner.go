@@ -590,6 +590,30 @@ func (r *runner) closeStream(ctx context.Context, slot **stream, status assistan
 	return r.settle(ctx, it)
 }
 
+func redactToolCallArguments(call runtime.ToolCall) string {
+	if call.Name == tools.RenderUIName {
+		return tools.RedactRenderUIArguments(call.Arguments)
+	}
+	return call.Arguments
+}
+
+func redactToolCalls(calls []runtime.ToolCall) []runtime.ToolCall {
+	var cloned []runtime.ToolCall
+	for i, call := range calls {
+		if call.Name != tools.RenderUIName {
+			continue
+		}
+		if cloned == nil {
+			cloned = append([]runtime.ToolCall(nil), calls...)
+		}
+		cloned[i].Arguments = tools.RedactRenderUIArguments(call.Arguments)
+	}
+	if cloned != nil {
+		return cloned
+	}
+	return calls
+}
+
 func (r *runner) AssistantMessage(ctx context.Context, m runtime.AssistantMessage) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -601,7 +625,7 @@ func (r *runner) AssistantMessage(ctx context.Context, m runtime.AssistantMessag
 			return err
 		}
 	}
-	data := mustJSON(messageData{ToolCalls: m.ToolCalls, Model: m.Model})
+	data := mustJSON(messageData{ToolCalls: redactToolCalls(m.ToolCalls), Model: m.Model})
 	if r.message == nil {
 		if m.Content == "" && len(m.ToolCalls) == 0 {
 			return nil
@@ -635,7 +659,7 @@ func toolItemID(turnID, callID string) string { return "t-" + turnID + "-" + cal
 func (r *runner) ToolStart(ctx context.Context, call runtime.ToolCall) error {
 	saved, err := r.item(ctx, assistant.Item{
 		ID: toolItemID(r.turnID, call.ID), Type: assistant.ItemToolCall, Status: assistant.ItemInProgress,
-		Data: mustJSON(toolData{CallID: call.ID, Name: call.Name, Arguments: call.Arguments}),
+		Data: mustJSON(toolData{CallID: call.ID, Name: call.Name, Arguments: redactToolCallArguments(call)}),
 	})
 	if err != nil {
 		return err
@@ -668,7 +692,7 @@ func (r *runner) ToolEnd(ctx context.Context, res runtime.ToolResult) error {
 		receipt = tools.Receipt{}
 	}
 	args := res.Call.Arguments
-	if receipt.UI != nil {
+	if receipt.UI != nil || res.Call.Name == tools.RenderUIName {
 		args = tools.RedactRenderUIArguments(args)
 	}
 	return r.settle(ctx, assistant.Item{

@@ -355,6 +355,15 @@ railgrid-addon-agents .agents-genui-workbench__frame {
   border: 0;
   background: transparent;
 }
+railgrid-addon-agents .agents-genui-empty {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
 railgrid-addon-agents .agents-side-question-pane {
   display: flex;
   flex-direction: column;

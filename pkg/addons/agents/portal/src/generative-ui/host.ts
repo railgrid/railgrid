@@ -15,7 +15,7 @@ export function boundedGenerativeUIHeight(value: unknown, narrowViewport: boolea
 
 function hostThemeStyles(placement: ToolUIPlacement): string {
   const bodyRule = placement === 'inline'
-    ? 'html, body { margin: 0; padding: 0; background: transparent; height: auto; min-height: 0; overflow-x: hidden; color: var(--foreground); font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }'
+    ? 'html { margin: 0; padding: 0; background: transparent; height: auto; min-height: 0; overflow-x: hidden; } body { display: flow-root; margin: 0; padding: 0; background: transparent; height: auto; min-height: 0; overflow-x: hidden; color: var(--foreground); font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }'
     : 'html { height: 100%; } body { margin: 0; padding: 0; min-height: 100%; background: var(--background); color: var(--foreground); font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }'
   return `<style data-railgrid-ui-host>
 :root {
@@ -89,7 +89,8 @@ function hostRuntimeScript(initialTheme: 'light' | 'dark', placement: ToolUIPlac
       const body = document.body;
       if (!body) return;
       const rect = body.getBoundingClientRect();
-      const next = Math.ceil(Math.max(body.scrollHeight, rect.height));
+      const overflowHeight = body.scrollHeight > window.innerHeight ? body.scrollHeight : 0;
+      const next = Math.ceil(Math.max(rect.height, overflowHeight));
       if (next > 0 && next !== lastHeight) {
         lastHeight = next;
         window.parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { height: next } }, '*');
@@ -112,11 +113,15 @@ function hostRuntimeScript(initialTheme: 'light' | 'dark', placement: ToolUIPlac
 
   return `<script data-railgrid-ui-host>
 (() => {
+  let currentTheme = '';
   const applyTheme = theme => {
-    const isLight = theme === 'light';
+    const normalized = theme === 'light' ? 'light' : 'dark';
+    if (normalized === currentTheme) return;
+    currentTheme = normalized;
+    const isLight = normalized === 'light';
     document.documentElement.classList.toggle('light', isLight);
     document.documentElement.classList.toggle('dark', !isLight);
-    window.dispatchEvent(new CustomEvent('themechange', { detail: { theme: isLight ? 'light' : 'dark' } }));
+    window.dispatchEvent(new CustomEvent('themechange', { detail: { theme: normalized } }));
   };
   applyTheme(${JSON.stringify(initialTheme)});
   window.addEventListener('message', event => {
@@ -153,14 +158,18 @@ export function buildGenerativeUIHTML(
   }
 
   let doc = stripped
-  if (/<head[\s>]/i.test(doc)) {
-    doc = doc.replace(/<head([\s>])/i, `<head$1${cspMeta}${themeStyle}`)
+  if (/<head\b[^>]*>/i.test(doc)) {
+    doc = doc.replace(/<head\b[^>]*>/i, match => `${match}${cspMeta}${themeStyle}`)
+  } else if (/<html\b[^>]*>/i.test(doc)) {
+    doc = doc.replace(/<html\b[^>]*>/i, match => `${match}<head>${cspMeta}${themeStyle}</head>`)
   } else {
     doc = `<head>${cspMeta}${themeStyle}</head>${doc}`
   }
 
-  if (/<\/body>/i.test(doc)) {
-    doc = doc.replace(/<\/body>/i, `${runtimeScript}</body>`)
+  const bodyCloseMatches = [...doc.matchAll(/<\/body>/gi)]
+  const lastBodyClose = bodyCloseMatches[bodyCloseMatches.length - 1]
+  if (lastBodyClose && lastBodyClose.index !== undefined) {
+    doc = `${doc.slice(0, lastBodyClose.index)}${runtimeScript}${doc.slice(lastBodyClose.index)}`
   } else {
     doc = `${doc}${runtimeScript}`
   }
@@ -189,9 +198,11 @@ export class GenerativeUIBridge {
   private resourceSent = false
   private ready = false
   private closed = false
+  private readonly initialTheme: 'light' | 'dark'
   private lastTheme: 'light' | 'dark'
 
   constructor(private readonly opts: GenerativeUIBridgeOptions) {
+    this.initialTheme = opts.theme
     this.lastTheme = opts.theme
   }
 
@@ -211,11 +222,13 @@ export class GenerativeUIBridge {
         return
       case 'ui/notifications/initialized':
         this.ready = true
-        this.opts.post({
-          jsonrpc: '2.0',
-          method: 'ui/notifications/host-context-changed',
-          params: { theme: this.lastTheme },
-        })
+        if (this.lastTheme !== this.initialTheme) {
+          this.opts.post({
+            jsonrpc: '2.0',
+            method: 'ui/notifications/host-context-changed',
+            params: { theme: this.lastTheme },
+          })
+        }
         this.opts.onReady?.()
         return
       case 'ui/notifications/size-changed': {

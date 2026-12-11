@@ -518,10 +518,20 @@ const appTools = computed(() => props.loadMcpApp
   ? [...toolsByID.value.values()].filter(tool => tool.app && !tool.pending && !tool.error)
   : [])
 
-// Settled render_ui widgets/mocks emitted during this message.
-const uiTools = computed(() =>
-  [...toolsByID.value.values()].filter(tool => tool.ui && !tool.pending && !tool.error),
-)
+// Settled render_ui widgets/mocks emitted during this message, deduplicated by ui.id
+// so updating a widget in the same turn replaces its earlier emission in place.
+const uiTools = computed(() => {
+  const latestByID = new Map<string, ToolCall>()
+  for (const tool of toolsByID.value.values()) {
+    if (!tool.ui || tool.pending || tool.error) continue
+    const prev = latestByID.get(tool.ui.id)
+    if (!prev || tool.ui.seq >= prev.ui!.seq) {
+      if (prev) latestByID.delete(tool.ui.id)
+      latestByID.set(tool.ui.id, tool)
+    }
+  }
+  return [...latestByID.values()]
+})
 
 function displayTool(tool: ToolCall): ToolCall {
   if (tool.pending && ['failed', 'interrupted', 'completed', 'aborted'].includes(props.message.progress?.status || '')) {

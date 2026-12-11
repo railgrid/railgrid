@@ -24,14 +24,24 @@ describe('generative-ui host and bridge', () => {
     expect(fragmentHtml).toContain('ui/notifications/size-changed')
     expect(fragmentHtml).toContain('height: auto; min-height: 0;')
 
-    const fullDoc = buildGenerativeUIHTML('<!doctype html><html><head><style>.a{}</style></head><body><main>Mock</main></body></html>', {
+    const fullDoc = buildGenerativeUIHTML('<!doctype html><html lang="en"><head data-x="1"><style>.a{}</style></head><body><script>const x = "</body>";</script><main>Mock</main></body></html>', {
       theme: 'dark',
       placement: 'workbench',
     })
     expect(fullDoc.match(/<!doctype html>/gi)).toHaveLength(1)
+    expect(fullDoc).toContain('<head data-x="1"><meta charset="utf-8">')
+    expect(fullDoc).toContain('const x = "</body>";</script><main>Mock</main><script data-railgrid-ui-host>')
     expect(fullDoc).toContain('data-railgrid-ui-host')
     expect(fullDoc).toContain('<main>Mock</main>')
     expect(fullDoc).not.toContain('ui/notifications/size-changed')
+
+    const noHeadDoc = buildGenerativeUIHTML('<html lang="en"><body><p>Body</p></body></html>', {
+      theme: 'light',
+      placement: 'inline',
+    })
+    expect(noHeadDoc).toContain('<html lang="en"><head><meta charset="utf-8">')
+    expect(noHeadDoc).toContain('display: flow-root;')
+    expect(noHeadDoc).toContain('body.scrollHeight > window.innerHeight')
   })
 
   it('clamps inline heights differently for desktop and mobile viewports', () => {
@@ -63,20 +73,32 @@ describe('generative-ui host and bridge', () => {
 
     bridge.handle({ jsonrpc: '2.0', method: 'ui/notifications/initialized' })
     expect(onReady).toHaveBeenCalledTimes(1)
-    expect(posted[1]).toEqual({
-      jsonrpc: '2.0',
-      method: 'ui/notifications/host-context-changed',
-      params: { theme: 'dark' },
-    })
+    expect(posted).toHaveLength(1)
 
     bridge.handle({ jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { height: 312 } })
     expect(sizes).toEqual([312])
 
     bridge.setTheme('light')
-    expect(posted[2]).toEqual({
+    expect(posted[1]).toEqual({
       jsonrpc: '2.0',
       method: 'ui/notifications/host-context-changed',
       params: { theme: 'light' },
     })
+
+    // If setTheme runs before iframe finishes initializing, flush new theme on initialized.
+    const preInitPosted: unknown[] = []
+    const preInitBridge = new GenerativeUIBridge({
+      post: msg => preInitPosted.push(msg),
+      html: '<!doctype html><div>ok</div>',
+      theme: 'dark',
+    })
+    preInitBridge.setTheme('light')
+    expect(preInitPosted).toHaveLength(0)
+    preInitBridge.handle({ jsonrpc: '2.0', method: 'ui/notifications/initialized' })
+    expect(preInitPosted).toEqual([{
+      jsonrpc: '2.0',
+      method: 'ui/notifications/host-context-changed',
+      params: { theme: 'light' },
+    }])
   })
 })

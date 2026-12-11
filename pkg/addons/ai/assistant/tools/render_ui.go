@@ -77,10 +77,10 @@ func clipRunes(s string, max int) string {
 }
 
 func normalizeUIPlacement(raw string) string {
-	if strings.EqualFold(strings.TrimSpace(raw), "workbench") {
-		return "workbench"
+	if strings.EqualFold(strings.TrimSpace(raw), "inline") {
+		return "inline"
 	}
-	return "inline"
+	return "workbench"
 }
 
 // RedactRenderUIArguments removes bulky raw HTML from render_ui arguments so
@@ -128,8 +128,8 @@ func GenerativeUI(lookup UILookup) Source {
 					},
 					"placement": {
 						"type": "string",
-						"enum": ["inline", "workbench"],
-						"description": "Use 'inline' for compact single-purpose widgets <=450px tall; use 'workbench' for hi-fi app mocks, multi-tab prototypes, dashboards, or taller layouts."
+						"enum": ["workbench", "inline"],
+						"description": "Defaults to 'workbench'. Use 'workbench' (clickable card in chat that opens full-height in the Workbench side pane) for forms, hi-fi app mocks, multi-tab dashboards, wide tables, or anything >450px tall. Use 'inline' ONLY for compact single-purpose visuals <=450px tall with at most one compact control row."
 					},
 					"html": {
 						"type": "string",

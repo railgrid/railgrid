@@ -125,3 +125,46 @@ func TestProjectRedactsRenderUIArguments(t *testing.T) {
 		t.Fatalf("expected metadata preserved in redacted arguments: %s", args)
 	}
 }
+
+func TestRunnerRedactsFailedRenderUIArguments(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	hugeArgs := `{"id":"big","title":"Too Big","placement":"workbench","html":"FAILED_RAW_HTML_SECRET"}`
+	h.script.add(call("1", tools.RenderUIName, hugeArgs), say("done"))
+	s := h.session(h.a, alice)
+	turn := h.wait(h.start(h.a, s, "try big ui", ""), assistant.TurnCompleted)
+	_ = turn
+
+	items := toolItems(t, h, s)
+	td, ok := items["1"]
+	if !ok {
+		t.Fatalf("missing tool item for failed render_ui: %+v", items)
+	}
+	if !td.Error {
+		t.Fatalf("expected failed render_ui call when tool is unmounted/errored, got %+v", td)
+	}
+	if strings.Contains(td.Arguments, "FAILED_RAW_HTML_SECRET") {
+		t.Fatalf("failed render_ui tool item persisted unredacted HTML arguments: %s", td.Arguments)
+	}
+	if !strings.Contains(td.Arguments, `"id":"big"`) {
+		t.Fatalf("expected metadata preserved on failed render_ui redaction: %s", td.Arguments)
+	}
+
+	rawItems, err := h.a.Items(h.ctx(), h.scope, alice, s.ID, store.ListOptions{})
+	if err != nil {
+		t.Fatalf("list items: %v", err)
+	}
+	for _, it := range rawItems {
+		if it.Type != assistant.ItemAgentMessage {
+			continue
+		}
+		if strings.Contains(string(it.Data), "FAILED_RAW_HTML_SECRET") {
+			t.Fatalf("agent_message item persisted unredacted HTML in toolCalls: %s", it.Data)
+		}
+		var md messageData
+		if err := json.Unmarshal(it.Data, &md); err == nil && len(md.ToolCalls) > 0 && md.ToolCalls[0].Name == tools.RenderUIName {
+			if !strings.Contains(md.ToolCalls[0].Arguments, `"id":"big"`) {
+				t.Fatalf("expected metadata preserved in agent_message toolCalls: %s", md.ToolCalls[0].Arguments)
+			}
+		}
+	}
+}
