@@ -108,8 +108,8 @@ func PostgresImage(platform *operatorv1alpha1.Platform) string {
 // pick by itself does not have, and kcp's virtual workspaces must be the
 // hub's build to serve the add-ons' custom subresources.
 const (
-	DefaultKCPImageRepository = "ghcr.io/mjudeikis/kcp"
-	DefaultKCPImageTag        = "e40a1a954"
+	DefaultKCPImageRepository = "ghcr.io/railgrid/kcp"
+	DefaultKCPImageTag        = "c3f399c70"
 )
 
 // KCPImage is the kcp image for kcp-operator in the two parts it takes an
