@@ -403,6 +403,10 @@ async function bind(addon: AddonRow) {
     if (props.orgUUID === orgUUID && props.workspaceUUID === workspaceUUID && opID === mutationID) {
       void loadToolsInventory()
     }
+  } catch (e) {
+    if (props.orgUUID === orgUUID && props.workspaceUUID === workspaceUUID && opID === mutationID) {
+      toast('error', e instanceof Error ? e.message : `Could not bind ${addon.displayName}.`)
+    }
   } finally {
     if (opID === mutationID) busy.value = ''
   }
@@ -433,6 +437,10 @@ async function unbind(addon: AddonRow) {
     await load()
     if (props.orgUUID === orgUUID && props.workspaceUUID === workspaceUUID && opID === mutationID) {
       void loadToolsInventory()
+    }
+  } catch (e) {
+    if (props.orgUUID === orgUUID && props.workspaceUUID === workspaceUUID && opID === mutationID) {
+      toast('error', e instanceof Error ? e.message : `Could not disable ${addon.displayName}.`)
     }
   } finally {
     if (opID === mutationID) busy.value = ''

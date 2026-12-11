@@ -92,6 +92,8 @@ test('AddonCatalog uses ResourcePage, segmented switcher, Featured hero, 2-col s
   assert.match(catalogSFC.source, /\.addon-catalog-search::-webkit-search-cancel-button[\s\S]*appearance:\s*none/)
   assert.match(catalogSFC.script, /if \(!clusterName\.value \|\| boundAddons\.value\.length === 0\) \{\s*toolsRequestID \+= 1/)
   assert.match(catalogSFC.script, /if \(!confirmed \|\| busy\.value \|\| props\.orgUUID !== orgUUID \|\| props\.workspaceUUID !== workspaceUUID\) return/)
+  assert.match(catalogSFC.script, /Could not bind \$\{addon\.displayName\}\./)
+  assert.match(catalogSFC.script, /Could not disable \$\{addon\.displayName\}\./)
   assert.match(catalogSFC.template, /<Lock class="h-4 w-4"/)
   assert.doesNotMatch(catalogSFC.template, /Create add-on/)
   assert.doesNotMatch(catalogSFC.template, /:aria-label="`Disable \$\{addon\.displayName\}`"/)
