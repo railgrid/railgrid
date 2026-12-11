@@ -3,11 +3,18 @@ import {
   addCustomFolder,
   folderFromSession,
   groupAggregateThreads,
+  groupAggregateThreadsByMode,
   readCustomFolders,
   resolveSessionFolder,
   setSessionFolderCache,
+  sortAggregateThreads,
   type AggregateThread,
 } from './threadFolders'
+import {
+  DEFAULT_THREAD_SIDEBAR_PREFS,
+  readThreadSidebarPrefs,
+  writeThreadSidebarPrefs,
+} from './threadSidebarPrefs'
 import type { Session } from './types'
 
 function session(id: string, settings?: Record<string, unknown>, project = ''): Session {
@@ -88,5 +95,82 @@ describe('threadFolders', () => {
       ['folder', 'EmptyFolder', []],
       ['none', 'No project', ['s-none']],
     ])
+  })
+
+  it('sorts aggregate threads by updated, created, or title', () => {
+    const items: AggregateThread[] = [
+      {
+        agentName: 'helper',
+        agentDisplayName: 'Helper',
+        session: {
+          ...session('s-1'),
+          title: 'Zebra task',
+          createdAt: '2026-12-03T10:00:00Z',
+          updatedAt: '2026-12-03T10:00:00Z',
+        },
+      },
+      {
+        agentName: 'helper',
+        agentDisplayName: 'Helper',
+        session: {
+          ...session('s-2'),
+          title: 'alpha task',
+          createdAt: '2026-12-02T10:00:00Z',
+          updatedAt: '2026-12-05T10:00:00Z',
+        },
+      },
+      {
+        agentName: 'helper',
+        agentDisplayName: 'Helper',
+        session: {
+          ...session('s-3'),
+          title: 'Middle task',
+          createdAt: '2026-12-04T10:00:00Z',
+          updatedAt: '2026-12-04T10:00:00Z',
+        },
+      },
+    ]
+
+    expect(sortAggregateThreads(items, 'updated').map(e => e.session.id)).toEqual(['s-2', 's-3', 's-1'])
+    expect(sortAggregateThreads(items, 'created').map(e => e.session.id)).toEqual(['s-3', 's-1', 's-2'])
+    expect(sortAggregateThreads(items, 'title').map(e => e.session.id)).toEqual(['s-2', 's-3', 's-1'])
+  })
+
+  it('groups aggregate threads by agent or flat none mode', () => {
+    const items: AggregateThread[] = [
+      entry('s-1', { agent: 'z-agent' }),
+      entry('s-2', { agent: 'a-agent' }),
+      entry('s-3', { agent: 'z-agent' }),
+    ]
+
+    const byAgent = groupAggregateThreadsByMode(items, 'c-1', [], 'agent')
+    expect(byAgent.map(g => [g.kind, g.label, g.items.map(i => i.session.id)])).toEqual([
+      ['agent', 'a-agent', ['s-2']],
+      ['agent', 'z-agent', ['s-1', 's-3']],
+    ])
+
+    const flat = groupAggregateThreadsByMode(items, 'c-1', [], 'none')
+    expect(flat.map(g => [g.kind, g.items.map(i => i.session.id)])).toEqual([
+      ['flat', ['s-1', 's-2', 's-3']],
+    ])
+    expect(groupAggregateThreadsByMode([], 'c-1', [], 'none')).toEqual([])
+  })
+
+  it('reads, validates, and persists thread sidebar preferences', () => {
+    expect(readThreadSidebarPrefs('c-prefs', 'u-1')).toEqual(DEFAULT_THREAD_SIDEBAR_PREFS)
+    writeThreadSidebarPrefs('c-prefs', 'u-1', {
+      groupBy: 'agent',
+      sortBy: 'title',
+      subtitle: 'project',
+      showProviderIcon: false,
+      showTimestamp: false,
+    })
+    expect(readThreadSidebarPrefs('c-prefs', 'u-1')).toEqual({
+      groupBy: 'agent',
+      sortBy: 'title',
+      subtitle: 'project',
+      showProviderIcon: false,
+      showTimestamp: false,
+    })
   })
 })

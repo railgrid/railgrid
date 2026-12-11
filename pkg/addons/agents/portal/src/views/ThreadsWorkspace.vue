@@ -3,10 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   AppWindow,
   Bot,
-  Check,
   Folder,
   FolderPlus,
-  ListFilter,
   Maximize,
   Minimize,
   PanelLeft,
@@ -14,6 +12,7 @@ import {
   Pin,
   Plus,
   Search,
+  SlidersHorizontal,
   X,
 } from 'lucide-vue-next'
 import { type AIAgentMenuChoice } from '@portal/agentkit/AIAgentModelMenu.vue'
@@ -42,6 +41,7 @@ import ProjectOverviewPopover from '../components/ProjectOverviewPopover.vue'
 import ThreadHoverCard from '../components/ThreadHoverCard.vue'
 import ThreadRailItem from '../components/ThreadRailItem.vue'
 import ThreadRowMenu from '../components/ThreadRowMenu.vue'
+import ThreadSidebarMenu from '../components/ThreadSidebarMenu.vue'
 import { ApiError, type ApiClient } from '../api'
 import {
   activateAgentWorkbenchTab,
@@ -79,13 +79,20 @@ import {
   addCustomFolder,
   folderFromSession,
   folderRevision,
-  groupAggregateThreads,
+  groupAggregateThreadsByMode,
   readCustomFolders,
   resolveSessionFolder,
   setSessionFolderCache,
+  sortAggregateThreads,
   type AggregateThread,
   type ThreadFolderGroup,
 } from '../threadFolders'
+import {
+  DEFAULT_THREAD_SIDEBAR_PREFS,
+  readThreadSidebarPrefs,
+  writeThreadSidebarPrefs,
+  type ThreadSidebarPrefs,
+} from '../threadSidebarPrefs'
 import {
   buildMoveSessionSettings,
   buildThreadHref,
@@ -298,26 +305,49 @@ function clearAgentFilter(): void {
   chooseAgentFilter('')
 }
 
-function closeFilterOnDocClick(event: PointerEvent): void {
-  if (!filterMenuOpen.value) return
-  const target = event.target instanceof Element ? event.target : null
-  if (!target?.closest('[data-threads-filter-control]')) filterMenuOpen.value = false
+const sidebarPrefs = ref<ThreadSidebarPrefs>({ ...DEFAULT_THREAD_SIDEBAR_PREFS })
+const archivedOnly = ref(false)
+const unreadOnly = ref(false)
+
+watch([() => props.api.cluster, userKey], ([c, u]) => {
+  sidebarPrefs.value = readThreadSidebarPrefs(c, u)
+}, { immediate: true })
+
+function updateSidebarPrefs(patch: Partial<ThreadSidebarPrefs>): void {
+  const next = { ...sidebarPrefs.value, ...patch }
+  sidebarPrefs.value = next
+  writeThreadSidebarPrefs(props.api.cluster, userKey.value, next)
 }
-function closeFilterOnKeydown(event: KeyboardEvent): void {
-  if (!filterMenuOpen.value || event.key !== 'Escape') return
-  event.preventDefault()
-  event.stopPropagation()
-  filterMenuOpen.value = false
-  filterBtnRef.value?.focus()
+
+function selectSidebarAgentFilter(agentName: string): void {
+  agentFilter.value = agentName
+  if (agentName) {
+    composeAgent.value = agentName
+    userPickedComposeAgent.value = true
+    try { localStorage.setItem(lastUsedAgentKey.value, agentName) } catch { /* ignore */ }
+  } else if (props.agent && !props.threadId) {
+    emit('navigate', { kind: 'threads' }, 'replace')
+  }
 }
-onMounted(() => {
-  document.addEventListener('pointerdown', closeFilterOnDocClick, { capture: true })
-  document.addEventListener('keydown', closeFilterOnKeydown, { capture: true })
-})
-onBeforeUnmount(() => {
-  document.removeEventListener('pointerdown', closeFilterOnDocClick, { capture: true })
-  document.removeEventListener('keydown', closeFilterOnKeydown, { capture: true })
-})
+
+function resetSidebarFilters(): void {
+  clearAgentFilter()
+  archivedOnly.value = false
+  unreadOnly.value = false
+}
+
+const hasActiveSidebarFilters = computed(() =>
+  Boolean(agentFilter.value) || archivedOnly.value || unreadOnly.value,
+)
+
+const sidebarAgentOptions = computed(() =>
+  agentsList.value.map(ag => ({
+    name: ag.metadata.name,
+    displayName: ag.spec.displayName?.trim() || ag.metadata.name,
+    count: activeCountByAgent.value.get(ag.metadata.name) ?? 0,
+    toneClass: agentToneClass(ag.metadata.name),
+  })),
+)
 
 const customFolders = ref<string[]>([])
 watch([() => props.api.cluster, userKey], ([c, u]) => {
@@ -356,13 +386,19 @@ function toggleGroup(key: string): void {
 }
 
 const DEFAULT_VISIBLE_THREADS_PER_GROUP = 6
+const DEFAULT_VISIBLE_THREADS_FLAT = 12
 const expandedGroupLists = ref<Record<string, boolean>>({})
 
+function groupPageLimit(group: ThreadFolderGroup): number {
+  return group.kind === 'flat' ? DEFAULT_VISIBLE_THREADS_FLAT : DEFAULT_VISIBLE_THREADS_PER_GROUP
+}
+
 function visibleGroupItems(group: ThreadFolderGroup): AggregateThread[] {
+  const limit = groupPageLimit(group)
   if (
     searchQuery.value.trim()
     || expandedGroupLists.value[group.key]
-    || group.items.length <= DEFAULT_VISIBLE_THREADS_PER_GROUP
+    || group.items.length <= limit
   ) {
     return group.items
   }
@@ -370,11 +406,11 @@ function visibleGroupItems(group: ThreadFolderGroup): AggregateThread[] {
   const activeAg = activeAgent.value
   if (activeSid && activeAg) {
     const activeIdx = group.items.findIndex(e => e.session.id === activeSid && e.agentName === activeAg)
-    if (activeIdx >= DEFAULT_VISIBLE_THREADS_PER_GROUP) {
+    if (activeIdx >= limit) {
       return group.items.slice(0, activeIdx + 1)
     }
   }
-  return group.items.slice(0, DEFAULT_VISIBLE_THREADS_PER_GROUP)
+  return group.items.slice(0, limit)
 }
 
 function hiddenGroupCount(group: ThreadFolderGroup): number {
@@ -399,7 +435,16 @@ function matchesFilter(entry: AggregateThread): boolean {
     || fld.includes(q)
 }
 
-const filteredActive = computed(() => activeEntries.value.filter(matchesFilter))
+const sourceEntries = computed(() => (archivedOnly.value ? settledEntries.value : activeEntries.value))
+const filteredActive = computed(() =>
+  sortAggregateThreads(
+    sourceEntries.value.filter(entry =>
+      matchesFilter(entry)
+      && (!unreadOnly.value || unreadKeySet.value.has(threadKey(entry.agentName, entry.session.id))),
+    ),
+    sidebarPrefs.value.sortBy,
+  ),
+)
 
 // ---- pins, unread, hover preview card, and row action menu ------------------
 
@@ -414,20 +459,46 @@ const unreadKeys = ref<string[]>([])
 const unreadKeySet = computed(() => new Set(unreadKeys.value))
 
 const pinnedActive = computed(() => {
+  if (archivedOnly.value) return []
   const rank = new Map(pinnedKeys.value.map((key, idx) => [key, idx]))
   return filteredActive.value
     .filter(entry => pinnedKeySet.value.has(threadKey(entry.agentName, entry.session.id)))
     .sort((a, b) => (rank.get(threadKey(a.agentName, a.session.id)) ?? 0) - (rank.get(threadKey(b.agentName, b.session.id)) ?? 0))
 })
 const unpinnedActive = computed(() =>
-  filteredActive.value.filter(entry => !pinnedKeySet.value.has(threadKey(entry.agentName, entry.session.id))),
+  archivedOnly.value
+    ? filteredActive.value
+    : filteredActive.value.filter(entry => !pinnedKeySet.value.has(threadKey(entry.agentName, entry.session.id))),
 )
 const groupedActive = computed(() => {
   folderRevision.value
-  return groupAggregateThreads(unpinnedActive.value, props.api.cluster, allFolderNames.value, {
-    includeEmptyFolders: !searchQuery.value.trim() && !agentFilter.value,
+  return groupAggregateThreadsByMode(unpinnedActive.value, props.api.cluster, allFolderNames.value, sidebarPrefs.value.groupBy, {
+    includeEmptyFolders: !archivedOnly.value && !unreadOnly.value && !searchQuery.value.trim() && !agentFilter.value,
   })
 })
+
+function entrySubtitleLabel(entry: AggregateThread): string {
+  const proj = resolveSessionProject(props.api.cluster, entry.agentName, entry.session)
+  if (proj) {
+    const obj = projectsList.value.find(p => p.name === proj)
+    return obj?.displayName?.trim() || proj
+  }
+  const fld = resolveSessionFolder(props.api.cluster, entry.agentName, entry.session)
+  return fld || 'No project'
+}
+
+function markAllThreadsRead(): void {
+  const scope = threadsRailScope.value
+  let marked = 0
+  for (const entry of activeEntries.value) {
+    const key = threadKey(entry.agentName, entry.session.id)
+    if (!unreadKeySet.value.has(key)) continue
+    markAssistantThreadRead(scope, { id: key, updatedAt: entry.session.updatedAt })
+    marked += 1
+  }
+  unreadKeys.value = []
+  if (marked > 0) toast('ok', 'All threads marked as read.')
+}
 
 const menuEntryKey = ref('')
 const menuAnchorEl = ref<HTMLElement | null>(null)
@@ -961,6 +1032,22 @@ watch(
   },
   { immediate: true, flush: 'post' },
 )
+
+function startNewAgentThread(agentName: string): void {
+  if (!agentName) return
+  pendingProject.value = ''
+  pendingFolder.value = ''
+  sessionProjectName.value = ''
+  composeAgent.value = agentName
+  userPickedComposeAgent.value = true
+  try { localStorage.setItem(lastUsedAgentKey.value, agentName) } catch { /* ignore */ }
+  if (narrowViewport.value) railOpen.value = false
+  if (props.threadId) {
+    emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads', agent: agentName })
+  } else {
+    chatRef.value?.startNewChat()
+  }
+}
 
 function startNewProjectThread(projectName: string): void {
   pendingProject.value = projectName
@@ -1614,19 +1701,19 @@ function isGroupExpanded(key: string): boolean {
                       </button>
                       <div class="agents-threads-header-actions">
                         <button
-                          v-if="agentsList.length > 1 || !!agentFilter"
                           ref="filterBtnRef"
                           type="button"
                           class="agents-threads-header-btn"
-                          :class="{ 'is-active': !!agentFilter || filterMenuOpen }"
+                          :class="{ 'is-active': hasActiveSidebarFilters || filterMenuOpen }"
                           :aria-expanded="filterMenuOpen ? 'true' : 'false'"
                           aria-haspopup="menu"
+                          data-testid="threads-customize-sidebar-btn"
                           data-threads-filter-control
-                          title="Filter by agent"
-                          aria-label="Filter by agent"
+                          title="Customize Sidebar"
+                          aria-label="Customize Sidebar"
                           @click="filterMenuOpen = !filterMenuOpen"
                         >
-                          <ListFilter :size="14" :stroke-width="1.75" aria-hidden="true" />
+                          <SlidersHorizontal :size="14" :stroke-width="1.75" aria-hidden="true" />
                         </button>
                         <button
                           type="button"
@@ -1653,50 +1740,46 @@ function isGroupExpanded(key: string): boolean {
                   </Transition>
                 </div>
 
-                <div v-if="filterMenuOpen" class="agents-threads-filter-menu" role="menu" aria-label="Filter threads by agent" data-k-menu data-threads-filter-control>
-                  <button
-                    type="button"
-                    class="agents-threads-filter-item"
-                    :class="{ 'is-active': !agentFilter }"
-                    role="menuitemradio"
-                    :aria-checked="!agentFilter ? 'true' : 'false'"
-                    @click="chooseAgentFilter('')"
-                  >
-                    <span class="agents-threads-filter-item__name">All agents</span>
-                    <span class="agents-threads-filter-item__count">{{ activeEntries.length }}</span>
-                    <Check v-if="!agentFilter" :size="13" :stroke-width="2" class="agents-threads-filter-item__check" aria-hidden="true" />
-                  </button>
-                  <button
-                    v-for="ag in agentsList"
-                    :key="ag.metadata.name"
-                    type="button"
-                    class="agents-threads-filter-item"
-                    :class="{ 'is-active': agentFilter === ag.metadata.name }"
-                    role="menuitemradio"
-                    :aria-checked="agentFilter === ag.metadata.name ? 'true' : 'false'"
-                    @click="chooseAgentFilter(ag.metadata.name)"
-                  >
-                    <span class="agents-threads-item__dot" :class="agentToneClass(ag.metadata.name)" aria-hidden="true" />
-                    <span class="agents-threads-filter-item__name">{{ ag.spec.displayName || ag.metadata.name }}</span>
-                    <span class="agents-threads-filter-item__count">{{ activeCountByAgent.get(ag.metadata.name) ?? 0 }}</span>
-                    <Check v-if="agentFilter === ag.metadata.name" :size="13" :stroke-width="2" class="agents-threads-filter-item__check" aria-hidden="true" />
-                  </button>
-                </div>
-
-                <div v-if="agentFilter" class="agents-threads-active-filter">
-                  <span class="agents-threads-active-filter__label">
-                    <span class="agents-threads-item__dot" :class="agentToneClass(agentFilter)" aria-hidden="true" />
-                    <span>{{ activeAgentFilterLabel }}</span>
-                  </span>
-                  <button
-                    type="button"
-                    class="agents-threads-active-filter__clear"
-                    title="Show all agents"
-                    aria-label="Clear agent filter"
-                    @click="clearAgentFilter"
-                  >
-                    <X :size="12" :stroke-width="2" aria-hidden="true" />
-                  </button>
+                <div v-if="hasActiveSidebarFilters" class="agents-threads-active-filters" data-testid="threads-active-filters">
+                  <div v-if="archivedOnly" class="agents-threads-active-filter">
+                    <span class="agents-threads-active-filter__label"><span>Archived only</span></span>
+                    <button
+                      type="button"
+                      class="agents-threads-active-filter__clear"
+                      title="Show active threads"
+                      aria-label="Clear archived filter"
+                      @click="archivedOnly = false"
+                    >
+                      <X :size="12" :stroke-width="2" aria-hidden="true" />
+                    </button>
+                  </div>
+                  <div v-if="unreadOnly" class="agents-threads-active-filter">
+                    <span class="agents-threads-active-filter__label"><span>Unread only</span></span>
+                    <button
+                      type="button"
+                      class="agents-threads-active-filter__clear"
+                      title="Show read and unread"
+                      aria-label="Clear unread filter"
+                      @click="unreadOnly = false"
+                    >
+                      <X :size="12" :stroke-width="2" aria-hidden="true" />
+                    </button>
+                  </div>
+                  <div v-if="agentFilter" class="agents-threads-active-filter">
+                    <span class="agents-threads-active-filter__label">
+                      <span class="agents-threads-item__dot" :class="agentToneClass(agentFilter)" aria-hidden="true" />
+                      <span>{{ activeAgentFilterLabel }}</span>
+                    </span>
+                    <button
+                      type="button"
+                      class="agents-threads-active-filter__clear"
+                      title="Show all agents"
+                      aria-label="Clear agent filter"
+                      @click="clearAgentFilter"
+                    >
+                      <X :size="12" :stroke-width="2" aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
 
                 <form v-if="newFolderOpen" class="agents-threads-new-folder" @submit.prevent="submitNewFolder">
@@ -1721,6 +1804,14 @@ function isGroupExpanded(key: string): boolean {
                 </div>
                 <div v-else-if="!pinnedActive.length && !groupedActive.length" class="k-ai-conversation-rail__empty agents-threads-empty-state">
                   <span v-if="searchQuery">No threads match this search.</span>
+                  <template v-else-if="archivedOnly">
+                    <span>No archived threads{{ agentFilter ? ` for ${activeAgentFilterLabel}` : '' }}.</span>
+                    <button type="button" class="k-btn k-btn--text k-btn--sm" @click="archivedOnly = false">Show active threads</button>
+                  </template>
+                  <template v-else-if="unreadOnly">
+                    <span>No unread threads{{ agentFilter ? ` for ${activeAgentFilterLabel}` : '' }}.</span>
+                    <button type="button" class="k-btn k-btn--text k-btn--sm" @click="resetSidebarFilters">Reset filters</button>
+                  </template>
                   <template v-else-if="agentFilter">
                     <span>No threads for {{ activeAgentFilterLabel }} yet.</span>
                     <button type="button" class="k-btn k-btn--text k-btn--sm" @click="clearAgentFilter">Show all agents</button>
@@ -1749,6 +1840,10 @@ function isGroupExpanded(key: string): boolean {
                           :provider-brand="providerByEntryKey.get(threadKey(entry.agentName, entry.session.id)) ?? null"
                           :relative-time="compactRelativeTime(entry.session.updatedAt)"
                           :title="sessionLabel(entry.session)"
+                          :subtitle-mode="sidebarPrefs.subtitle"
+                          :subtitle-label="entrySubtitleLabel(entry)"
+                          :show-provider-icon="sidebarPrefs.showProviderIcon"
+                          :show-timestamp="sidebarPrefs.showTimestamp"
                           @select="selectThread(entry)"
                           @quick-archive="toggleArchiveThread(entry)"
                           @open-menu="openRowMenu(entry, $event)"
@@ -1762,8 +1857,8 @@ function isGroupExpanded(key: string): boolean {
                     </ul>
                   </section>
 
-                  <section v-for="group in groupedActive" :key="group.key" class="agents-threads-group">
-                    <div class="k-ai-conversation-rail__project-header">
+                  <section v-for="group in groupedActive" :key="group.key" class="agents-threads-group" :data-thread-group-kind="group.kind">
+                    <div v-if="group.kind !== 'flat'" class="k-ai-conversation-rail__project-header">
                       <button
                         type="button"
                         class="k-ai-conversation-rail__project-toggle"
@@ -1772,22 +1867,23 @@ function isGroupExpanded(key: string): boolean {
                         @click="toggleGroup(group.key)"
                       >
                         <AppWindow v-if="group.kind === 'project'" class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
+                        <span v-else-if="group.kind === 'agent'" class="agents-threads-item__dot" :class="agentToneClass(group.agentName || '')" aria-hidden="true" />
                         <Folder v-else class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
                         <span class="k-ai-conversation-rail__project-name">{{ group.label }}</span>
                       </button>
                       <button
-                        v-if="group.kind === 'project' || group.kind === 'folder'"
+                        v-if="group.kind === 'project' || group.kind === 'folder' || group.kind === 'agent'"
                         type="button"
                         class="k-ai-conversation-rail__project-add"
-                        :title="`New thread in ${group.label}`"
-                        :aria-label="`New thread in ${group.label}`"
-                        @click="group.kind === 'project' ? startNewProjectThread(group.label) : startNewThread(group.label)"
+                        :title="group.kind === 'agent' ? `New thread with ${group.label}` : `New thread in ${group.label}`"
+                        :aria-label="group.kind === 'agent' ? `New thread with ${group.label}` : `New thread in ${group.label}`"
+                        @click="group.kind === 'project' ? startNewProjectThread(group.label) : group.kind === 'agent' ? startNewAgentThread(group.agentName || '') : startNewThread(group.label)"
                       >
                         <Plus :size="14" :stroke-width="1.75" aria-hidden="true" />
                       </button>
                     </div>
-                    <p v-if="!collapsedGroups[group.key] && !group.items.length" class="agents-threads-group-empty">Empty folder</p>
-                    <ul v-else-if="!collapsedGroups[group.key]" class="is-grouped" :aria-label="group.label">
+                    <p v-if="(group.kind === 'flat' || !collapsedGroups[group.key]) && !group.items.length" class="agents-threads-group-empty">Empty folder</p>
+                    <ul v-else-if="group.kind === 'flat' || !collapsedGroups[group.key]" class="is-grouped" :aria-label="group.label">
                       <li v-for="entry in visibleGroupItems(group)" :key="`${entry.agentName}:${entry.session.id}`">
                         <ThreadRailItem
                           :entry="entry"
@@ -1802,6 +1898,10 @@ function isGroupExpanded(key: string): boolean {
                           :provider-brand="providerByEntryKey.get(threadKey(entry.agentName, entry.session.id)) ?? null"
                           :relative-time="compactRelativeTime(entry.session.updatedAt)"
                           :title="sessionLabel(entry.session)"
+                          :subtitle-mode="sidebarPrefs.subtitle"
+                          :subtitle-label="entrySubtitleLabel(entry)"
+                          :show-provider-icon="sidebarPrefs.showProviderIcon"
+                          :show-timestamp="sidebarPrefs.showTimestamp"
                           @select="selectThread(entry)"
                           @quick-archive="toggleArchiveThread(entry)"
                           @open-menu="openRowMenu(entry, $event)"
@@ -1823,7 +1923,7 @@ function isGroupExpanded(key: string): boolean {
                         </button>
                       </li>
                       <li
-                        v-else-if="!searchQuery.trim() && expandedGroupLists[group.key] && group.items.length > DEFAULT_VISIBLE_THREADS_PER_GROUP"
+                        v-else-if="!searchQuery.trim() && expandedGroupLists[group.key] && group.items.length > groupPageLimit(group)"
                         class="agents-threads-show-more-item"
                       >
                         <button
@@ -2137,6 +2237,28 @@ function isGroupExpanded(key: string): boolean {
       :provider-brand="hoveredCardData.providerBrand"
       :updated-label="hoveredCardData.updatedLabel"
       :archived="hoveredCardData.archived"
+    />
+
+    <ThreadSidebarMenu
+      :open="filterMenuOpen"
+      :anchor-el="filterBtnRef"
+      :prefs="sidebarPrefs"
+      :archived-only="archivedOnly"
+      :unread-only="unreadOnly"
+      :agent-filter="agentFilter"
+      :agents="sidebarAgentOptions"
+      :total-active-count="activeEntries.length"
+      :unread-count="unreadKeys.length"
+      @close="filterMenuOpen = false"
+      @update:group-by="updateSidebarPrefs({ groupBy: $event })"
+      @update:sort-by="updateSidebarPrefs({ sortBy: $event })"
+      @update:archived-only="archivedOnly = $event"
+      @update:unread-only="unreadOnly = $event"
+      @update:agent-filter="selectSidebarAgentFilter"
+      @update:subtitle="updateSidebarPrefs({ subtitle: $event })"
+      @update:show-provider-icon="updateSidebarPrefs({ showProviderIcon: $event })"
+      @update:show-timestamp="updateSidebarPrefs({ showTimestamp: $event })"
+      @mark-all-read="markAllThreadsRead"
     />
   </div>
 </template>

@@ -632,4 +632,19 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       }
     }
   })
+
+  it('wires Customize Sidebar button and ThreadSidebarMenu options cleanly', async () => {
+    const sidebarMenuSource = await import('../components/ThreadSidebarMenu.vue?raw')
+    expect(workspaceSource).toContain('data-testid="threads-customize-sidebar-btn"')
+    expect(workspaceSource).toContain('title="Customize Sidebar"')
+    expect(workspaceSource).toContain('<ThreadSidebarMenu')
+    expect(sidebarMenuSource.default).toContain('Group By')
+    expect(sidebarMenuSource.default).toContain('Sort By')
+    expect(sidebarMenuSource.default).toContain('Archived Only')
+    expect(sidebarMenuSource.default).toContain('Advanced')
+    expect(sidebarMenuSource.default).toContain('Filters')
+    expect(sidebarMenuSource.default).toContain('Subtitle')
+    expect(sidebarMenuSource.default).toContain('Decorations')
+    expect(sidebarMenuSource.default).toContain('Mark All as Read')
+  })
 })
