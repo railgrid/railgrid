@@ -20,6 +20,7 @@ function mountOverlay(initialAgent = 'helper', initialProject = '') {
     selectAgent: vi.fn((name: string) => { overlayCtrl.agent = name }),
     pageContext: () => null,
     close: vi.fn(),
+    reportSession: vi.fn(),
     consumeDraft: vi.fn((id: number) => {
       if (overlayCtrl.pendingDraft?.id === id) overlayCtrl.pendingDraft = null
     }),
@@ -231,6 +232,23 @@ describe('AgentOverlay', () => {
     expect(view.chatsOpen.value).toBe(false)
     expect(headerEvent.preventDefault).toHaveBeenCalled()
     expect(headerEvent.stopPropagation).toHaveBeenCalled()
+  })
+
+  it('reports active agent/thread/title to the host overlay on mount and session changes', async () => {
+    const view = mountOverlay('helper')
+    expect(view.overlayCtrl.reportSession).toHaveBeenCalledWith({ agent: 'helper' })
+
+    view.onSessionChange({ id: 'thread-99', title: 'Debug Cluster' })
+    await nextTick()
+    expect(view.overlayCtrl.reportSession).toHaveBeenLastCalledWith({
+      agent: 'helper',
+      threadID: 'thread-99',
+      title: 'Debug Cluster',
+    })
+
+    view.onSessionChange({ id: '', title: '' })
+    await nextTick()
+    expect(view.overlayCtrl.reportSession).toHaveBeenLastCalledWith({ agent: 'helper' })
   })
 
   it('keeps all overlay header controls at least 44px tall on coarse pointers', async () => {

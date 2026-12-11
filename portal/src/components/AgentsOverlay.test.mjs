@@ -38,12 +38,14 @@ function setup({ open = true, routeName = 'dashboard' } = {}) {
     overlayFailed: false,
     pendingDraft: null,
     pendingSend: null,
+    activeSession: null,
     dashboardOrigin: null,
     select() {},
     setPanelWidthPref(w) { overlay.panelWidthPref = w },
     setSidePanel() {},
     setSidePanelClosing() {},
     setChatLauncherVisible() {},
+    setActiveSession(session) { overlay.activeSession = session },
     loadAgents: async () => {},
     openOverlay() { overlay.open = true },
     consumeDraft(id) { if (overlay.pendingDraft?.id === id) overlay.pendingDraft = null },
@@ -177,16 +179,18 @@ test('AgentsOverlay keeps ARIA min/value/max separator bounds ordered on narrow 
 
 test('AgentsOverlay initializes launcherVisible without TDZ ReferenceError when overlay starts closed', () => {
   const onDash = setup({ open: false, routeName: 'dashboard' })
-  assert.equal(onDash.offered.value, true)
+  assert.equal(onDash.offered.value, false)
   assert.equal(onDash.panelVisible.value, false)
   assert.equal(onDash.launcherVisible.value, false)
 
   const onAddon = setup({ open: false, routeName: 'addon' })
+  assert.equal(onAddon.offered.value, true)
   assert.equal(onAddon.launcherVisible.value, true)
 })
 
 test('AgentsOverlay reuses a single fetch instance per attach epoch and re-attaches if element disconnects', async () => {
-  const s = setup()
+  const s = setup({ open: true, routeName: 'addon' })
+  s.route.params = { addon: 'agents', subPath: ['projects'] }
   await s.attach()
 
   const el1 = s.getElement()
@@ -207,8 +211,7 @@ test('AgentsOverlay reuses a single fetch instance per attach epoch and re-attac
   s.route.name = 'addon'
   s.route.params = { addon: 'agents', subPath: ['agents', 'helper', 'chat'] }
   await nextTick()
-  s.route.name = 'dashboard'
-  s.route.params = {}
+  s.route.params = { addon: 'agents', subPath: ['projects'] }
   s.overlay.openOverlay()
   await nextTick()
   await new Promise(resolve => setTimeout(resolve, 0))
@@ -216,6 +219,48 @@ test('AgentsOverlay reuses a single fetch instance per attach epoch and re-attac
   assert.ok(s.getElement())
   assert.equal(s.getElement().isConnected, true)
   assert.notEqual(s.getElement().railgridContext.fetch, initialFetch)
+})
+
+test('AgentsOverlay steps aside on Home and Threads without closing overlay.open and restores when returning', async () => {
+  const s = setup({ open: true, routeName: 'addon' })
+  s.route.params = { addon: 'agents', subPath: ['projects'] }
+  await s.attach()
+
+  const el = s.getElement()
+  assert.ok(el)
+  assert.equal(s.offered.value, true)
+  assert.equal(s.panelVisible.value, true)
+  el.railgridContext.overlay.reportSession({ agent: 'helper', threadID: 't-42', title: 'Inspect build' })
+  assert.deepEqual(s.overlay.activeSession, { agent: 'helper', threadID: 't-42', title: 'Inspect build' })
+
+  // Visiting Home steps the overlay aside without closing overlay.open or detaching the element.
+  s.route.name = 'dashboard'
+  s.route.params = {}
+  await nextTick()
+  assert.equal(s.offered.value, false)
+  assert.equal(s.panelVisible.value, false)
+  assert.equal(s.launcherVisible.value, false)
+  assert.equal(s.overlay.open, true)
+  assert.equal(el.isConnected, true)
+  assert.deepEqual(s.overlay.activeSession, { agent: 'helper', threadID: 't-42', title: 'Inspect build' })
+
+  // Navigating back to a non-chat page restores the exact same overlay element open.
+  s.route.name = 'addon'
+  s.route.params = { addon: 'agents', subPath: ['projects'] }
+  await nextTick()
+  assert.equal(s.offered.value, true)
+  assert.equal(s.panelVisible.value, true)
+  assert.equal(s.overlay.open, true)
+  assert.equal(s.getElement(), el)
+
+  // Visiting Threads also steps aside without closing overlay.open.
+  s.route.params = { addon: 'agents', subPath: ['threads'] }
+  await nextTick()
+  assert.equal(s.offered.value, false)
+  assert.equal(s.overlay.open, true)
+
+  s.detach()
+  assert.equal(s.overlay.activeSession, null)
 })
 
 test('AgentsOverlay hides on Threads and defaults to collapsed with project context on Projects detail pages', async () => {
@@ -277,7 +322,8 @@ test('AgentsOverlay collapses on fullscreen project routes even when overlay.ava
 })
 
 test('AgentsOverlay does not push activeProjectName into a collapsed mounted element on theme or agent changes', async () => {
-  const s = setup({ open: true, routeName: 'dashboard' })
+  const s = setup({ open: true, routeName: 'addon' })
+  s.route.params = { addon: 'agents', subPath: ['projects'] }
   await s.attach()
   const el = s.getElement()
   assert.equal(el.railgridContext.overlay.project, null)

@@ -25,8 +25,9 @@ limitations under the License.
 
   It is hidden when the user is already viewing that same agent's full chat
   page (or on mobile while inside a full-screen workbench/chat surface), and
-  its floating launcher is suppressed on the workspace home while the home
-  composer is visible.
+  steps aside on chat-native pages (Workspace Home and Threads) without closing
+  overlay.open so the mounted chat element survives and restores seamlessly
+  when returning to other workspace pages.
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -123,15 +124,16 @@ let epoch = 0
 let ended = new AbortController()
 let addonFetch: AddonContext['fetch'] | null = null
 
+const onChatNativePage = computed(() => onDashboard.value || onThreadsPage.value)
 const offered = computed(() =>
   overlay.available &&
   !gettingStartedFocused.value &&
-  !onThreadsPage.value &&
+  !onChatNativePage.value &&
   !onSameAgentChat.value &&
   (!onFullScreenChatPage.value || !mobileLayout.value),
 )
 const panelVisible = computed(() => offered.value && overlay.open)
-const launcherVisible = computed(() => offered.value && !panelVisible.value && (!onDashboard.value || !!failure.value))
+const launcherVisible = computed(() => offered.value && !panelVisible.value)
 const cluster = computed(() => overlay.cluster)
 
 const launcherLabel = computed(() => {
@@ -213,17 +215,7 @@ async function collapse(): Promise<void> {
   }
   overlay.close()
   await nextTick()
-  if (onDashboard.value) {
-    const origin = overlay.dashboardOrigin?.isConnected ? overlay.dashboardOrigin : document.getElementById('dashboard-agent-composer')
-    if (origin) {
-      origin.dataset.suppressShortcuts = 'true'
-      origin.focus()
-    } else {
-      launcher.value?.focus()
-    }
-  } else {
-    launcher.value?.focus()
-  }
+  launcher.value?.focus()
   cancelClosingAnimation()
 }
 
@@ -236,6 +228,7 @@ function detach() {
   mountedCluster.value = ''
   failure.value = ''
   loading.value = false
+  overlay.setActiveSession(null)
   if (element) {
     element.railgridContext = null
     element.remove()
@@ -243,10 +236,12 @@ function detach() {
   }
 }
 
-// Leaving the workspace, arriving on the same agent's dedicated chat page or
-// Threads, or entering a full Project preview collapses the panel by default.
-watch([() => overlay.scope, onSameAgentChat, offered], ([, sameChat, isOffered], [previousScope]) => {
-  if (overlay.scope !== previousScope || sameChat || !isOffered) {
+// Leaving the workspace, losing add-on availability, arriving on the same
+// agent's dedicated chat page, or entering a full Project preview closes the
+// panel; chat-native pages (Home, Threads) merely step the panel aside without
+// closing so it restores automatically when returning to other workspace pages.
+watch([() => overlay.scope, () => overlay.available, onSameAgentChat], ([, available, sameChat], [previousScope]) => {
+  if (overlay.scope !== previousScope || !available || sameChat) {
     cancelClosingAnimation()
     overlay.close()
   }
@@ -314,6 +309,7 @@ function context(current: number): AddonContext {
     consumeDraft: id => { if (current === epoch) overlay.consumeDraft(id) },
     pendingSend: overlay.pendingSend,
     consumeSend: id => { if (current === epoch) overlay.consumeSend(id) },
+    reportSession: session => { if (current === epoch) overlay.setActiveSession(session) },
   }
   return {
     addon: AGENTS_ADDON,

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import ts from 'typescript'
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 
 function splitSFC(url) {
   const source = readFileSync(new URL(url, import.meta.url), 'utf8')
@@ -90,6 +90,7 @@ function mountComposer({
     cluster: 'c-1',
     available: overlayAvailable,
     open: overlayOpen,
+    activeSession: null,
     agent: initialAgents[0]?.name ?? null,
     agents: initialAgents,
     agentsScope: 'org-1:ws-1',
@@ -116,18 +117,18 @@ function mountComposer({
     return new Response(JSON.stringify(skillCatalog), { status: 200, headers: { 'Content-Type': 'application/json' } })
   }
   const res = new Function(
-    'computed', 'nextTick', 'ref', 'useId', 'watch', 'useRouter',
-    'ArrowUpRight', 'Bot', 'Boxes', 'FileText', 'GitBranch', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal',
+    'computed', 'ref', 'useId', 'watch', 'useRouter',
+    'ArrowRight', 'ArrowUpRight', 'Bot', 'Boxes', 'FileText', 'GitBranch', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal', 'X',
     'AIComposer', 'AIPrimaryAction', 'AIConversationComposer', 'AIAgentModelMenu',
     'detectAIModelBrand',
     'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel',
     'authFetch', 'coreAddonScript', 'loadAddonScript', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
     'useScopedNavigation', 'AGENTS_ADDON', 'useAgentsOverlayStore', 'useAddonsStore', 'useAuthStore',
     `${composerSFC.compiled}
-    return { greeting, userName, actions, collapsed, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, input, canSend, send, openManageSkills, onActionClick, closeOverlay }`,
+    return { greeting, userName, actions, hasPausedSideChat, pausedSessionLabel, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, input, canSend, send, openManageSkills, onActionClick, resumeSideChat, dismissSideChat }`,
   )(
-    computed, nextTick, ref, () => 'test-id', watch, () => ({ push: async to => { pushed.push(to) } }),
-    {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
+    computed, ref, () => 'test-id', watch, () => ({ push: async to => { pushed.push(to) } }),
+    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
     {}, {}, {}, {},
     detectAIModelBrand,
     effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel,
@@ -197,14 +198,31 @@ test('Option 2 DashboardAgentComposer submits every Home prompt straight into Ag
   mounted.onActionClick(appsAction, { metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, button: 0 })
   assert.equal(mounted.getOverlayOpened(), 0)
 
-  let focused = 0
-  mounted.input.value = { focus: () => { focused += 1 } }
   mounted.onActionClick(docsAction, { metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, button: 0 })
   assert.equal(mounted.getOverlayOpened(), 1)
-  assert.equal(mounted.collapsed.value, true)
-  await mounted.closeOverlay()
-  assert.equal(mounted.collapsed.value, false)
-  assert.equal(focused, 1)
+  assert.equal(mounted.hasPausedSideChat.value, true)
+  assert.equal(mounted.pausedSessionLabel.value, 'Continue side chat with General Assistant')
+
+  mounted.overlay.activeSession = { agent: 'general-assistant', threadID: 't-7', title: 'Release plan' }
+  assert.equal(mounted.pausedSessionLabel.value, 'Resume “Release plan”')
+  mounted.resumeSideChat()
+  assert.equal(mounted.overlay.open, false)
+  assert.equal(mounted.pushed.at(-1), '/org-1/ws-1/addons/agents/threads/general-assistant/t-7')
+
+  mounted.overlay.open = true
+  mounted.overlay.activeSession = { agent: 'general-assistant' }
+  assert.equal(mounted.pausedSessionLabel.value, 'Continue side chat with General Assistant')
+  mounted.resumeSideChat()
+  assert.equal(mounted.overlay.open, false)
+  assert.equal(mounted.pushed.at(-1), '/org-1/ws-1/addons/agents/threads/~agent/general-assistant')
+
+  mounted.overlay.open = true
+  mounted.dismissSideChat()
+  assert.equal(mounted.overlay.open, false)
+  assert.equal(mounted.hasPausedSideChat.value, false)
+
+  assert.doesNotMatch(composerSFC.template, /dashboard-home--collapsed/)
+  assert.match(composerSFC.template, /data-testid="home-resume-side-chat"/)
 
   assert.doesNotMatch(composerSFC.template, /<select/)
   assert.doesNotMatch(composerSFC.template, /Railgrid Studio · New Thread/)

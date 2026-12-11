@@ -16,6 +16,12 @@
 
 import type { PageContext } from './pageContext'
 
+export interface OverlaySessionInfo {
+  agent: string
+  threadID?: string
+  title?: string
+}
+
 export interface AddonOverlay {
   // agent is the agent the overlay talks to: the person's choice, which the
   // console keeps per workspace in this browser. null until they choose.
@@ -37,4 +43,7 @@ export interface AddonOverlay {
   // start and immediately send a new chat inside the overlay.
   pendingSend?: { id: number; agent: string; text: string } | null
   consumeSend?: (id: number) => void
+  // reportSession informs the host which agent/thread is currently active in
+  // the overlay so chat-native views (Home) can offer a resume affordance.
+  reportSession?: (session: OverlaySessionInfo | null) => void
 }

@@ -8,6 +8,7 @@
 
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
+import type { OverlaySessionInfo } from '@/addons/overlayContext'
 import { authFetch } from '@/auth/session'
 import { useAddonsStore } from './addons'
 import { useAuthStore } from './auth'
@@ -96,6 +97,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
   const overlayFailed = ref(false)
   const pendingDraft = ref<OverlayDraft | null>(null)
   const pendingSend = ref<OverlaySend | null>(null)
+  const activeSession = ref<OverlaySessionInfo | null>(null)
   const dashboardOrigin = shallowRef<HTMLElement | null>(null)
   let generation = 0
   let promptSeq = 0
@@ -117,6 +119,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     agentsError.value = ''
     pendingDraft.value = null
     pendingSend.value = null
+    activeSession.value = null
     dashboardOrigin.value = null
   })
   const cluster = computed(() => tenant.activeWorkspace?.clusterName ?? '')
@@ -263,6 +266,21 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     open.value = false
   }
 
+  function setActiveSession(session: OverlaySessionInfo | null): void {
+    const cleanAgent = session?.agent?.trim() ?? ''
+    if (!cleanAgent) {
+      activeSession.value = null
+      return
+    }
+    const cleanThreadID = session?.threadID?.trim() ?? ''
+    const cleanTitle = session?.title?.trim() ?? ''
+    activeSession.value = {
+      agent: cleanAgent,
+      ...(cleanThreadID ? { threadID: cleanThreadID } : {}),
+      ...(cleanTitle ? { title: cleanTitle } : {}),
+    }
+  }
+
   return {
     open,
     agent,
@@ -278,6 +296,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     overlayFailed,
     pendingDraft,
     pendingSend,
+    activeSession,
     dashboardOrigin,
     scope,
     cluster,
@@ -293,6 +312,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
     sendFromDashboard,
     consumeDraft,
     consumeSend,
+    setActiveSession,
     close,
   }
 })
