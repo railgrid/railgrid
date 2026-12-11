@@ -2,6 +2,7 @@ import ts from 'typescript'
 import { computed, nextTick, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import richComposerSource from '../components/AgentRichComposer.vue?raw'
+import overlaySource from './AgentOverlay.vue?raw'
 import chatMessageSource from './ChatMessage.vue?raw'
 import chatSource from './AgentChat.vue?raw'
 import { draftSkillIDs, inlineMessageParts, sendableContent, sendableInlineContent } from '../chat/view'
@@ -186,8 +187,12 @@ describe('AgentChat /skill command palette integration', () => {
     expect(chatMessageSource).not.toContain('class="agents-page-context"')
     expect(chatMessageSource).toContain('agents-inline-skill')
     expect(chatMessageSource).toContain('data-testid="message-inline-skill"')
+    expect(chatMessageSource).toContain('triggerInlineSkillClick')
+    expect(chatMessageSource).toContain('handleInlineSkillKeydown')
+    expect(chatMessageSource).toContain("'is-clickable': canOpenSkill")
     expect(chatMessageSource).toContain('<AIHoverDetailCard')
     expect(chatMessageSource).toContain('test-id="skill-hover-card"')
+    expect(overlaySource).toContain("@open-skills=\"onNavigate({ kind: 'agent', name: agent, tab: 'skills', ...($event ? { skillID: $event } : {}) })\"")
     expect(chatMessageSource).toContain('<AISkillIcon')
     expect(chatMessageSource).toContain('data-testid="message-context-btn"')
     expect(chatMessageSource).toContain('data-testid="message-context-popover"')

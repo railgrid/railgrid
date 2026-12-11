@@ -13,6 +13,7 @@ import { Download, Info, MapPin } from 'lucide-vue-next'
 import AIAttachmentReceipts from '@portal/agentkit/AIAttachmentReceipts.vue'
 import AIConversationTurn from '@portal/agentkit/AIConversationTurn.vue'
 import AIHoverDetailCard from '@portal/agentkit/AIHoverDetailCard.vue'
+import { useHoverDetailCard } from '@portal/agentkit/useHoverDetailCard'
 import AISkillIcon from '@portal/agentkit/AISkillIcon.vue'
 import { resolveSkillVisual } from '@portal/agentkit/skillIcons'
 import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
@@ -210,79 +211,41 @@ function resolveSkillMeta(skillID: string): { id: string; name: string; descript
 
 const root = ref<HTMLElement | null>(null)
 
-const hoveredSkill = ref<{ skillID: string; rect: DOMRect } | null>(null)
-let skillHoverOpenTimer: ReturnType<typeof setTimeout> | undefined
-let skillHoverCloseTimer: ReturnType<typeof setTimeout> | undefined
-
-function clearSkillHoverTimers(): void {
-  if (skillHoverOpenTimer !== undefined) {
-    clearTimeout(skillHoverOpenTimer)
-    skillHoverOpenTimer = undefined
-  }
-  if (skillHoverCloseTimer !== undefined) {
-    clearTimeout(skillHoverCloseTimer)
-    skillHoverCloseTimer = undefined
-  }
-}
-
-function closeSkillHover(): void {
-  clearSkillHoverTimers()
-  hoveredSkill.value = null
-}
-
-function scheduleSkillHoverOpen(skillID: string, event: MouseEvent): void {
-  const candidate = event.currentTarget as HTMLElement | null
-  const target = candidate && typeof candidate.getBoundingClientRect === 'function' ? candidate : null
-  if (!target) return
-  clearSkillHoverTimers()
-  skillHoverOpenTimer = setTimeout(() => {
-    skillHoverOpenTimer = undefined
-    if (target.isConnected === false) return
-    hoveredSkill.value = { skillID, rect: target.getBoundingClientRect() }
-  }, 160)
-}
-
-function openSkillHoverNow(skillID: string, event: FocusEvent): void {
-  const candidate = event.currentTarget as HTMLElement | null
-  const target = candidate && typeof candidate.getBoundingClientRect === 'function' ? candidate : null
-  if (!target) return
-  clearSkillHoverTimers()
-  hoveredSkill.value = { skillID, rect: target.getBoundingClientRect() }
-}
-
-function scheduleSkillHoverClose(): void {
-  if (skillHoverOpenTimer !== undefined) {
-    clearTimeout(skillHoverOpenTimer)
-    skillHoverOpenTimer = undefined
-  }
-  if (skillHoverCloseTimer !== undefined) clearTimeout(skillHoverCloseTimer)
-  skillHoverCloseTimer = setTimeout(() => {
-    skillHoverCloseTimer = undefined
-    hoveredSkill.value = null
-  }, 140)
-}
-
-function cancelSkillHoverClose(): void {
-  if (skillHoverCloseTimer !== undefined) {
-    clearTimeout(skillHoverCloseTimer)
-    skillHoverCloseTimer = undefined
-  }
-}
+const skillHover = useHoverDetailCard<string>()
 
 function triggerOpenSkill(): void {
-  const skillID = hoveredSkill.value?.skillID
-  closeSkillHover()
+  const skillID = skillHover.state.value?.payload
+  skillHover.close()
   if (skillID) emit('open-skill', skillID)
 }
 
+function triggerInlineSkillClick(skillID: string): void {
+  if (!props.canOpenSkill) return
+  skillHover.close()
+  emit('open-skill', skillID)
+}
+
+function handleInlineSkillKeydown(skillID: string, event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    skillHover.close()
+    return
+  }
+  if (!props.canOpenSkill) return
+  if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+    event.preventDefault()
+    skillHover.close()
+    emit('open-skill', skillID)
+  }
+}
+
 const hoveredSkillCard = computed(() => {
-  const current = hoveredSkill.value
+  const current = skillHover.state.value
   if (!current) return null
-  const meta = resolveSkillMeta(current.skillID)
+  const meta = resolveSkillMeta(current.payload)
   return {
-    skillID: current.skillID,
+    skillID: current.payload,
     rect: current.rect,
-    title: resolveSkillLabel(current.skillID),
+    title: resolveSkillLabel(current.payload),
     subtitle: resolveSkillVisual(meta).sourceLabel,
     description: meta.description?.trim() || 'No description provided for this skill.',
   }
@@ -409,7 +372,7 @@ watch([() => props.message.id, () => props.message.usage], ([, nextUsage]) => {
   if (!nextUsage || usagePopoverOpen.value) closeUsagePopover()
 })
 watch(() => props.message.id, () => {
-  closeSkillHover()
+  skillHover.close()
 })
 const expanded = ref(new Set<string>())
 const progressChoice = ref<boolean>()
@@ -670,7 +633,6 @@ onMounted(() => {
 onUpdated(wireCopyActions)
 onBeforeUnmount(() => {
   mounted = false
-  clearSkillHoverTimers()
 })
 </script>
 
@@ -801,7 +763,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div v-else-if="message.role === 'user' && userHasBubbleContent" class="agents-user-content">
-        <div v-if="userInlineParts.length" class="agents-body"><template v-for="(part, index) in userInlineParts" :key="index"><span v-if="part.type === 'skill'" class="agents-inline-skill" tabindex="0" data-testid="message-inline-skill" :data-skill-id="part.skillID" @mouseenter="scheduleSkillHoverOpen(part.skillID, $event)" @mouseleave="scheduleSkillHoverClose()" @focus="openSkillHoverNow(part.skillID, $event)" @blur="scheduleSkillHoverClose()"><AISkillIcon :skill="resolveSkillMeta(part.skillID)" :size="14" class="agents-inline-skill__icon" /><span class="agents-inline-skill__label">{{ resolveSkillLabel(part.skillID) }}</span></span><template v-else>{{ part.text }}</template></template></div>
+        <div v-if="userInlineParts.length" class="agents-body"><template v-for="(part, index) in userInlineParts" :key="index"><span v-if="part.type === 'skill'" class="agents-inline-skill" :class="{ 'is-clickable': canOpenSkill }" :role="canOpenSkill ? 'button' : undefined" :aria-label="canOpenSkill ? `Skill ${resolveSkillLabel(part.skillID)} — open details` : `Skill ${resolveSkillLabel(part.skillID)}`" tabindex="0" data-testid="message-inline-skill" :data-skill-id="part.skillID" @click="triggerInlineSkillClick(part.skillID)" @keydown="handleInlineSkillKeydown(part.skillID, $event)" @mouseenter="skillHover.scheduleOpen(part.skillID, $event.currentTarget)" @mouseleave="skillHover.scheduleClose()" @focus="skillHover.openNow(part.skillID, $event.currentTarget)" @blur="skillHover.scheduleClose()"><AISkillIcon :skill="resolveSkillMeta(part.skillID)" :size="14" class="agents-inline-skill__icon" /><span class="agents-inline-skill__label">{{ resolveSkillLabel(part.skillID) }}</span></span><template v-else>{{ part.text }}</template></template></div>
         <div v-else class="agents-body">{{ userText }}</div>
       </div>
 
@@ -943,10 +905,12 @@ onBeforeUnmount(() => {
       :description="hoveredSkillCard?.description"
       :action-label="canOpenSkill ? 'Open skill details' : undefined"
       test-id="skill-hover-card"
-      @mouseenter="cancelSkillHoverClose"
-      @mouseleave="scheduleSkillHoverClose"
+      @mouseenter="skillHover.cancelClose"
+      @mouseleave="skillHover.scheduleClose"
+      @focusin="skillHover.cancelClose"
+      @focusout="skillHover.scheduleClose"
       @action="triggerOpenSkill"
-      @close="closeSkillHover"
+      @close="skillHover.close"
     />
   </div>
 </template>

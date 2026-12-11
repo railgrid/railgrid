@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { Check, Code2, Copy, Monitor, MoreVertical, PanelRightOpen, Rocket, RotateCw, Smartphone, Tablet } from 'lucide-vue-next'
+import { Check, Code2, Copy, Info, Monitor, MoreVertical, PanelRightOpen, Rocket, RotateCw, Smartphone, Tablet } from 'lucide-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AIHoverDetailCard from '@portal/agentkit/AIHoverDetailCard.vue'
+import { useHoverDetailCard } from '@portal/agentkit/useHoverDetailCard'
 import type { ToolUI } from '../types'
 import { copyTextToClipboard } from '../threadActions'
 import { MCP_APP_PROXY_URL, MCP_APP_SANDBOX } from '../mcp-apps/host'
@@ -39,10 +40,9 @@ const narrowViewport = ref(typeof window !== 'undefined' ? window.innerWidth <= 
 const inlineHeight = ref(240)
 const ready = ref(false)
 const copied = ref(false)
-const hoverOpen = ref(false)
-const hoverAnchorRect = ref<DOMRect | null>(null)
-let hoverOpenTimer: ReturnType<typeof setTimeout> | undefined
-let hoverCloseTimer: ReturnType<typeof setTimeout> | undefined
+const hover = useHoverDetailCard<true>({ isEnabled: () => props.mode === 'inline' })
+const hoverOpen = computed(() => Boolean(hover.state.value))
+const hoverAnchorRect = computed(() => hover.state.value?.rect ?? null)
 let copyTimer: ReturnType<typeof setTimeout> | undefined
 let bridge: GenerativeUIBridge | null = null
 let listening: ((event: MessageEvent) => void) | null = null
@@ -59,12 +59,14 @@ const stageWidthStyle = computed(() => {
   return { maxWidth: viewport.value === 'tablet' ? '768px' : '375px' }
 })
 const hoverSubtitle = computed(() =>
-  props.ui.placement === 'workbench' ? 'Dynamic widget · Workbench' : 'Dynamic widget · Inline',
+  isWorkbenchCard.value ? 'Dynamic widget · Workbench' : 'Dynamic widget · Inline',
 )
 const hoverDescription = computed(() =>
   props.ui.summary?.trim() || (
-    props.ui.placement === 'workbench'
-      ? 'Interactive dynamic widget created by the agent. Open in Workbench to inspect or interact.'
+    isWorkbenchCard.value
+      ? (props.canOpenInWorkbench
+        ? 'Interactive dynamic widget created by the agent. Open in Workbench to inspect or interact.'
+        : 'Interactive dynamic widget created by the agent. Click to expand inline.')
       : 'Interactive dynamic widget rendered inline in the conversation.'
   ),
 )
@@ -72,65 +74,24 @@ const hoverActionLabel = computed(() =>
   props.canOpenInWorkbench ? 'Open in Workbench' : (isWorkbenchCard.value ? 'Expand inline' : ''),
 )
 
-function clearHoverTimers(): void {
-  if (hoverOpenTimer !== undefined) {
-    clearTimeout(hoverOpenTimer)
-    hoverOpenTimer = undefined
-  }
-  if (hoverCloseTimer !== undefined) {
-    clearTimeout(hoverCloseTimer)
-    hoverCloseTimer = undefined
-  }
-}
-
 function closeHover(): void {
-  clearHoverTimers()
-  hoverOpen.value = false
-  hoverAnchorRect.value = null
+  hover.close()
 }
 
 function scheduleHoverOpen(event: MouseEvent): void {
-  if (props.mode !== 'inline') return
-  const candidate = event.currentTarget as HTMLElement | null
-  const target = candidate && typeof candidate.getBoundingClientRect === 'function' ? candidate : null
-  if (!target) return
-  clearHoverTimers()
-  hoverOpenTimer = setTimeout(() => {
-    hoverOpenTimer = undefined
-    if (props.mode !== 'inline' || target.isConnected === false) return
-    hoverAnchorRect.value = target.getBoundingClientRect()
-    hoverOpen.value = true
-  }, 160)
+  hover.scheduleOpen(true, event.currentTarget)
 }
 
 function openHoverNow(event: FocusEvent): void {
-  if (props.mode !== 'inline') return
-  const candidate = event.currentTarget as HTMLElement | null
-  const target = candidate && typeof candidate.getBoundingClientRect === 'function' ? candidate : null
-  if (!target) return
-  clearHoverTimers()
-  hoverAnchorRect.value = target.getBoundingClientRect()
-  hoverOpen.value = true
+  hover.openNow(true, event.currentTarget)
 }
 
 function scheduleHoverClose(): void {
-  if (hoverOpenTimer !== undefined) {
-    clearTimeout(hoverOpenTimer)
-    hoverOpenTimer = undefined
-  }
-  if (hoverCloseTimer !== undefined) clearTimeout(hoverCloseTimer)
-  hoverCloseTimer = setTimeout(() => {
-    hoverCloseTimer = undefined
-    hoverOpen.value = false
-    hoverAnchorRect.value = null
-  }, 140)
+  hover.scheduleClose()
 }
 
 function cancelHoverClose(): void {
-  if (hoverCloseTimer !== undefined) {
-    clearTimeout(hoverCloseTimer)
-    hoverCloseTimer = undefined
-  }
+  hover.cancelClose()
 }
 
 function triggerHoverAction(): void {
@@ -341,7 +302,6 @@ onBeforeUnmount(() => {
     window.removeEventListener('blur', onWindowBlur)
   }
   if (copyTimer !== undefined) clearTimeout(copyTimer)
-  clearHoverTimers()
   teardownFrame()
 })
 </script>
@@ -371,10 +331,20 @@ onBeforeUnmount(() => {
     class="agents-genui-inline"
     data-testid="generative-ui-inline"
     :aria-label="`Interactive widget: ${ui.title}`"
-    @mouseenter="scheduleHoverOpen($event)"
-    @mouseleave="scheduleHoverClose()"
   >
     <div class="agents-genui-inline__actions">
+      <button
+        type="button"
+        class="agents-genui-inline__action"
+        data-testid="generative-ui-inline-info"
+        aria-label="Widget details"
+        @mouseenter="scheduleHoverOpen($event)"
+        @mouseleave="scheduleHoverClose()"
+        @focus="openHoverNow($event)"
+        @blur="scheduleHoverClose()"
+      >
+        <Info :size="13" :stroke-width="1.75" aria-hidden="true" />
+      </button>
       <button
         v-if="canOpenInWorkbench"
         type="button"
@@ -535,6 +505,8 @@ onBeforeUnmount(() => {
     test-id="generative-ui-hover-card"
     @mouseenter="cancelHoverClose"
     @mouseleave="scheduleHoverClose"
+    @focusin="cancelHoverClose"
+    @focusout="scheduleHoverClose"
     @action="triggerHoverAction"
     @close="closeHover"
   />

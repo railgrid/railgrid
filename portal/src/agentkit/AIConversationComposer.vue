@@ -35,6 +35,7 @@ import {
 import { dragCarriesFiles, droppedFiles } from './attachmentDrag'
 import { createSkillIconSVG, resolveSkillVisual } from './skillIcons'
 import AIHoverDetailCard from './AIHoverDetailCard.vue'
+import { useHoverDetailCard } from './useHoverDetailCard'
 import { useDismissibleAddMenu } from './useDismissibleAddMenu'
 import { useAnchoredPopover } from '../portalkit/useAnchoredPopover'
 import { useAssistantFilePickerFocus } from './useAssistantFilePickerFocus'
@@ -371,6 +372,7 @@ function renderParts(
   skills: readonly AgentKitSkill[] = localSkills.value,
   resources: readonly AgentKitContextResource[] = localResources.value,
 ) {
+  skillHover.close()
   const editor = editorRef.value
   if (!editor) return
   // Replacing children detaches every old Range. Do not let a later focus
@@ -1123,6 +1125,7 @@ function chooseResource(resource: AgentKitContextResource) {
 }
 
 function removeChip(chip: HTMLElement, placeAfter = false) {
+  skillHover.close()
   const segments = collectSegments()
   const segment = segments.find((candidate) => candidate.node === chip)
   const offset = segment ? (placeAfter ? segment.end : segment.start) : 0
@@ -1164,12 +1167,14 @@ function handleKeydown(event: KeyboardEvent) {
         || localAnnotations.value.length > 0
       const actionCmd = !hasEmbeddedItems ? parseAgentKitActionCommand(visibleTextFromDOM(), props.commands) : null
       if (actionCmd) {
+        skillHover.close()
         localParts.value = []
         renderParts([], '', [], [])
         emitState()
         emit('invokeCommand', actionCmd)
         return
       }
+      skillHover.close()
       const steer = props.activeRun && ((event.metaKey || event.ctrlKey) || !props.queueingEnabled)
       emit('submit', emitState(), steer ? 'steer' : 'queue')
     }
@@ -1212,7 +1217,7 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 function handleInput() {
-  closeSkillHover()
+  skillHover.close()
   if (suppressNextInput.value) {
     suppressNextInput.value = false
     return
@@ -1271,48 +1276,13 @@ function handleClick(event: MouseEvent) {
   const target = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('[data-assistant-chip]') : null
   if (!target || !editorRef.value?.contains(target)) return
   event.preventDefault()
-  closeSkillHover()
+  skillHover.close()
   removeChip(target, true)
 }
 
-const hoveredSkillChip = ref<{ skillID: string; rect: DOMRect } | null>(null)
-let skillHoverOpenTimer: ReturnType<typeof setTimeout> | undefined
-let skillHoverCloseTimer: ReturnType<typeof setTimeout> | undefined
-
-function clearSkillHoverTimers() {
-  if (skillHoverOpenTimer !== undefined) {
-    clearTimeout(skillHoverOpenTimer)
-    skillHoverOpenTimer = undefined
-  }
-  if (skillHoverCloseTimer !== undefined) {
-    clearTimeout(skillHoverCloseTimer)
-    skillHoverCloseTimer = undefined
-  }
-}
-
-function closeSkillHover() {
-  clearSkillHoverTimers()
-  hoveredSkillChip.value = null
-}
-
-function cancelSkillHoverClose() {
-  if (skillHoverCloseTimer !== undefined) {
-    clearTimeout(skillHoverCloseTimer)
-    skillHoverCloseTimer = undefined
-  }
-}
-
-function scheduleSkillHoverClose() {
-  if (skillHoverOpenTimer !== undefined) {
-    clearTimeout(skillHoverOpenTimer)
-    skillHoverOpenTimer = undefined
-  }
-  if (skillHoverCloseTimer !== undefined) clearTimeout(skillHoverCloseTimer)
-  skillHoverCloseTimer = setTimeout(() => {
-    skillHoverCloseTimer = undefined
-    hoveredSkillChip.value = null
-  }, 140)
-}
+const skillHover = useHoverDetailCard<string>({
+  isEnabled: () => !commandPaletteOpen.value && !props.disabled,
+})
 
 function findComposerSkillChip(target: EventTarget | null): HTMLElement | null {
   const chip = target instanceof Element ? target.closest<HTMLElement>('[data-assistant-chip="skill"]') : null
@@ -1320,61 +1290,54 @@ function findComposerSkillChip(target: EventTarget | null): HTMLElement | null {
 }
 
 function handleEditorMouseOver(event: MouseEvent) {
-  if (commandPaletteOpen.value) return
   const chip = findComposerSkillChip(event.target)
   const skillID = chip?.dataset.skillID
   if (!chip || !skillID) return
   if (event.relatedTarget instanceof Node && chip.contains(event.relatedTarget)) return
-  clearSkillHoverTimers()
-  skillHoverOpenTimer = setTimeout(() => {
-    skillHoverOpenTimer = undefined
-    if (!chip.isConnected || commandPaletteOpen.value) return
-    hoveredSkillChip.value = { skillID, rect: chip.getBoundingClientRect() }
-  }, 160)
+  skillHover.scheduleOpen(skillID, chip)
 }
 
 function handleEditorMouseOut(event: MouseEvent) {
   const chip = findComposerSkillChip(event.target)
   if (!chip) return
   if (event.relatedTarget instanceof Node && chip.contains(event.relatedTarget)) return
-  scheduleSkillHoverClose()
+  skillHover.scheduleClose()
 }
 
 function handleEditorFocusIn(event: FocusEvent) {
-  if (commandPaletteOpen.value) return
   const chip = findComposerSkillChip(event.target)
   const skillID = chip?.dataset.skillID
   if (!chip || !skillID) return
-  clearSkillHoverTimers()
-  hoveredSkillChip.value = { skillID, rect: chip.getBoundingClientRect() }
+  skillHover.openNow(skillID, chip)
 }
 
 function handleEditorFocusOut(event: FocusEvent) {
   const chip = findComposerSkillChip(event.target)
   if (!chip) return
   if (event.relatedTarget instanceof Node && chip.contains(event.relatedTarget)) return
-  scheduleSkillHoverClose()
+  skillHover.scheduleClose()
 }
 
 function triggerOpenHoveredSkill() {
-  const skillID = hoveredSkillChip.value?.skillID
-  closeSkillHover()
+  const skillID = skillHover.state.value?.payload
+  skillHover.close()
   if (skillID) emit('openSkill', skillID)
 }
 
 const hoveredSkillCard = computed(() => {
-  const current = hoveredSkillChip.value
+  const current = skillHover.state.value
   if (!current || commandPaletteOpen.value) return null
-  const found = localSkills.value.find((skill) => skill.id === current.skillID)
-    ?? props.skills.find((skill) => skill.id === current.skillID)
+  const catalogMatch = props.skills.find((skill) => skill.id === current.payload)
+  const localMatch = localSkills.value.find((skill) => skill.id === current.payload)
+  const found = catalogMatch ? { ...localMatch, ...catalogMatch } : localMatch
   const meta: { id: string; name: string; description?: string; scope?: string; icon?: string } = found ?? {
-    id: current.skillID,
-    name: current.skillID.includes(':') ? current.skillID.slice(current.skillID.indexOf(':') + 1) : current.skillID,
+    id: current.payload,
+    name: current.payload.includes(':') ? current.payload.slice(current.payload.indexOf(':') + 1) : current.payload,
   }
   return {
-    skillID: current.skillID,
+    skillID: current.payload,
     rect: current.rect,
-    title: meta.name || current.skillID,
+    title: meta.name || current.payload,
     subtitle: resolveSkillVisual(meta).sourceLabel,
     description: meta.description?.trim() || 'No description provided for this skill.',
   }
@@ -1383,7 +1346,7 @@ const hoveredSkillCard = computed(() => {
 function syncFromProps() {
   const nextSkills = props.selectedSkills.slice(0, MAX_CHIPS).map((skill) => {
     const catalogMatch = props.skills.find((entry) => entry.id === skill.id)
-    return catalogMatch ? { ...skill, name: catalogMatch.name || skill.name } : skill
+    return catalogMatch ? { ...skill, ...catalogMatch, name: catalogMatch.name || skill.name } : skill
   })
   const nextResources = props.selectedResources.slice(0, MAX_CHIPS)
   const parts = normalizedParts()
@@ -1399,12 +1362,12 @@ function syncFromProps() {
 
 watch(() => [props.modelValue, partSignature(props.contentParts), props.selectedSkills.map((skill) => `${skill.id}:${skill.name}`).join(','), props.skills.map((skill) => `${skill.id}:${skill.name}`).join(','), props.selectedResources.map(agentKitResourceSelectionKey).join(','), props.draftScopeKey], syncFromProps)
 watch(commandPaletteOpen, (open) => {
-  if (open) closeSkillHover()
+  if (open) skillHover.close()
 })
 watch(() => [props.attachmentOwnerKey, props.draftScopeKey] as const, ([currentOwner, currentScope], [previousOwner, previousScope]) => {
   if (currentOwner === previousOwner && currentScope === previousScope) return
   scopeGeneration++
-  closeSkillHover()
+  skillHover.close()
   closePalette(false)
   closeAttachmentMenu()
   cancelPickerFocus()
@@ -1423,6 +1386,7 @@ watch(() => [props.attachmentOwnerKey, props.draftScopeKey] as const, ([currentO
 }, { flush: 'sync' })
 watch(() => [props.disabled, props.activeRun], ([disabled, active]) => {
   if (disabled) {
+    skillHover.close()
     closePalette(false)
     closeAttachmentMenu()
     return
@@ -1443,7 +1407,6 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   composerMounted = false
-  clearSkillHoverTimers()
   document.removeEventListener('selectionchange', saveSelection)
   const transientChips = attachmentChips.value.filter((chip) =>
     shouldCleanupAttachmentOnScopeSwitch(chip.status, chip.retryAction, Boolean(chip.draftScopeKey)),
@@ -1698,10 +1661,12 @@ defineExpose({
       :description="hoveredSkillCard?.description"
       :action-label="canOpenSkill ? 'Open skill details' : undefined"
       test-id="composer-skill-hover-card"
-      @mouseenter="cancelSkillHoverClose"
-      @mouseleave="scheduleSkillHoverClose"
+      @mouseenter="skillHover.cancelClose"
+      @mouseleave="skillHover.scheduleClose"
+      @focusin="skillHover.cancelClose"
+      @focusout="skillHover.scheduleClose"
       @action="triggerOpenHoveredSkill"
-      @close="closeSkillHover"
+      @close="skillHover.close"
     />
   </div>
 </template>

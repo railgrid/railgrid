@@ -1,9 +1,10 @@
 import ts from 'typescript'
 import { computed, nextTick, ref, watch } from 'vue'
-import { Code2 } from 'lucide-vue-next'
+import { Check, Code2, Info } from 'lucide-vue-next'
 import { describe, expect, it, vi } from 'vitest'
 import viewSource from './GenerativeUIView.vue?raw'
 import chatMessageSource from '../views/ChatMessage.vue?raw'
+import { useHoverDetailCard } from '@portal/agentkit/useHoverDetailCard'
 import { agentWorkbenchIcons } from '../agent-workbench'
 import { boundedGenerativeUIHeight, buildGenerativeUIHTML, GenerativeUIBridge } from '../generative-ui/host'
 import { MCP_APP_PROXY_URL, MCP_APP_SANDBOX } from '../mcp-apps/host'
@@ -45,6 +46,7 @@ function setupView(overrides: Partial<{
     'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch',
     'copyTextToClipboard', 'MCP_APP_PROXY_URL', 'MCP_APP_SANDBOX', 'toast',
     'boundedGenerativeUIHeight', 'buildGenerativeUIHTML', 'GenerativeUIBridge',
+    'useHoverDetailCard', 'Check', 'Code2', 'Info',
     'withDefaults', 'defineProps', 'defineEmits',
     `${compiledView}
     return {
@@ -59,6 +61,7 @@ function setupView(overrides: Partial<{
     computed, nextTick, () => {}, () => {}, ref, watch,
     copyTextToClipboard, MCP_APP_PROXY_URL, MCP_APP_SANDBOX, toast,
     boundedGenerativeUIHeight, buildGenerativeUIHTML, GenerativeUIBridge,
+    useHoverDetailCard, Check, Code2, Info,
     <T>(p: T) => p, () => props, () => emit,
   )
   return { props, emit, copyTextToClipboard, toast, ...state }
@@ -230,6 +233,8 @@ describe('GenerativeUIView Antigravity artifact card and Workbench chrome', () =
     expect(viewTemplate).toContain('<AIHoverDetailCard')
     expect(viewTemplate).toContain('test-id="generative-ui-hover-card"')
     expect(viewTemplate).toContain('data-testid="generative-ui-inline"')
+    expect(viewTemplate).toContain('data-testid="generative-ui-inline-info"')
+    expect(viewTemplate).not.toMatch(/<section[^>]*data-testid="generative-ui-inline"[^>]*@mouseenter=/)
 
     const rect = { top: 200, bottom: 260, left: 100, right: 320 }
     const card = setupView({ mode: 'inline', canOpenInWorkbench: true })
@@ -244,6 +249,26 @@ describe('GenerativeUIView Antigravity artifact card and Workbench chrome', () =
     card.triggerHoverAction()
     expect(card.hoverOpen.value).toBe(false)
     expect(card.emit).toHaveBeenCalledWith('open-in-workbench', card.props.ui)
+
+    const fallbackExpanded = setupView({
+      mode: 'inline',
+      canOpenInWorkbench: false,
+      ui: {
+        id: 'addons-revamp',
+        itemID: 'item-1b',
+        seq: 1,
+        title: 'Addons Revamp Mockup',
+        placement: 'workbench',
+        html: '<div/>',
+      },
+    })
+    expect(fallbackExpanded.hoverSubtitle.value).toBe('Dynamic widget · Workbench')
+    expect(fallbackExpanded.hoverActionLabel.value).toBe('Expand inline')
+    fallbackExpanded.openWorkbenchCard()
+    expect(fallbackExpanded.fallbackInlineExpanded.value).toBe(true)
+    expect(fallbackExpanded.hoverSubtitle.value).toBe('Dynamic widget · Inline')
+    expect(fallbackExpanded.hoverDescription.value).toContain('Interactive dynamic widget rendered inline')
+    expect(fallbackExpanded.hoverActionLabel.value).toBe('')
 
     const inlineOnly = setupView({
       mode: 'inline',

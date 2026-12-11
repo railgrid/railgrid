@@ -1572,9 +1572,7 @@ function onProjectUpdated(_projectName: string): void {
 }
 
 function openSkillsTab(skillID?: string): void {
-  if (skillID) {
-    requestedSkill.value = { id: skillID, nonce: ++skillRequestNonce }
-  }
+  requestedSkill.value = skillID ? { id: skillID, nonce: ++skillRequestNonce } : null
   workbench.value = openAgentWorkbenchTab(workbench.value, 'skills')
   workspaceOpen.value = true
   ensureWorkbenchSurfaceMounted('skills')
@@ -2362,7 +2360,7 @@ function isGroupExpanded(key: string): boolean {
             <RunDetail v-if="runsMounted && activeAgent && runId" :key="runId" :store="store" :api="api" :run-id="runId" :embedded-agent="activeAgent" @navigate="handleChatNavigate" />
           </template>
           <template #skills>
-            <AgentSkillsWorkbench v-if="skillsMounted && activeAgent" :store="store" :api="api" :name="activeAgent" :active="workbenchVisible && workbenchTab === 'skills'" :requested-skill="requestedSkill" />
+            <AgentSkillsWorkbench v-if="skillsMounted && activeAgent" :store="store" :api="api" :name="activeAgent" :active="workbenchVisible && workbenchTab === 'skills'" :requested-skill="requestedSkill" @requested-skill-handled="nonce => { if (requestedSkill?.nonce === nonce) requestedSkill = null }" />
           </template>
           <template #side-question="{ tab }">
             <div v-if="tab.sideQuestion && activeAgent" class="agents-side-question-pane">

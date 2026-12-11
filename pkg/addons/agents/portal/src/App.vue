@@ -173,6 +173,7 @@ const workspaceRoute = computed(() => {
       name: automationCreateRoute.value.agent,
       tab: 'automation' as const,
       runID: undefined,
+      skillID: undefined,
       threadID: undefined,
       newProject: undefined,
       initialProject: undefined,
@@ -249,6 +250,7 @@ const routeSurfaceKey = computed(() => {
         v-else-if="workspaceRoute"
         :key="routeSurfaceKey" :store="store" :api="api"
         :name="workspaceRoute.name" :tab="workspaceRoute.tab" :run-id="workspaceRoute.runID"
+        :skill-id="workspaceRoute.skillID"
         :automation-create-open="!!automationCreateRoute"
         @navigate="go"
       />

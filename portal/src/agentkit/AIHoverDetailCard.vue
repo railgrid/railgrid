@@ -29,6 +29,8 @@ const emit = defineEmits<{
   action: []
   mouseenter: []
   mouseleave: []
+  focusin: []
+  focusout: []
   close: []
 }>()
 
@@ -57,14 +59,28 @@ function onWindowScroll(event: Event): void {
   emit('close')
 }
 
+function onWindowResize(): void {
+  if (!props.open) return
+  emit('close')
+}
+
+function onPanelFocusOut(event: FocusEvent): void {
+  if (typeof Node !== 'undefined' && event.relatedTarget instanceof Node && panelRef.value?.contains(event.relatedTarget)) {
+    return
+  }
+  emit('focusout')
+}
+
 function syncListeners(active: boolean): void {
   if (typeof window === 'undefined') return
   if (active) {
     window.addEventListener('keydown', onWindowKeydown)
     window.addEventListener('scroll', onWindowScroll, true)
+    window.addEventListener('resize', onWindowResize)
   } else {
     window.removeEventListener('keydown', onWindowKeydown)
     window.removeEventListener('scroll', onWindowScroll, true)
+    window.removeEventListener('resize', onWindowResize)
   }
 }
 
@@ -84,11 +100,13 @@ onBeforeUnmount(() => {
       ref="panelRef"
       class="k-ai-hover-detail-card"
       :style="cardStyle"
-      role="dialog"
+      role="region"
       :aria-label="`${title} details`"
       :data-testid="testId"
       @mouseenter="emit('mouseenter')"
       @mouseleave="emit('mouseleave')"
+      @focusin="emit('focusin')"
+      @focusout="onPanelFocusOut"
     >
       <div class="k-ai-hover-detail-card__head">
         <span class="k-ai-hover-detail-card__title">{{ title }}</span>

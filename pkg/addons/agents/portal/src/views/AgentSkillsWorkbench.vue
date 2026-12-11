@@ -33,6 +33,7 @@ const props = withDefaults(defineProps<{
   active?: boolean
   requestedSkill?: { id: string; nonce: number } | null
 }>(), { active: true, requestedSkill: null })
+const emit = defineEmits<{ 'requested-skill-handled': [nonce: number] }>()
 const revision = useStoreRevision(() => props.store)
 const { captureAuthority, authorityIsCurrent } = useAuthorityGuard(() => props.store, () => props.api)
 const catalog = ref<AgentSkillCatalog>({ skills: [], warnings: [] })
@@ -197,11 +198,19 @@ function closeSkill(): void {
   })
 }
 
-watch([() => props.requestedSkill, catalogHasSnapshot, () => catalog.value.skills] as const, ([req, ready, skills]) => {
+watch([() => props.requestedSkill, catalogHasSnapshot, catalogIncomplete, () => catalog.value.skills] as const, ([req, ready, incomplete, skills]) => {
   if (!req?.id || req.nonce === handledRequestedSkillNonce || !ready) return
-  handledRequestedSkillNonce = req.nonce
   const match = findRequestedSkill(req.id, skills)
-  if (match) openSkill(match)
+  if (match) {
+    handledRequestedSkillNonce = req.nonce
+    emit('requested-skill-handled', req.nonce)
+    openSkill(match)
+    return
+  }
+  if (!incomplete) {
+    handledRequestedSkillNonce = req.nonce
+    emit('requested-skill-handled', req.nonce)
+  }
 }, { immediate: true })
 
 watch([() => props.name, () => props.api], () => {

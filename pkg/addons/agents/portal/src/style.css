@@ -1227,8 +1227,10 @@ railgrid-addon-agents .agents-inline-skill {
   font-weight: 500;
   line-height: inherit;
   color: var(--color-text-primary, inherit);
-  cursor: pointer;
   transition: background-color 120ms ease;
+}
+railgrid-addon-agents .agents-inline-skill.is-clickable {
+  cursor: pointer;
 }
 railgrid-addon-agents .agents-inline-skill:hover,
 railgrid-addon-agents .agents-inline-skill:focus-visible {

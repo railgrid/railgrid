@@ -389,9 +389,7 @@ const requestedSkill = ref<{ id: string; nonce: number } | null>(null)
 let skillRequestNonce = 0
 
 function openSkillsTab(skillID?: string): void {
-  if (skillID) {
-    requestedSkill.value = { id: skillID, nonce: ++skillRequestNonce }
-  }
+  requestedSkill.value = skillID ? { id: skillID, nonce: ++skillRequestNonce } : null
   workspace.value?.open()
   workbench.value = openAgentWorkbenchTab(workbench.value, 'skills')
   selectWorkbenchTab('skills')
@@ -686,7 +684,7 @@ async function remove(): Promise<void> {
                   <RunDetail v-if="runsMounted && runId" :key="runId" :store="store" :api="api" :run-id="runId" :embedded-agent="name" @navigate="handleChildNavigate" />
                 </template>
                 <template #skills>
-                  <AgentSkillsWorkbench v-if="skillsMounted" :store="store" :api="api" :name="name" :active="workspaceOpen && workbenchTab === 'skills'" :requested-skill="requestedSkill" />
+                  <AgentSkillsWorkbench v-if="skillsMounted" :store="store" :api="api" :name="name" :active="workspaceOpen && workbenchTab === 'skills'" :requested-skill="requestedSkill" @requested-skill-handled="nonce => { if (requestedSkill?.nonce === nonce) requestedSkill = null }" />
                 </template>
                 <template #launcher>
                   <AgentWorkbenchLauncher
