@@ -126,9 +126,27 @@ func (s *Server) runRootAPIServer(ctx context.Context, kcpConfig *rest.Config, v
 	// origin are the authentication virtual workspace's.
 	// The payment provider's webhook is relayed to metering, which verifies
 	// the provider's signature: there is no caller for kcp to authenticate.
-	server.GenericAPIServer.Handler.FullHandlerChain = metering.WithWebhook(s.billing,
-		authentication.WithRootAppPaths(withoutAnonymousHTTP2Close(mcp.WithBearer(authentication.WithBearer(server.GenericAPIServer.Handler.FullHandlerChain)))))
+	// A browser at the platform's address lands on the portal.
+	server.GenericAPIServer.Handler.FullHandlerChain = withPortalRoot(metering.WithWebhook(s.billing,
+		authentication.WithRootAppPaths(withoutAnonymousHTTP2Close(mcp.WithBearer(authentication.WithBearer(server.GenericAPIServer.Handler.FullHandlerChain))))))
 	return server.GenericAPIServer.PrepareRun().RunWithContext(ctx)
+}
+
+// withPortalRoot answers a GET or HEAD of "/" itself, the bare platform
+// address a person types into a browser, with a redirect to the portal.
+// Nothing else is at "/": the API server would answer it with a 403 for an
+// anonymous caller, which is what a browser got. Only that one path is
+// moved, and only for the two methods a browser's navigation uses; a client
+// that asks for anything else, or that POSTs to "/", gets the server's
+// answer as before.
+func withPortalRoot(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			http.Redirect(w, r, portal.PathPrefix+"/", http.StatusFound)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // watchRequests is the stock check: a watch is long-running.

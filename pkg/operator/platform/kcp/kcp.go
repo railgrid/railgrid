@@ -410,8 +410,12 @@ func (r *reconciler) ensurePublicRoute(ctx context.Context, p *operatorv1alpha1.
 	if !resources.RoutesManaged(p) {
 		// The route of a Platform whose routes were managed until now is
 		// the operator's to take away: left in place it would keep
-		// publishing kcp behind the administrator's back.
-		return nil, resources.DeleteRoute(ctx, r.deps.Client, p, resources.RouteName(p, resources.ComponentKCP))
+		// publishing kcp behind the administrator's back. The hub's
+		// backend policy goes with it.
+		if err := resources.DeleteRoute(ctx, r.deps.Client, p, resources.RouteName(p, resources.ComponentKCP)); err != nil {
+			return nil, err
+		}
+		return nil, resources.DeleteRoute(ctx, r.deps.Client, p, resources.RouteName(p, resources.ComponentHub))
 	}
 	if p.Spec.Gateway.ParentRef == nil {
 		result := platform.NotReady(ReasonGatewayNotConfigured,
@@ -428,17 +432,46 @@ func (r *reconciler) ensurePublicRoute(ctx context.Context, p *operatorv1alpha1.
 			return nil, err
 		}
 	}
+	// Everything goes to kcp; a more specific route on the same host, the
+	// managed Dex's, wins over the rule for "/".
+	rules := []resources.HTTPRouteRule{{PathPrefix: "/", ServiceName: route.service, Port: route.port}}
+	// Unless kcp is not the hub's own process. Then kcp's front proxy
+	// authenticates every request before it looks at its path mappings,
+	// and a browser with no token never reaches the portal or the sign-in
+	// through it, where the embedded hub lets those paths through
+	// anonymously. So the hub's own prefixes, the ones the mappings forward
+	// to it, go to the hub directly, and "/" itself as well, which the hub
+	// answers with a redirect to the portal. What a signed-in caller sends
+	// to those prefixes carries its bearer, which the hub verifies as it
+	// does when it is the front.
+	hubService := resources.HubServiceName(p)
+	viaHub := route.service != hubService
+	if viaHub {
+		for _, prefix := range hubPathPrefixes {
+			rules = append(rules, resources.HTTPRouteRule{PathPrefix: prefix, ServiceName: hubService, Port: resources.HubPort})
+		}
+		rules = append(rules, resources.HTTPRouteRule{PathPrefix: "/", Exact: true, ServiceName: hubService, Port: resources.HubPort})
+	}
 	name := resources.RouteName(p, resources.ComponentKCP)
 	err = resources.EnsureHTTPRoute(ctx, r.deps.Client, r.deps.Scheme, p, p, resources.HTTPRoute{
 		Name:      name,
 		Component: resources.ComponentKCP,
 		Hostnames: []string{external.Hostname()},
-		// One rule, for everything: a more specific route on the same
-		// host, the managed Dex's, wins over it.
-		Rules: []resources.HTTPRouteRule{{PathPrefix: "/", ServiceName: route.service, Port: route.port}},
+		Rules:     rules,
 		// A watch, an exec and a tunnel last as long as the client likes.
 		DisableTimeouts: true,
 	})
+	if err == nil && viaHub {
+		// The hub serves a certificate of the internal authority for its
+		// Service's names (the hub sub-reconciler issues it).
+		hubNames := resources.ServiceDNSNames(hubService, p.Namespace)
+		err = resources.EnsureBackendTLSPolicy(ctx, r.deps.Client, r.deps.Scheme, p, resources.BackendTLSPolicy{
+			Name:        resources.RouteName(p, resources.ComponentHub),
+			Component:   resources.ComponentHub,
+			ServiceName: hubService,
+			Hostname:    hubNames[len(hubNames)-1],
+		})
+	}
 	if err == nil {
 		err = resources.EnsureBackendTLSPolicy(ctx, r.deps.Client, r.deps.Scheme, p, resources.BackendTLSPolicy{
 			Name:            name,

@@ -61,6 +61,10 @@ type HTTPRouteRule struct {
 	// PathPrefix is matched as a path prefix. Empty, it is "/".
 	PathPrefix string
 
+	// Exact matches PathPrefix as the whole path instead: the rule is for
+	// that one path and nothing below it.
+	Exact bool
+
 	// ServiceName and Port are the backend.
 	ServiceName string
 	Port        int32
@@ -191,9 +195,13 @@ func EnsureHTTPRoute(ctx context.Context, c client.Client, scheme *runtime.Schem
 		if prefix == "" {
 			prefix = "/"
 		}
+		matchType := "PathPrefix"
+		if r.Exact {
+			matchType = "Exact"
+		}
 		rule := map[string]any{
 			"matches": []any{map[string]any{
-				"path": map[string]any{"type": "PathPrefix", "value": prefix},
+				"path": map[string]any{"type": matchType, "value": prefix},
 			}},
 			"backendRefs": []any{map[string]any{
 				"group":  "",

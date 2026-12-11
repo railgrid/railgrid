@@ -53,7 +53,15 @@ things have to hold, and the operator checks none of them for you:
    attaches two HTTPRoutes to it: `/dex` to the managed Dex over plain HTTP,
    and everything else to kcp over TLS, with a `BackendTLSPolicy` that names
    the operator's internal CA (ConfigMap `<platform>-internal-ca-bundle`). A
-   controller without `BackendTLSPolicy` cannot publish kcp.
+   controller without `BackendTLSPolicy` cannot publish kcp. With
+   `spec.kcp.operator` the route to kcp has further rules: the hub's own
+   paths (`/services/portal`, `/services/authentication`, `/auth/apps` and
+   the other prefixes kcp's mappings forward to the hub) and `/` itself go
+   to the hub's Service directly, with a `BackendTLSPolicy` of its own,
+   because kcp's front proxy authenticates every request before it consults
+   its mappings and a browser with no token would never reach the portal.
+   With `manageRoutes: false`, route those paths to `status.services.hub`
+   yourself.
 2. **The public URL answers from inside the cluster, under the same host and
    the same port.** The hub and kcp fetch the issuer's discovery document and
    keys from `spec.externalURL` + `/dex`, because that is the issuer the
