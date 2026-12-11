@@ -154,9 +154,17 @@ async function toggleMenu(): Promise<void> {
 }
 
 function onMenuKeyDown(ev: KeyboardEvent): void {
+  if (ev.key === 'Tab') {
+    menuOpen.value = false
+    return
+  }
   const items = Array.from(menuEl.value?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? [])
   if (!items.length) return
-  const current = items.indexOf(document.activeElement as HTMLElement)
+  const root = menuEl.value?.getRootNode?.()
+  const active = root && 'activeElement' in root
+    ? (root as Document | ShadowRoot).activeElement
+    : (typeof document !== 'undefined' ? document.activeElement : null)
+  const current = items.indexOf(active as HTMLElement)
   let nextIndex = -1
   if (ev.key === 'ArrowDown') nextIndex = current >= 0 ? (current + 1) % items.length : 0
   else if (ev.key === 'ArrowUp') nextIndex = current >= 0 ? (current - 1 + items.length) % items.length : items.length - 1

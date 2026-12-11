@@ -128,6 +128,49 @@ describe('GenerativeUIView Antigravity artifact card and Workbench chrome', () =
     wb.onWindowBlur()
     expect(wb.menuOpen.value).toBe(false)
 
+    // Keyboard navigation, ShadowRoot activeElement resolution, Tab close, and pointerdown dismissal
+    const focused: number[] = []
+    const rootStub: { activeElement: unknown } = { activeElement: null }
+    const makeItem = (idx: number) => ({
+      focus: () => {
+        rootStub.activeElement = menuItems[idx]
+        focused.push(idx)
+      },
+    })
+    const menuItems = [makeItem(0), makeItem(1), makeItem(2)]
+    wb.menuEl.value = {
+      getRootNode: () => rootStub,
+      querySelector: () => menuItems[0],
+      querySelectorAll: () => menuItems,
+    }
+    await wb.toggleMenu()
+    expect(wb.menuOpen.value).toBe(true)
+    expect(focused[focused.length - 1]).toBe(0)
+
+    const preventDefault = vi.fn()
+    wb.onMenuKeyDown({ key: 'ArrowDown', preventDefault })
+    expect(focused[focused.length - 1]).toBe(1)
+    expect(preventDefault).toHaveBeenCalledTimes(1)
+
+    wb.onMenuKeyDown({ key: 'End', preventDefault })
+    expect(focused[focused.length - 1]).toBe(2)
+
+    wb.onMenuKeyDown({ key: 'ArrowUp', preventDefault })
+    expect(focused[focused.length - 1]).toBe(1)
+
+    wb.onMenuKeyDown({ key: 'Home', preventDefault })
+    expect(focused[focused.length - 1]).toBe(0)
+
+    wb.menuRoot.value = { contains: () => false }
+    wb.onDocumentPointerDown({ composedPath: () => [wb.menuRoot.value], target: null })
+    expect(wb.menuOpen.value).toBe(true)
+    wb.onDocumentPointerDown({ composedPath: () => [], target: null })
+    expect(wb.menuOpen.value).toBe(false)
+
+    wb.menuOpen.value = true
+    wb.onMenuKeyDown({ key: 'Tab', preventDefault })
+    expect(wb.menuOpen.value).toBe(false)
+
     // Initial mount when frame element already exists does not force an extra iframe swap;
     // subsequent reloadFrame increments frameKey.
     const hadWindow = 'window' in globalThis
