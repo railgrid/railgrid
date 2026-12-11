@@ -16,6 +16,7 @@ import CopyValue from '@portal/portalkit/CopyValue.vue'
 import FormSelect, { type FormSelectOption } from '@portal/portalkit/FormSelect.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { toast } from '@portal/portalkit/toast'
+import { confirmDialog } from '@portal/portalkit/confirm'
 import AIWorkbenchPane from '@portal/agentkit/AIWorkbenchPane.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { Check, ChevronRight, Circle, ExternalLink, Plus, Send, Star, Trash2, X } from 'lucide-vue-next'
@@ -594,10 +595,27 @@ async function loadAccess(): Promise<void> {
 watch(() => {
   const target = agent.value
   if (!target) return ''
-  return JSON.stringify([target.metadata.uid, target.status?.serviceAccount?.name, ...grantModels.value, '|', ...grantTools.value, grantEdge.value])
+  return JSON.stringify([target.metadata.uid, target.status?.serviceAccount?.name, workspaceAccess.value, ...grantModels.value, '|', ...grantTools.value, grantEdge.value])
 }, () => { void loadAccess() }, { immediate: true })
 const missingUses = computed(() => (access.value?.uses ?? []).filter(use => !use.grants.length))
+const workspaceAccessBadge = computed<{ status: string, tone: 'success' | 'warning' | 'muted' }>(() => {
+  if (!workspaceAccess.value) {
+    return access.value?.workspaceAccess
+      ? { status: 'Removing', tone: 'warning' }
+      : { status: 'Off', tone: 'muted' }
+  }
+  if (access.value?.workspaceAccess) return { status: 'Bound', tone: 'success' }
+  if (!access.value && accessLoading.value) return { status: 'Checking', tone: 'muted' }
+  if (accessError.value && !access.value) return { status: 'Unknown', tone: 'muted' }
+  return { status: 'Binding', tone: 'warning' }
+})
 function useLabel(resource: UseResource): string { return resource === 'models' ? 'Model' : 'Tool connection' }
+function managedByLabel(addon: string): string {
+  const trimmed = addon.trim()
+  if (!trimmed) return 'Add-on managed'
+  const titled = trimmed[0].toUpperCase() + trimmed.slice(1)
+  return /\badd-on$/i.test(titled) ? titled : `${titled} add-on`
+}
 function grantVia(grant: Grant, resource: UseResource, name: string): string {
   if (grant.binding === useGrantName(resource, name)) return 'this object\'s grant'
   return grant.broad ? `${grant.role} (every ${resource === 'models' ? 'model' : 'tool connection'})` : grant.binding
@@ -608,10 +626,30 @@ async function revokeUse(resource: UseResource, name: string, grant: Grant): Pro
   const sa = target?.status?.serviceAccount
   if (!target || !sa?.name || revoking.value) return
   const authority = captureAuthority()
+  const saNamespace = sa.namespace || 'default'
+  const saName = sa.name
+  const kind = useLabel(resource).toLowerCase()
+  const message = grant.broad
+    ? `This revokes ${grant.role} across every ${kind} in the workspace from ${target.metadata.name}, not just ${name}.`
+    : `Remove ${grant.binding} so ${target.metadata.name} can no longer use ${kind} ${name}.`
+  if (!(await confirmDialog({
+    title: `Revoke ${name}?`,
+    message,
+    confirmLabel: 'Revoke',
+    danger: true,
+  }))) return
+  const currentSA = agent.value?.status?.serviceAccount
+  if (
+    !authorityIsCurrent(authority) ||
+    agent.value?.metadata.uid !== target.metadata.uid ||
+    currentSA?.name !== saName ||
+    (currentSA?.namespace || 'default') !== saNamespace ||
+    revoking.value
+  ) return
   const key = `${resource}/${name}/${grant.binding}`
   revoking.value = key
   try {
-    await authority.api.revokeUse(resource, name, grant.binding, serviceAccountSubject(sa.namespace || 'default', sa.name))
+    await authority.api.revokeUse(resource, name, grant.binding, serviceAccountSubject(saNamespace, saName))
     if (!authorityIsCurrent(authority)) return
     toast('ok', `Removed ${subjectLabel(grant.subject)} from ${grant.binding}.`)
     await loadAccess()
@@ -626,6 +664,13 @@ async function revokeOwn(kind: 'edge'): Promise<void> {
   const target = agent.value
   if (!target || revoking.value) return
   const authority = captureAuthority()
+  if (!(await confirmDialog({
+    title: `Revoke access to ${grantEdge.value}?`,
+    message: `Remove the grant allowing ${target.metadata.name} to use its machine and harness.`,
+    confirmLabel: 'Revoke',
+    danger: true,
+  }))) return
+  if (!authorityIsCurrent(authority) || agent.value?.metadata.uid !== target.metadata.uid || revoking.value) return
   revoking.value = kind
   try {
     await authority.api.revokeEdge(target.metadata.name)
@@ -675,6 +720,9 @@ const conditionList = computed(() => orderedConditions(agent.value?.status?.cond
     </AgentsWorkbenchSection>
 
     <AgentsWorkbenchSection v-if="modelBacked" class="agents-config-sec" :heading-id="domID('agent-model-heading')" title="Default model" description="The Model interactive turns run on. Models are managed in the AI add-on.">
+      <template v-if="modelSlice.hasSnapshot && modelSlice.errorStatus !== 403 && chatModelList.length" #actions>
+        <a class="k-btn k-btn--ghost" :href="aiPageHref(api.ctx, 'models')" @click="followAddonLink(api.ctx, 'ai', 'models', $event)">Manage models in AI</a>
+      </template>
       <InlineNotification
         v-if="modelSlice.errorStatus === 403"
         tone="warning"
@@ -702,8 +750,9 @@ const conditionList = computed(() => orderedConditions(agent.value?.status?.cond
           <span :id="domID('agent-model-credential-label')" class="sr-only">Default model</span>
           <FormSelect v-model="modelRef" :options="credentialOptions" :invalid="missingModel" :labelledby="domID('agent-model-credential-label')" :describedby="missingModel ? domID('agent-model-unavailable') : undefined" />
         </label>
-        <a v-if="chatModelList.length" class="k-dashboard-action" :href="aiPageHref(api.ctx, 'models')" @click="followAddonLink(api.ctx, 'ai', 'models', $event)">Manage models in AI</a>
-        <a v-else class="k-btn k-btn--primary" :href="aiPageHref(api.ctx, 'create/model')" @click="followAddonLink(api.ctx, 'ai', 'create/model', $event)">Add a model <ExternalLink :size="14" aria-hidden="true" /></a>
+        <div v-else class="agents-form-actions">
+          <a class="k-btn k-btn--primary" :href="aiPageHref(api.ctx, 'create/model')" @click="followAddonLink(api.ctx, 'ai', 'create/model', $event)">Add a model <ExternalLink :size="14" aria-hidden="true" /></a>
+        </div>
       </template>
       <details v-if="modelSlice.hasSnapshot && modelSlice.errorStatus !== 403 && chatModelList.length" class="agents-setting-disclosure">
         <summary>
@@ -891,20 +940,20 @@ const conditionList = computed(() => orderedConditions(agent.value?.status?.cond
     </details>
     </section>
 
-    <AgentsWorkbenchSection class="agents-config-sec" :heading-id="domID('agent-identity-heading')" title="Identity" description="The agent acts as its own ServiceAccount. The add-on grants it the use of the models and tool connections it names; anything more is what people grant it.">
+    <AgentsWorkbenchSection class="agents-config-sec" :heading-id="domID('agent-identity-heading')" title="Identity" description="Runs as its own ServiceAccount with add-on grants to named resources.">
       <div v-if="serviceAccount" class="agents-identity">
         <span class="agents-fieldset-legend">ServiceAccount</span>
-        <CopyValue :value="`${serviceAccount.namespace}/${serviceAccount.name}`" label="Copy ServiceAccount" />
+        <CopyValue :value="`${serviceAccount.namespace}/${serviceAccount.name}`" label="Copy ServiceAccount" select-all />
       </div>
       <p v-else class="agents-hint" role="status">{{ identityCondition?.message || 'Waiting for the agent’s ServiceAccount.' }}</p>
       <InlineNotification v-for="c in usesDenied" :key="c!.type" tone="warning" :title="c!.type === 'ModelUsable' ? 'The agent may not use its model' : 'The agent may not use its tool connections'" :message="c!.message || c!.reason || ''" />
       <template v-if="serviceAccount">
-        <div class="agents-access" aria-live="polite">
+        <div class="agents-access">
           <span class="agents-fieldset-legend">Access</span>
-          <p v-if="accessError" class="agents-hint agents-warn-inline" role="status">Could not read the workspace’s grants. {{ accessError }} <button type="button" class="k-btn k-btn--text k-btn--sm" :disabled="accessLoading" @click="loadAccess">Retry</button></p>
+          <p v-if="accessError" class="agents-hint agents-warn-inline" role="status" aria-live="polite">Could not read the workspace’s grants. {{ accessError }} <button type="button" class="k-btn k-btn--text agents-access-revoke" :disabled="accessLoading" @click="loadAccess">Retry</button></p>
           <LoadingSkeleton v-else-if="accessLoading && !access" label="Reading grants…" compact />
           <table v-else-if="access && (access.uses.length || grantEdge)" class="agents-permission-table agents-access-table" aria-label="What the agent may use">
-            <thead><tr><th scope="col">Object</th><th scope="col">Granted through</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+            <thead><tr><th scope="col">Object</th><th scope="col">Access</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
             <tbody>
               <template v-for="use in access.uses" :key="`${use.resource}/${use.name}`">
                 <tr v-if="!use.grants.length">
@@ -914,30 +963,53 @@ const conditionList = computed(() => orderedConditions(agent.value?.status?.cond
                 </tr>
                 <tr v-for="grant in use.grants" :key="`${use.resource}/${use.name}/${grant.binding}`">
                   <th scope="row">{{ use.name }} <span class="agents-permission-note">{{ useLabel(use.resource) }}</span></th>
-                  <td><code>{{ grantVia(grant, use.resource, use.name) }}</code><span v-if="grant.reconciledBy" class="agents-permission-note">Managed by the {{ grant.reconciledBy }} add-on</span></td>
                   <td>
-                    <button v-if="!grant.reconciledBy" type="button" class="k-btn k-btn--ghost k-btn--sm" :disabled="!!revoking" :aria-busy="revoking === `${use.resource}/${use.name}/${grant.binding}` || undefined" :aria-label="`Revoke use of ${use.name}`" @click="revokeUse(use.resource, use.name, grant)">{{ revoking === `${use.resource}/${use.name}/${grant.binding}` ? 'Revoking…' : 'Revoke' }}</button>
+                    <div v-if="grant.reconciledBy" class="agents-access-grant">
+                      <StatusBadge status="Managed" tone="success" />
+                      <span class="agents-access-grant__meta" :title="grant.binding">{{ managedByLabel(grant.reconciledBy) }}</span>
+                    </div>
+                    <div v-else class="agents-access-grant">
+                      <code class="agents-access-grant__code">{{ grantVia(grant, use.resource, use.name) }}</code>
+                    </div>
+                  </td>
+                  <td>
+                    <button v-if="!grant.reconciledBy" type="button" class="k-btn k-btn--ghost agents-access-revoke" :disabled="!!revoking" :aria-busy="revoking === `${use.resource}/${use.name}/${grant.binding}` || undefined" :aria-label="`Revoke use of ${use.name}`" @click="revokeUse(use.resource, use.name, grant)">{{ revoking === `${use.resource}/${use.name}/${grant.binding}` ? 'Revoking…' : 'Revoke' }}</button>
                   </td>
                 </tr>
               </template>
               <tr v-if="grantEdge">
                 <th scope="row">{{ grantEdge }} <span class="agents-permission-note">Machine and harness</span></th>
-                <td><code v-if="access.edge">agent-{{ name }}-edge</code><span v-else-if="access.edgeManagedBy" class="agents-permission-note">Managed by the {{ access.edgeManagedBy }} add-on</span><StatusBadge v-else status="Not granted" tone="warning" /></td>
-                <td><button v-if="access.edge" type="button" class="k-btn k-btn--ghost k-btn--sm" :disabled="!!revoking" :aria-busy="revoking === 'edge' || undefined" :aria-label="`Revoke access to ${grantEdge}`" @click="revokeOwn('edge')">{{ revoking === 'edge' ? 'Revoking…' : 'Revoke' }}</button></td>
-              </tr>
-              <tr>
-                <th scope="row">Workspace access <span class="agents-permission-note">railgrid:workspace-access</span></th>
-                <td><code v-if="access.workspaceAccess">bound</code><span v-else-if="workspaceAccess" class="agents-permission-note">Binding…</span><span v-else class="muted">Off</span></td>
-                <td></td>
+                <td>
+                  <div v-if="access.edge" class="agents-access-grant">
+                    <code class="agents-access-grant__code">agent-{{ name }}-edge</code>
+                  </div>
+                  <div v-else-if="access.edgeManagedBy" class="agents-access-grant">
+                    <StatusBadge status="Managed" tone="success" />
+                    <span class="agents-access-grant__meta">{{ managedByLabel(access.edgeManagedBy) }}</span>
+                  </div>
+                  <StatusBadge v-else status="Not granted" tone="warning" />
+                </td>
+                <td><button v-if="access.edge" type="button" class="k-btn k-btn--ghost agents-access-revoke" :disabled="!!revoking" :aria-busy="revoking === 'edge' || undefined" :aria-label="`Revoke access to ${grantEdge}`" @click="revokeOwn('edge')">{{ revoking === 'edge' ? 'Revoking…' : 'Revoke' }}</button></td>
               </tr>
             </tbody>
           </table>
+          <p v-else-if="access" class="agents-hint">No named models, tool connections, or machines configured yet.</p>
+          <p v-if="missingUses.length" class="agents-hint" role="status" aria-live="polite">Not granted yet: {{ missingUses.map(use => use.name).join(', ') }}.</p>
         </div>
-        <p class="agents-hint">The agents add-on grants the agent the <code>use</code> of the models and tool connections it names<template v-if="grantEdge">, and its machine {{ grantEdge }}</template>, itself; the chat opens once that is done.
-          <template v-if="missingUses.length"> Not granted yet: {{ missingUses.map(use => use.name).join(', ') }}.</template></p>
-        <label class="agents-check k-checkbox-hit"><input class="k-checkbox" type="checkbox" :checked="workspaceAccess" :disabled="saveState.identity.status === 'pending'" @change="setWorkspaceAccess(($event.target as HTMLInputElement).checked)" /> Workspace access: let it read everything in this workspace and use the bound add-ons’ tools (<code>railgrid:workspace-access</code>)</label>
-        <p class="agents-hint">On by default. The role reads every kind of the bound add-ons and calls their tools; a tool that writes is still checked by its add-on. Off, the agent reaches only what people grant its ServiceAccount.</p>
-        <ConfigSaveFeedback :id="domID('agent-identity-save-feedback')" action="workspace access" :status="saveState.identity.status" :error="saveState.identity.error" />
+        <div class="agents-access-setting">
+          <label class="agents-check k-checkbox-hit">
+            <input class="k-checkbox" type="checkbox" :checked="workspaceAccess" :disabled="saveState.identity.status === 'pending'" :aria-describedby="domID('agent-workspace-access-hint')" @change="setWorkspaceAccess(($event.target as HTMLInputElement).checked)" />
+            <span class="agents-check-copy">
+              <span class="agents-access-setting__head">
+                <span class="agents-access-setting__title">Workspace access</span>
+                <StatusBadge :status="workspaceAccessBadge.status" :tone="workspaceAccessBadge.tone" />
+              </span>
+              <span class="agents-hint">Read bound add-on objects and call their tools in this workspace (<code>railgrid:workspace-access</code>).</span>
+            </span>
+          </label>
+          <p :id="domID('agent-workspace-access-hint')" class="agents-hint agents-access-setting__hint">On by default; saves automatically. Write tools are still checked by their add-on. Off, the agent only uses grants added above.</p>
+          <ConfigSaveFeedback :id="domID('agent-identity-save-feedback')" action="workspace access" :status="saveState.identity.status" :error="saveState.identity.error" />
+        </div>
       </template>
     </AgentsWorkbenchSection>
 
