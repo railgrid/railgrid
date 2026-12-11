@@ -46,6 +46,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/railgrid/railgrid/pkg/addons/sdk/install"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
 )
 
 // Kind is one kind of an add-on's API, as its tools name it.
@@ -286,17 +287,22 @@ func GetDescription(k Kind) string {
 // List is list_<plural>: the summaries of the kind's objects the reader may
 // list.
 func List(ctx context.Context, r Reader, k Kind, arguments json.RawMessage) (ListOutput, error) {
+	out, _, err := listWithSources(ctx, r, k, arguments)
+	return out, err
+}
+
+func listWithSources(ctx context.Context, r Reader, k Kind, arguments json.RawMessage) (ListOutput, []mcpsources.Reference, error) {
 	var in ListInput
 	if len(arguments) > 0 {
 		if err := json.Unmarshal(arguments, &in); err != nil {
-			return ListOutput{}, fmt.Errorf("arguments: %w", err)
+			return ListOutput{}, nil, fmt.Errorf("arguments: %w", err)
 		}
 	}
 	if !k.Namespaced {
 		in.Namespace = ""
 	}
 	if err := allowed(ctx, r, k, "list", "", in.Namespace); err != nil {
-		return ListOutput{}, err
+		return ListOutput{}, nil, err
 	}
 	limit := in.Limit
 	if limit <= 0 {
@@ -311,38 +317,45 @@ func List(ctx context.Context, r Reader, k Kind, arguments json.RawMessage) (Lis
 	}
 	list, err := resource.List(ctx, metav1.ListOptions{Limit: limit, LabelSelector: in.LabelSelector})
 	if err != nil {
-		return ListOutput{}, readError(err, k, "list", "")
+		return ListOutput{}, nil, readError(err, k, "list", "")
 	}
 	out := ListOutput{Items: make([]Summary, 0, len(list.Items)), Truncated: list.GetContinue() != ""}
 	if int64(len(list.Items)) > limit {
 		// A server that ignored the limit: the cut is made here.
 		list.Items, out.Truncated = list.Items[:limit], true
 	}
+	refs := make([]mcpsources.Reference, 0, len(list.Items))
 	for i := range list.Items {
 		out.Items = append(out.Items, Summarize(&list.Items[i]))
+		refs = append(refs, sourceRef(k, &list.Items[i]))
 	}
-	return out, nil
+	return out, refs, nil
 }
 
 // Get is get_<singular>: the object, less its managed fields.
 func Get(ctx context.Context, r Reader, k Kind, arguments json.RawMessage) (map[string]any, error) {
+	obj, _, err := getWithSources(ctx, r, k, arguments)
+	return obj, err
+}
+
+func getWithSources(ctx context.Context, r Reader, k Kind, arguments json.RawMessage) (map[string]any, []mcpsources.Reference, error) {
 	var in GetInput
 	if len(arguments) > 0 {
 		if err := json.Unmarshal(arguments, &in); err != nil {
-			return nil, fmt.Errorf("arguments: %w", err)
+			return nil, nil, fmt.Errorf("arguments: %w", err)
 		}
 	}
 	in.Name = strings.TrimSpace(in.Name)
 	if in.Name == "" {
-		return nil, errors.New("name is required")
+		return nil, nil, errors.New("name is required")
 	}
 	if !k.Namespaced {
 		in.Namespace = ""
 	} else if in.Namespace == "" {
-		return nil, fmt.Errorf("namespace is required: %s objects are namespaced", k.Kind)
+		return nil, nil, fmt.Errorf("namespace is required: %s objects are namespaced", k.Kind)
 	}
 	if err := allowed(ctx, r, k, "get", in.Name, in.Namespace); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var resource dynamic.ResourceInterface = r.Client.Resource(k.GVR())
 	if in.Namespace != "" {
@@ -350,10 +363,26 @@ func Get(ctx context.Context, r Reader, k Kind, arguments json.RawMessage) (map[
 	}
 	obj, err := resource.Get(ctx, in.Name, metav1.GetOptions{})
 	if err != nil {
-		return nil, readError(err, k, "get", in.Name)
+		return nil, nil, readError(err, k, "get", in.Name)
 	}
+	ref := sourceRef(k, obj)
 	unstructured.RemoveNestedField(obj.Object, "metadata", "managedFields")
-	return obj.Object, nil
+	return obj.Object, []mcpsources.Reference{ref}, nil
+}
+
+func sourceRef(k Kind, obj *unstructured.Unstructured) mcpsources.Reference {
+	ref := mcpsources.Get(mcpsources.Object{
+		Group:     k.Group,
+		Version:   k.Version,
+		Resource:  k.Plural,
+		Namespace: obj.GetNamespace(),
+		Name:      obj.GetName(),
+		UID:       string(obj.GetUID()),
+	})
+	if displayName, ok, _ := unstructured.NestedString(obj.Object, "spec", "displayName"); ok && strings.TrimSpace(displayName) != "" {
+		ref.Label = strings.TrimSpace(displayName)
+	}
+	return ref
 }
 
 // allowed asks r.Allowed, when there is one, whether the caller may verb the
@@ -445,25 +474,25 @@ func Register(srv *mcp.Server, kinds []Kind, reader func(ctx context.Context) (R
 			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				r, err := reader(ctx)
 				if err != nil {
-					return result(ListOutput{}, err)
+					return result(ListOutput{}, nil, err)
 				}
-				return result(List(ctx, r, k, req.Params.Arguments))
+				return result(listWithSources(ctx, r, k, req.Params.Arguments))
 			})
 		srv.AddTool(&mcp.Tool{Name: k.GetToolName(), Description: GetDescription(k), InputSchema: GetSchema(k),
 			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
 			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				r, err := reader(ctx)
 				if err != nil {
-					return result(map[string]any(nil), err)
+					return result(map[string]any(nil), nil, err)
 				}
-				return result(Get(ctx, r, k, req.Params.Arguments))
+				return result(getWithSources(ctx, r, k, req.Params.Arguments))
 			})
 	}
 }
 
-// result is a tool's answer: the value as JSON text, or the error as a
-// failed call the model sees.
-func result[T any](value T, err error) (*mcp.CallToolResult, error) {
+// result is a tool's answer: the value as JSON text (with provenance sources
+// attached when present), or the error as a failed call the model sees.
+func result[T any](value T, refs []mcpsources.Reference, err error) (*mcp.CallToolResult, error) {
 	if err != nil {
 		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil
 	}
@@ -471,5 +500,5 @@ func result[T any](value T, err error) (*mcp.CallToolResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the tool's result is not JSON: %w", err)
 	}
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}, nil
+	return &mcp.CallToolResult{Meta: mcpsources.Attach(nil, refs...), Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}, nil
 }
