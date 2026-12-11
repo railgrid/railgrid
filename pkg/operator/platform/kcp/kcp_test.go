@@ -748,6 +748,7 @@ func TestOperatorObjects(t *testing.T) {
 		"rootShard":              map[string]any{"ref": map[string]any{"name": "railgrid-root"}},
 		"auth":                   wantAuth,
 		"additionalPathMappings": mappings,
+		"extraArgs":              []any{"--shard-peer-kubeconfig=/etc/kcp-front-proxy/kubeconfig/kubeconfig"},
 		"extraVolumes": []any{map[string]any{
 			"name": "railgrid-internal-ca", "configMap": map[string]any{"name": "railgrid-internal-ca-bundle"},
 		}},
