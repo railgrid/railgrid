@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { Check, Code2, Copy, Monitor, MoreVertical, PanelRightOpen, Rocket, RotateCw, Smartphone, Tablet } from 'lucide-vue-next'
+import { Check, Code2, Copy, Info, Monitor, MoreVertical, PanelRightOpen, Rocket, RotateCw, Smartphone, Tablet } from 'lucide-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import AIHoverDetailCard from '@portal/agentkit/AIHoverDetailCard.vue'
+import { useHoverDetailCard } from '@portal/agentkit/useHoverDetailCard'
 import type { ToolUI } from '../types'
 import { copyTextToClipboard } from '../threadActions'
 import { MCP_APP_PROXY_URL, MCP_APP_SANDBOX } from '../mcp-apps/host'
@@ -38,6 +40,9 @@ const narrowViewport = ref(typeof window !== 'undefined' ? window.innerWidth <= 
 const inlineHeight = ref(240)
 const ready = ref(false)
 const copied = ref(false)
+const hover = useHoverDetailCard<true>({ isEnabled: () => props.mode === 'inline' })
+const hoverOpen = computed(() => Boolean(hover.state.value))
+const hoverAnchorRect = computed(() => hover.state.value?.rect ?? null)
 let copyTimer: ReturnType<typeof setTimeout> | undefined
 let bridge: GenerativeUIBridge | null = null
 let listening: ((event: MessageEvent) => void) | null = null
@@ -53,6 +58,52 @@ const stageWidthStyle = computed(() => {
   if (props.mode !== 'workbench' || viewport.value === 'full') return undefined
   return { maxWidth: viewport.value === 'tablet' ? '768px' : '375px' }
 })
+const hoverSubtitle = computed(() =>
+  isWorkbenchCard.value ? 'Dynamic widget · Workbench' : 'Dynamic widget · Inline',
+)
+const hoverDescription = computed(() =>
+  props.ui.summary?.trim() || (
+    isWorkbenchCard.value
+      ? (props.canOpenInWorkbench
+        ? 'Interactive dynamic widget created by the agent. Open in Workbench to inspect or interact.'
+        : 'Interactive dynamic widget created by the agent. Click to expand inline.')
+      : 'Interactive dynamic widget rendered inline in the conversation.'
+  ),
+)
+const hoverActionLabel = computed(() =>
+  props.canOpenInWorkbench ? 'Open in Workbench' : (isWorkbenchCard.value ? 'Expand inline' : ''),
+)
+
+function closeHover(): void {
+  hover.close()
+}
+
+function scheduleHoverOpen(event: MouseEvent): void {
+  hover.scheduleOpen(true, event.currentTarget)
+}
+
+function openHoverNow(event: FocusEvent): void {
+  hover.openNow(true, event.currentTarget)
+}
+
+function scheduleHoverClose(): void {
+  hover.scheduleClose()
+}
+
+function cancelHoverClose(): void {
+  hover.cancelClose()
+}
+
+function triggerHoverAction(): void {
+  closeHover()
+  if (isWorkbenchCard.value) {
+    openWorkbenchCard()
+    return
+  }
+  if (props.canOpenInWorkbench) {
+    emit('open-in-workbench', props.ui)
+  }
+}
 
 function teardownFrame(): void {
   if (listening) {
@@ -106,6 +157,7 @@ async function mountFrame(): Promise<void> {
 }
 
 function openWorkbenchCard(): void {
+  closeHover()
   if (props.canOpenInWorkbench) {
     emit('open-in-workbench', props.ui)
     return
@@ -201,8 +253,12 @@ function onWindowKeyDown(ev: KeyboardEvent): void {
 
 watch(() => props.theme, next => bridge?.setTheme(next))
 watch(() => props.ui.itemID, () => {
+  closeHover()
   fallbackInlineExpanded.value = false
   inlineHeight.value = 240
+})
+watch(() => props.mode, (next) => {
+  if (next !== 'inline') closeHover()
 })
 watch(
   () => [props.ui.itemID, props.ui.seq, props.ui.html, props.mode, props.ui.placement, fallbackInlineExpanded.value] as const,
@@ -258,6 +314,10 @@ onBeforeUnmount(() => {
     data-testid="generative-ui-workbench-card"
     :aria-label="`Open ${ui.title} in Workbench`"
     @click="openWorkbenchCard"
+    @mouseenter="scheduleHoverOpen($event)"
+    @mouseleave="scheduleHoverClose()"
+    @focus="openHoverNow($event)"
+    @blur="scheduleHoverClose()"
   >
     <div class="agents-genui-card__head">
       <Code2 :size="15" :stroke-width="1.75" class="agents-genui-card__icon" aria-hidden="true" />
@@ -273,6 +333,18 @@ onBeforeUnmount(() => {
     :aria-label="`Interactive widget: ${ui.title}`"
   >
     <div class="agents-genui-inline__actions">
+      <button
+        type="button"
+        class="agents-genui-inline__action"
+        data-testid="generative-ui-inline-info"
+        aria-label="Widget details"
+        @mouseenter="scheduleHoverOpen($event)"
+        @mouseleave="scheduleHoverClose()"
+        @focus="openHoverNow($event)"
+        @blur="scheduleHoverClose()"
+      >
+        <Info :size="13" :stroke-width="1.75" aria-hidden="true" />
+      </button>
       <button
         v-if="canOpenInWorkbench"
         type="button"
@@ -421,4 +493,21 @@ onBeforeUnmount(() => {
       </div>
     </div>
   </section>
+
+  <AIHoverDetailCard
+    v-if="mode === 'inline'"
+    :open="hoverOpen"
+    :anchor-rect="hoverAnchorRect"
+    :title="ui.title"
+    :subtitle="hoverSubtitle"
+    :description="hoverDescription"
+    :action-label="hoverActionLabel || undefined"
+    test-id="generative-ui-hover-card"
+    @mouseenter="cancelHoverClose"
+    @mouseleave="scheduleHoverClose"
+    @focusin="cancelHoverClose"
+    @focusout="scheduleHoverClose"
+    @action="triggerHoverAction"
+    @close="closeHover"
+  />
 </template>

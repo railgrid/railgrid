@@ -1216,23 +1216,34 @@ railgrid-addon-agents .agents-setup-steps li.is-blocked svg { color: var(--color
 /* --- inline skills & attachments on sent messages, composer notes --- */
 railgrid-addon-agents .agents-inline-skill {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 4px;
   max-width: 100%;
-  margin-inline: 2px;
+  padding: 0 4px;
+  margin-inline: 1px;
+  border-radius: 4px;
   vertical-align: baseline;
   font: inherit;
   font-weight: 500;
   line-height: inherit;
   color: var(--color-text-primary, inherit);
+  transition: background-color 120ms ease;
+}
+railgrid-addon-agents .agents-inline-skill.is-clickable {
+  cursor: pointer;
+}
+railgrid-addon-agents .agents-inline-skill:hover,
+railgrid-addon-agents .agents-inline-skill:focus-visible {
+  background: color-mix(in srgb, var(--color-text-primary, #e9e9f2) 9%, transparent);
 }
 railgrid-addon-agents .agents-inline-skill__icon {
   flex: none;
+  align-self: center;
   color: var(--color-text-muted, #8587a1);
 }
 railgrid-addon-agents .agents-inline-skill__label {
   min-width: 0;
-  overflow: hidden;
+  overflow: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

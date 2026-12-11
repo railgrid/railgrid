@@ -1214,6 +1214,8 @@ const workbench = ref<AgentWorkbenchState>(defaultBaseState)
 const configMounted = ref(false)
 const runsMounted = ref(false)
 const skillsMounted = ref(false)
+const requestedSkill = ref<{ id: string; nonce: number } | null>(null)
+let skillRequestNonce = 0
 const workbenchTab = computed(() => workbench.value.activeTabID)
 const openSideQuestionTabs = computed(() => workbench.value.tabs.filter(isSideQuestionTab))
 const openUIMockTabs = computed(() => workbench.value.tabs.filter(isUIMockTab))
@@ -1569,7 +1571,8 @@ function onProjectUpdated(_projectName: string): void {
   projectRefreshTick.value++
 }
 
-function openSkillsTab(): void {
+function openSkillsTab(skillID?: string): void {
+  requestedSkill.value = skillID ? { id: skillID, nonce: ++skillRequestNonce } : null
   workbench.value = openAgentWorkbenchTab(workbench.value, 'skills')
   workspaceOpen.value = true
   ensureWorkbenchSurfaceMounted('skills')
@@ -2357,7 +2360,7 @@ function isGroupExpanded(key: string): boolean {
             <RunDetail v-if="runsMounted && activeAgent && runId" :key="runId" :store="store" :api="api" :run-id="runId" :embedded-agent="activeAgent" @navigate="handleChatNavigate" />
           </template>
           <template #skills>
-            <AgentSkillsWorkbench v-if="skillsMounted && activeAgent" :store="store" :api="api" :name="activeAgent" :active="workbenchVisible && workbenchTab === 'skills'" />
+            <AgentSkillsWorkbench v-if="skillsMounted && activeAgent" :store="store" :api="api" :name="activeAgent" :active="workbenchVisible && workbenchTab === 'skills'" :requested-skill="requestedSkill" @requested-skill-handled="nonce => { if (requestedSkill?.nonce === nonce) requestedSkill = null }" />
           </template>
           <template #side-question="{ tab }">
             <div v-if="tab.sideQuestion && activeAgent" class="agents-side-question-pane">
@@ -2383,6 +2386,7 @@ function isGroupExpanded(key: string): boolean {
                 @session-created="onSideQuestionSessionCreated(tab.id, $event)"
                 @session-change="onSideQuestionSessionChange(tab.id, $event)"
                 @navigate="handleChatNavigate"
+                @open-skills="openSkillsTab"
               />
             </div>
           </template>
