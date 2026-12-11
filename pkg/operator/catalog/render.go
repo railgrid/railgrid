@@ -59,6 +59,10 @@ type ServeInput struct {
 	ExternalCAFile string
 	// TLSCertFile and TLSKeyFile, both set, make the serving port serve TLS.
 	TLSCertFile, TLSKeyFile string
+	// KCPClientCAFile is the mounted CA of the client certificate kcp
+	// presents when it forwards a request. With TLSCertFile and TLSKeyFile,
+	// the server believes what kcp forwards; without it, nothing.
+	KCPClientCAFile string
 	// Database is the Secret key holding the add-on's postgres:// URL.
 	Database *corev1.SecretKeySelector
 	// Runtime is the kro runtime cluster, for the add-on that runs on one.
@@ -144,6 +148,9 @@ func (e Entry) ServeEnv(in ServeInput) ([]corev1.EnvVar, error) {
 		owned = append(owned,
 			corev1.EnvVar{Name: e.TLSCertEnv(), Value: in.TLSCertFile},
 			corev1.EnvVar{Name: e.TLSKeyEnv(), Value: in.TLSKeyFile})
+	}
+	if in.KCPClientCAFile != "" {
+		owned = append(owned, corev1.EnvVar{Name: e.KCPClientCAEnv(), Value: in.KCPClientCAFile})
 	}
 
 	if external, reads := e.Setting(ExternalURLEnv); reads {

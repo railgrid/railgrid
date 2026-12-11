@@ -46,8 +46,8 @@ func commonSettings(e Entry) []Setting {
 			Description: "key file of " + e.TLSCertEnv() + ".",
 		},
 		{
-			Name: e.KCPClientCAEnv(), Serve: true, Level: Required, Source: FromUser,
-			Description: "CA file of the client certificate kcp presents when it forwards a request (the hub's --kcp-addon-client-cert-file). " +
+			Name: e.KCPClientCAEnv(), Serve: true, Level: Required, Source: FromOperator,
+			Description: "CA file of the client certificate kcp presents when it forwards a request (the hub's --kcp-addon-client-cert-file): the Platform's internal CA. " +
 				"The server believes who kcp says a request is from only over a connection presenting it; without it, and TLS, nothing kcp forwards is served.",
 		},
 		{

@@ -761,7 +761,7 @@ func TestInitJob(t *testing.T) {
 	}
 	wantArgs := []string{
 		"init",
-		"--url=http://railgrid-addon-edges.railgrid-system.svc:8088",
+		"--url=https://railgrid-addon-edges.railgrid-system.svc:8088",
 		"--write-kubeconfig-secret=railgrid-system/railgrid-addon-edges-kubeconfig",
 	}
 	if !slices.Equal(container.Args, wantArgs) {
@@ -857,7 +857,7 @@ func TestInitSuccessDeploysTheServer(t *testing.T) {
 	if resources.AddonInitJobName(addon, addon.Status.InitHash) != job.Name {
 		t.Fatalf("status.initHash %q is not the hash of Job %s", addon.Status.InitHash, job.Name)
 	}
-	if addon.Status.URL != "http://railgrid-addon-edges.railgrid-system.svc:8088" ||
+	if addon.Status.URL != "https://railgrid-addon-edges.railgrid-system.svc:8088" ||
 		addon.Status.KubeconfigSecretRef == nil || addon.Status.KubeconfigSecretRef.Name != "railgrid-addon-edges-kubeconfig" ||
 		addon.Status.KubeconfigSecretRef.Key != "kubeconfig" {
 		t.Fatalf("status %+v", addon.Status)
@@ -911,8 +911,11 @@ func TestInitSuccessDeploysTheServer(t *testing.T) {
 	if container.Resources.Requests.Cpu().String() != "100m" {
 		t.Fatalf("resources %v", container.Resources)
 	}
-	if len(pod.Volumes) != 1 || pod.Volumes[0].Secret.SecretName != "railgrid-addon-edges-kubeconfig" || container.VolumeMounts[0].MountPath != "/etc/railgrid/kubeconfig" {
+	if len(pod.Volumes) != 2 || pod.Volumes[0].Secret.SecretName != "railgrid-addon-edges-kubeconfig" || container.VolumeMounts[0].MountPath != "/etc/railgrid/kubeconfig" {
 		t.Fatalf("volumes %+v", pod.Volumes)
+	}
+	if pod.Volumes[1].Secret == nil || pod.Volumes[1].Secret.SecretName != "railgrid-addon-edges-tls" || container.VolumeMounts[1].MountPath != "/etc/railgrid/tls" {
+		t.Fatalf("the serving certificate is not mounted: %+v", pod.Volumes)
 	}
 	firstHash := deployment.Spec.Template.Annotations[secretsHashAnnotation]
 	if firstHash == "" {
@@ -1345,7 +1348,7 @@ func TestScratchDirectoriesStayOffTheClaim(t *testing.T) {
 
 	// Without a claim everything is scratch space already.
 	scratch := serverPodTemplate(p, nil, true, false, nil, "hash", corev1.PodTemplateSpec{}).Spec
-	if len(scratch.Volumes) != 2 || scratch.Volumes[1].EmptyDir == nil {
+	if len(scratch.Volumes) != 3 || scratch.Volumes[1].EmptyDir == nil {
 		t.Errorf("volumes without a claim: %+v", scratch.Volumes)
 	}
 }
@@ -1436,7 +1439,7 @@ func TestURLOverride(t *testing.T) {
 	}
 	h.reconcile("edges")
 	again := h.oneJob(componentInit)
-	if again.Name == job.Name || !slices.Contains(again.Spec.Template.Spec.Containers[0].Args, "--url=http://railgrid-addon-edges."+testNamespace+".svc:8088") {
+	if again.Name == job.Name || !slices.Contains(again.Spec.Template.Spec.Containers[0].Args, "--url=https://railgrid-addon-edges."+testNamespace+".svc:8088") {
 		t.Fatalf("init was not run again for the Service's address: %s %v", again.Name, again.Spec.Template.Spec.Containers[0].Args)
 	}
 }

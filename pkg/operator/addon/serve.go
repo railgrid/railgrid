@@ -70,6 +70,10 @@ const (
 	// is mounted, as externalCAFile, for the add-on that hands it on.
 	externalCADir  = "/etc/railgrid/external-ca"
 	externalCAFile = "ca.crt"
+	// tlsDir is where the server's serving certificate is mounted, with
+	// the internal CA that signed it, which also signed the client
+	// certificate kcp presents.
+	tlsDir = "/etc/railgrid/tls"
 
 	// defaultDataVolumeSize repeats the API server's default of
 	// spec.storage.size, which is also the size of the claim of an add-on
@@ -98,11 +102,27 @@ func (r *Reconciler) reconcileServer(ctx context.Context, p *pass) (step, error)
 			"The %s add-on keeps no files that need a volume: remove spec.storage", addon.Name)), nil
 	}
 
+	// The server serves TLS with a certificate of the Platform's internal
+	// CA for its Service's names, which is how kcp verifies it (init
+	// registered an https URL), and believes what kcp forwards over a
+	// connection presenting a client certificate of the same CA.
+	pki := resources.PKI{Client: r.client, APIReader: r.apiReader, Scheme: r.scheme}
+	if _, err := pki.EnsureServingCert(ctx, platform, resources.ServingCertRequest{
+		SecretName: resources.AddonServingCertSecretName(addon),
+		Component:  componentAddon,
+		DNSNames:   resources.ServiceDNSNames(resources.AddonServiceName(addon), addon.Namespace),
+		Owner:      addon,
+	}); err != nil {
+		return step{}, err
+	}
 	input := catalog.ServeInput{
-		KubeconfigPath: path.Join(kubeconfigDir, kubeconfigFile),
-		ExternalURL:    platform.Spec.ExternalURL,
-		Database:       p.database,
-		ExtraEnv:       addon.Spec.Env,
+		KubeconfigPath:  path.Join(kubeconfigDir, kubeconfigFile),
+		ExternalURL:     platform.Spec.ExternalURL,
+		TLSCertFile:     path.Join(tlsDir, resources.TLSCertKey),
+		TLSKeyFile:      path.Join(tlsDir, resources.TLSKeyKey),
+		KCPClientCAFile: path.Join(tlsDir, resources.CACertKey),
+		Database:        p.database,
+		ExtraEnv:        addon.Spec.Env,
 	}
 	if addon.Spec.Config != nil {
 		input.Config = addon.Spec.Config.Raw
@@ -286,7 +306,10 @@ func (r *Reconciler) ensureDataClaim(ctx context.Context, addon *operatorv1alpha
 // hash is put on the pod template and a changed Secret rolls the pods.
 func (r *Reconciler) secretsHash(ctx context.Context, p *pass, externalCA *operatorv1alpha1.SecretKeyReference) (string, error) {
 	addon := p.addon
-	refs := []operatorv1alpha1.SecretKeyReference{{Name: resources.AddonKubeconfigSecretName(addon), Key: resources.KubeconfigKey}}
+	refs := []operatorv1alpha1.SecretKeyReference{
+		{Name: resources.AddonKubeconfigSecretName(addon), Key: resources.KubeconfigKey},
+		{Name: resources.AddonServingCertSecretName(addon), Key: resources.TLSCertKey},
+	}
 	if p.database != nil {
 		refs = append(refs, operatorv1alpha1.SecretKeyReference{Name: p.database.Name, Key: p.database.Key})
 	}
@@ -337,6 +360,7 @@ func serverPodTemplate(p *pass, env []corev1.EnvVar, hasData, persistent bool, e
 		externalCAVolume = "external-ca"
 		dataVolume       = "data"
 		scratchVolume    = "scratch"
+		tlsVolume        = "tls"
 	)
 	addon, entry := p.addon, p.entry
 
@@ -380,6 +404,13 @@ func serverPodTemplate(p *pass, env []corev1.EnvVar, hasData, persistent bool, e
 		}
 	}
 
+	// The serving certificate, its key and the CA, under the Secret's keys.
+	volumes = append(volumes, corev1.Volume{Name: tlsVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+		SecretName:  resources.AddonServingCertSecretName(addon),
+		DefaultMode: ptr.To[int32](corev1.SecretVolumeSourceDefaultMode),
+	}}})
+	mounts = append(mounts, corev1.VolumeMount{Name: tlsVolume, MountPath: tlsDir, ReadOnly: true})
+
 	annotations := map[string]string{}
 	for k, v := range have.Annotations {
 		annotations[k] = v
@@ -410,8 +441,8 @@ func serverPodTemplate(p *pass, env []corev1.EnvVar, hasData, persistent bool, e
 				Ports:                    entry.ContainerPorts(),
 				Resources:                addon.Spec.Resources,
 				VolumeMounts:             mounts,
-				ReadinessProbe:           defaultedProbe(entry.ReadinessProbe(false)),
-				LivenessProbe:            defaultedProbe(entry.LivenessProbe(false)),
+				ReadinessProbe:           defaultedProbe(entry.ReadinessProbe(true)),
+				LivenessProbe:            defaultedProbe(entry.LivenessProbe(true)),
 				SecurityContext:          restrictedContainerSecurityContext(),
 				TerminationMessagePath:   corev1.TerminationMessagePathDefault,
 				TerminationMessagePolicy: corev1.TerminationMessageReadFile,

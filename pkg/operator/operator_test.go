@@ -713,7 +713,7 @@ spec:
 	if initContainer.Image != "ghcr.io/railgrid/railgrid-edges:v2.0.0" || initContainer.Args[0] != "init" {
 		t.Errorf("init runs %s %v", initContainer.Image, initContainer.Args)
 	}
-	if got := flag(t, initContainer.Args, "url"); got != "http://railgrid-addon-edges.railgrid-system.svc:8088" {
+	if got := flag(t, initContainer.Args, "url"); got != "https://railgrid-addon-edges.railgrid-system.svc:8088" {
 		t.Errorf("init registers --url=%s", got)
 	}
 
@@ -776,7 +776,7 @@ spec:
 	a = c.reconcileAddon("edges")
 	wantCondition(t, a.Status.Conditions, available, metav1.ConditionTrue, addon.ReasonAvailable)
 	wantCondition(t, a.Status.Conditions, ready, metav1.ConditionTrue, "")
-	if a.Status.URL != "http://railgrid-addon-edges.railgrid-system.svc:8088" || a.Status.KubeconfigSecretRef == nil || a.Status.KubeconfigSecretRef.Name != secretName {
+	if a.Status.URL != "https://railgrid-addon-edges.railgrid-system.svc:8088" || a.Status.KubeconfigSecretRef == nil || a.Status.KubeconfigSecretRef.Name != secretName {
 		t.Errorf("the add-on's status: url %q, kubeconfig %+v", a.Status.URL, a.Status.KubeconfigSecretRef)
 	}
 

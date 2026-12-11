@@ -68,6 +68,12 @@ const (
 	kcpTLSVolume = "kcp-tls"
 	kcpTLSMount  = "/etc/railgrid/kcp-tls"
 
+	// addonClientVolume is the client certificate embedded kcp presents to
+	// the add-ons' servers, with the internal CA their certificates are
+	// verified against.
+	addonClientVolume = "kcp-addon-client"
+	addonClientMount  = "/etc/railgrid/kcp-addon-client"
+
 	kcpKubeconfigVolume = "kcp-kubeconfig"
 	kcpKubeconfigMount  = "/etc/railgrid/kcp"
 	kcpKubeconfigFile   = "kubeconfig"
@@ -94,6 +100,7 @@ const (
 const (
 	annotationHubCertHash       = operatorv1alpha1.GroupName + "/hub-tls-hash"
 	annotationKCPCertHash       = operatorv1alpha1.GroupName + "/kcp-tls-hash"
+	annotationAddonClientHash   = operatorv1alpha1.GroupName + "/kcp-addon-client-hash"
 	annotationKCPKubeconfigHash = operatorv1alpha1.GroupName + "/kcp-kubeconfig-hash"
 	annotationIdentityCAHash    = operatorv1alpha1.GroupName + "/identity-ca-hash"
 )
@@ -175,6 +182,12 @@ func args(p *operatorv1alpha1.Platform, in inputs) []string {
 			"--kcp-admin-kubeconfig-secret="+p.Namespace+"/"+resources.KCPAdminKubeconfigSecretName(p),
 			"--kcp-admin-kubeconfig-server="+p.Status.KCP.InternalURL,
 			"--kcp-admin-kubeconfig-ca-file="+kcpTLSMount+"/"+resources.CACertKey,
+			// What kcp presents to an add-on's server when it forwards a
+			// request, and the CA it verifies the server by: the
+			// internal CA signs both.
+			"--kcp-addon-client-cert-file="+addonClientMount+"/"+resources.TLSCertKey,
+			"--kcp-addon-client-key-file="+addonClientMount+"/"+resources.TLSKeyKey,
+			"--kcp-addon-ca-file="+addonClientMount+"/"+resources.CACertKey,
 		)
 	} else {
 		args = append(args,
@@ -394,6 +407,7 @@ func podTemplate(p *operatorv1alpha1.Platform, in inputs, labels map[string]stri
 	for key, hash := range map[string]string{
 		annotationHubCertHash:       in.hubCertHash,
 		annotationKCPCertHash:       in.kcpCertHash,
+		annotationAddonClientHash:   in.addonClientCertHash,
 		annotationKCPKubeconfigHash: in.kcpKubeconfigHash,
 		annotationIdentityCAHash:    in.identityCAHash,
 	} {
@@ -440,8 +454,10 @@ func podTemplate(p *operatorv1alpha1.Platform, in inputs, labels map[string]stri
 
 	if in.embedded {
 		// The data volume is the StatefulSet's claim.
-		volumes = append(volumes, secretVolume(kcpTLSVolume, resources.KCPServingCertSecretName(p)))
-		mounts = append(mounts, readOnly(kcpTLSVolume, kcpTLSMount))
+		volumes = append(volumes,
+			secretVolume(kcpTLSVolume, resources.KCPServingCertSecretName(p)),
+			secretVolume(addonClientVolume, resources.KCPAddonClientCertSecretName(p)))
+		mounts = append(mounts, readOnly(kcpTLSVolume, kcpTLSMount), readOnly(addonClientVolume, addonClientMount))
 		ports = append(ports, corev1.ContainerPort{Name: kcpPortName, ContainerPort: kcpPort, Protocol: corev1.ProtocolTCP})
 		// kcp and its etcd run in this container too.
 		requests = corev1.ResourceList{

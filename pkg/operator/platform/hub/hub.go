@@ -184,9 +184,12 @@ type inputs struct {
 	// embedded is whether the hub runs kcp in-process.
 	embedded bool
 	// hubCertHash and kcpCertHash change when the serving certificates are
-	// issued again. kcpCertHash is empty unless embedded.
-	hubCertHash string
-	kcpCertHash string
+	// issued again. kcpCertHash is empty unless embedded, and so is
+	// addonClientCertHash, of the client certificate embedded kcp presents
+	// to the add-ons' servers.
+	hubCertHash         string
+	kcpCertHash         string
+	addonClientCertHash string
 	// kcpKubeconfig is the key kcp's admin kubeconfig is mounted from and
 	// kcpKubeconfigHash the hash of its value. Both are unset when
 	// embedded: there the hub writes that Secret, it does not read it.
@@ -269,6 +272,21 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 		in.kcpCertHash = kcpCert.Hash
 		if kcpCert.RenewAt.Before(renewAt) {
 			renewAt = kcpCert.RenewAt
+		}
+		// What kcp presents to an add-on's server when it forwards a
+		// request there: the add-on believes who kcp says the request is
+		// from over a connection presenting it, and over no other.
+		clientCert, err := pki.EnsureClientCert(ctx, p, resources.ClientCertRequest{
+			SecretName: resources.KCPAddonClientCertSecretName(p),
+			Component:  resources.ComponentKCP,
+			CommonName: resources.KCPAddonClientName,
+		})
+		if err != nil {
+			return platform.Result{}, err
+		}
+		in.addonClientCertHash = clientCert.Hash
+		if clientCert.RenewAt.Before(renewAt) {
+			renewAt = clientCert.RenewAt
 		}
 	} else {
 		ref := p.Status.KCP.AdminKubeconfigSecretRef
