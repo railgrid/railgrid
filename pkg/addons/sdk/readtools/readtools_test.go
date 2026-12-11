@@ -24,11 +24,14 @@ import (
 	"testing/fstest"
 	"unicode/utf8"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+
+	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
 )
 
 const widgetCRD = `apiVersion: apiextensions.k8s.io/v1
@@ -267,5 +270,82 @@ func TestSummarizeTruncatesMultibyteByRunes(t *testing.T) {
 	}
 	if !strings.HasSuffix(got, "…") || utf8.RuneCountInString(got) != messageMax+1 {
 		t.Fatalf("rune count = %d, want %d with ellipsis suffix", utf8.RuneCountInString(got), messageMax+1)
+	}
+}
+
+func TestRegisterAttachesMCPSources(t *testing.T) {
+	gadgets := Kind{Group: "example.dev", Version: "v1", Plural: "gadgets", Singular: "gadget", Kind: "Gadget", Namespaced: true}
+	w := widget("w-1")
+	_ = unstructured.SetNestedField(w.Object, "uid-w-1", "metadata", "uid")
+	_ = unstructured.SetNestedField(w.Object, "Widget One", "spec", "displayName")
+
+	g := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "example.dev/v1",
+		"kind":       "Gadget",
+		"metadata":   map[string]any{"name": "g-1", "namespace": "ns-a", "uid": "uid-g-1"},
+		"spec":       map[string]any{},
+	}}
+
+	scheme := runtime.NewScheme()
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, map[schema.GroupVersionResource]string{
+		widgets.GVR(): "WidgetList",
+		gadgets.GVR(): "GadgetList",
+	}, w, g)
+
+	srv := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "0"}, nil)
+	Register(srv, []Kind{widgets, gadgets}, func(context.Context) (Reader, error) {
+		return Reader{Client: dyn}, nil
+	})
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	if _, err := srv.Connect(t.Context(), serverTransport, nil); err != nil {
+		t.Fatal(err)
+	}
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "client", Version: "0"}, nil).Connect(t.Context(), clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = session.Close() }()
+
+	listRes, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_widgets"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listRes.IsError {
+		t.Fatalf("list_widgets failed: %+v", listRes.Content)
+	}
+	listSources, err := mcpsources.FromMeta(listRes.Meta)
+	if err != nil || len(listSources) != 1 {
+		t.Fatalf("list_widgets sources = %+v, err=%v", listSources, err)
+	}
+	if listSources[0].Label != "Widget One" || listSources[0].Object != (mcpsources.Object{
+		Group: "example.dev", Version: "v1", Resource: "widgets", Name: "w-1", UID: "uid-w-1",
+	}) {
+		t.Errorf("unexpected list source: %+v", listSources[0])
+	}
+	if len(listSources[0].Access) != 1 || listSources[0].Access[0].Verb != "get" || listSources[0].Access[0].Name != "w-1" {
+		t.Errorf("unexpected list access: %+v", listSources[0].Access)
+	}
+
+	getRes, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "get_gadget",
+		Arguments: map[string]any{"name": "g-1", "namespace": "ns-a"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if getRes.IsError {
+		t.Fatalf("get_gadget failed: %+v", getRes.Content)
+	}
+	getSources, err := mcpsources.FromMeta(getRes.Meta)
+	if err != nil || len(getSources) != 1 {
+		t.Fatalf("get_gadget sources = %+v, err=%v", getSources, err)
+	}
+	if getSources[0].Label != "" || getSources[0].Object != (mcpsources.Object{
+		Group: "example.dev", Version: "v1", Resource: "gadgets", Namespace: "ns-a", Name: "g-1", UID: "uid-g-1",
+	}) {
+		t.Errorf("unexpected get source: %+v", getSources[0])
+	}
+	if len(getSources[0].Access) != 1 || getSources[0].Access[0].Namespace != "ns-a" || getSources[0].Access[0].Verb != "get" {
+		t.Errorf("unexpected get access: %+v", getSources[0].Access)
 	}
 }

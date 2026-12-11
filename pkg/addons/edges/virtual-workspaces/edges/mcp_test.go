@@ -31,6 +31,7 @@ import (
 
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/edges/tunnel"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
 )
 
 // mcpPath is the workspace's MCP endpoint in the test cluster.
@@ -138,7 +139,11 @@ func toolNames(t *testing.T, session *mcp.ClientSession) []string {
 // read as they are now. Without a connected Kubernetes cluster there are no
 // kube tools, and the instructions say so.
 func TestMCPListsTheCallersEdges(t *testing.T) {
-	s := testServer(newFakeTenant(connectedCluster("prod"), edgeObject(linuxServerResource, "LinuxServer", "edge-1")))
+	s := testServer(newFakeTenant(
+		connectedCluster("prod"),
+		edgeObject(linuxServerResource, "LinuxServer", "edge-1"),
+		edgeObject(macOSServerResource, "MacOSServer", "mac-1"),
+	))
 	session := connect(t, s, testUser)
 
 	names := toolNames(t, session)
@@ -160,9 +165,19 @@ func TestMCPListsTheCallersEdges(t *testing.T) {
 	if err := json.Unmarshal(mustJSON(t, result.StructuredContent), &out); err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Edges) != 2 || out.Edges[0].Kind != "KubernetesCluster" || out.Edges[0].Name != "prod" || !out.Edges[0].Connected ||
-		out.Edges[1].Kind != "LinuxServer" || out.Edges[1].Name != "edge-1" || out.Edges[1].Connected {
+	if len(out.Edges) != 3 || out.Edges[0].Kind != "KubernetesCluster" || out.Edges[0].Name != "prod" || !out.Edges[0].Connected ||
+		out.Edges[1].Kind != "LinuxServer" || out.Edges[1].Name != "edge-1" || out.Edges[1].Connected ||
+		out.Edges[2].Kind != "MacOSServer" || out.Edges[2].Name != "mac-1" || out.Edges[2].Connected {
 		t.Fatalf("list_edges = %+v", out.Edges)
+	}
+	srcs, err := mcpsources.FromMeta(result.Meta)
+	if err != nil || len(srcs) != 3 {
+		t.Fatalf("list_edges sources = %+v, err=%v", srcs, err)
+	}
+	if srcs[0].Object.Resource != kubernetesClusterResource || srcs[0].Object.UID != string(testUID("prod")) ||
+		srcs[1].Object.Resource != linuxServerResource || srcs[1].Object.UID != string(testUID("edge-1")) ||
+		srcs[2].Object.Resource != macOSServerResource || srcs[2].Object.UID != string(testUID("mac-1")) {
+		t.Fatalf("list_edges source objects = %+v", srcs)
 	}
 
 	result, err = session.CallTool(t.Context(), &mcp.CallToolParams{Name: "get_edge_status", Arguments: map[string]any{"name": "prod"}})
@@ -175,6 +190,10 @@ func TestMCPListsTheCallersEdges(t *testing.T) {
 	}
 	if len(status.Edges) != 1 || status.Edges[0].AgentVersion != "v0.1.0" {
 		t.Fatalf("get_edge_status = %+v", status.Edges)
+	}
+	statusSrcs, err := mcpsources.FromMeta(result.Meta)
+	if err != nil || len(statusSrcs) != 1 || statusSrcs[0].Object.UID != string(testUID("prod")) {
+		t.Fatalf("get_edge_status sources = %+v, err=%v", statusSrcs, err)
 	}
 	if result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "get_edge_status", Arguments: map[string]any{"name": "nope"}}); err != nil || !result.IsError {
 		t.Fatalf("get_edge_status of an edge that is not there: %v %+v", err, result)

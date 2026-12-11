@@ -249,7 +249,7 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 		if err := callVerbJSON(ctx, cfg, client, http.MethodGet, "projects", project, "view", nil, nil, nil, &out); err != nil {
 			return nil, nil, err
 		}
-		return nil, out, nil
+		return &mcp.CallToolResult{Meta: projectSource(ctx, cfg, project)}, out, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
@@ -501,7 +501,7 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 		if _, ok := view["name"]; !ok {
 			view["name"] = name
 		}
-		return nil, map[string]any{
+		return &mcp.CallToolResult{Meta: projectSource(ctx, cfg, name)}, map[string]any{
 			"name":        view["name"],
 			"displayName": displayName,
 			"template":    templateName,
@@ -998,6 +998,18 @@ func guideDescription(content string) string {
 		}
 	}
 	return ""
+}
+
+func projectSource(ctx context.Context, cfg *rest.Config, name string) map[string]any {
+	dyn, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		return nil
+	}
+	u, err := dyn.Resource(projectsGVR).Get(ctx, name, metav1.GetOptions{})
+	if err != nil || u == nil {
+		return nil
+	}
+	return sources(projectsGVR, []unstructured.Unstructured{*u})
 }
 
 func sources(gvr schema.GroupVersionResource, items []unstructured.Unstructured) map[string]any {

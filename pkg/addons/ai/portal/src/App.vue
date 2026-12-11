@@ -2,6 +2,7 @@
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import ConfirmDialog from '@portal/portalkit/ConfirmDialog.vue'
 import Tabs from '@portal/portalkit/Tabs.vue'
+import { provideAgentThreadReturn } from '@portal/portalkit/agentThreadReturn'
 import { resolveConfirm } from '@portal/portalkit/confirm'
 import { computed, ref, watch } from 'vue'
 import type { RailgridContext } from './types'
@@ -18,6 +19,7 @@ import ProviderEditor from './views/ProviderEditor.vue'
 import SkillsLibrary from './views/SkillsLibrary.vue'
 
 const props = defineProps<{ ctx: RailgridContext | null }>()
+provideAgentThreadReturn(() => props.ctx?.agentThreadReturn)
 
 const route = computed(() => parseRoute(props.ctx?.subPath))
 // generation remounts every page when the workspace or the person changes, so

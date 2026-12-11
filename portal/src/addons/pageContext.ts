@@ -95,7 +95,14 @@ export function pageResource(addon: string | null, view: string | null, catalog:
   const path = view.split(/[?#]/, 1)[0].replace(/^\/+|\/+$/g, '')
   for (const route of entry.routes) {
     const name = resourceRouteName(route.pathTemplate?.trim() || `${route.resource}/{name}`, path)
-    if (name) return { group: entry.group, version: entry.version, resource: route.resource, name }
+    if (name) {
+      return {
+        group: route.group || entry.group,
+        version: route.version || entry.version,
+        resource: route.resource,
+        name,
+      }
+    }
   }
   return undefined
 }

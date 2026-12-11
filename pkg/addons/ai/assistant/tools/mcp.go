@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -81,6 +82,11 @@ type MCP struct {
 	// that names an MCP App (_meta.ui.resourceUri) keeps an AppReceipt
 	// naming it (mcpapp.go). Empty keeps none.
 	AppConnection string
+	// AllowedSourceGroups lists the API groups whose objects this MCP server
+	// may record in `_meta.railgrid.sources` receipts. Only Railgrid workspace
+	// add-on endpoints should populate this; external ToolConnection MCP
+	// servers leave it empty so they cannot inject workspace resource citations.
+	AllowedSourceGroups []string
 }
 
 // WorkspaceMCPEndpoint is the URL of an add-on's workspace mcp resource,
@@ -160,6 +166,7 @@ func (m MCP) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 	if result := session.InitializeResult(); result != nil && strings.TrimSpace(result.Instructions) != "" {
 		set.Instructions = append(set.Instructions, fmt.Sprintf("Instructions of the %s tools:\n%s", prefix, strings.TrimSpace(result.Instructions)))
 	}
+	allowedGroups := slices.Clone(m.AllowedSourceGroups)
 	for _, t := range listed.Tools {
 		name := t.Name
 		// The MCP App the tool names, kept on each call's receipt.
@@ -173,7 +180,7 @@ func (m MCP) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 			Effect:      assistant.ToolWrite,
 			Approval:    ApprovalOnRequest,
 			Exec: func(ctx context.Context, args json.RawMessage) (string, error) {
-				return callMCP(ctx, session, name, args, m.callTimeout, app)
+				return callMCP(ctx, session, name, args, m.callTimeout, app, allowedGroups)
 			},
 		}
 		if t.Annotations != nil && t.Annotations.ReadOnlyHint {
@@ -201,7 +208,7 @@ func (m MCP) callTimeout(tool string, args map[string]any) time.Duration {
 	return min(timeout, MaxMCPCallTimeout)
 }
 
-func callMCP(ctx context.Context, session *mcp.ClientSession, name string, raw json.RawMessage, timeout func(string, map[string]any) time.Duration, app func(string) *AppReceipt) (string, error) {
+func callMCP(ctx context.Context, session *mcp.ClientSession, name string, raw json.RawMessage, timeout func(string, map[string]any) time.Duration, app func(string) *AppReceipt, allowedGroups []string) (string, error) {
 	args, err := objectArgs(raw)
 	if err != nil {
 		return "", err
@@ -237,12 +244,24 @@ func callMCP(ctx context.Context, session *mcp.ClientSession, name string, raw j
 		receipt.App = app(text)
 	}
 	// The objects the call read: recorded on its tool item for the reader,
-	// and listed for the model so a reply can cite them. Sources a result
-	// carries malformed or too many of are left out, never the result.
-	if sources, err := mcpsources.FromMeta(result.Meta); err == nil && len(sources) > 0 {
-		receipt.Sources = sources
-		if guidance := mcpsources.CitationGuidance("Workspace objects this call read:", sources); guidance != "" {
-			text += "\n\n" + guidance
+	// and listed for the model so a reply can cite them. Only MCP servers
+	// explicitly scoped to add-on API groups may emit sources, and only for
+	// those groups. Sources a result carries malformed or too many of are left
+	// out, never the result.
+	if len(allowedGroups) > 0 {
+		if rawSources, err := mcpsources.FromMeta(result.Meta); err == nil && len(rawSources) > 0 {
+			sources := make([]mcpsources.Reference, 0, len(rawSources))
+			for _, src := range rawSources {
+				if slices.Contains(allowedGroups, src.Object.Group) {
+					sources = append(sources, src)
+				}
+			}
+			if len(sources) > 0 {
+				receipt.Sources = sources
+				if guidance := mcpsources.CitationGuidance("Workspace objects this call read:", sources); guidance != "" {
+					text += "\n\n" + guidance
+				}
+			}
 		}
 	}
 	Record(ctx, receipt)

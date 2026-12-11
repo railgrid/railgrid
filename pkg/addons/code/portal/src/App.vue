@@ -13,6 +13,7 @@ import RepoDetailView from './views/RepoDetailView.vue'
 import PackagesView from './views/PackagesView.vue'
 import ConfirmDialog from '@portal/portalkit/ConfirmDialog.vue'
 import { resolveConfirm } from '@portal/portalkit/confirm'
+import { provideAgentThreadReturn } from '@portal/portalkit/agentThreadReturn'
 import { createResourceDeletions } from './refresh'
 import Tabs from '@portal/portalkit/Tabs.vue'
 import { contextGenerationKey } from './context'
@@ -36,6 +37,7 @@ import { parseCodeSubPath, type CodeRoute } from './routes'
 //   'create/connection/github' → GitHub OAuth connection creation
 //   'create/repository'        → repository creation
 const props = defineProps<{ ctx: RailgridContext | null }>()
+provideAgentThreadReturn(() => props.ctx?.agentThreadReturn)
 
 const route = computed<CodeRoute>(() => parseCodeSubPath(props.ctx?.subPath))
 const contextGeneration = ref(0)

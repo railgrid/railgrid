@@ -16,7 +16,11 @@ import type { AppStore } from '../store'
 import type { ResourceRefreshMode } from '@portal/portalkit/refresh'
 import { createWatchedRefreshTimer } from '@portal/portalkit/watchRefresh'
 import AIActivityFeed from '@portal/agentkit/AIActivityFeed.vue'
+import AIResourceReferences from '@portal/agentkit/AIResourceReferences.vue'
 import AITurnProgress from '@portal/agentkit/AITurnProgress.vue'
+import { citedObjectsFromItems, indexCitedObjects, type CitedResource, type RenderResourceCitationsOptions } from '@portal/agentkit/resourceCitations'
+import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalog'
+import { followAddonTarget } from '@portal/addons/addonLinks'
 import AgentToolDetails from '../components/AgentToolDetails.vue'
 import { toolCommand, toolCommandActivity, toolOutcome, toolOutcomeLabel } from '../toolExecution'
 import type { AITurnProgressStatus } from '@portal/agentkit/conversation'
@@ -34,7 +38,7 @@ import { skippedQuestionResponse } from '../question-presentation'
 import RunFailureNotice from '../components/RunFailureNotice.vue'
 import type { FailureRecoveryTarget, RunFailurePhase } from '../failure-presentation'
 import { inboxResolutionFailureMessage, sanitizeTechnicalDiagnostic, technicalDiagnosticExcerpt } from '../failure-presentation'
-import { attachCodeCopy, sanitizedMarkdown } from '../vue/chat'
+import { attachCodeCopy, renderAssistantReply, sanitizedMarkdown } from '../vue/chat'
 import type { ChatState } from '../chat/reducer'
 import { LIVE_PHASES, phaseMeta, replyAnswer, runChecks, runSummary, traceState, traceView, type RunStep, type RunSummary, type RunTraceView } from '../runs'
 
@@ -55,6 +59,7 @@ const root = ref<HTMLElement | null>(null)
 type RunDetail = RunSummary & { object: Run; trace: RunTraceView; input?: string; output?: string; harnessSettings?: Run['spec']['harnessSettings']; delivered?: boolean }
 const run = ref<RunDetail | null>(null)
 let trace: ChatState | null = null
+const traceVersion = ref(0)
 let traceCursor = 0
 
 watch(() => run.value?.phase === 'PendingApproval' ? run.value.trace.pending?.inboxID : undefined, async (current, previous) => {
@@ -197,6 +202,7 @@ async function readRun(): Promise<void> {
     }
     if (generation !== requestGeneration || requestedRunID !== props.runId || !authorityIsCurrent(authority)) return
     trace = state
+    traceVersion.value += 1
     traceError.value = failedTrace
     const summary = runSummary(object)
     const view = state ? traceView(state, object.status?.turn?.turnID) : { sessionID: '', steps: [] } as RunTraceView
@@ -321,8 +327,33 @@ async function resolve(inboxID: string, decision: 'approve' | 'deny' | 'answer',
   }
 }
 
-function markdownHTML(source: string): string {
-  return sanitizedMarkdown(source)
+const liveCtx = computed(() => runtime?.ctx.value ?? props.api.ctx)
+const routeCatalog = useResourceRouteCatalog(() => liveCtx.value)
+const runCitations = computed<RenderResourceCitationsOptions>(() => {
+  traceVersion.value
+  return {
+    index: indexCitedObjects(trace ? citedObjectsFromItems(trace.items.values()) : []),
+    catalog: routeCatalog.value,
+    ctx: liveCtx.value,
+  }
+})
+const renderedOutput = computed(() => {
+  if (run.value?.output) return renderAssistantReply(run.value.output, runCitations.value)
+  if (run.value?.message && !runFailurePhase.value) {
+    return { html: sanitizedMarkdown(sanitizeTechnicalDiagnostic(run.value.message)), references: [] as CitedResource[] }
+  }
+  return { html: '', references: [] as CitedResource[] }
+})
+
+function openCitation(reference: CitedResource, event: MouseEvent): void {
+  followAddonTarget(runCitations.value.ctx, reference.target, event)
+}
+
+function onOutputClick(event: MouseEvent): void {
+  if (!(event.target instanceof Element)) return
+  const link = event.target.closest<HTMLAnchorElement>('a[data-railgrid-citation]')
+  const reference = link && renderedOutput.value.references.find(item => item.ref === link.dataset.railgridCitation)
+  if (reference) openCitation(reference, event)
 }
 
 function stepClass(step: RunStep, phase: RunPhase | undefined = run.value?.phase): 'ok' | 'err' | 'wait' | 'unknown' | 'audit' {
@@ -487,6 +518,7 @@ watch(runScope, () => {
   requestGeneration += 1
   activeRead = null
   trace = null
+  traceVersion.value += 1
   traceCursor = 0
   resolvingInboxID.value = ''
   resolvingDecision.value = ''
@@ -627,7 +659,10 @@ onBeforeUnmount(() => {
             <button v-if="runFailurePhase && steps.some(step => step.outcome === 'error')" class="k-dashboard-action agents-run-failure-link" type="button" @click="inspectFailedSteps">Review step diagnostics</button>
             <section v-if="!runFailurePhase" class="agents-run-output-message agents-run-section" aria-labelledby="agents-run-output-heading">
               <h2 id="agents-run-output-heading">{{ run.phase === 'Succeeded' ? 'Result' : 'Output' }}</h2>
-              <div v-if="run.output || run.message" class="agents-body k-ai-prose" v-html="markdownHTML(run.output || sanitizeTechnicalDiagnostic(run.message))"></div>
+              <template v-if="run.output || run.message">
+                <div class="agents-body k-ai-prose" @click="onOutputClick" v-html="renderedOutput.html"></div>
+                <AIResourceReferences v-if="renderedOutput.references.length" class="mt-2" :references="renderedOutput.references" @navigate="openCitation" />
+              </template>
               <p v-else class="agents-hint">{{ run.phase === 'Succeeded' ? 'This run completed without recorded output.' : 'No output recorded yet.' }}</p>
             </section>
             <RunRepositoryResult v-if="run.object.spec.repository" :api="api" :run="run.object" />
@@ -690,7 +725,10 @@ onBeforeUnmount(() => {
 
             <section v-if="runFailurePhase" class="agents-run-output-message agents-run-section" aria-labelledby="agents-run-output-heading">
               <h2 id="agents-run-output-heading">Partial output</h2>
-              <div v-if="run.output" class="agents-body k-ai-prose" v-html="markdownHTML(run.output)"></div>
+              <template v-if="run.output">
+                <div class="agents-body k-ai-prose" @click="onOutputClick" v-html="renderedOutput.html"></div>
+                <AIResourceReferences v-if="renderedOutput.references.length" class="mt-2" :references="renderedOutput.references" @navigate="openCitation" />
+              </template>
               <p v-else class="agents-hint">No partial output was recorded.</p>
             </section>
           </main>

@@ -416,7 +416,7 @@ watch(
 // already-mounted custom element without tearing it down. Never push while collapsed
 // (`!panelVisible.value`), because `watch(panelVisible)` pushes fresh context on reopen.
 watch(
-  [() => overlay.agent, activeProjectName, () => theme.resolved, () => overlay.pendingDraft, () => overlay.pendingSend],
+  [() => overlay.agent, activeProjectName, () => theme.resolved, () => overlay.pendingDraft, () => overlay.pendingSend, () => addons.withPages],
   ([, , , draft, send]) => {
     if (draft || send) cancelClosingAnimation()
     if (!panelVisible.value || !element?.railgridContext) return

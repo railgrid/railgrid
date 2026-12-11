@@ -44,7 +44,7 @@ type Ops interface {
 	// The Addon of an add-on workspace, and the APIExports next to it. An
 	// add-on is named as an organization knows it: its own, or a core one.
 	GetAddon(ctx context.Context, orgUUID, name string) (*extensionsv1alpha1.Addon, error)
-	AddonExportExists(ctx context.Context, orgUUID, name, export string) (bool, error)
+	AddonExportResources(ctx context.Context, orgUUID, name, export string) ([]schema.GroupResource, bool, error)
 
 	// A team workspace's bindings of add-ons.
 	EnsureAddonBinding(ctx context.Context, orgUUID, wsUUID, addon, export string) error

@@ -208,7 +208,7 @@ func registerTools(srv *mcp.Server, deps Deps, ident identity) {
 			}
 			return nil, provisionOutput{}, fmt.Errorf("create instance: %w", err)
 		}
-		return nil, provisionOutput{
+		return &mcp.CallToolResult{Meta: mcpsources.Attach(nil, instanceSource(*inst))}, provisionOutput{
 			Name: inst.Name, Namespace: inst.Namespace, Phase: inst.Phase, Template: inst.Template,
 		}, nil
 	})
@@ -286,7 +286,7 @@ func registerTools(srv *mcp.Server, deps Deps, ident identity) {
 			}
 			return nil, updateInstanceOutput{}, err
 		}
-		return nil, updateInstanceOutput{Name: inst.Name, Template: inst.Template, Phase: inst.Phase, Changed: changed}, nil
+		return &mcp.CallToolResult{Meta: mcpsources.Attach(nil, instanceSource(*inst))}, updateInstanceOutput{Name: inst.Name, Template: inst.Template, Phase: inst.Phase, Changed: changed}, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{

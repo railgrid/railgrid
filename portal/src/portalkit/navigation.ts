@@ -35,3 +35,35 @@ export function scopedPath(path: string, scope: NavigationScope): string {
   }
   return `${org}/${encodeURIComponent(scope.workspaceUUID)}${path === '/' ? '' : path}`
 }
+
+/**
+ * The query parameter carrying the agents add-on thread path the viewer came
+ * from, so the host can offer a "Back to agent thread" return link.
+ */
+export const AGENT_THREAD_ORIGIN_QUERY = 'fromThread'
+
+const THREAD_RETURN_PATH =
+  /^\/addons\/agents\/(?:threads\/(?:~agent\/[A-Za-z0-9._%-]+|[A-Za-z0-9._%-]+\/[A-Za-z0-9._%-]+)|agents\/[A-Za-z0-9._%-]+\/chat(?:\/[A-Za-z0-9._%-]+)?)(?:#msg-[A-Za-z0-9._%-]+)?$/
+
+/**
+ * Validate a thread return coordinate from query parameters: accepts only an
+ * agents add-on thread or chat path without dot segments, whitespace, or schemes.
+ */
+export function agentThreadReturnPath(raw: unknown): string | null {
+  const candidate = Array.isArray(raw) ? raw[0] : raw
+  if (typeof candidate !== 'string' || !candidate || candidate.length > 512) return null
+  if (/[\u0000-\u001f\u007f\\\s]/.test(candidate)) return null
+  if (!THREAD_RETURN_PATH.test(candidate)) return null
+  const [withoutHash] = candidate.split('#', 1)
+  const segments = withoutHash.slice('/addons/agents/'.length).split('/')
+  for (const segment of segments) {
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(segment)
+    } catch {
+      return null
+    }
+    if (!decoded || decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) return null
+  }
+  return candidate
+}

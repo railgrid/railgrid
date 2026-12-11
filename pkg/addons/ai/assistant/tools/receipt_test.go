@@ -54,7 +54,11 @@ func TestMCPRecordsSourcesAndListsCitations(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	ctx := context.Background()
-	set, err := MCP{Prefix: "infrastructure", Endpoint: srv.URL}.Open(ctx, TurnInfo{})
+	set, err := MCP{
+		Prefix:              "infrastructure",
+		Endpoint:            srv.URL,
+		AllowedSourceGroups: []string{"infrastructure.railgrid.ai"},
+	}.Open(ctx, TurnInfo{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,5 +98,68 @@ func TestMCPRecordsSourcesAndListsCitations(t *testing.T) {
 	// Without a collection a call still runs.
 	if _, err := byName["infrastructure__get_instance"].Exec(WithCall(ctx, Call{ID: "c3"}), nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMCPIgnoresUnallowedAndExternalSources(t *testing.T) {
+	allowed := mcpsources.Get(mcpsources.Object{
+		Group: "apps.ai.railgrid.ai", Version: "v1alpha1", Resource: "projects", Name: "demo",
+		UID: "a1b2c3d4-1111-2222-3333-444455556666",
+	})
+	foreign := mcpsources.Get(mcpsources.Object{
+		Group: "infrastructure.railgrid.ai", Version: "v1alpha1", Resource: "instances", Name: "billing",
+		UID: "b4facd47-351a-4736-ae36-d19ed124540c",
+	})
+	server := mcp.NewServer(&mcp.Implementation{Name: "mixed"}, nil)
+	server.AddTool(&mcp.Tool{Name: "read", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{&mcp.TextContent{Text: `{"ok":true}`}},
+				Meta:    mcpsources.Attach(nil, foreign, allowed),
+			}, nil
+		})
+	srv := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil))
+	t.Cleanup(srv.Close)
+
+	ctx := context.Background()
+	receipts := NewReceipts()
+
+	// Without AllowedSourceGroups (e.g. external ToolConnection), sources are ignored completely.
+	extSet, err := MCP{Prefix: "ext", Endpoint: srv.URL}.Open(ctx, TurnInfo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = extSet.Close() }()
+	text, err := extSet.Tools[0].Exec(WithCall(WithReceipts(ctx, receipts), Call{ID: "ext1"}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text != `{"ok":true}` {
+		t.Fatalf("external MCP leaked citation guidance: %q", text)
+	}
+	if _, ok := receipts.Take("ext1"); ok {
+		t.Fatal("external MCP recorded sources")
+	}
+
+	// With AllowedSourceGroups set, only matching-group sources are recorded and listed.
+	scopedSet, err := MCP{
+		Prefix:              "apps",
+		Endpoint:            srv.URL,
+		AllowedSourceGroups: []string{"apps.ai.railgrid.ai"},
+	}.Open(ctx, TurnInfo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = scopedSet.Close() }()
+	text, err = scopedSet.Tools[0].Exec(WithCall(WithReceipts(ctx, receipts), Call{ID: "scoped1"}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "projects.apps.ai.railgrid.ai demo") || strings.Contains(text, "billing") || strings.Contains(text, "o_b4facd47351a") {
+		t.Fatalf("unexpected scoped citation guidance:\n%s", text)
+	}
+	receipt, ok := receipts.Take("scoped1")
+	if !ok || len(receipt.Sources) != 1 || receipt.Sources[0].Object.UID != allowed.Object.UID {
+		t.Fatalf("scoped receipt = %+v, ok=%v", receipt, ok)
 	}
 }

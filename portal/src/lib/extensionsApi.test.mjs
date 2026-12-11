@@ -89,10 +89,19 @@ test('an Addon becomes a catalog row', () => {
   // Its resource routes say which of its pages shows one object.
   const routed = api.addonRow({ metadata: { name: 'agents' }, spec: { ui: {
     group: 'agents.ai.railgrid.ai', version: 'v1alpha1',
-    resourceRoutes: [{ resource: 'agents', pathTemplate: 'agents/{name}/chat' }, { resource: 'runs' }, { pathTemplate: 'x/{name}' }],
+    resourceRoutes: [
+      { resource: 'agents', pathTemplate: 'agents/{name}/chat' },
+      { group: 'apps.ai.railgrid.ai', version: 'v1alpha1', resource: 'projects', pathTemplate: 'projects/{name}' },
+      { resource: 'runs' },
+      { pathTemplate: 'x/{name}' },
+    ],
   } } })
   assert.deepEqual(routed.api, { group: 'agents.ai.railgrid.ai', version: 'v1alpha1' })
-  assert.deepEqual(routed.resourceRoutes, [{ resource: 'agents', pathTemplate: 'agents/{name}/chat' }, { resource: 'runs', pathTemplate: '' }])
+  assert.deepEqual(routed.resourceRoutes, [
+    { resource: 'agents', pathTemplate: 'agents/{name}/chat' },
+    { group: 'apps.ai.railgrid.ai', version: 'v1alpha1', resource: 'projects', pathTemplate: 'projects/{name}' },
+    { resource: 'runs', pathTemplate: '' },
+  ])
   // Its pages are the sections the navigation lists; one that could leave
   // the add-on's page, or has no name, is left out.
   const paged = api.addonRow({ metadata: { name: 'ai' }, spec: { ui: { group: 'ai.railgrid.ai', version: 'v1alpha1', pages: [

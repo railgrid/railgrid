@@ -246,7 +246,15 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 		if err := callVerb(ctx, cfg, agentsv1alpha1.AgentsGVR, in.Agent, "run", map[string]string{"task": in.Task}, &out); err != nil {
 			return nil, runAgentOutput{}, err
 		}
-		return nil, runAgentOutput{Run: out.RunID, Phase: out.Phase}, nil
+		var meta map[string]any
+		if out.RunID != "" {
+			if dyn, err := dynamic.NewForConfig(cfg); err == nil {
+				if u, err := dyn.Resource(agentsv1alpha1.RunsGVR).Get(ctx, out.RunID, metav1.GetOptions{}); err == nil && u != nil {
+					meta = sources(agentsv1alpha1.RunsGVR, []unstructured.Unstructured{*u})
+				}
+			}
+		}
+		return &mcp.CallToolResult{Meta: meta}, runAgentOutput{Run: out.RunID, Phase: out.Phase}, nil
 	})
 }
 

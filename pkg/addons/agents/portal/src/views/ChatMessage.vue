@@ -38,7 +38,7 @@ import { toolCommand, toolCommandActivity, toolOutcome, toolOutcomeLabel } from 
 import { fmtDuration, fmtTokens, fmtUSD, pendingIsQuestion, type ChatMessage, type ChatTraceBlock, type QuestionAnswers, type QuestionReply, type ToolCall } from '../types'
 import { attachCodeCopy, renderAssistantReply, sanitizedMarkdown } from '../vue/chat'
 import AIResourceReferences from '@portal/agentkit/AIResourceReferences.vue'
-import type { CitedResource, RenderResourceCitationsOptions } from '@portal/agentkit/resourceCitations'
+import { stripResourceCitations, type CitedResource, type RenderResourceCitationsOptions } from '@portal/agentkit/resourceCitations'
 import { followAddonTarget } from '@portal/addons/addonLinks'
 import { splitPageContext } from '@portal/addons/pageContext'
 
@@ -369,7 +369,7 @@ const messageCopyText = computed(() => {
   if (role === 'user') return userText.value
   // Streamed text can still become commentary when the model calls a tool.
   if (streaming || (progress && progress.status !== 'completed')) return ''
-  return content
+  return stripResourceCitations(content)
 })
 const progressVisible = computed(() => {
   const progress = props.message.progress

@@ -8,6 +8,7 @@ import InstanceDetailPage from './views/InstanceDetailPage.vue'
 import MissingCredentialsPage from './views/MissingCredentialsPage.vue'
 import ConfirmDialog from '@portal/portalkit/ConfirmDialog.vue'
 import Tabs from '@portal/portalkit/Tabs.vue'
+import { provideAgentThreadReturn } from '@portal/portalkit/agentThreadReturn'
 import { Boxes, LayoutTemplate } from 'lucide-vue-next'
 import { resolveConfirm } from '@portal/portalkit/confirm'
 import { setBasePath, setHostFetch, setTenant } from './api'
@@ -31,6 +32,7 @@ import type { RailgridContext } from './types'
 // back and forward land on the same page.
 
 const props = defineProps<{ ctx: RailgridContext | null }>()
+provideAgentThreadReturn(() => props.ctx?.agentThreadReturn)
 
 const route = computed(() => parseInfrastructureSubPath(props.ctx?.subPath))
 const tenantPath = computed(() => props.ctx?.cluster ?? null)

@@ -43,14 +43,14 @@ function mountSetup(subPath: string, setFullBleed?: RailgridContext['setFullBlee
     'computed', 'onBeforeUnmount', 'ref', 'shallowRef', 'watch',
     'defineProps', 'Bot', 'Gauge', 'Megaphone', 'Webhook',
     'resolveConfirm', 'ApiClient', 'activeMenu', 'parseRoute', 'pathFor',
-    'createStore', 'provideAgentsRuntime', 'document', 'setInterval', 'clearInterval',
+    'createStore', 'provideAgentsRuntime', 'provideAgentThreadReturn', 'document', 'setInterval', 'clearInterval',
     `${compiled}
     return { workspaceActive }`,
   )(
     computed, (fn: () => void) => { unmountHandler = fn }, ref, shallowRef, watch,
     defineProps, {}, {}, {}, {},
     () => {}, class { constructor() {} }, activeMenu, parseRoute, pathFor,
-    () => fakeStore, () => {}, { visibilityState: 'hidden' }, () => 1, () => {},
+    () => fakeStore, () => {}, () => {}, { visibilityState: 'hidden' }, () => 1, () => {},
   )
   return { props, unmount: () => unmountHandler?.(), ...result }
 }

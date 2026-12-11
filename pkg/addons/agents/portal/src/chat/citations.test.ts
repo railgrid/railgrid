@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { citedObjectsFromItems, indexCitedObjects, resolveCitedObject } from '@portal/agentkit/resourceCitations'
+import { citedObjectsFromItems, indexCitedObjects, resolveCitedObject, stripResourceCitations } from '@portal/agentkit/resourceCitations'
 import type { AddonTarget } from '@portal/addons/addonContext'
 import { splitPageContext } from '@portal/addons/pageContext'
 import { applyEvent, emptyChatState } from './reducer'
+import runDetailSource from '../views/RunDetail.vue?raw'
+import chatMessageSource from '../views/ChatMessage.vue?raw'
+import agentChatSource from '../views/AgentChat.vue?raw'
 import type { SessionEvent } from '../types'
 
 const uid = 'b4facd47-351a-4736-ae36-d19ed124540c'
@@ -44,5 +47,38 @@ describe('resource citations in a conversation', () => {
     expect(split.text).toBe('how is it?')
     expect(split.context?.label).toBe('instances / checkout')
     expect(split.context?.viewState).toEqual({ mode: 'edit', selected: ['b1'] })
+  })
+
+  it('resolves folded apps.ai.railgrid.ai project citations under agents with fromThread return path', () => {
+    const projUID = 'a1b2c3d4-1111-2222-3333-444455556666'
+    const projSource = {
+      object: { group: 'apps.ai.railgrid.ai', version: 'v1alpha1', resource: 'projects', name: 'todo-app', uid: projUID },
+      access: [{ group: 'apps.ai.railgrid.ai', version: 'v1alpha1', resource: 'projects', name: 'todo-app', verb: 'get' }],
+    }
+    const index = indexCitedObjects(citedObjectsFromItems([
+      { type: 'tool_call', status: 'completed', data: { callID: 'c1', name: 'apps__create_project', sources: [projSource] } },
+    ]))
+    const catalog = [{
+      addon: 'agents',
+      displayName: 'Agents',
+      group: 'agents.ai.railgrid.ai',
+      version: 'v1alpha1',
+      routes: [
+        { resource: 'agents', pathTemplate: 'agents/{name}/config' },
+        { group: 'apps.ai.railgrid.ai', version: 'v1alpha1', resource: 'projects', pathTemplate: 'projects/{name}' },
+      ],
+    }]
+    const ctx = { basePath: '/services/portal/o/w/addons/agents', hrefFor: (t: AddonTarget) => 'addon' in t ? `/services/portal/o/w/addons/${t.addon}/${t.path}` : null }
+    const obj = index.get('o_a1b2c3d41111')!
+    const cited = resolveCitedObject('o_a1b2c3d41111', obj, catalog, ctx, '/addons/agents/threads/helper/s-1')
+    expect(cited?.href).toBe(`/services/portal/o/w/addons/agents/projects/todo-app?expectedUID=${projUID}&fromThread=%2Faddons%2Fagents%2Fthreads%2Fhelper%2Fs-1`)
+  })
+
+  it('strips resource citations for plain-text copy and wires citation resolution into RunDetail, ChatMessage, and AgentChat', () => {
+    expect(stripResourceCitations('Check [checkout](#resource=o_b4facd47351a) now.')).toBe('Check checkout now.')
+    expect(chatMessageSource).toContain('stripResourceCitations(content)')
+    expect(runDetailSource).toContain('renderAssistantReply(run.value.output, runCitations.value)')
+    expect(runDetailSource).toContain('<AIResourceReferences')
+    expect(agentChatSource).toContain('useResourceRouteCatalog(() => liveCtx.value)')
   })
 })

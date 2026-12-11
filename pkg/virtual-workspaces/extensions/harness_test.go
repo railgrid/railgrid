@@ -27,6 +27,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/authentication/user"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
@@ -52,10 +53,11 @@ type fakeKCP struct {
 	t      *testing.T
 	client *railgridfake.Clientset
 
-	workspaces map[string]map[string]bool           // org → workspace
-	addons     map[string]*extensionsv1alpha1.Addon // org/addon
-	exports    map[string]map[string]bool           // org/addon → export
-	bindings   map[string]map[string]string         // org/workspace → addon → export
+	workspaces      map[string]map[string]bool                   // org → workspace
+	addons          map[string]*extensionsv1alpha1.Addon         // org/addon
+	exports         map[string]map[string]bool                   // org/addon → export
+	exportResources map[string]map[string][]schema.GroupResource // org/addon → export → resources
+	bindings        map[string]map[string]string                 // org/workspace → addon → export
 
 	// core names the core add-ons. Their Addon and APIExports are kept under
 	// the organization "", being no organization's.
@@ -120,9 +122,12 @@ func (f *fakeKCP) GetAddon(_ context.Context, org, name string) (*extensionsv1al
 	return nil, apierrors.NewNotFound(addonsResource, name)
 }
 
-func (f *fakeKCP) AddonExportExists(_ context.Context, org, name, export string) (bool, error) {
+func (f *fakeKCP) AddonExportResources(_ context.Context, org, name, export string) ([]schema.GroupResource, bool, error) {
 	org = f.owner(org, name)
-	return f.exports[org+"/"+name][export], nil
+	if !f.exports[org+"/"+name][export] {
+		return nil, false, nil
+	}
+	return f.exportResources[org+"/"+name][export], true, nil
 }
 
 func (f *fakeKCP) EnsureAddonBinding(_ context.Context, org, ws, addon, export string) error {
@@ -233,12 +238,13 @@ func newEnv(t *testing.T) *env {
 	t.Helper()
 	client := railgridfake.NewSimpleClientset()
 	fake := &fakeKCP{
-		t:          t,
-		client:     client,
-		workspaces: map[string]map[string]bool{},
-		addons:     map[string]*extensionsv1alpha1.Addon{},
-		exports:    map[string]map[string]bool{},
-		bindings:   map[string]map[string]string{},
+		t:               t,
+		client:          client,
+		workspaces:      map[string]map[string]bool{},
+		addons:          map[string]*extensionsv1alpha1.Addon{},
+		exports:         map[string]map[string]bool{},
+		exportResources: map[string]map[string][]schema.GroupResource{},
+		bindings:        map[string]map[string]string{},
 
 		development: map[string]bool{},
 		approvals:   map[string]map[string][2]string{},

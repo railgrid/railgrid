@@ -61,6 +61,7 @@ import (
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apiserver/pkg/authentication/user"
@@ -442,23 +443,30 @@ func (a Addon) Generate() (fs.FS, error) {
 	if err != nil || a.UI == nil || len(a.UI.ResourceRoutes) == 0 {
 		return files, err
 	}
-	// A resource route is the page of one object of the export, in the
-	// add-on's own group: a citation of anything else would link nowhere.
+	// A resource route is the page of one object of the export: a citation of
+	// anything else would link nowhere.
 	export, err := install.LoadAPIExport(files)
 	if err != nil {
 		return nil, err
 	}
 	entries, _, _ := unstructured.NestedSlice(export.Object, "spec", "resources")
-	exported := map[string]bool{}
+	exported := map[schema.GroupResource]bool{}
 	for _, raw := range entries {
-		if entry, ok := raw.(map[string]any); ok && entry["group"] == a.Group {
+		if entry, ok := raw.(map[string]any); ok {
+			group, _ := entry["group"].(string)
 			name, _ := entry["name"].(string)
-			exported[name] = true
+			if name != "" {
+				exported[schema.GroupResource{Group: group, Resource: name}] = true
+			}
 		}
 	}
 	for _, route := range a.UI.ResourceRoutes {
-		if !exported[route.Resource] || route.Resource == install.MCPResource || route.Resource == install.UIResource || slices.Contains(endpoints, route.Resource) {
-			return nil, fmt.Errorf("add-on %s: UI resource route %s: %s exports no kind of that plural", a.Name, route.Resource, a.Group)
+		group := route.Group
+		if group == "" {
+			group = a.Group
+		}
+		if !exported[schema.GroupResource{Group: group, Resource: route.Resource}] || route.Resource == install.MCPResource || route.Resource == install.UIResource || (group == a.Group && slices.Contains(endpoints, route.Resource)) {
+			return nil, fmt.Errorf("add-on %s: UI resource route %s: %s exports no kind of that plural", a.Name, route.Resource, group)
 		}
 	}
 	return files, nil

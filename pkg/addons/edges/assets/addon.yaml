@@ -30,3 +30,5 @@ spec:
       pathTemplate: "kubernetes/{name}"
     - resource: linuxservers
       pathTemplate: "server/{name}"
+    - resource: macosservers
+      pathTemplate: "mac/{name}"

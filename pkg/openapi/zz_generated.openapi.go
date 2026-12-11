@@ -789,9 +789,23 @@ func schema_railgrid_apis_extensions_v1alpha1_AddonResourceRoute(ref common.Refe
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "AddonResourceRoute is the page of one cluster-scoped resource of the export, in the UI's Group and Version.",
+				Description: "AddonResourceRoute is the page of one cluster-scoped resource of the export, in the route's Group and Version (defaulting to the UI's).",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
+					"group": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Group is the resource's API group. Unset, it is AddonUI.Group.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"version": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Version is the resource's API version. Unset, it is AddonUI.Version.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"resource": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Resource is the resource's plural name, as in its URL.",

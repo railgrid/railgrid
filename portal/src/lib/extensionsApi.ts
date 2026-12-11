@@ -37,7 +37,7 @@ export interface AddonSpec {
     group?: string
     version?: string
     section?: string
-    resourceRoutes?: { resource?: string; pathTemplate?: string }[] | null
+    resourceRoutes?: { group?: string; version?: string; resource?: string; pathTemplate?: string }[] | null
     // pages are the add-on's sections, as the navigation lists them.
     pages?: { displayName?: string; path?: string }[] | null
   } | null
@@ -73,7 +73,7 @@ export interface AddonRow {
   // the pages there that show one object of a resource: where a resource
   // citation in an assistant's reply links (addons/addonResourceRoutes.ts).
   api: { group: string; version: string }
-  resourceRoutes: { resource: string; pathTemplate: string }[]
+  resourceRoutes: { group?: string; version?: string; resource: string; pathTemplate: string }[]
   // pages are the add-on's sections the navigation lists below it: a name
   // and a path below the add-on's own page.
   pages: { displayName: string; path: string }[]
@@ -172,7 +172,12 @@ export function addonRow(object: AddonObject): AddonRow {
     optionalRequires: rawRequires.filter(r => r.optional).map(r => r.name ?? '').filter(Boolean),
     api: { group: object.spec?.ui?.group ?? '', version: object.spec?.ui?.version ?? '' },
     resourceRoutes: (object.spec?.ui?.resourceRoutes ?? [])
-      .map(route => ({ resource: route.resource ?? '', pathTemplate: route.pathTemplate ?? '' }))
+      .map(route => ({
+        ...(route.group ? { group: route.group } : {}),
+        ...(route.version ? { version: route.version } : {}),
+        resource: route.resource ?? '',
+        pathTemplate: route.pathTemplate ?? '',
+      }))
       .filter(route => !!route.resource),
     pages: (object.spec?.ui?.pages ?? [])
       .map(page => ({ displayName: (page.displayName ?? '').trim(), path: page.path ?? '' }))

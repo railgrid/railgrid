@@ -29,7 +29,7 @@ limitations under the License.
   build's digest.
 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Loader2 } from 'lucide-vue-next'
 import type { AddonContext, AddonTarget } from '@/addons/addonContext'
@@ -47,11 +47,14 @@ import { loadAuth } from '@/auth/token'
 import AddonLogo from '@/components/AddonLogo.vue'
 import AppLayout from '@/components/AppLayout.vue'
 import AIThreadsSkeleton from '@/agentkit/AIThreadsSkeleton.vue'
+import { useAgentThreadReturn } from '@/composables/useAgentThreadReturn'
+import { useExpectedObjectCheck } from '@/composables/useExpectedObjectCheck'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
 import { addonBindingsURL } from '@/lib/extensionsApi'
 import { kubeconfigURL, statusMessage } from '@/lib/tenancyApi'
 import { confirmDialog } from '@/portalkit/confirm'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
+import ResourceBackLink from '@/portalkit/ResourceBackLink.vue'
 import { toast } from '@/portalkit/toast'
 import { useAddonsStore } from '@/stores/addons'
 import { AGENTS_ADDON, useAgentsOverlayStore } from '@/stores/agentsOverlay'
@@ -107,6 +110,19 @@ const buildNotice = ref('')
 const attached = ref(false)
 const fullBleed = ref(false)
 const gateBlocked = computed(() => !!gate.value && gate.value.access !== 'Allowed')
+const expectedCheckEnabled = computed(() => catalogReady.value && !!addon.value && !gateBlocked.value && !failure.value)
+const expectedObjectNotice = useExpectedObjectCheck(expectedCheckEnabled)
+const agentThreadReturn = useAgentThreadReturn()
+const claimedThreadReturn = shallowRef<{ element: HTMLElement; path: string; token: symbol } | null>(null)
+const addonOwnsThreadReturn = computed(() =>
+  !!claimedThreadReturn.value &&
+  claimedThreadReturn.value.element === element &&
+  claimedThreadReturn.value.path === `${name.value}/${subPath.value}`,
+)
+const agentThreadReturnHref = computed(() => (agentThreadReturn.value ? router.resolve(agentThreadReturn.value).href : ''))
+function goBackToThread(): void {
+  if (agentThreadReturn.value) void router.push(agentThreadReturn.value)
+}
 
 function expectsFullBleed(addonName: string, path: string): boolean {
   const [head, second] = path.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean)
@@ -177,6 +193,7 @@ function detach() {
   shownDigest.value = ''
   attached.value = false
   fullBleed.value = false
+  claimedThreadReturn.value = null
   if (element) {
     element.railgridContext = null
     element.remove()
@@ -208,6 +225,28 @@ function resolveTarget(target: AddonTarget) {
   const resolved = resolveAddonTarget(target, addonName => addons.withPages.some(row => row.name === addonName))
   if (!resolved) return null
   return { path: scopePath(resolved.path), query: resolved.query, hash: resolved.hash }
+}
+
+function buildAgentThreadReturn(current: number, addonName: string, currentSubPath: string): AddonContext['agentThreadReturn'] {
+  const returnPath = agentThreadReturn.value
+  if (!returnPath) return undefined
+  const routeKey = `${addonName}/${currentSubPath}`
+  const targetEl = element
+  return {
+    href: router.resolve(returnPath).href,
+    navigate: () => {
+      if (current !== epoch) return
+      void router.push(returnPath)
+    },
+    claim: () => {
+      if (current !== epoch || !targetEl) return
+      const token = Symbol('thread-return-claim')
+      claimedThreadReturn.value = { element: targetEl, path: routeKey, token }
+      return () => {
+        if (claimedThreadReturn.value?.token === token) claimedThreadReturn.value = null
+      }
+    },
+  }
 }
 
 function context(current: number): AddonContext {
@@ -284,6 +323,7 @@ function context(current: number): AddonContext {
       if (current !== epoch) return
       fullBleed.value = Boolean(value)
     },
+    agentThreadReturn: buildAgentThreadReturn(current, addonName, subPath.value),
   }
 }
 
@@ -411,15 +451,19 @@ watch([name, cluster, () => addon.value?.name, mount], () => void attach(), { im
 // assistant is there) is the same element told again. The fetch stays: it
 // is for the same workspace.
 watch(subPath, (next, prev) => {
-  if (next !== prev && mountedScope) clearActiveAddonViewState(mountedScope)
+  if (next !== prev) {
+    claimedThreadReturn.value = null
+    if (mountedScope) clearActiveAddonViewState(mountedScope)
+  }
 })
-watch([subPath, () => theme.resolved, assistantAvailable], () => {
+watch([subPath, () => theme.resolved, assistantAvailable, () => addons.withPages, agentThreadReturn], () => {
   if (element?.railgridContext) {
     element.railgridContext = {
       ...element.railgridContext,
       subPath: subPath.value,
       theme: theme.resolved,
       assistantAvailable: assistantAvailable.value,
+      agentThreadReturn: buildAgentThreadReturn(epoch, name.value, subPath.value),
     }
   }
 })
@@ -489,6 +533,25 @@ onBeforeUnmount(() => {
         <router-link :to="scopePath('/addons')" class="k-btn k-btn--ghost mt-4 text-[12px]">Go to add-ons</router-link>
       </div>
       <template v-else>
+        <nav
+          v-if="attached && agentThreadReturn && !addonOwnsThreadReturn && !gateBlocked && !failure"
+          aria-label="Return to agent thread"
+          :class="isFullBleed ? 'shrink-0 px-4 pt-2' : 'mb-3'"
+        >
+          <ResourceBackLink :href="agentThreadReturnHref" @back="goBackToThread">
+            Back to agent thread
+          </ResourceBackLink>
+        </nav>
+        <div
+          v-if="expectedObjectNotice && !gateBlocked && !failure"
+          :class="isFullBleed ? 'shrink-0 px-4 pt-2' : 'mb-3'"
+        >
+          <InlineNotification
+            :tone="expectedObjectNotice.tone"
+            :title="expectedObjectNotice.title"
+            :message="expectedObjectNotice.message"
+          />
+        </div>
         <header v-if="showAddonHeader" class="mb-4 flex items-center gap-2.5">
           <AddonLogo :logo="addon.logo" active />
           <h1 class="min-w-0 truncate text-base font-semibold text-text-primary">{{ addon.displayName }}</h1>

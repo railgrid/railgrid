@@ -40,7 +40,9 @@ spec:
     resourceRoutes:
     - resource: agents
       pathTemplate: "agents/{name}/config"
-    - resource: projects
+    - group: apps.ai.railgrid.ai
+      version: v1alpha1
+      resource: projects
       pathTemplate: "projects/{name}"
     - resource: runs
       pathTemplate: "activity/{name}"

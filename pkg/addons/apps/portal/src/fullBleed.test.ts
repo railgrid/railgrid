@@ -36,12 +36,12 @@ function mountSetup(subPath: string, setFullBleed?: RailgridContext['setFullBlee
   const defineProps = () => props
   const result = new Function(
     'computed', 'ref', 'watch', 'onBeforeUnmount',
-    'defineProps', 'parseRoute', 'pathFor', 'resolveConfirm', 'contextFingerprint',
+    'defineProps', 'parseRoute', 'pathFor', 'resolveConfirm', 'contextFingerprint', 'provideAgentThreadReturn',
     `${compiled}
     return { hasFullBleed, workspaceActive }`,
   )(
     computed, ref, watch, (fn: () => void) => { unmountHandler = fn },
-    defineProps, parseRoute, pathFor, () => {}, () => 'c-1:u-1',
+    defineProps, parseRoute, pathFor, () => {}, () => 'c-1:u-1', () => {},
   )
   return { props, unmount: () => unmountHandler?.(), ...result }
 }

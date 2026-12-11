@@ -48,6 +48,7 @@ import (
 
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/edges/tunnel"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/readtools"
 )
 
@@ -179,11 +180,16 @@ func summarize(kind edgesv1alpha1.ConnectableKind, edge edgesv1alpha1.Connectabl
 	return out
 }
 
+type edgeEntry struct {
+	summary edgeSummary
+	source  mcpsources.Reference
+}
+
 // edges lists the edges of every connectable kind the caller may get. The
 // list is read as the add-on; what the caller may see of it is kcp's answer
 // per object.
-func (v *workspaceView) edges(ctx context.Context) ([]edgeSummary, error) {
-	var out []edgeSummary
+func (v *workspaceView) edges(ctx context.Context) ([]edgeEntry, error) {
+	var out []edgeEntry
 	for _, kind := range edgesv1alpha1.Connectables {
 		items, err := v.list(ctx, kind)
 		if err != nil {
@@ -195,15 +201,24 @@ func (v *workspaceView) edges(ctx context.Context) ([]edgeSummary, error) {
 				return nil, err
 			}
 			if ok && edge.GetDeletionTimestamp() == nil {
-				out = append(out, summarize(kind, edge))
+				out = append(out, edgeEntry{
+					summary: summarize(kind, edge),
+					source: mcpsources.Get(mcpsources.Object{
+						Group:    kind.GVR.Group,
+						Version:  kind.GVR.Version,
+						Resource: kind.GVR.Resource,
+						Name:     edge.GetName(),
+						UID:      string(edge.GetUID()),
+					}),
+				})
 			}
 		}
 	}
-	slices.SortFunc(out, func(a, b edgeSummary) int {
-		if a.Kind != b.Kind {
-			return strings.Compare(a.Kind, b.Kind)
+	slices.SortFunc(out, func(a, b edgeEntry) int {
+		if a.summary.Kind != b.summary.Kind {
+			return strings.Compare(a.summary.Kind, b.summary.Kind)
 		}
-		return strings.Compare(a.Name, b.Name)
+		return strings.Compare(a.summary.Name, b.summary.Name)
 	})
 	return out, nil
 }
@@ -253,14 +268,17 @@ func (v *workspaceView) registerListEdges(srv *mcp.Server) {
 		Description: "List the Kubernetes cluster, Linux server and Mac edges of this workspace that you may see, with whether each one's agent is connected.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, listEdgesOutput, error) {
-		edges, err := v.edges(ctx)
+		entries, err := v.edges(ctx)
 		if err != nil {
 			return nil, listEdgesOutput{}, err
 		}
-		if edges == nil {
-			edges = []edgeSummary{}
+		edges := make([]edgeSummary, 0, len(entries))
+		refs := make([]mcpsources.Reference, 0, len(entries))
+		for _, entry := range entries {
+			edges = append(edges, entry.summary)
+			refs = append(refs, entry.source)
 		}
-		return nil, listEdgesOutput{Edges: edges}, nil
+		return &mcp.CallToolResult{Meta: mcpsources.Attach(nil, refs...)}, listEdgesOutput{Edges: edges}, nil
 	})
 }
 
@@ -282,20 +300,22 @@ func (v *workspaceView) registerEdgeStatus(srv *mcp.Server) {
 		if in.Name == "" {
 			return nil, edgeStatusOutput{}, fmt.Errorf("name is required")
 		}
-		edges, err := v.edges(ctx)
+		entries, err := v.edges(ctx)
 		if err != nil {
 			return nil, edgeStatusOutput{}, err
 		}
 		out := edgeStatusOutput{Edges: []edgeSummary{}}
-		for _, edge := range edges {
-			if edge.Name == in.Name {
-				out.Edges = append(out.Edges, edge)
+		refs := make([]mcpsources.Reference, 0, len(entries))
+		for _, entry := range entries {
+			if entry.summary.Name == in.Name {
+				out.Edges = append(out.Edges, entry.summary)
+				refs = append(refs, entry.source)
 			}
 		}
 		if len(out.Edges) == 0 {
 			return nil, edgeStatusOutput{}, fmt.Errorf("edge %q was not found", in.Name)
 		}
-		return nil, out, nil
+		return &mcp.CallToolResult{Meta: mcpsources.Attach(nil, refs...)}, out, nil
 	})
 }
 
