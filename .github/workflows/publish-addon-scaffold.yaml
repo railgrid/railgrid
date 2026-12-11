@@ -120,6 +120,9 @@ jobs:
             git clone -q "git@github.com:${TARGET_REPOSITORY}.git" "${target}"
           fi
           cd "${target}"
+          # The commit and the annotated tag below are both authored by the bot.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if git rev-parse -q --verify "refs/remotes/origin/${TARGET_BRANCH}" >/dev/null; then
             git checkout -q -B "${TARGET_BRANCH}" "origin/${TARGET_BRANCH}"
           else
@@ -130,8 +133,7 @@ jobs:
           find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
           cp -a "${RUNNER_TEMP}/scaffold/." .
           git add -A
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -q --allow-empty \
+          git commit -q --allow-empty \
             -m "Add-on scaffold for railgrid ${TAG}" \
             -m "Exported from ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/$(git -C "${GITHUB_WORKSPACE}" rev-parse HEAD) by hack/export-addon-scaffold.sh. Do not edit this repository; change pkg/addons/quickstart or hack/addon-scaffold/ there."
           git tag -a "${TAG}" -m "Add-on scaffold for railgrid ${TAG}"
