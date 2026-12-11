@@ -1169,7 +1169,8 @@ button.k-workbench-tab {
   bottom: 8px;
   z-index: 2;
 }
-/* Compact chat surfaces reserve space beside the editor, not a second row. */
+/* Compact chat surfaces reserve space beside a lone Add button; once
+ * model/action controls are present, keep the two-row flow layout with compact spacing. */
 .k-ai-composer--compact {
   --k-ai-bar-height: 44px;
   --k-ai-bar-inset: 36px;
@@ -1179,6 +1180,14 @@ button.k-workbench-tab {
   & .k-ai-composer__editor > textarea { min-height: var(--k-ai-bar-height); padding: 12px 48px 12px 10px; }
   & .k-ai-composer__primary { right: 6px; bottom: 6px; }
 
+  @media (pointer: coarse), (any-pointer: coarse) {
+    --k-ai-bar-height: 56px;
+    --k-ai-bar-inset: 52px;
+    & .k-ai-composer__editor > textarea { padding: 18px 62px 18px 10px; }
+  }
+}
+
+.k-ai-composer--compact:not(:has(.k-ai-composer__actions > *, .k-ai-composer__control-group > :not(.k-ai-composer__add-control))) {
   /* Keep Add and Send in the row while the rich draft scrolls. */
   & .k-ai-composer__editor:has(> .k-ai-rich-editor) { display: flex; align-items: center; }
   & .k-ai-rich-editor {
@@ -1209,11 +1218,20 @@ button.k-workbench-tab {
       [role="button"], [role="combobox"], [role="listbox"], [role="menu"], [role="menuitem"], [role="option"], [role="switch"],
       [tabindex]:not([tabindex="-1"]), .k-ai-model-picker__menu) { pointer-events: auto; }
   }
+}
+
+.k-ai-composer--compact:has(.k-ai-composer__actions > *, .k-ai-composer__control-group > :not(.k-ai-composer__add-control)) {
+  & .k-ai-rich-editor { min-height: 0; }
+  & .k-ai-composer__controls--flow {
+    min-height: 32px;
+    margin: 0 46px 6px 6px;
+  }
 
   @media (pointer: coarse), (any-pointer: coarse) {
-    --k-ai-bar-height: 56px;
-    --k-ai-bar-inset: 52px;
-    & .k-ai-composer__editor > textarea { padding: 18px 62px 18px 10px; }
+    & .k-ai-composer__controls--flow {
+      min-height: 44px;
+      margin-inline-end: var(--k-ai-composer-action-reserve);
+    }
   }
 }
 .k-ai-primary-action {
