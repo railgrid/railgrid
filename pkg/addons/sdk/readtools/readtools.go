@@ -218,7 +218,7 @@ type GetInput struct {
 const (
 	DefaultLimit = 50
 	MaxLimit     = 200
-	// messageMax is how much of a condition's message a summary keeps.
+	// messageMax is how many runes of a condition's message a summary keeps.
 	messageMax = 400
 )
 
@@ -414,14 +414,22 @@ func Summarize(obj *unstructured.Unstructured) Summary {
 			continue
 		}
 		str := func(key string) string { v, _ := c[key].(string); return v }
-		condition := Condition{Type: str("type"), Status: str("status"), Reason: str("reason"), Message: str("message"), LastTransitionTime: str("lastTransitionTime")}
-		if len(condition.Message) > messageMax {
-			condition.Message = condition.Message[:messageMax] + "…"
-		}
+		condition := Condition{Type: str("type"), Status: str("status"), Reason: str("reason"), Message: truncateRunes(str("message"), messageMax), LastTransitionTime: str("lastTransitionTime")}
 		if condition.Type == "Ready" {
 			s.Ready = condition.Status
 		}
 		s.Conditions = append(s.Conditions, condition)
+	}
+	return s
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i] + "…"
+		}
+		count++
 	}
 	return s
 }

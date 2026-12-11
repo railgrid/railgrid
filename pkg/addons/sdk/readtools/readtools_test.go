@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"unicode/utf8"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -251,5 +252,20 @@ func TestAllowedIsAskedFirst(t *testing.T) {
 	}
 	if len(asked) != 2 || asked[0].Verb != "list" || asked[0].Resource != "widgets" || asked[1].Verb != "get" || asked[1].Name != "w" {
 		t.Errorf("kcp was asked %+v", asked)
+	}
+}
+
+func TestSummarizeTruncatesMultibyteByRunes(t *testing.T) {
+	msg := strings.Repeat("界", messageMax+25)
+	s := Summarize(widget("utf8", map[string]any{"type": "Ready", "status": "False", "message": msg}))
+	if len(s.Conditions) != 1 {
+		t.Fatalf("conditions = %+v", s.Conditions)
+	}
+	got := s.Conditions[0].Message
+	if !utf8.ValidString(got) {
+		t.Fatalf("truncated message is invalid UTF-8: %q", got)
+	}
+	if !strings.HasSuffix(got, "…") || utf8.RuneCountInString(got) != messageMax+1 {
+		t.Fatalf("rune count = %d, want %d with ellipsis suffix", utf8.RuneCountInString(got), messageMax+1)
 	}
 }
