@@ -42,6 +42,7 @@ const deletingName = ref('')
 const deletingUID = ref('')
 const thumbnailURLs = ref<Record<string, string>>({})
 const thumbnailRevisions = new Map<string, string>()
+const nonAddonKeys = new Set<string>()
 const developmentAddons = ref<Record<string, ProjectDevelopmentAddon>>({})
 const addonDialogProject = ref<ProjectSummary | null>(null)
 const openingProjectKey = ref('')
@@ -56,6 +57,11 @@ let unmounted = false
 
 function thumbKey(project: Pick<ProjectSummary, 'name' | 'uid'>): string {
   return `${project.name}:${project.uid ?? ''}`
+}
+
+function nonAddonKey(project: Pick<ProjectSummary, 'name' | 'uid' | 'template'>): string {
+  const template = project.template?.trim() || ''
+  return template ? `${thumbKey(project)}:${template}` : ''
 }
 
 function deleteThumbnail(key: string): void {
@@ -156,6 +162,13 @@ async function openProject(project: ProjectSummary): Promise<void> {
     addonDialogProject.value = project
     return
   }
+  const negKey = nonAddonKey(project)
+  if (negKey && nonAddonKeys.has(negKey)) {
+    openingSerial += 1
+    openingProjectKey.value = ''
+    emit('navigate', { kind: 'project', name: project.name })
+    return
+  }
   if (openingProjectKey.value === key) return
   const serial = ++openingSerial
   openingProjectKey.value = key
@@ -164,10 +177,13 @@ async function openProject(project: ProjectSummary): Promise<void> {
     const view = await getProjectView(authority.api.ctx, project.name)
     if (serial !== openingSerial || !authorityIsCurrent(authority) || unmounted) return
     if (view.developmentAddon) {
+      if (negKey) nonAddonKeys.delete(negKey)
       developmentAddons.value = { ...developmentAddons.value, [key]: view.developmentAddon }
       addonDialogProject.value = project
       return
     }
+    const resolvedNegKey = nonAddonKey({ name: project.name, uid: project.uid, template: view.template || project.template })
+    if (resolvedNegKey) nonAddonKeys.add(resolvedNegKey)
   } catch {
     // Fall back to the project route if view metadata cannot be read here.
   } finally {
@@ -236,6 +252,11 @@ function pruneThumbnails(): void {
     addonsChanged = true
   }
   if (addonsChanged) developmentAddons.value = nextAddons
+
+  const liveNonAddon = new Set(projects.value.map(nonAddonKey).filter(Boolean))
+  for (const key of [...nonAddonKeys]) {
+    if (!liveNonAddon.has(key)) nonAddonKeys.delete(key)
+  }
 }
 
 async function hydrateThumbnails(generation: number, cluster: string): Promise<void> {
@@ -268,10 +289,14 @@ async function hydrateThumbnails(generation: number, cluster: string): Promise<v
           continue
         }
         if (view.developmentAddon) {
+          const negKey = nonAddonKey(project)
+          if (negKey) nonAddonKeys.delete(negKey)
           developmentAddons.value = { ...developmentAddons.value, [key]: view.developmentAddon }
           deleteThumbnail(key)
           continue
         }
+        const resolvedNegKey = nonAddonKey({ name: project.name, uid: project.uid, template: view.template || project.template })
+        if (resolvedNegKey) nonAddonKeys.add(resolvedNegKey)
         if (view.thumbnail?.refreshing) retryNames.add(project.name)
         const rev = view.thumbnail?.revision ?? ''
         if (!view.thumbnail?.available || !rev) {
@@ -321,6 +346,7 @@ watch(
     thumbnailDelay = THUMBNAIL_REFRESH_INITIAL_DELAY_MS
     thumbnailWindowStart = 0
     revokeAllThumbnails()
+    nonAddonKeys.clear()
     developmentAddons.value = {}
     addonDialogProject.value = null
     openingSerial += 1
