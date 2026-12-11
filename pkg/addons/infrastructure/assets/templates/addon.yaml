@@ -180,7 +180,7 @@ spec:
     # published as railgrid/scaffold-addon at a tag.
     scaffold:
       repository: https://github.com/railgrid/scaffold-addon
-      ref: v0.4.0-rc.2
+      ref: v0.4.0-rc.3
     components:
       addon:
         workspacePath: .
