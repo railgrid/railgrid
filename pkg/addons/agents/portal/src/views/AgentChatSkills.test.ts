@@ -186,6 +186,10 @@ describe('AgentChat /skill command palette integration', () => {
     expect(chatMessageSource).toContain('@click.stop="toggleContextPopover"')
     expect(chatMessageSource).not.toContain('openContextHover')
     expect(chatMessageSource).not.toContain('closeContextHover')
+    expect(chatMessageSource).not.toContain('agents-turn-usage"')
+    expect(chatMessageSource).toContain('data-testid="message-usage-btn"')
+    expect(chatMessageSource).toContain('data-testid="message-usage-popover"')
+    expect(chatMessageSource).toContain('<Info')
     expect(chatMessageSource).toContain('<Teleport to="body">')
   })
 

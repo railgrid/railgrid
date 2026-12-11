@@ -723,7 +723,6 @@ railgrid-addon-agents .agents-turn-failure > p {
   overflow-wrap: anywhere;
 }
 railgrid-addon-agents .agents-turn-failure > button { justify-self: start; }
-railgrid-addon-agents .agents-turn-usage { font-size: 11px; color: var(--color-text-muted, #5d5f78); font-family: var(--agents-mono); }
 
 /* Code-copy is provider behavior; prose geometry and typography come from the shared kit. */
 railgrid-addon-agents .agents-body pre { position: relative; }
@@ -2105,9 +2104,32 @@ railgrid-addon-agents .agents-msg.is-context-pinned .k-ai-message-hover-action {
   opacity: 1;
   transition: opacity 160ms ease 0ms;
 }
-railgrid-addon-agents .agents-page-context-btn.is-pinned {
+railgrid-addon-agents .agents-page-context-btn.is-pinned,
+railgrid-addon-agents .agents-turn-usage-btn.is-pinned {
   background: var(--color-surface-hover);
   color: var(--color-text-primary);
+}
+.agents-usage-popover__list {
+  display: grid;
+  gap: 4px;
+  margin: 2px 0 0;
+}
+.agents-usage-popover__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.agents-usage-popover__row dt {
+  font-size: 11.5px;
+  color: var(--color-text-muted, #8587a1);
+}
+.agents-usage-popover__row dd {
+  margin: 0;
+  font-family: var(--font-mono, monospace);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--color-text-primary, #e9e9f2);
 }
 .agents-page-context-popover {
   position: fixed;
