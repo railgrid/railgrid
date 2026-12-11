@@ -33,9 +33,9 @@ import {
   reconcileAssistantThreadReadState,
   removeAssistantThreadReadState,
 } from '@portal/agentkit/threadReadState'
+import AIThreadsSkeleton from '@portal/agentkit/AIThreadsSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
-import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { toast } from '@portal/portalkit/toast'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
 import ProjectOverviewPopover from '../components/ProjectOverviewPopover.vue'
@@ -1744,7 +1744,7 @@ function isGroupExpanded(key: string): boolean {
             Create an agent
           </button>
         </div>
-        <LoadingSkeleton v-else label="Loading agents…" />
+        <AIThreadsSkeleton v-else label="Loading threads…" />
       </template>
 
       <template #workbench-header="{ mobile }">

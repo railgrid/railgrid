@@ -450,4 +450,9 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(workspaceSource).toContain('<Maximize v-else')
     expect(workspaceSource).toMatch(/watch\(workspaceOpen,\s*open\s*=>\s*\{\s*if\s*\(!open\)\s*workbenchMaximized\.value\s*=\s*false/)
   })
+
+  it('uses AIThreadsSkeleton instead of generic LoadingSkeleton while agents load', () => {
+    expect(workspaceSource).toContain('<AIThreadsSkeleton v-else label="Loading threads…" />')
+    expect(workspaceSource).not.toContain('<LoadingSkeleton')
+  })
 })
