@@ -1,4 +1,4 @@
-# Prow jobs for the v2 branch, served at https://prow-dev.railgrid.ai.
+# Prow jobs for the main branch, served at https://prow-dev.railgrid.ai.
 # Prow reads this file from the pull request's own HEAD, so a PR that changes
 # it is tested with its own version. Runbook: hack/ci/prow/README.md.
 #
@@ -6,21 +6,24 @@
 # (main: hack/ci/prow/image/). job.sh holds the commands; each is a Makefile
 # target, so a job is reproduced locally by running that target.
 #
-# These jobs gate pull requests to v2. None is `optional`, so Tide does not
-# merge past a red one; an approver can waive a job on one PR with
-# `/override <context>`. Markdown-only PRs start none of them.
+# These jobs gate pull requests to main (and to v2, its name until the
+# December 2026 branch rename; drop that pattern once nothing targets it).
+# None is `optional`, so Tide does not merge past a red one; an approver can
+# waive a job on one PR with `/override <context>`. Markdown-only PRs start
+# none of them.
 #
 # Nothing here needs Docker: the e2e suite runs the hub binary with an
 # embedded kcp, so no job is privileged.
 #
 # Every job has a CPU limit equal to its request, and a memory limit: the
 # nodes also run the dev platform. The numbers are main's for the same kind of
-# job; tune them from observed usage once v2 has a few runs.
+# job; tune them from observed usage once main has a few runs.
 presubmits:
   # make build, license headers, generated code, go vet.
   - name: pull-railgrid-v2-build
     skip_if_only_changed: '\.md$'
     branches:
+      - ^main$
       - ^v2$
     decoration_config:
       timeout: 30m
@@ -44,6 +47,7 @@ presubmits:
   - name: pull-railgrid-v2-lint
     skip_if_only_changed: '\.md$'
     branches:
+      - ^main$
       - ^v2$
     decoration_config:
       timeout: 40m
@@ -74,6 +78,7 @@ presubmits:
   - name: pull-railgrid-v2-test
     skip_if_only_changed: '\.md$'
     branches:
+      - ^main$
       - ^v2$
     decoration_config:
       timeout: 30m
@@ -97,6 +102,7 @@ presubmits:
   - name: pull-railgrid-v2-portal
     skip_if_only_changed: '\.md$'
     branches:
+      - ^main$
       - ^v2$
     decoration_config:
       timeout: 30m
@@ -121,6 +127,7 @@ presubmits:
   - name: pull-railgrid-v2-e2e
     skip_if_only_changed: '\.md$'
     branches:
+      - ^main$
       - ^v2$
     decoration_config:
       timeout: 45m

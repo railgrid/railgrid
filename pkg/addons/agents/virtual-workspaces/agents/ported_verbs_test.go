@@ -161,7 +161,7 @@ func TestSkillCatalog(t *testing.T) {
 	w := f.as(t, "alice", http.MethodGet, "agents", "helper", "skill-catalog", "", "", nil, "")
 	var catalog skillCatalogResponse
 	_ = json.Unmarshal(w.Body.Bytes(), &catalog)
-	if w.Code != http.StatusOK || len(catalog.Skills) != 6 || catalog.CatalogDigest == "" {
+	if w.Code != http.StatusOK || len(catalog.Skills) != 7 || catalog.CatalogDigest == "" {
 		t.Fatalf("catalog: %d %s", w.Code, w.Body)
 	}
 	enabled := map[string]bool{}
@@ -170,7 +170,7 @@ func TestSkillCatalog(t *testing.T) {
 		enabled[s.ID] = s.Enabled
 		ids[s.ID] = s.ID
 	}
-	for _, wantEnabled := range []string{"system:build-app", "system:build-addon", "system:grill-me", "system:railgrid-auth", "workspace:deploy"} {
+	for _, wantEnabled := range []string{"system:build-app", "system:build-addon", "system:generative-ui", "system:grill-me", "system:railgrid-auth", "workspace:deploy"} {
 		if !enabled[wantEnabled] {
 			t.Errorf("expected %s enabled in catalog; enabled=%v", wantEnabled, enabled)
 		}
