@@ -385,7 +385,13 @@ function selectWorkbenchTab(tab: WorkbenchTab): void {
 }
 
 // The chat's list of the agent's skills opens the Skills tab.
-function openSkillsTab(): void {
+const requestedSkill = ref<{ id: string; nonce: number } | null>(null)
+let skillRequestNonce = 0
+
+function openSkillsTab(skillID?: string): void {
+  if (skillID) {
+    requestedSkill.value = { id: skillID, nonce: ++skillRequestNonce }
+  }
   workspace.value?.open()
   workbench.value = openAgentWorkbenchTab(workbench.value, 'skills')
   selectWorkbenchTab('skills')
@@ -680,7 +686,7 @@ async function remove(): Promise<void> {
                   <RunDetail v-if="runsMounted && runId" :key="runId" :store="store" :api="api" :run-id="runId" :embedded-agent="name" @navigate="handleChildNavigate" />
                 </template>
                 <template #skills>
-                  <AgentSkillsWorkbench v-if="skillsMounted" :store="store" :api="api" :name="name" :active="workspaceOpen && workbenchTab === 'skills'" />
+                  <AgentSkillsWorkbench v-if="skillsMounted" :store="store" :api="api" :name="name" :active="workspaceOpen && workbenchTab === 'skills'" :requested-skill="requestedSkill" />
                 </template>
                 <template #launcher>
                   <AgentWorkbenchLauncher

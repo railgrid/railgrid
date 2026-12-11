@@ -372,6 +372,7 @@ function onOverlayKeydown(event: KeyboardEvent): void {
       @session-change="onSessionChange"
       @project-updated="onProjectUpdated"
       @navigate="onNavigate"
+      @open-skills="onNavigate({ kind: 'agent', name: agent, tab: 'skills' })"
     />
   </section>
 </template>

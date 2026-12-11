@@ -26,6 +26,7 @@ const props = withDefaults(defineProps<{
   selectedSkills?: AgentKitSkill[]
   commands?: AgentKitSlashCommand[]
   manageSkillsLabel?: string
+  canOpenSkill?: boolean
   // activeRun: a turn holds the session; nothing is attached to a steer.
   activeRun?: boolean
   disabled?: boolean
@@ -37,6 +38,7 @@ const props = withDefaults(defineProps<{
   skills: () => [],
   selectedSkills: () => [],
   commands: () => [],
+  canOpenSkill: false,
   activeRun: false,
   disabled: false,
   submitting: false,
@@ -52,6 +54,7 @@ const emit = defineEmits<{
   submit: [value: AgentKitComposerState]
   invokeCommand: [detail: { id: string; argument: string }]
   manageSkills: []
+  openSkill: [skillID: string]
 }>()
 
 const inner = ref<InstanceType<typeof AIConversationComposer> | null>(null)
@@ -113,6 +116,7 @@ defineExpose({ focus, commitAttachments, adoptAttachmentDraftScope })
     :selected-skills="selectedSkills"
     :commands="commands"
     :manage-skills-label="manageSkillsLabel"
+    :can-open-skill="canOpenSkill"
     :disabled="disabled"
     :submitting="submitting"
     :active-run="activeRun"
@@ -126,6 +130,7 @@ defineExpose({ focus, commitAttachments, adoptAttachmentDraftScope })
     @submit="forwardSubmit"
     @invoke-command="emit('invokeCommand', $event)"
     @manage-skills="emit('manageSkills')"
+    @open-skill="emit('openSkill', $event)"
   >
     <template #controls><slot name="controls" /></template>
     <template #actions><slot name="actions" /></template>

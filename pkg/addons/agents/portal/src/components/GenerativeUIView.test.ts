@@ -50,8 +50,10 @@ function setupView(overrides: Partial<{
     return {
       frame, frameKey, menuRoot, menuButton, menuEl, menuOpen, fallbackInlineExpanded, viewport,
       isWorkbenchCard, effectivePlacement, stageWidthStyle,
+      hoverOpen, hoverAnchorRect, hoverSubtitle, hoverDescription, hoverActionLabel,
       openWorkbenchCard, reloadFrame, selectViewport, copyHtml, triggerBuildAsApp,
-      toggleMenu, onMenuKeyDown, onDocumentPointerDown, onWindowBlur
+      toggleMenu, onMenuKeyDown, onDocumentPointerDown, onWindowBlur,
+      scheduleHoverOpen, openHoverNow, scheduleHoverClose, cancelHoverClose, closeHover, triggerHoverAction
     }`,
   )(
     computed, nextTick, () => {}, () => {}, ref, watch,
@@ -222,5 +224,45 @@ describe('GenerativeUIView Antigravity artifact card and Workbench chrome', () =
       { callID: 'c2', id: 'other', placement: 'workbench', seq: 4 },
       { callID: 'c3', id: 'dash', placement: 'workbench', seq: 5 },
     ])
+  })
+
+  it('shows a hover detail card for inline and workbench dynamic widgets in chat mode', () => {
+    expect(viewTemplate).toContain('<AIHoverDetailCard')
+    expect(viewTemplate).toContain('test-id="generative-ui-hover-card"')
+    expect(viewTemplate).toContain('data-testid="generative-ui-inline"')
+
+    const rect = { top: 200, bottom: 260, left: 100, right: 320 }
+    const card = setupView({ mode: 'inline', canOpenInWorkbench: true })
+    expect(card.hoverSubtitle.value).toBe('Dynamic widget · Workbench')
+    expect(card.hoverDescription.value).toBe('Interactive HTML mockup of the revamped Railgrid Add-ons catalog.')
+    expect(card.hoverActionLabel.value).toBe('Open in Workbench')
+
+    card.openHoverNow({ currentTarget: { getBoundingClientRect: () => rect } })
+    expect(card.hoverOpen.value).toBe(true)
+    expect(card.hoverAnchorRect.value).toEqual(rect)
+
+    card.triggerHoverAction()
+    expect(card.hoverOpen.value).toBe(false)
+    expect(card.emit).toHaveBeenCalledWith('open-in-workbench', card.props.ui)
+
+    const inlineOnly = setupView({
+      mode: 'inline',
+      canOpenInWorkbench: false,
+      ui: {
+        id: 'chart',
+        itemID: 'item-2',
+        seq: 1,
+        title: 'Revenue Chart',
+        placement: 'inline',
+        html: '<div/>',
+      },
+    })
+    expect(inlineOnly.hoverSubtitle.value).toBe('Dynamic widget · Inline')
+    expect(inlineOnly.hoverDescription.value).toContain('Interactive dynamic widget rendered inline')
+    expect(inlineOnly.hoverActionLabel.value).toBe('')
+
+    const wb = setupView({ mode: 'workbench', canOpenInWorkbench: true })
+    wb.openHoverNow({ currentTarget: { getBoundingClientRect: () => rect } })
+    expect(wb.hoverOpen.value).toBe(false)
   })
 })

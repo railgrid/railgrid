@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Check, Code2, Copy, Monitor, MoreVertical, PanelRightOpen, Rocket, RotateCw, Smartphone, Tablet } from 'lucide-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import AIHoverDetailCard from '@portal/agentkit/AIHoverDetailCard.vue'
 import type { ToolUI } from '../types'
 import { copyTextToClipboard } from '../threadActions'
 import { MCP_APP_PROXY_URL, MCP_APP_SANDBOX } from '../mcp-apps/host'
@@ -38,6 +39,10 @@ const narrowViewport = ref(typeof window !== 'undefined' ? window.innerWidth <= 
 const inlineHeight = ref(240)
 const ready = ref(false)
 const copied = ref(false)
+const hoverOpen = ref(false)
+const hoverAnchorRect = ref<DOMRect | null>(null)
+let hoverOpenTimer: ReturnType<typeof setTimeout> | undefined
+let hoverCloseTimer: ReturnType<typeof setTimeout> | undefined
 let copyTimer: ReturnType<typeof setTimeout> | undefined
 let bridge: GenerativeUIBridge | null = null
 let listening: ((event: MessageEvent) => void) | null = null
@@ -53,6 +58,91 @@ const stageWidthStyle = computed(() => {
   if (props.mode !== 'workbench' || viewport.value === 'full') return undefined
   return { maxWidth: viewport.value === 'tablet' ? '768px' : '375px' }
 })
+const hoverSubtitle = computed(() =>
+  props.ui.placement === 'workbench' ? 'Dynamic widget · Workbench' : 'Dynamic widget · Inline',
+)
+const hoverDescription = computed(() =>
+  props.ui.summary?.trim() || (
+    props.ui.placement === 'workbench'
+      ? 'Interactive dynamic widget created by the agent. Open in Workbench to inspect or interact.'
+      : 'Interactive dynamic widget rendered inline in the conversation.'
+  ),
+)
+const hoverActionLabel = computed(() =>
+  props.canOpenInWorkbench ? 'Open in Workbench' : (isWorkbenchCard.value ? 'Expand inline' : ''),
+)
+
+function clearHoverTimers(): void {
+  if (hoverOpenTimer !== undefined) {
+    clearTimeout(hoverOpenTimer)
+    hoverOpenTimer = undefined
+  }
+  if (hoverCloseTimer !== undefined) {
+    clearTimeout(hoverCloseTimer)
+    hoverCloseTimer = undefined
+  }
+}
+
+function closeHover(): void {
+  clearHoverTimers()
+  hoverOpen.value = false
+  hoverAnchorRect.value = null
+}
+
+function scheduleHoverOpen(event: MouseEvent): void {
+  if (props.mode !== 'inline') return
+  const candidate = event.currentTarget as HTMLElement | null
+  const target = candidate && typeof candidate.getBoundingClientRect === 'function' ? candidate : null
+  if (!target) return
+  clearHoverTimers()
+  hoverOpenTimer = setTimeout(() => {
+    hoverOpenTimer = undefined
+    if (props.mode !== 'inline' || target.isConnected === false) return
+    hoverAnchorRect.value = target.getBoundingClientRect()
+    hoverOpen.value = true
+  }, 160)
+}
+
+function openHoverNow(event: FocusEvent): void {
+  if (props.mode !== 'inline') return
+  const candidate = event.currentTarget as HTMLElement | null
+  const target = candidate && typeof candidate.getBoundingClientRect === 'function' ? candidate : null
+  if (!target) return
+  clearHoverTimers()
+  hoverAnchorRect.value = target.getBoundingClientRect()
+  hoverOpen.value = true
+}
+
+function scheduleHoverClose(): void {
+  if (hoverOpenTimer !== undefined) {
+    clearTimeout(hoverOpenTimer)
+    hoverOpenTimer = undefined
+  }
+  if (hoverCloseTimer !== undefined) clearTimeout(hoverCloseTimer)
+  hoverCloseTimer = setTimeout(() => {
+    hoverCloseTimer = undefined
+    hoverOpen.value = false
+    hoverAnchorRect.value = null
+  }, 140)
+}
+
+function cancelHoverClose(): void {
+  if (hoverCloseTimer !== undefined) {
+    clearTimeout(hoverCloseTimer)
+    hoverCloseTimer = undefined
+  }
+}
+
+function triggerHoverAction(): void {
+  closeHover()
+  if (isWorkbenchCard.value) {
+    openWorkbenchCard()
+    return
+  }
+  if (props.canOpenInWorkbench) {
+    emit('open-in-workbench', props.ui)
+  }
+}
 
 function teardownFrame(): void {
   if (listening) {
@@ -106,6 +196,7 @@ async function mountFrame(): Promise<void> {
 }
 
 function openWorkbenchCard(): void {
+  closeHover()
   if (props.canOpenInWorkbench) {
     emit('open-in-workbench', props.ui)
     return
@@ -201,8 +292,12 @@ function onWindowKeyDown(ev: KeyboardEvent): void {
 
 watch(() => props.theme, next => bridge?.setTheme(next))
 watch(() => props.ui.itemID, () => {
+  closeHover()
   fallbackInlineExpanded.value = false
   inlineHeight.value = 240
+})
+watch(() => props.mode, (next) => {
+  if (next !== 'inline') closeHover()
 })
 watch(
   () => [props.ui.itemID, props.ui.seq, props.ui.html, props.mode, props.ui.placement, fallbackInlineExpanded.value] as const,
@@ -246,6 +341,7 @@ onBeforeUnmount(() => {
     window.removeEventListener('blur', onWindowBlur)
   }
   if (copyTimer !== undefined) clearTimeout(copyTimer)
+  clearHoverTimers()
   teardownFrame()
 })
 </script>
@@ -258,6 +354,10 @@ onBeforeUnmount(() => {
     data-testid="generative-ui-workbench-card"
     :aria-label="`Open ${ui.title} in Workbench`"
     @click="openWorkbenchCard"
+    @mouseenter="scheduleHoverOpen($event)"
+    @mouseleave="scheduleHoverClose()"
+    @focus="openHoverNow($event)"
+    @blur="scheduleHoverClose()"
   >
     <div class="agents-genui-card__head">
       <Code2 :size="15" :stroke-width="1.75" class="agents-genui-card__icon" aria-hidden="true" />
@@ -271,6 +371,8 @@ onBeforeUnmount(() => {
     class="agents-genui-inline"
     data-testid="generative-ui-inline"
     :aria-label="`Interactive widget: ${ui.title}`"
+    @mouseenter="scheduleHoverOpen($event)"
+    @mouseleave="scheduleHoverClose()"
   >
     <div class="agents-genui-inline__actions">
       <button
@@ -421,4 +523,19 @@ onBeforeUnmount(() => {
       </div>
     </div>
   </section>
+
+  <AIHoverDetailCard
+    v-if="mode === 'inline'"
+    :open="hoverOpen"
+    :anchor-rect="hoverAnchorRect"
+    :title="ui.title"
+    :subtitle="hoverSubtitle"
+    :description="hoverDescription"
+    :action-label="hoverActionLabel || undefined"
+    test-id="generative-ui-hover-card"
+    @mouseenter="cancelHoverClose"
+    @mouseleave="scheduleHoverClose"
+    @action="triggerHoverAction"
+    @close="closeHover"
+  />
 </template>

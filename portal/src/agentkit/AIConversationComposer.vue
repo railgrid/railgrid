@@ -34,6 +34,7 @@ import {
 } from './composerAttachments'
 import { dragCarriesFiles, droppedFiles } from './attachmentDrag'
 import { createSkillIconSVG, resolveSkillVisual } from './skillIcons'
+import AIHoverDetailCard from './AIHoverDetailCard.vue'
 import { useDismissibleAddMenu } from './useDismissibleAddMenu'
 import { useAnchoredPopover } from '../portalkit/useAnchoredPopover'
 import { useAssistantFilePickerFocus } from './useAssistantFilePickerFocus'
@@ -73,6 +74,7 @@ const props = withDefaults(defineProps<{
    * host knows this conversation takes none (its reason is the host's to say). */
   attachmentsAvailable?: boolean
   manageSkillsLabel?: string
+  canOpenSkill?: boolean
 }>(), {
   responseMode: 'default',
   contentParts: () => [],
@@ -92,6 +94,7 @@ const props = withDefaults(defineProps<{
   activeRun: false,
   queueingEnabled: true,
   attachmentsAvailable: true,
+  canOpenSkill: false,
   placeholder: 'Message',
 })
 
@@ -106,6 +109,7 @@ const emit = defineEmits<{
   selectMode: [mode: string]
   invokeCommand: [detail: { id: string; argument: string }]
   manageSkills: []
+  openSkill: [skillID: string]
 }>()
 
 const attachmentActionClass = 'k-agentkit-touch-target inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent'
@@ -323,8 +327,12 @@ function createChip(part: Exclude<AgentKitComposerPart, { type: 'text' | 'annota
   chip.contentEditable = 'false'
   chip.setAttribute('role', 'button')
   chip.setAttribute('tabindex', '0')
-  chip.title = `Remove ${chipKind(part)} ${chipLabel(part)}`
-  chip.setAttribute('aria-label', chip.title)
+  if (part.type === 'skill') {
+    chip.setAttribute('aria-label', `Remove skill ${chipLabel(part)}`)
+  } else {
+    chip.title = `Remove ${chipKind(part)} ${chipLabel(part)}`
+    chip.setAttribute('aria-label', chip.title)
+  }
   chip.setAttribute('aria-keyshortcuts', 'Enter Space')
   chip.addEventListener('keydown', handleChipKeydown)
   const icon = document.createElement('span')
@@ -1204,6 +1212,7 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 function handleInput() {
+  closeSkillHover()
   if (suppressNextInput.value) {
     suppressNextInput.value = false
     return
@@ -1262,8 +1271,114 @@ function handleClick(event: MouseEvent) {
   const target = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('[data-assistant-chip]') : null
   if (!target || !editorRef.value?.contains(target)) return
   event.preventDefault()
+  closeSkillHover()
   removeChip(target, true)
 }
+
+const hoveredSkillChip = ref<{ skillID: string; rect: DOMRect } | null>(null)
+let skillHoverOpenTimer: ReturnType<typeof setTimeout> | undefined
+let skillHoverCloseTimer: ReturnType<typeof setTimeout> | undefined
+
+function clearSkillHoverTimers() {
+  if (skillHoverOpenTimer !== undefined) {
+    clearTimeout(skillHoverOpenTimer)
+    skillHoverOpenTimer = undefined
+  }
+  if (skillHoverCloseTimer !== undefined) {
+    clearTimeout(skillHoverCloseTimer)
+    skillHoverCloseTimer = undefined
+  }
+}
+
+function closeSkillHover() {
+  clearSkillHoverTimers()
+  hoveredSkillChip.value = null
+}
+
+function cancelSkillHoverClose() {
+  if (skillHoverCloseTimer !== undefined) {
+    clearTimeout(skillHoverCloseTimer)
+    skillHoverCloseTimer = undefined
+  }
+}
+
+function scheduleSkillHoverClose() {
+  if (skillHoverOpenTimer !== undefined) {
+    clearTimeout(skillHoverOpenTimer)
+    skillHoverOpenTimer = undefined
+  }
+  if (skillHoverCloseTimer !== undefined) clearTimeout(skillHoverCloseTimer)
+  skillHoverCloseTimer = setTimeout(() => {
+    skillHoverCloseTimer = undefined
+    hoveredSkillChip.value = null
+  }, 140)
+}
+
+function findComposerSkillChip(target: EventTarget | null): HTMLElement | null {
+  const chip = target instanceof Element ? target.closest<HTMLElement>('[data-assistant-chip="skill"]') : null
+  return chip && editorRef.value?.contains(chip) ? chip : null
+}
+
+function handleEditorMouseOver(event: MouseEvent) {
+  if (commandPaletteOpen.value) return
+  const chip = findComposerSkillChip(event.target)
+  const skillID = chip?.dataset.skillID
+  if (!chip || !skillID) return
+  if (event.relatedTarget instanceof Node && chip.contains(event.relatedTarget)) return
+  clearSkillHoverTimers()
+  skillHoverOpenTimer = setTimeout(() => {
+    skillHoverOpenTimer = undefined
+    if (!chip.isConnected || commandPaletteOpen.value) return
+    hoveredSkillChip.value = { skillID, rect: chip.getBoundingClientRect() }
+  }, 160)
+}
+
+function handleEditorMouseOut(event: MouseEvent) {
+  const chip = findComposerSkillChip(event.target)
+  if (!chip) return
+  if (event.relatedTarget instanceof Node && chip.contains(event.relatedTarget)) return
+  scheduleSkillHoverClose()
+}
+
+function handleEditorFocusIn(event: FocusEvent) {
+  if (commandPaletteOpen.value) return
+  const chip = findComposerSkillChip(event.target)
+  const skillID = chip?.dataset.skillID
+  if (!chip || !skillID) return
+  clearSkillHoverTimers()
+  hoveredSkillChip.value = { skillID, rect: chip.getBoundingClientRect() }
+}
+
+function handleEditorFocusOut(event: FocusEvent) {
+  const chip = findComposerSkillChip(event.target)
+  if (!chip) return
+  if (event.relatedTarget instanceof Node && chip.contains(event.relatedTarget)) return
+  scheduleSkillHoverClose()
+}
+
+function triggerOpenHoveredSkill() {
+  const skillID = hoveredSkillChip.value?.skillID
+  closeSkillHover()
+  if (skillID) emit('openSkill', skillID)
+}
+
+const hoveredSkillCard = computed(() => {
+  const current = hoveredSkillChip.value
+  if (!current || commandPaletteOpen.value) return null
+  const found = localSkills.value.find((skill) => skill.id === current.skillID)
+    ?? props.skills.find((skill) => skill.id === current.skillID)
+  const meta: { id: string; name: string; description?: string; scope?: string; icon?: string } = found ?? {
+    id: current.skillID,
+    name: current.skillID.includes(':') ? current.skillID.slice(current.skillID.indexOf(':') + 1) : current.skillID,
+  }
+  return {
+    skillID: current.skillID,
+    rect: current.rect,
+    title: meta.name || current.skillID,
+    subtitle: resolveSkillVisual(meta).sourceLabel,
+    description: meta.description?.trim() || 'No description provided for this skill.',
+  }
+})
 
 function syncFromProps() {
   const nextSkills = props.selectedSkills.slice(0, MAX_CHIPS).map((skill) => {
@@ -1283,9 +1398,13 @@ function syncFromProps() {
 }
 
 watch(() => [props.modelValue, partSignature(props.contentParts), props.selectedSkills.map((skill) => `${skill.id}:${skill.name}`).join(','), props.skills.map((skill) => `${skill.id}:${skill.name}`).join(','), props.selectedResources.map(agentKitResourceSelectionKey).join(','), props.draftScopeKey], syncFromProps)
+watch(commandPaletteOpen, (open) => {
+  if (open) closeSkillHover()
+})
 watch(() => [props.attachmentOwnerKey, props.draftScopeKey] as const, ([currentOwner, currentScope], [previousOwner, previousScope]) => {
   if (currentOwner === previousOwner && currentScope === previousScope) return
   scopeGeneration++
+  closeSkillHover()
   closePalette(false)
   closeAttachmentMenu()
   cancelPickerFocus()
@@ -1324,6 +1443,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   composerMounted = false
+  clearSkillHoverTimers()
   document.removeEventListener('selectionchange', saveSelection)
   const transientChips = attachmentChips.value.filter((chip) =>
     shouldCleanupAttachmentOnScopeSwitch(chip.status, chip.retryAction, Boolean(chip.draftScopeKey)),
@@ -1498,6 +1618,10 @@ defineExpose({
       @compositionend="handleCompositionEnd"
       @click="handleClick"
       @focus="saveSelection"
+      @mouseover="handleEditorMouseOver"
+      @mouseout="handleEditorMouseOut"
+      @focusin="handleEditorFocusIn"
+      @focusout="handleEditorFocusOut"
     />
     <input
       ref="attachmentInputRef"
@@ -1566,5 +1690,18 @@ defineExpose({
         <slot name="actions" />
       </div>
     </div>
+    <AIHoverDetailCard
+      :open="Boolean(hoveredSkillCard)"
+      :anchor-rect="hoveredSkillCard?.rect ?? null"
+      :title="hoveredSkillCard?.title ?? ''"
+      :subtitle="hoveredSkillCard?.subtitle"
+      :description="hoveredSkillCard?.description"
+      :action-label="canOpenSkill ? 'Open skill details' : undefined"
+      test-id="composer-skill-hover-card"
+      @mouseenter="cancelSkillHoverClose"
+      @mouseleave="scheduleSkillHoverClose"
+      @action="triggerOpenHoveredSkill"
+      @close="closeSkillHover"
+    />
   </div>
 </template>

@@ -172,14 +172,22 @@ describe('AgentChat /skill command palette integration', () => {
 
     expect(chatSource).not.toContain('Skills it can load:')
     expect(chatSource).toContain('@manage-skills="emit(\'open-skills\')"')
+    expect(chatSource).toContain('@open-skill="emit(\'open-skills\', $event)"')
+    expect(chatSource).toContain(':can-open-skill="true"')
     expect(chatSource).toContain(':skill-labels="skillLabels"')
     expect(chatSource).toContain(':skill-catalog="skillCatalog?.skills"')
     expect(chatSource).toContain('sendableInlineContent(')
+
+    expect(richComposerSource).toContain(':can-open-skill="canOpenSkill"')
+    expect(richComposerSource).toContain('@open-skill="emit(\'openSkill\', $event)"')
 
     expect(chatMessageSource).not.toContain('agents-message-skills')
     expect(chatMessageSource).not.toContain('agents-message-skill-chip')
     expect(chatMessageSource).not.toContain('class="agents-page-context"')
     expect(chatMessageSource).toContain('agents-inline-skill')
+    expect(chatMessageSource).toContain('data-testid="message-inline-skill"')
+    expect(chatMessageSource).toContain('<AIHoverDetailCard')
+    expect(chatMessageSource).toContain('test-id="skill-hover-card"')
     expect(chatMessageSource).toContain('<AISkillIcon')
     expect(chatMessageSource).toContain('data-testid="message-context-btn"')
     expect(chatMessageSource).toContain('data-testid="message-context-popover"')

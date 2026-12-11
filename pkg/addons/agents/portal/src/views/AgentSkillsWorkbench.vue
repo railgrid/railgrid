@@ -31,7 +31,8 @@ const props = withDefaults(defineProps<{
   api: ApiClient
   name: string
   active?: boolean
-}>(), { active: true })
+  requestedSkill?: { id: string; nonce: number } | null
+}>(), { active: true, requestedSkill: null })
 const revision = useStoreRevision(() => props.store)
 const { captureAuthority, authorityIsCurrent } = useAuthorityGuard(() => props.store, () => props.api)
 const catalog = ref<AgentSkillCatalog>({ skills: [], warnings: [] })
@@ -146,6 +147,16 @@ const detailLoading = ref(false)
 const detailError = ref('')
 const detailHeading = ref<HTMLElement | null>(null)
 let detailSerial = 0
+let handledRequestedSkillNonce = 0
+
+function findRequestedSkill(requestedID: string, skills: readonly AgentSkill[]): AgentSkill | undefined {
+  const exact = skills.find(skill => skill.id === requestedID || skill.packagePath === requestedID || skill.name === requestedID)
+  if (exact) return exact
+  const colon = requestedID.indexOf(':')
+  if (colon < 0) return undefined
+  const bare = requestedID.slice(colon + 1)
+  return skills.find(skill => skill.packagePath === bare || skill.name === bare)
+}
 
 async function loadDetail(skill: AgentSkill): Promise<void> {
   const serial = ++detailSerial
@@ -185,6 +196,13 @@ function closeSkill(): void {
     if (id) document.querySelector<HTMLElement>(`[data-skill-open="${CSS.escape(id)}"]`)?.focus()
   })
 }
+
+watch([() => props.requestedSkill, catalogHasSnapshot, () => catalog.value.skills] as const, ([req, ready, skills]) => {
+  if (!req?.id || req.nonce === handledRequestedSkillNonce || !ready) return
+  handledRequestedSkillNonce = req.nonce
+  const match = findRequestedSkill(req.id, skills)
+  if (match) openSkill(match)
+}, { immediate: true })
 
 watch([() => props.name, () => props.api], () => {
   requestSerial += 1

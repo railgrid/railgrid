@@ -94,7 +94,7 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // pageContext, in the console's Agents overlay, is what the person is looking
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
 const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; pendingFolder?: string; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': []; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]] }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -2225,10 +2225,12 @@ onBeforeUnmount(() => {
                     :load-mcp-app="loadMcpApp"
                     :app-theme="api.ctx.theme"
                     :can-open-ui-in-workbench="canOpenUiInWorkbench"
+                    :can-open-skill="true"
                     @approval="resolveApproval($event.inboxID, $event.decision, $event.response)"
                     @view-run="emit('navigate', { kind: 'agent', name, tab: 'runs', runID: $event })"
                     @recovery="navigateForFailure"
                     @open-ui="emit('open-ui', $event)"
+                    @open-skill="emit('open-skills', $event)"
                   />
                 </template>
                 <LoadingSkeleton v-if="sessionID && !messagesHasSnapshot && !loadError && messages.length === 0" label="Loading conversation…" />
@@ -2491,6 +2493,7 @@ onBeforeUnmount(() => {
                     :selected-skills="selectedComposerSkills"
                     :commands="composerCommands"
                     :manage-skills-label="skillsAvailable && !compact ? 'Manage skills' : undefined"
+                    :can-open-skill="true"
                     :active-run="composerHasActiveRun"
                     :submitting="sending && !handoffSending"
                     :placeholder="placeholder"
@@ -2499,6 +2502,7 @@ onBeforeUnmount(() => {
                     @update:content-parts="contentParts = $event"
                     @update:attachments-pending="attachmentsPending = $event"
                     @manage-skills="emit('open-skills')"
+                    @open-skill="emit('open-skills', $event)"
                     @invoke-command="handleComposerInvokeCommand"
                     @submit="send"
                   >

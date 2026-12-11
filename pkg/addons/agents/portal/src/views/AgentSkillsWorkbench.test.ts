@@ -17,6 +17,7 @@ describe('AgentSkillsWorkbench built-in skills', () => {
     const props = {
       name: 'workspace-assistant',
       active: true,
+      requestedSkill: { id: 'addon:worksuite-slides', nonce: 1 },
       store: {
         revision: 1,
         agent: () => ({ metadata: { name: 'workspace-assistant' }, spec: { skills: [] } }),
@@ -95,6 +96,7 @@ describe('AgentSkillsWorkbench built-in skills', () => {
     )
 
     await new Promise(resolve => setTimeout(resolve, 0))
+    expect(result.selected.value?.id).toBe('addon:worksuite-slides')
     expect(result.enabledCount.value).toBe(2)
     expect(result.availableSkills.value.map((s: { id: string }) => s.id)).toEqual(['workspace:deploy'])
     expect(result.isEnabled(result.catalog.value.skills[0])).toBe(true)
