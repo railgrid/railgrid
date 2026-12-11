@@ -350,7 +350,7 @@ for index, name in enumerate(repo_addons):
         serve_cmd = 'make run-repo-addon ' + args,
         deps = [source],
         ignore = [os.path.join(source, d) for d in ['bin', 'portal/dist', 'portal/node_modules']],
-        resource_deps = [name + '-init'] + requires,
+        resource_deps = [name + '-init', 'postgres'] + requires,
         readiness_probe = ready('https://localhost:%d/readyz' % (8190 + index)),
         allow_parallel = True,
         labels = ['addons'],

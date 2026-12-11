@@ -268,11 +268,15 @@ build-hub-portal: build-portal ## Build the hub with the portal embedded
 	cp -r portal/dist pkg/virtual-workspaces/portal/dist
 	go build $(GOFLAGS) -tags portal_embed -ldflags "$(LDFLAGS)" -o $(BINDIR)/railgrid-hub ./cmd/railgrid-hub/
 
+portal/node_modules: portal/package-lock.json
+	cd portal && npm ci --no-audit --no-fund
+	@touch $@
+
 PORTAL_PORT ?= 3000
-dev-portal: ## Run the portal Vite dev server (http://localhost:3000)
+dev-portal: portal/node_modules ## Run the portal Vite dev server (http://localhost:3000)
 	cd portal && npm run dev -- $(ARGS)
 
-preview-portal: ## Build and serve the production portal bundle with vite preview (127.0.0.1:$(PORTAL_PORT))
+preview-portal: portal/node_modules ## Build and serve the production portal bundle with vite preview (127.0.0.1:$(PORTAL_PORT))
 	cd portal && npm run build && npx vite preview --host 127.0.0.1 --port $(PORTAL_PORT) --strictPort
 
 docker-build-hub: ## Build the railgrid-hub container image
@@ -510,8 +514,10 @@ HUB_FLAGS_BASE := \
 # address kcp detects, so that an add-on running in the kro kind cluster (an
 # Instance of the addon Template) reaches it too; there the console's name
 # resolves to the host (dev-kro-up's CoreDNS alias).
+KCP_BIND_ADDRESS ?= 127.0.0.1
 HUB_FLAGS_KCP_EMBEDDED := --embedded-kcp --kcp-root-dir=$(KCP_DATA_DIR) \
 	--kcp-secure-port=$(KCP_SECURE_PORT) \
+	--kcp-bind-address=$(KCP_BIND_ADDRESS) \
 	--kcp-tls-cert-file=certs/apiserver.crt --kcp-tls-key-file=certs/apiserver.key \
 	--kcp-addon-client-cert-file=certs/kcp-addon-client.crt --kcp-addon-client-key-file=certs/kcp-addon-client.key \
 	--kcp-addon-ca-file=certs/addon-endpoint-bundle.crt \
@@ -540,12 +546,15 @@ HUB_FLAGS_KCP_EXTERNAL := --external-kcp-kubeconfig=$(KCP_DATA_DIR)/admin.kubeco
 STATIC_AUTH_USER = static-user-$(shell printf 'static-token/%s' '$(STATIC_AUTH_TOKEN)' | openssl dgst -sha256 -r | cut -c1-16)
 OIDC_MANAGEMENT_USERS ?= admin@example.com
 HUB_FLAGS_STATIC = --static-auth-token=$(STATIC_AUTH_TOKEN) --management-users=$(STATIC_AUTH_USER)
+OIDC_ISSUER_URL ?= https://localhost:5554/dex
 HUB_FLAGS_OIDC := \
 	--management-users=$(OIDC_MANAGEMENT_USERS) \
-	--idp-issuer-url=https://localhost:5554/dex \
+	--idp-issuer-url=$(OIDC_ISSUER_URL) \
 	$(if $(IDP_BROWSER_AUTH_URL),--idp-browser-auth-url=$(IDP_BROWSER_AUTH_URL)) \
 	--idp-client-id=railgrid \
 	--idp-ca-file=certs/apiserver.crt
+
+DEV_CERT_SANS ?= DNS:localhost,DNS:*.127.0.0.1.sslip.io,DNS:console.dev.kyrosos.com,IP:127.0.0.1
 
 certs: ## Generate the dev certificates: the self-signed serving certificate, and what kcp and the add-ons know each other by
 	@mkdir -p certs
@@ -554,7 +563,7 @@ certs: ## Generate the dev certificates: the self-signed serving certificate, an
 		openssl req -x509 -newkey rsa:2048 -nodes \
 			-keyout certs/apiserver.key -out certs/apiserver.crt \
 			-days 365 -subj "/CN=localhost" \
-			-addext "subjectAltName=DNS:localhost,DNS:*.127.0.0.1.sslip.io,DNS:console.dev.kyrosos.com,IP:127.0.0.1"; \
+			-addext "subjectAltName=$(DEV_CERT_SANS)"; \
 	fi
 	@if ! { [ -s certs/addon-ca.crt ] && [ -s certs/kcp-addon-client.crt ] && [ -s certs/addon-serving.crt ] && \
 		openssl x509 -in certs/addon-serving.crt -noout -checkend 86400 >/dev/null 2>&1; }; then \
@@ -587,6 +596,8 @@ run-hub-external: build-hub certs ## Hub against an external kcp + OIDC (needs `
 docker-build-dex: ## Build the Dex image with the Railgrid login pages
 	docker build -t $(DEX_IMAGE) hack/dex
 
+DEX_CONFIG ?= $(CURDIR)/hack/dev/dex-config.yaml
+
 run-dex: certs docker-build-dex ## Run the dev Dex OIDC server in Docker (admin@example.com / password); its keys and tokens are kept in $(KCP_DATA_DIR)/dex
 	@docker rm -f railgrid-dex >/dev/null 2>&1 || true
 	@mkdir -p $(KCP_DATA_DIR)/dex
@@ -594,7 +605,7 @@ run-dex: certs docker-build-dex ## Run the dev Dex OIDC server in Docker (admin@
 		--user $(shell id -u):$(shell id -g) \
 		-v $(abspath $(KCP_DATA_DIR))/dex:/work/data \
 		-v $(CURDIR)/certs:/work/certs:ro \
-		-v $(CURDIR)/hack/dev/dex-config.yaml:/work/dex-config.yaml:ro \
+		-v $(DEX_CONFIG):/work/dex-config.yaml:ro \
 		$(DEX_IMAGE) dex serve /work/dex-config.yaml
 
 # Postgres for the AI add-on's assistant store.
@@ -626,7 +637,7 @@ run-kcp: $(KCP) build-hub certs ## Run a standalone kcp that trusts the dev Dex 
 		--feature-gates=CacheAPIs=true \
 		--tls-cert-file=certs/apiserver.crt \
 		--tls-private-key-file=certs/apiserver.key \
-		--oidc-issuer-url=https://localhost:5554/dex \
+		--oidc-issuer-url=$(OIDC_ISSUER_URL) \
 		--oidc-client-id=railgrid \
 		--oidc-ca-file=certs/apiserver.crt \
 		--oidc-username-claim=email \
@@ -880,6 +891,9 @@ REPO_ADDON_PORT ?= 8190
 REPO_ADDON_DIR = $(ADDONS_REPO_DIR)/addons/$(REPO_ADDON)
 REPO_ADDON_URL = https://localhost:$(REPO_ADDON_PORT)
 REPO_ADDON_KUBECONFIG = $(abspath $(KCP_DATA_DIR))/$(REPO_ADDON).kubeconfig
+REPO_ADDON_DB = addon_$(subst -,_,$(REPO_ADDON))
+REPO_ADDON_DEFAULT_DATABASE_URL = postgres://railgrid:railgrid@127.0.0.1:$(POSTGRES_PORT)/$(REPO_ADDON_DB)?sslmode=disable
+REPO_ADDON_DATABASE_URL ?= $(or $(RAILGRID_ADDON_DATABASE_URL),$(REPO_ADDON_DEFAULT_DATABASE_URL))
 
 .PHONY: build-repo-addon repo-addon-dev-init run-repo-addon
 build-repo-addon: ## Build the add-on REPO_ADDON of the checkout ADDONS_REPO_DIR, its pages too
@@ -895,8 +909,14 @@ repo-addon-dev-init: build-repo-addon ## Dev loop: install REPO_ADDON as a core 
 	DEV_URL=$(DEV_URL) hack/dev/addon.sh bind $(REPO_ADDON)
 
 run-repo-addon: build-repo-addon certs ## Run REPO_ADDON's server with the kubeconfig repo-addon-dev-init wrote, on localhost:REPO_ADDON_PORT
+	@if [ "$(REPO_ADDON_DATABASE_URL)" = "$(REPO_ADDON_DEFAULT_DATABASE_URL)" ] && \
+		docker ps --format '{{.Names}}' | grep -qx railgrid-postgres; then \
+		docker exec railgrid-postgres psql -U railgrid -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='$(REPO_ADDON_DB)'" | grep -qx 1 || \
+		docker exec railgrid-postgres createdb -U railgrid "$(REPO_ADDON_DB)"; \
+	fi
 	cd "$(REPO_ADDON_DIR)" && RAILGRID_ADDON_KUBECONFIG=$(REPO_ADDON_KUBECONFIG) RAILGRID_ADDON_URL=$(REPO_ADDON_URL) PORT=$(REPO_ADDON_PORT) \
 		RAILGRID_METRICS_LISTEN=127.0.0.1:1$(REPO_ADDON_PORT) \
+		RAILGRID_ADDON_DATABASE_URL='$(REPO_ADDON_DATABASE_URL)' \
 		RAILGRID_ADDON_TLS_CERT_FILE=$(abspath certs/addon-serving.crt) RAILGRID_ADDON_TLS_KEY_FILE=$(abspath certs/addon-serving.key) \
 		RAILGRID_ADDON_KCP_CLIENT_CA_FILE=$(abspath certs/addon-ca.crt) \
 		bin/addon serve
@@ -1017,6 +1037,7 @@ AGENTS_URL ?= https://localhost:8089
 AGENTS_KUBECONFIG ?= $(KCP_DATA_DIR)/agents.kubeconfig
 AGENTS_WORKSPACE := root:railgrid:system:addons:agents
 AGENTS_PUBLIC_PORT ?= 8093
+AGENTS_PUBLIC_BIND ?= 127.0.0.1
 AGENTS_PUBLIC_URL ?= http://localhost:$(AGENTS_PUBLIC_PORT)
 AGENTS_WORKSPACE_ROOT ?= $(abspath $(KCP_DATA_DIR))/apps-workspaces
 AGENTS_BLOB_DIR ?= $(abspath $(KCP_DATA_DIR))/apps-blobs
@@ -1037,7 +1058,7 @@ agents-dev-init: build-agents ## Dev loop: install the agents core add-on as kcp
 
 run-agents: build-agents certs ## Run the agents add-on server with the kubeconfig agents-init wrote, on the dev Postgres
 	$(call ADDON_SERVING,AGENTS) RAILGRID_PROVIDER_KUBECONFIG=$(AGENTS_KUBECONFIG) AGENTS_DATABASE_URL='$(POSTGRES_URL)' \
-		AGENTS_PUBLIC_ADDR=127.0.0.1:$(AGENTS_PUBLIC_PORT) AGENTS_PUBLIC_URL=$(AGENTS_PUBLIC_URL) \
+		AGENTS_PUBLIC_ADDR=$(AGENTS_PUBLIC_BIND):$(AGENTS_PUBLIC_PORT) AGENTS_PUBLIC_URL=$(AGENTS_PUBLIC_URL) \
 		AGENTS_WORKSPACE_ROOT=$(AGENTS_WORKSPACE_ROOT) AGENTS_BLOB_DIR=$(AGENTS_BLOB_DIR) \
 		RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) RAILGRID_ACTIONS_EXTERNAL_URL=$(DEV_URL) \
 		RAILGRID_AGENTS_PREVIEW_INSECURE_SKIP_TLS_VERIFY=$(AGENTS_PREVIEW_INSECURE) \
@@ -1082,13 +1103,14 @@ dev-kro-up: ## Dev loop: a kind cluster with upstream kro and a Gateway (Envoy) 
 # The Gateway's Service on localhost, for as long as it runs: an app is at
 # https://<host>.$(DEV_APPS_DOMAIN):$(DEV_APPS_PORT) (self-signed). The forward
 # is restarted when it drops, as it does when the Envoy pod is replaced.
+DEV_APPS_BIND_ADDRESS ?= 127.0.0.1
 dev-kro-apps: ## Dev loop: forward the kro cluster's Gateway to localhost:DEV_APPS_PORT
 	@while true; do \
 		svc=$$(kubectl --kubeconfig=$(DEV_KRO_KUBECONFIG) -n $(DEV_APPS_GATEWAY_NAMESPACE) get svc \
 			-l gateway.envoyproxy.io/owning-gateway-name=$(DEV_APPS_GATEWAY) -o jsonpath='{.items[0].metadata.name}' 2>/dev/null); \
 		if [ -n "$$svc" ]; then \
 			kubectl --kubeconfig=$(DEV_KRO_KUBECONFIG) -n $(DEV_APPS_GATEWAY_NAMESPACE) \
-				port-forward --address 127.0.0.1 svc/$$svc $(DEV_APPS_PORT):$(DEV_APPS_PORT); \
+				port-forward --address $(DEV_APPS_BIND_ADDRESS) svc/$$svc $(DEV_APPS_PORT):$(DEV_APPS_PORT); \
 		fi; \
 		sleep 2; \
 	done
