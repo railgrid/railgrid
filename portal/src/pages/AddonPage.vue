@@ -46,6 +46,7 @@ import { authFetch } from '@/auth/session'
 import { loadAuth } from '@/auth/token'
 import AddonLogo from '@/components/AddonLogo.vue'
 import AppLayout from '@/components/AppLayout.vue'
+import AIThreadsSkeleton from '@/agentkit/AIThreadsSkeleton.vue'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
 import { addonBindingsURL } from '@/lib/extensionsApi'
 import { kubeconfigURL, statusMessage } from '@/lib/tenancyApi'
@@ -126,6 +127,14 @@ const pendingFullBleed = computed(() =>
   (!catalogReady.value || (!!addon.value && loading.value)) &&
   expectsFullBleed(name.value, subPath.value),
 )
+const pendingThreadsSkeleton = computed(() =>
+  name.value === AGENTS_ADDON &&
+  subPath.value.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean)[0] === 'threads',
+)
+const pendingProjectPreviewSkeleton = computed(() =>
+  name.value === AGENTS_ADDON &&
+  subPath.value.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean)[0] === 'projects',
+)
 const isFullBleed = computed(() => (attached.value && fullBleed.value) || pendingFullBleed.value)
 const onAgentsStandaloneDetailRoute = computed(() => {
   if (name.value !== AGENTS_ADDON) return false
@@ -164,6 +173,7 @@ function detach() {
   }
   hideFromAssistant?.()
   hideFromAssistant = null
+  loading.value = false
   shownDigest.value = ''
   attached.value = false
   fullBleed.value = false
@@ -304,6 +314,7 @@ async function attach() {
     gate.value = null
     script = coreAddonScript(name.value)
     if (typeof customElements !== 'undefined' && customElements.get(script.tag)) {
+      loading.value = false
       element = document.createElement(script.tag) as AddonElement
       // The context is there before the element is attached, so its first
       // render already knows where it is.
@@ -432,7 +443,8 @@ onBeforeUnmount(() => {
   <AppLayout :full-bleed="isFullBleed">
     <div class="addon-page" :class="isFullBleed ? 'flex h-full min-h-0 min-w-0 flex-col' : ''">
       <p class="sr-only" role="status">{{ buildNotice }}</p>
-      <div v-if="!catalogReady && !addons.error && pendingFullBleed" class="flex h-full min-h-0 flex-1 overflow-hidden bg-surface-raised/70" role="status" aria-busy="true">
+      <AIThreadsSkeleton v-if="!catalogReady && !addons.error && pendingFullBleed && pendingThreadsSkeleton" label="Loading threads…" />
+      <div v-else-if="!catalogReady && !addons.error && pendingFullBleed" class="flex h-full min-h-0 flex-1 overflow-hidden bg-surface-raised/70" role="status" aria-busy="true">
         <span class="sr-only">Loading…</span>
         <div class="flex min-h-0 flex-1 flex-col border-r border-border-subtle">
           <div class="flex h-14 shrink-0 items-center gap-3 border-b border-border-subtle bg-surface-raised px-3">
@@ -446,7 +458,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </div>
-        <div class="hidden min-h-0 w-[44%] flex-col md:flex">
+        <div v-if="!pendingProjectPreviewSkeleton" class="hidden min-h-0 w-[44%] flex-col md:flex">
           <div class="flex h-14 shrink-0 items-center gap-2 border-b border-border-subtle px-3">
             <div class="shimmer h-6 w-20 rounded bg-surface-overlay" aria-hidden="true" />
             <div class="shimmer h-6 w-16 rounded bg-surface-overlay" aria-hidden="true" />
@@ -490,7 +502,8 @@ onBeforeUnmount(() => {
           :action-busy="loading"
           @action="attach"
         />
-        <div v-else-if="loading && pendingFullBleed" class="flex h-full min-h-0 flex-1 overflow-hidden bg-surface-raised/70" role="status" aria-busy="true">
+        <AIThreadsSkeleton v-else-if="loading && !attached && pendingFullBleed && pendingThreadsSkeleton" :label="`Opening ${addon.displayName}…`" />
+        <div v-else-if="loading && !attached && pendingFullBleed" class="flex h-full min-h-0 flex-1 overflow-hidden bg-surface-raised/70" role="status" aria-busy="true">
           <span class="sr-only">Opening {{ addon.displayName }}…</span>
           <div class="flex min-h-0 flex-1 flex-col border-r border-border-subtle">
             <div class="flex h-14 shrink-0 items-center gap-3 border-b border-border-subtle bg-surface-raised px-3">
@@ -504,7 +517,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
-          <div v-if="name !== 'agents' || !subPath.startsWith('threads')" class="hidden min-h-0 w-[44%] flex-col md:flex">
+          <div v-if="!pendingProjectPreviewSkeleton" class="hidden min-h-0 w-[44%] flex-col md:flex">
             <div class="flex h-14 shrink-0 items-center gap-2 border-b border-border-subtle px-3">
               <div class="shimmer h-6 w-20 rounded bg-surface-overlay" aria-hidden="true" />
               <div class="shimmer h-6 w-16 rounded bg-surface-overlay" aria-hidden="true" />
@@ -514,7 +527,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </div>
-        <div v-else-if="loading" class="flex items-center gap-2 py-10 text-[12px] text-text-muted" role="status">
+        <div v-else-if="loading && !attached" class="flex items-center gap-2 py-10 text-[12px] text-text-muted" role="status">
           <Loader2 class="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
           Opening {{ addon.displayName }}…
         </div>
@@ -571,7 +584,7 @@ onBeforeUnmount(() => {
         />
       </template>
       <!-- The add-on's element is attached here by hand: it is not Vue's. -->
-      <div ref="mount" :class="isFullBleed ? 'flex h-full min-h-0 min-w-0 flex-1 flex-col' : ''" />
+      <div ref="mount" :class="isFullBleed ? 'flex h-full min-h-0 min-w-0 flex-1 flex-col' : ''" v-show="attached" />
     </div>
   </AppLayout>
 </template>

@@ -570,7 +570,7 @@ async function remove(): Promise<void> {
                   <button
                     v-if="activeProjectName"
                     type="button"
-                    class="k-btn k-btn--secondary k-btn--sm agents-share-btn"
+                    class="k-btn k-btn--ghost k-btn--sm agents-share-btn"
                     @click="shareDialogOpen = true"
                   >
                     <Share2 :size="13" :stroke-width="1.75" aria-hidden="true" />
@@ -630,10 +630,10 @@ async function remove(): Promise<void> {
                   <ProjectPublishingPane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'publishing'" @open-share="shareDialogOpen = true" @promoted="store.refresh('projects')" />
                 </template>
                 <template v-if="activeProjectName" #history>
-                  <ProjectHistoryPane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'history'" :refresh-tick="projectRefreshTick" />
+                  <ProjectHistoryPane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'history'" :refresh-tick="projectRefreshTick" @restored="projectRefreshTick++" />
                 </template>
                 <template v-if="activeProjectName" #integrations>
-                  <ProjectIntegrationsPane :store="store" :api="api" :project-name="activeProjectName" />
+                  <ProjectIntegrationsPane :store="store" :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'integrations'" @open-share="shareDialogOpen = true" @open-tab="selectWorkbenchTab($event as WorkbenchTab)" />
                 </template>
                 <template v-if="activeProjectName" #project-settings>
                   <ProjectSettingsPane :store="store" :api="api" :project-name="activeProjectName" @unlink="unlinkActiveProject" @deleted="unlinkActiveProject" />

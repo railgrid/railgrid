@@ -15,10 +15,17 @@ export const APPS_R: { projects: KubeResourceRef; studios: KubeResourceRef } = {
 }
 
 export interface ProjectCommit {
+  name?: string
+  phase?: string
+  branch?: string
   commitSHA?: string
+  commitURL?: string
   shortSHA?: string
   message?: string
   author?: string
+  fileCount?: number
+  createdAt?: string
+  completedAt?: string
   committedAt?: string
   status?: string
 }
@@ -79,9 +86,16 @@ export interface ProjectView extends ProjectSummary {
     condition?: string
   }
   repository?: {
+    canRetryCreation?: boolean
     ref?: string
-    branch?: string
+    name?: string
+    connectionRef?: string
+    htmlURL?: string
+    status?: string
+    message?: string
+    ready?: boolean
     commits?: ProjectCommit[]
+    commitsError?: string
   }
   sharing?: { visibility?: string; accessMode?: string; publicURL?: string; railgridAuth?: boolean }
   thumbnail?: ProjectThumbnail
@@ -106,11 +120,6 @@ export interface ProjectFileContent {
   size?: number
   version?: string
   binary?: boolean
-}
-
-export interface ProjectCheckpoints {
-  commits?: ProjectCommit[]
-  sourceRevision?: number
 }
 
 export interface ProjectRestoreResult {
@@ -382,10 +391,6 @@ export async function listProjectFiles(ctx: RailgridContext, name: string): Prom
 
 export async function readProjectFile(ctx: RailgridContext, name: string, path: string): Promise<ProjectFileContent> {
   return callVerb<ProjectFileContent>(ctx, 'projects', name, 'files-content', { query: { path } })
-}
-
-export async function getProjectCheckpoints(ctx: RailgridContext, name: string): Promise<ProjectCheckpoints> {
-  return callVerb<ProjectCheckpoints>(ctx, 'projects', name, 'checkpoints')
 }
 
 export async function restoreProjectCheckpoint(

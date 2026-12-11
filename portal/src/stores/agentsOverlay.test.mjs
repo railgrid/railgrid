@@ -175,3 +175,31 @@ test('agentsOverlay extracts allowed Model runtime names for Home picker scoping
     },
   ])
 })
+
+test('agentsOverlay tracks activeSession normalization and clears it on scope or user change', async () => {
+  const { store, tenant, addons, auth } = setup()
+  assert.equal(store.activeSession.value, null)
+
+  store.setActiveSession({ agent: ' helper ', threadID: ' t-1 ', title: ' Deploy check ' })
+  assert.deepEqual(store.activeSession.value, {
+    agent: 'helper',
+    threadID: 't-1',
+    title: 'Deploy check',
+  })
+
+  store.setActiveSession({ agent: 'helper', threadID: '', title: '   ' })
+  assert.deepEqual(store.activeSession.value, { agent: 'helper' })
+
+  addons.scope = 'org-1:ws-2'
+  tenant.activeWorkspace = { uuid: 'ws-2', clusterName: 'c-2' }
+  await Promise.resolve()
+  assert.equal(store.activeSession.value, null)
+
+  store.setActiveSession({ agent: 'helper', threadID: 't-2', title: 'Next' })
+  auth.user = { userId: 'u-2', email: 'u2@example.com' }
+  await Promise.resolve()
+  assert.equal(store.activeSession.value, null)
+
+  store.setActiveSession({ agent: '   ' })
+  assert.equal(store.activeSession.value, null)
+})

@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/assistant/preview"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/verbcall"
 )
@@ -33,13 +34,13 @@ import (
 // browser in to an Instance's private app.
 const accessVerb = "access"
 
-// previewHandoff is a one-use URL that signs the Studio's browser in to p's
+// PreviewHandoff is a one-use URL that signs the Studio's browser in to p's
 // private development preview (preview.Options.Handoff): infrastructure's
 // access verb on the development Instance, called as the add-on on the claim
 // its export holds. A person sees a private preview by signing in themselves;
 // the browser has no one to sign in, so it is let in as the add-on, which
 // may already reach the app through instances/proxy.
-func previewHandoff(ctx context.Context, sandbox Sandbox, call verbs.Call, p *appsv1alpha1.Project) (string, error) {
+func PreviewHandoff(ctx context.Context, sandbox PreviewResolver, call verbs.Call, p *appsv1alpha1.Project) (string, error) {
 	if sandbox == nil {
 		return "", errors.New("the development sandbox is not configured")
 	}
@@ -69,5 +70,19 @@ func previewHandoff(ctx context.Context, sandbox Sandbox, call verbs.Call, p *ap
 // ThumbnailHandoff signs the browser taking a project card's thumbnail in to
 // its private preview (preview.ThumbnailOptions.Handoff).
 func (a *Assistant) ThumbnailHandoff(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, _ string) (string, error) {
-	return previewHandoff(ctx, a.devSandbox(), call, p)
+	return PreviewHandoff(ctx, a.devSandbox(), call, p)
+}
+
+// ThumbnailOptions builds preview.ThumbnailOptions backed by sandbox,
+// resolving preview targets and one-use private-preview handoffs through
+// PreviewTarget and PreviewHandoff.
+func ThumbnailOptions(sandbox PreviewResolver) preview.ThumbnailOptions {
+	return preview.ThumbnailOptions{
+		Preview: func(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) (preview.Target, error) {
+			return PreviewTarget(ctx, sandbox, call, p)
+		},
+		Handoff: func(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, _ string) (string, error) {
+			return PreviewHandoff(ctx, sandbox, call, p)
+		},
+	}
 }

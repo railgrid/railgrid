@@ -95,6 +95,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unmounted = true
   projectLookupSeq += 1
+  overlay.value?.reportSession?.(null)
 })
 
 watch(() => props.api.cluster, () => {
@@ -141,6 +142,25 @@ watch(
     chatRef.value?.sendPrompt(prompt)
   },
   { flush: 'post' },
+)
+
+watch(
+  [agent, threadID, activeSessionTitle],
+  ([currentAgent, currentThreadID, currentTitle]) => {
+    const cleanAgent = currentAgent?.trim() ?? ''
+    if (!cleanAgent) {
+      overlay.value?.reportSession?.(null)
+      return
+    }
+    const cleanThreadID = currentThreadID?.trim() ?? ''
+    const cleanTitle = currentTitle?.trim() ?? ''
+    overlay.value?.reportSession?.({
+      agent: cleanAgent,
+      ...(cleanThreadID ? { threadID: cleanThreadID } : {}),
+      ...(cleanTitle ? { title: cleanTitle } : {}),
+    })
+  },
+  { immediate: true },
 )
 
 function choose(event: Event): void {

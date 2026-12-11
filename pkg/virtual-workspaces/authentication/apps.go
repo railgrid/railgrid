@@ -577,7 +577,7 @@ func (a *AppAccess) handleHandoffOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: handoffCookie, Value: value, Path: PathPrefix + "/auth/apps/",
+		Name: handoffCookie, Value: value, Path: RootAppPathPrefix + "/",
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: int(sessionTTL / time.Second),
 	})
 	http.Redirect(w, r, handoff.url, http.StatusFound)

@@ -155,39 +155,46 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="agents-project-pane" :class="{ 'agents-project-pane--fullscreen': hideToolbar }">
-    <div v-if="!hideToolbar" class="agents-project-toolbar">
-      <div class="agents-project-toolbar__url">
-        <code>{{ previewURL || `https://${projectName}-dev.railgrid.local` }}</code>
+    <div v-if="!hideToolbar" class="agents-project-toolbar agents-preview-toolbar">
+      <div class="agents-preview-address">
+        <code :title="previewURL || `https://${projectName}-dev.railgrid.local`">
+          {{ previewURL || `https://${projectName}-dev.railgrid.local` }}
+        </code>
         <button
           v-if="latestSHA"
           type="button"
           class="agents-chip agents-chip--link"
+          title="View commit checkpoints"
           @click="emit('open-tab', 'history')"
         >
           @{{ latestSHA }}
         </button>
       </div>
       <div class="agents-project-toolbar__controls">
-        <button
-          type="button"
-          class="k-icon-action"
-          :class="{ 'is-active': viewport === 'desktop' }"
-          title="Desktop preview"
-          aria-label="Desktop preview"
-          @click="viewport = 'desktop'"
-        >
-          <Monitor :size="14" :stroke-width="1.75" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          class="k-icon-action"
-          :class="{ 'is-active': viewport === 'mobile' }"
-          title="Mobile preview"
-          aria-label="Mobile preview"
-          @click="viewport = 'mobile'"
-        >
-          <Smartphone :size="14" :stroke-width="1.75" aria-hidden="true" />
-        </button>
+        <div class="agents-preview-viewport" role="group" aria-label="Preview viewport">
+          <button
+            type="button"
+            class="agents-preview-viewport__btn"
+            :class="{ 'is-active': viewport === 'desktop' }"
+            :aria-pressed="viewport === 'desktop'"
+            title="Desktop preview"
+            aria-label="Desktop preview"
+            @click="viewport = 'desktop'"
+          >
+            <Monitor :size="14" :stroke-width="1.75" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="agents-preview-viewport__btn"
+            :class="{ 'is-active': viewport === 'mobile' }"
+            :aria-pressed="viewport === 'mobile'"
+            title="Mobile preview"
+            aria-label="Mobile preview"
+            @click="viewport = 'mobile'"
+          >
+            <Smartphone :size="14" :stroke-width="1.75" aria-hidden="true" />
+          </button>
+        </div>
         <button
           type="button"
           class="k-icon-action"
@@ -212,7 +219,10 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div class="agents-project-preview-stage">
+    <div
+      class="agents-project-preview-stage"
+      :class="viewport === 'mobile' ? 'is-mobile' : 'is-desktop'"
+    >
       <div v-if="authorizing && !previewURL && !readinessMessage && !error" class="agents-project-state">
         <Loader2 class="k-spin" :size="20" aria-hidden="true" />
         <span>Authorizing development preview…</span>

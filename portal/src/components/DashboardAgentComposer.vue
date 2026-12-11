@@ -20,12 +20,13 @@ limitations under the License.
   Studio, Documents/Slides/Sheets when bound, plus platform add-ons and MCP),
   and the standard Railgrid chat composer. Submitting hands the prompt straight
   into the full Agent chat view; selecting a supporting add-on opens that
-  experience with the Agents side panel expanded. If the Agents side panel is
-  open while on Workspace Home, the hero greeting and composer collapse cleanly
-  so only one chat input is active at a time.
+  experience with the Agents side panel expanded. When the Agents side panel was
+  open on another page, navigating to Workspace Home steps the panel aside
+  without closing it and surfaces a subtle Resume pill beneath the greeting to
+  promote the paused thread into full view or dismiss it.
 -->
 <script setup lang="ts">
-import { computed, nextTick, ref, useId, watch, type Component } from 'vue'
+import { computed, ref, useId, watch, type Component } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   ArrowRight,
@@ -40,6 +41,7 @@ import {
   Presentation,
   Table,
   Terminal,
+  X,
 } from 'lucide-vue-next'
 import AIComposer from '@/agentkit/AIComposer.vue'
 import AIPrimaryAction from '@/agentkit/AIPrimaryAction.vue'
@@ -296,7 +298,19 @@ const composerCommands = computed<AgentKitSlashCommand[]>(() =>
     : [],
 )
 const canSend = computed(() => (!!draft.value.trim() || selectedSkills.value.length > 0) && !sending.value && !!overlay.cluster)
-const collapsed = computed(() => overlay.available && overlay.open)
+const hasPausedSideChat = computed(() => overlay.available && overlay.open)
+const pausedSession = computed(() => overlay.activeSession)
+const pausedSessionAgent = computed(() => pausedSession.value?.agent || agent.value)
+const pausedSessionAgentLabel = computed(() => {
+  const name = pausedSessionAgent.value
+  const found = overlay.agents.find(a => a.name === name)
+  return found?.displayName || name || agentLabel.value
+})
+const pausedSessionLabel = computed(() => {
+  const title = pausedSession.value?.title?.trim()
+  if (title) return `Resume “${title}”`
+  return `Continue side chat with ${pausedSessionAgentLabel.value}`
+})
 
 async function loadAgentSkills(clusterName: string, agentName: string): Promise<void> {
   const serial = ++skillCatalogSerial
@@ -434,10 +448,21 @@ function onActionClick(action: WorkspaceAction, event: MouseEvent) {
   overlay.openOverlay()
 }
 
-async function closeOverlay() {
+function resumeSideChat(): void {
+  const session = pausedSession.value
+  const targetAgent = pausedSessionAgent.value
+  let target = '/addons/agents/threads'
+  if (session?.threadID && targetAgent) {
+    target = `/addons/agents/threads/${encodeURIComponent(targetAgent)}/${encodeURIComponent(session.threadID)}`
+  } else if (targetAgent) {
+    target = `/addons/agents/threads/~agent/${encodeURIComponent(targetAgent)}`
+  }
   overlay.close()
-  await nextTick()
-  input.value?.focus()
+  void router.push(scopePath(target))
+}
+
+function dismissSideChat(): void {
+  overlay.close()
 }
 
 function openManageSkills() {
@@ -492,66 +517,65 @@ async function send() {
   <section
     v-else
     class="dashboard-home"
-    :class="{
-      'dashboard-home--collapsed': collapsed,
-      'dashboard-home--setup': showNoModelsSetup && !collapsed,
-    }"
+    :class="{ 'dashboard-home--setup': showNoModelsSetup }"
     aria-labelledby="dashboard-agent-heading"
   >
     <div
-      v-if="showNoModelsSetup && !collapsed"
+      v-if="showNoModelsSetup"
       class="contour-grid dashboard-home__contour"
       aria-hidden="true"
     />
-    <!-- Floating Railgrid Hexagon mark + personalized greeting (collapses when Agents panel opens) -->
-    <div class="dashboard-home__collapse dashboard-home__collapse--hero" :class="{ 'is-collapsed': collapsed }" :inert="collapsed">
-      <div class="dashboard-home__hero">
-        <svg class="dashboard-home__mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <defs>
-            <linearGradient :id="markGradientId" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="var(--color-accent)" stop-opacity="0.9" />
-              <stop offset="100%" stop-color="var(--color-accent)" stop-opacity="0.22" />
-            </linearGradient>
-          </defs>
-          <path
-            d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"
-            fill="none"
-            :stroke="`url(#${markGradientId})`"
-            stroke-width="2.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
+    <!-- Floating Railgrid Hexagon mark + personalized greeting -->
+    <div class="dashboard-home__hero">
+      <svg class="dashboard-home__mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient :id="markGradientId" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="var(--color-accent)" stop-opacity="0.9" />
+            <stop offset="100%" stop-color="var(--color-accent)" stop-opacity="0.22" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"
+          fill="none"
+          :stroke="`url(#${markGradientId})`"
+          stroke-width="2.5"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+      </svg>
+      <h1 id="dashboard-agent-heading" class="dashboard-home__heading">{{ greeting }}</h1>
+
+      <div v-if="hasPausedSideChat" class="dashboard-home__resume-pill" data-testid="home-resume-side-chat">
+        <button
+          type="button"
+          class="dashboard-home__resume-btn group"
+          data-testid="home-resume-side-chat-btn"
+          @click="resumeSideChat"
+        >
+          <span class="dashboard-home__live-dot h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+          <span class="truncate">{{ pausedSessionLabel }}</span>
+          <ArrowRight
+            class="h-3.5 w-3.5 shrink-0 text-text-muted transition-transform group-hover:translate-x-0.5 group-hover:text-accent"
+            :stroke-width="1.75"
+            aria-hidden="true"
           />
-        </svg>
-        <h1 id="dashboard-agent-heading" class="dashboard-home__heading">{{ greeting }}</h1>
+        </button>
+        <button
+          type="button"
+          class="dashboard-home__resume-dismiss"
+          data-testid="home-dismiss-side-chat-btn"
+          aria-label="Close side chat"
+          title="Close side chat"
+          @click="dismissSideChat"
+        >
+          <X class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
+        </button>
       </div>
     </div>
 
     <div v-if="overlay.available || addons.loaded" class="dashboard-home__dock">
-      <!-- Compact status strip while the docked Agents side panel is open -->
-      <div
-        v-if="collapsed"
-        class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-default bg-surface-raised px-3 py-2 text-[12px]"
-      >
-        <div class="flex min-w-0 items-center gap-2 text-text-secondary">
-          <span class="dashboard-home__live-dot h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
-          <span class="truncate">
-            Chatting with <strong class="font-medium text-text-primary">{{ agentLabel }}</strong> in side panel
-          </span>
-        </div>
-        <button
-          type="button"
-          class="shrink-0 text-[12px] font-medium text-accent hover:text-accent-hover hover:underline"
-          @click="closeOverlay"
-        >
-          Close panel
-        </button>
-      </div>
-
       <!-- Borderless branch-out rows (always visible; sit directly above the composer) -->
       <nav v-if="actions.length" aria-label="Workspace actions" class="dashboard-home__actions">
-        <p v-if="collapsed" class="mb-1.5 px-2.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-text-muted">
-          Workspace actions
-        </p>
         <ul class="space-y-0.5">
           <li v-for="action in actions" :key="action.key">
             <router-link
@@ -573,12 +597,10 @@ async function send() {
         </ul>
       </nav>
 
-      <!-- Standard Railgrid chat composer (collapses cleanly when Agents side panel opens) -->
+      <!-- Standard Railgrid chat composer -->
       <div
         v-if="overlay.available"
-        class="dashboard-home__collapse dashboard-home__collapse--composer"
-        :class="{ 'is-collapsed': collapsed }"
-        :inert="collapsed"
+        class="dashboard-home__composer-shell"
       >
         <div class="dashboard-home__composer-wrap">
           <div
@@ -709,12 +731,10 @@ async function send() {
   gap: 1.5rem;
   padding: 2rem 1rem;
 }
-.dashboard-home--setup .dashboard-home__collapse--hero {
+.dashboard-home--setup .dashboard-home__hero {
   position: relative;
   z-index: 1;
   flex: 0 0 auto;
-}
-.dashboard-home--setup .dashboard-home__hero {
   padding: 0;
 }
 .dashboard-home--setup .dashboard-home__dock {
@@ -727,28 +747,17 @@ async function send() {
 .dashboard-home--setup .dashboard-home__dock > * {
   max-width: 37.5rem;
 }
-.dashboard-home--setup .dashboard-home__collapse--composer {
+.dashboard-home--setup .dashboard-home__composer-shell {
   max-width: calc(37.5rem + 8px);
 }
-.dashboard-home--collapsed {
-  justify-content: flex-start;
-  gap: 1rem;
-  min-block-size: 0;
-  max-inline-size: var(--k-ai-conversation-content-width, 51.25rem);
-  padding: 0.75rem 1rem 1.5rem;
-}
-.dashboard-home__collapse {
-  display: grid;
-  grid-template-rows: 1fr;
-  opacity: 1;
-  transition: grid-template-rows 220ms cubic-bezier(.16, 1, .3, 1), opacity 160ms ease, margin 220ms cubic-bezier(.16, 1, .3, 1);
-}
-.dashboard-home__collapse--hero {
+.dashboard-home__hero {
   flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
   align-items: center;
-}
-.dashboard-home__collapse--hero.is-collapsed {
-  flex: 0 0 auto;
+  justify-content: center;
+  text-align: center;
+  padding: 2rem 1rem;
 }
 .dashboard-home__dock {
   flex: none;
@@ -765,29 +774,68 @@ async function send() {
   max-width: var(--k-ai-conversation-content-width, 51.25rem);
   margin-inline: auto;
 }
-.dashboard-home--collapsed .dashboard-home__dock {
-  margin-top: 0;
-  padding: 0;
-}
-.dashboard-home__collapse--composer {
+.dashboard-home__composer-shell {
   max-width: calc(var(--k-ai-conversation-content-width, 51.25rem) + 8px);
   margin-block: -4px;
 }
-.dashboard-home__collapse.is-collapsed {
-  grid-template-rows: 0fr;
-  opacity: 0;
-  margin-block: 0;
-  pointer-events: none;
-}
-.dashboard-home__collapse > * {
-  overflow: hidden;
-}
-.dashboard-home__hero {
-  display: flex;
-  flex-direction: column;
+.dashboard-home__resume-pill {
+  margin-top: 1rem;
+  display: inline-flex;
   align-items: center;
-  text-align: center;
-  padding: 2rem 1rem;
+  max-width: min(100%, 32rem);
+  border-radius: 9999px;
+  border: 1px solid var(--color-border-default);
+  background: var(--color-surface-raised);
+  padding: 3px 4px 3px 12px;
+  gap: 4px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+.dashboard-home__resume-pill:hover {
+  border-color: var(--color-border-strong, var(--color-border-default));
+}
+.dashboard-home__resume-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 2px 4px;
+  border: none;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.dashboard-home__resume-btn:hover {
+  color: var(--color-accent);
+}
+.dashboard-home__resume-btn:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: 9999px;
+}
+.dashboard-home__resume-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 9999px;
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.dashboard-home__resume-dismiss:hover {
+  background: var(--color-surface-subtle, rgba(128, 128, 128, 0.12));
+  color: var(--color-text-primary);
+}
+.dashboard-home__resume-dismiss:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
 }
 .dashboard-home__mark {
   width: 3.25rem;
@@ -906,10 +954,5 @@ async function send() {
 .dashboard-composer :deep(.assistant-rich-composer) {
   max-height: 11rem;
   overflow-y: auto;
-}
-@media (prefers-reduced-motion: reduce) {
-  .dashboard-home__collapse {
-    transition: none;
-  }
 }
 </style>

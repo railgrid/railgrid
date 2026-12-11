@@ -114,8 +114,11 @@ func (t turnParts) workflowSource() tools.Source {
 	return workflow.New(opts)
 }
 
-// previewTarget is the project's preview as the preview tools need it.
-func previewTarget(ctx context.Context, sandbox Sandbox, call verbs.Call, p *appsv1alpha1.Project) (preview.Target, error) {
+// PreviewTarget is the project's preview as the preview tools need it.
+func PreviewTarget(ctx context.Context, sandbox PreviewResolver, call verbs.Call, p *appsv1alpha1.Project) (preview.Target, error) {
+	if sandbox == nil {
+		return preview.Target{}, errors.New("the development sandbox is not configured")
+	}
 	got, bound, err := sandbox.PreviewOf(ctx, call, p)
 	if err != nil {
 		return preview.Target{}, err
@@ -128,7 +131,7 @@ func previewTarget(ctx context.Context, sandbox Sandbox, call verbs.Call, p *app
 }
 
 // previewSource is the preview tools, on the Studio's browser, which a
-// private preview signs in through a one-use handoff (previewHandoff). A
+// private preview signs in through a one-use handoff (PreviewHandoff). A
 // screenshot is kept as an attachment of the turn, which the action row's
 // capture names; without attachment storage a result says
 // artifact_unavailable.
@@ -145,14 +148,14 @@ func (t turnParts) previewSource() tools.Source {
 			if err != nil {
 				return preview.Target{}, err
 			}
-			return previewTarget(ctx, t.sandbox, t.call, p)
+			return PreviewTarget(ctx, t.sandbox, t.call, p)
 		},
 		Handoff: func(ctx context.Context, _ string) (string, error) {
 			p, err := t.project(ctx)
 			if err != nil {
 				return "", err
 			}
-			return previewHandoff(ctx, t.sandbox, t.call, p)
+			return PreviewHandoff(ctx, t.sandbox, t.call, p)
 		},
 		Current: func(ctx context.Context) error {
 			p, err := t.project(ctx)
@@ -182,11 +185,7 @@ func (t turnParts) previewSource() tools.Source {
 // (preview.ThumbnailOptions.Preview), resolved by the sandbox UseSandbox
 // set.
 func (a *Assistant) ThumbnailPreview(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) (preview.Target, error) {
-	sandbox := a.devSandbox()
-	if sandbox == nil {
-		return preview.Target{}, errors.New("the development sandbox is not configured")
-	}
-	return previewTarget(ctx, sandbox, call, p)
+	return PreviewTarget(ctx, a.devSandbox(), call, p)
 }
 
 // searchSource is web_search on the Studio's search Instance.

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
-import { ChevronDown, Ellipsis, Loader2, Plus } from 'lucide-vue-next'
+import { ChevronDown, Ellipsis, EllipsisVertical, Loader2, Plus } from 'lucide-vue-next'
 import { useAnchoredPopover, usePopupHosting } from './useAnchoredPopover'
 
 export type ActionMenuTone = 'neutral' | 'accent' | 'warning' | 'danger'
@@ -30,10 +30,16 @@ const props = withDefaults(defineProps<{
   primaryMenu?: boolean
   /** Primary action turns the menu into a shared split button. */
   primaryLabel?: string
+  /** Overflow trigger icon orientation. */
+  orientation?: 'horizontal' | 'vertical'
+  /** Render the overflow trigger borderless/transparent at rest. */
+  quiet?: boolean
 }>(), {
   disabled: false,
   busy: false,
   showLabel: false,
+  orientation: 'horizontal',
+  quiet: false,
 })
 
 const accessibleLabel = computed(() => props.busy
@@ -318,7 +324,12 @@ onBeforeUnmount(() => {
         primaryLabel ? 'k-btn k-btn--primary k-action-menu__split-toggle'
           : primaryMenu ? 'k-btn k-btn--primary'
           : 'k-icon-action k-action-menu__trigger',
-        { 'k-action-menu__trigger--with-label': showLabel, 'k-table-action--busy': busy, 'k-table-action--neutral': busy },
+        {
+          'k-action-menu__trigger--quiet': quiet && !primaryLabel && !primaryMenu,
+          'k-action-menu__trigger--with-label': showLabel,
+          'k-table-action--busy': busy,
+          'k-table-action--neutral': busy,
+        },
       ]"
       :data-k-tip="primaryLabel || primaryMenu ? undefined : accessibleLabel"
       :aria-label="accessibleLabel"
@@ -334,6 +345,7 @@ onBeforeUnmount(() => {
       <Loader2 v-if="busy" class="k-action-menu__busy" :size="16" :stroke-width="1.75" aria-hidden="true" />
       <ChevronDown v-else-if="primaryLabel" :size="16" aria-hidden="true" />
       <Plus v-else-if="primaryMenu" :size="16" aria-hidden="true" />
+      <EllipsisVertical v-else-if="orientation === 'vertical'" :size="16" fill="currentColor" :stroke-width="0.75" aria-hidden="true" />
       <Ellipsis v-else :size="16" :stroke-width="1.75" aria-hidden="true" />
       <span v-if="primaryMenu">{{ accessibleLabel }}</span>
       <span v-else-if="showLabel" class="k-action-menu__trigger-label">{{ accessibleLabel }}</span>
@@ -391,4 +403,16 @@ onBeforeUnmount(() => {
 .k-action-menu__copy { display: grid; gap: 2px; }
 .k-action-menu__label { color: var(--color-text-primary); font-weight: 600; }
 .k-action-menu__description { color: var(--color-text-secondary); }
+.k-action-menu__trigger--quiet {
+  background: transparent;
+  border-color: transparent;
+  border-radius: 6px;
+  color: var(--color-text-muted, #8587a1);
+}
+.k-action-menu__trigger--quiet:hover:not(:disabled),
+.k-action-menu__trigger--quiet[aria-expanded="true"] {
+  background: var(--color-surface-hover, #1e2033);
+  border-color: transparent;
+  color: var(--color-text-primary, #e9e9f2);
+}
 </style>

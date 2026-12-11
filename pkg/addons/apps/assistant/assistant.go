@@ -154,11 +154,17 @@ type Assistant struct {
 
 type sandboxRef struct{ Sandbox }
 
+// PreviewResolver resolves a project's development preview target
+// (development.Server).
+type PreviewResolver interface {
+	PreviewOf(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) (development.AuthorizePreviewResponse, bool, error)
+}
+
 // Sandbox is what a turn asks of the development sandbox
 // (development.Server).
 type Sandbox interface {
+	PreviewResolver
 	PreviewServes(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, revision uint64) error
-	PreviewOf(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) (development.AuthorizePreviewResponse, bool, error)
 	Runtime(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, rc development.RuntimeCall) (development.RuntimeAnswer, error)
 	Restart(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, component string) (map[string]json.RawMessage, error)
 }

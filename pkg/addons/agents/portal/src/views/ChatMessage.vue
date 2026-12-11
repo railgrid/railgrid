@@ -9,11 +9,12 @@
 // references listed under the message. v1's page context, inline MCP apps
 // and charts are gone: the v2 engine records none of them.
 import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue'
-import { Download, MapPin } from 'lucide-vue-next'
+import { Download, Info, MapPin } from 'lucide-vue-next'
 import AIAttachmentReceipts from '@portal/agentkit/AIAttachmentReceipts.vue'
 import AIConversationTurn from '@portal/agentkit/AIConversationTurn.vue'
 import AISkillIcon from '@portal/agentkit/AISkillIcon.vue'
 import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
+import { assistantAttachmentContentTypeKind } from '@portal/agentkit/composerAttachments'
 import AITimestamp from '@portal/agentkit/AITimestamp.vue'
 import AITranscriptActivity from '@portal/agentkit/AITranscriptActivity.vue'
 import AITurnProgress from '@portal/agentkit/AITurnProgress.vue'
@@ -97,6 +98,11 @@ async function download(receipt: AgentKitAttachmentReceipt): Promise<void> {
   }
 }
 const downloadError = ref('')
+const downloadableFileReceipts = computed(() =>
+  props.attachmentReceipts.filter(
+    receipt => assistantAttachmentContentTypeKind(receipt.contentType, receipt.sizeBytes) !== 'image',
+  ),
+)
 
 // A reply to several questions at once is sent as JSON keyed by question id.
 function parsedAnswers(content: string): QuestionAnswers | null {
@@ -201,10 +207,99 @@ function resolveSkillTitle(skillID: string): string {
 
 const root = ref<HTMLElement | null>(null)
 
-const contextBtnRef = ref<HTMLElement | null>(null)
-const contextPopoverRef = ref<HTMLElement | null>(null)
-const contextPopoverOpen = ref(false)
-const contextPopoverStyle = ref<Record<string, string> | null>(null)
+function useMessagePopover(width: number, align: 'left' | 'right', flipThreshold = 120) {
+  const btnRef = ref<HTMLElement | null>(null)
+  const popoverRef = ref<HTMLElement | null>(null)
+  const open = ref(false)
+  const style = ref<Record<string, string> | null>(null)
+
+  function position(): void {
+    const btn = btnRef.value
+    if (!btn || typeof window === 'undefined') return
+    const rect = btn.getBoundingClientRect()
+    const MARGIN = 10
+    const GAP = 6
+    const desiredLeft = align === 'right' ? rect.right - width : rect.left
+    const left = Math.max(MARGIN, Math.min(desiredLeft, window.innerWidth - width - MARGIN))
+    if (rect.top > flipThreshold) {
+      style.value = {
+        left: `${Math.round(left)}px`,
+        bottom: `${Math.round(window.innerHeight - rect.top + GAP)}px`,
+        width: `${width}px`,
+      }
+    } else {
+      style.value = {
+        left: `${Math.round(left)}px`,
+        top: `${Math.round(rect.bottom + GAP)}px`,
+        width: `${width}px`,
+      }
+    }
+  }
+
+  function close(): void {
+    open.value = false
+  }
+
+  function toggle(): void {
+    if (open.value) {
+      close()
+      return
+    }
+    position()
+    open.value = true
+  }
+
+  function onDocPointerDown(event: PointerEvent): void {
+    if (!open.value) return
+    const target = event.target as Node | null
+    if (!target) return
+    if (btnRef.value?.contains(target) || popoverRef.value?.contains(target)) return
+    close()
+  }
+
+  function onDocKeydown(event: KeyboardEvent): void {
+    if (!open.value || event.key !== 'Escape') return
+    event.preventDefault()
+    event.stopPropagation()
+    close()
+  }
+
+  function syncListeners(active: boolean): void {
+    if (typeof document === 'undefined') return
+    if (active) {
+      position()
+      document.addEventListener('pointerdown', onDocPointerDown, true)
+      document.addEventListener('keydown', onDocKeydown, true)
+    } else {
+      document.removeEventListener('pointerdown', onDocPointerDown, true)
+      document.removeEventListener('keydown', onDocKeydown, true)
+    }
+  }
+
+  onBeforeUnmount(() => syncListeners(false))
+
+  return { btnRef, popoverRef, open, style, toggle, close, syncListeners }
+}
+
+const {
+  btnRef: contextBtnRef,
+  popoverRef: contextPopoverRef,
+  open: contextPopoverOpen,
+  style: contextPopoverStyle,
+  toggle: toggleContextPopover,
+  close: closeContextPopover,
+  syncListeners: syncContextListeners,
+} = useMessagePopover(256, 'right', 120)
+
+const {
+  btnRef: usageBtnRef,
+  popoverRef: usagePopoverRef,
+  open: usagePopoverOpen,
+  style: usagePopoverStyle,
+  toggle: toggleUsagePopover,
+  close: closeUsagePopover,
+  syncListeners: syncUsageListeners,
+} = useMessagePopover(220, 'left', 130)
 
 const contextHeading = computed(() =>
   userPageContext.value?.resource?.resource === 'projects' ? 'Project context' : 'Sent from',
@@ -217,78 +312,20 @@ const contextPrimaryLabel = computed(() => {
   return `${ctx.addon ? `${ctx.addon} · ` : ''}${ctx.label}`
 })
 
-function positionContextPopover(): void {
-  const btn = contextBtnRef.value
-  if (!btn || typeof window === 'undefined') return
-  const rect = btn.getBoundingClientRect()
-  const WIDTH = 256
-  const MARGIN = 10
-  const GAP = 6
-  const left = Math.max(MARGIN, Math.min(rect.right - WIDTH, window.innerWidth - WIDTH - MARGIN))
-  if (rect.top > 120) {
-    contextPopoverStyle.value = {
-      left: `${Math.round(left)}px`,
-      bottom: `${Math.round(window.innerHeight - rect.top + GAP)}px`,
-      width: `${WIDTH}px`,
-    }
-  } else {
-    contextPopoverStyle.value = {
-      left: `${Math.round(left)}px`,
-      top: `${Math.round(rect.bottom + GAP)}px`,
-      width: `${WIDTH}px`,
-    }
-  }
-}
-
-function toggleContextPopover(): void {
-  if (contextPopoverOpen.value) {
-    contextPopoverOpen.value = false
-    return
-  }
-  positionContextPopover()
-  contextPopoverOpen.value = true
-}
-
-function closeContextPopover(): void {
-  contextPopoverOpen.value = false
-}
-
-function onContextDocPointerDown(event: PointerEvent): void {
-  if (!contextPopoverOpen.value) return
-  const target = event.target as Node | null
-  if (!target) return
-  if (contextBtnRef.value?.contains(target) || contextPopoverRef.value?.contains(target)) return
-  closeContextPopover()
-}
-
-function onContextDocKeydown(event: KeyboardEvent): void {
-  if (!contextPopoverOpen.value || event.key !== 'Escape') return
-  event.preventDefault()
-  event.stopPropagation()
-  closeContextPopover()
-}
-
 watch(contextPopoverOpen, open => {
-  if (typeof document === 'undefined') return
-  if (open && userPageContext.value) {
-    positionContextPopover()
-    document.addEventListener('pointerdown', onContextDocPointerDown, true)
-    document.addEventListener('keydown', onContextDocKeydown, true)
-  } else {
-    document.removeEventListener('pointerdown', onContextDocPointerDown, true)
-    document.removeEventListener('keydown', onContextDocKeydown, true)
-  }
+  syncContextListeners(open && Boolean(userPageContext.value))
+})
+
+watch(usagePopoverOpen, open => {
+  syncUsageListeners(open && Boolean(props.message.usage))
 })
 
 watch([() => props.message.id, userPageContext], ([, nextCtx]) => {
   if (!nextCtx || contextPopoverOpen.value) closeContextPopover()
 })
 
-onBeforeUnmount(() => {
-  if (typeof document !== 'undefined') {
-    document.removeEventListener('pointerdown', onContextDocPointerDown, true)
-    document.removeEventListener('keydown', onContextDocKeydown, true)
-  }
+watch([() => props.message.id, () => props.message.usage], ([, nextUsage]) => {
+  if (!nextUsage || usagePopoverOpen.value) closeUsagePopover()
 })
 const expanded = ref(new Set<string>())
 const progressChoice = ref<boolean>()
@@ -536,7 +573,7 @@ onBeforeUnmount(() => { mounted = false })
     ref="root"
     class="agents-msg"
     :data-message-id="message.id"
-    :class="[message.role, { 'is-context-pinned': contextPopoverOpen }]"
+    :class="[message.role, { 'is-context-pinned': contextPopoverOpen || usagePopoverOpen }]"
     :aria-live="announce && !stoppedTurn ? 'polite' : undefined"
     :aria-atomic="announce ? 'false' : undefined"
   >
@@ -551,9 +588,9 @@ onBeforeUnmount(() => { mounted = false })
       <template v-if="message.role === 'user' && (attachmentReceipts.length || foreignAttachments)" #before>
         <div v-if="attachmentReceipts.length || foreignAttachments" class="agents-message-attachments">
           <AIAttachmentReceipts :attachments="attachmentReceipts" :load-attachment="loadAttachment" />
-          <div v-if="attachmentReceipts.length && loadAttachment" class="agents-message-attachment-actions" role="group" aria-label="Download attachments">
+          <div v-if="downloadableFileReceipts.length && loadAttachment" class="agents-message-attachment-actions" role="group" aria-label="Download attachments">
             <button
-              v-for="receipt in attachmentReceipts"
+              v-for="receipt in downloadableFileReceipts"
               :key="receipt.id"
               type="button"
               class="k-ai-message-metadata__button agents-message-attachment-download"
@@ -700,11 +737,23 @@ onBeforeUnmount(() => { mounted = false })
         <div v-if="message.runID && showRunLink && !(progressVisible && progressIsActive(progressStatus))" class="k-ai-message-metadata agents-message-footer">
           <button :id="`agents-view-run-${message.id}`" class="k-ai-message-metadata__button k-ai-message-hover-action agents-message-run-link" type="button" @click="emit('view-run', message.runID!)">View run</button>
         </div>
-        <div v-if="message.usage" class="k-ai-message-metadata k-ai-message-hover-action agents-turn-usage">
-          {{ fmtTokens(message.usage.inputTokens) }} in · {{ fmtTokens(message.usage.outputTokens) }} out · {{ fmtUSD(message.usage.usdMicros) }}
-        </div>
         <span v-if="message.role === 'user'" class="k-ai-message-metadata k-ai-message-author">{{ message.steer ? `${messageAuthor} · sent while working` : messageAuthor }}</span>
         <AITimestamp v-if="isValidTimestamp(messageCreatedAt)" :value="messageCreatedAt" />
+        <button
+          v-if="message.usage"
+          ref="usageBtnRef"
+          type="button"
+          class="k-ai-message-copy k-ai-message-hover-action agents-turn-usage-btn"
+          :class="{ 'is-pinned': usagePopoverOpen }"
+          :aria-expanded="usagePopoverOpen ? 'true' : 'false'"
+          aria-haspopup="dialog"
+          aria-label="Response usage details"
+          :title="usagePopoverOpen ? 'Hide response usage' : 'Show response usage'"
+          data-testid="message-usage-btn"
+          @click.stop="toggleUsagePopover"
+        >
+          <Info :size="13" :stroke-width="1.75" aria-hidden="true" />
+        </button>
         <button
           v-if="message.role === 'user' && userPageContext"
           ref="contextBtnRef"
@@ -739,6 +788,34 @@ onBeforeUnmount(() => { mounted = false })
         </div>
         <div class="agents-page-context-popover__primary">{{ contextPrimaryLabel }}</div>
         <div class="agents-page-context-popover__path">{{ userPageContext.path }}</div>
+      </aside>
+      <aside
+        v-if="usagePopoverOpen && message.usage && usagePopoverStyle"
+        ref="usagePopoverRef"
+        class="agents-page-context-popover agents-usage-popover"
+        :style="usagePopoverStyle"
+        role="dialog"
+        aria-label="Response usage details"
+        data-testid="message-usage-popover"
+      >
+        <div class="agents-page-context-popover__head">
+          <Info :size="12" :stroke-width="1.75" aria-hidden="true" />
+          <span>Response usage</span>
+        </div>
+        <dl class="agents-usage-popover__list">
+          <div class="agents-usage-popover__row">
+            <dt>Input</dt>
+            <dd>{{ fmtTokens(message.usage.inputTokens) }} tokens</dd>
+          </div>
+          <div class="agents-usage-popover__row">
+            <dt>Output</dt>
+            <dd>{{ fmtTokens(message.usage.outputTokens) }} tokens</dd>
+          </div>
+          <div class="agents-usage-popover__row">
+            <dt>Cost</dt>
+            <dd>{{ fmtUSD(message.usage.usdMicros) }}</dd>
+          </div>
+        </dl>
       </aside>
     </Teleport>
   </div>

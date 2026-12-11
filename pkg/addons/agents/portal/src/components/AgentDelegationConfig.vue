@@ -132,7 +132,7 @@ function setApproval(value: string): void {
         </label>
       </div>
       <div v-if="delegateNames(agent).length" class="agents-form-actions">
-        <button class="k-btn k-btn--secondary" type="button" :disabled="saveState.limits.status === 'pending' || Boolean(spawnsError || concurrentError)" @click="saveLimits"><Check :stroke-width="1.75" aria-hidden="true" /> Save limits</button>
+        <button class="k-btn k-btn--ghost" type="button" :disabled="saveState.limits.status === 'pending' || Boolean(spawnsError || concurrentError)" @click="saveLimits"><Check :stroke-width="1.75" aria-hidden="true" /> Save limits</button>
         <ConfigSaveFeedback :id="domID('agent-limits-save-feedback')" action="delegation limits" :status="saveState.limits.status" :error="saveState.limits.error" />
       </div>
     </AgentsWorkbenchSection>
