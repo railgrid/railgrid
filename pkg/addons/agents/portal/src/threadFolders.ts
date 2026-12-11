@@ -3,7 +3,8 @@
 
 import { ref } from 'vue'
 import { resolveSessionProject } from './projectAffinity'
-import type { Session } from './types'
+import type { ThreadGroupBy, ThreadSortBy } from './threadSidebarPrefs'
+import { sessionLabel, type Session } from './types'
 
 export const folderRevision = ref(0)
 
@@ -94,9 +95,67 @@ export interface AggregateThread {
 
 export interface ThreadFolderGroup {
   key: string
-  kind: 'project' | 'folder' | 'none'
+  kind: 'project' | 'folder' | 'agent' | 'none' | 'flat'
   label: string
+  agentName?: string
   items: AggregateThread[]
+}
+
+export function sortAggregateThreads(
+  threads: readonly AggregateThread[],
+  sortBy: ThreadSortBy,
+): AggregateThread[] {
+  const list = [...threads]
+  if (sortBy === 'title') {
+    return list.sort((a, b) =>
+      sessionLabel(a.session).localeCompare(sessionLabel(b.session), undefined, { sensitivity: 'base' })
+      || (b.session.updatedAt || '').localeCompare(a.session.updatedAt || ''),
+    )
+  }
+  if (sortBy === 'created') {
+    return list.sort((a, b) =>
+      (b.session.createdAt || b.session.updatedAt || '').localeCompare(a.session.createdAt || a.session.updatedAt || ''),
+    )
+  }
+  return list.sort((a, b) =>
+    (b.session.updatedAt || b.session.createdAt || '').localeCompare(a.session.updatedAt || a.session.createdAt || ''),
+  )
+}
+
+export function groupAggregateThreadsByMode(
+  threads: readonly AggregateThread[],
+  cluster: string,
+  customFolders: readonly string[],
+  mode: ThreadGroupBy,
+  options: { includeEmptyFolders?: boolean } = {},
+): ThreadFolderGroup[] {
+  if (mode === 'none') {
+    return threads.length ? [{ key: '__flat__', kind: 'flat', label: 'Threads', items: [...threads] }] : []
+  }
+  if (mode === 'agent') {
+    const byAgent = new Map<string, { label: string; items: AggregateThread[] }>()
+    for (const entry of threads) {
+      const existing = byAgent.get(entry.agentName)
+      if (existing) {
+        existing.items.push(entry)
+      } else {
+        byAgent.set(entry.agentName, {
+          label: entry.agentDisplayName || entry.agentName,
+          items: [entry],
+        })
+      }
+    }
+    return Array.from(byAgent.entries())
+      .sort(([, a], [, b]) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }))
+      .map(([agentName, data]) => ({
+        key: `a:${agentName}`,
+        kind: 'agent',
+        label: data.label,
+        agentName,
+        items: data.items,
+      }))
+  }
+  return groupAggregateThreads(threads, cluster, customFolders, options)
 }
 
 /**

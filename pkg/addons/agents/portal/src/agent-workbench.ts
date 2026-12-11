@@ -6,6 +6,7 @@ import {
   Gauge,
   History,
   Link2,
+  MessageSquarePlus,
   Plus,
   Rocket,
   Settings2,
@@ -20,9 +21,10 @@ import {
 export type AgentBuiltInTab = 'config' | 'tools' | 'automation' | 'runs' | 'skills'
 export type ProjectBuiltInTab = 'preview' | 'code' | 'publishing' | 'history' | 'integrations' | 'project-settings'
 export type AgentWorkbenchBuiltInTab = AgentBuiltInTab | ProjectBuiltInTab
-export type AgentWorkbenchTabKind = AgentWorkbenchBuiltInTab | 'launcher'
+export type AgentWorkbenchTabKind = AgentWorkbenchBuiltInTab | 'side-question' | 'launcher'
+export type AgentWorkbenchTabID = string
 
-export const agentWorkbenchIcons = {
+export const agentWorkbenchIcons: Record<AgentWorkbenchTabKind, typeof AppWindow> = {
   preview: AppWindow,
   code: Code2,
   publishing: Rocket,
@@ -34,21 +36,33 @@ export const agentWorkbenchIcons = {
   automation: CalendarClock,
   runs: Gauge,
   skills: BookOpen,
+  'side-question': MessageSquarePlus,
   launcher: Plus,
 }
 
+export interface AgentWorkbenchSideQuestion {
+  parentSessionId: string
+  parentItemSeq: number
+  sessionId?: string
+  draftKey: string
+  initialPrompt?: string
+  initialModel?: string
+  initialReasoningEffortByModel?: Record<string, string>
+}
+
 export interface AgentWorkbenchTabDescriptor {
-  id: AgentWorkbenchTabKind
+  id: AgentWorkbenchTabID
   kind: AgentWorkbenchTabKind
   title: string
   subtitle?: string
   closeable: boolean
   projectOnly?: boolean
+  sideQuestion?: AgentWorkbenchSideQuestion
 }
 
 export interface AgentWorkbenchState {
   tabs: AgentWorkbenchTabDescriptor[]
-  activeTabID: AgentWorkbenchTabKind
+  activeTabID: AgentWorkbenchTabID
 }
 
 export type AgentWorkbenchTabDropPlacement = 'before' | 'after'
@@ -118,15 +132,20 @@ const launcherTab: AgentWorkbenchTabDescriptor = {
   closeable: true,
 }
 
-export function isProjectWorkbenchTab(kind: AgentWorkbenchTabKind): kind is ProjectBuiltInTab {
+export function isProjectWorkbenchTab(kind: string): kind is ProjectBuiltInTab {
   return (PROJECT_WORKBENCH_ORDER as readonly string[]).includes(kind)
 }
 
+export function isSideQuestionTab(tab: AgentWorkbenchTabDescriptor): boolean {
+  return tab.kind === 'side-question'
+}
+
+export function sideQuestionTabID(key: string): string {
+  return `side-question:${key}`
+}
+
 export function createDefaultAgentWorkbenchState(): AgentWorkbenchState {
-  return {
-    tabs: [cloneTab(builtInTabs.config), cloneTab(launcherTab)],
-    activeTabID: 'config',
-  }
+  return createDefaultAgentWorkbenchStateForLauncher()
 }
 
 export function enrichWorkbenchForProject(
@@ -142,22 +161,24 @@ export function enrichWorkbenchForProject(
     tabs.push(cloneTab(builtInTabs[activeTab]))
   }
   for (const agentTab of retainedAgentTabs) {
-    if (!tabs.some(tab => tab.id === agentTab.id) && agentTab.kind === 'automation') {
-      tabs.push(agentTab)
+    if (!tabs.some(tab => tab.id === agentTab.id) && (agentTab.kind === 'automation' || agentTab.kind === 'side-question')) {
+      tabs.push(cloneTab(agentTab))
     }
   }
-  tabs.push(cloneTab(launcherTab))
-  return normalizeAgentWorkbenchState({ tabs, activeTabID: activeTab })
+  const nextActive = tabs.some(tab => tab.id === state.activeTabID && tab.kind === 'side-question')
+    ? state.activeTabID
+    : activeTab
+  return normalizeAgentWorkbenchState({ tabs, activeTabID: nextActive })
 }
 
 export function stripProjectWorkbenchTabs(state: AgentWorkbenchState): AgentWorkbenchState {
   const remaining = state.tabs.filter(tab => !isProjectWorkbenchTab(tab.kind))
-  const hasBuiltIn = remaining.some(tab => tab.kind !== 'launcher')
-  const tabs = hasBuiltIn ? remaining : [cloneTab(builtInTabs.config), cloneTab(launcherTab)]
-  const activeTabID = tabs.some(tab => tab.id === state.activeTabID)
+  const hasContentTab = remaining.some(tab => tab.kind !== 'launcher')
+  if (!hasContentTab) return createDefaultAgentWorkbenchState()
+  const activeTabID = remaining.some(tab => tab.id === state.activeTabID)
     ? state.activeTabID
-    : tabs[0]?.id ?? 'config'
-  return normalizeAgentWorkbenchState({ tabs, activeTabID })
+    : remaining[0].id
+  return normalizeAgentWorkbenchState({ tabs: remaining, activeTabID })
 }
 
 export function canonicalAgentWorkbenchTab(kind: AgentWorkbenchBuiltInTab): AgentWorkbenchTabDescriptor {
@@ -166,9 +187,17 @@ export function canonicalAgentWorkbenchTab(kind: AgentWorkbenchBuiltInTab): Agen
 
 export function openAgentWorkbenchTab(state: AgentWorkbenchState, kind: AgentWorkbenchBuiltInTab): AgentWorkbenchState {
   const existing = state.tabs.some(tab => tab.id === kind)
-  const tabs = existing
-    ? state.tabs
-    : [...state.tabs.filter(t => t.kind !== 'launcher'), canonicalAgentWorkbenchTab(kind), ...state.tabs.filter(t => t.kind === 'launcher')]
+  if (existing) {
+    return normalizeAgentWorkbenchState({ tabs: state.tabs, activeTabID: kind })
+  }
+  if (state.tabs.length === 1 && state.tabs[0]?.id === 'launcher') {
+    return normalizeAgentWorkbenchState({ tabs: [canonicalAgentWorkbenchTab(kind)], activeTabID: kind })
+  }
+  const tabs = [
+    ...state.tabs.filter(t => t.kind !== 'launcher'),
+    canonicalAgentWorkbenchTab(kind),
+    ...state.tabs.filter(t => t.kind === 'launcher'),
+  ]
   return normalizeAgentWorkbenchState({ tabs, activeTabID: kind })
 }
 
@@ -204,9 +233,119 @@ export function selectAgentWorkbenchLauncherTab(
   return normalizeAgentWorkbenchState({ tabs, activeTabID: kind })
 }
 
+export function openSideQuestionTab(
+  state: AgentWorkbenchState,
+  opts: {
+    parentSessionId: string
+    parentItemSeq: number
+    sessionId?: string
+    title?: string
+    draftKey?: string
+    initialPrompt?: string
+    initialModel?: string
+    initialReasoningEffortByModel?: Record<string, string>
+  },
+): AgentWorkbenchState {
+  if (opts.sessionId) {
+    const existing = state.tabs.find(tab => tab.kind === 'side-question' && tab.sideQuestion?.sessionId === opts.sessionId)
+    if (existing) {
+      const nextTabs = state.activeTabID === 'launcher'
+        ? state.tabs.filter(tab => tab.id !== 'launcher')
+        : state.tabs
+      return normalizeAgentWorkbenchState({ tabs: nextTabs, activeTabID: existing.id })
+    }
+  }
+  const key = (opts.draftKey || opts.sessionId || crypto.randomUUID()).trim()
+  const tab: AgentWorkbenchTabDescriptor = {
+    id: sideQuestionTabID(key),
+    kind: 'side-question',
+    title: opts.title?.trim() || 'New Side Question',
+    subtitle: 'Side question alongside this thread',
+    closeable: true,
+    sideQuestion: {
+      parentSessionId: opts.parentSessionId,
+      parentItemSeq: opts.parentItemSeq,
+      ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
+      draftKey: key,
+      ...(opts.initialPrompt ? { initialPrompt: opts.initialPrompt } : {}),
+      ...(opts.initialModel ? { initialModel: opts.initialModel } : {}),
+      ...(opts.initialReasoningEffortByModel && Object.keys(opts.initialReasoningEffortByModel).length
+        ? { initialReasoningEffortByModel: { ...opts.initialReasoningEffortByModel } }
+        : {}),
+    },
+  }
+  const launcherIndex = state.tabs.findIndex(item => item.id === 'launcher')
+  if (launcherIndex >= 0 && state.activeTabID === 'launcher') {
+    const tabs = [...state.tabs]
+    tabs.splice(launcherIndex, 1, tab)
+    return normalizeAgentWorkbenchState({ tabs, activeTabID: tab.id })
+  }
+  const tabs = [
+    ...state.tabs.filter(item => item.kind !== 'launcher'),
+    tab,
+    ...state.tabs.filter(item => item.kind === 'launcher'),
+  ]
+  return normalizeAgentWorkbenchState({ tabs, activeTabID: tab.id })
+}
+
+export function bindSideQuestionTabSession(
+  state: AgentWorkbenchState,
+  tabID: string,
+  sessionId: string,
+  title?: string,
+): AgentWorkbenchState {
+  let changed = false
+  const tabs = state.tabs.map(tab => {
+    if (tab.id !== tabID || tab.kind !== 'side-question' || !tab.sideQuestion) return tab
+    changed = true
+    const nextTitle = title?.trim() && title.trim() !== 'New chat' ? title.trim() : tab.title
+    return {
+      ...tab,
+      title: nextTitle,
+      sideQuestion: {
+        ...tab.sideQuestion,
+        sessionId,
+      },
+    }
+  })
+  return changed ? { ...state, tabs } : state
+}
+
+export function updateSideQuestionTabTitle(
+  state: AgentWorkbenchState,
+  tabID: string,
+  title: string,
+): AgentWorkbenchState {
+  const clean = title.trim()
+  if (!clean || clean === 'New chat') return state
+  let changed = false
+  const tabs = state.tabs.map(tab => {
+    if (tab.id !== tabID || tab.kind !== 'side-question' || tab.title === clean) return tab
+    changed = true
+    return { ...tab, title: clean }
+  })
+  return changed ? { ...state, tabs } : state
+}
+
+export function stripSideQuestionTabs(
+  state: AgentWorkbenchState,
+  keepParentSessionId?: string,
+): AgentWorkbenchState {
+  const tabs = state.tabs.filter(tab =>
+    tab.kind !== 'side-question'
+    || (Boolean(keepParentSessionId) && tab.sideQuestion?.parentSessionId === keepParentSessionId),
+  )
+  if (tabs.length === state.tabs.length) return state
+  if (tabs.length === 0) return createDefaultAgentWorkbenchState()
+  return normalizeAgentWorkbenchState({
+    tabs,
+    activeTabID: tabs.some(tab => tab.id === state.activeTabID) ? state.activeTabID : tabs[0].id,
+  })
+}
+
 export function activateAgentWorkbenchTab(
   state: AgentWorkbenchState,
-  tabID: AgentWorkbenchTabKind,
+  tabID: AgentWorkbenchTabID,
 ): AgentWorkbenchState {
   if (!state.tabs.some(tab => tab.id === tabID)) return normalizeAgentWorkbenchState(state)
   return normalizeAgentWorkbenchState({ ...state, activeTabID: tabID })
@@ -214,7 +353,7 @@ export function activateAgentWorkbenchTab(
 
 export function closeAgentWorkbenchTab(
   state: AgentWorkbenchState,
-  tabID: AgentWorkbenchTabKind,
+  tabID: AgentWorkbenchTabID,
 ): AgentWorkbenchState {
   const currentIndex = state.tabs.findIndex(tab => tab.id === tabID)
   const current = state.tabs[currentIndex]
@@ -230,8 +369,8 @@ export function closeAgentWorkbenchTab(
 
 export function reorderAgentWorkbenchTab(
   state: AgentWorkbenchState,
-  draggedTabID: AgentWorkbenchTabKind,
-  targetTabID: AgentWorkbenchTabKind,
+  draggedTabID: AgentWorkbenchTabID,
+  targetTabID: AgentWorkbenchTabID,
   placement: AgentWorkbenchTabDropPlacement = 'before',
 ): AgentWorkbenchState {
   if (draggedTabID === targetTabID) return normalizeAgentWorkbenchState(state)
@@ -249,13 +388,18 @@ export function reorderAgentWorkbenchTab(
 
 function createDefaultAgentWorkbenchStateForLauncher(): AgentWorkbenchState {
   return {
-    tabs: [cloneTab(launcherTab)],
+    tabs: [{ ...cloneTab(launcherTab), closeable: false }],
     activeTabID: 'launcher',
   }
 }
 
 function normalizeAgentWorkbenchState(state: AgentWorkbenchState): AgentWorkbenchState {
-  const tabs = state.tabs.length > 0 ? state.tabs : [cloneTab(launcherTab)]
+  const rawTabs = state.tabs.length > 0 ? state.tabs : [{ ...cloneTab(launcherTab), closeable: false }]
+  const tabs = rawTabs.map(tab =>
+    tab.kind === 'launcher'
+      ? { ...tab, closeable: rawTabs.length > 1 }
+      : tab,
+  )
   const activeTabID = tabs.some(tab => tab.id === state.activeTabID)
     ? state.activeTabID
     : tabs[0]?.id ?? 'launcher'
@@ -263,5 +407,17 @@ function normalizeAgentWorkbenchState(state: AgentWorkbenchState): AgentWorkbenc
 }
 
 function cloneTab(tab: AgentWorkbenchTabDescriptor): AgentWorkbenchTabDescriptor {
-  return { ...tab }
+  return {
+    ...tab,
+    ...(tab.sideQuestion
+      ? {
+          sideQuestion: {
+            ...tab.sideQuestion,
+            ...(tab.sideQuestion.initialReasoningEffortByModel
+              ? { initialReasoningEffortByModel: { ...tab.sideQuestion.initialReasoningEffortByModel } }
+              : {}),
+          },
+        }
+      : {}),
+  }
 }

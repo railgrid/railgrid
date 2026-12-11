@@ -215,12 +215,26 @@ export interface AgentKitSlashCommand {
   id: string
   label: string
   description: string
+  action?: boolean
+  icon?: 'side-question'
 }
 
 export function filterAgentKitSlashCommands(query: string, commands: readonly AgentKitSlashCommand[]): AgentKitSlashCommand[] {
   const normalized = query.trim().toLowerCase()
   if (!normalized) return [...commands]
   return commands.filter((command) => command.id.toLowerCase().includes(normalized) || command.description.toLowerCase().includes(normalized))
+}
+
+export function parseAgentKitActionCommand(
+  text: string,
+  commands: readonly AgentKitSlashCommand[],
+): { id: string; argument: string } | null {
+  const match = /^\/([A-Za-z0-9_:-]+)(?:\s+([\s\S]*))?$/u.exec(text.trim())
+  if (!match) return null
+  const name = match[1].toLowerCase()
+  const command = commands.find((candidate) => candidate.action === true && candidate.id.toLowerCase() === name)
+  if (!command) return null
+  return { id: command.id, argument: (match[2] ?? '').trim() }
 }
 
 export const MAX_AGENTKIT_COMPOSER_PARTS = 64

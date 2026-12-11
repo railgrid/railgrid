@@ -26,7 +26,6 @@ import (
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
-	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/harness"
@@ -43,7 +42,8 @@ import (
 // and get, create and update on its harness verb. The harness owns its tools, so the plan
 // offers none and gates none: what it may do is decided on the runner, and
 // its permission prompts park the turn as approvals.
-func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnPlan, turn assistant.Turn) (assistantengine.Plan, error) {
+func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnPlan, tc assistantengine.TurnContext) (assistantengine.Plan, error) {
+	turn := tc.Turn
 	h := tp.Harness
 	if a.runtimes[harness.Name] == nil || a.addons == nil || h == nil {
 		return assistantengine.Plan{}, ErrHarnessUnavailable
@@ -116,7 +116,7 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 			}
 			return settings, err
 		},
-		System:        systemPrompt(tp, turn.Trigger),
+		System:        append(systemPrompt(tp, turn.Trigger), a.sideQuestionSystemPrompts(ctx, tc)...),
 		Limits:        runtime.Limits{MaxToolRounds: tp.MaxToolTurns},
 		Timeout:       tp.Timeout,
 		RuntimeConfig: config,

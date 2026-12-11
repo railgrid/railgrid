@@ -8,6 +8,7 @@ import {
   assistantComposerPlainContent,
   assistantSlashToken,
   agentKitResourceSelectionKey,
+  parseAgentKitActionCommand,
   MAX_AGENTKIT_COMPOSER_PARTS,
   MAX_AGENTKIT_COMPOSER_CHIPS,
   type AgentKitAttachmentReceipt,
@@ -103,6 +104,7 @@ const emit = defineEmits<{
   state: [value: AgentKitComposerState]
   submit: [value: AgentKitComposerState, intent: 'queue' | 'steer']
   selectMode: [mode: string]
+  invokeCommand: [detail: { id: string; argument: string }]
   manageSkills: []
 }>()
 
@@ -277,7 +279,12 @@ function reconcileAttachmentChips(parts: readonly AgentKitComposerPart[]) {
 }
 
 const selectedSkillIDs = computed(() => localSkills.value.map((skill) => skill.id))
-const singleSkillCommand = computed(() => props.commands.length === 1 && props.commands[0]?.id === 'skill')
+const actionCommands = computed(() => props.commands.filter((command) => command.action === true))
+const effectiveCommands = computed(() => (props.activeRun ? actionCommands.value : props.commands))
+const singleSkillCommand = computed(() =>
+  props.commands.some((command) => command.id === 'skill')
+  && props.commands.every((command) => command.id === 'skill' || command.action === true),
+)
 
 function partSignature(parts: readonly AgentKitComposerPart[]): string {
   return JSON.stringify(parts)
@@ -651,6 +658,7 @@ function openPalette() {
   if (attachmentsBlocked()) return
   closeAttachmentMenu()
   saveSelection()
+  slashTokenRef.value = null
   commandPaletteFromSlash.value = false
   commandPaletteQuery.value = ''
   commandPaletteOpen.value = true
@@ -1028,8 +1036,8 @@ async function removeAttachment(chip: AssistantAttachmentChip) {
 
 function detectSlash() {
   // A host that offers no commands has no palette for "/" to open.
-  if (!props.commands.length) return
-  if (attachmentsBlocked() || composing.value) {
+  if (!effectiveCommands.value.length) return
+  if (props.disabled || composing.value) {
     if (commandPaletteOpen.value) closePalette(false)
     return
   }
@@ -1071,6 +1079,16 @@ function replaceSlashWithPart(part: Exclude<AgentKitComposerPart, { type: 'text'
   }
   emitState()
   closePalette()
+}
+
+function handleInvokeCommand(command: AgentKitSlashCommand) {
+  const token = slashTokenRef.value
+  if (token) {
+    replaceOffsets(token.start, token.end)
+    emitState()
+  }
+  closePalette(false)
+  emit('invokeCommand', { id: command.id, argument: '' })
 }
 
 function selectMode(mode: string) {
@@ -1132,6 +1150,18 @@ function handleKeydown(event: KeyboardEvent) {
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault()
     if (!commandPaletteOpen.value) {
+      const hasEmbeddedItems = localSkills.value.length > 0
+        || localResources.value.length > 0
+        || visibleAttachmentChips.value.length > 0
+        || localAnnotations.value.length > 0
+      const actionCmd = !hasEmbeddedItems ? parseAgentKitActionCommand(visibleTextFromDOM(), props.commands) : null
+      if (actionCmd) {
+        localParts.value = []
+        renderParts([], '', [], [])
+        emitState()
+        emit('invokeCommand', actionCmd)
+        return
+      }
       const steer = props.activeRun && ((event.metaKey || event.ctrlKey) || !props.queueingEnabled)
       emit('submit', emitState(), steer ? 'steer' : 'queue')
     }
@@ -1273,9 +1303,16 @@ watch(() => [props.attachmentOwnerKey, props.draftScopeKey] as const, ([currentO
   emitAttachmentPending()
 }, { flush: 'sync' })
 watch(() => [props.disabled, props.activeRun], ([disabled, active]) => {
-  if (disabled || active) {
+  if (disabled) {
     closePalette(false)
     closeAttachmentMenu()
+    return
+  }
+  if (active) {
+    closeAttachmentMenu()
+    if (!effectiveCommands.value.length || !commandPaletteFromSlash.value) {
+      closePalette(false)
+    }
   }
 })
 
@@ -1335,7 +1372,7 @@ defineExpose({
       :anchor="rootRef"
       :command-query="commandPaletteQuery"
       :preserve-composer-focus="commandPaletteFromSlash"
-      :commands="commands"
+      :commands="effectiveCommands"
       :resource-providers="resourceProviders"
       :discover-resources="discoverResources"
       :skills="skills"
@@ -1346,6 +1383,7 @@ defineExpose({
       @select-skill="chooseSkill"
       @select-resource="chooseResource"
       @select-mode="selectMode"
+      @invoke-command="handleInvokeCommand"
       @manage-skills="emit('manageSkills')"
     />
     <!-- Retain draft receipts until acceptance: clearing them while sending
@@ -1512,7 +1550,7 @@ defineExpose({
             ref="attachmentMenuTriggerRef"
             type="button"
             class="k-agentkit-touch-target flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-muted transition hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-45"
-            :disabled="disabled"
+            :disabled="disabled || activeRun"
             :title="commands.length ? (singleSkillCommand ? 'Add files or skill' : 'Add files, skill, resource, or command') : 'Attach files'"
             :aria-label="commands.length ? (singleSkillCommand ? 'Add files or skill' : 'Add files or open slash commands') : 'Attach files'"
             aria-haspopup="menu"

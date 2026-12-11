@@ -17,7 +17,7 @@
 // AIModelReasoningPicker, strictly scoped to the Agent's configured models
 // (engine/plan.go). Skill commands use AgentRichComposer.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useSlots, watch } from 'vue'
-import { ArrowDown, BookOpen, Check, Circle, Loader2, MessageSquare, PanelLeft, Paperclip, Play, TriangleAlert } from 'lucide-vue-next'
+import { ArrowDown, BookOpen, Check, Circle, Loader2, MessageSquare, MessageSquarePlus, PanelLeft, Paperclip, Play, TriangleAlert } from 'lucide-vue-next'
 import AIComposer from '@portal/agentkit/AIComposer.vue'
 import AIConversationHeader from '@portal/agentkit/AIConversationHeader.vue'
 import AIConversationLayout from '@portal/agentkit/AIConversationLayout.vue'
@@ -28,7 +28,8 @@ import AIAgentModelMenu, { type AIAgentMenuChoice, type AIModelMenuChoice } from
 import AIPrimaryAction from '@portal/agentkit/AIPrimaryAction.vue'
 import AITranscript from '@portal/agentkit/AITranscript.vue'
 import type { AIConversationGroup, AIConversationItem, AIPrimaryActionState } from '@portal/agentkit/ai'
-import type { AgentKitAttachmentReceipt, AgentKitComposerPart, AgentKitSkill, AgentKitSlashCommand } from '@portal/agentkit/composer'
+import { parseAgentKitActionCommand, type AgentKitAttachmentReceipt, type AgentKitComposerPart, type AgentKitSkill, type AgentKitSlashCommand } from '@portal/agentkit/composer'
+import type { AgentWorkbenchSideQuestion } from '../agent-workbench'
 import { detectAIModelBrand } from '@portal/agentkit/modelBrand'
 import {
   effectiveEffortForModel,
@@ -50,6 +51,7 @@ import {
   takeProjectPromptHandoff,
 } from '../projectAffinity'
 import { setSessionFolderCache } from '../threadFolders'
+import { listSessionsWithTargetCount } from '../sessionPagination'
 import { readAssistantThreadPins, removeAssistantThreadPin, toggleAssistantThreadPin } from '@portal/agentkit/threadPins'
 import {
   markAssistantThreadRead, markAssistantThreadUnread, reconcileAssistantThreadReadState, removeAssistantThreadReadState,
@@ -89,8 +91,8 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // the composer waits for it. not-ready: a turn was refused as not ready.
 // pageContext, in the console's Agents overlay, is what the person is looking
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
-const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; pendingFolder?: string; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': []; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string] }>()
+const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; pendingFolder?: string; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': []; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -118,9 +120,16 @@ async function loadSessions(): Promise<void> {
   const name = props.name
   sessionsLoading.value = true
   try {
-    const page = await authority.api.sessions(name, { limit: 100 })
+    const page = await listSessionsWithTargetCount(authority.api, name, {
+      targetPrimaryCount: 100,
+      pageSize: 100,
+      shouldContinue: () => serial === sessionsSerial && authorityIsCurrent(authority, { ignoreRoute: true }) && props.name === name,
+    })
     if (serial !== sessionsSerial || !authorityIsCurrent(authority, { ignoreRoute: true }) || props.name !== name) return
-    sessions.value = [...page.items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    const visibleSessions = page.items.filter(s =>
+      s.settings?.kind !== 'side-question' || s.id === props.threadId || s.id === sessionID.value,
+    )
+    sessions.value = [...visibleSessions].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     for (const s of sessions.value) {
       syncSessionProjectFromServer(authority.api.cluster, name, s)
       if (s.settings?.projectUnlinked === true) {
@@ -614,7 +623,7 @@ function createConversation(): void {
   lastModelSaveAction.value = null
   sessionID.value = ''
   openSession('')
-  if (props.threadId) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat' })
+  if (props.threadId && !props.sideQuestion) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat' })
   focusComposer()
 }
 
@@ -721,7 +730,7 @@ function forgetSession(id: string): void {
   unreadSessionIDs.value = unreadSessionIDs.value.filter(candidate => candidate !== id)
   sessions.value = sessions.value.filter(s => s.id !== id)
   if (sessionID.value !== id) return
-  if (props.threadId) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat' }, 'replace')
+  if (props.threadId && !props.sideQuestion) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat' }, 'replace')
   else {
     sessionID.value = ''
     openSession('')
@@ -1051,7 +1060,7 @@ const pendingSessionID = ref(newSessionID())
 const draftScope = computed(() => sessionID.value || pendingSessionID.value)
 const userKey = computed(() => user.value?.id || user.value?.email || '')
 const composerOwnerKey = computed(() => JSON.stringify([props.api.cluster, userKey.value, props.name]))
-const currentDraftKey = computed(() => draftKey(props.api.cluster, userKey.value, props.name, sessionID.value))
+const currentDraftKey = computed(() => draftKey(props.api.cluster, userKey.value, props.name, sessionID.value || props.draftScopeSuffix || ''))
 let draftLoading = false
 let skipNextDraftKeyLoad = false
 watch(currentDraftKey, key => {
@@ -1202,11 +1211,27 @@ const enabledComposerSkills = computed<AgentKitSkill[]>(() => {
       enabled: true,
     }))
 })
-const composerCommands = computed<AgentKitSlashCommand[]>(() =>
-  skillsAvailable.value
-    ? [{ id: 'skill', label: 'Skill', description: 'Attach an enabled skill to this turn' }]
-    : [],
-)
+const composerCommands = computed<AgentKitSlashCommand[]>(() => {
+  const cmds: AgentKitSlashCommand[] = []
+  if (props.allowBtw && !props.sideQuestion) {
+    cmds.push({
+      id: 'btw',
+      label: 'btw',
+      description: 'Ask a quick question without interrupting the main conversation.',
+      action: true,
+      icon: 'side-question',
+    })
+  }
+  if (skillsAvailable.value) {
+    cmds.push({ id: 'skill', label: 'Skill', description: 'Attach an enabled skill to this turn' })
+  }
+  return cmds
+})
+function handleComposerInvokeCommand(detail: { id: string; argument: string }): void {
+  if (detail.id === 'btw' && props.allowBtw && !props.sideQuestion) {
+    emit('invoke-btw', detail.argument)
+  }
+}
 const skillLabels = computed<Record<string, string>>(() => {
   if (skillCatalogAgent.value !== props.name || !skillCatalog.value) return {}
   const map: Record<string, string> = {}
@@ -1264,6 +1289,8 @@ const placeholder = computed(() => !agentReady.value
   ? readiness.value.state === 'blocked' ? `${props.name} cannot answer yet` : `${props.name} is getting ready…`
   : composerHasActiveRun.value
   ? (steerUnsupported.value ? `${props.name} is working…` : `Steer ${props.name}…`)
+  : props.sideQuestion
+  ? 'Ask a side question…'
   : props.compact ? `Ask ${props.name}…` : `Message ${props.name}…`)
 
 function focusComposer(atEnd = false): void {
@@ -1283,6 +1310,22 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
     ? sendableInlineContent(rawParts, text, files, labelForSkill)
     : sendableContent(text, files, [])
   if (!content || sending.value || attachmentsPending.value || !sessionInputReady.value || !agentReady.value) return
+  if (
+    !isHandoff
+    && props.allowBtw
+    && !props.sideQuestion
+    && !files.length
+    && !skills.length
+    && (!inlineParts || inlineParts.every(part => part.type === 'text'))
+  ) {
+    const cmd = parseAgentKitActionCommand(text, composerCommands.value)
+    if (cmd?.id === 'btw') {
+      draft.value = ''
+      contentParts.value = []
+      emit('invoke-btw', cmd.argument)
+      return
+    }
+  }
   if (composerHasActiveRun.value) {
     // A steer is text only: files and pinned skills wait for the next message.
     if (files.length) {
@@ -1327,6 +1370,11 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       const initialSettings: Record<string, unknown> = {}
       if (props.pendingProject) initialSettings.project = props.pendingProject
       if (props.pendingFolder) initialSettings.folder = props.pendingFolder
+      if (props.sideQuestion) {
+        initialSettings.kind = 'side-question'
+        initialSettings.parentSessionId = props.sideQuestion.parentSessionId
+        initialSettings.parentItemSeq = props.sideQuestion.parentItemSeq
+      }
       const draftEfforts = normalizeReasoningEffortMap(draftReasoningEffortByModel.value)
       if (Object.keys(draftEfforts).length) initialSettings.reasoningEffortByModel = draftEfforts
       const chosenModel = draftModel.value.trim()
@@ -1361,7 +1409,9 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       sessionID.value = session
       openSession(session)
       firstSelection = false
-      emit('navigate', { kind: 'agent', name, tab: 'chat', threadID: session }, 'replace')
+      if (!props.sideQuestion) {
+        emit('navigate', { kind: 'agent', name, tab: 'chat', threadID: session }, 'replace')
+      }
     }
     const existingSession = sessions.value.find(s => s.id === session)
       ?? (chat.value?.session?.id === session ? chat.value.session : { id: session })
@@ -1670,7 +1720,7 @@ watch([() => props.api, () => props.name], () => {
 // console's Agents overlay (compact) the message is an add-on page's
 // askAssistant: it starts a new chat drafted with it, and the person sends
 // it, since a page's code wrote it, not them.
-const rawHandoffPayload = props.threadId
+const rawHandoffPayload = props.threadId || props.sideQuestion
   ? undefined
   : props.api.ctx.takeChatHandoffPayload?.(props.name)
 let handoffPayload: {
@@ -1688,7 +1738,7 @@ let handoffPayload: {
       ...(rawHandoffPayload.reasoningEffortByModel ? { reasoningEffortByModel: rawHandoffPayload.reasoningEffortByModel } : {}),
     }
   : (() => {
-    const legacy = props.threadId
+    const legacy = props.threadId || props.sideQuestion
       ? undefined
       : (props.api.ctx.takeChatHandoff?.(props.name) || takeProjectPromptHandoff(props.api.cluster, props.pendingProject))
     return legacy ? { text: legacy, skills: [] } : undefined
@@ -1696,6 +1746,26 @@ let handoffPayload: {
 const pendingAutoSend = ref(false)
 const pendingAutoSendWaitsSkills = ref(false)
 const pendingPrimedFocus = ref(false)
+if (props.sideQuestion && !props.threadId) {
+  firstSelection = false
+  sessionID.value = ''
+  if (props.sideQuestion.initialModel) draftModel.value = props.sideQuestion.initialModel
+  if (props.sideQuestion.initialReasoningEffortByModel) {
+    draftReasoningEffortByModel.value = normalizeReasoningEffortMap(props.sideQuestion.initialReasoningEffortByModel)
+  }
+  const initialPrompt = (props.sideQuestion.initialPrompt ?? '').trim()
+  if (initialPrompt) {
+    pendingHandoff.value = { text: initialPrompt, skills: [] }
+    handoffOptimistic.value = {
+      id: 'u-side-question-pending',
+      content: initialPrompt,
+      createdAt: new Date().toISOString(),
+      actorID: user.value?.email || user.value?.id,
+      attachments: [],
+    }
+    pendingAutoSend.value = true
+  }
+}
 if (handoffPayload) {
   firstSelection = false
   sessionID.value = ''
@@ -1767,7 +1837,7 @@ function applyDraft(text: string): void {
   firstSelection = false
   pendingAutoSend.value = false
   attachmentsPending.value = false
-  if (props.threadId) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat' }, 'replace')
+  if (props.threadId && !props.sideQuestion) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat' }, 'replace')
   if (sessionID.value) skipNextDraftKeyLoad = true
   sessionID.value = ''
   openSession('')
@@ -1785,7 +1855,7 @@ function sendPrompt(text: string): void {
   if (props.compact) emit('update:chatsOpen', false)
   firstSelection = false
   attachmentsPending.value = false
-  if (props.threadId) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat' }, 'replace')
+  if (props.threadId && !props.sideQuestion) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat' }, 'replace')
   if (sessionID.value) skipNextDraftKeyLoad = true
   sessionID.value = ''
   openSession('')
@@ -1801,6 +1871,17 @@ defineExpose({
   focusComposer,
   setSessionProject: (projectName: string | null) => setSessionProject(sessionID.value, projectName),
   applyExternalSessionUpdate: (updated: Session) => applyUpdatedSessionRecord(updated),
+  latestItemSeq: () => {
+    let maxSeq = chat.value?.session?.itemSeq ?? 0
+    if (chat.value) {
+      for (const item of chat.value.items.values()) {
+        if (item.seq > maxSeq) maxSeq = item.seq
+      }
+    }
+    return maxSeq
+  },
+  currentModel: () => selectedModelID.value,
+  currentReasoningEffortByModel: () => ({ ...sessionEffortMap.value }),
 })
 
 onMounted(() => {
@@ -2003,6 +2084,14 @@ onBeforeUnmount(() => {
                   </ol>
                 </section>
                 <section
+                  v-else-if="sideQuestion && messagesHasSnapshot && messages.length === 0"
+                  class="agents-chat-welcome agents-chat-welcome--side-question"
+                  aria-label="Start a side question"
+                >
+                  <MessageSquarePlus class="agents-chat-welcome__side-icon" :size="20" :stroke-width="1.6" aria-hidden="true" />
+                  <p class="agents-chat-welcome__side-desc">Ask a side question without interrupting the main conversation</p>
+                </section>
+                <section
                   v-else-if="messagesHasSnapshot && messages.length === 0"
                   class="agents-chat-welcome agents-chat-welcome--hero"
                   :class="{ 'agents-chat-welcome--compact': compact }"
@@ -2121,6 +2210,7 @@ onBeforeUnmount(() => {
                     @update:content-parts="contentParts = $event"
                     @update:attachments-pending="attachmentsPending = $event"
                     @manage-skills="emit('open-skills')"
+                    @invoke-command="handleComposerInvokeCommand"
                     @submit="send"
                   >
                     <template v-if="hasComposerActions" #actions>

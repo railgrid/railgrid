@@ -1,12 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   AppWindow,
   Bot,
-  Check,
   Folder,
   FolderPlus,
-  ListFilter,
   Maximize,
   Minimize,
   PanelLeft,
@@ -14,6 +12,7 @@ import {
   Pin,
   Plus,
   Search,
+  SlidersHorizontal,
   X,
 } from 'lucide-vue-next'
 import { type AIAgentMenuChoice } from '@portal/agentkit/AIAgentModelMenu.vue'
@@ -42,22 +41,28 @@ import ProjectOverviewPopover from '../components/ProjectOverviewPopover.vue'
 import ThreadHoverCard from '../components/ThreadHoverCard.vue'
 import ThreadRailItem from '../components/ThreadRailItem.vue'
 import ThreadRowMenu from '../components/ThreadRowMenu.vue'
+import ThreadSidebarMenu from '../components/ThreadSidebarMenu.vue'
 import { ApiError, type ApiClient } from '../api'
 import {
   activateAgentWorkbenchTab,
+  bindSideQuestionTabSession,
   closeAgentWorkbenchTab,
   createDefaultAgentWorkbenchState,
   enrichWorkbenchForProject,
   isProjectWorkbenchTab,
+  isSideQuestionTab,
   openAgentWorkbenchLauncher,
   openAgentWorkbenchTab,
+  openSideQuestionTab,
   reorderAgentWorkbenchTab,
   selectAgentWorkbenchLauncherTab,
   stripProjectWorkbenchTabs,
+  stripSideQuestionTabs,
+  updateSideQuestionTabTitle,
   type AgentWorkbenchBuiltInTab,
   type AgentWorkbenchState,
   type AgentWorkbenchTabDropPlacement,
-  type AgentWorkbenchTabKind,
+  type AgentWorkbenchTabID,
   type ProjectBuiltInTab,
 } from '../agent-workbench'
 import {
@@ -68,19 +73,27 @@ import {
   takePendingProjectHandoff,
 } from '../projectAffinity'
 import { detectModelProvider, type ProviderBrand } from '../providerBrand'
+import { isSideQuestionSession, listSessionsWithTargetCount } from '../sessionPagination'
 import type { Route } from '../routes'
 import type { AppStore } from '../store'
 import {
   addCustomFolder,
   folderFromSession,
   folderRevision,
-  groupAggregateThreads,
+  groupAggregateThreadsByMode,
   readCustomFolders,
   resolveSessionFolder,
   setSessionFolderCache,
+  sortAggregateThreads,
   type AggregateThread,
   type ThreadFolderGroup,
 } from '../threadFolders'
+import {
+  DEFAULT_THREAD_SIDEBAR_PREFS,
+  readThreadSidebarPrefs,
+  writeThreadSidebarPrefs,
+  type ThreadSidebarPrefs,
+} from '../threadSidebarPrefs'
 import {
   buildMoveSessionSettings,
   buildThreadHref,
@@ -110,7 +123,7 @@ import ProjectSettingsPane from './projects/ProjectSettingsPane.vue'
 import ProjectShareDialog from './projects/ProjectShareDialog.vue'
 import RunDetail from './RunDetail.vue'
 
-type WorkbenchTab = AgentWorkbenchTabKind
+type WorkbenchTab = AgentWorkbenchTabID
 type NavMode = 'push' | 'replace'
 
 const props = defineProps<{
@@ -142,9 +155,15 @@ const defaultAgentName = computed(() => {
 
 const activeEntries = ref<AggregateThread[]>([])
 const settledEntries = ref<AggregateThread[]>([])
+const sideQuestionEntries = ref<AggregateThread[]>([])
+const archivedSideQuestionEntries = ref<AggregateThread[]>([])
 const loadingThreads = ref(false)
 const loadError = ref('')
 let loadSerial = 0
+
+function sideQuestionParentID(session: Session): string {
+  return typeof session.settings?.parentSessionId === 'string' ? session.settings.parentSessionId.trim() : ''
+}
 
 function sortByUpdatedDesc(items: AggregateThread[]): AggregateThread[] {
   return [...items].sort((a, b) => (b.session.updatedAt || '').localeCompare(a.session.updatedAt || ''))
@@ -161,18 +180,21 @@ async function loadAllThreads(): Promise<void> {
     loadError.value = ''
     activeEntries.value = []
     settledEntries.value = []
+    sideQuestionEntries.value = []
+    archivedSideQuestionEntries.value = []
     return
   }
   const serial = ++loadSerial
   loadingThreads.value = true
   loadError.value = ''
   try {
+    const keepGoing = () => !unmounted && serial === loadSerial && props.store === expectedStore && props.api.cluster === cluster
     const jobs = agents.map(async agent => {
       const name = agent.metadata.name
       const displayName = agent.spec.displayName?.trim() || name
       const [activeRes, archivedRes] = await Promise.allSettled([
-        api.sessions(name, { limit: 100 }),
-        api.sessions(name, { archived: true, limit: 50 }),
+        listSessionsWithTargetCount(api, name, { targetPrimaryCount: 100, pageSize: 100, shouldContinue: keepGoing }),
+        listSessionsWithTargetCount(api, name, { archived: true, targetPrimaryCount: 50, pageSize: 50, shouldContinue: keepGoing }),
       ])
       return { name, displayName, activeRes, archivedRes }
     })
@@ -183,6 +205,8 @@ async function loadAllThreads(): Promise<void> {
     let firstError: unknown = null
     const activeItems: AggregateThread[] = []
     const settledItems: AggregateThread[] = []
+    const sideItems: AggregateThread[] = []
+    const archivedSideItems: AggregateThread[] = []
     for (const { name, displayName, activeRes, archivedRes } of results) {
       if (activeRes.status === 'fulfilled') {
         activeSucceeded += 1
@@ -190,7 +214,9 @@ async function loadAllThreads(): Promise<void> {
           syncSessionProjectFromServer(cluster, name, session)
           const fld = folderFromSession(session)
           if (fld) setSessionFolderCache(cluster, name, session.id, fld)
-          activeItems.push({ agentName: name, agentDisplayName: displayName, session })
+          const entry: AggregateThread = { agentName: name, agentDisplayName: displayName, session }
+          if (isSideQuestionSession(session)) sideItems.push(entry)
+          else activeItems.push(entry)
         }
       } else if (firstError === null) {
         firstError = activeRes.reason
@@ -200,7 +226,9 @@ async function loadAllThreads(): Promise<void> {
           syncSessionProjectFromServer(cluster, name, session)
           const fld = folderFromSession(session)
           if (fld) setSessionFolderCache(cluster, name, session.id, fld)
-          settledItems.push({ agentName: name, agentDisplayName: displayName, session })
+          const entry: AggregateThread = { agentName: name, agentDisplayName: displayName, session }
+          if (isSideQuestionSession(session)) archivedSideItems.push(entry)
+          else settledItems.push(entry)
         }
       }
     }
@@ -210,6 +238,8 @@ async function loadAllThreads(): Promise<void> {
     }
     activeEntries.value = sortByUpdatedDesc(activeItems)
     settledEntries.value = sortByUpdatedDesc(settledItems)
+    sideQuestionEntries.value = sortByUpdatedDesc(sideItems)
+    archivedSideQuestionEntries.value = sortByUpdatedDesc(archivedSideItems)
   } catch (err) {
     if (unmounted || serial !== loadSerial || props.store !== expectedStore || props.api.cluster !== cluster) return
     loadError.value = err instanceof Error ? err.message : 'Could not load threads.'
@@ -249,13 +279,6 @@ const activeAgentFilterLabel = computed(() => {
   const found = agentsList.value.find(a => a.metadata.name === agentFilter.value)
   return found?.spec.displayName?.trim() || agentFilter.value
 })
-const activeCountByAgent = computed(() => {
-  const counts = new Map<string, number>()
-  for (const entry of activeEntries.value) {
-    counts.set(entry.agentName, (counts.get(entry.agentName) ?? 0) + 1)
-  }
-  return counts
-})
 
 function chooseAgentFilter(agentName: string): void {
   agentFilter.value = agentName
@@ -273,26 +296,40 @@ function clearAgentFilter(): void {
   chooseAgentFilter('')
 }
 
-function closeFilterOnDocClick(event: PointerEvent): void {
-  if (!filterMenuOpen.value) return
-  const target = event.target instanceof Element ? event.target : null
-  if (!target?.closest('[data-threads-filter-control]')) filterMenuOpen.value = false
+const sidebarPrefs = ref<ThreadSidebarPrefs>({ ...DEFAULT_THREAD_SIDEBAR_PREFS })
+const archivedOnly = ref(false)
+const unreadOnly = ref(false)
+
+watch([() => props.api.cluster, userKey], ([c, u]) => {
+  sidebarPrefs.value = readThreadSidebarPrefs(c, u)
+}, { immediate: true })
+
+function updateSidebarPrefs(patch: Partial<ThreadSidebarPrefs>): void {
+  const next = { ...sidebarPrefs.value, ...patch }
+  sidebarPrefs.value = next
+  writeThreadSidebarPrefs(props.api.cluster, userKey.value, next)
 }
-function closeFilterOnKeydown(event: KeyboardEvent): void {
-  if (!filterMenuOpen.value || event.key !== 'Escape') return
-  event.preventDefault()
-  event.stopPropagation()
-  filterMenuOpen.value = false
-  filterBtnRef.value?.focus()
+
+function selectSidebarAgentFilter(agentName: string): void {
+  agentFilter.value = agentName
+  if (agentName) {
+    composeAgent.value = agentName
+    userPickedComposeAgent.value = true
+    try { localStorage.setItem(lastUsedAgentKey.value, agentName) } catch { /* ignore */ }
+  } else if (props.agent && !props.threadId) {
+    emit('navigate', { kind: 'threads' }, 'replace')
+  }
 }
-onMounted(() => {
-  document.addEventListener('pointerdown', closeFilterOnDocClick, { capture: true })
-  document.addEventListener('keydown', closeFilterOnKeydown, { capture: true })
-})
-onBeforeUnmount(() => {
-  document.removeEventListener('pointerdown', closeFilterOnDocClick, { capture: true })
-  document.removeEventListener('keydown', closeFilterOnKeydown, { capture: true })
-})
+
+function resetSidebarFilters(): void {
+  clearAgentFilter()
+  archivedOnly.value = false
+  unreadOnly.value = false
+}
+
+const hasActiveSidebarFilters = computed(() =>
+  Boolean(agentFilter.value) || archivedOnly.value || unreadOnly.value,
+)
 
 const customFolders = ref<string[]>([])
 watch([() => props.api.cluster, userKey], ([c, u]) => {
@@ -331,13 +368,19 @@ function toggleGroup(key: string): void {
 }
 
 const DEFAULT_VISIBLE_THREADS_PER_GROUP = 6
+const DEFAULT_VISIBLE_THREADS_FLAT = 12
 const expandedGroupLists = ref<Record<string, boolean>>({})
 
+function groupPageLimit(group: ThreadFolderGroup): number {
+  return group.kind === 'flat' ? DEFAULT_VISIBLE_THREADS_FLAT : DEFAULT_VISIBLE_THREADS_PER_GROUP
+}
+
 function visibleGroupItems(group: ThreadFolderGroup): AggregateThread[] {
+  const limit = groupPageLimit(group)
   if (
     searchQuery.value.trim()
     || expandedGroupLists.value[group.key]
-    || group.items.length <= DEFAULT_VISIBLE_THREADS_PER_GROUP
+    || group.items.length <= limit
   ) {
     return group.items
   }
@@ -345,11 +388,11 @@ function visibleGroupItems(group: ThreadFolderGroup): AggregateThread[] {
   const activeAg = activeAgent.value
   if (activeSid && activeAg) {
     const activeIdx = group.items.findIndex(e => e.session.id === activeSid && e.agentName === activeAg)
-    if (activeIdx >= DEFAULT_VISIBLE_THREADS_PER_GROUP) {
+    if (activeIdx >= limit) {
       return group.items.slice(0, activeIdx + 1)
     }
   }
-  return group.items.slice(0, DEFAULT_VISIBLE_THREADS_PER_GROUP)
+  return group.items.slice(0, limit)
 }
 
 function hiddenGroupCount(group: ThreadFolderGroup): number {
@@ -374,7 +417,31 @@ function matchesFilter(entry: AggregateThread): boolean {
     || fld.includes(q)
 }
 
-const filteredActive = computed(() => activeEntries.value.filter(matchesFilter))
+const sourceEntries = computed(() => (archivedOnly.value ? settledEntries.value : activeEntries.value))
+const visibleCountByAgent = computed(() => {
+  const counts = new Map<string, number>()
+  for (const entry of sourceEntries.value) {
+    counts.set(entry.agentName, (counts.get(entry.agentName) ?? 0) + 1)
+  }
+  return counts
+})
+const sidebarAgentOptions = computed(() =>
+  agentsList.value.map(ag => ({
+    name: ag.metadata.name,
+    displayName: ag.spec.displayName?.trim() || ag.metadata.name,
+    count: visibleCountByAgent.value.get(ag.metadata.name) ?? 0,
+    toneClass: agentToneClass(ag.metadata.name),
+  })),
+)
+const filteredActive = computed(() =>
+  sortAggregateThreads(
+    sourceEntries.value.filter(entry =>
+      matchesFilter(entry)
+      && (!unreadOnly.value || unreadKeySet.value.has(threadKey(entry.agentName, entry.session.id))),
+    ),
+    sidebarPrefs.value.sortBy,
+  ),
+)
 
 // ---- pins, unread, hover preview card, and row action menu ------------------
 
@@ -389,20 +456,46 @@ const unreadKeys = ref<string[]>([])
 const unreadKeySet = computed(() => new Set(unreadKeys.value))
 
 const pinnedActive = computed(() => {
+  if (archivedOnly.value) return []
   const rank = new Map(pinnedKeys.value.map((key, idx) => [key, idx]))
   return filteredActive.value
     .filter(entry => pinnedKeySet.value.has(threadKey(entry.agentName, entry.session.id)))
     .sort((a, b) => (rank.get(threadKey(a.agentName, a.session.id)) ?? 0) - (rank.get(threadKey(b.agentName, b.session.id)) ?? 0))
 })
 const unpinnedActive = computed(() =>
-  filteredActive.value.filter(entry => !pinnedKeySet.value.has(threadKey(entry.agentName, entry.session.id))),
+  archivedOnly.value
+    ? filteredActive.value
+    : filteredActive.value.filter(entry => !pinnedKeySet.value.has(threadKey(entry.agentName, entry.session.id))),
 )
 const groupedActive = computed(() => {
   folderRevision.value
-  return groupAggregateThreads(unpinnedActive.value, props.api.cluster, allFolderNames.value, {
-    includeEmptyFolders: !searchQuery.value.trim() && !agentFilter.value,
+  return groupAggregateThreadsByMode(unpinnedActive.value, props.api.cluster, allFolderNames.value, sidebarPrefs.value.groupBy, {
+    includeEmptyFolders: !archivedOnly.value && !unreadOnly.value && !searchQuery.value.trim() && !agentFilter.value,
   })
 })
+
+function entrySubtitleLabel(entry: AggregateThread): string {
+  const proj = resolveSessionProject(props.api.cluster, entry.agentName, entry.session)
+  if (proj) {
+    const obj = projectsList.value.find(p => p.name === proj)
+    return obj?.displayName?.trim() || proj
+  }
+  const fld = resolveSessionFolder(props.api.cluster, entry.agentName, entry.session)
+  return fld || 'No project'
+}
+
+function markAllThreadsRead(): void {
+  const scope = threadsRailScope.value
+  let marked = 0
+  for (const entry of [...activeEntries.value, ...settledEntries.value]) {
+    const key = threadKey(entry.agentName, entry.session.id)
+    if (!unreadKeySet.value.has(key)) continue
+    markAssistantThreadRead(scope, { id: key, updatedAt: entry.session.updatedAt })
+    marked += 1
+  }
+  unreadKeys.value = []
+  if (marked > 0) toast('ok', 'All threads marked as read.')
+}
 
 const menuEntryKey = ref('')
 const menuAnchorEl = ref<HTMLElement | null>(null)
@@ -629,7 +722,32 @@ async function toggleArchiveThread(entry: AggregateThread): Promise<void> {
       removeAssistantThreadReadState(threadsRailScope.value, key)
       pinnedKeys.value = pinnedKeys.value.filter(candidate => candidate !== key)
       unreadKeys.value = unreadKeys.value.filter(candidate => candidate !== key)
+      const childSideQuestions = sideQuestionEntries.value.filter(
+        sq => sq.agentName === entry.agentName && sideQuestionParentID(sq.session) === entry.session.id,
+      )
+      if (childSideQuestions.length) {
+        const results = await Promise.allSettled(
+          childSideQuestions.map(sq => props.api.editSession(sq.agentName, { sessionID: sq.session.id, archived: true })),
+        )
+        if (unmounted) return
+        const succeeded = childSideQuestions.filter((_, i) => results[i]?.status === 'fulfilled')
+        const failedCount = childSideQuestions.length - succeeded.length
+        if (succeeded.length) {
+          const succeededIDs = new Set(succeeded.map(sq => sq.session.id))
+          sideQuestionEntries.value = sideQuestionEntries.value.filter(
+            sq => !(sq.agentName === entry.agentName && succeededIDs.has(sq.session.id)),
+          )
+          archivedSideQuestionEntries.value = sortByUpdatedDesc([
+            ...succeeded.map(sq => ({ ...sq, session: { ...sq.session, archived: true } })),
+            ...archivedSideQuestionEntries.value.filter(sq => !(sq.agentName === entry.agentName && succeededIDs.has(sq.session.id))),
+          ])
+        }
+        if (failedCount > 0) {
+          toast('error', `Archived thread, but ${failedCount} side question${failedCount === 1 ? '' : 's'} could not be archived.`)
+        }
+      }
       if (activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
+        workbench.value = stripSideQuestionTabs(workbench.value)
         sessionProjectName.value = ''
         emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' }, 'replace')
       }
@@ -640,6 +758,30 @@ async function toggleArchiveThread(entry: AggregateThread): Promise<void> {
         merged,
         ...activeEntries.value.filter(e => !(e.session.id === entry.session.id && e.agentName === entry.agentName)),
       ])
+      const archivedChildren = archivedSideQuestionEntries.value.filter(
+        sq => sq.agentName === entry.agentName && sideQuestionParentID(sq.session) === entry.session.id,
+      )
+      if (archivedChildren.length) {
+        const results = await Promise.allSettled(
+          archivedChildren.map(sq => props.api.editSession(sq.agentName, { sessionID: sq.session.id, archived: false })),
+        )
+        if (unmounted) return
+        const succeeded = archivedChildren.filter((_, i) => results[i]?.status === 'fulfilled')
+        const failedCount = archivedChildren.length - succeeded.length
+        if (succeeded.length) {
+          const succeededIDs = new Set(succeeded.map(sq => sq.session.id))
+          archivedSideQuestionEntries.value = archivedSideQuestionEntries.value.filter(
+            sq => !(sq.agentName === entry.agentName && succeededIDs.has(sq.session.id)),
+          )
+          sideQuestionEntries.value = sortByUpdatedDesc([
+            ...succeeded.map(sq => ({ ...sq, session: { ...sq.session, archived: false } })),
+            ...sideQuestionEntries.value.filter(sq => !(sq.agentName === entry.agentName && succeededIDs.has(sq.session.id))),
+          ])
+        }
+        if (failedCount > 0) {
+          toast('error', `Restored thread, but ${failedCount} side question${failedCount === 1 ? '' : 's'} could not be restored.`)
+        }
+      }
       toast('ok', 'Thread restored.')
     }
     if (activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
@@ -673,11 +815,38 @@ async function deleteThread(entry: AggregateThread): Promise<void> {
     if (unmounted) return
     activeEntries.value = activeEntries.value.filter(e => !(e.session.id === entry.session.id && e.agentName === entry.agentName))
     settledEntries.value = settledEntries.value.filter(e => !(e.session.id === entry.session.id && e.agentName === entry.agentName))
+    const childSideQuestions = [...sideQuestionEntries.value, ...archivedSideQuestionEntries.value].filter(
+      sq => sq.agentName === entry.agentName && sideQuestionParentID(sq.session) === entry.session.id,
+    )
+    if (childSideQuestions.length) {
+      const results = await Promise.allSettled(
+        childSideQuestions.map(sq => props.api.discardSession(sq.agentName, sq.session.id)),
+      )
+      if (unmounted) return
+      const succeededIDs = new Set(
+        childSideQuestions
+          .filter((_, i) => results[i]?.status === 'fulfilled')
+          .map(sq => sq.session.id),
+      )
+      const failedCount = childSideQuestions.length - succeededIDs.size
+      if (succeededIDs.size) {
+        sideQuestionEntries.value = sideQuestionEntries.value.filter(
+          sq => !(sq.agentName === entry.agentName && succeededIDs.has(sq.session.id)),
+        )
+        archivedSideQuestionEntries.value = archivedSideQuestionEntries.value.filter(
+          sq => !(sq.agentName === entry.agentName && succeededIDs.has(sq.session.id)),
+        )
+      }
+      if (failedCount > 0) {
+        toast('error', `Deleted thread, but ${failedCount} side question${failedCount === 1 ? '' : 's'} could not be deleted.`)
+      }
+    }
     removeAssistantThreadPin(threadsRailScope.value, key)
     removeAssistantThreadReadState(threadsRailScope.value, key)
     pinnedKeys.value = pinnedKeys.value.filter(candidate => candidate !== key)
     unreadKeys.value = unreadKeys.value.filter(candidate => candidate !== key)
     if (activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
+      workbench.value = stripSideQuestionTabs(workbench.value)
       sessionProjectName.value = ''
       emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' }, 'replace')
     }
@@ -888,6 +1057,22 @@ watch(
   { immediate: true, flush: 'post' },
 )
 
+function startNewAgentThread(agentName: string): void {
+  if (!agentName) return
+  pendingProject.value = ''
+  pendingFolder.value = ''
+  sessionProjectName.value = ''
+  composeAgent.value = agentName
+  userPickedComposeAgent.value = true
+  try { localStorage.setItem(lastUsedAgentKey.value, agentName) } catch { /* ignore */ }
+  if (narrowViewport.value) railOpen.value = false
+  if (props.threadId) {
+    emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' })
+  } else {
+    chatRef.value?.startNewChat()
+  }
+}
+
 function startNewProjectThread(projectName: string): void {
   pendingProject.value = projectName
   pendingFolder.value = ''
@@ -959,21 +1144,127 @@ watch(mobileViewport, mobile => {
   if (!mobile && !workspaceOpen.value) railOpen.value = true
 })
 
-const workbenchOpenKey = computed(() => `railgrid:agents:threads:workbench-open:${encodeURIComponent(props.api.cluster)}`)
-function readWorkbenchPref(): boolean {
-  try { return localStorage.getItem(workbenchOpenKey.value) === '1' } catch { return false }
-}
-const workspaceOpen = ref(readWorkbenchPref())
+const workspaceOpen = ref(false)
 const workbenchMaximized = ref(false)
 const defaultBaseState = createDefaultAgentWorkbenchState()
 const workbench = ref<AgentWorkbenchState>(defaultBaseState)
-const configMounted = ref(workspaceOpen.value)
+const configMounted = ref(false)
 const runsMounted = ref(false)
 const skillsMounted = ref(false)
 const workbenchTab = computed(() => workbench.value.activeTabID)
+const openSideQuestionTabs = computed(() => workbench.value.tabs.filter(isSideQuestionTab))
+const activeThreadSideQuestions = computed(() => {
+  const sid = activeSessionID.value
+  const ag = activeAgent.value
+  if (!sid || !ag) return []
+  return sideQuestionEntries.value.filter(
+    entry => entry.agentName === ag && sideQuestionParentID(entry.session) === sid,
+  )
+})
 const workbenchVisible = computed(() => workspaceOpen.value && agentReadyToMount.value && Boolean(activeAgent.value))
 const runId = ref<string>()
 const workspaceRef = ref<{ open: (trigger?: HTMLElement | null) => void; close: () => void } | null>(null)
+const sideQuestionChatRefs = new Map<string, InstanceType<typeof AgentChat>>()
+
+function setSideQuestionChatRef(tabID: string, el: unknown): void {
+  if (el && typeof el === 'object') {
+    sideQuestionChatRefs.set(tabID, el as InstanceType<typeof AgentChat>)
+  } else {
+    sideQuestionChatRefs.delete(tabID)
+  }
+}
+
+watch([activeSessionID, activeAgent], ([nextSessionID, nextAgent], [prevSessionID, prevAgent]) => {
+  if (nextSessionID !== prevSessionID || nextAgent !== prevAgent) {
+    workbench.value = stripSideQuestionTabs(workbench.value, nextSessionID || undefined)
+  }
+})
+
+function openNewSideQuestion(initialPrompt = ''): void {
+  const parentSessionId = activeSessionID.value
+  const agentName = activeAgent.value
+  if (!parentSessionId || !agentName) return
+  const parentItemSeq = chatRef.value?.latestItemSeq?.() || selectedEntry.value?.session.itemSeq || 0
+  const initialModel = chatRef.value?.currentModel?.() || selectedEntry.value?.session.model || ''
+  const initialReasoningEffortByModel = chatRef.value?.currentReasoningEffortByModel?.() || {}
+  const cleanedPrompt = initialPrompt.trim()
+  const nextState = openSideQuestionTab(workbench.value, {
+    parentSessionId,
+    parentItemSeq,
+    ...(cleanedPrompt ? { initialPrompt: cleanedPrompt } : {}),
+    ...(initialModel ? { initialModel } : {}),
+    ...(Object.keys(initialReasoningEffortByModel).length ? { initialReasoningEffortByModel } : {}),
+  })
+  workbench.value = nextState
+  workspaceOpen.value = true
+  if (!cleanedPrompt) {
+    const newTabID = nextState.activeTabID
+    void nextTick(() => sideQuestionChatRefs.get(newTabID)?.focusComposer?.())
+  }
+}
+
+function reopenSideQuestion(sessionId: string): void {
+  const parentSessionId = activeSessionID.value
+  if (!parentSessionId || !sessionId) return
+  const entry = activeThreadSideQuestions.value.find(item => item.session.id === sessionId)
+  const parentItemSeq = typeof entry?.session.settings?.parentItemSeq === 'number'
+    ? entry.session.settings.parentItemSeq
+    : (selectedEntry.value?.session.itemSeq || 0)
+  workbench.value = openSideQuestionTab(workbench.value, {
+    parentSessionId,
+    parentItemSeq,
+    sessionId,
+    title: entry ? sessionLabel(entry.session) : 'Side Question',
+  })
+  workspaceOpen.value = true
+}
+
+function onSideQuestionSessionCreated(
+  tabID: string,
+  info: { id: string; title: string; agent: string; project: string; folder: string },
+): void {
+  if (!info.id) return
+  const tab = workbench.value.tabs.find(t => t.id === tabID && isSideQuestionTab(t))
+  const parentSessionId = tab?.sideQuestion?.parentSessionId || activeSessionID.value
+  const parentItemSeq = tab?.sideQuestion?.parentItemSeq ?? 0
+  workbench.value = bindSideQuestionTabSession(workbench.value, tabID, info.id, info.title)
+  const exists = sideQuestionEntries.value.some(e => e.session.id === info.id && e.agentName === info.agent)
+  if (!exists && parentSessionId) {
+    const now = new Date().toISOString()
+    const agentObj = agentsList.value.find(a => a.metadata.name === info.agent)
+    const agentDisplayName = agentObj?.spec.displayName?.trim() || info.agent
+    const sqSession: Session = {
+      id: info.id,
+      createdBy: userKey.value,
+      visibility: 'private',
+      ...(info.title && info.title !== 'New chat' ? { title: info.title } : {}),
+      settings: {
+        kind: 'side-question',
+        parentSessionId,
+        parentItemSeq,
+        ...(info.project.trim() ? { project: info.project.trim() } : {}),
+      },
+      eventSeq: 0,
+      itemSeq: 0,
+      createdAt: now,
+      updatedAt: now,
+    }
+    sideQuestionEntries.value = [{ agentName: info.agent, agentDisplayName, session: sqSession }, ...sideQuestionEntries.value]
+  }
+  void loadAllThreads()
+}
+
+function onSideQuestionSessionChange(tabID: string, info: { id: string; title: string }): void {
+  if (!info.id || !info.title || info.title === 'New chat') return
+  workbench.value = updateSideQuestionTabTitle(workbench.value, tabID, info.title)
+  const idx = sideQuestionEntries.value.findIndex(e => e.session.id === info.id)
+  if (idx >= 0) {
+    const entry = sideQuestionEntries.value[idx]
+    if (entry.session.title !== info.title) {
+      sideQuestionEntries.value.splice(idx, 1, { ...entry, session: { ...entry.session, title: info.title } })
+    }
+  }
+}
 
 function ensureWorkbenchSurfaceMounted(tab: WorkbenchTab): void {
   if (tab === 'config' || tab === 'tools' || tab === 'automation') configMounted.value = true
@@ -983,7 +1274,6 @@ function ensureWorkbenchSurfaceMounted(tab: WorkbenchTab): void {
 
 watch(workspaceOpen, open => {
   if (!open) workbenchMaximized.value = false
-  try { localStorage.setItem(workbenchOpenKey.value, open ? '1' : '0') } catch { /* ignore */ }
 })
 
 watch([workbenchVisible, workbenchTab], ([visible, tab]) => {
@@ -1024,6 +1314,9 @@ function selectWorkbenchTab(tab: WorkbenchTab): void {
   workbench.value = activateAgentWorkbenchTab(workbench.value, tab)
   workspaceOpen.value = true
   ensureWorkbenchSurfaceMounted(tab)
+  if (tab.startsWith('side-question:')) {
+    void nextTick(() => sideQuestionChatRefs.get(tab)?.focusComposer?.())
+  }
 }
 
 function closeWorkbenchTab(tab: WorkbenchTab): void {
@@ -1354,6 +1647,7 @@ function isGroupExpanded(key: string): boolean {
           :readiness="readiness"
           :agent-choices="composerAgentChoices"
           :can-switch-agent="!activeSessionID"
+          :allow-btw="Boolean(activeSessionID && activeAgent)"
           hide-rail
           @not-ready="rearmReadiness"
           @select-agent="selectComposeAgent"
@@ -1364,6 +1658,7 @@ function isGroupExpanded(key: string): boolean {
           @project-updated="onProjectUpdated"
           @navigate="handleChatNavigate"
           @open-skills="openSkillsTab"
+          @invoke-btw="openNewSideQuestion"
         >
           <template #leading>
             <button
@@ -1430,19 +1725,19 @@ function isGroupExpanded(key: string): boolean {
                       </button>
                       <div class="agents-threads-header-actions">
                         <button
-                          v-if="agentsList.length > 1 || !!agentFilter"
                           ref="filterBtnRef"
                           type="button"
                           class="agents-threads-header-btn"
-                          :class="{ 'is-active': !!agentFilter || filterMenuOpen }"
+                          :class="{ 'is-active': hasActiveSidebarFilters || filterMenuOpen }"
                           :aria-expanded="filterMenuOpen ? 'true' : 'false'"
                           aria-haspopup="menu"
+                          data-testid="threads-customize-sidebar-btn"
                           data-threads-filter-control
-                          title="Filter by agent"
-                          aria-label="Filter by agent"
+                          title="Customize Sidebar"
+                          aria-label="Customize Sidebar"
                           @click="filterMenuOpen = !filterMenuOpen"
                         >
-                          <ListFilter :size="14" :stroke-width="1.75" aria-hidden="true" />
+                          <SlidersHorizontal :size="14" :stroke-width="1.75" aria-hidden="true" />
                         </button>
                         <button
                           type="button"
@@ -1469,50 +1764,46 @@ function isGroupExpanded(key: string): boolean {
                   </Transition>
                 </div>
 
-                <div v-if="filterMenuOpen" class="agents-threads-filter-menu" role="menu" aria-label="Filter threads by agent" data-k-menu data-threads-filter-control>
-                  <button
-                    type="button"
-                    class="agents-threads-filter-item"
-                    :class="{ 'is-active': !agentFilter }"
-                    role="menuitemradio"
-                    :aria-checked="!agentFilter ? 'true' : 'false'"
-                    @click="chooseAgentFilter('')"
-                  >
-                    <span class="agents-threads-filter-item__name">All agents</span>
-                    <span class="agents-threads-filter-item__count">{{ activeEntries.length }}</span>
-                    <Check v-if="!agentFilter" :size="13" :stroke-width="2" class="agents-threads-filter-item__check" aria-hidden="true" />
-                  </button>
-                  <button
-                    v-for="ag in agentsList"
-                    :key="ag.metadata.name"
-                    type="button"
-                    class="agents-threads-filter-item"
-                    :class="{ 'is-active': agentFilter === ag.metadata.name }"
-                    role="menuitemradio"
-                    :aria-checked="agentFilter === ag.metadata.name ? 'true' : 'false'"
-                    @click="chooseAgentFilter(ag.metadata.name)"
-                  >
-                    <span class="agents-threads-item__dot" :class="agentToneClass(ag.metadata.name)" aria-hidden="true" />
-                    <span class="agents-threads-filter-item__name">{{ ag.spec.displayName || ag.metadata.name }}</span>
-                    <span class="agents-threads-filter-item__count">{{ activeCountByAgent.get(ag.metadata.name) ?? 0 }}</span>
-                    <Check v-if="agentFilter === ag.metadata.name" :size="13" :stroke-width="2" class="agents-threads-filter-item__check" aria-hidden="true" />
-                  </button>
-                </div>
-
-                <div v-if="agentFilter" class="agents-threads-active-filter">
-                  <span class="agents-threads-active-filter__label">
-                    <span class="agents-threads-item__dot" :class="agentToneClass(agentFilter)" aria-hidden="true" />
-                    <span>{{ activeAgentFilterLabel }}</span>
-                  </span>
-                  <button
-                    type="button"
-                    class="agents-threads-active-filter__clear"
-                    title="Show all agents"
-                    aria-label="Clear agent filter"
-                    @click="clearAgentFilter"
-                  >
-                    <X :size="12" :stroke-width="2" aria-hidden="true" />
-                  </button>
+                <div v-if="hasActiveSidebarFilters" class="agents-threads-active-filters" data-testid="threads-active-filters">
+                  <div v-if="archivedOnly" class="agents-threads-active-filter">
+                    <span class="agents-threads-active-filter__label"><span>Archived only</span></span>
+                    <button
+                      type="button"
+                      class="agents-threads-active-filter__clear"
+                      title="Show active threads"
+                      aria-label="Clear archived filter"
+                      @click="archivedOnly = false"
+                    >
+                      <X :size="12" :stroke-width="2" aria-hidden="true" />
+                    </button>
+                  </div>
+                  <div v-if="unreadOnly" class="agents-threads-active-filter">
+                    <span class="agents-threads-active-filter__label"><span>Unread only</span></span>
+                    <button
+                      type="button"
+                      class="agents-threads-active-filter__clear"
+                      title="Show read and unread"
+                      aria-label="Clear unread filter"
+                      @click="unreadOnly = false"
+                    >
+                      <X :size="12" :stroke-width="2" aria-hidden="true" />
+                    </button>
+                  </div>
+                  <div v-if="agentFilter" class="agents-threads-active-filter">
+                    <span class="agents-threads-active-filter__label">
+                      <span class="agents-threads-item__dot" :class="agentToneClass(agentFilter)" aria-hidden="true" />
+                      <span>{{ activeAgentFilterLabel }}</span>
+                    </span>
+                    <button
+                      type="button"
+                      class="agents-threads-active-filter__clear"
+                      title="Show all agents"
+                      aria-label="Clear agent filter"
+                      @click="clearAgentFilter"
+                    >
+                      <X :size="12" :stroke-width="2" aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
 
                 <form v-if="newFolderOpen" class="agents-threads-new-folder" @submit.prevent="submitNewFolder">
@@ -1537,6 +1828,14 @@ function isGroupExpanded(key: string): boolean {
                 </div>
                 <div v-else-if="!pinnedActive.length && !groupedActive.length" class="k-ai-conversation-rail__empty agents-threads-empty-state">
                   <span v-if="searchQuery">No threads match this search.</span>
+                  <template v-else-if="archivedOnly">
+                    <span>No archived threads{{ agentFilter ? ` for ${activeAgentFilterLabel}` : '' }}.</span>
+                    <button type="button" class="k-btn k-btn--text k-btn--sm" @click="archivedOnly = false">Show active threads</button>
+                  </template>
+                  <template v-else-if="unreadOnly">
+                    <span>No unread threads{{ agentFilter ? ` for ${activeAgentFilterLabel}` : '' }}.</span>
+                    <button type="button" class="k-btn k-btn--text k-btn--sm" @click="resetSidebarFilters">Reset filters</button>
+                  </template>
                   <template v-else-if="agentFilter">
                     <span>No threads for {{ activeAgentFilterLabel }} yet.</span>
                     <button type="button" class="k-btn k-btn--text k-btn--sm" @click="clearAgentFilter">Show all agents</button>
@@ -1565,6 +1864,10 @@ function isGroupExpanded(key: string): boolean {
                           :provider-brand="providerByEntryKey.get(threadKey(entry.agentName, entry.session.id)) ?? null"
                           :relative-time="compactRelativeTime(entry.session.updatedAt)"
                           :title="sessionLabel(entry.session)"
+                          :subtitle-mode="sidebarPrefs.subtitle"
+                          :subtitle-label="entrySubtitleLabel(entry)"
+                          :show-provider-icon="sidebarPrefs.showProviderIcon"
+                          :show-timestamp="sidebarPrefs.showTimestamp"
                           @select="selectThread(entry)"
                           @quick-archive="toggleArchiveThread(entry)"
                           @open-menu="openRowMenu(entry, $event)"
@@ -1578,8 +1881,8 @@ function isGroupExpanded(key: string): boolean {
                     </ul>
                   </section>
 
-                  <section v-for="group in groupedActive" :key="group.key" class="agents-threads-group">
-                    <div class="k-ai-conversation-rail__project-header">
+                  <section v-for="group in groupedActive" :key="group.key" class="agents-threads-group" :data-thread-group-kind="group.kind">
+                    <div v-if="group.kind !== 'flat'" class="k-ai-conversation-rail__project-header">
                       <button
                         type="button"
                         class="k-ai-conversation-rail__project-toggle"
@@ -1588,22 +1891,23 @@ function isGroupExpanded(key: string): boolean {
                         @click="toggleGroup(group.key)"
                       >
                         <AppWindow v-if="group.kind === 'project'" class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
+                        <span v-else-if="group.kind === 'agent'" class="agents-threads-item__dot" :class="agentToneClass(group.agentName || '')" aria-hidden="true" />
                         <Folder v-else class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
                         <span class="k-ai-conversation-rail__project-name">{{ group.label }}</span>
                       </button>
                       <button
-                        v-if="group.kind === 'project' || group.kind === 'folder'"
+                        v-if="group.kind === 'project' || group.kind === 'folder' || group.kind === 'agent'"
                         type="button"
                         class="k-ai-conversation-rail__project-add"
-                        :title="`New thread in ${group.label}`"
-                        :aria-label="`New thread in ${group.label}`"
-                        @click="group.kind === 'project' ? startNewProjectThread(group.label) : startNewThread(group.label)"
+                        :title="group.kind === 'agent' ? `New thread with ${group.label}` : `New thread in ${group.label}`"
+                        :aria-label="group.kind === 'agent' ? `New thread with ${group.label}` : `New thread in ${group.label}`"
+                        @click="group.kind === 'project' ? startNewProjectThread(group.label) : group.kind === 'agent' ? startNewAgentThread(group.agentName || '') : startNewThread(group.label)"
                       >
                         <Plus :size="14" :stroke-width="1.75" aria-hidden="true" />
                       </button>
                     </div>
-                    <p v-if="!collapsedGroups[group.key] && !group.items.length" class="agents-threads-group-empty">Empty folder</p>
-                    <ul v-else-if="!collapsedGroups[group.key]" class="is-grouped" :aria-label="group.label">
+                    <p v-if="(group.kind === 'flat' || !collapsedGroups[group.key]) && !group.items.length" class="agents-threads-group-empty">Empty folder</p>
+                    <ul v-else-if="group.kind === 'flat' || !collapsedGroups[group.key]" class="is-grouped" :aria-label="group.label">
                       <li v-for="entry in visibleGroupItems(group)" :key="`${entry.agentName}:${entry.session.id}`">
                         <ThreadRailItem
                           :entry="entry"
@@ -1618,6 +1922,10 @@ function isGroupExpanded(key: string): boolean {
                           :provider-brand="providerByEntryKey.get(threadKey(entry.agentName, entry.session.id)) ?? null"
                           :relative-time="compactRelativeTime(entry.session.updatedAt)"
                           :title="sessionLabel(entry.session)"
+                          :subtitle-mode="sidebarPrefs.subtitle"
+                          :subtitle-label="entrySubtitleLabel(entry)"
+                          :show-provider-icon="sidebarPrefs.showProviderIcon"
+                          :show-timestamp="sidebarPrefs.showTimestamp"
                           @select="selectThread(entry)"
                           @quick-archive="toggleArchiveThread(entry)"
                           @open-menu="openRowMenu(entry, $event)"
@@ -1639,7 +1947,7 @@ function isGroupExpanded(key: string): boolean {
                         </button>
                       </li>
                       <li
-                        v-else-if="!searchQuery.trim() && expandedGroupLists[group.key] && group.items.length > DEFAULT_VISIBLE_THREADS_PER_GROUP"
+                        v-else-if="!searchQuery.trim() && expandedGroupLists[group.key] && group.items.length > groupPageLimit(group)"
                         class="agents-threads-show-more-item"
                       >
                         <button
@@ -1785,7 +2093,7 @@ function isGroupExpanded(key: string): boolean {
       </template>
 
       <template #workbench>
-        <AgentWorkbench :active="workbenchTab" :has-project="!!activeProjectName">
+        <AgentWorkbench :active="workbenchTab" :has-project="!!activeProjectName" :side-question-tabs="openSideQuestionTabs">
           <template v-if="activeProjectName" #preview>
             <ProjectPreviewPane
               :api="api"
@@ -1859,13 +2167,49 @@ function isGroupExpanded(key: string): boolean {
           <template #skills>
             <AgentSkillsWorkbench v-if="skillsMounted && activeAgent" :store="store" :api="api" :name="activeAgent" :active="workbenchVisible && workbenchTab === 'skills'" />
           </template>
+          <template #side-question="{ tab }">
+            <div v-if="tab.sideQuestion && activeAgent" class="agents-side-question-pane">
+              <div class="agents-side-question-head">
+                <span class="agents-side-question-head__title">{{ tab.title }}</span>
+              </div>
+              <AgentChat
+                :ref="el => setSideQuestionChatRef(tab.id, el)"
+                class="agents-side-question-chat"
+                compact
+                hide-rail
+                :store="store"
+                :api="api"
+                :name="activeAgent"
+                :thread-id="tab.sideQuestion.sessionId"
+                :pending-project="activeProjectName || undefined"
+                :projects="projectsList"
+                :readiness="readiness"
+                :can-switch-agent="false"
+                :side-question="tab.sideQuestion"
+                :draft-scope-suffix="tab.sideQuestion.draftKey"
+                @not-ready="rearmReadiness"
+                @session-created="onSideQuestionSessionCreated(tab.id, $event)"
+                @session-change="onSideQuestionSessionChange(tab.id, $event)"
+                @navigate="handleChatNavigate"
+              />
+            </div>
+          </template>
           <template #launcher>
             <AgentWorkbenchLauncher
               :tabs="workbench.tabs"
               :active="workbenchTab === 'launcher'"
               :project-name="activeProjectName || undefined"
               :agent-name="activeAgentDisplayName"
+              :can-create-side-question="Boolean(activeSessionID && activeAgent)"
+              :side-questions="activeThreadSideQuestions.map(entry => ({
+                id: entry.session.id,
+                title: sessionLabel(entry.session),
+                updatedAt: entry.session.updatedAt,
+              }))"
               @select="selectWorkbenchLauncherTab"
+              @select-existing-tab="selectWorkbenchTab"
+              @new-side-question="openNewSideQuestion()"
+              @open-side-question="reopenSideQuestion"
             />
           </template>
         </AgentWorkbench>
@@ -1917,6 +2261,28 @@ function isGroupExpanded(key: string): boolean {
       :provider-brand="hoveredCardData.providerBrand"
       :updated-label="hoveredCardData.updatedLabel"
       :archived="hoveredCardData.archived"
+    />
+
+    <ThreadSidebarMenu
+      :open="filterMenuOpen"
+      :anchor-el="filterBtnRef"
+      :prefs="sidebarPrefs"
+      :archived-only="archivedOnly"
+      :unread-only="unreadOnly"
+      :agent-filter="agentFilter"
+      :agents="sidebarAgentOptions"
+      :total-active-count="sourceEntries.length"
+      :unread-count="unreadKeys.length"
+      @close="filterMenuOpen = false"
+      @update:group-by="updateSidebarPrefs({ groupBy: $event })"
+      @update:sort-by="updateSidebarPrefs({ sortBy: $event })"
+      @update:archived-only="archivedOnly = $event"
+      @update:unread-only="unreadOnly = $event"
+      @update:agent-filter="selectSidebarAgentFilter"
+      @update:subtitle="updateSidebarPrefs({ subtitle: $event })"
+      @update:show-provider-icon="updateSidebarPrefs({ showProviderIcon: $event })"
+      @update:show-timestamp="updateSidebarPrefs({ showTimestamp: $event })"
+      @mark-all-read="markAllThreadsRead"
     />
   </div>
 </template>
