@@ -42,7 +42,7 @@ export interface AddonSpec {
     pages?: { displayName?: string; path?: string }[] | null
   } | null
   // requires names the add-ons a workspace must have bound to bind this one.
-  requires?: { name?: string }[] | null
+  requires?: { name?: string; optional?: boolean }[] | null
 }
 
 export interface AddonObject {
@@ -65,8 +65,10 @@ export interface AddonRow {
   hasUI: boolean
   // section optionally places the add-on in "work" or "workspace".
   section: AddonUISection | ''
-  // requires is the names of the add-ons this one requires.
+  // requires is the names of mandatory add-ons this one requires.
   requires: string[]
+  // optionalRequires is the names of optional add-ons skipped when binding.
+  optionalRequires: string[]
   // api is the API the add-on's pages are served in, and resourceRoutes
   // the pages there that show one object of a resource: where a resource
   // citation in an assistant's reply links (addons/addonResourceRoutes.ts).
@@ -155,6 +157,7 @@ export function patchAddonRequest(spec: { displayName: string; description: stri
 export function addonRow(object: AddonObject): AddonRow {
   const rawSection = object.spec?.ui?.section
   const section: AddonUISection | '' = rawSection === 'work' || rawSection === 'workspace' ? rawSection : ''
+  const rawRequires = object.spec?.requires ?? []
   return {
     name: object.metadata?.name ?? '',
     displayName: object.spec?.displayName || object.metadata?.name || '',
@@ -165,7 +168,8 @@ export function addonRow(object: AddonObject): AddonRow {
     bound: object.metadata?.annotations?.[BOUND_ANNOTATION] === 'true',
     hasUI: !!object.spec?.ui?.group && !!object.spec?.ui?.version,
     section,
-    requires: (object.spec?.requires ?? []).map(r => r.name ?? '').filter(Boolean),
+    requires: rawRequires.filter(r => !r.optional).map(r => r.name ?? '').filter(Boolean),
+    optionalRequires: rawRequires.filter(r => r.optional).map(r => r.name ?? '').filter(Boolean),
     api: { group: object.spec?.ui?.group ?? '', version: object.spec?.ui?.version ?? '' },
     resourceRoutes: (object.spec?.ui?.resourceRoutes ?? [])
       .map(route => ({ resource: route.resource ?? '', pathTemplate: route.pathTemplate ?? '' }))

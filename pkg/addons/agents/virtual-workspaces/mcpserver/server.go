@@ -43,6 +43,7 @@ import (
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/readtools"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -69,15 +70,39 @@ func (c callers) Config(cluster string, caller user.Info) (*rest.Config, error) 
 
 // NewHandler is the streamable-HTTP MCP handler of the mcp resource. Each
 // request gets a server of its own, so each caller's identity stays its own.
-func NewHandler(callers Callers) http.Handler {
+// kinds are the add-on's kinds, each of which gets a list and a get tool
+// (readtools) beside the tools below, read as the caller.
+func NewHandler(callers Callers, kinds []readtools.Kind) http.Handler {
 	return mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		srv := mcp.NewServer(&mcp.Implementation{Name: "railgrid-agents", Title: "railgrid agents add-on", Version: "0.1.0"}, &mcp.ServerOptions{
 			Instructions: "The agents of your railgrid workspace: list_agents shows them and whether each can run; " +
 				"run_agent starts an unattended run with a task; list_runs and get_run show how runs went.",
 		})
+		registerReads(srv, callers, kinds, r)
 		register(srv, callers, r)
 		return srv
 	}, &mcp.StreamableHTTPOptions{Stateless: true})
+}
+
+// registerReads adds the read tools of the add-on's kinds, reading as the
+// caller: kcp decides what they see.
+func registerReads(srv *mcp.Server, callers Callers, kinds []readtools.Kind, r *http.Request) {
+	var cluster string
+	if req, ok := virtualworkspace.RequestFrom(r.Context()); ok {
+		cluster = req.Cluster
+	}
+	caller, _ := virtualworkspace.CallerFrom(r.Context())
+	readtools.Register(srv, kinds, func(context.Context) (readtools.Reader, error) {
+		if callers == nil {
+			return readtools.Reader{}, errors.New("the add-on cannot act as the caller")
+		}
+		config, err := callers.Config(cluster, caller)
+		if err != nil {
+			return readtools.Reader{}, err
+		}
+		c, err := dynamic.NewForConfig(config)
+		return readtools.Reader{Client: c}, err
+	})
 }
 
 type agentSummary struct {

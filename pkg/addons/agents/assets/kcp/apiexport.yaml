@@ -261,7 +261,7 @@ spec:
   resources:
   - group: agents.ai.railgrid.ai
     name: agents
-    schema: v261205-7f985ee35e91.agents.agents.ai.railgrid.ai
+    schema: v261210-9d0fa39ad.agents.agents.ai.railgrid.ai
     storage:
       crd: {}
   - group: agents.ai.railgrid.ai

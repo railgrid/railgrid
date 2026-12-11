@@ -76,6 +76,9 @@ export interface AgentSpec {
   }
   skills?: LocalRef[]
   tools?: { interactive?: ToolGrant; background?: ToolGrant }
+  // Whether the add-on binds the agent to the workspace's access role: reading
+  // the workspace and calling the bound add-ons' tools. On unless false.
+  workspaceAccess?: boolean
   memory?: { enabled?: boolean; maxNotes?: number }
   limits?: { maxToolTurns?: number; timeoutSeconds?: number; maxSpawnsPerRun?: number; maxConcurrentSpawns?: number }
   channels?: AgentChannelBinding[]
@@ -581,7 +584,7 @@ export interface Item {
 
 export type EventType =
   | 'session.created' | 'session.updated'
-  | 'turn.started' | 'turn.steered' | 'turn.continued' | 'turn.waiting' | 'turn.completed' | 'turn.failed' | 'turn.interrupted'
+  | 'turn.started' | 'turn.running' | 'turn.steered' | 'turn.continued' | 'turn.waiting' | 'turn.completed' | 'turn.failed' | 'turn.interrupted'
   | 'item.started' | 'item.delta' | 'item.completed'
   | 'approval.requested' | 'approval.resolved' | 'input.requested' | 'input.resolved'
   | 'usage'

@@ -35,6 +35,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/edges/tunnel"
 	edgesvw "github.com/railgrid/railgrid/pkg/addons/edges/virtual-workspaces/edges"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/metrics"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/readtools"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/vwhealth"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/workspaces"
@@ -115,10 +116,15 @@ func runServe(ctx context.Context, opts serveOptions) error {
 	// hub's: what kcp forwards is authenticated and authorized there, in the
 	// workspace it is for, before the verbs or the MCP endpoint see it. Edge
 	// agents come through kcp too, on their edge's proxy verb.
+	kinds, err := readtools.KindsFromExport(assets, "assets/kcp/apiexport.yaml", edgesv1alpha1.GroupName, edgesv1alpha1.Version)
+	if err != nil {
+		return fmt.Errorf("the add-on's kinds: %w", err)
+	}
 	verbs := edgesvw.New(edgesvw.Options{
 		Conns: conns, Clusters: clusters, HubExternalURL: hubURL,
 		AllowUnverifiedSSHHostKey: opts.allowUnverifiedSSHHostKey,
 		UI:                        portalFiles(),
+		Kinds:                     kinds,
 		Agents: agents.New(agents.Options{
 			Conns: conns, Clusters: clusters, HubExternalURL: hubURL, HubCAData: hubCA,
 		}).Handler(),

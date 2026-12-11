@@ -65,7 +65,8 @@ func widgetsAddon(ui *UI) Addon {
 var bundle = fstest.MapFS{UIScript: {Data: []byte("customElements.define('x', class extends HTMLElement {})")}}
 
 // What init installs carries the ui resource exactly when the add-on has a
-// UI, and the add-on with one is forwarded to: it needs --url.
+// UI. Either way the add-on is forwarded to: its kinds give it an MCP
+// endpoint of read tools, so it needs --url.
 func TestTheUIIsExported(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -91,8 +92,8 @@ func TestTheUIIsExported(t *testing.T) {
 				got = true
 			}
 		}
-		if got != tc.want || a.forwarded() != tc.want {
-			t.Errorf("%s: exports ui %v, forwarded %v; want %v", tc.name, got, a.forwarded(), tc.want)
+		if got != tc.want || !a.forwarded() {
+			t.Errorf("%s: exports ui %v, forwarded %v; want %v and forwarded", tc.name, got, a.forwarded(), tc.want)
 		}
 	}
 }

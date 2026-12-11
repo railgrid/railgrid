@@ -253,11 +253,15 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       (_c: string, _u: string, name: string) => [...customFolders.value, name],
     )
 
-    // 0-agent workspace shows noWorkspaceAgents instead of mounting 'workspace-assistant'.
+    // 0-agent workspace shows noWorkspaceAgents with preserved Threads rail + ThreadsZeroAgentsState instead of mounting 'workspace-assistant'.
     expect(hooks.defaultAgentName.value).toBe('')
     expect(hooks.noWorkspaceAgents.value).toBe(true)
     expect(hooks.agentReadyToMount.value).toBe(false)
     expect(workspaceSource).toContain(':open="workbenchVisible"')
+    expect(workspaceSource).toContain('class="agents-threads-zero-shell"')
+    expect(workspaceSource).toContain('<ThreadsZeroAgentsState')
+    expect(workspaceSource).toContain('<div class="agents-threads-zero-topbar">')
+    expect(workspaceSource).not.toContain('agents-threads-zero-rail')
 
     // Failed initial listAgents shows agentsLoadError rather than spinning forever.
     props.store.agents = { hasSnapshot: false, loaded: true, error: 'Forbidden' }

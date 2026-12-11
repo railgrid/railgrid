@@ -6,7 +6,7 @@
 //
 // The journal is the shared engine's (pkg/addons/ai/assistant/types.go):
 //
-//   turn.started|continued|waiting|completed|failed|interrupted  {turn}
+//   turn.started|running|continued|waiting|completed|failed|interrupted  {turn}
 //   turn.steered                                               {item}
 //   item.started|completed                                     {item}
 //   item.delta                                                 {delta}   (itemID on the event)
@@ -174,6 +174,7 @@ export function applyEvent(state: AssistantState, event: SessionEvent): Assistan
       if (isRecord(data.session)) state.session = data.session as unknown as Session
       break
     case 'turn.started':
+    case 'turn.running':
     case 'turn.continued':
     case 'turn.waiting':
     case 'turn.completed':

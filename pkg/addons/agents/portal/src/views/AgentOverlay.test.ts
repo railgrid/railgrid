@@ -12,7 +12,10 @@ const compiledOverlay = ts.transpileModule(overlayScript.replace(/^import .*$/gm
   compilerOptions: { target: ts.ScriptTarget.ES2020 },
 }).outputText
 
-function mountOverlay(initialAgent = 'helper', initialProject = '') {
+function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgents = [
+  { metadata: { name: 'helper' }, spec: { displayName: 'Helper' } },
+  { metadata: { name: 'builder' }, spec: { displayName: 'Builder' } },
+]) {
   const overlayCtrl = reactive({
     agent: initialAgent,
     project: initialProject || null,
@@ -32,10 +35,7 @@ function mountOverlay(initialAgent = 'helper', initialProject = '') {
   const props = reactive({
     store: {
       agents: {
-        data: [
-          { metadata: { name: 'helper' }, spec: { displayName: 'Helper' } },
-          { metadata: { name: 'builder' }, spec: { displayName: 'Builder' } },
-        ],
+        data: initialAgents,
         hasSnapshot: true,
         loaded: true,
       },
@@ -63,27 +63,34 @@ function mountOverlay(initialAgent = 'helper', initialProject = '') {
     closest(_selector: string): FakeElement | null { return null }
   }
 
+  const bootstrapMock = vi.fn(async () => {
+    props.store.agents.data = [{ metadata: { name: 'workspace-assistant' }, spec: { displayName: 'Workspace Assistant' } }]
+    return 'workspace-assistant'
+  })
+
   const wrapped = new Function(
     'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch', 'Element',
     'ArrowLeft', 'MessageSquare', 'PanelRightClose', 'SquarePen',
     'addonTargetHref', 'followAddonTarget', 'pageContextEnvelope',
-    'ActionMenu', 'LoadingSkeleton', 'latestSessionForProject', 'listSessionsWithTargetCount', 'pathFor', 'AgentChat', 'defineProps', 'chatSpiesArg',
+    'ActionMenu', 'LoadingSkeleton', 'ThreadsZeroAgentsState', 'latestSessionForProject', 'listSessionsWithTargetCount', 'pathFor', 'useAgentReadiness', 'bootstrapWorkspaceAssistant', 'AgentChat', 'defineProps', 'chatSpiesArg',
     `${compiledOverlay}
     chatRef.value = chatSpiesArg
-    return { agent, activeProject, threadID, fullTarget, chatsOpen, onSessionChange, onOverlayKeydown }`,
+    return { agent, activeProject, threadID, fullTarget, chatsOpen, onSessionChange, onOverlayKeydown, sendFromZeroAgents, bootstrappingAgent, bootstrapError }`,
   )(
     computed, nextTick, () => {}, () => {}, ref, watch, FakeElement,
     {}, {}, {}, {},
     (_ctx: unknown, t: { addon: string; path?: string }) => `/org-1/ws-1/addons/${t.addon}/${t.path ?? ''}`,
     () => {}, () => '',
-    {}, {},
+    {}, {}, {},
     (_cluster: string, _agent: string, project: string, items: Array<{ id: string; settings?: Record<string, unknown> }>) =>
       items.find(item => item.settings?.project === project)?.id ?? null,
     listSessionsWithTargetCount,
-    pathFor, {}, () => props, chatSpies,
+    pathFor,
+    () => ({ readiness: computed(() => ({ ready: true, state: 'ready', line: '' })), settled: ref(true), rearm: vi.fn() }),
+    bootstrapMock, {}, () => props, chatSpies,
   )
 
-  return { ...wrapped, overlayCtrl, chatSpies, FakeElement }
+  return { ...wrapped, overlayCtrl, chatSpies, FakeElement, bootstrapMock }
 }
 
 function mountChatDraftLogic() {
@@ -258,6 +265,21 @@ describe('AgentOverlay', () => {
     const { readFileSync } = await import(/* @vite-ignore */ fsSpec) as { readFileSync: (p: URL, enc: string) => string }
     const styleSource = readFileSync(new URL('../style.css', import.meta.url), 'utf8')
     expect(styleSource).toMatch(/@media\s*\(pointer:\s*coarse\),\s*\(any-pointer:\s*coarse\)\s*\{[\s\S]*\.agents-overlay__icon-btn\s*\{[\s\S]*min-height:\s*44px[\s\S]*\.agents-overlay__new-chat\s*\{[\s\S]*min-height:\s*44px[\s\S]*\.agents-overlay__select\s*\{[\s\S]*min-height:\s*44px/)
+  })
+
+  it('renders ThreadsZeroAgentsState when 0 agents exist and bootstraps Workspace Assistant on first message', async () => {
+    expect(overlayTemplate).toContain('<ThreadsZeroAgentsState')
+    expect(overlayTemplate).toContain(':readiness="readiness"')
+    expect(overlayTemplate).toContain('@not-ready="rearmReadiness"')
+    const view = mountOverlay('', '', [])
+    view.overlayCtrl.pendingDraft = { id: 9, text: 'Stale page draft' }
+    await view.sendFromZeroAgents('Explain this workspace')
+    expect(view.bootstrapMock).toHaveBeenCalledTimes(1)
+    expect(view.overlayCtrl.consumeDraft).toHaveBeenCalledWith(9)
+    expect(view.overlayCtrl.selectAgent).toHaveBeenCalledWith('workspace-assistant')
+    await nextTick()
+    expect(view.chatSpies.applyDraft).not.toHaveBeenCalled()
+    expect(view.chatSpies.sendPrompt).toHaveBeenCalledWith('Explain this workspace')
   })
 })
 

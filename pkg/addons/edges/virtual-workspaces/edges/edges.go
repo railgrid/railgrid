@@ -47,6 +47,7 @@ import (
 
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/edges/tunnel"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/readtools"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -73,6 +74,7 @@ type Server struct {
 	// allowUnverifiedSSHHostKey lets an SSH session to an edge with no known
 	// host key proceed unverified.
 	allowUnverifiedSSHHostKey bool
+	kinds                     []readtools.Kind
 	logger                    klog.Logger
 }
 
@@ -96,6 +98,10 @@ type Options struct {
 	// host key without verifying the server. An edge whose key is known or
 	// pinned is always verified.
 	AllowUnverifiedSSHHostKey bool
+	// Kinds are the add-on's kinds, each of which gets a list and a get
+	// tool in the MCP endpoint (readtools), read as the add-on after asking
+	// kcp whether the caller may.
+	Kinds []readtools.Kind
 }
 
 // New builds the server of the verbs.
@@ -112,6 +118,7 @@ func New(opts Options) *Server {
 		hubExternalURL:            opts.HubExternalURL,
 		ui:                        opts.UI,
 		allowUnverifiedSSHHostKey: opts.AllowUnverifiedSSHHostKey,
+		kinds:                     opts.Kinds,
 		logger:                    klog.Background().WithName("edges"),
 	}
 }

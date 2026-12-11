@@ -4,20 +4,19 @@
 // runtime reads in one line. v1 had credentials of two families; in v2 both
 // are ai.railgrid.ai Models, told apart by their provider's type.
 
+import { isHarnessProviderType } from '@portal/agentkit/modelBrand'
 import type { AppStore } from './store'
 import { condition, type Agent, type Condition, type EdgeServer, type HarnessStatus, type Model } from './types'
 
 export const MODEL_PROVIDER_CLAUDE_CODE = 'claude-code'
 export const MODEL_PROVIDER_CODEX = 'codex'
 
+export { isHarnessProviderType }
+
 export const WORKSPACE_MODES: { id: 'persistent' | 'ephemeral'; label: string }[] = [
   { id: 'persistent', label: 'Keep one working directory' },
   { id: 'ephemeral', label: 'Fresh directory per turn' },
 ]
-
-export function isHarnessProviderType(type: string | undefined): boolean {
-  return type === MODEL_PROVIDER_CLAUDE_CODE || type === MODEL_PROVIDER_CODEX
-}
 
 export function providerTypeOf(store: AppStore, model: Model | undefined): string {
   if (!model) return ''

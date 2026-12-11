@@ -15,6 +15,7 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-vue-next'
+import { followAddonTarget } from '@portal/addons/addonLinks'
 import { type AIAgentMenuChoice } from '@portal/agentkit/AIAgentModelMenu.vue'
 import AIConversationIdentity from '@portal/agentkit/AIConversationIdentity.vue'
 import AIWorkspace from '@portal/agentkit/AIWorkspace.vue'
@@ -41,8 +42,10 @@ import ProjectOverviewPopover from '../components/ProjectOverviewPopover.vue'
 import ThreadHoverCard from '../components/ThreadHoverCard.vue'
 import ThreadRailItem from '../components/ThreadRailItem.vue'
 import ThreadRowMenu from '../components/ThreadRowMenu.vue'
+import ThreadsZeroAgentsState from '../components/ThreadsZeroAgentsState.vue'
 import ThreadSidebarMenu from '../components/ThreadSidebarMenu.vue'
 import { ApiError, type ApiClient } from '../api'
+import { bootstrapWorkspaceAssistant } from '../workspaceBootstrap'
 import {
   activateAgentWorkbenchTab,
   bindSideQuestionTabSession,
@@ -1148,6 +1151,62 @@ watch(mobileViewport, mobile => {
   if (!mobile && !workspaceOpen.value) railOpen.value = true
 })
 
+const zeroStateRef = ref<InstanceType<typeof ThreadsZeroAgentsState> | null>(null)
+const bootstrappingAgent = ref(false)
+const bootstrapError = ref('')
+const pendingBootstrapPrompt = ref('')
+let bootstrapSeq = 0
+
+watch(() => props.api.cluster, () => {
+  bootstrapSeq += 1
+  bootstrappingAgent.value = false
+  bootstrapError.value = ''
+  pendingBootstrapPrompt.value = ''
+})
+
+async function sendFromZeroAgents(prompt: string): Promise<void> {
+  if (!prompt || bootstrappingAgent.value) return
+  const seq = ++bootstrapSeq
+  const targetCluster = props.api.cluster
+  const targetStore = props.store
+  const isCurrent = () =>
+    !unmounted && seq === bootstrapSeq && props.api.cluster === targetCluster && props.store === targetStore
+
+  bootstrappingAgent.value = true
+  bootstrapError.value = ''
+  try {
+    const name = await bootstrapWorkspaceAssistant(props.api, props.store)
+    if (!isCurrent()) return
+    composeAgent.value = name
+    pendingBootstrapPrompt.value = prompt
+  } catch (err) {
+    if (isCurrent()) {
+      bootstrapError.value = err instanceof Error ? err.message : 'Could not create Workspace Assistant.'
+    }
+  } finally {
+    if (isCurrent()) bootstrappingAgent.value = false
+  }
+}
+
+watch(
+  [agentReadyToMount, chatRef, activeAgent, pendingBootstrapPrompt],
+  ([ready, chat, currentAgent, prompt]) => {
+    if (!ready || !chat || !currentAgent || !prompt) return
+    pendingBootstrapPrompt.value = ''
+    chat.sendPrompt(prompt)
+  },
+  { flush: 'post' },
+)
+
+function openAIModels(path = 'models', event?: MouseEvent): void {
+  const target = { addon: 'ai', path }
+  if (event) {
+    followAddonTarget(props.api.ctx, target, event)
+    return
+  }
+  props.api.ctx.navigateTo?.(target)
+}
+
 const workspaceOpen = ref(false)
 const workbenchMaximized = ref(false)
 const defaultBaseState = createDefaultAgentWorkbenchState()
@@ -1663,7 +1722,7 @@ const composerAgentChoices = computed<AIAgentMenuChoice[]>(() => {
       name: ag.metadata.name,
       displayName: ag.spec.displayName || ag.metadata.name,
       runtimeType: isHarness ? 'Harness' : 'Model',
-      defaultModelLabel: modelCR?.spec.displayName?.trim() || defaultModelName,
+      defaultModelLabel: modelCR?.spec.displayName?.trim() || (defaultModelName === 'default' ? '' : defaultModelName),
       brand: detectAIModelBrand({
         providerType: provider?.spec.type,
         modelID: modelCR?.spec.model,
@@ -2111,13 +2170,74 @@ function isGroupExpanded(key: string): boolean {
             </button>
           </template>
         </div>
-        <div v-else-if="noWorkspaceAgents" class="agents-threads-empty-workspace" role="status">
-          <Bot :size="24" :stroke-width="1.6" aria-hidden="true" />
-          <p class="agents-threads-empty-workspace__title">This workspace has no agents yet.</p>
-          <p class="agents-threads-empty-workspace__desc">Create an agent to start chatting in Threads.</p>
-          <button type="button" class="k-btn k-btn--primary" @click="emit('navigate', { kind: 'create', resource: 'agent' })">
-            Create an agent
-          </button>
+        <div v-else-if="noWorkspaceAgents" class="agents-threads-zero-shell">
+          <button
+            v-if="mobileViewport && railOpen"
+            class="agents-mobile-rail-backdrop"
+            type="button"
+            aria-label="Close threads"
+            @click="railOpen = false"
+          />
+          <aside
+            class="agents-threads-rail"
+            :class="{ 'is-open': railOpen, 'agents-threads-rail--mobile-open': mobileViewport && railOpen }"
+            :aria-hidden="!railOpen ? 'true' : undefined"
+            :inert="!railOpen"
+            aria-label="Workspace threads"
+          >
+            <div class="agents-threads-rail__inner">
+              <div class="agents-threads-top">
+                <div class="agents-threads-top__bar">
+                  <div class="agents-threads-header-row">
+                    <button
+                      type="button"
+                      class="k-ai-conversation-rail__create agents-threads-new-btn"
+                      title="New thread"
+                      :disabled="bootstrappingAgent"
+                      @click="zeroStateRef?.focusComposer()"
+                    >
+                      <Plus class="k-ai-conversation-rail__button-icon" :stroke-width="1.75" aria-hidden="true" />
+                      New thread
+                    </button>
+                  </div>
+                </div>
+                <div class="agents-threads-zero-search">
+                  <Search :size="14" :stroke-width="1.75" aria-hidden="true" />
+                  <input type="text" placeholder="Search threads…" aria-label="Search threads" disabled />
+                </div>
+              </div>
+              <div class="k-ai-conversation-rail__list">
+                <div class="k-ai-conversation-rail__empty agents-threads-empty-state">
+                  No threads yet — your first conversation will appear here.
+                </div>
+              </div>
+            </div>
+          </aside>
+          <div class="agents-threads-zero-main">
+            <div class="agents-threads-zero-topbar">
+              <button
+                type="button"
+                class="agents-desktop-rail-toggle agents-threads-rail-toggle"
+                :aria-expanded="railOpen ? 'true' : 'false'"
+                title="Toggle threads panel"
+                aria-label="Toggle threads panel"
+                @click="railOpen = !railOpen"
+              >
+                <PanelLeft aria-hidden="true" />
+              </button>
+              <span class="agents-threads-zero-topbar__label">Threads</span>
+            </div>
+            <ThreadsZeroAgentsState
+              ref="zeroStateRef"
+              :store="store"
+              :api="api"
+              :submitting="bootstrappingAgent"
+              :error="bootstrapError"
+              @send="sendFromZeroAgents"
+              @create-agent="emit('navigate', { kind: 'create', resource: 'agent' })"
+              @open-models="(path, event) => openAIModels(path, event)"
+            />
+          </div>
         </div>
         <AIThreadsSkeleton v-else label="Loading threads…" />
       </template>

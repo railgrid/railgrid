@@ -35,6 +35,7 @@ import (
 	codevw "github.com/railgrid/railgrid/pkg/addons/code/virtual-workspaces/code"
 	"github.com/railgrid/railgrid/pkg/addons/code/virtual-workspaces/mcpserver"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/metrics"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/readtools"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/vwhealth"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/workspaces"
@@ -86,6 +87,10 @@ func runServe(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	kinds, err := readtools.KindsFromExport(assets, "assets/kcp/apiexport.yaml", codev1alpha1.GroupName, codev1alpha1.Version)
+	if err != nil {
+		return fmt.Errorf("the add-on's kinds: %w", err)
+	}
 
 	// Ready means this replica is watching every workspace that bound the
 	// export and, while it leads, that the reconcilers are too. A replica
@@ -130,7 +135,7 @@ func runServe(ctx context.Context) error {
 			codevw.VirtualWorkspace(codevw.Options{
 				Reviewer:   virtualworkspace.NewReviewer(virtualworkspace.ReviewsFromClusters(clusters)),
 				Actions:    codeActions,
-				MCP:        mcpserver.NewHandler(mcpserver.Deps{Tenant: callers, Bundles: transient.Bundles}),
+				MCP:        mcpserver.NewHandler(mcpserver.Deps{Tenant: callers, Bundles: transient.Bundles, Kinds: kinds}),
 				UI:         portalFiles(),
 				UIHandlers: oauthFlow.Handlers(),
 				Ready:      ready.Check,

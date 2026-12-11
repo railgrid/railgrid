@@ -531,4 +531,28 @@ describe('snapshot hydration', () => {
     expect(state.lastSeq).toBe(50)
     expect(project(state).map(m => m.content)).toEqual(['First', 'First reply', 'Second', 'Second reply'])
   })
+
+  it('transitions queued or waiting turns to running on turn.running without reviving completed turns', () => {
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'queued', { revision: 1 }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('in-1', 't1', 'user_message', 'completed', { content: 'Go' }) }, { turnID: 't1', itemID: 'in-1' }),
+    ])
+    expect(project(state)[1].status).toBe('pending')
+
+    applyEvent(state, ev('turn.running', { turn: turn('t1', 'running', { revision: 3, startedAt: at(2) }) }, { turnID: 't1' }))
+    expect(activeTurn(state)?.status).toBe('running')
+    expect(project(state)[1].status).toBe('running')
+
+    applyEvent(state, ev('turn.waiting', { turn: turn('t1', 'waiting', { revision: 4 }) }, { turnID: 't1' }))
+    expect(project(state)[1].status).toBe('waiting')
+
+    applyEvent(state, ev('turn.running', { turn: turn('t1', 'running', { revision: 6 }) }, { turnID: 't1' }))
+    expect(project(state)[1].status).toBe('running')
+
+    applyEvent(state, ev('turn.completed', { turn: turn('t1', 'completed', { revision: 7, workedMS: 500 }) }, { turnID: 't1' }))
+    expect(activeTurn(state)).toBeUndefined()
+
+    applyEvent(state, ev('turn.running', { turn: turn('t1', 'running', { revision: 5 }) }, { turnID: 't1' }))
+    expect(activeTurn(state)).toBeUndefined()
+  })
 })

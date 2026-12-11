@@ -588,7 +588,7 @@ func TestAddonSkillSourcesCachedAcrossCalls(t *testing.T) {
 		t.Fatalf("second skillSources: %v", err)
 	}
 	// Same turn add-on tools listing also reuses bindings & version caches.
-	_ = endpoints.sources(t.Context(), cluster, func(context.Context) (string, error) { return "tok-a", nil })
+	_ = endpoints.sources(t.Context(), cluster, false, func(context.Context) (string, error) { return "tok-a", nil })
 
 	firstMCP := mcpHits.Load()
 	if bindingHits.Load() != 1 || versionHits.Load() != 1 || firstMCP == 0 {

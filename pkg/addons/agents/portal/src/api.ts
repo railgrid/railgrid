@@ -151,21 +151,16 @@ export interface AccessGrant {
   // LinuxServer's name, or "MacOSServer/<name>"): get on it and
   // get/create/update on its harness verb.
   edge?: string
-  // workspaceTools binds railgrid:workspace-tools, the hub-kept role that
-  // lets the agent find and call the other add-ons' mcp tools.
-  workspaceTools?: boolean
 }
 
-// The hub-kept role that lets an agent find and call the other add-ons'
-// tools (README, What a turn runs with).
-export const WORKSPACE_TOOLS_ROLE = 'railgrid:workspace-tools'
+// The hub-kept role the agents add-on binds an agent to while
+// spec.workspaceAccess is on (README, Identity): reading the workspace and
+// calling the other add-ons' tools. Shown, never written here.
+export const WORKSPACE_ACCESS_ROLE = 'railgrid:workspace-access'
 
-// The agent's own bindings: its machine, and the workspace-tools role.
+// The agent's own binding to its machine.
 export function agentEdgeGrantName(agent: string): string {
   return `agent-${agent}-edge`.slice(0, 253)
-}
-export function agentWorkspaceToolsGrantName(agent: string): string {
-  return `agent-${agent}-workspace-tools`.slice(0, 253)
 }
 
 // One Model or ToolConnection the agent names, and the grants through which
@@ -181,7 +176,9 @@ export interface AgentAccess {
   edge: boolean
   // edgeManagedBy is the add-on whose own role grants the agent its machine.
   edgeManagedBy: string
-  workspaceTools: boolean
+  // workspaceAccess is whether the add-on has bound the agent to the
+  // workspace-access role (spec.workspaceAccess, reconciled).
+  workspaceAccess: boolean
 }
 
 export class ApiClient {
@@ -482,8 +479,8 @@ export class ApiClient {
   // (access.ts): the object's shared role and binding, the agent's
   // ServiceAccount added to or removed from the binding, as the signed-in
   // user, so kcp's escalation check applies. The machine a harness agent runs
-  // on and the workspace-tools role are the agent's own bindings, owned by
-  // the Agent so they go with it.
+  // on is the agent's own binding, owned by the Agent so it goes with it.
+  // The workspace-access role is the add-on's to bind, off spec.workspaceAccess.
 
   // agentAccess is what the agent's ServiceAccount holds now, read from the
   // workspace's ClusterRoles and ClusterRoleBindings.
@@ -515,7 +512,7 @@ export class ApiClient {
       uses,
       edge: bound(agentEdgeGrantName(agent.metadata.name)),
       edgeManagedBy,
-      workspaceTools: !!subject && bindings.some(binding => binding.roleRef.kind === 'ClusterRole' && binding.roleRef.name === WORKSPACE_TOOLS_ROLE &&
+      workspaceAccess: !!subject && bindings.some(binding => binding.roleRef.kind === 'ClusterRole' && binding.roleRef.name === WORKSPACE_ACCESS_ROLE &&
         (binding.subjects ?? []).some(item => sameSubject(item, subject))),
     }
   }
@@ -564,8 +561,7 @@ export class ApiClient {
   }
 
   // grantAccess grants what the agent's spec needs: the use of each of its
-  // Models and ToolConnections, its machine for a harness agent, and the
-  // workspace-tools role when asked.
+  // Models and ToolConnections, and its machine for a harness agent.
   grantAccess = async (agent: Agent, grant: AccessGrant): Promise<string[]> => {
     const sa = agent.status?.serviceAccount
     if (!sa?.name) throw new Error('The agent has no ServiceAccount yet: wait for IdentityReady.')
@@ -602,27 +598,14 @@ export class ApiClient {
       } as never, { force: true })
       written.push(name)
     }
-    if (grant.workspaceTools) {
-      const name = agentWorkspaceToolsGrantName(agent.metadata.name)
-      await this.kube.apply(R.clusterrolebindings, {
-        apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'ClusterRoleBinding',
-        metadata: { name, labels, ownerReferences: owner },
-        roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: WORKSPACE_TOOLS_ROLE },
-        subjects: [subject],
-      } as never, { force: true })
-      written.push(name)
-    }
     return written
   }
 
-  // revokeEdge and revokeWorkspaceTools remove the agent's own bindings.
+  // revokeEdge removes the agent's own binding to its machine.
   revokeEdge = async (agent: string): Promise<void> => {
     const name = agentEdgeGrantName(agent)
     await this.kube.delete(R.clusterrolebindings, name).catch(e => { if (!isKubeNotFound(e)) throw e })
     await this.kube.delete(R.clusterroles, name).catch(e => { if (!isKubeNotFound(e)) throw e })
-  }
-  revokeWorkspaceTools = async (agent: string): Promise<void> => {
-    await this.kube.delete(R.clusterrolebindings, agentWorkspaceToolsGrantName(agent)).catch(e => { if (!isKubeNotFound(e)) throw e })
   }
 }
 

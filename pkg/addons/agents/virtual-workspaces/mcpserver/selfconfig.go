@@ -56,6 +56,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/readtools"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -74,7 +75,7 @@ type SelfConfigOptions struct {
 
 // NewHandlerWithSelfConfig is NewHandler, and the self-configuration tools
 // for a caller that is a self-configuring Agent's identity.
-func NewHandlerWithSelfConfig(callers Callers, self SelfConfigOptions) http.Handler {
+func NewHandlerWithSelfConfig(callers Callers, self SelfConfigOptions, kinds []readtools.Kind) http.Handler {
 	return mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		srv := mcp.NewServer(&mcp.Implementation{Name: "railgrid-agents", Title: "railgrid agents add-on", Version: "0.1.0"}, &mcp.ServerOptions{
 			Instructions: "The agents of your railgrid workspace: list_agents shows them and whether each can run; " +
@@ -82,6 +83,7 @@ func NewHandlerWithSelfConfig(callers Callers, self SelfConfigOptions) http.Hand
 				"An agent with self-configuration also finds here the tools that change its own prompt, triggers, schedules and memory: " +
 				"read self_config_get first; changes take effect from its next turn.",
 		})
+		registerReads(srv, callers, kinds, r)
 		register(srv, callers, r)
 		if err := self.register(r.Context(), srv, r); err != nil {
 			klog.FromContext(r.Context()).V(2).Info("No self-configuration tools for the caller", "reason", err.Error())

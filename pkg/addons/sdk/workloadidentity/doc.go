@@ -37,9 +37,13 @@ limitations under the License.
 //     none is no rule. The one exception is FindAddons, get and list on the
 //     workspace's APIBindings, so a turn can find the add-ons bound there:
 //     the bindings are not something the object names, and reading them
-//     tells which add-ons there are and nothing more. The add-on writes this
-//     one role and binding per object and no others. Identities.Permissions
-//     says whether the grant is written and in force.
+//     tells which add-ons there are and nothing more. A Grant with Role set
+//     binds a ClusterRole the hub keeps instead (WorkspaceAccess: read
+//     access to the add-ons bound in the workspace, and their tools), with a
+//     ClusterRoleBinding of its own per role; one no longer asked for is
+//     emptied, since the add-on deletes nothing. Apart from those bindings
+//     the add-on writes this one role and binding per object and no others.
+//     Identities.Permissions says whether the grant is written and in force.
 //   - Identities.Mint hands out a short-lived token for it (a TokenRequest),
 //     which the add-on calls kcp with, as the object. Tokens are never stored.
 //   - Identities.CanUse asks kcp whether the identity may "use" an object,

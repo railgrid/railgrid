@@ -300,6 +300,7 @@ const (
 	EventSessionCreated    EventType = "session.created"
 	EventSessionUpdated    EventType = "session.updated"
 	EventTurnStarted       EventType = "turn.started"
+	EventTurnRunning       EventType = "turn.running"
 	EventTurnSteered       EventType = "turn.steered"
 	EventTurnContinued     EventType = "turn.continued"
 	EventTurnWaiting       EventType = "turn.waiting"
@@ -318,7 +319,7 @@ const (
 
 var eventTypes = []EventType{
 	EventSessionCreated, EventSessionUpdated,
-	EventTurnStarted, EventTurnSteered, EventTurnContinued, EventTurnWaiting,
+	EventTurnStarted, EventTurnRunning, EventTurnSteered, EventTurnContinued, EventTurnWaiting,
 	EventTurnCompleted, EventTurnFailed, EventTurnInterrupted,
 	EventItemStarted, EventItemDelta, EventItemCompleted,
 	EventApprovalRequested, EventApprovalResolved,

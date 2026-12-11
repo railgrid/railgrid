@@ -1,0 +1,135 @@
+import ts from 'typescript'
+import { computed, nextTick, reactive, ref } from 'vue'
+import { describe, expect, it, vi } from 'vitest'
+import zeroSource from './ThreadsZeroAgentsState.vue?raw'
+import { modelLabel } from '../agent-config'
+import { aiModelSetupAction, hasChatModelProvider, modelsLoadError, noConfirmedChatModels, pickDefaultChatModel } from '../workspaceBootstrap'
+
+const zeroScript = zeroSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
+const compiledZero = ts.transpileModule(
+  zeroScript.replace(/^import[\s\S]*?from ['"][^'"]+['"];?$/gm, ''),
+  { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+).outputText
+
+function mountZeroState({
+  models = [] as Array<{ metadata: { name: string }; spec: { providerRef: { name: string }; model: string; default?: boolean }; status?: { conditions?: Array<{ type: string; status: string }> } }>,
+  providers = [{ metadata: { name: 'openai' }, spec: { type: 'openai' } }],
+  modelsHasSnapshot = true,
+  modelsLoaded = true,
+  modelsError = null as string | null,
+  providersHasSnapshot = true,
+  providersLoaded = true,
+  providersError = null as string | null,
+  submitting = false,
+} = {}) {
+  const emitted: Array<{ event: string; args: unknown[] }> = []
+  const props = reactive({
+    store: {
+      models: { data: models, hasSnapshot: modelsHasSnapshot, loaded: modelsLoaded, loading: false, error: modelsError },
+      modelProviders: { data: providers, hasSnapshot: providersHasSnapshot, loaded: providersLoaded, loading: false, error: providersError },
+      refresh: vi.fn(),
+      refreshAll: vi.fn(),
+    },
+    api: { ctx: { hrefFor: () => '/org/ws/addons/ai/models' } },
+    compact: false,
+    submitting,
+    error: '',
+  })
+  const revision = ref(0)
+
+  const state = new Function(
+    'computed', 'nextTick', 'ref',
+    'ArrowRight', 'Bot', 'Cpu', 'Sparkles',
+    'addonTargetHref', 'AIComposer', 'AIPrimaryAction', 'InlineNotification',
+    'modelLabel', 'useStoreRevision', 'aiModelSetupAction', 'hasChatModelProvider', 'modelsLoadError', 'noConfirmedChatModels', 'pickDefaultChatModel',
+    'defineProps', 'withDefaults', 'defineEmits', 'defineExpose', 'revRef',
+    `${compiledZero}
+    return { draft, textareaRef, primaryCtaRef, hasChatProvider, setupAction, aiModelsHref, modelsError, noChatModels, defaultModelName, canSend, submit, applyChip, focusComposer, retryModels }`,
+  )(
+    computed, nextTick, ref,
+    {}, {}, {}, {},
+    (_ctx: unknown, target: { addon: string; path: string }) => `/org/ws/addons/${target.addon}/${target.path}`, {}, {}, {},
+    modelLabel, () => revision, aiModelSetupAction, hasChatModelProvider, modelsLoadError, noConfirmedChatModels, pickDefaultChatModel,
+    () => props,
+    () => props,
+    () => (event: string, ...args: unknown[]) => emitted.push({ event, args }),
+    () => {},
+    revision,
+  )
+
+  return { ...state, props, emitted, revision }
+}
+
+describe('ThreadsZeroAgentsState', () => {
+  it('shows modelsError instead of noChatModels when model or provider loading fails and retries both slices', () => {
+    const view = mountZeroState({
+      modelsHasSnapshot: false,
+      modelsLoaded: true,
+      modelsError: 'Forbidden',
+    })
+    expect(view.modelsError.value).toBe('Forbidden')
+    expect(view.noChatModels.value).toBe(false)
+
+    const provFailed = mountZeroState({
+      modelsHasSnapshot: true,
+      modelsLoaded: true,
+      providersHasSnapshot: false,
+      providersLoaded: true,
+      providersError: 'Upstream 500',
+    })
+    expect(provFailed.modelsError.value).toBe('Upstream 500')
+    expect(provFailed.noChatModels.value).toBe(false)
+    provFailed.retryModels()
+    expect(provFailed.props.store.refreshAll).toHaveBeenCalledWith(['models', 'modelProviders'])
+  })
+
+  it('shows noChatModels when snapshot is confirmed empty and picks smart AI setup route', () => {
+    const view = mountZeroState({ models: [], providers: [], modelsHasSnapshot: true, modelsLoaded: true })
+    expect(view.modelsError.value).toBe('')
+    expect(view.noChatModels.value).toBe(true)
+    expect(view.hasChatProvider.value).toBe(false)
+    expect(view.setupAction.value).toEqual({ path: 'create/provider', label: 'Connect a model provider' })
+    expect(view.aiModelsHref.value).toBe('/org/ws/addons/ai/create/provider')
+
+    const withProvider = mountZeroState({
+      models: [],
+      providers: [{ metadata: { name: 'openai' }, spec: { type: 'openai' } }],
+      modelsHasSnapshot: true,
+      modelsLoaded: true,
+    })
+    expect(withProvider.hasChatProvider.value).toBe(true)
+    expect(withProvider.setupAction.value).toEqual({ path: 'create/model', label: 'Add a model' })
+    expect(withProvider.aiModelsHref.value).toBe('/org/ws/addons/ai/create/model')
+
+    const ctaFocus = vi.fn()
+    view.primaryCtaRef.value = { focus: ctaFocus }
+    view.focusComposer()
+    expect(ctaFocus).toHaveBeenCalledTimes(1)
+  })
+
+  it('applies starter chip, focuses textarea, and emits trimmed prompt on submit', async () => {
+    const view = mountZeroState({
+      models: [{
+        metadata: { name: 'gpt-5' },
+        spec: { providerRef: { name: 'openai' }, model: 'gpt-5', default: true },
+        status: { conditions: [{ type: 'Ready', status: 'True' }] },
+      }],
+    })
+    expect(view.noChatModels.value).toBe(false)
+    expect(view.defaultModelName.value).toBe('gpt-5')
+    expect(view.canSend.value).toBe(false)
+
+    const taFocus = vi.fn()
+    view.textareaRef.value = { focus: taFocus, style: { height: '' }, scrollHeight: 40 }
+    await view.applyChip('  Inspect connected clusters  ')
+    expect(view.canSend.value).toBe(true)
+    expect(taFocus).toHaveBeenCalledTimes(1)
+
+    view.submit()
+    expect(view.emitted).toEqual([{ event: 'send', args: ['Inspect connected clusters'] }])
+
+    view.props.submitting = true
+    view.submit()
+    expect(view.emitted).toHaveLength(1)
+  })
+})
