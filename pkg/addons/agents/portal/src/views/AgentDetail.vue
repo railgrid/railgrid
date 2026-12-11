@@ -33,7 +33,7 @@ import {
   type AgentWorkbenchBuiltInTab,
   type AgentWorkbenchState,
   type AgentWorkbenchTabDropPlacement,
-  type AgentWorkbenchTabKind,
+  type AgentWorkbenchTabID,
   type ProjectBuiltInTab,
 } from '../agent-workbench'
 import type { AppStore } from '../store'
@@ -58,7 +58,7 @@ import ProjectIntegrationsPane from './projects/ProjectIntegrationsPane.vue'
 import ProjectSettingsPane from './projects/ProjectSettingsPane.vue'
 import ProjectShareDialog from './projects/ProjectShareDialog.vue'
 
-type WorkbenchTab = AgentWorkbenchTabKind
+type WorkbenchTab = AgentWorkbenchTabID
 type NavMode = 'push' | 'replace'
 type AIWorkspaceHandle = {
   open: (trigger?: HTMLElement | null) => void
@@ -298,7 +298,7 @@ watch(workbenchStorageKey, () => {
 
 function navigate(route: Route, mode?: NavMode): void { emit('navigate', route, mode) }
 
-function ensureWorkbenchSurfaceMounted(tab: AgentWorkbenchTabKind): void {
+function ensureWorkbenchSurfaceMounted(tab: AgentWorkbenchTabID): void {
   if (tab === 'config' || tab === 'tools' || tab === 'automation') configMounted.value = true
   if (tab === 'runs') runsMounted.value = true
   if (tab === 'skills') skillsMounted.value = true
@@ -306,13 +306,13 @@ function ensureWorkbenchSurfaceMounted(tab: AgentWorkbenchTabKind): void {
 
 // routeTab is the address a workbench tab has; Project tabs (unless entered via
 // /projects/<name>), Tools, and Skills keep the agent's chat address.
-function routeTab(tab: AgentWorkbenchTabKind): AgentTab {
+function routeTab(tab: AgentWorkbenchTabID): AgentTab {
   if (tab === 'config' || tab === 'automation' || tab === 'runs') {
     return tab
   }
   return 'chat'
 }
-function navigateToTab(tab: AgentWorkbenchTabKind): void {
+function navigateToTab(tab: AgentWorkbenchTabID): void {
   if (props.initialProject && (tab === 'preview' || tab === 'code' || tab === 'publishing' || tab === 'history')) {
     navigate({ kind: 'project', name: props.initialProject, tab })
     return

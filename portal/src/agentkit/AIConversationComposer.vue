@@ -8,6 +8,7 @@ import {
   assistantComposerPlainContent,
   assistantSlashToken,
   agentKitResourceSelectionKey,
+  parseAgentKitActionCommand,
   MAX_AGENTKIT_COMPOSER_PARTS,
   MAX_AGENTKIT_COMPOSER_CHIPS,
   type AgentKitAttachmentReceipt,
@@ -103,6 +104,7 @@ const emit = defineEmits<{
   state: [value: AgentKitComposerState]
   submit: [value: AgentKitComposerState, intent: 'queue' | 'steer']
   selectMode: [mode: string]
+  invokeCommand: [detail: { id: string; argument: string }]
   manageSkills: []
 }>()
 
@@ -277,7 +279,10 @@ function reconcileAttachmentChips(parts: readonly AgentKitComposerPart[]) {
 }
 
 const selectedSkillIDs = computed(() => localSkills.value.map((skill) => skill.id))
-const singleSkillCommand = computed(() => props.commands.length === 1 && props.commands[0]?.id === 'skill')
+const singleSkillCommand = computed(() =>
+  props.commands.some((command) => command.id === 'skill')
+  && props.commands.every((command) => command.id === 'skill' || command.action === true),
+)
 
 function partSignature(parts: readonly AgentKitComposerPart[]): string {
   return JSON.stringify(parts)
@@ -651,6 +656,7 @@ function openPalette() {
   if (attachmentsBlocked()) return
   closeAttachmentMenu()
   saveSelection()
+  slashTokenRef.value = null
   commandPaletteFromSlash.value = false
   commandPaletteQuery.value = ''
   commandPaletteOpen.value = true
@@ -1073,6 +1079,16 @@ function replaceSlashWithPart(part: Exclude<AgentKitComposerPart, { type: 'text'
   closePalette()
 }
 
+function handleInvokeCommand(command: AgentKitSlashCommand) {
+  const token = slashTokenRef.value
+  if (token) {
+    replaceOffsets(token.start, token.end)
+    emitState()
+  }
+  closePalette(false)
+  emit('invokeCommand', { id: command.id, argument: '' })
+}
+
 function selectMode(mode: string) {
   const token = slashTokenRef.value
   if (token) {
@@ -1132,6 +1148,18 @@ function handleKeydown(event: KeyboardEvent) {
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault()
     if (!commandPaletteOpen.value) {
+      const hasEmbeddedItems = localSkills.value.length > 0
+        || localResources.value.length > 0
+        || visibleAttachmentChips.value.length > 0
+        || localAnnotations.value.length > 0
+      const actionCmd = !hasEmbeddedItems ? parseAgentKitActionCommand(visibleTextFromDOM(), props.commands) : null
+      if (actionCmd) {
+        localParts.value = []
+        renderParts([], '', [], [])
+        emitState()
+        emit('invokeCommand', actionCmd)
+        return
+      }
       const steer = props.activeRun && ((event.metaKey || event.ctrlKey) || !props.queueingEnabled)
       emit('submit', emitState(), steer ? 'steer' : 'queue')
     }
@@ -1346,6 +1374,7 @@ defineExpose({
       @select-skill="chooseSkill"
       @select-resource="chooseResource"
       @select-mode="selectMode"
+      @invoke-command="handleInvokeCommand"
       @manage-skills="emit('manageSkills')"
     />
     <!-- Retain draft receipts until acceptance: clearing them while sending

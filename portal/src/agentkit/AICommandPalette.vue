@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowLeft, Boxes, ChevronRight, ClipboardList, Hash, Loader2, Plug, Search, TriangleAlert } from 'lucide-vue-next'
+import { ArrowLeft, Boxes, ChevronRight, ClipboardList, Hash, Loader2, MessageSquarePlus, Plug, Search, TriangleAlert } from 'lucide-vue-next'
 import AISkillIcon from './AISkillIcon.vue'
 import { useAnchoredPopover } from '../portalkit/useAnchoredPopover'
 import { resolveSkillVisual } from './skillIcons'
@@ -37,6 +37,7 @@ const emit = defineEmits<{
   selectSkill: [skill: AgentKitSkill]
   selectResource: [resource: AgentKitContextResource]
   selectMode: [mode: string]
+  invokeCommand: [command: AgentKitSlashCommand]
   manageSkills: []
 }>()
 
@@ -84,10 +85,15 @@ const providers = computed(() => {
   return props.resourceProviders.filter((provider) => `${provider.displayName} ${provider.name}`.toLowerCase().includes(normalized))
 })
 const selectedProvider = computed(() => props.resourceProviders.find((provider) => provider.name === selectedProviderName.value))
-const directSkillsMode = computed(() => props.commands.length === 1 && props.commands[0]?.id === 'skill')
+const actionCommands = computed(() => props.commands.filter((command) => command.action === true))
+const hasSkillCommand = computed(() => props.commands.some((command) => command.id === 'skill'))
+const directSkillsMode = computed(() => props.commands.length > 0 && props.commands.every((command) => command.id === 'skill' || command.action === true))
 const commands = computed(() => filterAgentKitSlashCommands(props.commandQuery, props.commands))
 const effectiveSkillQuery = computed(() => (directSkillsMode.value && props.preserveComposerFocus ? props.commandQuery : query.value))
-const skills = computed(() => filterAssistantSkills(props.skills.filter((skill) => skill.enabled !== false), effectiveSkillQuery.value))
+const filteredActionCommands = computed(() => (directSkillsMode.value ? filterAgentKitSlashCommands(effectiveSkillQuery.value, actionCommands.value) : []))
+const skills = computed(() => (hasSkillCommand.value || !directSkillsMode.value
+  ? filterAssistantSkills(props.skills.filter((skill) => skill.enabled !== false), effectiveSkillQuery.value)
+  : []))
 const resources = computed(() => {
   const normalized = query.value.trim().toLowerCase()
   return resourceGroups.value.flatMap((group) => group.items.map((item) => ({ item, kind: group.type.kind })))
@@ -95,7 +101,7 @@ const resources = computed(() => {
 })
 const optionCount = computed(() => {
   if (view.value === 'commands') return commands.value.length
-  if (view.value === 'skills') return skills.value.length
+  if (view.value === 'skills') return filteredActionCommands.value.length + skills.value.length
   if (view.value === 'providers') return providers.value.length
   return resources.value.length
 })
@@ -103,7 +109,8 @@ const activeOptionID = computed(() => optionCount.value ? optionID(activeIndex.v
 const previewSkillIndex = computed(() => {
   if (!props.open || view.value !== 'skills' || !desktopViewport.value) return null
   if (hoveredSkillIndex.value !== null && skills.value[hoveredSkillIndex.value]) return hoveredSkillIndex.value
-  return skills.value.length ? activeIndex.value : null
+  const activeSkillOffset = activeIndex.value - filteredActionCommands.value.length
+  return activeSkillOffset >= 0 && skills.value[activeSkillOffset] ? activeSkillOffset : null
 })
 const previewSkill = computed(() => previewSkillIndex.value !== null ? skills.value[previewSkillIndex.value] ?? null : null)
 const selectedResourceKeys = computed(() => new Set(props.selectedResources.map(agentKitResourceSelectionKey)))
@@ -111,7 +118,7 @@ const selectedResourceKeys = computed(() => new Set(props.selectedResources.map(
 // announced, including the asynchronous transition from loading to empty.
 const readStatus = computed(() => {
   if (view.value === 'commands' && !commands.value.length) return 'No commands match.'
-  if (view.value === 'skills' && !skills.value.length) return 'No enabled skills match.'
+  if (view.value === 'skills' && !optionCount.value) return actionCommands.value.length ? 'No matching results.' : 'No enabled skills match.'
   if (view.value === 'providers' && !providers.value.length) return 'No Ready providers publish usable actions.'
   if (view.value === 'resources') {
     if (resourceLoading.value) return 'Loading resources…'
@@ -177,7 +184,7 @@ function updatePreviewPosition() {
     previewVisible.value = false
     return
   }
-  const rowEl = document.getElementById(optionID(previewSkillIndex.value))
+  const rowEl = document.getElementById(optionID(filteredActionCommands.value.length + previewSkillIndex.value))
   const anchorTop = rowEl?.getBoundingClientRect().top ?? panelRect.top
   const maxTop = Math.max(MARGIN, window.innerHeight - ESTIMATED_HEIGHT - MARGIN)
   const top = Math.max(MARGIN, Math.min(anchorTop, maxTop))
@@ -251,10 +258,13 @@ async function focusCurrentOwner() {
   listboxRef.value?.focus({ preventScroll: true })
 }
 
-function hoverOption(index: number) { if (!optionDisabled(index)) activeIndex.value = index }
-function hoverSkillOption(index: number) {
-  hoveredSkillIndex.value = index
+function hoverOption(index: number) {
+  hoveredSkillIndex.value = null
   if (!optionDisabled(index)) activeIndex.value = index
+}
+function hoverSkillOption(skillIndex: number, optionIndex: number) {
+  hoveredSkillIndex.value = skillIndex
+  if (!optionDisabled(optionIndex)) activeIndex.value = optionIndex
 }
 function skillBadge(skill: AgentKitSkill): string {
   return resolveSkillVisual(skill).badge || ''
@@ -264,7 +274,8 @@ function optionID(index: number): string { return `${listboxID}-${view.value}-${
 
 function optionDisabled(index: number): boolean {
   if (view.value === 'skills') {
-    const skill = skills.value[index]
+    if (index < filteredActionCommands.value.length) return false
+    const skill = skills.value[index - filteredActionCommands.value.length]
     return !skill || props.selectedSkillIDs.includes(skill.id) || props.selectedSkillIDs.length >= 8
   }
   if (view.value === 'resources') {
@@ -302,6 +313,7 @@ function commitSelection(commit: () => void) {
 function chooseCommand(command: AgentKitSlashCommand) {
   if (command.id === 'skill') return enterView('skills')
   if (command.id === 'resource') return enterView('providers')
+  if (command.action) return commitSelection(() => emit('invokeCommand', command))
   commitSelection(() => emit('selectMode', command.id))
 }
 
@@ -336,7 +348,16 @@ function chooseResource(resource: AgentKitResourceInstance) {
 function activateCurrent() {
   if (optionDisabled(activeIndex.value)) return
   if (view.value === 'commands') return commands.value[activeIndex.value] && chooseCommand(commands.value[activeIndex.value])
-  if (view.value === 'skills') return skills.value[activeIndex.value] && chooseSkill(skills.value[activeIndex.value])
+  if (view.value === 'skills') {
+    if (activeIndex.value < filteredActionCommands.value.length) {
+      const cmd = filteredActionCommands.value[activeIndex.value]
+      if (cmd) chooseCommand(cmd)
+      return
+    }
+    const skill = skills.value[activeIndex.value - filteredActionCommands.value.length]
+    if (skill) chooseSkill(skill)
+    return
+  }
   if (view.value === 'providers') return providers.value[activeIndex.value] && void chooseProvider(providers.value[activeIndex.value].name)
   if (resources.value[activeIndex.value]) chooseResource(resources.value[activeIndex.value].item)
 }
@@ -492,14 +513,33 @@ onBeforeUnmount(() => {
         </template>
 
         <template v-else-if="view === 'skills'">
-          <button v-for="(skill, index) in skills" :id="optionID(index)" :key="skill.id" type="button" role="option" tabindex="-1" :aria-selected="activeIndex === index" :aria-disabled="optionDisabled(index)" :disabled="optionDisabled(index)" class="hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-45" :class="[optionClass, activeIndex === index ? 'bg-surface-hover' : '']" @mousedown.prevent @mouseenter="hoverSkillOption(index)" @click="chooseSkill(skill)">
+          <button
+            v-for="(command, index) in filteredActionCommands"
+            :id="optionID(index)"
+            :key="`cmd:${command.id}`"
+            type="button"
+            role="option"
+            tabindex="-1"
+            :aria-selected="activeIndex === index"
+            class="hover:bg-surface-hover"
+            :class="[optionClass, activeIndex === index ? 'bg-surface-hover' : '']"
+            @mousedown.prevent
+            @mouseenter="hoverOption(index)"
+            @click="chooseCommand(command)"
+          >
+            <MessageSquarePlus v-if="command.icon === 'side-question'" class="h-3.5 w-3.5 shrink-0 text-text-muted" :stroke-width="1.75" aria-hidden="true" />
+            <ClipboardList v-else class="h-3.5 w-3.5 shrink-0 text-text-muted" :stroke-width="1.75" aria-hidden="true" />
+            <span class="shrink-0 font-medium text-accent">{{ command.label }}</span>
+            <span class="min-w-0 flex-1 truncate text-[12.5px] text-text-muted">{{ command.description }}</span>
+          </button>
+          <button v-for="(skill, index) in skills" :id="optionID(filteredActionCommands.length + index)" :key="skill.id" type="button" role="option" tabindex="-1" :aria-selected="activeIndex === filteredActionCommands.length + index" :aria-disabled="optionDisabled(filteredActionCommands.length + index)" :disabled="optionDisabled(filteredActionCommands.length + index)" class="hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-45" :class="[optionClass, activeIndex === filteredActionCommands.length + index ? 'bg-surface-hover' : '']" @mousedown.prevent @mouseenter="hoverSkillOption(index, filteredActionCommands.length + index)" @click="chooseSkill(skill)">
             <AISkillIcon :skill="skill" :size="15" class="shrink-0" />
             <span class="shrink-0 font-medium text-text-primary">{{ skill.name }}</span>
             <span class="min-w-0 flex-1 truncate text-[12.5px] text-text-muted">{{ skill.description || skill.scope }}</span>
             <span v-if="selectedSkillIDs.includes(skill.id)" class="shrink-0 text-[11px] font-medium text-accent">Added</span>
             <span v-else-if="skillBadge(skill)" class="shrink-0 text-[11px] text-text-muted">{{ skillBadge(skill) }}</span>
           </button>
-          <p v-if="!skills.length" :class="emptyClass" aria-hidden="true">No enabled skills match.</p>
+          <p v-if="!filteredActionCommands.length && !skills.length" :class="emptyClass" aria-hidden="true">No matching results</p>
         </template>
 
         <template v-else-if="view === 'providers'">
@@ -527,7 +567,7 @@ onBeforeUnmount(() => {
           </template>
         </template>
       </div>
-      <footer v-if="view === 'skills' && manageSkillsLabel" class="flex items-center justify-between border-t border-border-subtle px-3 py-1.5">
+      <footer v-if="view === 'skills' && hasSkillCommand && manageSkillsLabel" class="flex items-center justify-between border-t border-border-subtle px-3 py-1.5">
         <button
           type="button"
           class="text-[11px] font-medium text-text-muted transition hover:text-text-primary focus-visible:outline-none focus-visible:underline"

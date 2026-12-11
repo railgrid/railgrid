@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   AppWindow,
   Bot,
@@ -45,19 +45,24 @@ import ThreadRowMenu from '../components/ThreadRowMenu.vue'
 import { ApiError, type ApiClient } from '../api'
 import {
   activateAgentWorkbenchTab,
+  bindSideQuestionTabSession,
   closeAgentWorkbenchTab,
   createDefaultAgentWorkbenchState,
   enrichWorkbenchForProject,
   isProjectWorkbenchTab,
+  isSideQuestionTab,
   openAgentWorkbenchLauncher,
   openAgentWorkbenchTab,
+  openSideQuestionTab,
   reorderAgentWorkbenchTab,
   selectAgentWorkbenchLauncherTab,
   stripProjectWorkbenchTabs,
+  stripSideQuestionTabs,
+  updateSideQuestionTabTitle,
   type AgentWorkbenchBuiltInTab,
   type AgentWorkbenchState,
   type AgentWorkbenchTabDropPlacement,
-  type AgentWorkbenchTabKind,
+  type AgentWorkbenchTabID,
   type ProjectBuiltInTab,
 } from '../agent-workbench'
 import {
@@ -110,7 +115,7 @@ import ProjectSettingsPane from './projects/ProjectSettingsPane.vue'
 import ProjectShareDialog from './projects/ProjectShareDialog.vue'
 import RunDetail from './RunDetail.vue'
 
-type WorkbenchTab = AgentWorkbenchTabKind
+type WorkbenchTab = AgentWorkbenchTabID
 type NavMode = 'push' | 'replace'
 
 const props = defineProps<{
@@ -142,9 +147,19 @@ const defaultAgentName = computed(() => {
 
 const activeEntries = ref<AggregateThread[]>([])
 const settledEntries = ref<AggregateThread[]>([])
+const sideQuestionEntries = ref<AggregateThread[]>([])
+const archivedSideQuestionEntries = ref<AggregateThread[]>([])
 const loadingThreads = ref(false)
 const loadError = ref('')
 let loadSerial = 0
+
+function isSideQuestionSession(session: Session): boolean {
+  return session.settings?.kind === 'side-question'
+}
+
+function sideQuestionParentID(session: Session): string {
+  return typeof session.settings?.parentSessionId === 'string' ? session.settings.parentSessionId.trim() : ''
+}
 
 function sortByUpdatedDesc(items: AggregateThread[]): AggregateThread[] {
   return [...items].sort((a, b) => (b.session.updatedAt || '').localeCompare(a.session.updatedAt || ''))
@@ -161,6 +176,8 @@ async function loadAllThreads(): Promise<void> {
     loadError.value = ''
     activeEntries.value = []
     settledEntries.value = []
+    sideQuestionEntries.value = []
+    archivedSideQuestionEntries.value = []
     return
   }
   const serial = ++loadSerial
@@ -183,6 +200,8 @@ async function loadAllThreads(): Promise<void> {
     let firstError: unknown = null
     const activeItems: AggregateThread[] = []
     const settledItems: AggregateThread[] = []
+    const sideItems: AggregateThread[] = []
+    const archivedSideItems: AggregateThread[] = []
     for (const { name, displayName, activeRes, archivedRes } of results) {
       if (activeRes.status === 'fulfilled') {
         activeSucceeded += 1
@@ -190,7 +209,9 @@ async function loadAllThreads(): Promise<void> {
           syncSessionProjectFromServer(cluster, name, session)
           const fld = folderFromSession(session)
           if (fld) setSessionFolderCache(cluster, name, session.id, fld)
-          activeItems.push({ agentName: name, agentDisplayName: displayName, session })
+          const entry: AggregateThread = { agentName: name, agentDisplayName: displayName, session }
+          if (isSideQuestionSession(session)) sideItems.push(entry)
+          else activeItems.push(entry)
         }
       } else if (firstError === null) {
         firstError = activeRes.reason
@@ -200,7 +221,9 @@ async function loadAllThreads(): Promise<void> {
           syncSessionProjectFromServer(cluster, name, session)
           const fld = folderFromSession(session)
           if (fld) setSessionFolderCache(cluster, name, session.id, fld)
-          settledItems.push({ agentName: name, agentDisplayName: displayName, session })
+          const entry: AggregateThread = { agentName: name, agentDisplayName: displayName, session }
+          if (isSideQuestionSession(session)) archivedSideItems.push(entry)
+          else settledItems.push(entry)
         }
       }
     }
@@ -210,6 +233,8 @@ async function loadAllThreads(): Promise<void> {
     }
     activeEntries.value = sortByUpdatedDesc(activeItems)
     settledEntries.value = sortByUpdatedDesc(settledItems)
+    sideQuestionEntries.value = sortByUpdatedDesc(sideItems)
+    archivedSideQuestionEntries.value = sortByUpdatedDesc(archivedSideItems)
   } catch (err) {
     if (unmounted || serial !== loadSerial || props.store !== expectedStore || props.api.cluster !== cluster) return
     loadError.value = err instanceof Error ? err.message : 'Could not load threads.'
@@ -629,7 +654,24 @@ async function toggleArchiveThread(entry: AggregateThread): Promise<void> {
       removeAssistantThreadReadState(threadsRailScope.value, key)
       pinnedKeys.value = pinnedKeys.value.filter(candidate => candidate !== key)
       unreadKeys.value = unreadKeys.value.filter(candidate => candidate !== key)
+      const childSideQuestions = sideQuestionEntries.value.filter(
+        sq => sq.agentName === entry.agentName && sideQuestionParentID(sq.session) === entry.session.id,
+      )
+      if (childSideQuestions.length) {
+        void Promise.allSettled(
+          childSideQuestions.map(sq => props.api.editSession(sq.agentName, { sessionID: sq.session.id, archived: true })),
+        )
+        const childIDs = new Set(childSideQuestions.map(sq => sq.session.id))
+        sideQuestionEntries.value = sideQuestionEntries.value.filter(
+          sq => !(sq.agentName === entry.agentName && childIDs.has(sq.session.id)),
+        )
+        archivedSideQuestionEntries.value = sortByUpdatedDesc([
+          ...childSideQuestions.map(sq => ({ ...sq, session: { ...sq.session, archived: true } })),
+          ...archivedSideQuestionEntries.value.filter(sq => !(sq.agentName === entry.agentName && childIDs.has(sq.session.id))),
+        ])
+      }
       if (activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
+        workbench.value = stripSideQuestionTabs(workbench.value)
         sessionProjectName.value = ''
         emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' }, 'replace')
       }
@@ -640,6 +682,22 @@ async function toggleArchiveThread(entry: AggregateThread): Promise<void> {
         merged,
         ...activeEntries.value.filter(e => !(e.session.id === entry.session.id && e.agentName === entry.agentName)),
       ])
+      const archivedChildren = archivedSideQuestionEntries.value.filter(
+        sq => sq.agentName === entry.agentName && sideQuestionParentID(sq.session) === entry.session.id,
+      )
+      if (archivedChildren.length) {
+        void Promise.allSettled(
+          archivedChildren.map(sq => props.api.editSession(sq.agentName, { sessionID: sq.session.id, archived: false })),
+        )
+        const childIDs = new Set(archivedChildren.map(sq => sq.session.id))
+        archivedSideQuestionEntries.value = archivedSideQuestionEntries.value.filter(
+          sq => !(sq.agentName === entry.agentName && childIDs.has(sq.session.id)),
+        )
+        sideQuestionEntries.value = sortByUpdatedDesc([
+          ...archivedChildren.map(sq => ({ ...sq, session: { ...sq.session, archived: false } })),
+          ...sideQuestionEntries.value.filter(sq => !(sq.agentName === entry.agentName && childIDs.has(sq.session.id))),
+        ])
+      }
       toast('ok', 'Thread restored.')
     }
     if (activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
@@ -673,11 +731,27 @@ async function deleteThread(entry: AggregateThread): Promise<void> {
     if (unmounted) return
     activeEntries.value = activeEntries.value.filter(e => !(e.session.id === entry.session.id && e.agentName === entry.agentName))
     settledEntries.value = settledEntries.value.filter(e => !(e.session.id === entry.session.id && e.agentName === entry.agentName))
+    const childSideQuestions = [...sideQuestionEntries.value, ...archivedSideQuestionEntries.value].filter(
+      sq => sq.agentName === entry.agentName && sideQuestionParentID(sq.session) === entry.session.id,
+    )
+    if (childSideQuestions.length) {
+      void Promise.allSettled(
+        childSideQuestions.map(sq => props.api.discardSession(sq.agentName, sq.session.id)),
+      )
+      const childIDs = new Set(childSideQuestions.map(sq => sq.session.id))
+      sideQuestionEntries.value = sideQuestionEntries.value.filter(
+        sq => !(sq.agentName === entry.agentName && childIDs.has(sq.session.id)),
+      )
+      archivedSideQuestionEntries.value = archivedSideQuestionEntries.value.filter(
+        sq => !(sq.agentName === entry.agentName && childIDs.has(sq.session.id)),
+      )
+    }
     removeAssistantThreadPin(threadsRailScope.value, key)
     removeAssistantThreadReadState(threadsRailScope.value, key)
     pinnedKeys.value = pinnedKeys.value.filter(candidate => candidate !== key)
     unreadKeys.value = unreadKeys.value.filter(candidate => candidate !== key)
     if (activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
+      workbench.value = stripSideQuestionTabs(workbench.value)
       sessionProjectName.value = ''
       emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' }, 'replace')
     }
@@ -971,9 +1045,119 @@ const configMounted = ref(workspaceOpen.value)
 const runsMounted = ref(false)
 const skillsMounted = ref(false)
 const workbenchTab = computed(() => workbench.value.activeTabID)
+const openSideQuestionTabs = computed(() => workbench.value.tabs.filter(isSideQuestionTab))
+const activeThreadSideQuestions = computed(() => {
+  const sid = activeSessionID.value
+  const ag = activeAgent.value
+  if (!sid || !ag) return []
+  return sideQuestionEntries.value.filter(
+    entry => entry.agentName === ag && sideQuestionParentID(entry.session) === sid,
+  )
+})
 const workbenchVisible = computed(() => workspaceOpen.value && agentReadyToMount.value && Boolean(activeAgent.value))
 const runId = ref<string>()
 const workspaceRef = ref<{ open: (trigger?: HTMLElement | null) => void; close: () => void } | null>(null)
+const sideQuestionChatRefs = new Map<string, InstanceType<typeof AgentChat>>()
+
+function setSideQuestionChatRef(tabID: string, el: unknown): void {
+  if (el && typeof el === 'object') {
+    sideQuestionChatRefs.set(tabID, el as InstanceType<typeof AgentChat>)
+  } else {
+    sideQuestionChatRefs.delete(tabID)
+  }
+}
+
+watch([activeSessionID, activeAgent], ([nextSessionID], [prevSessionID]) => {
+  if (nextSessionID !== prevSessionID) {
+    workbench.value = stripSideQuestionTabs(workbench.value, nextSessionID || undefined)
+  }
+})
+
+function openNewSideQuestion(initialPrompt = ''): void {
+  const parentSessionId = activeSessionID.value
+  const agentName = activeAgent.value
+  if (!parentSessionId || !agentName) return
+  const parentItemSeq = chatRef.value?.latestItemSeq?.() || selectedEntry.value?.session.itemSeq || 0
+  const initialModel = chatRef.value?.currentModel?.() || selectedEntry.value?.session.model || ''
+  const initialReasoningEffortByModel = chatRef.value?.currentReasoningEffortByModel?.() || {}
+  const cleanedPrompt = initialPrompt.trim()
+  const nextState = openSideQuestionTab(workbench.value, {
+    parentSessionId,
+    parentItemSeq,
+    ...(cleanedPrompt ? { initialPrompt: cleanedPrompt } : {}),
+    ...(initialModel ? { initialModel } : {}),
+    ...(Object.keys(initialReasoningEffortByModel).length ? { initialReasoningEffortByModel } : {}),
+  })
+  workbench.value = nextState
+  workspaceOpen.value = true
+  if (!cleanedPrompt) {
+    const newTabID = nextState.activeTabID
+    void nextTick(() => sideQuestionChatRefs.get(newTabID)?.focusComposer?.())
+  }
+}
+
+function reopenSideQuestion(sessionId: string): void {
+  const parentSessionId = activeSessionID.value
+  if (!parentSessionId || !sessionId) return
+  const entry = activeThreadSideQuestions.value.find(item => item.session.id === sessionId)
+  const parentItemSeq = typeof entry?.session.settings?.parentItemSeq === 'number'
+    ? entry.session.settings.parentItemSeq
+    : (selectedEntry.value?.session.itemSeq || 0)
+  workbench.value = openSideQuestionTab(workbench.value, {
+    parentSessionId,
+    parentItemSeq,
+    sessionId,
+    title: entry ? sessionLabel(entry.session) : 'Side Question',
+  })
+  workspaceOpen.value = true
+}
+
+function onSideQuestionSessionCreated(
+  tabID: string,
+  info: { id: string; title: string; agent: string; project: string; folder: string },
+): void {
+  if (!info.id) return
+  const tab = workbench.value.tabs.find(t => t.id === tabID && isSideQuestionTab(t))
+  const parentSessionId = tab?.sideQuestion?.parentSessionId || activeSessionID.value
+  const parentItemSeq = tab?.sideQuestion?.parentItemSeq ?? 0
+  workbench.value = bindSideQuestionTabSession(workbench.value, tabID, info.id, info.title)
+  const exists = sideQuestionEntries.value.some(e => e.session.id === info.id && e.agentName === info.agent)
+  if (!exists && parentSessionId) {
+    const now = new Date().toISOString()
+    const agentObj = agentsList.value.find(a => a.metadata.name === info.agent)
+    const agentDisplayName = agentObj?.spec.displayName?.trim() || info.agent
+    const sqSession: Session = {
+      id: info.id,
+      createdBy: userKey.value,
+      visibility: 'private',
+      ...(info.title && info.title !== 'New chat' ? { title: info.title } : {}),
+      settings: {
+        kind: 'side-question',
+        parentSessionId,
+        parentItemSeq,
+        ...(info.project.trim() ? { project: info.project.trim() } : {}),
+      },
+      eventSeq: 0,
+      itemSeq: 0,
+      createdAt: now,
+      updatedAt: now,
+    }
+    sideQuestionEntries.value = [{ agentName: info.agent, agentDisplayName, session: sqSession }, ...sideQuestionEntries.value]
+  }
+  void loadAllThreads()
+}
+
+function onSideQuestionSessionChange(tabID: string, info: { id: string; title: string }): void {
+  if (!info.id || !info.title || info.title === 'New chat') return
+  workbench.value = updateSideQuestionTabTitle(workbench.value, tabID, info.title)
+  const idx = sideQuestionEntries.value.findIndex(e => e.session.id === info.id)
+  if (idx >= 0) {
+    const entry = sideQuestionEntries.value[idx]
+    if (entry.session.title !== info.title) {
+      sideQuestionEntries.value.splice(idx, 1, { ...entry, session: { ...entry.session, title: info.title } })
+    }
+  }
+}
 
 function ensureWorkbenchSurfaceMounted(tab: WorkbenchTab): void {
   if (tab === 'config' || tab === 'tools' || tab === 'automation') configMounted.value = true
@@ -1024,6 +1208,9 @@ function selectWorkbenchTab(tab: WorkbenchTab): void {
   workbench.value = activateAgentWorkbenchTab(workbench.value, tab)
   workspaceOpen.value = true
   ensureWorkbenchSurfaceMounted(tab)
+  if (tab.startsWith('side-question:')) {
+    void nextTick(() => sideQuestionChatRefs.get(tab)?.focusComposer?.())
+  }
 }
 
 function closeWorkbenchTab(tab: WorkbenchTab): void {
@@ -1354,6 +1541,7 @@ function isGroupExpanded(key: string): boolean {
           :readiness="readiness"
           :agent-choices="composerAgentChoices"
           :can-switch-agent="!activeSessionID"
+          :allow-btw="Boolean(activeSessionID && activeAgent)"
           hide-rail
           @not-ready="rearmReadiness"
           @select-agent="selectComposeAgent"
@@ -1364,6 +1552,7 @@ function isGroupExpanded(key: string): boolean {
           @project-updated="onProjectUpdated"
           @navigate="handleChatNavigate"
           @open-skills="openSkillsTab"
+          @invoke-btw="openNewSideQuestion"
         >
           <template #leading>
             <button
@@ -1785,7 +1974,7 @@ function isGroupExpanded(key: string): boolean {
       </template>
 
       <template #workbench>
-        <AgentWorkbench :active="workbenchTab" :has-project="!!activeProjectName">
+        <AgentWorkbench :active="workbenchTab" :has-project="!!activeProjectName" :side-question-tabs="openSideQuestionTabs">
           <template v-if="activeProjectName" #preview>
             <ProjectPreviewPane
               :api="api"
@@ -1859,13 +2048,49 @@ function isGroupExpanded(key: string): boolean {
           <template #skills>
             <AgentSkillsWorkbench v-if="skillsMounted && activeAgent" :store="store" :api="api" :name="activeAgent" :active="workbenchVisible && workbenchTab === 'skills'" />
           </template>
+          <template #side-question="{ tab }">
+            <div v-if="tab.sideQuestion && activeAgent" class="agents-side-question-pane">
+              <div class="agents-side-question-head">
+                <span class="agents-side-question-head__title">{{ tab.title }}</span>
+              </div>
+              <AgentChat
+                :ref="el => setSideQuestionChatRef(tab.id, el)"
+                class="agents-side-question-chat"
+                compact
+                hide-rail
+                :store="store"
+                :api="api"
+                :name="activeAgent"
+                :thread-id="tab.sideQuestion.sessionId"
+                :pending-project="activeProjectName || undefined"
+                :projects="projectsList"
+                :readiness="readiness"
+                :can-switch-agent="false"
+                :side-question="tab.sideQuestion"
+                :draft-scope-suffix="tab.sideQuestion.draftKey"
+                @not-ready="rearmReadiness"
+                @session-created="onSideQuestionSessionCreated(tab.id, $event)"
+                @session-change="onSideQuestionSessionChange(tab.id, $event)"
+                @navigate="handleChatNavigate"
+              />
+            </div>
+          </template>
           <template #launcher>
             <AgentWorkbenchLauncher
               :tabs="workbench.tabs"
               :active="workbenchTab === 'launcher'"
               :project-name="activeProjectName || undefined"
               :agent-name="activeAgentDisplayName"
+              :can-create-side-question="Boolean(activeSessionID && activeAgent)"
+              :side-questions="activeThreadSideQuestions.map(entry => ({
+                id: entry.session.id,
+                title: sessionLabel(entry.session),
+                updatedAt: entry.session.updatedAt,
+              }))"
               @select="selectWorkbenchLauncherTab"
+              @select-existing-tab="selectWorkbenchTab"
+              @new-side-question="openNewSideQuestion()"
+              @open-side-question="reopenSideQuestion"
             />
           </template>
         </AgentWorkbench>
