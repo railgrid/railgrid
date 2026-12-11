@@ -24,9 +24,14 @@ import (
 
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/addonrequests"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/thumbnail"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
@@ -59,10 +64,25 @@ type projectView struct {
 	LastPreviewCheckpoint *workspace.SourceChange         `json:"lastPreviewCheckpoint,omitempty"`
 	SourceRevision        uint64                          `json:"sourceRevision,omitempty"`
 	Thumbnail             *thumbnail.View                 `json:"thumbnail,omitempty"`
+	DevelopmentAddon      *developmentAddonView           `json:"developmentAddon,omitempty"`
 	// Setup is where the project's source and sandbox stand, from its
 	// conditions: ok, waiting (a step under way) or failed (one a person has
 	// to look at), with a line that says which.
 	Setup setupView `json:"setup"`
+}
+
+// developmentAddonView summarizes an add-on Template project's development
+// AddonRequest so the console can link straight to its bound add-on pages
+// instead of waiting on a web preview.
+type developmentAddonView struct {
+	Request          string `json:"request"`
+	DisplayName      string `json:"displayName"`
+	Addon            string `json:"addon,omitempty"`
+	Phase            string `json:"phase,omitempty"`
+	Binding          string `json:"binding,omitempty"`
+	Message          string `json:"message,omitempty"`
+	Problem          string `json:"problem,omitempty"`
+	KubeconfigSecret string `json:"kubeconfigSecret,omitempty"`
 }
 
 // setupView is projectView.Setup.
@@ -174,9 +194,55 @@ func (s *Server) projectView(ctx context.Context, call verbs.Call, p *appsv1alph
 			view.LastPreviewCheckpoint = state.LastPreviewCheckpoint
 		}
 	}
-	// A thumbnail older than the preview's checkpoint is taken again; the
-	// stored one is reported meanwhile.
-	view.Thumbnail = s.opts.Thumbnails.View(ctx, call, p, view.LastPreviewCheckpoint)
+	// Add-on projects serve native Console pages rather than a web preview,
+	// so summarize the development AddonRequest and skip preview thumbnails.
+	view.DevelopmentAddon = developmentAddonOf(ctx, call.Workspace.Client, p)
+	if view.DevelopmentAddon == nil {
+		// A thumbnail older than the preview's checkpoint is taken again; the
+		// stored one is reported meanwhile.
+		view.Thumbnail = s.opts.Thumbnails.View(ctx, call, p, view.LastPreviewCheckpoint)
+	}
+	return view
+}
+
+func developmentAddonOf(ctx context.Context, r client.Reader, p *appsv1alpha1.Project) *developmentAddonView {
+	if r == nil || p == nil || p.Spec.Template == nil || strings.TrimSpace(p.Spec.Template.Name) == "" {
+		return nil
+	}
+	info, err := templateinfo.Read(ctx, r, p.Spec.Template.Name)
+	if err != nil || !info.Addon {
+		return nil
+	}
+	reqName := addonrequests.DevelopmentName(p.Name)
+	view := &developmentAddonView{
+		Request:          reqName,
+		DisplayName:      addonrequests.DevelopmentDisplayName(p),
+		Problem:          strings.TrimSpace(p.GetAnnotations()[addonrequests.DevelopmentAnnotation]),
+		KubeconfigSecret: bindings.DevelopmentSecretFile(p, addonrequests.KubeconfigSlot),
+	}
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(extensionsv1alpha1.SchemeGroupVersion.WithKind("AddonRequest"))
+	if err := r.Get(ctx, client.ObjectKey{Name: reqName}, obj); err != nil {
+		return view
+	}
+	ar, err := addonrequests.Decode(obj)
+	if err != nil || ar.Labels[bindings.ProjectLabel] != p.Name || addonrequests.Stage(ar) != addonrequests.StageDevelopment {
+		return view
+	}
+	if name := strings.TrimSpace(ar.Spec.DisplayName); name != "" {
+		view.DisplayName = name
+	}
+	view.Addon = strings.TrimSpace(ar.Status.Addon)
+	if ar.DeletionTimestamp != nil {
+		view.Phase = "Deleting"
+	} else {
+		view.Phase = strings.TrimSpace(ar.Status.Phase)
+	}
+	view.Binding = strings.TrimSpace(ar.Status.Binding)
+	view.Message = strings.TrimSpace(ar.Status.Message)
+	if view.KubeconfigSecret == "" {
+		view.KubeconfigSecret = strings.TrimSpace(ar.Status.KubeconfigSecret)
+	}
 	return view
 }
 

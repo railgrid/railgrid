@@ -107,3 +107,52 @@ func TestCreateProjectOfAnAddonTemplateAsksForItsDevelopmentAddon(t *testing.T) 
 		}
 	}
 }
+
+func TestProjectViewIncludesDevelopmentAddonForAddonTemplatesOnly(t *testing.T) {
+	f := newFixture(t, addonPreviewTemplate("addon-backend", true), previewTemplate("web", nil))
+	f.server.opts.DevelopmentAddon = func(_ context.Context, _ string, _ user.Info, p *appsv1alpha1.Project) (*extensionsv1alpha1.AddonRequest, error) {
+		return &extensionsv1alpha1.AddonRequest{
+			Status: extensionsv1alpha1.AddonRequestStatus{Addon: "addon-" + p.Name},
+		}, nil
+	}
+
+	addonProj := createProject(t, f, map[string]any{"displayName": "Renewal Radar", "templateName": "addon-backend", "repositoryMode": "none"})
+	webProj := createProject(t, f, map[string]any{"displayName": "Shop", "templateName": "web", "repositoryMode": "none"})
+
+	// Create the development AddonRequest in the workspace as the hub leaves it.
+	arObj, err := addonrequests.New(addonrequests.DevelopmentName(addonProj.Name), "Renewal Radar (dev)", "railgrid:admin@example.com", addonrequests.StageDevelopment, true, addonProj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.Create(t.Context(), arObj); err != nil {
+		t.Fatal(err)
+	}
+	_ = unstructured.SetNestedField(arObj.Object, "addon-rr-123", "status", "addon")
+	_ = unstructured.SetNestedField(arObj.Object, extensionsv1alpha1.AddonRequestPhaseReady, "status", "phase")
+	_ = unstructured.SetNestedField(arObj.Object, "Bound", "status", "binding")
+	_ = unstructured.SetNestedField(arObj.Object, "Bound in this workspace.", "status", "message")
+	_ = unstructured.SetNestedField(arObj.Object, "addon-rr-123-server-kubeconfig", "status", "kubeconfigSecret")
+	if err := f.client.Update(t.Context(), arObj); err != nil {
+		t.Fatal(err)
+	}
+
+	var addonView projectView
+	result(t, f.call(http.MethodGet, "projects", addonProj.Name, "view", "", "", nil), &addonView)
+	if addonView.DevelopmentAddon == nil {
+		t.Fatalf("expected developmentAddon on add-on project view")
+	}
+	if addonView.DevelopmentAddon.Request != "renewal-radar-dev" ||
+		addonView.DevelopmentAddon.DisplayName != "Renewal Radar (dev)" ||
+		addonView.DevelopmentAddon.Addon != "addon-rr-123" ||
+		addonView.DevelopmentAddon.Phase != extensionsv1alpha1.AddonRequestPhaseReady ||
+		addonView.DevelopmentAddon.Binding != "Bound" ||
+		addonView.DevelopmentAddon.KubeconfigSecret != "addon-renewal-radar-server-kubeconfig" {
+		t.Fatalf("unexpected developmentAddon: %+v", addonView.DevelopmentAddon)
+	}
+
+	var webView projectView
+	result(t, f.call(http.MethodGet, "projects", webProj.Name, "view", "", "", nil), &webView)
+	if webView.DevelopmentAddon != nil {
+		t.Fatalf("expected nil developmentAddon on web project view, got %+v", webView.DevelopmentAddon)
+	}
+}
