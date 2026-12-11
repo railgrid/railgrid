@@ -23,6 +23,8 @@ import (
 	"errors"
 	"fmt"
 	"image/png"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -357,6 +359,27 @@ func TestNativeRedactsSignInURLs(t *testing.T) {
 
 func TestCaptureThumbnail(t *testing.T) {
 	_, config := newFakeBrowser(t)
+	var initBody []byte
+	origWrap := config.WrapTransport
+	config = rest.CopyConfig(config)
+	config.WrapTransport = func(rt http.RoundTripper) http.RoundTripper {
+		if origWrap != nil {
+			rt = origWrap(rt)
+		}
+		return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			if req.Method == http.MethodPost && req.Body != nil {
+				raw, err := io.ReadAll(req.Body)
+				if err != nil {
+					return nil, err
+				}
+				req.Body = io.NopCloser(bytes.NewReader(raw))
+				if len(initBody) == 0 && strings.Contains(string(raw), `"method":"initialize"`) {
+					initBody = raw
+				}
+			}
+			return rt.RoundTrip(req)
+		})
+	}
 	capture := CaptureThumbnail(ThumbnailOptions{
 		Preview: func(context.Context, verbs.Call, *appsv1alpha1.Project) (Target, error) {
 			return Target{Ready: true, PreviewURL: previewOrigin + "/"}, nil
@@ -370,6 +393,17 @@ func TestCaptureThumbnail(t *testing.T) {
 	if _, err := png.Decode(bytes.NewReader(shot)); err != nil {
 		t.Fatalf("not a PNG: %v", err)
 	}
+	var initReq struct {
+		Params struct {
+			Capabilities map[string]any `json:"capabilities"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(initBody, &initReq); err != nil {
+		t.Fatalf("decode initialize request: %v (%s)", err, string(initBody))
+	}
+	if _, hasRoots := initReq.Params.Capabilities["roots"]; hasRoots {
+		t.Fatalf("initialize advertised roots capability (%s); Playwright MCP stalls on roots/list when DisableStandaloneSSE is true", string(initBody))
+	}
 	down := CaptureThumbnail(ThumbnailOptions{Preview: func(context.Context, verbs.Call, *appsv1alpha1.Project) (Target, error) {
 		return Target{Ready: true, PreviewURL: previewOrigin + "/"}, nil
 	}})
@@ -377,6 +411,10 @@ func TestCaptureThumbnail(t *testing.T) {
 		t.Fatal("capture without a browser succeeded")
 	}
 }
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func TestParsing(t *testing.T) {
 	if _, err := targetURL(previewOrigin, "//evil.example/x"); err == nil {
