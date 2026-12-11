@@ -172,9 +172,6 @@ async function loadFiles(): Promise<void> {
     const currentStillExists = selectedPath.value && nextFiles.some(f => f.path === selectedPath.value)
     if (currentStillExists) {
       await selectFile(selectedPath.value, { preserveMenu: true })
-    } else if (!selectedPath.value) {
-      const def = pickDefaultCodeFile(nextFiles)
-      if (def) await selectFile(def, { preserveMenu: true })
     } else {
       const def = pickDefaultCodeFile(nextFiles)
       if (def) await selectFile(def, { preserveMenu: true })
@@ -238,6 +235,20 @@ function handleQuickKeydown(event: KeyboardEvent): void {
   }
 }
 
+function focusTreeRow(path: string): void {
+  focusedTreePath.value = path
+  void nextTick(() => {
+    const buttons = treeElRef.value?.querySelectorAll<HTMLButtonElement>('[data-tree-path]')
+    if (!buttons) return
+    for (const btn of buttons) {
+      if (btn.dataset.treePath === path) {
+        btn.focus()
+        break
+      }
+    }
+  })
+}
+
 function handleTreeKeydown(event: KeyboardEvent): void {
   const rows = treeRows.value
   if (rows.length === 0) return
@@ -248,24 +259,24 @@ function handleTreeKeydown(event: KeyboardEvent): void {
   if (event.key === 'ArrowDown') {
     event.preventDefault()
     const next = rows[Math.min(rows.length - 1, currentIdx + 1)]
-    if (next) focusedTreePath.value = next.node.path
+    if (next) focusTreeRow(next.node.path)
   } else if (event.key === 'ArrowUp') {
     event.preventDefault()
     const prev = rows[Math.max(0, currentIdx - 1)]
-    if (prev) focusedTreePath.value = prev.node.path
+    if (prev) focusTreeRow(prev.node.path)
   } else if (event.key === 'ArrowRight' && current.node.dir) {
     event.preventDefault()
     if (!expandedDirs.value.has(current.node.path)) {
       toggleDir(current.node.path)
     } else if (current.node.children.length > 0) {
-      focusedTreePath.value = current.node.children[0].path
+      focusTreeRow(current.node.children[0].path)
     }
   } else if (event.key === 'ArrowLeft') {
     event.preventDefault()
     if (current.node.dir && expandedDirs.value.has(current.node.path)) {
       toggleDir(current.node.path)
     } else if (current.parentPath) {
-      focusedTreePath.value = current.parentPath
+      focusTreeRow(current.parentPath)
     }
   } else if (event.key === 'Enter' || event.key === ' ') {
     event.preventDefault()
@@ -338,6 +349,8 @@ watch(quickQuery, () => {
 watch(() => props.projectName, () => {
   listSerial++
   readSerial++
+  loading.value = false
+  fileLoading.value = false
   files.value = []
   selectedPath.value = ''
   fileContent.value = ''
@@ -567,6 +580,7 @@ onBeforeUnmount(() => {
         class="agents-code-sidebar"
         :class="{ 'is-collapsed': !sidebarOpen }"
         :aria-hidden="!sidebarOpen"
+        :inert="!sidebarOpen"
       >
         <div class="agents-code-sidebar__inner">
           <div class="agents-code-sidebar__head">
@@ -616,6 +630,7 @@ onBeforeUnmount(() => {
                 'is-focused': focusedTreePath === row.node.path,
               }"
               :style="{ paddingInlineStart: `${12 + row.depth * 14}px` }"
+              :data-tree-path="row.node.path"
               :aria-expanded="row.node.dir ? expandedDirs.has(row.node.path) : undefined"
               :aria-selected="!row.node.dir && selectedPath === row.node.path"
               :title="row.node.path"

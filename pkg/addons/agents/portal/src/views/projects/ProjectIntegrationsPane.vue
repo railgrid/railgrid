@@ -57,6 +57,13 @@ async function load(): Promise<void> {
   }
 }
 
+watch(() => props.projectName, () => {
+  loadSerial++
+  loading.value = false
+  error.value = ''
+  projectView.value = null
+})
+
 watch([() => props.projectName, () => props.active], ([name, active]) => {
   if (name && active) void load()
 }, { immediate: true })

@@ -274,7 +274,7 @@ function highlightCodeLikeLine(
       i += ident.length
       continue
     }
-    if (/[{}()[\].,:;?+-/*=<>!&|]/.test(ch)) {
+    if (/[{}()[\].,:;?+/*=<>!&|-]/.test(ch)) {
       out += tok('punct', ch)
       i++
       continue
@@ -390,7 +390,7 @@ function highlightCssLine(line: string, state: { inBlockComment: boolean }): str
       i += atRule[0].length
       continue
     }
-    const prop = /^(--?[A-Za-z0-9-]+)(\s*:)/.exec(line.slice(i))
+    const prop = /^((?:--)?[A-Za-z][A-Za-z0-9-]*|-[A-Za-z0-9-]+)(\s*:)/.exec(line.slice(i))
     if (prop && (i === 0 || /[\s{;]/.test(line[i - 1]))) {
       out += tok('key', prop[1]) + tok('punct', prop[2])
       i += prop[0].length

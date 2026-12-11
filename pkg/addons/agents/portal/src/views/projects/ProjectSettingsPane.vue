@@ -96,22 +96,33 @@ async function load(): Promise<void> {
 }
 
 watch(() => props.projectName, () => {
+  loadSerial++
+  loading.value = false
+  uid.value = ''
+  displayName.value = ''
+  description.value = ''
+  initialDisplayName.value = ''
+  initialDescription.value = ''
   projectView.value = null
   void load()
 }, { immediate: true })
 
 async function save(): Promise<void> {
-  if (saving.value || !displayName.value.trim() || !isDirty.value) return
+  const targetProject = props.projectName
+  if (!targetProject || saving.value || !displayName.value.trim() || !isDirty.value) return
   saving.value = true
   const nextName = displayName.value.trim()
   const nextDesc = description.value.trim()
+  const targetUID = uid.value || undefined
   try {
-    await updateProjectDetails(props.api.ctx, props.projectName, {
+    await updateProjectDetails(props.api.ctx, targetProject, {
       displayName: nextName,
       description: nextDesc,
-    }, uid.value || undefined)
-    initialDisplayName.value = nextName
-    initialDescription.value = nextDesc
+    }, targetUID)
+    if (props.projectName === targetProject) {
+      initialDisplayName.value = nextName
+      initialDescription.value = nextDesc
+    }
     await props.store.refresh('projects')
     toast('ok', 'Project details updated.')
   } catch (err) {
@@ -122,20 +133,25 @@ async function save(): Promise<void> {
 }
 
 async function remove(): Promise<void> {
-  if (deleting.value) return
+  const targetProject = props.projectName
+  if (!targetProject || deleting.value) return
+  const label = displayName.value || targetProject
+  const targetUID = uid.value || undefined
   const ok = await confirmDialog({
-    title: `Delete project “${displayName.value || props.projectName}”?`,
+    title: `Delete project “${label}”?`,
     message: 'This deletes the Project CR and its preview/production runtime.',
     danger: true,
     confirmLabel: 'Delete project',
   })
-  if (!ok) return
+  if (!ok || props.projectName !== targetProject) return
   deleting.value = true
   try {
-    await deleteProject(props.api.ctx, props.projectName, uid.value || undefined)
+    await deleteProject(props.api.ctx, targetProject, targetUID)
     await props.store.refresh('projects')
-    emit('deleted')
-    toast('ok', `Deleted project ${props.projectName}.`)
+    if (props.projectName === targetProject) {
+      emit('deleted')
+    }
+    toast('ok', `Deleted project ${targetProject}.`)
   } catch (err) {
     toast('error', err instanceof Error ? err.message : 'Could not delete project.')
   } finally {

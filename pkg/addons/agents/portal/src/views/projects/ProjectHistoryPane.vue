@@ -85,26 +85,40 @@ async function load(): Promise<void> {
 
 async function restore(commit: ProjectCommit): Promise<void> {
   const sha = commit.commitSHA?.trim() || ''
-  if (!sha || restoringSHA.value) return
+  const targetProject = props.projectName
+  const targetRev = sourceRevision.value
+  if (!sha || !targetProject || restoringSHA.value) return
   const ok = await confirmDialog({
     title: 'Restore project files?',
-    message: `Replace working workspace files in ${props.projectName} with commit ${sha.slice(0, 7)}.`,
+    message: `Replace working workspace files in ${targetProject} with commit ${sha.slice(0, 7)}.`,
     confirmLabel: 'Restore checkpoint',
     danger: true,
   })
-  if (!ok) return
+  if (!ok || props.projectName !== targetProject) return
   restoringSHA.value = sha
   try {
-    await restoreProjectCheckpoint(props.api.ctx, props.projectName, sha, sourceRevision.value)
+    await restoreProjectCheckpoint(props.api.ctx, targetProject, sha, targetRev)
     toast('ok', `Restored workspace to ${sha.slice(0, 7)}.`)
-    emit('restored')
-    await load()
+    if (props.projectName === targetProject) {
+      emit('restored')
+      await load()
+    }
   } catch (err) {
     toast('error', err instanceof Error ? err.message : 'Could not restore checkpoint.')
   } finally {
     restoringSHA.value = ''
   }
 }
+
+watch(() => props.projectName, () => {
+  loadSerial++
+  loading.value = false
+  error.value = ''
+  rawCommits.value = []
+  sourceRevision.value = 0
+  repoRef.value = ''
+  repoBranch.value = ''
+})
 
 watch([() => props.projectName, () => props.active, () => props.refreshTick], ([name, active]) => {
   if (name && active) void load()

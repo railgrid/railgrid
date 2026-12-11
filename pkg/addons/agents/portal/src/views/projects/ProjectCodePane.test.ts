@@ -138,6 +138,14 @@ describe('codeHighlight helpers', () => {
     expect(lines[0]).toContain('agents-code-tok--number')
   })
 
+  it('highlights CSS standard and custom properties', () => {
+    const lines = highlightCodeLines('  display: flex;\n  --color-accent: #8b6bff;\n  margin: 12px;', 'style.css')
+    expect(lines[0]).toContain('<span class="agents-code-tok agents-code-tok--key">display</span>')
+    expect(lines[1]).toContain('<span class="agents-code-tok agents-code-tok--key">--color-accent</span>')
+    expect(lines[2]).toContain('<span class="agents-code-tok agents-code-tok--key">margin</span>')
+    expect(lines[2]).toContain('<span class="agents-code-tok agents-code-tok--number">12px</span>')
+  })
+
   it('escapes HTML safely in all modes including plain text and html', () => {
     const plain = highlightCodeLines('<script>alert("xss")</script>', 'notes.txt')
     expect(plain[0]).not.toContain('<script>')

@@ -80,19 +80,32 @@ async function load(): Promise<void> {
 }
 
 async function deployProduction(): Promise<void> {
-  if (promoting.value) return
+  const targetProject = props.projectName
+  if (!targetProject || promoting.value) return
+  const commitSHA = latestRelease.value?.commitSHA || promotion.value?.commitSHA
   promoting.value = true
   try {
-    const res = await promoteProject(props.api.ctx, props.projectName, latestRelease.value?.commitSHA || promotion.value?.commitSHA)
+    const res = await promoteProject(props.api.ctx, targetProject, commitSHA)
     toast('ok', res.url ? `Deployed to ${res.url}` : 'Production deployment started.')
-    emit('promoted')
-    await load()
+    if (props.projectName === targetProject) {
+      emit('promoted')
+      await load()
+    }
   } catch (err) {
     toast('error', err instanceof Error ? err.message : 'Production deployment failed.')
   } finally {
     promoting.value = false
   }
 }
+
+watch(() => props.projectName, () => {
+  loadSerial++
+  loading.value = false
+  error.value = ''
+  promotion.value = null
+  releases.value = []
+  copiedURL.value = false
+})
 
 watch([() => props.projectName, () => props.active], ([name, active]) => {
   if (name && active) void load()
