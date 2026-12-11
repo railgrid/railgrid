@@ -33,6 +33,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"k8s.io/apiserver/pkg/authentication/user"
+
+	"github.com/railgrid/railgrid/pkg/addons/sdk/readtools"
 )
 
 // VerbCaller reaches the add-on's own verbs the one way they exist: as kcp
@@ -52,6 +54,9 @@ type Deps struct {
 	// Instance: through kcp, as the caller. nil disables the dev tools with a
 	// clear error.
 	Verbs VerbCaller
+	// Kinds are the add-on's kinds, each of which gets a list and a get
+	// tool (readtools) beside the tools of this package, read as the caller.
+	Kinds []readtools.Kind
 }
 
 // NewHandler returns the streamable-HTTP MCP handler to mount at /mcp.
@@ -100,6 +105,10 @@ func newPerRequestServer(deps Deps, r *http.Request) *mcp.Server {
 	})
 
 	ident := identityFromRequest(r)
+	readtools.Register(srv, deps.Kinds, func(context.Context) (readtools.Reader, error) {
+		c, err := tenantClient(deps, ident)
+		return readtools.Reader{Client: c}, err
+	})
 	registerTools(srv, deps, ident)
 	return srv
 }

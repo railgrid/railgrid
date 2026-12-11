@@ -19,11 +19,13 @@ You may obtain a copy of the License at
 package mcpserver
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/railgrid/railgrid/pkg/addons/code/utils/commitbundle"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/readtools"
 )
 
 // Deps is what the MCP transport needs: clients acting as the caller, and the
@@ -31,6 +33,9 @@ import (
 type Deps struct {
 	Tenant  Callers
 	Bundles commitbundle.Store
+	// Kinds are the add-on's kinds, each of which gets a list and a get
+	// tool (readtools) beside the tools of this package, read as the caller.
+	Kinds []readtools.Kind
 }
 
 // NewHandler returns the streamable-HTTP MCP handler to mount at /mcp. Builds a
@@ -62,6 +67,10 @@ func newPerRequestServer(deps Deps, r *http.Request) *mcp.Server {
 	})
 
 	ident := identityFromRequest(r)
+	readtools.Register(srv, deps.Kinds, func(context.Context) (readtools.Reader, error) {
+		c, err := tenantClient(deps, ident)
+		return readtools.Reader{Client: c}, err
+	})
 	registerTools(srv, deps, ident)
 	return srv
 }

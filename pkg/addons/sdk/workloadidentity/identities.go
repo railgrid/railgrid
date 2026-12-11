@@ -216,6 +216,20 @@ func (i *Identities) Permissions(ctx context.Context, c client.Reader, cluster s
 	if !ownedBy(binding, owner) || binding.RoleRef.Name != name || !equality.Semantic.DeepEqual(binding.Subjects, want) {
 		return fmt.Sprintf("ClusterRoleBinding %s does not bind ClusterRole %s to the ServiceAccount yet", name, name), false, nil
 	}
+	// A role the hub keeps is bound, not written: whether it grants what
+	// its name says is the hub's, so the binding is all that is checked.
+	for _, role := range roles(grants) {
+		bound := &rbacv1.ClusterRoleBinding{}
+		bindingName := RoleBindingName(name, role)
+		if err := c.Get(ctx, client.ObjectKey{Name: bindingName}, bound); apierrors.IsNotFound(err) {
+			return fmt.Sprintf("ClusterRoleBinding %s is not written yet", bindingName), false, nil
+		} else if err != nil {
+			return "", false, err
+		}
+		if !ownedBy(bound, owner) || bound.RoleRef.Name != role || !equality.Semantic.DeepEqual(bound.Subjects, want) {
+			return fmt.Sprintf("ClusterRoleBinding %s does not bind ClusterRole %s to the ServiceAccount yet", bindingName, role), false, nil
+		}
+	}
 	who := subject(cluster, account)
 	for _, rule := range rules {
 		resource, subresource, _ := strings.Cut(rule.Resources[0], "/")

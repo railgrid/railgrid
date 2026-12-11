@@ -36,11 +36,17 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+
+	"github.com/railgrid/railgrid/pkg/addons/sdk/install"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/workloadidentity"
 )
 
 // A workspace Token is a ServiceAccount of the workspace, labelled
 // tokenLabel and marked by the hub (tokenMarkAnnotation), with a long-lived
-// token Secret of the same name, bound to the workspace's tools role.
+// token Secret of the same name, bound to the workspace's tools role. Beside
+// the tools role the hub keeps the access role
+// (workloadidentity.WorkspaceAccessRoleName): the same, read-only, which an
+// add-on binds its objects' identities to (an Agent with workspaceAccess).
 // Creating one writes the ServiceAccount and its mark; the rest is derived
 // from it by ReconcileWorkspaceTokens, which runs on every change to a Token
 // ServiceAccount:
@@ -122,8 +128,39 @@ func workspaceToolsRules(bound []rbacv1.PolicyRule) []rbacv1.PolicyRule {
 	return append(rules, bound...)
 }
 
-// syncWorkspaceToolsRole brings the tools role of a team workspace to the
-// add-ons it has bound. Idempotent.
+// workspaceAccessRules is the access role of a team workspace
+// (workloadidentity.WorkspaceAccessRoleName): what the tools role lets a
+// client find, and of the add-ons bound there only reading, and calling
+// their mcp endpoints. It is what an add-on binds to the identity of an
+// Agent whose workspace access is on, so an assistant sees every object of
+// the workspace it runs in, with its status, and reaches every add-on's
+// tools; what a tool then does is checked again by its add-on, as the
+// caller, so a tool that writes is refused to an identity holding only
+// this. A verb of an add-on (an action, "<resource>/<verb>") is not read
+// access and is left out.
+func workspaceAccessRules(bound []rbacv1.PolicyRule) []rbacv1.PolicyRule {
+	rules := workspaceToolsRules(nil)
+	read := []string{"get", "list", "watch"}
+	for _, rule := range bound {
+		if len(rule.Resources) != 1 || strings.Contains(rule.Resources[0], "/") {
+			continue
+		}
+		verbs := read
+		switch rule.Resources[0] {
+		case install.MCPResource:
+			// An MCP call is a POST, which kcp names create; a client may
+			// also GET the endpoint's event stream.
+			verbs = []string{"create", "get"}
+		case install.UIResource:
+			verbs = []string{"get"}
+		}
+		rules = append(rules, rbacv1.PolicyRule{APIGroups: rule.APIGroups, Resources: rule.Resources, Verbs: verbs})
+	}
+	return rules
+}
+
+// syncWorkspaceToolsRole brings the tools role and the access role of a team
+// workspace to the add-ons it has bound. Idempotent.
 func (b *Bootstrapper) syncWorkspaceToolsRole(ctx context.Context, orgUUID, wsUUID string) error {
 	bound, err := b.boundAddonRules(ctx, orgUUID, wsUUID)
 	if err != nil {
@@ -133,7 +170,10 @@ func (b *Bootstrapper) syncWorkspaceToolsRole(ctx context.Context, orgUUID, wsUU
 	if err != nil {
 		return fmt.Errorf("creating tenant client for %s/%s: %w", orgUUID, wsUUID, err)
 	}
-	return ensureClusterRole(ctx, client, WorkspaceToolsRoleName, workspaceToolsRules(bound))
+	if err := ensureClusterRole(ctx, client, WorkspaceToolsRoleName, workspaceToolsRules(bound)); err != nil {
+		return err
+	}
+	return ensureClusterRole(ctx, client, workloadidentity.WorkspaceAccessRoleName, workspaceAccessRules(bound))
 }
 
 func (b *Bootstrapper) tokenClient(orgUUID, wsUUID string) (kubernetes.Interface, error) {

@@ -38,6 +38,7 @@ import (
 
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/readtools"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -74,7 +75,9 @@ func (c callers) For(cluster string, caller user.Info) (dynamic.Interface, error
 
 // NewHandler is the streamable-HTTP MCP handler of the mcp resource. Each
 // request gets a server of its own, so each caller's identity stays its own.
-func NewHandler(callers Callers) http.Handler {
+// kinds are the add-on's kinds, each of which gets a list and a get tool
+// (readtools) beside the tools below, read as the caller.
+func NewHandler(callers Callers, kinds []readtools.Kind) http.Handler {
 	return mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		srv := mcp.NewServer(&mcp.Implementation{Name: "railgrid-ai", Title: "railgrid ai add-on", Version: "0.1.0"}, &mcp.ServerOptions{
 			Instructions: "The models, skills and tool connections of your railgrid workspace. " +
@@ -83,9 +86,27 @@ func NewHandler(callers Callers) http.Handler {
 				"list_tool_connections shows the external tool sources an assistant may be granted. " +
 				"Model providers and their keys are set up in the portal.",
 		})
+		registerReads(srv, callers, kinds, r)
 		register(srv, callers, r)
 		return srv
 	}, &mcp.StreamableHTTPOptions{Stateless: true})
+}
+
+// registerReads adds the read tools of the add-on's kinds, reading as the
+// caller: kcp decides what they see.
+func registerReads(srv *mcp.Server, callers Callers, kinds []readtools.Kind, r *http.Request) {
+	var cluster string
+	if req, ok := virtualworkspace.RequestFrom(r.Context()); ok {
+		cluster = req.Cluster
+	}
+	caller, _ := virtualworkspace.CallerFrom(r.Context())
+	readtools.Register(srv, kinds, func(context.Context) (readtools.Reader, error) {
+		if callers == nil {
+			return readtools.Reader{}, errors.New("the add-on cannot act as the caller")
+		}
+		c, err := callers.For(cluster, caller)
+		return readtools.Reader{Client: c}, err
+	})
 }
 
 type modelSummary struct {

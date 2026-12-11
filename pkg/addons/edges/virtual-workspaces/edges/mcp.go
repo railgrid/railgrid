@@ -35,15 +35,20 @@ import (
 	_ "github.com/containers/kubernetes-mcp-server/pkg/toolsets/core"
 	_ "github.com/containers/kubernetes-mcp-server/pkg/toolsets/helm"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
+
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/edges/tunnel"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/readtools"
 )
 
 // The workspace's MCP endpoint: the mcp resource,
@@ -78,6 +83,7 @@ func (p *Server) serveMCP(w http.ResponseWriter, r *http.Request, cluster string
 		return
 	}
 	srv := mcp.NewServer(mcpImplementation, &mcp.ServerOptions{Instructions: mcpInstructions(targets)})
+	p.registerReads(srv, cluster, caller)
 	view.registerListEdges(srv)
 	view.registerEdgeStatus(srv)
 	if len(targets) > 0 {
@@ -100,6 +106,25 @@ func (p *Server) serveMCP(w http.ResponseWriter, r *http.Request, cluster string
 		DisableLocalhostProtection: true,
 	})
 	handler.ServeHTTP(w, r)
+}
+
+// registerReads adds the read tools of the add-on's kinds (list_linuxservers,
+// get_kubernetescluster, ...): they read as the add-on, so each asks kcp
+// first whether the caller may list or get what it is about to.
+func (p *Server) registerReads(srv *mcp.Server, cluster string, caller user.Info) {
+	readtools.Register(srv, p.kinds, func(ctx context.Context) (readtools.Reader, error) {
+		ws, err := p.clusters.GetCluster(ctx, multicluster.ClusterName(cluster))
+		if err != nil {
+			return readtools.Reader{}, fmt.Errorf("workspace %s: %w", cluster, err)
+		}
+		dyn, err := dynamic.NewForConfig(ws.GetConfig())
+		if err != nil {
+			return readtools.Reader{}, err
+		}
+		return readtools.Reader{Client: dyn, Allowed: func(ctx context.Context, attrs authorizationv1.ResourceAttributes) (bool, error) {
+			return p.reviewer.Allowed(ctx, cluster, caller, attrs)
+		}}, nil
+	})
 }
 
 // mcpInstructions seeds a client with what this endpoint is.

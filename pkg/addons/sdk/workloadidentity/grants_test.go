@@ -317,3 +317,86 @@ func TestRules(t *testing.T) {
 		t.Errorf("Rules = %+v, want %+v", rules, want)
 	}
 }
+
+// accessAnnotation is where a test widget says whether it wants the
+// workspace's access role; anything but "off" wants it.
+const accessAnnotation = "test/access"
+
+func accessUses(ctx context.Context, c client.Reader, owner Owner) ([]Grant, error) {
+	grants, err := modelsNamed(ctx, c, owner)
+	if err != nil {
+		return nil, err
+	}
+	if owner.GetAnnotations()[accessAnnotation] != "off" {
+		grants = append(grants, WorkspaceAccess)
+	}
+	return grants, nil
+}
+
+// A Grant with Role set binds a role the hub keeps, with a binding of its
+// own beside the widget's role: written and owned like the rest, reported by
+// Permissions until it is, and emptied when the widget stops asking for it.
+func TestRoleGrantsBindAHubRole(t *testing.T) {
+	ws := newWorkspace(testCluster, usingWidget("alpha", "uid-1", "smart"))
+	r, err := newReconciler(ws, newScheme(), Options{Owner: &widget{}, AddonName: testAddon, Prefix: testPrefix, Uses: accessUses})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws.allow = func(authorizationv1.SubjectAccessReviewSpec) bool { return true }
+	f := &fixture{t: t, ws: ws, r: r}
+	f.reconcile("alpha")
+	w := f.widget("alpha")
+	f.assertGrants(w, "smart")
+
+	name := Name(testPrefix, "alpha", "uid-1")
+	bindingName := RoleBindingName(name, WorkspaceAccessRoleName)
+	if bindingName != name+"-railgrid-workspace-access" {
+		t.Errorf("binding name %s", bindingName)
+	}
+	binding := &rbacv1.ClusterRoleBinding{}
+	if err := ws.client.Get(t.Context(), client.ObjectKey{Name: bindingName}, binding); err != nil {
+		t.Fatalf("the access binding: %v", err)
+	}
+	want := rbacv1.Subject{Kind: "ServiceAccount", Namespace: Namespace, Name: name}
+	if binding.RoleRef.Name != WorkspaceAccessRoleName || len(binding.Subjects) != 1 || binding.Subjects[0] != want {
+		t.Errorf("binding = %+v", binding)
+	}
+	if binding.Labels[OwnerLabel] != testAddon || metav1.GetControllerOf(binding) == nil || metav1.GetControllerOf(binding).UID != w.UID {
+		t.Errorf("the binding is not the widget's inside the claim: %+v", binding.ObjectMeta)
+	}
+	// The role is the hub's: Rules carries nothing of it.
+	if rules := Rules([]Grant{WorkspaceAccess}); len(rules) != 0 {
+		t.Errorf("a role grant made rules: %+v", rules)
+	}
+	grants, _ := accessUses(t.Context(), nil, w)
+	if missing, _, err := NewIdentities(ws, testPrefix).Permissions(t.Context(), ws.client, testCluster, w, grants); err != nil || missing != "" {
+		t.Errorf("Permissions: %q, %v", missing, err)
+	}
+
+	// Taken away by hand: put back.
+	binding.Subjects = nil
+	if err := ws.client.Update(t.Context(), binding); err != nil {
+		t.Fatal(err)
+	}
+	if missing, _, _ := NewIdentities(ws, testPrefix).Permissions(t.Context(), ws.client, testCluster, w, grants); !strings.Contains(missing, bindingName) {
+		t.Errorf("Permissions with the binding emptied: %q", missing)
+	}
+	f.reconcile("alpha")
+	if err := ws.client.Get(t.Context(), client.ObjectKey{Name: bindingName}, binding); err != nil || len(binding.Subjects) != 1 {
+		t.Errorf("the binding was not put back: %+v, %v", binding.Subjects, err)
+	}
+
+	// Turned off: the binding stays, with nobody in it.
+	w.Annotations[accessAnnotation] = "off"
+	if err := ws.client.Update(t.Context(), w); err != nil {
+		t.Fatal(err)
+	}
+	f.reconcile("alpha")
+	if err := ws.client.Get(t.Context(), client.ObjectKey{Name: bindingName}, binding); err != nil {
+		t.Fatalf("after turning access off: %v", err)
+	}
+	if len(binding.Subjects) != 0 {
+		t.Errorf("the binding still grants: %+v", binding.Subjects)
+	}
+	f.assertGrants(f.widget("alpha"), "smart")
+}

@@ -52,6 +52,7 @@ import (
 	assistantpostgres "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/postgres"
 	"github.com/railgrid/railgrid/pkg/addons/ai/skills"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/metrics"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/readtools"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/vwhealth"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/workloadidentity"
@@ -94,6 +95,10 @@ func runServe(ctx context.Context) error {
 	callers, err := mcpserver.CallersFor(config)
 	if err != nil {
 		return err
+	}
+	kinds, err := readtools.KindsFromExport(assets, "assets/kcp/apiexport.yaml", agentsv1alpha1.GroupName, agentsv1alpha1.Version)
+	if err != nil {
+		return fmt.Errorf("the add-on's kinds: %w", err)
 	}
 
 	publicURL := strings.TrimSpace(os.Getenv("AGENTS_PUBLIC_URL"))
@@ -210,7 +215,7 @@ func runServe(ctx context.Context) error {
 				AddonSkills: func(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, allowGroup func(context.Context, string) (bool, error)) ([]skills.Source, error) {
 					return eng.AddonSkillsForAgent(ctx, cluster, agent, allowGroup)
 				},
-				MCP:   mcpserver.NewHandlerWithSelfConfig(callers, selfConfigMCP),
+				MCP:   mcpserver.NewHandlerWithSelfConfig(callers, selfConfigMCP, kinds),
 				UI:    portalFiles(),
 				Ready: ready.Check,
 			}).VirtualWorkspace(),

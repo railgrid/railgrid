@@ -30,6 +30,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apiserver/pkg/authentication/user"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/client-go/rest"
@@ -376,5 +377,76 @@ func TestSkillsOnlyAddonGenerateExportsMCP(t *testing.T) {
 	}
 	if _, err := fs.ReadFile(files, "apiresourceschema-mcp.guides.example.dev.yaml"); err != nil {
 		t.Fatalf("expected MCP APIResourceSchema for skills-only addon: %v", err)
+	}
+}
+
+// Every kind of the add-on gets a list and a get tool beside the add-on's
+// own, and a tool the add-on names like one of them is the add-on's.
+func TestKindsGetReadTools(t *testing.T) {
+	a := Addon{
+		Name: "widgets", Group: "example.dev", Version: "v1",
+		CRDs: fstest.MapFS{"example.dev_widgets.yaml": {Data: []byte(widgetCRD)}},
+		Tools: []Tool{{
+			Name: "get_widget", Description: "The add-on's own.",
+			Handle: func(context.Context, Call, json.RawMessage) (any, error) { return "mine", nil },
+		}},
+	}
+	if err := a.validate(); err != nil {
+		t.Fatal(err)
+	}
+	if mcp, err := a.servesMCP(); err != nil || !mcp {
+		t.Fatalf("servesMCP = %v, %v", mcp, err)
+	}
+	// Nobody is allowed anything: the read tool refuses, and says so.
+	rv := &reviews{allowed: map[string]bool{}}
+	server := serve(a, rv, mcpRequest, &user.DefaultInfo{Name: "alice"})
+	defer server.Close()
+	session := connect(t, server.URL)
+	var names []string
+	for tool, err := range session.Tools(t.Context(), nil) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, tool.Name)
+	}
+	if strings.Join(names, ",") != "get_widget,list_widgets" {
+		t.Fatalf("tools %v, want get_widget,list_widgets", names)
+	}
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "get_widget", Arguments: map[string]any{"name": "w"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError || text(result) != "mine" {
+		t.Errorf("get_widget answered %q (error %v), want the add-on's own", text(result), result.IsError)
+	}
+	result, err = session.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_widgets", Arguments: map[string]any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError || !strings.Contains(text(result), "you may not list widgets of example.dev") {
+		t.Errorf("list_widgets answered %q (error %v), want the refusal", text(result), result.IsError)
+	}
+	if len(rv.asked) != 1 || rv.asked[0].User != "alice" || rv.asked[0].ResourceAttributes.Verb != "list" || rv.asked[0].ResourceAttributes.Resource != "widgets" {
+		t.Errorf("kcp was asked %+v, want whether alice may list widgets", rv.asked)
+	}
+
+	// What init installs has the MCP endpoint, tools of its own or not.
+	files, err := Addon{Name: "widgets", Group: "example.dev", Version: "v1", CRDs: a.CRDs}.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	export, err := install.LoadAPIExport(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resources, _, _ := unstructured.NestedSlice(export.Object, "spec", "resources")
+	exported := false
+	for _, raw := range resources {
+		if raw.(map[string]any)["name"] == install.MCPResource {
+			exported = true
+		}
+	}
+	if !exported {
+		t.Error("an add-on with a kind and no tools of its own exports no mcp resource")
 	}
 }

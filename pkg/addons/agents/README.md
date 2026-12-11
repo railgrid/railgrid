@@ -84,9 +84,21 @@ nothing else:
   `macosservers/harness`);
 - `get`, `list` on `apis.kcp.io` `apibindings`, so a turn can find the
   add-ons bound in the workspace: the one rule without names
-  (`workloadidentity.FindAddons`). Using an add-on's tools (its `mcp`
-  resource) stays a person's grant; an add-on the agent was not granted is
-  simply not offered.
+  (`workloadidentity.FindAddons`).
+
+**Workspace access.** While `spec.workspaceAccess` is on (the default), the
+add-on also binds the ServiceAccount to the workspace's
+`railgrid:workspace-access` ClusterRole, with a ClusterRoleBinding of its own
+(`<ServiceAccount>-railgrid-workspace-access`, owned by the Agent). The hub
+keeps that role in step with the add-ons bound in the workspace: `get`,
+`list` and `watch` on every kind of each, `create` on each one's `mcp`
+resource, and what finding them takes. That is what lets a turn see every
+object of the workspace, with its status, and use every bound add-on's
+tools, a newly bound add-on included with nothing done; it writes nothing,
+and a tool that writes is checked again by its add-on, as the agent. Set
+`workspaceAccess: false` and the binding is emptied (the add-on deletes
+nothing): the agent then reaches only what people grant its ServiceAccount,
+and an add-on it was not granted is simply not offered.
 
 The role follows the spec: a Model swapped leaves the role and its successor
 enters, and a role or binding edited or deleted by hand is put back. A Model
@@ -230,10 +242,12 @@ also work on a code Repository instead of the agent's workspace: see
 gaps of the runtime: interrupting a parked harness turn does not reach the
 edge, and `steer` messages are dropped on harness turns.
 
-To let an Agent use the other add-ons' tools, grant its ServiceAccount what
-finding them takes, and the add-ons' `mcp` resources (or bind the
+An Agent with `spec.workspaceAccess` on (the default) is bound to the
+workspace's `railgrid:workspace-access` role and has all of this. One with it
+off reaches only what people grant its ServiceAccount: what finding the
+add-ons takes, and the `mcp` resources of the add-ons it should use (or the
 workspace's `railgrid:workspace-tools` role, which the hub keeps in step with
-the bound add-ons):
+the bound add-ons and which every Token holds):
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -251,7 +265,18 @@ rules:
 ```
 
 What a tool then does is checked again by its add-on, as the agent: `get` on
-LinuxServers for the edges tools, and so on.
+LinuxServers for the edges tools, and so on. With workspace access on, a
+bound add-on whose `mcp` resource still refuses the agent is reported in the
+transcript ("Some tools are unavailable for this turn"); with it off, one the
+agent was not granted is left out in silence.
+
+Every add-on's `mcp` endpoint also has a `list_<plural>` and a
+`get_<singular>` tool for each of its kinds (`pkg/addons/sdk/readtools`):
+`data-warehouse__list_tables`, `edges__get_linuxserver`, and so on. A list is
+each object's name, age, phase, Ready and status conditions with their
+reasons and messages; a get is the whole object. They read what kcp lets the
+agent read, so an agent with workspace access can look at anything in its
+workspace and say why it is not Ready.
 
 The workspace's `mcp` resource has `list_agents`, `list_runs`, `get_run` and
 `run_agent` (which calls the `run` verb as the caller). The `ui` resource

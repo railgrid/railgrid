@@ -119,8 +119,11 @@ func (d *addonEndpoints) workspace(cluster, bearer string) *rest.Config {
 
 // sources is one Source per bound add-on endpoint of the cluster, found as
 // the Agent. What cannot be found is a Source that says why, so the turn runs
-// on without those tools and the transcript tells.
-func (d *addonEndpoints) sources(ctx context.Context, cluster string, token func(context.Context) (string, error)) []tools.Source {
+// on without those tools and the transcript tells. granted says the Agent's
+// identity is meant to reach every add-on's endpoint (spec.workspaceAccess):
+// then one that refuses it is reported too, where otherwise an add-on the
+// Agent was not granted is left out in silence, as a person's choice.
+func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted bool, token func(context.Context) (string, error)) []tools.Source {
 	bearer, err := token(ctx)
 	if err != nil {
 		return []tools.Source{failing(fmt.Errorf("the add-ons' tools: minting the agent's token: %w", err))}
@@ -142,8 +145,9 @@ func (d *addonEndpoints) sources(ctx context.Context, cluster string, token func
 			Token:      func(context.Context) (string, error) { return bearer, nil },
 			HTTPClient: d.client,
 			// An add-on the agent may not use is not offered, and that is
-			// no failure: its mcp is a person's grant.
-			ForbiddenIsNone: true,
+			// no failure unless the agent's workspace access says it
+			// should be: its mcp is otherwise a person's grant.
+			ForbiddenIsNone: !granted,
 		})
 	}
 	return out

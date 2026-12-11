@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261205-7f985ee35e91.agents.agents.ai.railgrid.ai
+  name: v261210-9d0fa39ad.agents.agents.ai.railgrid.ai
 spec:
   group: agents.ai.railgrid.ai
   names:
@@ -484,6 +484,16 @@ spec:
                       type: array
                   type: object
               type: object
+            workspaceAccess:
+              default: true
+              description: |-
+                WorkspaceAccess lets the agent see the workspace it is in and use the
+                tools of the add-ons bound there: its ServiceAccount is bound to the
+                workspace's railgrid:workspace-access role, which the hub keeps in
+                step with the bound add-ons (get, list and watch on every kind of
+                each, and the call of each one's mcp endpoint). Defaults to true. Off,
+                the agent reaches only what people grant its ServiceAccount.
+              type: boolean
           required:
           - displayName
           - runtime

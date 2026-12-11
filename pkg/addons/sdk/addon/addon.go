@@ -137,9 +137,13 @@ type Addon struct {
 	// binds it: workspace resources of its API, for what belongs to the
 	// workspace rather than to one object.
 	Endpoints []Endpoint
-	// Tools are the add-on's MCP endpoint in each workspace that binds it,
-	// which the hub folds into the workspace's own. None, and the add-on
-	// exports no endpoint unless Skills are set.
+	// Tools are the add-on's own tools, in its MCP endpoint in each
+	// workspace that binds it, which the hub folds into the workspace's own.
+	// The endpoint has, besides them, a list_<plural> and a get_<singular>
+	// tool for every kind of CRDs (pkg/addons/sdk/readtools): an assistant
+	// sees every object of the workspace, with its status, without a tool
+	// written for it. A Tool named like one of those takes its place. None,
+	// and the add-on still exports the endpoint when Skills or CRDs are set.
 	Tools []Tool
 	// MCPInstructions is sent as the MCP server's InitializeResult.Instructions
 	// when non-empty; unset, Spec.Description is sent instead.
@@ -200,11 +204,11 @@ func (a Addon) exportName() string {
 // forwarded reports whether kcp forwards anything to the add-on's server: a
 // verb, a backend endpoint, the MCP endpoint or the micro-frontend.
 func (a Addon) forwarded() bool {
-	return len(a.Verbs) > 0 || len(a.Endpoints) > 0 || a.hasMCP() || a.UI != nil
-}
-
-func (a Addon) hasMCP() bool {
-	return len(a.Tools) > 0 || a.Skills != nil
+	if len(a.Verbs) > 0 || len(a.Endpoints) > 0 || a.UI != nil {
+		return true
+	}
+	mcp, _ := a.servesMCP()
+	return mcp
 }
 
 func (a Addon) validate() error {
@@ -267,6 +271,9 @@ func (a Addon) validate() error {
 		if _, err := collectSkillResources(a.Name, a.Skills); err != nil {
 			return fmt.Errorf("add-on %s: %w", a.Name, err)
 		}
+	}
+	if _, err := a.kinds(); err != nil {
+		return fmt.Errorf("add-on %s: %w", a.Name, err)
 	}
 	return nil
 }
@@ -423,9 +430,13 @@ func (a Addon) Generate() (fs.FS, error) {
 	for _, endpoint := range a.Endpoints {
 		endpoints = append(endpoints, endpoint.Name)
 	}
+	mcp, err := a.servesMCP()
+	if err != nil {
+		return nil, fmt.Errorf("add-on %s: %w", a.Name, err)
+	}
 	files, err := install.Generate(install.GenerateOptions{
 		ExportName: a.exportName(), Group: a.Group, Version: a.Version,
-		CRDs: a.CRDs, Verbs: verbs, MCP: a.hasMCP(), UI: a.UI != nil, Endpoints: endpoints,
+		CRDs: a.CRDs, Verbs: verbs, MCP: mcp, UI: a.UI != nil, Endpoints: endpoints,
 		Endpoint: a.Name, Claims: a.claims(),
 	})
 	if err != nil || a.UI == nil || len(a.UI.ResourceRoutes) == 0 {
@@ -523,7 +534,7 @@ func (a Addon) Serve(ctx context.Context, config *rest.Config) error {
 // micro-frontend.
 func (a Addon) workspacesOptions(reviewer *virtualworkspace.Reviewer, ready func() error) virtualworkspace.WorkspacesOptions {
 	var resources []string
-	if a.hasMCP() {
+	if mcp, err := a.servesMCP(); err == nil && mcp {
 		resources = []string{install.MCPResource}
 	}
 	var endpoints []string
@@ -552,8 +563,11 @@ func (a Addon) handler(clients *workspaces.Dynamic, reviewer *virtualworkspace.R
 		endpoints[endpoint.Name] = endpoint
 	}
 	var tools http.Handler
-	if a.hasMCP() {
-		tools = a.mcpHandler()
+	// The kinds are read once: the handler serves many requests, and they
+	// are the binary's. validate has read them already, so an error here
+	// is one it reported.
+	if kinds, err := a.kinds(); err == nil && (len(a.Tools) > 0 || a.Skills != nil || len(kinds) > 0) {
+		tools = a.mcpHandler(kinds)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		req, ok := virtualworkspace.RequestFrom(r.Context())

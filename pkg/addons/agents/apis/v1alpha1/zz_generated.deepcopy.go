@@ -237,6 +237,11 @@ func (in *AgentSpec) DeepCopyInto(out *AgentSpec) {
 		copy(*out, *in)
 	}
 	in.Tools.DeepCopyInto(&out.Tools)
+	if in.WorkspaceAccess != nil {
+		in, out := &in.WorkspaceAccess, &out.WorkspaceAccess
+		*out = new(bool)
+		**out = **in
+	}
 	in.Memory.DeepCopyInto(&out.Memory)
 	out.Limits = in.Limits
 	if in.Channels != nil {

@@ -29,6 +29,7 @@ import (
 	aivw "github.com/railgrid/railgrid/pkg/addons/ai/virtual-workspaces/ai"
 	"github.com/railgrid/railgrid/pkg/addons/ai/virtual-workspaces/mcpserver"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/metrics"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/readtools"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/vwhealth"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/workspaces"
@@ -65,6 +66,10 @@ func runServe(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	kinds, err := readtools.KindsFromExport(assets, "assets/kcp/apiexport.yaml", aiv1alpha1.GroupName, aiv1alpha1.Version)
+	if err != nil {
+		return fmt.Errorf("the add-on's kinds: %w", err)
+	}
 
 	// Ready means this replica is watching every workspace that bound the
 	// export and, while it leads, that the reconcilers are too.
@@ -90,7 +95,7 @@ func runServe(ctx context.Context) error {
 			aivw.New(aivw.Options{
 				Reviewer:   virtualworkspace.NewReviewer(virtualworkspace.ReviewsFromClusters(clusters)),
 				Workspaces: workspaces.NewDynamic(clusters),
-				MCP:        mcpserver.NewHandler(callers),
+				MCP:        mcpserver.NewHandler(callers, kinds),
 				UI:         portalFiles(),
 				Ready:      ready.Check,
 				// The test verb dials what its caller wrote.
