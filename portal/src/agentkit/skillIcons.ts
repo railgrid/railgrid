@@ -8,6 +8,7 @@ export type SkillIconPreset =
   | 'rocket'
   | 'database'
   | 'globe'
+  | 'layout'
   | 'file-text'
 
 export interface SkillIconVisual {
@@ -41,6 +42,7 @@ const KNOWN_PRESETS = new Set<SkillIconPreset>([
   'rocket',
   'database',
   'globe',
+  'layout',
   'file-text',
 ])
 
@@ -86,7 +88,8 @@ export function resolveSkillVisual(
   }
 
   let preset: SkillIconPreset = 'book'
-  if (/(summary|doc|guide|readme|note|write|plan|grill)/.test(bare)) preset = 'file-text'
+  if (/(generative|ui|mock|prototype|design|visual|widget|diagram|layout)/.test(bare)) preset = 'layout'
+  else if (/(summary|doc|guide|readme|note|write|plan|grill)/.test(bare)) preset = 'file-text'
   else if (/(schedule|cron|automat|timer|watch)/.test(bare)) preset = 'clock'
   else if (/(mcp|tool|debug|fix|lint|repair|build|test)/.test(bare)) preset = 'wrench'
   else if (/(code|api|sdk|migrat|script|workflow|dev)/.test(bare)) preset = 'code'
@@ -185,6 +188,16 @@ export const SKILL_ICON_SPECS: Record<SkillIconPreset, SkillIconSpec> = {
       { tag: 'path', attrs: { d: 'M12 3a14 14 0 0 0 0 18' } },
       { tag: 'path', attrs: { d: 'M12 3a14 14 0 0 1 0 18' } },
       { tag: 'path', attrs: { d: 'M3.5 12h17' } },
+    ],
+  },
+  layout: {
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: '1.75',
+    shapes: [
+      { tag: 'rect', attrs: { width: '18', height: '18', x: '3', y: '3', rx: '2' } },
+      { tag: 'path', attrs: { d: 'M3 9h18' } },
+      { tag: 'path', attrs: { d: 'M9 21V9' } },
     ],
   },
   'file-text': {

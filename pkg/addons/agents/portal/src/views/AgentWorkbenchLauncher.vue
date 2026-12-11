@@ -17,6 +17,12 @@ export interface SideQuestionLauncherSummary {
   updatedAt?: string
 }
 
+export interface UIMockLauncherSummary {
+  id: string
+  title: string
+  summary?: string
+}
+
 const props = defineProps<{
   tabs: readonly AgentWorkbenchTabDescriptor[]
   active?: boolean
@@ -24,6 +30,7 @@ const props = defineProps<{
   agentName?: string
   canCreateSideQuestion?: boolean
   sideQuestions?: readonly SideQuestionLauncherSummary[]
+  uiMocks?: readonly UIMockLauncherSummary[]
 }>()
 
 const emit = defineEmits<{
@@ -31,10 +38,12 @@ const emit = defineEmits<{
   'select-existing-tab': [tabId: string]
   'new-side-question': []
   'open-side-question': [sessionId: string]
+  'open-ui-mock': [uiId: string]
 }>()
 
 const NEW_SIDE_QUESTION_ID = '__new-side-question__'
 const OPEN_SIDE_QUESTION_PREFIX = 'open-sq:'
+const OPEN_UI_MOCK_PREFIX = 'open-ui:'
 
 const query = ref('')
 const normalizedQuery = computed(() => query.value.trim().toLowerCase())
@@ -91,6 +100,23 @@ const suggestedItems = computed<AIWorkbenchLauncherItemView[]>(() => {
       })
     }
   }
+  if (props.uiMocks?.length) {
+    const openMockIDs = new Set(
+      props.tabs.map(tab => tab.uiMock?.uiId).filter((id): id is string => Boolean(id)),
+    )
+    for (const mock of props.uiMocks) {
+      if (openMockIDs.has(mock.id)) continue
+      const title = mock.title?.trim() || 'Interactive Mock'
+      if (normalizedQuery.value && !`${title} ${mock.summary ?? ''}`.toLowerCase().includes(normalizedQuery.value)) continue
+      out.push({
+        id: `${OPEN_UI_MOCK_PREFIX}${mock.id}`,
+        title,
+        ...(mock.summary ? { subtitle: mock.summary } : {}),
+        group: 'Interactive Mocks',
+        icon: agentWorkbenchIcons['ui-mock'],
+      })
+    }
+  }
   return out
 })
 
@@ -127,6 +153,11 @@ function select(id: string): void {
   if (id.startsWith(OPEN_SIDE_QUESTION_PREFIX)) {
     const sessionId = id.slice(OPEN_SIDE_QUESTION_PREFIX.length)
     if (sessionId) emit('open-side-question', sessionId)
+    return
+  }
+  if (id.startsWith(OPEN_UI_MOCK_PREFIX)) {
+    const uiId = id.slice(OPEN_UI_MOCK_PREFIX.length)
+    if (uiId) emit('open-ui-mock', uiId)
     return
   }
   if ((allKnownTabs as readonly string[]).includes(id)) emit('select', id as AgentWorkbenchBuiltInTab)

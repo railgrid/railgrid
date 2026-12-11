@@ -19,9 +19,10 @@ import AITimestamp from '@portal/agentkit/AITimestamp.vue'
 import AITranscriptActivity from '@portal/agentkit/AITranscriptActivity.vue'
 import AITurnProgress from '@portal/agentkit/AITurnProgress.vue'
 import DelegatedCallRow from '../components/DelegatedCallRow.vue'
+import GenerativeUIView from '../components/GenerativeUIView.vue'
 import McpAppView from '../components/McpAppView.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
-import type { ToolApp } from '../types'
+import type { ToolApp, ToolUI } from '../types'
 import type { AIActivityRow } from '@portal/agentkit/activity'
 import { aiTurnProgressLabel, formatAIWorkedDuration, type AITurnProgressStatus } from '@portal/agentkit/conversation'
 import { isValidTimestamp } from '@portal/agentkit/timestamp'
@@ -65,11 +66,14 @@ const props = withDefaults(defineProps<{
   loadMcpApp?: (app: ToolApp, signal: AbortSignal) => Promise<VerifiedMcpAppView>
   /** The console's resolved theme, for an app view. */
   appTheme?: 'light' | 'dark'
-}>(), { appTheme: 'light', announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined })
+  /** Enables "Open in Workbench" on inline Generative UI widgets. */
+  canOpenUiInWorkbench?: boolean
+}>(), { appTheme: 'light', announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined, canOpenUiInWorkbench: false })
 const emit = defineEmits<{
   approval: [detail: { inboxID: string; decision: 'approve' | 'deny' | 'answer'; response?: QuestionReply }]
   'view-run': [runID: string]
   recovery: [target: FailureRecoveryTarget]
+  'open-ui': [ui: ToolUI]
 }>()
 
 const messageAuthor = computed(() => props.authorLabel || 'You')
@@ -514,6 +518,11 @@ const appTools = computed(() => props.loadMcpApp
   ? [...toolsByID.value.values()].filter(tool => tool.app && !tool.pending && !tool.error)
   : [])
 
+// Settled render_ui widgets/mocks emitted during this message.
+const uiTools = computed(() =>
+  [...toolsByID.value.values()].filter(tool => tool.ui && !tool.pending && !tool.error),
+)
+
 function displayTool(tool: ToolCall): ToolCall {
   if (tool.pending && ['failed', 'interrupted', 'completed', 'aborted'].includes(props.message.progress?.status || '')) {
     return { ...tool, pending: false, outcomeUnknown: true }
@@ -533,12 +542,16 @@ function activityRowsFor(block: Extract<TracePresentation, { kind: 'tools' }>): 
     const activity = command ? toolCommandActivity(command, outcome ? 'succeeded' : status, statusLabel) : undefined
     return {
       id: tool.id,
-      title: outcome?.kind === 'unknown' && command ? command : activity?.title ?? formatToolLabel(tool.name),
+      title: tool.ui
+        ? `Rendered UI: ${tool.ui.title}`
+        : outcome?.kind === 'unknown' && command ? command : activity?.title ?? formatToolLabel(tool.name),
       category: activity?.category,
       iconKey: activity?.iconKey || toolIconKey(tool.name),
       status: outcome ? (outcome.kind === 'unknown' ? 'unknown' : 'succeeded') : status,
       statusLabel: label || statusLabel,
-      outcome: label || (command ? '' : actionOutcome(tool)),
+      outcome: tool.ui
+        ? (tool.ui.placement === 'workbench' ? 'Workbench' : 'Inline')
+        : label || (command ? '' : actionOutcome(tool)),
       busy: !outcome && status === 'running',
       attention: needsReview,
       needsReview,
@@ -706,6 +719,16 @@ onBeforeUnmount(() => { mounted = false })
         :title="formatToolLabel(tool.name)"
         :theme="appTheme"
         :load="loadMcpApp!"
+      />
+
+      <GenerativeUIView
+        v-for="tool in uiTools"
+        :key="`ui:${tool.ui!.itemID}:${tool.ui!.seq}`"
+        :ui="tool.ui!"
+        :theme="appTheme"
+        mode="inline"
+        :can-open-in-workbench="canOpenUiInWorkbench"
+        @open-in-workbench="emit('open-ui', $event)"
       />
 
       <template v-if="message.approval" #interrupt>

@@ -1,0 +1,358 @@
+<script setup lang="ts">
+import { Check, Code2, Copy, Monitor, MoreVertical, PanelRightOpen, Rocket, RotateCw, Smartphone, Tablet } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import type { ToolUI } from '../types'
+import { copyTextToClipboard } from '../threadActions'
+import { MCP_APP_PROXY_URL, MCP_APP_SANDBOX } from '../mcp-apps/host'
+import { toast } from '@portal/portalkit/toast'
+import { boundedGenerativeUIHeight, buildGenerativeUIHTML, GenerativeUIBridge } from '../generative-ui/host'
+
+const props = withDefaults(defineProps<{
+  ui: ToolUI
+  theme: 'light' | 'dark'
+  mode?: 'inline' | 'workbench'
+  canOpenInWorkbench?: boolean
+  canBuildAsApp?: boolean
+}>(), {
+  mode: 'inline',
+  canOpenInWorkbench: false,
+  canBuildAsApp: false,
+})
+
+const emit = defineEmits<{
+  'open-in-workbench': [ui: ToolUI]
+  'build-as-app': [ui: ToolUI]
+}>()
+
+type ViewportPreset = 'full' | 'tablet' | 'mobile'
+
+const frame = ref<HTMLIFrameElement | null>(null)
+const menuRoot = ref<HTMLElement | null>(null)
+const menuOpen = ref(false)
+const fallbackInlineExpanded = ref(false)
+const viewport = ref<ViewportPreset>('full')
+const narrowViewport = ref(typeof window !== 'undefined' ? window.innerWidth <= 767 : false)
+const inlineHeight = ref(240)
+const ready = ref(false)
+const copied = ref(false)
+let copyTimer: ReturnType<typeof setTimeout> | undefined
+let bridge: GenerativeUIBridge | null = null
+let listening: ((event: MessageEvent) => void) | null = null
+let viewportQuery: MediaQueryList | null = null
+
+const isWorkbenchCard = computed(
+  () => props.mode === 'inline' && props.ui.placement === 'workbench' && !fallbackInlineExpanded.value,
+)
+const effectivePlacement = computed(() => (props.mode === 'workbench' ? 'workbench' : 'inline'))
+const stageWidthStyle = computed(() => {
+  if (props.mode !== 'workbench' || viewport.value === 'full') return undefined
+  return { maxWidth: viewport.value === 'tablet' ? '768px' : '375px' }
+})
+
+function teardownFrame(): void {
+  if (listening) {
+    window.removeEventListener('message', listening)
+    listening = null
+  }
+  bridge?.close()
+  bridge = null
+}
+
+function mountFrame(): void {
+  teardownFrame()
+  if (isWorkbenchCard.value) return
+  const el = frame.value
+  const target = el?.contentWindow
+  if (!el || !target) return
+  ready.value = false
+  const html = buildGenerativeUIHTML(props.ui.html, {
+    theme: props.theme,
+    placement: effectivePlacement.value,
+  })
+  bridge = new GenerativeUIBridge({
+    post: msg => target.postMessage(msg, '*'),
+    html,
+    theme: props.theme,
+    onSize: next => {
+      const clamped = boundedGenerativeUIHeight(next, narrowViewport.value)
+      if (clamped !== null) inlineHeight.value = clamped
+    },
+    onReady: () => {
+      ready.value = true
+    },
+  })
+  listening = (event: MessageEvent) => {
+    if (event.source !== target || event.origin !== 'null') return
+    bridge?.handle(event.data)
+  }
+  window.addEventListener('message', listening)
+  el.src = MCP_APP_PROXY_URL
+}
+
+function openWorkbenchCard(): void {
+  if (props.canOpenInWorkbench) {
+    emit('open-in-workbench', props.ui)
+    return
+  }
+  fallbackInlineExpanded.value = true
+}
+
+function reloadFrame(): void {
+  menuOpen.value = false
+  mountFrame()
+}
+
+function selectViewport(next: ViewportPreset): void {
+  viewport.value = next
+  menuOpen.value = false
+}
+
+async function copyHtml(): Promise<void> {
+  menuOpen.value = false
+  const ok = await copyTextToClipboard(props.ui.html)
+  if (!ok) {
+    toast('error', 'Could not copy HTML to clipboard.')
+    return
+  }
+  copied.value = true
+  if (copyTimer !== undefined) clearTimeout(copyTimer)
+  copyTimer = setTimeout(() => { copied.value = false }, 1800)
+}
+
+function triggerBuildAsApp(): void {
+  menuOpen.value = false
+  emit('build-as-app', props.ui)
+}
+
+function onViewportChange(ev: MediaQueryListEvent | MediaQueryList): void {
+  narrowViewport.value = ev.matches
+  const clamped = boundedGenerativeUIHeight(inlineHeight.value, ev.matches)
+  if (clamped !== null) inlineHeight.value = clamped
+}
+
+function onDocumentPointerDown(ev: PointerEvent): void {
+  if (!menuOpen.value) return
+  const target = ev.target
+  if (menuRoot.value && typeof Node !== 'undefined' && target instanceof Node && menuRoot.value.contains(target)) {
+    return
+  }
+  menuOpen.value = false
+}
+
+function onWindowKeyDown(ev: KeyboardEvent): void {
+  if (ev.key === 'Escape' && menuOpen.value) {
+    menuOpen.value = false
+  }
+}
+
+watch(() => props.theme, next => bridge?.setTheme(next))
+watch(() => props.ui.itemID, () => {
+  fallbackInlineExpanded.value = false
+})
+watch(
+  () => [props.ui.itemID, props.ui.seq, props.ui.html, props.mode, props.ui.placement, fallbackInlineExpanded.value] as const,
+  () => {
+    if (!isWorkbenchCard.value) {
+      mountFrame()
+    } else {
+      teardownFrame()
+    }
+  },
+  { flush: 'post' },
+)
+
+onMounted(() => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    viewportQuery = window.matchMedia('(max-width: 767px)')
+    onViewportChange(viewportQuery)
+    viewportQuery.addEventListener?.('change', onViewportChange)
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('pointerdown', onDocumentPointerDown)
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('keydown', onWindowKeyDown)
+  }
+  if (!isWorkbenchCard.value) mountFrame()
+})
+
+onBeforeUnmount(() => {
+  viewportQuery?.removeEventListener?.('change', onViewportChange)
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('pointerdown', onDocumentPointerDown)
+  }
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('keydown', onWindowKeyDown)
+  }
+  if (copyTimer !== undefined) clearTimeout(copyTimer)
+  teardownFrame()
+})
+</script>
+
+<template>
+  <button
+    v-if="isWorkbenchCard"
+    type="button"
+    class="agents-genui-card"
+    data-testid="generative-ui-workbench-card"
+    :aria-label="`Open ${ui.title} in Workbench`"
+    @click="openWorkbenchCard"
+  >
+    <div class="agents-genui-card__head">
+      <Code2 :size="15" :stroke-width="1.75" class="agents-genui-card__icon" aria-hidden="true" />
+      <span class="agents-genui-card__title">{{ ui.title }}</span>
+    </div>
+    <p v-if="ui.summary" class="agents-genui-card__summary">{{ ui.summary }}</p>
+  </button>
+
+  <section
+    v-else-if="mode === 'inline'"
+    class="agents-genui-inline"
+    data-testid="generative-ui-inline"
+    :aria-label="`Interactive widget: ${ui.title}`"
+  >
+    <div class="agents-genui-inline__actions">
+      <button
+        v-if="canOpenInWorkbench"
+        type="button"
+        class="agents-genui-inline__action"
+        title="Open in Workbench"
+        aria-label="Open in Workbench"
+        @click="emit('open-in-workbench', ui)"
+      >
+        <PanelRightOpen :size="13" :stroke-width="1.75" aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        class="agents-genui-inline__action"
+        :title="copied ? 'Copied HTML' : 'Copy HTML'"
+        :aria-label="copied ? 'Copied HTML' : 'Copy HTML'"
+        @click="copyHtml"
+      >
+        <Check v-if="copied" :size="13" :stroke-width="2" aria-hidden="true" />
+        <Copy v-else :size="13" :stroke-width="1.75" aria-hidden="true" />
+      </button>
+    </div>
+    <iframe
+      ref="frame"
+      class="agents-genui-inline__frame"
+      :class="{ 'is-ready': ready }"
+      :style="{ height: `${inlineHeight}px` }"
+      :title="ui.title"
+      :sandbox="MCP_APP_SANDBOX"
+      referrerpolicy="no-referrer"
+      credentialless
+    />
+  </section>
+
+  <section
+    v-else
+    class="agents-genui-workbench"
+    data-testid="generative-ui-workbench"
+    :aria-label="`Interactive mock: ${ui.title}`"
+  >
+    <header class="agents-genui-workbench__bar">
+      <strong class="agents-genui-workbench__title">{{ ui.title }}</strong>
+      <div class="agents-genui-workbench__controls">
+        <div ref="menuRoot" class="agents-genui-workbench__menu-wrap">
+          <button
+            type="button"
+            class="agents-genui-workbench__icon-btn"
+            data-testid="generative-ui-more-menu"
+            title="Mock options"
+            aria-label="Mock options"
+            aria-haspopup="menu"
+            :aria-expanded="menuOpen"
+            @click="menuOpen = !menuOpen"
+          >
+            <MoreVertical :size="15" :stroke-width="1.75" aria-hidden="true" />
+          </button>
+          <div
+            v-if="menuOpen"
+            class="agents-genui-workbench__menu"
+            role="menu"
+            data-testid="generative-ui-menu"
+          >
+            <div class="agents-genui-workbench__menu-label">Viewport</div>
+            <button
+              type="button"
+              class="agents-genui-workbench__menu-item"
+              role="menuitemradio"
+              :aria-checked="viewport === 'full'"
+              @click="selectViewport('full')"
+            >
+              <Monitor :size="14" :stroke-width="1.75" aria-hidden="true" />
+              <span class="agents-genui-workbench__menu-text">Full width</span>
+              <Check v-if="viewport === 'full'" :size="13" :stroke-width="2" class="agents-genui-workbench__menu-check" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              class="agents-genui-workbench__menu-item"
+              role="menuitemradio"
+              :aria-checked="viewport === 'tablet'"
+              @click="selectViewport('tablet')"
+            >
+              <Tablet :size="14" :stroke-width="1.75" aria-hidden="true" />
+              <span class="agents-genui-workbench__menu-text">Tablet (768px)</span>
+              <Check v-if="viewport === 'tablet'" :size="13" :stroke-width="2" class="agents-genui-workbench__menu-check" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              class="agents-genui-workbench__menu-item"
+              role="menuitemradio"
+              :aria-checked="viewport === 'mobile'"
+              @click="selectViewport('mobile')"
+            >
+              <Smartphone :size="14" :stroke-width="1.75" aria-hidden="true" />
+              <span class="agents-genui-workbench__menu-text">Mobile (375px)</span>
+              <Check v-if="viewport === 'mobile'" :size="13" :stroke-width="2" class="agents-genui-workbench__menu-check" aria-hidden="true" />
+            </button>
+            <div class="agents-genui-workbench__menu-sep" role="separator" />
+            <button
+              type="button"
+              class="agents-genui-workbench__menu-item"
+              role="menuitem"
+              @click="copyHtml"
+            >
+              <Check v-if="copied" :size="14" :stroke-width="2" aria-hidden="true" />
+              <Copy v-else :size="14" :stroke-width="1.75" aria-hidden="true" />
+              <span class="agents-genui-workbench__menu-text">{{ copied ? 'Copied HTML' : 'Copy HTML' }}</span>
+            </button>
+            <button
+              v-if="canBuildAsApp"
+              type="button"
+              class="agents-genui-workbench__menu-item"
+              role="menuitem"
+              @click="triggerBuildAsApp"
+            >
+              <Rocket :size="14" :stroke-width="1.75" aria-hidden="true" />
+              <span class="agents-genui-workbench__menu-text">Build as App</span>
+            </button>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="agents-genui-workbench__icon-btn"
+          data-testid="generative-ui-reload"
+          title="Reload preview"
+          aria-label="Reload preview"
+          @click="reloadFrame"
+        >
+          <RotateCw :size="14" :stroke-width="1.75" aria-hidden="true" />
+        </button>
+      </div>
+    </header>
+    <div class="agents-genui-workbench__stage" :class="{ 'is-framed': viewport !== 'full' }">
+      <div class="agents-genui-workbench__frame-wrap" :class="{ 'is-framed': viewport !== 'full' }" :style="stageWidthStyle">
+        <iframe
+          ref="frame"
+          class="agents-genui-workbench__frame"
+          :title="ui.title"
+          :sandbox="MCP_APP_SANDBOX"
+          referrerpolicy="no-referrer"
+          credentialless
+        />
+      </div>
+    </div>
+  </section>
+</template>

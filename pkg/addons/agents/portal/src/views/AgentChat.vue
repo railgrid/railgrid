@@ -65,7 +65,7 @@ import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type A
 import { followSession, loadWithRetry, type FollowStatus } from '../chat/follow'
 import {
   activeTurn, applyHistoryPage, applyItems, applyRequests, applySnapshot, applyTurn, emptyChatState, latestTurn, oldestItemSeq,
-  project, type ChatState,
+  project, uiArtifactsOf, type ChatState,
 } from '../chat/reducer'
 import {
   authorLabel, canContinue, draftKey, draftReceipts, draftSkillIDs, inlineMessageParts, mergeOptimistic, newRequestID, newSessionID,
@@ -79,7 +79,7 @@ import ChatTitleControl from '../components/ChatTitleControl.vue'
 import { inboxResolutionFailureMessage, type FailureRecoveryTarget } from '../failure-presentation'
 import type { Route } from '../routes'
 import type { AppStore } from '../store'
-import { pendingIsQuestion, sessionLabel, type AgentSkillCatalog, type ChatMessage, type InputCapabilities, type QuestionReply, type Session, type TurnStatus } from '../types'
+import { pendingIsQuestion, sessionLabel, type AgentSkillCatalog, type ChatMessage, type InputCapabilities, type QuestionReply, type Session, type ToolUI, type TurnStatus } from '../types'
 import { useAgentDOMID, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 import ChatMessageView from './ChatMessage.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
@@ -91,8 +91,8 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // the composer waits for it. not-ready: a turn was refused as not ready.
 // pageContext, in the console's Agents overlay, is what the person is looking
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
-const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; pendingFolder?: string; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string }>()
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': []; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string] }>()
+const props = defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; projects?: readonly ProjectSummary[]; pendingProject?: string; pendingFolder?: string; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': []; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string }]; 'session-project': [projectName: string]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'invoke-btw': [question: string]; 'open-ui': [ui: ToolUI]; 'ui-artifacts-change': [items: ToolUI[]] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -198,6 +198,7 @@ function closeFollow(): void {
 }
 
 const seenProjectToolItems = new Set<string>()
+const seenLiveUIMocks = new Set<string>()
 const persistedProjectBySession = new Map<string, string>()
 
 function clearTransientState(): void {
@@ -205,6 +206,7 @@ function clearTransientState(): void {
   runIDs.value = new Map()
   approvalBusy.value = {}
   seenProjectToolItems.clear()
+  seenLiveUIMocks.clear()
   hasEarlierMessages.value = false
   loadingEarlier.value = false
   earlierError.value = ''
@@ -284,6 +286,7 @@ function openSession(id: string): void {
     messagesHasSnapshot.value = true
     followStatus.value = 'closed'
     emit('session-project', '')
+    emit('ui-artifacts-change', [])
     return
   }
   const existingSession = sessions.value.find(item => item.id === id)
@@ -340,9 +343,11 @@ function openSession(id: string): void {
       for (const item of snapshot.items) {
         if (item.type !== 'tool_call' || item.status !== 'completed') continue
         seenProjectToolItems.add(item.id)
+        seenLiveUIMocks.add(item.id)
         const sig = extractProjectFromToolItem(item)
         if (sig) snapshotToolProject = sig.project
       }
+      emit('ui-artifacts-change', uiArtifactsOf(state))
       const oldest = oldestItemSeq(state)
       hasEarlierMessages.value = snapshot.items.length >= SNAPSHOT_LIMIT && oldest > 1
       if (snapshot.session?.id) {
@@ -529,8 +534,18 @@ watch([chatVersion, sessionID, activeSession], ([_ver, id, currentSession]) => {
   let liveSignalProject = ''
   let liveCreated = false
   let liveMutated = false
+  const currentUI = uiArtifactsOf(state)
+  emit('ui-artifacts-change', currentUI)
+  const uiByItemID = new Map(currentUI.map(ui => [ui.itemID, ui]))
   for (const item of state.items.values()) {
     if (item.type !== 'tool_call' || item.status !== 'completed') continue
+    if (!seenLiveUIMocks.has(item.id)) {
+      seenLiveUIMocks.add(item.id)
+      const liveUI = uiByItemID.get(item.id)
+      if (liveUI && liveUI.placement === 'workbench' && props.canOpenUiInWorkbench) {
+        emit('open-ui', liveUI)
+      }
+    }
     if (seenProjectToolItems.has(item.id)) continue
     seenProjectToolItems.add(item.id)
     const sig = extractProjectFromToolItem(item)
@@ -1864,9 +1879,23 @@ function sendPrompt(text: string): void {
   pendingAutoSend.value = true
 }
 
+function setDraft(text: string): void {
+  pendingAutoSend.value = false
+  attachmentsPending.value = false
+  draft.value = text
+  contentParts.value = [{ type: 'text', text }]
+  if (agentReady.value && sessionInputReady.value) {
+    pendingPrimedFocus.value = false
+    focusComposer(true)
+  } else {
+    pendingPrimedFocus.value = true
+  }
+}
+
 defineExpose({
   startNewChat: createConversation,
   applyDraft,
+  setDraft,
   sendPrompt,
   focusComposer,
   setSessionProject: (projectName: string | null) => setSessionProject(sessionID.value, projectName),
@@ -2056,9 +2085,11 @@ onBeforeUnmount(() => {
                     :resource-citations="resourceCitations"
                     :load-mcp-app="loadMcpApp"
                     :app-theme="api.ctx.theme"
+                    :can-open-ui-in-workbench="canOpenUiInWorkbench"
                     @approval="resolveApproval($event.inboxID, $event.decision, $event.response)"
                     @view-run="emit('navigate', { kind: 'agent', name, tab: 'runs', runID: $event })"
                     @recovery="navigateForFailure"
+                    @open-ui="emit('open-ui', $event)"
                   />
                 </template>
                 <LoadingSkeleton v-if="sessionID && !messagesHasSnapshot && !loadError && messages.length === 0" label="Loading conversation…" />

@@ -23,6 +23,17 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
 )
 
+// UIReceipt is an interactive HTML widget or mock emitted by render_ui.
+// Stored on the settled tool item for UI rendering without inflating LLM
+// tool-result text or replaying raw HTML in subsequent turns.
+type UIReceipt struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Placement string `json:"placement"` // "inline" | "workbench"
+	Summary   string `json:"summary,omitempty"`
+	HTML      string `json:"html"`
+}
+
 // Receipt is what a call yields besides the text the model is shown: what
 // the transcript keeps about the call for the person reading it. The engine
 // records it on the call's tool item. It is provenance, never authority:
@@ -34,9 +45,11 @@ type Receipt struct {
 	// App is the MCP App the call's tool names, when it has one
 	// (mcpapp.go): never its HTML.
 	App *AppReceipt `json:"app,omitempty"`
+	// UI is an interactive HTML widget or mock emitted by render_ui.
+	UI *UIReceipt `json:"ui,omitempty"`
 }
 
-func (r Receipt) empty() bool { return len(r.Sources) == 0 && r.App == nil }
+func (r Receipt) empty() bool { return len(r.Sources) == 0 && r.App == nil && r.UI == nil }
 
 // Receipts collects the receipts of one turn's calls, by call id.
 type Receipts struct {

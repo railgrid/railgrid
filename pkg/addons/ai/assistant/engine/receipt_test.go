@@ -18,10 +18,13 @@ package engine
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
 )
 
@@ -81,5 +84,44 @@ func TestToolItemCarriesItsReceipt(t *testing.T) {
 	items = toolItems(t, h, s)
 	if len(items["1"].Sources) != 1 || len(items["2"].Sources) != 0 {
 		t.Fatalf("after resume: look %+v, deploy %+v", items["1"].Sources, items["2"].Sources)
+	}
+}
+
+func TestProjectRedactsRenderUIArguments(t *testing.T) {
+	items := []assistant.Item{
+		{
+			ID:     "msg-1",
+			TurnID: "turn-1",
+			Type:   assistant.ItemAgentMessage,
+			Status: assistant.ItemCompleted,
+			Data: mustJSON(messageData{
+				ToolCalls: []runtime.ToolCall{
+					{
+						ID:        "c1",
+						Name:      tools.RenderUIName,
+						Arguments: `{"id":"checkout","title":"Checkout","placement":"workbench","html":"<html><body>SECRET_RAW_HTML</body></html>"}`,
+					},
+				},
+			}),
+		},
+		{
+			ID:      "tool-1",
+			TurnID:  "turn-1",
+			Type:    assistant.ItemToolCall,
+			Status:  assistant.ItemCompleted,
+			Content: "Rendered interactive UI",
+			Data:    mustJSON(toolData{CallID: "c1", Name: tools.RenderUIName}),
+		},
+	}
+	msgs := project(items)
+	if len(msgs) != 2 || len(msgs[0].ToolCalls) != 1 {
+		t.Fatalf("unexpected projected messages: %+v", msgs)
+	}
+	args := msgs[0].ToolCalls[0].Arguments
+	if strings.Contains(args, "SECRET_RAW_HTML") {
+		t.Fatalf("expected raw HTML redacted in replayed tool call arguments: %s", args)
+	}
+	if !strings.Contains(args, `"id":"checkout"`) || !strings.Contains(args, `"title":"Checkout"`) {
+		t.Fatalf("expected metadata preserved in redacted arguments: %s", args)
 	}
 }

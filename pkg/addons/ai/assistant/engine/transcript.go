@@ -88,7 +88,16 @@ func project(items []assistant.Item) []runtime.Message {
 			if it.Content == "" && len(d.ToolCalls) == 0 {
 				continue
 			}
-			out = append(out, runtime.Message{Role: runtime.RoleAssistant, Content: it.Content, ToolCalls: d.ToolCalls})
+			toolCalls := d.ToolCalls
+			for i, call := range toolCalls {
+				if call.Name == tools.RenderUIName {
+					if toolCalls == nil || len(d.ToolCalls) > 0 && &toolCalls[0] == &d.ToolCalls[0] {
+						toolCalls = append([]runtime.ToolCall(nil), d.ToolCalls...)
+					}
+					toolCalls[i].Arguments = tools.RedactRenderUIArguments(call.Arguments)
+				}
+			}
+			out = append(out, runtime.Message{Role: runtime.RoleAssistant, Content: it.Content, ToolCalls: toolCalls})
 			for _, call := range d.ToolCalls {
 				content := unfinished
 				if result, ok := results[it.TurnID+"/"+call.ID]; ok && result.Status != assistant.ItemInProgress {

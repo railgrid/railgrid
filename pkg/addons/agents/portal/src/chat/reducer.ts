@@ -17,7 +17,7 @@
 // any point and the result tested.
 
 import type {
-  AgentQuestion, ChatMessage, ChatProgress, ChatTraceBlock, DelegatedCall, Item, PendingApproval, Request, Session, SessionEvent, SessionSnapshot, ToolCall, Turn,
+  AgentQuestion, ChatMessage, ChatProgress, ChatTraceBlock, DelegatedCall, Item, PendingApproval, Request, Session, SessionEvent, SessionSnapshot, ToolCall, ToolUI, Turn,
   TurnStatus, Usage,
 } from '../types'
 import type { AgentKitComposerPart } from '@portal/agentkit/composer'
@@ -268,7 +268,46 @@ function toolOf(item: Item): ToolCall {
     error: failed ? (item.content || true) : undefined,
     pending: item.status === 'in_progress',
     ...appOf(item, data, failed),
+    ...uiOf(item, data, failed),
   }
+}
+
+// uiOf is the Generative UI receipt of a settled, successful render_ui item.
+function uiOf(item: Item, data: Record<string, unknown>, failed: boolean): { ui?: ToolUI } {
+  const ui = record(data.ui)
+  if (failed || item.status !== 'completed' || !item.seq) return {}
+  const id = typeof ui.id === 'string' ? ui.id.trim() : ''
+  const title = typeof ui.title === 'string' ? ui.title.trim() : ''
+  const html = typeof ui.html === 'string' ? ui.html : ''
+  if (!id || !title || !html.trim()) return {}
+  const placement = ui.placement === 'workbench' ? 'workbench' : 'inline'
+  const summary = typeof ui.summary === 'string' && ui.summary.trim() ? ui.summary.trim() : undefined
+  return {
+    ui: {
+      itemID: item.id,
+      seq: item.seq,
+      id,
+      title,
+      placement,
+      ...(summary ? { summary } : {}),
+      html,
+    },
+  }
+}
+
+// uiArtifactsOf returns the latest settled Generative UI receipt for each id in state,
+// ordered newest first.
+export function uiArtifactsOf(state: ChatState): ToolUI[] {
+  const byID = new Map<string, ToolUI>()
+  const items = Array.from(state.items.values()).sort((a, b) => a.seq - b.seq)
+  for (const item of items) {
+    if (item.type !== 'tool_call') continue
+    const data = record(item.data)
+    const failed = item.status === 'failed' || data.error === true
+    const { ui } = uiOf(item, data, failed)
+    if (ui) byID.set(ui.id, ui)
+  }
+  return Array.from(byID.values()).sort((a, b) => b.seq - a.seq)
 }
 
 // appOf is the MCP App receipt of a settled, successful tool item

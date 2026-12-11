@@ -667,9 +667,13 @@ func (r *runner) ToolEnd(ctx context.Context, res runtime.ToolResult) error {
 	if res.Error {
 		receipt = tools.Receipt{}
 	}
+	args := res.Call.Arguments
+	if receipt.UI != nil {
+		args = tools.RedactRenderUIArguments(args)
+	}
 	return r.settle(ctx, assistant.Item{
 		ID: toolItemID(r.turnID, res.Call.ID), Status: status, Content: res.Result,
-		Data: mustJSON(toolData{CallID: res.Call.ID, Name: res.Call.Name, Arguments: res.Call.Arguments, Error: res.Error, Receipt: receipt}),
+		Data: mustJSON(toolData{CallID: res.Call.ID, Name: res.Call.Name, Arguments: args, Error: res.Error, Receipt: receipt}),
 	})
 }
 

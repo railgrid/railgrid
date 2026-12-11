@@ -1,0 +1,124 @@
+import ts from 'typescript'
+import { computed, ref, watch } from 'vue'
+import { Code2 } from 'lucide-vue-next'
+import { describe, expect, it, vi } from 'vitest'
+import viewSource from './GenerativeUIView.vue?raw'
+import { agentWorkbenchIcons } from '../agent-workbench'
+import { boundedGenerativeUIHeight, buildGenerativeUIHTML, GenerativeUIBridge } from '../generative-ui/host'
+import { MCP_APP_PROXY_URL, MCP_APP_SANDBOX } from '../mcp-apps/host'
+import type { ToolUI } from '../types'
+
+const viewScript = viewSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
+const viewTemplate = viewSource.match(/<template>([\s\S]*?)<\/template>/)?.[1] ?? ''
+const compiledView = ts.transpileModule(
+  viewScript.replace(/^import .*$/gm, ''),
+  { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+).outputText
+
+function setupView(overrides: Partial<{
+  ui: ToolUI
+  theme: 'light' | 'dark'
+  mode: 'inline' | 'workbench'
+  canOpenInWorkbench: boolean
+  canBuildAsApp: boolean
+}> = {}) {
+  const props = {
+    ui: overrides.ui ?? {
+      id: 'addons-revamp',
+      itemID: 'item-1',
+      seq: 1,
+      title: 'Addons Revamp Mockup',
+      placement: 'workbench' as const,
+      summary: 'Interactive HTML mockup of the revamped Railgrid Add-ons catalog.',
+      html: '<div>Mock</div>',
+    },
+    theme: overrides.theme ?? ('dark' as const),
+    mode: overrides.mode ?? ('inline' as const),
+    canOpenInWorkbench: overrides.canOpenInWorkbench ?? true,
+    canBuildAsApp: overrides.canBuildAsApp ?? true,
+  }
+  const emit = vi.fn()
+  const copyTextToClipboard = vi.fn(async () => true)
+  const toast = vi.fn()
+  const state = new Function(
+    'computed', 'onBeforeUnmount', 'onMounted', 'ref', 'watch',
+    'copyTextToClipboard', 'MCP_APP_PROXY_URL', 'MCP_APP_SANDBOX', 'toast',
+    'boundedGenerativeUIHeight', 'buildGenerativeUIHTML', 'GenerativeUIBridge',
+    'withDefaults', 'defineProps', 'defineEmits',
+    `${compiledView}
+    return {
+      frame, menuRoot, menuOpen, fallbackInlineExpanded, viewport,
+      isWorkbenchCard, effectivePlacement, stageWidthStyle,
+      openWorkbenchCard, reloadFrame, selectViewport, copyHtml, triggerBuildAsApp
+    }`,
+  )(
+    computed, () => {}, () => {}, ref, watch,
+    copyTextToClipboard, MCP_APP_PROXY_URL, MCP_APP_SANDBOX, toast,
+    boundedGenerativeUIHeight, buildGenerativeUIHTML, GenerativeUIBridge,
+    <T>(p: T) => p, () => props, () => emit,
+  )
+  return { props, emit, copyTextToClipboard, toast, ...state }
+}
+
+describe('GenerativeUIView Antigravity artifact card and Workbench chrome', () => {
+  it('uses Code2 (</>) icon for ui-mock tabs in Workbench and launcher', () => {
+    expect(agentWorkbenchIcons['ui-mock']).toBe(Code2)
+  })
+
+  it('renders workbench mocks in chat as a whole-card clickable button with title and summary', () => {
+    expect(viewTemplate).toContain('<button\n    v-if="isWorkbenchCard"')
+    expect(viewTemplate).toContain('class="agents-genui-card"')
+    expect(viewTemplate).toContain('data-testid="generative-ui-workbench-card"')
+    expect(viewTemplate).toContain('<Code2 :size="15" :stroke-width="1.75" class="agents-genui-card__icon"')
+    expect(viewTemplate).toContain('<span class="agents-genui-card__title">{{ ui.title }}</span>')
+    expect(viewTemplate).toContain('<p v-if="ui.summary" class="agents-genui-card__summary">{{ ui.summary }}</p>')
+    expect(viewTemplate).not.toContain('agents-genui-card__btn')
+
+    const card = setupView({ mode: 'inline', canOpenInWorkbench: true })
+    expect(card.isWorkbenchCard.value).toBe(true)
+    card.openWorkbenchCard()
+    expect(card.emit).toHaveBeenCalledWith('open-in-workbench', card.props.ui)
+
+    const fallback = setupView({ mode: 'inline', canOpenInWorkbench: false })
+    expect(fallback.isWorkbenchCard.value).toBe(true)
+    fallback.openWorkbenchCard()
+    expect(fallback.emit).not.toHaveBeenCalled()
+    expect(fallback.fallbackInlineExpanded.value).toBe(true)
+    expect(fallback.isWorkbenchCard.value).toBe(false)
+  })
+
+  it('renders clean Workbench bar with overflow menu (viewport, Copy HTML, Build as App) and reload button', async () => {
+    expect(viewTemplate).toContain('data-testid="generative-ui-workbench"')
+    expect(viewTemplate).toContain('data-testid="generative-ui-more-menu"')
+    expect(viewTemplate).toContain('data-testid="generative-ui-menu"')
+    expect(viewTemplate).toContain('data-testid="generative-ui-reload"')
+    expect(viewTemplate).toContain('Full width')
+    expect(viewTemplate).toContain('Tablet (768px)')
+    expect(viewTemplate).toContain('Mobile (375px)')
+    expect(viewTemplate).toContain('Copy HTML')
+    expect(viewTemplate).toContain('Build as App')
+    expect(viewTemplate).toContain('v-if="canBuildAsApp"')
+
+    const wb = setupView({ mode: 'workbench', canBuildAsApp: true })
+    expect(wb.isWorkbenchCard.value).toBe(false)
+
+    wb.menuOpen.value = true
+    wb.selectViewport('tablet')
+    expect(wb.viewport.value).toBe('tablet')
+    expect(wb.stageWidthStyle.value).toEqual({ maxWidth: '768px' })
+    expect(wb.menuOpen.value).toBe(false)
+
+    wb.selectViewport('mobile')
+    expect(wb.stageWidthStyle.value).toEqual({ maxWidth: '375px' })
+
+    wb.menuOpen.value = true
+    await wb.copyHtml()
+    expect(wb.copyTextToClipboard).toHaveBeenCalledWith('<div>Mock</div>')
+    expect(wb.menuOpen.value).toBe(false)
+
+    wb.menuOpen.value = true
+    wb.triggerBuildAsApp()
+    expect(wb.emit).toHaveBeenCalledWith('build-as-app', wb.props.ui)
+    expect(wb.menuOpen.value).toBe(false)
+  })
+})

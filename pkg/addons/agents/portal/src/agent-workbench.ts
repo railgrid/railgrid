@@ -21,7 +21,7 @@ import {
 export type AgentBuiltInTab = 'config' | 'tools' | 'automation' | 'runs' | 'skills'
 export type ProjectBuiltInTab = 'preview' | 'code' | 'publishing' | 'history' | 'integrations' | 'project-settings'
 export type AgentWorkbenchBuiltInTab = AgentBuiltInTab | ProjectBuiltInTab
-export type AgentWorkbenchTabKind = AgentWorkbenchBuiltInTab | 'side-question' | 'launcher'
+export type AgentWorkbenchTabKind = AgentWorkbenchBuiltInTab | 'side-question' | 'ui-mock' | 'launcher'
 export type AgentWorkbenchTabID = string
 
 export const agentWorkbenchIcons: Record<AgentWorkbenchTabKind, typeof AppWindow> = {
@@ -37,6 +37,7 @@ export const agentWorkbenchIcons: Record<AgentWorkbenchTabKind, typeof AppWindow
   runs: Gauge,
   skills: BookOpen,
   'side-question': MessageSquarePlus,
+  'ui-mock': Code2,
   launcher: Plus,
 }
 
@@ -50,6 +51,12 @@ export interface AgentWorkbenchSideQuestion {
   initialReasoningEffortByModel?: Record<string, string>
 }
 
+export interface AgentWorkbenchUIMock {
+  parentSessionId: string
+  uiId: string
+  title: string
+}
+
 export interface AgentWorkbenchTabDescriptor {
   id: AgentWorkbenchTabID
   kind: AgentWorkbenchTabKind
@@ -58,6 +65,7 @@ export interface AgentWorkbenchTabDescriptor {
   closeable: boolean
   projectOnly?: boolean
   sideQuestion?: AgentWorkbenchSideQuestion
+  uiMock?: AgentWorkbenchUIMock
 }
 
 export interface AgentWorkbenchState {
@@ -144,6 +152,14 @@ export function sideQuestionTabID(key: string): string {
   return `side-question:${key}`
 }
 
+export function isUIMockTab(tab: AgentWorkbenchTabDescriptor): boolean {
+  return tab.kind === 'ui-mock'
+}
+
+export function uiMockTabID(uiId: string): string {
+  return `ui-mock:${uiId}`
+}
+
 export function createDefaultAgentWorkbenchState(): AgentWorkbenchState {
   return createDefaultAgentWorkbenchStateForLauncher()
 }
@@ -161,11 +177,11 @@ export function enrichWorkbenchForProject(
     tabs.push(cloneTab(builtInTabs[activeTab]))
   }
   for (const agentTab of retainedAgentTabs) {
-    if (!tabs.some(tab => tab.id === agentTab.id) && (agentTab.kind === 'automation' || agentTab.kind === 'side-question')) {
+    if (!tabs.some(tab => tab.id === agentTab.id) && (agentTab.kind === 'automation' || agentTab.kind === 'side-question' || agentTab.kind === 'ui-mock')) {
       tabs.push(cloneTab(agentTab))
     }
   }
-  const nextActive = tabs.some(tab => tab.id === state.activeTabID && tab.kind === 'side-question')
+  const nextActive = tabs.some(tab => tab.id === state.activeTabID && (tab.kind === 'side-question' || tab.kind === 'ui-mock'))
     ? state.activeTabID
     : activeTab
   return normalizeAgentWorkbenchState({ tabs, activeTabID: nextActive })
@@ -343,6 +359,69 @@ export function stripSideQuestionTabs(
   })
 }
 
+export function openUIMockTab(
+  state: AgentWorkbenchState,
+  opts: { parentSessionId: string; uiId: string; title: string },
+): AgentWorkbenchState {
+  const cleanID = opts.uiId.trim()
+  if (!cleanID) return state
+  const tabID = uiMockTabID(cleanID)
+  const title = opts.title.trim() || 'Interactive Mock'
+  const existing = state.tabs.find(tab => tab.id === tabID && tab.kind === 'ui-mock')
+  if (existing) {
+    const tabs = state.tabs
+      .filter(tab => !(state.activeTabID === 'launcher' && tab.id === 'launcher'))
+      .map(tab => (tab.id === tabID
+        ? {
+            ...tab,
+            title,
+            uiMock: { parentSessionId: opts.parentSessionId, uiId: cleanID, title },
+          }
+        : tab))
+    return normalizeAgentWorkbenchState({ tabs, activeTabID: tabID })
+  }
+  const tab: AgentWorkbenchTabDescriptor = {
+    id: tabID,
+    kind: 'ui-mock',
+    title,
+    subtitle: 'Interactive mock rendered in this conversation',
+    closeable: true,
+    uiMock: {
+      parentSessionId: opts.parentSessionId,
+      uiId: cleanID,
+      title,
+    },
+  }
+  const launcherIndex = state.tabs.findIndex(item => item.id === 'launcher')
+  if (launcherIndex >= 0 && state.activeTabID === 'launcher') {
+    const tabs = [...state.tabs]
+    tabs.splice(launcherIndex, 1, tab)
+    return normalizeAgentWorkbenchState({ tabs, activeTabID: tab.id })
+  }
+  const tabs = [
+    ...state.tabs.filter(item => item.kind !== 'launcher'),
+    tab,
+    ...state.tabs.filter(item => item.kind === 'launcher'),
+  ]
+  return normalizeAgentWorkbenchState({ tabs, activeTabID: tab.id })
+}
+
+export function stripUIMockTabs(
+  state: AgentWorkbenchState,
+  keepParentSessionId?: string,
+): AgentWorkbenchState {
+  const tabs = state.tabs.filter(tab =>
+    tab.kind !== 'ui-mock'
+    || (Boolean(keepParentSessionId) && tab.uiMock?.parentSessionId === keepParentSessionId),
+  )
+  if (tabs.length === state.tabs.length) return state
+  if (tabs.length === 0) return createDefaultAgentWorkbenchState()
+  return normalizeAgentWorkbenchState({
+    tabs,
+    activeTabID: tabs.some(tab => tab.id === state.activeTabID) ? state.activeTabID : tabs[0].id,
+  })
+}
+
 export function activateAgentWorkbenchTab(
   state: AgentWorkbenchState,
   tabID: AgentWorkbenchTabID,
@@ -419,5 +498,6 @@ function cloneTab(tab: AgentWorkbenchTabDescriptor): AgentWorkbenchTabDescriptor
           },
         }
       : {}),
+    ...(tab.uiMock ? { uiMock: { ...tab.uiMock } } : {}),
   }
 }
