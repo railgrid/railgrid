@@ -51,7 +51,7 @@ func TestWaitReachableWaitsOutARefusedDial(t *testing.T) {
 		}
 		_ = server.Serve(l)
 	}()
-	defer server.Close()
+	defer func() { _ = server.Close() }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
