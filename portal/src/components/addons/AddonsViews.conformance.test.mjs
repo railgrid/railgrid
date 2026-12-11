@@ -69,9 +69,11 @@ test('AddonDetailView renders Examples, synthesized Overview, Tools, and Depende
 
 test('AddonsEnabledView fences workspace MCP token reads and exposes loading, error, retry, and empty states', () => {
   assert.match(enabled, /let tokensRequestID = 0/)
+  assert.match(enabled, /if \(!props\.orgUUID \|\| !props\.workspaceUUID\) \{\s*tokensRequestID \+= 1/)
   assert.match(enabled, /function tenantIdentity\(\): string/)
   assert.match(enabled, /tokensURL\(props\.orgUUID, props\.workspaceUUID\)/)
   assert.match(enabled, /if \(requestID !== tokensRequestID \|\| identity !== tenantIdentity\(\)\) return/)
+  assert.match(enabled, /\.enabled-search-input::-webkit-search-cancel-button[\s\S]*appearance:\s*none/)
   assert.match(enabled, /<InlineNotification[\s\S]*title="Could not load MCP tokens"[\s\S]*@action="loadTokens"/)
   assert.match(enabled, /Discovering workspace MCP tools/)
   assert.match(enabled, /No MCP tools exposed by enabled add-ons yet\./)

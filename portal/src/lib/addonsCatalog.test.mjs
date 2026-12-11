@@ -152,6 +152,22 @@ test('addonOverviewSummary synthesizes capability copy without repeating descrip
   })
   const boundText = addonOverviewSummary(bound, 4)
   assert.match(boundText, /exposes 4 live MCP tools on the workspace endpoint/)
+
+  const twoClauseBound = makeAddon({
+    name: 'agents',
+    displayName: 'Agents',
+    bound: true,
+    hasUI: true,
+    exportName: 'agents.railgrid.ai',
+    pages: [
+      { displayName: 'Agents', path: 'agents' },
+      { displayName: 'Activity', path: 'activity' },
+    ],
+  })
+  assert.equal(
+    addonOverviewSummary(twoClauseBound, 0),
+    'Enabling Agents adds 2 workspace pages (Agents, Activity) and binds the agents.railgrid.ai API export.',
+  )
 })
 
 test('buildAddonMenuItems covers UI/docs options, admin disable gating, busy, and blocked reasons', () => {

@@ -303,9 +303,17 @@ export function addonOverviewSummary(addon: AddonRow, toolCount: number): string
     parts.push('makes any provided MCP tools discoverable on the workspace endpoint once enabled')
   }
 
-  let summary = parts.length > 0
-    ? `Enabling ${addon.displayName} ${parts[0]!.charAt(0).toLowerCase()}${parts[0]!.slice(1)}${parts.length > 1 ? `, ${parts.slice(1).join(', and ')}` : ''}.`
-    : `${addon.displayName} extends this Railgrid workspace when enabled.`
+  let summary = `${addon.displayName} extends this Railgrid workspace when enabled.`
+  if (parts.length > 0) {
+    const normalized = [`${parts[0]!.charAt(0).toLowerCase()}${parts[0]!.slice(1)}`, ...parts.slice(1)]
+    const joined =
+      normalized.length === 1
+        ? normalized[0]!
+        : normalized.length === 2
+          ? `${normalized[0]} and ${normalized[1]}`
+          : `${normalized.slice(0, -1).join(', ')}, and ${normalized[normalized.length - 1]}`
+    summary = `Enabling ${addon.displayName} ${joined}.`
+  }
 
   if (addon.requires.length > 0) {
     summary += ` Requires ${addon.requires.join(', ')} to be enabled first.`

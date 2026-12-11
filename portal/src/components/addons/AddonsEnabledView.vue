@@ -78,6 +78,7 @@ function tenantIdentity(): string {
 
 async function loadTokens(): Promise<void> {
   if (!props.orgUUID || !props.workspaceUUID) {
+    tokensRequestID += 1
     tokens.value = []
     tokensLoaded.value = false
     tokensLoading.value = false
@@ -113,9 +114,13 @@ async function loadTokens(): Promise<void> {
 onMounted(loadTokens)
 watch(tenantIdentity, () => {
   tokensRequestID += 1
+  tokensLoading.value = false
   tokens.value = []
   tokensLoaded.value = false
   tokensError.value = ''
+  savedSectionsBeforeSearch.value = null
+  sectionsExpanded.value = { addons: true, tools: false, mcp: false }
+  searchQuery.value = ''
   void loadTokens()
 })
 
@@ -135,6 +140,17 @@ async function copyEndpoint(): Promise<void> {
 
 const searchActive = computed(() => searchQuery.value.trim().length > 0)
 const normalizedQuery = computed(() => searchQuery.value.trim().toLowerCase())
+const savedSectionsBeforeSearch = ref<{ addons: boolean; tools: boolean; mcp: boolean } | null>(null)
+
+watch(searchActive, (active) => {
+  if (active) {
+    savedSectionsBeforeSearch.value = { ...sectionsExpanded.value }
+    sectionsExpanded.value = { addons: true, tools: true, mcp: true }
+  } else if (savedSectionsBeforeSearch.value) {
+    sectionsExpanded.value = { ...savedSectionsBeforeSearch.value }
+    savedSectionsBeforeSearch.value = null
+  }
+})
 
 const filteredAddons = computed(() => {
   const q = normalizedQuery.value
@@ -193,9 +209,9 @@ const endpointMatchesSearch = computed(() => {
 
 const mcpAccessCount = computed(() => (endpointMatchesSearch.value && props.clusterName ? 1 : 0) + filteredTokens.value.length)
 
-const isAddonsOpen = computed(() => searchActive.value || sectionsExpanded.value.addons)
-const isToolsOpen = computed(() => searchActive.value || sectionsExpanded.value.tools)
-const isMcpOpen = computed(() => searchActive.value || sectionsExpanded.value.mcp)
+const isAddonsOpen = computed(() => sectionsExpanded.value.addons)
+const isToolsOpen = computed(() => sectionsExpanded.value.tools)
+const isMcpOpen = computed(() => sectionsExpanded.value.mcp)
 
 function toggleSection(key: keyof typeof sectionsExpanded.value): void {
   sectionsExpanded.value[key] = !sectionsExpanded.value[key]
@@ -579,5 +595,10 @@ function onMcpEndpointMenuSelect(actionId: string): void {
   height: 2.5rem;
   padding-left: 2.25rem;
   background: var(--color-surface-raised);
+}
+
+.enabled-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
 }
 </style>

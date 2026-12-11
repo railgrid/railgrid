@@ -53,8 +53,9 @@ const { scopePath } = useScopedNavigation()
 // The list is the store's: the navigation shows a bound add-on's pages.
 const store = useAddonsStore()
 const { addons, loading, loaded, error } = storeToRefs(store)
-// busy is the add-on being bound or unbound.
+// busy is the add-on being bound or unbound; mutationID fences across workspace switches.
 const busy = ref('')
+let mutationID = 0
 const creating = ref(false)
 
 const canBind = computed(() => tenant.activeWorkspace?.role === 'admin')
@@ -93,9 +94,16 @@ function selectTab(next: string) {
 }
 
 function onTabKeydown(event: KeyboardEvent) {
-  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+  let nextTab: CatalogTab | null = null
+  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+    nextTab = tab.value === 'catalog' ? 'enabled' : 'catalog'
+  } else if (event.key === 'Home') {
+    nextTab = 'catalog'
+  } else if (event.key === 'End') {
+    nextTab = 'enabled'
+  }
+  if (!nextTab) return
   event.preventDefault()
-  const nextTab: CatalogTab = tab.value === 'catalog' ? 'enabled' : 'catalog'
   selectTab(nextTab)
   const list = (event.currentTarget as HTMLElement | null)?.parentElement
   void nextTick(() => {
@@ -201,10 +209,12 @@ function onFilterMenuKeydown(event: KeyboardEvent) {
   const currentIdx = items.indexOf(document.activeElement as HTMLButtonElement)
   if (event.key === 'ArrowDown') {
     event.preventDefault()
-    items[(currentIdx + 1) % items.length]?.focus()
+    const nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % items.length
+    items[nextIdx]?.focus()
   } else if (event.key === 'ArrowUp') {
     event.preventDefault()
-    items[(currentIdx - 1 + items.length) % items.length]?.focus()
+    const prevIdx = currentIdx <= 0 ? items.length - 1 : currentIdx - 1
+    items[prevIdx]?.focus()
   } else if (event.key === 'Home') {
     event.preventDefault()
     items[0]?.focus()
@@ -217,20 +227,27 @@ function onFilterMenuKeydown(event: KeyboardEvent) {
   }
 }
 
+function closeFilterMenu() {
+  const active = typeof document === 'undefined' ? null : document.activeElement
+  const restoreFocus = Boolean(active && filterMenuRef.value?.contains(active))
+  filtersOpen.value = false
+  if (restoreFocus) filterTrigger.value?.focus()
+}
+
 function toggleCategoryFilter(id: string) {
   selectedCategory.value = selectedCategory.value === id ? 'all' : id
-  filtersOpen.value = false
+  closeFilterMenu()
 }
 
 function toggleStatusFilter(status: 'enabled' | 'available') {
   selectedStatus.value = selectedStatus.value === status ? 'all' : status
-  filtersOpen.value = false
+  closeFilterMenu()
 }
 
 function resetPopoverFilters() {
   selectedCategory.value = 'all'
   selectedStatus.value = 'all'
-  filtersOpen.value = false
+  closeFilterMenu()
 }
 
 async function clearCatalogFilters() {
@@ -329,6 +346,7 @@ function toolsScopeKey(): string {
 
 async function loadToolsInventory(): Promise<void> {
   if (!clusterName.value || boundAddons.value.length === 0) {
+    toolsRequestID += 1
     toolsByAddon.value = new Map()
     toolsLoading.value = false
     toolsError.value = ''
@@ -369,23 +387,30 @@ function load() {
 
 async function bind(addon: AddonRow) {
   if (busy.value) return
+  const { orgUUID, workspaceUUID } = props
+  const opID = ++mutationID
   busy.value = addon.name
   try {
-    const response = await authFetch(addonBindingsURL(props.orgUUID, props.workspaceUUID), bindAddonRequest(addon.name))
+    const response = await authFetch(addonBindingsURL(orgUUID, workspaceUUID), bindAddonRequest(addon.name))
+    const sameScope = props.orgUUID === orgUUID && props.workspaceUUID === workspaceUUID
+    if (!sameScope || opID !== mutationID) return
     if (!response.ok) {
       toast('error', (await statusMessage(response)) || `Could not bind ${addon.displayName} (HTTP ${response.status}).`)
       return
     }
     toast('ok', `${addon.displayName} is enabled in this workspace.`)
     await load()
-    void loadToolsInventory()
+    if (props.orgUUID === orgUUID && props.workspaceUUID === workspaceUUID && opID === mutationID) {
+      void loadToolsInventory()
+    }
   } finally {
-    busy.value = ''
+    if (opID === mutationID) busy.value = ''
   }
 }
 
 async function unbind(addon: AddonRow) {
   if (busy.value) return
+  const { orgUUID, workspaceUUID } = props
   const confirmed = await confirmDialog({
     title: `Disable ${addon.displayName}?`,
     message: `Its API leaves this workspace, and everything this workspace created with it is deleted.`,
@@ -393,23 +418,30 @@ async function unbind(addon: AddonRow) {
     danger: true,
     irreversibleMessage: 'This cannot be undone.',
   })
-  if (!confirmed || busy.value) return
+  if (!confirmed || busy.value || props.orgUUID !== orgUUID || props.workspaceUUID !== workspaceUUID) return
+  const opID = ++mutationID
   busy.value = addon.name
   try {
-    const response = await authFetch(addonBindingsURL(props.orgUUID, props.workspaceUUID, addon.name), { method: 'DELETE' })
+    const response = await authFetch(addonBindingsURL(orgUUID, workspaceUUID, addon.name), { method: 'DELETE' })
+    const sameScope = props.orgUUID === orgUUID && props.workspaceUUID === workspaceUUID
+    if (!sameScope || opID !== mutationID) return
     if (!response.ok) {
       toast('error', (await statusMessage(response)) || `Could not disable ${addon.displayName} (HTTP ${response.status}).`)
       return
     }
     toast('ok', `${addon.displayName} is no longer enabled in this workspace.`)
     await load()
-    void loadToolsInventory()
+    if (props.orgUUID === orgUUID && props.workspaceUUID === workspaceUUID && opID === mutationID) {
+      void loadToolsInventory()
+    }
   } finally {
-    busy.value = ''
+    if (opID === mutationID) busy.value = ''
   }
 }
 
 watch(() => [props.orgUUID, props.workspaceUUID], () => {
+  mutationID += 1
+  busy.value = ''
   search.value = ''
   selectedCategory.value = 'all'
   selectedStatus.value = 'all'
@@ -418,6 +450,7 @@ watch(() => [props.orgUUID, props.workspaceUUID], () => {
 }, { immediate: true })
 watch(toolsScopeKey, () => {
   toolsRequestID += 1
+  toolsLoading.value = false
   toolsByAddon.value = new Map()
   toolsError.value = ''
 })
@@ -569,6 +602,7 @@ watch(
                   ? 'border-accent bg-accent-subtle text-accent'
                   : 'border-border-default bg-surface-raised text-text-secondary hover:bg-surface-hover hover:text-text-primary'"
                 aria-haspopup="menu"
+                :aria-controls="filtersOpen ? 'addon-catalog-filter-menu' : undefined"
                 :aria-expanded="filtersOpen"
                 aria-label="Filter add-ons"
                 @click="filtersOpen = !filtersOpen"
@@ -579,6 +613,7 @@ watch(
 
               <div
                 v-if="filtersOpen"
+                id="addon-catalog-filter-menu"
                 ref="filterMenuRef"
                 role="menu"
                 aria-label="Filter add-ons"
@@ -793,5 +828,10 @@ watch(
   height: 2.5rem;
   padding-left: 2.25rem;
   background: var(--color-surface-raised);
+}
+
+.addon-catalog-search::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
 }
 </style>
