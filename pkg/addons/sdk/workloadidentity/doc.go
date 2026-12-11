@@ -63,9 +63,10 @@ limitations under the License.
 // virtual workspace. kcp forwards such a write as the add-on with a warrant
 // of a workspace admin, so its escalation check passes there: what the
 // add-on may grant is bounded by its claims (only objects carrying its
-// label) and by this package (only what the object names, by name). Whoever
+// label) and by this package (only what the object names, by name, plus
+// FindAddons and hub-kept Role bindings such as WorkspaceAccess). Whoever
 // may create an object of the kind may therefore have its ServiceAccount
-// granted the use of whatever it names.
+// granted the use of whatever it names and its configured workspace role.
 //
 // The APIExport claims:
 //
