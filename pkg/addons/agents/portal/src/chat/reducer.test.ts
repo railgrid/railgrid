@@ -480,4 +480,39 @@ describe('reducer', () => {
       { type: 'text', text: ' work?' },
     ])
   })
+
+  it('projects running progress on turn.started and transitions queued/waiting via turn.running without reviving completed turns', () => {
+    seq = 0
+    itemSeq = 0
+    const startedRunning = run([
+      ev('turn.started', { turn: turn('t0', 'running', { revision: 3, startedAt: at(1) }) }, { turnID: 't0' }),
+    ])
+    expect(activeTurn(startedRunning)?.status).toBe('running')
+    expect(project(startedRunning)[0].progress?.status).toBe('running')
+
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'queued', { revision: 1 }) }, { turnID: 't1' }),
+    ])
+    expect(project(state)[0].progress?.status).toBe('pending')
+
+    applyEvent(state, ev('turn.running', { turn: turn('t1', 'running', { revision: 3, startedAt: at(2) }) }, { turnID: 't1' }))
+    expect(activeTurn(state)?.status).toBe('running')
+    expect(project(state)[0].progress?.status).toBe('running')
+
+    applyEvent(state, ev('turn.waiting', { turn: turn('t1', 'waiting', { revision: 4 }) }, { turnID: 't1' }))
+    expect(project(state)[0].progress?.status).toBe('waiting')
+
+    applyEvent(state, ev('turn.running', { turn: turn('t1', 'running', { revision: 6 }) }, { turnID: 't1' }))
+    expect(activeTurn(state)?.status).toBe('running')
+    expect(project(state)[0].progress?.status).toBe('running')
+
+    applyEvent(state, ev('turn.completed', { turn: turn('t1', 'completed', { revision: 7, workedMS: 500 }) }, { turnID: 't1' }))
+    expect(activeTurn(state)).toBeUndefined()
+    expect(project(state)[0].progress?.status).toBe('completed')
+
+    // Stale turn.running after terminal completion does not revive the turn.
+    applyEvent(state, ev('turn.running', { turn: turn('t1', 'running', { revision: 5 }) }, { turnID: 't1' }))
+    expect(activeTurn(state)).toBeUndefined()
+    expect(project(state)[0].progress?.status).toBe('completed')
+  })
 })

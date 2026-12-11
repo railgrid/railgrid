@@ -581,7 +581,7 @@ export interface Item {
 
 export type EventType =
   | 'session.created' | 'session.updated'
-  | 'turn.started' | 'turn.steered' | 'turn.continued' | 'turn.waiting' | 'turn.completed' | 'turn.failed' | 'turn.interrupted'
+  | 'turn.started' | 'turn.running' | 'turn.steered' | 'turn.continued' | 'turn.waiting' | 'turn.completed' | 'turn.failed' | 'turn.interrupted'
   | 'item.started' | 'item.delta' | 'item.completed'
   | 'approval.requested' | 'approval.resolved' | 'input.requested' | 'input.resolved'
   | 'usage'

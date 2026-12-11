@@ -270,14 +270,28 @@ func TestTurnCompletesAndIsJournaled(t *testing.T) {
 	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
 	h.script.add(call("1", "look", `{"at":"x"}`), say("all good"))
 	s := h.session(h.a, alice)
-	turn := h.wait(h.start(h.a, s, "check x", ""), assistant.TurnCompleted)
+	started := h.start(h.a, s, "check x", "")
+	if started.Status != assistant.TurnRunning || started.StartedAt.IsZero() {
+		t.Fatalf("started turn %+v: want running with startedAt", started)
+	}
+	turn := h.wait(started, assistant.TurnCompleted)
 	if answer(turn) != "all good" || turn.Usage.InputTokens != 10 || turn.StartedAt.IsZero() || turn.FinishedAt.IsZero() {
 		t.Fatalf("turn %+v", turn)
 	}
-	got := types(h.events(s))
+	events := h.events(s)
+	got := types(events)
 	want := "session.created turn.started item.completed item.completed item.started item.completed item.started item.completed usage turn.completed"
 	if got != want {
 		t.Fatalf("journal\n got %s\nwant %s", got, want)
+	}
+	var turnStartedPayload struct {
+		Turn assistant.Turn `json:"turn"`
+	}
+	if err := json.Unmarshal(events[1].Data, &turnStartedPayload); err != nil {
+		t.Fatalf("unmarshal turn.started: %v", err)
+	}
+	if turnStartedPayload.Turn.Status != assistant.TurnRunning || turnStartedPayload.Turn.StartedAt.IsZero() {
+		t.Fatalf("turn.started payload %+v: want running with startedAt", turnStartedPayload.Turn)
 	}
 	items, _ := h.a.Items(h.ctx(), h.scope, alice, s.ID, store.ListOptions{})
 	if len(items) != 4 || items[1].Type != assistant.ItemAgentMessage || items[1].Phase != assistant.PhaseCommentary ||
@@ -365,10 +379,14 @@ func TestParkRespondCompleteAcrossEngines(t *testing.T) {
 		t.Fatalf("turn %+v after %d deploys", done, h.runs["deploy"].Load())
 	}
 	got := types(h.events(s))
-	for _, want := range []string{"approval.requested", "turn.waiting", "approval.resolved", "turn.completed"} {
+	for _, want := range []string{"approval.requested", "turn.waiting", "approval.resolved", "turn.running", "turn.completed"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("journal %s lacks %s", got, want)
 		}
+	}
+	if strings.Index(got, "approval.resolved") > strings.Index(got, "turn.running") ||
+		strings.Index(got, "turn.running") > strings.Index(got, "turn.completed") {
+		t.Fatalf("expected approval.resolved -> turn.running -> turn.completed in %q", got)
 	}
 }
 
@@ -458,9 +476,32 @@ func TestContinue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if next.Status != assistant.TurnRunning || next.StartedAt.IsZero() {
+		t.Fatalf("continued turn %+v: want running with startedAt", next)
+	}
 	done := h.wait(next, assistant.TurnCompleted)
-	if done.ParentTurnID != first.ID || !strings.Contains(types(h.events(s)), "turn.continued") {
+	events := h.events(s)
+	if done.ParentTurnID != first.ID || !strings.Contains(types(events), "turn.continued") {
 		t.Fatalf("continued turn %+v", done)
+	}
+	foundContinued := false
+	for _, ev := range events {
+		if ev.Type != assistant.EventTurnContinued {
+			continue
+		}
+		var payload struct {
+			Turn assistant.Turn `json:"turn"`
+		}
+		if err := json.Unmarshal(ev.Data, &payload); err != nil {
+			t.Fatalf("unmarshal turn.continued: %v", err)
+		}
+		if payload.Turn.Status != assistant.TurnRunning {
+			t.Fatalf("turn.continued status %q, want running", payload.Turn.Status)
+		}
+		foundContinued = true
+	}
+	if !foundContinued {
+		t.Fatal("turn.continued event not found")
 	}
 	if msgs := h.script.requests()[1].Messages; msgs[len(msgs)-1].Content != continuePrompt {
 		t.Fatalf("continue sent %+v", msgs)
@@ -516,6 +557,138 @@ func TestDeltasAreCoalesced(t *testing.T) {
 		if e.Type == assistant.EventItemDelta {
 			t.Fatalf("delta events survived their item's completion")
 		}
+	}
+}
+
+type eventSpyStore struct {
+	store.Store
+	mu          sync.Mutex
+	appended    []assistant.EventType
+	onLease     func()
+	failTurnEvt error
+}
+
+func (s *eventSpyStore) AcquireLease(ctx context.Context, cluster, turnID, owner string, ttl time.Duration) (assistant.Turn, error) {
+	t, err := s.Store.AcquireLease(ctx, cluster, turnID, owner, ttl)
+	if err == nil && s.onLease != nil {
+		s.onLease()
+	}
+	return t, err
+}
+
+func (s *eventSpyStore) AppendEvent(ctx context.Context, event assistant.Event) (assistant.Event, error) {
+	s.mu.Lock()
+	s.appended = append(s.appended, event.Type)
+	failErr := s.failTurnEvt
+	s.mu.Unlock()
+	if failErr != nil && (event.Type == assistant.EventTurnStarted || event.Type == assistant.EventTurnContinued) {
+		return assistant.Event{}, failErr
+	}
+	if err := ctx.Err(); err != nil {
+		return assistant.Event{}, err
+	}
+	return s.Store.AppendEvent(ctx, event)
+}
+
+func TestCloseStreamOmitsFinalDelta(t *testing.T) {
+	spy := &eventSpyStore{Store: memory.New()}
+	sc := &script{}
+	sc.add(say("short answer"))
+	rt := modelruntime.New(modelruntime.Options{NewClient: func([]resolve.Settings) (modelruntime.Client, error) { return sc, nil }})
+	e, err := New(Config{
+		Store: spy, Worker: "a", CoalesceBytes: 4096, CoalesceInterval: time.Hour,
+		Runtimes: map[string]runtime.Runtime{modelruntime.Name: rt},
+		Hooks: Hooks{
+			Policy: func(assistant.Scope) Policy { return DefaultPolicy(assistant.VisibilityPrivate) },
+			PrepareTurn: func(_ context.Context, tc TurnContext) (Plan, error) {
+				return Plan{
+					Model: "m",
+					Resolve: func(_ context.Context, name string) (resolve.Settings, error) {
+						return resolve.Settings{Model: name}, nil
+					},
+					System: []string{"sys"},
+				}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+
+	scope := assistant.Scope{Cluster: "c", OwnerKind: "Agent", Owner: "helper", OwnerUID: "u-1"}
+	ctx := context.Background()
+	s, err := e.CreateSession(ctx, scope, assistant.Viewer{User: "alice"}, SessionSpec{Title: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := e.StartTurn(ctx, scope, assistant.Viewer{User: "alice"}, s.ID, TurnRequest{Content: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done, err := e.Wait(ctx, scope.Cluster, turn.ID); err != nil || done.Status != assistant.TurnCompleted {
+		t.Fatalf("wait turn: %+v err=%v", done, err)
+	}
+	spy.mu.Lock()
+	appended := append([]assistant.EventType(nil), spy.appended...)
+	spy.mu.Unlock()
+	for _, typ := range appended {
+		if typ == assistant.EventItemDelta {
+			t.Fatalf("unexpected item.delta appended on short closeStream: %v", appended)
+		}
+	}
+}
+
+func TestStartTurnDetachesJournalContextAndCleansUpOnJournalError(t *testing.T) {
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	spy := &eventSpyStore{Store: memory.New(), onLease: cancelReq}
+	sc := &script{}
+	sc.add(say("done"))
+	rt := modelruntime.New(modelruntime.Options{NewClient: func([]resolve.Settings) (modelruntime.Client, error) { return sc, nil }})
+	e, err := New(Config{
+		Store: spy, Worker: "a",
+		Runtimes: map[string]runtime.Runtime{modelruntime.Name: rt},
+		Hooks: Hooks{
+			Policy: func(assistant.Scope) Policy { return DefaultPolicy(assistant.VisibilityPrivate) },
+			PrepareTurn: func(context.Context, TurnContext) (Plan, error) {
+				return Plan{
+					Model: "m",
+					Resolve: func(_ context.Context, name string) (resolve.Settings, error) {
+						return resolve.Settings{Model: name}, nil
+					},
+				}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+
+	scope := assistant.Scope{Cluster: "c", OwnerKind: "Agent", Owner: "helper", OwnerUID: "u-1"}
+	s, err := e.CreateSession(context.Background(), scope, assistant.Viewer{User: "alice"}, SessionSpec{Title: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := e.StartTurn(reqCtx, scope, assistant.Viewer{User: "alice"}, s.ID, TurnRequest{Content: "hi"})
+	if err != nil {
+		t.Fatalf("StartTurn failed despite detached launch context: %v", err)
+	}
+	if done, err := e.Wait(context.Background(), scope.Cluster, started.ID); err != nil || done.Status != assistant.TurnCompleted {
+		t.Fatalf("wait turn: %+v err=%v", done, err)
+	}
+
+	// If journaling turn.started still fails with a store error, the launched
+	// turn is marked failed rather than orphaned in running status.
+	spy.mu.Lock()
+	spy.onLease = nil
+	spy.failTurnEvt = errors.New("journal down")
+	spy.mu.Unlock()
+	if _, err := e.StartTurn(context.Background(), scope, assistant.Viewer{User: "alice"}, s.ID, TurnRequest{Content: "hi again"}); err == nil {
+		t.Fatal("expected StartTurn error when AppendEvent fails")
+	}
+	if _, err := spy.ActiveTurn(context.Background(), scope.Cluster, s.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected no active turn left behind, got err=%v", err)
 	}
 }
 
