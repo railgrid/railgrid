@@ -7,7 +7,7 @@
  */
 :root {
   --railgrid-agent-ui-canonical: 1;
-  --railgrid-agent-ui-version: 70;
+  --railgrid-agent-ui-version: 71;
   --k-ai-composer-action-reserve: 60px; /* 44px touch action + 8px inset + 8px gap. */
   --k-ai-conversation-content-width: 820px;
   --k-ai-pane-enter-duration: 280ms;
@@ -2347,22 +2347,25 @@ button.k-workbench-tab {
   align-items: center;
   gap: 5px;
   max-width: 100%;
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, .09));
-  border-radius: 9999px;
-  background: color-mix(in srgb, var(--color-surface-raised, #111320) 78%, transparent);
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
   color: var(--color-text-primary, #e9e9f2);
   font: inherit;
   font-size: 12px;
   line-height: 1;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 .k-ai-model-menu__trigger:hover:not(:disabled),
 .k-ai-model-menu__trigger[aria-expanded="true"] {
   background: var(--color-surface-hover, #1e2033);
-  border-color: var(--color-border-default, rgba(255, 255, 255, .16));
+}
+.k-ai-model-menu__trigger:hover:not(:disabled) .k-ai-model-menu__chev,
+.k-ai-model-menu__trigger[aria-expanded="true"] .k-ai-model-menu__chev {
+  color: var(--color-text-primary, #e9e9f2);
 }
 .k-ai-model-menu__trigger:focus-visible {
   outline: 2px solid var(--color-accent, #8b6bff);
@@ -2390,7 +2393,7 @@ button.k-workbench-tab {
   height: 12px;
   flex: none;
   color: var(--color-text-muted, #8587a1);
-  transition: transform 140ms ease;
+  transition: transform 140ms ease, color 120ms ease;
 }
 .k-ai-model-menu__chev.is-open {
   transform: rotate(180deg);
