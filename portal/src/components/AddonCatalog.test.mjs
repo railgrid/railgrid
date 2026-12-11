@@ -1,3 +1,17 @@
+// Copyright 2026 The Railgrid Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -21,41 +35,62 @@ const catalogSFC = splitSFC('./AddonCatalog.vue')
 const contractSFC = splitSFC('./AddonContract.vue')
 const dialogSFC = splitSFC('./CreateAddonDialog.vue')
 
-test('AddonLogo renders safe base64 SVGs via currentColor mask with proper optical inset sizing', () => {
-  assert.match(logoSFC.template, /:class="size === 'lg' \? 'h-14 w-14' : 'h-8 w-8'"/)
-  assert.match(logoSFC.template, /:class="\[size === 'lg' \? 'h-6 w-6' : 'h-4 w-4', active \? 'text-accent' : 'text-text-secondary'\]"/)
-  assert.match(logoSFC.template, /:class="size === 'lg' \? 'p-2' : 'p-1\.5'"/)
+test('AddonLogo renders safe base64 SVGs via currentColor mask across expanded sizes, frameless, and tints', () => {
+  assert.match(logoSFC.script, /xs:\s*\{\s*frame:\s*'h-4 w-4'/)
+  assert.match(logoSFC.script, /sm:\s*\{\s*frame:\s*'h-8 w-8'/)
+  assert.match(logoSFC.script, /md:\s*\{\s*frame:\s*'h-10 w-10'/)
+  assert.match(logoSFC.script, /row:\s*\{\s*frame:\s*'h-11 w-11'/)
+  assert.match(logoSFC.script, /lg:\s*\{\s*frame:\s*'h-14 w-14'/)
+  assert.match(logoSFC.script, /hero:\s*\{\s*frame:\s*'h-7 w-7 sm:h-8 sm:w-8'/)
+  assert.match(logoSFC.script, /frameless:\s*false/)
+  assert.match(logoSFC.script, /TINT_VARS:\s*Record<AddonTint/)
   assert.match(logoSFC.source, /\.addon-logo__mask[\s\S]*background-color:\s*currentColor/)
 
-  const mountMask = logo => {
-    const props = reactive({ logo, size: 'sm', active: true })
+  const mountMask = (logo, overrides = {}) => {
+    const props = reactive({ logo, size: 'sm', active: true, frameless: false, tint: undefined, ...overrides })
     const res = new Function(
       'computed', 'Blocks', 'withDefaults', 'defineProps',
       `${logoSFC.compiled}
-      return { mask }`,
+      return { mask, sizeClasses, tintVars }`,
     )(computed, {}, v => v, () => props)
-    return res.mask.value
+    return {
+      mask: res.mask.value,
+      sizeClasses: res.sizeClasses.value,
+      tintVars: res.tintVars.value,
+    }
   }
 
-  assert.equal(mountMask('data:image/svg+xml;base64,PHN2Zy8+'), 'url("data:image/svg+xml;base64,PHN2Zy8+")')
-  assert.equal(mountMask('data:image/png;base64,iVBORw0='), '')
-  assert.equal(mountMask('data:image/svg+xml;utf8,<svg></svg>'), '')
-  assert.equal(mountMask(''), '')
+  assert.equal(mountMask('data:image/svg+xml;base64,PHN2Zy8+').mask, 'url("data:image/svg+xml;base64,PHN2Zy8+")')
+  assert.equal(mountMask('data:image/png;base64,iVBORw0=').mask, '')
+  assert.equal(mountMask('data:image/svg+xml;utf8,<svg></svg>').mask, '')
+  assert.equal(mountMask('').mask, '')
+
+  assert.equal(mountMask('', { size: 'hero', frameless: true, tint: 'violet' }).sizeClasses.frame, 'h-7 w-7 sm:h-8 sm:w-8')
+  assert.equal(mountMask('', { size: 'row', tint: 'emerald' }).sizeClasses.frame, 'h-11 w-11')
+  assert.deepEqual(mountMask('', { tint: 'sky' }).tintVars, {
+    fg: 'var(--addon-tint-sky)',
+    bg: 'var(--addon-tint-sky-bg)',
+  })
 })
 
-test('AddonCatalog uses ResourcePage, StatusBadge, h2 card headings, Open links, touch targets, and dependency guards', () => {
+test('AddonCatalog uses ResourcePage, segmented switcher, Featured hero, 2-col shelves, Detail & Enabled views, and dependency guards', () => {
   assert.match(catalogSFC.template, /<ResourcePage[\s\S]*:loaded="loaded"[\s\S]*:loading="loading"[\s\S]*:error="error \|\| null"[\s\S]*:stale="loaded && !!error"[\s\S]*retryable/)
-  assert.match(catalogSFC.template, /<template v-if="canCreate" #actions>/)
-  assert.match(catalogSFC.template, /<AddonLogo :logo="addon\.logo" :active="addon\.bound" \/>/)
-  assert.match(catalogSFC.template, /<p v-if="addon\.exportName"/)
-  assert.match(catalogSFC.template, /<StatusBadge v-if="addon\.bound" status="Bound" tone="success"/)
-  assert.doesNotMatch(catalogSFC.template, /<h3\b/)
-  assert.match(catalogSFC.template, /v-if="\(addon\.bound && addon\.hasUI\) \|\| addon\.docsURL \|\| canBind"/)
-  assert.match(catalogSFC.template, /<router-link[\s\S]*v-if="addon\.bound && addon\.hasUI"[\s\S]*class="addon-card-link[\s\S]*Open/)
-  assert.match(catalogSFC.template, /busy === addon\.name \? 'Unbinding…' : 'Unbind'/)
-  assert.match(catalogSFC.template, /busy === addon\.name \? 'Binding…' : 'Bind'/)
-  assert.match(catalogSFC.template, /class="k-btn k-btn--primary text-\[12px\]" @click="creating = true"/)
-  assert.match(catalogSFC.source, /@media \(pointer: coarse\), \(any-pointer: coarse\) \{[\s\S]*\.addon-card-link \{[\s\S]*min-height: 44px;/)
+  assert.match(catalogSFC.template, /role="tablist"[\s\S]*aria-label="Add-on views"[\s\S]*role="tab"/)
+  assert.match(catalogSFC.template, /<AddonsFeaturedHero\b/)
+  assert.match(catalogSFC.template, /<AddonDetailView\b/)
+  assert.match(catalogSFC.template, /<AddonsEnabledView\b/)
+  assert.match(catalogSFC.template, /<AddonLogo :logo="addon\.logo" size="row" :tint="addonTint\(addon\)" :active="addon\.bound" \/>/)
+  assert.match(catalogSFC.template, /<StatusBadge v-if="addon\.bound" status="Enabled" tone="success" \/>/)
+  assert.match(catalogSFC.template, /<ul class="grid grid-cols-1 gap-x-8 gap-y-1 md:grid-cols-2">/)
+  assert.match(catalogSFC.template, /<ActionMenu[\s\S]*v-if="addon\.bound"[\s\S]*orientation="vertical"[\s\S]*quiet/)
+  assert.doesNotMatch(catalogSFC.template, /addon-card-link/)
+  assert.match(catalogSFC.template, /<ListFilter\b/)
+  assert.match(catalogSFC.template, /role="menu"[\s\S]*aria-label="Filter add-ons"[\s\S]*role="menuitemcheckbox"/)
+  assert.match(catalogSFC.template, /@keydown="onFilterTriggerKeydown"/)
+  assert.match(catalogSFC.template, /@keydown="onFilterMenuKeydown"/)
+  assert.match(catalogSFC.template, /<Lock class="h-4 w-4"/)
+  assert.doesNotMatch(catalogSFC.template, /Create add-on/)
+  assert.doesNotMatch(catalogSFC.template, /:aria-label="`Disable \$\{addon\.displayName\}`"/)
 
   const storeRefs = {
     addons: ref([
@@ -67,21 +102,28 @@ test('AddonCatalog uses ResourcePage, StatusBadge, h2 card headings, Open links,
     loaded: ref(true),
     error: ref(''),
   }
+  const route = reactive({ query: {} })
   const res = new Function(
-    'computed', 'ref', 'watch', 'storeToRefs',
-    'ArrowUpRight', 'Blocks', 'ExternalLink', 'Loader2', 'Plus',
-    'authFetch', 'AddonLogo', 'CreateAddonDialog', 'useScopedNavigation',
-    'addonBindingsURL', 'bindAddonRequest', 'statusMessage', 'confirmDialog',
-    'ResourcePage', 'StatusBadge', 'toast', 'useAddonsStore', 'useTenantStore', 'defineProps',
+    'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch', 'storeToRefs',
+    'useRoute', 'useRouter',
+    'Blocks', 'Check', 'ListFilter', 'Loader2', 'Lock', 'Plus', 'Search', 'X',
+    'authFetch', 'AddonLogo', 'AddonDetailView', 'AddonsEnabledView', 'AddonsFeaturedHero', 'CreateAddonDialog',
+    'useScopedNavigation', 'ADDON_CATEGORIES', 'addonTint', 'buildAddonMenuItems', 'categoryForAddon', 'groupAddonsByCategory',
+    'addonBindingsURL', 'bindAddonRequest', 'groupTools', 'jsonRPC', 'mcpEndpointPath', 'parseJSONRPC',
+    'statusMessage', 'confirmDialog', 'ActionMenu', 'ResourcePage', 'StatusBadge', 'toast',
+    'useAddonsStore', 'useTenantStore', 'defineProps',
     `${catalogSFC.compiled}
     return { missingRequiresByName, boundDependentsByName, bindBlockedReason, unbindBlockedReason }`,
   )(
-    computed, ref, watch, () => storeRefs,
-    {}, {}, {}, {}, {},
-    async () => new Response(), {}, {}, () => ({ scopePath: p => p }),
-    () => '', () => ({}), async () => '', async () => true,
-    {}, {}, () => {}, () => ({ load: async () => {} }),
-    () => ({ activeWorkspace: { role: 'admin' }, activeOrg: { role: 'admin' } }),
+    computed, async () => {}, () => {}, () => {}, ref, watch, () => storeRefs,
+    () => route, () => ({ push: async () => {} }),
+    {}, {}, {}, {}, {}, {}, {}, {},
+    async () => new Response(), {}, {}, {}, {}, {},
+    () => ({ scopePath: p => p }), [], () => 'violet', () => [], () => ({ id: 'other' }), () => [],
+    () => '', () => ({}), () => [], () => ({}), () => '', () => ({}),
+    async () => '', async () => true, {}, {}, {}, () => {},
+    () => ({ load: async () => {} }),
+    () => ({ activeWorkspace: { role: 'admin', clusterName: '' }, activeOrg: { role: 'admin' } }),
     () => ({ orgUUID: 'org-1', workspaceUUID: 'ws-1' }),
   )
 

@@ -71,6 +71,22 @@
   /* Physical switch knob stays light in both themes. */
   --color-toggle-knob: #ffffff;
   --color-toggle-knob-border: #dedee6;
+
+  /* Add-on category/hero accent tints (dark base) */
+  --addon-tint-violet: #8b6bff;
+  --addon-tint-violet-bg: rgba(139, 107, 255, 0.16);
+  --addon-tint-indigo: #818cf8;
+  --addon-tint-indigo-bg: rgba(129, 140, 248, 0.16);
+  --addon-tint-sky: #38bdf8;
+  --addon-tint-sky-bg: rgba(56, 189, 248, 0.15);
+  --addon-tint-emerald: #2fd6a0;
+  --addon-tint-emerald-bg: rgba(47, 214, 160, 0.14);
+  --addon-tint-amber: #f0a63a;
+  --addon-tint-amber-bg: rgba(240, 166, 58, 0.14);
+  --addon-tint-rose: #f472b6;
+  --addon-tint-rose-bg: rgba(244, 114, 182, 0.15);
+  --addon-hero-glow-indigo: rgba(56, 78, 198, 0.22);
+  --addon-hero-tile-bg: rgba(17, 19, 32, 0.9);
 }
 
 /* ── Light override (sharpened light — same shapes, glow becomes shadow) ── */
@@ -100,6 +116,22 @@ html.light {
   --color-surface-base: #f1f1f6;
   --color-text-error: #b22a32;
   --color-on-accent: #ffffff;
+
+  /* Add-on category/hero accent tints (light override) */
+  --addon-tint-violet: #6b48e8;
+  --addon-tint-violet-bg: rgba(107, 72, 232, 0.11);
+  --addon-tint-indigo: #4f46e5;
+  --addon-tint-indigo-bg: rgba(79, 70, 229, 0.11);
+  --addon-tint-sky: #0284c7;
+  --addon-tint-sky-bg: rgba(2, 132, 199, 0.11);
+  --addon-tint-emerald: #067246;
+  --addon-tint-emerald-bg: rgba(6, 114, 70, 0.11);
+  --addon-tint-amber: #b45309;
+  --addon-tint-amber-bg: rgba(180, 83, 9, 0.11);
+  --addon-tint-rose: #db2777;
+  --addon-tint-rose-bg: rgba(219, 39, 119, 0.11);
+  --addon-hero-glow-indigo: rgba(129, 140, 248, 0.16);
+  --addon-hero-tile-bg: rgba(255, 255, 255, 0.94);
 }
 
 body {
