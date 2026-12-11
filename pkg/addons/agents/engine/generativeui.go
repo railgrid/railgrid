@@ -40,7 +40,7 @@ func (a *Adapter) generativeUITools(tc assistantengine.TurnContext) tools.Source
 		}
 		actor := strings.TrimSpace(tc.Turn.Actor)
 		if actor == "" {
-			actor = strings.TrimSpace(tc.Session.CreatedBy)
+			return nil, nil
 		}
 		// Never escalate to System: private conversations stay visible only to viewers who may see them.
 		viewer := assistant.Viewer{User: actor}

@@ -149,5 +149,16 @@ func TestGenerativeUITools(t *testing.T) {
 		if parsed["id"] != "hero" || parsed["title"] != "Hero" || parsed["placement"] != "workbench" {
 			t.Fatalf("metadata lost during redaction: %+v", parsed)
 		}
+
+		// Truncated / malformed JSON containing raw HTML or oversized unparsed args must still redact.
+		truncated := `{"id":"cut","title":"Cut","html":"<html><body>TRUNCATED_RAW_HTML`
+		redactedTruncated := RedactRenderUIArguments(truncated)
+		if strings.Contains(redactedTruncated, "TRUNCATED_RAW_HTML") {
+			t.Fatalf("expected truncated malformed render_ui JSON to redact HTML, got %s", redactedTruncated)
+		}
+		oversized := strings.Repeat("x", maxUnparsedRenderUIArgBytes+10)
+		if redactedOver := RedactRenderUIArguments(oversized); strings.Contains(redactedOver, oversized) {
+			t.Fatalf("expected oversized unparsed render_ui payload to redact, got %s", redactedOver)
+		}
 	})
 }

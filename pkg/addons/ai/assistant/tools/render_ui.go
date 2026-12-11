@@ -35,7 +35,8 @@ const (
 	// MaxRenderUIHTMLBytes bounds the HTML payload persisted in a UIReceipt.
 	MaxRenderUIHTMLBytes = 256 << 10
 
-	renderUIRedactedNote = "[rendered HTML omitted from history; call read_ui with id to inspect]"
+	maxUnparsedRenderUIArgBytes = 512
+	renderUIRedactedNote        = "[rendered HTML omitted from history; call read_ui with id to inspect]"
 )
 
 // UILookup resolves the latest UIReceipt rendered in the current session by id.
@@ -93,6 +94,13 @@ func RedactRenderUIArguments(raw string) string {
 	}
 	var payload map[string]any
 	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil || payload == nil {
+		if len(trimmed) > maxUnparsedRenderUIArgBytes || strings.Contains(trimmed, `"html"`) {
+			stub, marshalErr := json.Marshal(map[string]string{"html": renderUIRedactedNote})
+			if marshalErr == nil {
+				return string(stub)
+			}
+			return `{"html":"[redacted]"}`
+		}
 		return raw
 	}
 	htmlVal, ok := payload["html"].(string)

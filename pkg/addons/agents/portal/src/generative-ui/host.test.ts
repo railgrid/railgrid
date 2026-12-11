@@ -25,11 +25,14 @@ describe('generative-ui host and bridge', () => {
     expect(fragmentHtml).toContain('height: auto; min-height: 0;')
 
     const fullDoc = buildGenerativeUIHTML('<!doctype html><html lang="en"><head data-x="1"><style>.a{}</style></head><body><script>const x = "</body>";</script><main>Mock</main></body></html>', {
-      theme: 'dark',
+      theme: 'light',
       placement: 'workbench',
     })
     expect(fullDoc.match(/<!doctype html>/gi)).toHaveLength(1)
     expect(fullDoc).toContain('<head data-x="1"><meta charset="utf-8">')
+    expect(fullDoc).toContain('<script data-railgrid-ui-theme>')
+    expect(fullDoc.indexOf('<script data-railgrid-ui-theme>')).toBeLessThan(fullDoc.indexOf('<body>'))
+    expect(fullDoc).toContain("document.documentElement.classList.toggle('light',true)")
     expect(fullDoc).toContain('const x = "</body>";</script><main>Mock</main><script data-railgrid-ui-host>')
     expect(fullDoc).toContain('data-railgrid-ui-host')
     expect(fullDoc).toContain('<main>Mock</main>')

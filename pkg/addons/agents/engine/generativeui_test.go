@@ -145,6 +145,16 @@ func TestGenerativeUIToolsWiringAndLookup(t *testing.T) {
 		if _, err := bobSet.Tools[1].Exec(ctx, json.RawMessage(`{"id":"checkout"}`)); err == nil {
 			t.Fatal("expected RBAC error when bob tries to read alice's private UI mock")
 		}
+
+		// Missing Turn.Actor must fail closed rather than impersonating Session.CreatedBy.
+		emptyActorSrc := adapter.generativeUITools(assistantengine.TurnContext{
+			Session: sess,
+			Turn:    assistant.Turn{ID: "t3", Actor: ""},
+		})
+		emptyActorSet, _ := emptyActorSrc.Open(ctx, tools.TurnInfo{})
+		if _, err := emptyActorSet.Tools[1].Exec(ctx, json.RawMessage(`{"id":"checkout"}`)); err == nil {
+			t.Fatal("expected empty Turn.Actor to fail closed instead of reading alice's private UI mock")
+		}
 	})
 
 	t.Run("read_ui paginates backwards across sessions exceeding 200 items", func(t *testing.T) {

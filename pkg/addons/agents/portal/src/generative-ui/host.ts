@@ -143,27 +143,34 @@ function hostRuntimeScript(initialTheme: 'light' | 'dark', placement: ToolUIPlac
 <` + `/script>`
 }
 
+function injectInitialThemeScript(initialTheme: 'light' | 'dark'): string {
+  const isLight = initialTheme === 'light'
+  return `<script data-railgrid-ui-theme>document.documentElement.classList.toggle('light',${isLight});document.documentElement.classList.toggle('dark',${!isLight});<` + `/script>`
+}
+
 export function buildGenerativeUIHTML(
   rawHtml: string,
   opts: { theme: 'light' | 'dark'; placement: ToolUIPlacement },
 ): string {
   const cspMeta = `<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta http-equiv="Content-Security-Policy" content="${MCP_APP_CSP}">`
   const themeStyle = hostThemeStyles(opts.placement)
+  const themeHeadScript = injectInitialThemeScript(opts.theme)
+  const headPrefix = `${cspMeta}${themeStyle}${themeHeadScript}`
   const runtimeScript = hostRuntimeScript(opts.theme, opts.placement)
   const stripped = rawHtml.replace(/^\s*<!doctype\s+html\s*>/i, '')
 
   const hasHtmlWrapper = /<html[\s>]/i.test(stripped) || /<head[\s>]/i.test(stripped) || /<body[\s>]/i.test(stripped)
   if (!hasHtmlWrapper) {
-    return `<!doctype html><html class="${opts.theme}"><head>${cspMeta}${themeStyle}</head><body>${stripped}${runtimeScript}</body></html>`
+    return `<!doctype html><html class="${opts.theme}"><head>${headPrefix}</head><body>${stripped}${runtimeScript}</body></html>`
   }
 
   let doc = stripped
   if (/<head\b[^>]*>/i.test(doc)) {
-    doc = doc.replace(/<head\b[^>]*>/i, match => `${match}${cspMeta}${themeStyle}`)
+    doc = doc.replace(/<head\b[^>]*>/i, match => `${match}${headPrefix}`)
   } else if (/<html\b[^>]*>/i.test(doc)) {
-    doc = doc.replace(/<html\b[^>]*>/i, match => `${match}<head>${cspMeta}${themeStyle}</head>`)
+    doc = doc.replace(/<html\b[^>]*>/i, match => `${match}<head>${headPrefix}</head>`)
   } else {
-    doc = `<head>${cspMeta}${themeStyle}</head>${doc}`
+    doc = `<head>${headPrefix}</head>${doc}`
   }
 
   const bodyCloseMatches = [...doc.matchAll(/<\/body>/gi)]

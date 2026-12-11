@@ -48,9 +48,10 @@ function setupView(overrides: Partial<{
     'withDefaults', 'defineProps', 'defineEmits',
     `${compiledView}
     return {
-      frame, frameKey, menuRoot, menuOpen, fallbackInlineExpanded, viewport,
+      frame, frameKey, menuRoot, menuButton, menuEl, menuOpen, fallbackInlineExpanded, viewport,
       isWorkbenchCard, effectivePlacement, stageWidthStyle,
-      openWorkbenchCard, reloadFrame, selectViewport, copyHtml, triggerBuildAsApp
+      openWorkbenchCard, reloadFrame, selectViewport, copyHtml, triggerBuildAsApp,
+      toggleMenu, onMenuKeyDown, onDocumentPointerDown, onWindowBlur
     }`,
   )(
     computed, nextTick, () => {}, () => {}, ref, watch,
@@ -93,6 +94,7 @@ describe('GenerativeUIView Antigravity artifact card and Workbench chrome', () =
     expect(viewTemplate).toContain('data-testid="generative-ui-more-menu"')
     expect(viewTemplate).toContain('data-testid="generative-ui-menu"')
     expect(viewTemplate).toContain('data-testid="generative-ui-reload"')
+    expect(viewTemplate).toContain('@keydown="onMenuKeyDown"')
     expect(viewTemplate).toContain('Full width')
     expect(viewTemplate).toContain('Tablet (768px)')
     expect(viewTemplate).toContain('Mobile (375px)')
@@ -121,6 +123,30 @@ describe('GenerativeUIView Antigravity artifact card and Workbench chrome', () =
     await wb.copyHtml()
     expect(wb.copyTextToClipboard).toHaveBeenCalledWith('<div>Mock</div>')
     expect(wb.menuOpen.value).toBe(false)
+
+    wb.menuOpen.value = true
+    wb.onWindowBlur()
+    expect(wb.menuOpen.value).toBe(false)
+
+    // Initial mount when frame element already exists does not force an extra iframe swap;
+    // subsequent reloadFrame increments frameKey.
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    Object.defineProperty(globalThis, 'window', {
+      value: { addEventListener: vi.fn(), removeEventListener: vi.fn() },
+      configurable: true,
+    })
+    try {
+      const fresh = setupView({ mode: 'workbench', canBuildAsApp: true })
+      fresh.frame.value = { contentWindow: { postMessage: vi.fn() }, src: '' }
+      await fresh.reloadFrame()
+      expect(fresh.frameKey.value).toBe(0)
+      await fresh.reloadFrame()
+      expect(fresh.frameKey.value).toBe(1)
+    } finally {
+      if (!hadWindow) delete (globalThis as { window?: unknown }).window
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+    }
 
     wb.menuOpen.value = true
     wb.triggerBuildAsApp()

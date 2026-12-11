@@ -29,6 +29,8 @@ type ViewportPreset = 'full' | 'tablet' | 'mobile'
 const frame = ref<HTMLIFrameElement | null>(null)
 const frameKey = ref(0)
 const menuRoot = ref<HTMLElement | null>(null)
+const menuButton = ref<HTMLButtonElement | null>(null)
+const menuEl = ref<HTMLElement | null>(null)
 const menuOpen = ref(false)
 const fallbackInlineExpanded = ref(false)
 const viewport = ref<ViewportPreset>('full')
@@ -41,6 +43,7 @@ let bridge: GenerativeUIBridge | null = null
 let listening: ((event: MessageEvent) => void) | null = null
 let viewportQuery: MediaQueryList | null = null
 let mountSerial = 0
+let hasMountedFrame = false
 
 const isWorkbenchCard = computed(
   () => props.mode === 'inline' && props.ui.placement === 'workbench' && !fallbackInlineExpanded.value,
@@ -53,7 +56,9 @@ const stageWidthStyle = computed(() => {
 
 function teardownFrame(): void {
   if (listening) {
-    window.removeEventListener('message', listening)
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('message', listening)
+    }
     listening = null
   }
   bridge?.close()
@@ -65,8 +70,10 @@ async function mountFrame(): Promise<void> {
   teardownFrame()
   if (isWorkbenchCard.value) return
   ready.value = false
-  frameKey.value += 1
-  await nextTick()
+  if (hasMountedFrame || !frame.value) {
+    frameKey.value += 1
+    await nextTick()
+  }
   if (serial !== mountSerial || isWorkbenchCard.value) return
   const el = frame.value
   const target = el?.contentWindow
@@ -91,8 +98,11 @@ async function mountFrame(): Promise<void> {
     if (event.source !== target || event.origin !== 'null') return
     bridge?.handle(event.data)
   }
-  window.addEventListener('message', listening)
+  if (typeof window !== 'undefined') {
+    window.addEventListener('message', listening)
+  }
   el.src = MCP_APP_PROXY_URL
+  hasMountedFrame = true
 }
 
 function openWorkbenchCard(): void {
@@ -136,8 +146,33 @@ function onViewportChange(ev: MediaQueryListEvent | MediaQueryList): void {
   if (clamped !== null) inlineHeight.value = clamped
 }
 
+async function toggleMenu(): Promise<void> {
+  menuOpen.value = !menuOpen.value
+  if (!menuOpen.value) return
+  await nextTick()
+  menuEl.value?.querySelector<HTMLElement>('[role^="menuitem"]')?.focus()
+}
+
+function onMenuKeyDown(ev: KeyboardEvent): void {
+  const items = Array.from(menuEl.value?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? [])
+  if (!items.length) return
+  const current = items.indexOf(document.activeElement as HTMLElement)
+  let nextIndex = -1
+  if (ev.key === 'ArrowDown') nextIndex = current >= 0 ? (current + 1) % items.length : 0
+  else if (ev.key === 'ArrowUp') nextIndex = current >= 0 ? (current - 1 + items.length) % items.length : items.length - 1
+  else if (ev.key === 'Home') nextIndex = 0
+  else if (ev.key === 'End') nextIndex = items.length - 1
+  if (nextIndex >= 0) {
+    ev.preventDefault()
+    items[nextIndex]?.focus()
+  }
+}
+
 function onDocumentPointerDown(ev: PointerEvent): void {
   if (!menuOpen.value) return
+  if (menuRoot.value && typeof ev.composedPath === 'function' && ev.composedPath().includes(menuRoot.value)) {
+    return
+  }
   const target = ev.target
   if (menuRoot.value && typeof Node !== 'undefined' && target instanceof Node && menuRoot.value.contains(target)) {
     return
@@ -145,9 +180,14 @@ function onDocumentPointerDown(ev: PointerEvent): void {
   menuOpen.value = false
 }
 
+function onWindowBlur(): void {
+  if (menuOpen.value) menuOpen.value = false
+}
+
 function onWindowKeyDown(ev: KeyboardEvent): void {
   if (ev.key === 'Escape' && menuOpen.value) {
     menuOpen.value = false
+    void nextTick(() => menuButton.value?.focus())
   }
 }
 
@@ -163,6 +203,7 @@ watch(
       void mountFrame()
     } else {
       mountSerial += 1
+      hasMountedFrame = false
       teardownFrame()
     }
   },
@@ -180,18 +221,21 @@ onMounted(() => {
   }
   if (typeof window !== 'undefined') {
     window.addEventListener('keydown', onWindowKeyDown)
+    window.addEventListener('blur', onWindowBlur)
   }
   if (!isWorkbenchCard.value) void mountFrame()
 })
 
 onBeforeUnmount(() => {
   mountSerial += 1
+  hasMountedFrame = false
   viewportQuery?.removeEventListener?.('change', onViewportChange)
   if (typeof document !== 'undefined') {
     document.removeEventListener('pointerdown', onDocumentPointerDown)
   }
   if (typeof window !== 'undefined') {
     window.removeEventListener('keydown', onWindowKeyDown)
+    window.removeEventListener('blur', onWindowBlur)
   }
   if (copyTimer !== undefined) clearTimeout(copyTimer)
   teardownFrame()
@@ -266,6 +310,7 @@ onBeforeUnmount(() => {
       <div class="agents-genui-workbench__controls">
         <div ref="menuRoot" class="agents-genui-workbench__menu-wrap">
           <button
+            ref="menuButton"
             type="button"
             class="agents-genui-workbench__icon-btn"
             data-testid="generative-ui-more-menu"
@@ -273,15 +318,17 @@ onBeforeUnmount(() => {
             aria-label="Mock options"
             aria-haspopup="menu"
             :aria-expanded="menuOpen"
-            @click="menuOpen = !menuOpen"
+            @click="toggleMenu"
           >
             <MoreVertical :size="15" :stroke-width="1.75" aria-hidden="true" />
           </button>
           <div
             v-if="menuOpen"
+            ref="menuEl"
             class="agents-genui-workbench__menu"
             role="menu"
             data-testid="generative-ui-menu"
+            @keydown="onMenuKeyDown"
           >
             <div class="agents-genui-workbench__menu-label">Viewport</div>
             <button
