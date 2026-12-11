@@ -286,7 +286,7 @@ func listenerPorts(e Entry) []int32 {
 // builderSet are the variables the builders set for an entry besides the common
 // ones: each must be a setting the operator owns, so env cannot set it too.
 func builderSet(e Entry) []string {
-	var names []string
+	names := []string{e.KCPClientCAEnv()}
 	for _, l := range e.Listeners {
 		names = append(names, l.Env)
 	}

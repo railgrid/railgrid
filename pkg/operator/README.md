@@ -42,9 +42,9 @@ one get `Unknown` with reason `Blocked`.
 | Order | Package | Condition | Writes | Creates |
 |---|---|---|---|---|
 | 1 | `platform/identity` | `IdentityReady` | `status.identity`, `status.services.dex` | The managed Dex: Deployment, Service, ServiceAccount, Role, RoleBinding, three Secrets, an HTTPRoute for `/dex`. With `oidc`, nothing: the spec is checked and copied to status. |
-| 2 | `platform/kcp` | `KCPReady` | `status.kcp`, `status.services.frontProxy` | The admin kubeconfig Secret, in every mode. `operator`: kcp-operator's RootShard, Shards, FrontProxy and Kubeconfig, and a self-signed cert-manager Issuer when the spec names none. `external`: a ConfigMap with the proxy mappings for the administrator to apply. Unless kcp is external or routes are not managed: the HTTPRoute and BackendTLSPolicy for `spec.externalURL`. |
+| 2 | `platform/kcp` | `KCPReady` | `status.kcp`, `status.services.frontProxy` | The admin kubeconfig Secret, in every mode. `operator`: kcp-operator's RootShard, Shards, FrontProxy and Kubeconfig, each shard with the client certificate it presents to the add-ons' servers (`<platform>-kcp-addon-client`), and a self-signed cert-manager Issuer when the spec names none. `external`: a ConfigMap with the proxy mappings for the administrator to apply. Unless kcp is external or routes are not managed: the HTTPRoute and BackendTLSPolicy for `spec.externalURL`. |
 | 3 | `platform/database` | `DatabaseReady` | `status.database` | The managed Postgres: a one-replica StatefulSet, a Service and the admin Secret. With `external`, nothing. |
-| 4 | `platform/hub` | `HubReady` | `status.services.hub` | The hub's serving certificate, Service and workload: a Deployment, or with embedded kcp a one-pod StatefulSet that is kcp as well, with a ServiceAccount that may write the admin kubeconfig Secret. |
+| 4 | `platform/hub` | `HubReady` | `status.services.hub` | The hub's serving certificate, Service and workload: a Deployment, or with embedded kcp a one-pod StatefulSet that is kcp as well, with a ServiceAccount that may write the admin kubeconfig Secret, and the client certificate kcp presents to the add-ons' servers (`<platform>-kcp-addon-client`, of the internal CA), issued in every mode and mounted with embedded kcp; an external kcp is given it by the administrator. |
 
 `Ready` is True when all four are. A sub-reconciler's condition means "the
 next one can start", which is not always "its component answers": with
@@ -70,7 +70,7 @@ is True when all four are.
 | `RequirementsReady` | The catalog knows the add-on (or `spec.custom` is set); the Platform is `Ready`; every add-on this one requires has a PlatformAddon for the same Platform that is `Available`; its RuntimeCluster, for an add-on that runs on one, is `Ready`; its kcp workspace exists. |
 | `DatabaseReady` | `spec.databaseSecretRef`, or a role and a database of the add-on's own, created on the Platform's Postgres by a Job. An add-on without a database passes. |
 | `Initialized` | The add-on's `init`, run as a Job with kcp's admin kubeconfig. The Job is named after a hash of its inputs, recorded in `status.initHash` when it succeeds: a changed image or spec runs it again, a restart of the operator does not. A failed Job is run again after five minutes. |
-| `Available` | The add-on's `serve`: a Deployment behind a Service, with the kubeconfig `init` wrote, a volume claim for an add-on with durable files, and an HTTPRoute for one with a public listener. |
+| `Available` | The add-on's `serve`: a Deployment behind a Service, with the kubeconfig `init` wrote, a serving certificate of the Platform's internal CA for the Service's names (`<platform>-addon-<name>-tls`; `init` registered the https URL, and the server believes what kcp forwards only over kcp's client certificate of the same CA), a volume claim for an add-on with durable files, and an HTTPRoute for one with a public listener. |
 
 ### How add-ons are sequenced
 
@@ -176,11 +176,17 @@ bin/railgrid-operator --leader-elect=false --watch-namespace=railgrid
 The controllers are unit-tested with controller-runtime's fake client.
 
 On a real cluster, `make e2e-operator` runs the whole installation on a kind
-cluster of its own (`railgrid-operator-e2e`): Gateway API and Envoy Gateway,
-the chart, a Platform with embedded kcp, the edges add-on, and a sign-in
-through the public URL that ends with kcp serving the add-on's pages.
-`hack/dev/operator-e2e.sh` has the single steps (`cluster`, `images`,
-`install`, `platform`, `addon <name>...`, `check`), and `make
-e2e-operator-down` deletes the cluster. It is a script and not part of
-`test/e2e`: that suite starts the hub binary on local ports and needs no
-Docker, where this needs kind, helm and the images.
+cluster of its own (`railgrid-operator-e2e`): `hack/dev/operator-e2e.sh`
+brings the cluster with Gateway API and Envoy Gateway, builds and loads the
+images and installs the chart (`cluster`, `images`, `install`), and
+`test/e2e/operator` then drives the operator in a namespace of its own: a
+Platform with embedded kcp, the managed Dex and Postgres behind the Gateway,
+checked down to its routes, a sign-in through the public URL as the local
+user, the edges add-on bound in the user's workspace with kcp serving its
+pages, an add-on blocked on one it requires, an operator restart that runs
+no init again, and the deletion of the add-on and the Platform with what it
+keeps. `make e2e-operator-test` runs the suite alone against a cluster that
+is already there (it reads what `operator-e2e.sh env` prints), and `make
+e2e-operator-down` deletes the cluster. The suite is not part of `make
+e2e`: that one starts the hub binary on local ports and needs no Docker,
+where this needs kind, helm and the images, so it does not run in Prow.

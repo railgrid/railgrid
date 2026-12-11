@@ -370,16 +370,26 @@ lint-operator-chart: verify-operator-chart ## Lint the Helm chart and render it 
 	helm template railgrid-operator $(OPERATOR_CHART) --namespace railgrid-system >/dev/null
 	helm template railgrid-operator $(OPERATOR_CHART) --namespace railgrid-system --set scope=namespace >/dev/null
 
-# The operator on a kind cluster of its own (railgrid-operator-e2e), installed
-# the way a user installs it: Gateway API and Envoy Gateway, the chart, a
-# Platform, the edges add-on, a sign-in through the public URL. One host port,
-# OPERATOR_E2E_PORT (31443); the kubeconfig and the Gateway's CA are kept in
-# .kcp/operator-e2e (OPERATOR_E2E_STATE), never in ~/.kube/config. See
-# hack/dev/operator-e2e.sh for the single steps and its `env` command for a
-# shell's variables.
-.PHONY: e2e-operator e2e-operator-down
+# The operator end to end, on a kind cluster of its own (railgrid-operator-e2e):
+# hack/dev/operator-e2e.sh brings the cluster, Gateway API with Envoy Gateway,
+# the images and the operator's chart, and test/e2e/operator then drives the
+# operator the way an administrator and a tenant would: a Platform with
+# embedded kcp behind the Gateway, the edges add-on, a sign-in through the
+# public URL (OPERATOR_E2E_PORT, 31443), an operator restart, and deletion.
+# The kubeconfig and the Gateway's CA are kept in .kcp/operator-e2e
+# (OPERATOR_E2E_STATE), never in ~/.kube/config. The suite needs the
+# environment `operator-e2e.sh env` prints; e2e-operator-test runs it alone
+# against a cluster that is already there.
+E2E_OPERATOR_TIMEOUT ?= 60m
+.PHONY: e2e-operator e2e-operator-test e2e-operator-down
 e2e-operator: ## Run the operator end to end on a kind cluster of its own (needs kind, helm, docker)
-	hack/dev/operator-e2e.sh up
+	hack/dev/operator-e2e.sh cluster
+	hack/dev/operator-e2e.sh images
+	hack/dev/operator-e2e.sh install
+	$(MAKE) e2e-operator-test
+
+e2e-operator-test: ## Run test/e2e/operator against the cluster operator-e2e.sh made, building nothing
+	eval "$$(hack/dev/operator-e2e.sh env)" && go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_OPERATOR_TIMEOUT) $(E2E_FLAGS) ./test/e2e/operator/...
 
 e2e-operator-down: ## Delete the operator's kind cluster and its state
 	hack/dev/operator-e2e.sh down
@@ -406,11 +416,13 @@ test-dev-agent: ## Run the dev agent's tests in a Linux container (on Linux, `ma
 
 # The suite starts the hub binary itself, on ports the kernel picks, with an
 # embedded kcp in a temporary directory: no Docker, and safe next to `tilt up`.
+# It is the one package test/e2e; test/e2e/operator needs a cluster and is
+# e2e-operator's.
 E2E_TIMEOUT ?= 20m
 E2E_FLAGS ?=
 
 e2e: build-hub build-cli build-edges build-agent build-code build-quickstart build-quickstart-database build-quickstart-backend build-infrastructure build-ai build-apps build-agents ## Run the end-to-end suite against the hub binary (embedded kcp); the flavours' tests need RAILGRID_TEST_POSTGRES_URL (make run-postgres)
-	RAILGRID_HUB_BIN=$(abspath $(BINDIR))/railgrid-hub RAILGRID_EDGES_BIN=$(abspath $(BINDIR))/railgrid-edges RAILGRID_AGENT_BIN=$(abspath $(BINDIR))/railgrid-agent RAILGRID_CODE_BIN=$(abspath $(BINDIR))/railgrid-code RAILGRID_QUICKSTART_BIN=$(abspath $(BINDIR))/railgrid-quickstart RAILGRID_QUICKSTART_DATABASE_BIN=$(abspath $(BINDIR))/railgrid-quickstart-database RAILGRID_QUICKSTART_BACKEND_BIN=$(abspath $(BINDIR))/railgrid-quickstart-backend RAILGRID_INFRASTRUCTURE_BIN=$(abspath $(BINDIR))/railgrid-infrastructure RAILGRID_AI_BIN=$(abspath $(BINDIR))/railgrid-ai RAILGRID_APPS_BIN=$(abspath $(BINDIR))/railgrid-apps RAILGRID_AGENTS_BIN=$(abspath $(BINDIR))/railgrid-agents RAILGRID_CLI_BIN=$(abspath $(BINDIR))/railgrid go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_TIMEOUT) $(E2E_FLAGS) ./test/e2e/...
+	RAILGRID_HUB_BIN=$(abspath $(BINDIR))/railgrid-hub RAILGRID_EDGES_BIN=$(abspath $(BINDIR))/railgrid-edges RAILGRID_AGENT_BIN=$(abspath $(BINDIR))/railgrid-agent RAILGRID_CODE_BIN=$(abspath $(BINDIR))/railgrid-code RAILGRID_QUICKSTART_BIN=$(abspath $(BINDIR))/railgrid-quickstart RAILGRID_QUICKSTART_DATABASE_BIN=$(abspath $(BINDIR))/railgrid-quickstart-database RAILGRID_QUICKSTART_BACKEND_BIN=$(abspath $(BINDIR))/railgrid-quickstart-backend RAILGRID_INFRASTRUCTURE_BIN=$(abspath $(BINDIR))/railgrid-infrastructure RAILGRID_AI_BIN=$(abspath $(BINDIR))/railgrid-ai RAILGRID_APPS_BIN=$(abspath $(BINDIR))/railgrid-apps RAILGRID_AGENTS_BIN=$(abspath $(BINDIR))/railgrid-agents RAILGRID_CLI_BIN=$(abspath $(BINDIR))/railgrid go test $(GOFLAGS) -tags e2e -count=1 -timeout $(E2E_TIMEOUT) $(E2E_FLAGS) ./test/e2e
 
 lint: $(GOLANGCI_LINT) ## Run golangci-lint
 	$(GOLANGCI_LINT) run ./...

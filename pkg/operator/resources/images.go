@@ -51,7 +51,8 @@ const imagePrefix = "railgrid-"
 //
 // The two components that are not images of the release never get a name of
 // that form, which no registry has: ComponentPostgres is PostgresImage, and
-// ComponentKCP is spec.images["kcp"] or empty, for kcp-operator's own choice.
+// ComponentKCP is spec.images["kcp"] or empty (KCPImage has the default
+// kcp-operator's shards then run).
 func Image(platform *operatorv1alpha1.Platform, component string) string {
 	switch component {
 	case ComponentPostgres:
@@ -99,14 +100,26 @@ func PostgresImage(platform *operatorv1alpha1.Platform) string {
 	return DefaultPostgresImage
 }
 
-// KCPImage is spec.images["kcp"] in the two parts kcp-operator takes an image
-// in. set is false when the spec names none, and kcp-operator then runs the
-// kcp release it supports. An image named by digest, or without a tag, cannot
-// be written as a repository and a tag and is an error.
+// DefaultKCPImage is the kcp that kcp-operator's shards run unless
+// spec.images["kcp"] says otherwise: the build of the kcp fork the hub embeds
+// (go.mod's replace of github.com/kcp-dev/kcp), tagged with its commit. The
+// shards are started with flags of that fork (the client certificate they
+// present to the add-ons' servers), which the kcp release kcp-operator would
+// pick by itself does not have, and kcp's virtual workspaces must be the
+// hub's build to serve the add-ons' custom subresources.
+const (
+	DefaultKCPImageRepository = "ghcr.io/mjudeikis/kcp"
+	DefaultKCPImageTag        = "69b7e285f"
+)
+
+// KCPImage is the kcp image for kcp-operator in the two parts it takes an
+// image in: spec.images["kcp"], or DefaultKCPImage when the spec names none.
+// set is false for the default. An image named by digest, or without a tag,
+// cannot be written as a repository and a tag and is an error.
 func KCPImage(platform *operatorv1alpha1.Platform) (repository, tag string, set bool, err error) {
 	image := platform.Spec.Images[ComponentKCP]
 	if image == "" {
-		return "", "", false, nil
+		return DefaultKCPImageRepository, DefaultKCPImageTag, false, nil
 	}
 	if strings.Contains(image, "@") {
 		return "", "", true, fmt.Errorf("spec.images[%q] is %q: kcp-operator takes a repository and a tag, not a digest", ComponentKCP, image)

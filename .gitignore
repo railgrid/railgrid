@@ -142,3 +142,8 @@ agent_docs/
 
 # Python bytecode from hack/scripts tests
 __pycache__/
+
+# providers/ is the archived layout (archive_202612); the add-ons live in
+# pkg/addons now. What is left there is build output: portal dist/ trees
+# and example binaries.
+/providers/

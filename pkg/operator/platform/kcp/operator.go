@@ -79,6 +79,13 @@ const (
 	internalCAVolume = "railgrid-internal-ca"
 	internalCADir    = "/etc/railgrid/internal-ca"
 
+	// addonClientVolume and addonClientDir are the client certificate a
+	// shard presents to an add-on's server when it forwards a request
+	// there, with the internal CA the server's certificate is verified
+	// against, in the shard's pod.
+	addonClientVolume = "railgrid-kcp-addon-client"
+	addonClientDir    = "/etc/railgrid/kcp-addon-client"
+
 	// frontProxyClientCert and frontProxyClientKey are the front proxy's
 	// request header client certificate, where kcp-operator mounts it. The
 	// front proxy presents it to the shards; it presents it to the hub as
@@ -143,6 +150,15 @@ func (r *reconciler) reconcileOperator(ctx context.Context, p *operatorv1alpha1.
 
 	// The front proxy mounts the internal authority to verify the hub.
 	if _, err := r.pki.EnsureCAConfigMap(ctx, p); err != nil {
+		return platform.Result{}, err
+	}
+	// The shards mount the client certificate they present to the
+	// add-ons' servers, which believe what kcp forwards over it alone.
+	if _, err := r.pki.EnsureClientCert(ctx, p, resources.ClientCertRequest{
+		SecretName: resources.KCPAddonClientCertSecretName(p),
+		Component:  resources.ComponentKCP,
+		CommonName: resources.KCPAddonClientName,
+	}); err != nil {
 		return platform.Result{}, err
 	}
 
@@ -287,11 +303,40 @@ func rootShardSpec(p *operatorv1alpha1.Platform, externalHostname, frontProxyHos
 		},
 		"certificates": map[string]any{"issuerRef": issuerRef(p)},
 		// Nothing set: the cache server embedded in the root shard.
-		"cache":     map[string]any{},
-		"etcd":      etcdConfig(p, ""),
-		"auth":      authSpec(p),
-		"extraArgs": []any{cacheAPIsFeatureGate},
+		"cache":             map[string]any{},
+		"etcd":              etcdConfig(p, ""),
+		"auth":              authSpec(p),
+		"extraArgs":         append([]any{cacheAPIsFeatureGate}, addonClientArgs()...),
+		"extraVolumes":      addonClientVolumes(p),
+		"extraVolumeMounts": addonClientVolumeMounts(),
 	}
+}
+
+// addonClientArgs, addonClientVolumes and addonClientVolumeMounts give a
+// shard the client certificate it presents to an add-on's server when it
+// forwards a request there (the hub's --kcp-addon-client-cert-file for
+// embedded kcp), and the CA the server's certificate is verified against.
+func addonClientArgs() []any {
+	return []any{
+		"--virtual-resource-endpoint-client-cert-file=" + addonClientDir + "/" + resources.TLSCertKey,
+		"--virtual-resource-endpoint-client-key-file=" + addonClientDir + "/" + resources.TLSKeyKey,
+		"--virtual-resource-endpoint-ca-file=" + addonClientDir + "/" + resources.CACertKey,
+	}
+}
+
+func addonClientVolumes(p *operatorv1alpha1.Platform) []any {
+	return []any{map[string]any{
+		"name":   addonClientVolume,
+		"secret": map[string]any{"secretName": resources.KCPAddonClientCertSecretName(p)},
+	}}
+}
+
+func addonClientVolumeMounts() []any {
+	return []any{map[string]any{
+		"name":      addonClientVolume,
+		"mountPath": addonClientDir,
+		"readOnly":  true,
+	}}
 }
 
 // issuerRef is the cert-manager issuer kcp's PKI starts from:
@@ -321,29 +366,21 @@ func ownsIssuer(p *operatorv1alpha1.Platform) bool {
 	return certificates == nil || certificates.IssuerRef == nil
 }
 
-// imageSpec is spec.images["kcp"] as kcp-operator takes an image, nil when
-// the spec names none. problem says why the image cannot be given to
-// kcp-operator.
+// imageSpec is the kcp image as kcp-operator takes one: spec.images["kcp"],
+// or the fork build the hub embeds (resources.DefaultKCPImage), which has the
+// flags the shards are started with. problem says why the image cannot be
+// given to kcp-operator.
 func imageSpec(p *operatorv1alpha1.Platform) (image map[string]any, problem string) {
-	repository, tag, set, err := resources.KCPImage(p)
-	switch {
-	case err != nil:
+	repository, tag, _, err := resources.KCPImage(p)
+	if err != nil {
 		return nil, err.Error()
-	case !set:
-		return nil, ""
 	}
 	return map[string]any{"repository": repository, "tag": tag}, ""
 }
 
 // withImage sets the kcp image on the spec of a RootShard, a Shard or a
-// FrontProxy. With none, the field is removed, which leaves the choice to
-// kcp-operator: the kcp release it supports.
+// FrontProxy.
 func withImage(spec, image map[string]any) map[string]any {
-	if image == nil {
-		// A nil removes the field when the spec is merged.
-		spec["image"] = nil
-		return spec
-	}
 	spec["image"] = image
 	return spec
 }
@@ -352,10 +389,12 @@ func withImage(spec, image map[string]any) map[string]any {
 // so every shard but the root one keeps its data under a prefix of its own.
 func shardSpec(p *operatorv1alpha1.Platform, name string) map[string]any {
 	return map[string]any{
-		"rootShard": map[string]any{"ref": map[string]any{"name": resources.KCPRootShardName(p)}},
-		"etcd":      etcdConfig(p, "/"+name),
-		"auth":      authSpec(p),
-		"extraArgs": []any{cacheAPIsFeatureGate},
+		"rootShard":         map[string]any{"ref": map[string]any{"name": resources.KCPRootShardName(p)}},
+		"etcd":              etcdConfig(p, "/"+name),
+		"auth":              authSpec(p),
+		"extraArgs":         append([]any{cacheAPIsFeatureGate}, addonClientArgs()...),
+		"extraVolumes":      addonClientVolumes(p),
+		"extraVolumeMounts": addonClientVolumeMounts(),
 	}
 }
 

@@ -489,11 +489,17 @@ func TestEmbeddedRunsAStatefulSetOfOne(t *testing.T) {
 		"--kcp-admin-kubeconfig-secret="+namespace+"/"+adminSecretName,
 		"--kcp-admin-kubeconfig-server="+embeddedInternalURL,
 		"--kcp-admin-kubeconfig-ca-file=/etc/railgrid/kcp-tls/ca.crt",
+		"--kcp-addon-client-cert-file=/etc/railgrid/kcp-addon-client/tls.crt",
+		"--kcp-addon-client-key-file=/etc/railgrid/kcp-addon-client/tls.key",
+		"--kcp-addon-ca-file=/etc/railgrid/kcp-addon-client/ca.crt",
 		"--backend-url=https://127.0.0.1:9443",
 	)
 	assertNoArg(t, args, "--external-kcp-kubeconfig")
 	if secretName, _ := secretMount(t, sts.Spec.Template, "/etc/railgrid/kcp-tls"); secretName != kcpTLSName {
 		t.Errorf("kcp's certificate is mounted from %s, want %s", secretName, kcpTLSName)
+	}
+	if secretName, _ := secretMount(t, sts.Spec.Template, "/etc/railgrid/kcp-addon-client"); secretName != "railgrid-kcp-addon-client" {
+		t.Errorf("kcp's client certificate for the add-ons is mounted from %s, want railgrid-kcp-addon-client", secretName)
 	}
 
 	var service corev1.Service
