@@ -5,8 +5,10 @@ import {
   enrichWorkbenchForProject,
   openAgentWorkbenchTab,
   openSideQuestionTab,
+  openUIMockTab,
   stripProjectWorkbenchTabs,
   stripSideQuestionTabs,
+  stripUIMockTabs,
   updateSideQuestionTabTitle,
 } from './agent-workbench'
 
@@ -107,5 +109,25 @@ describe('agent workbench side question tabs', () => {
     const stripped = stripSideQuestionTabs(state, 'main-2')
     expect(stripped.tabs.some(t => t.kind === 'side-question')).toBe(false)
     expect(stripped.activeTabID).toBe('preview')
+  })
+})
+
+describe('agent workbench ui-mock tabs', () => {
+  it('opens and updates ui-mock tabs in place by uiId and strips them when switching threads', () => {
+    let state = createDefaultAgentWorkbenchState()
+    state = openUIMockTab(state, { parentSessionId: 'main-1', uiId: 'checkout', title: 'Checkout v1' })
+    expect(state.tabs.map(t => t.id)).toEqual(['ui-mock:checkout'])
+    expect(state.activeTabID).toBe('ui-mock:checkout')
+
+    // Updating same uiId replaces title without spawning a duplicate tab.
+    state = openUIMockTab(state, { parentSessionId: 'main-1', uiId: 'checkout', title: 'Checkout v2' })
+    expect(state.tabs).toHaveLength(1)
+    expect(state.tabs[0]?.title).toBe('Checkout v2')
+
+    const enriched = enrichWorkbenchForProject(state, 'preview')
+    expect(enriched.tabs.some(t => t.id === 'ui-mock:checkout')).toBe(true)
+
+    const stripped = stripUIMockTabs(state, 'main-2')
+    expect(stripped.tabs.map(t => t.id)).toEqual(['launcher'])
   })
 })

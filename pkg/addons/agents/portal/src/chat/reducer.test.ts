@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Item, Request, SessionEvent, Turn } from '../types'
-import { activeTurn, applyEvent, applyHistoryPage, applyItems, applySnapshot, attachmentsOf, contentPartsOf, emptyChatState, latestTurn, oldestItemSeq, pendingRequests, project, skillsOf, type ChatState } from './reducer'
+import { activeTurn, applyEvent, applyHistoryPage, applyItems, applySnapshot, attachmentsOf, contentPartsOf, emptyChatState, latestTurn, oldestItemSeq, pendingRequests, project, skillsOf, uiArtifactsOf, type ChatState } from './reducer'
 
 const S = 's1'
 let seq = 0
@@ -479,6 +479,89 @@ describe('reducer', () => {
       { type: 'skill', skillID: 'system:grill-me' },
       { type: 'text', text: ' work?' },
     ])
+  })
+
+  it('extracts settled render_ui tool receipts and deduplicates updated mocks by id', () => {
+    itemSeq = 0
+    const state = emptyChatState(S)
+    applySnapshot(state, {
+      items: [
+        item('msg-1', 't1', 'agent_message', 'completed', {
+          phase: 'commentary',
+          data: {
+            toolCalls: [
+              { id: 'c1', name: 'render_ui', arguments: '{}' },
+              { id: 'c2', name: 'render_ui', arguments: '{}' },
+            ],
+          },
+        }),
+        item('tool-1', 't1', 'tool_call', 'completed', {
+          seq: 2,
+          content: 'Rendered v1',
+          data: {
+            callID: 'c1',
+            name: 'render_ui',
+            ui: { id: 'checkout', title: 'Checkout v1', placement: 'workbench', html: '<div>v1</div>' },
+          },
+        }),
+        item('tool-2', 't1', 'tool_call', 'completed', {
+          seq: 3,
+          content: 'Rendered v2',
+          data: {
+            callID: 'c2',
+            name: 'render_ui',
+            ui: { id: 'checkout', title: 'Checkout v2', placement: 'workbench', summary: 'Updated flow', html: '<div>v2</div>' },
+          },
+        }),
+        item('tool-3', 't1', 'tool_call', 'failed', {
+          seq: 4,
+          content: 'too large',
+          data: {
+            callID: 'c3',
+            name: 'render_ui',
+            error: true,
+            ui: { id: 'broken', title: 'Broken', placement: 'inline', html: '<div>bad</div>' },
+          },
+        }),
+        item('tool-4', 't1', 'tool_call', 'completed', {
+          seq: 5,
+          content: 'Rendered default',
+          data: {
+            callID: 'c4',
+            name: 'render_ui',
+            ui: { id: 'defaulted', title: 'Defaulted', html: '<div>default</div>' },
+          },
+        }),
+        item('tool-5', 't1', 'tool_call', 'completed', {
+          seq: 6,
+          content: 'Rendered inline',
+          data: {
+            callID: 'c5',
+            name: 'render_ui',
+            ui: { id: 'sparkline', title: 'Sparkline', placement: 'inline', html: '<svg/>' },
+          },
+        }),
+      ],
+      turns: [turn('t1', 'completed')],
+      requests: [],
+      eventSeq: 6,
+    })
+
+    const artifacts = uiArtifactsOf(state)
+    expect(artifacts.map(a => ({ id: a.id, placement: a.placement, itemID: a.itemID }))).toEqual([
+      { id: 'sparkline', placement: 'inline', itemID: 'tool-5' },
+      { id: 'defaulted', placement: 'workbench', itemID: 'tool-4' },
+      { id: 'checkout', placement: 'workbench', itemID: 'tool-2' },
+    ])
+    expect(artifacts.find(a => a.id === 'checkout')).toEqual({
+      itemID: 'tool-2',
+      seq: 3,
+      id: 'checkout',
+      title: 'Checkout v2',
+      placement: 'workbench',
+      summary: 'Updated flow',
+      html: '<div>v2</div>',
+    })
   })
 
   it('projects running progress on turn.started and transitions queued/waiting via turn.running without reviving completed turns', () => {

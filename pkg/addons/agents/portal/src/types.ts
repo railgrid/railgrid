@@ -631,6 +631,8 @@ export interface ToolCall {
   pending: boolean
   // The MCP App the call's tool names, as its item recorded it (mcp-apps/).
   app?: ToolApp
+  // The Generative UI widget/mock emitted by render_ui (generative-ui/).
+  ui?: ToolUI
 }
 
 // ToolApp is the app receipt of a tool item (ai/assistant/tools AppReceipt)
@@ -642,6 +644,19 @@ export interface ToolApp {
   connection: string
   resourceUri: string
   resultSha256: string
+}
+
+export type ToolUIPlacement = 'inline' | 'workbench'
+
+// ToolUI is the rendered UI receipt of a settled render_ui tool item.
+export interface ToolUI {
+  itemID: string
+  seq: number
+  id: string
+  title: string
+  placement: ToolUIPlacement
+  summary?: string
+  html: string
 }
 
 export type ChatTraceBlock =

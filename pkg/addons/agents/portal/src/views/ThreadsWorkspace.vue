@@ -54,13 +54,16 @@ import {
   enrichWorkbenchForProject,
   isProjectWorkbenchTab,
   isSideQuestionTab,
+  isUIMockTab,
   openAgentWorkbenchLauncher,
   openAgentWorkbenchTab,
   openSideQuestionTab,
+  openUIMockTab,
   reorderAgentWorkbenchTab,
   selectAgentWorkbenchLauncherTab,
   stripProjectWorkbenchTabs,
   stripSideQuestionTabs,
+  stripUIMockTabs,
   updateSideQuestionTabTitle,
   type AgentWorkbenchBuiltInTab,
   type AgentWorkbenchState,
@@ -106,7 +109,7 @@ import {
   threadKey,
   type MoveThreadTarget,
 } from '../threadActions'
-import { sessionLabel, type Session } from '../types'
+import { sessionLabel, type Session, type ToolUI } from '../types'
 import { draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import { useAgentReadiness } from '../vue/agentReadiness'
 import { useAgentDOMID, useStoreRevision } from '../vue/runtime'
@@ -114,6 +117,7 @@ import Activity from './Activity.vue'
 import AgentChat from './AgentChat.vue'
 import AgentConfig from './AgentConfig.vue'
 import AgentSkillsWorkbench from './AgentSkillsWorkbench.vue'
+import GenerativeUIView from '../components/GenerativeUIView.vue'
 import AgentWorkbench from './AgentWorkbench.vue'
 import AgentWorkbenchHeader from './AgentWorkbenchHeader.vue'
 import AgentWorkbenchLauncher from './AgentWorkbenchLauncher.vue'
@@ -1212,6 +1216,8 @@ const runsMounted = ref(false)
 const skillsMounted = ref(false)
 const workbenchTab = computed(() => workbench.value.activeTabID)
 const openSideQuestionTabs = computed(() => workbench.value.tabs.filter(isSideQuestionTab))
+const openUIMockTabs = computed(() => workbench.value.tabs.filter(isUIMockTab))
+const activeThreadUIMocks = ref<ToolUI[]>([])
 const activeThreadSideQuestions = computed(() => {
   const sid = activeSessionID.value
   const ag = activeAgent.value
@@ -1236,8 +1242,66 @@ function setSideQuestionChatRef(tabID: string, el: unknown): void {
 watch([activeSessionID, activeAgent], ([nextSessionID, nextAgent], [prevSessionID, prevAgent]) => {
   if (nextSessionID !== prevSessionID || nextAgent !== prevAgent) {
     workbench.value = stripSideQuestionTabs(workbench.value, nextSessionID || undefined)
+    workbench.value = stripUIMockTabs(workbench.value, nextSessionID || undefined)
+    activeThreadUIMocks.value = []
   }
 })
+
+function onUIArtifactsChange(items: ToolUI[]): void {
+  activeThreadUIMocks.value = items
+  if (!items.length) return
+  const byID = new Map(items.map(item => [item.id, item]))
+  let changed = false
+  const nextTabs = workbench.value.tabs.map(tab => {
+    if (tab.kind !== 'ui-mock' || !tab.uiMock) return tab
+    const fresh = byID.get(tab.uiMock.uiId)
+    if (!fresh || fresh.title === tab.title) return tab
+    changed = true
+    return { ...tab, title: fresh.title, uiMock: { ...tab.uiMock, title: fresh.title } }
+  })
+  if (changed) workbench.value = { ...workbench.value, tabs: nextTabs }
+}
+
+function openUIMock(ui: ToolUI): void {
+  const parentSessionId = activeSessionID.value
+  if (!parentSessionId) return
+  const existingIndex = activeThreadUIMocks.value.findIndex(item => item.id === ui.id)
+  if (existingIndex < 0) {
+    activeThreadUIMocks.value = [ui, ...activeThreadUIMocks.value]
+  } else if (ui.seq >= activeThreadUIMocks.value[existingIndex].seq) {
+    const next = [...activeThreadUIMocks.value]
+    next[existingIndex] = ui
+    activeThreadUIMocks.value = next
+  }
+  workbench.value = openUIMockTab(workbench.value, {
+    parentSessionId,
+    uiId: ui.id,
+    title: ui.title,
+  })
+  workspaceOpen.value = true
+}
+
+function openUIMockByID(uiId: string): void {
+  const match = activeThreadUIMocks.value.find(item => item.id === uiId)
+  if (match) openUIMock(match)
+}
+
+function resolveUIMockForTab(tab: { uiMock?: { uiId: string } }): ToolUI | null {
+  const id = tab.uiMock?.uiId
+  if (!id) return null
+  return activeThreadUIMocks.value.find(item => item.id === id) ?? null
+}
+
+function buildMockAsApp(ui: ToolUI): void {
+  if (workbenchMaximized.value) workbenchMaximized.value = false
+  if (mobileViewport.value) workspaceOpen.value = false
+  void nextTick(() => {
+    const chatHandle = chatRef.value as unknown as { setDraft?: (text: string) => void } | null
+    chatHandle?.setDraft?.(
+      `Build the "${ui.title}" interactive mock into a full Railgrid app project (call read_ui with id="${ui.id}" to inspect the exact HTML).`,
+    )
+  })
+}
 
 function openNewSideQuestion(initialPrompt = ''): void {
   const parentSessionId = activeSessionID.value
@@ -1707,6 +1771,7 @@ function isGroupExpanded(key: string): boolean {
           :agent-choices="composerAgentChoices"
           :can-switch-agent="!activeSessionID"
           :allow-btw="Boolean(activeSessionID && activeAgent)"
+          :can-open-ui-in-workbench="true"
           hide-rail
           @not-ready="rearmReadiness"
           @select-agent="selectComposeAgent"
@@ -1718,6 +1783,8 @@ function isGroupExpanded(key: string): boolean {
           @navigate="handleChatNavigate"
           @open-skills="openSkillsTab"
           @invoke-btw="openNewSideQuestion"
+          @open-ui="openUIMock"
+          @ui-artifacts-change="onUIArtifactsChange"
         >
           <template #leading>
             <button
@@ -2213,7 +2280,12 @@ function isGroupExpanded(key: string): boolean {
       </template>
 
       <template #workbench>
-        <AgentWorkbench :active="workbenchTab" :has-project="!!activeProjectName" :side-question-tabs="openSideQuestionTabs">
+        <AgentWorkbench
+          :active="workbenchTab"
+          :has-project="!!activeProjectName"
+          :side-question-tabs="openSideQuestionTabs"
+          :ui-mock-tabs="openUIMockTabs"
+        >
           <template v-if="activeProjectName" #preview>
             <ProjectPreviewPane
               :api="api"
@@ -2314,6 +2386,17 @@ function isGroupExpanded(key: string): boolean {
               />
             </div>
           </template>
+          <template #ui-mock="{ tab }">
+            <GenerativeUIView
+              v-if="resolveUIMockForTab(tab)"
+              :ui="resolveUIMockForTab(tab)!"
+              :theme="api.ctx.theme"
+              mode="workbench"
+              :can-build-as-app="true"
+              @build-as-app="buildMockAsApp"
+            />
+            <div v-else class="agents-genui-empty">Loading interactive mock…</div>
+          </template>
           <template #launcher>
             <AgentWorkbenchLauncher
               :tabs="workbench.tabs"
@@ -2326,10 +2409,16 @@ function isGroupExpanded(key: string): boolean {
                 title: sessionLabel(entry.session),
                 updatedAt: entry.session.updatedAt,
               }))"
+              :ui-mocks="activeThreadUIMocks.map(mock => ({
+                id: mock.id,
+                title: mock.title,
+                summary: mock.summary,
+              }))"
               @select="selectWorkbenchLauncherTab"
               @select-existing-tab="selectWorkbenchTab"
               @new-side-question="openNewSideQuestion()"
               @open-side-question="reopenSideQuestion"
+              @open-ui-mock="openUIMockByID"
             />
           </template>
         </AgentWorkbench>

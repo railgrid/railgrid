@@ -128,6 +128,7 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 	}
 	if chat(tc.Turn.Trigger) {
 		add(tools.AskUser())
+		add(a.generativeUITools(tc))
 	}
 	if a.hooks.Attachments != nil {
 		// The files of the conversation: read when a model is asked, and

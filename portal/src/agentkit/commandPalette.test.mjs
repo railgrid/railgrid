@@ -45,6 +45,7 @@ test('resolveSkillVisual maps build-addon, build-app, and railgrid-auth to color
   assert.equal(skillIcons.resolveSkillVisual({ id: 'workspace:mcp-helper', scope: 'workspace' }).preset, 'wrench')
   assert.equal(skillIcons.resolveSkillVisual({ id: 'workspace:custom', scope: 'workspace' }).preset, 'book')
   assert.equal(skillIcons.resolveSkillVisual({ id: 'workspace:custom', scope: 'workspace', icon: 'rocket' }).preset, 'rocket')
+  assert.equal(skillIcons.resolveSkillVisual({ id: 'system:generative-ui', scope: 'system' }).preset, 'layout')
 })
 
 test('AICommandPalette supports directSkillsMode, per-skill icons, hover detail card, top popover anchoring, and footer outside listbox', () => {

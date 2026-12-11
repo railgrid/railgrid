@@ -796,4 +796,17 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
     }
   })
+
+  it('wires Generative UI mock tabs, live workbench open, and Build as App seeding', () => {
+    expect(workspaceSource).toContain(':can-open-ui-in-workbench="true"')
+    expect(workspaceSource).toContain('@open-ui="openUIMock"')
+    expect(workspaceSource).toContain('@ui-artifacts-change="onUIArtifactsChange"')
+    expect(workspaceSource).toContain('<GenerativeUIView')
+    expect(workspaceSource).toContain('@build-as-app="buildMockAsApp"')
+    expect(workspaceSource).toContain('Loading interactive mock')
+    expect(workspaceSource).toContain('if (workbenchMaximized.value) workbenchMaximized.value = false')
+    expect(chatSource).toContain('uiArtifactsOf')
+    expect(chatSource).toContain('canOpenUiInWorkbench?: boolean')
+    expect(chatSource).toContain('setDraft')
+  })
 })
