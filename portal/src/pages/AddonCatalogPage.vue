@@ -44,7 +44,7 @@ function dismissMissingAddon() {
 
 <template>
   <AppLayout>
-    <div class="space-y-5">
+    <div class="mx-auto w-full max-w-5xl space-y-5">
       <InlineNotification
         v-if="missingAddon && !isAddon"
         tone="info"
