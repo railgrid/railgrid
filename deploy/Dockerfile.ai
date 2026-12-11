@@ -12,6 +12,7 @@ RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 COPY portal/src/portalkit/ /workspace/portal/src/portalkit/
 COPY portal/src/addons/ /workspace/portal/src/addons/
 COPY portal/src/lib/constants.ts /workspace/portal/src/lib/constants.ts
+COPY portal/src/lib/extensionsApi.ts /workspace/portal/src/lib/extensionsApi.ts
 COPY pkg/addons/ai/portal/ ./
 RUN npm run build
 
