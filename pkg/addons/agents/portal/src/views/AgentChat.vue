@@ -69,7 +69,7 @@ import {
   project, uiArtifactsOf, type ChatState,
 } from '../chat/reducer'
 import {
-  authorLabel, canContinue, draftKey, draftReceipts, draftSkillIDs, inlineMessageParts, mergeOptimistic, newRequestID, newSessionID,
+  authorLabel, canContinue, draftKey, draftReceipts, draftSkillIDs, firstLineTitlePreview, inlineMessageParts, mergeOptimistic, newRequestID, newSessionID,
   readChatDraft, replyText, sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft,
   type OptimisticMessage,
 } from '../chat/view'
@@ -115,6 +115,18 @@ const selectingSessionID = ref('')
 const deletingSessionID = ref('')
 const sessionHydrated = ref(false)
 let sessionsSerial = 0
+const pendingTitles = ref<Record<string, string>>({})
+
+function clearPendingTitle(id: string): void {
+  if (!(id in pendingTitles.value)) return
+  const next = { ...pendingTitles.value }
+  delete next[id]
+  pendingTitles.value = next
+}
+
+function sessionDisplayTitle(session: Pick<Session, 'id' | 'title'>): string {
+  return session.title?.trim() || pendingTitles.value[session.id] || sessionLabel(session)
+}
 
 async function loadSessions(): Promise<void> {
   const serial = ++sessionsSerial
@@ -133,6 +145,7 @@ async function loadSessions(): Promise<void> {
     )
     sessions.value = [...visibleSessions].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     for (const s of sessions.value) {
+      if (s.title?.trim()) clearPendingTitle(s.id)
       syncSessionProjectFromServer(authority.api.cluster, name, s)
       if (s.settings?.projectUnlinked === true) {
         persistedProjectBySession.set(s.id, '')
@@ -165,7 +178,7 @@ const activeSessionLabel = computed(() => {
   chatVersion.value
   const chatID = chat.value?.session?.id ?? chat.value?.sessionID
   const title = (chatID === sessionID.value ? chat.value?.session?.title : undefined) || activeSession.value?.title
-  return sessionID.value ? sessionLabel({ id: sessionID.value, title }) : 'New chat'
+  return sessionID.value ? sessionDisplayTitle({ id: sessionID.value, title }) : 'New chat'
 })
 watch([sessionID, activeSessionLabel], ([id, title]) => {
   emit('session-change', { id, title })
@@ -489,6 +502,7 @@ const latest = computed(() => { chatVersion.value; return chat.value ? latestTur
 // The session's title follows the journal (session.updated).
 watch(() => { chatVersion.value; return chat.value?.session }, session => {
   if (!session) return
+  if (session.title?.trim()) clearPendingTitle(session.id)
   const index = sessions.value.findIndex(item => item.id === session.id)
   if (index >= 0) sessions.value.splice(index, 1, { ...sessions.value[index], ...session })
   const pName = projectFromSession(session)
@@ -713,7 +727,7 @@ const conversationItems = computed<AIConversationItem[]>(() => {
     const tag = project ? projectStatusTag(project) : undefined
     return {
       id: session.id,
-      title: sessionLabel(session),
+      title: sessionDisplayTitle(session),
       status: (session.id === chat.value?.sessionID
         ? isTurnSpinning(turn.value?.status)
         : isTurnSpinning(session.activeTurnStatus))
@@ -810,6 +824,7 @@ async function saveRename(title: string, target = renameTarget.value): Promise<v
   try {
     const session = await authority.api.editSession(name, { sessionID: target.id, title: title.trim() })
     if (!authorityIsCurrent(authority) || props.name !== name) return
+    clearPendingTitle(target.id)
     const index = sessions.value.findIndex(item => item.id === target.id)
     if (index >= 0) sessions.value.splice(index, 1, { ...sessions.value[index], ...session })
     if (renameTarget.value === target) cancelRename()
@@ -1518,7 +1533,6 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       const initialModel = chosenModel && agentModelNames.value.includes(chosenModel) ? chosenModel : ''
       const created = await authority.api.createSession(name, {
         id: scope,
-        title: content.slice(0, 80),
         ...(initialModel ? { model: initialModel } : {}),
         ...(Object.keys(initialSettings).length ? { settings: initialSettings } : {}),
       })
@@ -1527,6 +1541,12 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       draftReasoningEffortByModel.value = {}
       session = created.id
       newlyCreatedSession = true
+      const previewTitle = firstLineTitlePreview(content)
+      if (created.title?.trim()) {
+        clearPendingTitle(session)
+      } else if (previewTitle) {
+        pendingTitles.value = { ...pendingTitles.value, [session]: previewTitle }
+      }
       if (props.pendingProject) {
         setSessionProjectCache(authority.api.cluster, name, session, props.pendingProject)
         emit('session-project', props.pendingProject)
@@ -1537,7 +1557,7 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       sessions.value = [created, ...sessions.value.filter(s => s.id !== created.id)]
       emit('session-created', {
         id: session,
-        title: created.title || content.slice(0, 80),
+        title: created.title?.trim() || previewTitle,
         agent: name,
         project: props.pendingProject || '',
         folder: props.pendingFolder || '',
@@ -1840,6 +1860,7 @@ watch(sessionID, (current, previous) => {
 watch([() => props.api, () => props.name], () => {
   sessions.value = []
   sessionsHasSnapshot.value = false
+  pendingTitles.value = {}
   firstSelection = true
   draftModel.value = ''
   draftReasoningEffortByModel.value = {}

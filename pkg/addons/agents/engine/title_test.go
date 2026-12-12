@@ -1,0 +1,391 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package engine_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	einomodel "github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/schema"
+
+	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
+	"github.com/railgrid/railgrid/pkg/addons/agents/internal/fakes"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
+	modelruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/model"
+	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
+	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
+	assistanttitle "github.com/railgrid/railgrid/pkg/addons/ai/assistant/title"
+	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
+)
+
+type recordedTitleCall struct {
+	settings resolve.Settings
+	input    []*schema.Message
+}
+
+type scriptTitleModel struct {
+	mu       sync.Mutex
+	replies  []string
+	errs     []error
+	calls    []recordedTitleCall
+	started  chan struct{}
+	release  chan struct{}
+	blocking bool
+}
+
+func (m *scriptTitleModel) withSettings(s resolve.Settings) einomodel.BaseChatModel {
+	return &boundTitleModel{parent: m, settings: s}
+}
+
+type boundTitleModel struct {
+	parent   *scriptTitleModel
+	settings resolve.Settings
+}
+
+func (m *boundTitleModel) Generate(ctx context.Context, input []*schema.Message, _ ...einomodel.Option) (*schema.Message, error) {
+	p := m.parent
+	if p.blocking {
+		select {
+		case <-p.started:
+		default:
+			close(p.started)
+		}
+		select {
+		case <-p.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	p.mu.Lock()
+	p.calls = append(p.calls, recordedTitleCall{settings: m.settings, input: input})
+	var reply string
+	var err error
+	if len(p.errs) > 0 {
+		err = p.errs[0]
+		p.errs = p.errs[1:]
+	}
+	if len(p.replies) > 0 {
+		reply = p.replies[0]
+		p.replies = p.replies[1:]
+	}
+	p.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return schema.AssistantMessage(reply, nil), nil
+}
+
+func (m *boundTitleModel) Stream(context.Context, []*schema.Message, ...einomodel.Option) (*schema.StreamReader[*schema.Message], error) {
+	return nil, errors.New("not implemented")
+}
+
+func (m *boundTitleModel) WithTools([]*schema.ToolInfo) (einomodel.BaseChatModel, error) {
+	return m, nil
+}
+
+func (m *scriptTitleModel) recorded() []recordedTitleCall {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]recordedTitleCall(nil), m.calls...)
+}
+
+func startAdapterForTitleTest(t *testing.T, f *fixture, tm *scriptTitleModel) (*engine.Adapter, assistantstore.Store) {
+	t.Helper()
+	turns := assistantmemory.New()
+	adapter, err := engine.New(engine.Options{
+		Hooks: &engine.Hooks{Clusters: fakes.Manager{C: f.client, Runs: f.runEvents}, Identities: f.ids, Store: f.own},
+		Store: turns,
+		Runtimes: map[string]runtime.Runtime{
+			modelruntime.Name: modelruntime.New(modelruntime.Options{}),
+		},
+		TitleModel: func(_ context.Context, s resolve.Settings) (einomodel.BaseChatModel, error) {
+			return tm.withSettings(s), nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(adapter.Close)
+	return adapter, turns
+}
+
+func scopeOf(a *agentsv1alpha1.Agent) assistant.Scope {
+	return assistant.Scope{Cluster: fakes.Cluster, OwnerKind: engine.OwnerKind, Owner: a.Name, OwnerUID: string(a.UID)}
+}
+
+func waitTurnSettled(t *testing.T, ctx context.Context, turns assistantstore.Store, turnID string) {
+	t.Helper()
+	for {
+		cur, err := turns.GetTurn(ctx, fakes.Cluster, turnID)
+		if err == nil && !cur.Status.Active() {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("turn %s did not settle: %v", turnID, err)
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
+}
+
+func TestSessionTitleUsesBackgroundModelAndEmitsSessionUpdated(t *testing.T) {
+	a := agent(nil)
+	f := newFixture(t, a)
+	f.model.script(text("Here is the status."))
+	tm := &scriptTitleModel{replies: []string{`"Edge Node Health Check."`}}
+	adapter, turns := startAdapterForTitleTest(t, f, tm)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	scope := scopeOf(a)
+	viewer := assistant.Viewer{User: "alice"}
+
+	sess, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.Title != "" {
+		t.Fatalf("new untitled session had title %q", sess.Title)
+	}
+
+	turn, err := adapter.Engine().StartTurn(ctx, scope, viewer, sess.ID, assistantengine.TurnRequest{
+		Content:         "Check the health of all edge nodes." + assistanttitle.PageContextMarker + `{"path":"/"}`,
+		ClientRequestID: "t-title-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTurnSettled(t, ctx, turns, turn.ID)
+
+	// Allow OnTurnEnd to complete and emit EventSessionUpdated.
+	deadline := time.Now().Add(5 * time.Second)
+	var updated assistant.Session
+	for {
+		updated, err = adapter.Engine().Session(ctx, scope, viewer, sess.ID)
+		if err == nil && updated.Title == "Edge Node Health Check" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("updated session title = %q (err=%v), want Edge Node Health Check", updated.Title, err)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	events, err := turns.ListEvents(ctx, fakes.Cluster, sess.ID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawUpdated bool
+	for _, ev := range events {
+		if ev.Type == assistant.EventSessionUpdated {
+			var payload struct {
+				Session assistant.Session `json:"session"`
+			}
+			if err := json.Unmarshal(ev.Data, &payload); err == nil && payload.Session.Title == "Edge Node Health Check" {
+				sawUpdated = true
+			}
+		}
+	}
+	if !sawUpdated {
+		t.Fatalf("expected %s event carrying generated title; events=%+v", assistant.EventSessionUpdated, events)
+	}
+
+	calls := tm.recorded()
+	if len(calls) != 1 {
+		t.Fatalf("title calls = %d, want 1", len(calls))
+	}
+	if calls[0].settings.ModelID != "gpt-5-mini" {
+		t.Errorf("title model = %q, want background model gpt-5-mini", calls[0].settings.ModelID)
+	}
+	if calls[0].input[1].Content != "Check the health of all edge nodes." {
+		t.Errorf("title prompt = %q, expected page context stripped", calls[0].input[1].Content)
+	}
+}
+
+func TestSessionTitleFallsBackToSessionOverrideAndPrimaryModel(t *testing.T) {
+	a := agent(func(s *agentsv1alpha1.AgentSpec) {
+		s.Runtime.Model.Background = nil
+		s.Runtime.Model.Fallbacks = []agentsv1alpha1.LocalObjectReference{{Name: "mini"}}
+	})
+	f := newFixture(t, a)
+	f.model.script(text("Running diagnostics."))
+	tm := &scriptTitleModel{replies: []string{"Cluster Network Audit Plan"}}
+	adapter, turns := startAdapterForTitleTest(t, f, tm)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	scope := scopeOf(a)
+	viewer := assistant.Viewer{User: "alice"}
+
+	sess, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{Model: "mini"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := adapter.Engine().StartTurn(ctx, scope, viewer, sess.ID, assistantengine.TurnRequest{
+		Content: "Audit cluster network egress", ClientRequestID: "t-title-override",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTurnSettled(t, ctx, turns, turn.ID)
+
+	calls := tm.recorded()
+	if len(calls) != 1 || calls[0].settings.ModelID != "gpt-5-mini" {
+		t.Fatalf("expected title request to use session override model gpt-5-mini, got %+v", calls)
+	}
+}
+
+func TestSessionTitleFallsBackToFirstLineOnInvalidModelReply(t *testing.T) {
+	a := agent(nil)
+	f := newFixture(t, a)
+	f.model.script(text("Done."))
+	tm := &scriptTitleModel{replies: []string{"Hi", "Okay"}}
+	adapter, turns := startAdapterForTitleTest(t, f, tm)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	scope := scopeOf(a)
+	viewer := assistant.Viewer{User: "alice"}
+
+	sess, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := adapter.Engine().StartTurn(ctx, scope, viewer, sess.ID, assistantengine.TurnRequest{
+		Content:         "First line summary\nSecond line details" + assistanttitle.PageContextMarker + `{"path":"/edges"}`,
+		ClientRequestID: "t-title-fallback",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTurnSettled(t, ctx, turns, turn.ID)
+
+	got, err := adapter.Engine().Session(ctx, scope, viewer, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != "First line summary" {
+		t.Fatalf("fallback title = %q, want %q", got.Title, "First line summary")
+	}
+	if calls := tm.recorded(); len(calls) != 1 || calls[0].settings.ModelID != "gpt-5-mini" {
+		t.Fatalf("expected 1 title attempt on background model gpt-5-mini, got %+v", calls)
+	}
+}
+
+func TestSessionTitlePreservesManualAndConcurrentRenames(t *testing.T) {
+	a := agent(nil)
+	f := newFixture(t, a)
+	f.model.script(text("Hello there."), text("Running check."))
+
+	tm := &scriptTitleModel{
+		blocking: true,
+		started:  make(chan struct{}),
+		release:  make(chan struct{}),
+		replies:  []string{"Model Suggested Title Here"},
+	}
+	adapter, turns := startAdapterForTitleTest(t, f, tm)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	scope := scopeOf(a)
+	viewer := assistant.Viewer{User: "alice"}
+
+	// 1. Explicit title on create-session never triggers TitleModel.
+	titled, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{Title: "Manual Name"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1, err := adapter.Engine().StartTurn(ctx, scope, viewer, titled.ID, assistantengine.TurnRequest{
+		Content: "Hello helper", ClientRequestID: "t-title-keep",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTurnSettled(t, ctx, turns, t1.ID)
+	if calls := tm.recorded(); len(calls) != 0 {
+		t.Fatalf("expected 0 title model calls when already titled, got %d", len(calls))
+	}
+
+	// 2. Concurrent rename while TitleModel is generating wins cleanly.
+	untitled, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2, err := adapter.Engine().StartTurn(ctx, scope, viewer, untitled.ID, assistantengine.TurnRequest{
+		Content: "Check worker restarts", ClientRequestID: "concurrent-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-tm.started:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for TitleModel.Generate to start")
+	}
+	manual := "User Renamed This"
+	if _, err := adapter.Engine().EditSession(ctx, scope, viewer, untitled.ID, assistantstore.SessionUpdate{Title: &manual}); err != nil {
+		t.Fatal(err)
+	}
+	close(tm.release)
+	waitTurnSettled(t, ctx, turns, t2.ID)
+
+	gotSess, err := adapter.Engine().Session(ctx, scope, viewer, untitled.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotSess.Title != manual {
+		t.Fatalf("session title = %q, want concurrent user rename %q", gotSess.Title, manual)
+	}
+}
+
+func TestSessionTitleSkipsBackgroundRunsAndHarnessUsesFirstLine(t *testing.T) {
+	// Harness-backed agent skips LLM generation and falls back cleanly to first line.
+	harnessAgent := agent(func(s *agentsv1alpha1.AgentSpec) {
+		s.Runtime = agentsv1alpha1.AgentRuntime{
+			Type: agentsv1alpha1.RuntimeHarness,
+			Harness: &agentsv1alpha1.AgentHarnessRuntime{
+				EdgeRef:  agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+				ModelRef: agentsv1alpha1.LocalObjectReference{Name: "sonnet"},
+			},
+		}
+	})
+	f := newFixture(t, harnessAgent)
+
+	var session assistant.Session
+	f.invoke("create-session", map[string]any{}, &session)
+	var started struct{ Turn assistant.Turn }
+	f.invoke("turn", map[string]any{"sessionID": session.ID, "content": "Inspect harness workspace files\nmore", "clientRequestID": "t-harness-1"}, &started)
+	f.events(session.ID, assistant.EventSessionUpdated)
+
+	var snap assistant.SessionSnapshot
+	f.invoke("items", map[string]any{"sessionID": session.ID}, &snap)
+	if snap.Session.Title != "Inspect harness workspace files" {
+		t.Fatalf("harness fallback title = %q, want %q", snap.Session.Title, "Inspect harness workspace files")
+	}
+
+	if !engine.Background(agentsv1alpha1.RunTriggerSchedule) || engine.Background("") {
+		t.Fatal("engine.Background check failed")
+	}
+}

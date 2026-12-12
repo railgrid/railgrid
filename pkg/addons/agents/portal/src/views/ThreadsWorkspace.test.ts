@@ -185,11 +185,19 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     const setSessionFolderCache = vi.fn()
     const ensureWorkbenchSurfaceMounted = vi.fn()
     const emit = vi.fn()
+    const pendingTitles = ref<Record<string, string>>({})
+    const clearPendingTitle = (id: string) => {
+      if (!(id in pendingTitles.value)) return
+      const next = { ...pendingTitles.value }
+      delete next[id]
+      pendingTitles.value = next
+    }
     const hooks = new Function(
       'emit', 'runId', 'workbench', 'workspaceOpen', 'activeAgent', 'activeProjectName',
       'activeEntries', 'settledEntries', 'pendingProject', 'pendingFolder', 'agentsList',
       'props', 'userKey', 'loadAllThreads', 'setSessionProjectCache', 'setSessionFolderCache',
       'ensureWorkbenchSurfaceMounted', 'openAgentWorkbenchTab', 'isProjectWorkbenchTab',
+      'pendingTitles', 'clearPendingTitle',
       `${compiledWorkbench}
       return { handleChatNavigate, onSessionChange, onSessionCreated }`,
     )(
@@ -199,6 +207,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       ensureWorkbenchSurfaceMounted,
       (wb: { tabs: unknown[]; activeTabID: string }, tab: string) => ({ ...wb, activeTabID: tab }),
       (tab: string) => ['preview', 'code', 'publishing', 'history', 'integrations', 'project-settings'].includes(tab),
+      pendingTitles, clearPendingTitle,
     )
 
     // onSessionChange on an uncached deep-linked session must NOT fabricate a fake entry or clobber pending caches.
@@ -210,9 +219,21 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     hooks.onSessionCreated({ id: 's-new', title: 'Hello world', agent: 'another-bot', project: 'my-proj', folder: '' })
     expect(activeEntries.value).toHaveLength(1)
     expect(activeEntries.value[0].session.id).toBe('s-new')
+    expect(activeEntries.value[0].session.title).toBeUndefined()
+    expect(pendingTitles.value['s-new']).toBe('Hello world')
     expect(pendingProject.value).toBe('')
     expect(pendingFolder.value).toBe('')
     expect(setSessionProjectCache).toHaveBeenCalledWith('c-1', 'another-bot', 's-new', 'my-proj')
+
+    // Local preview echo does not write into server session.title or clear pendingTitles.
+    hooks.onSessionChange({ id: 's-new', title: 'Hello world' })
+    expect(activeEntries.value[0].session.title).toBeUndefined()
+    expect(pendingTitles.value['s-new']).toBe('Hello world')
+
+    // Server-generated title updates session.title and clears pendingTitles.
+    hooks.onSessionChange({ id: 's-new', title: 'Concise LLM Title' })
+    expect(activeEntries.value[0].session.title).toBe('Concise LLM Title')
+    expect(pendingTitles.value['s-new']).toBeUndefined()
 
     // handleChatNavigate sets runId for run drilldown and clears it for Back to Runs.
     hooks.handleChatNavigate({ kind: 'agent', name: 'another-bot', tab: 'runs', runID: 'run-42' })
@@ -826,5 +847,18 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(chatSource).toContain('uiArtifactsOf')
     expect(chatSource).toContain('canOpenUiInWorkbench?: boolean')
     expect(chatSource).toContain('setDraft')
+  })
+
+  it('defers session title persistence to the server while keeping a first-line preview locally', () => {
+    const createCall = chatSource.match(/authority\.api\.createSession\(name,\s*\{[\s\S]*?\}\)/)?.[0] ?? ''
+    expect(createCall).toBeTruthy()
+    expect(createCall).not.toContain('title:')
+    expect(chatSource).toContain('firstLineTitlePreview(content)')
+    expect(chatSource).toContain('pendingTitles')
+    expect(chatSource).toContain('clearPendingTitle')
+
+    expect(workspaceSource).toContain('pendingTitles')
+    expect(workspaceSource).toContain('entryTitle(entry)')
+    expect(workspaceSource).toContain('clearPendingTitle')
   })
 })

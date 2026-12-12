@@ -158,15 +158,17 @@ function mountChatSessionLabelLogic() {
   const sessions = ref([{ id: 's-1', title: 'Initial title' }])
   const sessionID = ref('s-1')
   const emit = vi.fn()
+  const sessionLabelFn = (info: { id: string; title?: string }) => info.title || info.id
   const result = new Function(
     'computed', 'ref', 'shallowRef', 'watch',
-    'sessions', 'sessionID', 'sessionLabel', 'emit', 'emptyChatState',
+    'sessions', 'sessionID', 'sessionLabel', 'sessionDisplayTitle', 'emit', 'emptyChatState',
     `${compiled}
     return { chat, chatVersion, activeSessionLabel }`,
   )(
     computed, ref, shallowRef, watch,
     sessions, sessionID,
-    (info: { id: string; title?: string }) => info.title || info.id,
+    sessionLabelFn,
+    sessionLabelFn,
     emit,
     () => ({}),
   )
