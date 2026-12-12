@@ -40,8 +40,8 @@ styles track both Light (default) and Dark Console themes seamlessly:
   - `.k-btn--danger` / `.k-btn--danger-solid` (destructive action)
 - **Use `.k-card` or `ResourceSectionCard` for panels:** Cards use `--color-surface-raised`, `--color-border-subtle`, and `border-radius: 6px`. Never paint dark `#171827` or `#2c2d43` card borders/fills.
 - **Selects, inputs, badges, typography:** Use `<FormSelect>` (`@portal/portalkit/FormSelect.vue`) for dropdown pickers (`Agent`, `Session`, workspace kinds) so menus match native Console styling rather than raw `<select>` controls. Use `.k-input` on text `<input>` / `<textarea>`, `.k-badge` for tags (`border-radius: 3px`), `.k-eyebrow` + `.k-kpi` for metric summary tiles, and wrap data tables in `.k-table` or `<ResourceTable>`.
-- **Floating assistant clearance:** The Console floats the Assistant trigger in the bottom-right corner. Reserve clearance (`margin-bottom: 64px` or `padding-bottom: 72px`) on the outer page wrapper — do not add extra internal `padding-bottom: 72px` inside a framed `<AgentThread>`, which already frames its own footer.
-- **Avoid nested scroll boxes where possible:** Let the page scroll naturally, or give framed `<AgentThread>` panels a single clean viewport-fit height (`height: calc(100vh - 168px); min-height: 540px; max-height: 860px`).
+- **Full-bleed workspace pages:** For dedicated conversational pages or split-pane workbenches that should fill the viewport edge-to-edge (hiding the redundant outer padding and top add-on header bar, just like **Agents → Threads**), pass `full-bleed` to `<AgentThread :thread="thread" full-bleed ...>` (or call `props.ctx?.setFullBleed?.(true)` on mount and reset `false` on unmount for custom non-thread workbenches). Framed (non-full-bleed) `<AgentThread>` panels work best when embedded below page filters or summary cards (`height: calc(100vh - 168px); min-height: 540px; max-height: 860px;`).
+- **Floating assistant clearance:** The Console floats the Assistant trigger in the bottom-right corner. Reserve clearance (`margin-bottom: 64px` or `padding-bottom: 72px`) on the outer page wrapper when NOT full-bleed — `<AgentThread full-bleed>` automatically keeps `72px` bottom clearance in its own footer, while framed `<AgentThread>` already frames its own card footer.
 
 ---
 
@@ -51,7 +51,7 @@ Do **not** hand-roll raw `POST .../sessions` / `POST .../items` loops, regex Mar
 
 - **Recommended — Headless Engine + Slotted `<AgentThread>` (`@portal/agentkit/thread` + `@portal/agentkit/AgentThread.vue`):**
   - `useAgentThread(() => props.ctx, { agent: () => selectedAgent, autoSelectLatest: true, returnTo: () => props.ctx?.subPath })` manages sessions, atomic snapshots, SSE reconnects (`lastSeq`), optimistic user turns, Approval/Ask-User responses (`respond`), `send`, `steer`, `continueTurn`, `interrupt`, `citationIndex`, and `uiArtifacts`.
-  - `<AgentThread :thread="thread">` renders a framed Violet Circuit surface with GFM tables, hardened Markdown (`<AgentMarkdown>`), resolved `[name](#resource=o_...)` citations + `<AIResourceReferences>`, interactive Approval/Question cards (`<AgentRequestCard>`), sandboxed `render_ui` widgets (`<AgentGenerativeUIView>`), and an `<AIPrimaryAction>` composer — with scoped slots at every boundary (`#header`, `#empty`, `#turn`, `#user-message`, `#tool-call`, `#tool-details`, `#assistant-message`, `#tool-ui`, `#request`, `#message-actions`, `#composer-before`, `#composer`, `#composer-actions`). Place thread titles, `<FormSelect>` pickers, and thread controls inside `#header`, use `.k-ai-chip` inside `.k-ai-chip-row` for starter/follow-up prompt chips (instead of `.k-btn--ghost`), and gate `#composer-before` follow-up chips behind `v-if="thread.messages.value.length"`:
+  - For dedicated chat pages, pass `full-bleed` (`<AgentThread :thread="thread" full-bleed ...>`): this automatically negotiates `ctx.setFullBleed?.(true)` while mounted, removes the card border and redundant add-on header bar so the conversation fills the viewport like native **Agents → Threads**, and resets `setFullBleed(false)` on unmount when navigating back to standard collection/detail routes. Omit `full-bleed` to render as a bordered card (`framed` by default). Both modes provide GFM tables, hardened Markdown (`<AgentMarkdown>`), resolved `[name](#resource=o_...)` citations + `<AIResourceReferences>`, interactive Approval/Question cards (`<AgentRequestCard>`), sandboxed `render_ui` widgets (`<AgentGenerativeUIView>`), and an `<AIPrimaryAction>` composer — with scoped slots at every boundary (`#header`, `#empty`, `#turn`, `#user-message`, `#tool-call`, `#tool-details`, `#assistant-message`, `#tool-ui`, `#request`, `#message-actions`, `#composer-before`, `#composer`, `#composer-actions`). Place thread titles, `<FormSelect>` pickers, and thread controls inside `#header`, use `.k-ai-chip` inside `.k-ai-chip-row` for starter/follow-up prompt chips (instead of `.k-btn--ghost`), and gate `#composer-before` follow-up chips behind `v-if="thread.messages.value.length"`:
 
   ```vue
   <script setup lang="ts">
@@ -67,7 +67,7 @@ Do **not** hand-roll raw `POST .../sessions` / `POST .../items` loops, regex Mar
   </script>
 
   <template>
-    <AgentThread :thread="thread" placeholder="Ask about your data…">
+    <AgentThread :thread="thread" full-bleed placeholder="Ask about your data…">
       <template #header>
         <div>
           <p class="k-eyebrow">Assistant</p>

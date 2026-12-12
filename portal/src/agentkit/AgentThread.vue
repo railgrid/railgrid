@@ -8,6 +8,7 @@
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useSlots, watch } from 'vue'
+import type { AddonContext } from '../addons/addonContext'
 import { followAddonTarget } from '../addons/addonLinks'
 import AIComposer from './AIComposer.vue'
 import AIConversationStatus from './AIConversationStatus.vue'
@@ -39,6 +40,7 @@ const props = withDefaults(defineProps<{
   showReferences?: boolean
   showGenerativeUI?: boolean
   framed?: boolean
+  fullBleed?: boolean
   theme?: 'light' | 'dark'
   composerDisabled?: boolean
 }>(), {
@@ -50,6 +52,7 @@ const props = withDefaults(defineProps<{
   showReferences: true,
   showGenerativeUI: true,
   framed: true,
+  fullBleed: false,
   theme: undefined,
   composerDisabled: false,
 })
@@ -79,6 +82,7 @@ let themeObserver: MutationObserver | null = null
 
 const isStreaming = computed(() => Boolean(props.thread.activeTurn.value))
 const isEmpty = computed(() => !props.thread.messages.value.length && !props.thread.loading.value)
+const isFramed = computed(() => (props.fullBleed ? false : props.framed))
 const canSubmit = computed(() => Boolean(draft.value.trim()) && !props.composerDisabled && !props.thread.sending.value)
 
 const referencesByMessageID = computed(() => {
@@ -220,6 +224,30 @@ function onCitationNavigate(reference: CitedResource, event: MouseEvent): void {
   followAddonTarget(props.thread.ctx.value, reference.target, event)
 }
 
+let appliedFullBleed = false
+let appliedFullBleedCtx: AddonContext | null = null
+
+watch(
+  () => [props.thread.ctx.value, props.fullBleed] as const,
+  ([ctx, enabled]) => {
+    if (appliedFullBleed && appliedFullBleedCtx && appliedFullBleedCtx !== ctx) {
+      appliedFullBleedCtx.setFullBleed?.(false)
+      appliedFullBleed = false
+      appliedFullBleedCtx = null
+    }
+    if (enabled && ctx && !ctx.overlay) {
+      ctx.setFullBleed?.(true)
+      appliedFullBleed = true
+      appliedFullBleedCtx = ctx
+    } else if (appliedFullBleed) {
+      appliedFullBleedCtx?.setFullBleed?.(false)
+      appliedFullBleed = false
+      appliedFullBleedCtx = null
+    }
+  },
+  { immediate: true, flush: 'sync' },
+)
+
 onMounted(() => {
   if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
     themeObserver = new MutationObserver(() => {
@@ -232,11 +260,23 @@ onMounted(() => {
 onBeforeUnmount(() => {
   themeObserver?.disconnect()
   themeObserver = null
+  if (appliedFullBleed) {
+    appliedFullBleedCtx?.setFullBleed?.(false)
+    appliedFullBleed = false
+    appliedFullBleedCtx = null
+  }
 })
 </script>
 
 <template>
-  <div class="k-ai-thread" :class="{ 'k-ai-thread--framed': framed, 'k-ai-thread--empty': isEmpty }">
+  <div
+    class="k-ai-thread"
+    :class="{
+      'k-ai-thread--framed': isFramed,
+      'k-ai-thread--full-bleed': fullBleed,
+      'k-ai-thread--empty': isEmpty,
+    }"
+  >
     <header v-if="slots.header" class="k-ai-thread__header">
       <slot name="header" :thread="thread" :busy="thread.busy.value" :streaming="isStreaming" />
     </header>
