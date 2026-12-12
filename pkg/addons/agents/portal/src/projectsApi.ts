@@ -78,8 +78,20 @@ export interface ProjectCR extends KubeObject {
   }
 }
 
+export interface ProjectDevelopmentAddon {
+  request: string
+  displayName: string
+  addon?: string
+  phase?: string
+  binding?: string
+  message?: string
+  problem?: string
+  kubeconfigSecret?: string
+}
+
 export interface ProjectView extends ProjectSummary {
   sourceRevision?: number
+  developmentAddon?: ProjectDevelopmentAddon
   setup?: {
     state?: string
     line?: string
@@ -165,6 +177,7 @@ export interface DevelopmentPreviewAuthorization {
   ready?: boolean
   previewURL?: string
   message?: string
+  reason?: string
 }
 
 export function projectSummaryFromCR(cr: ProjectCR): ProjectSummary {

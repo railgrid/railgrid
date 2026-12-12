@@ -37,6 +37,7 @@ import (
 	"context"
 	"time"
 
+	utilcache "k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -79,12 +80,18 @@ type Options struct {
 	DevelopmentAddon func(ctx context.Context, cluster string, caller user.Info, p *appsv1alpha1.Project) (*extensionsv1alpha1.AddonRequest, error)
 }
 
+const (
+	addonTemplateCacheTTL  = 30 * time.Second
+	addonTemplateCacheSize = 512
+)
+
 // Server answers the verbs.
 type Server struct {
 	opts Options
 	// followTimeout and createWaitTimeout bound how long the create verbs
 	// follow the reconciler.
 	followTimeout, createWaitTimeout time.Duration
+	addonTemplateCache               *utilcache.LRUExpireCache
 }
 
 // New builds the server.
@@ -95,7 +102,12 @@ func New(opts Options) *Server {
 	if opts.Checkout == nil {
 		opts.Checkout = checkout
 	}
-	return &Server{opts: opts, followTimeout: seedFollowTimeout, createWaitTimeout: createWaitTimeout}
+	return &Server{
+		opts:               opts,
+		followTimeout:      seedFollowTimeout,
+		createWaitTimeout:  createWaitTimeout,
+		addonTemplateCache: utilcache.NewLRUExpireCache(addonTemplateCacheSize),
+	}
 }
 
 // Verbs is every verb this package serves, by resource.

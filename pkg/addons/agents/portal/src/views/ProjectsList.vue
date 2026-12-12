@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch, type Component } from 'vue'
-import { AppWindow, ArrowRight, ClipboardList, LayoutGrid, Loader2, Plus, Search, Trash2, TrendingUp, X } from 'lucide-vue-next'
+import { AppWindow, ArrowRight, Blocks, ClipboardList, LayoutGrid, Loader2, Plus, Search, Trash2, TrendingUp, X } from 'lucide-vue-next'
 import FirstRunGuide from '@portal/portalkit/FirstRunGuide.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LayoutSelector from '@portal/portalkit/LayoutSelector.vue'
@@ -13,11 +13,12 @@ import { confirmDialog } from '@portal/portalkit/confirm'
 import { readLayoutPreference, writeLayoutPreference, type LayoutMode } from '@portal/portalkit/layoutPreference'
 import { toast } from '@portal/portalkit/toast'
 import type { ApiClient } from '../api'
-import { deleteProject, getProjectThumbnail, getProjectView, type ProjectSummary } from '../projectsApi'
-import { offerNewProjectDraftHandoff } from '../projectAffinity'
+import { deleteProject, getProjectThumbnail, getProjectView, type ProjectDevelopmentAddon, type ProjectSummary } from '../projectsApi'
+import { offerNewProjectDraftHandoff, offerPendingProjectHandoff } from '../projectAffinity'
 import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
 import { useAuthorityGuard, useStoreRevision } from '../vue/runtime'
+import ProjectAddonDialog from './projects/ProjectAddonDialog.vue'
 
 const props = defineProps<{ store: AppStore; api: ApiClient }>()
 const emit = defineEmits<{ navigate: [route: Route] }>()
@@ -89,16 +90,26 @@ const deletingName = ref('')
 const deletingUID = ref('')
 const thumbnailURLs = ref<Record<string, string>>({})
 const thumbnailRevisions = new Map<string, string>()
+const nonAddonKeys = new Set<string>()
+const developmentAddons = ref<Record<string, ProjectDevelopmentAddon>>({})
+const addonDialogProject = ref<ProjectSummary | null>(null)
+const openingProjectKey = ref('')
 
 let hydrateGeneration = 0
 let hydrateController: AbortController | null = null
 let thumbnailTimer: number | undefined
 let thumbnailDelay = THUMBNAIL_REFRESH_INITIAL_DELAY_MS
 let thumbnailWindowStart = 0
+let openingSerial = 0
 let unmounted = false
 
 function thumbKey(project: Pick<ProjectSummary, 'name' | 'uid'>): string {
   return `${project.name}:${project.uid ?? ''}`
+}
+
+function nonAddonKey(project: Pick<ProjectSummary, 'name' | 'uid' | 'template'>): string {
+  const template = project.template?.trim() || ''
+  return template ? `${thumbKey(project)}:${template}` : ''
 }
 
 function deleteThumbnail(key: string): void {
@@ -189,8 +200,57 @@ function projectHref(name: string): string {
   return base ? `${base}/${path}` : path
 }
 
-function openProject(name: string): void {
-  emit('navigate', { kind: 'project', name })
+async function openProject(project: ProjectSummary): Promise<void> {
+  if (isProjectDeleting(project)) return
+  const key = thumbKey(project)
+  const cachedAddon = developmentAddons.value[key]
+  if (cachedAddon) {
+    openingSerial += 1
+    openingProjectKey.value = ''
+    addonDialogProject.value = project
+    return
+  }
+  const negKey = nonAddonKey(project)
+  if (negKey && nonAddonKeys.has(negKey)) {
+    openingSerial += 1
+    openingProjectKey.value = ''
+    emit('navigate', { kind: 'project', name: project.name })
+    return
+  }
+  if (openingProjectKey.value === key) return
+  const serial = ++openingSerial
+  openingProjectKey.value = key
+  const authority = captureAuthority()
+  try {
+    const view = await getProjectView(authority.api.ctx, project.name)
+    if (serial !== openingSerial || !authorityIsCurrent(authority) || unmounted) return
+    if (view.developmentAddon) {
+      if (negKey) nonAddonKeys.delete(negKey)
+      developmentAddons.value = { ...developmentAddons.value, [key]: view.developmentAddon }
+      addonDialogProject.value = project
+      return
+    }
+    const resolvedNegKey = nonAddonKey({ name: project.name, uid: project.uid, template: view.template || project.template })
+    if (resolvedNegKey) nonAddonKeys.add(resolvedNegKey)
+  } catch {
+    // Fall back to the project route if view metadata cannot be read here.
+  } finally {
+    if (serial === openingSerial && openingProjectKey.value === key) openingProjectKey.value = ''
+  }
+  if (serial !== openingSerial || !authorityIsCurrent(authority) || unmounted) return
+  emit('navigate', { kind: 'project', name: project.name })
+}
+
+function onAddonDialogUpdated(updated: ProjectDevelopmentAddon): void {
+  if (!addonDialogProject.value) return
+  const key = thumbKey(addonDialogProject.value)
+  developmentAddons.value = { ...developmentAddons.value, [key]: updated }
+}
+
+function openAddonProjectInThread(projectName: string): void {
+  addonDialogProject.value = null
+  offerPendingProjectHandoff(props.api.cluster, projectName)
+  emit('navigate', { kind: 'threads' })
 }
 
 function followProjectLink(event: MouseEvent, project: ProjectSummary | null): void {
@@ -200,12 +260,12 @@ function followProjectLink(event: MouseEvent, project: ProjectSummary | null): v
   }
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   event.preventDefault()
-  openProject(project.name)
+  void openProject(project)
 }
 
 function enterProjectTableRow(row: Record<string, unknown>): void {
   const project = projectFromTableRow(row)
-  if (project && !isProjectDeleting(project)) openProject(project.name)
+  if (project && !isProjectDeleting(project)) void openProject(project)
 }
 
 function startCreateProject(draft?: string): void {
@@ -231,6 +291,20 @@ function pruneThumbnails(): void {
     changed = true
   }
   if (changed) thumbnailURLs.value = next
+
+  const nextAddons = { ...developmentAddons.value }
+  let addonsChanged = false
+  for (const key of Object.keys(nextAddons)) {
+    if (live.has(key)) continue
+    delete nextAddons[key]
+    addonsChanged = true
+  }
+  if (addonsChanged) developmentAddons.value = nextAddons
+
+  const liveNonAddon = new Set(projects.value.map(nonAddonKey).filter(Boolean))
+  for (const key of [...nonAddonKeys]) {
+    if (!liveNonAddon.has(key)) nonAddonKeys.delete(key)
+  }
 }
 
 async function hydrateThumbnails(generation: number, cluster: string): Promise<void> {
@@ -262,6 +336,15 @@ async function hydrateThumbnails(generation: number, cluster: string): Promise<v
           retryNames.add(project.name)
           continue
         }
+        if (view.developmentAddon) {
+          const negKey = nonAddonKey(project)
+          if (negKey) nonAddonKeys.delete(negKey)
+          developmentAddons.value = { ...developmentAddons.value, [key]: view.developmentAddon }
+          deleteThumbnail(key)
+          continue
+        }
+        const resolvedNegKey = nonAddonKey({ name: project.name, uid: project.uid, template: view.template || project.template })
+        if (resolvedNegKey) nonAddonKeys.add(resolvedNegKey)
         if (view.thumbnail?.refreshing) retryNames.add(project.name)
         const rev = view.thumbnail?.revision ?? ''
         if (!view.thumbnail?.available || !rev) {
@@ -311,6 +394,11 @@ watch(
     thumbnailDelay = THUMBNAIL_REFRESH_INITIAL_DELAY_MS
     thumbnailWindowStart = 0
     revokeAllThumbnails()
+    nonAddonKeys.clear()
+    developmentAddons.value = {}
+    addonDialogProject.value = null
+    openingSerial += 1
+    openingProjectKey.value = ''
   },
 )
 
@@ -382,6 +470,7 @@ function removeProjectTableRow(row: Record<string, unknown>): void {
 
 onBeforeUnmount(() => {
   unmounted = true
+  openingSerial += 1
   hydrateController?.abort()
   hydrateController = null
   window.clearTimeout(thumbnailTimer)
@@ -561,12 +650,16 @@ onBeforeUnmount(() => {
                         </div>
                       </div>
                       <span class="agents-project-thumb-card__wireframe-badge">
-                        <AppWindow :size="15" :stroke-width="1.75" />
+                        <Blocks v-if="developmentAddons[thumbKey(project)]" :size="15" :stroke-width="1.75" />
+                        <AppWindow v-else :size="15" :stroke-width="1.75" />
                       </span>
                     </div>
                   </div>
                   <div class="agents-project-thumb-card__body">
-                    <div class="agents-project-thumb-card__title">{{ project.displayName }}</div>
+                    <div class="agents-project-thumb-card__title">
+                      {{ project.displayName }}
+                      <span v-if="developmentAddons[thumbKey(project)]" class="agents-project-addon-tag">Add-on</span>
+                    </div>
                     <div class="agents-project-thumb-card__desc">{{ project.description || project.name }}</div>
                     <div class="agents-project-thumb-card__footer">
                       <StatusBadge
@@ -631,6 +724,7 @@ onBeforeUnmount(() => {
               >
                 <strong>{{ String(row.displayName || row.name) }}</strong>
               </component>
+              <span v-if="developmentAddons[String(row.rowKey)]" class="agents-project-addon-tag">Add-on</span>
               <span class="agents-project-table-desc">{{ String(row.description || row.name) }}</span>
             </template>
             <template #phase="{ value }">
@@ -651,6 +745,18 @@ onBeforeUnmount(() => {
           </ResourceTable>
         </template>
       </div>
+
+      <ProjectAddonDialog
+        :open="!!addonDialogProject"
+        :api="api"
+        :project-name="addonDialogProject?.name || ''"
+        :project-display-name="addonDialogProject?.displayName"
+        :template-name="addonDialogProject?.template"
+        :initial-addon="addonDialogProject ? developmentAddons[thumbKey(addonDialogProject)] ?? null : null"
+        @close="addonDialogProject = null"
+        @open-thread="openAddonProjectInThread"
+        @updated="onAddonDialogUpdated"
+      />
     </template>
   </ResourcePage>
 </template>

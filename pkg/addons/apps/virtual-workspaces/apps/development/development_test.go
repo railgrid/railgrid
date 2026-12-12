@@ -376,6 +376,24 @@ func TestAuthorizePreview(t *testing.T) {
 	if got.Ready || got.Reason != "development_instance_not_found" {
 		t.Errorf("preview %+v", got)
 	}
+
+	// Add-on Template projects report no browser preview and skip probing the edge.
+	probeCalled := false
+	addonTemplate := template()
+	addonTemplate.SetName("addon-backend")
+	_ = unstructured.SetNestedMap(addonTemplate.Object, map[string]any{
+		"railgridAddonServingSecret": map[string]any{"type": "string"},
+	}, "spec", "schema", "properties")
+	addonProject := project(t)
+	addonProject.Spec.Template.Name = "addon-backend"
+	e = newEnv(t, Options{PreviewProbe: func(context.Context, string) error {
+		probeCalled = true
+		return nil
+	}}, addonProject, addonTemplate, instance(map[string]any{"url": "https://addon.example"}, nil))
+	result(t, e.do(http.MethodPost, "authorize-development-preview", "", nil), &got)
+	if got.Ready || got.Reason != reasonAddonNoBrowserPreview || got.Message == "" || !got.Target.Addon || probeCalled {
+		t.Errorf("addon preview %+v (probeCalled=%v)", got, probeCalled)
+	}
 }
 
 func TestPreviewAccess(t *testing.T) {
