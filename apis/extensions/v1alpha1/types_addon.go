@@ -155,7 +155,7 @@ type AddonRequirement struct {
 //
 // The add-on's workspace binds its own export for that. The portal loads
 // the files from its own origin, which the hub reads from kcp: a core
-// add-on's at /services/portal/addons/{name}/, an organization's main.js
+// add-on's at /addons/{name}/, an organization's main.js
 // alone at the address its AddonBinding's status.ui.script names.
 //
 // The element's name is the one the console's <script> element carries in

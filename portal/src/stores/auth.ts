@@ -4,6 +4,7 @@ import type { AuthMode, StoredAuth } from '@/auth/types'
 import { loadAuth, saveAuth, clearAuth, parseClusterName, authSessionRevision, assertAuthSession } from '@/auth/token'
 import { authFetch, getBearerToken, resetSessionExpired } from '@/auth/session'
 import { fetchAuthConfig, loginWithToken } from '@/lib/api'
+import { setApiOrigin } from '@/lib/apiOrigin'
 import { STORAGE_KEYS } from '@/lib/constants'
 import { selfIdentity, selfURL } from '@/lib/tenancyApi'
 
@@ -75,6 +76,8 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       try {
         const config = await fetchAuthConfig()
+        // Where kcp is: every API request from here on goes there.
+        setApiOrigin(config.apiUrl)
         // tokenLogin false means the hub disabled interactive token login
         // (e.g. OIDC-only deployments).
         authMode.value = config.oidc ? (config.tokenLogin ? 'both' : 'oidc') : 'token'

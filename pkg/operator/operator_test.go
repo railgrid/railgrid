@@ -62,6 +62,7 @@ const (
 	testNamespace = "railgrid-system"
 	testPlatform  = "railgrid"
 	testExternal  = "https://console.example.com"
+	testAPI       = "https://api.example.com"
 )
 
 // cluster is a fake hosting cluster with the operator's real reconcilers on
@@ -398,6 +399,7 @@ metadata: {name: railgrid, namespace: railgrid-system}
 spec:
   version: v2.0.0
   externalURL: https://console.example.com
+  apiURL: https://api.example.com
   kcp: {embedded: {}}
   gateway: {parentRef: {name: public, namespace: gateways}}
 `)
@@ -486,7 +488,7 @@ spec:
 		// What status says, what the hub serves kcp at, what it tells
 		// kcp to advertise to the add-ons, and what the published
 		// kubeconfig names.
-		if p.Status.KCP.InternalURL != internalURL || p.Status.KCP.ExternalURL != testExternal {
+		if p.Status.KCP.InternalURL != internalURL || p.Status.KCP.ExternalURL != testAPI {
 			t.Errorf("status.kcp = %+v", p.Status.KCP)
 		}
 		if got := flag(t, hubArgs, "kcp-admin-kubeconfig-server"); got != internalURL {
@@ -495,7 +497,7 @@ spec:
 		if got := flag(t, hubArgs, "kcp-shard-virtual-workspace-url"); got != internalURL {
 			t.Errorf("--kcp-shard-virtual-workspace-url=%s", got)
 		}
-		if got := flag(t, hubArgs, "kcp-shard-external-url"); got != testExternal {
+		if got := flag(t, hubArgs, "kcp-shard-external-url"); got != testAPI {
 			t.Errorf("--kcp-shard-external-url=%s", got)
 		}
 		if got := flag(t, hubArgs, "kcp-secure-port"); got != "6443" {
@@ -539,23 +541,30 @@ spec:
 	})
 
 	t.Run("the Gateway reaches kcp by a name of its certificate", func(t *testing.T) {
-		// One BackendTLSPolicy targets the hub's Service: the kcp
-		// sub-reconciler's. The hub sub-reconciler, which issues the
-		// certificate, makes none.
-		var policy *unstructured.Unstructured
+		// Two BackendTLSPolicies target the hub's Service, one port each:
+		// the kcp sub-reconciler's for kcp's port, the hub sub-reconciler's
+		// for the console's. Neither may claim the whole Service.
+		policies := map[string]*unstructured.Unstructured{}
 		for _, item := range c.list(resources.BackendTLSPolicyGVK) {
 			targets, _, _ := unstructured.NestedSlice(item.Object, "spec", "targetRefs")
 			for _, target := range targets {
-				if target.(map[string]any)["name"] == hubName {
-					if policy != nil {
-						t.Fatalf("two BackendTLSPolicies target Service %s: %s and %s", hubName, policy.GetName(), item.GetName())
-					}
-					policy = item.DeepCopy()
+				ref := target.(map[string]any)
+				if ref["name"] != hubName {
+					continue
 				}
+				section, _ := ref["sectionName"].(string)
+				if section == "" || policies[section] != nil {
+					t.Fatalf("BackendTLSPolicy %s targets Service %s port %q, which %v already covers", item.GetName(), hubName, section, policies)
+				}
+				policies[section] = item.DeepCopy()
 			}
 		}
-		if policy == nil {
-			t.Fatalf("no BackendTLSPolicy targets Service %s", hubName)
+		policy := policies[resources.EmbeddedKCPPortName]
+		if policy == nil || policies[resources.HubWebPortName] == nil || len(policies) != 2 {
+			t.Fatalf("BackendTLSPolicies on Service %s by port: %v, want kcp's and the console's", hubName, policies)
+		}
+		if got, _, _ := unstructured.NestedString(policies[resources.HubWebPortName].Object, "spec", "validation", "hostname"); got != "console.example.com" {
+			t.Errorf("the console's policy verifies the hub by %q, want the console's host", got)
 		}
 		hostname, _, _ := unstructured.NestedString(policy.Object, "spec", "validation", "hostname")
 		caRefs, _, _ := unstructured.NestedSlice(policy.Object, "spec", "validation", "caCertificateRefs")
@@ -575,20 +584,29 @@ spec:
 		c.get(secretOfVolume(t, hubPod, filepath.Dir(certFile)), tls)
 		cert := parseCertificate(t, tls.Data[filepath.Base(certFile)])
 		internal, _ := url.Parse(p.Status.KCP.InternalURL)
-		for _, name := range []string{hostname, internal.Hostname(), "console.example.com"} {
+		for _, name := range []string{hostname, internal.Hostname(), "api.example.com"} {
 			if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, DNSName: name}); err != nil {
 				t.Errorf("kcp's certificate does not verify for %q against the policy's CA: %v", name, err)
 			}
 		}
 
-		// The route sends the public host to kcp's port of that Service.
+		// The API's host goes to kcp's port of that Service, the console's
+		// host to the hub's web port.
 		route := c.getUnstructured(resources.HTTPRouteGVK, resources.RouteName(p, resources.ComponentKCP))
 		hostnames, _, _ := unstructured.NestedStringSlice(route.Object, "spec", "hostnames")
 		rules, _, _ := unstructured.NestedSlice(route.Object, "spec", "rules")
 		backends, _, _ := unstructured.NestedSlice(rules[0].(map[string]any), "backendRefs")
 		backend := backends[0].(map[string]any)
-		if !slices.Equal(hostnames, []string{"console.example.com"}) || backend["name"] != p.Status.Services.FrontProxy.Name || backend["port"] != int64(p.Status.Services.FrontProxy.Port) {
+		if !slices.Equal(hostnames, []string{"api.example.com"}) || backend["name"] != p.Status.Services.FrontProxy.Name || backend["port"] != int64(p.Status.Services.FrontProxy.Port) {
 			t.Errorf("kcp's route: hostnames %v, backend %v", hostnames, backend)
+		}
+		console := c.getUnstructured(resources.HTTPRouteGVK, resources.RouteName(p, resources.ComponentHub))
+		hostnames, _, _ = unstructured.NestedStringSlice(console.Object, "spec", "hostnames")
+		rules, _, _ = unstructured.NestedSlice(console.Object, "spec", "rules")
+		backends, _, _ = unstructured.NestedSlice(rules[0].(map[string]any), "backendRefs")
+		backend = backends[0].(map[string]any)
+		if !slices.Equal(hostnames, []string{"console.example.com"}) || backend["name"] != p.Status.Services.Console.Name || backend["port"] != int64(p.Status.Services.Console.Port) {
+			t.Errorf("the console's route: hostnames %v, backend %v", hostnames, backend)
 		}
 		parents, _, _ := unstructured.NestedSlice(route.Object, "spec", "parentRefs")
 		if parent := parents[0].(map[string]any); parent["name"] != "public" || parent["namespace"] != "gateways" {
@@ -785,7 +803,7 @@ spec:
 	for _, variable := range serverPod.Containers[0].Env {
 		env[variable.Name] = variable.Value
 	}
-	if env["RAILGRID_HUB_EXTERNAL_URL"] != testExternal || env["PORT"] != "8088" {
+	if env["RAILGRID_HUB_EXTERNAL_URL"] != testAPI || env["PORT"] != "8088" {
 		t.Errorf("the server's environment: %v", env)
 	}
 	if got := secretOfVolume(t, serverPod, filepath.Dir(env["RAILGRID_PROVIDER_KUBECONFIG"])); got != secretName {

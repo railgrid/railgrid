@@ -9,8 +9,14 @@ const { outputText } = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 })
 const mod = { exports: {} }
-new Function('module', 'exports', outputText)(mod, mod.exports)
-const { createAddonFetch, isAddonFetchAllowed, AddonFetchDeniedError } = mod.exports
+// The API origin the console learned from the hub: the one place this module imports.
+const apiOrigin = 'https://api.example'
+const require = name => {
+  if (name.endsWith('/lib/apiOrigin')) return { apiOrigin: () => apiOrigin }
+  throw new Error(`unexpected import ${name}`)
+}
+new Function('module', 'exports', 'require', outputText)(mod, mod.exports, require)
+const { createAddonFetch, isAddonFetchAllowed, AddonFetchDeniedError, addonFetchPrefixes } = mod.exports
 
 const origin = 'https://portal.example'
 const allowed = (url, addon = 'edges', cluster = 'c1') => isAddonFetchAllowed(new URL(url, origin), origin, addon, cluster)
@@ -18,7 +24,17 @@ const allowed = (url, addon = 'edges', cluster = 'c1') => isAddonFetchAllowed(ne
 test('an add-on reaches its workspace in kcp and its own files', () => {
   assert.equal(allowed('/clusters/c1/apis/edges.railgrid.ai/v1alpha1/linuxservers'), true)
   assert.equal(allowed('/clusters/c1/apis/edges.railgrid.ai/v1alpha1/linuxservers/a/ssh?x=1'), true)
-  assert.equal(allowed('/services/portal/addons/edges/assets/a.png'), true)
+  assert.equal(allowed('/addons/edges/assets/a.png'), true)
+})
+
+test('the workspace is on the API origin and the files on the console\'s, not the other way round', () => {
+  const origins = { api: apiOrigin, console: origin }
+  const allowedOn = url => isAddonFetchAllowed(new URL(url), origins, 'edges', 'c1')
+  assert.equal(allowedOn(`${apiOrigin}/clusters/c1/apis/edges.railgrid.ai/v1alpha1/linuxservers`), true)
+  assert.equal(allowedOn(`${origin}/addons/edges/assets/a.png`), true)
+  assert.equal(allowedOn(`${origin}/clusters/c1/apis/edges.railgrid.ai/v1alpha1/linuxservers`), false)
+  assert.equal(allowedOn(`${apiOrigin}/addons/edges/assets/a.png`), false)
+  assert.deepEqual(addonFetchPrefixes('edges', 'c1'), ['/clusters/c1/', '/addons/edges/'])
 })
 
 test('and nothing else', () => {
@@ -30,8 +46,8 @@ test('and nothing else', () => {
     '/clusters/c1/%2e%2e/c2/api',
     '/clusters/c1//api',
     '/clusters/c1%2Fx/api',
-    '/services/portal/addons/other/main.js',
-    '/services/portal/addons/edges-evil/main.js',
+    '/addons/other/main.js',
+    '/addons/edges-evil/main.js',
     '/services/tenancy/clusters/o/apis',
     '/services/authentication/config',
     'https://elsewhere.example/clusters/c1/api',
@@ -49,7 +65,7 @@ test('the host sets the credentials, and the bundle cannot', async () => {
   }
   let current = true
   const fetch = createAddonFetch({
-    addon: 'edges', cluster: 'c1', origin, fetchImpl, getToken: async () => 'host-token', isCurrent: () => current,
+    addon: 'edges', cluster: 'c1', origins: { api: origin, console: origin }, fetchImpl, getToken: async () => 'host-token', isCurrent: () => current,
   })
 
   await fetch('/clusters/c1/api', { headers: { Authorization: 'Bearer forged', 'X-Mine': '1' }, credentials: 'include' })
@@ -94,7 +110,7 @@ test('a streamed body comes back untouched, with the bearer, and the bundle can 
     })
     return new Response(body)
   }
-  const fetch = createAddonFetch({ addon: 'ai', cluster: 'c1', origin, fetchImpl, getToken: async () => 'host-token' })
+  const fetch = createAddonFetch({ addon: 'ai', cluster: 'c1', origins: { api: origin, console: origin }, fetchImpl, getToken: async () => 'host-token' })
   const mine = new AbortController()
   const response = await fetch('/clusters/c1/apis/ai.railgrid.ai/v1alpha1/skills?watch=1&resourceVersion=1', { signal: mine.signal })
   assert.equal(sent[0].init.headers.get('Authorization'), 'Bearer host-token')
@@ -119,7 +135,7 @@ test('the context ending cuts the requests still open, a watch included', async 
   }
   const ended = new AbortController()
   let current = true
-  const fetch = createAddonFetch({ addon: 'ai', cluster: 'c1', origin, fetchImpl, getToken: async () => null, isCurrent: () => current, ended: ended.signal })
+  const fetch = createAddonFetch({ addon: 'ai', cluster: 'c1', origins: { api: origin, console: origin }, fetchImpl, getToken: async () => null, isCurrent: () => current, ended: ended.signal })
   const response = await fetch('/clusters/c1/apis/ai.railgrid.ai/v1alpha1/skills?watch=1')
   assert.equal(sent[0].init.headers.has('Authorization'), false, 'no token, no header')
   const reading = response.body.getReader().read()

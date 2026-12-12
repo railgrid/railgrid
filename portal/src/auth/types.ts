@@ -30,4 +30,7 @@ export interface AuthConfigResponse {
   tokenLogin: boolean
   issuerUrl?: string
   clientId?: string
+  // apiUrl is kcp's public address: the origin every API request goes to
+  // (lib/apiOrigin.ts). Absent, the API is on the console's own origin.
+  apiUrl?: string
 }

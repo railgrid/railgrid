@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { apiWebSocketUrl } from '@/lib/apiOrigin'
 import { ref, onMounted, onUnmounted, watch, nextTick, computed, defineExpose } from 'vue'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -70,9 +71,9 @@ function bearerSubprotocol(token: string): string {
   return BEARER_SUBPROTOCOL_PREFIX + btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
+// The session's verb is a kube path on the API origin, like every other.
 function buildWsUrl(): string {
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
-  return `${proto}//${location.host}${props.path}`
+  return apiWebSocketUrl(props.path)
 }
 
 async function initialize() {

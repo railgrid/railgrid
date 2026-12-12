@@ -406,7 +406,7 @@ func signInCLI(t *testing.T, who *caller) *railgridCLI {
 	}
 	dir := t.TempDir()
 	cli := &railgridCLI{t: t, binary: binary, kubeconfig: filepath.Join(dir, "kubeconfig"), home: filepath.Join(dir, "home")}
-	if out, err := cli.run("login", "--server", hub.url, "--token", who.token, "--insecure-skip-tls-verify"); err != nil {
+	if out, err := cli.run("login", "--server", hub.console, "--token", who.token, "--insecure-skip-tls-verify"); err != nil {
 		t.Fatalf("railgrid login: %v\n%s", err, out)
 	}
 	return cli

@@ -94,6 +94,7 @@ func newPlatform(kcp operatorv1alpha1.PlatformKCP) *operatorv1alpha1.Platform {
 		Spec: operatorv1alpha1.PlatformSpec{
 			Version:     "v2.0.0",
 			ExternalURL: "https://console.example.com",
+			APIURL:      "https://api.example.com",
 			KCP:         kcp,
 			Gateway: operatorv1alpha1.PlatformGateway{
 				ParentRef: &operatorv1alpha1.GatewayParentReference{Name: "public", Namespace: "gateways"},
@@ -238,7 +239,7 @@ func assertStatus(t *testing.T, p *operatorv1alpha1.Platform, internalURL string
 	want := &operatorv1alpha1.PlatformKCPStatus{
 		AdminKubeconfigSecretRef: &operatorv1alpha1.SecretKeyReference{Name: adminSecret, Key: "kubeconfig"},
 		InternalURL:              internalURL,
-		ExternalURL:              "https://console.example.com",
+		ExternalURL:              "https://api.example.com",
 	}
 	if !equality.Semantic.DeepEqual(p.Status.KCP, want) {
 		t.Errorf("status.kcp = %+v, want %+v", p.Status.KCP, want)
@@ -254,12 +255,11 @@ func (h *harness) assertRoute(service string, port int64, hostname, caConfigMap 
 	route := h.object(resources.HTTPRouteGVK, routeName)
 	assertOwned(h.t, route)
 	hostnames, _, _ := unstructured.NestedStringSlice(route.Object, "spec", "hostnames")
-	if len(hostnames) != 1 || hostnames[0] != "console.example.com" {
-		h.t.Errorf("route hostnames = %v", hostnames)
+	if len(hostnames) != 1 || hostnames[0] != "api.example.com" {
+		h.t.Errorf("route hostnames = %v, want the API's host", hostnames)
 	}
 	rules, _, _ := unstructured.NestedSlice(route.Object, "spec", "rules")
-	// Every rule by "<type> <path>": the backend it names, or the redirect
-	// the Gateway answers with.
+	// Every rule by "<type> <path>": the backend it names.
 	type backendRef struct {
 		name string
 		port int64
@@ -286,11 +286,10 @@ func (h *harness) assertRoute(service string, port int64, hostname, caConfigMap 
 			h.t.Errorf("rule %s %s timeouts = %v, want them off", matchType, path, timeouts)
 		}
 	}
-	// Everything to kcp; the bare address is a redirect to the portal,
-	// answered by the Gateway. Nothing is routed to the hub.
+	// Everything on the API's host goes to kcp. Nothing of the hub's is
+	// routed here: the console is the hub's own host.
 	want := map[string]backendRef{
 		"PathPrefix /": {service, port},
-		"Exact /":      {"redirect /services/portal/", 302},
 	}
 	if !reflect.DeepEqual(got, want) {
 		h.t.Errorf("route rules = %v, want %v", got, want)
@@ -724,7 +723,7 @@ func TestOperatorObjects(t *testing.T) {
 	assertSpec(t, h.object(rootShardGVK, "railgrid-root"), map[string]any{
 		"image": wantDefaultImage,
 		"external": map[string]any{
-			"hostname":        "console.example.com",
+			"hostname":        "api.example.com",
 			"port":            int64(443),
 			"privateHostname": proxyHost,
 			"privatePort":     int64(443),
@@ -761,7 +760,7 @@ func TestOperatorObjects(t *testing.T) {
 	}
 
 	mappings := []any{}
-	for _, prefix := range []string{"/services/authentication", "/services/tenancy", "/services/extensions", "/services/management", "/services/mcp", "/services/portal", "/auth/apps", "/services/billing"} {
+	for _, prefix := range []string{"/services/tenancy", "/services/extensions", "/services/management", "/services/mcp"} {
 		mappings = append(mappings, map[string]any{
 			"path":              prefix,
 			"backend":           "https://" + hubHost + ":9443",
@@ -777,7 +776,7 @@ func TestOperatorObjects(t *testing.T) {
 		"additionalPathMappings": mappings,
 		"extraArgs": []any{
 			"--shard-peer-kubeconfig=/etc/kcp-front-proxy/kubeconfig/kubeconfig",
-			"--unauthenticated-paths=/services/authentication,/services/mcp,/services/portal,/auth/apps,/services/billing",
+			"--cors-allowed-origins=^https://console\\.example\\.com$",
 		},
 		"extraVolumes": []any{map[string]any{
 			"name": "railgrid-internal-ca", "configMap": map[string]any{"name": "railgrid-internal-ca-bundle"},
@@ -918,7 +917,7 @@ func TestOperatorBecomesReady(t *testing.T) {
 func TestOperatorOnAnExplicitPortWithoutRoutes(t *testing.T) {
 	h := newHarness(t, kcpKinds)
 	p := newPlatform(viaOperator(1))
-	p.Spec.ExternalURL = "https://console.example.com:6443"
+	p.Spec.APIURL = "https://api.example.com:6443"
 	p.Spec.Gateway = operatorv1alpha1.PlatformGateway{ManageRoutes: ptr.To(false)}
 	p.Spec.KCP.Operator.Etcd.TLSSecretRef = nil
 	p.Status.Identity.CASecretRef = nil
@@ -939,10 +938,10 @@ func TestOperatorOnAnExplicitPortWithoutRoutes(t *testing.T) {
 	h.markAvailable(frontProxyGVK, "railgrid-kcp")
 	h.create(&corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "railgrid-kcp-admin-source"},
-		Data:       map[string][]byte{"kubeconfig": kubeconfig(t, "https://console.example.com:6443/clusters/root", nil)},
+		Data:       map[string][]byte{"kubeconfig": kubeconfig(t, "https://api.example.com:6443/clusters/root", nil)},
 	})
 	assertReady(t, h.reconcile(p))
-	if want := "https://console.example.com:6443"; p.Status.KCP.ExternalURL != want {
+	if want := "https://api.example.com:6443"; p.Status.KCP.ExternalURL != want {
 		t.Errorf("externalURL = %q", p.Status.KCP.ExternalURL)
 	}
 	assertStatusURL(t, p, "https://"+proxyHost+":6443", proxyService, 6443)

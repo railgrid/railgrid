@@ -49,10 +49,13 @@ type InitInput struct {
 type ServeInput struct {
 	// KubeconfigPath is the mounted kubeconfig init wrote.
 	KubeconfigPath string
-	// ExternalURL is kcp's public address (Platform.spec.externalURL). The
-	// edges add-on requires it; code, agents and apps use it, apps under a
-	// name of its own; the rest do not read it.
+	// ExternalURL is kcp's public address (Platform.spec.apiURL). The
+	// edges add-on requires it; agents and apps use it, apps under a name
+	// of its own; the rest do not read it.
 	ExternalURL string
+	// ConsoleURL is the console's public address (Platform.spec.externalURL),
+	// for the add-on whose pages a browser is sent back to (code).
+	ConsoleURL string
 	// ExternalCAFile is a mounted CA bundle the public address is verified
 	// with, for the edges add-on to hand to agents. Empty is their system
 	// pool. Entry.UsesExternalCA says whether the add-on reads it.
@@ -163,6 +166,9 @@ func (e Entry) ServeEnv(in ServeInput) ([]corev1.EnvVar, error) {
 	}
 	if _, reads := e.Setting(ActionsExternalURLEnv); reads && in.ExternalURL != "" {
 		owned = append(owned, corev1.EnvVar{Name: ActionsExternalURLEnv, Value: in.ExternalURL})
+	}
+	if _, reads := e.Setting(ConsoleURLEnv); reads && in.ConsoleURL != "" {
+		owned = append(owned, corev1.EnvVar{Name: ConsoleURLEnv, Value: in.ConsoleURL})
 	}
 	if in.ExternalCAFile != "" && e.UsesExternalCA() {
 		owned = append(owned, corev1.EnvVar{Name: ExternalCAFileEnv, Value: in.ExternalCAFile})

@@ -51,8 +51,11 @@ port="${OPERATOR_E2E_PORT:-31443}"
 version="${OPERATOR_E2E_VERSION:-operator-e2e}"
 addon_images="${OPERATOR_E2E_ADDONS:-edges}"
 
+# Two hosts on the one listener port: the console (the hub's) and kcp's API.
 host="railgrid.127.0.0.1.sslip.io"
 url="https://$host:$port"
+api_host="api.127.0.0.1.sslip.io"
+api_url="https://$api_host:$port"
 kubeconfig="$state/kubeconfig"
 operator_namespace="railgrid-system"
 gateway_namespace="envoy-gateway-system"
@@ -76,7 +79,8 @@ done
 gateway_ca() {
   mkdir -p "$state/gateway"
   local dir="$state/gateway"
-  if openssl x509 -in "$dir/tls.crt" -noout -checkend 86400 -checkhost "$host" >/dev/null 2>&1; then
+  if openssl x509 -in "$dir/tls.crt" -noout -checkend 86400 -checkhost "$host" >/dev/null 2>&1 &&
+    openssl x509 -in "$dir/tls.crt" -noout -checkhost "$api_host" >/dev/null 2>&1; then
     return
   fi
   (
@@ -85,16 +89,16 @@ gateway_ca() {
       -subj "/CN=railgrid-operator-e2e gateway CA" \
       -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" >/dev/null 2>&1
     openssl req -nodes -newkey rsa:2048 -keyout "$dir/tls.key" -out "$dir/tls.csr" -subj "/CN=$host" >/dev/null 2>&1
-    printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' "$host" >"$dir/ext.cnf"
+    printf 'subjectAltName=DNS:%s,DNS:%s\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' "$host" "$api_host" >"$dir/ext.cnf"
     openssl x509 -req -in "$dir/tls.csr" -CA "$dir/ca.crt" -CAkey "$dir/ca.key" -CAcreateserial \
       -days 365 -extfile "$dir/ext.cnf" -out "$dir/tls.crt" >/dev/null 2>&1
   )
 }
 
-# coredns has the cluster's DNS answer the platform's public name with the
-# Gateway's Service. A public resolver answers 127.0.0.1 for it, which inside
-# a pod is the pod itself; the hub and kcp have to reach the issuer under the
-# very URL the tokens name.
+# coredns has the cluster's DNS answer the platform's public names with the
+# Gateway's Service. A public resolver answers 127.0.0.1 for them, which
+# inside a pod is the pod itself; the hub and kcp have to reach the issuer
+# under the very URL the tokens name.
 coredns() {
   local target="$1" corefile without updated block
   local start="    # railgrid-operator-e2e" end="    # railgrid-operator-e2e-end"
@@ -106,6 +110,7 @@ coredns() {
   ')"
   block="$start
     rewrite name exact $host $target
+    rewrite name exact $api_host $target
 $end"
   updated="$(printf '%s\n' "$without" | BLOCK="$block" awk 'NR == 1 { print; print ENVIRON["BLOCK"]; next } { print }')"
   [[ "$updated" == "$corefile" ]] && return
@@ -114,7 +119,7 @@ $end"
   # The reload plugin would pick it up within a minute; this does not wait.
   kc -n kube-system rollout restart deployment coredns >/dev/null
   kc -n kube-system rollout status deployment coredns --timeout 2m >/dev/null
-  log "CoreDNS answers $host with $target"
+  log "CoreDNS answers $host and $api_host with $target"
 }
 
 cmd_cluster() {
@@ -211,6 +216,18 @@ spec:
       allowedRoutes:
         namespaces:
           from: All
+    - name: https-api
+      hostname: "$api_host"
+      port: $port
+      protocol: HTTPS
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: $gateway-tls
+      allowedRoutes:
+        namespaces:
+          from: All
 YAML
   kc -n "$gateway_namespace" wait "gateway/$gateway" --for=condition=Programmed --timeout=5m >/dev/null
 
@@ -219,7 +236,7 @@ YAML
   [[ -n "$service" ]] || die "Envoy Gateway created no Service for Gateway $gateway"
   coredns "$service.$gateway_namespace.svc.cluster.local"
 
-  log "Gateway $gateway_namespace/$gateway is programmed for $url"
+  log "Gateway $gateway_namespace/$gateway is programmed for $url and $api_url"
 }
 
 # --- images ------------------------------------------------------------------
@@ -260,6 +277,7 @@ cmd_env() {
 export KUBECONFIG=$kubeconfig
 export OPERATOR_E2E_KUBECONFIG=$kubeconfig
 export OPERATOR_E2E_URL=$url
+export OPERATOR_E2E_API_URL=$api_url
 export OPERATOR_E2E_CA=$state/gateway/ca.crt
 export OPERATOR_E2E_VERSION=$version
 export OPERATOR_E2E_GATEWAY=$gateway_namespace/$gateway

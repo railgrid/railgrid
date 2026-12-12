@@ -23,6 +23,7 @@ import { useScopedNavigation } from '@/composables/useScopedNavigation'
 import { addonTint, buildAddonMenuItems } from '@/lib/addonsCatalog'
 import type { AddonRow } from '@/lib/extensionsApi'
 import { mcpEndpointURL, tokenRow, tokensURL, type MCPTool, type TokenObject, type TokenRow } from '@/lib/mcpApi'
+import { apiOrigin } from '@/lib/apiOrigin'
 import { statusMessage } from '@/lib/tenancyApi'
 import ActionMenu, { type ActionMenuItem } from '@/portalkit/ActionMenu.vue'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
@@ -126,7 +127,7 @@ watch(tenantIdentity, () => {
 
 const endpointURL = computed(() =>
   typeof window !== 'undefined' && props.clusterName
-    ? mcpEndpointURL(window.location.origin, props.clusterName)
+    ? mcpEndpointURL(apiOrigin(), props.clusterName)
     : '',
 )
 

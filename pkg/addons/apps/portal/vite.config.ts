@@ -4,7 +4,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { resolve } from 'path'
 
 // The console loads this add-on as one classic <script>,
-// /services/portal/addons/apps/main.js, and waits for the custom element
+// /addons/apps/main.js, and waits for the custom element
 // <railgrid-addon-apps> to be defined. So the build is a single IIFE named
 // exactly main.js, whose side effect is customElements.define.
 //
@@ -52,7 +52,7 @@ export default defineConfig({
     __VUE_PROD_DEVTOOLS__: 'false',
     __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false',
   },
-  base: '/services/portal/addons/apps/',
+  base: '/addons/apps/',
   build: {
     outDir: 'dist',
     // dist/.gitkeep keeps the directory the Go binary embeds.

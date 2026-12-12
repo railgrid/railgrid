@@ -8,8 +8,8 @@
 
 import { sha256Hex } from '../run-artifacts'
 
-/** The hub serves the proxy document from the console's own path (pkg/virtual-workspaces/portal/mcpapp.go). */
-export const MCP_APP_PROXY_URL = '/services/portal/mcp-app-sandbox.html'
+/** The hub serves the proxy document on the console's own origin (pkg/virtual-workspaces/portal/mcpapp.go). */
+export const MCP_APP_PROXY_URL = '/mcp-app-sandbox.html'
 
 export const MCP_APP_MIME_TYPE = 'text/html;profile=mcp-app'
 export const MAX_MCP_APP_HTML_BYTES = 1 << 20

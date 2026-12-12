@@ -114,14 +114,26 @@ type PlatformSpec struct {
 	// +kubebuilder:validation:MaxProperties=32
 	Images map[string]string `json:"images,omitempty"`
 
-	// ExternalURL is the public address of the platform: kcp's, or its
-	// front proxy's. Users, the identity provider's redirects and the
-	// kubeconfigs handed out at login all use it.
+	// ExternalURL is the public address of the console: the hub's web
+	// listener, where people open the platform, sign in, and where the
+	// identity provider redirects back to. The hub serves it, with its
+	// sign-in, the app sign-in and the billing webhook.
 	//
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MaxLength=2048
 	// +kubebuilder:validation:Pattern=`^https://[^/?#]+$`
 	ExternalURL string `json:"externalURL"`
+
+	// APIURL is the public address of kcp's API: its front proxy's, or
+	// embedded kcp's. The kubeconfigs handed out at login point at it, the
+	// console calls it across origins (kcp allows ExternalURL's origin),
+	// and the add-ons hand it to what dials in from outside. A different
+	// host from ExternalURL's: nothing on it is served without a credential.
+	//
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^https://[^/?#]+$`
+	APIURL string `json:"apiURL"`
 
 	// KCP says where kcp comes from. Exactly one of its fields is set.
 	//
@@ -317,12 +329,12 @@ type PlatformGateway struct {
 	// +kubebuilder:default=true
 	ManageRoutes *bool `json:"manageRoutes,omitempty"`
 
-	// CASecretRef holds the PEM CA bundle the Gateway's public certificate,
-	// the one spec.externalURL answers with, is verified against. It is
-	// for the callers of spec.externalURL that do not have the
-	// administrator's trust store: the hub and kcp fetching the managed
+	// CASecretRef holds the PEM CA bundle the Gateway's public certificates,
+	// the ones spec.externalURL and spec.apiURL answer with, are verified
+	// against. It is for the callers of those addresses that do not have
+	// the administrator's trust store: the hub and kcp fetching the managed
 	// Dex's keys, and the edge agents the edges add-on hands the bundle
-	// to. Unset, the certificate is publicly trusted and the system roots
+	// to. Unset, the certificates are publicly trusted and the system roots
 	// are used.
 	//
 	// +optional
@@ -709,7 +721,7 @@ type PlatformKCPStatus struct {
 	// +optional
 	InternalURL string `json:"internalURL,omitempty"`
 
-	// ExternalURL is kcp's public address: spec.externalURL.
+	// ExternalURL is kcp's public address: spec.apiURL.
 	//
 	// +optional
 	ExternalURL string `json:"externalURL,omitempty"`
@@ -726,15 +738,21 @@ type PlatformDatabaseStatus struct {
 
 // PlatformServicesStatus names the Services that serve the platform.
 type PlatformServicesStatus struct {
-	// FrontProxy is kcp's entry point: what spec.externalURL routes to.
-	// Written by the kcp sub-reconciler; with embedded kcp it is the hub's
-	// Service, on kcp's port.
+	// FrontProxy is kcp's entry point: what spec.apiURL routes to. Written
+	// by the kcp sub-reconciler; with embedded kcp it is the hub's Service,
+	// on kcp's port.
 	//
 	// +optional
 	FrontProxy *ServiceReference `json:"frontProxy,omitempty"`
 
-	// Hub is the hub's own listener, a backend of kcp. Written by the hub
-	// sub-reconciler.
+	// Console is the hub's web listener: what spec.externalURL routes to.
+	// Written by the hub sub-reconciler.
+	//
+	// +optional
+	Console *ServiceReference `json:"console,omitempty"`
+
+	// Hub is the hub's virtual workspace listener, a backend of kcp and
+	// nothing else's. Written by the hub sub-reconciler.
 	//
 	// +optional
 	Hub *ServiceReference `json:"hub,omitempty"`

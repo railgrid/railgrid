@@ -21,42 +21,19 @@ import (
 )
 
 // hubPathPrefixes are the paths kcp forwards to the hub: one per virtual
-// workspace the hub serves, the app sign-in routes and the payment
-// provider's webhook. They repeat virtualWorkspacePrefixes of package
-// hub, which cannot be imported here: it links kcp's server and its etcd
-// into whatever imports it, and the packages that declare the PathPrefix
-// constants link the API server library. A test keeps the two lists equal.
+// workspace the hub serves, every one an API for callers kcp has
+// authenticated. They repeat virtualWorkspacePrefixes of package hub, which
+// cannot be imported here: it links kcp's server and its etcd into whatever
+// imports it, and the packages that declare the PathPrefix constants link
+// the API server library. A test keeps the two lists equal. What a browser
+// reaches before it has a credential (the console, the sign-in, the billing
+// webhook) is the hub's own address, spec.externalURL, and no concern of
+// kcp's.
 var hubPathPrefixes = []string{
-	"/services/authentication",
 	"/services/tenancy",
 	"/services/extensions",
 	"/services/management",
 	"/services/mcp",
-	"/services/portal",
-	"/auth/apps",
-	"/services/billing",
-}
-
-// portalPath is where a browser at the platform's bare address is sent: the
-// hub's portal, as kcp's mappings forward it.
-const portalPath = "/services/portal/"
-
-// hubUnauthenticatedPathPrefixes are those of hubPathPrefixes whose callers
-// the hub authenticates itself, so that kcp's front proxy must forward
-// requests below them without authenticating them (its
-// --unauthenticated-paths): the sign-in and the portal, which people reach
-// before they have a credential; the app sign-in routes the access gate
-// sends browsers to; the MCP endpoints, which relay the caller's bearer to
-// kcp and act on its answer; and the payment provider's webhook, which
-// carries the provider's signature and no credential of kcp's. The other
-// hub paths are APIs for signed-in callers and stay authenticated by the
-// proxy.
-var hubUnauthenticatedPathPrefixes = []string{
-	"/services/authentication",
-	"/services/mcp",
-	"/services/portal",
-	"/auth/apps",
-	"/services/billing",
 }
 
 // pathMapping is one entry of kcp's proxy mapping file: the front proxy's

@@ -74,9 +74,6 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/klog/v2"
-
-	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
-	"github.com/railgrid/railgrid/pkg/virtual-workspaces/portal"
 )
 
 // The app access routes. The two under /auth/apps are the gate's: it appends
@@ -88,8 +85,8 @@ const (
 	PathAppHandoff   = PathPrefix + "/apps/handoff"
 
 	// PortalAppAccessPath is the console's page that signs a person in to an
-	// app.
-	PortalAppAccessPath = portal.PathPrefix + "/app-access"
+	// app, on the hub's address.
+	PortalAppAccessPath = "/app-access"
 
 	// AppCallbackPath is the gate's callback on the app's host.
 	AppCallbackPath = "/__railgrid/auth/callback"
@@ -763,30 +760,9 @@ func renderAppError(w http.ResponseWriter, status int, title, message string) {
 	_ = appErrorPage.Execute(w, struct{ Title, Message string }{title, message})
 }
 
-// bearerKey holds the bearer WithBearer kept.
-type bearerKey struct{}
-
-// WithBearer keeps the bearer of a request to an app access route that takes
-// one in the request's context. It goes outside the API server's handler
-// chain, whose authentication filter removes the Authorization header; this
-// virtual workspace admits everyone there and reviews the bearer itself.
-func WithBearer(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if builder.HasPathPrefix(r.URL.Path, PathAppGrant) || builder.HasPathPrefix(r.URL.Path, PathAppHandoff) {
-			if token := bearerToken(r); token != "" {
-				r = r.WithContext(context.WithValue(r.Context(), bearerKey{}, token))
-			}
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-// requestBearer is what WithBearer kept, or the header itself for a request
-// that did not pass through the API server's chain.
+// requestBearer is the request's bearer, or "". The hub serves these routes
+// outside any API server chain, so the header is still there.
 func requestBearer(r *http.Request) string {
-	if token, _ := r.Context().Value(bearerKey{}).(string); token != "" {
-		return token
-	}
 	return bearerToken(r)
 }
 

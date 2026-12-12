@@ -27,7 +27,9 @@
 
 set -o errexit -o nounset -o pipefail
 
-DEV_URL="${DEV_URL:-https://console.127.0.0.1.sslip.io:6443}"
+# DEV_URL is the console, the hub's own address: the sign-in. API_URL is kcp.
+DEV_URL="${DEV_URL:-https://console.127.0.0.1.sslip.io:8443}"
+API_URL="${API_URL:-https://api.127.0.0.1.sslip.io:6443}"
 DEV_USER="${DEV_USER:-admin@example.com}"
 DEV_PASSWORD="${DEV_PASSWORD:-password}"
 
@@ -65,7 +67,7 @@ sign_in() {
 # k PATH ARGS... is kubectl as the dev user against kcp at PATH.
 k() {
   local path="$1"; shift
-  kubectl --server="$DEV_URL$path" --token="$TOKEN" --insecure-skip-tls-verify "$@"
+  kubectl --server="$API_URL$path" --token="$TOKEN" --insecure-skip-tls-verify "$@"
 }
 
 # retry COMMAND... until it prints something; a first sign-in provisions the

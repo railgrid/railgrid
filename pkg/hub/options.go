@@ -23,13 +23,17 @@ import (
 // Options holds configuration for the hub server.
 type Options struct {
 	DataDir string
-	// ListenAddr is the hub's own listener. It is a backend, not a public
-	// address: kcp is the platform's entry point and forwards the hub's
-	// virtual workspace paths here through its proxy mappings.
+	// ListenAddr is the hub's virtual workspace listener. It is a backend,
+	// not a public address: kcp forwards the hub's virtual workspace paths
+	// (tenancy, extensions, management) here through its proxy mappings.
 	ListenAddr string
 	// BackendURL is the address kcp uses to reach ListenAddr. Empty derives
 	// it from ListenAddr, on loopback when that names no host.
 	BackendURL string
+	// WebListenAddr is the hub's public listener: the console at its root,
+	// the sign-in, the app sign-in and the payment provider's webhook.
+	// ExternalURL routes here.
+	WebListenAddr string
 	// MetricsListenAddr is the plain-HTTP Prometheus /metrics listener:
 	// controller-runtime reconcile, workqueue and client metrics of every hub
 	// manager plus the Go runtime. Cluster-internal, never the serving port;
@@ -67,10 +71,14 @@ type Options struct {
 	IDPCAFile       string
 	ServingCertFile string
 	ServingKeyFile  string
-	// ExternalURL is the platform's public address: kcp's, or its
-	// front-proxy's. The identity provider redirects back to it and the
-	// kubeconfigs handed out at login point at it.
-	ExternalURL      string
+	// ExternalURL is the hub's public address, where WebListenAddr is
+	// published: the console people open, and where the identity provider
+	// redirects back to.
+	ExternalURL string
+	// APIURL is kcp's public address: its front proxy's, or embedded kcp's.
+	// The kubeconfigs handed out at login point at it, the console calls it
+	// across origins, and the add-ons hand it to what dials in from outside.
+	APIURL           string
 	DevMode          bool
 	StaticAuthTokens []string
 	// ManagementUsers are the platform managers: the only callers the
@@ -111,9 +119,9 @@ type Options struct {
 	// changes an Organization's plan afterwards.
 	MeteringDefaultPlan string
 
-	// PortalDevURL, when set, proxies the portal virtual workspace to this
-	// URL (typically a Vite dev server, e.g. http://localhost:3000). Takes precedence over the
-	// embedded portal dist (if built with -tags portal_embed).
+	// PortalDevURL, when set, proxies the console to this URL (typically a
+	// Vite dev server, e.g. http://localhost:3000). Takes precedence over
+	// the embedded portal dist (if built with -tags portal_embed).
 	PortalDevURL string
 	// PortalFrameSources are additional CSP frame-src source expressions
 	// allowed by the portal. Keep this narrow.
@@ -194,8 +202,10 @@ func NewOptions() *Options {
 	return &Options{
 		DataDir:             "/tmp/railgrid-data",
 		ListenAddr:          ":9443",
+		WebListenAddr:       ":8443",
 		MetricsListenAddr:   ":9090",
-		ExternalURL:         "https://localhost:6443",
+		ExternalURL:         "https://localhost:8443",
+		APIURL:              "https://localhost:6443",
 		KCPSecurePort:       6443,
 		KCPBindAddress:      "127.0.0.1",
 		KCPBatteriesInclude: "admin,user",

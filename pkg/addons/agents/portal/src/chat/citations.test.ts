@@ -30,9 +30,9 @@ describe('resource citations in a conversation', () => {
     expect(object?.name).toBe('checkout')
 
     const catalog = [{ addon: 'infrastructure', displayName: 'Infrastructure', group: 'infrastructure.railgrid.ai', version: 'v1alpha1', routes: [{ resource: 'instances' }] }]
-    const ctx = { basePath: '/services/portal/o/w/addons/agents', hrefFor: (t: AddonTarget) => 'addon' in t ? `/services/portal/o/w/addons/${t.addon}/${t.path}` : null }
+    const ctx = { basePath: '/o/w/addons/agents', hrefFor: (t: AddonTarget) => 'addon' in t ? `/o/w/addons/${t.addon}/${t.path}` : null }
     const cited = resolveCitedObject('o_b4facd47351a', object!, catalog, ctx)
-    expect(cited?.href).toBe(`/services/portal/o/w/addons/infrastructure/instances/checkout?expectedUID=${uid}`)
+    expect(cited?.href).toBe(`/o/w/addons/infrastructure/instances/checkout?expectedUID=${uid}`)
   })
 
   it('a failed call is no evidence', () => {
@@ -68,10 +68,10 @@ describe('resource citations in a conversation', () => {
         { group: 'apps.ai.railgrid.ai', version: 'v1alpha1', resource: 'projects', pathTemplate: 'projects/{name}' },
       ],
     }]
-    const ctx = { basePath: '/services/portal/o/w/addons/agents', hrefFor: (t: AddonTarget) => 'addon' in t ? `/services/portal/o/w/addons/${t.addon}/${t.path}` : null }
+    const ctx = { basePath: '/o/w/addons/agents', hrefFor: (t: AddonTarget) => 'addon' in t ? `/o/w/addons/${t.addon}/${t.path}` : null }
     const obj = index.get('o_a1b2c3d41111')!
     const cited = resolveCitedObject('o_a1b2c3d41111', obj, catalog, ctx, '/addons/agents/threads/helper/s-1')
-    expect(cited?.href).toBe(`/services/portal/o/w/addons/agents/projects/todo-app?expectedUID=${projUID}&fromThread=%2Faddons%2Fagents%2Fthreads%2Fhelper%2Fs-1`)
+    expect(cited?.href).toBe(`/o/w/addons/agents/projects/todo-app?expectedUID=${projUID}&fromThread=%2Faddons%2Fagents%2Fthreads%2Fhelper%2Fs-1`)
   })
 
   it('strips resource citations for plain-text copy and wires citation resolution into RunDetail, ChatMessage, and AgentChat', () => {

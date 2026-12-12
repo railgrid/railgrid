@@ -648,10 +648,10 @@ describe('oauthConfig', () => {
 
     await expect(api.oauthConfig()).resolves.toEqual({
       enabled: true,
-      startURL: '/services/portal/addons/code/oauth-start',
+      startURL: '/addons/code/oauth-start',
       scopes: 'repo',
     })
-    expect(String((fetchMock.mock.calls[0] as unknown[])[0])).toContain('/services/portal/addons/code/oauth-config')
+    expect(String((fetchMock.mock.calls[0] as unknown[])[0])).toContain('/addons/code/oauth-config')
   })
 
   it('rejects a response that resolves after the authentication context changes', async () => {

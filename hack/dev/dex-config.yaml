@@ -25,10 +25,10 @@ staticClients:
     name: Railgrid
     public: true
     redirectURIs:
-      - https://console.127.0.0.1.sslip.io:6443/services/authentication/callback
+      - https://console.127.0.0.1.sslip.io:8443/services/authentication/callback
       - https://console.dev.kyrosos.com/services/authentication/callback
       - https://console.dev.kyrosos.com:3002/services/authentication/callback
-      - https://localhost:6443/services/authentication/callback
+      - https://localhost:8443/services/authentication/callback
       # kubectl oidc-login, which the workspace kubeconfigs sign in with.
       - http://localhost:8000
       - http://localhost:18000

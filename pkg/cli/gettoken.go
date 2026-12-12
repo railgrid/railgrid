@@ -55,6 +55,6 @@ func newGetTokenCommand() *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&server, "server", "", "railgrid's address, whose session's token is wanted")
+	cmd.Flags().StringVar(&server, "server", "", "the console's address the session was signed in at, whose token is wanted")
 	return cmd
 }

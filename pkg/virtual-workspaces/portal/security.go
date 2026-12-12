@@ -18,6 +18,7 @@ package portal
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -25,12 +26,14 @@ import (
 // headers. There is no 'unsafe-inline' for scripts: the console ships no
 // inline script (the theme pre-paint bootstrap is a static file), so an
 // injected inline handler or <script> is refused by the browser. frame-src
-// lists 'self' plus the optional configured sources.
+// lists 'self' plus the optional configured sources; connect-src 'self' plus
+// kcp's API at apiURL, over HTTPS and WebSocket, the one other origin the
+// console talks to.
 //
 // Applied to both the embedded build and the dev-server proxy so the dev
 // experience matches production.
-func WithSecurityHeaders(next http.Handler, frameSources ...string) http.Handler {
-	csp := portalContentSecurityPolicy(frameSources)
+func WithSecurityHeaders(next http.Handler, apiURL string, frameSources ...string) http.Handler {
+	csp := portalContentSecurityPolicy(apiConnectSources(apiURL), frameSources)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", csp)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -48,17 +51,32 @@ func WithSecurityHeaders(next http.Handler, frameSources ...string) http.Handler
 // injected <base> could redirect every relative script and API URL in the
 // document to another origin, and any site could frame the portal for
 // clickjacking. None of the three has a legitimate use in the portal.
-func portalContentSecurityPolicy(frameSources []string) string {
+func portalContentSecurityPolicy(connectSources, frameSources []string) string {
 	return "default-src 'self'; " +
 		"frame-src " + strings.Join(portalFrameSources(frameSources), " ") + "; " +
 		"img-src 'self' data: blob:; " +
 		"script-src 'self'; " +
 		"style-src 'self' 'unsafe-inline'; " +
-		"connect-src 'self'; " +
+		"connect-src " + strings.Join(append([]string{"'self'"}, connectSources...), " ") + "; " +
 		"font-src 'self' data:; " +
 		"object-src 'none'; " +
 		"base-uri 'self'; " +
 		"frame-ancestors 'self'"
+}
+
+// apiConnectSources are the connect-src entries for kcp's API at apiURL: its
+// origin, and the same host over WebSocket (a terminal, a watch). Nothing
+// for an address that is not an absolute URL with a host.
+func apiConnectSources(apiURL string) []string {
+	u, err := url.Parse(strings.TrimSpace(apiURL))
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return nil
+	}
+	ws := "wss"
+	if u.Scheme == "http" {
+		ws = "ws"
+	}
+	return []string{u.Scheme + "://" + u.Host, ws + "://" + u.Host}
 }
 
 func portalFrameSources(frameSources []string) []string {

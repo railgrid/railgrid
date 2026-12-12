@@ -19,7 +19,7 @@ function client(respond: (call: Call) => Response) {
   }
   const ctx = {
     addon: 'agents', cluster: 'c1', user: { id: 'u', email: 'u@example.com' }, orgUUID: 'o', workspaceUUID: 'w',
-    theme: 'dark', basePath: '/services/portal/org/ws/addons/agents', subPath: '', fetch,
+    theme: 'dark', basePath: '/org/ws/addons/agents', subPath: '', fetch,
     navigate: () => {}, openTerminal: () => {}, downloadKubeconfig: async () => {},
   } as unknown as RailgridContext
   return { api: new ApiClient(ctx), calls }
@@ -193,8 +193,8 @@ describe('identity', () => {
 
 describe('links', () => {
   it('points at the ai add-on\'s page next to this one', () => {
-    const ctx = { basePath: '/services/portal/org/ws/addons/agents' } as RailgridContext
-    expect(aiPageHref(ctx, 'models')).toBe('/services/portal/org/ws/addons/ai/models')
+    const ctx = { basePath: '/org/ws/addons/agents' } as RailgridContext
+    expect(aiPageHref(ctx, 'models')).toBe('/org/ws/addons/ai/models')
   })
 })
 

@@ -48,22 +48,23 @@ channel) and Envoy Gateway v1.8.3; `make e2e-operator` repeats that run on a
 kind cluster (`hack/dev/operator-e2e.sh`). Whatever the controller, four
 things have to hold, and the operator checks none of them for you:
 
-1. **A listener that terminates TLS for the host of `spec.externalURL`** and
-   admits routes from the Platform's namespace (`allowedRoutes`). The operator
-   attaches two HTTPRoutes to it: `/dex` to the managed Dex over plain HTTP,
-   and everything else to kcp over TLS, with a `BackendTLSPolicy` that names
-   the operator's internal CA (ConfigMap `<platform>-internal-ca-bundle`). A
-   controller without `BackendTLSPolicy` cannot publish kcp. Nothing is
-   routed to the hub: its paths are kcp's mappings. One further rule
-   answers `/` exactly, the bare address a person types, with a redirect to
-   `/services/portal/`: a `RequestRedirect` filter the Gateway serves
-   itself, with no backend, because kcp's mappings cannot single out `/`.
-   With `spec.kcp.operator` kcp's front proxy forwards the sign-in, the
-   portal, the app sign-in, MCP and the billing webhook without
-   authenticating the caller (`--unauthenticated-paths`, set by the
-   operator), since the hub does that itself. With `manageRoutes: false`,
-   send everything to `status.services.frontProxy`, and redirect `/`
-   yourself or use `/services/portal/`.
+1. **Listeners that terminate TLS for the hosts of `spec.externalURL` and
+   `spec.apiURL`** and admit routes from the Platform's namespace
+   (`allowedRoutes`). The platform has two public addresses. `externalURL`
+   is the console: the hub serves it, with the sign-in, the app sign-in and
+   the billing webhook, at the root of that host. `apiURL` is kcp's API,
+   the MCP endpoints included: kubeconfigs point at it, the console calls
+   it across origins, and nothing on it is served without a credential. The
+   operator attaches three HTTPRoutes: on the console's host, `/dex` to the
+   managed Dex over plain HTTP and everything else to the hub's web port;
+   on the API's host, everything to kcp. The two TLS backends each get a
+   `BackendTLSPolicy` that names the operator's internal CA (ConfigMap
+   `<platform>-internal-ca-bundle`); a controller without
+   `BackendTLSPolicy` cannot publish either. With `manageRoutes: false`,
+   send the console's host to `status.services.console` and the API's to
+   `status.services.frontProxy` yourself. kcp allows the console's origin
+   (`--cors-allowed-origins`, set by the operator); an external kcp has to
+   be told so by its administrator.
 2. **The public URL answers from inside the cluster, under the same host and
    the same port.** The hub and kcp fetch the issuer's discovery document and
    keys from `spec.externalURL` + `/dex`, because that is the issuer the
@@ -103,9 +104,10 @@ things have to hold, and the operator checks none of them for you:
    The hub and kcp verify the issuer at the public URL against it, and the
    edges add-on hands it to the edge agents it enrolls.
 4. **No request timeout on kcp's route.** The operator sets
-   `timeouts.request` and `timeouts.backendRequest` to `0s` on the route to
-   kcp, for watches, `exec` and tunnels; a controller that ignores
-   `HTTPRoute` timeouts needs its own setting for long-lived requests.
+   `timeouts.request` and `timeouts.backendRequest` to `0s` on the routes,
+   on kcp's for watches, `exec`, tunnels and MCP tool calls that stream
+   their answer; a controller that ignores `HTTPRoute` timeouts needs its
+   own setting for long-lived requests.
 
 ### Images
 
@@ -227,6 +229,7 @@ metadata:
 spec:
   version: v2.0.0
   externalURL: https://console.example.com
+  apiURL: https://api.example.com
   kcp:
     embedded: {}
   gateway:

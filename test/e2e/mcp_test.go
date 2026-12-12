@@ -44,7 +44,7 @@ func (b *bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // never gets a session.
 func mcpConnect(ctx context.Context, who *caller, path string) (*mcp.ClientSession, error) {
 	transport := &mcp.StreamableClientTransport{
-		Endpoint:   hub.url + path,
+		Endpoint:   hubURL(path),
 		HTTPClient: &http.Client{Transport: &bearerTransport{token: who.token}},
 		MaxRetries: -1,
 	}

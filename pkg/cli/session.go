@@ -97,8 +97,12 @@ func (s *Session) save(config *clientcmdapi.Config) error {
 
 // Workspace is the workspace a session is in.
 type Workspace struct {
-	// Server is railgrid's address, without a cluster.
+	// Server is kcp's address, without a cluster: what the kubeconfig
+	// points at.
 	Server string
+	// Hub is the address the session was signed in at, the console's, where
+	// the sign-in lives; "" for a token sign-in, which keeps none.
+	Hub string
 	// Cluster is the workspace's kcp logical cluster. Empty when the session
 	// has no workspace yet (an account whose first workspace is still being
 	// made).
@@ -127,6 +131,13 @@ func (s *Session) Workspace() (*Workspace, error) {
 	}
 	ws := &Workspace{config: config}
 	ws.Server, ws.Cluster = splitServer(cluster.Server)
+	if user := raw.AuthInfos[WorkspaceContext]; user != nil && user.Exec != nil {
+		for _, arg := range user.Exec.Args {
+			if hub, found := strings.CutPrefix(arg, "--server="); found {
+				ws.Hub = hub
+			}
+		}
+	}
 	if raw.CurrentContext == TargetContext {
 		if target := raw.Clusters[TargetContext]; target != nil {
 			ws.Target = targetName(target.Server)

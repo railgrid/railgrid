@@ -68,9 +68,12 @@ func newLoginCommand(session *Session) *cobra.Command {
 		Long: `Sign in and write the kubeconfig context "railgrid", pointed at your
 workspace and made current.
 
-  railgrid login --server https://railgrid.example.com     opens the browser
-  railgrid login --server https://railgrid.example.com --token <token>
+  railgrid login --server https://console.example.com      opens the browser
+  railgrid login --server https://console.example.com --token <token>
   railgrid login                                           again, to the same address
+
+The address is the console's: where you sign in. The kubeconfig it writes
+points at kcp's API, which the console names.
 
 Signing in through the browser keeps the session going by itself: kubectl
 and railgrid fetch a new token when the old one is about to expire.`,
@@ -81,8 +84,9 @@ and railgrid fetch a new token when the old one is about to expire.`,
 			}
 			if opts.server == "" {
 				// Signing in again: the address of the session there is.
-				if ws, err := session.Workspace(); err == nil {
-					opts.server = ws.Server
+				// A token sign-in kept none, and kcp's address is not it.
+				if ws, err := session.Workspace(); err == nil && ws.Hub != "" {
+					opts.server = ws.Hub
 					opts.insecure = opts.insecure || ws.config.Insecure
 				}
 			}
@@ -97,7 +101,7 @@ and railgrid fetch a new token when the old one is about to expire.`,
 			return login(cmd.Context(), cmd.OutOrStdout(), session, opts)
 		},
 	}
-	cmd.Flags().StringVar(&opts.server, "server", "", "railgrid's address (or set "+serverEnv+")")
+	cmd.Flags().StringVar(&opts.server, "server", "", "the console's address, where you sign in (or set "+serverEnv+")")
 	cmd.Flags().StringVar(&opts.token, "token", "", "sign in with a static token instead of the browser")
 	cmd.Flags().BoolVar(&opts.insecure, "insecure-skip-tls-verify", false, "do not verify railgrid's certificate (development only)")
 	return cmd

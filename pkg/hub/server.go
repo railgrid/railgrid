@@ -23,7 +23,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -90,6 +92,9 @@ func (s *Server) Run(ctx context.Context) error {
 	logger.Info("Starting railgrid hub server",
 		"version", pkgversion.Version, "gitCommit", pkgversion.GitCommit, "buildDate", pkgversion.BuildDate,
 		"listenAddr", s.opts.ListenAddr,
+		"webListenAddr", s.opts.WebListenAddr,
+		"externalURL", s.opts.ExternalURL,
+		"apiURL", s.opts.APIURL,
 		"embeddedKCP", s.opts.EmbeddedKCP,
 	)
 	if !s.opts.EmbeddedKCP && s.opts.ExternalKCPKubeconfig == "" {
@@ -103,6 +108,13 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	if len(s.opts.StaticAuthTokens) == 0 && s.opts.IDPIssuerURL == "" {
 		return fmt.Errorf("the hub needs an authentication method: set --idp-issuer-url or --static-auth-token")
+	}
+	consoleOrigin, err := originOf(s.opts.ExternalURL)
+	if err != nil {
+		return fmt.Errorf("--external-url: %w", err)
+	}
+	if _, err := originOf(s.opts.APIURL); err != nil {
+		return fmt.Errorf("--api-url: %w", err)
 	}
 	if err := s.opts.validateAdminKubeconfigOptions(); err != nil {
 		return err
@@ -147,14 +159,16 @@ func (s *Server) Run(ctx context.Context) error {
 		if s.opts.KCPBatteriesInclude != "" {
 			batteries = strings.Split(s.opts.KCPBatteriesInclude, ",")
 		}
-		// kcp is the entry point: its built-in proxy forwards the hub's
-		// virtual workspace paths to this process.
+		// kcp is the API: its built-in proxy forwards the hub's virtual
+		// workspace paths to this process, and the console, served on the
+		// hub's own address, calls it across origins.
 		mappingsFile := filepath.Join(kcpRootDir, "hub-mappings.yaml")
 		if err := writeMappings(mappingsFile, backendURL); err != nil {
 			return fmt.Errorf("writing kcp proxy mappings: %w", err)
 		}
 		embeddedKCP := kcp.NewEmbeddedKCP(kcp.EmbeddedKCPOptions{
 			MappingsFile:             mappingsFile,
+			CORSAllowedOrigins:       []string{"^" + regexp.QuoteMeta(consoleOrigin) + "$"},
 			RootDir:                  kcpRootDir,
 			SecurePort:               s.opts.KCPSecurePort,
 			EtcdClientPort:           s.opts.KCPEtcdClientPort,
@@ -215,8 +229,8 @@ func (s *Server) Run(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("building kcp rest config: %w", err)
 		}
-		logger.Info("External kcp must forward the hub's virtual workspaces; see `railgrid-hub mappings`",
-			"paths", virtualWorkspacePrefixes, "backend", backendURL)
+		logger.Info("External kcp must forward the hub's virtual workspaces (see `railgrid-hub mappings`) and allow the console's origin (--cors-allowed-origins)",
+			"paths", virtualWorkspacePrefixes, "backend", backendURL, "consoleOrigin", consoleOrigin)
 	}
 
 	// Bootstrap the kcp workspace hierarchy, the platform APIExports and the
@@ -271,9 +285,10 @@ func (s *Server) Run(ctx context.Context) error {
 		return fmt.Errorf("ensuring the hub's keys: %w", err)
 	}
 
-	// Authentication virtual workspace: login.
+	// The sign-in, on the hub's public address.
 	authVW, err := authentication.New(ctx, authentication.Options{
 		ExternalURL: s.opts.ExternalURL,
+		APIURL:      s.opts.APIURL,
 		OIDC: authentication.OIDCConfig{
 			IssuerURL:                s.opts.IDPIssuerURL,
 			BrowserAuthURL:           s.opts.IDPBrowserAuthURL,
@@ -298,7 +313,7 @@ func (s *Server) Run(ctx context.Context) error {
 		}),
 	}, userClient)
 	if err != nil {
-		return fmt.Errorf("creating authentication virtual workspace: %w", err)
+		return fmt.Errorf("creating the sign-in: %w", err)
 	}
 	// Tenancy virtual workspace: Organizations, Workspaces, Memberships and
 	// Users as resources.
@@ -315,9 +330,9 @@ func (s *Server) Run(ctx context.Context) error {
 	tenancyManager := tenancy.NewManager(userClient, bootstrapper).
 		WithOrgsPerUser(s.opts.DefaultOrgsPerUser).
 		WithFreeOrganizations(s.opts.FreeOrgsPerUser, s.opts.MeteringDefaultPlan, meteringctrl.NewPlans(meteringClient)).
-		WithBilling(s.billing, strings.TrimRight(s.opts.ExternalURL, "/")+portal.PathPrefix).
+		WithBilling(s.billing, s.opts.ExternalURL).
 		WithKubeconfig(kubeconfig.Options{
-			ExternalURL:   s.opts.ExternalURL,
+			ExternalURL:   s.opts.APIURL,
 			DevMode:       s.opts.DevMode,
 			OIDCIssuerURL: s.opts.IDPIssuerURL,
 			OIDCClientID:  s.opts.IDPClientID,
@@ -343,10 +358,12 @@ func (s *Server) Run(ctx context.Context) error {
 		return fmt.Errorf("creating the MCP virtual workspace: %w", err)
 	}
 
+	// The virtual workspaces kcp forwards to the hub: APIs for callers with
+	// a credential of kcp's.
 	virtualWorkspaces := []rootapiserver.NamedVirtualWorkspace{
-		authVW.NamedVirtualWorkspace(),
 		tenancy.NamedVirtualWorkspace(tenancyManager),
 		extensions.NamedVirtualWorkspace(extensionsManager),
+		mcpVW,
 	}
 	// Management virtual workspace: the platform-wide view, for the platform
 	// managers only.
@@ -357,12 +374,12 @@ func (s *Server) Run(ctx context.Context) error {
 	virtualWorkspaces = append(virtualWorkspaces, management.NamedVirtualWorkspaces(
 		management.New(management.Options{Users: s.opts.ManagementUsers}, userClient, bootstrapper, tenancyManager).
 			WithPlatformServices(managementClientset.ManagementV1alpha1(), bootstrapper))...)
-	virtualWorkspaces = append(virtualWorkspaces, mcpVW)
-	// Portal virtual workspace: the web console.
-	if console, err := portal.NamedVirtualWorkspace(portal.Options{DevURL: s.opts.PortalDevURL, FrameSources: s.opts.PortalFrameSources, AddonUI: bootstrapper.CoreAddonUI, OrganizationAddons: organizationAddons}); err != nil {
+	// The web console, at the root of the hub's public address.
+	web := webHandlers{authentication: authVW.Handler()}
+	if console, err := portal.New(portal.Options{DevURL: s.opts.PortalDevURL, APIURL: s.opts.APIURL, FrameSources: s.opts.PortalFrameSources, AddonUI: bootstrapper.CoreAddonUI, OrganizationAddons: organizationAddons}); err != nil {
 		logger.Info("Portal not available", "reason", err.Error())
 	} else {
-		virtualWorkspaces = append(virtualWorkspaces, console)
+		web.console = console
 	}
 
 	// Controllers. Everything here writes: it seeds organizations, grants
@@ -506,24 +523,50 @@ func (s *Server) Run(ctx context.Context) error {
 		}
 	}()
 
-	// The root API server hosts the virtual workspaces. kcp forwards their
-	// /services paths here and stays the only public address.
-	serverErrCh := make(chan error, 1)
+	// Two listeners: the root API server hosts the virtual workspaces, which
+	// kcp forwards its /services paths to; the public one serves the console
+	// and everything a caller reaches before kcp knows them.
+	serverErrCh := make(chan error, 2)
 	go func() {
-		serverErrCh <- s.runRootAPIServer(ctx, bootstrapper.ControllersConfig(), virtualWorkspaces)
+		if err := s.runRootAPIServer(ctx, bootstrapper.ControllersConfig(), virtualWorkspaces); err != nil {
+			serverErrCh <- fmt.Errorf("virtual workspace server: %w", err)
+			return
+		}
+		serverErrCh <- nil
 	}()
-	logger.Info("Virtual workspaces are being served", "paths", virtualWorkspacePrefixes, "externalURL", s.opts.ExternalURL)
+	go func() {
+		if err := s.runWebServer(ctx, webHandler(s.billing, web)); err != nil {
+			serverErrCh <- fmt.Errorf("public listener: %w", err)
+			return
+		}
+		serverErrCh <- nil
+	}()
+	logger.Info("Virtual workspaces are being served", "paths", virtualWorkspacePrefixes, "apiURL", s.opts.APIURL)
+	logger.Info("The console is being served", "externalURL", s.opts.ExternalURL)
 
 	select {
 	case err := <-serverErrCh:
 		if err != nil {
-			return fmt.Errorf("virtual workspace server: %w", err)
+			return err
 		}
 	case err := <-kcpErrCh:
 		return fmt.Errorf("embedded kcp server failed: %w", err)
 	case <-ctx.Done():
 	}
 	return nil
+}
+
+// originOf is the origin of an absolute https (or http) URL with a host and
+// nothing else: what a public address is.
+func originOf(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", err
+	}
+	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return "", fmt.Errorf("%q is not an https://host[:port] address", raw)
+	}
+	return u.Scheme + "://" + u.Host, nil
 }
 
 // appHandoffIssuer is the workspace of the add-on that runs private apps and

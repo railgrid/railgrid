@@ -493,16 +493,21 @@ $(KCP):
 
 # --- Local development ---
 #
-# kcp is the entry point: open DEV_URL, never the hub's own port. The hub is a
-# backend that kcp forwards /services/{authentication,tenancy,portal} to.
+# Two addresses. DEV_URL is the console: the hub's public listener
+# (HUB_WEB_LISTEN_ADDR), with the sign-in and the billing webhook. API_URL
+# is kcp: what kubeconfigs point at and what the console calls across origins.
+# The hub's --listen-addr is a backend kcp forwards
+# /services/{tenancy,extensions,management} to; never open it.
 #
 # Public DNS answers every *.127.0.0.1.sslip.io name with 127.0.0.1, so the
-# default address needs no /etc/hosts entry.
-DEV_URL ?= https://console.127.0.0.1.sslip.io:6443
+# default addresses need no /etc/hosts entry.
+DEV_URL ?= https://console.127.0.0.1.sslip.io:8443
+API_URL ?= https://api.127.0.0.1.sslip.io:6443
 HUB_LISTEN_ADDR ?= :9443
+HUB_WEB_LISTEN_ADDR ?= :8443
 HUB_BACKEND_URL ?= https://127.0.0.1:9443
 KCP_SECURE_PORT ?= 6443
-KCP_SHARD_URL ?= $(DEV_URL)
+KCP_SHARD_URL ?= $(API_URL)
 IDP_BROWSER_AUTH_URL ?=
 PORTAL_DEV_URL ?= http://localhost:3000
 STATIC_AUTH_TOKEN ?= dev-token
@@ -519,16 +524,18 @@ HUB_FLAGS_BASE := \
 	--serving-key-file=certs/apiserver.key \
 	--listen-addr=$(HUB_LISTEN_ADDR) \
 	--backend-url=$(HUB_BACKEND_URL) \
+	--web-listen-addr=$(HUB_WEB_LISTEN_ADDR) \
 	--external-url=$(DEV_URL) \
+	--api-url=$(API_URL) \
 	--portal-dev-url=$(PORTAL_DEV_URL) \
 	--portal-frame-source=$(PORTAL_FRAME_SOURCE) \
 	--core-addons=$(CORE_ADDONS)$(EXTRA_CORE_ADDONS:%=,%) \
 	--dev-mode -v 2
 
 # kcp publishes its shard's URL in every APIExportEndpointSlice, which is
-# where an add-on watches its export from: DEV_URL, and not the loopback
+# where an add-on watches its export from: API_URL, and not the loopback
 # address kcp detects, so that an add-on running in the kro kind cluster (an
-# Instance of the addon Template) reaches it too; there the console's name
+# Instance of the addon Template) reaches it too; there the API's name
 # resolves to the host (dev-kro-up's CoreDNS alias).
 KCP_BIND_ADDRESS ?= 127.0.0.1
 HUB_FLAGS_KCP_EMBEDDED := --embedded-kcp --kcp-root-dir=$(KCP_DATA_DIR) \
@@ -600,7 +607,7 @@ certs: ## Generate the dev certificates: the self-signed serving certificate, an
 		rm -f certs/*.csr certs/*.ext; chmod 644 certs/addon-ca.crt certs/kcp-addon-client.crt certs/addon-serving.crt; \
 	fi
 
-run-hub: build-hub certs addon-endpoint-certs ## Hub with embedded kcp + static token login (run `make dev-portal` alongside, open $(DEV_URL)/services/portal/)
+run-hub: build-hub certs addon-endpoint-certs ## Hub with embedded kcp + static token login (run `make dev-portal` alongside, open $(DEV_URL)/)
 	$(BINDIR)/railgrid-hub $(HUB_FLAGS_BASE) $(HUB_FLAGS_KCP_EMBEDDED) $(HUB_FLAGS_STATIC)
 
 run-hub-oidc: build-hub certs addon-endpoint-certs ## Hub with embedded kcp + OIDC login via Dex (needs `make run-dex`)
@@ -690,7 +697,7 @@ edges-dev-init: build-edges ## Dev loop: install the edges core add-on as kcp's 
 	DEV_URL=$(DEV_URL) hack/dev/addon.sh bind edges
 
 run-edges: build-edges certs ## Run the edges add-on server with the kubeconfig edges-init wrote
-	$(call ADDON_SERVING,EDGES) RAILGRID_PROVIDER_KUBECONFIG=$(EDGES_KUBECONFIG) RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) $(BINDIR)/railgrid-edges serve
+	$(call ADDON_SERVING,EDGES) RAILGRID_PROVIDER_KUBECONFIG=$(EDGES_KUBECONFIG) RAILGRID_HUB_EXTERNAL_URL=$(API_URL) $(BINDIR)/railgrid-edges serve
 
 # --- The code add-on ---
 #
@@ -720,7 +727,7 @@ code-dev-init: build-code ## Dev loop: install the code core add-on as kcp's adm
 
 run-code: build-code certs ## Run the code add-on server with the kubeconfig code-init wrote
 	@set -a; [ -f $(CODE_ENV) ] && . ./$(CODE_ENV); set +a; \
-	$(call ADDON_SERVING,CODE) RAILGRID_PROVIDER_KUBECONFIG=$(CODE_KUBECONFIG) RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) CODE_COMMIT_BUNDLE_DIR=$(CODE_BUNDLE_DIR) \
+	$(call ADDON_SERVING,CODE) RAILGRID_PROVIDER_KUBECONFIG=$(CODE_KUBECONFIG) RAILGRID_CONSOLE_URL=$(DEV_URL) CODE_COMMIT_BUNDLE_DIR=$(CODE_BUNDLE_DIR) \
 		$(BINDIR)/railgrid-code serve
 
 # --- The infrastructure add-on ---
@@ -1021,7 +1028,7 @@ APPS_PREVIEW_INSECURE_SKIP_TLS_VERIFY ?= true
 # door, the console's address. Inside the kro kind cluster that name is the
 # host's (dev-kro-up's CoreDNS alias), and the app trusts the dev certificate
 # with the CA apps trusts kcp with.
-APPS_ACTIONS_EXTERNAL_URL ?= $(DEV_URL)
+APPS_ACTIONS_EXTERNAL_URL ?= $(API_URL)
 
 apps-init: build-apps ## Install the apps add-on into the add-on workspace of ADDON_KUBECONFIG and write the server's kubeconfig
 	@test -n "$(ADDON_KUBECONFIG)" || { echo "set ADDON_KUBECONFIG to your kubeconfig for the add-on workspace"; exit 1; }
@@ -1076,7 +1083,7 @@ run-agents: build-agents certs ## Run the agents add-on server with the kubeconf
 	$(call ADDON_SERVING,AGENTS) RAILGRID_PROVIDER_KUBECONFIG=$(AGENTS_KUBECONFIG) AGENTS_DATABASE_URL='$(POSTGRES_URL)' \
 		AGENTS_PUBLIC_ADDR=$(AGENTS_PUBLIC_BIND):$(AGENTS_PUBLIC_PORT) AGENTS_PUBLIC_URL=$(AGENTS_PUBLIC_URL) \
 		AGENTS_WORKSPACE_ROOT=$(AGENTS_WORKSPACE_ROOT) AGENTS_BLOB_DIR=$(AGENTS_BLOB_DIR) \
-		RAILGRID_HUB_EXTERNAL_URL=$(DEV_URL) RAILGRID_ACTIONS_EXTERNAL_URL=$(DEV_URL) \
+		RAILGRID_HUB_EXTERNAL_URL=$(API_URL) RAILGRID_ACTIONS_EXTERNAL_URL=$(API_URL) \
 		RAILGRID_AGENTS_PREVIEW_INSECURE_SKIP_TLS_VERIFY=$(AGENTS_PREVIEW_INSECURE) \
 		AGENTS_MCP_APP_APPROVED_DIGESTS='$(AGENTS_MCP_APP_APPROVED_DIGESTS)' \
 		$(BINDIR)/railgrid-agents serve
@@ -1114,7 +1121,7 @@ dev-kro-up: ## Dev loop: a kind cluster with upstream kro and a Gateway (Envoy) 
 	hack/dev/coredns.sh $(DEV_KRO_KUBECONFIG) --host-gateway $(DEV_KRO_KIND_CLUSTER)
 	@# Public DNS answers the console's name with loopback; inside the
 	@# cluster it is the host's, where an app calls its project's actions.
-	hack/dev/coredns.sh $(DEV_KRO_KUBECONFIG) --alias $(word 1,$(subst :, ,$(patsubst https://%,%,$(DEV_URL)))) host.docker.internal
+	hack/dev/coredns.sh $(DEV_KRO_KUBECONFIG) --alias $(word 1,$(subst :, ,$(patsubst https://%,%,$(API_URL)))) host.docker.internal
 
 # The Gateway's Service on localhost, for as long as it runs: an app is at
 # https://<host>.$(DEV_APPS_DOMAIN):$(DEV_APPS_PORT) (self-signed). The forward

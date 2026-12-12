@@ -88,7 +88,7 @@ function click(overrides = {}) {
 test('links: the host resolves, a plain click navigates, other clicks are the browser\'s', () => {
   const went = []
   const ctx = {
-    basePath: '/services/portal/o/w/addons/agents',
+    basePath: '/o/w/addons/agents',
     hrefFor: target => ('addon' in target && target.addon === 'nope' ? null : `/href/${JSON.stringify(target)}`),
     navigateTo: (target, options) => { went.push([target, options]); return true },
   }
@@ -110,11 +110,11 @@ test('links: the host resolves, a plain click navigates, other clicks are the br
 })
 
 test('links on an older host: an href from basePath, and an ordinary click', () => {
-  const ctx = { basePath: '/services/portal/o/w/addons/agents/' }
-  assert.equal(addonTargetHref(ctx, { addon: 'ai', path: 'models' }), '/services/portal/o/w/addons/ai/models')
-  assert.equal(addonTargetHref(ctx, { addon: 'edges' }), '/services/portal/o/w/addons/edges')
-  assert.equal(addonTargetHref(ctx, { console: 'mcp' }), '/services/portal/o/w/mcp')
-  assert.equal(addonTargetHref(ctx, { console: 'home' }), '/services/portal/o/w')
+  const ctx = { basePath: '/o/w/addons/agents/' }
+  assert.equal(addonTargetHref(ctx, { addon: 'ai', path: 'models' }), '/o/w/addons/ai/models')
+  assert.equal(addonTargetHref(ctx, { addon: 'edges' }), '/o/w/addons/edges')
+  assert.equal(addonTargetHref(ctx, { console: 'mcp' }), '/o/w/mcp')
+  assert.equal(addonTargetHref(ctx, { console: 'home' }), '/o/w')
   assert.equal(addonTargetHref({ basePath: '' }, { addon: 'ai' }), undefined)
   const event = click()
   followAddonTarget(ctx, { addon: 'ai' }, event)

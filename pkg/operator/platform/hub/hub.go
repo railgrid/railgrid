@@ -35,8 +35,9 @@ limitations under the License.
 // token. kcp reaches it at resources.HubBackendURL, which is also what the
 // kcp sub-reconciler puts into kcp's proxy mappings: the hub's Service, or
 // spec.kcp.external.hubURL for a kcp outside the cluster. The serving
-// certificate, signed by the internal authority, is for the Service's names
-// and for the host of that URL.
+// certificate, signed by the internal authority, is for the Service's names,
+// for the host of that URL and for the host of spec.externalURL, which the
+// Gateway verifies it by.
 //
 // # With embedded kcp (spec.kcp.embedded)
 //
@@ -91,19 +92,31 @@ limitations under the License.
 // those of the PlatformAddons whose spec.platformRef is this Platform, so
 // creating or deleting one restarts the hub.
 //
+// # The console
+//
+// The hub has two listeners. resources.HubPort is the virtual workspaces,
+// a backend of kcp's (status.services.hub). resources.HubWebPort is the
+// console at "/", the sign-in, the app sign-in and the billing webhook: the
+// hub's public address, spec.externalURL
+// (status.services.console). Unless spec.gateway.manageRoutes is false, an
+// HTTPRoute sends the host of spec.externalURL, from "/" down, to that port,
+// with a BackendTLSPolicy for the hub's certificate; the managed Dex's route
+// on "/dex" of the same host is more specific and takes precedence by
+// Gateway API's own rules. kcp's API is another host, spec.apiURL, which
+// the kcp sub-reconciler publishes.
+//
 // # What it does not do
 //
-// It creates no route: the platform's public address is kcp's, and the kcp
-// sub-reconciler publishes that, with embedded kcp on this package's Service
-// (status.services.frontProxy). It does not move a Platform from one
-// spec.kcp mode to another either: the kcp sub-reconciler refuses that
-// before this one runs, so the workload of the other kind is never there.
+// It does not move a Platform from one spec.kcp mode to another: the kcp
+// sub-reconciler refuses that before this one runs, so the workload of the
+// other kind is never there.
 package hub
 
 import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -113,6 +126,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/clientcmd"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -145,6 +159,13 @@ const (
 	// ReasonAdminKubeconfigNotPublished: the hub runs embedded kcp and has
 	// not written kcp's admin kubeconfig into its Secret.
 	ReasonAdminKubeconfigNotPublished = "AdminKubeconfigNotPublished"
+
+	// ReasonGatewayAPINotServed: the operator manages the routes and the
+	// cluster does not serve the Gateway API kinds the console's route needs.
+	ReasonGatewayAPINotServed = "GatewayAPINotServed"
+	// ReasonGatewayNotConfigured: the operator manages the routes and
+	// spec.gateway.parentRef names no Gateway to publish the console on.
+	ReasonGatewayNotConfigured = "GatewayNotConfigured"
 )
 
 // reconciler is the hub sub-reconciler.
@@ -164,6 +185,20 @@ func (r *reconciler) Setup(mgr ctrl.Manager, b *builder.Builder) error {
 	b.Watches(&operatorv1alpha1.PlatformAddon{},
 		handler.EnqueueRequestsFromMapFunc(platformOfAddon),
 		builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+	// The console's route and its policy, when the cluster serves them.
+	mapper := mgr.GetRESTMapper()
+	if route, _ := resources.GatewayKindsServed(mapper); route {
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(resources.HTTPRouteGVK)
+		b.Owns(obj)
+	}
+	if gvk, err := resources.ServedBackendTLSPolicyGVK(mapper); err == nil {
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(gvk)
+		b.Owns(obj)
+	} else if !errors.Is(err, resources.ErrGatewayKindNotServed) {
+		return err
+	}
 	return nil
 }
 
@@ -205,11 +240,12 @@ type inputs struct {
 }
 
 // Reconcile brings the hub to what the Platform asks for and names its
-// Service in status.services.hub.
+// Service in status.services.hub and status.services.console.
 func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform) (platform.Result, error) {
 	// What is not in place is not handed on.
 	if p.Status.Services != nil {
 		p.Status.Services.Hub = nil
+		p.Status.Services.Console = nil
 	}
 	if p.Status.Identity == nil || p.Status.KCP == nil {
 		return platform.Result{}, fmt.Errorf("the hub sub-reconciler ran without status.identity and status.kcp, which the ones before it set")
@@ -232,14 +268,17 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 		Component:  resources.ComponentHub,
 		DNSNames:   serviceNames,
 	}
+	// The console's public name is on the certificate: whatever publishes
+	// the hub may verify it by the name people use.
+	consoleHost, err := hostOf(p.Spec.ExternalURL, "spec.externalURL")
+	if err != nil {
+		return platform.Result{}, err
+	}
+	addName(&hubRequest, consoleHost)
 	// An external kcp that reaches the hub at an address of the
 	// administrator's verifies the certificate by that name.
 	if host := resources.HubBackendHost(p); host != "" && !in.embedded {
-		if ip := net.ParseIP(host); ip != nil {
-			hubRequest.IPs = []net.IP{ip}
-		} else {
-			hubRequest.DNSNames = append(append([]string{}, serviceNames...), host)
-		}
+		addName(&hubRequest, host)
 	}
 	hubCert, err := pki.EnsureServingCert(ctx, p, hubRequest)
 	if err != nil {
@@ -270,17 +309,13 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 			Component:  resources.ComponentKCP,
 			DNSNames:   serviceNames,
 		}
-		// The public name is on the certificate as well: whatever publishes
-		// kcp may verify it by the name people use.
-		host, err := externalHost(p)
+		// The API's public name is on the certificate as well: whatever
+		// publishes kcp may verify it by the name people use.
+		apiHost, err := hostOf(p.Spec.APIURL, "spec.apiURL")
 		if err != nil {
 			return platform.Result{}, err
 		}
-		if ip := net.ParseIP(host); ip != nil {
-			request.IPs = []net.IP{ip}
-		} else {
-			request.DNSNames = append(append([]string{}, serviceNames...), host)
-		}
+		addName(&request, apiHost)
 		kcpCert, err := pki.EnsureServingCert(ctx, p, request)
 		if err != nil {
 			return platform.Result{}, err
@@ -333,6 +368,14 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 		p.Status.Services = &operatorv1alpha1.PlatformServicesStatus{}
 	}
 	p.Status.Services.Hub = &operatorv1alpha1.ServiceReference{Name: resources.HubServiceName(p), Port: hubPort}
+	p.Status.Services.Console = &operatorv1alpha1.ServiceReference{Name: resources.HubServiceName(p), Port: webPort}
+	// Called whether the routes are managed or not: with manageRoutes
+	// turned off it deletes the route and the policy an earlier pass made.
+	if blocked, err := r.ensureConsoleRoute(ctx, p, consoleHost); err != nil {
+		return platform.Result{}, err
+	} else if blocked != nil {
+		return *blocked, nil
+	}
 
 	var (
 		waiting string
@@ -372,13 +415,73 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 	return ready.After(max(time.Until(renewAt), time.Minute)), nil
 }
 
-// externalHost is the host of spec.externalURL, without its port.
-func externalHost(p *operatorv1alpha1.Platform) (string, error) {
-	u, err := url.Parse(p.Spec.ExternalURL)
+// hostOf is the host of a public address of the spec, without its port.
+func hostOf(raw, field string) (string, error) {
+	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" {
-		return "", fmt.Errorf("spec.externalURL %q has no host", p.Spec.ExternalURL)
+		return "", fmt.Errorf("%s %q has no host", field, raw)
 	}
 	return u.Hostname(), nil
+}
+
+// addName puts host on a certificate request, as an IP or a DNS name.
+func addName(request *resources.ServingCertRequest, host string) {
+	if ip := net.ParseIP(host); ip != nil {
+		request.IPs = append(request.IPs, ip)
+		return
+	}
+	request.DNSNames = append(append([]string{}, request.DNSNames...), host)
+}
+
+// ensureConsoleRoute publishes the hub's public listener on the Platform's
+// Gateway when the operator manages the routes, and does nothing when it
+// does not. A Result is returned when the route cannot be made and that is
+// not an error to retry: the cluster has no Gateway API, or the spec names
+// no Gateway.
+func (r *reconciler) ensureConsoleRoute(ctx context.Context, p *operatorv1alpha1.Platform, consoleHost string) (*platform.Result, error) {
+	name := resources.RouteName(p, resources.ComponentHub)
+	if !resources.RoutesManaged(p) {
+		// The route of a Platform whose routes were managed until now is
+		// the operator's to take away.
+		return nil, resources.DeleteRoute(ctx, r.deps.Client, p, name)
+	}
+	if p.Spec.Gateway.ParentRef == nil {
+		result := platform.NotReady(ReasonGatewayNotConfigured,
+			"spec.gateway.parentRef is not set: name the Gateway the console is published through, or set spec.gateway.manageRoutes to false and route to the Service in status.services.console yourself")
+		return &result, nil
+	}
+	pki := resources.PKI{Client: r.deps.Client, APIReader: r.deps.APIReader, Scheme: r.deps.Scheme}
+	if _, err := pki.EnsureCAConfigMap(ctx, p); err != nil {
+		return nil, err
+	}
+	// Everything on the console's host goes to the hub's public listener.
+	// A more specific route on the same host, the managed Dex's on "/dex",
+	// wins over the rule for "/".
+	err := resources.EnsureHTTPRoute(ctx, r.deps.Client, r.deps.Scheme, p, p, resources.HTTPRoute{
+		Name:      name,
+		Component: resources.ComponentHub,
+		Hostnames: []string{consoleHost},
+		Rules:     []resources.HTTPRouteRule{{PathPrefix: "/", ServiceName: resources.HubServiceName(p), Port: webPort}},
+		// The console's dev server keeps a WebSocket open for hot reload.
+		DisableTimeouts: true,
+	})
+	if err == nil {
+		err = resources.EnsureBackendTLSPolicy(ctx, r.deps.Client, r.deps.Scheme, p, resources.BackendTLSPolicy{
+			Name:        name,
+			Component:   resources.ComponentHub,
+			ServiceName: resources.HubServiceName(p),
+			Hostname:    consoleHost,
+			// The Service has kcp's port too when kcp is embedded, and the
+			// kcp sub-reconciler's policy is for that one.
+			SectionName: resources.HubWebPortName,
+		})
+	}
+	if errors.Is(err, resources.ErrGatewayKindNotServed) {
+		result := platform.NotReady(ReasonGatewayAPINotServed, fmt.Sprintf(
+			"the console cannot be published: %v. Install Gateway API with HTTPRoute and BackendTLSPolicy, or set spec.gateway.manageRoutes to false and route to the Service in status.services.console yourself", err))
+		return &result, nil
+	}
+	return nil, err
 }
 
 // secretKeyHash is the hash of one key of a Secret in the Platform's

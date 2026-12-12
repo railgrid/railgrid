@@ -30,7 +30,7 @@ describe('MCP App host boundary', () => {
 
   it('frames only with allow-scripts, from the hub-served proxy document', () => {
     expect(MCP_APP_SANDBOX).toBe('allow-scripts')
-    expect(MCP_APP_PROXY_URL).toBe('/services/portal/mcp-app-sandbox.html')
+    expect(MCP_APP_PROXY_URL).toBe('/mcp-app-sandbox.html')
   })
 
   it('filters credential-like keys from the recorded arguments', () => {

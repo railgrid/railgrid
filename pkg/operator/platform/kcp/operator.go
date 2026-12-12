@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -134,14 +135,14 @@ func (r *reconciler) reconcileOperator(ctx context.Context, p *operatorv1alpha1.
 			kindList(missing))).After(crdPollInterval), nil
 	}
 
-	external, err := url.Parse(p.Spec.ExternalURL)
+	external, err := url.Parse(p.Spec.APIURL)
 	if err != nil || external.Hostname() == "" {
-		return platform.Result{}, fmt.Errorf("spec.externalURL %q has no host", p.Spec.ExternalURL)
+		return platform.Result{}, fmt.Errorf("spec.apiURL %q has no host", p.Spec.APIURL)
 	}
 	port := int64(443)
 	if external.Port() != "" {
 		if port, err = strconv.ParseInt(external.Port(), 10, 32); err != nil {
-			return platform.Result{}, fmt.Errorf("spec.externalURL %q: %w", p.Spec.ExternalURL, err)
+			return platform.Result{}, fmt.Errorf("spec.apiURL %q: %w", p.Spec.APIURL, err)
 		}
 	}
 
@@ -410,6 +411,16 @@ func shardSpec(p *operatorv1alpha1.Platform, name string) map[string]any {
 
 // frontProxySpec is the FrontProxy: kcp's entry point, which forwards the
 // hub's paths to the hub.
+// corsAllowedOrigin is the console's origin as kcp's --cors-allowed-origins
+// takes it: an anchored regular expression matching that one origin.
+func corsAllowedOrigin(p *operatorv1alpha1.Platform) string {
+	u, err := url.Parse(p.Spec.ExternalURL)
+	if err != nil || u.Host == "" {
+		return "^$"
+	}
+	return "^" + regexp.QuoteMeta(u.Scheme+"://"+u.Host) + "$"
+}
+
 func frontProxySpec(p *operatorv1alpha1.Platform) map[string]any {
 	mappings := []any{}
 	for _, m := range hubMappings(resources.HubBackendURL(p), internalCADir+"/"+resources.CACertKey, frontProxyClientCert, frontProxyClientKey) {
@@ -427,12 +438,10 @@ func frontProxySpec(p *operatorv1alpha1.Platform) map[string]any {
 		"additionalPathMappings": mappings,
 		"extraArgs": []any{
 			"--shard-peer-kubeconfig=" + frontProxyShardPeerKubeconfig,
-			// The hub authenticates the callers of these itself (see
-			// hubUnauthenticatedPathPrefixes); the proxy would refuse a
-			// browser that has no token yet before consulting its
-			// mappings. The mapping entries cannot say it: kcp-operator
-			// renders them from a spec of its own with no such field.
-			"--unauthenticated-paths=" + strings.Join(hubUnauthenticatedPathPrefixes, ","),
+			// The console, on spec.externalURL, calls the API across
+			// origins: the proxy answers its preflights and marks its
+			// responses for that one origin, and no other.
+			"--cors-allowed-origins=" + corsAllowedOrigin(p),
 		},
 		"extraVolumes": []any{map[string]any{
 			"name":      internalCAVolume,
