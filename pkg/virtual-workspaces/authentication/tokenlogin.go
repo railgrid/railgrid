@@ -50,7 +50,7 @@ const defaultStaticTokenBurstDuration = time.Minute
 type TokenLogin struct {
 	railgridClient   tenancyclient.TenantsV1alpha1Interface
 	staticAuthTokens []string
-	externalURL      string
+	apiURL           string
 	devMode          bool
 	logger           klog.Logger
 	// limiter protects the login against brute force. It is keyed on the
@@ -65,13 +65,13 @@ func (p *TokenLogin) SetTrustedProxies(prefixes []netip.Prefix) {
 	p.limiter.SetTrustedProxies(prefixes)
 }
 
-// NewTokenLogin creates a TokenLogin. externalURL is the public kcp address
+// NewTokenLogin creates a TokenLogin. apiURL is kcp's public address, which
 // minted kubeconfigs point at.
-func NewTokenLogin(railgridClient tenancyclient.TenantsV1alpha1Interface, staticAuthTokens []string, externalURL string, devMode bool) *TokenLogin {
+func NewTokenLogin(railgridClient tenancyclient.TenantsV1alpha1Interface, staticAuthTokens []string, apiURL string, devMode bool) *TokenLogin {
 	return &TokenLogin{
 		railgridClient:   railgridClient,
 		staticAuthTokens: staticAuthTokens,
-		externalURL:      externalURL,
+		apiURL:           apiURL,
 		devMode:          devMode,
 		logger:           klog.Background().WithName("authentication"),
 		limiter:          ratelimit.NewIPRateLimiter(defaultStaticTokenBurstDuration, defaultStaticTokenRateLimit),
@@ -341,5 +341,5 @@ func (p *TokenLogin) HandleTokenLogin(w http.ResponseWriter, r *http.Request) {
 
 // generateStaticTokenKubeconfig builds a kubeconfig for a static token user.
 func (p *TokenLogin) generateStaticTokenKubeconfig(user *tenancyv1alpha1.User, token string) ([]byte, error) {
-	return kubeconfig.Options{ExternalURL: p.externalURL, DevMode: p.devMode}.Write("railgrid", user.Spec.DefaultCluster, token)
+	return kubeconfig.Options{ExternalURL: p.apiURL, DevMode: p.devMode}.Write("railgrid", user.Spec.DefaultCluster, token)
 }

@@ -55,8 +55,9 @@ func main() {
 	}
 
 	cmd.Flags().StringVar(&opts.DataDir, "data-dir", opts.DataDir, "Data directory for state")
-	cmd.Flags().StringVar(&opts.ListenAddr, "listen-addr", opts.ListenAddr, "Address the hub listens on. It is a backend: kcp is the public entry point and forwards the hub's /services paths here through its proxy mappings")
+	cmd.Flags().StringVar(&opts.ListenAddr, "listen-addr", opts.ListenAddr, "Address of the hub's virtual workspace listener. It is a backend: kcp forwards the hub's /services/{tenancy,extensions,management} paths here through its proxy mappings")
 	cmd.Flags().StringVar(&opts.BackendURL, "backend-url", "", "Address kcp uses to reach --listen-addr (default: derived from --listen-addr, on loopback when it names no host)")
+	cmd.Flags().StringVar(&opts.WebListenAddr, "web-listen-addr", opts.WebListenAddr, "Address of the hub's public listener: the console at /, the sign-in (/services/authentication, /auth/apps), the MCP endpoints (/services/mcp) and the billing webhook (/services/billing). --external-url is where it is published")
 	cmd.Flags().StringVar(&opts.MetricsListenAddr, "metrics-listen-addr", opts.MetricsListenAddr, "Address of the plain-HTTP Prometheus /metrics listener (controller-runtime reconcile and client metrics, Go runtime); empty disables it")
 	cmd.Flags().StringVar(&opts.ExternalKCPKubeconfig, "external-kcp-kubeconfig", "", "Admin kubeconfig for an external kcp. The hub needs kcp: set this or --embedded-kcp")
 	cmd.Flags().StringVar(&opts.IDPIssuerURL, "idp-issuer-url", "", "OIDC identity provider issuer URL")
@@ -67,7 +68,8 @@ func main() {
 	cmd.Flags().StringVar(&opts.IDPCAFile, "idp-ca-file", "", "PEM-encoded CA bundle for verifying the IdP's TLS cert (required for self-signed/private CAs)")
 	cmd.Flags().StringVar(&opts.ServingCertFile, "serving-cert-file", "", "TLS certificate file for HTTPS serving")
 	cmd.Flags().StringVar(&opts.ServingKeyFile, "serving-key-file", "", "TLS key file for HTTPS serving")
-	cmd.Flags().StringVar(&opts.ExternalURL, "external-url", opts.ExternalURL, "Public address of the platform: kcp's, or its front-proxy's. The identity provider redirects back to it and login kubeconfigs point at it")
+	cmd.Flags().StringVar(&opts.ExternalURL, "external-url", opts.ExternalURL, "Public address of the hub (--web-listen-addr): the console people open, and where the identity provider redirects back to")
+	cmd.Flags().StringVar(&opts.APIURL, "api-url", opts.APIURL, "Public address of kcp's API: its front proxy's, or embedded kcp's. Login kubeconfigs point at it, the console calls it across origins (kcp must allow --external-url's origin: embedded kcp does, a front proxy needs --cors-allowed-origins), and add-ons hand it to what dials in from outside")
 	cmd.Flags().StringSliceVar(&opts.CoreAddons, "core-addons", nil, "Names of the core add-ons (comma-separated or repeated): add-ons the platform runs once for every organization. The hub creates a workspace for each at root:railgrid:system:addons:<name> and offers it in every workspace's catalog once the add-on's own init has published its API there")
 	cmd.Flags().BoolVar(&opts.DevMode, "dev-mode", false, "Enable dev mode (skip TLS verification for OIDC)")
 	cmd.Flags().StringSliceVar(&opts.StaticAuthTokens, "static-auth-token", nil, "Static bearer tokens for access (can be specified multiple times)")
@@ -79,7 +81,7 @@ func main() {
 	cmd.Flags().Int32Var(&opts.FreeOrgsPerUser, "free-orgs-per-user", opts.FreeOrgsPerUser,
 		"How many shared organizations on the default metering plan one user may administer at once; a platform admin can override it per user in User.spec.quota. It applies only once the metering platform service is installed.")
 	cmd.Flags().StringVar(&opts.MeteringDefaultPlan, "metering-default-plan", opts.MeteringDefaultPlan, "The metering Plan a new organization starts on, once the metering platform service is installed. The hub only creates an organization's Entitlement; its plan is changed in metering.")
-	cmd.Flags().StringVar(&opts.PortalDevURL, "portal-dev-url", "", "Proxy the portal (/services/portal) to this URL (e.g. http://localhost:3000 for the Vite dev server); takes precedence over the embedded portal build")
+	cmd.Flags().StringVar(&opts.PortalDevURL, "portal-dev-url", "", "Proxy the console to this URL (e.g. http://localhost:3000 for the Vite dev server); takes precedence over the embedded portal build")
 	cmd.Flags().StringSliceVar(&opts.PortalFrameSources, "portal-frame-source", nil, "Additional CSP frame-src source expressions allowed by the portal, e.g. https://*.preview.example.com")
 	cmd.Flags().BoolVar(&opts.OrganizationAddonUI, "organization-addon-ui", false, "Let the console open the pages of organizations' own add-ons, which run in the console's document with the signed-in person's access: for their authors, and for a workspace's members once an admin of it approved the exact build. A person in two organizations runs one organization's add-on with access that reaches the other. Default: on with --dev-mode, off otherwise")
 
@@ -108,7 +110,7 @@ func main() {
 	cmd.AddCommand(&cobra.Command{
 		Use:   "mappings",
 		Short: "Print the kcp proxy mappings that mount the hub's virtual workspaces",
-		Long: "Print the path mappings, in kcp's --mapping-file / --miniproxy-mapping-file format, that make kcp forward the hub's /services paths to it. " +
+		Long: "Print the path mappings, in kcp's --mapping-file / --miniproxy-mapping-file format, that make kcp forward the hub's virtual workspace paths (/services/{tenancy,extensions,management}) to it. " +
 			"Give --backend-url, or --listen-addr to derive it. For a front-proxy, add its proxy_client_cert / proxy_client_key and backend_server_ca to each entry.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {

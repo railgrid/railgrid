@@ -29,8 +29,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/railgrid/railgrid/pkg/virtual-workspaces/portal"
-
 	oidc "github.com/coreos/go-oidc"
 	"github.com/gorilla/mux"
 	"golang.org/x/oauth2"
@@ -50,13 +48,16 @@ type Handler struct {
 	oauth2Config   *oauth2.Config
 	oidcConfig     *OIDCConfig
 	railgridClient tenancyclient.TenantsV1alpha1Interface
+	// hubExternalURL is the hub's public address, the origin a console
+	// callback must be on; apiURL is kcp's, what kubeconfigs point at.
 	hubExternalURL string
+	apiURL         string
 	devMode        bool
 	logger         klog.Logger
 }
 
 // NewHandler creates a new OIDC auth handler.
-func NewHandler(ctx context.Context, config *OIDCConfig, railgridClient tenancyclient.TenantsV1alpha1Interface, hubExternalURL string, devMode bool) (*Handler, error) {
+func NewHandler(ctx context.Context, config *OIDCConfig, railgridClient tenancyclient.TenantsV1alpha1Interface, hubExternalURL, apiURL string, devMode bool) (*Handler, error) {
 	if config.IssuerURL == "" {
 		return nil, fmt.Errorf("OIDC issuer URL is required")
 	}
@@ -95,6 +96,7 @@ func NewHandler(ctx context.Context, config *OIDCConfig, railgridClient tenancyc
 		oidcConfig:     config,
 		railgridClient: railgridClient,
 		hubExternalURL: hubExternalURL,
+		apiURL:         apiURL,
 		devMode:        devMode,
 		logger:         klog.Background().WithName("auth-handler"),
 	}
@@ -209,17 +211,21 @@ func (h *Handler) validateRedirectURI(redirectURI string) error {
 	}
 
 	// Validate against hub external URL origin.
-	hubParsed, err := url.Parse(h.hubExternalURL)
-	if err != nil {
-		return fmt.Errorf("invalid hub external URL configuration")
-	}
-
-	hubHost := strings.Split(hubParsed.Host, ":")[0]
-	if host != hubHost {
+	if !h.isHubOrigin(parsed) {
 		return fmt.Errorf("redirect_uri origin must match hub external URL")
 	}
 
 	return nil
+}
+
+// isHubOrigin reports whether u is on the hub's own host: the console's
+// callbacks are, the CLI's loopback one is not.
+func (h *Handler) isHubOrigin(u *url.URL) bool {
+	hub, err := url.Parse(h.hubExternalURL)
+	if err != nil || hub.Hostname() == "" {
+		return false
+	}
+	return strings.EqualFold(u.Hostname(), hub.Hostname())
 }
 
 // HandleCallback handles the OIDC callback after authentication.
@@ -312,9 +318,11 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 
 	// A new portal user can choose an organization while the personal
 	// workspace is provisioning. CLI kubeconfigs still wait for a cluster.
+	// The console's callback is on the hub's own origin; the CLI's is on
+	// the loopback address it listens on.
 	var clusterName string
 	callback, _ := url.Parse(authCode.RedirectURL)
-	portalCallback := callback != nil && strings.HasPrefix(callback.Path, portal.PathPrefix+"/")
+	portalCallback := callback != nil && h.isHubOrigin(callback)
 	if !firstLogin || !portalCallback {
 		clusterName = h.lookupDefaultCluster(ctx, userID)
 	}
@@ -753,7 +761,7 @@ func (h *Handler) lookupDefaultCluster(ctx context.Context, userID string) strin
 // workspace; clusterName is empty while that workspace is being prepared.
 func (h *Handler) generateKubeconfig(clusterName string) ([]byte, error) {
 	return kubeconfig.Options{
-		ExternalURL:   h.hubExternalURL,
+		ExternalURL:   h.apiURL,
 		DevMode:       h.devMode,
 		OIDCIssuerURL: h.oidcConfig.IssuerURL,
 		OIDCClientID:  h.oidcConfig.ClientID,

@@ -140,7 +140,7 @@ func newAppTest(t *testing.T) *appTest {
 
 func (at *appTest) do(r *http.Request) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
-	WithBearer(at.router).ServeHTTP(w, r)
+	at.router.ServeHTTP(w, r)
 	return w
 }
 

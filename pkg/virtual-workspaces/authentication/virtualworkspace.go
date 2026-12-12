@@ -14,16 +14,18 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package authentication is the authentication virtual workspace. Mounted on
-// kcp's address under PathPrefix, it is how a person
-// signs in: the OIDC authorization-code flow against the configured identity
-// provider, or a static token. It hands out no credential of its own. The
-// result of a login is the OIDC ID token (or the static token itself), which
-// kcp authenticates natively on every later request. It is also how a person
-// signed in to the console is signed in to a private app (apps.go).
+// Package authentication is the hub's sign-in. Served on the hub's own
+// public address under PathPrefix, it is how a person signs in: the OIDC
+// authorization-code flow against the configured identity provider, or a
+// static token. It hands out no credential of its own. The result of a login
+// is the OIDC ID token (or the static token itself), which kcp authenticates
+// natively on every later request, and a kubeconfig pointed at kcp's public
+// address. It is also how a person signed in to the console is signed in to
+// a private app (apps.go).
 //
-// It is a handler-based virtual workspace open to anonymous callers: its
-// routes are what a person uses before they have a credential.
+// Its routes are what a person uses before they have a credential, so nothing
+// here asks for one up front; the routes that need to know who is calling
+// (app access) review the caller's bearer themselves.
 package authentication
 
 import (
@@ -32,10 +34,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
-
-	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
-
-	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
+	"strings"
 
 	"github.com/gorilla/mux"
 	"k8s.io/klog/v2"
@@ -43,7 +42,7 @@ import (
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
 )
 
-// The authentication virtual workspace's routes on kcp's address.
+// The sign-in's routes on the hub's address.
 const (
 	PathPrefix     = "/services/authentication"
 	PathConfig     = PathPrefix + "/config"
@@ -52,11 +51,13 @@ const (
 	PathTokenLogin = PathPrefix + "/token-login"
 )
 
-// Options configures the authentication virtual workspace.
+// Options configures the sign-in.
 type Options struct {
-	// ExternalURL is kcp's public address: where the identity provider
-	// redirects back to and what minted kubeconfigs point at.
+	// ExternalURL is the hub's public address: where the identity provider
+	// redirects back to, and the origin a console callback must be on.
 	ExternalURL string
+	// APIURL is kcp's public address: what minted kubeconfigs point at.
+	APIURL string
 	// OIDC enables the authorization-code login when IssuerURL is set.
 	OIDC OIDCConfig
 	// StaticTokens are bearer tokens accepted as-is. kcp must be configured
@@ -74,9 +75,6 @@ type Options struct {
 	Apps *AppAccess
 }
 
-// Name is the virtual workspace's name in the root API server.
-const Name = "authentication"
-
 // VirtualWorkspace serves the authentication routes.
 type VirtualWorkspace struct {
 	opts       Options
@@ -84,8 +82,8 @@ type VirtualWorkspace struct {
 	tokenLogin *TokenLogin
 }
 
-// New builds the authentication virtual workspace. users must target the
-// workspace holding User objects.
+// New builds the sign-in. users must target the workspace holding User
+// objects.
 func New(ctx context.Context, opts Options, users tenancyclient.TenantsV1alpha1Interface) (*VirtualWorkspace, error) {
 	if opts.OIDC.IssuerURL == "" && len(opts.StaticTokens) == 0 {
 		return nil, fmt.Errorf("authentication needs an OIDC issuer or a static token")
@@ -97,13 +95,13 @@ func New(ctx context.Context, opts Options, users tenancyclient.TenantsV1alpha1I
 			config.Scopes = DefaultOIDCConfig().Scopes
 		}
 		config.RedirectURL = opts.ExternalURL + PathCallback
-		handler, err := NewHandler(ctx, &config, users, opts.ExternalURL, opts.DevMode)
+		handler, err := NewHandler(ctx, &config, users, opts.ExternalURL, opts.APIURL, opts.DevMode)
 		if err != nil {
 			return nil, err
 		}
 		vw.oidc = handler
 	}
-	vw.tokenLogin = NewTokenLogin(users, opts.StaticTokens, opts.ExternalURL, opts.DevMode)
+	vw.tokenLogin = NewTokenLogin(users, opts.StaticTokens, opts.APIURL, opts.DevMode)
 	vw.tokenLogin.SetTrustedProxies(opts.TrustedProxies)
 	return vw, nil
 }
@@ -112,9 +110,10 @@ func (vw *VirtualWorkspace) tokenLoginEnabled() bool {
 	return len(vw.opts.StaticTokens) > 0 && !vw.opts.DisableTokenLogin
 }
 
-// NamedVirtualWorkspace returns the virtual workspace for the root API server. It
-// admits anonymous callers; none of its routes requires a credential.
-func (vw *VirtualWorkspace) NamedVirtualWorkspace() rootapiserver.NamedVirtualWorkspace {
+// Handler serves the routes under PathPrefix, and RootAppPathPrefix for the
+// app sign-in (WithRootAppPaths). None of them requires a credential up
+// front.
+func (vw *VirtualWorkspace) Handler() http.Handler {
 	logger := klog.Background().WithName("authentication")
 	router := mux.NewRouter()
 	router.HandleFunc(PathConfig, vw.handleConfig).Methods(http.MethodGet)
@@ -130,21 +129,23 @@ func (vw *VirtualWorkspace) NamedVirtualWorkspace() rootapiserver.NamedVirtualWo
 		vw.opts.Apps.RegisterRoutes(router)
 		logger.Info("App access enabled")
 	}
-	return builder.Handler(Name, PathPrefix, router, builder.AllowAll)
+	return WithRootAppPaths(router)
 }
 
 // Config is what a client needs to know before anyone has signed in: which
-// login methods exist, and where the identity provider is so the client can
-// refresh its ID token against it directly.
+// login methods exist, where the identity provider is so the client can
+// refresh its ID token against it directly, and where kcp's API is: the
+// console is served on the hub's address and calls the API across origins.
 type Config struct {
 	OIDC       bool   `json:"oidc"`
 	TokenLogin bool   `json:"tokenLogin"`
 	IssuerURL  string `json:"issuerUrl,omitempty"`
 	ClientID   string `json:"clientId,omitempty"`
+	APIURL     string `json:"apiUrl,omitempty"`
 }
 
 func (vw *VirtualWorkspace) handleConfig(w http.ResponseWriter, _ *http.Request) {
-	config := Config{OIDC: vw.oidc != nil, TokenLogin: vw.tokenLoginEnabled()}
+	config := Config{OIDC: vw.oidc != nil, TokenLogin: vw.tokenLoginEnabled(), APIURL: strings.TrimRight(vw.opts.APIURL, "/")}
 	if vw.oidc != nil {
 		config.IssuerURL = vw.opts.OIDC.IssuerURL
 		config.ClientID = vw.opts.OIDC.ClientID
