@@ -447,7 +447,7 @@ func TestParsing(t *testing.T) {
 	if got := urlsIn("- 0: [A](https://a.example/x) - 1: [B](about:blank) see https://c.example/y."); len(got) != 3 {
 		t.Errorf("urls = %q", got)
 	}
-	if got := redactText("go https://hub.example/auth/apps/authorize?state=s&code=c&cluster=x."); got != "go https://hub.example/auth/apps/authorize?state=[redacted]&code=c&cluster=x." {
+	if got := redactText("go https://hub.example/services/authentication/apps/gate/authorize?state=s&code=c&cluster=x."); got != "go https://hub.example/services/authentication/apps/gate/authorize?state=[redacted]&code=c&cluster=x." {
 		t.Errorf("redact = %q", got)
 	}
 }

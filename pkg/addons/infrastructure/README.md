@@ -482,7 +482,7 @@ virtual workspace (`pkg/virtual-workspaces/authentication/apps.go`), and who
 may see an app is kcp RBAC and nothing else.
 
 1. A browser without a gate session is sent to
-   `<hub>/auth/apps/authorize` with the Instance
+   `<hub>/services/authentication/apps/gate/authorize` with the Instance
    (cluster, `infrastructure.railgrid.ai`, `instances`, name), the gate's
    callback on the app's host and a state nonce the gate also keeps in a
    short cookie bound to that state.
@@ -503,7 +503,7 @@ may see an app is kcp RBAC and nothing else.
    it, plain http, or an Instance with no app is refused: the hub never
    redirects anywhere but an app's own callback.
 5. The gate checks the state against its cookie, spends the code
-   server-to-server at `<hub>/auth/apps/exchange`
+   server-to-server at `<hub>/services/authentication/apps/gate/exchange`
    (bound to the Instance and the host: a code minted for another app or host,
    expired or replayed is 410 and the gate signs the browser in again) and
    sets its own `__Host-railgrid-app-session` cookie for the 15 minutes the
@@ -526,9 +526,8 @@ console's session; the URL is spent once and lasts a minute.
 `RAILGRID_ACCESS_HUB_PUBLIC_URL` is where the browser goes and
 `RAILGRID_ACCESS_HUB_URL` where the gate reaches the hub (Tilt: the console,
 and `host.docker.internal:6443` from the kind cluster). Both are origins: the
-gate appends `/auth/apps/...` itself, and kcp forwards that prefix to the
-hub, which serves it as its authentication virtual workspace's
-(`/services/authentication/auth/apps/...` is the same route). Sharing an app
+gate appends `/services/authentication/apps/...` itself, routes of the hub's
+authentication virtual workspace, which kcp forwards to the hub. Sharing an app
 with someone outside the workspace is a binding granting `get` on
 `instances/access` for it, written by a member with their own credentials;
 the add-on writes no RBAC for it (the apps README, "Sharing, publishing and
@@ -544,7 +543,7 @@ callback on the app's origin, keeps a hub-signed assertion in its own
 `X-Railgrid-App-Identity` (stripping any a browser sent). The hub side is
 `pkg/virtual-workspaces/authentication/apps_identity.go`:
 
-- `<hub>/auth/apps/identity/authorize`: the gate's redirect, with the
+- `<hub>/services/authentication/apps/identity/authorize`: the gate's redirect, with the
   Instance, the app's identity (`app_id`, `<project uid>/<environment>`), its
   callback and a PKCE challenge. The browser goes on to the console's page,
   which posts it to `/services/authentication/apps/grant` with the person's
@@ -553,14 +552,14 @@ callback on the app's origin, keeps a hub-signed assertion in its own
   production, the Instance itself (members only); it requires a Railgrid
   account, `app_id` equal to the Instance's `railgridAuthAppID`, and the
   callback on the Instance's host. It mints a one-use code (two minutes).
-- `<hub>/auth/apps/identity/exchange`: the gate redeems the code with its
+- `<hub>/services/authentication/apps/identity/exchange`: the gate redeems the code with its
   PKCE verifier. Everything is asked again; the answer is an EdDSA JWT for
-  fifteen minutes: `iss` `<hub origin>/auth/apps/identity`, `aud` and
+  fifteen minutes: `iss` `<hub origin>/services/authentication/apps/identity`, `aud` and
   `railgrid_app_id` the app's identity, `railgrid_environment`,
   `railgrid_instance_uid` (the UID this add-on stamps), `name` (the
   account's display name) and an opaque `sub`, an HMAC of the account and
   the app, so two apps cannot tell they share a person.
-- `<hub>/auth/apps/identity/jwks`: the public keys, the signing key first.
+- `<hub>/services/authentication/apps/identity/jwks`: the public keys, the signing key first.
 
 The keys are the hub's, in the Secret `railgrid-hub/railgrid-app-identity-keys`
 of `root:railgrid:system:controllers`, created on first use and shared by

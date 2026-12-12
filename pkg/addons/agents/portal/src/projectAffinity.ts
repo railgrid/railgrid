@@ -27,6 +27,13 @@ export function setSessionProjectCache(cluster: string, agentName: string, sessi
   affinityRevision.value++
 }
 
+export function clearSessionProjectCache(cluster: string, agentName: string, sessionID: string): void {
+  if (!cluster || !agentName || !sessionID) return
+  const key = cacheKey(cluster, agentName, sessionID)
+  if (!sessionProjectCache.delete(key)) return
+  affinityRevision.value++
+}
+
 export function getSessionProjectCache(cluster: string, agentName: string, sessionID: string): string | null {
   affinityRevision.value
   if (!cluster || !agentName || !sessionID) return null

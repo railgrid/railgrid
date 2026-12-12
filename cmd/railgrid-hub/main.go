@@ -110,7 +110,7 @@ func main() {
 	cmd.AddCommand(&cobra.Command{
 		Use:   "mappings",
 		Short: "Print the kcp proxy mappings that mount the hub's virtual workspaces",
-		Long: "Print the path mappings, in kcp's --mapping-file / --miniproxy-mapping-file format, that make kcp forward the hub's /services paths, /auth/apps and the billing webhook to it. " +
+		Long: "Print the path mappings, in kcp's --mapping-file / --miniproxy-mapping-file format, that make kcp forward the hub's /services paths and the billing webhook to it. " +
 			"Give --backend-url, or --listen-addr to derive it. For a front-proxy, add its proxy_client_cert / proxy_client_key and backend_server_ca to each entry.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {

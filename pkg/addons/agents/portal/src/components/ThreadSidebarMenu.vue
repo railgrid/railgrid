@@ -70,6 +70,7 @@ const sortByLabels: Record<ThreadSortBy, string> = {
   updated: 'Updated',
   created: 'Created',
   title: 'Title',
+  manual: 'Manual',
 }
 
 const subtitleLabels: Record<ThreadSubtitleMode, string> = {
@@ -146,9 +147,14 @@ function updatePanelPosition(): void {
   const GAP = 6
   const ESTIMATED_HEIGHT = advancedOpen.value ? 310 : 184
   const anchorRect = props.anchorEl.getBoundingClientRect()
-  const left = Math.max(MARGIN, Math.min(anchorRect.left, window.innerWidth - MENU_WIDTH - MARGIN))
+  const railRect = props.anchorEl.closest('aside')?.getBoundingClientRect()
+  const fitsBesideRail = Boolean(railRect && railRect.width > 0 && railRect.right + GAP + MENU_WIDTH + MARGIN <= window.innerWidth)
+  const left = fitsBesideRail && railRect
+    ? railRect.right + GAP
+    : Math.max(MARGIN, Math.min(anchorRect.left, window.innerWidth - MENU_WIDTH - MARGIN))
   const maxTop = Math.max(MARGIN, window.innerHeight - ESTIMATED_HEIGHT - MARGIN)
-  const top = Math.max(MARGIN, Math.min(anchorRect.bottom + GAP, maxTop))
+  const preferredTop = fitsBesideRail ? anchorRect.top : anchorRect.bottom + GAP
+  const top = Math.max(MARGIN, Math.min(preferredTop, maxTop))
   panelStyle.value = {
     top: `${Math.round(top)}px`,
     left: `${Math.round(left)}px`,
@@ -358,7 +364,7 @@ onBeforeUnmount(() => {
 
         <template v-else-if="inlineSubmenu === 'sort'">
           <button
-            v-for="sort in (['updated', 'created', 'title'] as const)"
+            v-for="sort in (['updated', 'created', 'title', 'manual'] as const)"
             :key="`is:${sort}`"
             type="button"
             class="agents-thread-menu__item"
@@ -617,7 +623,7 @@ onBeforeUnmount(() => {
 
       <template v-else-if="activeSubmenu === 'sort'">
         <button
-          v-for="sort in (['updated', 'created', 'title'] as const)"
+          v-for="sort in (['updated', 'created', 'title', 'manual'] as const)"
           :key="`ss:${sort}`"
           type="button"
           class="agents-thread-menu__item"

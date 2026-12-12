@@ -30,7 +30,7 @@ import (
 
 const (
 	canonicalRailgridAuthToggle = `${schema.spec.railgridAuth ? "true" : "false"}`
-	canonicalAuthIssuer         = `${schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != "" ? "${railgrid.hubPublicUrl}/auth/apps/identity" : ""}`
+	canonicalAuthIssuer         = `${schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != "" ? "${railgrid.hubPublicUrl}/services/authentication/apps/identity" : ""}`
 	canonicalAuthAudience       = `${schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != "" ? schema.spec.railgridAuthAppID : ""}`
 	canonicalAuthEnvironment    = `${schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != "" ? schema.spec.railgridAuthEnvironment : ""}`
 	canonicalAuthOrigin         = `${schema.spec.railgridAuthAppID != "" && schema.spec.railgridAuthInstanceUID != "" ? "https://" + schema.spec.expose.fqdn + "${railgrid.appPublicPort}" : ""}`

@@ -3,7 +3,7 @@ import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import test from 'node:test';
 import { createRailgridAuth, RailgridAuthError } from './index.mjs';
 
-const issuer = 'https://hub.example/auth/apps/identity';
+const issuer = 'https://hub.example/services/authentication/apps/identity';
 const audience = 'project-uid/production';
 const origin = 'https://orders.example';
 const environmentNames = ['RAILGRID_AUTH_ISSUER', 'RAILGRID_AUTH_AUDIENCE', 'RAILGRID_AUTH_ORIGIN', 'RAILGRID_AUTH_INSTANCE_UID'];
@@ -291,9 +291,9 @@ test('middleware sends structured unauthorized and configuration errors', async 
 
 test('rejects insecure and non-canonical trusted configuration', async () => {
   for (const [name, value] of [
-    ['RAILGRID_AUTH_ISSUER', 'http://hub.example/auth/apps/identity'],
-    ['RAILGRID_AUTH_ISSUER', 'https://hub.example/auth/apps/identity/'],
-    ['RAILGRID_AUTH_ISSUER', 'https://hub.example@127.0.0.1/auth/apps/identity'],
+    ['RAILGRID_AUTH_ISSUER', 'http://hub.example/services/authentication/apps/identity'],
+    ['RAILGRID_AUTH_ISSUER', 'https://hub.example/services/authentication/apps/identity/'],
+    ['RAILGRID_AUTH_ISSUER', 'https://hub.example@127.0.0.1/services/authentication/apps/identity'],
     ['RAILGRID_AUTH_ORIGIN', 'http://orders.example'],
     ['RAILGRID_AUTH_ORIGIN', 'https://orders.example/'],
     ['RAILGRID_AUTH_AUDIENCE', 'project-uid'],
@@ -310,9 +310,9 @@ test('rejects insecure and non-canonical trusted configuration', async () => {
 // first 12 bytes of SHA-256 over the raw public key, JWKS entries
 // {kty, crv, use, alg, kid, x}, a 15 minute lifetime, an "rg1_" subject, and no
 // name when the account has none. The issuer is the hub origin (here with the
-// dev loop's port) plus /auth/apps/identity, which the hub serves on its origin.
+// dev loop's port) plus /services/authentication/apps/identity, which the hub serves on its origin.
 test('verifies an assertion shaped exactly as the v2 hub mints it', async () => {
-  const devIssuer = 'https://console.127.0.0.1.sslip.io:6443/auth/apps/identity';
+  const devIssuer = 'https://console.127.0.0.1.sslip.io:6443/services/authentication/apps/identity';
   const appID = '6f1c2a90-3b7e-4d2f-9a51-0c8e7d6b5a43/development';
   await withEnvironment(async () => {
     const { publicKey, privateKey } = generateKeyPairSync('ed25519');

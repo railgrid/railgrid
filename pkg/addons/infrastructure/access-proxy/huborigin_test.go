@@ -27,7 +27,7 @@ func TestRailgridAuthCanonicalizesHubIssuerOrigin(t *testing.T) {
 	config := identityConfig(upstream.URL, hub)
 	config.HubURL = "HTTPS://HUB.INTERNAL.TEST:443/"
 	config.HubPublicURL = "HTTPS://CONSOLE.AUTH-TEST.EXAMPLE:443/"
-	config.AuthIssuer = "https://console.auth-test.example/auth/apps/identity"
+	config.AuthIssuer = "https://console.auth-test.example/services/authentication/apps/identity"
 
 	p := newIdentityProxy(t, config)
 	wantPublicURL := "https://console.auth-test.example"
@@ -66,7 +66,7 @@ func TestRailgridAuthStillRequiresHTTPSHubIssuer(t *testing.T) {
 	config := identityConfig(upstream.URL, hub)
 	config.HubURL = "http://hub.internal.test:80"
 	config.HubPublicURL = "http://console.auth-test.example:80"
-	config.AuthIssuer = "http://console.auth-test.example/auth/apps/identity"
+	config.AuthIssuer = "http://console.auth-test.example/services/authentication/apps/identity"
 	config.AllowNonClusterTargets = true
 	if _, err := New(config); err == nil {
 		t.Fatal("Railgrid Auth accepted an HTTP hub issuer")

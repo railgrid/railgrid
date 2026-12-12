@@ -95,7 +95,7 @@ type appSession struct {
 	expiresAt time.Time
 }
 
-// exchangeRequest / exchangeResponse are the hub's /auth/apps/exchange
+// exchangeRequest / exchangeResponse are the hub's /services/authentication/apps/gate/exchange
 // (pkg/virtual-workspaces/authentication/apps.go).
 type exchangeRequest struct {
 	Code     string `json:"code"`

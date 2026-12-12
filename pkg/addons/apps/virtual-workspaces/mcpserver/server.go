@@ -52,7 +52,7 @@ Workflow guidelines:
 - If the user's request is vague (for example, "I want to create an app" without saying what it does), ask what the app should do first. Only call create_project once you understand what to build and can choose a clean, descriptive kebab-case project slug (such as "todo-app" or "expense-hub") and display name.
 - Call list_templates first and pass templateName explicitly on create_project: pick "simple-webapp" for client-side SPAs, landing pages, or single-container web apps; pick "application" for full-stack web apps with a backend API and managed PostgreSQL; use "addon*" templates ONLY when explicitly asked to build a Railgrid platform add-on (and consult build-addon/SKILL.md).
 - After creating or opening a project, inspect its files with list_files and read_file (starting with AGENTS.md and package.json), and implement the application directly inside the project using edit_file, write_file, and delete_file rather than pasting standalone HTML/code blocks into chat.
-- Use sync_development, development_status, and development_logs (and restart_development if needed) to sync and verify the live development sandbox.
+- Use sync_development, development_status, development_logs, restart_development, and exec_development to sync, build, test, and verify the live development sandbox.
 - Consult list_guides and read_guide (such as build-app/SKILL.md, railgrid-auth/SKILL.md, build-addon/SKILL.md, or grill-me/SKILL.md) whenever building apps or integrating Railgrid platform capabilities.`
 
 // NewHandler returns the stateless streamable-HTTP MCP handler for the apps
@@ -179,6 +179,15 @@ type deleteFileInput struct {
 	Project         string `json:"project" jsonschema:"the project's name (slug)"`
 	Path            string `json:"path" jsonschema:"project-relative file path"`
 	ExpectedVersion string `json:"expectedVersion,omitempty" jsonschema:"optional file version from read_file"`
+}
+
+type execDevelopmentInput struct {
+	Project        string   `json:"project" jsonschema:"the project's name (slug)"`
+	Component      string   `json:"component,omitempty" jsonschema:"optional development component name (may be omitted when the project template has only one)"`
+	Argv           []string `json:"argv" jsonschema:"command and arguments executed directly with no shell (use [\"sh\",\"-c\",\"...\"] for pipes, redirects, globbing, or $VAR expansion)"`
+	Workdir        string   `json:"workdir,omitempty" jsonschema:"working directory relative to the component root"`
+	TimeoutSeconds int32    `json:"timeoutSeconds,omitempty" jsonschema:"command timeout in seconds (bounded by the template)"`
+	IdempotencyKey string   `json:"idempotencyKey,omitempty" jsonschema:"optional key; pass the returned requestID to keep waiting on a still-running command instead of starting a second run"`
 }
 
 type promoteProjectInput struct {
@@ -690,6 +699,51 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 			return nil, nil, err
 		}
 		return nil, map[string]any{"project": project, "components": out}, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:  "exec_development",
+		Title: "Run a command in development sandbox",
+		Description: "Run one command (such as make generated, make portal, npm test, or go test) inside an App Studio project's development sandbox against the last synced source, returning state, exitCode, stdout, and stderr. " +
+			"argv is executed directly with NO shell (pass [\"sh\",\"-c\",\"...\"] for pipes, redirects, globbing, or $VAR expansion). " +
+			"If state is still \"running\", re-call exec_development with the same arguments and idempotencyKey set to the returned requestID to keep waiting.",
+		Annotations: &mcp.ToolAnnotations{IdempotentHint: false, DestructiveHint: &yes, OpenWorldHint: &yes},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in execDevelopmentInput) (*mcp.CallToolResult, map[string]any, error) {
+		project := strings.TrimSpace(in.Project)
+		if project == "" {
+			return nil, nil, errors.New("project is required")
+		}
+		if len(in.Argv) == 0 || strings.TrimSpace(in.Argv[0]) == "" {
+			return nil, nil, errors.New("argv is required")
+		}
+		cfg, client, err := callerClient(config)
+		if err != nil {
+			return nil, nil, err
+		}
+		payload := map[string]any{"argv": in.Argv}
+		if c := strings.TrimSpace(in.Component); c != "" {
+			payload["component"] = c
+		}
+		if wd := strings.TrimSpace(in.Workdir); wd != "" {
+			payload["workdir"] = wd
+		}
+		if in.TimeoutSeconds != 0 {
+			payload["timeoutSeconds"] = in.TimeoutSeconds
+		}
+		var headers http.Header
+		if key := strings.TrimSpace(in.IdempotencyKey); key != "" {
+			payload["idempotencyKey"] = key
+			headers = http.Header{"Idempotency-Key": []string{key}}
+		}
+		var out map[string]any
+		if err := callVerbJSON(ctx, cfg, client, http.MethodPost, "projects", project, "development-exec", nil, headers, payload, &out); err != nil {
+			return nil, nil, err
+		}
+		if out == nil {
+			out = map[string]any{}
+		}
+		out["project"] = project
+		return nil, out, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{

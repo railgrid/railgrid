@@ -49,7 +49,7 @@ for another flavour, start a new project.
   `make portal-test` pass (when the project has `portal/`), every item in
   `ui-guide.md`'s **UI & Visual Quality Review Checklist** passes, and
   `go build ./...`, `go vet ./...`, `go test ./...` pass
-  through `exec_command` (`go test` checks the add-on would install: same
+  through `apps__exec_development` (`go test` checks the add-on would install: same
   API group in `groupversion_info.go` and `doc.go`, verbs on the CRD's
   plural, set with `+kubebuilder:resource:path=<plural>`). Then confirm the
   development add-on serves it (section 3).
@@ -58,7 +58,7 @@ for another flavour, start a new project.
   done.
 - **Generated files:** never write, edit or delete
   `apis/*/zz_generated.deepcopy.go` or `crds/*.yaml` from your own knowledge.
-  Run `exec_command ["make","generated"]` and write exactly what it prints
+  Run `apps__exec_development` (`project`, `argv: ["make", "generated"]`) and write exactly what it prints
   (AGENTS.md, "Generate"). If make answers "No rule to make target
   'generated'" (a project from an earlier scaffold), first add it: read this
   skill's resource `generated.mk`, create it unchanged as `generated.mk` in
@@ -67,9 +67,10 @@ for another flavour, start a new project.
   the sandbox (`make generate`, `go mod tidy`, `gofmt -w`): the sandbox then
   refuses every further command.
 - **Slow first build:** the first `go build` or `make generated` downloads
-  and compiles the SDK's dependencies; give `exec_command` a
-  `timeoutSeconds` of up to 600.
-- **Sandbox not ready:** if `exec_command` says the runtime is not ready or
+  and compiles the SDK's dependencies; give `apps__exec_development` a
+  `timeoutSeconds` of up to 600 (each call waits up to ~90s; if `state` is
+  `"running"`, re-call with `idempotencyKey: <requestID>` to keep waiting).
+- **Sandbox not ready:** if `apps__exec_development` says the runtime is not ready or
   not synced, say so once, wait, and retry. Do not improvise around it.
 
 - **Pages:** every request through `ctx.fetch` (`portal/src/api.ts`), only
@@ -166,7 +167,7 @@ The project has two add-ons, and they are separate:
   migrations), so a minute or two after your change the new kinds, verbs,
   endpoints and tools are served here. A database flavour's development
   add-on has a development database of its own; commands run through
-  `exec_command` do not see it, so its tests are skipped there: try the
+  `apps__exec_development` do not see it, so its tests are skipped there: try the
   change through the add-on.
 - **production**: served by the image the project's workflow builds, for the
   organization's other workspaces (section 4).
