@@ -679,9 +679,9 @@
 .k-ai-thread__composer-footer {
   display: flex;
   flex-wrap: wrap;
+  flex: 1 1 auto;
+  min-width: 0;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 10px 8px;
-  border-top: 1px solid var(--color-border-subtle, #e7e6f1);
 }
