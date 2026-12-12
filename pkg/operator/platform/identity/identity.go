@@ -64,7 +64,7 @@ limitations under the License.
 //
 // The client Secret (resources.DexClientSecretName) holds the client's ID
 // under resources.DexClientIDKey. The client is registered as public, with
-// the hub's callback at spec.externalURL and the two local addresses the
+// the hub's callback at spec.apiURL and the two local addresses the
 // kubectl oidc-login plugin listens on as redirect URIs.
 //
 // The connectors are spec.identity.dex.connectors followed by the YAML list

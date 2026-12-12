@@ -155,8 +155,8 @@ func edges() Entry {
 func code() Entry {
 	settings := []Setting{
 		{
-			Name: ExternalURLEnv, Serve: true, Level: Recommended, Source: FromOperator,
-			Description: "kcp's public address, from which the default GitHub OAuth callback is derived.",
+			Name: ConsoleURLEnv, Serve: true, Level: Recommended, Source: FromOperator,
+			Description: "the console's public address, from which the default GitHub OAuth callback is derived.",
 		},
 		{
 			Name: "GITHUB_OAUTH_CLIENT_ID", Serve: true, Level: Optional, Source: FromUser,
@@ -168,7 +168,7 @@ func code() Entry {
 		},
 		{
 			Name: "GITHUB_OAUTH_REDIRECT_URL", Serve: true, Level: Optional, Source: FromConfig,
-			Default:     ExternalURLEnv + " + /services/portal/addons/code/oauth-callback",
+			Default:     ConsoleURLEnv + " + /addons/code/oauth-callback",
 			Description: "the callback registered on the OAuth App.",
 		},
 		{
@@ -320,7 +320,11 @@ func infrastructure() Entry {
 				Description: "false turns the development-preview bridge off.",
 			},
 			{
-				Name: "RAILGRID_PREVIEW_BRIDGE_PORTAL_ORIGINS", Serve: true, Level: Optional, Source: FromUser, Default: "the origin of the hub's public URL",
+				Name: ConsoleURLEnv, Serve: true, Level: Recommended, Source: FromOperator,
+				Description: "the console's public address: the origin the development-preview bridge answers by default.",
+			},
+			{
+				Name: "RAILGRID_PREVIEW_BRIDGE_PORTAL_ORIGINS", Serve: true, Level: Optional, Source: FromUser, Default: "the origin of " + ConsoleURLEnv + ", else of the hub's public URL",
 				Description: "comma-separated portal origins the preview bridge answers.",
 			},
 		},

@@ -77,6 +77,9 @@ var (
 var hub struct {
 	// url is kcp's address, the only one tenants use.
 	url string
+	// console is the hub's own address: the console, and nothing else. url
+	// is kcp's API, every /services path included.
+	console string
 	// adminKubeconfig is kcp's own admin credential, for looking at what the
 	// tenant-facing API does not show.
 	adminKubeconfig string
@@ -126,13 +129,16 @@ func run(m *testing.M) int {
 	}
 	defer func() { _ = logFile.Close() }()
 
-	ports, err := freePorts(5)
+	ports, err := freePorts(6)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "e2e:", err)
 		return 1
 	}
-	kcpPort, hubPort, metricsPort, etcdClient, etcdPeer := ports[0], ports[1], ports[2], ports[3], ports[4]
+	kcpPort, hubPort, webPort, metricsPort, etcdClient, etcdPeer := ports[0], ports[1], ports[2], ports[3], ports[4], ports[5]
+	// Two addresses, as in production: kcp's API, and the hub's own for the
+	// console.
 	hub.url = fmt.Sprintf("https://127.0.0.1:%d", kcpPort)
+	hub.console = fmt.Sprintf("https://127.0.0.1:%d", webPort)
 	hub.adminKubeconfig = filepath.Join(dir, "kcp", "admin.kubeconfig")
 	if hub.addons, err = vwtest.Generate(dir); err != nil {
 		fmt.Fprintln(os.Stderr, "e2e: the add-ons' certificates:", err)
@@ -144,11 +150,13 @@ func run(m *testing.M) int {
 		"--kcp-root-dir=" + filepath.Join(dir, "kcp"),
 		"--data-dir=" + filepath.Join(dir, "data"),
 		fmt.Sprintf("--listen-addr=127.0.0.1:%d", hubPort),
+		fmt.Sprintf("--web-listen-addr=127.0.0.1:%d", webPort),
 		fmt.Sprintf("--metrics-listen-addr=127.0.0.1:%d", metricsPort),
 		fmt.Sprintf("--kcp-secure-port=%d", kcpPort),
 		fmt.Sprintf("--kcp-etcd-client-port=%d", etcdClient),
 		fmt.Sprintf("--kcp-etcd-peer-port=%d", etcdPeer),
-		"--external-url=" + hub.url,
+		"--external-url=" + hub.console,
+		"--api-url=" + hub.url,
 		"--kcp-addon-client-cert-file=" + hub.addons.ClientCertFile,
 		"--kcp-addon-client-key-file=" + hub.addons.ClientKeyFile,
 		"--kcp-addon-ca-file=" + hub.addons.CAFile,

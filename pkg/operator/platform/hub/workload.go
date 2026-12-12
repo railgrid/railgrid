@@ -35,15 +35,19 @@ import (
 )
 
 const (
-	// hubPort is the hub's own HTTPS listener, the backend kcp forwards
-	// /services to. kcpPort is embedded kcp's. metricsPort is the hub's
-	// plain-HTTP Prometheus listener, which is not on the Service.
+	// hubPort is the hub's virtual workspace listener, the backend kcp
+	// forwards /services to. webPort is the hub's public listener: the
+	// console, published as spec.externalURL. kcpPort is embedded kcp's.
+	// metricsPort is the hub's plain-HTTP Prometheus listener, which is not
+	// on the Service.
 	hubPort     = resources.HubPort
+	webPort     = resources.HubWebPort
 	kcpPort     = resources.EmbeddedKCPPort
 	metricsPort = 9090
 
 	hubPortName     = "https"
-	kcpPortName     = "kcp"
+	webPortName     = resources.HubWebPortName
+	kcpPortName     = resources.EmbeddedKCPPortName
 	metricsPortName = "metrics"
 
 	containerName = "hub"
@@ -140,12 +144,14 @@ func args(p *operatorv1alpha1.Platform, in inputs) []string {
 	args := []string{
 		"--data-dir=" + dataMount,
 		"--listen-addr=:" + strconv.Itoa(int(hubPort)),
+		"--web-listen-addr=:" + strconv.Itoa(int(webPort)),
 		"--metrics-listen-addr=:" + strconv.Itoa(metricsPort),
 		"--serving-cert-file=" + hubTLSMount + "/" + resources.TLSCertKey,
 		"--serving-key-file=" + hubTLSMount + "/" + resources.TLSKeyKey,
-		// The identity provider redirects back to it and the kubeconfigs
-		// handed out at login point at it.
+		// The console's address: the identity provider redirects back to
+		// it. The API's: the kubeconfigs handed out at login point at it.
 		"--external-url=" + p.Spec.ExternalURL,
+		"--api-url=" + p.Spec.APIURL,
 		"--idp-issuer-url=" + identity.IssuerURL,
 		"--idp-client-id=" + identity.ClientID,
 	}
@@ -175,7 +181,7 @@ func args(p *operatorv1alpha1.Platform, in inputs) []string {
 			"--kcp-tls-cert-file="+kcpTLSMount+"/"+resources.TLSCertKey,
 			"--kcp-tls-key-file="+kcpTLSMount+"/"+resources.TLSKeyKey,
 			// What kcp writes into Workspace objects, for people.
-			"--kcp-shard-external-url="+p.Spec.ExternalURL,
+			"--kcp-shard-external-url="+p.Spec.APIURL,
 			// What kcp writes into APIExportEndpointSlices, for the
 			// add-ons' servers, which are pods.
 			"--kcp-shard-virtual-workspace-url="+p.Status.KCP.InternalURL,
@@ -291,8 +297,8 @@ func (r *reconciler) applyIdentity(ctx context.Context, p *operatorv1alpha1.Plat
 	return nil
 }
 
-// applyService keeps the Service in front of the hub's pods: the hub's own
-// listener and, with embedded kcp, kcp's. It is also the StatefulSet's
+// applyService keeps the Service in front of the hub's pods: the hub's two
+// listeners and, with embedded kcp, kcp's. It is also the StatefulSet's
 // governing Service.
 func (r *reconciler) applyService(ctx context.Context, p *operatorv1alpha1.Platform, in inputs) error {
 	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: p.Namespace, Name: resources.HubServiceName(p)}}
@@ -305,6 +311,11 @@ func (r *reconciler) applyService(ctx context.Context, p *operatorv1alpha1.Platf
 			Protocol:   corev1.ProtocolTCP,
 			Port:       hubPort,
 			TargetPort: intstr.FromString(hubPortName),
+		}, {
+			Name:       webPortName,
+			Protocol:   corev1.ProtocolTCP,
+			Port:       webPort,
+			TargetPort: intstr.FromString(webPortName),
 		}}
 		if in.embedded {
 			service.Spec.Ports = append(service.Spec.Ports, corev1.ServicePort{
@@ -445,6 +456,7 @@ func podTemplate(p *operatorv1alpha1.Platform, in inputs, labels map[string]stri
 	}
 	ports := []corev1.ContainerPort{
 		{Name: hubPortName, ContainerPort: hubPort, Protocol: corev1.ProtocolTCP},
+		{Name: webPortName, ContainerPort: webPort, Protocol: corev1.ProtocolTCP},
 		{Name: metricsPortName, ContainerPort: metricsPort, Protocol: corev1.ProtocolTCP},
 	}
 	requests := corev1.ResourceList{

@@ -40,9 +40,9 @@ func TestWithoutAnonymousHTTP2Close(t *testing.T) {
 		path       string
 		wantClose  bool
 	}{
-		"strips Connection close for HTTP/2 portal": {
+		"strips Connection close for HTTP/2 MCP": {
 			protoMajor: 2,
-			path:       "/services/portal/assets/app.js",
+			path:       "/services/mcp/clusters/abc/mcp",
 			wantClose:  false,
 		},
 		"strips Connection close for HTTP/2 authentication": {
@@ -62,7 +62,7 @@ func TestWithoutAnonymousHTTP2Close(t *testing.T) {
 		},
 		"preserves Connection close for HTTP/1.1 portal": {
 			protoMajor: 1,
-			path:       "/services/portal/assets/app.js",
+			path:       "/services/mcp/clusters/abc/mcp",
 			wantClose:  true,
 		},
 	}

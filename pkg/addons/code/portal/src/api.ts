@@ -51,7 +51,7 @@ const FIELD_MANAGER = 'addon-code'
 // The GitHub sign-in, as the console serves the add-on's ui resource: whether
 // it is on, and where the popup starts. The callback is beside them, on the
 // console's own origin, so the page reads the result out of the popup.
-const OAUTH_BASE = '/services/portal/addons/code/'
+const OAUTH_BASE = '/addons/code/'
 const CONFIG_URL = OAUTH_BASE + 'oauth-config'
 export const OAUTH_START_URL = OAUTH_BASE + 'oauth-start'
 export const OAUTH_CALLBACK_PATH = OAUTH_BASE + 'oauth-callback'

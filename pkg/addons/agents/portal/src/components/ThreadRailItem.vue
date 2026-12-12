@@ -48,6 +48,7 @@ const emit = defineEmits<{
   'open-context-menu': [payload: { anchor: HTMLElement; point: { x: number; y: number } }]
   'hover-start': [rowEl: HTMLElement]
   'hover-end': []
+  'rename-start': []
   'rename-save': [title: string]
   'rename-cancel': []
   dragstart: [event: DragEvent]
@@ -58,35 +59,66 @@ const emit = defineEmits<{
 }>()
 
 const rowRef = ref<HTMLElement | null>(null)
+const selectBtnRef = ref<HTMLButtonElement | null>(null)
 const menuBtnRef = ref<HTMLElement | null>(null)
 const renameInputRef = ref<HTMLInputElement | null>(null)
 const renameDraft = ref('')
+const composing = ref(false)
 let renameSettled = false
 
 watch(() => props.renaming, async active => {
+  composing.value = false
   if (!active) return
   renameSettled = false
   renameDraft.value = props.title
   await nextTick()
   renameInputRef.value?.focus()
   renameInputRef.value?.select()
-}, { flush: 'post' })
+}, { flush: 'post', immediate: true })
 
-function commitRename(): void {
+function startRename(): void {
+  if (props.renaming || props.busy) return
+  emit('rename-start')
+}
+
+function onSelectClick(event: MouseEvent): void {
+  if (event.detail > 1) return
+  emit('select')
+}
+
+function commitRename(restoreFocus = false): void {
   if (!props.renaming || renameSettled) return
   renameSettled = true
   const trimmed = renameDraft.value.trim()
   if (!trimmed || trimmed === props.title.trim()) {
     emit('rename-cancel')
-    return
+  } else {
+    emit('rename-save', trimmed)
   }
-  emit('rename-save', trimmed)
+  if (restoreFocus) {
+    void nextTick(() => selectBtnRef.value?.focus())
+  }
 }
 
-function cancelRename(): void {
+function cancelRename(restoreFocus = false): void {
   if (!props.renaming || renameSettled) return
   renameSettled = true
   emit('rename-cancel')
+  if (restoreFocus) {
+    void nextTick(() => selectBtnRef.value?.focus())
+  }
+}
+
+function onRenameKeydown(event: KeyboardEvent): void {
+  if (composing.value || event.isComposing || event.keyCode === 229) return
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    commitRename(true)
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    cancelRename(true)
+  }
 }
 
 function onMouseEnter(): void {
@@ -162,24 +194,27 @@ function onDragStart(event: DragEvent): void {
     @drop="emit('drop', $event, computeDropPlacement($event))"
     @dragend="emit('dragend')"
   >
-    <div v-if="renaming" class="agents-threads-item__rename-wrap" @click.stop>
+    <div v-if="renaming" class="agents-threads-item__rename-wrap" @click.stop @dblclick.stop>
       <input
         ref="renameInputRef"
         v-model="renameDraft"
         type="text"
         class="agents-threads-item__rename-input"
         aria-label="Rename thread"
-        @keydown.enter.prevent="commitRename"
-        @keydown.esc.prevent="cancelRename"
-        @blur="commitRename"
+        maxlength="253"
+        @compositionstart="composing = true"
+        @compositionend="composing = false"
+        @keydown="onRenameKeydown"
+        @blur="commitRename(false)"
       />
     </div>
     <template v-else>
       <button
+        ref="selectBtnRef"
         type="button"
         class="k-ai-conversation-rail__item-select agents-threads-item__btn"
         :aria-current="active ? 'page' : undefined"
-        @click="emit('select')"
+        @click="onSelectClick"
       >
         <span class="agents-threads-item__row">
           <span
@@ -194,7 +229,7 @@ function onDragStart(event: DragEvent): void {
             class="agents-threads-item__pin"
             aria-hidden="true"
           />
-          <span class="k-ai-conversation-rail__item-title agents-threads-item__title">{{ title }}</span>
+          <span class="k-ai-conversation-rail__item-title agents-threads-item__title" @dblclick.stop.prevent="startRename">{{ title }}</span>
           <ProviderBrandIcon
             v-if="showInlineProviderIcon && providerBrand"
             :brand="providerBrand"

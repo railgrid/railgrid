@@ -481,7 +481,7 @@ may see an app is kcp RBAC and nothing else.
    short cookie bound to that state.
 2. The hub has no session of its own: the person's is the console's (a
    bearer in its page). So it sends the browser to the console's
-   `/services/portal/app-access`, which signs the person in first if need be
+   `/app-access`, which signs the person in first if need be
    (Dex or a static token, back to the same page) and then posts the request
    with their bearer to `/services/authentication/apps/grant`.
 3. The hub reviews the bearer (TokenReview) and asks kcp, in the Instance's

@@ -97,7 +97,7 @@ to a single `main.js` defining the custom element `<railgrid-addon-edges>`.
 
 - `make build-edges` builds it and embeds it. The server serves each file as an object of the export's `ui` resource, `GET /clusters/<cluster>/apis/edges.railgrid.ai/v1alpha1/ui/main.js`, which kcp forwards like any other.
 - `assets/addon.yaml` says so (`spec.ui`: the group and version), and `init` writes it to the Addon. `init` also binds the export in the add-on's own workspace, where the hub reads the bundle, as itself, for the console.
-- The console loads it from its own path, `/services/portal/addons/edges/main.js`,
+- The console loads it from its own path, `/addons/edges/main.js`,
   which the hub fetches from that address. The hub does this for core add-ons
   only: the script runs as the console's own code.
 - The console lists the add-on in the navigation of every workspace that

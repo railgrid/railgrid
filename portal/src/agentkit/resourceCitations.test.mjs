@@ -62,8 +62,8 @@ test('the route catalog is the bound add-ons that declare routes, core add-ons f
 })
 
 const ctx = {
-  basePath: '/services/portal/o/w/addons/agents',
-  hrefFor: target => `/services/portal/o/w/addons/${target.addon}/${target.path}`,
+  basePath: '/o/w/addons/agents',
+  hrefFor: target => `/o/w/addons/${target.addon}/${target.path}`,
 }
 
 test('an object resolves to the page its add-on declares, carrying its UID', () => {
@@ -72,7 +72,7 @@ test('an object resolves to the page its add-on declares, carrying its UID', () 
   assert.equal(cited.addonDisplayName, 'Infrastructure')
   assert.equal(cited.label, 'instance')
   assert.deepEqual(cited.target, { addon: 'infrastructure', path: `instances/checkout?expectedUID=${checkout.uid}` })
-  assert.equal(cited.href, `/services/portal/o/w/addons/infrastructure/instances/checkout?expectedUID=${checkout.uid}`)
+  assert.equal(cited.href, `/o/w/addons/infrastructure/instances/checkout?expectedUID=${checkout.uid}`)
 
   const agent = { group: 'agents.ai.railgrid.ai', version: 'v1alpha2', resource: 'agents', name: 'helper bot', uid: checkout.uid }
   assert.equal(resolveCitedObject('r', agent, catalog, ctx).target.path, `agents/helper%20bot/chat?expectedUID=${checkout.uid}`)
@@ -87,8 +87,8 @@ test('an object resolves to the page its add-on declares, carrying its UID', () 
 })
 
 test('an older host without hrefFor links below the workspace', () => {
-  const cited = resolveCitedObject('r', checkout, catalog, { basePath: '/services/portal/o/w/addons/agents' })
-  assert.equal(cited.href, `/services/portal/o/w/addons/infrastructure/instances/checkout?expectedUID=${checkout.uid}`)
+  const cited = resolveCitedObject('r', checkout, catalog, { basePath: '/o/w/addons/agents' })
+  assert.equal(cited.href, `/o/w/addons/infrastructure/instances/checkout?expectedUID=${checkout.uid}`)
 })
 
 test('what no page shows stays text', () => {

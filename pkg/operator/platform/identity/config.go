@@ -46,7 +46,7 @@ const (
 	issuerPath = "/dex"
 
 	// callbackPath is where the identity provider sends the browser back
-	// to, below spec.externalURL: the hub's
+	// to, below spec.apiURL (the hub's sign-in is a kcp path): the hub's
 	// authentication.PathCallback. The hub is the only redirect target
 	// Dex sees; the CLI's and the portal's own callbacks are the hub's
 	// business.

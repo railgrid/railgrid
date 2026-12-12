@@ -898,6 +898,11 @@ func (in *PlatformServicesStatus) DeepCopyInto(out *PlatformServicesStatus) {
 		*out = new(ServiceReference)
 		**out = **in
 	}
+	if in.Console != nil {
+		in, out := &in.Console, &out.Console
+		*out = new(ServiceReference)
+		**out = **in
+	}
 	if in.Hub != nil {
 		in, out := &in.Hub, &out.Hub
 		*out = new(ServiceReference)
