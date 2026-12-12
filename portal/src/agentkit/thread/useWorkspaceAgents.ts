@@ -157,7 +157,7 @@ export function useWorkspaceAgents(
       agents.value = mapped
       const stillValid = mapped.some((item) => item.name === selectedName.value)
       if (autoSelect) {
-        if (firstLoad ? !manuallySelected : (!selectedName.value || !stillValid)) {
+        if (firstLoad ? (!manuallySelected || !stillValid) : (!selectedName.value || !stillValid)) {
           setSelectedName(pickDefault(mapped))
         }
       } else if (selectedName.value && !stillValid) {

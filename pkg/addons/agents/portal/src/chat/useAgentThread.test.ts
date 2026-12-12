@@ -935,6 +935,124 @@ describe('useAgentThread composable', () => {
     scope.stop()
   })
 
+  it('syncSessionIntoList clears omitted activeTurnStatus and startFollow compares RFC3339Nano updatedAt safely', async () => {
+    const scope = effectScope()
+    const enc = new TextEncoder()
+    let sseController!: ReadableStreamDefaultController<Uint8Array>
+    let releaseStaleList!: (res: Response) => void
+    let listNum = 0
+
+    const ctx = ref(makeCtx(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/sessions')) {
+        listNum++
+        if (listNum === 1) {
+          return jsonResponse({
+            result: {
+              items: [
+                {
+                  id: 's-1',
+                  title: 'Original',
+                  activeTurnID: 't-1',
+                  activeTurnStatus: 'running',
+                  createdBy: 'u1',
+                  visibility: 'private',
+                  eventSeq: 1,
+                  itemSeq: 1,
+                  createdAt: '2026-12-12T21:00:00Z',
+                  updatedAt: '2026-12-12T21:00:00Z',
+                },
+              ],
+            },
+          })
+        }
+        return await new Promise<Response>((resolve) => {
+          releaseStaleList = resolve
+        })
+      }
+      if (url.endsWith('/items')) {
+        return jsonResponse({
+          result: {
+            session: {
+              id: 's-1',
+              title: 'Original',
+              activeTurnID: 't-1',
+              activeTurnStatus: 'running',
+              createdBy: 'u1',
+              visibility: 'private',
+              eventSeq: 1,
+              itemSeq: 1,
+              createdAt: '2026-12-12T21:00:00Z',
+              updatedAt: '2026-12-12T21:00:00Z',
+            },
+            items: [],
+            turns: [],
+            requests: [],
+            eventSeq: 1,
+          },
+        })
+      }
+      if (url.includes('/events')) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(c) {
+            sseController = c
+          },
+        })
+        return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+      }
+      if (url.endsWith('/edit-session')) {
+        return jsonResponse({
+          result: {
+            id: 's-1',
+            title: 'Local T1',
+            createdBy: 'u1',
+            visibility: 'private',
+            eventSeq: 2,
+            itemSeq: 1,
+            createdAt: '2026-12-12T21:00:00Z',
+            updatedAt: '2026-12-12T21:00:00.5Z',
+          },
+        })
+      }
+      throw new Error(`unexpected URL ${url}`)
+    }))
+
+    const thread = scope.run(() => useAgentThread(ctx, { agent: 'workspace-assistant' }))!
+    await flushMicrotasks()
+    await thread.selectSession('s-1')
+    await flushMicrotasks()
+
+    // Start a pre-rename loadSessions(), commit local rename at .5Z, then emit a non-session turn.completed SSE frame.
+    const staleListPromise = thread.loadSessions()
+    await expect(thread.renameSession('s-1', 'Local T1')).resolves.toMatchObject({ title: 'Local T1' })
+    sseController.enqueue(enc.encode('event: session.updated\ndata: {"seq":2,"sessionID":"s-1","type":"session.updated","data":{"session":{"id":"s-1","title":"Older Pre-Rename","createdBy":"u1","visibility":"private","eventSeq":2,"itemSeq":1,"createdAt":"2026-12-12T21:00:00Z","updatedAt":"2026-12-12T21:00:00Z"}}}\n\n'))
+    await flushMicrotasks()
+
+    // Older frame at 21:00:00Z (< 21:00:00.5Z despite "." < "Z") must NOT revert Local T1,
+    // AND omitted activeTurnID/activeTurnStatus must clear the running state on sessions.value!
+    expect(thread.session.value?.title).toBe('Local T1')
+    expect(thread.sessions.value[0]?.activeTurnStatus).toBeUndefined()
+    expect(thread.sessions.value[0]?.activeTurnID).toBeUndefined()
+
+    // Stale in-flight list resolving afterward must still preserve Local T1.
+    releaseStaleList(jsonResponse({
+      result: {
+        items: [{ id: 's-1', title: 'Original', createdBy: 'u1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-12T21:00:00Z', updatedAt: '2026-12-12T21:00:00Z' }],
+      },
+    }))
+    await staleListPromise
+    expect(thread.sessions.value[0]?.title).toBe('Local T1')
+
+    // Newer server session.updated at .8Z (> .5Z) must replace Local T1 cleanly.
+    sseController.enqueue(enc.encode('event: session.updated\ndata: {"seq":3,"sessionID":"s-1","type":"session.updated","data":{"session":{"id":"s-1","title":"Tab B Newer","createdBy":"u1","visibility":"private","eventSeq":3,"itemSeq":1,"createdAt":"2026-12-12T21:00:00Z","updatedAt":"2026-12-12T21:00:00.8Z"}}}\n\n'))
+    await flushMicrotasks()
+    expect(thread.session.value?.title).toBe('Tab B Newer')
+    expect(thread.sessions.value[0]?.title).toBe('Tab B Newer')
+
+    sseController.close()
+    scope.stop()
+  })
+
   it('useWorkspaceAgents loads agents, clears stale state across cluster switches/errors, and respects v-model and reactive preferred', async () => {
     const scope = effectScope()
     const abortedUrls: string[] = []

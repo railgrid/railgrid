@@ -1369,7 +1369,7 @@ ul.k-ai-session-picker__list {
 
 @media (max-width: 479px) {
   .k-ai-thread-workspace .k-ai-conversation-header {
-    padding: 0 10px;
+    padding-inline: 10px;
     gap: 8px;
   }
 

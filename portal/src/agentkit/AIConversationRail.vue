@@ -592,7 +592,7 @@ async function positionAndFocusContextMenu(threadID: string): Promise<void> {
   if (contextMenu.value?.threadID !== threadID) return
   const first = menu.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')
   contextMenuActiveIndex.value = first ? Number(first.dataset.menuIndex ?? -1) : -1
-  first?.focus()
+  ;(first ?? menu).focus()
 }
 
 function showContextMenu(threadID: string, left: number, top: number, returnFocus: HTMLElement | null = null): void {
@@ -661,7 +661,9 @@ function handleContextMenuKeydown(event: KeyboardEvent): void {
   if (!menu) return
   const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'))
   if (!items.length) return
-  const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement)
+  const rootNode = menu.getRootNode()
+  const active = rootNode instanceof ShadowRoot ? rootNode.activeElement : document.activeElement
+  const currentIndex = items.indexOf(active as HTMLButtonElement)
   let nextIndex = currentIndex
   if (event.key === 'Home') nextIndex = 0
   else if (event.key === 'End') nextIndex = items.length - 1
@@ -928,6 +930,7 @@ defineExpose({
       v-if="contextMenu && contextMenuThread"
       ref="actionMenu"
       role="menu"
+      tabindex="-1"
       :aria-label="`Actions for ${displayTitle(contextMenuThread)}`"
       class="k-menu k-ai-conversation-rail__context-menu"
       :style="{ left: `${contextMenu.left}px`, top: `${contextMenu.top}px` }"

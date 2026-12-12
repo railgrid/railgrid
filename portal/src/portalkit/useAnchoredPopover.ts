@@ -77,6 +77,7 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions = {}): Anchor
   const placement = options.placement ?? 'bottom'
   const matchTriggerWidth = options.matchTriggerWidth === true
   let resizeObserver: ResizeObserver | null = null
+  let unmounted = false
 
   function clearPositionListeners(): void {
     resizeObserver?.disconnect()
@@ -163,12 +164,12 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions = {}): Anchor
     }
 
     await nextTick()
-    if (!open.value) return
+    if (!open.value || unmounted) return
     updatePosition()
     observePanel()
     // A second pass measures the panel after its teleported styles settle.
     await nextTick()
-    if (!open.value) return
+    if (!open.value || unmounted) return
     updatePosition()
     if (typeof window !== 'undefined') {
       window.addEventListener('resize', updatePosition, { passive: true })
@@ -186,6 +187,7 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions = {}): Anchor
   onDeactivated(() => close())
 
   onBeforeUnmount(() => {
+    unmounted = true
     clearPositionListeners()
     panelStyle.value = {}
   })
