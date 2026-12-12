@@ -110,6 +110,15 @@ details[open] > summary .landing-prompt-chevron {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
 }
 
+.app-studio-blueprint-canvas {
+  background-color: var(--color-surface, #0a0b12);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--color-text-primary, #e9e9f2) 9%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 12px 12px;
+}
+
 /* The preview toolbar sits at the top of a scroll container. Keep its shared
    tooltips inside that viewport without using Tailwind's after:* variants,
    which would replace attr(data-k-tip) with an empty generated content value. */

@@ -2,7 +2,7 @@
 // The project gallery: v1 App.vue's project index (cards with thumbnails, or
 // a table), its search, layout switch and deletion, on the v2 api.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { Loader2, MessageSquare, Plus, Search, Trash2, X } from 'lucide-vue-next'
+import { Loader2, Plus, Search, Trash2, X } from 'lucide-vue-next'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LayoutSelector from '@portal/portalkit/LayoutSelector.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
@@ -19,8 +19,10 @@ import { useWatchRefresh } from '@portal/portalkit/useWatch'
 import { contextFingerprint, errorText, formatRelativeTime, isMissingCodeConnectionError } from '../format'
 import { createProjectDeletionController, sameProjectIdentity } from '../projectDeletion'
 import { hydrateProjectThumbnailGallery } from '../projectThumbnailViews'
+import { classifyProjectThumbnail, tintTokenStyles, type ProjectThumbnailDescriptor, type ProjectThumbnailTint } from '../projectThumbnailArchetype'
+import ProjectCardThumbnail from '../components/ProjectCardThumbnail.vue'
 import { pathFor } from '../routes'
-import type { Project, RailgridContext } from '../types'
+import type { DevelopmentTemplate, Project, RailgridContext } from '../types'
 
 const props = defineProps<{ ctx: RailgridContext }>()
 const emit = defineEmits<{ open: [name: string]; create: []; loaded: [count: number] }>()
@@ -41,6 +43,11 @@ const projectLayout = ref<LayoutMode>(readLayoutPreference(PROJECTS_LAYOUT_PREFE
 watch(projectLayout, (mode) => writeLayoutPreference(PROJECTS_LAYOUT_PREFERENCE_KEY, mode))
 const projectThumbnailURLs = ref<Record<string, string>>({})
 const projectThumbnailRevisions = new Map<string, string>()
+const projectThumbnailUIDs = new Map<string, string>()
+const refreshingThumbnails = ref<Record<string, boolean>>({})
+const templatesByName = ref<Record<string, DevelopmentTemplate>>({})
+const templatesLoadedOwner = ref('')
+const templatesUnknownChecked = new Set<string>()
 const projectCollectionHeading = ref<HTMLElement | null>(null)
 const deletingProjectName = ref('')
 const deletingProjectUID = ref('')
@@ -61,9 +68,10 @@ const fingerprint = () => contextFingerprint(props.ctx)
 const filteredProjects = computed(() => {
   const q = projectQuery.value.trim().toLowerCase()
   if (!q) return projects.value
-  return projects.value.filter((project) =>
-    `${project.displayName} ${project.description ?? ''} ${project.name} ${project.phase ?? ''}`.toLowerCase().includes(q),
-  )
+  return projects.value.filter((project) => {
+    const badge = descriptorFor(project).badgeLabel ?? ''
+    return `${project.displayName} ${project.description ?? ''} ${project.name} ${project.phase ?? ''} ${badge}`.toLowerCase().includes(q)
+  })
 })
 
 const projectTableColumns = [
@@ -83,12 +91,26 @@ function projectTimestamp(project: Project): string {
   return formatRelativeTime(project.updatedAt ?? project.createdAt)
 }
 
-const projectTableRows = computed<Array<Record<string, unknown>>>(() => filteredProjects.value.map((project) => ({
+function templateFor(project: Project): DevelopmentTemplate | null {
+  return project.template ? (templatesByName.value[project.template] ?? null) : null
+}
+
+function descriptorFor(project: Project) {
+  return classifyProjectThumbnail(project, templateFor(project))
+}
+
+const filteredProjectEntries = computed<Array<{ project: Project; descriptor: ProjectThumbnailDescriptor }>>(() =>
+  filteredProjects.value.map((project) => ({ project, descriptor: descriptorFor(project) })),
+)
+
+const projectTableRows = computed<Array<Record<string, unknown>>>(() => filteredProjectEntries.value.map(({ project, descriptor }) => ({
   name: project.name,
   uid: project.uid ?? '',
   rowKey: `${project.name}:${project.uid ?? ''}`,
   displayName: project.displayName,
   description: project.description || project.name,
+  badgeLabel: descriptor.badgeLabel,
+  badgeTint: descriptor.tint,
   phase: isProjectDeleting(project) ? 'Deleting…' : project.phase || 'Pending',
   updated: projectTimestamp(project),
   deleting: isProjectDeleting(project),
@@ -124,13 +146,44 @@ function clearProjectSearch() {
 
 // ---- loading ------------------------------------------------------------------
 
+async function loadTemplates(owner: string, neededTemplates: string[]) {
+  if (neededTemplates.length === 0) return
+  const needsRefresh = templatesLoadedOwner.value !== owner ||
+    neededTemplates.some((name) => !templatesByName.value[name] && !templatesUnknownChecked.has(name))
+  if (!needsRefresh) return
+  try {
+    const list = await api.listDevelopmentTemplates(props.ctx)
+    if (owner !== fingerprint() || unmounted) return
+    const next: Record<string, DevelopmentTemplate> = {}
+    for (const tmpl of list) next[tmpl.name] = tmpl
+    templatesByName.value = next
+    templatesLoadedOwner.value = owner
+    for (const name of neededTemplates) {
+      if (next[name]) templatesUnknownChecked.delete(name)
+      else templatesUnknownChecked.add(name)
+    }
+  } catch {
+    if (owner !== fingerprint() || unmounted) return
+    for (const name of neededTemplates) templatesUnknownChecked.add(name)
+  }
+}
+
 async function load(options: { quiet?: boolean } = {}) {
   const generation = ++listGeneration
   const owner = fingerprint()
-  if (!options.quiet) loading.value = true
+  if (!options.quiet) {
+    loading.value = true
+    templatesUnknownChecked.clear()
+    if (Object.keys(templatesByName.value).length === 0) templatesLoadedOwner.value = ''
+  }
   try {
     const listed = await api.listProjects(props.ctx)
     if (generation !== listGeneration || owner !== fingerprint() || unmounted) return
+    const neededTemplates = [...new Set(listed.map((p) => p.template?.trim() ?? '').filter(Boolean))]
+    if (neededTemplates.length > 0) {
+      await loadTemplates(owner, neededTemplates)
+      if (generation !== listGeneration || owner !== fingerprint() || unmounted) return
+    }
     listed.sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt))
     projects.value = projectDeletion.reconcile(owner, listed)
     projectsLoaded.value = true
@@ -149,22 +202,41 @@ async function load(options: { quiet?: boolean } = {}) {
 }
 
 function pruneThumbnails() {
-  const live = new Set(projects.value.map((project) => project.name))
+  const screenshotUIDByName = new Map<string, string>()
+  for (const project of projects.value) {
+    if (descriptorFor(project).supportsScreenshot) {
+      screenshotUIDByName.set(project.name, project.uid ?? '')
+    }
+  }
   const next = { ...projectThumbnailURLs.value }
   let changed = false
   for (const name of Object.keys(next)) {
-    if (live.has(name)) continue
+    if (screenshotUIDByName.has(name) && projectThumbnailUIDs.get(name) === screenshotUIDByName.get(name)) continue
     URL.revokeObjectURL(next[name])
     delete next[name]
     projectThumbnailRevisions.delete(name)
+    projectThumbnailUIDs.delete(name)
     changed = true
   }
   if (changed) projectThumbnailURLs.value = next
+  const nextRefreshing: Record<string, boolean> = {}
+  for (const [name, active] of Object.entries(refreshingThumbnails.value)) {
+    if (screenshotUIDByName.has(name) && active) nextRefreshing[name] = true
+  }
+  refreshingThumbnails.value = nextRefreshing
 }
 
 async function hydrateThumbnails(generation: number, owner: string) {
   const isCurrent = () => generation === listGeneration && owner === fingerprint() && !unmounted
-  const result = await hydrateProjectThumbnailGallery(projects.value, {
+  const screenshotProjects = projects.value.filter((project) => descriptorFor(project).supportsScreenshot)
+  if (screenshotProjects.length === 0) {
+    window.clearTimeout(thumbnailTimer)
+    thumbnailDelay = THUMBNAIL_REFRESH_INITIAL_DELAY_MS
+    thumbnailWindowStart = 0
+    refreshingThumbnails.value = {}
+    return
+  }
+  const result = await hydrateProjectThumbnailGallery(screenshotProjects, {
     isCurrent,
     getProjectView: (name) => api.getProject(props.ctx, name, { timeoutMS: 15_000 }),
     getThumbnail: (project, revision) => api.getProjectThumbnail(props.ctx, project.name, revision),
@@ -173,22 +245,40 @@ async function hydrateThumbnails(generation: number, owner: string) {
       const previous = projectThumbnailURLs.value[project.name]
       const url = URL.createObjectURL(blob)
       projectThumbnailRevisions.set(project.name, revision)
+      projectThumbnailUIDs.set(project.name, project.uid ?? '')
       projectThumbnailURLs.value = { ...projectThumbnailURLs.value, [project.name]: url }
+      if (refreshingThumbnails.value[project.name]) {
+        const nextRefreshing = { ...refreshingThumbnails.value }
+        delete nextRefreshing[project.name]
+        refreshingThumbnails.value = nextRefreshing
+      }
       if (previous) URL.revokeObjectURL(previous)
     },
   })
   if (!isCurrent()) return
+  const nextRefreshing: Record<string, boolean> = {}
+  for (const project of result.projects) {
+    if (project.thumbnail?.refreshing && !projectThumbnailURLs.value[project.name]) {
+      nextRefreshing[project.name] = true
+    }
+  }
+  refreshingThumbnails.value = nextRefreshing
   // A thumbnail being taken, or a view that failed, is asked again on a
   // growing delay, for a bounded window (v1's refresh window).
   if (result.retryNames.length === 0) {
+    window.clearTimeout(thumbnailTimer)
     thumbnailDelay = THUMBNAIL_REFRESH_INITIAL_DELAY_MS
     thumbnailWindowStart = 0
     return
   }
   if (!thumbnailWindowStart) thumbnailWindowStart = Date.now()
-  if (Date.now() - thumbnailWindowStart > THUMBNAIL_REFRESH_MAX_WINDOW_MS) return
+  if (Date.now() - thumbnailWindowStart > THUMBNAIL_REFRESH_MAX_WINDOW_MS) {
+    window.clearTimeout(thumbnailTimer)
+    refreshingThumbnails.value = {}
+    return
+  }
   window.clearTimeout(thumbnailTimer)
-  thumbnailTimer = window.setTimeout(() => { void hydrateThumbnails(listGeneration, fingerprint()) }, thumbnailDelay)
+  thumbnailTimer = window.setTimeout(() => { void hydrateThumbnails(generation, owner) }, thumbnailDelay)
   thumbnailDelay = Math.min(thumbnailDelay * 2, THUMBNAIL_REFRESH_MAX_DELAY_MS)
 }
 
@@ -247,12 +337,20 @@ function requestDeleteProjectTableRow(row: Record<string, unknown>) {
 }
 
 watch(() => fingerprint(), () => {
+  window.clearTimeout(thumbnailTimer)
+  thumbnailDelay = THUMBNAIL_REFRESH_INITIAL_DELAY_MS
+  thumbnailWindowStart = 0
   projects.value = []
   projectsLoaded.value = false
   error.value = null
   for (const url of Object.values(projectThumbnailURLs.value)) URL.revokeObjectURL(url)
   projectThumbnailURLs.value = {}
   projectThumbnailRevisions.clear()
+  projectThumbnailUIDs.clear()
+  refreshingThumbnails.value = {}
+  templatesByName.value = {}
+  templatesLoadedOwner.value = ''
+  templatesUnknownChecked.clear()
   void load()
 }, { immediate: true })
 
@@ -342,9 +440,9 @@ onBeforeUnmount(() => {
       </div>
 
       <template v-if="projectLayout === 'grid'">
-        <div v-if="filteredProjects.length" class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,280px),360px))] justify-start gap-5 pb-8">
+        <div v-if="filteredProjectEntries.length" class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,280px),360px))] justify-start gap-5 pb-8">
           <article
-            v-for="project in filteredProjects"
+            v-for="{ project, descriptor } in filteredProjectEntries"
             :key="`${project.name}:${project.uid ?? ''}`"
             class="group relative overflow-hidden rounded-lg border border-border-subtle bg-surface-raised transition hover:border-accent/40 hover:bg-surface-overlay"
             :aria-busy="isProjectDeleting(project) || undefined"
@@ -355,44 +453,23 @@ onBeforeUnmount(() => {
               :href="isProjectDeleting(project) ? undefined : projectHref(project.name)"
               @click="followProjectLink($event, project)"
             >
-              <div class="relative aspect-[16/9] overflow-hidden border-b border-border-subtle bg-surface">
-                <img
-                  v-if="projectThumbnailURLs[project.name]"
-                  :src="projectThumbnailURLs[project.name]"
-                  :alt="`${project.displayName} app preview`"
-                  class="absolute inset-0 z-10 h-full w-full object-cover object-top"
-                />
-                <template v-else>
-                  <div class="absolute inset-0 grid grid-cols-4 gap-px bg-border-subtle/70 p-px">
-                    <div class="col-span-1 bg-surface-raised" />
-                    <div class="col-span-3 bg-surface" />
-                    <div class="col-span-4 bg-surface" />
-                  </div>
-                  <div class="absolute inset-x-3 top-3 flex items-center gap-1.5">
-                    <span class="h-1.5 w-1.5 rounded-full bg-danger/70" />
-                    <span class="h-1.5 w-1.5 rounded-full bg-warning/70" />
-                    <span class="h-1.5 w-1.5 rounded-full bg-success/70" />
-                  </div>
-                  <div class="absolute left-4 right-4 top-9 grid gap-2">
-                    <div class="h-3 w-2/3 rounded bg-text-muted/15" />
-                    <div class="grid grid-cols-3 gap-2">
-                      <div class="h-10 rounded border border-border-subtle bg-surface-overlay/70" />
-                      <div class="h-10 rounded border border-border-subtle bg-surface-overlay/70" />
-                      <div class="h-10 rounded border border-border-subtle bg-surface-overlay/70" />
-                    </div>
-                    <div class="grid gap-1.5">
-                      <div class="h-2 rounded bg-text-muted/15" />
-                      <div class="h-2 w-4/5 rounded bg-text-muted/10" />
-                      <div class="h-2 w-3/5 rounded bg-text-muted/10" />
-                    </div>
-                  </div>
-                  <div class="absolute bottom-3 left-3 flex h-8 w-8 items-center justify-center rounded-md border border-border-subtle bg-surface-raised shadow-sm">
-                    <MessageSquare class="h-4 w-4 text-accent" :stroke-width="1.75" />
-                  </div>
-                </template>
-              </div>
+              <ProjectCardThumbnail
+                :project="project"
+                :template="templateFor(project)"
+                :thumbnail-url="projectThumbnailURLs[project.name]"
+                :refreshing="refreshingThumbnails[project.name]"
+              />
               <div class="p-3">
-                <div class="truncate text-[14px] font-semibold text-text-primary">{{ project.displayName }}</div>
+                <div class="flex min-w-0 items-center gap-2">
+                  <div class="truncate text-[14px] font-semibold text-text-primary">{{ project.displayName }}</div>
+                  <span
+                    v-if="descriptor.badgeLabel"
+                    class="shrink-0 rounded-sm px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none"
+                    :style="tintTokenStyles(descriptor.tint)"
+                  >
+                    {{ descriptor.badgeLabel }}
+                  </span>
+                </div>
                 <div class="mt-1 line-clamp-2 min-h-[34px] text-[12px] leading-[17px] text-text-muted">
                   {{ project.description || project.name }}
                 </div>
@@ -454,15 +531,24 @@ onBeforeUnmount(() => {
         @row-click="enterProjectTableRow"
       >
         <template #name="{ row }">
-          <component
-            :is="row.deleting ? 'span' : 'a'"
-            class="focus-visible:underline"
-            :class="{ 'k-table-resource-link': !row.deleting }"
-            :href="row.deleting ? undefined : projectHref(String(row.name))"
-            @click.stop="followProjectLink($event, projectFromTableRow(row))"
-          >
-            <span class="font-semibold">{{ String(row.displayName || row.name) }}</span>
-          </component>
+          <div class="flex min-w-0 items-center gap-2">
+            <component
+              :is="row.deleting ? 'span' : 'a'"
+              class="truncate focus-visible:underline"
+              :class="{ 'k-table-resource-link': !row.deleting }"
+              :href="row.deleting ? undefined : projectHref(String(row.name))"
+              @click.stop="followProjectLink($event, projectFromTableRow(row))"
+            >
+              <span class="font-semibold">{{ String(row.displayName || row.name) }}</span>
+            </component>
+            <span
+              v-if="row.badgeLabel"
+              class="shrink-0 rounded-sm px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none"
+              :style="tintTokenStyles(row.badgeTint as ProjectThumbnailTint)"
+            >
+              {{ String(row.badgeLabel) }}
+            </span>
+          </div>
           <span class="mt-1 line-clamp-2 whitespace-normal wrap-anywhere text-xs text-text-muted">{{ String(row.description || row.name) }}</span>
         </template>
         <template #phase="{ value }"><StatusBadge :status="String(value)" :tone="String(value) === 'Deleting…' ? 'warning' : null" /></template>
