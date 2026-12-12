@@ -39,9 +39,9 @@ styles track both Light (default) and Dark Console themes seamlessly:
   - `.k-btn--text` (borderless inline action)
   - `.k-btn--danger` / `.k-btn--danger-solid` (destructive action)
 - **Use `.k-card` or `ResourceSectionCard` for panels:** Cards use `--color-surface-raised`, `--color-border-subtle`, and `border-radius: 6px`. Never paint dark `#171827` or `#2c2d43` card borders/fills.
-- **Selects, inputs, badges, typography:** Use `.k-input` on `<input>`, `<select>`, and `<textarea>`, `.k-badge` for tags (`border-radius: 3px`), `.k-eyebrow` + `.k-kpi` for metric summary tiles, and wrap data tables in `.k-table` or `<ResourceTable>`.
-- **Floating assistant clearance:** The Console floats the Assistant trigger in the bottom-right corner. Add `padding-bottom: 72px` on main page/chat containers (and avoid pinning primary submit buttons directly flush to the bottom-right viewport edge).
-- **Avoid nested scroll boxes where possible:** Let the page scroll naturally, or give thread containers comfortable height without cramped double scrollbars.
+- **Selects, inputs, badges, typography:** Use `<FormSelect>` (`@portal/portalkit/FormSelect.vue`) for dropdown pickers (`Agent`, `Session`, workspace kinds) so menus match native Console styling rather than raw `<select>` controls. Use `.k-input` on text `<input>` / `<textarea>`, `.k-badge` for tags (`border-radius: 3px`), `.k-eyebrow` + `.k-kpi` for metric summary tiles, and wrap data tables in `.k-table` or `<ResourceTable>`.
+- **Floating assistant clearance:** The Console floats the Assistant trigger in the bottom-right corner. Reserve clearance (`margin-bottom: 64px` or `padding-bottom: 72px`) on the outer page wrapper — do not add extra internal `padding-bottom: 72px` inside a framed `<AgentThread>`, which already frames its own footer.
+- **Avoid nested scroll boxes where possible:** Let the page scroll naturally, or give framed `<AgentThread>` panels a single clean viewport-fit height (`height: calc(100vh - 168px); min-height: 540px; max-height: 860px`).
 
 ---
 
@@ -51,12 +51,13 @@ Do **not** hand-roll raw `POST .../sessions` / `POST .../items` loops, regex Mar
 
 - **Recommended — Headless Engine + Slotted `<AgentThread>` (`@portal/agentkit/thread` + `@portal/agentkit/AgentThread.vue`):**
   - `useAgentThread(() => props.ctx, { agent: () => selectedAgent, autoSelectLatest: true, returnTo: () => props.ctx?.subPath })` manages sessions, atomic snapshots, SSE reconnects (`lastSeq`), optimistic user turns, Approval/Ask-User responses (`respond`), `send`, `steer`, `continueTurn`, `interrupt`, `citationIndex`, and `uiArtifacts`.
-  - `<AgentThread :thread="thread">` renders GFM tables, hardened Markdown (`<AgentMarkdown>`), resolved `[name](#resource=o_...)` citations + `<AIResourceReferences>`, interactive Approval/Question cards (`<AgentRequestCard>`), sandboxed `render_ui` widgets (`<AgentGenerativeUIView>`), and an accessible composer — with scoped slots at every boundary (`#empty`, `#turn`, `#user-message`, `#tool-call`, `#tool-details`, `#assistant-message`, `#tool-ui`, `#request`, `#message-actions`, `#composer-before`, `#composer`, `#composer-actions`):
+  - `<AgentThread :thread="thread">` renders a framed Violet Circuit surface with GFM tables, hardened Markdown (`<AgentMarkdown>`), resolved `[name](#resource=o_...)` citations + `<AIResourceReferences>`, interactive Approval/Question cards (`<AgentRequestCard>`), sandboxed `render_ui` widgets (`<AgentGenerativeUIView>`), and an `<AIPrimaryAction>` composer — with scoped slots at every boundary (`#header`, `#empty`, `#turn`, `#user-message`, `#tool-call`, `#tool-details`, `#assistant-message`, `#tool-ui`, `#request`, `#message-actions`, `#composer-before`, `#composer`, `#composer-actions`). Place thread titles, `<FormSelect>` pickers, and thread controls inside `#header`, use `.k-ai-chip` inside `.k-ai-chip-row` for starter/follow-up prompt chips (instead of `.k-btn--ghost`), and gate `#composer-before` follow-up chips behind `v-if="thread.messages.value.length"`:
 
   ```vue
   <script setup lang="ts">
   import AgentThread from '@portal/agentkit/AgentThread.vue'
   import { useAgentThread } from '@portal/agentkit/thread'
+  import FormSelect from '@portal/portalkit/FormSelect.vue'
 
   const props = defineProps<{ ctx: AddonContext; agentName: string }>()
   const thread = useAgentThread(() => props.ctx, {
@@ -67,10 +68,31 @@ Do **not** hand-roll raw `POST .../sessions` / `POST .../items` loops, regex Mar
 
   <template>
     <AgentThread :thread="thread" placeholder="Ask about your data…">
+      <template #header>
+        <div>
+          <p class="k-eyebrow">Assistant</p>
+          <h1>Ask</h1>
+        </div>
+        <div class="controls">
+          <FormSelect v-model="selectedSession" :options="sessionOptions" />
+        </div>
+      </template>
+      <template #empty="{ send, busy }">
+        <div class="k-ai-thread__empty">
+          <h2 class="k-ai-thread__empty-title">What would you like to know?</h2>
+          <div class="k-ai-chip-row k-ai-chip-row--centered">
+            <button class="k-ai-chip" :disabled="busy" @click="send('Top revenue drivers')">
+              Top revenue drivers
+            </button>
+          </div>
+        </div>
+      </template>
       <template #composer-before="{ send, busy }">
-        <button class="k-btn k-btn--ghost" :disabled="busy" @click="send('Top revenue drivers')">
-          Top revenue drivers
-        </button>
+        <div v-if="thread.messages.value.length" class="k-ai-chip-row">
+          <button class="k-ai-chip" :disabled="busy" @click="send('Summarize as table')">
+            Summarize as table
+          </button>
+        </div>
       </template>
       <template #message-actions="{ message, references }">
         <button v-if="message.content" class="k-btn k-btn--ghost" @click="saveInsight(message, references)">
@@ -95,5 +117,5 @@ Before reporting any `portal/` change as complete, audit every CSS and Vue file 
 2. **No bare `.k-btn` elements:** Every `.k-btn` element or chip carries a variant class (`.k-btn--primary`, `.k-btn--ghost`, `.k-btn--text`, or `.k-btn--danger`) or dedicated chip class with `1px solid var(--color-border-default, #dfdeeb)`.
 3. **Readable source formatting:** Keep `style.css` and Vue templates properly formatted and multi-line (never minified one-line dumps).
 4. **No raw transcript leakage:** Verify no raw `JSON.stringify(item)` message dumps or empty commentary `ASSISTANT` cards can render; format structured tool arguments/outputs inside collapsed disclosures.
-5. **Select controls for referenced workspace kinds:** Forms referencing workspace resources (`Agent`, `SemanticModel`, etc.) prefer populated `<select class="k-input">` pickers (with a fallback note when none are Ready) over raw free-text inputs.
+5. **Select controls for referenced workspace kinds:** Forms and thread headers referencing workspace resources (`Agent`, `Session`, `SemanticModel`, etc.) use `<FormSelect>` (or `<select class="k-input">` when a native element is specifically needed, with a fallback note when none are Ready) over raw free-text inputs.
 6. **Live sanity check:** Confirm `make portal-test` and `make portal` pass, verify on the live development add-on in the Console when available, and check for bottom-right FAB clearance and zero console/network errors.

@@ -8,11 +8,11 @@
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useSlots, watch } from 'vue'
-import { ArrowUp, Square } from 'lucide-vue-next'
 import { followAddonTarget } from '../addons/addonLinks'
 import AIComposer from './AIComposer.vue'
 import AIConversationStatus from './AIConversationStatus.vue'
 import AIConversationTurn from './AIConversationTurn.vue'
+import AIPrimaryAction from './AIPrimaryAction.vue'
 import AIResourceReferences from './AIResourceReferences.vue'
 import AITranscript from './AITranscript.vue'
 import AITranscriptActivity from './AITranscriptActivity.vue'
@@ -38,6 +38,7 @@ const props = withDefaults(defineProps<{
   showActivity?: boolean
   showReferences?: boolean
   showGenerativeUI?: boolean
+  framed?: boolean
   theme?: 'light' | 'dark'
   composerDisabled?: boolean
 }>(), {
@@ -48,6 +49,7 @@ const props = withDefaults(defineProps<{
   showActivity: true,
   showReferences: true,
   showGenerativeUI: true,
+  framed: true,
   theme: undefined,
   composerDisabled: false,
 })
@@ -76,6 +78,7 @@ const resolvedTheme = computed(() => props.theme ?? observedTheme.value)
 let themeObserver: MutationObserver | null = null
 
 const isStreaming = computed(() => Boolean(props.thread.activeTurn.value))
+const isEmpty = computed(() => !props.thread.messages.value.length && !props.thread.loading.value)
 const canSubmit = computed(() => Boolean(draft.value.trim()) && !props.composerDisabled && !props.thread.sending.value)
 
 const referencesByMessageID = computed(() => {
@@ -233,11 +236,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="k-ai-thread">
+  <div class="k-ai-thread" :class="{ 'k-ai-thread--framed': framed, 'k-ai-thread--empty': isEmpty }">
+    <header v-if="slots.header" class="k-ai-thread__header">
+      <slot name="header" :thread="thread" :busy="thread.busy.value" :streaming="isStreaming" />
+    </header>
     <div ref="scrollEl" class="k-ai-thread__scroll" @scroll="onScroll">
       <AITranscript>
         <div
-          v-if="!thread.messages.value.length && !thread.loading.value"
+          v-if="isEmpty"
           class="k-ai-thread__empty-wrap"
         >
           <slot name="empty" :send="sendFromSlot" :busy="thread.busy.value">
@@ -448,26 +454,21 @@ onBeforeUnmount(() => {
             </template>
             <template #primary>
               <div class="k-ai-thread__composer-controls">
-                <button
+                <AIPrimaryAction
                   v-if="isStreaming"
-                  type="button"
-                  class="k-btn k-btn--ghost"
-                  aria-label="Stop response"
+                  state="stop"
                   title="Stop response"
+                  aria-label="Stop response"
                   @click="thread.interrupt()"
-                >
-                  <Square :size="13" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  class="k-btn k-btn--primary"
+                />
+                <AIPrimaryAction
+                  v-if="!isStreaming || draft.trim()"
+                  state="send"
                   :disabled="!canSubmit"
-                  aria-label="Send message"
                   :title="isStreaming ? 'Send while working' : 'Send message'"
+                  aria-label="Send message"
                   @click="submitDraft"
-                >
-                  <ArrowUp :size="15" aria-hidden="true" />
-                </button>
+                />
               </div>
             </template>
             <template v-if="slots['composer-actions']" #footer>
