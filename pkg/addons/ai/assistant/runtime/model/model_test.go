@@ -458,7 +458,7 @@ func TestMaxToolRoundsEmitsToolLimitNoticeToSink(t *testing.T) {
 	if err != nil || out.Status != runtime.StatusCompleted || out.Final != toolLimitNotice {
 		t.Fatalf("outcome %+v: %v", out, err)
 	}
-	if n := len(s.messages); n == 0 || s.messages[n-1].Content != toolLimitNotice || s.messages[n-1].Phase != assistant.PhaseFinal {
-		t.Fatalf("expected final assistant message with toolLimitNotice, got %+v", s.messages)
+	if n := len(s.messages); n == 0 || s.messages[n-1].Content != toolLimitNotice || s.messages[n-1].Phase != assistant.PhaseFinal || s.messages[n-1].StopReason != runtime.StopReasonToolLimit {
+		t.Fatalf("expected final assistant message with toolLimitNotice and stopReason, got %+v", s.messages)
 	}
 }

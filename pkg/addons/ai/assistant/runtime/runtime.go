@@ -208,6 +208,10 @@ type Outcome struct {
 	Result json.RawMessage
 }
 
+// StopReasonToolLimit is AssistantMessage.StopReason when a turn stopped
+// because it hit its tool-call round cap.
+const StopReasonToolLimit = "tool_limit"
+
 // AssistantMessage is one complete model response, reported before its
 // calls run. A response without calls is the final one.
 type AssistantMessage struct {
@@ -215,8 +219,9 @@ type AssistantMessage struct {
 	Phase     assistant.Phase
 	ToolCalls []ToolCall
 	// Model is the model that answered, after any fallback.
-	Model    string
-	Duration time.Duration
+	Model      string
+	Duration   time.Duration
+	StopReason string
 }
 
 // ToolResult is a call that finished.

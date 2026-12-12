@@ -1,6 +1,8 @@
 export const APP_BUILDER_ROLE = 'railgrid:app-builder'
 export const WORKSPACE_TOOLS_ROLE = 'railgrid:workspace-tools'
 export type WorkspaceRoleName = typeof APP_BUILDER_ROLE | typeof WORKSPACE_TOOLS_ROLE
+export const DEFAULT_WORKSPACE_AGENT = 'workspace-assistant'
+export const DEFAULT_WORKSPACE_AGENT_MAX_TOOL_TURNS = 150
 
 const SA_PREFIX = 'agent'
 const SA_UID_LEN = 10

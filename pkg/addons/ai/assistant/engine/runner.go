@@ -654,7 +654,7 @@ func (r *runner) AssistantMessage(ctx context.Context, m runtime.AssistantMessag
 			return err
 		}
 	}
-	data := mustJSON(messageData{ToolCalls: redactToolCalls(m.ToolCalls), Model: m.Model})
+	data := mustJSON(messageData{ToolCalls: redactToolCalls(m.ToolCalls), Model: m.Model, StopReason: m.StopReason})
 	if r.message == nil {
 		if m.Content == "" && len(m.ToolCalls) == 0 {
 			return nil
