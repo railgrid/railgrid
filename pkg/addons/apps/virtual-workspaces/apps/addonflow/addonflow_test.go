@@ -232,6 +232,24 @@ func TestRequestAsksForTheDevelopmentAddon(t *testing.T) {
 			t.Errorf("acted as %q, not the session's person", who)
 		}
 	}
+
+	// If the development request fails, calling request_addon again replaces it instead of returning stale Failed state.
+	obj, err := e.client.Resource(addonRequestsGVR).Get(context.Background(), "notes-dev", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj.SetUID("uid-failed-notes-dev")
+	_ = unstructured.SetNestedField(obj.Object, extensionsv1alpha1.AddonRequestPhaseFailed, "status", "phase")
+	_ = unstructured.SetNestedField(obj.Object, "failed once", "status", "message")
+	if _, err := e.client.Resource(addonRequestsGVR).Update(context.Background(), obj, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.call(ToolRequest, map[string]any{}); err != nil {
+		t.Fatalf("retry Failed development request via %s: %v", ToolRequest, err)
+	}
+	if retried := e.request("notes-dev"); retried.Status.Phase == extensionsv1alpha1.AddonRequestPhaseFailed || retried.UID == "uid-failed-notes-dev" {
+		t.Fatalf("expected replacement non-Failed AddonRequest, got %+v", retried)
+	}
 }
 
 // A project of another Template has no add-on to ask for.
@@ -257,6 +275,51 @@ func TestRefusalIsThePersons(t *testing.T) {
 	_, err := e.call(ToolRequest, map[string]any{})
 	if err == nil || !strings.Contains(err.Error(), "only an admin of this workspace") {
 		t.Fatalf("a refused request: %v", err)
+	}
+	var p appsv1alpha1.Project
+	if err := projects.Get(context.Background(), client.ObjectKey{Name: "notes"}, &p); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Annotations[addonrequests.DevelopmentAnnotation]; got != "" {
+		t.Fatalf("refused request mutated DevelopmentAnnotation: %q", got)
+	}
+}
+
+type conflictTemplateSwapClient struct {
+	client.Client
+	swapped bool
+}
+
+func (c *conflictTemplateSwapClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	if !c.swapped {
+		c.swapped = true
+		var stored appsv1alpha1.Project
+		if err := c.Client.Get(ctx, client.ObjectKey{Name: obj.GetName()}, &stored); err != nil {
+			return err
+		}
+		stored.Spec.Template.Name = "web"
+		if err := c.Client.Update(ctx, &stored); err != nil {
+			return err
+		}
+		return apierrors.NewConflict(appsv1alpha1.SchemeGroupVersion.WithResource("projects").GroupResource(), obj.GetName(), apierrors.NewBadRequest("template changed"))
+	}
+	return c.Client.Update(ctx, obj, opts...)
+}
+
+func TestRequestAbortsOnConcurrentTemplateChangeConflict(t *testing.T) {
+	baseProjects := projectOf(t, addonProject("notes", "addon"), addonTemplateObject("addon", false))
+	projects := &conflictTemplateSwapClient{Client: baseProjects}
+	e := newEnvWith(t, projects, "notes")
+	_, err := e.call(ToolRequest, map[string]any{})
+	if err == nil || !strings.Contains(err.Error(), "changed while recording development add-on") {
+		t.Fatalf("expected conflict abort on template switch, got: %v", err)
+	}
+	var stored appsv1alpha1.Project
+	if err := baseProjects.Get(context.Background(), client.ObjectKey{Name: "notes"}, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if secret := bindings.DevelopmentSecretFile(&stored, addonrequests.KubeconfigSlot); secret != "" {
+		t.Fatalf("wrote kubeconfig secret %q after template changed", secret)
 	}
 }
 

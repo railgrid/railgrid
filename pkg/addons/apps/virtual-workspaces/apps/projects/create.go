@@ -28,6 +28,7 @@ package projects
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -35,14 +36,17 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/addonrequests"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 )
 
@@ -401,30 +405,94 @@ func (s *Server) requestDevelopmentAddon(ctx context.Context, call verbs.Call, p
 	waitCtx, cancel := context.WithTimeout(ctx, developmentAddonWait+5*time.Second)
 	ar, failed := s.opts.DevelopmentAddon(waitCtx, call.Cluster, call.Caller, p)
 	cancel()
-	c := call.Workspace.Client
-	for attempt := 0; ; attempt++ {
-		changed, err := addonrequests.Record(p, ar, failed)
-		if err != nil {
-			return err
-		}
-		if !changed {
-			break
-		}
-		err = c.Update(ctx, p)
-		if err == nil {
-			break
-		}
-		if !apierrors.IsConflict(err) || attempt >= 3 {
-			return err
-		}
-		if err := c.Get(ctx, client.ObjectKeyFromObject(p), p); err != nil {
-			return err
-		}
+	if err := recordDevelopmentAddon(ctx, call.Workspace.Client, p, ar, failed); err != nil {
+		return err
 	}
 	if problem := p.GetAnnotations()[addonrequests.DevelopmentAnnotation]; problem != "" {
 		return status.emit("The project has no development add-on yet: " + problem)
 	}
 	return status.emit("The development add-on " + addonrequests.DevelopmentName(p.Name) + " is asked for; the sandbox serves it once the hub has made it")
+}
+
+func recordDevelopmentAddon(ctx context.Context, c client.Client, p *appsv1alpha1.Project, ar *extensionsv1alpha1.AddonRequest, failed error) error {
+	origUID := p.UID
+	origTemplate := p.Spec.Template.DeepCopy()
+	for attempt := 0; ; attempt++ {
+		candidate := p.DeepCopy()
+		changed, err := addonrequests.Record(candidate, ar, failed)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			return nil
+		}
+		err = c.Update(ctx, candidate)
+		if err == nil {
+			*p = *candidate
+			return nil
+		}
+		if !apierrors.IsConflict(err) || attempt >= 3 {
+			return err
+		}
+		var latest appsv1alpha1.Project
+		if err := c.Get(ctx, client.ObjectKeyFromObject(p), &latest); err != nil {
+			return err
+		}
+		if latest.DeletionTimestamp != nil || latest.UID != origUID || !apiequality.Semantic.DeepEqual(latest.Spec.Template, origTemplate) {
+			return conflict("project changed while recording development add-on")
+		}
+		*p = latest
+	}
+}
+
+// requestDevelopmentAddonVerb is POST projects/{project}/request-development-addon:
+// asks, as the signed-in caller, for the development add-on of an add-on
+// Template project (replacing any failed AddonRequest) and records its
+// kubeconfig Secret on the Project.
+func (s *Server) requestDevelopmentAddonVerb(w http.ResponseWriter, r *http.Request, call verbs.Call) {
+	ctx := r.Context()
+	p, err := call.Project(ctx)
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	if p.DeletionTimestamp != nil {
+		verbs.WriteError(w, r, call, conflict("project is being deleted"))
+		return
+	}
+	if p.Spec.Template == nil || strings.TrimSpace(p.Spec.Template.Name) == "" {
+		verbs.WriteError(w, r, call, verbs.BadRequest("the project has no Template"))
+		return
+	}
+	info, err := templateinfo.Read(ctx, call.Workspace.Client, p.Spec.Template.Name)
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	if !info.Addon {
+		verbs.WriteError(w, r, call, verbs.BadRequest("template %s does not serve an add-on", p.Spec.Template.Name))
+		return
+	}
+	if s.opts.DevelopmentAddon == nil {
+		verbs.WriteError(w, r, call, unavailable("development add-on provisioning is not configured"))
+		return
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, developmentAddonWait+5*time.Second)
+	ar, failed := s.opts.DevelopmentAddon(waitCtx, call.Cluster, call.Caller, p)
+	cancel()
+	if failed != nil {
+		if errors.Is(failed, addonrequests.ErrRefused) {
+			verbs.WriteError(w, r, call, verbs.Errorf(http.StatusForbidden, "Forbidden", "%s", failed.Error()))
+			return
+		}
+		verbs.WriteError(w, r, call, badGateway("%s", failed.Error()))
+		return
+	}
+	if err := recordDevelopmentAddon(ctx, call.Workspace.Client, p, ar, nil); err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	verbs.WriteResult(w, r, call, developmentAddonOf(ctx, call.Workspace.Client, p))
 }
 
 // defaultProjectSpec is a new project: private, with an empty memory and a

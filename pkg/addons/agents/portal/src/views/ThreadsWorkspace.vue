@@ -72,6 +72,7 @@ import {
   type ProjectBuiltInTab,
 } from '../agent-workbench'
 import {
+  hasNewProjectDraftHandoff,
   resolveSessionProject,
   setSessionProjectCache,
   syncSessionProjectFromServer,
@@ -153,7 +154,8 @@ const userKey = computed(() => props.api.ctx.user?.id || props.api.ctx.user?.ema
 
 const defaultAgentName = computed(() => {
   const list = agentsList.value
-  return list.find(a => a.metadata.name === 'workspace-assistant')?.metadata.name
+  return list.find(a => a.metadata.name === 'assistant')?.metadata.name
+    || list.find(a => a.metadata.name === 'workspace-assistant')?.metadata.name
     || list[0]?.metadata.name
     || ''
 })
@@ -889,6 +891,10 @@ watch(
       composeAgent.value = fallback
       return
     }
+    if (hasNewProjectDraftHandoff(props.api.cluster) && !props.agent && !props.threadId) {
+      composeAgent.value = fallback
+      return
+    }
     if (!userPickedComposeAgent.value && !props.agent && !props.threadId) {
       try {
         const saved = localStorage.getItem(lastUsedAgentKey.value)
@@ -1055,9 +1061,18 @@ watch(() => props.api.cluster, cluster => {
 }, { immediate: true })
 
 watch(
-  [agentReadyToMount, chatRef, () => props.threadId, () => props.api.cluster],
-  ([ready, chat, tid, cluster]) => {
+  [agentReadyToMount, chatRef, activeAgent, defaultAgentName, () => props.threadId, () => props.api.cluster],
+  ([ready, chat, currentAgent, fallbackAgent, tid, cluster]) => {
     if (!ready || !chat || tid) return
+    if (!hasNewProjectDraftHandoff(cluster)) return
+    if (fallbackAgent && currentAgent !== fallbackAgent) {
+      // Switch to default assistant without consuming the handoff yet so the
+      // remounted <AgentChat> instance receives the primed draft after swap.
+      composeAgent.value = fallbackAgent
+      agentFilter.value = ''
+      userPickedComposeAgent.value = true
+      return
+    }
     const draft = takeNewProjectDraftHandoff(cluster)
     if (draft) chat.applyDraft(draft)
   },

@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -168,8 +169,8 @@ func TestRecord(t *testing.T) {
 	if changed, err := Record(p, refused, errors.Join(ErrRefused, errors.New("forbidden"))); err != nil || !changed {
 		t.Fatalf("Record(refused) = %v, %v", changed, err)
 	}
-	if problem := p.Annotations[DevelopmentAnnotation]; !strings.Contains(problem, "request_addon") {
-		t.Fatalf("problem = %q, want how to ask later", problem)
+	if problem := p.Annotations[DevelopmentAnnotation]; !strings.Contains(problem, "project card") {
+		t.Fatalf("problem = %q, want guidance to retry from the project card", problem)
 	}
 	if bindings.DevelopmentSecretFile(p, KubeconfigSlot) != "" {
 		t.Fatal("a refused request named a Secret")
@@ -187,6 +188,71 @@ func TestRecord(t *testing.T) {
 	}
 	if changed, _ := Record(p, named, nil); changed {
 		t.Fatal("recording the same request again changed the project")
+	}
+}
+
+func TestRetryDevelopmentReplacesFailedRequest(t *testing.T) {
+	failed := request(t, "widgets-dev", StageDevelopment, "widgets", true, "")
+	_ = unstructured.SetNestedField(failed.Object, extensionsv1alpha1.AddonRequestPhaseFailed, "status", "phase")
+	_ = unstructured.SetNestedField(failed.Object, "the author has no account on the platform", "status", "message")
+	c := fakeClient(failed)
+	ar, err := RetryDevelopment(context.Background(), c, "railgrid:alice@example.com", project("widgets"), 10*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ar.Status.Phase == extensionsv1alpha1.AddonRequestPhaseFailed {
+		t.Fatalf("expected failed AddonRequest to be replaced, got %+v", ar.Status)
+	}
+	if ar.Annotations[extensionsv1alpha1.AddonRequestAuthorAnnotation] != "railgrid:alice@example.com" {
+		t.Fatalf("author = %q, want railgrid:alice@example.com", ar.Annotations[extensionsv1alpha1.AddonRequestAuthorAnnotation])
+	}
+}
+
+func TestRetryDevelopmentPreconditionsAndTerminatingRejection(t *testing.T) {
+	// 1. Delete carries the failed request's UID precondition, and poll exits immediately if replaced by a new UID.
+	failed := request(t, "widgets-dev", StageDevelopment, "widgets", true, "")
+	failed.SetUID("old-uid-1")
+	_ = unstructured.SetNestedField(failed.Object, extensionsv1alpha1.AddonRequestPhaseFailed, "status", "phase")
+	c := fakeClient(failed)
+	var sawDeleteUID string
+	c.PrependReactor("delete", "addonrequests", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		da := action.(clienttesting.DeleteAction)
+		if da.GetDeleteOptions().Preconditions != nil && da.GetDeleteOptions().Preconditions.UID != nil {
+			sawDeleteUID = string(*da.GetDeleteOptions().Preconditions.UID)
+		}
+		// Simulate immediate recreation by a concurrent actor.
+		fresh := request(t, "widgets-dev", StageDevelopment, "widgets", true, "addon-new")
+		fresh.SetUID("new-uid-2")
+		_ = c.Tracker().Update(GVR, fresh, "")
+		return true, nil, nil
+	})
+	ar, err := RetryDevelopment(context.Background(), c, "railgrid:alice@example.com", project("widgets"), 10*time.Millisecond)
+	if err != nil || sawDeleteUID != "old-uid-1" || ar.UID != "new-uid-2" {
+		t.Fatalf("RetryDevelopment replacement = ar:%+v err:%v sawDeleteUID:%q", ar, err, sawDeleteUID)
+	}
+
+	// 2. EnsureDevelopment handles AlreadyExists races by re-fetching the existing request.
+	cRace := fakeClient()
+	raceObj := request(t, "widgets-dev", StageDevelopment, "widgets", true, "addon-race")
+	cRace.PrependReactor("create", "addonrequests", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		_ = cRace.Tracker().Add(raceObj)
+		return true, nil, apierrors.NewAlreadyExists(extensionsv1alpha1.Resource("addonrequests"), "widgets-dev")
+	})
+	gotRace, err := EnsureDevelopment(context.Background(), cRace, "railgrid:alice@example.com", project("widgets"), 10*time.Millisecond)
+	if err != nil || gotRace.Status.Addon != "addon-race" {
+		t.Fatalf("EnsureDevelopment AlreadyExists race = ar:%+v err:%v", gotRace, err)
+	}
+
+	// 3. Terminating non-Failed AddonRequest is rejected instead of bound.
+	terminating := request(t, "widgets-dev", StageDevelopment, "widgets", true, "addon-dying")
+	now := metav1.Now()
+	terminating.SetDeletionTimestamp(&now)
+	cTerm := fakeClient(terminating)
+	if _, err := EnsureDevelopment(context.Background(), cTerm, "railgrid:alice@example.com", project("widgets"), 10*time.Millisecond); err == nil || !strings.Contains(err.Error(), "being deleted") {
+		t.Fatalf("expected terminating error from EnsureDevelopment, got %v", err)
+	}
+	if got := Problem(&extensionsv1alpha1.AddonRequest{ObjectMeta: metav1.ObjectMeta{Name: "widgets-dev", DeletionTimestamp: &now}}); !strings.Contains(got, "being deleted") {
+		t.Fatalf("Problem(terminating) = %q", got)
 	}
 }
 

@@ -110,7 +110,7 @@ build-code: build-code-portal ## Build the code add-on (init + serve in one bina
 # exported scaffold carries (hack/export-addon-scaffold.sh), with a copy of
 # the portalkit and add-on contract files it imports from portal/src.
 QUICKSTART_PORTAL := pkg/addons/quickstart/portal
-QUICKSTART_PORTAL_SOURCES := $(shell find $(QUICKSTART_PORTAL)/src portal/src/portalkit portal/src/addons portal/src/lib -type f 2>/dev/null) \
+QUICKSTART_PORTAL_SOURCES := $(shell find $(QUICKSTART_PORTAL)/src portal/src/portalkit portal/src/agentkit portal/src/addons portal/src/lib -type f 2>/dev/null) \
 	$(QUICKSTART_PORTAL)/package.json $(QUICKSTART_PORTAL)/package-lock.json $(QUICKSTART_PORTAL)/vite.config.ts $(QUICKSTART_PORTAL)/tsconfig.json
 
 $(QUICKSTART_PORTAL)/node_modules: $(QUICKSTART_PORTAL)/package-lock.json
@@ -134,7 +134,7 @@ build-quickstart: build-quickstart-portal ## Build the quickstart add-on, the on
 # there; the bundle is copied into the add-on's portal/dist, which its binary
 # embeds.
 QUICKSTART_FLAVOUR_PORTALS := $(abspath $(BINDIR))/addon-portals
-QUICKSTART_FRAME_SOURCES := $(shell find $(QUICKSTART_PORTAL)/src portal/src/portalkit portal/src/addons portal/src/lib -type f 2>/dev/null) \
+QUICKSTART_FRAME_SOURCES := $(shell find $(QUICKSTART_PORTAL)/src portal/src/portalkit portal/src/agentkit portal/src/addons portal/src/lib -type f 2>/dev/null) \
 	$(QUICKSTART_PORTAL)/package.json $(QUICKSTART_PORTAL)/package-lock.json $(QUICKSTART_PORTAL)/vite.config.ts $(QUICKSTART_PORTAL)/tsconfig.json \
 	hack/compose-addon-portal.sh
 # compose-quickstart-portal composes flavour $(1)'s pages and installs their

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch, type Component } from 'vue'
-import { AppWindow, ArrowRight, ClipboardList, LayoutGrid, Loader2, Plus, Search, Trash2, TrendingUp, X } from 'lucide-vue-next'
+import { AppWindow, ArrowRight, Blocks, ClipboardList, LayoutGrid, Loader2, Plus, Search, Trash2, TrendingUp, X } from 'lucide-vue-next'
 import FirstRunGuide from '@portal/portalkit/FirstRunGuide.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LayoutSelector from '@portal/portalkit/LayoutSelector.vue'
@@ -13,11 +13,12 @@ import { confirmDialog } from '@portal/portalkit/confirm'
 import { readLayoutPreference, writeLayoutPreference, type LayoutMode } from '@portal/portalkit/layoutPreference'
 import { toast } from '@portal/portalkit/toast'
 import type { ApiClient } from '../api'
-import { deleteProject, getProjectThumbnail, getProjectView, type ProjectSummary } from '../projectsApi'
-import { offerNewProjectDraftHandoff } from '../projectAffinity'
+import { deleteProject, getProjectThumbnail, getProjectView, type ProjectDevelopmentAddon, type ProjectSummary } from '../projectsApi'
+import { offerNewProjectDraftHandoff, offerPendingProjectHandoff } from '../projectAffinity'
 import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
 import { useAuthorityGuard, useStoreRevision } from '../vue/runtime'
+import ProjectAddonDialog from './projects/ProjectAddonDialog.vue'
 
 const props = defineProps<{ store: AppStore; api: ApiClient }>()
 const emit = defineEmits<{ navigate: [route: Route] }>()
@@ -89,9 +90,13 @@ const deletingName = ref('')
 const deletingUID = ref('')
 const thumbnailURLs = ref<Record<string, string>>({})
 const thumbnailRevisions = new Map<string, string>()
+const developmentAddons = ref<Record<string, ProjectDevelopmentAddon>>({})
+const addonDialogProject = ref<ProjectSummary | null>(null)
+const openingProjectKey = ref('')
 
 let hydrateGeneration = 0
 let hydrateController: AbortController | null = null
+let openSeq = 0
 let thumbnailTimer: number | undefined
 let thumbnailDelay = THUMBNAIL_REFRESH_INITIAL_DELAY_MS
 let thumbnailWindowStart = 0
@@ -189,8 +194,46 @@ function projectHref(name: string): string {
   return base ? `${base}/${path}` : path
 }
 
-function openProject(name: string): void {
-  emit('navigate', { kind: 'project', name })
+async function openProject(project: ProjectSummary): Promise<void> {
+  if (isProjectDeleting(project)) return
+  const key = thumbKey(project)
+  const cachedAddon = developmentAddons.value[key]
+  if (cachedAddon) {
+    openSeq++
+    addonDialogProject.value = project
+    return
+  }
+  if (openingProjectKey.value === key) return
+  const seq = ++openSeq
+  openingProjectKey.value = key
+  const authority = captureAuthority()
+  try {
+    const view = await getProjectView(authority.api.ctx, project.name)
+    if (seq !== openSeq || !authorityIsCurrent(authority) || unmounted || isProjectDeleting(project)) return
+    if (view.developmentAddon) {
+      developmentAddons.value = { ...developmentAddons.value, [key]: view.developmentAddon }
+      addonDialogProject.value = project
+      return
+    }
+  } catch {
+    // Fall back to the project route if view metadata cannot be read here.
+  } finally {
+    if (openingProjectKey.value === key) openingProjectKey.value = ''
+  }
+  if (seq !== openSeq || !authorityIsCurrent(authority) || unmounted || isProjectDeleting(project)) return
+  emit('navigate', { kind: 'project', name: project.name })
+}
+
+function closeAddonDialog(): void {
+  openSeq++
+  addonDialogProject.value = null
+}
+
+function openAddonProjectInThread(projectName: string): void {
+  openSeq++
+  addonDialogProject.value = null
+  offerPendingProjectHandoff(props.api.cluster, projectName)
+  emit('navigate', { kind: 'threads' })
 }
 
 function followProjectLink(event: MouseEvent, project: ProjectSummary | null): void {
@@ -200,12 +243,12 @@ function followProjectLink(event: MouseEvent, project: ProjectSummary | null): v
   }
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   event.preventDefault()
-  openProject(project.name)
+  void openProject(project)
 }
 
 function enterProjectTableRow(row: Record<string, unknown>): void {
   const project = projectFromTableRow(row)
-  if (project && !isProjectDeleting(project)) openProject(project.name)
+  if (project && !isProjectDeleting(project)) void openProject(project)
 }
 
 function startCreateProject(draft?: string): void {
@@ -231,6 +274,15 @@ function pruneThumbnails(): void {
     changed = true
   }
   if (changed) thumbnailURLs.value = next
+
+  const nextAddons = { ...developmentAddons.value }
+  let addonsChanged = false
+  for (const key of Object.keys(nextAddons)) {
+    if (live.has(key)) continue
+    delete nextAddons[key]
+    addonsChanged = true
+  }
+  if (addonsChanged) developmentAddons.value = nextAddons
 }
 
 async function hydrateThumbnails(generation: number, cluster: string): Promise<void> {
@@ -260,6 +312,11 @@ async function hydrateThumbnails(generation: number, cluster: string): Promise<v
         if (!isCurrent()) return
         if (project.uid && view.uid && project.uid !== view.uid) {
           retryNames.add(project.name)
+          continue
+        }
+        if (view.developmentAddon) {
+          developmentAddons.value = { ...developmentAddons.value, [key]: view.developmentAddon }
+          deleteThumbnail(key)
           continue
         }
         if (view.thumbnail?.refreshing) retryNames.add(project.name)
@@ -304,6 +361,7 @@ async function hydrateThumbnails(generation: number, cluster: string): Promise<v
 watch(
   () => props.api.cluster,
   () => {
+    openSeq++
     hydrateGeneration++
     hydrateController?.abort()
     hydrateController = null
@@ -311,6 +369,9 @@ watch(
     thumbnailDelay = THUMBNAIL_REFRESH_INITIAL_DELAY_MS
     thumbnailWindowStart = 0
     revokeAllThumbnails()
+    developmentAddons.value = {}
+    addonDialogProject.value = null
+    openingProjectKey.value = ''
   },
 )
 
@@ -561,12 +622,16 @@ onBeforeUnmount(() => {
                         </div>
                       </div>
                       <span class="agents-project-thumb-card__wireframe-badge">
-                        <AppWindow :size="15" :stroke-width="1.75" />
+                        <Blocks v-if="developmentAddons[thumbKey(project)]" :size="15" :stroke-width="1.75" />
+                        <AppWindow v-else :size="15" :stroke-width="1.75" />
                       </span>
                     </div>
                   </div>
                   <div class="agents-project-thumb-card__body">
-                    <div class="agents-project-thumb-card__title">{{ project.displayName }}</div>
+                    <div class="agents-project-thumb-card__title">
+                      {{ project.displayName }}
+                      <span v-if="developmentAddons[thumbKey(project)]" class="agents-project-addon-tag">Add-on</span>
+                    </div>
                     <div class="agents-project-thumb-card__desc">{{ project.description || project.name }}</div>
                     <div class="agents-project-thumb-card__footer">
                       <StatusBadge
@@ -651,6 +716,17 @@ onBeforeUnmount(() => {
           </ResourceTable>
         </template>
       </div>
+
+      <ProjectAddonDialog
+        :open="!!addonDialogProject"
+        :api="api"
+        :project-name="addonDialogProject?.name || ''"
+        :project-display-name="addonDialogProject?.displayName"
+        :template-name="addonDialogProject?.template"
+        :initial-addon="addonDialogProject ? developmentAddons[thumbKey(addonDialogProject)] ?? null : null"
+        @close="closeAddonDialog"
+        @open-thread="openAddonProjectInThread"
+      />
     </template>
   </ResourcePage>
 </template>

@@ -32,6 +32,11 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+// ReadOnlyVerbsAnnotation lists custom "<resource>/<verb>" subresources on an
+// add-on's APIExport that are safe to include in railgrid:workspace-access as
+// read-only query actions ("create" verb in kcp).
+const ReadOnlyVerbsAnnotation = "extensions.railgrid.ai/read-only-verbs"
+
 // Verb is a verb an add-on serves on the objects of one of its resources:
 // the custom subresource "<Resource>/<Name>" of its APIExport.
 type Verb struct {
@@ -40,6 +45,10 @@ type Verb struct {
 	Resource string
 	// Name is the verb, a DNS label.
 	Name string
+	// ReadOnly marks the verb as safe for workspace-access identities
+	// (for example read/query MCP or subresource actions). Mutating verbs
+	// leave this false.
+	ReadOnly bool
 }
 
 // Claim is a permission claim of an add-on's APIExport: what it needs in a
@@ -222,6 +231,8 @@ func Generate(opts GenerateOptions) (fs.FS, error) {
 	virtual := map[string]any{"virtual": map[string]any{"reference": map[string]any{
 		"apiGroup": opts.Group, "kind": EndpointSliceKind, "name": opts.Endpoint,
 	}}}
+	readOnlySet := map[string]bool{}
+	var readOnlyVerbs []string
 	for _, verb := range opts.Verbs {
 		if problems := validation.IsDNS1123Label(verb.Name); len(problems) > 0 {
 			return nil, fmt.Errorf("generate: verb %q: %s", verb.Name, strings.Join(problems, "; "))
@@ -236,10 +247,16 @@ func Generate(opts GenerateOptions) (fs.FS, error) {
 		if err != nil {
 			return nil, err
 		}
+		subresource := verb.Resource + "/" + verb.Name
 		resources = append(resources, map[string]any{
-			"group": opts.Group, "name": verb.Resource + "/" + verb.Name, "schema": schemaName, "storage": virtual,
+			"group": opts.Group, "name": subresource, "schema": schemaName, "storage": virtual,
 		})
+		if verb.ReadOnly && !readOnlySet[subresource] {
+			readOnlySet[subresource] = true
+			readOnlyVerbs = append(readOnlyVerbs, subresource)
+		}
 	}
+	sort.Strings(readOnlyVerbs)
 	if opts.MCP {
 		if plurals[MCPResource] {
 			return nil, fmt.Errorf("generate: the MCP endpoint is the resource %s of %s, which a CustomResourceDefinition defines too", MCPResource, opts.Group)
@@ -303,10 +320,16 @@ func Generate(opts GenerateOptions) (fs.FS, error) {
 		}
 		claims = append(claims, entry)
 	}
+	metadata := map[string]any{"name": opts.ExportName}
+	if len(readOnlyVerbs) > 0 {
+		metadata["annotations"] = map[string]any{
+			ReadOnlyVerbsAnnotation: strings.Join(readOnlyVerbs, ","),
+		}
+	}
 	export, err := yaml.Marshal(map[string]any{
 		"apiVersion": "apis.kcp.io/v1alpha2",
 		"kind":       "APIExport",
-		"metadata":   map[string]any{"name": opts.ExportName},
+		"metadata":   metadata,
 		"spec":       map[string]any{"permissionClaims": claims, "resources": resources},
 	})
 	if err != nil {

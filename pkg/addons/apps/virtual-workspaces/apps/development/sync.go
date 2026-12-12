@@ -91,9 +91,12 @@ type syncRequest struct {
 	Files          []syncFile `json:"files"`
 	DeletedPaths   []string   `json:"deletePaths,omitempty"`
 	SourceRevision uint64     `json:"sourceRevision"`
-	// An agent requires the digest alongside the revision.
-	SourceDigest string `json:"explicitSourceDigest"`
-	Restart      string `json:"restart,omitempty"`
+	// An agent requires exactly one digest field alongside the revision:
+	// sourceDigest for a full working copy (pruning removed managed files),
+	// explicitSourceDigest when files were skipped so they are preserved.
+	SourceDigest         string `json:"sourceDigest,omitempty"`
+	ExplicitSourceDigest string `json:"explicitSourceDigest,omitempty"`
+	Restart              string `json:"restart,omitempty"`
 }
 
 type skippedFile struct {
@@ -343,11 +346,16 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 			entryPaths(routedOversized[component]),
 			overBounds,
 			binaryComponents[component])
+		digest := syncDigest(files)
 		request := syncRequest{
 			Files:        files,
 			DeletedPaths: routedDeleted[component],
-			SourceDigest: syncDigest(files),
 			Restart:      "auto",
+		}
+		if len(skipped) > 0 {
+			request.ExplicitSourceDigest = digest
+		} else {
+			request.SourceDigest = digest
 		}
 		body, err := s.postComponentSync(ctx, rt, offsets, ref{Name: target.ResourceName, Component: component}, snap.SourceRevision, request)
 		if err != nil {

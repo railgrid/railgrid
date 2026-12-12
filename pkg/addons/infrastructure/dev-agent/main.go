@@ -998,7 +998,7 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 			case req.SourceRevision == previous.SourceRevision && normalizeSourceDigest(previous.SourceDigest) != gotDigest:
 				http.Error(w, "workspace sync revision was already applied with a different digest", http.StatusConflict)
 				return
-			case req.SourceRevision == previous.SourceRevision && (!explicitDeletes || len(cleanDeletePaths) == 0) && len(previous.PendingReloadCommands) == 0 && !previous.PendingRestart && verifyWorkspaceManifest(root, previous) == nil:
+			case req.SourceRevision == previous.SourceRevision && len(cleanDeletePaths) == 0 && len(previous.PendingReloadCommands) == 0 && !previous.PendingRestart && verifyWorkspaceManifest(root, previous) == nil:
 				writeJSON(w, http.StatusOK, syncResponse{Phase: "Synced", SourceRevision: previous.SourceRevision, SourceDigest: previous.SourceDigest})
 				return
 			}
@@ -1025,7 +1025,7 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 	}
 
 	deleted := make([]string, 0, len(req.DeletePaths))
-	if explicitDeletes {
+	if authoritative && len(cleanDeletePaths) > 0 {
 		var err error
 		deleted, err = prepareExplicitSyncPaths(root, cleanDeletePaths, incomingPaths)
 		if err != nil {
@@ -1181,7 +1181,7 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 			// package-lock.json (or fail after doing so), so restore the exact
 			// authoritative bundle and verify the original manifest before any
 			// restart or response is accepted.
-			if explicitDeletes {
+			if len(cleanDeletePaths) > 0 {
 				if _, err := prepareExplicitSyncPaths(root, cleanDeletePaths, incomingPaths); err != nil {
 					http.Error(w, "restore explicit workspace file transitions: "+err.Error(), http.StatusInternalServerError)
 					return
@@ -1805,12 +1805,16 @@ func deleteAuthoritativeWorkspaceCandidates(root *os.Root, previous workspaceMan
 	for _, raw := range previous.Files {
 		managed[raw] = struct{}{}
 	}
+	explicitDelete := make(map[string]struct{}, len(deletePaths))
+	for _, raw := range deletePaths {
+		explicitDelete[raw] = struct{}{}
+	}
 	deleted := make([]string, 0, len(paths))
 	for _, raw := range paths {
 		if _, keep := incoming[raw]; keep {
 			continue
 		}
-		if explicit {
+		if explicit || len(deletePaths) > 0 {
 			transition := false
 			for target := range incoming {
 				if strings.HasPrefix(target, raw+"/") || strings.HasPrefix(raw, target+"/") {
@@ -1822,12 +1826,13 @@ func deleteAuthoritativeWorkspaceCandidates(root *os.Root, previous workspaceMan
 				continue
 			}
 		}
-		// When a valid prior manifest exists, explicit deletion hints are
-		// advisory and may remove only paths that manifest managed. If the
-		// manifest was missing/corrupt, explicit hints still allow safe
-		// convergence without broad deletion of unknown runtime files.
+		// When a valid prior manifest exists, prune stale files that were
+		// previously managed alongside any explicitly requested deletions,
+		// without deleting unmanaged runtime files (e.g., node_modules).
 		if found && !explicit {
-			if _, ok := managed[raw]; !ok {
+			_, wasManaged := managed[raw]
+			_, wasRequested := explicitDelete[raw]
+			if !wasManaged && !wasRequested {
 				continue
 			}
 		}

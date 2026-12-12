@@ -329,6 +329,27 @@ type RestoreWorkspaceRequest struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
+// RequestDevelopmentAddonRequest is the payload of the "request-development-addon"
+// custom subresource on projects: it asks, as the signed-in caller, for the
+// development add-on of an add-on Template project.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=request-development-addon,scope=Cluster
+type RequestDevelopmentAddonRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// Input is the request body's "input" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response's "result" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
 func init() {
 	SchemeBuilder.Register(func(scheme *runtime.Scheme) error {
 		scheme.AddKnownTypes(SchemeGroupVersion,
@@ -339,6 +360,7 @@ func init() {
 			&ImportRepositoriesRequest{},
 			&ViewRequest{},
 			&SetTemplateRequest{},
+			&RequestDevelopmentAddonRequest{},
 			&SetRepositoryRequest{},
 			&ScaffoldRequest{},
 			&FilesRequest{},

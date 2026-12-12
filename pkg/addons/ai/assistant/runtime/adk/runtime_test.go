@@ -28,6 +28,7 @@ import (
 	"time"
 
 	openaimodel "github.com/cloudwego/eino-ext/components/model/openai"
+	einoadk "github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/adk/filesystem"
 	fsmiddleware "github.com/cloudwego/eino/adk/middlewares/filesystem"
 	einomodel "github.com/cloudwego/eino/components/model"
@@ -750,9 +751,23 @@ func TestMaxIterationsEndsWithNotice(t *testing.T) {
 	}}
 	in := input(ts)
 	in.Limits.MaxToolRounds = 1
-	out, err := newRuntime(model).Start(context.Background(), turn, in, &sink{})
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, in, s)
 	if err != nil || out.Status != runtime.StatusCompleted || out.Final != toolLimitNotice {
 		t.Fatalf("outcome %+v: %v", out, err)
+	}
+	if n := len(s.messages); n == 0 || s.messages[n-1].Content != toolLimitNotice || s.messages[n-1].Phase != assistant.PhaseFinal {
+		t.Fatalf("expected final assistant message with toolLimitNotice, got %+v", s.messages)
+	}
+}
+
+func TestOutcomeCanceledOnMaxIterationsRespectsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	ts := &turnState{sink: &sink{}}
+	out, err := ts.outcome(ctx, einoadk.ErrExceedMaxIterations)
+	if !errors.Is(err, context.Canceled) || out.Status != runtime.StatusCanceled {
+		t.Fatalf("expected StatusCanceled on canceled ctx, got out=%+v err=%v", out, err)
 	}
 }
 

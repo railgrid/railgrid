@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ExternalLink, Loader2, Monitor, RefreshCw, Smartphone } from 'lucide-vue-next'
+import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import type { ApiClient } from '../../api'
-import { authorizeDevelopmentPreview, getProjectView, type ProjectView } from '../../projectsApi'
+import { authorizeDevelopmentPreview, getProjectView, requestDevelopmentAddon, type ProjectView } from '../../projectsApi'
+import { developmentAddonTarget, isAddonBound, shouldPollDevelopmentAddon } from './addonPreview'
+import ProjectAddonCard from './ProjectAddonCard.vue'
 
 const props = defineProps<{
   api: ApiClient
@@ -23,7 +26,9 @@ const MAX_AUTH_RETRY_ATTEMPTS = 6
 
 const loading = ref(false)
 const authorizing = ref(false)
+const requesting = ref(false)
 const error = ref('')
+const requestError = ref('')
 const previewURL = ref('')
 const readinessMessage = ref('')
 const projectView = ref<ProjectView | null>(null)
@@ -31,12 +36,18 @@ const viewport = ref<'desktop' | 'mobile'>('desktop')
 const frameKey = ref(0)
 
 let authSerial = 0
+let requestSeq = 0
 let authRetryDelay = AUTH_RETRY_MS
 let authRetryAttempts = 0
 let authRetryTimer: ReturnType<typeof setTimeout> | undefined
 let unmounted = false
 
 const latestSHA = computed(() => projectView.value?.repository?.commits?.[0]?.commitSHA?.slice(0, 7) || '')
+const developmentAddon = computed(() => projectView.value?.developmentAddon ?? null)
+const isAddonProject = computed(() => Boolean(developmentAddon.value))
+const addonBound = computed(() => isAddonBound(developmentAddon.value))
+const addonTarget = computed(() => developmentAddonTarget(developmentAddon.value))
+const addonHref = computed(() => addonTargetHref(props.api.ctx, addonTarget.value))
 const setupBlocker = computed(() => {
   const line = projectView.value?.setup?.line?.trim() || ''
   if (!line) return ''
@@ -82,30 +93,44 @@ async function refresh(options: { resetBackoff?: boolean } = {}): Promise<void> 
     authorizing.value = true
   }
   try {
-    const [viewRes, authRes] = await Promise.allSettled([
-      getProjectView(props.api.ctx, name),
-      authorizeDevelopmentPreview(props.api.ctx, name),
-    ])
+    const view = await getProjectView(props.api.ctx, name)
     if (serial !== authSerial || unmounted || !props.active || props.projectName !== name || props.api.cluster !== cluster) return
-    if (viewRes.status === 'fulfilled') projectView.value = viewRes.value
-    if (authRes.status === 'fulfilled') {
+    projectView.value = view
+
+    if (view?.developmentAddon) {
       error.value = ''
-      if (authRes.value.ready && authRes.value.previewURL) {
-        previewURL.value = authRes.value.previewURL
-        readinessMessage.value = ''
+      previewURL.value = ''
+      readinessMessage.value = ''
+      if (shouldPollDevelopmentAddon(view.developmentAddon)) {
+        scheduleAuthRetry()
+      } else {
         authRetryDelay = AUTH_RETRY_MS
         authRetryAttempts = 0
-        frameKey.value++
-      } else {
-        previewURL.value = ''
-        readinessMessage.value = authRes.value.message || 'Development preview is starting…'
-        scheduleAuthRetry()
       }
+      return
+    }
+
+    const auth = await authorizeDevelopmentPreview(props.api.ctx, name)
+    if (serial !== authSerial || unmounted || !props.active || props.projectName !== name || props.api.cluster !== cluster) return
+    error.value = ''
+    if (auth.ready && auth.previewURL) {
+      previewURL.value = auth.previewURL
+      readinessMessage.value = ''
+      authRetryDelay = AUTH_RETRY_MS
+      authRetryAttempts = 0
+      frameKey.value++
     } else {
-      error.value = authRes.reason instanceof Error ? authRes.reason.message : 'Preview runtime unavailable.'
-      if (!isTerminalAuthError(authRes.reason)) {
+      previewURL.value = ''
+      readinessMessage.value = auth.message || 'Development preview is starting…'
+      if (auth.reason !== 'addon_no_browser_preview') {
         scheduleAuthRetry()
       }
+    }
+  } catch (err) {
+    if (serial !== authSerial || unmounted || !props.active || props.projectName !== name || props.api.cluster !== cluster) return
+    error.value = err instanceof Error ? err.message : 'Preview runtime unavailable.'
+    if (!isTerminalAuthError(err)) {
+      scheduleAuthRetry()
     }
   } finally {
     if (serial === authSerial) {
@@ -115,7 +140,33 @@ async function refresh(options: { resetBackoff?: boolean } = {}): Promise<void> 
   }
 }
 
+async function handleRequestAddon(): Promise<void> {
+  const name = props.projectName
+  const cluster = props.api.cluster
+  if (!name || requesting.value) return
+  const seq = ++requestSeq
+  clearAuthRetry()
+  requesting.value = true
+  requestError.value = ''
+  try {
+    const next = await requestDevelopmentAddon(props.api.ctx, name)
+    if (seq !== requestSeq || unmounted || props.projectName !== name || props.api.cluster !== cluster) return
+    if (projectView.value) {
+      projectView.value = { ...projectView.value, developmentAddon: next }
+    }
+    await refresh({ resetBackoff: true })
+  } catch (err) {
+    if (seq !== requestSeq || unmounted || props.projectName !== name || props.api.cluster !== cluster) return
+    requestError.value = err instanceof Error ? err.message : 'Could not request the development add-on.'
+  } finally {
+    if (seq === requestSeq) requesting.value = false
+  }
+}
+
 watch([() => props.projectName, () => props.api.cluster], () => {
+  requestSeq += 1
+  requesting.value = false
+  requestError.value = ''
   authSerial += 1
   clearAuthRetry()
   authRetryDelay = AUTH_RETRY_MS
@@ -140,9 +191,9 @@ watch([() => props.projectName, () => props.api.cluster, () => props.active, () 
 }, { immediate: true })
 
 watch(
-  [previewURL, loading, latestSHA],
-  ([url, isLoading, sha]) => {
-    emit('status', { previewURL: url, loading: isLoading, ready: Boolean(url), latestSHA: sha })
+  [previewURL, addonBound, loading, latestSHA],
+  ([url, bound, isLoading, sha]) => {
+    emit('status', { previewURL: url, loading: isLoading, ready: Boolean(url || bound), latestSHA: sha })
   },
   { immediate: true },
 )
@@ -157,8 +208,8 @@ onBeforeUnmount(() => {
   <div class="agents-project-pane" :class="{ 'agents-project-pane--fullscreen': hideToolbar }">
     <div v-if="!hideToolbar" class="agents-project-toolbar agents-preview-toolbar">
       <div class="agents-preview-address">
-        <code :title="previewURL || `https://${projectName}-dev.railgrid.local`">
-          {{ previewURL || `https://${projectName}-dev.railgrid.local` }}
+        <code :title="isAddonProject ? developmentAddon?.displayName : (previewURL || `https://${projectName}-dev.railgrid.local`)">
+          {{ isAddonProject ? developmentAddon?.displayName : (previewURL || `https://${projectName}-dev.railgrid.local`) }}
         </code>
         <button
           v-if="latestSHA"
@@ -171,7 +222,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <div class="agents-project-toolbar__controls">
-        <div class="agents-preview-viewport" role="group" aria-label="Preview viewport">
+        <div v-if="!isAddonProject" class="agents-preview-viewport" role="group" aria-label="Preview viewport">
           <button
             type="button"
             class="agents-preview-viewport__btn"
@@ -206,7 +257,17 @@ onBeforeUnmount(() => {
           <RefreshCw :size="14" :class="{ 'k-spin': loading }" :stroke-width="1.75" aria-hidden="true" />
         </button>
         <a
-          v-if="previewURL"
+          v-if="isAddonProject && addonBound && addonHref"
+          :href="addonHref"
+          class="k-icon-action"
+          :title="`Open ${developmentAddon?.displayName}`"
+          :aria-label="`Open ${developmentAddon?.displayName}`"
+          @click="followAddonTarget(api.ctx, addonTarget, $event)"
+        >
+          <ExternalLink :size="14" :stroke-width="1.75" aria-hidden="true" />
+        </a>
+        <a
+          v-else-if="previewURL"
           :href="previewURL"
           target="_blank"
           rel="noopener noreferrer"
@@ -221,9 +282,29 @@ onBeforeUnmount(() => {
 
     <div
       class="agents-project-preview-stage"
-      :class="viewport === 'mobile' ? 'is-mobile' : 'is-desktop'"
+      :class="!isAddonProject && viewport === 'mobile' ? 'is-mobile' : 'is-desktop'"
     >
-      <div v-if="authorizing && !previewURL && !readinessMessage && !error" class="agents-project-state">
+      <div v-if="isAddonProject && developmentAddon" class="agents-addon-preview">
+        <InlineNotification
+          v-if="error"
+          tone="warning"
+          title="Could not refresh add-on status"
+          :message="error"
+          action-label="Retry"
+          @action="refresh({ resetBackoff: true })"
+        />
+        <ProjectAddonCard
+          :ctx="api.ctx"
+          :addon="developmentAddon"
+          :template-name="projectView?.template"
+          :loading="loading"
+          :requesting="requesting"
+          :request-error="requestError"
+          @refresh="refresh({ resetBackoff: true })"
+          @request-addon="handleRequestAddon"
+        />
+      </div>
+      <div v-else-if="authorizing && !previewURL && !readinessMessage && !error" class="agents-project-state">
         <Loader2 class="k-spin" :size="20" aria-hidden="true" />
         <span>Authorizing development preview…</span>
       </div>
