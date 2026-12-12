@@ -28,6 +28,12 @@
       ],
       "lucide-vue-next": [
         "./node_modules/lucide-vue-next"
+      ],
+      "dompurify": [
+        "./node_modules/dompurify"
+      ],
+      "marked": [
+        "./node_modules/marked"
       ]
     }
   },

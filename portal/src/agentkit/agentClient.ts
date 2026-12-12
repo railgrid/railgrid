@@ -3,6 +3,8 @@
 import type { AddonContext } from '../addons/addonContext'
 import type { AIActivityRow, AIActivityStatus } from './activity'
 import { citedObjectsFromItems, type CitedObject } from './resourceCitations'
+import { parseSSEFrame, readSSE, type SSEFrame } from './thread/sse'
+import type { Item, Request, SessionEvent, Turn } from './thread/types'
 
 export type AgentTurnStatus = 'queued' | 'running' | 'waiting' | 'completed' | 'failed' | 'interrupted' | (string & {})
 
@@ -105,11 +107,8 @@ export interface AgentTurnView {
   inProgress: boolean
 }
 
-export interface AgentSSEFrame {
-  id?: string
-  event?: string
-  data: string
-}
+export type AgentSSEFrame = SSEFrame
+export { parseSSEFrame }
 
 export class AgentChatError extends Error {
   readonly status: number
@@ -215,26 +214,6 @@ function unwrapSnapshot(result: unknown): AgentSessionSnapshot {
     events: Array.isArray(bag.events) ? bag.events as AgentSessionEvent[] : undefined,
     eventSeq: typeof bag.eventSeq === 'number' ? bag.eventSeq : 0,
   }
-}
-
-export function parseSSEFrame(raw: string): AgentSSEFrame | null {
-  let id: string | undefined
-  let event: string | undefined
-  const data: string[] = []
-  let sawField = false
-  for (const line of raw.split(/\r?\n/)) {
-    if (line === '' || line.startsWith(':')) continue
-    const colon = line.indexOf(':')
-    const field = colon < 0 ? line : line.slice(0, colon)
-    let value = colon < 0 ? '' : line.slice(colon + 1)
-    if (value.startsWith(' ')) value = value.slice(1)
-    sawField = true
-    if (field === 'id') id = value
-    else if (field === 'event') event = value
-    else if (field === 'data') data.push(value)
-  }
-  if (!sawField) return null
-  return { id, event, data: data.join('\n') }
 }
 
 function findLastItem<T>(list: readonly T[], predicate: (value: T) => boolean): T | undefined {
@@ -348,8 +327,17 @@ export interface AgentChatClient {
   listSessions(input?: { limit?: number; archived?: boolean; continue?: string }, signal?: AbortSignal): Promise<AgentSession[]>
   createSession(input?: { id?: string; title?: string; visibility?: 'private' | 'shared'; model?: string; settings?: Record<string, unknown> }): Promise<AgentSession>
   getSnapshot(sessionID: string, input?: { after?: number; before?: number; limit?: number }, signal?: AbortSignal): Promise<AgentSessionSnapshot>
-  sendTurn(sessionID: string, content: string, opts?: { clientRequestID?: string; skills?: string[]; data?: Record<string, unknown> }): Promise<AgentTurn | unknown>
+  sendTurn(sessionID: string, content: string, opts?: { clientRequestID?: string; attachments?: string[]; skills?: string[]; data?: Record<string, unknown> }): Promise<AgentTurn | unknown>
+  steer(sessionID: string, content: string, opts?: { turnID?: string; clientRequestID?: string }): Promise<Item>
+  continueTurn(sessionID: string, turnID: string, opts?: { content?: string; clientRequestID?: string }): Promise<Turn>
+  respond(sessionID: string, input: { requestID: string; approved?: boolean; answer?: string; note?: string }): Promise<Request>
   interrupt(sessionID: string, turnID?: string): Promise<unknown>
+  events(
+    sessionID: string,
+    afterSequence: number,
+    signal?: AbortSignal,
+    onOpen?: () => void,
+  ): AsyncGenerator<SessionEvent>
   subscribeEvents(
     sessionID: string,
     afterSequence: number,
@@ -418,6 +406,7 @@ export function createAgentChatClient(
         content,
         clientRequestID: opts.clientRequestID ?? nextClientRequestID(),
       }
+      if (opts.attachments?.length) payload.attachments = opts.attachments
       if (opts.skills?.length || opts.data) {
         payload.data = opts.skills?.length ? { ...opts.data, skills: opts.skills } : opts.data
       }
@@ -425,76 +414,83 @@ export function createAgentChatClient(
       return res?.turn ?? res
     },
 
+    async steer(sessionID, content, opts = {}) {
+      const payload: Record<string, unknown> = {
+        sessionID,
+        content,
+        clientRequestID: opts.clientRequestID ?? nextClientRequestID(),
+      }
+      if (opts.turnID) payload.turnID = opts.turnID
+      const res = await postVerb<{ item?: Item }>('steer', payload)
+      return res?.item ?? (res as unknown as Item)
+    },
+
+    async continueTurn(sessionID, turnID, opts = {}) {
+      const payload: Record<string, unknown> = {
+        sessionID,
+        turnID,
+        clientRequestID: opts.clientRequestID ?? nextClientRequestID(),
+      }
+      if (opts.content !== undefined) payload.content = opts.content
+      const res = await postVerb<{ turn?: Turn }>('continue', payload)
+      return res?.turn ?? (res as unknown as Turn)
+    },
+
+    async respond(sessionID, input) {
+      const res = await postVerb<{ request?: Request }>('respond', { sessionID, ...input })
+      return res?.request ?? (res as unknown as Request)
+    },
+
     async interrupt(sessionID, turnID) {
       return await postVerb('interrupt', turnID ? { sessionID, turnID } : { sessionID })
+    },
+
+    async *events(sessionID, afterSequence, signal, onOpen) {
+      const response = await ctx.fetch(
+        verbURL('events', { sessionID, afterSequence: afterSequence > 0 ? afterSequence : undefined }),
+        { method: 'GET', headers: { Accept: 'text/event-stream' }, signal },
+      )
+      if (!response.ok) {
+        const text = await response.text().catch(() => '')
+        let envelope: Envelope<unknown> | null = null
+        try {
+          envelope = text ? JSON.parse(text) as Envelope<unknown> : null
+        } catch {
+          envelope = null
+        }
+        const msg = envelope?.error?.message || envelope?.message || text.trim() || `HTTP ${response.status}`
+        const code = envelope?.error?.code || envelope?.reason || ''
+        throw new AgentChatError(response.status, msg, code)
+      }
+      if (!response.body) {
+        throw new AgentChatError(response.status, 'the events stream has no body')
+      }
+      onOpen?.()
+      for await (const frame of readSSE(response.body, signal)) {
+        if (!frame.data || signal?.aborted) continue
+        let raw: unknown
+        try {
+          raw = JSON.parse(frame.data)
+        } catch {
+          continue
+        }
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+        const parsed = raw as SessionEvent
+        if (typeof parsed.seq !== 'number' && frame.id) {
+          const parsedID = Number(frame.id)
+          if (Number.isFinite(parsedID)) parsed.seq = parsedID
+        }
+        if (!parsed.type && frame.event) parsed.type = frame.event
+        yield parsed
+      }
     },
 
     async subscribeEvents(sessionID, afterSequence, onEvent, options = {}) {
       const { signal, onOpen, onError } = options
       try {
-        const response = await ctx.fetch(
-          verbURL('events', { sessionID, afterSequence: afterSequence > 0 ? afterSequence : undefined }),
-          { method: 'GET', headers: { Accept: 'text/event-stream' }, signal },
-        )
-        if (!response.ok) {
-          const text = await response.text().catch(() => '')
-          throw new AgentChatError(response.status, text.trim() || `HTTP ${response.status}`)
-        }
-        if (!response.body) {
-          throw new AgentChatError(response.status, 'the events stream has no body')
-        }
-        onOpen?.()
-
-        const reader = response.body.getReader()
-        if (signal?.aborted) {
-          void reader.cancel().catch(() => {})
-          try { reader.releaseLock() } catch { /* already released */ }
-          return
-        }
-        const decoder = new TextDecoder()
-        const onAbort = () => { void reader.cancel().catch(() => {}) }
-        signal?.addEventListener('abort', onAbort, { once: true })
-
-        let buffer = ''
-        const emitFrame = (frame: AgentSSEFrame | null) => {
-          if (!frame?.data || signal?.aborted) return
-          let raw: unknown
-          try {
-            raw = JSON.parse(frame.data)
-          } catch {
-            return
-          }
-          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return
-          const parsed = raw as AgentSessionEvent
-          if (typeof parsed.seq !== 'number' && frame.id) {
-            const parsedID = Number(frame.id)
-            if (Number.isFinite(parsedID)) parsed.seq = parsedID
-          }
-          if (!parsed.type && frame.event) parsed.type = frame.event
+        for await (const parsed of this.events(sessionID, afterSequence, signal, onOpen)) {
+          if (signal?.aborted) break
           onEvent(parsed)
-        }
-
-        try {
-          for (;;) {
-            if (signal?.aborted) break
-            const { value, done } = await reader.read()
-            if (done) break
-            buffer += decoder.decode(value, { stream: true })
-            for (;;) {
-              const match = /\r?\n\r?\n/.exec(buffer)
-              if (!match) break
-              const raw = buffer.slice(0, match.index)
-              buffer = buffer.slice(match.index + match[0].length)
-              emitFrame(parseSSEFrame(raw))
-            }
-          }
-          if (!signal?.aborted) {
-            buffer += decoder.decode()
-            emitFrame(parseSSEFrame(buffer))
-          }
-        } finally {
-          signal?.removeEventListener('abort', onAbort)
-          try { reader.releaseLock() } catch { /* already released */ }
         }
       } catch (err) {
         if (signal?.aborted) return
