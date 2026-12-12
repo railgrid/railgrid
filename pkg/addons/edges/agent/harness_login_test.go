@@ -138,3 +138,115 @@ func TestHarnessLoginEnvStripsProviderCredentials(t *testing.T) {
 		t.Fatalf("harnessLoginEnv did not set HOME=%s", home)
 	}
 }
+
+func TestClearAntigravityAuthRefusesSymlinks(t *testing.T) {
+	t.Run("symlinked home", func(t *testing.T) {
+		target := t.TempDir()
+		secret := filepath.Join(target, ".gemini", "secret.json")
+		if err := os.MkdirAll(filepath.Dir(secret), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(secret, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(t.TempDir(), "home-link")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		if err := clearAntigravityAuth(link); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("expected symlink error, got %v", err)
+		}
+		if _, err := os.Stat(secret); err != nil {
+			t.Fatalf("external file touched: %v", err)
+		}
+	})
+
+	t.Run("symlinked .config", func(t *testing.T) {
+		home := t.TempDir()
+		target := t.TempDir()
+		keep := filepath.Join(target, "keep.txt")
+		if err := os.WriteFile(keep, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(home, ".config")); err != nil {
+			t.Fatal(err)
+		}
+		if err := clearAntigravityAuth(home); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("expected symlink error, got %v", err)
+		}
+		if _, err := os.Stat(keep); err != nil {
+			t.Fatalf("external file touched: %v", err)
+		}
+	})
+
+	t.Run("symlinked .gemini", func(t *testing.T) {
+		home := t.TempDir()
+		target := t.TempDir()
+		keep := filepath.Join(target, "secret.json")
+		if err := os.WriteFile(keep, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(home, ".gemini")); err != nil {
+			t.Fatal(err)
+		}
+		if err := clearAntigravityAuth(home); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("expected symlink error, got %v", err)
+		}
+		if _, err := os.Stat(keep); err != nil {
+			t.Fatalf("external file touched: %v", err)
+		}
+	})
+
+	t.Run("symlinked .gemini/antigravity-cli", func(t *testing.T) {
+		home := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(home, ".gemini"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		target := t.TempDir()
+		keepToken := filepath.Join(target, "antigravity-oauth-token")
+		keepCache := filepath.Join(target, "cache", "data.json")
+		if err := os.MkdirAll(filepath.Dir(keepCache), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(keepToken, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(keepCache, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(home, ".gemini", "antigravity-cli")); err != nil {
+			t.Fatal(err)
+		}
+		if err := clearAntigravityAuth(home); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("expected symlink error, got %v", err)
+		}
+		if _, err := os.Stat(keepToken); err != nil {
+			t.Fatalf("external token touched: %v", err)
+		}
+		if _, err := os.Stat(keepCache); err != nil {
+			t.Fatalf("external cache touched: %v", err)
+		}
+	})
+
+	t.Run("symlinked .gemini/antigravity-cli/cache", func(t *testing.T) {
+		home := t.TempDir()
+		cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(cliDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		target := t.TempDir()
+		keep := filepath.Join(target, "keep.txt")
+		if err := os.WriteFile(keep, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(cliDir, "cache")); err != nil {
+			t.Fatal(err)
+		}
+		if err := clearAntigravityAuth(home); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("expected symlink error, got %v", err)
+		}
+		if _, err := os.Stat(keep); err != nil {
+			t.Fatalf("external file touched: %v", err)
+		}
+	})
+}

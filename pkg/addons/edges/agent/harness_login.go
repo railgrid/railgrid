@@ -227,52 +227,134 @@ func harnessLoginEnv(home string) []string {
 }
 
 func clearAntigravityAuth(home string) error {
-	for _, rel := range []string{".config", ".local", ".cache"} {
-		if err := os.RemoveAll(filepath.Join(home, rel)); err != nil {
-			return fmt.Errorf("removing %s: %w", rel, err)
-		}
-	}
-	geminiDir := filepath.Join(home, ".gemini")
-	entries, err := os.ReadDir(geminiDir)
+	homeInfo, err := os.Lstat(home)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
+		return fmt.Errorf("checking antigravity home %s: %w", home, err)
+	}
+	if homeInfo.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to clear symlinked antigravity home %s", home)
+	}
+	if !homeInfo.IsDir() {
+		return fmt.Errorf("antigravity home %s is not a directory", home)
+	}
+
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return fmt.Errorf("opening antigravity home %s: %w", home, err)
+	}
+	defer func() { _ = root.Close() }()
+
+	for _, rel := range []string{".config", ".local", ".cache"} {
+		_, exists, err := rejectRootSymlink(root, rel)
+		if err != nil {
+			return err
+		}
+		if exists {
+			if err := root.RemoveAll(rel); err != nil {
+				return fmt.Errorf("removing %s: %w", rel, err)
+			}
+		}
+	}
+
+	geminiInfo, exists, err := rejectRootSymlink(root, ".gemini")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	if !geminiInfo.IsDir() {
+		return errors.New("antigravity .gemini entry is not a directory")
+	}
+	geminiRoot, err := root.OpenRoot(".gemini")
+	if err != nil {
+		return fmt.Errorf("opening .gemini: %w", err)
+	}
+	defer func() { _ = geminiRoot.Close() }()
+
+	geminiDirFile, err := geminiRoot.Open(".")
+	if err != nil {
+		return fmt.Errorf("reading .gemini: %w", err)
+	}
+	entries, err := geminiDirFile.ReadDir(-1)
+	_ = geminiDirFile.Close()
+	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if !entry.IsDir() && strings.HasSuffix(name, ".json") {
-			if err := os.Remove(filepath.Join(geminiDir, name)); err != nil && !os.IsNotExist(err) {
+		if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 && strings.HasSuffix(name, ".json") {
+			if err := geminiRoot.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 		}
 	}
-	cliDir := filepath.Join(geminiDir, "antigravity-cli")
+
+	cliInfo, exists, err := rejectRootSymlink(geminiRoot, "antigravity-cli")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	if !cliInfo.IsDir() {
+		return errors.New("antigravity .gemini/antigravity-cli entry is not a directory")
+	}
+	cliRoot, err := geminiRoot.OpenRoot("antigravity-cli")
+	if err != nil {
+		return fmt.Errorf("opening .gemini/antigravity-cli: %w", err)
+	}
+	defer func() { _ = cliRoot.Close() }()
+
 	for _, rel := range []string{"antigravity-oauth-token", "cache"} {
-		if err := os.RemoveAll(filepath.Join(cliDir, rel)); err != nil {
-			return fmt.Errorf("removing antigravity-cli/%s: %w", rel, err)
+		_, exists, err := rejectRootSymlink(cliRoot, rel)
+		if err != nil {
+			return err
+		}
+		if exists {
+			if err := cliRoot.RemoveAll(rel); err != nil {
+				return fmt.Errorf("removing antigravity-cli/%s: %w", rel, err)
+			}
 		}
 	}
-	cliEntries, err := os.ReadDir(cliDir)
+	cliDirFile, err := cliRoot.Open(".")
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
+		return fmt.Errorf("reading .gemini/antigravity-cli: %w", err)
+	}
+	cliEntries, err := cliDirFile.ReadDir(-1)
+	_ = cliDirFile.Close()
+	if err != nil {
 		return err
 	}
 	for _, entry := range cliEntries {
-		if entry.IsDir() {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
 			continue
 		}
 		lower := strings.ToLower(entry.Name())
 		if strings.Contains(lower, "oauth") || strings.Contains(lower, "token") ||
 			strings.Contains(lower, "auth") || strings.Contains(lower, "cred") ||
 			strings.Contains(lower, "account") {
-			if err := os.Remove(filepath.Join(cliDir, entry.Name())); err != nil && !os.IsNotExist(err) {
+			if err := cliRoot.Remove(entry.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func rejectRootSymlink(root *os.Root, rel string) (os.FileInfo, bool, error) {
+	info, err := root.Lstat(rel)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("checking %s: %w", rel, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, true, fmt.Errorf("refusing to follow symlink %s", rel)
+	}
+	return info, true, nil
 }

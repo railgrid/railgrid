@@ -63,7 +63,7 @@ const (
 	processStopGrace   = 750 * time.Millisecond
 	processStopTimeout = 2 * time.Second
 	interruptTimeout   = 1500 * time.Millisecond
-	hostAuthCacheTTL   = 5 * time.Second
+	hostAuthCacheTTL   = 60 * time.Second
 )
 
 // PermissionMode names an Antigravity permission ceiling supported by the runner.
@@ -190,7 +190,17 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 		return info, fmt.Errorf("probing Antigravity ACP handshake: %w", withStderr(err, procHandle.stderr))
 	}
 	if a.cfg.AllowHostAuth {
-		info.HostAuth = a.probeHostAuth(ctx, procHandle.conn, env)
+		sig := hostAuthFileSignature(a.cfg.Home)
+		if state, definitive := a.probeHostAuth(ctx, procHandle.conn, env); definitive {
+			info.HostAuth = state
+			a.hostAuthMu.Lock()
+			a.hostAuthCacheState = state
+			a.hostAuthCacheSig = sig
+			a.hostAuthCacheAt = time.Now()
+			a.hostAuthMu.Unlock()
+		} else {
+			info.HostAuth = hostAuthLoginRequired
+		}
 	}
 	info.Ready = len(info.Reasons) == 0
 	return info, nil
@@ -225,7 +235,7 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 		return a.hostAuthCacheState
 	}
 
-	state := hostAuthLoginRequired
+	state, definitive := "", false
 	if err := ensureHomeDir(a.cfg.Home); err == nil {
 		probeHome := filepath.Clean(a.cfg.Home) + ".probe-home"
 		if err := ensureHomeDir(probeHome); err == nil {
@@ -234,30 +244,35 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 				func() {
 					defer func() { _ = procHandle.stop() }()
 					if _, err := procHandle.conn.call(ctx, "initialize", initializeParams(), nil); err == nil {
-						state = a.probeHostAuth(ctx, procHandle.conn, env)
+						state, definitive = a.probeHostAuth(ctx, procHandle.conn, env)
 					}
 				}()
 			}
 		}
 	}
 
-	if ctx.Err() == nil {
+	if definitive && ctx.Err() == nil {
 		a.hostAuthCacheState = state
 		a.hostAuthCacheSig = sig
 		a.hostAuthCacheAt = time.Now()
+		return state
 	}
-	return state
+	if a.hostAuthCacheState != "" {
+		return a.hostAuthCacheState
+	}
+	return hostAuthLoginRequired
 }
 
 // probeHostAuth checks whether cached host credentials exist and are usable
-// without spending model tokens.
-func (a *Adapter) probeHostAuth(ctx context.Context, conn *rpcConn, env []string) string {
+// without spending model tokens. The boolean reports whether the probe yielded
+// a definitive auth result rather than a transient/timeout failure.
+func (a *Adapter) probeHostAuth(ctx context.Context, conn *rpcConn, env []string) (string, bool) {
 	_, err := conn.call(ctx, "session/list", map[string]any{}, nil)
 	if err == nil {
-		return hostAuthReady
+		return hostAuthReady, true
 	}
 	if isAuthRPCError(err) {
-		return hostAuthLoginRequired
+		return hostAuthLoginRequired, true
 	}
 	// If session/list is not implemented (-32601) by an older ACP build,
 	// query `agy models` (non-billable) in the same host home.
@@ -266,13 +281,13 @@ func (a *Adapter) probeHostAuth(ctx context.Context, conn *rpcConn, env []string
 		cmd := exec.CommandContext(ctx, a.cfg.Binary, "models") //nolint:gosec // operator-configured binary
 		cmd.Env = env
 		if out, mErr := cmd.CombinedOutput(); mErr == nil {
-			return hostAuthReady
+			return hostAuthReady, true
 		} else if isAuthOutput(out) {
-			return hostAuthLoginRequired
+			return hostAuthLoginRequired, true
 		}
-		return hostAuthLoginRequired
+		return "", false
 	}
-	return hostAuthLoginRequired
+	return "", false
 }
 
 // Run executes one ACP turn (`session/new` or `session/resume` + `session/prompt`).

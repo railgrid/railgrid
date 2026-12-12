@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
@@ -94,9 +95,18 @@ func runFakeAgy(args []string) int {
 		case "initialize":
 			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"protocolVersion": 1}})
 		case "session/list":
-			if scenario == "probe-login-required" {
+			switch scenario {
+			case "probe-login-required":
 				writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32000, "message": "Authentication required"}})
-			} else {
+			case "probe-hang-if-token-present":
+				if home := os.Getenv("HOME"); home != "" {
+					if _, err := os.Stat(filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")); err == nil {
+						time.Sleep(5 * time.Second)
+						continue
+					}
+				}
+				writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"sessions": []any{}}})
+			default:
 				writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"sessions": []any{}}})
 			}
 		case "session/new":
@@ -930,6 +940,33 @@ func TestIteration1RegressionFixes(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(stateDir, "requests.json")); err != nil {
 			t.Fatalf("token change did not invalidate ProbeHostAuth cache: %v", err)
+		}
+	})
+
+	t.Run("ProbeHostAuth preserves prior ready state on transient timeout", func(t *testing.T) {
+		bin, _ := fakeAgyBinary(t, "probe-hang-if-token-present")
+		home := t.TempDir()
+		adapter := New(Config{Binary: bin, Home: home, AllowHostAuth: true}).(*Adapter)
+		info, err := adapter.Probe(context.Background())
+		if err != nil {
+			t.Fatalf("Probe: %v", err)
+		}
+		if info.HostAuth != hostAuthReady {
+			t.Fatalf("initial HostAuth = %q, want ready", info.HostAuth)
+		}
+
+		// Force cache invalidation via token write, then trigger a probe timeout.
+		cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(cliDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cliDir, "antigravity-oauth-token"), []byte("tok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		if got := adapter.ProbeHostAuth(ctx); got != hostAuthReady {
+			t.Fatalf("ProbeHostAuth on timeout = %q, want preserved %q", got, hostAuthReady)
 		}
 	})
 
