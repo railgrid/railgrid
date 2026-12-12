@@ -327,3 +327,32 @@ test('readSSE and events cancel body cleanly on pre-abort, mid-stream abort, and
   }
   assert.deepEqual(midFrames, ['{"seq":1}'])
 })
+
+test('editSession and discardSession post edit-session and discard-session verbs and validate sessionID', async () => {
+  const calls = []
+  const client = createAgentChatClient(
+    {
+      cluster: 'root:ws',
+      async fetch(url, init) {
+        calls.push({ url, body: JSON.parse(String(init.body)) })
+        if (String(url).includes('/edit-session')) {
+          return jsonResponse({ result: { id: 's-1', title: 'Renamed thread', createdBy: 'u1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:01Z' } })
+        }
+        return jsonResponse({ result: {} })
+      },
+    },
+    'workspace-assistant',
+  )
+
+  const updated = await client.editSession('s-1', { title: 'Renamed thread' })
+  assert.equal(updated.title, 'Renamed thread')
+  assert.match(calls[0].url, /\/edit-session$/)
+  assert.deepEqual(calls[0].body, { input: { sessionID: 's-1', title: 'Renamed thread' } })
+
+  await client.discardSession('s-1')
+  assert.match(calls[1].url, /\/discard-session$/)
+  assert.deepEqual(calls[1].body, { input: { sessionID: 's-1' } })
+
+  await assert.rejects(() => client.editSession('', { title: 'Nope' }), /sessionID/)
+  await assert.rejects(() => client.discardSession(''), /sessionID/)
+})

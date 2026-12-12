@@ -129,6 +129,10 @@ test('toolCallToActivityRow and formatToolDetails map statuses and pretty-print 
 test('composable AgentThread UI files follow quickstart bundling and Violet Circuit token rules', async () => {
   const vueFiles = [
     'AgentThread.vue',
+    'AgentThreadWorkspace.vue',
+    'AgentPicker.vue',
+    'AgentSessionPicker.vue',
+    'AIConversationDeleteDialog.vue',
     'AgentMarkdown.vue',
     'AgentRequestCard.vue',
     'AgentGenerativeUIView.vue',
@@ -146,6 +150,7 @@ test('composable AgentThread UI files follow quickstart bundling and Violet Circ
     'thread/question.ts',
     'thread/activity.ts',
     'thread/useAgentThread.ts',
+    'thread/useWorkspaceAgents.ts',
   ]
 
   for (const file of vueFiles) {
@@ -153,12 +158,14 @@ test('composable AgentThread UI files follow quickstart bundling and Violet Circ
     assert.doesNotMatch(src, /<style\b/, `${file} must keep CSS in thread.css instead of <style> blocks`)
     assert.doesNotMatch(src, /from\s+['"]@portal\//, `${file} must use relative imports for scaffold vendoring`)
     assert.doesNotMatch(src, /from\s+['"]@\//, `${file} must not use @/ alias imports`)
+    assert.doesNotMatch(src, /(?:from|import)\s*\(?\s*"\.\.?\//, `${file} must use single-quoted relative imports for compose-addon-portal.sh`)
   }
 
   for (const file of tsFiles) {
     const src = await readFile(path.join(here, file), 'utf8')
     assert.doesNotMatch(src, /from\s+['"]@portal\//, `${file} must use relative imports for scaffold vendoring`)
     assert.doesNotMatch(src, /from\s+['"]@\//, `${file} must not use @/ alias imports`)
+    assert.doesNotMatch(src, /(?:from|import)\s*\(?\s*"\.\.?\//, `${file} must use single-quoted relative imports for compose-addon-portal.sh`)
   }
 
   const agentThreadSrc = await readFile(path.join(here, 'AgentThread.vue'), 'utf8')
@@ -244,6 +251,15 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
 
   const stylesSrc = await readFile(path.join(here, 'styles.ts'), 'utf8')
   const agentUICss = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
-  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 78\b/)
-  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*78;/)
+  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 79\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*79;/)
+  assert.match(threadCss, /\.k-ai-thread-workspace--full-bleed\b/)
+  assert.match(threadCss, /\.k-ai-picker-popover\b/)
+  assert.match(threadCss, /\.k-ai-confirm-dialog\b/)
+
+  const workspaceSrc = await readFile(path.join(here, 'AgentThreadWorkspace.vue'), 'utf8')
+  assert.match(workspaceSrc, /v-if="slots\['tool-call'\]"/, 'AgentThreadWorkspace must conditionally forward AgentThread slots so defaults stay intact')
+  assert.equal(threadView.sessionDisplayTitle({ title: '  Daily brief  ' }), 'Daily brief')
+  assert.equal(threadView.sessionDisplayTitle({ title: '   ' }), 'New chat')
+  assert.equal(threadView.sessionDisplayTitle(undefined, 'Fallback'), 'Fallback')
 })

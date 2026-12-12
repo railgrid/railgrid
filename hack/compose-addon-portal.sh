@@ -103,7 +103,13 @@ agentkit_seeds=(
     agentkit/AgentMarkdown.vue
     agentkit/AgentRequestCard.vue
     agentkit/AgentGenerativeUIView.vue
+    agentkit/AgentPicker.vue
+    agentkit/AgentSessionPicker.vue
     agentkit/AgentThread.vue
+    agentkit/AgentThreadWorkspace.vue
+    agentkit/AIConversationDeleteDialog.vue
+    agentkit/AIConversationIdentity.vue
+    agentkit/AIConversationRenameDialog.vue
     agentkit/AIMessage.vue
     agentkit/AIConversationTurn.vue
     agentkit/AIConversationLayout.vue
@@ -121,6 +127,7 @@ agentkit_seeds=(
     agentkit/AIConversationComposer.vue
     agentkit/thread/index.ts
     agentkit/thread/useAgentThread.ts
+    agentkit/thread/useWorkspaceAgents.ts
     agentkit/thread/activity.ts
 )
 seeds+=("${agentkit_seeds[@]}")

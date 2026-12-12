@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { effectScope, nextTick, ref } from 'vue'
 import type { AddonContext } from '@portal/addons/addonContext'
-import { useAgentThread } from '@portal/agentkit/thread'
+import { useAgentThread, useWorkspaceAgents } from '@portal/agentkit/thread'
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -743,6 +743,111 @@ describe('useAgentThread composable', () => {
     expect(indexAfterTool.get('o_4921e695afd4')?.name).toBe('m1')
     expect(hookThread.messages.value.some(m => m.content === 'AB')).toBe(true)
     expect(hookThread.citationIndex.value).toBe(indexAfterTool)
+
+    scope.stop()
+  })
+
+  it('renameSession and deleteSession update sessions, active session, and respect errors/scope switches', async () => {
+    const scope = effectScope()
+    let failNext = false
+    const ctx = ref(makeCtx(async (input, init) => {
+      const url = String(input)
+      const parsed = init?.body ? JSON.parse(String(init.body)) : {}
+      const payload = parsed.input ?? parsed
+      if (url.endsWith('/sessions')) {
+        return jsonResponse({
+          result: {
+            items: [
+              { id: 's-1', title: 'Initial title', createdBy: 'u1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+              { id: 's-2', title: 'Second title', createdBy: 'u1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:01:00Z' },
+            ],
+          },
+        })
+      }
+      if (url.endsWith('/items')) {
+        return jsonResponse({
+          result: {
+            session: { id: payload.sessionID, title: payload.sessionID === 's-1' ? 'Initial title' : 'Second title', createdBy: 'u1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+            items: [],
+            hasMore: false,
+          },
+        })
+      }
+      if (url.includes('/events')) {
+        return sseResponse(['event: snapshot\ndata: {"seq":1,"items":[]}\n\n'])
+      }
+      if (url.endsWith('/edit-session')) {
+        if (failNext) return jsonResponse({ error: { message: 'Rename forbidden' } }, 403)
+        return jsonResponse({ result: { id: payload.sessionID, title: payload.title, createdBy: 'u1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:02:00Z' } })
+      }
+      if (url.endsWith('/discard-session')) {
+        if (failNext) return jsonResponse({ error: { message: 'Delete blocked' } }, 500)
+        return jsonResponse({ result: {} })
+      }
+      throw new Error(`unexpected URL ${url}`)
+    }))
+
+    const thread = scope.run(() => useAgentThread(ctx, { agent: 'workspace-assistant' }))!
+    await flushMicrotasks()
+    await thread.selectSession('s-1')
+    await flushMicrotasks()
+
+    const renamed = await thread.renameSession('s-1', 'Updated title')
+    expect(renamed?.title).toBe('Updated title')
+    expect(thread.session.value?.title).toBe('Updated title')
+    expect(thread.sessions.value.find(s => s.id === 's-1')?.title).toBe('Updated title')
+
+    failNext = true
+    const failedRename = await thread.renameSession('s-1', 'Ignored')
+    expect(failedRename).toBeUndefined()
+    expect(thread.error.value).toContain('Rename forbidden')
+    failNext = false
+
+    const deletedActive = await thread.deleteSession('s-1')
+    expect(deletedActive).toBe(true)
+    expect(thread.sessionID.value).toBe('')
+    expect(thread.sessions.value.map(s => s.id)).toEqual(['s-2'])
+
+    scope.stop()
+  })
+
+  it('useWorkspaceAgents loads agents, picks preferred/ready default, and preserves manual selection on refresh', async () => {
+    const scope = effectScope()
+    const ctx = ref(makeCtx(async (input) => {
+      const url = String(input)
+      if (url.includes('/apis/agents.ai.railgrid.ai/v1alpha1/agents')) {
+        return jsonResponse({
+          apiVersion: 'agents.ai.railgrid.ai/v1alpha1',
+          kind: 'AgentList',
+          items: [
+            {
+              metadata: { name: 'zeta-agent' },
+              spec: { displayName: 'Zeta Analyst', description: 'Backup analyst' },
+              status: { conditions: [{ type: 'Ready', status: 'False' }] },
+            },
+            {
+              metadata: { name: 'alpha-agent' },
+              spec: { displayName: 'Alpha Copilot', description: 'Primary workspace assistant' },
+              status: { conditions: [{ type: 'Ready', status: 'True' }] },
+            },
+          ],
+        })
+      }
+      throw new Error(`unexpected URL ${url}`)
+    }))
+
+    const controller = scope.run(() => useWorkspaceAgents(ctx, { preferred: 'zeta-agent' }))!
+    await flushMicrotasks()
+
+    expect(controller.agents.value.map(a => a.name)).toEqual(['alpha-agent', 'zeta-agent'])
+    expect(controller.agents.value[0].ready).toBe(true)
+    expect(controller.agents.value[1].ready).toBe(false)
+    expect(controller.selectedName.value).toBe('zeta-agent')
+
+    controller.select('alpha-agent')
+    await controller.refresh()
+    expect(controller.selectedName.value).toBe('alpha-agent')
+    expect(controller.selected.value?.displayName).toBe('Alpha Copilot')
 
     scope.stop()
   })

@@ -116,6 +116,8 @@ export interface AgentThreadController {
   loadSessions: () => Promise<Session[]>
   selectSession: (id: string) => Promise<void>
   newSession: () => void
+  renameSession: (id: string, title: string) => Promise<Session | undefined>
+  deleteSession: (id: string) => Promise<boolean>
   send: (content: string, opts?: { skills?: string[]; data?: Record<string, unknown>; title?: string }) => Promise<Turn | undefined>
   steer: (content: string) => Promise<void>
   continueTurn: (content?: string) => Promise<void>
@@ -718,6 +720,60 @@ export function useAgentThread(
     )
   }
 
+  async function renameSession(id: string, title: string): Promise<Session | undefined> {
+    if (disposed) return undefined
+    const sid = id.trim()
+    const nextTitle = title.trim()
+    if (!sid || !nextTitle) return undefined
+    const client = currentClient()
+    if (!client) return undefined
+    const scopeAtStart = scopeEpoch
+    error.value = ''
+    try {
+      const updated = (await client.editSession(sid, { title: nextTitle })) as unknown as Session
+      if (disposed || scopeEpoch !== scopeAtStart) return undefined
+      const resolvedTitle = updated.title ?? nextTitle
+      sessions.value = sessions.value.map((item) =>
+        item.id === sid ? { ...item, ...updated, title: resolvedTitle } : item,
+      )
+      if (state.value.session?.id === sid) {
+        state.value.session = { ...state.value.session, ...updated, title: resolvedTitle }
+        state.value.version += 1
+        triggerRef(state)
+      }
+      return updated
+    } catch (err) {
+      if (!disposed && scopeEpoch === scopeAtStart) {
+        error.value = errorMessage(err)
+      }
+      return undefined
+    }
+  }
+
+  async function deleteSession(id: string): Promise<boolean> {
+    if (disposed) return false
+    const sid = id.trim()
+    if (!sid) return false
+    const client = currentClient()
+    if (!client) return false
+    const scopeAtStart = scopeEpoch
+    error.value = ''
+    try {
+      await client.discardSession(sid)
+      if (disposed || scopeEpoch !== scopeAtStart) return false
+      sessions.value = sessions.value.filter((item) => item.id !== sid)
+      if (sessionID.value === sid) {
+        newSession()
+      }
+      return true
+    } catch (err) {
+      if (!disposed && scopeEpoch === scopeAtStart) {
+        error.value = errorMessage(err)
+      }
+      return false
+    }
+  }
+
   onScopeDispose(() => {
     disposed = true
     scopeEpoch++
@@ -756,6 +812,8 @@ export function useAgentThread(
     loadSessions,
     selectSession,
     newSession,
+    renameSession,
+    deleteSession,
     send,
     steer,
     continueTurn,

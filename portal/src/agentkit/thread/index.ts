@@ -18,7 +18,7 @@ export {
 
 export { formatToolDetails, toolCallToActivityRow, type FormattedToolDetails } from './activity'
 
-export { defaultSessionTitle } from './view'
+export { defaultSessionTitle, sessionDisplayTitle } from './view'
 
 export {
   useAgentThread,
@@ -26,6 +26,12 @@ export {
   type ThreadRespondVerdict,
   type UseAgentThreadOptions,
 } from './useAgentThread'
+export {
+  useWorkspaceAgents,
+  type UseWorkspaceAgentsOptions,
+  type WorkspaceAgentInfo,
+  type WorkspaceAgentsController,
+} from './useWorkspaceAgents'
 
 export {
   pendingIsQuestion,

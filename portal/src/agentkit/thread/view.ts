@@ -294,6 +294,12 @@ export function defaultSessionTitle(content: string, maxChars = 80): string {
   return Array.from(collapsed).slice(0, maxChars).join('')
 }
 
+// sessionDisplayTitle returns a session's trimmed title or a human-friendly fallback.
+export function sessionDisplayTitle(session?: { title?: string } | null, fallback = 'New chat'): string {
+  const title = session?.title?.trim()
+  return title || fallback
+}
+
 // newRequestID names one send, so a retried turn is not started twice.
 export function newRequestID(): string {
   const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`

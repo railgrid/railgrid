@@ -326,6 +326,8 @@ function nextClientRequestID(): string {
 export interface AgentChatClient {
   listSessions(input?: { limit?: number; archived?: boolean; continue?: string }, signal?: AbortSignal): Promise<AgentSession[]>
   createSession(input?: { id?: string; title?: string; visibility?: 'private' | 'shared'; model?: string; settings?: Record<string, unknown> }): Promise<AgentSession>
+  editSession(sessionID: string, input: { title?: string; model?: string; settings?: Record<string, unknown>; archived?: boolean }): Promise<AgentSession>
+  discardSession(sessionID: string): Promise<void>
   getSnapshot(sessionID: string, input?: { after?: number; before?: number; limit?: number }, signal?: AbortSignal): Promise<AgentSessionSnapshot>
   sendTurn(sessionID: string, content: string, opts?: { clientRequestID?: string; attachments?: string[]; skills?: string[]; data?: Record<string, unknown> }): Promise<AgentTurn | unknown>
   steer(sessionID: string, content: string, opts?: { turnID?: string; clientRequestID?: string }): Promise<Item>
@@ -393,6 +395,16 @@ export function createAgentChatClient(
 
     async createSession(input = {}) {
       return await postVerb<AgentSession>('create-session', input)
+    },
+
+    async editSession(sessionID, input) {
+      if (!sessionID) throw new Error('editSession requires a sessionID')
+      return await postVerb<AgentSession>('edit-session', { sessionID, ...input })
+    },
+
+    async discardSession(sessionID) {
+      if (!sessionID) throw new Error('discardSession requires a sessionID')
+      await postVerb<Record<string, unknown>>('discard-session', { sessionID })
     },
 
     async getSnapshot(sessionID, input = {}, signal) {
